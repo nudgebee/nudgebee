@@ -278,7 +278,7 @@ class ErrorCatcher(BaseController):
         try:
             func_return = self.func(*args, **kwargs)
         except HTTPException as exc:
-            print(exc)
+            logging.warning(exc)
             raise exc
         except OperationalError as e:
             # Every ingestion endpoint publishes to RabbitMQ inline, so a broker
