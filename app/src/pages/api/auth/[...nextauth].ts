@@ -1254,6 +1254,15 @@ async function jwtUpdateTokenOnUpdateTrigger(token: any, session: any, trigger: 
       }
       const switched = (typeof token.tenant === 'object' ? token.tenant?.id : token.tenant) === tenantId;
       auditSwitch(switched ? 'SUCCESS' : 'FAILURE', { id: tenantId, name: tenantName }, switched ? undefined : 'not_a_member');
+    } else if (tenantId && tenantId === currentTenantId && tenantName) {
+      // Same tenant id but the fresh lookup returned a different display name →
+      // the tenant was renamed, not switched. Refresh only the cached name so
+      // the sidebar and session.tenant.name reflect it immediately;
+      // roles/accounts are unchanged, so leave them untouched.
+      const currentTenantName = typeof token.tenant === 'object' ? token.tenant?.name : undefined;
+      if (tenantName !== currentTenantName) {
+        token.tenant = { id: tenantId, name: tenantName };
+      }
     }
   }
 }
