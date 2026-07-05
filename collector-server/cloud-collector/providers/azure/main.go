@@ -853,7 +853,10 @@ func (a *azureProvider) getRegions(ctx providers.CloudProviderContext, account p
 			page, err := pager.NextPage(ctx.GetContext())
 			if err != nil {
 				ctx.GetLogger().Error("azure:getRegions failed to list locations for one subscription, continuing with others", "error", err, "subscriptionID", subID)
-				continue
+				// break, not continue: a failed NextPage does not advance the pager, so
+				// pager.More() stays true and continue would hot-loop the same failing call.
+				// break exits this subscription's page loop; the outer loop moves to the next subscription.
+				break
 			}
 
 			for _, location := range page.Value {
