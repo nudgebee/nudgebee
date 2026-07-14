@@ -106,9 +106,13 @@ func (a *gcloudProvider) ListMetrics(ctx providers.CloudProviderContext, account
 // project-wide and ignores the region argument, returning the identical full set
 // for each region. ListResources invokes them once rather than once per region.
 // NOTE: Vertex AI is intentionally excluded — its endpoints and models are regional.
+// Keys are lowercased and looked up via strings.ToLower(serviceName) so the match
+// is case-insensitive, consistent with GetGcloudService (serviceName reaches us in
+// varying case).
 var globalGcloudServices = map[string]bool{
-	ServiceNameBigQuery: true,
-	ServiceNameStorage:  true,
+	strings.ToLower(ServiceNameBigQuery): true,
+	strings.ToLower(ServiceNameStorage):  true,
+	strings.ToLower(ServiceNameGKE):      true,
 }
 
 func (a *gcloudProvider) ListResources(ctx providers.CloudProviderContext, account providers.Account, query providers.ListResourceRequest) (providers.ListResourcesResponse, error) {
@@ -154,7 +158,7 @@ func (a *gcloudProvider) ListResources(ctx providers.CloudProviderContext, accou
 	// pass so we don't re-run an expensive full enumeration once per region (a
 	// large BigQuery project took 27-62 min per scan, repeated per region). The
 	// dedup loop below only discards duplicate *results*, not the redundant work.
-	if globalGcloudServices[serviceName] && len(regions) > 1 {
+	if globalGcloudServices[strings.ToLower(serviceName)] && len(regions) > 1 {
 		regions = regions[:1]
 	}
 
