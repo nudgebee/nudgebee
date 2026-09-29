@@ -114,6 +114,12 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 
 export function ConnectView({ gatewayUrl }: ConnectViewProps) {
   const [tokenOpen, setTokenOpen] = React.useState(false);
+  // "Generate token" opens the Create form directly; "Manage tokens" opens the list.
+  const [startWithCreate, setStartWithCreate] = React.useState(false);
+  const openTokens = (create: boolean) => {
+    setStartWithCreate(create);
+    setTokenOpen(true);
+  };
   const [snippet, setSnippet] = React.useState<SnippetId>('claude');
 
   const configuredBase = (gatewayUrl || '').replace(/\/+$/, '');
@@ -154,11 +160,11 @@ export function ConnectView({ gatewayUrl }: ConnectViewProps) {
             id='gateway-connect-generate-token-btn'
             tone='primary'
             icon={<KeyOutlinedIcon sx={{ fontSize: 16 }} />}
-            onClick={() => setTokenOpen(true)}
+            onClick={() => openTokens(true)}
           >
             Generate token
           </Button>
-          <Button id='gateway-connect-manage-tokens-btn' tone='secondary' onClick={() => setTokenOpen(true)}>
+          <Button id='gateway-connect-manage-tokens-btn' tone='secondary' onClick={() => openTokens(false)}>
             Manage tokens
           </Button>
         </Box>
@@ -181,7 +187,15 @@ export function ConnectView({ gatewayUrl }: ConnectViewProps) {
         </Box>
       </Section>
 
-      <ApiTokens open={tokenOpen} title='API Tokens' defaultKind='gateway' onClose={() => setTokenOpen(false)} />
+      <ApiTokens
+        open={tokenOpen}
+        title='API Tokens'
+        defaultKind='gateway'
+        variant='gateway'
+        gatewayBaseUrl={base}
+        startWithCreate={startWithCreate}
+        onClose={() => setTokenOpen(false)}
+      />
     </Box>
   );
 }

@@ -27,9 +27,36 @@ const KIND_FILTER_OPTIONS = Object.entries(KIND_LABELS).map(([value, label]) => 
 // Where an admin narrows a user without revoking their keys.
 const USER_ACCESS_PATH = '/user-management#ai-tools/gateway/access';
 
+// Same paths as the Connect page's "Your endpoints" list (gateway-usage/views/ConnectView.tsx).
+// Interpolated placeholder keeps secret scanners from flagging the example header.
+const TOKEN_PLACEHOLDER = 'YOUR_API_TOKEN';
+
+const GATEWAY_ENDPOINTS = [
+  { label: 'Anthropic', path: '/anthropic' },
+  { label: 'OpenAI', path: '/openai' },
+  { label: 'Gemini', path: '/genai' },
+  { label: 'Generic (OpenAI-compatible)', path: '/v1' },
+];
+
+const headingSx = { fontSize: ds.text.title, fontWeight: ds.weight.semibold, color: ds.gray[700], mb: ds.space[2] };
+
+const codeBoxSx = {
+  mb: ds.space[4],
+  p: ds.space[3],
+  bgcolor: ds.blue[100],
+  borderRadius: ds.radius.sm,
+  fontSize: ds.text.small,
+  fontFamily: ds.font.mono,
+  border: `1px solid ${ds.gray[200]}`,
+  wordBreak: 'break-all',
+  overflowX: 'auto',
+};
+
 // `defaultKind` is the type the Create form starts on. Pass a single-purpose kind, never
 // 'all': a key that opens both the app API and the gateway must only ever be picked on purpose.
-const ApiTokens = ({ open, title, onClose, defaultKind = 'platform' }) => {
+// `variant='gateway'` swaps the "How to use" help for direct bearer use against `gatewayBaseUrl`.
+// `startWithCreate` opens the Create form straight away (a "Generate token" entry point).
+const ApiTokens = ({ open, title, onClose, defaultKind = 'platform', variant = 'platform', gatewayBaseUrl = '', startWithCreate = false }) => {
   const { title: baseTitle } = useBrandingConfig();
   const [loading, setLoading] = useState(false);
   const [tokens, setTokens] = useState([]);
@@ -65,6 +92,7 @@ const ApiTokens = ({ open, title, onClose, defaultKind = 'platform' }) => {
       setTenantFilter(NO_TENANT_FILTER);
       setAdminRevoke(null);
       fetchTokens();
+      if (startWithCreate) setShowCreateDialog(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -429,46 +457,83 @@ const ApiTokens = ({ open, title, onClose, defaultKind = 'platform' }) => {
           </Button>
         }
       >
-        <Box sx={{ color: ds.gray[500], fontSize: ds.text.bodyLg, lineHeight: '20px' }}>
-          <Typography sx={{ mb: ds.space[3] }}>
-            {`API tokens let you authenticate with ${baseTitle} APIs programmatically. Send the token as a Bearer token — no exchange step is needed.`}
-          </Typography>
+        {variant === 'gateway' ? (
+          <Box sx={{ color: ds.gray[500], fontSize: ds.text.bodyLg, lineHeight: '20px' }}>
+            <Typography sx={{ mb: ds.space[3] }}>
+              Use your API token directly as the bearer token when calling the AI Gateway. No exchange step is needed.
+            </Typography>
 
-          <Typography sx={{ fontSize: ds.text.title, fontWeight: ds.weight.semibold, color: ds.gray[700], mb: ds.space[2] }}>Call the API</Typography>
-          <Typography sx={{ mb: ds.space[2] }}>
-            {`${baseTitle} APIs speak JSON-RPC 2.0.`} Set <code>method</code> to the action you want and <code>params</code> to its arguments:
-          </Typography>
-          <Box
-            sx={{
-              mb: ds.space[4],
-              p: ds.space[3],
-              bgcolor: ds.blue[100],
-              borderRadius: ds.radius.sm,
-              fontSize: ds.text.small,
-              fontFamily: ds.font.mono,
-              border: `1px solid ${ds.gray[200]}`,
-              wordBreak: 'break-all',
-              overflowX: 'auto',
-            }}
-          >
-            {`curl ${getAppBaseUrl()}/api/rpc -i -H 'content-type: application/json' -H "Authorization: Bearer $NB_API_TOKEN" --data '{"jsonrpc":"2.0","id":1,"method":"accounts_list","params":{}}'`}
-          </Box>
+            <Typography sx={headingSx}>Endpoints</Typography>
+            <Box component='ul' sx={{ pl: ds.space.mul(0, 10), mb: ds.space[4] }}>
+              {GATEWAY_ENDPOINTS.map(({ label, path }) => (
+                <li key={path} style={{ marginBottom: ds.space[2] }}>
+                  <strong>{label}:</strong> <code>{`${gatewayBaseUrl}${path}`}</code>
+                </li>
+              ))}
+            </Box>
 
-          <Box component='ul' sx={{ pl: ds.space.mul(0, 10), mb: ds.space[3] }}>
-            <li style={{ marginBottom: ds.space[2] }}>
-              <strong>Important:</strong> Send the token exactly as issued, including its <code>sk-nb-</code> prefix
-            </li>
-            <li style={{ marginBottom: ds.space[2] }}>
-              <strong>Current Environment:</strong> Commands above use your current domain ({getAppBaseUrl()})
-            </li>
-            <li style={{ marginBottom: ds.space[2] }}>
-              <strong>Security:</strong> Keep your API tokens secure and never share them publicly
-            </li>
-            <li>
-              <strong>Token Management:</strong> Delete tokens when no longer needed or if compromised
-            </li>
+            <Typography sx={headingSx}>Example</Typography>
+            <Box sx={codeBoxSx}>
+              {`curl ${gatewayBaseUrl}/anthropic/v1/messages -H "Authorization: Bearer ${TOKEN_PLACEHOLDER}" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" -d '{"model":"claude-haiku-4-5-20251001","max_tokens":16,"messages":[{"role":"user","content":"ping"}]}'`}
+            </Box>
+
+            <Box component='ul' sx={{ pl: ds.space.mul(0, 10), mb: ds.space[3] }}>
+              <li style={{ marginBottom: ds.space[2] }}>
+                <strong>SDKs and tools:</strong> The Setup section on the Connect page has ready-to-copy snippets for Claude Code, the OpenAI SDK and
+                Gemini
+              </li>
+              <li style={{ marginBottom: ds.space[2] }}>
+                <strong>Security:</strong> Keep your API tokens secure and never share them publicly
+              </li>
+              <li>
+                <strong>Token Management:</strong> Delete tokens when no longer needed or if compromised
+              </li>
+            </Box>
           </Box>
-        </Box>
+        ) : (
+          <Box sx={{ color: ds.gray[500], fontSize: ds.text.bodyLg, lineHeight: '20px' }}>
+            <Typography sx={{ mb: ds.space[3] }}>
+              {`API tokens let you authenticate with ${baseTitle} APIs programmatically. Send the token as a Bearer token — no exchange step is needed.`}
+            </Typography>
+
+            <Typography sx={{ fontSize: ds.text.title, fontWeight: ds.weight.semibold, color: ds.gray[700], mb: ds.space[2] }}>
+              Call the API
+            </Typography>
+            <Typography sx={{ mb: ds.space[2] }}>
+              {`${baseTitle} APIs speak JSON-RPC 2.0.`} Set <code>method</code> to the action you want and <code>params</code> to its arguments:
+            </Typography>
+            <Box
+              sx={{
+                mb: ds.space[4],
+                p: ds.space[3],
+                bgcolor: ds.blue[100],
+                borderRadius: ds.radius.sm,
+                fontSize: ds.text.small,
+                fontFamily: ds.font.mono,
+                border: `1px solid ${ds.gray[200]}`,
+                wordBreak: 'break-all',
+                overflowX: 'auto',
+              }}
+            >
+              {`curl ${getAppBaseUrl()}/api/rpc -i -H 'content-type: application/json' -H "Authorization: Bearer $NB_API_TOKEN" --data '{"jsonrpc":"2.0","id":1,"method":"accounts_list","params":{}}'`}
+            </Box>
+
+            <Box component='ul' sx={{ pl: ds.space.mul(0, 10), mb: ds.space[3] }}>
+              <li style={{ marginBottom: ds.space[2] }}>
+                <strong>Important:</strong> Send the token exactly as issued, including its <code>sk-nb-</code> prefix
+              </li>
+              <li style={{ marginBottom: ds.space[2] }}>
+                <strong>Current Environment:</strong> Commands above use your current domain ({getAppBaseUrl()})
+              </li>
+              <li style={{ marginBottom: ds.space[2] }}>
+                <strong>Security:</strong> Keep your API tokens secure and never share them publicly
+              </li>
+              <li>
+                <strong>Token Management:</strong> Delete tokens when no longer needed or if compromised
+              </li>
+            </Box>
+          </Box>
+        )}
       </Modal>
 
       {/* Delete Confirmation Dialog */}
