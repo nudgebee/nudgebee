@@ -1202,7 +1202,8 @@ func (s *TracesFlowSource) matchAWSHostnameToNode(name, k8sAccountID string) *co
 
 	// Strategy 2: Match by name property containing the hostname
 	result, err = matcher.FindNode(MatchCriteria{
-		NodeType: nodeType,
+		NamespaceAgnostic: true, // an AWS hostname names a cloud resource, which has no namespace
+		NodeType:          nodeType,
 		PropertyMatches: []PropertyMatch{
 			{
 				PropertyPath:  "name",

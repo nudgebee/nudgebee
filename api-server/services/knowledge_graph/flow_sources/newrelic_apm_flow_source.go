@@ -212,11 +212,13 @@ func (s *NewRelicAPMFlowSource) buildEdgesViaNRQL(
 			continue
 		}
 
-		callerNode, err := matchServiceToNode(
+		// New Relic service names carry no namespace: a name found in two
+		// or more namespaces is refused rather than guessed (nb-40076).
+		callerNode, err := matchServiceToNodeWith(
 			s.GetNodeMatcher(),
 			callerName,
 			"Service",
-			"", nil, cloudAccountID, s.logger,
+			"", nil, cloudAccountID, true, s.logger,
 		)
 		if err != nil || callerNode == nil {
 			unmatchedCallers++
@@ -265,11 +267,11 @@ func (s *NewRelicAPMFlowSource) buildEdgesViaNerdGraph(
 	unmatchedTgt := 0
 
 	for _, rel := range rels {
-		callerNode, err := matchServiceToNode(
+		callerNode, err := matchServiceToNodeWith(
 			s.GetNodeMatcher(),
 			rel.CallerName,
 			"Service",
-			"", nil, cloudAccountID, s.logger,
+			"", nil, cloudAccountID, true, s.logger,
 		)
 		if err != nil || callerNode == nil {
 			unmatchedSrc++
@@ -421,7 +423,7 @@ func (s *NewRelicAPMFlowSource) resolveTarget(
 	matcher := s.GetNodeMatcher()
 	switch targetKind {
 	case "peer_service":
-		n, err := matchServiceToNode(matcher, targetVal, "Service", "", nil, cloudAccountID, s.logger)
+		n, err := matchServiceToNodeWith(matcher, targetVal, "Service", "", nil, cloudAccountID, true, s.logger)
 		if err != nil {
 			return nil
 		}
@@ -435,7 +437,7 @@ func (s *NewRelicAPMFlowSource) resolveTarget(
 		}
 		return n
 	case "hostname":
-		n, err := matchServiceToNode(matcher, targetVal, "Service", "", nil, cloudAccountID, s.logger)
+		n, err := matchServiceToNodeWith(matcher, targetVal, "Service", "", nil, cloudAccountID, true, s.logger)
 		if err != nil {
 			return nil
 		}
@@ -456,8 +458,9 @@ func (s *NewRelicAPMFlowSource) findDatabaseNode(dbName, dbSystem, cloudAccountI
 		return nil
 	}
 	result, err := matcher.FindNode(MatchCriteria{
-		AccountID: cloudAccountID,
-		NodeType:  core.NodeTypeDatabase,
+		NamespaceAgnostic: true, // a db.name/peer.service carries no namespace
+		AccountID:         cloudAccountID,
+		NodeType:          core.NodeTypeDatabase,
 		PropertyMatches: []PropertyMatch{
 			{
 				PropertyPath:  "engine",
@@ -477,7 +480,8 @@ func (s *NewRelicAPMFlowSource) findDatabaseNode(dbName, dbSystem, cloudAccountI
 		// Try cross-account as a fallback: a database referenced by service.name
 		// can live in a different cloud account in real deployments.
 		result, err = matcher.FindNode(MatchCriteria{
-			NodeType: core.NodeTypeDatabase,
+			NamespaceAgnostic: true, // a db.name/peer.service carries no namespace
+			NodeType:          core.NodeTypeDatabase,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "engine",
@@ -575,7 +579,7 @@ func (s *NewRelicAPMFlowSource) resolveNerdGraphTarget(
 	matcher := s.GetNodeMatcher()
 	switch rel.TargetType {
 	case "THIRD_PARTY_SERVICE_ENTITY":
-		n, _ := matchServiceToNode(matcher, rel.TargetName, "Service", "", nil, cloudAccountID, s.logger)
+		n, _ := matchServiceToNodeWith(matcher, rel.TargetName, "Service", "", nil, cloudAccountID, true, s.logger)
 		return n, ""
 	case "EBPFSERVER":
 		t, ok := parseEBPFServerName(rel.TargetName)
@@ -592,7 +596,7 @@ func (s *NewRelicAPMFlowSource) resolveNerdGraphTarget(
 		}
 		return nil, ""
 	case "KUBERNETES_POD", "KUBERNETES_DEPLOYMENT":
-		n, _ := matchServiceToNode(matcher, rel.TargetName, "Deployment", "", nil, cloudAccountID, s.logger)
+		n, _ := matchServiceToNodeWith(matcher, rel.TargetName, "Deployment", "", nil, cloudAccountID, true, s.logger)
 		return n, ""
 	default:
 		s.logger.Debug("unknown NerdGraph target entityType; skipping",
@@ -618,17 +622,18 @@ func (s *NewRelicAPMFlowSource) matchK8sInternalDNS(fqdn, cloudAccountID string)
 	for _, nodeType := range tries {
 		// Strategy 1: same-account, namespace + name
 		if parsed.Namespace != "" {
-			if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, parsed.Namespace, cloudAccountID, nodeType, true); n != nil {
+			if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, parsed.Namespace, parsed.Namespace, cloudAccountID, nodeType, true); n != nil {
 				return n
 			}
 		}
-		// Strategy 2: same-account, name only
-		if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, "", cloudAccountID, nodeType, true); n != nil {
+		// Strategy 2: same-account, name only. The parsed namespace still
+		// refuses a same-named service in another known namespace.
+		if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, "", parsed.Namespace, cloudAccountID, nodeType, true); n != nil {
 			return n
 		}
 		// Strategy 3: any-account, namespace + name (cross-account fallback)
 		if parsed.Namespace != "" {
-			if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, parsed.Namespace, "", nodeType, false); n != nil {
+			if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, parsed.Namespace, parsed.Namespace, "", nodeType, false); n != nil {
 				return n
 			}
 		}
@@ -638,12 +643,13 @@ func (s *NewRelicAPMFlowSource) matchK8sInternalDNS(fqdn, cloudAccountID string)
 
 func (s *NewRelicAPMFlowSource) findByNameAndNamespace(
 	matcher *NodeMatcher,
-	name, namespace, accountID string,
+	name, namespace, observedNamespace, accountID string,
 	nodeType core.NodeType,
 	filterByAccount bool,
 ) *core.DbNode {
 	criteria := MatchCriteria{
-		NodeType: nodeType,
+		NodeType:          nodeType,
+		ObservedNamespace: observedNamespace,
 		PropertyMatches: []PropertyMatch{
 			{PropertyPath: "name", Value: name, MatchType: core.MatchTypeExact, CaseSensitive: false},
 		},

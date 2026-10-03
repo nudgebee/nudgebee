@@ -395,9 +395,11 @@ func (s *DatadogAPMFlowSource) matchEntityToNode(
 	// Primary: shared matcher used by NR + traces flow sources. Pass
 	// labels = {service: <ddServiceName>} so its strategy-5 (label-based)
 	// match path can hit nodes tagged via Datadog unified service tagging.
+	// Datadog entities carry no namespace, so a name found in two or more
+	// namespaces is refused rather than guessed (nb-40076).
 	if serviceName != "" {
 		labels := map[string]string{"service": serviceName}
-		if n, err := matchServiceToNode(matcher, serviceName, entityKind, "", labels, cloudAccountID, s.logger); err == nil && n != nil {
+		if n, err := matchServiceToNodeWith(matcher, serviceName, entityKind, "", labels, cloudAccountID, true, s.logger); err == nil && n != nil {
 			return n, nil
 		}
 	}
@@ -429,6 +431,7 @@ func (s *DatadogAPMFlowSource) matchEntityToNode(
 	// up with a service tag — e.g. peer.hostname:foo, peer.db.name:bar).
 	if entityName != "" && entityName != entity.ID {
 		result, err := matcher.FindNode(MatchCriteria{
+			RejectAmbiguous: true,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "name",

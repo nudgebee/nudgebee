@@ -188,3 +188,90 @@ func TestNamespaceGuard_KillSwitchCountsNoRejections(t *testing.T) {
 		t.Errorf("guard disabled: rejections = %d sample = %v, want 0 and none", count, sample)
 	}
 }
+
+// ambiguousCriteria is the shape of a Datadog name lookup: no namespace to
+// offer, so RejectAmbiguous instead.
+func ambiguousCriteria(name string) MatchCriteria {
+	return MatchCriteria{
+		NodeType:        core.NodeTypeWorkload,
+		RejectAmbiguous: true,
+		PropertyMatches: []PropertyMatch{
+			{PropertyPath: "name", Value: name, MatchType: core.MatchTypeExact},
+		},
+	}
+}
+
+func TestRejectAmbiguous_NameInTwoNamespacesMatchesNone(t *testing.T) {
+	shop := nsWorkloadNode("n-shop", "payments", "shop", "acct-a")
+	demo := nsWorkloadNode("n-demo", "payments", "demo", "acct-a")
+	m := NewNodeMatcher([]*core.DbNode{shop, demo})
+
+	if got := matchedKey(t, m, ambiguousCriteria("payments")); got != "" {
+		t.Fatalf("payments in shop and demo matched %q, want no match", got)
+	}
+	count, sample := m.AmbiguityRejectionSummary()
+	if count != 1 || len(sample) != 1 || sample[0] != "payments in demo,shop" {
+		t.Errorf("summary = %d %v, want 1 [payments in demo,shop]", count, sample)
+	}
+	// Without the flag the lookup keeps today's first-found behaviour.
+	plain := ambiguousCriteria("payments")
+	plain.RejectAmbiguous = false
+	if got := matchedKey(t, m, plain); got == "" {
+		t.Error("RejectAmbiguous unset: want a match")
+	}
+}
+
+func TestRejectAmbiguous_NotAmbiguous(t *testing.T) {
+	t.Run("unique name", func(t *testing.T) {
+		shop := nsWorkloadNode("n-shop", "payments", "shop", "acct-a")
+		other := nsWorkloadNode("n-other", "frontend", "demo", "acct-a")
+		m := NewNodeMatcher([]*core.DbNode{shop, other})
+		if got := matchedKey(t, m, ambiguousCriteria("payments")); got != shop.UniqueKey {
+			t.Errorf("unique payments matched %q, want %q", got, shop.UniqueKey)
+		}
+	})
+
+	t.Run("same namespace in two accounts", func(t *testing.T) {
+		a := nsWorkloadNode("n-a", "payments", "shop", "acct-a")
+		b := nsWorkloadNode("n-b", "payments", "shop", "acct-b")
+		m := NewNodeMatcher([]*core.DbNode{a, b})
+		if got := matchedKey(t, m, ambiguousCriteria("payments")); got == "" {
+			t.Error("payments in shop on two accounts: want a match, the namespace is not ambiguous")
+		}
+	})
+
+	t.Run("namespace-less candidates", func(t *testing.T) {
+		shop := nsWorkloadNode("n-shop", "payments", "shop", "acct-a")
+		bare := nsWorkloadNode("n-bare", "payments", "", "acct-a")
+		m := NewNodeMatcher([]*core.DbNode{shop, bare})
+		if got := matchedKey(t, m, ambiguousCriteria("payments")); got == "" {
+			t.Error("one namespace plus a namespace-less candidate: want a match")
+		}
+	})
+
+	t.Run("lower-confidence candidate is not a tie", func(t *testing.T) {
+		shop := nsWorkloadNode("n-shop", "payments", "shop", "acct-a")
+		demo := nsWorkloadNode("n-demo", "payments-worker", "demo", "acct-a")
+		m := NewNodeMatcher([]*core.DbNode{shop, demo})
+		criteria := ambiguousCriteria("payments")
+		criteria.PropertyMatches[0].MatchType = core.MatchTypeContains
+		if got := matchedKey(t, m, criteria); got != shop.UniqueKey {
+			t.Errorf("contains payments matched %q, want the closer %q", got, shop.UniqueKey)
+		}
+	})
+}
+
+func TestRejectAmbiguous_KillSwitch(t *testing.T) {
+	t.Setenv(namespaceGuardEnvEnabled, "false")
+
+	shop := nsWorkloadNode("n-shop", "payments", "shop", "acct-a")
+	demo := nsWorkloadNode("n-demo", "payments", "demo", "acct-a")
+	m := NewNodeMatcher([]*core.DbNode{shop, demo})
+
+	if got := matchedKey(t, m, ambiguousCriteria("payments")); got == "" {
+		t.Error("guard disabled: want today's first-found match")
+	}
+	if count, sample := m.AmbiguityRejectionSummary(); count != 0 || len(sample) != 0 {
+		t.Errorf("guard disabled: rejections = %d sample = %v, want 0 and none", count, sample)
+	}
+}

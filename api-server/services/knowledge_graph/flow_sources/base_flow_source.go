@@ -210,20 +210,25 @@ func (b *BaseFlowSource) LogMetrics() {
 }
 
 // logGuardRejections emits one Info summary of the namespace-guard rejections
-// this run's matcher made, so production has evidence of how often the guard
-// fires. Silent when nothing was rejected.
+// this run's matcher made, and one of the ambiguous name lookups it refused,
+// so production has evidence of how often each fires. Silent when nothing was
+// rejected.
 func (b *BaseFlowSource) logGuardRejections() {
 	if b.nodeMatcher == nil {
 		return
 	}
-	count, sample := b.nodeMatcher.GuardRejectionSummary()
-	if count == 0 {
-		return
+	if count, sample := b.nodeMatcher.GuardRejectionSummary(); count > 0 {
+		b.logger.Info("namespace guard rejected node matches",
+			"source", b.name,
+			"rejections", count,
+			"sample_observed_to_candidate_namespace", sample)
 	}
-	b.logger.Info("namespace guard rejected node matches",
-		"source", b.name,
-		"rejections", count,
-		"sample_observed_to_candidate_namespace", sample)
+	if count, sample := b.nodeMatcher.AmbiguityRejectionSummary(); count > 0 {
+		b.logger.Info("namespace guard refused ambiguous name matches",
+			"source", b.name,
+			"rejections", count,
+			"sample_name_in_namespaces", sample)
+	}
 }
 
 // TrackBuildTime tracks the build duration
