@@ -591,6 +591,11 @@ func generateFromMessages(
 	if len(systemParts) > 0 {
 		cfg.SystemInstruction = &genai.Content{Role: RoleSystem, Parts: systemParts}
 	}
+	if filled := fillUnsignedCurrentTurnCalls(contents); filled > 0 {
+		// Google warns the placeholder can lower answer quality on that step.
+		slog.Info("googleai: sent placeholder thought signature for unsigned function calls",
+			"model", modelName, "steps", filled)
+	}
 
 	if opts.StreamingFunc == nil {
 		resp, err := client.Models.GenerateContent(ctx, modelName, contents, cfg)
@@ -603,6 +608,60 @@ func generateFromMessages(
 		return convertCandidates(modelName, resp.Candidates, resp.UsageMetadata)
 	}
 	return streamFromContents(ctx, client, modelName, contents, cfg, opts)
+}
+
+// skipThoughtSignatureValidator is the value Google documents for a functionCall
+// part the API did not generate (e.g. history from another model): it makes
+// Gemini accept the part instead of rejecting the request.
+var skipThoughtSignatureValidator = []byte("skip_thought_signature_validator")
+
+// fillUnsignedCurrentTurnCalls gives each model step of the current turn that
+// has no signature the placeholder on its first function call — the same shape
+// Gemini itself returns (it signs only the first call of a parallel batch) —
+// and returns how many steps it filled.
+//
+// Gemini 3.x checks signatures only on the current turn (everything after the
+// last user text message) and rejects the whole request when one is missing.
+// Calls there arrive unsigned when another model made them (a fallback from a
+// non-Gemini model mid tool loop) or when the caller has no signature to send
+// (the code agent's llm-server bridge). Earlier turns are left untouched.
+func fillUnsignedCurrentTurnCalls(contents []*genai.Content) int {
+	turnStart := 0
+	for i, content := range contents {
+		if content.Role != RoleUser {
+			continue
+		}
+		for _, part := range content.Parts {
+			if part.Text != "" {
+				turnStart = i + 1
+				break
+			}
+		}
+	}
+	filled := 0
+	for _, content := range contents[turnStart:] {
+		if content.Role != RoleModel {
+			continue
+		}
+		var first *genai.Part
+		signed := false
+		for _, part := range content.Parts {
+			if part.FunctionCall == nil {
+				continue
+			}
+			if first == nil {
+				first = part
+			}
+			if len(part.ThoughtSignature) > 0 {
+				signed = true
+			}
+		}
+		if first != nil && !signed {
+			first.ThoughtSignature = skipThoughtSignatureValidator
+			filled++
+		}
+	}
+	return filled
 }
 
 // streamFromContents handles streaming generation and returns a fully accumulated response.
