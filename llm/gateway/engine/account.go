@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"time"
 
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
@@ -78,8 +79,21 @@ func defaultProviderConfig(endpoint string) *schemas.ProviderConfig {
 	// Operator opt-in to reach RFC1918 private IPs (self-hosted / internal endpoints). Off
 	// by default; link-local/metadata stays blocked by Bifrost's dialer regardless.
 	nc.AllowPrivateNetwork = config.Config.AllowPrivateEndpoints
+	nc.MaxRetries, nc.RetryBackoffInitial, nc.RetryBackoffMax = upstreamRetry()
 	return &schemas.ProviderConfig{
 		NetworkConfig:            nc,
 		ConcurrencyAndBufferSize: schemas.DefaultConcurrencyAndBufferSize,
 	}
+}
+
+// maxUpstreamRetries caps the operator knob so a typo can't multiply upstream load unboundedly.
+const maxUpstreamRetries = 5
+
+// upstreamRetry returns the clamped retry policy. A negative count is treated as 0: core's
+// retry loop runs zero attempts (not one) for a negative MaxRetries.
+func upstreamRetry() (int, time.Duration, time.Duration) {
+	retries := min(max(config.Config.UpstreamMaxRetries, 0), maxUpstreamRetries)
+	initial := time.Duration(max(config.Config.UpstreamRetryBackoffInitialMs, 0)) * time.Millisecond
+	ceiling := max(time.Duration(config.Config.UpstreamRetryBackoffMaxMs)*time.Millisecond, initial)
+	return retries, initial, ceiling
 }

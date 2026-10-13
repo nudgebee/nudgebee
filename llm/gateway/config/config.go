@@ -56,6 +56,12 @@ type Configuration struct {
 	// blocked regardless of this flag, at both Test-Connection and request-dial time.
 	AllowPrivateEndpoints bool `mapstructure:"gateway_allow_private_endpoints"`
 
+	// Bounded retry (exponential backoff + jitter) of transient upstream failures — 5xx, 429,
+	// network errors — inside the engine, before any byte reaches the client. 0 retries = off.
+	UpstreamMaxRetries            int `mapstructure:"gateway_upstream_max_retries"`
+	UpstreamRetryBackoffInitialMs int `mapstructure:"gateway_upstream_retry_backoff_initial_ms"`
+	UpstreamRetryBackoffMaxMs     int `mapstructure:"gateway_upstream_retry_backoff_max_ms"`
+
 	// Metastore (Postgres): virtual keys, identity, pricing catalog.
 	GatewayDBURL        string `mapstructure:"gateway_db_url"`
 	GatewayDBMaxConns   int    `mapstructure:"gateway_db_max_connections"`
@@ -254,6 +260,10 @@ var keyDefaults = map[string]any{
 	"otel_exporter_otlp_metrics_endpoint": "",
 	"otel_grpc_timeout_seconds":           10,
 	"otel_grpc_max_msg_size":              16777216,
+
+	"gateway_upstream_max_retries":              2, // 0 = off; clamped 0..5
+	"gateway_upstream_retry_backoff_initial_ms": 1000,
+	"gateway_upstream_retry_backoff_max_ms":     5000,
 }
 
 func init() {
