@@ -96,6 +96,7 @@ func (h *handler) handleEmbeddings(c *gin.Context) {
 	}
 	defer rc.ReleaseSlots()
 	rc.MappedModel = mappedModel
+	defer rc.releaseHold() // no-op once meter settled it
 	if stop, err := h.pipeline.Run(rc); err != nil {
 		slog.Error("proxy: embeddings pipeline error", "error", err, "provider", provider, "model", model)
 		edgeerr.Write(c, edgeerr.OpenAI, http.StatusInternalServerError, "gateway_error", "request pipeline error")
@@ -134,6 +135,7 @@ func (h *handler) handleEmbeddings(c *gin.Context) {
 		reqAttrs:  extractRequestAttributes(rc.Provider, rc.Body),
 		identity:  identity,
 		decision:  rc.Decision,
+		quotaHold: rc.quotaHold,
 	}
 	h.unaryEmbedding(c, bctx, rc, rm)
 }

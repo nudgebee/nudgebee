@@ -540,7 +540,7 @@ func TestAccessStage_SuspendedUser(t *testing.T) {
 
 // The stage order is the guarantee: access runs before routing, so a block rule cannot mask a suspension.
 func TestPipeline_AccessStageRunsFirst(t *testing.T) {
-	p := newControlPipeline(nil, nil, nil)
+	p := newControlPipeline(nil, nil, nil, nil)
 	require.Equal(t, "access", p.stages[0].Name())
 	require.Equal(t, "route", p.stages[1].Name())
 }

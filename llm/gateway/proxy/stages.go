@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"nudgebee/llm-gateway/auth"
 	"nudgebee/llm-gateway/config"
 	"nudgebee/llm-gateway/edgeerr"
+	"nudgebee/llm-gateway/metering"
 	"nudgebee/llm-gateway/ratelimit"
 	"nudgebee/llm-gateway/routing"
 	"nudgebee/llm-gateway/security/egressfilter"
@@ -60,7 +63,10 @@ func (s routeStage) Handle(rc *RequestContext) (bool, error) {
 // ratelimitStage rejects (429) requests over a configured quota, keyed by identity.
 // It reserves the request pre-call; token/cost usage is reconciled post-response by
 // the metering step. A no-op for unlimited callers.
-type ratelimitStage struct{ limiter *ratelimit.Limiter }
+type ratelimitStage struct {
+	limiter *ratelimit.Limiter
+	pricer  *metering.Pricer
+}
 
 func (ratelimitStage) Name() string { return "ratelimit" }
 
@@ -83,20 +89,99 @@ func (s ratelimitStage) Handle(rc *RequestContext) (bool, error) {
 		return true, nil
 	}
 	rc.releaseSlots = release
-	ex = s.limiter.Check(rc.Ctx, scope)
+	var est func() ratelimit.Estimate
+	if config.Config.QuotaHolds {
+		est = func() ratelimit.Estimate { return quotaEstimate(s.pricer, rc, model) }
+	}
+	hold, ex := s.limiter.Reserve(rc.Ctx, scope, est)
 	if ex == nil {
+		rc.quotaHold = hold
 		return false, nil
 	}
 	rc.ReleaseSlots()
+	rc.RejectReason = "rate_limited"
+	if ex.Held {
+		// At cap only because of holds by requests in flight: budget frees as they settle.
+		rc.QuotaHeld = true
+		rc.Gin.Header("Retry-After", strconv.Itoa(heldRetryAfterSecs))
+		edgeerr.Write(rc.Gin, rc.errorShape(), http.StatusTooManyRequests, "rate_limit_exceeded",
+			fmt.Sprintf("%s limit for %s (%s window) is reserved by requests in progress; retry shortly",
+				ex.Metric, ex.Scope, ex.Period))
+		return true, nil
+	}
 	reset := ratelimit.ResetAt(ex.Period, time.Now())
 	if secs := int(time.Until(reset).Seconds()) + 1; secs > 0 {
 		rc.Gin.Header("Retry-After", strconv.Itoa(secs))
 	}
-	rc.RejectReason = "rate_limited"
 	edgeerr.Write(rc.Gin, rc.errorShape(), http.StatusTooManyRequests, "rate_limit_exceeded",
 		fmt.Sprintf("%s limit exceeded for %s (%s window); resets at %s UTC",
 			ex.Metric, ex.Scope, ex.Period, reset.Format("2006-01-02 15:04")))
 	return true, nil
+}
+
+// releaseHold refunds the request's quota hold unless meter already settled it.
+func (rc *RequestContext) releaseHold() { rc.quotaHold.Release() }
+
+// Retry-After for a refusal caused only by in-flight holds, which free within seconds.
+const heldRetryAfterSecs = 5
+
+// Output tokens held per request: max_tokens when smaller, else this. A longer reply can
+// overrun the cap by the excess (bounded; settled to the actual afterwards).
+const maxHeldOutputTokens = 4096
+
+// quotaEstimate is a request's expected use: prompt ≈ body bytes / 4, plus the reply's
+// max tokens (capped) for generative calls, priced at the routed model's rate.
+func quotaEstimate(p *metering.Pricer, rc *RequestContext, model string) ratelimit.Estimate {
+	in, out := len(rc.Body)/4, 0
+	embeddings := rc.Endpoint == auth.EndpointEmbeddings
+	if !embeddings {
+		out = min(requestedMaxTokens(rc.Body), maxHeldOutputTokens)
+	}
+	e := ratelimit.Estimate{Tokens: int64(in + out)}
+	if p != nil {
+		e.CostUSD = estimateCostUSD(p, rc.Identity.TenantID, model, in, out, embeddings)
+	}
+	return e
+}
+
+// estimateCostUSD prices the prompt at the cached-input rate (a lower bound: caching
+// clients mostly send cache reads), or the full rate for embeddings or a model with none.
+func estimateCostUSD(p interface {
+	CostUSD(tenantID, model string, input, output, cacheRead, cacheWrite int) float64
+}, tenantID, model string, in, out int, embeddings bool) float64 {
+	prompt := 0.0
+	if !embeddings {
+		prompt = p.CostUSD(tenantID, model, 0, 0, in, 0)
+	}
+	if prompt == 0 {
+		prompt = p.CostUSD(tenantID, model, in, 0, 0, 0)
+	}
+	return prompt + p.CostUSD(tenantID, model, 0, out, 0, 0)
+}
+
+// requestedMaxTokens reads the reply cap from an OpenAI, Anthropic, Responses or Gemini
+// body; maxHeldOutputTokens when absent.
+func requestedMaxTokens(body []byte) int {
+	// Skip parsing a large body that names no reply cap (max_*, or Gemini's maxOutputTokens).
+	if !bytes.Contains(body, []byte(`"max_`)) && !bytes.Contains(body, []byte(`"maxOutputTokens"`)) {
+		return maxHeldOutputTokens
+	}
+	var r struct {
+		MaxTokens           *int `json:"max_tokens"`
+		MaxCompletionTokens *int `json:"max_completion_tokens"`
+		MaxOutputTokens     *int `json:"max_output_tokens"`
+		GenerationConfig    struct {
+			MaxOutputTokens *int `json:"maxOutputTokens"`
+		} `json:"generationConfig"`
+	}
+	if json.Unmarshal(body, &r) == nil {
+		for _, v := range []*int{r.MaxCompletionTokens, r.MaxTokens, r.MaxOutputTokens, r.GenerationConfig.MaxOutputTokens} {
+			if v != nil && *v > 0 {
+				return *v
+			}
+		}
+	}
+	return maxHeldOutputTokens
 }
 
 // quotaScope is the scope a request's quotas are checked (pre-call) and reconciled

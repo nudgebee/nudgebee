@@ -113,7 +113,7 @@ func RegisterRoutes(r *gin.Engine, client *bifrost.Bifrost, sink metering.Sink, 
 		limiter:  limiter,
 		pricer:   pricer,
 		router:   router,
-		pipeline: newControlPipeline(router, limiter, creds),
+		pipeline: newControlPipeline(router, limiter, pricer, creds),
 	}
 	// Auth runs first (the pipeline keys off the resolved identity), then the handler
 	// runs the pipeline and forwards.
@@ -130,12 +130,12 @@ func RegisterRoutes(r *gin.Engine, client *bifrost.Bifrost, sink metering.Sink, 
 
 // newControlPipeline builds the control stages, run after auth and before passthrough:
 // access → route → policy → ratelimit → resolver → filter. An unset stage passes through.
-func newControlPipeline(router routing.Resolver, limiter *ratelimit.Limiter, creds CredResolver) *Pipeline {
+func newControlPipeline(router routing.Resolver, limiter *ratelimit.Limiter, pricer *metering.Pricer, creds CredResolver) *Pipeline {
 	return NewPipeline(
 		accessStage{},
 		routeStage{router: router},
 		policyStage{router: router},
-		ratelimitStage{limiter: limiter},
+		ratelimitStage{limiter: limiter, pricer: pricer},
 		resolverStage{creds: creds},
 		filterStage{},
 	)
@@ -224,6 +224,7 @@ func (h *handler) handle(c *gin.Context) {
 		Endpoint: endpoint, Generative: generative,
 	}
 	defer rc.ReleaseSlots()
+	defer rc.releaseHold() // no-op once meter settled it
 	if stop, err := h.pipeline.Run(rc); err != nil {
 		cancel()
 		slog.Error("proxy: request pipeline error", "error", err, "provider", provider, "path", path)
@@ -282,6 +283,7 @@ func (h *handler) handle(c *gin.Context) {
 		reqAttrs:      extractRequestAttributes(provider, rc.Body),
 		identity:      identity,
 		decision:      rc.Decision,
+		quotaHold:     rc.quotaHold,
 		filterModels:  rc.FilterModelList,
 	}
 
@@ -327,7 +329,8 @@ type reqMeta struct {
 	reqAttrs       map[string]any
 	identity       auth.Identity
 	decision       routing.Decision
-	filterModels   bool // cut a provider model list to what identity may use
+	quotaHold      *ratelimit.Hold // settled by meter against the target actually served
+	filterModels   bool            // cut a provider model list to what identity may use
 }
 
 // markFirstChunk records when the first streamed chunk arrived (first call wins).
@@ -629,8 +632,9 @@ func (h *handler) meter(ctx context.Context, rm *reqMeta, status int, headers ma
 
 	// Reconcile token/cost usage against quotas (requests were counted pre-call), on the
 	// target actually served — rm is updated on failover and substitution.
-	if h.limiter.Enabled() && ev.TotalTokens > 0 {
-		h.limiter.Reconcile(ctx, quotaScope(rm.identity, rm.decision, string(rm.provider), rm.model), ev.TotalTokens, ev.CostUsd)
+	// A held estimate is swapped for the actual, or refunded when nothing was used.
+	if h.limiter.Enabled() && (ev.TotalTokens > 0 || rm.quotaHold != nil) {
+		h.limiter.Settle(ctx, rm.quotaHold, quotaScope(rm.identity, rm.decision, string(rm.provider), rm.model), ev.TotalTokens, ev.CostUsd)
 	}
 
 	// Full-body logging (off by default). Linked to the usage row via reqID.
@@ -686,6 +690,9 @@ func (h *handler) recordRejectPipeline(rc *RequestContext, status int, start tim
 	}
 	if rc.Endpoint != "" {
 		derived["endpoint"] = rc.Endpoint
+	}
+	if rc.QuotaHeld {
+		derived["quota_held"] = true // refused by holds of requests in flight, not settled spend
 	}
 	h.sink.Record(metering.NewEvent(metering.EventInput{
 		Provider: rc.Provider, Model: rc.Model,

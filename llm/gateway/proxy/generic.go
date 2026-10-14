@@ -102,6 +102,7 @@ func (h *handler) handleChat(c *gin.Context) {
 	}
 	defer rc.ReleaseSlots()
 	rc.MappedModel = mappedModel
+	defer rc.releaseHold() // no-op once meter settled it
 	if stop, err := h.pipeline.Run(rc); err != nil {
 		cancel()
 		slog.Error("proxy: chat pipeline error", "error", err, "provider", provider, "model", model)
@@ -153,6 +154,7 @@ func (h *handler) handleChat(c *gin.Context) {
 		reqAttrs:      extractRequestAttributes(rc.Provider, rc.Body),
 		identity:      identity,
 		decision:      rc.Decision,
+		quotaHold:     rc.quotaHold,
 	}
 	if streaming {
 		h.streamChat(c, bctx, cancel, rc, rm)
