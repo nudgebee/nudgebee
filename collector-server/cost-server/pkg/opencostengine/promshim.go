@@ -139,23 +139,27 @@ func newRelayFallback(relayEndpoint, relayToken string) (http.Handler, error) {
 	}
 	basePath := strings.TrimSuffix(target.Path, "/")
 	return &httputil.ReverseProxy{
-		Director: func(r *http.Request) {
-			r.URL.Scheme = target.Scheme
-			r.URL.Host = target.Host
-			r.Host = target.Host
-			r.URL.Path = basePath + "/prometheus-v2" + r.URL.Path
+		// Rewrite replaces the deprecated Director field (Go 1.20+). Unlike
+		// Director, Rewrite doesn't set X-Forwarded-* automatically, so call
+		// SetXForwarded to keep that behavior.
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetXForwarded()
+			pr.Out.URL.Scheme = target.Scheme
+			pr.Out.URL.Host = target.Host
+			pr.Out.Host = target.Host
+			pr.Out.URL.Path = basePath + "/prometheus-v2" + pr.Out.URL.Path
 			// Clear RawPath: if the incoming path had escaped characters, Go's
 			// transport would otherwise use the stale RawPath and ignore the
 			// prefix we just added.
-			r.URL.RawPath = ""
+			pr.Out.URL.RawPath = ""
 			// The passthrough selects the account from X-NB-ACCOUNT-ID; OpenCost
 			// only knows how to set X-Scope-OrgID. Carry the original across
 			// rather than dropping it, so the relay's own logs stay readable.
-			if org := r.Header.Get("X-Scope-OrgID"); org != "" {
-				r.Header.Set("X-NB-ACCOUNT-ID", org)
+			if org := pr.Out.Header.Get("X-Scope-OrgID"); org != "" {
+				pr.Out.Header.Set("X-NB-ACCOUNT-ID", org)
 			}
 			if relayToken != "" {
-				r.Header.Set("X-SECRET-KEY", relayToken)
+				pr.Out.Header.Set("X-SECRET-KEY", relayToken)
 			}
 		},
 	}, nil
