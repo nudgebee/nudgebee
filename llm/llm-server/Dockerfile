@@ -14,7 +14,7 @@
 ARG RUNTIME_BASE=llm-base
 
 # --- Base: playwright-go CLI ---
-FROM ghcr.io/nudgebee/golang:1.26.10 AS go-builder
+FROM ghcr.io/nudgebee/golang:1.27.3 AS go-builder
 ENV CGO_ENABLED=0
 WORKDIR /app
 COPY go.mod go.sum ./
@@ -30,7 +30,7 @@ RUN PWGO_VER=$(go list -m -f '{{.Version}}' github.com/mxschmitt/playwright-go) 
 # nor glab has a UBI package, so both are built from source on the pinned builder.
 # gh v2.101+ and glab v1.122+ (the first releases on patched x/net, x/crypto,
 # x/image, grpc and klauspost/compress) need Go 1.27, so this stage builds on
-# golang 1.27.3 while llm-server itself stays on 1.26.
+# golang 1.27.3, same as the rest of llm-server now.
 # llm-server shells out to them (tools/tool_github.go, tools/tool_gitlab.go). Keep the
 # versions in lockstep with llm/code-analysis/Dockerfile: that image is the workspace
 # pod, and a version split would make the same agent prompt behave differently
@@ -84,7 +84,7 @@ RUN chmod g=u /opt/nb-home /opt/ms-playwright \
 USER 1001
 
 # --- Build Stage ---
-FROM ghcr.io/nudgebee/golang:1.26.10 AS build-stage
+FROM ghcr.io/nudgebee/golang:1.27.3 AS build-stage
 
 ARG TARGETPLATFORM
 ARG TARGETOS

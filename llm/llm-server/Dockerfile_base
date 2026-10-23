@@ -4,7 +4,7 @@
 # Build this image first: docker build -t playwright-base-image -f Dockerfile_base .
 
 # --- Stage 1: Build playwright-go CLI ---
-FROM ghcr.io/nudgebee/golang:1.26.10 AS go-builder
+FROM ghcr.io/nudgebee/golang:1.27.3 AS go-builder
 
 ARG TARGETPLATFORM
 ARG TARGETOS
@@ -34,8 +34,8 @@ RUN PWGO_VER=$(go list -m -f '{{.Version}}' github.com/mxschmitt/playwright-go) 
 # from source and copy it in — llm-server shells out to `gh`
 # (tools/tool_github.go). gh v2.101+ and glab v1.122+ (the first releases on
 # patched x/net, x/crypto, x/image, grpc and klauspost/compress) require Go
-# 1.27, so this stage builds on golang:1.27.3 while the service itself stays on
-# 1.26. Same technique as the redis wait-for-port / postgres gosu mirrors.
+# 1.27, so this stage builds on golang:1.27.3, same as the rest of llm-server
+# now. Same technique as the redis wait-for-port / postgres gosu mirrors.
 # CGO_ENABLED=0 -> a static binary that runs on the ubuntu runtime.
 FROM ghcr.io/nudgebee/golang:1.27.3 AS gh-builder
 ARG TARGETOS

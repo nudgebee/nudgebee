@@ -4165,16 +4165,16 @@ func (e *plannerExecutor) followupForTargetIntegration(tool toolcore.NBTool, act
 		return nil, nil, err
 	}
 	return []NBAgentPlannerToolActionStep{{
-			Action:      action,
-			Observation: followupRequest.Question,
-			Status:      ToolStatusWaiting,
-			Followup:    &followupRequest,
-		}}, &NBAgentPlannerFinishAction{
-			Data:              followupRequest.Question,
-			Status:            ConversationStatusWaiting,
-			Followup:          followupRequest,
-			AdditionalDetails: map[string]any{"followupId": followupId},
-		}, nil
+		Action:      action,
+		Observation: followupRequest.Question,
+		Status:      ToolStatusWaiting,
+		Followup:    &followupRequest,
+	}}, &NBAgentPlannerFinishAction{
+		Data:              followupRequest.Question,
+		Status:            ConversationStatusWaiting,
+		Followup:          followupRequest,
+		AdditionalDetails: map[string]any{"followupId": followupId},
+	}, nil
 }
 
 // isToolConfigResolved checks whether any tool config or project selection was just
