@@ -9,6 +9,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLLMDefaultModelCheck(t *testing.T) {
+	cases := []struct {
+		name               string
+		model              string
+		settingDefault     bool
+		isCurrentlyDefault bool
+		wantErr            string // substring; "" = no error
+	}{
+		{"has model, making default", "gpt-4o", true, false, ""},
+		{"has model, not default", "gpt-4o", false, false, ""},
+		{"no model, making default", "", true, false, "cannot be made the default"},
+		{"blank model, making default", "   ", true, false, "cannot be made the default"},
+		{"no model, already a default", "", false, true, "is set as the default"},
+		{"no model, not a default", "", false, false, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := llmDefaultModelCheck(c.model, c.settingDefault, c.isCurrentlyDefault)
+			if c.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, c.wantErr)
+			}
+		})
+	}
+}
+
 // The same cases llm-server and rag-server run, so the three copies of the rule
 // cannot drift.
 func TestLLMDefaultSharedCases(t *testing.T) {

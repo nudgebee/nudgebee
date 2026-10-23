@@ -900,6 +900,12 @@ func CreateIntegrationConfig(
 	}
 
 	if intgerationType == llmIntegrationType {
+		// A model-less LLM config must never be (or become) the default — the
+		// resolver would pick it and run with no model. Covers both the explicit
+		// ticks and the legacy default_llm_provider value (folded into `llm`).
+		if err := ensureLLMDefaultHasModel(tx, configId, llm, isUpdate); err != nil {
+			return IntegrationDto{}, err
+		}
 		if llmExplicit {
 			if err := applyLLMSaveDefaults(ctx, tx, configId, accountIds, llm); err != nil {
 				return IntegrationDto{}, err

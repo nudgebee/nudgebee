@@ -60,13 +60,20 @@ func TestLLMValidateConfig(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "missing provider and model",
+			name:    "missing provider",
 			cfg:     map[string]string{},
 			wantErr: true,
 			wantSubstrs: []string{
 				"llm_provider is required",
-				"llm_model_name is required",
 			},
+		},
+		{
+			name: "credential without a model is allowed",
+			cfg: map[string]string{
+				"llm_provider":         "anthropic",
+				"llm_provider_api_key": "sk-ant-xxx",
+			},
+			wantErr: false,
 		},
 		{
 			name: "invalid provider enum",

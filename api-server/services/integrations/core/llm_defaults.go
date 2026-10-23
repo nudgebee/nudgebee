@@ -476,6 +476,70 @@ func applyLLMSaveDefaults(ctx *security.RequestContext, tx *sqlx.Tx, integration
 	return nil
 }
 
+// ensureLLMDefaultHasModel blocks a model-less LLM config from becoming — or
+// staying — the tenant or an account default. llm_model_name is optional since
+// v2's "add credentials, then add model" flow, so a credential can exist without
+// a model; but if such a config were the default, the resolver would pick it,
+// read an empty model, and fall through to ENV (or fail) for every unpinned
+// request on the tenant. The save loop has already persisted the config values,
+// so the stored llm_model_name is the effective model (omit-to-keep updates
+// included). Call inside the save transaction, before applyLLMSaveDefaults.
+// `opts` folds both the explicit ticks and the legacy default_llm_provider value.
+func ensureLLMDefaultHasModel(tx *sqlx.Tx, integrationId string, opts LLMSaveOptions, isUpdate bool) error {
+	settingDefault := (opts.TenantDefault != nil && *opts.TenantDefault) || (opts.AccountDefault != nil && *opts.AccountDefault)
+	// A brand-new config that isn't being made a default cannot be a default yet,
+	// so there is nothing to guard — and the common save path runs no extra query.
+	if !settingDefault && !isUpdate {
+		return nil
+	}
+	// On an update that doesn't set a default, the only risk is dropping the model
+	// of a config that is ALREADY a default — check that cheaply before reading on.
+	if !settingDefault {
+		var isDefault bool
+		if err := tx.Get(&isDefault, `SELECT
+			EXISTS(SELECT 1 FROM integration_config_values
+			       WHERE integration_id = $1 AND name = 'default_llm_provider' AND value = 'true')
+			OR EXISTS(SELECT 1 FROM integrations_cloud_accounts
+			          WHERE integration_id = $1 AND default_llm_provider = true)`, integrationId); err != nil {
+			return fmt.Errorf("integrations: failed to read the LLM config's default state: %w", err)
+		}
+		if !isDefault {
+			return nil
+		}
+	}
+	// Effective model (the save loop has already persisted the values, so this is
+	// the post-save value — omit-to-keep updates included).
+	var model string
+	if err := tx.Get(&model, `SELECT COALESCE(MAX(value), '')
+		FROM integration_config_values
+		WHERE integration_id = $1 AND name = 'llm_model_name'`, integrationId); err != nil {
+		return fmt.Errorf("integrations: failed to read the LLM config's model: %w", err)
+	}
+	// When we reach here without settingDefault, it is because the config is
+	// already a default; pass that as isCurrentlyDefault.
+	return llmDefaultModelCheck(model, settingDefault, !settingDefault)
+}
+
+// llmDefaultModelCheck is the pure decision behind ensureLLMDefaultHasModel: a
+// config with no model may not be (settingDefault) or stay (isCurrentlyDefault)
+// a default. Split out so the rule is unit-tested without a database.
+func llmDefaultModelCheck(model string, settingDefault, isCurrentlyDefault bool) error {
+	if strings.TrimSpace(model) != "" {
+		return nil
+	}
+	if settingDefault {
+		return fmt.Errorf("this LLM configuration has no model, so it cannot be made the default — add a model first")
+	}
+	if isCurrentlyDefault {
+		// Reached both when an existing default's model is being dropped and when a
+		// model-less config is being set as the default via the legacy per-account
+		// JSON toggle (which resolveLLMSaveOptions does not fold into settingDefault),
+		// so the wording must not assume a direction.
+		return fmt.Errorf("this LLM configuration has no model but is set as the default — add a model, or choose a different default")
+	}
+	return nil
+}
+
 func markLLMDefaultsMigrated(tx *sqlx.Tx, integrationId string) error {
 	_, err := tx.Exec(`
 		INSERT INTO integration_config_values (integration_id, name, value, is_encrypted)
