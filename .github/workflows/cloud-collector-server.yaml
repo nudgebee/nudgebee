@@ -23,7 +23,7 @@ jobs:
 
     strategy:
       matrix:
-        go-version: ["1.26.x"]
+        go-version: ["1.27.3"]
 
     steps:
       - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
@@ -53,6 +53,6 @@ jobs:
       - name: GolangCI Lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.11.3
+          version: v2.15.0
           working-directory: collector-server/cloud-collector
           args: --timeout 20m
