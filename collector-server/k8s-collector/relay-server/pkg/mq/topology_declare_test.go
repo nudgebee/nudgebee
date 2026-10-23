@@ -117,8 +117,8 @@ func TestConcurrentCallersWaitForTheDeclareToFinish(t *testing.T) {
 	}()
 
 	select {
-	case <-result:
-		t.Fatal("second caller returned while the declare was still in flight")
+	case err := <-result:
+		t.Fatalf("second caller returned (err=%v) while the declare was still in flight", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 
