@@ -155,7 +155,7 @@ func TestDetectSkillRequirements_PythonImports(t *testing.T) {
 		{Kind: "runtime", Name: "shell", Provided: true},
 		{Kind: "python", Name: "pyyaml", Provided: true},
 		{Kind: "python", Name: "python-dateutil"},
-		{Kind: "python", Name: "requests"},
+		{Kind: "python", Name: "requests", Provided: true},
 		{Kind: "python", Name: "jinja2"},
 	}, reqs)
 }

@@ -128,6 +128,7 @@ func (awsWorkspaceCommandHandler) Prepare(ctx *security.RequestContext, _ core.N
 	if err != nil {
 		return workspaceCommandPlan{}, err
 	}
+	stripped = tools.AwsLogsEpochTimes(stripped)
 	if req.TargetName != "" {
 		if profile != "" && !strings.EqualFold(profile, req.TargetName) {
 			return workspaceCommandPlan{}, fmt.Errorf("aws command names more than one account")
