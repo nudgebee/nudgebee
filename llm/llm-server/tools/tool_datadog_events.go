@@ -29,7 +29,7 @@ func (m DatadogEventsExecuteTool) Name() string { return ToolDatadogEventsExecut
 func (m DatadogEventsExecuteTool) GetType() core.NBToolType { return core.NBToolTypeTool }
 
 func (m DatadogEventsExecuteTool) Description() string {
-	return `Executes a Datadog event query and retrieves the event data. Input is a tag query (e.g. "tags:env:prod,source:kubernetes"); returns the last hour of events.`
+	return `Executes a Datadog event query and retrieves the event data. Input is a tag query (e.g. "tags:env:prod,source:kubernetes"); returns events in the requested time window (default: last 2 hours); the window used is echoed as ` + "`queried_window`" + `.`
 }
 
 func (m DatadogEventsExecuteTool) InputSchema() core.ToolSchema {
@@ -54,22 +54,25 @@ func (m DatadogEventsExecuteTool) Call(nbRequestContext core.NbToolContext, inpu
 	nbRequestContext.Ctx.GetLogger().Info("datadog: executing events tool call", "query", input.Command)
 	finalQuery := m.cleanupQuery(input.Command)
 
-	endTime := time.Now()
+	endTime := time.Now().UTC()
 	startTime := endTime.Add(-2 * time.Hour)
+	defaulted := true
 	t1, t2, err := ExtractStartEndtimeFromLabels(nbRequestContext, input.Arguments)
 	if err == nil {
 		startTime = t1
 		endTime = t2
+		defaulted = false
 	}
 
-	response, err := m.executeDatadogEvents(nbRequestContext, finalQuery, map[string]any{
-		"end_time":   endTime.Unix(),
-		"start_time": startTime.Unix(),
-	})
+	response, err := m.executeDatadogEvents(nbRequestContext, finalQuery, startTime, endTime)
 	if err != nil {
 		nbRequestContext.Ctx.GetLogger().Error("datadog: unable to execute events api call", "error", err.Error())
 		return core.NBToolResponse{Data: err.Error(), Status: core.NBToolResponseStatusError}, err
 	}
+	if response == nil {
+		response = map[string]any{}
+	}
+	response["queried_window"] = datadogQueriedWindow(startTime, endTime, defaulted, "2h")
 
 	data, err := common.MarshalJson(response)
 	if err != nil {
@@ -84,24 +87,14 @@ func (m DatadogEventsExecuteTool) ConfigSchema(ctx *security.RequestContext) cor
 	return getDatadogConfigSchema()
 }
 
-func (m DatadogEventsExecuteTool) executeDatadogEvents(ctx core.NbToolContext, query string, configs map[string]any) (map[string]any, error) {
+func (m DatadogEventsExecuteTool) executeDatadogEvents(ctx core.NbToolContext, query string, start, end time.Time) (map[string]any, error) {
 	apiKey, appKey, site, err := getDataDogConfigs(ctx)
 
 	if err != nil {
 		return nil, err
 	}
 
-	// Default time range: last hour
-	now := time.Now().UTC()
-	from := now.Add(-1 * time.Hour)
-
-	// The query parameter for the v1 events API is a space-separated string of tags.
-	// e.g. `tags:env:prod,source:nagios`
-	q := url.QueryEscape(query)
-
-	// Datadog Events API v1 endpoint
-	requestURL := fmt.Sprintf("https://%s/api/v1/events?start=%d&end=%d&query=%s",
-		site, from.Unix(), now.Unix(), q)
+	requestURL := datadogEventsURL(site, query, start, end)
 
 	req, err := http.NewRequest("GET", requestURL, nil)
 	if err != nil {
@@ -109,4 +102,11 @@ func (m DatadogEventsExecuteTool) executeDatadogEvents(ctx core.NbToolContext, q
 	}
 
 	return doDatadogRequest(req, apiKey, appKey)
+}
+
+// datadogEventsURL builds the v1 events request for the given window. The query
+// is a tag string, e.g. `tags:env:prod,source:nagios`.
+func datadogEventsURL(site, query string, start, end time.Time) string {
+	return fmt.Sprintf("https://%s/api/v1/events?start=%d&end=%d&query=%s",
+		site, start.Unix(), end.Unix(), url.QueryEscape(query))
 }

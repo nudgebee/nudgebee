@@ -257,3 +257,17 @@ func doDatadogRequest(req *http.Request, apiKey, appKey string) (map[string]any,
 	}
 	return result, nil
 }
+
+// datadogQueriedWindow echoes the time window a Datadog read actually used, so
+// the model knows which period its answer covers. defaultSpan names the window
+// applied when the request carried no time range.
+func datadogQueriedWindow(start, end time.Time, defaulted bool, defaultSpan string) map[string]any {
+	window := map[string]any{
+		"start": start.UTC().Format(time.RFC3339),
+		"end":   end.UTC().Format(time.RFC3339),
+	}
+	if defaulted {
+		window["note"] = fmt.Sprintf("no time range was given, so the default (last %s) was used", defaultSpan)
+	}
+	return window
+}
