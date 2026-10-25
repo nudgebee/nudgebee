@@ -85,7 +85,7 @@ func (m GithubCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 
 	command := strings.TrimSpace(input.Command)
 
-	if scmProxyEnabled() {
+	if scmProxied(&nbRequestContext.ToolConfig, ToolExecuteGithubCliCommand) {
 		env := scmProxyEnv(nbRequestContext, &nbRequestContext.ToolConfig, nil)
 		return m.execute(nbRequestContext, expandEscapedNewlines(command), env)
 	}

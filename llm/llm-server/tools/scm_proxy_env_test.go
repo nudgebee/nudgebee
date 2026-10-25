@@ -80,3 +80,23 @@ func TestShellBindsEveryCommandToTheScmProxy(t *testing.T) {
 	assert.NotContains(t, capture.env, workspace.ENV_NB_SCM_GITHUB_CONFIG, "with the proxy off nothing changes: commands without gh get nothing")
 	assert.NotContains(t, capture.env, "GITHUB_TOKEN")
 }
+
+func TestScmProxiedOnlyForGithubComAndGitlabCom(t *testing.T) {
+	prev := config.Config.LlmServerWorkspaceScmEnabled
+	t.Cleanup(func() { config.Config.LlmServerWorkspaceScmEnabled = prev })
+	cfg := func(url string) *core.ToolConfig {
+		return &core.ToolConfig{Name: "acme", Values: []core.ToolConfigValue{{Name: "url", Value: url}, {Name: "password", Value: "tok"}}}
+	}
+
+	config.Config.LlmServerWorkspaceScmEnabled = true
+	for url, want := range map[string]bool{"": true, "https://api.github.com": true, "api.github.com": true, "https://github.com/": true, "https://ghe.example.com/api/v3": false} {
+		assert.Equal(t, want, scmProxied(cfg(url), ToolExecuteGithubCliCommand), "github "+url)
+	}
+	for url, want := range map[string]bool{"": true, "https://gitlab.com": true, "gitlab.com": true, "https://gitlab.example.com": false} {
+		assert.Equal(t, want, scmProxied(cfg(url), ToolExecuteGitlabCliCommand), "gitlab "+url)
+	}
+	assert.False(t, scmProxied(nil, ToolExecuteGithubCliCommand))
+
+	config.Config.LlmServerWorkspaceScmEnabled = false
+	assert.False(t, scmProxied(cfg(""), ToolExecuteGithubCliCommand), "flag off: nothing goes through the proxy")
+}

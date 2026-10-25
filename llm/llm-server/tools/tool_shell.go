@@ -310,14 +310,19 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 			}
 		}
 	}
+	// With the proxy on, every command is bound to the account's github.com /
+	// gitlab.com integrations, so gh and glab work from scripts too; only the
+	// command's execution token enters the pod (#41077). A self-hosted
+	// integration, or the flag off, keeps the old path below.
+	githubBound, gitlabBound := false, false
 	if scmProxyEnabled() {
-		// Every command is bound to the account's GitHub/GitLab integrations,
-		// so gh and glab work from scripts too; only the command's execution
-		// token enters the pod (#41077).
-		for k, v := range scmProxyEnvForCommand(nbRequestContext, m.AccountId) {
+		var scmEnv map[string]string
+		scmEnv, githubBound, gitlabBound = scmProxyEnvForCommand(nbRequestContext, m.AccountId)
+		for k, v := range scmEnv {
 			env[k] = v
 		}
-	} else {
+	}
+	if !githubBound {
 		// Inject GITHUB_TOKEN when the command invokes `gh`. Same shape as the
 		// cloud cross-account path: hint via QueryConfig.ToolConfigs first, then
 		// fall back to the sole active github integration in the tenant.
@@ -329,6 +334,8 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 			}
 		}
 
+	}
+	if !gitlabBound {
 		// Same shape for `glab`: GITLAB_TOKEN, plus GITLAB_HOST when the tenant
 		// runs a self-hosted GitLab.
 		if glAuth, err := m.buildGitlabAuthEnv(nbRequestContext, command); err != nil {

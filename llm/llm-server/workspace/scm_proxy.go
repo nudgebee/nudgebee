@@ -22,13 +22,18 @@ const (
 	ENV_NB_SCM_GITLAB_CONFIG = "NB_SCM_GITLAB_CONFIG"
 	ENV_NB_SCM_WRITE         = "NB_SCM_WRITE"
 
+	// Read by the workspace image's gh/glab/git wrappers: the proxy URL with
+	// the command's token, the CA that signs the proxy's certificates, and
+	// the hosts git sends through the proxy.
+	ENV_NB_SCM_PROXY_URL = "NB_SCM_PROXY_URL"
+	ENV_NB_SCM_CA        = "NB_SCM_CA"
+	ENV_NB_SCM_GIT_HOSTS = "NB_SCM_GIT_HOSTS"
+
 	ScmProviderGithub = "github"
 	ScmProviderGitlab = "gitlab"
 
-	// workspaceProxyCADir is where workspace pods mount the proxy's CA certificate.
-	// gh and glab are Go programs: they read every file in SSL_CERT_DIR, while
-	// OpenSSL tools (curl) read only hashed names there, so adding this
-	// directory changes nothing for them.
+	// workspaceProxyCADir is where workspace pods mount the proxy's CA
+	// certificate.
 	workspaceProxyCADir = "/etc/nudgebee/workspace-proxy"
 	workspaceProxyCAKey = "ca.crt"
 )
@@ -109,32 +114,44 @@ func takeScmClaims(env map[string]string) (*ScmClaims, error) {
 	return &ScmClaims{Github: github, Gitlab: gitlab, Write: write}, nil
 }
 
-// addScmEnv points gh and/or glab at the proxy, authenticated with the
-// command's execution token. The integration's own token is never set; a stray
-// GH_TOKEN/GITHUB_TOKEN/GITLAB_TOKEN from the caller is removed so nothing else
-// gets a credential.
+// addScmEnv sends gh, glab and git through the workspace proxy, which adds
+// the integration's credential (#41852). The workspace image's wrappers for
+// those three tools read NB_SCM_PROXY_URL and route only their own traffic
+// through it, trusting NB_SCM_CA for it; everything else in the command goes
+// out directly. The wrapper, not this env, gives gh/glab the command's token as
+// GH_TOKEN/GITLAB_TOKEN (so they run signed in; the proxy replaces it): a pod
+// whose image has no wrapper yet then runs gh anonymously instead of sending
+// the token to GitHub. A bound provider's own
+// token is never set, and a stray one from the caller is removed; a provider
+// that is not bound (a self-hosted server) keeps what the caller set.
 func addScmEnv(env map[string]string, claims *ScmClaims, token string) {
-	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "GITLAB_HOST"} {
-		delete(env, k)
+	if claims == nil {
+		return
 	}
-	host := WorkspaceProxyTLSHost()
-	certDirs := "/etc/ssl/certs"
-	if existing := env["SSL_CERT_DIR"]; existing != "" {
-		certDirs = existing
-	}
-	env["SSL_CERT_DIR"] = certDirs + ":" + workspaceProxyCADir
 	if claims.Github != nil {
-		env["GH_HOST"] = host
-		env["GH_ENTERPRISE_TOKEN"] = token
-		env["GH_NO_UPDATE_NOTIFIER"] = "1"
-		env["GH_PROMPT_DISABLED"] = "1"
+		for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST"} {
+			delete(env, k)
+		}
 	}
 	if claims.Gitlab != nil {
-		env["GITLAB_HOST"] = host
-		env["GITLAB_TOKEN"] = token
+		for _, k := range []string{"GITLAB_TOKEN", "GITLAB_HOST"} {
+			delete(env, k)
+		}
+	}
+	env[ENV_NB_SCM_PROXY_URL] = "https://nb:" + token + "@" + WorkspaceProxyTLSHost()
+	env[ENV_NB_SCM_CA] = workspaceProxyCADir + "/" + workspaceProxyCAKey
+	var gitHosts []string
+	if claims.Github != nil {
+		env["GH_NO_UPDATE_NOTIFIER"] = "1"
+		env["GH_PROMPT_DISABLED"] = "1"
+		gitHosts = append(gitHosts, "github.com")
+	}
+	if claims.Gitlab != nil {
 		env["GLAB_SEND_TELEMETRY"] = "false"
 		env["GLAB_CHECK_UPDATE"] = "false"
+		gitHosts = append(gitHosts, "gitlab.com")
 	}
+	env[ENV_NB_SCM_GIT_HOSTS] = strings.Join(gitHosts, " ")
 }
 
 // scrubToken masks the command's execution token in its output: the token is

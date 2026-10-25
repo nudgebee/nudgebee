@@ -40,7 +40,7 @@ const workspaceSpecAnnotationKey = "nudgebee.com/workspace-spec-version"
 // workspaceSpecVersion is bumped whenever an existing healthy workspace pod
 // must be recreated to pick up a pod-spec-only change. CreateWorkspace checks
 // it during recovery, while the leader sweep upgrades a bounded batch at a time.
-const workspaceSpecVersion = "workspace-proxy-ca-v5"
+const workspaceSpecVersion = "workspace-scm-forward-proxy-v1"
 
 const workspaceSpecUpgradeBatchSize = 5
 

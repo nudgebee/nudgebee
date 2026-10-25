@@ -85,7 +85,7 @@ func (m GitlabCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 	// integration. Shared with the shell tool's injection path so both agree on
 	// how a config becomes glab credentials.
 	auth := &CloudAuthResult{Env: scmProxyEnv(nbRequestContext, nil, &nbRequestContext.ToolConfig)}
-	if !scmProxyEnabled() {
+	if !scmProxied(&nbRequestContext.ToolConfig, ToolExecuteGitlabCliCommand) {
 		var err error
 		auth, err = BuildGitlabAuth(nbRequestContext.ToolConfig)
 		if err != nil {

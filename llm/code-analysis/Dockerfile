@@ -257,7 +257,9 @@ ENV PATH=/usr/local/go/bin:$PATH
 RUN echo 'CGO_ENABLED=0' >> /usr/local/go/go.env \
     && test "$(go env CGO_ENABLED)" = "0"
 COPY --from=builder /usr/local/bin/golangci-lint /usr/local/bin/golangci-lint
-COPY --from=glab-builder /usr/local/bin/glab /usr/local/bin/glab
+# The real glab sits outside PATH: /usr/local/bin/glab is the SCM wrapper below.
+# (OSS-side: glab and gh come from glab-builder, not builder; kept that source.)
+COPY --from=glab-builder /usr/local/bin/glab /usr/local/libexec/glab
 COPY --from=glab-builder /usr/local/bin/gh /usr/bin/gh
 COPY --from=glab-builder /usr/local/bin/nbctl /usr/local/bin/nbctl
 
@@ -273,6 +275,17 @@ RUN mkdir -p /tmp/code-analysis && \
 COPY --from=builder /app/code-analysis-agent .
 COPY --from=builder /app/shim /usr/local/bin/shim
 RUN chown appuser:appuser ./code-analysis-agent /usr/local/bin/shim
+
+# gh, glab and git reach GitHub/GitLab through llm-server, which adds the
+# integration's credential, when llm-server sets NB_SCM_PROXY_URL for a
+# command; otherwise the wrapper runs the real tool unchanged (#41852).
+# /usr/local/bin comes before /usr/bin on every PATH here, including the one
+# /execute pins.
+COPY --from=builder /app/scm-wrapper.sh /usr/local/libexec/scm-wrapper
+RUN chmod 755 /usr/local/libexec/scm-wrapper && \
+    ln -sf /usr/local/libexec/scm-wrapper /usr/local/bin/gh && \
+    ln -sf /usr/local/libexec/scm-wrapper /usr/local/bin/git && \
+    ln -sf /usr/local/libexec/scm-wrapper /usr/local/bin/glab
 
 # Create symlinks for commands executed through an authenticated server-side
 # boundary. Long-lived cloud credentials never enter the shared workspace
