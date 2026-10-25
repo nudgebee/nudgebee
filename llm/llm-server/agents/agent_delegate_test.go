@@ -125,6 +125,18 @@ func TestParseDelegateInput_MaxIterationsCapped(t *testing.T) {
 	_, _, maxIter, err := parseDelegateInput(input)
 	assert.NoError(t, err)
 	assert.Equal(t, maxDelegateMaxIterations, maxIter)
+
+	// The request before the cap is kept, so the result can say it was capped.
+	_, _, maxIter, requested, err := parseDelegateInputRequested(input)
+	assert.NoError(t, err)
+	assert.Equal(t, maxDelegateMaxIterations, maxIter)
+	assert.Equal(t, 100, requested)
+	assert.Equal(t, "[max_iterations 100 was capped at 15]\n", delegateClampNote(requested, maxIter))
+}
+
+func TestDelegateClampNote_NoneWithinCap(t *testing.T) {
+	assert.Empty(t, delegateClampNote(maxDelegateMaxIterations, maxDelegateMaxIterations))
+	assert.Empty(t, delegateClampNote(5, maxDelegateMaxIterations))
 }
 
 // TestParseDelegateInput_NotebookMisuseRejected pins the notebook-misuse

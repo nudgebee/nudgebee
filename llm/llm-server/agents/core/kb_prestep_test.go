@@ -634,6 +634,23 @@ func TestFormatRetrievedKBBlockSequentialBudget(t *testing.T) {
 	assert.Contains(t, got, "Reference: use as supporting information")
 }
 
+// Docs left out once the budget is spent are counted, not dropped silently.
+func TestFormatRetrievedKBBlockCountsDroppedDocs(t *testing.T) {
+	prev := config.Config.LlmServerMaxSkillContentLength
+	defer func() { config.Config.LlmServerMaxSkillContentLength = prev }()
+	config.Config.LlmServerMaxSkillContentLength = 1000
+
+	long := strings.Repeat("step ", 400) // 2000 chars
+	docs := knowledge.RAGSearchResults{{Document: long}, {Document: long}, {Document: long}, {Document: "  "}, {Document: long}}
+	got := formatRetrievedKBBlock(docs)
+	// Two docs use the 1000-char budget (500 each, the floor); the other two
+	// non-empty docs are left out.
+	assert.Contains(t, got, "[2 more retrieved document(s) not shown: the knowledge budget is spent]")
+
+	// Nothing left out: no note.
+	assert.NotContains(t, formatRetrievedKBBlock(knowledge.RAGSearchResults{{Document: "short"}}), "not shown")
+}
+
 func TestKBPrestepTimeoutConfigurable(t *testing.T) {
 	prev := config.Config.LlmServerKBPrestepTimeoutSeconds
 	defer func() { config.Config.LlmServerKBPrestepTimeoutSeconds = prev }()

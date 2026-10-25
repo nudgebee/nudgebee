@@ -121,7 +121,7 @@ func (t *delegateAgentTool) PrepareDelegatedTargetInput(target *toolcore.Executi
 
 func (t *delegateAgentTool) Call(ctx toolcore.NbToolContext, input toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
 	// Parse the input — either from Arguments (structured) or from Command (raw JSON string)
-	prompt, toolNames, maxIter, err := parseDelegateInput(input)
+	prompt, toolNames, maxIter, requestedIter, err := parseDelegateInputRequested(input)
 	if err != nil {
 		return toolcore.NBToolResponse{
 			Status: toolcore.NBToolResponseStatusError,
@@ -265,6 +265,12 @@ func (t *delegateAgentTool) Call(ctx toolcore.NbToolContext, input toolcore.NBTo
 	if len(toolsUsed) > 0 {
 		additionalDetails["tools_used"] = toolsUsed
 	}
+	// The parent asked for more steps than the cap allows: say so in the result,
+	// or it reads a short run as the budget it chose (#40199).
+	clampNote := delegateClampNote(requestedIter, maxIter)
+	if clampNote != "" {
+		additionalDetails["iteration_budget_requested"] = requestedIter
+	}
 
 	// Build the bounded evidence manifest from the delegated sub-agent's
 	// chronological steps. This wrapper bypasses factory_agent's generic path,
@@ -279,7 +285,7 @@ func (t *delegateAgentTool) Call(ctx toolcore.NbToolContext, input toolcore.NBTo
 		ctx.Ctx.GetLogger().Error("delegate_agent: sub-agent execution failed", "error", err)
 		return toolcore.NBToolResponse{
 			Status:            toolcore.NBToolResponseStatusError,
-			Data:              fmt.Sprintf("Sub-agent execution failed: %s", err.Error()),
+			Data:              clampNote + fmt.Sprintf("Sub-agent execution failed: %s", err.Error()),
 			IsTerminal:        parentTerminal,
 			AdditionalDetails: additionalDetails,
 			SubAgentEvidence:  subAgentEvidence,
@@ -320,7 +326,7 @@ func (t *delegateAgentTool) Call(ctx toolcore.NbToolContext, input toolcore.NBTo
 			responseData = core.StripUnresolvedStepLinks(resp.Response[0])
 		}
 		return toolcore.NBToolResponse{
-			Data:              responseData,
+			Data:              clampNote + responseData,
 			Status:            toolcore.NBToolResponseStatusError,
 			Type:              toolcore.NBToolResponseTypeText,
 			IsTerminal:        parentTerminal,
@@ -333,7 +339,7 @@ func (t *delegateAgentTool) Call(ctx toolcore.NbToolContext, input toolcore.NBTo
 		// An E-number in the sub-agent's answer names one of its own steps;
 		// the parent would cite it as one of its own.
 		return toolcore.NBToolResponse{
-			Data:              core.StripUnresolvedStepLinks(resp.Response[0]),
+			Data:              clampNote + core.StripUnresolvedStepLinks(resp.Response[0]),
 			Status:            toolcore.NBToolResponseStatusSuccess,
 			Type:              toolcore.NBToolResponseTypeText,
 			IsTerminal:        parentTerminal,
@@ -346,7 +352,7 @@ func (t *delegateAgentTool) Call(ctx toolcore.NbToolContext, input toolcore.NBTo
 	for i := len(resp.AgentStepResponse) - 1; i >= 0; i-- {
 		if resp.AgentStepResponse[i].Response.Content != "" {
 			return toolcore.NBToolResponse{
-				Data:              resp.AgentStepResponse[i].Response.Content,
+				Data:              clampNote + resp.AgentStepResponse[i].Response.Content,
 				Status:            toolcore.NBToolResponseStatusSuccess,
 				Type:              toolcore.NBToolResponseTypeText,
 				IsTerminal:        parentTerminal,
@@ -357,7 +363,7 @@ func (t *delegateAgentTool) Call(ctx toolcore.NbToolContext, input toolcore.NBTo
 	}
 
 	return toolcore.NBToolResponse{
-		Data:              "Sub-agent completed but produced no output.",
+		Data:              clampNote + "Sub-agent completed but produced no output.",
 		Status:            toolcore.NBToolResponseStatusError,
 		Type:              toolcore.NBToolResponseTypeText,
 		IsTerminal:        parentTerminal,
@@ -365,9 +371,25 @@ func (t *delegateAgentTool) Call(ctx toolcore.NbToolContext, input toolcore.NBTo
 	}, nil
 }
 
+// delegateClampNote is the line that starts a delegated result when the
+// requested max_iterations was above the cap, or "" when it was not.
+func delegateClampNote(requested, capped int) string {
+	if requested <= capped {
+		return ""
+	}
+	return fmt.Sprintf("[max_iterations %d was capped at %d]\n", requested, capped)
+}
+
 // parseDelegateInput extracts prompt, tool names, and max_iterations from the tool input.
 // It handles both structured Arguments and raw JSON Command strings.
 func parseDelegateInput(input toolcore.NBToolCallRequest) (prompt string, toolNames []string, maxIter int, err error) {
+	prompt, toolNames, maxIter, _, err = parseDelegateInputRequested(input)
+	return prompt, toolNames, maxIter, err
+}
+
+// parseDelegateInputRequested is parseDelegateInput that also returns the
+// max_iterations the caller asked for, before the cap.
+func parseDelegateInputRequested(input toolcore.NBToolCallRequest) (prompt string, toolNames []string, maxIter, requestedIter int, err error) {
 	maxIter = defaultDelegateMaxIterations
 
 	// Try structured Arguments first (from NBMultiCommandTool-style parsing)
@@ -420,13 +442,13 @@ func parseDelegateInput(input toolcore.NBToolCallRequest) (prompt string, toolNa
 	}
 
 	if prompt == "" {
-		return "", nil, 0, fmt.Errorf("'prompt' is required and must be a non-empty string")
+		return "", nil, 0, 0, fmt.Errorf("'prompt' is required and must be a non-empty string")
 	}
 
 	// Reject notebook-update misuse at the tool boundary. See
 	// notebookMisusePromptRe for the why and the rejection rationale.
 	if notebookMisusePromptRe.MatchString(prompt) {
-		return "", nil, 0, fmt.Errorf("delegate_agent rejected: prompt starts with 'update the notebook' — the sub-agent's job is to investigate a focused sub-question, not to record findings on your behalf. Update the parent agent's notebook directly; do not delegate the notebook update")
+		return "", nil, 0, 0, fmt.Errorf("delegate_agent rejected: prompt starts with 'update the notebook' — the sub-agent's job is to investigate a focused sub-question, not to record findings on your behalf. Update the parent agent's notebook directly; do not delegate the notebook update")
 	}
 
 	// Reject degenerate single-iteration delegations when no tools are provided.
@@ -436,16 +458,17 @@ func parseDelegateInput(input toolcore.NBToolCallRequest) (prompt string, toolNa
 		if len(toolNames) > 0 {
 			maxIter = minDelegateMaxIterations
 		} else {
-			return "", nil, 0, fmt.Errorf("'max_iterations' must be at least %d for LLM-only delegations — single-iteration delegation without tools is degenerate. If you don't need iteration, use the LLM tool directly; do not delegate", minDelegateMaxIterations)
+			return "", nil, 0, 0, fmt.Errorf("'max_iterations' must be at least %d for LLM-only delegations — single-iteration delegation without tools is degenerate. If you don't need iteration, use the LLM tool directly; do not delegate", minDelegateMaxIterations)
 		}
 	}
 
 	// Cap max_iterations
+	requestedIter = maxIter
 	if maxIter > maxDelegateMaxIterations {
 		maxIter = maxDelegateMaxIterations
 	}
 
-	return prompt, toolNames, maxIter, nil
+	return prompt, toolNames, maxIter, requestedIter, nil
 }
 
 // flattenableAgent is implemented by "thin" sub-agents whose GetSystemPrompt is fully

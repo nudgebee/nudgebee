@@ -774,17 +774,19 @@ func GenerateAndTrackLLMContent(ctx *security.RequestContext, userId string, acc
 
 			if continuationErr != nil {
 				ctx.GetLogger().Warn("Error during continuation attempt, stopping.", "error", continuationErr, "chunk", chunkIdx, "agentId", agentId)
-				fullContentBuilder.WriteString("\n\n**Note**: The response was cut off and could not be fully continued.")
+				fullContentBuilder.WriteString(continuationCutOffNote)
 				break
 			}
 
 			if nextCompletion == nil || len(nextCompletion.Choices) == 0 {
 				ctx.GetLogger().Warn("Empty response during continuation attempt, stopping.", "chunk", chunkIdx, "agentId", agentId)
+				fullContentBuilder.WriteString(continuationCutOffNote)
 				break
 			}
 
 			if nextCompletion.Choices[0].Content == "" {
 				ctx.GetLogger().Warn("Empty content received during continuation attempt despite MaxTokens stop reason, stopping.", "chunk", chunkIdx, "agentId", agentId)
+				fullContentBuilder.WriteString(continuationCutOffNote)
 				break
 			}
 
@@ -820,7 +822,7 @@ func GenerateAndTrackLLMContent(ctx *security.RequestContext, userId string, acc
 
 			if i == maxContinuations-1 {
 				ctx.GetLogger().Warn("Max continuations reached, response may still be incomplete.", "agentId", agentId)
-				fullContentBuilder.WriteString("\n\n**Note**: The response is very long and may still be incomplete.")
+				fullContentBuilder.WriteString(continuationMaxReachedNote)
 			}
 		}
 		// Overwrite the content of the original completion object with the full, concatenated content.
@@ -1408,6 +1410,16 @@ func resolveThinkingBudgetForLevel(level string, tier ModelTier) int {
 	}
 	return min(levelBudget, tierBudget)
 }
+
+// Notes appended to an answer the continuation loop could not finish (#40199).
+// Both start with the same words so a reader, or a check, finds either one.
+const (
+	// continuationCutOffNote: a continuation call failed or came back empty.
+	continuationCutOffNote = "\n\n**Note**: The response was cut off and could not be fully continued."
+	// continuationMaxReachedNote: every continuation ran and the model still
+	// stopped at its output limit.
+	continuationMaxReachedNote = "\n\n**Note**: The response was cut off: it is very long and may still be incomplete."
+)
 
 // isMaxTokensStop returns true when the stop reason indicates the response was
 // truncated due to reaching the max output-token limit.
@@ -2227,6 +2239,55 @@ func buildCallMetadata(rc *retryContext, success bool) *LLMCallMetadata {
 // STRATEGY HANDLERS: Three specialized retry strategies for different error types
 // ============================================================================
 
+// summarisedMarkerPrefix starts the note on a message replaced by its summary,
+// so the model knows it is reading a shortened version (#40199).
+const summarisedMarkerPrefix = "[message summarised to fit the context window"
+
+// markSummarised prefixes a summary of original with how large the original
+// was. A message can be summarised again on a later pass: then the size kept is
+// the one the earlier note recorded (the first, largest original), and any note
+// the summariser copied into its output is dropped, so notes don't pile up.
+func markSummarised(original, summary string, originalTokens int) string {
+	if earlier, ok := summarisedTokens(original); ok {
+		originalTokens = earlier
+	}
+	if _, rest, ok := cutSummarisedMarker(summary); ok {
+		summary = rest
+	}
+	if originalTokens <= 0 {
+		return summarisedMarkerPrefix + "]\n" + summary
+	}
+	return fmt.Sprintf("%s: was ~%d tokens]\n%s", summarisedMarkerPrefix, originalTokens, summary)
+}
+
+// cutSummarisedMarker splits a leading summarised note from text, returning the
+// note's inside (after the prefix) and the text after it.
+func cutSummarisedMarker(text string) (note, rest string, ok bool) {
+	after, found := strings.CutPrefix(text, summarisedMarkerPrefix)
+	if !found {
+		return "", text, false
+	}
+	// A summariser that copies the note may change the whitespace after it.
+	end := strings.Index(after, "]")
+	if end < 0 {
+		return "", text, false
+	}
+	return after[:end], strings.TrimLeft(after[end+1:], " \t\n\r"), true
+}
+
+// summarisedTokens reads the original size from a leading summarised note.
+func summarisedTokens(text string) (int, bool) {
+	note, _, ok := cutSummarisedMarker(text)
+	if !ok {
+		return 0, false
+	}
+	var tokens int
+	if _, err := fmt.Sscanf(note, ": was ~%d tokens", &tokens); err != nil {
+		return 0, false
+	}
+	return tokens, true
+}
+
 // handleTokenLimitError handles token limit errors using intelligent chunking with context preservation
 // STRATEGY 1: Split messages into chunks, process sequentially with cumulative summaries
 func handleTokenLimitError(rc *retryContext) (*llms.ContentResponse, *LLMCallMetadata, error) {
@@ -2371,7 +2432,7 @@ func handleTokenLimitError(rc *retryContext) (*llms.ContentResponse, *LLMCallMet
 						rc.promptMessages[i] = llms.MessageContent{
 							Role: msg.Role,
 							Parts: []llms.ContentPart{
-								llms.TextContent{Text: summarizedText},
+								llms.TextContent{Text: markSummarised(textContent.Text, summarizedText, msgTokens)},
 							},
 						}
 						changedThisMsg = true
@@ -2508,7 +2569,7 @@ func handleTokenLimitError(rc *retryContext) (*llms.ContentResponse, *LLMCallMet
 			} else {
 				rc.promptMessages[largestIdx] = llms.MessageContent{
 					Role:  msg.Role,
-					Parts: []llms.ContentPart{llms.TextContent{Text: summarizedText}},
+					Parts: []llms.ContentPart{llms.TextContent{Text: markSummarised(textContent.Text, summarizedText, largestTokens)}},
 				}
 			}
 			continue
