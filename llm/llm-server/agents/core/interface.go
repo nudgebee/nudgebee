@@ -429,6 +429,9 @@ type MemoryFact struct {
 	IsUpdate   bool   `json:"is_update"`
 	Type       string `json:"type,omitempty"`
 	OldContent string `json:"old_content,omitempty"`
+	// UpdateID is the id of the Existing Knowledge team entry this fact
+	// replaces.
+	UpdateID string `json:"update_id,omitempty"`
 	// Description is the human-readable sentence the consolidator surfaces
 	// for inferred patterns ("you frequently investigate payments-api in
 	// prod"). The extractor prompt emits this for is_pattern records so the

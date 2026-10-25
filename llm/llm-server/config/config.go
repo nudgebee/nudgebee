@@ -1216,13 +1216,11 @@ type appConfig struct {
 	// Phase 8 — scheduled maintenance jobs (per-layer distill / consolidate /
 	// summarise). Each schedule is a standard 5-field cron string. The master
 	// switch must be on for any of the per-job schedules to register.
-	MemoryMaintenanceEnabled                 bool   `mapstructure:"llm_memory_maintenance_enabled"`
-	MemoryMaintenanceSessionExpireSchedule   string `mapstructure:"llm_memory_maintenance_session_expire_schedule"`
-	MemoryMaintenanceSessionDistillSchedule  string `mapstructure:"llm_memory_maintenance_session_distill_schedule"`
-	MemoryMaintenanceSessionDistillBatchSize int    `mapstructure:"llm_memory_maintenance_session_distill_batch_size"`
-	MemoryMaintenancePreferencesSchedule     string `mapstructure:"llm_memory_maintenance_preferences_schedule"`
-	MemoryMaintenancePatternsSchedule        string `mapstructure:"llm_memory_maintenance_patterns_schedule"`
-	MemoryMaintenanceEventsRotateSchedule    string `mapstructure:"llm_memory_maintenance_events_rotate_schedule"`
+	MemoryMaintenanceEnabled               bool   `mapstructure:"llm_memory_maintenance_enabled"`
+	MemoryMaintenanceSessionExpireSchedule string `mapstructure:"llm_memory_maintenance_session_expire_schedule"`
+	MemoryMaintenancePreferencesSchedule   string `mapstructure:"llm_memory_maintenance_preferences_schedule"`
+	MemoryMaintenancePatternsSchedule      string `mapstructure:"llm_memory_maintenance_patterns_schedule"`
+	MemoryMaintenanceEventsRotateSchedule  string `mapstructure:"llm_memory_maintenance_events_rotate_schedule"`
 	// MemoryMaintenancePartitionSchedule drives memory_partition_maint, which
 	// creates llm_memory_events partitions ahead of month rollover. Runs
 	// regardless of MemoryMaintenanceEnabled — see maintenance.Register.
@@ -1230,10 +1228,9 @@ type appConfig struct {
 	// MemoryEventsPartitionMonthsAhead is how many months beyond the current
 	// one memory_partition_maint provisions. Doubles as the outage budget:
 	// the job can fail for this many months before a write is rejected.
-	MemoryEventsPartitionMonthsAhead    int    `mapstructure:"llm_memory_events_partition_months_ahead"`
-	MemoryMaintenanceCollectiveSchedule string `mapstructure:"llm_memory_maintenance_collective_schedule"`
-	MemoryMaintenanceSoulSchedule       string `mapstructure:"llm_memory_maintenance_soul_schedule"`
-	MemoryMaintenanceDecisionsSchedule  string `mapstructure:"llm_memory_maintenance_decisions_schedule"`
+	MemoryEventsPartitionMonthsAhead   int    `mapstructure:"llm_memory_events_partition_months_ahead"`
+	MemoryMaintenanceSoulSchedule      string `mapstructure:"llm_memory_maintenance_soul_schedule"`
+	MemoryMaintenanceDecisionsSchedule string `mapstructure:"llm_memory_maintenance_decisions_schedule"`
 	// MemoryMaintenancePatternsExtractSchedule drives the cross-conversation
 	// pattern-extract job. Daily cadence
 	// keeps the LLM bill bounded while still catching new recurrences within
@@ -1827,8 +1824,6 @@ func init() {
 
 	viper.SetDefault("llm_memory_maintenance_enabled", true)
 	viper.SetDefault("llm_memory_maintenance_session_expire_schedule", "*/30 * * * *")
-	viper.SetDefault("llm_memory_maintenance_session_distill_schedule", "*/30 * * * *")
-	viper.SetDefault("llm_memory_maintenance_session_distill_batch_size", 50)
 	viper.SetDefault("llm_memory_maintenance_preferences_schedule", "0 3 * * *")
 	viper.SetDefault("llm_memory_maintenance_patterns_schedule", "0 4 * * *")
 	viper.SetDefault("llm_memory_maintenance_events_rotate_schedule", "0 2 * * *")
@@ -1836,7 +1831,6 @@ func init() {
 	// dropped within the same cycle.
 	viper.SetDefault("llm_memory_maintenance_partition_schedule", "0 1 * * *")
 	viper.SetDefault("llm_memory_events_partition_months_ahead", 3)
-	viper.SetDefault("llm_memory_maintenance_collective_schedule", "0 5 * * *")
 	viper.SetDefault("llm_memory_maintenance_soul_schedule", "0 6 * * 0")
 	viper.SetDefault("llm_memory_maintenance_decisions_schedule", "0 7 * * 0")
 	viper.SetDefault("llm_memory_maintenance_patterns_extract_schedule", "0 5 * * *")

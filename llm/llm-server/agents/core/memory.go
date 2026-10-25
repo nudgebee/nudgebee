@@ -13,6 +13,7 @@ import (
 	"nudgebee/llm/memory"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
+	toolcore "nudgebee/llm/tools/core"
 
 	"github.com/lithammer/fuzzysearch/fuzzy"
 	"github.com/tmc/langchaingo/llms"
@@ -349,11 +350,12 @@ type MemoryExtractionStats struct {
 }
 
 // memoryWriteSucceeded reports whether this turn saved something through the
-// memory_write tool. A refused call (Failed) does not count, so the extractor
-// still acts as the fallback for it.
+// memory_write tool. A refused call (Failed) or one that only returned related
+// memories does not count, so the fallback still runs for it.
 func memoryWriteSucceeded(invocations []ToolInvocation) bool {
 	for _, inv := range invocations {
-		if !inv.Failed && inv.Call.FunctionCall != nil && inv.Call.FunctionCall.Name == "memory_write" {
+		if !inv.Failed && inv.Call.FunctionCall != nil && inv.Call.FunctionCall.Name == "memory_write" &&
+			!strings.HasPrefix(inv.Response.Content, toolcore.MemoryWriteNotSaved) {
 			return true
 		}
 	}

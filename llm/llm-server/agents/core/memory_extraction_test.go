@@ -3,6 +3,8 @@ package core
 import (
 	"testing"
 
+	toolcore "nudgebee/llm/tools/core"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -129,4 +131,7 @@ func TestMemoryWriteSucceeded(t *testing.T) {
 	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("kubectl", false), {}}))
 	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("memory_write", true)}), "a refused write does not count")
 	assert.True(t, memoryWriteSucceeded([]ToolInvocation{call("kubectl", false), call("memory_write", false)}))
+	notSaved := call("memory_write", false)
+	notSaved.Response.Content = toolcore.MemoryWriteNotSaved + " These existing memories may be the same thing:"
+	assert.False(t, memoryWriteSucceeded([]ToolInvocation{notSaved}), "a write that returned related memories saved nothing")
 }
