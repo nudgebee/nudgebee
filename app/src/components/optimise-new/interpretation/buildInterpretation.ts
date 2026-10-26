@@ -16,6 +16,7 @@ import {
   summarizeCloudRightSizing,
   formatCloudTargetSpec,
   splitSavings,
+  summarizePVRightSizing,
   type RightSizingSummary,
   type SavingsSplit,
 } from '../rightSizingData';
@@ -88,6 +89,10 @@ const RIGHTSIZING_VERDICTS: Record<string, string> = {
   unused_pvc: 'Delete this unused volume',
   abandoned_resource: 'Scale down this idle workload',
 };
+
+// The producers recommend growing a volume that is over 90% full.
+const PV_GROW_VERDICT = 'Expand the nearly full volume';
+const PV_GROW_RISK = 'Expanding needs a storage class with volume expansion enabled; the workload may restart while the volume is resized.';
 
 // K8s-native RightSizing rules handled by their own verdict/risk paths — kept out
 // of the generic cloud-instance branch below.
@@ -314,7 +319,11 @@ export function buildInterpretation({
   // "Why" source priority: catalog recommendation step (richest) → catalog/JSONB
   // description → computed insight (best for K8s-native rules with no catalog).
   const whyNow = recommendations?.[0]?.trim() || (description?.trim() ? description : insight) || undefined;
-  const sharedRisk = ruleName === 'pod_right_sizing' ? podRightSizingRisk(workload) : RISK_BY_RULE[ruleName] || undefined;
+  const pvGrow = ruleName === 'pv_rightsize' && summarizePVRightSizing(recData)?.direction === 'grow';
+  let sharedRisk: string | undefined;
+  if (ruleName === 'pod_right_sizing') sharedRisk = podRightSizingRisk(workload);
+  else if (pvGrow) sharedRisk = PV_GROW_RISK;
+  else sharedRisk = RISK_BY_RULE[ruleName] || undefined;
 
   // Rich treatment for K8s misconfiguration "array of findings" recs — the
   // findings are the recommendation, so lead with their breakdown.
@@ -393,7 +402,7 @@ export function buildInterpretation({
     ? { impact: 'Cost — the cloud provider flags a saving here but gives no figure.', impactIsCost: false }
     : deriveImpact(category, savings || 0);
   return {
-    verdict: deriveVerdict(category, ruleName, title),
+    verdict: pvGrow ? PV_GROW_VERDICT : deriveVerdict(category, ruleName, title),
     serviceName: serviceName || undefined,
     whyNow,
     impact: impact || undefined,
