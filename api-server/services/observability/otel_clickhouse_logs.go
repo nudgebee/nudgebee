@@ -197,7 +197,9 @@ func lokiRendersExactly(w query.QueryWhereClause) bool {
 // is, for lokiRendersExactly to turn down. w itself is not changed: WhereCond
 // still runs the LIKE.
 func likeAsRegex(w query.QueryWhereClause) query.QueryWhereClause {
-	out := query.QueryWhereClause{}
+	// Start from w so a field added to the where-clause later is kept; the
+	// fields rewritten below are rebuilt, never written through to w.
+	out := w
 	if w.Binary != nil {
 		out.Binary = query.BinaryWhereClause{}
 		for field, ops := range w.Binary {
@@ -215,11 +217,17 @@ func likeAsRegex(w query.QueryWhereClause) query.QueryWhereClause {
 			out.Binary[field] = rewritten
 		}
 	}
-	for _, c := range w.And {
-		out.And = append(out.And, likeAsRegex(c))
+	if w.And != nil {
+		out.And = make([]query.QueryWhereClause, len(w.And))
+		for i, c := range w.And {
+			out.And[i] = likeAsRegex(c)
+		}
 	}
-	for _, c := range w.Or {
-		out.Or = append(out.Or, likeAsRegex(c))
+	if w.Or != nil {
+		out.Or = make([]query.QueryWhereClause, len(w.Or))
+		for i, c := range w.Or {
+			out.Or[i] = likeAsRegex(c)
+		}
 	}
 	if w.Not != nil {
 		n := likeAsRegex(*w.Not)

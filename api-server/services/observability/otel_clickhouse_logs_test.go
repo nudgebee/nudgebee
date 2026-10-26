@@ -616,6 +616,30 @@ func TestOtelClickhouseLogs_DisplayComesBackAsQuery(t *testing.T) {
 	}
 }
 
+// likeAsRegex rewrites a copy: the where-clause that runs keeps its LIKE, and
+// an empty _and or _or stays empty rather than becoming absent.
+func TestLikeAsRegexCopies(t *testing.T) {
+	type bw = query.BinaryWhereClause
+	type ops = map[query.BinaryWhereClauseType]any
+	w := query.QueryWhereClause{
+		Binary: bw{"log": ops{query.ILike: "%error%"}},
+		And:    []query.QueryWhereClause{{Binary: bw{"pod": ops{query.Like: "api-%"}}}},
+		Or:     []query.QueryWhereClause{},
+		Not:    &query.QueryWhereClause{Binary: bw{"log": ops{query.Like: "%debug%"}}},
+	}
+	got := likeAsRegex(w)
+
+	assert.Equal(t, ops{query.Regex: "(?i)error"}, got.Binary["log"])
+	assert.Equal(t, ops{query.Regex: "(?s)api-.*"}, got.And[0].Binary["pod"])
+	assert.Equal(t, ops{query.Regex: "debug"}, got.Not.Binary["log"])
+	assert.NotNil(t, got.Or)
+	assert.Empty(t, got.Or)
+
+	assert.Equal(t, ops{query.ILike: "%error%"}, w.Binary["log"])
+	assert.Equal(t, ops{query.Like: "api-%"}, w.And[0].Binary["pod"])
+	assert.Equal(t, ops{query.Like: "%debug%"}, w.Not.Binary["log"])
+}
+
 func TestLikeRegex(t *testing.T) {
 	for _, tc := range []struct {
 		pattern    string
