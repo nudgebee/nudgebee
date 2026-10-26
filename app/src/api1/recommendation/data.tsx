@@ -83,6 +83,28 @@ function buildAzureAdvisorMitigation(recommendation: Record<string, any>): strin
   return parts.length > 0 ? [parts.join('\n\n')] : null;
 }
 
+// Built from the sizes the collector computed, because which flags apply depends
+// on the instance. A row synced before those sizes existed gets no command, so
+// Apply never runs a guessed size.
+function withRdsStorageCommand(mitigations: string[], recommendation: Record<string, any>): string[] {
+  const data = recommendation.recommendation ?? {};
+  const whole = (v: unknown): number | undefined => (Number.isInteger(v) && (v as number) > 0 ? (v as number) : undefined);
+  const allocated = whole(data.recommended_allocated_storage_gb);
+  if (!allocated) return mitigations;
+  const maxAllocated = whole(data.recommended_max_allocated_storage_gb);
+  const iops = whole(data.iops);
+  const flags = [`--allocated-storage ${allocated}`, maxAllocated && `--max-allocated-storage ${maxAllocated}`, iops && `--iops ${iops}`]
+    .filter(Boolean)
+    .join(' ');
+  return [
+    ...mitigations,
+    `**AWS CLI command to increase the storage:**
+\`\`\`
+aws rds modify-db-instance --region {{region}} --db-instance-identifier {{INSTANCE_ID}} ${flags} --apply-immediately
+\`\`\``,
+  ];
+}
+
 const TEMPLATE_ALIASES: Record<string, string[]> = {
   INSTANCE_ID: ['recommendation.instance_id', 'recommendation.cpu.resource_id', 'resource_name'],
   INSTANCE_TYPE: ['recommendation.recommended_instance_type', 'recommendation.recommendedInstances.0.instanceType'],
@@ -109,6 +131,7 @@ export function interpolateMitigations(mitigations: string[] | undefined, recomm
       if (dynamicMitigations) return dynamicMitigations;
     }
   }
+  const templates = ruleName === 'aws_rds_free_storage_space' ? withRdsStorageCommand(mitigations, recommendation) : mitigations;
 
   const resolvePath = (path: string): string | undefined => {
     if (path === 'region') {
@@ -136,7 +159,7 @@ export function interpolateMitigations(mitigations: string[] | undefined, recomm
     return value != null && value !== '' ? String(value) : undefined;
   };
 
-  return mitigations.map((m) =>
+  return templates.map((m) =>
     m.replace(/\{\{([\w.]+(?:\s*\|\|\s*[\w.]+)*)\}\}/g, (match, expr) => {
       // Support "a || b" fallback syntax in templates: try each path left-to-right, return the first that resolves.
       // If the entire expr is a known alias, expand it to its fallback path list.
@@ -6807,11 +6830,7 @@ Restart the instance (*Optional — skip if you want to start it yourself later*
         'Identify any Amazon RDS database instances that appear to run low on disk space and scale them up to alleviate any problems triggered by insufficient disk space and improve their I/O performance. The default threshold value set for the amount of free storage space is 10% as any value below this could have a serious impact on your database stability and performance. For example, if the free storage space becomes dangerously low, basic operations like connecting to the database will not be possible anymore.',
       ],
       mitigations: [
-        `**AWS CLI command to scale up RDS instance storage space:**
-\`\`\`
-    aws rds modify-db-instance --region {{region}} --db-instance-identifier {{INSTANCE_ID}} --allocated-storage 100 --apply-immediately
-\`\`\`
-        `,
+        'Increase the allocated storage by at least 10%, the smallest increase RDS accepts. If storage autoscaling is on and has reached its maximum, raise the maximum too so autoscaling can keep growing the volume.',
       ],
       references: ['https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.html'],
     },

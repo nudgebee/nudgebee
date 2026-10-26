@@ -125,6 +125,9 @@ function deriveImpact(category: string, savings: number): { impact: string; impa
   if (Math.round(-savings) >= 1) {
     return { impact: `Costs ~$${Math.round(-savings)}/mo more to apply.`, impactIsCost: false };
   }
+  if (savings < 0) {
+    return { impact: 'Costs under $1/mo more to apply.', impactIsCost: false };
+  }
   switch (category) {
     case 'Security':
       return { impact: 'Security — reduces attack surface. No direct cost.', impactIsCost: false };

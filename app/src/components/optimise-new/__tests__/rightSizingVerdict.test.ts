@@ -88,3 +88,20 @@ describe('pod right-sizing impact line', () => {
     expect(impactFor(recData, -6)).toContain('Costs ~$6/mo more');
   });
 });
+
+describe('cost impact of an upsize', () => {
+  const impactFor = (savings: number) =>
+    buildInterpretation({ category: 'RightSizing', ruleName: 'aws_rds_free_storage_space', savings, recData: {} } as any).impact;
+
+  it('states a cost under a dollar instead of claiming no cost change', () => {
+    expect(impactFor(-0.23)).toBe('Costs under $1/mo more to apply.');
+  });
+
+  it('rounds a larger cost to whole dollars', () => {
+    expect(impactFor(-2.3)).toBe('Costs ~$2/mo more to apply.');
+  });
+
+  it('keeps no-cost wording for a recommendation without a cost', () => {
+    expect(impactFor(0)).toContain('No direct cost change');
+  });
+});

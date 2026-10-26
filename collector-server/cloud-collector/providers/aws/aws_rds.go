@@ -150,10 +150,7 @@ func getRDSExtendedSupportInfo(engine, version string) *ExtendedSupportInfo {
 // - Accurate cost calculations
 // - Automatic updates when AWS changes pricing
 //
-// Fallback pricing (used only if API fails):
-// - gp2 (General Purpose SSD): ~$0.115/GB-month (us-east-1 baseline)
-// - gp3 (General Purpose SSD v3): ~$0.08/GB-month (us-east-1 baseline)
-// Source: https://aws.amazon.com/rds/pricing/ (as of 2025)
+// Fallback pricing (used only if API fails): see rdsStorageVolumes.
 // rdsStorageDeploymentMatches reports whether a storage SKU's deploymentOption
 // applies to an instance of the given topology. Single-AZ is one exact value;
 // Multi-AZ has several ("Multi-AZ", "Multi-AZ (SQL Server Mirror)", "Multi-AZ
@@ -934,6 +931,75 @@ func rdsFreeStorageIsLow(items []providers.MetricItem, threshold float64) (float
 	return minValue, true
 }
 
+// rdsStorageVolume is a StorageType's name in the Pricing API and its us-east-1
+// Single-AZ GB-month price, used when the lookup fails. Multi-AZ storage costs
+// twice the Single-AZ rate for every type.
+type rdsStorageVolume struct {
+	PricingVolumeType string
+	FallbackPrice     float64
+}
+
+var rdsStorageVolumes = map[string]rdsStorageVolume{
+	"gp2":      {PricingVolumeType: "General Purpose", FallbackPrice: 0.115},
+	"gp3":      {PricingVolumeType: "General Purpose-GP3", FallbackPrice: 0.115},
+	"io1":      {PricingVolumeType: "Provisioned IOPS", FallbackPrice: 0.125},
+	"io2":      {PricingVolumeType: "Provisioned IOPS-IO2", FallbackPrice: 0.125},
+	"standard": {PricingVolumeType: "Magnetic", FallbackPrice: 0.10},
+}
+
+// rdsStoragePricePerGB returns the GB-month price of an instance's storage.
+func rdsStoragePricePerGB(ctx providers.CloudProviderContext, cfg aws.Config, region, storageType string, multiAZ bool) float64 {
+	volume, ok := rdsStorageVolumes[storageType]
+	if !ok {
+		volume = rdsStorageVolumes["gp2"]
+	}
+	price, err := getRDSStoragePricing(ctx, cfg, region, volume.PricingVolumeType, multiAZ)
+	if err == nil {
+		return price
+	}
+	ctx.GetLogger().Warn("rds storage pricing unavailable, using the us-east-1 rate", "error", err, "storageType", storageType, "region", region)
+	if multiAZ {
+		return volume.FallbackPrice * 2
+	}
+	return volume.FallbackPrice
+}
+
+// rdsStorageIncrease is the storage change, in GiB, for an instance low on free
+// space. MaxAllocatedGiB is zero when the maximum is left as it is.
+type rdsStorageIncrease struct {
+	AllocatedGiB    int
+	MaxAllocatedGiB int
+}
+
+// planRdsStorageIncrease returns the storage change for an instance low on free
+// space, or false when storage autoscaling can still grow it. RDS rejects an
+// increase under 10%, autoscales only when its next step fits under the
+// maximum, and needs the maximum at least 10% above allocated storage. A raised
+// maximum leaves room for the next autoscaling step and the 26% AWS recommends.
+func planRdsStorageIncrease(allocatedGiB, maxAllocatedGiB int) (rdsStorageIncrease, bool) {
+	target := ceilPercent(allocatedGiB, 110)
+	if maxAllocatedGiB <= allocatedGiB {
+		return rdsStorageIncrease{AllocatedGiB: target}, true
+	}
+	if allocatedGiB+rdsAutoscalingStepGiB(allocatedGiB) <= maxAllocatedGiB {
+		return rdsStorageIncrease{}, false
+	}
+	return rdsStorageIncrease{
+		AllocatedGiB:    target,
+		MaxAllocatedGiB: max(ceilPercent(target, 126), target+rdsAutoscalingStepGiB(target)),
+	}, true
+}
+
+// rdsAutoscalingStepGiB is the smallest storage step RDS autoscaling takes:
+// the greater of 10 GiB and 10% of allocated storage.
+func rdsAutoscalingStepGiB(allocatedGiB int) int {
+	return max(10, ceilPercent(allocatedGiB, 10))
+}
+
+func ceilPercent(value, percent int) int {
+	return (value*percent + 99) / 100
+}
+
 // rdsReservedOffer is one reserved-instance offering for an instance type, with
 // any upfront fee amortised across the term so offerings can be compared on a
 // single number.
@@ -1268,21 +1334,8 @@ func (a *amazonRds) GetRecommendations(ctx providers.CloudProviderContext, accou
 			// Storage is priced by topology (Single-AZ vs Multi-AZ), so price both
 			// tiers for the instance's own deployment.
 			multiAZ, _ := meta["MultiAZ"].(bool)
-			gp2Price, err := getRDSStoragePricing(ctx, cfg, resource.Region, "General Purpose", multiAZ)
-			if err != nil {
-				ctx.GetLogger().Warn("failed to get gp2 storage pricing, using default", "error", err, "region", resource.Region)
-				// Fallback: us-east-1 baseline pricing from https://aws.amazon.com/rds/pricing/
-				// Updated: 2025-01 - Verify quarterly for price changes
-				gp2Price = 0.115 // $0.115 per GB-month (gp2 storage)
-			}
-
-			gp3Price, err := getRDSStoragePricing(ctx, cfg, resource.Region, "General Purpose-GP3", multiAZ)
-			if err != nil {
-				ctx.GetLogger().Warn("failed to get gp3 storage pricing, using default", "error", err, "region", resource.Region)
-				// Fallback: us-east-1 baseline pricing from https://aws.amazon.com/rds/pricing/
-				// Updated: 2025-01 - Verify quarterly for price changes
-				gp3Price = 0.08 // $0.08 per GB-month (gp3 storage)
-			}
+			gp2Price := rdsStoragePricePerGB(ctx, cfg, resource.Region, "gp2", multiAZ)
+			gp3Price := rdsStoragePricePerGB(ctx, cfg, resource.Region, "gp3", multiAZ)
 
 			// Calculate monthly savings
 			monthlySavings := (gp2Price - gp3Price) * allocatedStorage
@@ -1994,7 +2047,14 @@ func (a *amazonRds) GetRecommendations(ctx providers.CloudProviderContext, accou
 
 		// RDS Free Storage Space. Aurora storage grows on its own: it has no
 		// FreeStorageSpace metric and its AllocatedStorage is a placeholder.
-		if allocatedStorageVal, ok := meta["AllocatedStorage"].(float64); ok && !isAurora {
+		maxAllocatedStorageVal, _ := meta["MaxAllocatedStorage"].(float64)
+		allocatedStorageVal, ok := meta["AllocatedStorage"].(float64)
+		var increase rdsStorageIncrease
+		var needed bool
+		if ok && !isAurora {
+			increase, needed = planRdsStorageIncrease(int(allocatedStorageVal), int(maxAllocatedStorageVal))
+		}
+		if needed {
 			allcatedStorage := allocatedStorageVal * 1024 * 1024 * 1024
 			allcatedStorage10Pct := allcatedStorage * 0.1
 			storageMetrics, err := a.QueryMetrices(ctx, account, providers.QueryMetricsRequest{
@@ -2012,19 +2072,32 @@ func (a *amazonRds) GetRecommendations(ctx providers.CloudProviderContext, accou
 				return nil, err
 			}
 			if minValue, isStorageFull := rdsFreeStorageIsLow(storageMetrics.Items, allcatedStorage10Pct); isStorageFull {
+				storageType, _ := meta["StorageType"].(string)
+				multiAZ, _ := meta["MultiAZ"].(bool)
+				increaseGiB := float64(increase.AllocatedGiB) - allocatedStorageVal
+				pricePerGB := rdsStoragePricePerGB(ctx, cfg, resource.Region, storageType, multiAZ)
+				data := map[string]any{
+					"allcatedStorage":                  allcatedStorage,
+					"allcatedStorage10Pct":             allcatedStorage10Pct,
+					"increaseStorage":                  increaseGiB * 1024 * 1024 * 1024,
+					"minValue":                         minValue,
+					"storageMetrics":                   storageMetrics.Items[0],
+					"recommended_allocated_storage_gb": increase.AllocatedGiB,
+					"storage_price_per_gb":             pricePerGB,
+				}
+				if increase.MaxAllocatedGiB > 0 {
+					data["recommended_max_allocated_storage_gb"] = increase.MaxAllocatedGiB
+				}
+				// RDS requires the IOPS alongside a storage change on these types.
+				if iops, ok := meta["Iops"].(float64); ok && iops > 0 && lo.Contains([]string{"gp3", "io1", "io2"}, storageType) {
+					data["iops"] = int(iops)
+				}
 				recommendations = append(recommendations, providers.Recommendation{
-					CategoryName: providers.RecommendationCategoryRightSizing,
-					RuleName:     "aws_rds_free_storage_space",
-					Severity:     providers.RecommendationSeverityHigh,
-					// recommend increasing 10pct of storage and calculate cost based on that
-					Savings: -1 * allcatedStorage10Pct * 0.08 / (1024 * 1024 * 1024),
-					Data: map[string]any{
-						"allcatedStorage":      allcatedStorage,
-						"allcatedStorage10Pct": allcatedStorage10Pct,
-						"increaseStorage":      allcatedStorage10Pct,
-						"minValue":             minValue,
-						"storageMetrics":       storageMetrics.Items[0],
-					},
+					CategoryName:        providers.RecommendationCategoryRightSizing,
+					RuleName:            "aws_rds_free_storage_space",
+					Severity:            providers.RecommendationSeverityHigh,
+					Savings:             -increaseGiB * pricePerGB,
+					Data:                data,
 					Action:              providers.RecommendationActionModify,
 					ResourceServiceName: resource.ServiceName,
 					ResourceId:          resource.Id,

@@ -353,3 +353,48 @@ func TestRdsFreeStorageIsLow(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanRdsStorageIncrease(t *testing.T) {
+	tests := []struct {
+		name         string
+		allocated    int
+		maxAllocated int
+		want         rdsStorageIncrease
+		wantNeeded   bool
+	}{
+		{name: "autoscaling off raises storage by 10%", allocated: 100, want: rdsStorageIncrease{AllocatedGiB: 110}, wantNeeded: true},
+		{name: "rounds the 10% increase up to a whole GiB", allocated: 25, want: rdsStorageIncrease{AllocatedGiB: 28}, wantNeeded: true},
+		{name: "a maximum equal to allocated storage is autoscaling off", allocated: 100, maxAllocated: 100, want: rdsStorageIncrease{AllocatedGiB: 110}, wantNeeded: true},
+		{name: "autoscaling with room for its next step needs nothing", allocated: 100, maxAllocated: 110},
+		{name: "small volumes step by 10 GiB, not 10%", allocated: 20, maxAllocated: 30},
+		{name: "at the ceiling raises storage and the maximum", allocated: 100, maxAllocated: 105, want: rdsStorageIncrease{AllocatedGiB: 110, MaxAllocatedGiB: 139}, wantNeeded: true},
+		{name: "a raised maximum fits the next 10 GiB step on a small volume", allocated: 20, maxAllocated: 25, want: rdsStorageIncrease{AllocatedGiB: 22, MaxAllocatedGiB: 32}, wantNeeded: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, needed := planRdsStorageIncrease(tt.allocated, tt.maxAllocated)
+			assert.Equal(t, tt.wantNeeded, needed)
+			assert.Equal(t, tt.want, got)
+			if needed && got.MaxAllocatedGiB > 0 {
+				assert.GreaterOrEqual(t, got.MaxAllocatedGiB, got.AllocatedGiB+rdsAutoscalingStepGiB(got.AllocatedGiB), "after applying, autoscaling must have room again")
+			}
+		})
+	}
+}
+
+// The Pricing API returns nothing for an unknown volumeType, so a wrong name
+// silently falls back; these are the values it lists for AmazonRDS.
+func TestRdsStorageVolumesUsePricingApiNames(t *testing.T) {
+	want := map[string]string{
+		"gp2":      "General Purpose",
+		"gp3":      "General Purpose-GP3",
+		"io1":      "Provisioned IOPS",
+		"io2":      "Provisioned IOPS-IO2",
+		"standard": "Magnetic",
+	}
+	for storageType, volumeType := range want {
+		assert.Equal(t, volumeType, rdsStorageVolumes[storageType].PricingVolumeType, storageType)
+		assert.Positive(t, rdsStorageVolumes[storageType].FallbackPrice, storageType)
+	}
+	assert.Len(t, rdsStorageVolumes, len(want))
+}

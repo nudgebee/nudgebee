@@ -294,3 +294,16 @@ func TestAlarmMissingApplyRoutesOnlyOwnRules(t *testing.T) {
 		}
 	}
 }
+
+func TestRdsFreeStorageAlarmIsNotRecommendedForAurora(t *testing.T) {
+	template := alarmTemplate(t, "rds", "aws_rds_free_storage_space_alarm_missing")
+	instance := func(engine string) providers.Resource {
+		return providers.Resource{Id: "db-1", Meta: map[string]any{"Engine": engine}}
+	}
+	for _, engine := range []string{"aurora", "aurora-mysql", "aurora-postgresql"} {
+		assert.False(t, ShouldRecommendAlarm(instance(engine), template), engine)
+	}
+	for _, engine := range []string{"postgres", "mysql", "mariadb", "oracle-se2", "sqlserver-ex"} {
+		assert.True(t, ShouldRecommendAlarm(instance(engine), template), engine)
+	}
+}
