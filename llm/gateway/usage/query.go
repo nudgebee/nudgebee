@@ -258,48 +258,7 @@ func Aggregate(ctx context.Context, db *common.DatabaseManager, req Request) (*M
 		return nil, fmt.Errorf("usage: provider/model aggregation: %w", err)
 	}
 
-	byProvider := map[string]*GroupRow{}
-	provLatency := map[string]int64{}
-	var totalLatency int64
-	for _, r := range pm {
-		cost := r.Cost
-		m.Totals.TotalRequests += r.Requests
-		m.Totals.TotalInputTokens += r.Input
-		m.Totals.TotalOutputTokens += r.Output
-		m.Totals.TotalCachedInputTokens += r.CacheRead
-		m.Totals.TotalCostUsd += cost
-		m.Totals.CacheSavingsUsd += r.Savings
-		totalLatency += r.LatencySum
-
-		m.Breakdowns["model"] = append(m.Breakdowns["model"], GroupRow{
-			Key: r.Model, CostUsd: cost, Requests: r.Requests,
-			InputTokens: r.Input, OutputTokens: r.Output, CachedInputTokens: r.CacheRead,
-			CacheHitRatePct:   cacheHitPct(r.CacheRead, r.Input),
-			AvgLatencySeconds: avgLatencySeconds(r.LatencySum, r.Requests),
-			CacheSavingsUsd:   r.Savings,
-		})
-		p := byProvider[r.Provider]
-		if p == nil {
-			p = &GroupRow{Key: r.Provider}
-			byProvider[r.Provider] = p
-		}
-		p.CostUsd += cost
-		p.CacheSavingsUsd += r.Savings
-		p.Requests += r.Requests
-		p.InputTokens += r.Input
-		p.OutputTokens += r.Output
-		p.CachedInputTokens += r.CacheRead
-		provLatency[r.Provider] += r.LatencySum
-	}
-	m.Totals.CacheHitRatePct = cacheHitPct(m.Totals.TotalCachedInputTokens, m.Totals.TotalInputTokens)
-	m.Totals.AvgLatencySeconds = avgLatencySeconds(totalLatency, m.Totals.TotalRequests)
-	for name, p := range byProvider {
-		p.AvgLatencySeconds = avgLatencySeconds(provLatency[name], p.Requests)
-		p.CacheHitRatePct = cacheHitPct(p.CachedInputTokens, p.InputTokens)
-		m.Breakdowns["provider"] = append(m.Breakdowns["provider"], *p)
-	}
-	sortByRequests(m.Breakdowns["provider"])
-	sortByRequests(m.Breakdowns["model"])
+	rollUp(m, pm)
 
 	users, err := byUser(db, req)
 	if err != nil {
@@ -333,8 +292,55 @@ func Aggregate(ctx context.Context, db *common.DatabaseManager, req Request) (*M
 	return m, nil
 }
 
+// rollUp folds the (provider, model) rows into the totals and one breakdown row per provider
+// and per model, so a model recorded under two providers is still a single model row.
+func rollUp(m *Metrics, pm []pmRow) {
+	groups := map[string]map[string]*GroupRow{"provider": {}, "model": {}}
+	latency := map[*GroupRow]int64{}
+	var totalLatency int64
+	for _, r := range pm {
+		m.Totals.TotalRequests += r.Requests
+		m.Totals.TotalInputTokens += r.Input
+		m.Totals.TotalOutputTokens += r.Output
+		m.Totals.TotalCachedInputTokens += r.CacheRead
+		m.Totals.TotalCostUsd += r.Cost
+		m.Totals.CacheSavingsUsd += r.Savings
+		totalLatency += r.LatencySum
+
+		for dim, key := range map[string]string{"provider": r.Provider, "model": r.Model} {
+			g := groups[dim][key]
+			if g == nil {
+				g = &GroupRow{Key: key}
+				groups[dim][key] = g
+			}
+			g.CostUsd += r.Cost
+			g.CacheSavingsUsd += r.Savings
+			g.Requests += r.Requests
+			g.InputTokens += r.Input
+			g.OutputTokens += r.Output
+			g.CachedInputTokens += r.CacheRead
+			latency[g] += r.LatencySum
+		}
+	}
+	m.Totals.CacheHitRatePct = cacheHitPct(m.Totals.TotalCachedInputTokens, m.Totals.TotalInputTokens)
+	m.Totals.AvgLatencySeconds = avgLatencySeconds(totalLatency, m.Totals.TotalRequests)
+	for dim, byKey := range groups {
+		for _, g := range byKey {
+			g.AvgLatencySeconds = avgLatencySeconds(latency[g], g.Requests)
+			g.CacheHitRatePct = cacheHitPct(g.CachedInputTokens, g.InputTokens)
+			m.Breakdowns[dim] = append(m.Breakdowns[dim], *g)
+		}
+		sortByRequests(m.Breakdowns[dim])
+	}
+}
+
 func sortByRequests(rows []GroupRow) {
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Requests > rows[j].Requests })
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].Requests != rows[j].Requests {
+			return rows[i].Requests > rows[j].Requests
+		}
+		return rows[i].Key < rows[j].Key // rows built from maps: equal counts keep one order
+	})
 }
 
 // byUser breaks usage down by the calling user, resolving user_id → display name.
