@@ -231,6 +231,38 @@ func TestSpendWindows_DB(t *testing.T) {
 		assert.False(t, r.Change.Valid)
 	})
 
+	t.Run("an account whose only spend this year is older still has its year to date", func(t *testing.T) {
+		a := account(16)
+		insert(spendRow{tenant: tenant, account: a, unit: "USD", date: day("2026-03-10"), amount: 100})
+		insert(spendRow{tenant: tenant, account: a, unit: "USD", date: day("2026-03-11"), amount: -20, credit: true})
+		insert(spendRow{tenant: tenant, account: a, unit: "USD", service: "pod", date: day("2026-03-12"), amount: 40, credit: true})
+
+		r := one(run("2026-10-26", accountCols, scoped(a)))
+		assert.False(t, r.DataThrough.Valid)
+		assert.InDelta(t, 0, r.MTD.Float64, 1e-9)
+		assert.InDelta(t, 0, r.LMFull.Float64, 1e-9)
+		assert.InDelta(t, 100, r.YTD.Float64, 1e-9, "credits and excluded rows never count toward spend")
+	})
+
+	t.Run("a group with no spend this year and no rows in the last two months has no row", func(t *testing.T) {
+		a := account(18)
+		insert(spendRow{tenant: tenant, account: a, unit: "USD", date: day("2026-03-10"), amount: -20, credit: true})
+
+		assert.Empty(t, run("2026-10-26", accountCols, scoped(a)), "it would be all zeros")
+	})
+
+	t.Run("in January, year to date leaves last December out", func(t *testing.T) {
+		a := account(17)
+		insert(spendRow{tenant: tenant, account: a, unit: "USD", date: day("2025-12-10"), amount: 50})
+		daily(a, "USD", "", "2026-01-05", "2026-01-10", 10)
+
+		r := one(run("2026-01-12", accountCols, scoped(a)))
+		assert.Equal(t, "2026-01-09", r.DataThrough.String)
+		assert.InDelta(t, 50, r.LMFull.Float64, 1e-9)
+		assert.InDelta(t, 50, r.MTD.Float64, 1e-9)
+		assert.InDelta(t, 50, r.YTD.Float64, 1e-9, "5–9 Jan; December is last year")
+	})
+
 	t.Run("an account with only credit rows has no final day", func(t *testing.T) {
 		a := account(11)
 		insert(spendRow{tenant: tenant, account: a, unit: "USD", date: day("2026-10-20"), amount: -30, credit: true})

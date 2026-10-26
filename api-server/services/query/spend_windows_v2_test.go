@@ -36,9 +36,12 @@ func TestSpendWindowsSQL(t *testing.T) {
 		assert.Contains(t, q, "account_id IN ('a1','a2')", "and still enforced on the outer query")
 	})
 
-	t.Run("year to date widens the scan only when read", func(t *testing.T) {
+	t.Run("year to date adds one grouped sum of spend rows, only when read", func(t *testing.T) {
 		q := generate([]string{"account_id", "ytd_spend"}, securityScope)
-		assert.Contains(t, q, "least(p.y_start, p.lm_start)")
+		assert.Equal(t, 2, strings.Count(q, "FROM spends"))
+		assert.Contains(t, q, "s.exclude_aggregate = false AND s.date >= p.y_start AND s.date < p.lm_start")
+		assert.Equal(t, 2, strings.Count(q, "s.cloud_account IN ('a1','a2')"), "both scans carry the account scope")
+		assert.NotContains(t, generate([]string{"account_id", "mtd_spend"}, securityScope), "ytd_prior")
 	})
 
 	t.Run("the top mover adds a service scan only when read", func(t *testing.T) {

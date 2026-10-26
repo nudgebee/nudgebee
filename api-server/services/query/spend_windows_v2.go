@@ -128,10 +128,40 @@ const spendWindowsRunRate = `CROSS JOIN LATERAL (
 	) rr`
 
 func spendWindowsAccountSQL(scope string, withYTD, withMover bool) string {
-	scanStart, ytd := "p.lm_start", "NULL::float"
+	// Without year to date, a group exists only if it has rows in the two months
+	// the windows read.
+	ytd, ytdCTE, ytdJoin, ytdGroup := "NULL::float", "", "", ""
+	acct := `acct AS (
+	SELECT x.tenant, x.cloud_account, x.unit, ` + spendWindowsD + ` AS d
+	FROM daily x GROUP BY x.tenant, x.cloud_account, x.unit
+)`
 	if withYTD {
-		scanStart = "least(p.y_start, p.lm_start)"
-		ytd = "COALESCE(sum(x.spend) FILTER (WHERE x.date >= p.y_start AND x.date <= COALESCE(a.d, p.m_start - 1)), 0)"
+		// Year to date before last month is one grouped sum of spend rows, not a
+		// per-day roll-up of every row since 1 January; the two months the
+		// windows already read add the rest, through D. A group whose only spend
+		// this year is older still gets its row, with no month figures; one with
+		// no spend at all this year and nothing in the last two months has none.
+		ytdCTE = `ytd_prior AS (
+	SELECT s.tenant, s.cloud_account, ` + spendWindowsUnitExpr + ` AS unit, sum(s.amount) AS spend
+	FROM spends s, p
+	WHERE s.exclude_aggregate = false AND s.date >= p.y_start AND s.date < p.lm_start{scope}
+	GROUP BY 1, 2, 3
+),
+`
+		acct = `grp AS (
+	SELECT tenant, cloud_account, unit FROM daily
+	UNION
+	SELECT tenant, cloud_account, unit FROM ytd_prior
+),
+acct AS (
+	SELECT k.tenant, k.cloud_account, k.unit, ` + spendWindowsD + ` AS d
+	FROM grp k
+	LEFT JOIN daily x ON x.tenant = k.tenant AND x.cloud_account = k.cloud_account AND x.unit = k.unit
+	GROUP BY k.tenant, k.cloud_account, k.unit
+)`
+		ytd = "COALESCE(yp.spend, 0) + COALESCE(sum(x.spend) FILTER (WHERE x.date >= p.y_start AND x.date <= COALESCE(a.d, p.m_start - 1)), 0)"
+		ytdJoin = "\n\tLEFT JOIN ytd_prior yp ON yp.tenant = a.tenant AND yp.cloud_account = a.cloud_account AND yp.unit = a.unit"
+		ytdGroup = ", yp.spend"
 	}
 	moverCTE, moverCols, moverJoin := "", "NULL::text AS top_mover_service, NULL::float AS top_mover_delta", ""
 	if withMover {
@@ -164,21 +194,18 @@ daily AS (
 	SELECT s.tenant, s.cloud_account, ` + spendWindowsUnitExpr + ` AS unit, s.date::date AS date,
 		` + spendWindowsDailySums + `
 	FROM spends s, p
-	WHERE s.date >= {scan_start} AND s.date <= p.today{scope}
+	WHERE s.date >= p.lm_start AND s.date <= p.today{scope}
 	GROUP BY 1, 2, 3, 4
 ),
-acct AS (
-	SELECT x.tenant, x.cloud_account, x.unit, ` + spendWindowsD + ` AS d
-	FROM daily x GROUP BY x.tenant, x.cloud_account, x.unit
-),
+` + ytdCTE + acct + `,
 sums AS (
 	SELECT a.tenant, a.cloud_account, a.unit, a.d,
 		` + spendWindowsSums + `,
 		{ytd} AS ytd_spend
 	FROM acct a
-	JOIN daily x ON x.tenant = a.tenant AND x.cloud_account = a.cloud_account AND x.unit = a.unit
+	LEFT JOIN daily x ON x.tenant = a.tenant AND x.cloud_account = a.cloud_account AND x.unit = a.unit` + ytdJoin + `
 	CROSS JOIN p
-	GROUP BY a.tenant, a.cloud_account, a.unit, a.d
+	GROUP BY a.tenant, a.cloud_account, a.unit, a.d` + ytdGroup + `
 )` + moverCTE + `
 SELECT cast(w.tenant AS text) AS tenant_id, cast(w.cloud_account AS text) AS account_id, NULLIF(w.unit, '') AS currency_type,
 		NULL::text AS resource_service_name,
@@ -190,7 +217,7 @@ SELECT cast(w.tenant AS text) AS tenant_id, cast(w.cloud_account AS text) AS acc
 	FROM sums w CROSS JOIN p
 	` + spendWindowsRunRate + moverJoin
 
-	return strings.NewReplacer("{today}", spendWindowsToday, "{scan_start}", scanStart, "{scope}", scope, "{ytd}", ytd).Replace(sql)
+	return strings.NewReplacer("{today}", spendWindowsToday, "{scope}", scope, "{ytd}", ytd).Replace(sql)
 }
 
 // spendWindowsServiceSQL is the service grain: the month windows per service,
