@@ -5,6 +5,7 @@ import (
 	"errors"
 	"nudgebee/collector/cloud/providers"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/cosmos/armcosmos"
@@ -333,7 +334,14 @@ func TestCosmosDBService_GetRecommendations(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			recommendations, err := svc.GetRecommendations(ctx, account, providers.ListRecommendationsRequest{}, tt.existingResources)
 			require.NoError(t, err)
-			assert.Len(t, recommendations, tt.expectedRecommendations)
+			// Alarm-missing recommendations are covered by TestCosmosDBService_GetRecommendations_Alarms
+			configRecommendations := 0
+			for _, rec := range recommendations {
+				if !strings.HasSuffix(rec.RuleName, "_alarm_missing") {
+					configRecommendations++
+				}
+			}
+			assert.Equal(t, tt.expectedRecommendations, configRecommendations)
 
 			if tt.expectedAutomaticFailoverRule {
 				found := false

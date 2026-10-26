@@ -82,6 +82,9 @@ func (e *RuleEvaluator) evaluateCondition(resource Resource, condition Condition
 	case "contains":
 		return e.evaluateContains(resource, condition)
 
+	case "not_contains":
+		return !e.evaluateContains(resource, condition)
+
 	case "gt":
 		return e.evaluateNumericComparison(resource, condition, func(a, b float64) bool { return a > b })
 

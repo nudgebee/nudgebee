@@ -124,6 +124,7 @@ func fetchAllMetricAlerts(ctx providers.CloudProviderContext, account providers.
 							AlertName:       alertName,
 							MetricNamespace: mi.namespace,
 							MetricName:      mi.metricName,
+							Dimensions:      mi.dimensions,
 							Severity:        severity,
 							Enabled:         enabled,
 							ResourceID:      *scope,
@@ -149,10 +150,12 @@ func fetchAllMetricAlerts(ctx providers.CloudProviderContext, account providers.
 	return alertsByResourceID, nil
 }
 
-// metricInfo holds extracted metric namespace and name from alert criteria
+// metricInfo holds extracted metric namespace, name and Include dimension
+// filters from alert criteria
 type metricInfo struct {
 	namespace  string
 	metricName string
+	dimensions map[string][]string
 }
 
 // extractMetricCriteriaFromAlert extracts metric namespace and name from alert criteria
@@ -188,9 +191,42 @@ func extractMetricCriteriaFromAlert(alert *armmonitor.MetricAlertResource) []met
 			results = append(results, metricInfo{
 				namespace:  namespace,
 				metricName: metricName,
+				dimensions: extractIncludeDimensions(criterionMap["dimensions"]),
 			})
 		}
 	}
 
 	return results
+}
+
+// extractIncludeDimensions returns name -> values for the criterion's Include
+// dimensions. Exclude dimensions are skipped: they never pin an alert to a
+// value, so they can't satisfy a template's metric-label filter.
+func extractIncludeDimensions(raw interface{}) map[string][]string {
+	dims, ok := raw.([]interface{})
+	if !ok || len(dims) == 0 {
+		return nil
+	}
+	result := make(map[string][]string)
+	for _, d := range dims {
+		dimMap, ok := d.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		name, _ := dimMap["name"].(string)
+		operator, _ := dimMap["operator"].(string)
+		if name == "" || !strings.EqualFold(operator, "Include") {
+			continue
+		}
+		values, _ := dimMap["values"].([]interface{})
+		for _, v := range values {
+			if s, ok := v.(string); ok {
+				result[name] = append(result[name], s)
+			}
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
 }
