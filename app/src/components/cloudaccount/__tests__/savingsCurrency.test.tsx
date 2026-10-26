@@ -14,8 +14,21 @@ afterEach(cleanup);
 // account billed in INR read "₹173/yr" for a $173 estimate.
 describe('CloudCostSummary savings stay in USD', () => {
   const summary = {
-    gross_spends_aggregate: { aggregate: { sum: { amount: 50000 } } },
-    yearly_gross_spends_aggregate: { aggregate: { sum: { amount: 600000 } } },
+    spend_window: {
+      accountId: 'acct-1',
+      currency: 'INR',
+      dataThrough: '2026-10-25',
+      mtdSpend: 50000,
+      mtdCharges: 50000,
+      mtdAdjustments: 0,
+      mtdCredits: 0,
+      lmSamePeriodSpend: 48000,
+      lmFullSpend: 60000,
+      ytdSpend: null,
+      runRateDaily: 2000,
+      projectedMonthEnd: 62000,
+      changeVsSamePeriodPct: 4.2,
+    },
     recommendation_aggregate: { aggregate: { sum: { estimated_savings: 1000 } } },
   };
 
@@ -31,7 +44,8 @@ describe('CloudCostSummary savings stay in USD', () => {
   });
 
   it('shows no marker and keeps the savings share for a USD-billed account', () => {
-    render(<CloudCostSummary clusterSummary={summary} currencySymbol='$' />);
+    const usdSummary = { ...summary, spend_window: { ...summary.spend_window, currency: 'USD' } };
+    render(<CloudCostSummary clusterSummary={usdSummary} currencySymbol='$' />);
     expect(screen.getByText('estimated 12 mos')).toBeInTheDocument();
     expect(screen.getByTestId('savings-doughnut')).toBeInTheDocument();
   });

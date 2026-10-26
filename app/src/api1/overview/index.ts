@@ -1,6 +1,7 @@
 import { gqlStringify, queryGraphQL } from '@lib/HttpService';
-import { getEndOfDay, getEndOfMonth, getEndOfYear, getLast7Days, getStartOfMonth, getStartOfYear } from '@lib/datetime';
+import { getEndOfDay, getLast7Days } from '@lib/datetime';
 import { OPEN_STATUSES, VM_VULNERABILITY_RULE } from '@api1/vm';
+import apiSpendWindows, { primarySpendWindow, spendWindowsByAccount } from '@api1/spend-windows';
 
 /**
  * Fleet-wide account rollups for the Account Overview page (`/overview`).
@@ -25,9 +26,12 @@ const CLOUD_ALERT_SOURCES = ['AWS_CloudWatch_Alarm', 'azure_monitor_webhook', 'g
 export interface CloudAccountOverviewSummary {
   accountId: string;
   currency: string;
+  /** Last final billing day; null before any day of this month is final. */
+  dataThrough: string | null;
   mtdSpend: number;
   lastMonthSpend: number;
   ytdSpend: number;
+  projectedMonthEnd: number | null;
   resourceCount: number;
   recommendationCount: number;
   /** Sum of open recommendations' estimated (monthly) savings. */
@@ -46,15 +50,6 @@ export interface VmAccountOverviewSummary {
 
 const CLOUD_ACCOUNTS_OVERVIEW = `
 query CloudAccountsOverview {
-  mtd: spend_groupings_v2(where: __WHERE_CM__){
-    rows{ account_id spend_amount currency_type }
-  }
-  prev_month: spend_groupings_v2(where: __WHERE_LM__){
-    rows{ account_id spend_amount currency_type }
-  }
-  ytd: spend_groupings_v2(where: __WHERE_YR__){
-    rows{ account_id spend_amount currency_type }
-  }
   recommendations: recommendation_groupings_v2(where: __WHERE_REC__, columns: ["account_id", "count", "sum_estimated_savings"]){
     rows{ account_id count sum_estimated_savings }
   }
@@ -79,9 +74,11 @@ query VmAccountsOverview {
 const emptyCloudSummary = (accountId: string): CloudAccountOverviewSummary => ({
   accountId,
   currency: '',
+  dataThrough: null,
   mtdSpend: 0,
   lastMonthSpend: 0,
   ytdSpend: 0,
+  projectedMonthEnd: null,
   resourceCount: 0,
   recommendationCount: 0,
   estimatedSavings: 0,
@@ -98,23 +95,11 @@ const apiOverview = {
     if (!accountIds?.length) {
       return {};
     }
-    const now = new Date();
-    // Pin to the 1st before stepping back a month — on the 29th-31st setMonth
-    // alone overflows (e.g. Jul 31 -> "Jun 31" -> Jul 1).
-    const lastMonth = new Date();
-    lastMonth.setDate(1);
-    lastMonth.setMonth(lastMonth.getMonth() - 1);
-
     const iso = (d: Date | string) => (d instanceof Date ? d.toISOString() : d);
-    const spendWhere = (start: Date | string, end: Date | string) => ({
-      account_id: { _in: accountIds },
-      _and: [{ spend_date: { _gte: iso(start) } }, { spend_date: { _lte: iso(end) } }, { exclude_aggregate: { _eq: false } }],
-    });
-
-    const query = CLOUD_ACCOUNTS_OVERVIEW.replace('__WHERE_CM__', gqlStringify(spendWhere(getStartOfMonth(now), getEndOfMonth(now))))
-      .replace('__WHERE_LM__', gqlStringify(spendWhere(getStartOfMonth(lastMonth), getEndOfMonth(lastMonth))))
-      .replace('__WHERE_YR__', gqlStringify(spendWhere(getStartOfYear(now), getEndOfYear(now))))
-      .replace('__WHERE_REC__', gqlStringify({ account_id: { _in: accountIds }, status: { _in: ['Open', 'Assigned'] } }))
+    const query = CLOUD_ACCOUNTS_OVERVIEW.replace(
+      '__WHERE_REC__',
+      gqlStringify({ account_id: { _in: accountIds }, status: { _in: ['Open', 'Assigned'] } })
+    )
       .replace('__WHERE_RES__', gqlStringify({ account_id: { _in: accountIds }, status: { _eq: 'Active' } }))
       .replace(
         '__WHERE_EVT__',
@@ -125,7 +110,12 @@ const apiOverview = {
         })
       );
 
-    const response = await queryGraphQL(query, 'CloudAccountsOverview', {});
+    // Spend is read from spend_windows_v2 so the cards show the same month,
+    // comparison and projection as every other spend screen.
+    const [response, spendWindows] = await Promise.all([
+      queryGraphQL(query, 'CloudAccountsOverview', {}),
+      apiSpendWindows.listSpendWindows({ accountIds, withYtd: true }),
+    ]);
     // Fail loudly: a GraphQL error or empty envelope would otherwise fold into
     // the zeroed defaults below and render as "$0 spend, 0 resources".
     if (!response?.data?.data || response?.data?.errors?.length) {
@@ -138,23 +128,17 @@ const apiOverview = {
     });
     const forAccount = (id: string) => (id && summaries[id] ? summaries[id] : null);
 
-    (data?.mtd?.rows || []).forEach((row: any) => {
-      const summary = forAccount(row?.account_id);
-      if (!summary) return;
-      summary.mtdSpend += row?.spend_amount || 0;
-      summary.currency = summary.currency || row?.currency_type || '';
-    });
-    (data?.prev_month?.rows || []).forEach((row: any) => {
-      const summary = forAccount(row?.account_id);
-      if (!summary) return;
-      summary.lastMonthSpend += row?.spend_amount || 0;
-      summary.currency = summary.currency || row?.currency_type || '';
-    });
-    (data?.ytd?.rows || []).forEach((row: any) => {
-      const summary = forAccount(row?.account_id);
-      if (!summary) return;
-      summary.ytdSpend += row?.spend_amount || 0;
-      summary.currency = summary.currency || row?.currency_type || '';
+    // A card shows one currency: the one the account spends most in.
+    Object.entries(spendWindowsByAccount(spendWindows)).forEach(([id, rows]) => {
+      const summary = forAccount(id);
+      const w = primarySpendWindow(rows);
+      if (!summary || !w) return;
+      summary.currency = w.currency;
+      summary.dataThrough = w.dataThrough;
+      summary.mtdSpend = w.mtdSpend;
+      summary.lastMonthSpend = w.lmFullSpend;
+      summary.ytdSpend = w.ytdSpend || 0;
+      summary.projectedMonthEnd = w.projectedMonthEnd;
     });
     (data?.recommendations?.rows || []).forEach((row: any) => {
       const summary = forAccount(row?.account_id);

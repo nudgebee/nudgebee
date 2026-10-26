@@ -5,6 +5,30 @@ jest.mock('@lib/HttpService', () => ({ queryGraphQL: jest.fn(), gqlStringify: je
 jest.mock('@api1/mock', () => ({}));
 jest.mock('@api1/observability', () => ({}));
 jest.mock('@context/DataContext', () => ({ getClusterData: jest.fn() }));
+jest.mock('@api1/spend-windows', () => ({
+  ...jest.requireActual('@api1/spend-windows'),
+  __esModule: true,
+  default: {
+    listSpendWindows: () =>
+      Promise.resolve([
+        {
+          accountId: 'acct-1',
+          currency: 'USD',
+          dataThrough: '2026-10-25',
+          mtdSpend: 100,
+          mtdCharges: 100,
+          mtdAdjustments: 0,
+          mtdCredits: 0,
+          lmSamePeriodSpend: 80,
+          lmFullSpend: 90,
+          ytdSpend: null,
+          runRateDaily: 4,
+          projectedMonthEnd: 124,
+          changeVsSamePeriodPct: 25,
+        },
+      ]),
+  },
+}));
 
 // The Account Overview renders two tiles per cluster (ClusterViewCard and
 // KubernetesSaving) that both ask for the yearly-saving rollup on mount, so a
@@ -17,9 +41,6 @@ describe('listk8ClustersYearlySaving in-flight sharing', () => {
     data: {
       data: {
         recommendation_aggregate: { rows: [{ sum_estimated_savings: 10 }] },
-        spends_aggregate: { rows: [{ spend_amount: 100 }] },
-        yearly_spends_aggregate: { rows: [{ spend_amount: 1000 }] },
-        lm_spends_aggregate: { rows: [{ spend_amount: 90 }] },
       },
     },
   };

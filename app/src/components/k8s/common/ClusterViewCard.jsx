@@ -25,9 +25,9 @@ const ClusterViewCard = ({ clusterName = '', accountId = '', nodeData = [], podD
       const response = await apiKubernetes.listk8ClustersYearlySaving(accountId);
       const data = response?.data;
       const costData = [
-        { name: 'MTD Cost', cost: data?.mtd_cost || '-' },
-        { name: 'Last Month', cost: data?.previous_cost || '-' },
-        { name: 'Forecast Month', cost: data?.current_month_projected_spend },
+        { name: 'MTD Cost', cost: data?.mtd_cost ?? '-' },
+        { name: 'Last Month', cost: data?.previous_cost ?? '-' },
+        { name: 'Forecast Month', cost: data?.current_month_projected_spend ?? '-' },
       ];
       setCost(costData);
     } catch (error) {

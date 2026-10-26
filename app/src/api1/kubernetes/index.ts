@@ -2,20 +2,11 @@ import { queryGraphQL, gqlStringify, unwrapGraphQL } from '@lib/HttpService';
 import { isAccessDenied } from '@lib/accessDenied';
 import { eventSearchClause } from '@lib/eventSearch';
 
-import {
-  getStartOfYear,
-  getEndOfYear,
-  getStartOfDay,
-  getEndOfDay,
-  getStartOfMonth,
-  getEndOfMonth,
-  getStartOfLastMonth,
-  getYesterday,
-  formatDateTime,
-} from '@lib/datetime';
+import { getStartOfDay, getEndOfDay, getStartOfMonth, getEndOfMonth, getStartOfLastMonth, getYesterday, formatDateTime } from '@lib/datetime';
 import { getBudgetExpectedMonthlyExpense, getExpectedYearlyExpense } from '@lib/budget';
 import { parseHttpResponseBodyMessage, safeJSONParse, ALERT_STATUS_OPTIONS, deriveGroupAlertStatus } from 'src/utils/common';
 import getMockData from '@api1/mock';
+import apiSpendWindows, { primarySpendWindow } from '@api1/spend-windows';
 import observability from '@api1/observability';
 import { getClusterData } from '@context/DataContext';
 
@@ -82,33 +73,14 @@ query listK8ClusterData {
   }
 }`;
 
-const SPEND_AGGREGATES_FIELDS = `
-  spends_aggregate: spend_groupings_v2(where:{account_id: {_eq:$accountId1}, spend_date:{_gte:$startDate, _lte:$endDate}, exclude_aggregate: {_eq: false}}){
-    rows{
-      spend_amount
-    }
-  }
-  yearly_spends_aggregate: spend_groupings_v2(where:{account_id: {_eq:$accountId1}, spend_date:{_gte:$yearStartDate, _lte:$yearEndDate}, exclude_aggregate: {_eq: false}}){
-    rows{
-      spend_amount
-    }
-  }
-  lm_spends_aggregate: spend_groupings_v2(where:{account_id: {_eq:$accountId1}, spend_date:{_gte:$lmStartDate, _lte:$lmEndDate}, exclude_aggregate: {_eq: false}}){
-    rows{
-      spend_amount
-    }
-  }
-`;
-
 export const LIST_k8_CLUSTER_YEARLY_SAVING = `
-query listK8ClusterYearlySaving($accountId1: String,$startDate:Datetime, $endDate:Datetime,$yearStartDate:Datetime, $yearEndDate:Datetime, $lmStartDate: Datetime, $lmEndDate: Datetime){
+query listK8ClusterYearlySaving($accountId1: String){
   recommendation_aggregate: recommendation_groupings_v2(where: {account_id: {_eq: $accountId1}, status:{_in:["Open", "Assigned"]}}){
     rows{
       count
       sum_estimated_savings
     }
   }
-  ${SPEND_AGGREGATES_FIELDS}
 }`;
 export const GET_k8_CLUSTER_GROUPINGS = `
 query get_k8_cluster_groupings($accountId1: String) {
@@ -135,11 +107,6 @@ query get_k8_recommendation_aggregate($accountId1: String) {
       count
     }
   }
-}`;
-
-export const GET_k8_SPEND_AGGREGATES = `
-query get_k8_spend_aggregates($accountId1: String, $startDate:Datetime, $endDate:Datetime, $lmStartDate:Datetime, $lmEndDate:Datetime, $yearStartDate:Datetime, $yearEndDate:Datetime) {
-  ${SPEND_AGGREGATES_FIELDS}
 }`;
 
 export const GET_k8_EVENT_GROUPINGS = `
@@ -1092,29 +1059,22 @@ const yearlySavingInFlight = new Map<string, Promise<any>>();
 
 async function fetchK8sClusterYearlySaving(accountId: string) {
   try {
-    const currentDate = new Date();
-    // Pinned to the 1st: stepping back a month from the 29th–31st with setMonth
-    // overflows into the current month (Oct 31 -> "Sep 31" -> Oct 1).
-    const lastMonthStart = getStartOfLastMonth(currentDate);
-    const response = await queryGraphQL(LIST_k8_CLUSTER_YEARLY_SAVING, 'listK8ClusterYearlySaving', {
-      accountId1: accountId,
-      startDate: getStartOfMonth(currentDate),
-      endDate: getEndOfMonth(currentDate),
-      yearStartDate: getStartOfYear(currentDate),
-      yearEndDate: getEndOfYear(currentDate),
-      lmStartDate: getStartOfMonth(lastMonthStart),
-      lmEndDate: getEndOfMonth(lastMonthStart),
-    });
+    // Spend comes from spend_windows_v2 (the same month, comparison and
+    // projection as every other spend screen). A spend failure leaves the
+    // spend figures empty without taking the savings figure down with it.
+    const [response, spend] = await Promise.all([
+      queryGraphQL(LIST_k8_CLUSTER_YEARLY_SAVING, 'listK8ClusterYearlySaving', { accountId1: accountId }),
+      apiSpendWindows
+        .listSpendWindows({ accountIds: [accountId] })
+        .then(primarySpendWindow)
+        .catch(() => undefined),
+    ]);
     return {
       data: {
         yearly_recommendation_saving: (response?.data?.data?.recommendation_aggregate?.rows?.[0]?.sum_estimated_savings || 0) * 12,
-        current_year_projected_spend: getExpectedYearlyExpense(
-          getBudgetExpectedMonthlyExpense(response?.data?.data?.spends_aggregate?.rows?.[0]?.spend_amount || 0),
-          response?.data?.data?.yearly_spends_aggregate?.rows?.[0]?.spend_amount || 0
-        ),
-        current_month_projected_spend: getBudgetExpectedMonthlyExpense(response?.data?.data?.spends_aggregate?.rows?.[0]?.spend_amount || 0),
-        previous_cost: response?.data?.data?.lm_spends_aggregate?.rows?.[0]?.spend_amount || 0,
-        mtd_cost: response?.data?.data?.spends_aggregate?.rows?.[0]?.spend_amount || 0,
+        current_month_projected_spend: spend?.projectedMonthEnd ?? null,
+        previous_cost: spend ? spend.lmFullSpend : null,
+        mtd_cost: spend?.dataThrough ? spend.mtdSpend : null,
       },
     };
   } catch (error) {
@@ -1484,15 +1444,10 @@ const apiKubernetes = {
         queryGraphQL(GET_k8_RECOMMENDATION_AGGREGATE, 'get_k8_recommendation_aggregate', {
           accountId1: accountId,
         }),
-        queryGraphQL(GET_k8_SPEND_AGGREGATES, 'get_k8_spend_aggregates', {
-          accountId1: accountId,
-          startDate: getStartOfMonth(currentDate),
-          endDate: getEndOfMonth(currentDate),
-          lmStartDate: getStartOfMonth(lastMonthStart),
-          lmEndDate: getEndOfMonth(lastMonthStart),
-          yearStartDate: getStartOfYear(currentDate),
-          yearEndDate: getEndOfYear(currentDate),
-        }),
+        apiSpendWindows
+          .listSpendWindows({ accountIds: [accountId] })
+          .then((rows) => ({ spend: primarySpendWindow(rows) }))
+          .catch((error: Error) => ({ spend: null, data: { errors: [{ message: error?.message || 'Failed to load Cost' }] } })),
         queryGraphQL(GET_k8_EVENT_GROUPINGS, 'get_k8_event_groupings', {
           accountId1: accountId,
           todayStartDate: getStartOfDay(currentDate),
@@ -1516,10 +1471,7 @@ const apiKubernetes = {
 
       const cluster = clusterRes?.data?.data?.k8s_cluster_groupings?.rows?.[0];
       const recommendation = recommendationRes?.data?.data?.recommendation_aggregate?.rows?.[0];
-      const spendData = spendRes?.data?.data;
-      const currentMonthSpend = spendData?.spends_aggregate?.rows?.[0]?.spend_amount || 0;
-      const lastMonthSpend = spendData?.lm_spends_aggregate?.rows?.[0]?.spend_amount || 0;
-      const yearlySpend = spendData?.yearly_spends_aggregate?.rows?.[0]?.spend_amount || 0;
+      const spend = spendRes?.spend;
       const recommendedSaving = recommendation?.sum_estimated_savings || 0;
       const nodeCount = cluster?.node_count ?? 0;
       const spotCount = cluster?.node_spot_count ?? 0;
@@ -1534,16 +1486,13 @@ const apiKubernetes = {
             workload_type_counts: cluster?.workload_type_counts ? JSON.parse(cluster.workload_type_counts) : {},
             event: eventRes?.data?.data?.events?.rows,
           },
-          last_month_spend: lastMonthSpend,
-          current_month_spend: currentMonthSpend,
-          current_month_projected_spend: getBudgetExpectedMonthlyExpense(currentMonthSpend),
+          last_month_spend: spend ? spend.lmFullSpend : null,
+          current_month_spend: spend?.dataThrough ? spend.mtdSpend : null,
+          current_month_projected_spend: spend?.projectedMonthEnd ?? null,
+          data_through: spend?.dataThrough ?? null,
           recommended_saving: recommendedSaving,
           yearly_recommendation_saving: recommendedSaving * 12,
           total_recommendations: recommendation?.count || 0,
-          current_month_avg_daily_cost: currentMonthSpend / currentDate.getDate(),
-          last_month_avg_daily_cost: lastMonthSpend / getEndOfMonth(lastMonthStart).getDate(),
-          current_year_spend: yearlySpend,
-          current_year_projected_spend: getExpectedYearlyExpense(getBudgetExpectedMonthlyExpense(currentMonthSpend), yearlySpend),
         },
         ...(errors.length ? { errors } : {}),
       };

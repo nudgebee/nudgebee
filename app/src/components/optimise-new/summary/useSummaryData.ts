@@ -1,10 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import recommendationApi from '@api1/recommendation';
 import apiHome from '@api1/home';
-import apiCloudAccount from '@api1/cloud-account';
+import apiSpendWindows, { currencySymbolFor, primarySpendWindow, spendWindowsByAccount } from '@api1/spend-windows';
 import { NON_SECURITY_CATEGORIES, DEFAULT_STATUS, UPGRADE_PLANNER_RULES } from '../utils';
-import { getBudgetExpectedMonthlyExpense } from '@lib/budget';
-import { getCurrencySymbol } from '@shared/format/Currency';
 import { transformApiToInsight, mapCategoryAndSubCategory, deriveEnvironment } from './transformRecommendation';
 import type { CurrencyCostSummary, AccountCost } from './AccountClusterPane';
 import { AGING_DAYS, type InsightItem, type MainCategory } from './insights';
@@ -20,6 +18,8 @@ const EMPTY_CATEGORY_BREAKDOWN: Record<MainCategory, { dollars: number; count: n
 
 const DEFAULT_SYMBOL = '$';
 const SAVINGS_CURRENCY = 'USD';
+
+const getCurrencySymbol = (currency: string): string => currencySymbolFor(currency, DEFAULT_SYMBOL);
 
 // accountId / envFilter scope the headline savings total. The findings list is
 // filtered client-side, so without this the card keeps showing the tenant-wide
@@ -411,10 +411,9 @@ export function useSummaryData(accountId?: string | null, envFilter?: string | n
     return rawApiRows.map((r: any) => transformApiToInsight(r, accounts));
   }, [rawApiRows, accounts]);
 
-  // Fetch cost data for all accounts in one batched query. The previous version
-  // fanned out 2 calls per account (a 13-aggregate summary + a 7-day trend used
-  // only for its currency symbol) — ~70 requests that queued behind the browser's
-  // per-origin connection limit and dominated first load.
+  // Spend comes from spend_windows_v2, one row per account and billing currency,
+  // so this month, the same days last month and the projection are the server's
+  // and match every other spend screen. Each currency is summed in its own block.
   useEffect(() => {
     const accountIds = Object.keys(accounts);
     if (accountIds.length === 0) {
@@ -430,78 +429,86 @@ export function useSummaryData(accountId?: string | null, envFilter?: string | n
 
     (async () => {
       try {
-        const { mtd: mtdRows, prevMonth: prevRows, ytd: ytdRows } = await apiCloudAccount.listAccountsSpendSummary(accountIds);
-
+        const rows = await apiSpendWindows.listSpendWindows({ accountIds, withYtd: true });
         if (cancelled) return;
 
-        // Fold (account_id, currency) grouped rows into per-account totals. We track
-        // spend per currency rather than latching onto the first currency_type seen,
-        // so an account with a few stray cross-currency rows resolves to the currency
-        // its spend is actually denominated in (dominant by amount), deterministically.
-        const folded: Record<string, { mtd: number; prevMonth: number; ytd: number; currencyAmounts: Record<string, number> }> = {};
-        const fold = (rows: any[], key: 'mtd' | 'prevMonth' | 'ytd') => {
-          for (const row of rows || []) {
-            const id = row?.account_id;
-            if (!id) continue;
-            if (!folded[id]) folded[id] = { mtd: 0, prevMonth: 0, ytd: 0, currencyAmounts: {} };
-            folded[id][key] += row.spend_amount || 0;
-            if (row.currency_type) {
-              folded[id].currencyAmounts[row.currency_type] = (folded[id].currencyAmounts[row.currency_type] || 0) + Math.abs(row.spend_amount || 0);
-            }
+        const byCurrency: Record<
+          string,
+          {
+            currencySymbol: string;
+            accountNames: string[];
+            dataThrough: string | null;
+            firstDataThrough: string | null;
+            mtd: number;
+            lmSamePeriod: number;
+            lastMonth: number;
+            projected: number | null;
+            // Last month for only the accounts that have a projection, so the
+            // projection is compared with the same accounts' close.
+            lastMonthProjected: number;
+            ytd: number;
           }
-        };
-        fold(mtdRows, 'mtd');
-        fold(prevRows, 'prevMonth');
-        fold(ytdRows, 'ytd');
-
-        // Dominant currency = highest total spend; ties broken alphabetically so the
-        // pick is stable across reloads regardless of row order.
-        const dominantCurrency = (amounts: Record<string, number>): string =>
-          Object.entries(amounts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || '';
-
-        const byCurrency: Record<string, { mtd: number; prevMonth: number; ytd: number; accountNames: string[] }> = {};
-        const perAccount: Record<string, AccountCost> = {};
+        > = {};
         let nonUsdBilling = false;
-
-        accountIds.forEach((id) => {
-          const data = folded[id];
-          const currencyIso = dominantCurrency(data?.currencyAmounts || {});
-          if (currencyIso && currencyIso !== SAVINGS_CURRENCY) nonUsdBilling = true;
-          const symbol = currencyIso ? getCurrencySymbol(currencyIso) : DEFAULT_SYMBOL;
-          const acctName = accounts[id]?.account_name || id;
-
-          const mtd = data?.mtd || 0;
-          const prevMonth = data?.prevMonth || 0;
-          const ytd = data?.ytd || 0;
-
-          if (!byCurrency[symbol]) byCurrency[symbol] = { mtd: 0, prevMonth: 0, ytd: 0, accountNames: [] };
-          byCurrency[symbol].mtd += mtd;
-          byCurrency[symbol].prevMonth += prevMonth;
-          byCurrency[symbol].ytd += ytd;
-          byCurrency[symbol].accountNames.push(acctName);
-
-          const change = prevMonth > 0 ? ((mtd - prevMonth) / prevMonth) * 100 : 0;
-          const projected = getBudgetExpectedMonthlyExpense(mtd);
-          perAccount[id] = { mtd, change: Math.round(change * 10) / 10, projected, currencySymbol: symbol };
-        });
-
-        const costSummaries: CurrencyCostSummary[] = Object.entries(byCurrency)
-          .filter(([, v]) => v.mtd > 0 || v.prevMonth > 0)
-          .map(([symbol, v]) => {
-            const projected = getBudgetExpectedMonthlyExpense(v.mtd);
-            const mtdChange = v.prevMonth > 0 ? ((v.mtd - v.prevMonth) / v.prevMonth) * 100 : 0;
-            const projectedChange = v.prevMonth > 0 ? ((projected - v.prevMonth) / v.prevMonth) * 100 : 0;
-            return {
-              currencySymbol: symbol,
-              accountNames: v.accountNames,
-              mtd: v.mtd,
-              prevMonth: v.prevMonth,
-              projected,
-              ytd: v.ytd,
-              mtdChange: Math.round(mtdChange * 10) / 10,
-              projectedChange: Math.round(projectedChange * 10) / 10,
-            };
+        for (const row of rows) {
+          if (row.currency && row.currency !== SAVINGS_CURRENCY) nonUsdBilling = true;
+          // Keyed by currency code: USD, CAD and AUD all render as "$" and must
+          // never be added together. A row with no currency is read as USD.
+          const currency = row.currency || SAVINGS_CURRENCY;
+          const block = (byCurrency[currency] ||= {
+            currencySymbol: getCurrencySymbol(currency),
+            accountNames: [],
+            dataThrough: null,
+            firstDataThrough: null,
+            mtd: 0,
+            lmSamePeriod: 0,
+            lastMonth: 0,
+            projected: null,
+            lastMonthProjected: 0,
+            ytd: 0,
           });
+          const name = accounts[row.accountId]?.account_name || row.accountId;
+          if (!block.accountNames.includes(name)) block.accountNames.push(name);
+          if (row.dataThrough && (!block.dataThrough || row.dataThrough > block.dataThrough)) block.dataThrough = row.dataThrough;
+          if (row.dataThrough && (!block.firstDataThrough || row.dataThrough < block.firstDataThrough)) block.firstDataThrough = row.dataThrough;
+          block.mtd += row.mtdSpend;
+          block.lmSamePeriod += row.lmSamePeriodSpend;
+          block.lastMonth += row.lmFullSpend;
+          block.ytd += row.ytdSpend || 0;
+          if (row.projectedMonthEnd !== null) {
+            block.projected = (block.projected || 0) + row.projectedMonthEnd;
+            block.lastMonthProjected += row.lmFullSpend;
+          }
+        }
+
+        const pct = (value: number, base: number) => Math.round(((value - base) / Math.abs(base)) * 1000) / 10;
+        const costSummaries: CurrencyCostSummary[] = Object.entries(byCurrency)
+          .filter(([, v]) => v.mtd > 0 || v.lastMonth > 0)
+          .map(([currency, v]) => ({
+            currency,
+            currencySymbol: v.currencySymbol,
+            accountNames: v.accountNames,
+            dataThrough: v.dataThrough,
+            firstDataThrough: v.firstDataThrough,
+            mtd: v.mtd,
+            lastMonth: v.lastMonth,
+            projected: v.projected,
+            ytd: v.ytd,
+            mtdChange: v.dataThrough && v.lmSamePeriod !== 0 ? pct(v.mtd, v.lmSamePeriod) : null,
+            projectedChange: v.projected !== null && v.lastMonthProjected !== 0 ? pct(v.projected, v.lastMonthProjected) : null,
+          }));
+
+        const perAccount: Record<string, AccountCost> = {};
+        Object.entries(spendWindowsByAccount(rows)).forEach(([id, accountRows]) => {
+          const w = primarySpendWindow(accountRows);
+          if (!w) return;
+          perAccount[id] = {
+            mtd: w.mtdSpend,
+            change: w.changeVsSamePeriodPct,
+            projected: w.projectedMonthEnd,
+            currencySymbol: w.currency ? getCurrencySymbol(w.currency) : DEFAULT_SYMBOL,
+          };
+        });
 
         setCostByCurrency(costSummaries);
         setAccountCosts(perAccount);
