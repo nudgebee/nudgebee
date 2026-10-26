@@ -20,10 +20,14 @@ type Request struct {
 	Name      string
 	Kind      string
 	// Container is the one container a container-scoped preset measures; required for
-	// those and ignored by the others.
-	Container    string
-	Condition    Condition
-	ThresholdPct float64
+	// those and ignored by the others unless ScopeToContainer is set.
+	Container string
+	// ScopeToContainer narrows a workload-wide preset to Container. An alert names one
+	// container, and the workload's total dilutes it among its sidecars; an SLO watches
+	// the workload and never sets it.
+	ScopeToContainer bool
+	Condition        Condition
+	ThresholdPct     float64
 	// EndTime is the end of the 3-day window; zero means now. A past end time replays
 	// the forecast as it would have run then, which is how the backtest works.
 	EndTime time.Time
@@ -119,7 +123,7 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 	if !known {
 		return fail(StatusError, fmt.Sprintf("unknown metric %q; one of %s", req.Condition, strings.Join(ConditionNames(), ", ")))
 	}
-	if !preset.ContainerScoped {
+	if !preset.ContainerScoped && !req.ScopeToContainer {
 		res.Container = ""
 	} else if req.Container == "" {
 		// Never run unscoped: the fingerprint, the label and the fix all name it.
@@ -200,7 +204,7 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 }
 
 // metricsRequest is the observability request of one forecast; a container-scoped
-// preset narrows every key to its container.
+// preset, or a request scoped to its container, narrows every key to that container.
 func metricsRequest(req Request, preset Preset) map[string]any {
 	m := map[string]any{
 		"workload_namespace": req.Namespace,
@@ -208,7 +212,7 @@ func metricsRequest(req Request, preset Preset) map[string]any {
 		"kind":               req.Kind,
 		"metrics":            forecastKeys(preset),
 	}
-	if preset.ContainerScoped {
+	if preset.ContainerScoped || req.ScopeToContainer {
 		m["container_name"] = req.Container
 	}
 	return m
