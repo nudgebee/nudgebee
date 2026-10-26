@@ -10,6 +10,8 @@ What these pin:
     with an arity matching how that platform is called
   * each platform's error handler posts the generic copy
   * the raw upstream error is never posted to the thread
+  * a Slack event run with no reply_ref (nobody asked) posts nothing and
+    leaves the thread's panel, card and cache alone
 """
 
 import asyncio
@@ -53,10 +55,11 @@ DISPATCH_TABLE = {
 
 
 class _Payload:
-    def __init__(self, response=RAW_ERROR):
+    def __init__(self, response=RAW_ERROR, reply_ref="C123-1779952241.483549"):
         self.conversation_id = "event-fceff81e90893fcc4f12cb6d493f287a"
         self.type = "error"
         self.response = response
+        self.reply_ref = reply_ref
 
 
 class _FakeCommonService:
@@ -142,6 +145,30 @@ def test_slack_in_progress_error_stays_generic_for_own_request(svc):
 def test_slack_error_mentions_the_asker(svc):
     svc.handle_error_response(_Payload(), {"slack_user_id": "U42"}, "C123", "1779952241.483549", "T123")
 
+    assert svc.common_service.slack_messages[0].startswith("<@U42> ")
+
+
+def test_slack_event_error_without_reply_ref_is_silent(svc, monkeypatch):
+    side_effects = []
+    monkeypatch.setattr(
+        events_module.slack_progress, "stop_progress_stream", lambda *a, **kw: side_effects.append("progress")
+    )
+    monkeypatch.setattr(events_module.event_cache, "update_event_entry", lambda *a, **kw: side_effects.append("cache"))
+    monkeypatch.setattr(Events, "_mark_finding_card_status", lambda *a, **kw: side_effects.append("card"))
+
+    svc.handle_error_response(_Payload(reply_ref=None), {"slack_user_id": "U42"}, "C123", "1779952241.483549", "T123")
+
+    assert svc.common_service.slack_messages == []
+    assert side_effects == []
+
+
+def test_slack_non_event_error_without_reply_ref_still_replies(svc):
+    payload = _Payload(reply_ref=None)
+    payload.conversation_id = "C123-1779952241.483549"
+
+    svc.handle_error_response(payload, {"slack_user_id": "U42"}, "C123", "1779952241.483549", "T123")
+
+    assert len(svc.common_service.slack_messages) == 1
     assert svc.common_service.slack_messages[0].startswith("<@U42> ")
 
 

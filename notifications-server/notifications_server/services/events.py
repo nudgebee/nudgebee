@@ -2115,6 +2115,13 @@ class Events:
         upstream error string, never posted verbatim -- sniffed here for the
         pending-followup/in-progress guards to pick an accurate message
         instead of the generic one."""
+        # Same rule as handle_final_response: an event run without reply_ref was
+        # started by the alert pipeline or the Analyse poller, not by a question,
+        # so nobody here is waiting on it (the poller posts its own failure; the
+        # router has already logged this one).
+        if (payload.conversation_id or "").startswith(EVENT_CONVERSATION_SESSION_PREFIX) and not payload.reply_ref:
+            return
+
         slack_progress.stop_progress_stream(self.common_service, cached_entry, channel_id, team_id, thread_ts)
 
         asker = self._response_asker(payload, cached_entry)
