@@ -397,7 +397,7 @@ const fallbackFieldShape = (n) => {
 // a "✓ Configured — leave blank to keep existing" helper so the user
 // understands an empty submit means "no change", not "clear". Typing any
 // value overrides the existing secret on save.
-const SecretInput = ({ label, value = '', onChange, onBlur, isConfigured, helperText, required }) => {
+const SecretInput = ({ label, value = '', onChange, onBlur, isConfigured, helperText, error, required }) => {
   const isEmpty = value.trim() === '';
   const showConfiguredHint = isConfigured && isEmpty;
   return (
@@ -410,6 +410,7 @@ const SecretInput = ({ label, value = '', onChange, onBlur, isConfigured, helper
       onChange={onChange}
       onBlur={onBlur}
       placeholder={showConfiguredHint ? '••••••••' : undefined}
+      error={error}
       help={
         showConfiguredHint ? (
           <>
@@ -436,6 +437,7 @@ SecretInput.propTypes = {
   onBlur: PropTypes.func,
   isConfigured: PropTypes.bool,
   helperText: PropTypes.string,
+  error: PropTypes.string,
   required: PropTypes.bool,
 };
 
