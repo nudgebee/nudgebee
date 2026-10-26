@@ -123,7 +123,7 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 	if !known {
 		return fail(StatusError, fmt.Sprintf("unknown metric %q; one of %s", req.Condition, strings.Join(ConditionNames(), ", ")))
 	}
-	if !preset.ContainerScoped && !req.ScopeToContainer {
+	if !scopedToContainer(req, preset) {
 		res.Container = ""
 	} else if req.Container == "" {
 		// Never run unscoped: the fingerprint, the label and the fix all name it.
@@ -192,7 +192,7 @@ func fromSeries(req Request, preset Preset, series Series, end time.Time, params
 	})
 	fit.LimitUnit = preset.Unit
 	fit.Namespace, fit.Workload, fit.Kind = req.Namespace, req.Name, req.Kind
-	if preset.ContainerScoped {
+	if scopedToContainer(req, preset) {
 		fit.Container = req.Container
 	}
 	if preset.OOMRestarts != "" {
@@ -253,10 +253,16 @@ func metricsRequest(req Request, preset Preset) map[string]any {
 		"kind":               req.Kind,
 		"metrics":            forecastKeys(preset),
 	}
-	if preset.ContainerScoped || req.ScopeToContainer {
+	if scopedToContainer(req, preset) {
 		m["container_name"] = req.Container
 	}
 	return m
+}
+
+// scopedToContainer is whether the forecast measures req.Container rather than the
+// workload's total: a container-scoped preset, or a request scoped to its container.
+func scopedToContainer(req Request, preset Preset) bool {
+	return preset.ContainerScoped || req.ScopeToContainer
 }
 
 // lastSample is the series' latest finite sample, or 0.
