@@ -15,12 +15,19 @@ import { Modal } from '@ui/Modal';
 import { UploadIcon } from '@assets';
 import { ds } from '@utils/colors';
 import SafeIcon from '@shared/icons/SafeIcon';
+import CloudProviderIcon from '@shared/icons/CloudIcon';
 import MentionContentInput from '@components/llm/MentionContentInput';
 import KnowledgeContextTags from '@components/llm/KnowledgeContextTags';
 import { getKbNameError } from '@components/llm/kbName';
 import { KB_FORMAT_PDF, KB_FORMAT_TEXT, MAX_UPLOAD_BYTES, arrayBufferToBase64, isPdfFile, isTextFile } from '@components/llm/kbUploadFormat';
 
 const MAX_CONTENT_LENGTH = 40000;
+
+// 'Other' is the bucket for an account with no cloud_provider, and
+// CloudProviderIcon falls through to a generic cloud glyph for it, so that one
+// group shows no icon rather than a misleading one.
+const renderAccountGroupIcon = (provider) =>
+  provider === 'Other' ? null : <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
 // Note type — manual knowledge treatment; does not affect agent routing or retrieval.
 const NOTE_CATEGORY_OPTIONS = [
@@ -442,6 +449,7 @@ const KnowledgeBaseFormModal = ({
                   placeholder='Select accounts'
                   multiple
                   grouped
+                  groupIcon={renderAccountGroupIcon}
                   searchable
                   options={tenantAccountOptions}
                   value={scopeAccountIds}
