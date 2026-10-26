@@ -41,11 +41,11 @@ func (h *handler) handleChat(c *gin.Context) {
 		if errors.As(err, &maxErr) {
 			edgeerr.Write(c, edgeerr.OpenAI, http.StatusRequestEntityTooLarge, "request_too_large",
 				"request body exceeds the gateway limit")
-			h.recordReject(id, schemas.OpenAI, "", c.Request.Method, chatCompletionsPath, http.StatusRequestEntityTooLarge, "too_large", start)
+			h.recordReject(id, "", "", c.Request.Method, chatCompletionsPath, http.StatusRequestEntityTooLarge, "too_large", start)
 			return
 		}
 		edgeerr.Write(c, edgeerr.OpenAI, http.StatusBadRequest, "invalid_request", "could not read request body")
-		h.recordReject(id, schemas.OpenAI, "", c.Request.Method, chatCompletionsPath, http.StatusBadRequest, "bad_request", start)
+		h.recordReject(id, "", "", c.Request.Method, chatCompletionsPath, http.StatusBadRequest, "bad_request", start)
 		return
 	}
 
@@ -56,7 +56,7 @@ func (h *handler) handleChat(c *gin.Context) {
 	requestedModel, streaming, bodyOK := parseBody(body)
 	if !bodyOK {
 		edgeerr.Write(c, edgeerr.OpenAI, http.StatusBadRequest, "invalid_request", unreadableBodyMessage)
-		h.recordReject(identity, schemas.OpenAI, "", c.Request.Method, chatCompletionsPath, http.StatusBadRequest, "unreadable_body", start)
+		h.recordReject(identity, "", "", c.Request.Method, chatCompletionsPath, http.StatusBadRequest, "unreadable_body", start)
 		return
 	}
 	// Resolution order — a tenant's explicit model mapping wins over built-in heuristics.
@@ -86,7 +86,7 @@ func (h *handler) handleChat(c *gin.Context) {
 			msg += `, or a tier alias (nb-fast/nb-cheap/nb-smart)`
 		}
 		edgeerr.Write(c, edgeerr.OpenAI, http.StatusBadRequest, "invalid_request", msg)
-		h.recordReject(identity, schemas.OpenAI, requestedModel, c.Request.Method, chatCompletionsPath, http.StatusBadRequest, "unknown_model", start)
+		h.recordReject(identity, "", requestedModel, c.Request.Method, chatCompletionsPath, http.StatusBadRequest, "unknown_model", start)
 		return
 	}
 	bctx, cancel := schemas.NewBifrostContextWithCancel(c.Request.Context())
