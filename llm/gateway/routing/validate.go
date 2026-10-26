@@ -1,6 +1,10 @@
 package routing
 
-import "fmt"
+import (
+	"cmp"
+	"fmt"
+	"strings"
+)
 
 // knownMatchProviders are the runtime provider lanes a request can arrive on, so a
 // rule's match.provider may be any of them. This is broader than knownProviders
@@ -18,6 +22,38 @@ var knownMatchProviders = map[string]bool{
 // lane is not wired yet, so those are deliberately absent here even though a rule may
 // MATCH them above.
 var knownProviders = map[string]bool{"anthropic": true, "openai": true, "gemini": true}
+
+// ProviderAliases maps a "provider/model" prefix, as /v1 accepts it, to its Bifrost provider.
+// "google"/"googleai" -> Gemini's public API; most others are OpenAI-compatible api-key
+// providers, routable by alias alone (creds flow through the existing api-key plumbing).
+var ProviderAliases = map[string]string{
+	"anthropic":         "anthropic",
+	"openai":            "openai",
+	"gemini":            "gemini",
+	"google":            "gemini",
+	"googleai":          "gemini",
+	"huggingface":       "huggingface",
+	"hf":                "huggingface",
+	"bedrock":           "bedrock",
+	"groq":              "groq",
+	"mistral":           "mistral",
+	"cohere":            "cohere",
+	"deepseek":          "deepseek",
+	"xai":               "xai",
+	"perplexity":        "perplexity",
+	"openrouter":        "openrouter",
+	"fireworks":         "fireworks",
+	"cerebras":          "cerebras",
+	"nebius":            "nebius",
+	"parasail":          "parasail",
+	"ollama":            "ollama",
+	"vllm":              "vllm",
+	"sgl":               "sgl",
+	"azure":             "azure",
+	"vertex":            "vertex",
+	"vertexai":          "vertex",
+	"vertexai_endpoint": "vertex",
+}
 
 // Validate checks a rule set. A target (or fallback) provider may differ from the
 // addressed/match provider — that is P2 cross-provider substitution, where the proxy
@@ -75,6 +111,27 @@ func ValidateForSave(r Rule) error {
 	}
 	if !hasEffect(r.Target, r.Match.Provider) {
 		return fmt.Errorf("routing rule %q does nothing: set a target model, a different target provider, a fallback, or block matching requests", r.ID)
+	}
+	// A rule forwards its model verbatim, so a /v1 "provider/model" prefix is never stripped and
+	// every matched request fails. Free-form lanes (vllm/vertex/bedrock) are exempt.
+	endpoints := r.Target.Fallbacks
+	if !r.Target.Deny { // a block's model is only a suggestion shown to the client
+		endpoints = append([]Endpoint{r.Target.Endpoint}, endpoints...)
+	}
+	for i, e := range endpoints {
+		lane := cmp.Or(e.Provider, r.Match.Provider)
+		prefix, m, ok := strings.Cut(strings.TrimSpace(e.Model), "/")
+		p, aliased := ProviderAliases[strings.ToLower(prefix)]
+		if ok && aliased && (lane == "" || knownProviders[lane]) {
+			field := "fallback"
+			if i == 0 && !r.Target.Deny {
+				field = "target"
+			}
+			if !knownProviders[p] {
+				return fmt.Errorf("%s model %q includes a provider prefix the provider won't recognize, and a rule can only switch to anthropic, openai or gemini: use one of those with its own model name", field, e.Model)
+			}
+			return fmt.Errorf("%s model %q includes a provider prefix the provider won't recognize: set the provider to %q and the model to %q", field, e.Model, p, m)
+		}
 	}
 	return nil
 }

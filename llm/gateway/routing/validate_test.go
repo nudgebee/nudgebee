@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,6 +52,59 @@ func TestValidateForSave(t *testing.T) {
 // Stored rules and config files keep loading through Validate: the no-op check is write-path only.
 func TestValidate_StillAcceptsNoOpOnLoad(t *testing.T) {
 	assert.NoError(t, Validate([]Rule{{ID: "legacy"}}))
+}
+
+// A target model is forwarded verbatim, so the /v1 "provider/model" form must be split into
+// provider + model; free-form lanes (vllm/vertex/bedrock) may serve slash ids as-is.
+func TestValidateForSave_ProviderPrefixedModel(t *testing.T) {
+	ep := func(provider, model string) Endpoint { return Endpoint{Provider: provider, Model: model} }
+	msg := func(field, model, provider, bare string) string {
+		return fmt.Sprintf("%s model %q includes a provider prefix the provider won't recognize: set the provider to %q and the model to %q", field, model, provider, bare)
+	}
+	target := msg("target", "gemini/gemini-3.5-flash", "gemini", "gemini-3.5-flash")
+	for name, tc := range map[string]struct {
+		rule Rule
+		want string
+	}{
+		"match all, prefixed target":     {Rule{Target: Target{Endpoint: ep("", "gemini/gemini-3.5-flash")}}, target},
+		"prefix repeats target provider": {Rule{Target: Target{Endpoint: ep("gemini", "gemini/gemini-3.5-flash")}}, target},
+		"google alias for gemini": {
+			Rule{Target: Target{Endpoint: ep("", "google/gemini-3.5-flash")}},
+			msg("target", "google/gemini-3.5-flash", "gemini", "gemini-3.5-flash"),
+		},
+		"prefix in another case": {
+			Rule{Target: Target{Endpoint: ep("", "ANTHROPIC/claude-haiku-4-5")}},
+			msg("target", "ANTHROPIC/claude-haiku-4-5", "anthropic", "claude-haiku-4-5"),
+		},
+		"leading space": {
+			Rule{Target: Target{Endpoint: ep("", " gemini/gemini-3.5-flash")}},
+			msg("target", " gemini/gemini-3.5-flash", "gemini", "gemini-3.5-flash"),
+		},
+		"provider a rule can't switch to": {
+			Rule{Target: Target{Endpoint: ep("", "groq/llama-3.3-70b")}},
+			`target model "groq/llama-3.3-70b" includes a provider prefix the provider won't recognize, and a rule can only switch to anthropic, openai or gemini: use one of those with its own model name`,
+		},
+		"prefixed fallback": {
+			Rule{Match: Match{Provider: "openai"}, Target: Target{Fallbacks: []Endpoint{ep("", "anthropic/claude-haiku-4-5")}}},
+			msg("fallback", "anthropic/claude-haiku-4-5", "anthropic", "claude-haiku-4-5"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.rule.ID = "r1"
+			assert.EqualError(t, ValidateForSave(tc.rule), tc.want)
+		})
+	}
+	for name, rule := range map[string]Rule{
+		"vllm lane serves a slash id":     {Match: Match{Provider: "vllm"}, Target: Target{Endpoint: ep("", "openai/gpt-oss-120b")}},
+		"vllm lane serves a google id":    {Match: Match{Provider: "vllm"}, Target: Target{Endpoint: ep("", "google/gemma-3-27b-it-maas")}},
+		"non-provider prefix":             {Target: Target{Endpoint: ep("", "meta-llama/Llama-3.1-8B-Instruct")}},
+		"block suggesting a /v1 model id": {Target: Target{Deny: true, Endpoint: ep("", "gemini/gemini-3.5-flash")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rule.ID = "r1"
+			assert.NoError(t, ValidateForSave(rule))
+		})
+	}
 }
 
 // ValidateForSave still enforces the base checks.
