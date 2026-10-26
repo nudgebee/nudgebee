@@ -69,7 +69,13 @@ const SOURCE_OPTIONS = [
   { value: SOURCE_BUILT_IN, label: 'Built-in' },
 ];
 
-const money = (v) => (v === undefined || v === null ? '—' : `$${Number(v).toFixed(2)}`);
+// Per-1M rates: at least 2 decimals, up to 4, so a sub-cent rate like $0.038 isn't shown as $0.04 (#42222).
+export const money = (v) =>
+  v === undefined || v === null
+    ? '—'
+    : `$${Number(v)
+        .toFixed(4)
+        .replace(/(\.\d{2}\d*?)0+$/, '$1')}`;
 const tokens = (v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v));
 
 const EMPTY_DRAFT = {

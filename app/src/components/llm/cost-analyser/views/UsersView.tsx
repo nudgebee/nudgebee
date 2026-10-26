@@ -26,7 +26,7 @@ import { Banner } from '@ui/Banner';
 import { CostCallout } from '@ui/CostCallout';
 import { EmptyState } from '@ui/EmptyState';
 import HeaderLabel from '../components/HeaderLabel';
-import { fmtTokens } from '../format';
+import { costDigits, fmtTokens } from '../format';
 import { makeSeverity, SeverityCell, type Severity } from '../components/severity';
 import { aggregateUsageMetrics, type UsageGroupRow, type UsageFilterOption } from '@api1/ai-cost';
 import type { CostFilters } from '../types';
@@ -123,7 +123,7 @@ function toRow(r: UsageGroupRow, userId: string | undefined, costSev: (v: number
       component: (
         <Box sx={{ display: 'inline-flex', justifyContent: 'flex-end', width: '100%' }}>
           <SeverityCell severity={costSev(r.cost_usd)} metric='cost'>
-            <CostCallout value={r.cost_usd} size='sm' tone='neutral' fractionDigits={3} />
+            <CostCallout value={r.cost_usd} size='sm' tone='neutral' fractionDigits={costDigits(r.cost_usd)} />
           </SeverityCell>
         </Box>
       ),

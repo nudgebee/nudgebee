@@ -30,6 +30,7 @@ import Tooltip from '@ui/Tooltip';
 import HeaderLabel from './HeaderLabel';
 import {
   avgLatencyMs,
+  costDigits,
   fmtCost,
   fmtDuration,
   fmtTokens,
@@ -261,7 +262,7 @@ function TaskTable({ run }: { run: Run }) {
         </Box>
       ),
     },
-    { component: <CostCallout value={step.stepCost} size='sm' tone='neutral' fractionDigits={2} /> },
+    { component: <CostCallout value={step.stepCost} size='sm' tone='neutral' fractionDigits={costDigits(step.stepCost)} /> },
     { component: <Box sx={{ ...numCell, color: 'var(--ds-gray-500)' }}>{Math.round((step.stepCost / runCost) * 100)}%</Box> },
   ]);
 

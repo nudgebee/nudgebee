@@ -17,7 +17,7 @@ import { EmptyState } from '@ui/EmptyState';
 import Chart from '@ui/Chart';
 import SectionHeader from '../components/Section';
 import { seriesColor } from '../components/palette';
-import { fmtCost, fmtDuration, fmtTokens } from '../format';
+import { costDigits, fmtCost, fmtDuration, fmtTokens } from '../format';
 import { makeSeverity, SeverityCell } from '../components/severity';
 import { bucketsToSeries, timeSeriesToChart } from '../adapt';
 import type { UsageGroupRow, UsageMetrics } from '@api1/ai-cost';
@@ -143,7 +143,7 @@ export function ModelsView({ metrics, filters }: ModelsViewProps) {
     {
       component: (
         <SeverityCell severity={costSev(m.totalCost)} metric='cost'>
-          <CostCallout value={m.totalCost} size='sm' tone='neutral' fractionDigits={2} />
+          <CostCallout value={m.totalCost} size='sm' tone='neutral' fractionDigits={costDigits(m.totalCost)} />
         </SeverityCell>
       ),
     },
