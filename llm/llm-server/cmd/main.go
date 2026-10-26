@@ -302,20 +302,30 @@ func main() {
 	// cannot block this process's own startup past its readiness probe;
 	// deliberately single-attempt (no retry loop) per the "not on a timer"
 	// design above — a failed sync is logged and picked up by the next deploy.
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("main: recovered from panic in capability catalog sync", "panic", r)
+	//
+	// This and the memory TTL cleanup and RAG projectors below write shared
+	// rows, so a process that may not claim scheduler leadership (a laptop
+	// pointed at a shared database, possibly on another build) skips them:
+	// the catalog sync deletes every row its own registry doesn't know.
+	sharedDBJobsEligible := config.IsSchedulerLeaderEligible()
+	if !sharedDBJobsEligible {
+		slog.Info("main: not leader-eligible, skipping capability catalog sync, memory TTL cleanup and memory RAG projectors")
+	} else {
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("main: recovered from panic in capability catalog sync", "panic", r)
+				}
+			}()
+			syncTimeoutCtx, cancel := context.WithTimeout(syncCtx, 30*time.Second)
+			defer cancel()
+			reqCtx := security.NewRequestContextForSuperAdmin()
+			reqCtx.SetContext(syncTimeoutCtx)
+			if err := toolscore.SyncCapabilityCatalog(reqCtx); err != nil {
+				slog.Error("main: failed to sync capability catalog", "error", err)
 			}
 		}()
-		syncTimeoutCtx, cancel := context.WithTimeout(syncCtx, 30*time.Second)
-		defer cancel()
-		reqCtx := security.NewRequestContextForSuperAdmin()
-		reqCtx.SetContext(syncTimeoutCtx)
-		if err := toolscore.SyncCapabilityCatalog(reqCtx); err != nil {
-			slog.Error("main: failed to sync capability catalog", "error", err)
-		}
-	}()
+	}
 
 	// Clean up stale workspace pods on startup, and keep sweeping periodically:
 	// the lazy-create path never re-checks a healthy pod's image, so without
@@ -368,7 +378,9 @@ func main() {
 	}
 
 	// Periodically delete never-used and stale long-term memories.
-	go memory.StartMemoryTTLCleanup(syncCtx)
+	if sharedDBJobsEligible {
+		go memory.StartMemoryTTLCleanup(syncCtx)
+	}
 
 	// Expire stale WAITING conversations so the Waiting list stays an inbox.
 	if err := core.RegisterWaitingConversationExpiry(syncCtx); err != nil {
@@ -392,7 +404,9 @@ func main() {
 	// IS NULL rows into rag-server per layer. Gated internally on the module
 	// master + RAG flag. Same OSS/EE seam as the maintenance hook above —
 	// no-op on OSS builds where memory_v2.go is stripped.
-	core.StartMemoryRagProjectorsFn(syncCtx)
+	if sharedDBJobsEligible {
+		core.StartMemoryRagProjectorsFn(syncCtx)
+	}
 
 	// Wire the watch package against the LLM + security stack and register
 	// the leader-elected dispatcher. No-op when LLM_SERVER_WATCH_ENABLED=false.
