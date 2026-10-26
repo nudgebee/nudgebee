@@ -469,6 +469,7 @@
   "spend_currency_v2": "spend:Read",
   "spend_groupings_v2": "spend:Read",
   "spend_summary_windows_v2": "spend:Read",
+  "spend_windows_v2": "spend:Read",
   "tenant_attribute_delete": "tenants:Write",
   "tenant_attribute_upsert": "tenants:Write",
   "tenant_attributes_v2": "tenants:Read",

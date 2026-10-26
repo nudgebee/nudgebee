@@ -952,7 +952,13 @@ func extractFilterSQL(request *QueryRequest, filterName string, sqlColumn string
 	if eqVal, ok := filter[Eq]; ok {
 		sql = " AND " + sqlColumn + " = " + dialect.QuoteLiteral(eqVal)
 	} else if inVal, ok := filter[In]; ok {
-		if vals, ok := inVal.([]any); ok && len(vals) > 0 {
+		// The security layer's account scope is a []string; a client's IN list
+		// decodes as []any.
+		vals, ok := inVal.([]any)
+		if ids, isStrings := inVal.([]string); isStrings {
+			vals, ok = lo.ToAnySlice(ids), true
+		}
+		if ok && len(vals) > 0 {
 			quoted := make([]string, len(vals))
 			for i, v := range vals {
 				quoted[i] = dialect.QuoteLiteral(v)
@@ -3039,6 +3045,39 @@ var table_metadata = map[string]TableDefinition{
 			"yr_net":                {Type: ColumnDefinitionTypeFloat},
 			"yr_gross":              {Type: ColumnDefinitionTypeFloat},
 			"yr_credits":            {Type: ColumnDefinitionTypeFloat},
+		},
+	},
+	"spend_windows_v2": {
+		PermissionModule:    "spend",
+		Type:                Derived,
+		Source:              database.Metastore,
+		Name:                "spend_windows_v2",
+		TenantIdColumnName:  "tenant_id",
+		AccountIdColumnName: "account_id",
+		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			def, request := spendWindowsDef(request)
+			return def, request, nil
+		},
+		Columns: map[string]ColumnDefinition{
+			"tenant_id":                 {Type: ColumnDefinitionTypeString},
+			"account_id":                {Type: ColumnDefinitionTypeString},
+			"currency_type":             {Type: ColumnDefinitionTypeString},
+			"resource_service_name":     {Type: ColumnDefinitionTypeString},
+			"data_through":              {Type: ColumnDefinitionTypeString},
+			"mtd_spend":                 {Type: ColumnDefinitionTypeFloat},
+			"mtd_charges":               {Type: ColumnDefinitionTypeFloat},
+			"mtd_adjustments":           {Type: ColumnDefinitionTypeFloat},
+			"mtd_credits":               {Type: ColumnDefinitionTypeFloat},
+			"lm_same_period_spend":      {Type: ColumnDefinitionTypeFloat},
+			"lm_full_spend":             {Type: ColumnDefinitionTypeFloat},
+			"ytd_spend":                 {Type: ColumnDefinitionTypeFloat},
+			"run_rate_daily":            {Type: ColumnDefinitionTypeFloat},
+			"projected_month_end":       {Type: ColumnDefinitionTypeFloat},
+			"change_vs_same_period_pct": {Type: ColumnDefinitionTypeFloat},
+			"top_mover_service":         {Type: ColumnDefinitionTypeString},
+			"top_mover_delta":           {Type: ColumnDefinitionTypeFloat},
+			"service_rank":              {Type: ColumnDefinitionTypeInt},
+			"share_of_account_pct":      {Type: ColumnDefinitionTypeFloat},
 		},
 	},
 	"audits_v2": {

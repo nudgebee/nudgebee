@@ -2356,6 +2356,16 @@ type Query {
   ): SpendSummaryWindowsResponse
 }
 
+type Query {
+  spend_windows_v2(
+    where: SpendWindowsWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendWindowsResponse
+}
+
 type Mutation {
   tenant_attribute_delete(
     names: [String!]!
@@ -3672,6 +3682,17 @@ input SpendGroupingsWhereRequest {
   spend_date: QueryWhereDatetimeRequest
   exclude_aggregate: QueryWhereBooleanRequest
   amount: QueryWhereFloatRequest
+}
+
+input SpendWindowsWhereRequest {
+  _and: [SpendWindowsWhereRequest]
+  _or: [SpendWindowsWhereRequest]
+  _not: SpendWindowsWhereRequest
+  tenant_id: QueryWhereStringRequest
+  account_id: QueryWhereStringRequest
+  currency_type: QueryWhereStringRequest
+  resource_service_name: QueryWhereStringRequest
+  service_rank: QueryWhereIntRequest
 }
 
 input SpendCurrencyWhereRequest {
@@ -7466,6 +7487,33 @@ type SpendCurrencyRowResponse {
   tenant_id: String
   account_id: String
   currency_type: String
+}
+
+type SpendWindowsResponse {
+  rows: [SpendWindowsRowResponse]
+  has_more: Boolean
+}
+
+type SpendWindowsRowResponse {
+  tenant_id: String
+  account_id: String
+  currency_type: String
+  resource_service_name: String
+  data_through: String
+  mtd_spend: Float
+  mtd_charges: Float
+  mtd_adjustments: Float
+  mtd_credits: Float
+  lm_same_period_spend: Float
+  lm_full_spend: Float
+  ytd_spend: Float
+  run_rate_daily: Float
+  projected_month_end: Float
+  change_vs_same_period_pct: Float
+  top_mover_service: String
+  top_mover_delta: Float
+  service_rank: Int
+  share_of_account_pct: Float
 }
 
 type SpendSummaryWindowsResponse {
