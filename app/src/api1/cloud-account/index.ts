@@ -517,19 +517,20 @@ const EC2_NICS_TYPE_MAP: Record<string, string> = {
 };
 const EC2_DEFAULT_NICS_TYPE = 'network-interface';
 
-const EC2_EVENT_SOURCE_MAP: Record<string, string> = {
-  AmazonEC2: 'AWS_CloudWatch_Alarm',
+const EC2_EVENT_SOURCE_MAP: Record<string, string | string[]> = {
+  AmazonEC2: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'],
   'microsoft.compute/virtualmachines': 'azure_monitor_webhook',
+  'Compute Engine': 'gcp_monitoring_alert',
 };
 
 function buildEC2EventsWhere(accountId: string, startDate: string, endDate: string, serviceName: string) {
   const eventsWhere: any = {
     account_id: { _eq: accountId },
-    _and: [{ created_at: { _gte: startDate } }, { created_at: { _lte: endDate } }],
+    _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
   };
   const source = EC2_EVENT_SOURCE_MAP[serviceName];
   if (source) {
-    eventsWhere.source = { _eq: source };
+    eventsWhere.source = Array.isArray(source) ? { _in: source } : { _eq: source };
   }
   if (serviceName) {
     eventsWhere.subject_namespace = { _eq: serviceName };
@@ -1466,8 +1467,8 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const eventsWhere: any = {
         account_id: { _eq: accountId },
-        source: { _in: ['AWS_CloudWatch_Alarm', 'azure_monitor_webhook', 'gcp_monitoring_alert'] },
-        _and: [{ created_at: { _gte: startDate } }, { created_at: { _lte: endDate } }],
+        source: { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge', 'azure_monitor_webhook', 'gcp_monitoring_alert'] },
+        _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };
       if (data?.serviceName) {
         eventsWhere.subject_name = { _eq: data.serviceName };
@@ -1594,10 +1595,10 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const eventsWhere: any = {
         account_id: { _eq: accountId },
-        _and: [{ created_at: { _gte: startDate } }, { created_at: { _lte: endDate } }],
+        _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };
       if (data.serviceName == 'AmazonRDS') {
-        eventsWhere.source = { _eq: 'AWS_CloudWatch_Alarm' };
+        eventsWhere.source = { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'] };
       } else if (data.serviceName == 'microsoft.sql/servers' || data.serviceName == 'microsoft.sql/managedinstances') {
         eventsWhere.source = { _eq: 'azure_monitor_webhook' };
       }
@@ -1684,9 +1685,9 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const eventsWhere: any = {
         account_id: { _eq: accountId },
-        source: { _eq: 'AWS_CloudWatch_Alarm' },
+        source: { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'] },
         subject_namespace: { _eq: data.serviceName },
-        _and: [{ created_at: { _gte: startDate } }, { created_at: { _lte: endDate } }],
+        _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };
 
       const recWhere: any = {

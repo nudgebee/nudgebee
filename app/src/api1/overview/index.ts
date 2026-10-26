@@ -21,7 +21,7 @@ import apiSpendWindows, { primarySpendWindow, spendWindowsByAccount } from '@api
  */
 
 /** Alert sources that count as an "alert" on a cloud account, per provider. */
-const CLOUD_ALERT_SOURCES = ['AWS_CloudWatch_Alarm', 'azure_monitor_webhook', 'gcp_monitoring_alert'];
+const CLOUD_ALERT_SOURCES = ['AWS_CloudWatch_Alarm', 'AWS_EventBridge', 'azure_monitor_webhook', 'gcp_monitoring_alert'];
 
 export interface CloudAccountOverviewSummary {
   accountId: string;
@@ -106,7 +106,7 @@ const apiOverview = {
         gqlStringify({
           account_id: { _in: accountIds },
           source: { _in: CLOUD_ALERT_SOURCES },
-          _and: [{ created_at: { _gte: iso(getLast7Days()) } }, { created_at: { _lte: iso(getEndOfDay()) } }],
+          _and: [{ starts_at: { _gte: iso(getLast7Days()) } }, { starts_at: { _lte: iso(getEndOfDay()) } }],
         })
       );
 
