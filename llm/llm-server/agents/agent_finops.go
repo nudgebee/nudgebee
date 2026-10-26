@@ -237,7 +237,34 @@ Mark rows (stable) for <5% change (only when the row is not NEW), NEW when is_ne
 // topServiceRow is a single (service, 30-day spend) pair for the account context.
 type topServiceRow struct {
 	ServiceName string  `db:"service_name"`
+	Currency    string  `db:"currency"`
 	Amount      float64 `db:"amount"`
+}
+
+// currencyAmountRow is one billing currency's total.
+type currencyAmountRow struct {
+	Currency string  `db:"currency"`
+	Amount   float64 `db:"amount"`
+}
+
+// currencyLabel names a billing currency; rows with none recorded keep their
+// own group, as they do in spend_windows_v2, rather than being called USD.
+func currencyLabel(currency string) string {
+	if currency == "" {
+		return "(currency not recorded)"
+	}
+	return currency
+}
+
+// formatCurrencyAmounts prints each billing currency's total on its own,
+// "4163.21 USD, 12184.31 INR": amounts in different currencies are never
+// added together.
+func formatCurrencyAmounts(rows []currencyAmountRow) string {
+	parts := make([]string, 0, len(rows))
+	for _, r := range rows {
+		parts = append(parts, fmt.Sprintf("%.2f %s", r.Amount, currencyLabel(r.Currency)))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // fetchFinOpsAccountContext returns the <account_context> block injected into the
@@ -474,30 +501,38 @@ func (a *FinOpsAgent) appendSpendContext(ctx *security.RequestContext, b *string
 	windowEnd := now.Truncate(24 * time.Hour)
 	windowStart := windowEnd.AddDate(0, 0, -30)
 
-	// 30-day spend.
-	var spend float64
-	if err := dbManager.Db.GetContext(queryCtx, &spend,
-		`SELECT COALESCE(SUM(amount), 0) FROM spends
-		 WHERE tenant = $1 AND cloud_account = $2 AND date >= $3 AND date < $4 AND exclude_aggregate = false`,
+	// 30-day spend, per billing currency.
+	spend := []currencyAmountRow{}
+	if err := dbManager.Db.SelectContext(queryCtx, &spend,
+		`SELECT COALESCE(unit, '') AS currency, SUM(amount)::float AS amount FROM spends
+		 WHERE tenant = $1 AND cloud_account = $2 AND date >= $3 AND date < $4 AND exclude_aggregate = false
+		 GROUP BY COALESCE(unit, '')
+		 ORDER BY SUM(amount) DESC`,
 		tenantId, a.accountId, windowStart, windowEnd); err != nil {
 		slog.Warn("finops: 30-day spend query failed for account context", "error", err, "account_id", a.accountId)
 		writeFinOpsLineUnavailable(b, "30-day spend", "spend_summary")
 		complete = false
+	} else if len(spend) == 0 {
+		b.WriteString("30-day spend: no billing rows in the last 30 days\n")
 	} else {
-		fmt.Fprintf(b, "30-day spend: $%.2f\n", spend)
+		b.WriteString("30-day spend: " + formatCurrencyAmounts(spend) + "\n")
 	}
 
-	// Top 3 services by 30-day spend.
+	// Top 3 services by 30-day spend in each billing currency.
 	topServices := []topServiceRow{}
 	if err := dbManager.Db.SelectContext(queryCtx, &topServices,
-		`SELECT cr.service_name AS service_name, ROUND(SUM(s.amount)::numeric, 2)::float AS amount
-		 FROM spends s
-		 JOIN cloud_resourses cr ON cr.id = s.cloud_resource_id
-		 WHERE s.tenant = $1 AND s.cloud_account = $2 AND s.date >= $3 AND s.date < $4
-		   AND s.exclude_aggregate = false AND cr.service_name IS NOT NULL AND s.amount > 0
-		 GROUP BY cr.service_name
-		 ORDER BY SUM(s.amount) DESC
-		 LIMIT 3`,
+		`SELECT service_name, currency, amount FROM (
+		     SELECT cr.service_name AS service_name, COALESCE(s.unit, '') AS currency,
+		            ROUND(SUM(s.amount)::numeric, 2)::float AS amount,
+		            row_number() OVER (PARTITION BY COALESCE(s.unit, '') ORDER BY SUM(s.amount) DESC) AS rank_in_currency
+		     FROM spends s
+		     JOIN cloud_resourses cr ON cr.id = s.cloud_resource_id
+		     WHERE s.tenant = $1 AND s.cloud_account = $2 AND s.date >= $3 AND s.date < $4
+		       AND s.exclude_aggregate = false AND cr.service_name IS NOT NULL AND s.amount > 0
+		     GROUP BY cr.service_name, COALESCE(s.unit, '')
+		 ) ranked
+		 WHERE rank_in_currency <= 3
+		 ORDER BY currency, amount DESC`,
 		tenantId, a.accountId, windowStart, windowEnd); err != nil {
 		slog.Warn("finops: top services query failed for account context", "error", err, "account_id", a.accountId)
 		writeFinOpsLineUnavailable(b, "Top services", "spend_summary")
@@ -505,7 +540,7 @@ func (a *FinOpsAgent) appendSpendContext(ctx *security.RequestContext, b *string
 	} else if len(topServices) > 0 {
 		parts := make([]string, 0, len(topServices))
 		for _, s := range topServices {
-			parts = append(parts, fmt.Sprintf("%s ($%.2f)", s.ServiceName, s.Amount))
+			parts = append(parts, fmt.Sprintf("%s (%.2f %s)", s.ServiceName, s.Amount, currencyLabel(s.Currency)))
 		}
 		b.WriteString("Top services: " + strings.Join(parts, ", ") + "\n")
 	}

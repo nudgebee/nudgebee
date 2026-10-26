@@ -92,6 +92,16 @@
   4. `AccountScopeIndependent` means "no account-level data" and its stamp records one account
      → `spend_overview` gets a new multi-account scope kind instead (D10).
   Folded in, the verdict is **PROCEED** under the house rule.
+- **Round 5 (agent PR):** `/challenge` **REVISE** on the agent plan, folded in and marked *(r5)*:
+  1. The preloaded context is cached per account; read through the engine it would be
+     authorised per user, so the first user's permissions would decide what everyone on the
+     account sees, and it would lose its timeouts → it stays on in-process SQL, per currency.
+  2. A permission refusal from one tool is routed around by its siblings (`spend_summary`,
+     `spend_allocation` read the database with a free `account_id`) → the tightening is no
+     longer claimed here; it moves with those tools, tracked separately.
+  3. The new scope kind carries no mechanism and its stamp has no reader → no `spend_overview`
+     and no new kind; `spend_forecast` gains `scope` and `by_service` (D10).
+  Folded in, the verdict is **PROCEED**.
 
 ## Problem
 
@@ -254,9 +264,12 @@ everyone first. Only the new tab would sit behind a flag, and no flag is added w
 - **Agent output changes shape:** one forecast per (account, currency) with `data_through`. The
   tool description and the FinOps prompt line change with it; the prompt's "recent days may be
   partial" caveat is replaced by the `data_through` date.
-- **Agent permission change *(r2, r3, r4)*.** Today the FinOps tools query the database
-  directly, so any chat user gets spend. Through the engine, a custom role needs `spend:Read`;
-  PR C lists that change. The engine's handling of namespace roles on spend tables is not
+- **Agent permission change *(r2, r3, r4, r5)*.** Today the FinOps tools query the database
+  directly, so any chat user gets spend. Through the engine, `spend_forecast` needs
+  `spend:Read`. That alone tightens nothing: `spend_summary` and `spend_allocation` still read
+  the database directly with a free `account_id`, so a refused user gets the same figures from
+  them *(r5)*. The tightening, and their currency labels, move with those two tools to the
+  engine in their own change, tracked separately. The engine's handling of namespace roles on spend tables is not
   changed here: a user who is account admin on one account and namespace admin on another can
   read the second account's whole spend today (`query/service.go:94-100`, gateway admits the
   `account_admin` role to `spend_*`). Closing that changes what such users see on cluster pages,
@@ -374,33 +387,30 @@ Today `spend_summary` and `spend_forecast` answer for the conversation's account
 preloaded context prints 30-day spend with a hardcoded `$` (wrong for INR accounts,
 `agent_finops.go` ~480), and nothing answers "which accounts went up most this month?".
 
-- **One account:** `spend_forecast` stays a follows-target tool (one account per call,
-  resolved and stamped by `ResolveToolCallTarget`) and reads `spend_windows_v2` for it through
-  `doRPCQueryRequest`, as in D3.
-- **Several or all accounts *(r3, r4)*:** a new tool, `spend_overview`, with an explicit
-  `accounts` argument (a list of account ids, or `all`). It reads `spend_windows_v2` at the
-  account grain and, when asked, the service grain (top 5 per account), through
-  `doRPCQueryRequest`; the engine limits rows to accounts the requesting user can read. It is
-  not `AccountScopeIndependent`, which means "no account-level data"
-  (`tools/core/account_scope.go:15-16`). It declares a new scope kind,
-  `AccountScopeMultiAccount`:
-  - beyond the conversation's own account it requires a human requester; in a system context
-    (auto-investigation) it answers for the origin account only;
-  - `StampExecutedTarget` gains an `account_ids` field, so the call records every account it
-    read, not only the origin;
-  - this is the change to the October 2026 account-target decision that its reconsider
-    trigger asks for; the decision log gets an entry, and the tools-core change gets AI-team
-    review.
-- **`spend_summary` is not touched *(r3)*.** It keeps answering arbitrary windows; questions
-  about this month, last month, projections and top services go to the two tools above,
-  which share the dashboard's definition.
-- **Preloaded context** reads `spend_windows_v2` for the conversation's account and prints each
-  figure in its billing currency.
-- **Prompt:** the FinOps prompt routes month, projection and top-service questions to
-  `spend_forecast` / `spend_overview`, never adds across currencies, and quotes
-  `data_through`.
-- No router change. Agent tests pin the `accounts` argument, the per-currency output and the
-  account scope declaration.
+*(r5: one tool, not two.)* Round 5 rejected a second tool (`spend_overview`) with a new account
+scope kind: the kind would carry no mechanism of its own (the rule lives in the tool), its
+`account_ids` stamp has no reader in the app, and the agent would address accounts three ways.
+
+- **`spend_forecast`** reads `spend_windows_v2` through `doRPCQueryRequest`, the same rows the
+  screens read: one row per account and billing currency, with `data_through`. It stays a
+  follows-target tool: the conversation's account by default, another single account through
+  the existing `target` input (with its read check). Its own free `account_id` input is
+  removed.
+  - `scope=all_accounts` sends no account filter, so the engine limits rows to the accounts the
+    requesting user can read, as it does for the screens. A run with no person behind it (the
+    system user, or a read-only alert investigation) reads only its own account, because the
+    engine answers an empty user as tenant admin; a request with no user at all is refused.
+  - `by_service=true` reads the service grain, the top 5 services per account.
+  - The response lists the accounts it read.
+- **`spend_summary` is not touched *(r3)*.** It keeps answering arbitrary windows.
+- **Preloaded context** stays on its in-process SQL and timeouts *(r5)*: it is cached per
+  account, so reading it as the requesting user would let the first user's permissions decide
+  what everyone on the account sees. It prints each total in its billing currency.
+- **Prompt:** month, projection, cross-account and top-service questions go to
+  `spend_forecast`; it never adds across currencies, never writes a non-USD figure with `$`, and
+  quotes `data_through`.
+- No router change and no change to `tools/core`. Agent tests pin the `scope` and `by_service`
+  inputs, the per-currency output and the run-without-a-person rule.
 
 ## Delivery
 
@@ -410,7 +420,7 @@ Two sprints, Phase 0 first. Then stop *(v5)*.
 |---|---|---|
 | 1 | **PR A, api-server** (`feat(query)`) | `spendWindowsSQL`, `spend_windows_v2` with its service grain and top mover computed only when requested (D2), unit tests on the window maths, `EXPLAIN` for both grains. Additive. |
 | 1 | **PR B1, app** (`fix(ui)`, Phase 0) | The four consumer moves for every tenant, through one shared reader (D3). Merged after PR A runs on prod. Phase 0 load: no screen slower than today on the largest dev tenant, numbers in the PR. |
-| 1 | **PR C, llm-server** (`feat(llm)`, D10) | `spend_forecast` on `doRPCQueryRequest`, the new `spend_overview` tool with the `AccountScopeMultiAccount` kind and the `account_ids` stamp field (AI-team review), per-currency output and preload, prompt lines, the permission change called out. Merged after PR A runs on prod. Its only failure mode is a tool error in chat. |
+| 1 | **PR C, llm-server** (`feat(llm)`, D10) | `spend_forecast` on `doRPCQueryRequest` with `scope` and `by_service` *(r5)*, per-currency output and preload, prompt lines. Its only failure mode is a tool error in chat. |
 | 2 | **PR B2, app** (`feat(ui)`, Phase 1) | The new tab, gated if the owner approves a flag (D7): cards (D4), search and sidebar entries, e2e. |
 | 2 | **PR D, app** (`feat(ui)`, D9) | The table view on the tab. |
 | one release after PR B1 on prod | **cleanup** | Delete the off switch (if added), the old folds and `spend_summary_windows_v2`. |
@@ -442,10 +452,9 @@ the Worker Bees epic.
    PR; each tile link lands on a list whose total or count equals the tile.
 7. **Tab, flag off:** no tab, no search or sidebar entry.
 8. **Namespace admin and a recommendations-only custom role:** spend band and spend columns
-   collapse to the one-line reason, no console error; savings and results render. In chat, a
-   recommendations-only custom role gets the same refusal from `spend_forecast` and
-   `spend_overview`; an auto-investigation's `spend_overview` call answers for its own account
-   only *(r4)*.
+   collapse to the one-line reason, no console error; savings and results render. In chat,
+   `spend_forecast` refuses a recommendations-only custom role, and an auto-investigation's
+   `scope=all_accounts` call answers for its own account only *(r5)*.
 9. **Multi-currency tenant** (accounts billed in two currencies): spend per currency, savings labelled
    USD, no cross-currency total, on the cards and in the table.
 10. **Visible changes called out:** the account card's move to `spend` (PR B1, before/after for
@@ -462,7 +471,7 @@ the Worker Bees epic.
 14. **Agent across accounts (D10):** "Which accounts' spend went up most this month?", "What
     will all accounts cost this month?" and "Top 5 services for aws-prod this month" return the
     table view's figures per currency, with the same data-through date, through
-    `spend_overview` / `spend_forecast`; an INR account's preloaded spend shows ₹, not $.
+    `spend_forecast`; an INR account's preloaded spend is labelled INR, not $ *(r5)*.
 
 ## Open questions
 

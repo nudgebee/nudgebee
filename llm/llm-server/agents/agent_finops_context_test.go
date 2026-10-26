@@ -166,3 +166,11 @@ func TestWriteFinOpsLineUnavailable(t *testing.T) {
 
 	assert.Equal(t, "30-day spend: unavailable (query failed); get it from spend_summary before quoting a figure.\n", b.String())
 }
+
+func TestFormatCurrencyAmounts(t *testing.T) {
+	assert.Equal(t, "4163.21 USD, 12184.31 INR",
+		formatCurrencyAmounts([]currencyAmountRow{{Currency: "USD", Amount: 4163.21}, {Currency: "INR", Amount: 12184.31}}),
+		"each billing currency on its own, never summed or shown as $")
+	assert.Equal(t, "100.00 (currency not recorded)", formatCurrencyAmounts([]currencyAmountRow{{Amount: 100}}),
+		"a row with no currency keeps its own group, as it does in spend_windows_v2")
+}
