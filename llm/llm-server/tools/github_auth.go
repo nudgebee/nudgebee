@@ -2,8 +2,6 @@ package tools
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"nudgebee/llm/common"
 	"nudgebee/llm/tools/core"
@@ -73,19 +71,21 @@ func BuildGithubAuth(ctx context.Context, cfg core.ToolConfig) (*CloudAuthResult
 }
 
 // ResolveTenantGithubToken returns the API URL and a token from the tenant's
-// first enabled GitHub integration, or empty strings when it has none (public
-// repos are then read anonymously). Used to sync skill sources.
+// first enabled github.com integration, or empty strings when it has none
+// (public repos are then read anonymously). Used to sync skill sources, which
+// are github.com repositories: a GitHub Enterprise integration's token would
+// read a same-named repository on the Enterprise host instead, or nothing.
 func ResolveTenantGithubToken(ctx context.Context, tenantId string) (string, string, error) {
 	dbms, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		return "", "", err
 	}
-	var row struct {
+	var rows []struct {
 		URL      *string `db:"url"`
 		Password *string `db:"password"`
 		AuthType *string `db:"auth_type"`
 	}
-	err = dbms.Db.Get(&row, `
+	err = dbms.Db.Select(&rows, `
 		SELECT
 			MAX(CASE WHEN icv.name = 'url' THEN icv.value END) AS url,
 			MAX(CASE WHEN icv.name = 'password' THEN icv.value END) AS password,
@@ -94,11 +94,7 @@ func ResolveTenantGithubToken(ctx context.Context, tenantId string) (string, str
 		JOIN integration_config_values icv ON i.id = icv.integration_id
 		WHERE i.tenant_id = $1 AND i.status = 'enabled' AND i.type = 'github'
 		GROUP BY i.id, i.created_at
-		ORDER BY i.created_at
-		LIMIT 1`, tenantId)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
-	}
+		ORDER BY i.created_at`, tenantId)
 	if err != nil {
 		return "", "", fmt.Errorf("github: read integration: %w", err)
 	}
@@ -108,18 +104,28 @@ func ResolveTenantGithubToken(ctx context.Context, tenantId string) (string, str
 		}
 		return *p
 	}
-	password := deref(row.Password)
-	if password != "" {
-		if password, err = common.Decrypt(password); err != nil {
-			return "", "", fmt.Errorf("github: decrypt token: %w", err)
+	for _, row := range rows {
+		apiURL := githubAPIBase(deref(row.URL))
+		if apiURL != githubDotComAPI {
+			continue
 		}
+		password := deref(row.Password)
+		if password != "" {
+			if password, err = common.Decrypt(password); err != nil {
+				return "", "", fmt.Errorf("github: decrypt token: %w", err)
+			}
+		}
+		token, err := resolveGithubToken(ctx, deref(row.AuthType), deref(row.URL), password)
+		if err != nil {
+			return "", "", err
+		}
+		return apiURL, token, nil
 	}
-	token, err := resolveGithubToken(ctx, deref(row.AuthType), deref(row.URL), password)
-	if err != nil {
-		return "", "", err
-	}
-	return githubAPIBase(deref(row.URL)), token, nil
+	return "", "", nil
 }
+
+// githubDotComAPI is the REST API base of github.com.
+const githubDotComAPI = "https://api.github.com"
 
 // githubAPIBase maps an integration's URL to the REST API base: github.com
 // (or no URL) is api.github.com; a GitHub Enterprise host gets /api/v3, the
@@ -127,7 +133,7 @@ func ResolveTenantGithubToken(ctx context.Context, tenantId string) (string, str
 func githubAPIBase(u string) string {
 	u = strings.TrimSuffix(strings.TrimSpace(u), "/")
 	if u == "" || strings.Contains(u, "api.github.com") || strings.HasSuffix(u, "://github.com") {
-		return "https://api.github.com"
+		return githubDotComAPI
 	}
 	if !strings.HasSuffix(u, "/api/v3") {
 		u += "/api/v3"

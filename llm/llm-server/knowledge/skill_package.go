@@ -61,6 +61,9 @@ type SkillMeta struct {
 	Files         []SkillFileInfo    `json:"files,omitempty"`
 }
 
+// skillNameMaxChars is the longest name a knowledge base row holds.
+const skillNameMaxChars = 255
+
 // SkillPackage is one parsed Agent Skills folder.
 type SkillPackage struct {
 	Name        string
@@ -117,6 +120,10 @@ func ParseSkillFolder(dir string, files map[string][]byte, tooLarge map[string]i
 	if strings.ContainsAny(pkg.Name, "/,") {
 		// load_skills reads "<skill>/<file>" and splits lists on commas.
 		return nil, fmt.Errorf("name %q contains / or ,", pkg.Name)
+	}
+	if n := utf8.RuneCountInString(pkg.Name); n > skillNameMaxChars {
+		// Longer than a knowledge base name can be: the insert would fail.
+		return nil, fmt.Errorf("name is %d characters; at most %d fit", n, skillNameMaxChars)
 	}
 	if !skillSpecNameRe.MatchString(pkg.Name) || len(pkg.Name) > 64 {
 		warn("name %q is not 1-64 lowercase letters, digits and single hyphens", pkg.Name)

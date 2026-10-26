@@ -159,3 +159,14 @@ func TestDetectSkillRequirements_PythonImports(t *testing.T) {
 		{Kind: "python", Name: "jinja2"},
 	}, reqs)
 }
+
+// A name longer than a knowledge base name can hold skips that skill; the
+// insert would otherwise fail the whole sync.
+func TestParseSkillFolder_NameTooLong(t *testing.T) {
+	long := strings.Repeat("a", 256)
+	_, err := ParseSkillFolder("skills/x", map[string][]byte{SkillMarkdown: []byte("---\nname: " + long + "\ndescription: d\n---\nbody")}, nil)
+	require.ErrorContains(t, err, "256 characters")
+	pkg, err := ParseSkillFolder("skills/x", map[string][]byte{SkillMarkdown: []byte("---\nname: " + long[:255] + "\ndescription: d\n---\nbody")}, nil)
+	require.NoError(t, err)
+	assert.Len(t, pkg.Name, 255)
+}

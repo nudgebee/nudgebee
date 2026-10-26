@@ -318,6 +318,28 @@ func DeleteSkillSource(sc *security.RequestContext, id string) error {
 	if _, err := getSkillSource(dbms, tenantId, id); err != nil {
 		return err
 	}
+	// Take the source the way a sync does, so no sync adds a skill while its
+	// skills are deleted (the source row would then be refused). Released as
+	// "error" if the delete stops part way, so a retry can take it again.
+	res, err := dbms.Db.Exec(`
+		UPDATE llm_kb_skill_sources SET status = 'syncing', updated_at = NOW()
+		WHERE id = $1 AND tenant_id = $2 AND (status <> 'syncing' OR updated_at < NOW() - INTERVAL '30 minutes')`, id, tenantId)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("a sync of this source is running; delete it when the sync finishes")
+	}
+	if err := deleteSkillSourceRows(sc, dbms, tenantId, id); err != nil {
+		if _, uerr := dbms.Db.Exec(`UPDATE llm_kb_skill_sources SET status = 'error', error_message = $2, updated_at = NOW() WHERE id = $1`, id, "delete failed: "+err.Error()); uerr != nil {
+			slog.Error("skill source: status write failed", "source_id", id, "error", uerr)
+		}
+		return err
+	}
+	return nil
+}
+
+func deleteSkillSourceRows(sc *security.RequestContext, dbms *common.DatabaseManager, tenantId, id string) error {
 	var kbIds []string
 	if err := dbms.Db.Select(&kbIds, `SELECT id FROM llm_knowledgebases WHERE source_id = $1`, id); err != nil {
 		return err
@@ -554,12 +576,23 @@ func syncSkillSource(sc *security.RequestContext, dbms *common.DatabaseManager, 
 			if reembed {
 				status = string(KBStatusProcessing)
 			}
-			if _, err := dbms.Db.Exec(`
-				UPDATE llm_knowledgebases
-				SET name = $2, description = $3, data = $4, data_size_bytes = $5, files = $6, skill_meta = $7,
-				    status = $8, error_message = NULL, updated_by = NULLIF($9, '')::uuid, updated_at = NOW()
-				WHERE id = $1`,
-				row.Id, name, pkg.Description, pkg.Body, len(pkg.Body), filesJSON, metaJSON, status, userId); err != nil {
+			update := func(name string) error {
+				_, err := dbms.Db.Exec(`
+					UPDATE llm_knowledgebases
+					SET name = $2, description = $3, data = $4, data_size_bytes = $5, files = $6, skill_meta = $7,
+					    status = $8, error_message = NULL, updated_by = NULLIF($9, '')::uuid, updated_at = NOW()
+					WHERE id = $1`,
+					row.Id, name, pkg.Description, pkg.Body, len(pkg.Body), filesJSON, metaJSON, status, userId)
+				return err
+			}
+			err := update(name)
+			var pqErr *pq.Error
+			if errors.As(err, &pqErr) && pqErr.Code == "23505" && name != row.Name {
+				// The new name was taken after the check above: keep the old one.
+				report.Skipped = append(report.Skipped, SkippedSkill{SourcePath: path, Reason: fmt.Sprintf("renamed to %q, which another skill uses; kept the name %q", name, row.Name)})
+				err = update(row.Name)
+			}
+			if err != nil {
 				return report, fmt.Errorf("update skill %s: %w", path, err)
 			}
 			if reembed {
@@ -736,13 +769,13 @@ func SyncDueSkillSources() error {
 		interval = time.Hour
 	}
 	var due []struct {
-		Id           string     `db:"id"`
-		TenantId     string     `db:"tenant_id"`
-		CreatedBy    *string    `db:"created_by"`
-		LastSyncedAt *time.Time `db:"last_synced_at"`
+		Id        string    `db:"id"`
+		TenantId  string    `db:"tenant_id"`
+		CreatedBy *string   `db:"created_by"`
+		UpdatedAt time.Time `db:"updated_at"`
 	}
 	if err := dbms.Db.Select(&due, `
-		SELECT id, tenant_id, created_by::text AS created_by, last_synced_at FROM llm_kb_skill_sources
+		SELECT id, tenant_id, created_by::text AS created_by, updated_at FROM llm_kb_skill_sources
 		WHERE (status <> 'syncing' OR updated_at < NOW() - INTERVAL '30 minutes')
 		  AND updated_at < NOW() - $1::interval
 		  AND (last_synced_at IS NULL OR last_synced_at < NOW() - $1::interval)
@@ -755,7 +788,9 @@ func SyncDueSkillSources() error {
 		if synced >= skillSyncsPerRun {
 			break
 		}
-		if s.LastSyncedAt != nil && time.Since(*s.LastSyncedAt) < anonymousSkillSyncInterval {
+		// updated_at is the last attempt, failed ones and never-synced sources
+		// included: a repository that keeps failing costs anonymous quota too.
+		if time.Since(s.UpdatedAt) < anonymousSkillSyncInterval {
 			has, seen := withToken[s.TenantId]
 			if !seen {
 				has = hasGitHubToken(s.TenantId)

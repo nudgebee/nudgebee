@@ -6,6 +6,7 @@ import (
 
 	"nudgebee/llm/tools/core"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -95,4 +96,31 @@ func TestScrubCredentials_GithubToken(t *testing.T) {
 	out := ScrubCredentials("token=ghp_VeryLongSecretTokenExample1234567890 in env", env)
 	assert.NotContains(t, out, "ghp_VeryLongSecretTokenExample1234567890")
 	assert.Contains(t, out, "[REDACTED]")
+}
+
+// Skill sources are github.com repositories, so the token comes from the
+// tenant's first github.com integration; a GitHub Enterprise one is passed
+// over, and with only that the sync reads anonymously.
+func TestResolveTenantGithubToken_SkipsEnterprise(t *testing.T) {
+	cols := []string{"url", "password", "auth_type"}
+	t.Run("github.com after an Enterprise integration", func(t *testing.T) {
+		db, mock := mockMetastore(t)
+		defer func() { _ = db.Close() }()
+		mock.ExpectQuery("FROM integrations").WithArgs("tenant-1").WillReturnRows(sqlmock.NewRows(cols).
+			AddRow("https://ghe.example.com", "", "personal").
+			AddRow("https://github.com", "", "personal"))
+		apiURL, _, err := ResolveTenantGithubToken(context.Background(), "tenant-1")
+		require.NoError(t, err)
+		assert.Equal(t, "https://api.github.com", apiURL)
+	})
+	t.Run("only an Enterprise integration", func(t *testing.T) {
+		db, mock := mockMetastore(t)
+		defer func() { _ = db.Close() }()
+		mock.ExpectQuery("FROM integrations").WithArgs("tenant-1").WillReturnRows(sqlmock.NewRows(cols).
+			AddRow("https://ghe.example.com/api/v3", "", "personal"))
+		apiURL, token, err := ResolveTenantGithubToken(context.Background(), "tenant-1")
+		require.NoError(t, err)
+		assert.Empty(t, apiURL)
+		assert.Empty(t, token)
+	})
 }

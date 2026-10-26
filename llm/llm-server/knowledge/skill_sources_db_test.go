@@ -522,6 +522,41 @@ func TestScheduledSyncIsHourlyWithoutGitHubToken_DB(t *testing.T) {
 	}
 	require.NoError(t, SyncDueSkillSources())
 	assert.Equal(t, 1, repo.calls, "with a token: due after the normal interval")
+
+	// A source that never synced (it keeps failing) is retried hourly too.
+	_, err = db.Exec(`UPDATE llm_kb_skill_sources SET status = 'error', last_commit = NULL, last_synced_at = NULL,
+		updated_at = NOW() - INTERVAL '30 minutes' WHERE id = $1`, sourceId)
+	require.NoError(t, err)
+	GitHubTokenResolver = func(context.Context, string) (string, string, error) { return "", "", nil }
+	require.NoError(t, SyncDueSkillSources())
+	assert.Equal(t, 1, repo.calls, "anonymous, never synced: 30 minutes is not yet due")
+	_, err = db.Exec(`UPDATE llm_kb_skill_sources SET updated_at = NOW() - INTERVAL '61 minutes' WHERE id = $1`, sourceId)
+	require.NoError(t, err)
+	require.NoError(t, SyncDueSkillSources())
+	assert.Equal(t, 2, repo.calls, "anonymous, never synced: due after an hour")
+}
+
+// A source can't be deleted while it syncs: the sync could add a skill after
+// the delete listed them, and the source row would then be refused.
+func TestDeleteSkillSourceWaitsForSync_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	repo := &fakeSkillRepo{t: t, commit: "c1", files: map[string]string{"skills/one/SKILL.md": skillMD("one", "x")}}
+	stubSkillSourceFetch(t, repo)
+	sourceId := insertSkillSource(t, db, s, KBVisibilityOrganisation)
+	sc := security.NewRequestContextForTenantAdminWithUser(context.Background(), s.tenant, s.user)
+	_, err := SyncSkillSource(sc, sourceId)
+	require.NoError(t, err)
+
+	_, err = db.Exec(`UPDATE llm_kb_skill_sources SET status = 'syncing', updated_at = NOW() WHERE id = $1`, sourceId)
+	require.NoError(t, err)
+	require.ErrorContains(t, DeleteSkillSource(sc, sourceId), "sync of this source is running")
+	assert.Len(t, listSynced(t, db, sourceId), 1, "nothing deleted")
+
+	_, err = db.Exec(`UPDATE llm_kb_skill_sources SET status = 'active' WHERE id = $1`, sourceId)
+	require.NoError(t, err)
+	require.NoError(t, DeleteSkillSource(sc, sourceId))
+	assert.Empty(t, listSynced(t, db, sourceId))
 }
 
 // A conversation asks before running code once it has asked load_skills for
@@ -639,12 +674,17 @@ func TestScheduledSyncRepairsAFailedSkill_DB(t *testing.T) {
 func TestSyncErrorStillIndexesWrittenSkills_DB(t *testing.T) {
 	db := kbTestDB(t)
 	s := seedKBTenantCommitted(t, db)
-	// The second skill's name is longer than the name column (only warned
-	// about by the parser), so its insert fails after the first one's.
-	long := strings.Repeat("x", 300)
+	// The second skill's insert fails (a test-only trigger), after the first one's.
+	mustExec(t, db, `CREATE OR REPLACE FUNCTION kbtest_fail_insert() RETURNS trigger AS $$
+		BEGIN IF NEW.name = 'z-fails' THEN RAISE EXCEPTION 'insert refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`)
+	mustExec(t, db, `CREATE TRIGGER kbtest_fail_insert BEFORE INSERT ON llm_knowledgebases FOR EACH ROW EXECUTE FUNCTION kbtest_fail_insert()`)
+	t.Cleanup(func() {
+		mustExec(t, db, `DROP TRIGGER IF EXISTS kbtest_fail_insert ON llm_knowledgebases`)
+		mustExec(t, db, `DROP FUNCTION IF EXISTS kbtest_fail_insert()`)
+	})
 	repo := &fakeSkillRepo{t: t, commit: "c1", files: map[string]string{
 		"skills/a-first/SKILL.md": skillMD("a-first", "x"),
-		"skills/z-long/SKILL.md":  skillMD(long, "y"),
+		"skills/z-fails/SKILL.md": skillMD("z-fails", "y"),
 	}}
 	indexed := stubSkillSourceFetch(t, repo)
 	sourceId := insertSkillSource(t, db, s, KBVisibilityOrganisation)
@@ -655,6 +695,27 @@ func TestSyncErrorStillIndexesWrittenSkills_DB(t *testing.T) {
 	var firstId string
 	require.NoError(t, db.Get(&firstId, `SELECT id FROM llm_knowledgebases WHERE source_id = $1 AND name = 'a-first'`, sourceId))
 	assert.Equal(t, []string{firstId}, *indexed)
+}
+
+// A skill whose name is longer than a knowledge base name can be is skipped;
+// the rest of the repository syncs.
+func TestSkillWithTooLongNameIsSkipped_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	repo := &fakeSkillRepo{t: t, commit: "c1", files: map[string]string{
+		"skills/a-first/SKILL.md": skillMD("a-first", "x"),
+		"skills/z-long/SKILL.md":  skillMD(strings.Repeat("x", 300), "y"),
+	}}
+	stubSkillSourceFetch(t, repo)
+	sourceId := insertSkillSource(t, db, s, KBVisibilityOrganisation)
+	sc := security.NewRequestContextForTenantAdminWithUser(context.Background(), s.tenant, s.user)
+
+	report, err := SyncSkillSource(sc, sourceId)
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Added)
+	require.Len(t, report.Skipped, 1)
+	assert.Equal(t, "skills/z-long", report.Skipped[0].SourcePath)
+	assert.Contains(t, report.Skipped[0].Reason, "300 characters")
 }
 
 // An archived row whose path is still in the repo is matched by its path, not
