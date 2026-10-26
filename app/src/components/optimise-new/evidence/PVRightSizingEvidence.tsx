@@ -28,10 +28,11 @@ const PVRightSizingEvidence = ({ recommendation, estimatedSavings, cloudResource
   const rec = safeParseJSON(recommendation);
   if (!rec) return null;
 
-  // Extract storage fields
-  const capacity = rec.capacity || rec.spec?.capacity?.storage;
-  const currentUsage = rec.usage?.current;
-  const recommendedSize = rec.recommend_size;
+  // Sizing numbers live under `recommendation`; top-level `usage` is raw Prometheus results.
+  const sizing = rec.recommendation || {};
+  const capacity = sizing.capacity || rec.spec?.capacity?.storage;
+  const currentUsage = sizing.usage?.current;
+  const recommendedSize = sizing.recommend_size;
   const duration = rec.duration || '7';
   const pvcName = rec.metadata?.name || rec.spec?.claimRef?.name || cloudResource?.name || '';
   const namespace = rec.metadata?.namespace || rec.spec?.claimRef?.namespace || cloudResource?.meta?.namespace || '';
@@ -75,7 +76,7 @@ const PVRightSizingEvidence = ({ recommendation, estimatedSavings, cloudResource
           }}
         >
           <Box sx={{ textAlign: 'center' }}>
-            <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500], mb: ds.space[0] }}>Current</Typography>
+            <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500], mb: ds.space[0] }}>Current size</Typography>
             <Typography sx={{ fontSize: ds.text.heading, fontWeight: ds.weight.semibold, color: ds.red[600] }}>{capacityStr}</Typography>
           </Box>
           <ArrowForwardIcon sx={{ fontSize: ds.text.heading, color: ds.blue[700] }} />
@@ -101,7 +102,7 @@ const PVRightSizingEvidence = ({ recommendation, estimatedSavings, cloudResource
       >
         {pvcName && <MetricRow label='PVC Name' value={pvcName} />}
         {namespace && <MetricRow label='Namespace' value={namespace} />}
-        <MetricRow label='Current Allocation' value={capacityStr} />
+        <MetricRow label='Usable Size (filesystem)' value={capacityStr} />
         {usageStr && <MetricRow label='Current Usage' value={usageStr} />}
         {recommendedStr && <MetricRow label='Recommended Size' value={recommendedStr} highlight />}
         <MetricRow label='Observation Duration' value={`${duration} days`} />
