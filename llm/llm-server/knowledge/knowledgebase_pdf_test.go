@@ -9,6 +9,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 )
 
@@ -59,8 +60,35 @@ func TestResolveKBDataSizeUsesRawLengthForText(t *testing.T) {
 }
 
 func TestResolveKBDataSizeRejectsOversizedPayload(t *testing.T) {
-	if _, err := resolveKBDataSize(strings.Repeat("x", maxKBSizeBytes+1), string(KBFormatText)); err == nil {
+	if _, err := resolveKBDataSize(strings.Repeat("x", config.Config.LlmServerMaxSkillSizeBytes+1), string(KBFormatText)); err == nil {
 		t.Fatal("expected the stored-payload cap to be enforced")
+	}
+}
+
+func TestTextAndPDFKnowledgeHaveSeparateLimits(t *testing.T) {
+	oldSkill, oldPDF := config.Config.LlmServerMaxSkillSizeBytes, config.Config.LlmServerMaxKBSizeBytes
+	t.Cleanup(func() {
+		config.Config.LlmServerMaxSkillSizeBytes, config.Config.LlmServerMaxKBSizeBytes = oldSkill, oldPDF
+	})
+	config.Config.LlmServerMaxSkillSizeBytes = 64 << 10
+	config.Config.LlmServerMaxKBSizeBytes = 2 << 20
+
+	if _, err := resolveKBDataSize(strings.Repeat("x", 64<<10), string(KBFormatText)); err != nil {
+		t.Fatalf("text at the skill limit should pass: %v", err)
+	}
+	_, err := resolveKBDataSize(strings.Repeat("x", 64<<10+1), string(KBFormatText))
+	if err == nil || !strings.Contains(err.Error(), "maximum limit of 64KB") {
+		t.Fatalf("expected the skill limit in the error, got %v", err)
+	}
+
+	pdf := base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\n" + strings.Repeat("x", 1<<20)))
+	if _, err := resolveKBDataSize(pdf, string(KBFormatPDF)); err != nil {
+		t.Fatalf("a PDF over the skill limit but under the document limit should pass: %v", err)
+	}
+	config.Config.LlmServerMaxKBSizeBytes = 1 << 20
+	_, err = resolveKBDataSize(pdf, string(KBFormatPDF))
+	if err == nil || !strings.Contains(err.Error(), "maximum limit of 1MB") {
+		t.Fatalf("expected the document limit in the error, got %v", err)
 	}
 }
 

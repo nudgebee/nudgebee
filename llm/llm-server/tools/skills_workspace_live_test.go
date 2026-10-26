@@ -117,7 +117,7 @@ func TestKnowledgeLargeExistingWorkspaceLive(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, core.NBToolResponseStatusSuccess, response.Status, fmt.Sprint(response.Data))
 		require.Contains(t, fmt.Sprint(response.Data), "FINAL-CANARY-73629")
-		require.Less(t, len(fmt.Sprint(response.Data)), knowledgeReadBytes)
+		require.Less(t, len(fmt.Sprint(response.Data)), config.Config.LlmServerKnowledgeReadBytes)
 		cached, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c.ID)
 		require.True(t, ok)
 		require.Empty(t, cached.Content)

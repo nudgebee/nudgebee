@@ -364,6 +364,34 @@ const apiKnowledgeBase = {
   },
 
   /**
+   * The server's knowledge base save limits (PDF and text) and the size of one knowledge read; null when unavailable.
+   */
+  getKbLimits: async (): Promise<{ maxSizeBytes: number; maxSkillSizeBytes: number; readBytes: number } | null> => {
+    const GET_KB_LIMITS = `
+      query GetKBLimits {
+        ai_get_kb_limits {
+          data {
+            max_size_bytes
+            max_skill_size_bytes
+            read_bytes
+          }
+          errors {
+            message
+          }
+        }
+      }
+    `;
+    try {
+      const response = await queryGraphQL(GET_KB_LIMITS, 'GetKBLimits', {});
+      const limits = response?.data?.data?.ai_get_kb_limits?.data;
+      if (!limits?.max_size_bytes || !limits?.max_skill_size_bytes || !limits?.read_bytes) return null;
+      return { maxSizeBytes: limits.max_size_bytes, maxSkillSizeBytes: limits.max_skill_size_bytes, readBytes: limits.read_bytes };
+    } catch {
+      return null;
+    }
+  },
+
+  /**
    * Get a single knowledge base by ID
    */
   getKnowledgeBase: async (accountId: string, kbId: string) => {

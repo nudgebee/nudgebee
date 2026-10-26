@@ -317,7 +317,6 @@ const (
 	errKBFormatRequired    = "file format is required"
 	errKBFormatInvalid     = "unsupported file format. Please use JSON, XML, CSV, Text, or PDF"
 	errKBFilenameRequired  = "filename is required"
-	errKBSizeTooLarge      = "file size exceeds the maximum limit of 10MB"
 	errKBAlreadyExists     = "a knowledgebase with this name already exists in your account"
 	errKBNotFound          = "knowledgebase not found"
 	errKBUnauthorized      = "you don't have permission to access this knowledgebase"
@@ -330,10 +329,6 @@ const (
 	logKBFailedDBManager = "kb: failed to get database manager"
 	logKBFailedQuery     = "kb: failed to execute query"
 	logKBFailedScan      = "kb: failed to scan row"
-)
-
-const (
-	maxKBSizeBytes = 10 * 1024 * 1024 // 10MB
 )
 
 // ValidateFormat checks if the format is supported
@@ -1776,6 +1771,12 @@ func createKBVectorCollection(owner kbOwner, kbId, data, format, filename, trigg
 		payload["tenant_id"] = owner.TenantId
 	} else {
 		payload["account_id"] = owner.AccountId
+	}
+
+	// A PDF's size is known only once rag-server has extracted its text, so the
+	// skill text limit is checked there.
+	if ragFormat == string(KBFormatPDF) {
+		payload["max_text_bytes"] = config.Config.LlmServerMaxSkillSizeBytes
 	}
 
 	payloadBytes, err := common.MarshalJson(payload)

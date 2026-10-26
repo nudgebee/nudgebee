@@ -124,6 +124,12 @@ def test_create_without_an_owner_is_rejected():
     assert exc.value.status_code == 400
 
 
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_create_with_a_non_positive_text_limit_is_rejected(limit):
+    with pytest.raises(ValueError):
+        kb.KBCreateRequest(account_id=ACCOUNT, kb_id="k1", data="x", format="pdf", max_text_bytes=limit)
+
+
 def test_create_replies_before_the_load_finishes(monkeypatch):
     release = asyncio.Event()
     finished = []

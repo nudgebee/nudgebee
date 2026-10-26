@@ -47,6 +47,8 @@ class KBCreateRequest(BaseModel):
     triggered_by: str = "system"
     trigger_type: str = "user_create"
     context_tags: list[str] = Field(default_factory=list)
+    # Only a PDF uses it: llm-server's skill text limit, applied to the extracted text.
+    max_text_bytes: Optional[int] = Field(default=None, gt=0)
 
 
 class KBScopeRequest(BaseModel):
@@ -172,9 +174,10 @@ async def _create_pdf_kb(request: KBCreateRequest, collection_name: str, config_
             request.filename,
             None,
             collection_name,
+            request.max_text_bytes,
         )
     except ValueError as exc:
-        # Corrupt, password-protected, not a PDF, or nothing readable in it: all of them
+        # Corrupt, password-protected, not a PDF, too much text, or nothing readable in it: all of them
         # are the uploader's to fix, and all of them carry a reason worth showing.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     documents = add_knowledge_context_tags(documents, request.context_tags)

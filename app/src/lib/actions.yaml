@@ -1356,6 +1356,20 @@ actions:
       - role: account_admin_readonly
       - role: tenant_admin
     comment: List all knowledge bases mapped to an agent
+  - name: ai_get_kb_limits
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: account_admin_readonly
+      - role: account_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+    comment: Get the knowledge base save limits (text and PDF) and the size of one knowledge read
   - name: ai_get_model_config
     definition:
       kind: "synchronous"

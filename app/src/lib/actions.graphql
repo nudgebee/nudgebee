@@ -407,6 +407,10 @@ type Query {
 }
 
 type Query {
+  ai_get_kb_limits: GetKBLimitsResponse
+}
+
+type Query {
   ai_get_model_config(
     request: AIGetModelConfigRequest!
   ): AIGetModelConfigResponse
@@ -10601,6 +10605,17 @@ type CreateKBResponse {
 
 type GetKBResponse {
   data: KnowledgebaseOutput
+  errors: [Error]
+}
+
+type KBLimits {
+  max_size_bytes: Int
+  max_skill_size_bytes: Int
+  read_bytes: Int
+}
+
+type GetKBLimitsResponse {
+  data: KBLimits
   errors: [Error]
 }
 

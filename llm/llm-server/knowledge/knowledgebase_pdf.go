@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"nudgebee/llm/audit"
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 )
 
@@ -77,9 +79,20 @@ func DecodeKBPDFSize(base64Data string) (int64, error) {
 // The cap is checked against the stored payload because that is what occupies
 // the column, but a PDF's recorded size is its decoded length — reporting the
 // base64 inflation as the document's size would be wrong on every card.
+func formatKBLimit(limit int) string {
+	if limit >= 1<<20 {
+		return strings.TrimSuffix(strconv.FormatFloat(float64(limit)/(1<<20), 'f', 1, 64), ".0") + "MB"
+	}
+	return strings.TrimSuffix(strconv.FormatFloat(float64(limit)/(1<<10), 'f', 1, 64), ".0") + "KB"
+}
+
 func resolveKBDataSize(data, format string) (int64, error) {
-	if int64(len(data)) > maxKBSizeBytes {
-		return 0, fmt.Errorf("%s: %d bytes", errKBSizeTooLarge, len(data))
+	limit := config.Config.LlmServerMaxSkillSizeBytes
+	if format == string(KBFormatPDF) {
+		limit = config.Config.LlmServerMaxKBSizeBytes
+	}
+	if len(data) > limit {
+		return 0, fmt.Errorf("file size exceeds the maximum limit of %s: %d bytes", formatKBLimit(limit), len(data))
 	}
 	if format == string(KBFormatPDF) {
 		return DecodeKBPDFSize(data)

@@ -99,6 +99,26 @@ func TestKnowledgeIndexRequestCarriesTagsWithoutChangingSource(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestOnlyAPDFIndexRequestCarriesTheSkillTextLimit(t *testing.T) {
+	oldURL, oldLimit := config.Config.RAGServerUrl, config.Config.LlmServerMaxSkillSizeBytes
+	t.Cleanup(func() { config.Config.RAGServerUrl, config.Config.LlmServerMaxSkillSizeBytes = oldURL, oldLimit })
+	config.Config.LlmServerMaxSkillSizeBytes = 64 << 10
+	var payload map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload = nil
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		_, _ = w.Write([]byte(`{"status":"accepted","collection":"kb_kb"}`))
+	}))
+	defer server.Close()
+	config.Config.RAGServerUrl = server.URL
+
+	require.NoError(t, createKBVectorCollection(kbOwner{AccountId: "account"}, "kb", "JVBERi0=", "pdf", "a.pdf", "tester", "user_create", nil))
+	require.Equal(t, float64(64<<10), payload["max_text_bytes"])
+
+	require.NoError(t, createKBVectorCollection(kbOwner{AccountId: "account"}, "kb", "steps", "text", "", "tester", "user_create", nil))
+	require.NotContains(t, payload, "max_text_bytes")
+}
+
 func TestKnowledgeMappedCandidatesIncludeTagsWithoutFilteringUntagged(t *testing.T) {
 	mock := registerMockMetastore(t)
 	common.ResetDatabaseManager(common.Metastore)

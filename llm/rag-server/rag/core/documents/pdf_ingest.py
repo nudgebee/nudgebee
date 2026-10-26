@@ -72,19 +72,44 @@ def load_warning(
     return "Indexed with gaps: " + "; ".join(notes) + "."
 
 
+def _page_text_bytes(pages: List[Dict[str, Any]]) -> int:
+    return sum(len((page.get("text") or "").encode()) for page in pages)
+
+
+def _figure_text_bytes(figures: List[Dict[str, Any]]) -> int:
+    return sum(
+        len((figure.get("summary") or "").encode()) + len((figure.get("transcription") or "").encode())
+        for figure in figures
+    )
+
+
+def _check_text_size(size: int, max_text_bytes: Optional[int]) -> None:
+    if max_text_bytes is not None and size > max_text_bytes:
+        raise ValueError(
+            f"this PDF has {(size + 1023) // 1024} KB of text; a skill can hold at most {max_text_bytes // 1024} KB"
+        )
+
+
 def build_pdf_documents(
     data: str,
     account_id: str,
     filename: str = "",
     context: Optional[Dict[str, Any]] = None,
     collection_name: str = "",
+    max_text_bytes: Optional[int] = None,
 ) -> Tuple[List[Document], str]:
-    """The documents a PDF is indexed as, plus any shortfall worth reporting."""
+    """The documents a PDF is indexed as, plus any shortfall worth reporting.
+
+    ``max_text_bytes`` caps the page text plus figure descriptions, the text Nubi reads.
+    """
     extraction = pdf_figures.extract_pdf_figures(
         decode_pdf(data),
         max_pages=Config.kb_pdf_max_pages,
         max_images=Config.kb_pdf_max_images,
     )
+    # Page text alone already over the cap: refuse before paying for figure descriptions.
+    page_bytes = _page_text_bytes(extraction["pages"]) if max_text_bytes is not None else 0
+    _check_text_size(page_bytes, max_text_bytes)
 
     figures: List[Dict[str, Any]] = []
     for page in extraction["pages"]:
@@ -96,6 +121,8 @@ def build_pdf_documents(
     described, vision_available = describe_figures(
         account_id, figures, collection_name=collection_name or "figure_description"
     )
+    if max_text_bytes is not None:
+        _check_text_size(page_bytes + _figure_text_bytes(figures), max_text_bytes)
 
     chunk_texts = build_chunk_texts(
         filename,

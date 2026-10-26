@@ -354,6 +354,10 @@ name cache. Discovery caches at most 4 KiB of text and exact document handles.
 `load_skills` accepts one candidate/name and optional `keyword` or `start_line`.
 When a bounded read stops inside a line, its response gives a `start_byte`
 cursor for continuation; use that cursor without `keyword` or `start_line`.
+One read returns at most `LLM_SERVER_KNOWLEDGE_READ_BYTES` (default 16384). A saved text, JSON, CSV or XML
+knowledge base is capped at `LLM_SERVER_MAX_SKILL_SIZE_BYTES` (default 64 KB); a PDF at
+`LLM_SERVER_MAX_KB_SIZE_BYTES` (default 10 MB, measured after base64). The UI reads all three through
+`ai_get_kb_limits`, so its upload limits and hint follow these settings.
 Small documents stay inline; large indexed documents are saved to the conversation
 workspace and read selectively through the same tool. No shell tool is required.
 Account access, source version and workspace integrity are rechecked on reads.

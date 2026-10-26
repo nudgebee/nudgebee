@@ -708,6 +708,12 @@ type appConfig struct {
 	// LlmServerKnowledgeWorkspaceEnabled enables exact document materialization and selective reads.
 	LlmServerKnowledgeWorkspaceEnabled bool `mapstructure:"llm_server_knowledge_workspace_enabled"`
 
+	// LlmServerKnowledgeReadBytes caps the text one load_skills read returns; longer documents continue with start_byte.
+	LlmServerKnowledgeReadBytes int `mapstructure:"llm_server_knowledge_read_bytes"`
+	// LlmServerMaxKBSizeBytes caps a saved PDF knowledge base (base64); the UI reads it through ai_get_kb_limits.
+	LlmServerMaxKBSizeBytes int `mapstructure:"llm_server_max_kb_size_bytes"`
+	// LlmServerMaxSkillSizeBytes caps a saved text, JSON, CSV or XML knowledge base; the UI reads it through ai_get_kb_limits.
+	LlmServerMaxSkillSizeBytes int `mapstructure:"llm_server_max_skill_size_bytes"`
 	// LlmServerFsEvidenceRecallEnabled gates the FS evidence-recall layer: when a
 	// large observation is compressed in the scratchpad, replace the dead-end
 	// truncation marker with a live handle to the workspace file the tool already
@@ -1631,6 +1637,9 @@ func init() {
 	// silently drift out of sync with the HTTP client timeout it must stay under.
 	viper.SetDefault("llm_server_workspace_command_timeout", (WorkspaceHTTPClientTimeout - workspaceCommandTimeoutBuffer).String())
 	viper.SetDefault("llm_server_knowledge_workspace_enabled", true)
+	viper.SetDefault("llm_server_knowledge_read_bytes", 16384)
+	viper.SetDefault("llm_server_max_kb_size_bytes", 10*1024*1024)
+	viper.SetDefault("llm_server_max_skill_size_bytes", 64*1024)
 	viper.SetDefault("llm_server_fs_evidence_recall_enabled", true)
 	viper.SetDefault("llm_server_event_evidence_overflow_threshold", 2000)
 	viper.SetDefault("llm_server_log_validate_request_enabled", true)

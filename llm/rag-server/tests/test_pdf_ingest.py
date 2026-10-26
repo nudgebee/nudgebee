@@ -103,6 +103,52 @@ def test_deduplicated_figures_are_not_reported_as_a_cap(describe):
     assert warning == ""
 
 
+def test_a_pdf_with_too_much_page_text_is_refused_before_figures_are_described(monkeypatch):
+    described = []
+    monkeypatch.setattr(pdf_ingest, "describe_figures", lambda *a, **k: described.append(1) or (0, True))
+    data = base64.b64encode(_build_pdf(text_pages=3, image_size=(200, 200))).decode()
+
+    with pytest.raises(ValueError, match=r"KB of text; a skill can hold at most 1 KB"):
+        pdf_ingest.build_pdf_documents(data, "acct", "runbook.pdf", max_text_bytes=1024)
+    assert described == []
+
+
+def test_figure_descriptions_count_towards_the_text_limit(monkeypatch):
+    data = base64.b64encode(_build_pdf(text_pages=1, image_size=(200, 200))).decode()
+    pages_only = pdf_ingest._page_text_bytes(
+        pdf_ingest.pdf_figures.extract_pdf_figures(pdf_ingest.decode_pdf(data), max_pages=50, max_images=5)["pages"]
+    )
+
+    def long_description(account_id, figures, collection_name=""):
+        for figure in figures:
+            figure["summary"] = "x" * 500
+        return len(figures), True
+
+    monkeypatch.setattr(pdf_ingest, "describe_figures", long_description)
+    with pytest.raises(ValueError, match="a skill can hold at most"):
+        pdf_ingest.build_pdf_documents(data, "acct", "runbook.pdf", max_text_bytes=pages_only + 100)
+
+
+def test_a_zero_limit_is_a_limit_not_no_limit():
+    with pytest.raises(ValueError, match="a skill can hold at most 0 KB"):
+        pdf_ingest._check_text_size(1, 0)
+    pdf_ingest._check_text_size(10**9, None)
+
+
+def test_a_pdf_one_byte_over_the_limit_reports_a_size_above_it():
+    with pytest.raises(ValueError, match="has 65 KB of text; a skill can hold at most 64 KB"):
+        pdf_ingest._check_text_size(64 * 1024 + 1, 64 * 1024)
+
+
+def test_a_pdf_within_the_text_limit_is_indexed(describe):
+    describe(_described)
+    data = base64.b64encode(_build_pdf(text_pages=2, image_size=(200, 200))).decode()
+
+    documents, _ = pdf_ingest.build_pdf_documents(data, "acct", "runbook.pdf", max_text_bytes=64 * 1024)
+
+    assert documents
+
+
 def test_rejects_a_file_that_is_not_a_pdf():
     with pytest.raises(ValueError, match="not a valid PDF"):
         pdf_ingest.build_pdf_documents(base64.b64encode(b"just text").decode(), "acct", "x.pdf")

@@ -31,7 +31,7 @@ func TestKnowledgeSelectiveLargeDocument(t *testing.T) {
 	text, err := readKnowledgeLines(strings.NewReader(body), version, "FINAL-CANARY", 1)
 	require.NoError(t, err)
 	require.Contains(t, text, "200001: FINAL-CANARY")
-	require.Less(t, len(text), knowledgeReadBytes)
+	require.Less(t, len(text), config.Config.LlmServerKnowledgeReadBytes)
 	text, err = readKnowledgeLines(strings.NewReader(body), version, "", 200001)
 	require.NoError(t, err)
 	require.Contains(t, text, "FINAL-CANARY")
@@ -45,7 +45,7 @@ func TestKnowledgeLongAndBoundaryLines(t *testing.T) {
 		text, err := readKnowledgeLines(strings.NewReader(body), version, "QUASAR", 1)
 		require.NoError(t, err)
 		require.Contains(t, text, "QUASAR")
-		require.Less(t, len(text), knowledgeReadBytes)
+		require.Less(t, len(text), config.Config.LlmServerKnowledgeReadBytes)
 	}
 }
 
@@ -61,7 +61,7 @@ func (r *countingKnowledgeReader) Read(p []byte) (int, error) {
 }
 
 func TestKnowledgeLongLineContinuationAndIntegrityScan(t *testing.T) {
-	body := "Scope: " + strings.Repeat("x", 12*1024) + " FINAL-RESTRICTION\nNext step\n"
+	body := "Scope: " + strings.Repeat("x", config.Config.LlmServerKnowledgeReadBytes+4*1024) + " FINAL-RESTRICTION\nNext step\n"
 	version := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
 	firstReader := &countingKnowledgeReader{Reader: strings.NewReader(body)}
 	first, err := readKnowledgeLines(firstReader, version, "", 1)
@@ -265,7 +265,7 @@ func TestKnowledgeLocalServices(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, fmt.Sprint(resp.Data))
 	require.Contains(t, resp.Data, "PAY-ESC-2")
-	require.Less(t, len(fmt.Sprint(resp.Data)), knowledgeReadBytes)
+	require.Less(t, len(fmt.Sprint(resp.Data)), config.Config.LlmServerKnowledgeReadBytes)
 	require.Len(t, resp.References, 2)
 	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
 	require.True(t, ok)
@@ -426,7 +426,7 @@ func TestKnowledgeProcedureReadsPastHundredLinesWithinByteBudget(t *testing.T) {
 	large := strings.Repeat("a longer procedure step\n", 2000)
 	text, err = readKnowledgeLinesForPurpose(strings.NewReader(large), fmt.Sprintf("%x", sha256.Sum256([]byte(large))), "", 1, knowledge.KnowledgePurposeProcedure)
 	require.NoError(t, err)
-	require.LessOrEqual(t, len(text), knowledgeReadBytes)
+	require.LessOrEqual(t, len(text), config.Config.LlmServerKnowledgeReadBytes)
 	require.Contains(t, text, "Read output limited")
 }
 
@@ -589,4 +589,24 @@ func TestKnowledgeRejectsAMalformedWholePageResponse(t *testing.T) {
 			require.ErrorContains(t, err, "whole-document response")
 		})
 	}
+}
+
+func TestKnowledgeReadBytesIsConfigurable(t *testing.T) {
+	old := config.Config.LlmServerKnowledgeReadBytes
+	t.Cleanup(func() { config.Config.LlmServerKnowledgeReadBytes = old })
+	require.Equal(t, 16384, config.Config.LlmServerKnowledgeReadBytes, "default from config")
+
+	body := strings.Repeat("a longer procedure step\n", 2000)
+	version := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	config.Config.LlmServerKnowledgeReadBytes = 32 * 1024
+	text, err := readKnowledgeLinesForPurpose(strings.NewReader(body), version, "", 1, knowledge.KnowledgePurposeProcedure)
+	require.NoError(t, err)
+	require.Greater(t, len(text), 16384)
+	require.LessOrEqual(t, len(text), 32*1024)
+
+	config.Config.LlmServerKnowledgeReadBytes = 10
+	text, err = readKnowledgeLinesForPurpose(strings.NewReader(body), version, "", 1, knowledge.KnowledgePurposeProcedure)
+	require.NoError(t, err)
+	require.Contains(t, text, "a longer procedure step", "a tiny setting still returns content")
+	require.LessOrEqual(t, len(text), minKnowledgeReadBytes)
 }
