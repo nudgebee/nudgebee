@@ -36,6 +36,8 @@ import { Card } from '@ui/Card';
 import { ListingLayout } from '@ui/ListingLayout';
 import { Stat } from '@ui/Stat';
 import { CostCallout } from '@ui/CostCallout';
+import { useAccountSpendWindow } from '@hooks/useAccountSpendWindow';
+import { ClusterLastMonthSpend, ClusterProjectedSpend, CLUSTER_SPEND_TOOLTIP } from '@components/k8s/common/ClusterSpendFigures';
 import CustomTable from '@shared/tables/CustomTable';
 import { Button as DsButton } from '@ui/Button';
 import { DropdownMenu as DsDropdownMenu } from '@ui/DropdownMenu';
@@ -81,12 +83,12 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(0);
   const [resolveModalRec, setResolveModalRec] = useState(null);
-  const [kubernetesTotalCost, setKubernetesTotalCost] = useState('-');
   const [kubernetesFixedCount, setKubernetesFixedCount] = useState(0);
   const [listAutoPilots, setListAutoPilots] = useState();
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
   const [accounts, setAccounts] = useState([]);
   const [selectedAccountId, setSelectedAccountId] = useState(props?.kubernetes?.id || selectedCluster?.value);
+  const clusterSpend = useAccountSpendWindow(selectedAccountId, enabledSummary);
 
   useEffect(() => {
     setSelectedAccountId(props?.kubernetes?.id || selectedCluster?.value);
@@ -478,7 +480,6 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
       })
       .then((res) => {
         setKubernetesFixedCount(res?.data?.recommendation_aggregate.aggregate.count);
-        setKubernetesTotalCost(res?.data?.spends_aggregate?.aggregate?.sum?.amount);
         setKubernetesRightSizingEstimatedSaving(res?.data?.recommendation_aggregate.aggregate.sum.estimated_savings);
         setUnderProvisionedResources(res?.data?.recommendation_expense_aggregate?.aggregate?.count);
       })
@@ -572,15 +573,10 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
           <Card size='sm' sx={{ flex: 1, minWidth: 0 }}>
             <Stat
               size='md'
-              label='Total Cost'
-              info={{ tooltip: 'Current monthly spend across the workloads listed below' }}
-              value={
-                kubernetesTotalCost === '-' || kubernetesTotalCost == null ? (
-                  '—'
-                ) : (
-                  <CostCallout size='lg' tone='neutral' value={Number(kubernetesTotalCost) || 0} period='/ mo' />
-                )
-              }
+              label='Last month'
+              info={{ tooltip: CLUSTER_SPEND_TOOLTIP }}
+              value={<ClusterLastMonthSpend state={clusterSpend} size='lg' />}
+              sub={<ClusterProjectedSpend state={clusterSpend} />}
             />
           </Card>
 

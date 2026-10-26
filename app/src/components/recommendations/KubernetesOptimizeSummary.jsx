@@ -30,6 +30,8 @@ import { Stat } from '@ui/Stat';
 import { Skeleton } from '@ui/Skeleton';
 import { CostCallout } from '@ui/CostCallout';
 import HeadingWithBorder from '@shared/HeadingWithBorder';
+import { useAccountSpendWindow } from '@hooks/useAccountSpendWindow';
+import { ClusterLastMonthSpend, ClusterProjectedSpend, CLUSTER_SPEND_TOOLTIP } from '@components/k8s/common/ClusterSpendFigures';
 import { Button } from '@ui/Button';
 import { DropdownMenu } from '@ui/DropdownMenu';
 import { Divider } from '@ui/Divider';
@@ -249,7 +251,6 @@ const CostOrDash = ({ value, size = 'md', ...props }) => {
 const KubernetesOptimizeSummary = ({ kubernetes }) => {
   const [savingsData, setSavingsData] = useState(initialStateSavingsData);
   const [data, setData] = useState(initialStateData);
-  const [averageTotalCost, setAverageTotalCost] = useState();
   const [loading, setLoading] = useState(false);
   const [eksUpgrade, setEksUpgrade] = useState({});
   const [openCreateAutoOptimizeType, setOpenCreateAutoOptimizeType] = React.useState(null);
@@ -269,6 +270,7 @@ const KubernetesOptimizeSummary = ({ kubernetes }) => {
   const selectedCluster = (kubernetes?.id && getClusterData(kubernetes.id)) || contextCluster;
   const { data: session } = useSession();
   const includeGraviton = selectedCluster?.k8s_provider === 'EKS';
+  const clusterSpend = useAccountSpendWindow(selectedCluster?.value);
   const router = useRouter();
 
   const updateSavingsData = (optimizeSummary) => {
@@ -490,7 +492,6 @@ const KubernetesOptimizeSummary = ({ kubernetes }) => {
     setData(initialStateData);
     setNodeRecommendation(nodeRecommendationInitialStateData);
     setSavingsData(initialStateSavingsData);
-    setAverageTotalCost();
     setLoading(true);
     setEksUpgrade({});
     // Load data in parallel - both APIs will be called simultaneously
@@ -546,28 +547,7 @@ const KubernetesOptimizeSummary = ({ kubernetes }) => {
     return response?.data?.data ?? {};
   };
 
-  const calculateCurrentMonthNumber = () => {
-    const date = new Date();
-    return date.getMonth() + 1;
-  };
-
   const updateDataStates = (optimizeSummary, autoPilotData) => {
-    const currentMonth = calculateCurrentMonthNumber();
-    let monthsToAverage = currentMonth;
-
-    if (selectedCluster?.created_at) {
-      const clusterDate = new Date(selectedCluster.created_at);
-      const clusterYear = clusterDate.getFullYear();
-      const clusterMonth = clusterDate.getMonth() + 1;
-      const currentYear = new Date().getFullYear();
-
-      if (currentYear === clusterYear && clusterMonth <= currentMonth) {
-        monthsToAverage = currentMonth - clusterMonth + 1;
-      }
-      monthsToAverage = Math.max(1, monthsToAverage);
-    }
-
-    setAverageTotalCost(optimizeSummary?.data?.spends_aggregate?.aggregate?.sum?.amount / monthsToAverage);
     updateSavingsData(optimizeSummary);
 
     // CHANGE: Use functional update to ensure we work on the latest data structure
@@ -714,15 +694,17 @@ const KubernetesOptimizeSummary = ({ kubernetes }) => {
       >
         <Card variant='elevated' size='md' sx={{ flex: 1, mt: 0 }}>
           <Stat
-            label='Average cost'
+            label='Last month'
             size='hero'
+            info={{ tooltip: CLUSTER_SPEND_TOOLTIP }}
             value={
-              loading ? (
+              clusterSpend.loading ? (
                 <Skeleton shape='text' size='heading' width={160} />
               ) : (
-                <CostOrDash value={averageTotalCost} tone='neutral' size='display' period=' / mo' />
+                <ClusterLastMonthSpend state={clusterSpend} size='display' />
               )
             }
+            sub={clusterSpend.loading ? undefined : <ClusterProjectedSpend state={clusterSpend} />}
           />
         </Card>
         {savingsData.map((item, idx) => (
