@@ -571,26 +571,22 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
   }, [localData, onTaskDataChange]);
 
   // Auto-populated changes (schema defaults, normalization, derived fields) are
-  // not user edits — they should persist to parent silently and not flag the
-  // form as dirty. Updates localData, pushes to parent, and resyncs the
-  // committed snapshot so isDirty stays false on first load.
+  // not user edits — they update local state without immediately pushing
+  // to parent, preventing the node from becoming dirty on mount/unmount.
+  // Changes are committed to parent on explicit user save.
   // Also sync-writes localDataRef so sibling auto-default effects in the same
   // render tick build on the freshly merged object instead of clobbering each
   // other from the stale render-time ref value.
-  const applyAutoDefault = useCallback(
-    (updated: any) => {
-      const prevLocalStr = JSON.stringify(localDataRef.current);
-      localDataRef.current = updated;
-      setLocalData(updated);
-      // Only refresh the committed baseline when the form was clean — otherwise
-      // a derived auto-default (ticket_tool mirror, provider backfill, etc.)
-      // firing AFTER the user has typed would absorb the in-flight edits into
-      // the baseline and silently hide the Save button.
-      setCommittedSnapshot((prev) => (prevLocalStr === prev ? JSON.stringify(updated) : prev));
-      onTaskDataChange(updated);
-    },
-    [onTaskDataChange]
-  );
+  const applyAutoDefault = useCallback((updated: any) => {
+    const prevLocalStr = JSON.stringify(localDataRef.current);
+    localDataRef.current = updated;
+    setLocalData(updated);
+    // Only refresh the committed baseline when the form was clean — otherwise
+    // a derived auto-default (ticket_tool mirror, provider backfill, etc.)
+    // firing AFTER the user has typed would absorb the in-flight edits into
+    // the baseline and silently hide the Save button.
+    setCommittedSnapshot((prev) => (prevLocalStr === prev ? JSON.stringify(updated) : prev));
+  }, []);
 
   const requestClose = useCallback(() => {
     if (viewOnlyMode || !isDirty) {
