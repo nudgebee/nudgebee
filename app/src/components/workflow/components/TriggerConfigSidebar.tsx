@@ -164,12 +164,6 @@ const validateIntegrationName = (name: string, setError: (msg: string) => void):
     return false;
   }
 
-  const nameRegex = /^[a-zA-Z0-9._-]+$/;
-  if (!nameRegex.test(name.trim())) {
-    setError('Integration name should contain only letters, numbers, dots, hyphens, and underscores');
-    return false;
-  }
-
   setError('');
   return true;
 };
