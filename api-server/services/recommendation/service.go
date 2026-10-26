@@ -897,16 +897,15 @@ var recommendationJobProviderMap = map[string]string{
 	// so the UI Refresh would enqueue a task that only fails. Routed via "nb"
 	// so on-demand refresh triggers the server-side generator directly.
 	"krr_scan": "nb",
-	// Not yet migrated — these stay on the legacy agent_task path.
-	// unused_pv: ml-k8s-server owns rightsizing already; agent_task path is
-	//   dead but the entry is kept until Wave 3 cleans up.
-	// k8s_version_upgrade / certificate_scanner: not Job-based — the legacy agent
-	//   implemented them as in-process K8s API calls; api-server will reimplement
-	//   using existing get_resource primitives in a follow-up.
-	"unused_pv":           "agent",
-	"k8s_version_upgrade": "agent",
-	"certificate_scanner": "agent",
+	// Direct-K8s-API scanners (scan_orchestrator.DirectAPIScanners), run via
+	// scan_orchestrator.RunOne.
+	"unused_pv":           "nb",
+	"k8s_version_upgrade": "nb",
+	"certificate_scanner": "nb",
 }
+
+// runDirectAPIScan is swapped in tests so they don't reach the relay.
+var runDirectAPIScan = scan_orchestrator.RunOne
 
 func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJobCreateRequest) (RecommendationJobCreateResponse, error) {
 	ctx.GetLogger().Info("Creating recommendation job", "query", slog.AnyValue(query))
@@ -938,10 +937,6 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 	}
 
 	switch jobProvider {
-	case "agent":
-		if resp, err := enqueueLegacyAgentTask(ctx, dbms, query.AccountId, a.Tenant, query.JobName); err != nil || len(resp.Data) > 0 {
-			return resp, err
-		}
 	case "nb":
 		switch query.JobName {
 		case "spot_scan":
@@ -1033,6 +1028,31 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 					}
 				}()
 				if err := scan_orchestrator.RunOne(ctx, account, query.JobName, nil); err != nil {
+					ctx.GetLogger().Error("scan_orchestrator: RunOne failed", "scanner", query.JobName, "error", err)
+				}
+			}()
+		case "certificate_scanner", "k8s_version_upgrade", "unused_pv":
+			// A click while the same scan is running for the account is a no-op.
+			jobKey := fmt.Sprintf("%s:%s", query.JobName, query.AccountId)
+			if !tryStartAccountJob(jobKey, query.JobName) {
+				ctx.GetLogger().Info("scan already running for account, skipping", "scanner", query.JobName, "account_id", query.AccountId)
+				break
+			}
+			account := scan_orchestrator.ScanAccount{
+				AccountID: query.AccountId,
+				TenantID:  a.Tenant,
+			}
+			go func() {
+				defer finishAccountJob(jobKey)
+				defer func() {
+					if r := recover(); r != nil {
+						ctx.GetLogger().Error("scan_orchestrator: RunOne panicked", "scanner", query.JobName, "panic", r)
+					}
+				}()
+				detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.GetContext()), 15*time.Minute)
+				defer cancel()
+				taskCtx := security.NewRequestContext(detachedCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+				if err := runDirectAPIScan(taskCtx, account, query.JobName, nil); err != nil {
 					ctx.GetLogger().Error("scan_orchestrator: RunOne failed", "scanner", query.JobName, "error", err)
 				}
 			}()
@@ -1267,74 +1287,4 @@ func UpdateResolutionStatus(ctx *security.RequestContext) error {
 		}
 	}
 	return nil
-}
-
-// enqueueLegacyAgentTask is the legacy "agent" path: insert an agent_task row
-// the (now-decommissioned) Robusta runner used to pick up. Still used by the
-// "agent"-provider scanners (image_scanner, krr_scan, unused_pv,
-// k8s_version_upgrade, certificate_scanner) that haven't been wired to the
-// scan_orchestrator entrypoints yet; the row sits in TODO status until that
-// migration lands.
-//
-// Returns RecommendationJobCreateResponse{Data: ["already submitted..."]} when
-// a non-terminal task for the same action already exists, so the caller can
-// short-circuit without a separate "in progress" code path.
-func enqueueLegacyAgentTask(ctx *security.RequestContext, dbms *database.DatabaseManager, accountID, tenantID, jobName string) (RecommendationJobCreateResponse, error) {
-	rows, err := dbms.Db.Queryx("select count(*) as cnt from agent_task where cloud_account_id = $1 and tenant = $2 and action = $3 and status not in ('FAILED', 'COMPLETED', 'TIMEOUT')", accountID, tenantID, jobName)
-	if err != nil {
-		ctx.GetLogger().Error("error finding existing agent_tasks", "error", err)
-		return RecommendationJobCreateResponse{}, err
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			ctx.GetLogger().Error("error closing agent_task rows", "error", err)
-		}
-	}()
-	for rows.Next() {
-		cnt := 0
-		if err := rows.Scan(&cnt); err != nil {
-			ctx.GetLogger().Error("error scanning existing agent_tasks", "error", err)
-			return RecommendationJobCreateResponse{}, err
-		}
-		if cnt > 0 {
-			return RecommendationJobCreateResponse{
-				Data: []any{
-					map[string]any{"message": fmt.Sprintf("job already submitted - %s", jobName)},
-				},
-			}, nil
-		}
-	}
-
-	payload := map[string]any{
-		"sinks":         nil,
-		"no_sinks":      false,
-		"sync_response": false,
-		"origin":        "callback",
-		"timestamp":     time.Now(),
-		"action_name":   jobName,
-		"action_params": map[string]any{"a": "b"},
-	}
-	if jobName == "popeye_scan" {
-		payload["action_params"] = map[string]any{
-			"spinach": "popeye:\n  excludes:\n    v1/pods:\n      - name: rx:kube-system\n",
-		}
-	}
-	payloadStr, err := common.MarshalJson(payload)
-	if err != nil {
-		ctx.GetLogger().Error("error marshalling agent_task payload", "error", err)
-		return RecommendationJobCreateResponse{}, err
-	}
-	task := map[string]any{
-		"cloud_account_id": accountID,
-		"tenant":           tenantID,
-		"action":           jobName,
-		"payload":          string(payloadStr),
-		"status":           "TODO",
-		"source":           "recommendation",
-	}
-	if _, err := dbms.Db.NamedExec(`INSERT INTO agent_task (cloud_account_id, tenant, action, payload, status, source) values (:cloud_account_id, :tenant, :action, :payload, :status, :source)`, []map[string]any{task}); err != nil {
-		ctx.GetLogger().Error("error inserting agent_task", "error", err)
-		return RecommendationJobCreateResponse{}, err
-	}
-	return RecommendationJobCreateResponse{}, nil
 }

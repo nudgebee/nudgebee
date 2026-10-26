@@ -136,7 +136,11 @@ func RunAllForAccount(ctx *security.RequestContext, account ScanAccount) {
 // RunOne runs + persists a single scanner for one account. Used by the
 // UI-triggered CreateRecommendationJob path (one button click = one scanner).
 // Errors are returned so the caller can surface them in the API response.
+// Direct-API scanners take no params.
 func RunOne(ctx *security.RequestContext, account ScanAccount, scannerName string, params map[string]any) error {
+	if _, ok := DirectAPIScanners[scannerName]; ok {
+		return runDirectAPIScanner(ctx, account, scannerName)
+	}
 	logger := ctx.GetLogger().With("scanner", scannerName, "account_id", account.AccountID, "tenant_id", account.TenantID)
 	recs, err := RunScan(ctx, account, scannerName, params)
 	if err != nil {

@@ -249,23 +249,27 @@ func runMissedOne(ctx *security.RequestContext, account ScanAccount, scanner str
 		scopedLogger.Error("scan_orchestrator: heartbeat unknown scanner")
 		return
 	}
-	var err error
-	switch scanner {
-	case "certificate_scanner":
-		err = RunCertificateScan(ctx, account)
-	case "k8s_version_upgrade":
-		err = RunK8sVersionUpgrade(ctx, account)
-	case "unused_pv":
-		err = RunUnusedPVCScan(ctx, account)
-	case "secret_env_exposure":
-		err = RunSecretEnvExposureScan(ctx, account)
-	default:
-		err = errors.New("scan_orchestrator: heartbeat scanner has no run path")
-	}
-	if err != nil {
+	if err := runDirectAPIScanner(ctx, account, scanner); err != nil {
 		scopedLogger.Error("scan_orchestrator: heartbeat direct-API scan failed", "error", err)
 		// Same back-off for direct-API scanners: stamp FAILED so the next attempt
 		// is the next cron tick, not the next heartbeat.
 		UpsertScheduleJobFailure(ctx, account, scanner)
+	}
+}
+
+// runDirectAPIScanner runs one DirectAPIScanners entry. Each runner persists
+// its own results and schedule-job state.
+func runDirectAPIScanner(ctx *security.RequestContext, account ScanAccount, scanner string) error {
+	switch scanner {
+	case "certificate_scanner":
+		return RunCertificateScan(ctx, account)
+	case "k8s_version_upgrade":
+		return RunK8sVersionUpgrade(ctx, account)
+	case "unused_pv":
+		return RunUnusedPVCScan(ctx, account)
+	case "secret_env_exposure":
+		return RunSecretEnvExposureScan(ctx, account)
+	default:
+		return errors.New("scan_orchestrator: direct-API scanner has no run path")
 	}
 }

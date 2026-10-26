@@ -3,6 +3,7 @@ package recommendation
 import (
 	"testing"
 
+	"nudgebee/services/scan_orchestrator"
 	"nudgebee/services/security"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -11,7 +12,8 @@ import (
 
 // TestInitialScanJobNames keeps initialScanJobNames in lockstep with the
 // "nb" (server-side) entries of recommendationJobProviderMap: every initial-scan
-// job must be an nb job, and every nb job must be in the initial-scan set. This
+// job must be an nb job, and every nb job except a direct-API scanner must be
+// in the initial-scan set. This
 // fails the build if a new nb scanner is added but not wired into first-connect.
 func TestInitialScanJobNames(t *testing.T) {
 	inInitial := make(map[string]bool, len(initialScanJobNames))
@@ -32,6 +34,13 @@ func TestInitialScanJobNames(t *testing.T) {
 	}
 
 	for name, provider := range recommendationJobProviderMap {
+		// The heartbeat already runs never-run direct-API scanners on first connect.
+		if _, direct := scan_orchestrator.DirectAPIScanners[name]; direct {
+			if inInitial[name] {
+				t.Errorf("direct-API scanner %q must not be in initialScanJobNames", name)
+			}
+			continue
+		}
 		if provider == "nb" && !inInitial[name] {
 			t.Errorf("nb job %q is missing from initialScanJobNames", name)
 		}

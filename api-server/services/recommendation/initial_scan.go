@@ -18,7 +18,8 @@ const initialScanMarkerName = "recommendations:initial_scan:triggered_at"
 // initialScanJobNames is the ordered set of server-side ("nb") recommendation
 // scans kicked off the first time an account's agent connects. Every entry must
 // map to provider "nb" in recommendationJobProviderMap, and every "nb" job
-// should appear here — both invariants are enforced by TestInitialScanJobNames.
+// should appear here except direct-API scanners, which the heartbeat runs on
+// first connect — enforced by TestInitialScanJobNames.
 var initialScanJobNames = []string{
 	"krr_scan",
 	"volume_analyzer",
