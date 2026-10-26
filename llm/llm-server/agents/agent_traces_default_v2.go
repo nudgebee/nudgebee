@@ -22,7 +22,7 @@ var defaultTraceQueryOperators = []string{"_eq", "_neq", "_in", "_not_in", "_gt"
 // the backend's capabilities.supported_operators when present (so the model never emits
 // an operator the provider can't execute), else the static default; `_or`/`_and` are
 // always appended. De-duplicated, backend order preserved then combinators. Mirror of
-// resolveQueryOperators (agent_log_fetch_v2.go) for traces.
+// resolveQueryOperators (agent_logs_fetch.go) for traces.
 func resolveTraceQueryOperators(providerOperators []string) []string {
 	base := providerOperators
 	if len(base) == 0 {
@@ -215,7 +215,7 @@ func (l TracesDefaultAgentV2) GetSystemPrompt(ctx *security.RequestContext, quer
 // canonicalTraceQueryExamples are STRUCTURE-only few-shots. Field names use <PLACEHOLDER>
 // tokens so the model learns the JSON shape + operators without anchoring on a specific
 // provider's field names — it must substitute the canonical fields advertised in the
-// prompt. Mirrors canonicalQueryExamples (agent_log_fetch_v2.go).
+// prompt. Mirrors canonicalQueryExamples (agent_logs_fetch.go).
 func canonicalTraceQueryExamples() []core.NBAgentPromptExample {
 	return []core.NBAgentPromptExample{
 		{

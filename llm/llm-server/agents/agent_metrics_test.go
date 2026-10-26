@@ -128,7 +128,7 @@ func TestNormaliseGeneratedMetricsQueryRejectsUnusableAnswers(t *testing.T) {
 
 // The router picks the query writer whose language the account's editor speaks. It
 // also proves the registry lookups resolve: promql_query and datadog_metrics_query
-// register via RegisterNBAgentFactoryAsTool, and a rename there would otherwise only
+// register as agents-as-tools, and a rename there would otherwise only
 // surface as a runtime "not registered" error on a user's click.
 func TestNewMetricsQueryAgentSelectsWriterByProvider(t *testing.T) {
 	ctx := security.NewRequestContextForSuperAdmin()

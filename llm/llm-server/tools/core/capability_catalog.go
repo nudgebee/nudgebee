@@ -108,7 +108,7 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	// ceiling of the tools in their GetSupportedTools (verified in source, not
 	// inferred from names). A read-only exemption is deliberately not modelled
 	// yet: it needs a reviewer to consume it and a code-level enforcement point.
-	//   agents/agent_log.go        -> includes shell_execute (pass_through above)
+	//   agents/agent_logs.go       -> includes shell_execute (pass_through above)
 	//   agents/agent_events.go     -> includes EventsExecuteTool (free-text SQL)
 	//   agents/agent_prometheus.go -> includes PrometheusExecuteTool (free-text PromQL)
 	"logs":       CapabilityScopePassThrough,
@@ -318,7 +318,6 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"datadog_traces":             CapabilityScopePassThrough,
 	"delegate_agent":             CapabilityScopePassThrough,
 	"elastic_search_metrics":     CapabilityScopePassThrough,
-	"fetch_logs":                 CapabilityScopePassThrough,
 	"fetch_logs_direct":          CapabilityScopePassThrough,
 	"finops":                     CapabilityScopePassThrough,
 	"github":                     CapabilityScopePassThrough,

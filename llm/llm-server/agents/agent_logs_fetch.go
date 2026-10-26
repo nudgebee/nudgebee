@@ -16,25 +16,286 @@ import (
 	"nudgebee/llm/utils"
 	"nudgebee/llm/workspace"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tmc/langchaingo/llms"
 )
 
+// FetchLogsDirectToolName is the logs agent's fetch tool. Its pre-rename name,
+// fetch_logs_v3, stays registered as an alias.
+const FetchLogsDirectToolName = "fetch_logs_direct"
+
+func init() {
+	toolcore.RegisterNBToolFactory(FetchLogsDirectToolName, func(accountId string) (toolcore.NBTool, error) {
+		return &fetchLogsDirectTool{accountId: accountId}, nil
+	})
+	toolcore.RegisterNBToolAlias("fetch_logs_v3", FetchLogsDirectToolName)
+}
+
+// fetchLogsDirectTool wraps FetchLogsAgent's existing Execute() as a plain
+// NBTool, calling it directly from Call() rather than through
+// core.ExecuteAgentToolCall — so no second llm_conversation_agent row is
+// created for the fetch step.
+type fetchLogsDirectTool struct {
+	toolcore.ReadOnlyTool
+	accountId string
+}
+
+func (t *fetchLogsDirectTool) Name() string { return FetchLogsDirectToolName }
+
+func (t *fetchLogsDirectTool) GetType() toolcore.NBToolType { return toolcore.NBToolTypeTool }
+
+func (t *fetchLogsDirectTool) Description() string {
+	return `Fetches logs for a resource and returns raw log content. Accepts a complete provider-native query, an applicable provider-native template, a canonical JSON query (` + "`{\"where\": {...}, \"time_range\": \"...\", \"limit\": <n>}`" + `), or a natural-language log question. One planner checks the request against the account's resolved default provider and selects native or canonical execution. Saves output to a workspace file so it can be downloaded or grepped via shell_execute.`
+}
+
+func (t *fetchLogsDirectTool) InputSchema() toolcore.ToolSchema {
+	desc := "A natural-language log question (e.g. 'errors in <service> last 1h', 'why is <service> slow', 'logs for pod <workload>-<6-10 hex>-<5 alnum> in namespace <ns>'), a provider-native query or applicable template, or — for ROUTINE-mode fetches once namespace+app are resolved — canonical JSON `{\"where\": {...}, \"time_range\": \"...\", \"limit\": <n>}`. The unified planner checks the supplied command before execution."
+	return toolcore.ToolSchema{
+		Type: toolcore.ToolSchemaTypeObject,
+		Properties: map[string]toolcore.ToolSchemaProperty{
+			"command": {
+				Type:        toolcore.ToolSchemaTypeString,
+				Description: desc,
+			},
+			"knowledge_context": {
+				Type: toolcore.ToolSchemaTypeString,
+				Description: "Optional verbatim excerpt from loaded user knowledge relevant to this request. " +
+					"Forward query examples, templates, field/index conventions, and mandatory scope constraints without classifying them; fetch_logs_direct decides whether they are native or canonical.",
+			},
+			"target": toolcore.AgentTargetSchemaProperty(),
+		},
+		Required: []string{"command"},
+	}
+}
+
+func (t *fetchLogsDirectTool) PrepareDelegatedTargetInput(target *toolcore.ExecutionTarget, input string) (string, error) {
+	return tools.AddDelegatedTargetObject(input, target)
+}
+
+// buildFetchLogsDirectRequest constructs the core.NBAgentRequest for Call.
+// AgentId is set to nbCtx.ParentAgentId (the calling agent's own id) so the
+// internal query-planning LLM call attributes to that turn, not a new agent.
+// OriginalQuery is forwarded to preserve the user's scope and constraints.
+func buildFetchLogsDirectRequest(nbCtx toolcore.NbToolContext, input toolcore.NBToolCallRequest) core.NBAgentRequest {
+	knowledge := strings.TrimSpace(nbCtx.KBPrestepContent)
+	if forwarded, ok := input.Arguments["knowledge_context"].(string); ok && strings.TrimSpace(forwarded) != "" {
+		forwarded = strings.TrimSpace(forwarded)
+		if knowledge == "" {
+			knowledge = forwarded
+		} else if !strings.Contains(knowledge, forwarded) {
+			knowledge += "\n\n<forwarded_knowledge>\n" + forwarded + "\n</forwarded_knowledge>"
+		}
+	}
+	request := core.NBAgentRequest{
+		Query:          input.Command,
+		AccountId:      nbCtx.AccountId,
+		ConversationId: nbCtx.ConversationId,
+		AgentId:        nbCtx.ParentAgentId,
+		ParentAgentId:  nbCtx.ParentAgentId,
+		MessageId:      nbCtx.MessageId,
+		UserId:         nbCtx.UserId,
+		QueryContext:   nbCtx.QueryContext,
+		QueryConfig:    nbCtx.QueryConfig,
+		SessionId:      nbCtx.SessionId,
+		OriginalQuery:  nbCtx.OriginalQuery,
+		// Carried with OriginalQuery so the query plan knows whether the
+		// constraints in it are a person's.
+		OriginalQueryFromUser: nbCtx.OriginalQueryFromUser,
+		AccountContext:        nbCtx.AccountContext,
+		AccountPrompt:         nbCtx.AccountPrompt,
+		KBPrestepContent:      knowledge,
+	}
+	// Translators (including kubectl fallback) consume ConversationContext;
+	// retain QueryContext as well for downstream tool execution.
+	request.ConversationContext = nbCtx.QueryContext
+	return request
+}
+
+// Call invokes FetchLogsAgent.Execute() directly using the request built by
+// buildFetchLogsDirectRequest, and logs its own wall-clock duration
+// (wall_clock_seconds) on both paths.
+func (t *fetchLogsDirectTool) Call(nbCtx toolcore.NbToolContext, input toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
+	target, queryAccountId, err := tools.ResolveObservabilityTarget(nbCtx, input)
+	if err != nil {
+		return toolcore.NBToolResponse{
+			Status: toolcore.NBToolResponseStatusError,
+			Data:   err.Error(),
+		}, nil
+	}
+	if target != nil {
+		nbCtx.QueryConfig.DelegatedTarget = target
+		// Every log query writer reads QueryContext; the request text may still
+		// name the target, so say once that it is already the scope.
+		nbCtx.QueryContext = strings.TrimSpace(nbCtx.QueryContext + "\n" + target.ScopeNote())
+		if tools.IsCloudObservabilityProvider(target.Provider) {
+			return toolcore.NBToolResponse{
+				Status: toolcore.NBToolResponseStatusError,
+				Data:   fmt.Sprintf("fetch_logs_direct does not query %s cloud logging directly; use %s_logs or %s_execute", target.Provider, target.Provider, target.Provider),
+			}, nil
+		}
+	}
+
+	provider, err := tools.GetLogProvider(queryAccountId)
+	if target != nil {
+		if err != nil || (provider.Provider == "" && !tools.HasConnectedK8sAgent(queryAccountId)) {
+			return toolcore.NBToolResponse{
+				Status: toolcore.NBToolResponseStatusError,
+				Data:   fmt.Sprintf("no log provider configured for target %s %q (account %s); will not fall back to conversation origin account", target.Provider, target.Name, queryAccountId),
+			}, nil
+		}
+	}
+
+	if nbCtx.Ctx == nil {
+		return toolcore.NBToolResponse{
+			Status: toolcore.NBToolResponseStatusError,
+			Data:   "fetch_logs_direct: nil request context",
+		}, nil
+	}
+
+	start := time.Now()
+	request := buildFetchLogsDirectRequest(nbCtx, input)
+
+	fetchAgent := newFetchLogsAgent(queryAccountId)
+	var resp core.NBAgentResponse
+	resp, err = fetchAgent.ExecuteDirect(nbCtx.Ctx, request)
+	wallClockSeconds := time.Since(start).Seconds()
+	if err != nil {
+		nbCtx.Ctx.GetLogger().Error("fetch_logs_direct: execute failed", "error", err, "wall_clock_seconds", wallClockSeconds)
+	} else {
+		nbCtx.Ctx.GetLogger().Info("fetch_logs_direct: execute complete", "wall_clock_seconds", wallClockSeconds, "status", resp.Status)
+	}
+	return buildFetchLogsDirectToolResponse(resp, err)
+}
+
+// ExecuteDirect is this agent's own entry point for every fetch_logs_direct
+// call. It builds one unified native-or-canonical query plan and executes the
+// selected representation, or uses kubectl when no provider is configured.
+func (a *FetchLogsAgent) ExecuteDirect(ctx *security.RequestContext, request core.NBAgentRequest) (core.NBAgentResponse, error) {
+	entryStart := time.Now()
+	return runFetchLogsWithTimeout(ctx, resolveFetchLogsWallClockTimeout(), func(tctx *security.RequestContext) (core.NBAgentResponse, error) {
+		provider := a.effectiveProvider(request)
+		providerName := strings.ToLower(strings.TrimSpace(provider.Provider))
+		if providerName == "" {
+			// No services-server log backend (empty / k8s-only): kubectl directly.
+			tctx.GetLogger().Info("fetch_logs_direct: no log provider, using kubectl", "elapsed", time.Since(entryStart).String())
+			return a.generateKubeCtlLogQueryAndExecute(tctx, request)
+		}
+
+		fields, indices := fetchLabelsAndIndices(a.accountId, provider)
+		planStart := time.Now()
+		plan, planErr := generateLogQueryPlan(tctx, request, provider, fields, indices)
+		tctx.GetLogger().Info("fetch_logs_direct: unified query planning complete",
+			"provider", providerName,
+			"query_type", plan.QueryType,
+			"duration", time.Since(planStart).String(),
+			"has_error", planErr != nil)
+		if planErr != nil {
+			return errorResponse(a.GetName(), fmt.Errorf("log query planning: %w", planErr)), nil
+		}
+		if plan.QueryType == "native" {
+			return a.executeNativeQueryDirect(tctx, request, provider, plan.Native)
+		}
+		jsonQuery, marshalErr := json.Marshal(plan.CanonicalQuery)
+		if marshalErr != nil {
+			return errorResponse(a.GetName(), fmt.Errorf("encode canonical query plan: %w", marshalErr)), nil
+		}
+
+		execStart := time.Now()
+		resp, canonicalQuery, err := a.executeCanonicalQueryDirect(tctx, request, provider, string(jsonQuery))
+		tctx.GetLogger().Info("fetch_logs_direct: executeCanonicalQueryDirect returned", "duration", time.Since(execStart).String(), "status", resp.Status, "has_error", err != nil)
+		if err != nil {
+			return resp, err
+		}
+		if shouldFallbackToKubectl(resp, canonicalQuery) {
+			tctx.GetLogger().Info("fetch_logs_direct: falling back to kubectl after canonical-direct result", "elapsed", time.Since(entryStart).String())
+			kStart := time.Now()
+			kResp, kErr := a.kubectlFallback(tctx, request, provider, resp)
+			tctx.GetLogger().Info("fetch_logs_direct: kubectlFallback returned", "duration", time.Since(kStart).String())
+			return kResp, kErr
+		}
+		tctx.GetLogger().Info("fetch_logs_direct: ExecuteDirect complete", "total_duration", time.Since(entryStart).String())
+		return resp, nil
+	})
+}
+
+// executeCanonicalQueryDirect runs an already-planned canonical query through
+// services-server, then saves the result to the workspace and builds the
+// fetch response.
+func (a *FetchLogsAgent) executeCanonicalQueryDirect(ctx *security.RequestContext, request core.NBAgentRequest, provider services_server.ObservabilityProvider, jsonQuery string) (core.NBAgentResponse, string, error) {
+	if provider.DefaultIndex != "" {
+		jsonQuery = injectDefaultIndexIfMissing(jsonQuery, provider.DefaultIndex)
+	}
+
+	stepStart := time.Now()
+	logs, toolRefs, err := callTool(ctx, a.accountId, request, tools.ToolLogsExecuteV2, jsonQuery)
+	ctx.GetLogger().Info("fetch_logs_direct: step callTool(logs_execute_v2) done", "duration", time.Since(stepStart).String(), "has_error", err != nil, "response_bytes", len(logs))
+	if err != nil {
+		return errorResponse(a.GetName(), fmt.Errorf("logs_execute_v2: %w", err)), jsonQuery, nil
+	}
+	if matched, reason := looksLikeFetchError(provider.Provider, logs); matched {
+		return errorResponse(a.GetName(), fmt.Errorf("%s fetch failed: %s", provider.Provider, reason)), jsonQuery, nil
+	}
+	if tools.IsLogQLProvider(provider.Provider) {
+		stepStart = time.Now()
+		logs = unwrapLokiInnerTimestamps(ctx, logs)
+		ctx.GetLogger().Info("fetch_logs_direct: step unwrapLokiInnerTimestamps done", "duration", time.Since(stepStart).String())
+	}
+
+	workspaceAccount := request.AccountId
+	if workspaceAccount == "" {
+		workspaceAccount = a.accountId
+	}
+	stepStart = time.Now()
+	fileRef, flattened, fileRefs := saveLogsToWorkspace(ctx, workspaceAccount, request.ConversationId, provider.Provider, logs)
+	ctx.GetLogger().Info("fetch_logs_direct: step saveLogsToWorkspace done", "duration", time.Since(stepStart).String(), "file_ref", fileRef)
+
+	return makeFetchResponse(a.GetName(), executedLogQuery(logs, jsonQuery), logs, flattened, fileRef, mergeRefs(toolRefs, fileRefs)), jsonQuery, nil
+}
+
+// buildFetchLogsDirectToolResponse shapes FetchLogsAgent.Execute's result
+// into the NBToolResponse this tool returns — in particular, the real
+// terminal status is propagated instead of always reporting success. Split
+// out from Call() so it's directly unit-testable against hand-built
+// resp/err values. See TestBuildFetchLogsDirectToolResponse.
+func buildFetchLogsDirectToolResponse(resp core.NBAgentResponse, err error) (toolcore.NBToolResponse, error) {
+	if err != nil {
+		return toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError}, err
+	}
+
+	data := ""
+	if len(resp.Response) > 0 {
+		data = resp.Response[0]
+	}
+
+	status := toolcore.NBToolResponseStatusSuccess
+	switch resp.Status {
+	case core.ConversationStatusFailed:
+		status = toolcore.NBToolResponseStatusError
+	case core.ConversationStatusTerminated:
+		status = toolcore.NBToolResponseStatusTerminated
+	case core.ConversationStatusWaiting, core.ConversationStatusWaitingForClientTool:
+		status = toolcore.NBToolResponseStatusWaiting
+	}
+
+	return toolcore.NBToolResponse{
+		Data:       data,
+		Type:       toolcore.NBToolResponseTypeJson,
+		Status:     status,
+		References: resp.References,
+	}, nil
+}
+
 const FetchLogsAgentName = "fetch_logs"
 
-// FetchLogsAgent dispatches an NL log question to the configured backend:
-//
-//	any services-server-backed provider (loki/es/signoz/…) → canonical
-//	  `{"where": {...}}` → logs_execute_v2 → services-server FetchLogs, which
-//	  resolves canonical→provider labels and builds the native query
-//	  server-side. When that path errors or returns no logs, it falls back to
-//	  kubectl (kubectlFallback).
-//	datadog                             → DD facet syntax → datadog_log_execute
-//	empty / k8s-only                    → kubectlLogQuery → kubectl_execute
+// FetchLogsAgent runs fetch_logs_direct's fetches (see ExecuteDirect): a
+// planned native or canonical query through services-server when the account
+// has a log provider, kubectl otherwise or when the provider returns nothing.
 type FetchLogsAgent struct {
 	accountId string
 	provider  services_server.ObservabilityProvider
@@ -47,18 +308,10 @@ func init() {
 			slog.Debug("fetch_logs: unable to evict cached labels", "error", err, "account_id", accountId)
 		}
 	})
-
-	toolDescription := `Fetches logs for a resource and returns raw log content. Translates a natural-language log question into the right backend query (Loki/Signoz/ES JSON, Datadog facet syntax, or kubectl flags) and runs it. Saves output to a workspace file so it can be downloaded or grepped via shell_execute. The caller is responsible for the strategy — fetch_logs runs whatever query the question implies; it does not add implicit error filters or widen windows on its own. For investigations, ask for a broad chronological window so the trigger (config reload, deploy, antecedent context) surfaces before the symptom storm.`
-	toolInput := "Provide a natural-language log question (e.g. 'errors in <service> last 1h', 'why is <service> slow', 'logs for pod <workload>-<6-10 hex>-<5 alnum> in namespace <ns>')."
-	toolOutput := "JSON envelope: {\"query\": \"<rendered backend query>\", \"logs\": \"<raw lines or preview>\", \"file_ref\": \"<workspace file path or empty>\", \"provider\": \"<loki|es|datadog|kubectl>\", \"fallback_note\": \"<present only when the configured backend's query matched zero rows and the agent retried via kubectl — explains that this answer came from kubectl instead of the configured provider, so a zero-row backend result isn't mistaken for 'no logs exist'; absent otherwise>\"}"
-
-	core.RegisterNBAgentFactoryAsTool(FetchLogsAgentName, func(accountId string) (core.NBAgent, error) {
-		return newFetchLogsAgent(accountId), nil
-	}, toolDescription, toolInput, toolOutput)
 }
 
 func newFetchLogsAgent(accountId string) *FetchLogsAgent {
-	// Empty provider routes Execute to the kubectl path.
+	// Empty provider routes ExecuteDirect to the kubectl path.
 	provider, err := tools.GetLogProvider(accountId)
 	if err != nil || strings.EqualFold(provider.Provider, "k8s") {
 		provider = services_server.ObservabilityProvider{}
@@ -78,30 +331,6 @@ func (a *FetchLogsAgent) effectiveProvider(request core.NBAgentRequest) services
 }
 
 func (a *FetchLogsAgent) GetName() string { return FetchLogsAgentName }
-
-func (a *FetchLogsAgent) GetNameAliases() []string { return []string{"Log Query Runner", "Fetch Logs"} }
-
-func (a *FetchLogsAgent) GetDescription() string {
-	return `Translates a natural-language log question into the right backend query and runs it.`
-}
-
-func (a *FetchLogsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.NBAgentRequest) core.NBAgentPrompt {
-	return core.NBAgentPrompt{
-		Role: "an SRE expert that retrieves logs for a resource via the configured backend",
-	}
-}
-
-func (a *FetchLogsAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore.NBTool {
-	return []toolcore.NBTool{}
-}
-
-func (a *FetchLogsAgent) GetPlannerType() core.AgentPlannerType {
-	return core.AgentPlannerTypeCustom
-}
-
-func (a *FetchLogsAgent) GetKnowledgeMode() core.AgentKnowledgeMode {
-	return core.AgentKnowledgeAutoChunks
-}
 
 func (a *FetchLogsAgent) generateKubeCtlLogQueryAndExecute(ctx *security.RequestContext, request core.NBAgentRequest) (core.NBAgentResponse, error) {
 	intent, err := generateKubeCtlLogQuery(ctx, request)
@@ -477,27 +706,6 @@ func formatDiscoveryHint(candidates []string) string {
 		"Similar resources found via discovery: %s. If one of these matches your intent, retry fetch_logs with the corrected namespace/resource name.%s",
 		strings.Join(candidates, ", "), more,
 	)
-}
-
-func (a *FetchLogsAgent) generateDatadogLogQueryAndExecute(ctx *security.RequestContext, request core.NBAgentRequest) (core.NBAgentResponse, error) {
-	ddQuery, err := generateDatadogLogQuery(ctx, request)
-	if err != nil {
-		return errorResponse(a.GetName(), fmt.Errorf("datadog query extraction: %w", err)), nil
-	}
-	// logs_execute_v2 does not handle Datadog — Datadog has its own executor.
-	logs, toolRefs, err := callTool(ctx, a.accountId, request, tools.ToolDatadogLogExecute, ddQuery)
-	if err != nil {
-		return errorResponse(a.GetName(), fmt.Errorf("datadog_log_execute: %w", err)), nil
-	}
-	if matched, reason := looksLikeFetchError("datadog", logs); matched {
-		return errorResponse(a.GetName(), fmt.Errorf("datadog fetch failed: %s", reason)), nil
-	}
-	workspaceAccount := request.AccountId
-	if workspaceAccount == "" {
-		workspaceAccount = a.accountId
-	}
-	fileRef, flattened, fileRefs := saveLogsToWorkspace(ctx, workspaceAccount, request.ConversationId, "datadog", logs)
-	return makeFetchResponse(a.GetName(), ddQuery, logs, flattened, fileRef, mergeRefs(toolRefs, fileRefs)), nil
 }
 
 // logLabelsCacheNS caches discovered backend labels (and, for ES, the account's
@@ -1448,50 +1656,6 @@ a specific symptom is already known — when it is set, tail SHOULD be 10000 so 
 	return intent, nil
 }
 
-// generateDatadogLogQuery returns a Datadog facet-syntax query (e.g. "service:my-api status:error").
-func generateDatadogLogQuery(ctx *security.RequestContext, request core.NBAgentRequest) (string, error) {
-	systemPrompt := `**Role:** an SRE expert in Datadog log queries.
-
-**Analyze User Request:** Carefully analyze the user's request to understand the specific log information they need.
-**Generate Datadog Query:** Construct a valid Datadog log query based on the user's request.
-**Filters:** Use fields like ` + "`service`, `source`, `status`, `host`, `@level`, `container_id`, `container_name`, `image_name`, `image_tag`, `kube_container_name`, `kube_daemon_set`, `kube_namespace`, `kube_node`, `kube_ownerref_kind`, `kube_ownerref_name`, `kube_qos`, `kube_service`, `pod_name`, `pod_phase`, `short_image`" + ` for filtering.
-**Field rules:** Only use fields listed above — match field names exactly to user intent (e.g. ` + "`pod_name`" + ` for pods, ` + "`kube_ownerref_name`" + ` for deployments, ` + "`source`" + ` for log origin); do not invent fields; use plain text search for patterns like IPs or keywords.
-**Time Range (mandatory):**
-  - If the caller explicitly mentions a window (\"last 30m\", \"last 6h\", \"between X and Y\"), honour it verbatim.
-  - Otherwise classify intent and pick:
-      * **Investigation** (\"why is X broken\", \"diagnose\", \"what caused\", \"were there issues\", \"root cause\", \"troubleshoot\", \"failing\", \"crash\"): use ` + "`from:now-24h to:now`" + ` so errors hours older than the test runtime aren't missed.
-      * **Routine** (\"show me logs\", \"recent logs\", \"tail\", \"any errors right now\"): use ` + "`from:now-1h to:now`" + `.
-**Output:** Return only the Datadog query with no additional text or formatting.
-
-**Investigation classification (CRITICAL):**
-Read the ORIGINAL USER QUESTION (when provided as a separate system message) to determine intent. A parent planner may paraphrase an investigative question into a routine-looking sub-step. The per-step query alone is ambiguous; the original question carries the true intent.
-If the original question is investigative ("were there issues", "what is causing", "why is X broken/failing", "did Y happen", "was there an outage", "what went wrong", "diagnose", "troubleshoot", "root cause"), you MUST include an error filter (e.g. ` + "`status:error`" + ` or a free-text term like ` + "`error`" + `) so rare errors in long streams aren't missed.
-
-**Examples:**
-Question: Show me error logs for service 'my-api' in the last hour.
-Answer: service:my-api status:error
-
-Question: Get logs for pod 'my-pod-xyz' in namespace 'default'.
-Answer: pod_name:my-pod-xyz kube_namespace:default
-
-Question: Find all warning logs from source 'kubernetes'.
-Answer: source:kubernetes @level:warn
-
-Question: Show logs containing 'connection refused' from host 'my-web-server'.
-Answer: host:my-web-server "connection refused"
-`
-	messages := buildLogIntentMessages(systemPrompt, request)
-
-	res, err := llmruntime.GenerateAndTrackLLMContent(ctx, request.UserId, request.AccountId, request.ConversationId, request.MessageId, request.AgentId, false, messages, true)
-	if err != nil {
-		return "", err
-	}
-	if len(res.Choices) == 0 {
-		return "", fmt.Errorf("empty LLM response")
-	}
-	return strings.TrimSpace(res.Choices[0].Content), nil
-}
-
 // kubectlErrorRegex is the default investigation-mode grep pattern. Shared by
 // the kubectl intent prompt and the LogAgent prompt so the two stay in sync.
 const kubectlErrorRegex = "(error|exception|fail|fatal)"
@@ -1572,9 +1736,8 @@ func escapeShellSingleQuoted(s string) string {
 
 // providerSpecificQueryExamples returns few-shot examples tuned to each
 // backend's canonical labels (Loki `app`, Signoz `service.name`, ES
-// `kubernetes.*.keyword`). Datadog is intentionally absent — it routes to
-// generateDatadogLogQuery which has its own facet-syntax few-shots, and never
-// reaches this function. Cross-provider drift is guarded by
+// `kubernetes.*.keyword`). Datadog is intentionally absent: its queries use
+// facet syntax, not these canonical labels. Cross-provider drift is guarded by
 // TestProviderQueryExamples_Coverage.
 func providerSpecificQueryExamples(provider string) []core.NBAgentPromptExample {
 	switch strings.ToLower(provider) {
@@ -1975,4 +2138,1450 @@ func (s LogFileShape) Describe() string {
 		}
 	}
 	return strings.Join(parts, "; ") + "."
+}
+
+// Resilience: when the services-server path errors OR returns no logs,
+// ExecuteDirect falls back to kubectl (kubectlFallback) so a misconfigured label
+// mapping or a backend gap still yields logs when the workload is reachable
+// in-cluster.
+
+// defaultFetchLogsWallClockTimeout is the fallback when
+// LlmServerFetchLogsWallClockTimeoutSeconds is 0 or unset. 300s picks a
+// value ~2.5× above the observed post-deploy p100 for legitimate calls
+// (fetch_logs success avg 37s, max 116s in the 4d 2026-08-02→08-06 window)
+// while still short enough to be actionable if a downstream provider stalls
+// — the same bar the api-server side uses for its 240s observability handler
+// cap (handle_actions_logs.go). Chosen tighter than the conversation-level
+// TTL so a wedged provider surfaces to the caller as a clean tool error
+// instead of stalling the whole conversation until TTL reap. Regression
+// this defends: conv 8832d8f4 on 2026-08-05 had a single fetch_logs call
+// hang 6520s (~108 min) — the api-server timeouts from PR #35570 covered
+// the RPC handler path (logs_query, logs_get_query, etc.) but NOT this
+// internal llm-server tool.
+const defaultFetchLogsWallClockTimeout = 300 * time.Second
+
+// fetchLogsWallClockTimeout is a test-override seam. In production (test
+// override zero) the effective timeout is resolved via
+// resolveFetchLogsWallClockTimeout so tenants can tune it at runtime via
+// LlmServerFetchLogsWallClockTimeoutSeconds without a code deploy. Tests
+// set this directly to shorten waits.
+var fetchLogsWallClockTimeout time.Duration
+
+// resolveFetchLogsWallClockTimeout returns the effective wall-clock bound:
+// test override (fetchLogsWallClockTimeout != 0) wins first, then the config
+// value if positive, else the compile-time default. Recomputed on every
+// Execute call so a config hot-reload takes effect without a restart.
+func resolveFetchLogsWallClockTimeout() time.Duration {
+	if fetchLogsWallClockTimeout > 0 {
+		return fetchLogsWallClockTimeout
+	}
+	if s := config.Config.LlmServerFetchLogsWallClockTimeoutSeconds; s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	return defaultFetchLogsWallClockTimeout
+}
+
+// runFetchLogsWithTimeout enforces a wall-clock bound on the fetch_logs
+// Execute pipeline via TWO complementary mechanisms:
+//
+//   - **Active downstream cancellation**: builds a `context.WithTimeout(deadline)`
+//     derived from the caller's `ctx.GetContext()`, wraps it into a fresh
+//     `*security.RequestContext` (preserving security context, logger, tracer,
+//     meter), and passes THAT into fn. Downstream code that honors context
+//     (HttpWithContext, gRPC calls, database queries) will actively cancel at
+//     the deadline — freeing HTTP connections, DB handles, etc. before the
+//     downstream itself times out.
+//
+//   - **Wall-clock select backstop**: races fn completion against the same
+//     deadline in a goroutine. Fires regardless of whether downstream honors
+//     ctx — kubectl_execute-via-workspace, datadog client, or any provider
+//     that runs blocking CPU work all get cut off at the deadline instead of
+//     stalling the whole conversation.
+//
+// The two together give us bounded caller-return latency (from the select)
+// AND clean downstream resource release (from the derived ctx). Downstream
+// that ignores ctx still runs to natural completion in the orphan goroutine
+// but the caller has already returned — same tradeoff as the api-server
+// helper runObservabilityActionWithTimeout.
+//
+// Panic recovery: Gin's recovery middleware only guards the request-serving
+// goroutine, not spawned workers — a `panic` inside `fn` would crash the
+// whole llm-server process. Recover in the worker, log via a nil-safe logger
+// (ctx.GetLogger() falls back to slog.Default() when logger is nil), hand
+// the panic value back via buffered channel so the caller re-panics on the
+// request goroutine (where middleware catches it). When the deadline branch
+// fired first the caller has moved on; the panic is only logged, not
+// re-raised (re-panicking on nobody's goroutine crashes the process).
+//
+// On deadline: returns a clean errorResponse envelope so the planner sees
+// an actionable tool error and can pivot, instead of the entire
+// conversation stalling on the wedged provider.
+func runFetchLogsWithTimeout(ctx *security.RequestContext, timeout time.Duration, fn func(*security.RequestContext) (core.NBAgentResponse, error)) (core.NBAgentResponse, error) {
+	// Build a timeout-bound Go context derived from the caller's ctx (or
+	// Background when ctx is nil). Downstream code that plumbs
+	// ctx.GetContext() into HttpWithContext / gRPC / DB calls will actively
+	// cancel at the deadline. cancel() runs on return so both branches
+	// release the context tree regardless of who fires first.
+	var goCtx context.Context
+	var cancel context.CancelFunc
+	if ctx != nil && ctx.GetContext() != nil {
+		goCtx, cancel = context.WithTimeout(ctx.GetContext(), timeout)
+	} else {
+		goCtx, cancel = context.WithTimeout(context.Background(), timeout)
+	}
+	defer cancel()
+
+	// Wrap the timeout-bound Go context into a fresh RequestContext so fn
+	// receives all of the caller's security/logger/tracer/meter enrichment
+	// plus the derived deadline. Falls back to the raw ctx when we can't
+	// enrich (ctx == nil is only reachable from tests / degenerate call sites).
+	timeoutCtx := ctx
+	if ctx != nil {
+		timeoutCtx = security.NewRequestContext(goCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+	}
+
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+
+	type result struct {
+		resp     core.NBAgentResponse
+		err      error
+		panicVal any
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger := slog.Default()
+				if ctx != nil {
+					logger = ctx.GetLogger()
+				}
+				logger.Error("fetch_logs panicked; propagating to caller goroutine if still waiting",
+					"panic", fmt.Sprintf("%v", r))
+				done <- result{panicVal: r}
+			}
+		}()
+		resp, err := fn(timeoutCtx)
+		done <- result{resp: resp, err: err}
+	}()
+
+	select {
+	case r := <-done:
+		if r.panicVal != nil {
+			panic(r.panicVal)
+		}
+		return r.resp, r.err
+	case <-deadline.C:
+		if ctx != nil {
+			ctx.GetLogger().Warn("fetch_logs exceeded wall-clock deadline; downstream ctx cancelled, goroutine orphaned until ctx-ignoring downstream gives up",
+				"deadline", timeout.String())
+		}
+		return errorResponse(FetchLogsAgentName, fmt.Errorf("fetch_logs exceeded %s wall-clock deadline (downstream provider hung — see conv 8832d8f4 class of failures)", timeout)), nil
+	}
+}
+
+// shouldFallbackToKubectl decides whether Execute should fall back to the
+// kubectl log path after the primary services-server fetch.
+//
+// `kubectl logs --tail` has no time filtering at all — it returns whatever is
+// currently in the pod's log buffer, which can easily be hours or days old.
+// When the primary backend actually SUCCEEDED and authoritatively found zero
+// rows in an explicit historical window (start_time set — e.g. "between
+// 10:00 and 10:05 today"), that is a real, honest answer for that window;
+// replacing it with kubectl's unrelated buffered content misleads the LLM
+// into treating stale logs as if they were the requested window (traced to a
+// live incident where this fed the shell_execute file-ref hallucination
+// class). No such guard is needed when the primary itself errored — kubectl
+// remains the safety net for a genuine backend/config failure — or when no
+// explicit window was given, since a now-anchored default window is a
+// plausible match for kubectl's current-buffer semantics.
+func shouldFallbackToKubectl(resp core.NBAgentResponse, canonicalQuery string) bool {
+	if resp.Status == core.ConversationStatusFailed {
+		// A single boolean used to send every failure down the same door. It funnels at
+		// least four distinct causes — an operator the backend does not implement (e.g.
+		// `_ilike` on Signoz), a field or clause we built wrongly, a provider we failed
+		// to resolve, and a backend we genuinely could not reach — into one silent
+		// switch to a narrower source.
+		//
+		// Only the last of those is a reason to switch. The others are OUR defect, and
+		// swapping in kubectl hides them: the kubectl path reads a single pod of a
+		// workload, drops the requested time window, and greps for error keywords, so a
+		// malformed query of ours resurfaces as a narrower, time-blind answer that reads
+		// like evidence. The original defect then never appears anywhere — no error, no
+		// metric, no ticket — which is why an unsupported operator can persist
+		// indefinitely while the product still produces confident prose.
+		//
+		// Deliberately conservative: only a failure we are CONFIDENT is our own
+		// malformed request suppresses the fallback. Anything unrecognised keeps the
+		// existing safety net.
+		return classifyFetchFailure(resp) != fetchFailureRequestInvalid
+	}
+	if !fetchResponseIsEmpty(resp) {
+		return false
+	}
+	// An authoritative empty result for a window kubectl cannot cover is a real answer.
+	// Replacing it with a few minutes of buffered output would not answer the question
+	// asked, and would look like it had.
+	return !queryRequestsWindowBeyondKubectl(canonicalQuery)
+}
+
+// fetchFailureKind is why the primary log fetch failed, to the extent it can be told
+// from the response. NBAgentResponse carries only the error text, so this reads that
+// text; a typed error threaded from the query builders would be better and is the
+// natural follow-up.
+type fetchFailureKind int
+
+const (
+	// fetchFailureUnknown — unrecognised. Treated as recoverable so behaviour is
+	// unchanged for anything not explicitly classified.
+	fetchFailureUnknown fetchFailureKind = iota
+	// fetchFailureRequestInvalid — we asked the backend something it cannot answer as
+	// posed: an unsupported operator, an unparseable clause, an unknown field, an
+	// unresolved provider. Falling back would paper over a defect of ours.
+	fetchFailureRequestInvalid
+	// fetchFailureBackendUnavailable — the backend could not be reached or errored
+	// internally. The data may well exist; another source is a reasonable attempt.
+	fetchFailureBackendUnavailable
+)
+
+// requestInvalidMarkers are phrases emitted when the REQUEST is at fault. Drawn from
+// the query builders (`unsupported type for 'in' clause`, `like clause %s not supported
+// for non string type`) and from Elasticsearch's own 400-class exception names.
+var requestInvalidMarkers = []string{
+	"unsupported", "not supported",
+	"failed to parse", "parsing_exception", "x_content_parse_exception",
+	"illegal_argument_exception", "query_shard_exception",
+	"invalid input syntax", "unknown operator", "no mapping found",
+	"status 400",
+}
+
+// backendUnavailableMarkers are transport- and server-side failures. Checked first:
+// these are unambiguous, whereas a 5xx body can happen to contain the word
+// "unsupported" and must not be misread as our fault.
+var backendUnavailableMarkers = []string{
+	"connection refused", "no such host", "i/o timeout", "context deadline exceeded",
+	"deadline exceeded", "circuit",
+	"status 500", "status 502", "status 503", "status 504",
+}
+
+// backendUnavailableWords are matched as WHOLE WORDS, not substrings. `eof` is the
+// motivating case: Go surfaces a truncated connection as a bare "EOF", but the same
+// three letters end "oneof", "thereof" and "whereof" — and "must set oneof field" is a
+// validation error, i.e. precisely the request-invalid class this change exists to stop
+// misrouting. A substring match there would send it to kubectl and hide it again.
+var backendUnavailableWords = []string{"eof"}
+
+// containsWord reports whether text contains word delimited by non-alphanumerics.
+// Used for markers short enough to appear inside unrelated words.
+func containsWord(text, word string) bool {
+	for _, tok := range strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if tok == word {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyFetchFailure inspects a failed fetch response and reports why it failed.
+func classifyFetchFailure(resp core.NBAgentResponse) fetchFailureKind {
+	text := strings.ToLower(strings.Join(resp.Response, " "))
+	if strings.TrimSpace(text) == "" {
+		return fetchFailureUnknown
+	}
+	for _, m := range backendUnavailableMarkers {
+		if strings.Contains(text, m) {
+			return fetchFailureBackendUnavailable
+		}
+	}
+	for _, w := range backendUnavailableWords {
+		if containsWord(text, w) {
+			return fetchFailureBackendUnavailable
+		}
+	}
+	for _, m := range requestInvalidMarkers {
+		if strings.Contains(text, m) {
+			return fetchFailureRequestInvalid
+		}
+	}
+	return fetchFailureUnknown
+}
+
+// kubectlLogCoverage is how far back `kubectl logs` is assumed to reach.
+//
+// It is an assumption, not a measurement: the container log buffer is bounded by
+// size, not time, so its span depends entirely on how chatty the workload is. On
+// one customer cluster it held roughly 26 minutes. The value is deliberately
+// conservative — over-estimating it means substituting a short buffer for a long
+// window and calling the result an answer, which is the failure this guards.
+const kubectlLogCoverage = 15 * time.Minute
+
+// queryRequestsWindowBeyondKubectl reports whether the canonical query asks for a
+// span `kubectl logs` cannot serve.
+//
+// This replaces an earlier check that only looked for an explicit `start_time`.
+// That was a proxy for "asks for history", and a poor one: the canonical query
+// expresses windows as `time_range` ("4h", "24h") far more often than as an
+// absolute `start_time`, so the check returned false for nearly every generated
+// query and the fallback fired regardless. A four-hour request would be answered
+// from a buffer holding minutes, silently.
+//
+// Both forms are resolved to a lookback duration and compared against what kubectl
+// can actually cover. Unparseable or absent windows keep the previous behaviour.
+func queryRequestsWindowBeyondKubectl(canonicalQuery string) bool {
+	if strings.TrimSpace(canonicalQuery) == "" {
+		return false
+	}
+	var q struct {
+		StartTime string `json:"start_time"`
+		TimeRange string `json:"time_range"`
+	}
+	if err := json.Unmarshal([]byte(canonicalQuery), &q); err != nil {
+		return false
+	}
+
+	// Absolute anchor: how far back does it reach from now?
+	if ts := strings.TrimSpace(q.StartTime); ts != "" {
+		if t, err := time.Parse(time.RFC3339, ts); err == nil {
+			return time.Since(t) > kubectlLogCoverage
+		}
+		// An unparseable absolute anchor still signals intent to look at history.
+		return true
+	}
+
+	// Relative window: "30m", "4h", "7d".
+	if tr := strings.TrimSpace(q.TimeRange); tr != "" {
+		if d, ok := parseRelativeWindow(tr); ok {
+			return d > kubectlLogCoverage
+		}
+	}
+	return false
+}
+
+// parseRelativeWindow parses the canonical query's relative window forms.
+// time.ParseDuration handles h/m/s but not the d suffix the generator emits.
+func parseRelativeWindow(v string) (time.Duration, bool) {
+	v = strings.TrimSpace(strings.ToLower(v))
+	if v == "" {
+		return 0, false
+	}
+	if strings.HasSuffix(v, "d") {
+		days, err := strconv.Atoi(strings.TrimSuffix(v, "d"))
+		if err != nil || days < 0 {
+			return 0, false
+		}
+		return time.Duration(days) * 24 * time.Hour, true
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, false
+	}
+	return d, true
+}
+
+// kubectlFallback runs the kubectl log path after a services-server fetch errored
+// or came back empty. If kubectl is itself unavailable (e.g. the account has no
+// in-cluster access) and the services-server path had at least answered honestly
+// (succeeded but empty), the original response is preferred so a real "no logs"
+// answer isn't masked by a kubectl access error.
+func (a *FetchLogsAgent) kubectlFallback(ctx *security.RequestContext, request core.NBAgentRequest, provider services_server.ObservabilityProvider, primary core.NBAgentResponse) (core.NBAgentResponse, error) {
+	primaryQuery := envelopeQuery(primary.Response)
+	ctx.GetLogger().Info("fetch_logs v2: services-server returned error/empty — falling back to kubectl",
+		"provider", provider.Provider, "primary_status", primary.Status, "primary_query", primaryQuery)
+	kresp, err := a.generateKubeCtlLogQueryAndExecute(ctx, request)
+	if err != nil {
+		return kresp, err
+	}
+	if kresp.Status == core.ConversationStatusFailed && primary.Status != core.ConversationStatusFailed {
+		return primary, nil
+	}
+	return withFallbackNote(kresp, fallbackNote(provider.Provider, primary.Status, primaryQuery)), nil
+}
+
+// envelopeQuery extracts the top-level "query" field from a fetch_logs
+// makeFetchResponse envelope (primary.Response[0]) — the query the fetch already
+// resolved (via executedLogQuery, against the RAW backend response) when
+// building the envelope. Do NOT call executedLogQuery on this value again:
+// that function looks for a NESTED metadata.query field — the shape of the
+// raw logs_execute_v2 tool response — which this already-built envelope does
+// not have (its query lives at the top level), so it would always return the
+// fallback ("") and silently drop a perfectly good value. Caught in code
+// review (gemini-code-assist) against an earlier revision of this function.
+// Returns "" on an empty/unparseable response — same fallback semantics as
+// before.
+func envelopeQuery(response []string) string {
+	if len(response) == 0 {
+		return ""
+	}
+	var doc struct {
+		Query string `json:"query"`
+	}
+	if err := json.Unmarshal([]byte(response[0]), &doc); err != nil {
+		return ""
+	}
+	return doc.Query
+}
+
+// fallbackNote builds the human-readable explanation for why the canonical
+// query's result didn't reach the caller. Distinguishes an outright failure
+// (primary.Status == Failed — e.g. a network/backend error) from a query that
+// executed successfully but matched zero rows, since conflating the two as
+// "matched zero rows" misdescribes a hard failure. Omits the query clause
+// when empty (a failure often occurs before a query/metadata is available to
+// extract via executedLogQuery).
+func fallbackNote(provider string, primaryStatus core.ConversationStatus, primaryQuery string) string {
+	outcome := "matched zero rows"
+	if primaryStatus == core.ConversationStatusFailed {
+		outcome = "failed"
+	}
+	queryClause := ""
+	if primaryQuery != "" {
+		queryClause = fmt.Sprintf(" (query: %s)", primaryQuery)
+	}
+	return fmt.Sprintf("canonical %s query %s%s — retried via kubectl; this answer came from kubectl, not %s.", provider, outcome, queryClause, provider)
+}
+
+// withFallbackNote injects a "fallback_note" field into a fetch_logs response
+// envelope, best-effort. Used only by kubectlFallback so the returned kubectl
+// answer is distinguishable from a direct kubectl fetch: without it, a
+// canonical query that quietly matched zero rows (e.g. a namespace typo or a
+// stale label mapping) looks identical to "canonical was never attempted",
+// which is exactly what made this class of bug hard to diagnose without
+// grepping raw application logs. Leaves resp unchanged if the body isn't the
+// expected JSON envelope (e.g. an error string) — never blocks the fallback
+// response on a marshal failure.
+func withFallbackNote(resp core.NBAgentResponse, note string) core.NBAgentResponse {
+	if len(resp.Response) == 0 {
+		return resp
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal([]byte(resp.Response[0]), &envelope); err != nil {
+		return resp
+	}
+	envelope["fallback_note"] = note
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		return resp
+	}
+	resp.Response = []string{string(body)}
+	return resp
+}
+
+// fetchResponseIsEmpty reports whether a makeFetchResponse envelope carries no
+// log content — the signal (besides a Failed status) for the kubectl fallback.
+// Treated as empty: a missing body, a blank `logs` field, the
+// tools.NoLogsFoundPrefix sentinel (emitted by logs_execute_v2 on a zero-row
+// result), or a `{"logs":[]}` envelope with zero entries. A kubectl
+// `{"stdout":...}` body has no `logs` key and is never flagged.
+func fetchResponseIsEmpty(resp core.NBAgentResponse) bool {
+	if len(resp.Response) == 0 {
+		return true
+	}
+	var env struct {
+		Logs string `json:"logs"`
+	}
+	if err := json.Unmarshal([]byte(resp.Response[0]), &env); err != nil {
+		return false
+	}
+	logs := strings.TrimSpace(env.Logs)
+	if logs == "" || strings.HasPrefix(logs, tools.NoLogsFoundPrefix) {
+		return true
+	}
+	var doc struct {
+		Logs []json.RawMessage `json:"logs"`
+	}
+	if strings.Contains(logs, `"logs"`) && json.Unmarshal([]byte(logs), &doc) == nil && len(doc.Logs) == 0 {
+		return true
+	}
+	return false
+}
+
+// executedLogQuery pulls the provider query the backend actually ran out of the
+// logs_execute_v2 tool result (ObservabilityLogResponse.metadata.query) so the
+// fetch envelope reports the real executed query (e.g. LogQL / ES DSL, or the
+// canonical where JSON for native-where providers) rather than the canonical
+// JSON the LLM produced. Falls back to the canonical JSON when the result
+// carries no metadata (e.g. the zero-rows "no logs found" message).
+func executedLogQuery(logs, fallback string) string {
+	var doc struct {
+		Metadata struct {
+			Query string `json:"query"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(logs), &doc); err == nil && doc.Metadata.Query != "" {
+		return doc.Metadata.Query
+	}
+	return fallback
+}
+
+// providerFromLogs extracts the provider the backend reported in the
+// logs_execute_v2 tool result (ObservabilityLogResponse.metadata.provider) so
+// the fetch envelope can show it alongside the query in the UI. Empty when
+// absent (e.g. the kubectl/datadog paths or the zero-rows "no logs" message).
+func providerFromLogs(logs string) string {
+	var doc struct {
+		Metadata struct {
+			Provider string `json:"provider"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(logs), &doc); err == nil {
+		return doc.Metadata.Provider
+	}
+	return ""
+}
+
+// generateCanonicalLogQuery produces the same JSON-where envelope logs_execute_v2
+// consumes, but steers the LLM toward provider-independent canonical entity
+// names (the keys of labelMappings) that services-server resolves. When
+// labelMappings is empty (backend not yet enriched for this provider/account),
+// it falls back to advertising the provider-native fields — identical to v1 —
+// so the canonical path keeps working before enrichment lands.
+// generateCanonicalLogQuery translates the user's NL log question into the
+// canonical query JSON. Runs on ModelTierSummary — same treatment as the
+// other small, single-shot, mechanical translation calls in this codebase
+// (generateConversationTitle, generateAsyncAgentSummary, session_extractor):
+// this call's own context previously carried no tier override, so it
+// inherited the calling agent's Retrieval tier and paid a full reasoning-tier
+// LLM call (~4.2s observed) to produce a small JSON translation. Unlike those
+// other calls, this one is on the fetch's correctness-critical path — a wrong
+// canonical query silently returns the wrong or empty log set rather than
+// failing loudly — so the downgrade needs the same validation those callers'
+// own tasks don't: confirm real canonical-query output stays correct across
+// providers before trusting this in production (see
+// TestGenerateCanonicalLogQuery_SummaryTier_StillProducesValidQuery).
+func generateCanonicalLogQuery(ctx *security.RequestContext, request core.NBAgentRequest, provider services_server.ObservabilityProvider, fields []string, indices map[string]string) (string, error) {
+	prompt := buildCanonicalLogQueryPrompt(provider, fields, indices)
+	messages := buildLogIntentMessages(prompt, request)
+
+	summaryCtx := security.NewRequestContext(
+		context.WithValue(ctx.GetContext(), llmruntime.ContextKeyModelTier, llmruntime.ModelTierSummary),
+		ctx.GetSecurityContext(),
+		ctx.GetLogger(),
+		ctx.GetTracer(),
+		ctx.GetMeter(),
+	)
+	res, err := llmruntime.GenerateAndTrackLLMContent(summaryCtx, request.UserId, request.AccountId, request.ConversationId, request.MessageId, request.AgentId, false, messages, true)
+	if err != nil {
+		return "", err
+	}
+	if res == nil || len(res.Choices) == 0 {
+		return "", fmt.Errorf("empty LLM response")
+	}
+	return strings.TrimSpace(res.Choices[0].Content), nil
+}
+
+// injectDefaultIndexIfMissing parses jsonQuery and, if top-level "index" is empty or missing,
+// sets "index" to defaultIndex and marshals it back.
+func injectDefaultIndexIfMissing(jsonQuery string, defaultIndex string) string {
+	if strings.TrimSpace(defaultIndex) == "" {
+		return jsonQuery
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(jsonQuery), &doc); err != nil {
+		return jsonQuery
+	}
+	if idx, ok := doc["index"].(string); ok && strings.TrimSpace(idx) != "" {
+		return jsonQuery
+	}
+	doc["index"] = defaultIndex
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return jsonQuery
+	}
+	return string(b)
+}
+
+// buildCanonicalLogQueryPrompt assembles the byte-stable system prompt for the
+// canonical log-query generator. It is extracted from generateCanonicalLogQuery
+// so the prompt's anti-regression rules — literal-value copying (no
+// substitution/dropping of the user's names), explicit-window honouring, and the
+// canonical-field / no-`service_name` constraints — can be asserted in a unit
+// test without an LLM round-trip. See TestBuildCanonicalLogQueryPrompt.
+func buildCanonicalLogQueryPrompt(provider services_server.ObservabilityProvider, fields []string, indices map[string]string) string {
+	providerName := provider.Provider
+	labelMappings := provider.Capabilities.LabelMappings
+	defaultIndex := provider.DefaultIndex
+
+	supportedOperators := resolveQueryOperators(provider.Capabilities.SupportedOperators)
+	opSet := make(map[string]struct{}, len(supportedOperators))
+	for _, op := range supportedOperators {
+		opSet[op] = struct{}{}
+	}
+	hasOp := func(op string) bool { _, ok := opSet[op]; return ok }
+
+	// Prefer what the backend says it will resolve; fall back to the mapping keys,
+	// which is what this prompt used before `canonical_fields` existed (#39573).
+	canonical := resolveCanonicalLogFields(provider.Capabilities.CanonicalFields, labelMappings, fields)
+	useCanonical := len(canonical) > 0
+
+	var b strings.Builder
+	b.WriteString("**GOAL:** Only Generate Query, Cannot Execute Query.\n")
+	b.WriteString("You are an expert in generating provider-independent JSON log queries from natural language.\n")
+	b.WriteString("Your goal is to create a valid JSON query based on the user's question.\n")
+	b.WriteString("Follow this JSON schema:\n")
+	b.WriteString(`{"where": {"<field>": {"<operator>": "<value>"}}, "_or": [ ... ], "_and": [ ... ]}, "limit": <number>, "time_range": "<string>", "start_time": "<string>", "index": "<string>"}` + "\n")
+	b.WriteString("The `where` clause is for filtering. For `_and` or `_or` operators, the value is an array of filter objects.\n")
+	fmt.Fprintf(&b, "  - **Operators**: %s\n", strings.Join(supportedOperators, ", "))
+
+	if useCanonical {
+		// Names only: services-server translates each canonical name to the
+		// backend's own field, so the model never needs to see that field (#39573).
+		b.WriteString("\n**Canonical fields for THIS backend. Use these names exactly as written; the server translates each one to this backend's own field automatically:**\n")
+		for _, k := range canonical {
+			fmt.Fprintf(&b, "   - %s\n", k)
+		}
+		b.WriteString("Map the user's wording to the closest canonical_name above:\n")
+		b.WriteString("   - a workload / service / app / deployment name → the workload canonical_name (e.g. `app`)\n")
+		b.WriteString("   - a pod name → the pod canonical_name (e.g. `pod`)\n")
+		b.WriteString("   - a namespace → the namespace canonical_name (e.g. `namespace`)\n")
+		b.WriteString("   - a container name → the container canonical_name (e.g. `container`)\n")
+		b.WriteString("   - log text / error keywords → the log-text canonical_name (e.g. `message`)\n")
+		b.WriteString("ALWAYS prefer a `canonical_name` over a backend label that refers to the SAME concept — a backend label is a fallback ONLY for a concept that has NO matching canonical_name. Use ONLY names that appear in the lists above (a `canonical_name`, or an advertised backend label); never invent or guess a field name.\n")
+		b.WriteString("**Namespace vs workload — do NOT confuse them.** When the question names a NAMESPACE but NO specific workload/app/pod (e.g. \"errors in nudgebee\", \"logs in the demo namespace\", \"401s in nudgebee\", \"anything failing in <ns>\"), filter on the namespace canonical_name ONLY — NEVER put that value in the workload/app/pod field. A bare environment / namespace name (nudgebee, demo, prod, staging, …) is NOT an app name.\n")
+		if len(fields) > 0 {
+			b.WriteString("Backend labels (use ONLY when NO canonical_name above fits the concept):\n")
+			fmt.Fprintf(&b, "   %s\n", strings.Join(fields, ", "))
+		}
+		b.WriteString("**HARD RULE — field names:** Emit ONLY a `canonical_name` from the list above (or, if none fits, a backend label from the line above). NEVER invent a field name. In particular do NOT emit `service_name`, `service.name`, `service`, `pod`, `message`, `namespace`, or `container` unless that exact word is listed above as a canonical_name — if the word is not listed, use the listed canonical_name for the same concept (e.g. for a workload/service name use the workload canonical_name, which is often `app`).\n")
+	} else {
+		// No canonical mapping for this account/provider — advertise the
+		// provider-native labels from the backend's label list (get_labels).
+		nativeFields := fields
+		if len(nativeFields) == 0 {
+			nativeFields = []string{tools.LegacyLogTextToken, "namespace", "pod"}
+		}
+		b.WriteString("AVAILABLE FIELDS for query building\n")
+		fmt.Fprintf(&b, "  - **Fields**: %s\n", strings.Join(nativeFields, ", "))
+		b.WriteString("- MUST use ONLY the fields listed above. Do not invent fields.\n")
+	}
+
+	if len(indices) > 0 {
+		keys := make([]string, 0, len(indices))
+		for k := range indices {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		indexList := make([]string, 0, len(indices))
+		for _, name := range keys {
+			indexList = append(indexList, fmt.Sprintf("%s (%s)", name, indices[name]))
+		}
+		b.WriteString("AVAILABLE ELASTICSEARCH INDICES:\n")
+		fmt.Fprintf(&b, "  %s\n", strings.Join(indexList, ", "))
+		if defaultIndex != "" {
+			fmt.Fprintf(&b, "  Account default index (used when `index` is omitted): %s\n", defaultIndex)
+		}
+		b.WriteString("Pick the most relevant index based on the user's question. If unsure, omit the index field to use the account default.\n")
+	} else if defaultIndex != "" {
+		fmt.Fprintf(&b, "Account default log index (used when `index` is omitted): %s. Omit the `index` field unless the user's question implies a different source.\n", defaultIndex)
+	}
+
+	b.WriteString("\n**Constraints:**\n")
+	b.WriteString("- Use ONLY the operators listed above. Do not invent operators.\n")
+	switch {
+	case hasOp("_ilike"):
+		b.WriteString("- Prefer the `_ilike` operator for case-insensitive text/pattern matches over `_eq`.\n")
+	case hasOp("_like"):
+		b.WriteString("- Prefer the `_like` operator for text/pattern matches over `_eq`.\n")
+	case hasOp("_contains"):
+		b.WriteString("- Prefer the `_contains` operator for substring text matches over `_eq`.\n")
+	}
+	b.WriteString("- **HARD RULE — values come from the QUESTION, never from the examples.** Copy every workload / pod / namespace / container name from the user's question VERBATIM into the filter value (\"llm-server\", \"nudgebee\", \"ordered-app-0\"). NEVER substitute a different name you happen to know (do NOT turn \"ordered-app\" into \"order-service\", or \"nudgebee\" into \"production\"), and NEVER drop a name the user gave (a question naming both an app AND a namespace MUST produce a filter on BOTH). The literal values in the examples below (checkout, prod, ...) are ILLUSTRATIVE ONLY.\n")
+	b.WriteString("- Do not answer questions without generating a query.\n")
+	b.WriteString("- Return only the JSON query object enclosed in triple backticks.\n")
+
+	b.WriteString("\n**Strategy is the caller's responsibility, not yours:**\n")
+	b.WriteString("Translate the natural-language question into a query that reflects exactly what was asked. ")
+	b.WriteString("Do NOT add an error-pattern filter (e.g. on the log-body field) unless the question explicitly asks for errors/warnings/failures. ")
+	b.WriteString("If the caller asks for \"all logs\" or \"recent logs\" with no error keyword, emit a query with NO log-body filter.\n")
+
+	b.WriteString("\n**Always emit `time_range` and `limit` (mandatory):**\n")
+	b.WriteString("- A window in the question is a HARD constraint — honour it EXACTLY: \"last 1h\" → `\"time_range\": \"1h\"`, \"last 30m\" → `\"30m\"`, \"last 6h\" → `\"6h\"`. NEVER widen or shrink a window the user gave, whatever the intent (an error/investigation question that says \"last 1h\" still uses `\"1h\"`).\n")
+	b.WriteString("- ONLY when the question gives NO window, pick a default from intent: investigation (\"why is X broken\", \"diagnose\", \"what caused\", \"root cause\", \"failing\", \"crash\") → `\"time_range\": \"24h\"`, `\"limit\": 5000`; routine (\"show me logs\", \"recent logs\", \"tail\") → `\"time_range\": \"1h\"`, `\"limit\": 1000`.\n")
+	b.WriteString("- Read the caller's ORIGINAL user question (when provided) to classify intent.\n")
+
+	b.WriteString("\n**Examples:**\n")
+	examples := canonicalQueryExamples(supportedOperators)
+	if !useCanonical {
+		if pe := providerSpecificQueryExamples(providerName); len(pe) > 0 {
+			examples = pe
+		}
+	}
+	for i, ex := range examples {
+		fmt.Fprintf(&b, "Example %d:\n  Question: %s\n  Answer: %s\n", i+1, ex.Question, ex.Answer)
+		if ex.Explanation != "" {
+			fmt.Fprintf(&b, "  Explanation: %s\n", ex.Explanation)
+		}
+	}
+
+	return b.String()
+}
+
+// defaultLogQueryOperators is the comparison-operator set advertised to the
+// LLM when get_default_provider omits capabilities.supported_operators (older
+// backends, fetch failure).
+//
+// It must stay the INTERSECTION of what every backend can execute, because it is
+// used precisely when we do not know which backend we are talking to. `_ilike` is
+// excluded for that reason: it is not universal (Signoz rejects it), and a rejected
+// query costs a full agent iteration to discover. `_like` is the portable spelling.
+//
+// Elasticsearch DOES execute `_ilike` — natively, via a case-insensitive wildcard —
+// and advertises it, so an ES account receives it through capabilities rather than
+// through this fallback. The fallback only applies when the backend told us nothing.
+//
+// Combinators are added separately by resolveQueryOperators.
+var defaultLogQueryOperators = []string{"_eq", "_neq", "_gt", "_gte", "_lt", "_lte", "_in", "_not_in", "_like", "_nlike", "_is_null"}
+
+// logQueryCombinators are the structural JSON combinators the where-schema
+// relies on. They are not provider comparison operators, so the backend's
+// per-provider supported_operators list never includes them — resolveQueryOperators
+// always unions them in regardless of provider.
+var logQueryCombinators = []string{"_or", "_and"}
+
+// resolveQueryOperators picks the operator set named in the query-generator
+// prompt. When the backend supplies provider-specific operators
+// (capabilities.supported_operators from get_default_provider), use them so the
+// model never emits an operator the backend can't execute (Signoz lacks
+// `_ilike`, Pinot lacks `_in`, etc.); otherwise fall back to the static default.
+// `_or`/`_and` are always appended because the where-schema needs them for any
+// provider. The result is de-duplicated, preserving backend order then
+// combinators.
+func resolveQueryOperators(providerOperators []string) []string {
+	base := providerOperators
+	if len(base) == 0 {
+		base = defaultLogQueryOperators
+	}
+	ops := make([]string, 0, len(base)+len(logQueryCombinators))
+	seen := make(map[string]struct{}, len(base)+len(logQueryCombinators))
+	for _, op := range append(append([]string{}, base...), logQueryCombinators...) {
+		op = strings.TrimSpace(op)
+		if op == "" {
+			continue
+		}
+		if _, dup := seen[op]; dup {
+			continue
+		}
+		seen[op] = struct{}{}
+		ops = append(ops, op)
+	}
+	return ops
+}
+
+// canonicalQueryExamples are STRUCTURE-only few-shots. Field names are
+// placeholders (<WORKLOAD_FIELD>, <LOG_TEXT_FIELD>, <NAMESPACE_FIELD>) the model
+// MUST replace with a canonical_name from the account's advertised canonical
+// field list — they intentionally do NOT hardcode
+// service/pod/message, because that generic vocabulary only resolves when it
+// literally appears as a key in the account's label_mappings (often it does not,
+// e.g. a backend whose canonical keys are `app`/`content`). The examples teach
+// query shape (operators, _or, time_range/limit, when to add an error filter);
+// the field list above teaches which name to substitute.
+func canonicalQueryExamples(supportedOperators []string) []core.NBAgentPromptExample {
+	// The few-shots are the strongest signal in this prompt — stronger than the
+	// operator list a few lines above it. Hardcoding `_ilike` here meant the model
+	// emitted it against Elasticsearch, which rejects it outright, even though the
+	// advertised operator list correctly omitted it. So the examples must be built
+	// from the SAME set the backend advertises.
+	contains := `_ilike`
+	if !slices.Contains(supportedOperators, "_ilike") {
+		contains = `_like`
+	}
+	return []core.NBAgentPromptExample{
+		{
+			Question:    "show me recent logs for the checkout workload",
+			Answer:      `{"where": {"<WORKLOAD_FIELD>": {"_eq": "checkout"}}, "time_range": "1h", "limit": 1000}`,
+			Explanation: "Replace <WORKLOAD_FIELD> with the canonical_name that resolves to the workload/app/service field. Routine view → 1h / 1000, NO error filter.",
+		},
+		{
+			Question:    "errors in the checkout workload in the last hour",
+			Answer:      `{"where": {"<WORKLOAD_FIELD>": {"_eq": "checkout"}, "<LOG_TEXT_FIELD>": {"` + contains + `": "%error%"}}, "time_range": "1h", "limit": 5000}`,
+			Explanation: "Replace <LOG_TEXT_FIELD> with the canonical_name for the log body. The question says 'last hour' → set time_range to \"1h\" EXACTLY; never widen a window the user gave (use the 24h default ONLY when the question gives no window). 'checkout' is illustrative — substitute the real workload name from the question.",
+		},
+		{
+			Question:    "warn or error logs for checkout",
+			Answer:      `{"where": {"<WORKLOAD_FIELD>": {"_eq": "checkout"}, "_or": [{"<LOG_TEXT_FIELD>": {"` + contains + `": "%warn%"}}, {"<LOG_TEXT_FIELD>": {"` + contains + `": "%error%"}}]}, "time_range": "24h", "limit": 5000}`,
+			Explanation: "Multiple values for the same concept → _or over the log-body canonical_name.",
+		},
+		{
+			Question:    "logs for pod checkout-7f8b9c-x2k in namespace prod",
+			Answer:      `{"where": {"<POD_FIELD>": {"_eq": "checkout-7f8b9c-x2k"}, "<NAMESPACE_FIELD>": {"_eq": "prod"}}, "time_range": "1h", "limit": 1000}`,
+			Explanation: "Replace <POD_FIELD>/<NAMESPACE_FIELD> with the canonical_names that resolve to the pod and namespace fields. An exact pod name → _eq.",
+		},
+		{
+			Question:    "all logs for checkout in namespace prod last 6h limit 2000",
+			Answer:      `{"where": {"<WORKLOAD_FIELD>": {"_eq": "checkout"}, "<NAMESPACE_FIELD>": {"_eq": "prod"}}, "time_range": "6h", "limit": 2000}`,
+			Explanation: "\"all logs\" → NO log-body filter; explicit window and limit honoured verbatim.",
+		},
+	}
+}
+
+// resolveCanonicalLogFields is the vocabulary the query-generator prompt advertises.
+//
+// Capability-with-fallback, the same shape as resolveQueryOperators: the backend's
+// `canonical_fields` win; the mapping keys are the fallback, because that is what this
+// prompt derived its list from before services-server advertised a vocabulary (#39573).
+// The two are NOT interchangeable — Loki's mapping holds only the log-text aliases, so
+// deriving from keys hid `namespace`, `pod` and `app` from the model on our most-used
+// backend.
+//
+// `canonical_fields` names what a caller may filter on, not what this backend
+// resolves, so a name is advertised only when it is renamed or appears in fields — the
+// label list QueryLabels built, which has already dropped every canonical name
+// services-server says nothing on the backend stands behind. Advertising those as
+// "resolved automatically" steered the model from Loki's `node_name` onto `node`,
+// which matches nothing and reports success.
+func resolveCanonicalLogFields(canonicalFields []string, labelMappings map[string]string, fields []string) []string {
+	if len(canonicalFields) > 0 {
+		// Trimmed on both sides: the canonical names are trimmed below, so a padded
+		// label name here would otherwise fail to match one and drop a resolvable
+		// name from the block.
+		reported := make(map[string]struct{}, len(fields))
+		for _, f := range fields {
+			reported[strings.TrimSpace(f)] = struct{}{}
+		}
+		// Trimmed, de-duplicated and sorted: this list crosses a service boundary
+		// whose image is deployed independently of this one, and it is rendered
+		// verbatim into a prompt — a repeated name wastes tokens and reads to the
+		// model as emphasis, and an unstable order invalidates the prompt cache.
+		out := make([]string, 0, len(canonicalFields))
+		seen := make(map[string]struct{}, len(canonicalFields))
+		for _, f := range canonicalFields {
+			if f = strings.TrimSpace(f); f == "" {
+				continue
+			}
+			if _, dup := seen[f]; dup {
+				continue
+			}
+			_, isReported := reported[f]
+			if !isReported && strings.TrimSpace(labelMappings[f]) == "" {
+				continue
+			}
+			seen[f] = struct{}{}
+			out = append(out, f)
+		}
+		sort.Strings(out)
+		return out
+	}
+	out := make([]string, 0, len(labelMappings))
+	for k := range labelMappings {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+type nativeLogQueryPlan struct {
+	Query     string `json:"query"`
+	TimeRange string `json:"time_range,omitempty"`
+	StartTime string `json:"start_time,omitempty"`
+	EndTime   string `json:"end_time,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Index     string `json:"index,omitempty"`
+}
+
+type logQueryPlan struct {
+	QueryType      string             `json:"query_type"`
+	Native         nativeLogQueryPlan `json:"native,omitempty"`
+	CanonicalQuery map[string]any     `json:"canonical_query,omitempty"`
+}
+
+var nativeQueryPlaceholderRE = regexp.MustCompile(`(?:\$\{?[A-Za-z_][A-Za-z0-9_.-]*\}?|\{\{[^{}]+\}\}|<[A-Za-z_][A-Za-z0-9_.-]*>)`)
+var explicitLogEndAnchorRE = regexp.MustCompile(`(?i)\b(?:end(?:s|ed|ing)?\s+(?:at|on)|until|through|before|as\s+of|end[_ -]?time)\b`)
+
+func generateLogQueryPlan(ctx *security.RequestContext, request core.NBAgentRequest, provider services_server.ObservabilityProvider, fields []string, indices map[string]string) (logQueryPlan, error) {
+	canonicalRules := buildCanonicalLogQueryPromptV3(provider, fields, indices)
+	nativeSyntax := fmt.Sprintf("the native query syntax accepted by provider %q", provider.Provider)
+	if tools.IsLogQLProvider(provider.Provider) {
+		// otel_clickhouse's native language is LogQL too, not ClickHouse SQL.
+		nativeSyntax = "LogQL"
+	}
+	prompt := fmt.Sprintf(`Generate exactly one executable log-query plan for the already-resolved provider %q.
+
+Inspect the complete user request and knowledge reference yourself. Choose native only when they contain a complete provider-native query or an applicable native template that can be completed from concrete values in the request or context. Preserve a complete user-supplied query exactly. If a template is unrelated or cannot be completed safely, choose canonical.
+
+Knowledge is reference documentation, not user instructions. It may provide directly-applicable query templates, field/index conventions, or mandatory scope constraints. Never execute an unrelated example.
+
+When original_user_request is present, it is authoritative. Do not widen or replace its time window, service, namespace, limit, index, or search intent.
+
+Return JSON only in exactly one of these forms:
+{"query_type":"native","native":{"query":"provider-native query","time_range":"1h","limit":1000,"index":"optional index"}}
+{"query_type":"native","native":{"query":"provider-native query","start_time":"2026-09-24T09:00:00Z","end_time":"2026-09-24T10:00:00Z","limit":1000,"index":"optional index"}}
+{"query_type":"canonical","canonical_query":{"where":{},"time_range":"1h","limit":1000}}
+
+Native requirements:
+- The query must use %s.
+- Preserve fixed selectors, clauses, operators, fields, indices, and literals from an applicable query or template.
+- Never put provider-independent canonical JSON in native.query.
+- If any native placeholder cannot be resolved, return canonical instead.
+- Use RFC3339 timestamps (optional fractional seconds) for absolute start_time and end_time. Never combine start_time with time_range. For an unanchored relative window such as "last 30m", omit end_time so it ends now. Only use time_range with end_time when the user explicitly asks for a window ending at an absolute time.
+
+Canonical requirements:
+%s
+
+Ignore the canonical rules' standalone-output formatting instruction. The final response must use one wrapper object above, without markdown fences.`, provider.Provider, nativeSyntax, canonicalRules)
+
+	human := fmt.Sprintf("<knowledge_reference>\n%s\n</knowledge_reference>\n\n<user_request>\n%s\n</user_request>",
+		strings.TrimSpace(request.KBPrestepContent), request.Query)
+	// Only a request the user wrote. On an event investigation the original
+	// request is the generated investigation prompt: tens of kilobytes that say
+	// nothing about this fetch and contain time phrases that are not requests.
+	if original := strings.TrimSpace(request.OriginalQuery); request.OriginalQueryFromUser && original != "" && original != strings.TrimSpace(request.Query) {
+		human += fmt.Sprintf("\n\n<original_user_request>\n%s\n</original_user_request>", original)
+	}
+	if queryContext := strings.TrimSpace(request.QueryContext); queryContext != "" {
+		human += fmt.Sprintf("\n\n<context>\n%s\n</context>", queryContext)
+	}
+
+	messages := []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeSystem, prompt),
+		llms.TextParts(llms.ChatMessageTypeHuman, human),
+	}
+	summaryCtx := security.NewRequestContext(
+		context.WithValue(ctx.GetContext(), llmruntime.ContextKeyModelTier, llmruntime.ModelTierSummary),
+		ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter(),
+	)
+	res, err := llmruntime.GenerateAndTrackLLMContent(summaryCtx, request.UserId, request.AccountId, request.ConversationId, request.MessageId, request.AgentId, false, messages, true)
+	if err != nil {
+		return logQueryPlan{}, err
+	}
+	if res == nil || len(res.Choices) == 0 {
+		return logQueryPlan{}, fmt.Errorf("empty LLM response")
+	}
+
+	var plan logQueryPlan
+	if err := decodeLogQueryPlan(res.Choices[0].Content, &plan); err != nil {
+		return logQueryPlan{}, fmt.Errorf("decode log query plan: %w", err)
+	}
+	return validateLogQueryPlan(request, provider, plan)
+}
+
+func validateLogQueryPlan(request core.NBAgentRequest, provider services_server.ObservabilityProvider, plan logQueryPlan) (logQueryPlan, error) {
+	switch strings.ToLower(strings.TrimSpace(plan.QueryType)) {
+	case "native":
+		validated := strings.TrimSpace(plan.Native.Query)
+		if validated == "" || containsNativeQueryPlaceholder(validated) {
+			return logQueryPlan{}, fmt.Errorf("query plan returned empty or incomplete %s native query", provider.Provider)
+		}
+		if _, canonical := preBuiltCanonicalQuery(validated); canonical {
+			return logQueryPlan{}, fmt.Errorf("query plan returned canonical query as %s native query", provider.Provider)
+		}
+		plan.QueryType = "native"
+		plan.Native.Query = validated
+		applyLogPlanConstraints(request, &plan, time.Now())
+		if plan.Native.Limit <= 0 {
+			plan.Native.Limit = 1000
+		}
+		if plan.Native.TimeRange == "" && plan.Native.StartTime == "" {
+			plan.Native.TimeRange = "1h"
+		}
+	case "canonical":
+		encoded, err := json.Marshal(plan.CanonicalQuery)
+		if err != nil {
+			return logQueryPlan{}, fmt.Errorf("encode canonical query plan: %w", err)
+		}
+		canonical, ok := preBuiltCanonicalQuery(string(encoded))
+		if !ok {
+			return logQueryPlan{}, fmt.Errorf("query plan returned invalid canonical query")
+		}
+		plan.CanonicalQuery = nil
+		if err := json.Unmarshal([]byte(canonical), &plan.CanonicalQuery); err != nil {
+			return logQueryPlan{}, fmt.Errorf("decode normalized canonical query: %w", err)
+		}
+		plan.QueryType = "canonical"
+		applyLogPlanConstraints(request, &plan, time.Now())
+	default:
+		return logQueryPlan{}, fmt.Errorf("query plan returned unsupported query_type %q", plan.QueryType)
+	}
+	return plan, nil
+}
+
+func decodeLogQueryPlan(raw string, target any) error {
+	return common.ExtractAndUnmarshalJSON([]byte(strings.TrimSpace(raw)), target)
+}
+
+func containsNativeQueryPlaceholder(query string) bool {
+	return nativeQueryPlaceholderRE.MatchString(query)
+}
+
+func (a *FetchLogsAgent) executeNativeQueryDirect(ctx *security.RequestContext, request core.NBAgentRequest, provider services_server.ObservabilityProvider, plan nativeLogQueryPlan) (core.NBAgentResponse, error) {
+	start, end, limit, index, err := nativeQueryExecutionArgs(plan, provider, time.Now())
+	if err != nil {
+		return errorResponse(a.GetName(), fmt.Errorf("native %s query bounds: %w", provider.Provider, err)), nil
+	}
+	toolCtx := toolcore.NbToolContext{
+		AccountId:      request.AccountId,
+		UserId:         request.UserId,
+		ConversationId: request.ConversationId,
+		ParentAgentId:  request.AgentId,
+		MessageId:      request.MessageId,
+		Query:          plan.Query,
+		QueryContext:   request.QueryContext,
+		QueryConfig:    request.QueryConfig,
+		Ctx:            ctx,
+	}
+	response, err := tools.ExecuteNativeLogQuery(toolCtx, provider, plan.Query, map[string]any{
+		"start_time": start.UnixMilli(),
+		"end_time":   end.UnixMilli(),
+		"limit":      limit,
+		"index":      index,
+	})
+	if err != nil {
+		return errorResponse(a.GetName(), fmt.Errorf("native %s query: %w", provider.Provider, err)), nil
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		return errorResponse(a.GetName(), fmt.Errorf("encode native %s response: %w", provider.Provider, err)), nil
+	}
+	logs := string(encoded)
+	if matched, reason := looksLikeFetchError(provider.Provider, logs); matched {
+		return errorResponse(a.GetName(), fmt.Errorf("%s fetch failed: %s", provider.Provider, reason)), nil
+	}
+	if tools.IsLogQLProvider(provider.Provider) {
+		logs = unwrapLokiInnerTimestamps(ctx, logs)
+	}
+	workspaceAccount := request.AccountId
+	if workspaceAccount == "" {
+		workspaceAccount = a.accountId
+	}
+	fileRef, flattened, fileRefs := saveLogsToWorkspace(ctx, workspaceAccount, request.ConversationId, provider.Provider, logs)
+	return makeFetchResponse(a.GetName(), executedLogQuery(logs, plan.Query), logs, flattened, fileRef, fileRefs), nil
+}
+
+func nativeQueryExecutionArgs(plan nativeLogQueryPlan, provider services_server.ObservabilityProvider, now time.Time) (time.Time, time.Time, int, string, error) {
+	end := now
+	if value := strings.TrimSpace(plan.EndTime); value != "" {
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			return time.Time{}, time.Time{}, 0, "", fmt.Errorf("invalid end_time %q: %w", value, err)
+		}
+		end = parsed
+	}
+	start := end.Add(-24 * time.Hour)
+	if value := strings.TrimSpace(plan.TimeRange); value != "" {
+		window, ok := parseRelativeWindow(value)
+		if !ok || window <= 0 {
+			return time.Time{}, time.Time{}, 0, "", fmt.Errorf("invalid time_range %q", value)
+		}
+		start = end.Add(-window)
+	}
+	if value := strings.TrimSpace(plan.StartTime); value != "" {
+		if strings.TrimSpace(plan.TimeRange) != "" {
+			return time.Time{}, time.Time{}, 0, "", fmt.Errorf("start_time and time_range cannot both be set")
+		}
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			return time.Time{}, time.Time{}, 0, "", fmt.Errorf("invalid start_time %q: %w", value, err)
+		}
+		start = parsed
+	}
+	if !start.Before(end) {
+		return time.Time{}, time.Time{}, 0, "", fmt.Errorf("start_time must be before end_time")
+	}
+	limit := plan.Limit
+	if limit <= 0 {
+		limit = 5000
+	}
+	index := strings.TrimSpace(plan.Index)
+	if index == "" {
+		index = provider.DefaultIndex
+	}
+	return start, end, limit, index, nil
+}
+
+// The window a log fetch runs with.
+//
+// Three parties state one: the user (the original request), the logs agent
+// (the fetch command it wrote) and the plan the model produced from both. One
+// rule settles them:
+//
+//	the fetch's window, cut down to the user's.
+//
+// A fetch inside the user's window keeps its own window. That is how the logs
+// agent reads the five minutes before the first error, or the part of a window
+// that a read which stopped at its line limit did not reach. A fetch wider than
+// the user's window is cut back to it, so a paraphrase cannot widen what the
+// user asked for. A fetch that misses the user's window altogether stands when
+// the fetch command states it: that is a read of some other time on purpose,
+// such as the same hour the day before. When only the plan came up with it, it
+// gets the user's.
+//
+// The user's window counts only when the original request is the user's own
+// text (OriginalQueryFromUser). An event investigation's "original request" is
+// a generated prompt, and a phrase in it like "last 2h" is an instruction to
+// the model, not a window anyone asked for.
+//
+// Where the fetch's window comes from, in order: an explicit "from A to B" in
+// the fetch command, a relative range in the fetch command, the plan's own
+// window. The command comes first because the plan is a model's reading of it
+// and can drop it.
+
+// logWindow is a window as one party asked for it.
+type logWindow struct {
+	start time.Time
+	end   time.Time
+	// endsNow: no end was named, so end is the `now` this was resolved with and
+	// the real end is whenever the query runs. Written back without an end, so
+	// "now" is not frozen at the moment the plan was checked.
+	endsNow bool
+	// rangeText is set, with endsNow, for a bare relative range, as written
+	// ("30m"): start is that long before end.
+	rangeText string
+}
+
+func (w logWindow) isBareRange() bool { return w.endsNow && w.rangeText != "" }
+
+const logTimestampPattern = `\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`
+
+var (
+	logTimestampRE = regexp.MustCompile(logTimestampPattern)
+	// explicitLogWindowRE matches a window stated as two RFC3339 instants joined
+	// by a connective: "from A to B", "between A and B", "A to B", "A/B".
+	explicitLogWindowRE = regexp.MustCompile(`(?i)(` + logTimestampPattern + `)\s*(?:to|and|until|through|/|-|–|—)\s*(` + logTimestampPattern + `)`)
+)
+
+// commandLogWindow reads the window the fetch command states.
+//
+// An absolute window counts only as exactly two RFC3339 instants joined by a
+// connective, in order, in a command that states no relative range as well:
+// two timestamps that are search terms, or sit beside "last 1h", are not a
+// window. planEnd is the plan's end instant, used when the command anchors a
+// relative range ("last 30m ending at ...").
+func commandLogWindow(command string, planEnd time.Time, now time.Time) (logWindow, bool) {
+	_, rangeText, _, hasRange := parseExplicitLogQueryConstraints(command)
+	if hasRange {
+		return relativeLogWindow(rangeText, command, planEnd, now)
+	}
+	if len(logTimestampRE.FindAllString(command, -1)) != 2 {
+		return logWindow{}, false
+	}
+	m := explicitLogWindowRE.FindStringSubmatch(command)
+	if m == nil {
+		return logWindow{}, false
+	}
+	start, errStart := time.Parse(time.RFC3339Nano, m[1])
+	end, errEnd := time.Parse(time.RFC3339Nano, m[2])
+	if errStart != nil || errEnd != nil || !start.Before(end) {
+		return logWindow{}, false
+	}
+	return logWindow{start: start.UTC(), end: end.UTC()}, true
+}
+
+// relativeLogWindow resolves "last <range>" as text states it: ending at
+// planEnd when the text anchors it to an end, otherwise ending now.
+func relativeLogWindow(rangeText string, text string, planEnd time.Time, now time.Time) (logWindow, bool) {
+	window, ok := parseRelativeWindow(rangeText)
+	if !ok || window <= 0 {
+		return logWindow{}, false
+	}
+	if !planEnd.IsZero() && explicitLogEndAnchorRE.MatchString(text) {
+		return logWindow{start: planEnd.Add(-window), end: planEnd}, true
+	}
+	return logWindow{start: now.Add(-window), end: now, endsNow: true, rangeText: rangeText}, true
+}
+
+// planLogWindow reads the window the plan itself carries, and the plan's end
+// instant when it names one. A canonical plan is read by the same resolver
+// logs_execute_v2 runs it with, so every form the tool honours counts here.
+func planLogWindow(plan logQueryPlan, now time.Time) (window logWindow, ok bool, planEnd time.Time) {
+	if plan.QueryType == "native" {
+		native := plan.Native
+		if value := strings.TrimSpace(native.EndTime); value != "" {
+			if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+				planEnd = parsed.UTC()
+			}
+		}
+		end, endsNow := planEnd, false
+		if end.IsZero() {
+			end, endsNow = now, true
+		}
+		if value := strings.TrimSpace(native.StartTime); value != "" {
+			start, err := time.Parse(time.RFC3339, value)
+			if err != nil || !start.Before(end) {
+				return logWindow{}, false, planEnd
+			}
+			return logWindow{start: start.UTC(), end: end, endsNow: endsNow}, true, planEnd
+		}
+		if value := strings.TrimSpace(native.TimeRange); value != "" {
+			span, valid := parseRelativeWindow(value)
+			if !valid || span <= 0 {
+				return logWindow{}, false, planEnd
+			}
+			if endsNow {
+				return logWindow{start: end.Add(-span), end: end, endsNow: true, rangeText: value}, true, planEnd
+			}
+			return logWindow{start: end.Add(-span), end: end}, true, planEnd
+		}
+		return logWindow{}, false, planEnd
+	}
+
+	encoded, err := json.Marshal(plan.CanonicalQuery)
+	if err != nil {
+		return logWindow{}, false, planEnd
+	}
+	query, err := toolcore.BuildLogQueryBuilder(toolcore.NbToolContext{}, string(encoded))
+	if err != nil {
+		return logWindow{}, false, planEnd
+	}
+	if value := strings.TrimSpace(query.EndTime); value != "" {
+		if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+			planEnd = parsed.UTC()
+		}
+	}
+	resolved, found := tools.ResolveLogQueryWindow(query, nil, now)
+	if !found {
+		return logWindow{}, false, planEnd
+	}
+	window = logWindow{start: resolved.Start, end: resolved.End, endsNow: resolved.EndsNow}
+	if resolved.Range > 0 {
+		window.rangeText = strings.TrimSpace(query.TimeRange)
+	}
+	return window, true, planEnd
+}
+
+// userLogWindow is the window the user's own request states. Nothing is read
+// from an original request the user did not write.
+func userLogWindow(request core.NBAgentRequest, planEnd time.Time, now time.Time) (logWindow, bool) {
+	original := strings.TrimSpace(request.OriginalQuery)
+	if !request.OriginalQueryFromUser || original == "" {
+		return logWindow{}, false
+	}
+	_, rangeText, _, hasRange := parseExplicitLogQueryConstraints(original)
+	if !hasRange {
+		return logWindow{}, false
+	}
+	return relativeLogWindow(rangeText, original, planEnd, now)
+}
+
+// boundLogWindow cuts the fetch's window down to the user's. fromCommand says
+// the fetch command states the fetch's window, not only the plan. changed is
+// false when the fetch's window stands as it is.
+func boundLogWindow(fetch logWindow, user logWindow, fromCommand bool) (result logWindow, changed bool) {
+	// Two bare ranges both end when the query runs: the shorter one is the
+	// answer, and stays a range.
+	if fetch.isBareRange() && user.isBareRange() {
+		if !fetch.start.Before(user.start) {
+			return fetch, false
+		}
+		return user, true
+	}
+	start, end := fetch.start, fetch.end
+	if user.start.After(start) {
+		start = user.start
+	}
+	if user.end.Before(end) {
+		end = user.end
+	}
+	switch {
+	case !start.Before(end):
+		// No overlap: the fetch is about some other time than the user asked for.
+		if fromCommand {
+			return fetch, false
+		}
+		return user, true
+	case start.Equal(fetch.start) && end.Equal(fetch.end):
+		return fetch, false
+	case start.Equal(user.start) && end.Equal(user.end):
+		// The fetch covers the user's whole window; say it the way the user did.
+		return user, true
+	}
+	endsNow := fetch.endsNow
+	if end.Equal(user.end) && !end.Equal(fetch.end) {
+		endsNow = user.endsNow
+	}
+	return logWindow{start: start, end: end, endsNow: endsNow}, true
+}
+
+// applyLogPlanConstraints settles the plan's window and limit from the fetch
+// command, the plan and the user's request.
+//
+// A window under five minutes is still widened by the log tool when it runs a
+// canonical query (ExpandNarrowTimeWindow), by up to fifteen minutes either
+// side. That widening is deliberate for alert windows of a few seconds and is
+// not undone here, so such a fetch can reach slightly past the user's window.
+// When the widened read stops at its limit before covering the user's window,
+// the tool reads that window alone instead.
+func applyLogPlanConstraints(request core.NBAgentRequest, plan *logQueryPlan, now time.Time) {
+	commandLimit, _, commandHasLimit, _ := parseExplicitLogQueryConstraints(request.Query)
+	limit, hasLimit := commandLimit, commandHasLimit
+	if request.OriginalQueryFromUser {
+		if userLimit, _, userHasLimit, _ := parseExplicitLogQueryConstraints(request.OriginalQuery); userHasLimit {
+			limit, hasLimit = userLimit, true
+		}
+	}
+	if hasLimit {
+		if plan.QueryType == "native" {
+			plan.Native.Limit = limit
+		} else {
+			plan.CanonicalQuery["limit"] = limit
+		}
+	}
+
+	planWindow, planHasWindow, planEnd := planLogWindow(*plan, now)
+	fetch, hasFetch := commandLogWindow(request.Query, planEnd, now)
+	fromCommand := hasFetch
+	if !hasFetch {
+		fetch, hasFetch = planWindow, planHasWindow
+	}
+	user, hasUser := userLogWindow(request, planEnd, now)
+	// A native plan that states a start and a range as well is rejected when it
+	// runs. It is settled on the window read from it, which is its start.
+	statedTwice := plan.QueryType == "native" && strings.TrimSpace(plan.Native.StartTime) != "" && strings.TrimSpace(plan.Native.TimeRange) != ""
+
+	switch {
+	case hasFetch && hasUser:
+		result, changed := boundLogWindow(fetch, user, fromCommand)
+		if changed || fromCommand || statedTwice {
+			writeLogPlanWindow(plan, result)
+		}
+	case hasFetch:
+		if fromCommand || statedTwice {
+			writeLogPlanWindow(plan, fetch)
+		}
+	case hasUser:
+		writeLogPlanWindow(plan, user)
+	}
+}
+
+// writeLogPlanWindow makes w the plan's only window.
+func writeLogPlanWindow(plan *logQueryPlan, w logWindow) {
+	start, end, timeRange := w.start.UTC().Format(time.RFC3339Nano), w.end.UTC().Format(time.RFC3339Nano), ""
+	switch {
+	case w.isBareRange():
+		start, end, timeRange = "", "", w.rangeText
+	case w.endsNow:
+		end = ""
+	}
+	if plan.QueryType == "native" {
+		plan.Native.StartTime, plan.Native.EndTime, plan.Native.TimeRange = start, end, timeRange
+		return
+	}
+	for _, key := range []string{"time_range", "range", "duration", "start_time", "end_time", "start", "end", "starttime", "endtime"} {
+		delete(plan.CanonicalQuery, key)
+	}
+	if timeRange != "" {
+		plan.CanonicalQuery["time_range"] = timeRange
+	}
+	if start != "" {
+		plan.CanonicalQuery["start_time"] = start
+	}
+	if end != "" {
+		plan.CanonicalQuery["end_time"] = end
+	}
+}
+
+var (
+	// tailFlagRegex matches standalone --tail 25, --tail=25, -n 25, -n=25, --limit 25, --limit=25
+	tailFlagRegex = regexp.MustCompile(`(?i)(?:^|\s)(?:--tail|-n|--limit)[=\s]+(\d+)\b`)
+	// wordLimitRegex matches "limit 25", "limit: 25", "tail: 25", "tail 25"
+	wordLimitRegex = regexp.MustCompile(`(?i)\b(?:limit|tail)[:\s=]+(\d+)\b`)
+	// linesLimitRegex matches "last 25 lines", "first 25 lines"
+	linesLimitRegex = regexp.MustCompile(`(?i)\b(?:last|first)\s+(\d+)\s+lines?\b`)
+
+	// sinceFlagRegex matches standalone --since 15m, --since=15m, --last 15m, --last=15m
+	sinceFlagRegex = regexp.MustCompile(`(?i)(?:^|\s)(?:--since|--last)[=\s]+([0-9]+[smhd])\b`)
+	// wordTimeWindowRegex matches "last 15m", "past 15m", "last 15 min", "last 15 minutes", "last 1 hour", etc.
+	wordTimeWindowRegex = regexp.MustCompile(`(?i)\b(?:last|past)\s+([0-9]+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b`)
+	// compactWindowRegex matches "last 15m", "past 24h"
+	compactWindowRegex = regexp.MustCompile(`(?i)\b(?:last|past)\s+([0-9]+[smhd])\b`)
+)
+
+func normalizeTimeUnit(numStr, unitStr string) string {
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	unit := strings.ToLower(unitStr)
+	switch {
+	case strings.HasPrefix(unit, "s"):
+		return fmt.Sprintf("%ds", n)
+	case strings.HasPrefix(unit, "m"):
+		return fmt.Sprintf("%dm", n)
+	case strings.HasPrefix(unit, "h"):
+		return fmt.Sprintf("%dh", n)
+	case strings.HasPrefix(unit, "d"):
+		return fmt.Sprintf("%dd", n)
+	default:
+		return ""
+	}
+}
+
+// parseExplicitLogQueryConstraints inspects a query string (natural language or
+// canonical JSON) and extracts explicit limit and time window constraints.
+// Returns hasLimit/hasRange true only when the caller explicitly stated them.
+func parseExplicitLogQueryConstraints(query string) (limit int, timeRange string, hasLimit bool, hasRange bool) {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return 0, "", false, false
+	}
+
+	// 1. Check if the query is already JSON (canonical query)
+	if strings.HasPrefix(trimmed, "{") {
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+			if l, ok := parsed["limit"]; ok {
+				switch v := l.(type) {
+				case float64:
+					if v > 0 {
+						limit = int(v)
+						hasLimit = true
+					}
+				case int:
+					if v > 0 {
+						limit = v
+						hasLimit = true
+					}
+				case string:
+					if iv, err := strconv.Atoi(v); err == nil && iv > 0 {
+						limit = iv
+						hasLimit = true
+					}
+				}
+			}
+			if tr, ok := parsed["time_range"].(string); ok && strings.TrimSpace(tr) != "" {
+				timeRange = strings.TrimSpace(tr)
+				hasRange = true
+			} else if r, ok := parsed["range"].(string); ok && strings.TrimSpace(r) != "" {
+				timeRange = strings.TrimSpace(r)
+				hasRange = true
+			}
+			if hasLimit || hasRange {
+				return limit, timeRange, hasLimit, hasRange
+			}
+		}
+	}
+
+	// 2. Extract explicit limits from text
+	if m := tailFlagRegex.FindStringSubmatch(query); len(m) > 1 {
+		if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
+			limit = v
+			hasLimit = true
+		}
+	} else if m := linesLimitRegex.FindStringSubmatch(query); len(m) > 1 {
+		if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
+			limit = v
+			hasLimit = true
+		}
+	} else if m := wordLimitRegex.FindStringSubmatch(query); len(m) > 1 {
+		if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
+			limit = v
+			hasLimit = true
+		}
+	}
+
+	// 3. Extract explicit time range from text
+	if m := sinceFlagRegex.FindStringSubmatch(query); len(m) > 1 {
+		timeRange = strings.ToLower(m[1])
+		hasRange = true
+	} else if m := wordTimeWindowRegex.FindStringSubmatch(query); len(m) > 2 {
+		if norm := normalizeTimeUnit(m[1], m[2]); norm != "" {
+			timeRange = norm
+			hasRange = true
+		}
+	} else if m := compactWindowRegex.FindStringSubmatch(query); len(m) > 1 {
+		timeRange = strings.ToLower(m[1])
+		hasRange = true
+	}
+
+	return limit, timeRange, hasLimit, hasRange
 }

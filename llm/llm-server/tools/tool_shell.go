@@ -364,7 +364,7 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 		// found error as a benign no-match. Route that case to the error path
 		// below instead, so the dynamic-file hint in shellErrorHint actually
 		// fires (this is the dominant real-world shape of the fetch_logs
-		// file_ref race — Call A/Call B are piped by design, see agent_log.go).
+		// file_ref race — Call A/Call B are piped by design, see agent_logs.go).
 		if isNoMatchExit(err, originalCommand) && !looksLikeMissingDynamicFile(response) {
 			nbRequestContext.Ctx.GetLogger().Info("shell: reclassifying exit 1 as no-matches",
 				"command_preview", cmdLog, "first_token", firstShellToken(strings.ToLower(originalCommand)))

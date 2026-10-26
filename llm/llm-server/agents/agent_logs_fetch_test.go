@@ -2,12 +2,15 @@ package agents
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/services_server"
 	toolcore "nudgebee/llm/tools/core"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -397,7 +400,7 @@ func TestEscapeShellSingleQuoted(t *testing.T) {
 // TestFlattenLogsToTabSeparated pins the conversion: a Loki-shaped envelope
 // becomes one entry per line in `<timestamp>\t<message>` form so grep can
 // localise matches. Non-envelope inputs (kubectl text, placeholders, malformed
-// JSON) pass through verbatim. This is the contract `agent_log.go`'s prompt
+// JSON) pass through verbatim. This is the contract `agent_logs.go`'s prompt
 // relies on when it tells the LLM to run `grep ... | head -20`.
 func TestFlattenLogsToTabSeparated(t *testing.T) {
 	t.Run("loki envelope becomes tab-separated records", func(t *testing.T) {
@@ -1386,15 +1389,6 @@ func TestFetchLabelsAndIndices_EmptyAccountBypassesCache(t *testing.T) {
 	assert.False(t, ok, "an empty accountId must never write to the tenant-less shared key")
 }
 
-// TestFetchLogsAgent_Registered ensures fetch_logs is in the system registry.
-func TestFetchLogsAgent_Registered(t *testing.T) {
-	ctx := security.NewRequestContextForSuperAdmin()
-	agent, ok := core.GetNBAgent(ctx, FetchLogsAgentName, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "")
-	assert.True(t, ok, "fetch_logs must be registered as a system agent")
-	assert.NotNil(t, agent)
-	assert.Equal(t, FetchLogsAgentName, agent.GetName())
-}
-
 // The file's shape is measured once at save time into the reference's
 // description; the envelope carries the same text so the logs agent can filter
 // the file without first reading its head.
@@ -1693,4 +1687,1429 @@ func mustJSON(t *testing.T, v string) string {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return string(b)
+}
+
+func TestInjectDefaultIndexIfMissing(t *testing.T) {
+	t.Run("injects when index is missing", func(t *testing.T) {
+		input := `{"where":{"kubernetes.namespace":{"_eq":"nudgebee"}},"time_range":"1h"}`
+		got := injectDefaultIndexIfMissing(input, "logs-kubernetes.container_logs-*")
+		assert.Contains(t, got, `"index": "logs-kubernetes.container_logs-*"`)
+	})
+
+	t.Run("preserves existing index", func(t *testing.T) {
+		input := `{"where":{"kubernetes.namespace":{"_eq":"nudgebee"}},"index":"custom-index-*"}`
+		got := injectDefaultIndexIfMissing(input, "logs-kubernetes.container_logs-*")
+		assert.Contains(t, got, `"custom-index-*"`)
+		assert.NotContains(t, got, "logs-kubernetes.container_logs-*")
+	})
+
+	t.Run("no-op on empty default index", func(t *testing.T) {
+		input := `{"where":{"kubernetes.namespace":{"_eq":"nudgebee"}}}`
+		got := injectDefaultIndexIfMissing(input, "")
+		assert.Equal(t, input, got)
+	})
+}
+
+// TestFetchResponseIsEmpty pins the kubectl-fallback trigger: a services-server
+// fetch is "empty" when the makeFetchResponse envelope has no log content (blank
+// logs, the No-logs sentinel, or a {"logs":[]} envelope), but NOT when it has
+// real rows or a kubectl {"stdout":...} body (which has no "logs" key).
+func TestFetchResponseIsEmpty(t *testing.T) {
+	// Build envelopes through the real makeFetchResponse so the test tracks the
+	// actual wire shape the agent produces.
+	env := func(logs string) core.NBAgentResponse {
+		return makeFetchResponse(FetchLogsAgentName, `{"where":{}}`, logs, "", "", nil)
+	}
+	cases := []struct {
+		name string
+		resp core.NBAgentResponse
+		want bool
+	}{
+		{"no response body", core.NBAgentResponse{}, true},
+		{"blank logs", env(""), true},
+		{"no-logs sentinel", env("No logs found for loki (canonical where: {}; ...)"), true},
+		{"empty logs envelope", env(`{"logs":[]}`), true},
+		{"real rows", env(`{"logs":[{"timestamp":"t","message":"boom"}]}`), false},
+		{"kubectl stdout body (not empty)", env(`{"stdout":"line1\nline2","stderr":""}`), false},
+		{"unparseable body is not treated as empty", core.NBAgentResponse{Response: []string{"not-json"}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, fetchResponseIsEmpty(tc.resp))
+		})
+	}
+}
+
+// TestQueryRequestsWindowBeyondKubectl covers the check that decides whether kubectl
+// could answer the question at all.
+//
+// The previous version of this test asserted the defect: it expected
+// `time_range: "1h"` to count as "no historical anchor", because the check only looked
+// at `start_time`. The canonical query expresses windows as `time_range` far more often
+// than as an absolute `start_time`, so that returned false for nearly every generated
+// query and the fallback fired regardless — answering a multi-hour request from a
+// container buffer holding minutes.
+func TestQueryRequestsWindowBeyondKubectl(t *testing.T) {
+	recent := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+	old := time.Now().Add(-4 * time.Hour).UTC().Format(time.RFC3339)
+
+	cases := []struct {
+		name  string
+		query string
+		want  bool
+	}{
+		{"empty query", "", false},
+		{"unparseable query", "not-json", false},
+		{"no window at all", `{"where":{}}`, false},
+
+		// Relative windows — the common form, and the case the old check missed.
+		{"relative 1h exceeds what kubectl holds", `{"where":{},"time_range":"1h"}`, true},
+		{"relative 4h exceeds it", `{"where":{},"time_range":"4h"}`, true},
+		{"relative 7d exceeds it", `{"where":{},"time_range":"7d"}`, true},
+		{"relative 5m is servable", `{"where":{},"time_range":"5m"}`, false},
+		{"unparseable range is not treated as history", `{"where":{},"time_range":"soon"}`, false},
+
+		// Absolute anchors.
+		{"start_time hours ago exceeds it", `{"where":{},"start_time":"` + old + `"}`, true},
+		{"start_time minutes ago is servable", `{"where":{},"start_time":"` + recent + `"}`, false},
+		{"unparseable start_time still signals history", `{"where":{},"start_time":"yesterday"}`, true},
+		{"blank start_time", `{"where":{},"start_time":"  "}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, queryRequestsWindowBeyondKubectl(c.query))
+		})
+	}
+}
+
+// TestShouldFallbackToKubectl exercises Execute's actual fallback decision
+// (bug C1, log_analysis_bugs) end-to-end at the decision-function level: a
+// Failed primary always falls back regardless of the query; a successful
+// primary with real rows never falls back; a successful-but-empty primary
+// falls back UNLESS the query had an explicit start_time, which kubectl's
+// untimed `--tail` dump cannot honor.
+func TestShouldFallbackToKubectl(t *testing.T) {
+	empty := makeFetchResponse(FetchLogsAgentName, `{"where":{}}`, "", "", "", nil)
+	rows := makeFetchResponse(FetchLogsAgentName, `{"where":{}}`, `{"logs":[{"timestamp":"t","message":"boom"}]}`, "", "", nil)
+	failed := core.NBAgentResponse{Status: core.ConversationStatusFailed, Response: []string{"boom"}}
+
+	cases := []struct {
+		name           string
+		resp           core.NBAgentResponse
+		canonicalQuery string
+		want           bool
+	}{
+		{"failed primary always falls back, no query", failed, "", true},
+		{"failed primary always falls back, even with an explicit window", failed, `{"where":{},"start_time":"2026-07-20T07:00:00Z"}`, true},
+		{"successful primary with real rows never falls back", rows, "", false},
+		// Was `true`, asserting the defect: a 1h window counted as "no anchor" because
+		// only start_time was inspected, so an authoritative empty result was replaced
+		// with a container buffer holding minutes.
+		{"successful-empty primary with a 1h relative window does NOT fall back", empty, `{"where":{},"time_range":"1h"}`, false},
+		{"successful-empty primary with a short window still falls back", empty, `{"where":{},"time_range":"5m"}`, true},
+		{"successful-empty primary with no query info falls back", empty, "", true},
+		{"successful-empty primary with an explicit start_time does NOT fall back", empty, `{"where":{},"start_time":"2026-07-20T07:00:00Z"}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, shouldFallbackToKubectl(c.resp, c.canonicalQuery))
+		})
+	}
+}
+
+// TestCanonicalQueryExamples asserts the v2 few-shots use provider-independent
+// canonical entity names — never provider-native field names (which would
+// defeat services-server's canonical→provider resolution).
+//
+// The examples are STRUCTURE-only: field names are placeholders the model
+// substitutes with a canonical_name from the account's advertised mapping. They
+// must NOT hardcode the generic service/pod/message vocabulary (which only
+// resolves when those words are literally keys in label_mappings) nor any
+// provider-native field name.
+func TestCanonicalQueryExamples(t *testing.T) {
+	examples := canonicalQueryExamples(defaultLogQueryOperators)
+	assert.NotEmpty(t, examples)
+
+	var answers strings.Builder
+	for _, e := range examples {
+		answers.WriteString(e.Answer)
+	}
+	joined := answers.String()
+
+	// Placeholder field tokens the model must substitute are present.
+	assert.Contains(t, joined, "<WORKLOAD_FIELD>")
+	assert.Contains(t, joined, "<LOG_TEXT_FIELD>")
+	assert.Contains(t, joined, "<NAMESPACE_FIELD>")
+
+	// Standard canonical names must NOT be hardcoded as field keys — they only
+	// resolve when present in the account's label_mappings, so anchoring them is
+	// exactly the bug this guards against.
+	assert.NotContains(t, joined, `"service"`)
+	assert.NotContains(t, joined, `"message"`)
+	assert.NotContains(t, joined, `"pod"`)
+
+	// Provider-native field names must never leak into canonical examples.
+	assert.NotContains(t, joined, "kubernetes.pod_name.keyword")
+	assert.NotContains(t, joined, "service.name")
+	assert.NotContains(t, joined, "severity_text")
+}
+
+// TestResolveQueryOperators verifies the operator set advertised to the LLM:
+// backend-supplied operators win when present, the static default is used when
+// they're absent, the `_or`/`_and` combinators are always present, and the
+// result is de-duplicated with backend order preserved.
+func TestResolveQueryOperators(t *testing.T) {
+	cases := []struct {
+		name  string
+		input []string
+		want  []string
+	}{
+		{
+			name:  "nil falls back to default + combinators",
+			input: nil,
+			want:  append(append([]string{}, defaultLogQueryOperators...), "_or", "_and"),
+		},
+		{
+			name:  "empty falls back to default + combinators",
+			input: []string{},
+			want:  append(append([]string{}, defaultLogQueryOperators...), "_or", "_and"),
+		},
+		{
+			name:  "signoz backend set keeps only its ops plus combinators",
+			input: []string{"_eq", "_neq", "_contains", "_like"},
+			want:  []string{"_eq", "_neq", "_contains", "_like", "_or", "_and"},
+		},
+		{
+			name:  "backend list already containing a combinator is not duplicated",
+			input: []string{"_eq", "_or", "_like"},
+			want:  []string{"_eq", "_or", "_like", "_and"},
+		},
+		{
+			name:  "blank and duplicate entries are dropped",
+			input: []string{"_eq", "", "_eq", "  ", "_neq"},
+			want:  []string{"_eq", "_neq", "_or", "_and"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveQueryOperators(tc.input)
+			assert.Equal(t, tc.want, got)
+			assert.Contains(t, got, "_or")
+			assert.Contains(t, got, "_and")
+		})
+	}
+}
+
+// TestBuildCanonicalLogQueryPrompt is the deterministic regression guard for the
+// canonical log-query prompt. The query JSON itself is LLM-generated (and can't
+// be asserted offline), so this pins the prompt RULES that fix the observed
+// failure modes — value hallucination (nudgebee→production), dropped filters,
+// window over-widening (last 30m→24h), and `service_name` leakage — so a future
+// prompt edit can't silently drop them.
+func TestBuildCanonicalLogQueryPrompt(t *testing.T) {
+	// Loki-style account: canonical label_mappings present → canonical mode.
+	lokiProvider := services_server.ObservabilityProvider{
+		Provider: "loki",
+		Capabilities: services_server.ProviderCapabilities{
+			SupportedOperators: []string{"_eq", "_neq", "_ilike", "_like"},
+			LabelMappings: map[string]string{
+				"app": "app", "namespace": "namespace", "pod": "pod",
+				"container": "container", "content": "log",
+			},
+		},
+	}
+	p := buildCanonicalLogQueryPrompt(lokiProvider, []string{"app", "namespace", "pod", "container", "level"}, nil)
+
+	t.Run("advertises the canonical field mapping", func(t *testing.T) {
+		assert.Contains(t, p, "Canonical fields for THIS backend")
+		assert.Contains(t, p, "- app\n")
+		assert.Contains(t, p, "- content\n")
+		assert.NotContains(t, p, "→ log")
+	})
+
+	t.Run("forbids service_name (the OTel prior the model leaks)", func(t *testing.T) {
+		assert.Contains(t, p, "do NOT emit `service_name`")
+		assert.Contains(t, p, "`service.name`")
+	})
+
+	t.Run("explicit window is a hard constraint, never widened", func(t *testing.T) {
+		assert.Contains(t, p, "A window in the question is a HARD constraint")
+		assert.Contains(t, p, "NEVER widen or shrink a window")
+		assert.Contains(t, p, "ONLY when the question gives NO window")
+	})
+
+	t.Run("values come from the question, never substituted or dropped", func(t *testing.T) {
+		assert.Contains(t, p, "values come from the QUESTION, never from the examples")
+		assert.Contains(t, p, "VERBATIM")
+		assert.Contains(t, p, "NEVER substitute a different name")
+		assert.Contains(t, p, "NEVER drop a name the user gave")
+	})
+
+	t.Run("operators are advertised", func(t *testing.T) {
+		assert.Contains(t, p, "_ilike")
+	})
+
+	t.Run("namespace vs workload — bare namespace must not become an app", func(t *testing.T) {
+		assert.Contains(t, p, "Namespace vs workload")
+		assert.Contains(t, p, "NEVER put that value in the workload/app/pod field")
+		assert.Contains(t, p, "is NOT an app name")
+	})
+
+	t.Run("prefers canonical over a same-concept backend label, no invented fields", func(t *testing.T) {
+		assert.Contains(t, p, "ALWAYS prefer a `canonical_name` over a backend label")
+		assert.Contains(t, p, "fallback ONLY for a concept that has NO matching canonical_name")
+		assert.Contains(t, p, "never invent or guess a field name")
+	})
+
+	// No label_mappings → native-field branch, but the value/window hard rules
+	// (which live outside the canonical block) must still be present.
+	t.Run("native-field fallback when no canonical mapping", func(t *testing.T) {
+		native := services_server.ObservabilityProvider{Provider: "loki"}
+		pn := buildCanonicalLogQueryPrompt(native, []string{"app", "namespace"}, nil)
+		assert.Contains(t, pn, "AVAILABLE FIELDS")
+		assert.NotContains(t, pn, "Canonical fields for THIS backend")
+		assert.Contains(t, pn, "A window in the question is a HARD constraint")
+		assert.Contains(t, pn, "values come from the QUESTION, never from the examples")
+	})
+}
+
+// TestWithFallbackNote pins the kubectl-fallback observability signal: a
+// successful kubectl response gets a "fallback_note" field injected into its
+// JSON envelope so it's distinguishable from a direct (non-fallback) kubectl
+// fetch, without disturbing the rest of the envelope. Non-JSON bodies (e.g. an
+// error string) are left untouched rather than corrupted.
+func TestWithFallbackNote(t *testing.T) {
+	t.Run("injects the note into a JSON envelope", func(t *testing.T) {
+		resp := makeFetchResponse(FetchLogsAgentName, "kubectl logs pod-x -n ns", `{"stdout":"line1\nline2","stderr":""}`, `{"stdout":"line1\nline2","stderr":""}`, "logs_kubectl_1.txt", nil)
+		out := withFallbackNote(resp, "canonical loki query matched zero rows — retried via kubectl.")
+		require.Len(t, out.Response, 1)
+		var env map[string]any
+		require.NoError(t, json.Unmarshal([]byte(out.Response[0]), &env))
+		assert.Equal(t, "canonical loki query matched zero rows — retried via kubectl.", env["fallback_note"])
+		// Original fields survive untouched.
+		assert.Equal(t, "logs_kubectl_1.txt", env["file_ref"])
+	})
+
+	t.Run("leaves a non-JSON body unchanged", func(t *testing.T) {
+		resp := core.NBAgentResponse{Response: []string{"kubectl intent extraction: boom"}, Status: core.ConversationStatusFailed}
+		out := withFallbackNote(resp, "note")
+		assert.Equal(t, resp, out)
+	})
+
+	t.Run("leaves an empty response unchanged", func(t *testing.T) {
+		resp := core.NBAgentResponse{}
+		out := withFallbackNote(resp, "note")
+		assert.Equal(t, resp, out)
+	})
+}
+
+// TestEnvelopeQuery guards a bug caught in code review (gemini-code-assist):
+// kubectlFallback used to call executedLogQuery — which looks for a NESTED
+// metadata.query field, the shape of the raw logs_execute_v2 tool response —
+// directly on the already-built makeFetchResponse envelope, whose "query" is a
+// TOP-LEVEL field instead. That mismatch meant primaryQuery was silently
+// always "", so fallback_note's "(query: ...)" clause could never render.
+// envelopeQuery reads the correct (top-level) shape.
+func TestEnvelopeQuery(t *testing.T) {
+	t.Run("extracts the top-level query field from a real envelope", func(t *testing.T) {
+		resp := makeFetchResponse(FetchLogsAgentName, `{"where":{"app":{"_eq":"checkout"}}}`, `{"logs":[]}`, "", "", nil)
+		assert.Equal(t, `{"where":{"app":{"_eq":"checkout"}}}`, envelopeQuery(resp.Response))
+	})
+
+	t.Run("empty response returns empty string", func(t *testing.T) {
+		assert.Empty(t, envelopeQuery(nil))
+		assert.Empty(t, envelopeQuery([]string{}))
+	})
+
+	t.Run("unparseable body returns empty string", func(t *testing.T) {
+		assert.Empty(t, envelopeQuery([]string{"not-json"}))
+	})
+
+	t.Run("a raw logs_execute_v2 response (nested metadata.query, no top-level query) is not what this reads", func(t *testing.T) {
+		// Documents the exact shape mismatch the bug was about: this is the RAW
+		// backend response shape (what executedLogQuery is for), not the
+		// envelope shape (what envelopeQuery is for) — envelopeQuery correctly
+		// finds nothing here since there's no top-level "query" key.
+		raw := `{"logs":[],"metadata":{"query":"{namespace=\"checkout\"}","provider":"loki"}}`
+		assert.Empty(t, envelopeQuery([]string{raw}))
+	})
+}
+
+// TestFallbackNote pins the wording distinction a live local run caught: when
+// the canonical query outright FAILED (network/backend error), the note must
+// say "failed", not "matched zero rows" — the two are different diagnoses and
+// conflating them misleads whoever reads the envelope. Also pins that an empty
+// primaryQuery (typical of a failure, since executedLogQuery has nothing to
+// extract) omits the query clause instead of rendering "(query: )".
+func TestFallbackNote(t *testing.T) {
+	t.Run("completed-but-empty primary reads as zero rows, with query clause", func(t *testing.T) {
+		note := fallbackNote("loki", core.ConversationStatusCompleted, `{"where":{"namespace":{"_eq":"nudgebee"}}}`)
+		assert.Contains(t, note, "matched zero rows")
+		assert.Contains(t, note, `(query: {"where":{"namespace":{"_eq":"nudgebee"}}})`)
+		assert.NotContains(t, note, "failed")
+	})
+
+	t.Run("failed primary reads as failed, no empty query clause", func(t *testing.T) {
+		note := fallbackNote("loki", core.ConversationStatusFailed, "")
+		assert.Contains(t, note, "canonical loki query failed")
+		assert.NotContains(t, note, "matched zero rows")
+		assert.NotContains(t, note, "(query: )")
+	})
+}
+
+// TestCanonicalLogQueryGeneration_Live runs the real failing/edge questions
+// (from the manual fetch_logs testing) through generateCanonicalLogQuery against
+// the configured LLM and asserts the generated query honours the user's entities
+// and window. It is GATED — it needs the live stack (LLM provider + services-server
+// for the account's provider/label-mappings), so it only runs when
+// RUN_LOG_AGENT_LIVE=1 and TEST_ACCOUNT/TEST_USER/TEST_TENANT are set. Run with:
+//
+//	RUN_LOG_AGENT_LIVE=1 go test ./agents/ -run TestCanonicalLogQueryGeneration_Live -v
+func TestCanonicalLogQueryGeneration_Live(t *testing.T) {
+	if os.Getenv("RUN_LOG_AGENT_LIVE") == "" {
+		t.Skip("gated: set RUN_LOG_AGENT_LIVE=1 (+ TEST_ACCOUNT/TEST_USER/TEST_TENANT and a running stack) to run")
+	}
+	account, user, tenant := os.Getenv("TEST_ACCOUNT"), os.Getenv("TEST_USER"), os.Getenv("TEST_TENANT")
+	require.NotEmpty(t, account, "TEST_ACCOUNT required")
+
+	// Resolve the account's real provider + canonical label-mappings + labels,
+	// exactly as the agent does at request time.
+	agent := newFetchLogsAgent(account)
+	require.NotEmpty(t, agent.provider.Provider, "account has no services-server log provider configured")
+	fields, indices := fetchLabelsAndIndices(account, agent.provider)
+	ctx := security.NewRequestContextForTenantAccountAdmin(tenant, user, []string{account})
+
+	cases := []struct {
+		name  string
+		query string
+		// expectedCanonical, when set, pins the EXACT canonical JSON via JSONEq
+		// (semantic compare — ignores key order/whitespace). Used for cases whose
+		// generation is empirically byte-stable. When empty, the looser
+		// wantSubstr/forbid checks apply instead (for cases the weak model varies).
+		expectedCanonical string
+		wantSubstr        []string // must ALL appear in the generated query JSON
+		forbid            []string // must NOT appear
+	}{
+		// === Cases with a pinned `expectedCanonical` are empirically byte-stable
+		// across repeated live runs, so we assert the EXACT canonical JSON. Cases
+		// without it (the weak model varies their value/operator/field run-to-run)
+		// keep the looser wantSubstr/forbid checks. ===
+		{
+			name:              "app + namespace + explicit 30m window",
+			query:             "errors in app llm-server in namespace nudgebee last 30m",
+			expectedCanonical: `{"where":{"app":{"_eq":"llm-server"},"namespace":{"_eq":"nudgebee"},"content":{"_ilike":"%error%"}},"time_range":"30m","limit":5000}`,
+		},
+		{
+			name:              "different app, same shape",
+			query:             "errors in app relay-server in namespace nudgebee last 30m",
+			expectedCanonical: `{"where":{"app":{"_eq":"relay-server"},"namespace":{"_eq":"nudgebee"},"content":{"_ilike":"%error%"}},"time_range":"30m","limit":5000}`,
+		},
+		{
+			// VARIANT: field for the namespace drifts (`namespace` ↔ `k8s_namespace_name`),
+			// so substrings only.
+			name:       "all logs, explicit window honoured, no error filter",
+			query:      "all logs for app services-server in namespace nudgebee last 1h",
+			wantSubstr: []string{"services-server", "nudgebee", `"1h"`},
+			forbid:     []string{"service_name", `"24h"`},
+		},
+		// === OR-condition queries → must emit a canonical `_or` combinator over
+		// the log content. These previously produced invalid `(|~ a or |~ b)` LogQL
+		// in services-server (now fixed by the buildWhere regex-alternation change).
+		{
+			name:              "OR over two error levels (ERROR or FATAL)",
+			query:             "ERROR or FATAL logs for app services-server in namespace nudgebee last 1h",
+			expectedCanonical: `{"where":{"app":{"_eq":"services-server"},"namespace":{"_eq":"nudgebee"},"_or":[{"content":{"_ilike":"%ERROR%"}},{"content":{"_ilike":"%FATAL%"}}]},"time_range":"1h","limit":5000}`,
+		},
+		{
+			name:  "OR over two severities (warning or error)",
+			query: "warning or error logs for app llm-server in namespace nudgebee last 30m",
+			// VARIANT: the model occasionally abbreviates `%warning%`→`%warn%`, so
+			// pin the `_or` structure via substrings rather than the exact value.
+			wantSubstr: []string{"_or", "warn", "error", "llm-server", "nudgebee", `"30m"`},
+			forbid:     []string{"service_name", `"24h"`},
+		},
+		{
+			name:              "OR over two status codes, namespace-only (401 or 403)",
+			query:             "401 or 403 errors in namespace nudgebee last 6h",
+			expectedCanonical: `{"where":{"namespace":{"_eq":"nudgebee"},"_or":[{"content":{"_ilike":"%401%"}},{"content":{"_ilike":"%403%"}}]},"time_range":"6h","limit":5000}`,
+		},
+		{
+			name:              "OR over three error levels (ERROR, FATAL or PANIC)",
+			query:             "ERROR, FATAL or PANIC logs for app services-server in namespace nudgebee last 1h",
+			expectedCanonical: `{"where":{"app":{"_eq":"services-server"},"namespace":{"_eq":"nudgebee"},"_or":[{"content":{"_ilike":"%ERROR%"}},{"content":{"_ilike":"%FATAL%"}},{"content":{"_ilike":"%PANIC%"}}]},"time_range":"1h","limit":5000}`,
+		},
+		// === Other operators / conditions ===
+		{
+			// VARIANT: combined OR + content term; structure drifts run-to-run.
+			name:       "OR severities combined with a 'containing <term>' filter",
+			query:      "ERROR or WARN logs mentioning database for app llm-server in namespace nudgebee last 30m",
+			wantSubstr: []string{"_or", "error", "warn", "database", "llm-server", "nudgebee", `"30m"`},
+			forbid:     []string{"service_name", `"24h"`},
+		},
+		{
+			// A specific multi-word phrase → a single _ilike content filter.
+			name:              "contains a specific phrase",
+			query:             "logs containing connection refused for app cloud-collector-server in namespace nudgebee last 6h",
+			expectedCanonical: `{"where":{"app":{"_eq":"cloud-collector-server"},"namespace":{"_eq":"nudgebee"},"content":{"_ilike":"%connection refused%"}},"time_range":"6h","limit":5000}`,
+		},
+		{
+			// VARIANT: the negation operator drifts (`_nlike` ↔ `_nicontains`), so
+			// pin only that the entities/window/excluded-term survive.
+			name:       "exclusion / negation of a term",
+			query:      "error logs for app services-server in namespace nudgebee last 1h excluding any line containing healthz",
+			wantSubstr: []string{"services-server", "nudgebee", "healthz", `"1h"`},
+			forbid:     []string{"service_name", `"24h"`},
+		},
+		// === Edge cases: entity classification, value-verbatim, exact-window. ===
+		{
+			// Bare namespace, NO workload → namespace field only (no `app`).
+			name:              "bare namespace, no workload, is not an app",
+			query:             "errors in nudgebee in the last 1h",
+			expectedCanonical: `{"where":{"namespace":{"_eq":"nudgebee"},"content":{"_ilike":"%error%"}},"time_range":"1h","limit":5000}`,
+		},
+		{
+			// Pod-level: the exact pod name survives verbatim in the pod field.
+			name:              "pod-level query keeps the pod name verbatim",
+			query:             "error logs for pod cloud-collector-server-7d9f in namespace nudgebee last 1h",
+			expectedCanonical: `{"where":{"pod":{"_eq":"cloud-collector-server-7d9f"},"namespace":{"_eq":"nudgebee"},"content":{"_ilike":"%error%"}},"time_range":"1h","limit":5000}`,
+		},
+		{
+			// Container + pod: both entities in their own fields (no content → limit 1000).
+			name:              "container within a pod keeps both entities",
+			query:             "logs for container istio-proxy in pod services-server-abc in namespace nudgebee last 30m",
+			expectedCanonical: `{"where":{"container":{"_eq":"istio-proxy"},"pod":{"_eq":"services-server-abc"},"namespace":{"_eq":"nudgebee"}},"time_range":"30m","limit":1000}`,
+		},
+		{
+			// Short window honoured exactly, never widened.
+			name:              "short explicit window (15m) honoured exactly",
+			query:             "errors in app services-server in namespace nudgebee in the last 15 minutes",
+			expectedCanonical: `{"where":{"app":{"_eq":"services-server"},"namespace":{"_eq":"nudgebee"},"content":{"_ilike":"%error%"}},"time_range":"15m","limit":5000}`,
+		},
+		{
+			// Long window honoured exactly, never shrunk.
+			name:              "long explicit window (24h) honoured exactly",
+			query:             "errors for app llm-server in namespace nudgebee in the last 24 hours",
+			expectedCanonical: `{"where":{"app":{"_eq":"llm-server"},"namespace":{"_eq":"nudgebee"},"content":{"_ilike":"%error%"}},"time_range":"24h","limit":5000}`,
+		},
+		{
+			// Numeric HTTP status code preserved as a content term, verbatim.
+			name:              "numeric status code preserved as a content term",
+			query:             "500 errors for app services-server in namespace nudgebee last 1h",
+			expectedCanonical: `{"where":{"app":{"_eq":"services-server"},"namespace":{"_eq":"nudgebee"},"content":{"_ilike":"%500%"}},"time_range":"1h","limit":5000}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := core.NBAgentRequest{Query: tc.query, OriginalQuery: tc.query, AccountId: account, UserId: user}
+			out, err := generateCanonicalLogQuery(ctx, req, agent.provider, fields, indices)
+			require.NoError(t, err)
+			t.Logf("query=%q -> %s", tc.query, out)
+
+			// Byte-stable cases pin the exact canonical structure. _ilike values
+			// are normalized because the operator is case-insensitive, so
+			// %ERROR% and %error% are semantically equivalent.
+			if tc.expectedCanonical != "" {
+				assertCanonicalJSONEq(t, tc.expectedCanonical, out, tc.query)
+				return
+			}
+
+			// Looser checks for cases the weak model varies between runs.
+			gen := strings.ToLower(out)
+			for _, w := range tc.wantSubstr {
+				assert.Contains(t, gen, strings.ToLower(w), "generated query missing %q", w)
+			}
+			for _, f := range tc.forbid {
+				assert.NotContains(t, gen, strings.ToLower(f), "generated query must not contain %q", f)
+			}
+		})
+	}
+}
+
+func assertCanonicalJSONEq(t *testing.T, expected, actual, query string) {
+	t.Helper()
+	var expectedValue, actualValue any
+	require.NoError(t, json.Unmarshal([]byte(expected), &expectedValue))
+	require.NoError(t, json.Unmarshal([]byte(actual), &actualValue))
+	assert.Equal(t, normalizeCanonicalILikeValues(expectedValue), normalizeCanonicalILikeValues(actualValue), "exact canonical mismatch for %q", query)
+}
+
+func normalizeCanonicalILikeValues(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			if key == "_ilike" {
+				if pattern, ok := child.(string); ok {
+					typed[key] = strings.ToLower(pattern)
+					continue
+				}
+			}
+			typed[key] = normalizeCanonicalILikeValues(child)
+		}
+	case []any:
+		for i, child := range typed {
+			typed[i] = normalizeCanonicalILikeValues(child)
+		}
+	}
+	return value
+}
+
+func TestAssertCanonicalJSONEq_ILikeValuesAreCaseInsensitive(t *testing.T) {
+	expected := `{"where":{"_or":[{"content":{"_ilike":"%ERROR%"}},{"content":{"_ilike":"%FATAL%"}}]}}`
+	actual := `{"where":{"_or":[{"content":{"_ilike":"%error%"}},{"content":{"_ilike":"%fatal%"}}]}}`
+	assertCanonicalJSONEq(t, expected, actual, "ERROR or FATAL")
+}
+
+// TestShouldFallbackToKubectl_DistinguishesCantAskFromNoData pins the structural point:
+// a `Status: Failed` is not one condition. At least four causes reach it, and only a
+// backend we could not reach justifies switching to a narrower source. Falling back on a
+// malformed request of ours hides the defect — permanently, because the kubectl path
+// still returns prose that reads like evidence.
+func TestShouldFallbackToKubectl_DistinguishesCantAskFromNoData(t *testing.T) {
+	failed := func(msg string) core.NBAgentResponse {
+		return core.NBAgentResponse{Status: core.ConversationStatusFailed, Response: []string{msg}}
+	}
+
+	tests := []struct {
+		name         string
+		resp         core.NBAgentResponse
+		wantFallback bool
+		why          string
+	}{
+		// --- our fault: must surface, must NOT switch backends ---
+		{
+			name:         "unsupported operator (the _ilike case)",
+			resp:         failed(`services: fetch logs failed: like clause _ilike not supported for non string type`),
+			wantFallback: false,
+			why:          "an operator this provider does not implement is our defect, not an absence of logs",
+		},
+		{
+			name:         "unparseable clause",
+			resp:         failed(`elasticsearch error: {"type":"x_content_parse_exception","reason":"failed to parse field"}`),
+			wantFallback: false,
+		},
+		{
+			name:         "unknown field",
+			resp:         failed(`query_shard_exception: no mapping found for [kubernetes.pod_name] in order to sort on`),
+			wantFallback: false,
+		},
+		{
+			name:         "provider could not be resolved",
+			resp:         failed(`pq: invalid input syntax for type uuid: "" (22P02)`),
+			wantFallback: false,
+			why:          "losing the account context is our bug; kubectl would mask it",
+		},
+		// --- not our fault: the safety net still applies ---
+		{
+			// "oneof" ends in the same three letters as a bare EOF. It is a validation
+			// error — the request-invalid class this change exists to stop misrouting —
+			// so a substring match would send it to kubectl and hide it again.
+			name:         "oneof validation error is not an EOF transport failure",
+			resp:         failed(`failed to parse query: must set oneof field`),
+			wantFallback: false,
+			why:          "short markers must match as whole words, not substrings",
+		},
+		{
+			name:         "a bare EOF still counts as transport",
+			resp:         failed(`Post "https://es:9200/_search": EOF`),
+			wantFallback: true,
+		},
+		{
+			name:         "backend unreachable",
+			resp:         failed(`dial tcp 10.0.0.1:9200: connect: connection refused`),
+			wantFallback: true,
+		},
+		{
+			name:         "backend 503",
+			resp:         failed(`metric query failed with status 503: service unavailable`),
+			wantFallback: true,
+		},
+		{
+			name:         "backend timeout",
+			resp:         failed(`context deadline exceeded`),
+			wantFallback: true,
+		},
+		{
+			// A 5xx body can happen to contain "unsupported"; transport signals win so
+			// an unreachable backend is never misread as a malformed request.
+			name:         "5xx whose body mentions unsupported",
+			resp:         failed(`status 502: upstream said unsupported`),
+			wantFallback: true,
+		},
+		{
+			name:         "unrecognised failure keeps the existing safety net",
+			resp:         failed(`something nobody has classified yet`),
+			wantFallback: true,
+			why:          "conservative: only confidently-ours failures suppress the fallback",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := shouldFallbackToKubectl(tt.resp, "")
+			assert.Equal(t, tt.wantFallback, got, tt.why)
+		})
+	}
+}
+
+// Elasticsearch rejects `_ilike` outright ("unsupported operator \"_ilike\" for field
+// ..."), and a rejected query costs a whole agent iteration to discover. The fallback
+// list is used precisely when the backend did not tell us what it supports, so it must
+// be the portable intersection.
+func TestDefaultLogQueryOperators_ExcludesILike(t *testing.T) {
+	assert.NotContains(t, defaultLogQueryOperators, "_ilike",
+		"the unknown-backend fallback must not advertise an operator Elasticsearch rejects")
+	assert.Contains(t, defaultLogQueryOperators, "_like", "the portable spelling must stay")
+}
+
+// The few-shots are a stronger signal than the operator list, so hardcoding `_ilike`
+// in them made the model emit it even when the advertised list correctly omitted it.
+func TestCanonicalQueryExamples_FollowTheAdvertisedOperators(t *testing.T) {
+	render := func(ops []string) string {
+		var sb strings.Builder
+		for _, ex := range canonicalQueryExamples(ops) {
+			sb.WriteString(ex.Answer)
+		}
+		return sb.String()
+	}
+
+	es := render([]string{"_eq", "_neq", "_like", "_nlike", "_is_null"})
+	assert.NotContains(t, es, "_ilike", "must not demonstrate an operator this backend rejects")
+	assert.Contains(t, es, "_like", "text matching must still be demonstrated")
+
+	supported := render([]string{"_eq", "_like", "_ilike"})
+	assert.Contains(t, supported, "_ilike",
+		"case-insensitive matching must still be used where the backend supports it")
+}
+
+// TestRunFetchLogsWithTimeout_ReturnsOnDeadline guards the wall-clock bound
+// added to fetch_logs Execute. Regression class: conv 8832d8f4 on 2026-08-05
+// had a single fetch_logs call hang 6520s (~108 min) because PR #35570's
+// timeouts covered the api-server RPC handlers (handle_actions_logs.go)
+// but not this internal llm-server tool. This test stands up a fn that
+// blocks past the deadline and asserts the helper returns promptly with
+// a clean errorResponse envelope (not a nil crash, not a stalled
+// conversation).
+func TestRunFetchLogsWithTimeout_ReturnsOnDeadline(t *testing.T) {
+	ctx := security.NewRequestContextForTenantAdmin("test-tenant")
+
+	// Blocked fn: signal via a channel we own so the leaked goroutine can
+	// exit at test teardown instead of outliving the binary.
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	start := time.Now()
+	resp, err := runFetchLogsWithTimeout(ctx, 200*time.Millisecond, func(_ *security.RequestContext) (core.NBAgentResponse, error) {
+		<-release
+		return core.NBAgentResponse{}, nil
+	})
+	elapsed := time.Since(start)
+
+	// Contract: no error is returned; the failure surfaces as an
+	// errorResponse envelope so the planner sees an actionable tool result
+	// (same shape as other fetch_logs error paths — kubectl fetch failed,
+	// intent extraction failed, etc.).
+	if err != nil {
+		t.Fatalf("expected nil error on deadline (contract is errorResponse envelope), got %v", err)
+	}
+	if resp.Status != core.ConversationStatusFailed {
+		t.Fatalf("expected Failed status envelope, got %v", resp.Status)
+	}
+	joined := strings.Join(resp.Response, " ")
+	if !strings.Contains(joined, "wall-clock deadline") {
+		t.Fatalf("errorResponse should name the wall-clock deadline; got %q", joined)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("helper took %s to return — 200ms deadline should have fired much sooner", elapsed)
+	}
+}
+
+// TestRunFetchLogsWithTimeout_ReturnsFastPath: happy path forwards value and
+// error unchanged, no artificial wait.
+func TestRunFetchLogsWithTimeout_ReturnsFastPath(t *testing.T) {
+	ctx := security.NewRequestContextForTenantAdmin("test-tenant")
+
+	wantResp := core.NBAgentResponse{AgentName: FetchLogsAgentName, Status: core.ConversationStatusCompleted}
+	wantErr := errors.New("upstream boom")
+
+	// Success path.
+	gotResp, gotErr := runFetchLogsWithTimeout(ctx, 5*time.Second, func(_ *security.RequestContext) (core.NBAgentResponse, error) {
+		return wantResp, nil
+	})
+	if gotErr != nil {
+		t.Fatalf("unexpected error on success path: %v", gotErr)
+	}
+	if gotResp.Status != wantResp.Status {
+		t.Fatalf("expected %v, got %v", wantResp.Status, gotResp.Status)
+	}
+
+	// Error path — helper must forward downstream errors verbatim, NOT wrap
+	// as deadline-exceeded.
+	_, gotErr = runFetchLogsWithTimeout(ctx, 5*time.Second, func(_ *security.RequestContext) (core.NBAgentResponse, error) {
+		return core.NBAgentResponse{}, wantErr
+	})
+	if !errors.Is(gotErr, wantErr) {
+		t.Fatalf("expected forwarded error %v, got %v", wantErr, gotErr)
+	}
+}
+
+// TestRunFetchLogsWithTimeout_PropagatesPanic guards the panic recovery
+// contract: an unrecovered panic in a spawned goroutine crashes the whole
+// llm-server process (Gin's recovery middleware only guards the request-
+// serving goroutine, not workers). The helper must recover in the worker
+// and re-panic on the caller's goroutine so upstream middleware can
+// convert it into a 500.
+func TestRunFetchLogsWithTimeout_PropagatesPanic(t *testing.T) {
+	ctx := security.NewRequestContextForTenantAdmin("test-tenant")
+
+	const panicVal = "intentional panic for test"
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatalf("expected panic to propagate to caller goroutine, but helper returned normally")
+		}
+		if r != panicVal {
+			t.Fatalf("expected propagated panic value %q, got %v", panicVal, r)
+		}
+	}()
+
+	_, _ = runFetchLogsWithTimeout(ctx, 5*time.Second, func(_ *security.RequestContext) (core.NBAgentResponse, error) {
+		panic(panicVal)
+	})
+	t.Fatal("unreachable: panic should have propagated")
+}
+
+// TestRunFetchLogsWithTimeout_PassesTimeoutBoundContext guards the active
+// cancellation half of the dual-race: fn should receive a RequestContext
+// whose Go context has a deadline near the wall-clock timeout, so downstream
+// code that plumbs ctx.GetContext() into HttpWithContext / gRPC / DB calls
+// gets actively cancelled at the deadline (instead of running to natural
+// completion in the orphan goroutine after the caller returned).
+func TestRunFetchLogsWithTimeout_PassesTimeoutBoundContext(t *testing.T) {
+	ctx := security.NewRequestContextForTenantAdmin("test-tenant")
+
+	var seenDeadline time.Time
+	var haveDeadline bool
+	_, _ = runFetchLogsWithTimeout(ctx, 2*time.Second, func(tctx *security.RequestContext) (core.NBAgentResponse, error) {
+		if tctx == nil || tctx.GetContext() == nil {
+			t.Fatal("fn should receive a non-nil RequestContext with a Go context")
+		}
+		seenDeadline, haveDeadline = tctx.GetContext().Deadline()
+		return core.NBAgentResponse{}, nil
+	})
+
+	if !haveDeadline {
+		t.Fatal("passed context must carry a deadline")
+	}
+	// Deadline should be within a reasonable window of 2s from now (the fn
+	// runs synchronously so timing slop is small).
+	untilDeadline := time.Until(seenDeadline)
+	if untilDeadline < 1500*time.Millisecond || untilDeadline > 2500*time.Millisecond {
+		t.Fatalf("deadline expected ~2s from now, was %s", untilDeadline)
+	}
+}
+
+// TestResolveFetchLogsWallClockTimeout_Precedence guards the three-tier resolution:
+// test-override var > config env var > compile-time default. A regression here
+// would either break test isolation (default hard-wired) or break runtime tuning
+// (config value ignored).
+func TestResolveFetchLogsWallClockTimeout_Precedence(t *testing.T) {
+	origOverride := fetchLogsWallClockTimeout
+	origConfig := config.Config.LlmServerFetchLogsWallClockTimeoutSeconds
+	t.Cleanup(func() {
+		fetchLogsWallClockTimeout = origOverride
+		config.Config.LlmServerFetchLogsWallClockTimeoutSeconds = origConfig
+	})
+
+	// (1) Both unset → compile-time default (300s).
+	fetchLogsWallClockTimeout = 0
+	config.Config.LlmServerFetchLogsWallClockTimeoutSeconds = 0
+	if got := resolveFetchLogsWallClockTimeout(); got != defaultFetchLogsWallClockTimeout {
+		t.Fatalf("both unset: expected default %s, got %s", defaultFetchLogsWallClockTimeout, got)
+	}
+
+	// (2) Config set, test override unset → config wins.
+	config.Config.LlmServerFetchLogsWallClockTimeoutSeconds = 45
+	if got := resolveFetchLogsWallClockTimeout(); got != 45*time.Second {
+		t.Fatalf("config-only: expected 45s, got %s", got)
+	}
+
+	// (3) Both set → test override wins (so tests never accidentally read prod config).
+	fetchLogsWallClockTimeout = 123 * time.Millisecond
+	if got := resolveFetchLogsWallClockTimeout(); got != 123*time.Millisecond {
+		t.Fatalf("override + config: expected override 123ms, got %s", got)
+	}
+}
+
+func TestBuildFetchLogsDirectRequest_PropagatesKnowledgeForLeafPlanning(t *testing.T) {
+	ctx := toolcore.NbToolContext{
+		AccountId:             "account",
+		OriginalQuery:         "show payment errors",
+		OriginalQueryFromUser: true,
+		KBPrestepContent:      `<knowledge id="payments-runbook">{namespace="payments", app="payment-service"} |= "error"</knowledge>`,
+	}
+	request := buildFetchLogsDirectRequest(ctx, toolcore.NBToolCallRequest{Command: "show payment errors"})
+	require.Equal(t, ctx.KBPrestepContent, request.KBPrestepContent)
+	require.True(t, request.OriginalQueryFromUser, "whether the original request is the user's own travels with it")
+
+	forwarded := buildFetchLogsDirectRequest(toolcore.NbToolContext{}, toolcore.NBToolCallRequest{
+		Command:   "show payment errors",
+		Arguments: map[string]any{"knowledge_context": "namespace=payments; use the provider query template"},
+	})
+	require.Equal(t, "namespace=payments; use the provider query template", forwarded.KBPrestepContent)
+}
+
+func TestDecodeLogQueryPlan_AcceptsMarkdownFences(t *testing.T) {
+	var plan logQueryPlan
+	err := decodeLogQueryPlan("Result:\n```json\n{\"query_type\":\"canonical\",\"canonical_query\":{\"where\":{\"app\":{\"_eq\":\"checkout\"}},\"time_range\":\"1h\",\"limit\":1000}}\n```", &plan)
+	require.NoError(t, err)
+	assert.Equal(t, "canonical", plan.QueryType)
+	assert.Equal(t, "1h", plan.CanonicalQuery["time_range"])
+}
+
+func TestValidateLogQueryPlan(t *testing.T) {
+	provider := services_server.ObservabilityProvider{Provider: "loki"}
+	request := core.NBAgentRequest{
+		Query:                 "show checkout errors last 30m limit 100",
+		OriginalQuery:         "show checkout errors last 30m limit 100",
+		OriginalQueryFromUser: true,
+	}
+
+	t.Run("valid native defaults execution envelope", func(t *testing.T) {
+		plan, err := validateLogQueryPlan(request, provider, logQueryPlan{
+			QueryType: "native",
+			Native:    nativeLogQueryPlan{Query: `{namespace="payments"} |= "error"`},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "30m", plan.Native.TimeRange)
+		assert.Equal(t, 100, plan.Native.Limit)
+	})
+
+	t.Run("original explicit constraints override a rewritten command", func(t *testing.T) {
+		plan, err := validateLogQueryPlan(core.NBAgentRequest{
+			Query:                 "show checkout errors last 2h limit 500",
+			OriginalQuery:         "show checkout errors last 30m limit 100",
+			OriginalQueryFromUser: true,
+		}, provider, logQueryPlan{
+			QueryType: "native",
+			Native: nativeLogQueryPlan{
+				Query: `{app="checkout"} |= "error"`, StartTime: "2026-09-24T10:00:00Z", Limit: 500,
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "30m", plan.Native.TimeRange)
+		assert.Empty(t, plan.Native.StartTime)
+		assert.Equal(t, 100, plan.Native.Limit)
+	})
+
+	t.Run("unanchored relative window discards a stale planner end", func(t *testing.T) {
+		plan, err := validateLogQueryPlan(core.NBAgentRequest{
+			Query:                 "show checkout errors last 30m",
+			OriginalQuery:         "show checkout errors last 30m",
+			OriginalQueryFromUser: true,
+			KBPrestepContent:      "An old incident ended at 2026-09-20T10:00:00Z",
+		}, provider, logQueryPlan{
+			QueryType: "native",
+			Native: nativeLogQueryPlan{
+				Query: `{app="checkout"} |= "error"`, TimeRange: "30m", EndTime: "2026-09-20T10:00:00Z",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "30m", plan.Native.TimeRange)
+		assert.Empty(t, plan.Native.EndTime)
+	})
+
+	t.Run("explicit historical end is retained", func(t *testing.T) {
+		plan, err := validateLogQueryPlan(core.NBAgentRequest{
+			Query:                 "show checkout errors last 30m ending at 2026-09-20T10:00:00Z",
+			OriginalQuery:         "show checkout errors last 30m ending at 2026-09-20T10:00:00Z",
+			OriginalQueryFromUser: true,
+		}, provider, logQueryPlan{
+			QueryType: "native",
+			Native: nativeLogQueryPlan{
+				Query: `{app="checkout"} |= "error"`, TimeRange: "30m", EndTime: "2026-09-20T10:00:00Z",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "2026-09-20T10:00:00Z", plan.Native.EndTime)
+	})
+
+	t.Run("a historical end the fetch command states is kept", func(t *testing.T) {
+		plan, err := validateLogQueryPlan(core.NBAgentRequest{
+			Query:                 "show checkout errors last 30m ending at 2026-09-20T10:00:00Z",
+			OriginalQuery:         "show checkout errors last 30m",
+			OriginalQueryFromUser: true,
+		}, provider, logQueryPlan{
+			QueryType: "native",
+			Native: nativeLogQueryPlan{
+				Query: `{app="checkout"} |= "error"`, EndTime: "2026-09-20T10:00:00Z",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "2026-09-20T09:30:00Z", plan.Native.StartTime)
+		assert.Equal(t, "2026-09-20T10:00:00Z", plan.Native.EndTime)
+		assert.Empty(t, plan.Native.TimeRange)
+	})
+
+	t.Run("a historical end only the plan came up with is dropped", func(t *testing.T) {
+		plan, err := validateLogQueryPlan(core.NBAgentRequest{
+			Query:                 "show checkout errors",
+			OriginalQuery:         "show checkout errors last 30m",
+			OriginalQueryFromUser: true,
+		}, provider, logQueryPlan{
+			QueryType: "native",
+			Native: nativeLogQueryPlan{
+				Query: `{app="checkout"} |= "error"`, TimeRange: "30m", EndTime: "2026-09-20T10:00:00Z",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "30m", plan.Native.TimeRange)
+		assert.Empty(t, plan.Native.EndTime)
+	})
+
+	t.Run("command constraints fill gaps in original query", func(t *testing.T) {
+		plan, err := validateLogQueryPlan(core.NBAgentRequest{
+			Query:                 "run the query last 15m limit 25",
+			OriginalQuery:         "show checkout errors",
+			OriginalQueryFromUser: true,
+		}, provider, logQueryPlan{
+			QueryType: "native",
+			Native:    nativeLogQueryPlan{Query: `{app="checkout"} |= "error"`},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "15m", plan.Native.TimeRange)
+		assert.Equal(t, 25, plan.Native.Limit)
+	})
+
+	t.Run("native placeholder is rejected", func(t *testing.T) {
+		_, err := validateLogQueryPlan(request, provider, logQueryPlan{
+			QueryType: "native",
+			Native:    nativeLogQueryPlan{Query: `{namespace="$namespace"} |= "error"`},
+		})
+		require.ErrorContains(t, err, "empty or incomplete")
+	})
+
+	t.Run("provider syntax is left to services-server", func(t *testing.T) {
+		plan, err := validateLogQueryPlan(request, provider, logQueryPlan{
+			QueryType: "native",
+			Native:    nativeLogQueryPlan{Query: `{"query":{"match":{"message":"error"}}}`},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, `{"query":{"match":{"message":"error"}}}`, plan.Native.Query)
+	})
+
+	t.Run("unknown provider does not require a local dialect detector", func(t *testing.T) {
+		futureProvider := services_server.ObservabilityProvider{Provider: "futurelogs"}
+		plan, err := validateLogQueryPlan(request, futureProvider, logQueryPlan{
+			QueryType: "native",
+			Native:    nativeLogQueryPlan{Query: `stream(service="checkout") | contains("error")`},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, `stream(service="checkout") | contains("error")`, plan.Native.Query)
+	})
+
+	t.Run("canonical query cannot be mislabeled native", func(t *testing.T) {
+		_, err := validateLogQueryPlan(request, provider, logQueryPlan{
+			QueryType: "native",
+			Native:    nativeLogQueryPlan{Query: `{"where":{"message":{"_ilike":"%error%"}}}`},
+		})
+		require.ErrorContains(t, err, "canonical query")
+	})
+
+	t.Run("canonical must contain where", func(t *testing.T) {
+		_, err := validateLogQueryPlan(request, provider, logQueryPlan{
+			QueryType:      "canonical",
+			CanonicalQuery: map[string]any{"time_range": "30m", "limit": 100},
+		})
+		require.ErrorContains(t, err, "invalid canonical query")
+	})
+
+	t.Run("unsupported query type is rejected", func(t *testing.T) {
+		_, err := validateLogQueryPlan(request, provider, logQueryPlan{QueryType: "sql"})
+		require.ErrorContains(t, err, "unsupported query_type")
+	})
+}
+
+func TestNativeQueryExecutionArgs(t *testing.T) {
+	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+	provider := services_server.ObservabilityProvider{DefaultIndex: "logs-default-*"}
+	start, end, limit, index, err := nativeQueryExecutionArgs(nativeLogQueryPlan{
+		TimeRange: "30m", Limit: 100, Index: "payments-*",
+	}, provider, now)
+	require.NoError(t, err)
+	assert.Equal(t, now.Add(-30*time.Minute), start)
+	assert.Equal(t, now, end)
+	assert.Equal(t, 100, limit)
+	assert.Equal(t, "payments-*", index)
+
+	t.Run("relative window is anchored to historical end", func(t *testing.T) {
+		start, end, _, _, err := nativeQueryExecutionArgs(nativeLogQueryPlan{
+			TimeRange: "30m", EndTime: "2026-09-20T10:00:00Z",
+		}, provider, now)
+		require.NoError(t, err)
+		assert.Equal(t, time.Date(2026, 9, 20, 9, 30, 0, 0, time.UTC), start)
+		assert.Equal(t, time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC), end)
+	})
+
+	t.Run("absolute bounds preserve fractional seconds", func(t *testing.T) {
+		start, end, _, _, err := nativeQueryExecutionArgs(nativeLogQueryPlan{
+			StartTime: "2026-09-20T09:00:00.123456789Z",
+			EndTime:   "2026-09-20T10:00:00.987654321Z",
+		}, provider, now)
+		require.NoError(t, err)
+		assert.Equal(t, "2026-09-20T09:00:00.123456789Z", start.Format(time.RFC3339Nano))
+		assert.Equal(t, "2026-09-20T10:00:00.987654321Z", end.Format(time.RFC3339Nano))
+	})
+
+	for _, tc := range []struct {
+		name string
+		plan nativeLogQueryPlan
+	}{
+		{"invalid start", nativeLogQueryPlan{StartTime: "yesterday"}},
+		{"invalid end", nativeLogQueryPlan{EndTime: "yesterday", TimeRange: "1h"}},
+		{"invalid window", nativeLogQueryPlan{TimeRange: "soon"}},
+		{"conflicting bounds", nativeLogQueryPlan{StartTime: "2026-09-20T09:00:00Z", TimeRange: "1h"}},
+		{"reversed bounds", nativeLogQueryPlan{StartTime: "2026-09-20T11:00:00Z", EndTime: "2026-09-20T10:00:00Z"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, _, err := nativeQueryExecutionArgs(tc.plan, provider, now)
+			require.Error(t, err)
+		})
+	}
+}
+
+var logWindowTestNow = time.Date(2026, 10, 1, 9, 30, 0, 0, time.UTC)
+
+const (
+	userAsksLastDay  = "@k8s_orchestrator Investigate what the api workload in namespace shop has been logging over the last 24 hours: what stands out, and when did it start?"
+	fetchSevenToNine = "all logs for app api in shop from 2026-10-01T07:00:00Z to 2026-10-01T09:00:00Z, limit 5000"
+)
+
+func canonicalPlan(fields map[string]any) logQueryPlan {
+	query := map[string]any{"where": map[string]any{"app": map[string]any{"_eq": "api"}}}
+	for k, v := range fields {
+		query[k] = v
+	}
+	return logQueryPlan{QueryType: "canonical", CanonicalQuery: query}
+}
+
+func nativePlan(native nativeLogQueryPlan) logQueryPlan {
+	native.Query = `{app="api", namespace="shop"}`
+	return logQueryPlan{QueryType: "native", Native: native}
+}
+
+// canonicalWindow lists the window controls a canonical plan ends up with.
+func canonicalWindow(plan logQueryPlan) map[string]any {
+	got := map[string]any{}
+	for _, key := range []string{"time_range", "range", "start_time", "end_time"} {
+		if v, ok := plan.CanonicalQuery[key]; ok {
+			got[key] = v
+		}
+	}
+	return got
+}
+
+// The logs agent asks for a slice of the window the user gave. It gets that
+// slice, however the plan came back.
+func TestApplyLogPlanConstraints_FetchInsideTheUsersWindow(t *testing.T) {
+	request := core.NBAgentRequest{Query: fetchSevenToNine, OriginalQuery: userAsksLastDay, OriginalQueryFromUser: true}
+	want := map[string]any{"start_time": "2026-10-01T07:00:00Z", "end_time": "2026-10-01T09:00:00Z"}
+
+	for name, plan := range map[string]logQueryPlan{
+		"plan kept the bounds":                canonicalPlan(map[string]any{"start_time": "2026-10-01T07:00:00Z", "end_time": "2026-10-01T09:00:00Z"}),
+		"plan kept the bounds and added 2h":   canonicalPlan(map[string]any{"start_time": "2026-10-01T07:00:00Z", "end_time": "2026-10-01T09:00:00Z", "time_range": "2h"}),
+		"plan dropped them for the user's":    canonicalPlan(map[string]any{"time_range": "24h"}),
+		"plan stated no window":               canonicalPlan(nil),
+		"plan wrote them as an ISO interval":  canonicalPlan(map[string]any{"time_range": "2026-10-01T07:00:00Z/2026-10-01T09:00:00Z"}),
+		"plan wrote them as timestamp bounds": canonicalPlan(map[string]any{"where": map[string]any{"timestamp": map[string]any{"_gte": "2026-10-01T07:00:00Z", "_lte": "2026-10-01T09:00:00Z"}}}),
+	} {
+		t.Run("canonical/"+name, func(t *testing.T) {
+			applyLogPlanConstraints(request, &plan, logWindowTestNow)
+			assert.Equal(t, want, canonicalWindow(plan))
+			assert.Equal(t, 5000, plan.CanonicalQuery["limit"])
+		})
+	}
+
+	for name, native := range map[string]nativeLogQueryPlan{
+		"plan kept the bounds":             {StartTime: "2026-10-01T07:00:00Z", EndTime: "2026-10-01T09:00:00Z"},
+		"plan dropped them for the user's": {TimeRange: "24h"},
+		"plan stated no window":            {},
+	} {
+		t.Run("native/"+name, func(t *testing.T) {
+			plan := nativePlan(native)
+			applyLogPlanConstraints(request, &plan, logWindowTestNow)
+			assert.Equal(t, "2026-10-01T07:00:00Z", plan.Native.StartTime)
+			assert.Equal(t, "2026-10-01T09:00:00Z", plan.Native.EndTime)
+			assert.Empty(t, plan.Native.TimeRange)
+			assert.Equal(t, 5000, plan.Native.Limit)
+		})
+	}
+}
+
+// A plan that states its window in a form only the log tool reads is left as
+// it is when that window is inside the user's: writing the user's range over it
+// is how the window used to be lost.
+func TestApplyLogPlanConstraints_PlanWindowInAnyFormIsNotOverwritten(t *testing.T) {
+	// The command names no window; the plan does.
+	request := core.NBAgentRequest{Query: "logs for app api around the first error", OriginalQuery: userAsksLastDay, OriginalQueryFromUser: true}
+
+	interval := canonicalPlan(map[string]any{"time_range": "2026-10-01T07:00:00Z/2026-10-01T09:00:00Z"})
+	applyLogPlanConstraints(request, &interval, logWindowTestNow)
+	assert.Equal(t, map[string]any{"time_range": "2026-10-01T07:00:00Z/2026-10-01T09:00:00Z"}, canonicalWindow(interval))
+
+	bounds := canonicalPlan(map[string]any{"where": map[string]any{"timestamp": map[string]any{"_gte": "2026-10-01T07:00:00Z", "_lte": "2026-10-01T09:00:00Z"}}})
+	applyLogPlanConstraints(request, &bounds, logWindowTestNow)
+	assert.Empty(t, canonicalWindow(bounds), "no range written beside the filter's own bounds")
+
+	pair := nativePlan(nativeLogQueryPlan{StartTime: "2026-10-01T07:00:00Z", EndTime: "2026-10-01T09:00:00Z"})
+	applyLogPlanConstraints(request, &pair, logWindowTestNow)
+	assert.Equal(t, "2026-10-01T07:00:00Z", pair.Native.StartTime)
+	assert.Equal(t, "2026-10-01T09:00:00Z", pair.Native.EndTime)
+	assert.Empty(t, pair.Native.TimeRange)
+}
+
+// A native plan that states a start and a range cannot run. It is settled on
+// its start, with or without a window from the user.
+func TestApplyLogPlanConstraints_NativeWindowStatedTwiceIsSettled(t *testing.T) {
+	for name, request := range map[string]core.NBAgentRequest{
+		"inside the user's window": {Query: "logs for app api", OriginalQuery: userAsksLastDay, OriginalQueryFromUser: true},
+		"no user window":           {Query: "logs for app api"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := nativePlan(nativeLogQueryPlan{StartTime: "2026-10-01T08:00:00Z", TimeRange: "30m"})
+			applyLogPlanConstraints(request, &plan, logWindowTestNow)
+			assert.Equal(t, "2026-10-01T08:00:00Z", plan.Native.StartTime)
+			assert.Empty(t, plan.Native.TimeRange)
+
+			start, end, _, _, err := nativeQueryExecutionArgs(plan.Native, services_server.ObservabilityProvider{}, logWindowTestNow)
+			require.NoError(t, err)
+			assert.Equal(t, time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC), start)
+			assert.Equal(t, logWindowTestNow, end)
+		})
+	}
+}
+
+// The user's window bounds a fetch from both sides.
+func TestApplyLogPlanConstraints_UsersWindowBoundsTheFetch(t *testing.T) {
+	user := func(text string) core.NBAgentRequest {
+		return core.NBAgentRequest{OriginalQuery: text, OriginalQueryFromUser: true}
+	}
+
+	t.Run("a fetch that straddles the start keeps the part inside", func(t *testing.T) {
+		request := user(userAsksLastDay)
+		// The user's window starts at 2026-09-30T09:30:00Z.
+		request.Query = "all logs for app api from 2026-09-30T09:28:00Z to 2026-09-30T09:33:00Z, limit 500"
+		plan := canonicalPlan(nil)
+		applyLogPlanConstraints(request, &plan, logWindowTestNow)
+		assert.Equal(t, map[string]any{"start_time": "2026-09-30T09:30:00Z", "end_time": "2026-09-30T09:33:00Z"}, canonicalWindow(plan))
+	})
+
+	t.Run("a wider relative range is cut back to the user's", func(t *testing.T) {
+		request := user("show api errors last 30m")
+		request.Query = "all logs for app api last 24h, limit 5000"
+		plan := canonicalPlan(map[string]any{"time_range": "24h"})
+		applyLogPlanConstraints(request, &plan, logWindowTestNow)
+		assert.Equal(t, map[string]any{"time_range": "30m"}, canonicalWindow(plan))
+	})
+
+	t.Run("a narrower relative range is kept", func(t *testing.T) {
+		request := user(userAsksLastDay)
+		request.Query = "all logs for app api last 30m, limit 500"
+		plan := canonicalPlan(map[string]any{"time_range": "24h"})
+		applyLogPlanConstraints(request, &plan, logWindowTestNow)
+		assert.Equal(t, map[string]any{"time_range": "30m"}, canonicalWindow(plan))
+	})
+
+	t.Run("a fetch from before the user's window to now is the user's window", func(t *testing.T) {
+		request := user("show api errors last 30m")
+		request.Query = "logs for app api"
+		plan := nativePlan(nativeLogQueryPlan{StartTime: "2026-09-24T10:00:00Z"})
+		applyLogPlanConstraints(request, &plan, logWindowTestNow)
+		assert.Equal(t, "30m", plan.Native.TimeRange, "still ends when the query runs, not when the plan was checked")
+		assert.Empty(t, plan.Native.StartTime)
+		assert.Empty(t, plan.Native.EndTime)
+	})
+
+	t.Run("a fetch starting inside the user's window and running to now keeps its start", func(t *testing.T) {
+		request := user(userAsksLastDay)
+		request.Query = "logs for app api"
+		plan := canonicalPlan(map[string]any{"start_time": "2026-10-01T08:00:00Z"})
+		applyLogPlanConstraints(request, &plan, logWindowTestNow)
+		assert.Equal(t, map[string]any{"start_time": "2026-10-01T08:00:00Z"}, canonicalWindow(plan))
+	})
+
+	t.Run("a fetch the command states for some other time stands", func(t *testing.T) {
+		request := user("compare api errors in the last 1h with the same hour yesterday")
+		request.Query = "all logs for app api from 2026-09-30T08:30:00Z to 2026-09-30T09:30:00Z"
+		want := map[string]any{"start_time": "2026-09-30T08:30:00Z", "end_time": "2026-09-30T09:30:00Z"}
+		for name, plan := range map[string]logQueryPlan{
+			"plan kept it":            canonicalPlan(map[string]any{"start_time": "2026-09-30T08:30:00Z", "end_time": "2026-09-30T09:30:00Z"}),
+			"plan took the user's 1h": canonicalPlan(map[string]any{"time_range": "1h"}),
+			"plan stated no window":   canonicalPlan(nil),
+		} {
+			applyLogPlanConstraints(request, &plan, logWindowTestNow)
+			assert.Equal(t, want, canonicalWindow(plan), name)
+		}
+	})
+
+	t.Run("some other time that only the plan came up with gets the user's", func(t *testing.T) {
+		request := user("show api errors last 30m")
+		request.Query = "logs for app api"
+		plan := canonicalPlan(map[string]any{"start_time": "2026-09-20T07:00:00Z", "end_time": "2026-09-20T09:00:00Z"})
+		applyLogPlanConstraints(request, &plan, logWindowTestNow)
+		assert.Equal(t, map[string]any{"time_range": "30m"}, canonicalWindow(plan))
+	})
+
+	t.Run("a window the user anchored in the past is treated the same way", func(t *testing.T) {
+		request := user("show api errors last 30m ending at 2026-09-20T10:00:00Z")
+		request.Query = "all logs for app api from 2026-09-20T09:40:00Z to 2026-09-20T09:50:00Z"
+		inside := canonicalPlan(map[string]any{"time_range": "30m", "end_time": "2026-09-20T10:00:00Z"})
+		applyLogPlanConstraints(request, &inside, logWindowTestNow)
+		assert.Equal(t, map[string]any{"start_time": "2026-09-20T09:40:00Z", "end_time": "2026-09-20T09:50:00Z"}, canonicalWindow(inside))
+
+		request.Query = "all logs for app api from 2026-09-19T09:40:00Z to 2026-09-19T09:50:00Z"
+		outside := canonicalPlan(map[string]any{"time_range": "30m", "end_time": "2026-09-20T10:00:00Z"})
+		applyLogPlanConstraints(request, &outside, logWindowTestNow)
+		assert.Equal(t, map[string]any{"start_time": "2026-09-19T09:40:00Z", "end_time": "2026-09-19T09:50:00Z"}, canonicalWindow(outside), "the day before, stated by the command, stands")
+	})
+}
+
+// An event investigation's original request is the generated investigation
+// prompt. It says "Do NOT fetch broad relative ranges like \"last 2h\"", and
+// that sentence used to be read as a two-hour window: about half of the log
+// reads in event investigations ran over the last two hours instead of the
+// incident's.
+func TestApplyLogPlanConstraints_GeneratedPromptSuppliesNothing(t *testing.T) {
+	raw, err := os.ReadFile("../prompts/default/v1/utilities/event_investigation.yaml")
+	require.NoError(t, err)
+	investigationPrompt := string(raw)
+	_, rangeText, _, hasRange := parseExplicitLogQueryConstraints(investigationPrompt)
+	require.True(t, hasRange, "the prompt still contains a phrase that parses as a window")
+	require.Equal(t, "2h", rangeText)
+
+	request := core.NBAgentRequest{
+		Query:         "all logs for pod api-7d9 in shop from 2026-10-01T03:00:00Z to 2026-10-01T03:20:00Z, limit 500",
+		OriginalQuery: investigationPrompt,
+		// Not the user's text: the conversation is an event investigation.
+		OriginalQueryFromUser: false,
+	}
+
+	t.Run("the incident window the logs agent asked for stands", func(t *testing.T) {
+		canonical := canonicalPlan(map[string]any{"start_time": "2026-10-01T03:00:00Z", "end_time": "2026-10-01T03:20:00Z"})
+		applyLogPlanConstraints(request, &canonical, logWindowTestNow)
+		assert.Equal(t, map[string]any{"start_time": "2026-10-01T03:00:00Z", "end_time": "2026-10-01T03:20:00Z"}, canonicalWindow(canonical))
+
+		native := nativePlan(nativeLogQueryPlan{StartTime: "2026-10-01T03:00:00Z", EndTime: "2026-10-01T03:20:00Z"})
+		applyLogPlanConstraints(request, &native, logWindowTestNow)
+		assert.Equal(t, "2026-10-01T03:00:00Z", native.Native.StartTime)
+		assert.Equal(t, "2026-10-01T03:20:00Z", native.Native.EndTime)
+		assert.Empty(t, native.Native.TimeRange)
+	})
+
+	t.Run("a fetch with no window of its own gets none from the prompt", func(t *testing.T) {
+		request.Query = "all logs for pod api-7d9 in shop"
+		planned := canonicalPlan(map[string]any{"time_range": "24h"})
+		applyLogPlanConstraints(request, &planned, logWindowTestNow)
+		assert.Equal(t, map[string]any{"time_range": "24h"}, canonicalWindow(planned))
+
+		bare := canonicalPlan(nil)
+		applyLogPlanConstraints(request, &bare, logWindowTestNow)
+		assert.Empty(t, canonicalWindow(bare), "left to the log tool, which falls back to the event's own window")
+	})
+
+	t.Run("the same prompt as a user's text would still bound the fetch", func(t *testing.T) {
+		request.Query = "all logs for pod api-7d9 in shop"
+		request.OriginalQueryFromUser = true
+		plan := canonicalPlan(map[string]any{"time_range": "24h"})
+		applyLogPlanConstraints(request, &plan, logWindowTestNow)
+		assert.Equal(t, map[string]any{"time_range": "2h"}, canonicalWindow(plan), "which is why the flag, not the text, decides")
+	})
+}
+
+// With no user window, the fetch command decides, as it did before the plan
+// step existed: its explicit window and limit override what the plan wrote.
+func TestApplyLogPlanConstraints_CommandOverridesThePlan(t *testing.T) {
+	plan := canonicalPlan(map[string]any{"limit": 5000, "range": "24h"})
+	applyLogPlanConstraints(core.NBAgentRequest{Query: "logs last 15m limit 25"}, &plan, logWindowTestNow)
+	assert.Equal(t, 25, plan.CanonicalQuery["limit"])
+	assert.Equal(t, map[string]any{"time_range": "15m"}, canonicalWindow(plan))
+	assert.Equal(t, map[string]any{"app": map[string]any{"_eq": "api"}}, plan.CanonicalQuery["where"])
+
+	untouched := canonicalPlan(map[string]any{"limit": 5000})
+	applyLogPlanConstraints(core.NBAgentRequest{Query: "find errors"}, &untouched, logWindowTestNow)
+	assert.Equal(t, 5000, untouched.CanonicalQuery["limit"])
+	assert.Empty(t, canonicalWindow(untouched))
+
+	noOriginalWindow := canonicalPlan(map[string]any{"start_time": "2026-10-01T07:00:00Z", "end_time": "2026-10-01T09:00:00Z"})
+	applyLogPlanConstraints(core.NBAgentRequest{Query: "logs for app api", OriginalQuery: "why is api failing", OriginalQueryFromUser: true}, &noOriginalWindow, logWindowTestNow)
+	assert.Equal(t, map[string]any{"start_time": "2026-10-01T07:00:00Z", "end_time": "2026-10-01T09:00:00Z"}, canonicalWindow(noOriginalWindow))
+}
+
+// The user's limit wins over the command's only when the original request is
+// the user's own.
+func TestApplyLogPlanConstraints_Limit(t *testing.T) {
+	request := core.NBAgentRequest{Query: "all logs for app api limit 500", OriginalQuery: "show api logs limit 100"}
+
+	generated := nativePlan(nativeLogQueryPlan{Limit: 1000})
+	applyLogPlanConstraints(request, &generated, logWindowTestNow)
+	assert.Equal(t, 500, generated.Native.Limit)
+
+	request.OriginalQueryFromUser = true
+	fromUser := nativePlan(nativeLogQueryPlan{Limit: 1000})
+	applyLogPlanConstraints(request, &fromUser, logWindowTestNow)
+	assert.Equal(t, 100, fromUser.Native.Limit)
+}
+
+func TestCommandLogWindow(t *testing.T) {
+	noEnd := time.Time{}
+	absolute := func(start, end string) logWindow {
+		s, _ := time.Parse(time.RFC3339, start)
+		e, _ := time.Parse(time.RFC3339, end)
+		return logWindow{start: s, end: e}
+	}
+
+	for command, want := range map[string]logWindow{
+		"all logs for app api from 2026-10-01T07:00:00Z to 2026-10-01T09:00:00Z, limit 5000": absolute("2026-10-01T07:00:00Z", "2026-10-01T09:00:00Z"),
+		"all logs for app api between 2026-10-01T07:00:00Z and 2026-10-01T09:00:00Z":         absolute("2026-10-01T07:00:00Z", "2026-10-01T09:00:00Z"),
+		"logs 2026-10-01T07:00:00Z/2026-10-01T09:00:00Z for app api":                         absolute("2026-10-01T07:00:00Z", "2026-10-01T09:00:00Z"),
+		"logs from 2026-10-01T12:30:00.5+05:30 to 2026-10-01T14:30:00+05:30":                 absolute("2026-10-01T07:00:00.5Z", "2026-10-01T09:00:00Z"),
+		"all logs for app api last 30m, limit 500":                                           {start: logWindowTestNow.Add(-30 * time.Minute), end: logWindowTestNow, endsNow: true, rangeText: "30m"},
+		`{"where":{"app":{"_eq":"api"}},"time_range":"15m","limit":200}`:                     {start: logWindowTestNow.Add(-15 * time.Minute), end: logWindowTestNow, endsNow: true, rangeText: "15m"},
+	} {
+		got, ok := commandLogWindow(command, noEnd, logWindowTestNow)
+		require.True(t, ok, command)
+		assert.True(t, want.start.Equal(got.start) && want.end.Equal(got.end), "%s: got %s → %s", command, got.start, got.end)
+		assert.Equal(t, want.endsNow, got.endsNow, command)
+		assert.Equal(t, want.rangeText, got.rangeText, command)
+	}
+
+	for _, command := range []string{
+		"all logs for app api",
+		// Search terms, not a window.
+		`logs mentioning "2026-10-01T07:00:00Z" and also "2026-10-01T09:00:00Z" for app api`,
+		"errors at 2026-10-01T07:00:00Z, again at 2026-10-01T09:00:00Z",
+		// One instant, or three.
+		"logs since 2026-10-01T07:00:00Z",
+		"logs from 2026-10-01T07:00:00Z to 2026-10-01T09:00:00Z excluding 2026-10-01T08:00:00Z",
+		// Backwards.
+		"logs from 2026-10-01T09:00:00Z to 2026-10-01T07:00:00Z",
+	} {
+		_, ok := commandLogWindow(command, noEnd, logWindowTestNow)
+		assert.False(t, ok, command)
+	}
+
+	t.Run("a relative range beside two timestamps is the window", func(t *testing.T) {
+		got, ok := commandLogWindow("logs last 1h mentioning 2026-10-01T07:00:00Z to 2026-10-01T09:00:00Z", noEnd, logWindowTestNow)
+		require.True(t, ok)
+		assert.Equal(t, "1h", got.rangeText)
+	})
+
+	t.Run("a relative range the command anchors ends where the plan says", func(t *testing.T) {
+		planEnd := time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC)
+		got, ok := commandLogWindow("show api errors last 30m ending at 2026-09-20T10:00:00Z", planEnd, logWindowTestNow)
+		require.True(t, ok)
+		assert.Equal(t, planEnd.Add(-30*time.Minute), got.start)
+		assert.Equal(t, planEnd, got.end)
+		assert.False(t, got.endsNow)
+	})
 }

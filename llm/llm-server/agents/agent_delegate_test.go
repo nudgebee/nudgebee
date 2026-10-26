@@ -43,7 +43,7 @@ func TestDelegateTargetHandoff(t *testing.T) {
 }
 
 func TestCustomPlannerToolsDoNotAdvertiseDelegatedTarget(t *testing.T) {
-	for _, name := range []string{WorkflowBuilderAgentName, AgentCodeAnalyzer, VisualizationAgentName, AgentLogAnalysisName, FetchLogsAgentName, WebSearchAgentName} {
+	for _, name := range []string{WorkflowBuilderAgentName, AgentCodeAnalyzer, VisualizationAgentName, AgentLogAnalysisName, WebSearchAgentName} {
 		tool, ok := toolcore.GetNBTool("test-account", name)
 		require.True(t, ok, name)
 		require.NotContains(t, tool.InputSchema().Properties, "target", name)

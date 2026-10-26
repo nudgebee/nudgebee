@@ -787,7 +787,7 @@ func hasConnectedK8sAgent(accountId string) bool {
 // logProviderCacheNS caches the resolved observability log provider per account.
 // Resolution costs an HTTP round-trip to services-server (get_default_provider),
 // and a single fetch_logs call resolves it three times over — once when the
-// LogAgent picks its provider-specific variant (agent_log.go), once at
+// LogAgent picks its provider-specific variant (agents/agent_logs.go), once at
 // FetchLogsAgent construction, and once more at logs_execute_v2 construction.
 // None of those share an instance, so without this every log fetch pays three
 // round-trips before the query-generation LLM call even starts.
