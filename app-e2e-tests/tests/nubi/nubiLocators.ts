@@ -24,18 +24,16 @@ export class NubiLocators {
   readonly searchAgentInput: Locator;
   readonly createCustomAgentBtn: Locator;
   // The agent form is one scrolling page of always-expanded FormCards
-  // (llm/CreateAgentNew.jsx). The "Agent Identity" / "Behavior & Guidelines" /
-  // "Tool/Agent Selection" / "Knowledge & Examples" controls in the left rail are
+  // (llm/CreateAgentNew.jsx). The "Agent Identity" / "Instructions" /
+  // "Tool/Agent Selection" / "Knowledge" controls in the left rail are
   // VerticalStepNavigation buttons whose only job is scrollIntoView — nothing is
   // gated behind them, so this suite reaches the fields directly and lets
   // Playwright scroll them into view.
   readonly agentNameInput: Locator;
   readonly agentDescriptionInput: Locator;
-  readonly agenRole: Locator;
   readonly agentInstructionsInput: Locator;
   readonly selectAgentOrTool: Locator;
   readonly listOfAgentsOrTools: Locator;
-  readonly agentToolUsage: Locator;
   readonly submitCreateAgentBtn: Locator;
   // create custom tool locators
   readonly ToolButton: Locator;
@@ -112,14 +110,12 @@ export class NubiLocators {
     this.searchAgentInput = page.getByPlaceholder('Search Agent')
     this.agentNameInput = page.getByRole("textbox", { name: "Agent Name" });
     this.agentDescriptionInput = page.getByRole("textbox", { name: 'Describe what this agent does' });
-    this.agenRole = page.getByRole('textbox', { name: 'You are a [role], responsible' })
-    this.agentInstructionsInput = page.getByRole('textbox', { name: 'Key responsibilities: 1. [' })
+    // One Markdown editor holds the whole prompt (role, instructions, tool usage, examples).
+    this.agentInstructionsInput = page.locator('#agent-instructions')
     this.selectAgentOrTool = page.getByRole("button", { name: "Select Tool/Agent" });
     // First tool the picker offers on this env, not a named one that may not exist everywhere.
     this.listOfAgentsOrTools = page.locator('.MuiPopover-root [role="option"]:visible').first()
 
-    // By placeholder: the role/name lookup misses it while the picker popover leaves the dialog aria-hidden.
-    this.agentToolUsage = page.getByPlaceholder(/^Tool: \[Tool Name\]/)
     this.submitCreateAgentBtn = page.getByRole("button", { name: "Create Agent" });
 
     // create custom tool locators
@@ -181,6 +177,17 @@ export class NubiLocators {
    * MUI backdrop covers the page and MUI marks everything behind it aria-hidden —
    * so the next click lands on the backdrop and role-based lookups find nothing.
    */
+  // Fills the agent's instructions in whichever form the environment serves: the single
+  // Markdown editor, or (until that is deployed) the older Role + Instructions boxes.
+  async fillAgentInstructions(): Promise<void> {
+    if (await this.agentInstructionsInput.count()) {
+      await this.agentInstructionsInput.fill("## Role\nYou are a helpful assistant.\n\n## Instructions\nTesting Only\n\n## Tool Usage\nUsed for automated testing.");
+      return;
+    }
+    await this.page.getByPlaceholder(/^You are a \[role\]/).fill("You are a helpful assistant.");
+    await this.page.getByPlaceholder(/^Key responsibilities/).fill("Testing Only");
+  }
+
   async closeSelectPopover(timeout = 5000): Promise<void> {
     const popover = this.page.locator(".MuiPopover-root").last();
     if (!(await popover.isVisible().catch(() => false))) return;

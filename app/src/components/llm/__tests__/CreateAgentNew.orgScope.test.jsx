@@ -31,7 +31,7 @@ const baseProps = {
 const fillAndSubmit = (rerender, props) => {
   fireEvent.change(screen.getByPlaceholderText('Enter agent name'), { target: { value: 'shared_agent' } });
   fireEvent.change(screen.getByPlaceholderText('Describe what this agent does'), { target: { value: 'Shared agent' } });
-  fireEvent.change(screen.getByPlaceholderText(/Key responsibilities/), { target: { value: 'Help' } });
+  fireEvent.change(screen.getByPlaceholderText(/^## Role/), { target: { value: 'Help' } });
   rerender(<CreateAgentNew {...baseProps} {...props} triggerSubmit />);
 };
 
@@ -107,5 +107,8 @@ describe('CreateAgentNew "Who can use it" (#41073)', () => {
 
     await waitFor(() => expect(apiAskNudgebee.updateAgent).toHaveBeenCalled());
     expect(apiAskNudgebee.updateAgent.mock.calls[0][0].account_id).toBe('');
+    // Saved without touching the instructions: the older-format prompt is sent back as stored.
+    expect(apiAskNudgebee.updateAgent.mock.calls[0][0].agent.system_prompt).toBe(agentData.system_prompt);
+    expect(apiAskNudgebee.updateAgent.mock.calls[0][0].agent.config).toEqual({});
   });
 });

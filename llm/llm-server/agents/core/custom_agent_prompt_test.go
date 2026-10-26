@@ -261,6 +261,19 @@ func TestCustomAgentWizardPayloadRendersWithoutPhantomTool(t *testing.T) {
 	}
 }
 
+// The old wizard saved an empty field as [""]; it must not render a blank bullet.
+func TestCustomAgentBlankInstructionsAndConstraintsAreDropped(t *testing.T) {
+	agent := &nbCustomAgent{
+		agent: AgentDto{
+			Name:         "wizard_agent",
+			SystemPrompt: `{"role":"r","instructions":["check pods", "  "],"constraints":[""],"tool_usage":{"toolUsage":""},"examples":""}`,
+		},
+	}
+	prompt := agent.GetSystemPrompt(nil, NBAgentRequest{Query: "q"})
+	assert.Equal(t, []string{"check pods"}, prompt.Instructions)
+	assert.Empty(t, prompt.Constraints)
+}
+
 // Literal "{{" in user text (GitHub Actions secrets, Helm values) must render
 // verbatim. Before, it failed the prompt render, leaving the agent with an empty
 // system prompt.

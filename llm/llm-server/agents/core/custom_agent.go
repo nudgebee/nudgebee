@@ -8,10 +8,12 @@ import (
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
+	"regexp"
 	"strings"
 	"sync"
-	"text/template"
 	"time"
+
+	"github.com/samber/lo"
 )
 
 // customAgentToolsCache is a module-level TTL cache for resolved tool lists, keyed by
@@ -172,7 +174,14 @@ func (a *nbCustomAgent) GetPlannerType() AgentPlannerType {
 	return a.agent.ExecutorType
 }
 
+// GetModelCategory reads the optional custom-agent model tier (config
+// model_tier). Custom agents default to the reasoning tier.
 func (a *nbCustomAgent) GetModelCategory() llmruntime.ModelTier {
+	tier, _ := a.agent.Config["model_tier"].(string)
+	switch t := llmruntime.ModelTier(strings.ToLower(strings.TrimSpace(tier))); t {
+	case llmruntime.ModelTierReasoning, llmruntime.ModelTierRetrieval, llmruntime.ModelTierSummary:
+		return t
+	}
 	return llmruntime.ModelTierReasoning
 }
 
@@ -242,38 +251,6 @@ func (a *nbCustomAgent) configuredTools(ctx *security.RequestContext) []toolcore
 
 func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAgentRequest) NBAgentPrompt {
 	promptText := a.agent.SystemPrompt
-
-	// Apply Go template rendering when the prompt contains template syntax.
-	// Standard request fields (account_id, user_id, query, conversation_id) are always
-	// available. SystemPromptVariables declares additional keys the user expects; they
-	// default to "" so templates never fail on missing keys.
-	if strings.Contains(promptText, "{{") {
-		tmplData := map[string]any{
-			"account_id":      query.AccountId,
-			"user_id":         query.UserId,
-			"query":           query.Query,
-			"conversation_id": query.ConversationId,
-		}
-		for _, v := range a.agent.SystemPromptVariables {
-			if _, exists := tmplData[v]; !exists {
-				tmplData[v] = ""
-			}
-		}
-		t, tmplErr := template.New("custom_agent").Option("missingkey=zero").Parse(promptText)
-		if tmplErr != nil {
-			slog.ErrorContext(ctx.GetContext(), "custom_agent: failed to parse system prompt template",
-				"agent", a.agent.Name, "error", tmplErr)
-		} else {
-			var buf strings.Builder
-			if tmplErr = t.Execute(&buf, tmplData); tmplErr != nil {
-				slog.WarnContext(ctx.GetContext(), "custom_agent: failed to execute system prompt template",
-					"agent", a.agent.Name, "error", tmplErr)
-			} else {
-				promptText = buf.String()
-			}
-		}
-	}
-
 	prompt := NBAgentPrompt{}
 	err := common.UnmarshalJson([]byte(promptText), &prompt)
 	if err != nil {
@@ -282,10 +259,8 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 		promptMap := make(map[string]any)
 		err = common.UnmarshalJson([]byte(promptText), &promptMap)
 		if err != nil {
-			slog.Error("agent: failed to parse system prompt", "error", err)
-			prompt.Instructions = []string{
-				promptText,
-			}
+			// Not JSON: the open agent format, Markdown with optional headings.
+			prompt = ParseCustomAgentPrompt(promptText)
 		} else {
 			if prompt.Role == "" {
 				if role, ok := promptMap["role"]; ok {
@@ -411,6 +386,13 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 		}
 	}
 
+	substituteCustomPromptVariables(&prompt, a.customPromptVariables(query))
+
+	// The wizard used to save an empty field as [""], which renders as a blank bullet.
+	isBlank := func(s string, _ int) bool { return strings.TrimSpace(s) == "" }
+	prompt.Instructions = lo.Reject(prompt.Instructions, isBlank)
+	prompt.Constraints = lo.Reject(prompt.Constraints, isBlank)
+
 	// Clean up legacy phantom toolUsage key if present in prompt.ToolUsage
 	if tu, ok := prompt.ToolUsage["toolUsage"]; ok {
 		delete(prompt.ToolUsage, "toolUsage")
@@ -428,7 +410,7 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 	}
 
 	// The prompt is later rendered as a Go template (GetPromptTemplate), and a
-	// render failure leaves the agent with an empty system prompt. Declared
+	// render failure leaves the agent with an empty system prompt. Known
 	// variables were already substituted above, so any "{{" left is literal
 	// user text — e.g. `${{ secrets.X }}` or a Helm value in an example.
 	escapeCustomPromptTemplateSyntax(&prompt)
@@ -493,28 +475,73 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 // template action, so it is the only thing rewritten — to {{"{{"}}, which renders
 // back as exactly "{{". Text without "{{" (the common case) is left untouched.
 func escapeCustomPromptTemplateSyntax(p *NBAgentPrompt) {
-	escape := func(s string) string { return strings.ReplaceAll(s, "{{", `{{"{{"}}`) }
-	p.Role = escape(p.Role)
-	p.OutputFormat = escape(p.OutputFormat)
+	mapCustomPromptText(p, func(s string) string { return strings.ReplaceAll(s, "{{", `{{"{{"}}`) })
+}
+
+// customPromptVariableRe matches {{.name}} / {{ .name }}, the only template
+// syntax a custom prompt is given values for.
+var customPromptVariableRe = regexp.MustCompile(`\{\{-?\s*\.([A-Za-z_][A-Za-z0-9_]*)\s*-?\}\}`)
+
+// customPromptVariables are the values a custom prompt may reference: the
+// request's account, user, query and conversation, plus each declared
+// SystemPromptVariable, which has no value source and stays "".
+func (a *nbCustomAgent) customPromptVariables(query NBAgentRequest) map[string]string {
+	vars := map[string]string{
+		"account_id":      query.AccountId,
+		"user_id":         query.UserId,
+		"query":           query.Query,
+		"conversation_id": query.ConversationId,
+	}
+	for _, v := range a.agent.SystemPromptVariables {
+		if _, exists := vars[v]; !exists {
+			vars[v] = ""
+		}
+	}
+	return vars
+}
+
+// substituteCustomPromptVariables fills in the known variables and leaves any
+// other "{{ … }}" exactly as written. The prompt used to go through
+// text/template as a whole, so one Helm or GitHub Actions snippet anywhere in
+// it made the template fail and no variable was filled in, and an unknown
+// {{ .x }} became "<no value>".
+func substituteCustomPromptVariables(p *NBAgentPrompt, vars map[string]string) {
+	mapCustomPromptText(p, func(s string) string {
+		if !strings.Contains(s, "{{") {
+			return s
+		}
+		return customPromptVariableRe.ReplaceAllStringFunc(s, func(m string) string {
+			if v, ok := vars[customPromptVariableRe.FindStringSubmatch(m)[1]]; ok {
+				return v
+			}
+			return m
+		})
+	})
+}
+
+// mapCustomPromptText applies f to every user-authored text field of p.
+func mapCustomPromptText(p *NBAgentPrompt, f func(string) string) {
+	p.Role = f(p.Role)
+	p.OutputFormat = f(p.OutputFormat)
 	for _, list := range [][]string{p.Instructions, p.Constraints, p.Schema} {
 		for i := range list {
-			list[i] = escape(list[i])
+			list[i] = f(list[i])
 		}
 	}
 	for tool, usages := range p.ToolUsage {
 		for i := range usages {
-			usages[i] = escape(usages[i])
+			usages[i] = f(usages[i])
 		}
 		p.ToolUsage[tool] = usages
 	}
 	for i := range p.Examples {
 		ex := &p.Examples[i]
-		ex.Question = escape(ex.Question)
-		ex.Answer = escape(ex.Answer)
-		ex.Explanation = escape(ex.Explanation)
+		ex.Question = f(ex.Question)
+		ex.Answer = f(ex.Answer)
+		ex.Explanation = f(ex.Explanation)
 		for j := range ex.AnswerSteps {
-			ex.AnswerSteps[j].Input = escape(ex.AnswerSteps[j].Input)
-			ex.AnswerSteps[j].Explanation = escape(ex.AnswerSteps[j].Explanation)
+			ex.AnswerSteps[j].Input = f(ex.AnswerSteps[j].Input)
+			ex.AnswerSteps[j].Explanation = f(ex.AnswerSteps[j].Explanation)
 		}
 	}
 }

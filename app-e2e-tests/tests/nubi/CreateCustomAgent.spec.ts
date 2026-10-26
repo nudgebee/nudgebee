@@ -34,8 +34,7 @@ test("CRUD Custom Agent", { tag: ["@dev", "@test", "@regression", "@functional",
   await locators.agentNameInput.fill(agentName);
   await locators.agentDescriptionInput.fill("Test agent created by automation.");
 
-  await locators.agenRole.fill("You are a helpful assistant.");
-  await locators.agentInstructionsInput.fill("Testing Only");
+  await locators.fillAgentInstructions();
 
   await locators.selectAgentOrTool.click();
   await locators.listOfAgentsOrTools.waitFor({ state: "visible", timeout: 15000 });
@@ -43,7 +42,6 @@ test("CRUD Custom Agent", { tag: ["@dev", "@test", "@regression", "@functional",
   // The picker is a multiple Select — it stays open after a pick, and its backdrop
   // would swallow the next click.
   await locators.closeSelectPopover();
-  await locators.agentToolUsage.fill("Used for automated testing.");
 
   await waitForGraphQLAndValidate(
     page,

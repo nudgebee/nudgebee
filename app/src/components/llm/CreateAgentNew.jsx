@@ -15,6 +15,20 @@ import { getLlmIdentifierValidationMessage, parseHttpResponseBodyMessage, getToo
 import { ds } from '@utils/colors';
 import { FormCard, FormField } from '@shared/forms/FormComponents';
 import OrgScopeField, { isOrgItem, isOrgScope, SCOPE_SELECTED_ACCOUNTS } from './OrgScopeField';
+import Callout from '@ui/Callout';
+import { NEW_AGENT_PROMPT_PLACEHOLDER, promptToMarkdown, toolUsageNames } from './agentPromptMarkdown';
+
+const MODEL_TIER_OPTIONS = [
+  { label: 'Reasoning (default)', value: 'reasoning' },
+  { label: 'Retrieval', value: 'retrieval' },
+  { label: 'Summary', value: 'summary' },
+];
+const THINKING_LEVEL_OPTIONS = [
+  { label: 'Minimal', value: 'minimal' },
+  { label: 'Low (default)', value: 'low' },
+  { label: 'Medium', value: 'medium' },
+  { label: 'High', value: 'high' },
+];
 const CreateAgentNew = ({
   accountId,
   handleClose,
@@ -31,10 +45,11 @@ const CreateAgentNew = ({
   const [description, setDescription] = useState('');
   const [name, setName] = useState('');
   const [instructions, setInstructions] = useState('');
-  const [constraints, setConstraints] = useState('');
-  const [toolUsage, setToolUsage] = useState('');
-  const [examples, setExamples] = useState('');
-  const [role, setRole] = useState('');
+  // The stored prompt as the agent opened with it, and the text shown for it;
+  // an edit that leaves the text alone saves the stored prompt unchanged.
+  const [loadedPrompt, setLoadedPrompt] = useState({ stored: '', shown: '', converted: false });
+  const [modelTier, setModelTier] = useState('reasoning');
+  const [thinkingLevel, setThinkingLevel] = useState('low');
   const [status, setStatus] = useState(agentData?.status || '');
 
   const [toolOptions, setToolOptions] = useState([]);
@@ -43,11 +58,8 @@ const CreateAgentNew = ({
   const [errors, setErrors] = useState({
     name: '',
     description: '',
-    role: '',
     tools: '',
     instructions: '',
-    constraints: '',
-    toolUsage: '',
     status: '',
   });
   const [ragData, setRagData] = useState([]);
@@ -78,20 +90,15 @@ const CreateAgentNew = ({
   const step4Ref = useRef(null);
 
   // Define agent creation steps
-  const agentSteps = editMode
-    ? [
-        { id: 'agent-status', title: 'Agent Status', description: 'Configure agent status and settings' },
-        { id: 'agent-identity', title: 'Agent Identity', description: 'Define agent name and identity' },
-        { id: 'behavior-guidelines', title: 'Behavior & Guidelines', description: 'Set agent behavior and guidelines' },
-        { id: 'tool-selection', title: 'Tool/Agent Selection', description: 'Select tools and agents' },
-        { id: 'knowledge-examples', title: 'Knowledge & Examples', description: 'Add knowledge base and examples' },
-      ]
-    : [
-        { id: 'agent-identity', title: 'Agent Identity', description: 'Define agent name and identity' },
-        { id: 'behavior-guidelines', title: 'Behavior & Guidelines', description: 'Set agent behavior and guidelines' },
-        { id: 'tool-selection', title: 'Tool/Agent Selection', description: 'Select tools and agents' },
-        { id: 'knowledge-examples', title: 'Knowledge & Examples', description: 'Add knowledge base and examples' },
-      ];
+  // Files can be attached only when an agent is created.
+  const showKnowledge = !editMode && !customizeMode;
+  const agentSteps = [
+    ...(editMode ? [{ id: 'agent-status', title: 'Agent Status', description: 'Configure agent status and settings' }] : []),
+    { id: 'agent-identity', title: 'Agent Identity', description: 'Define agent name and identity' },
+    { id: 'behavior-guidelines', title: 'Instructions', description: 'Write how the agent works' },
+    { id: 'tool-selection', title: 'Tool/Agent Selection', description: 'Select tools and agents' },
+    ...(showKnowledge ? [{ id: 'knowledge-examples', title: 'Knowledge', description: 'Add files the agent can reference' }] : []),
+  ];
 
   // Update stepRefs array when component mounts or updates
   useEffect(() => {
@@ -181,15 +188,14 @@ const CreateAgentNew = ({
       ? [
           !!errors.status, // Status step (edit mode only)
           !!(errors.name || errors.description), // Agent Identity
-          !!errors.instructions, // Behavior & Guidelines
+          !!errors.instructions, // Instructions
           !!errors.tools, // Tool/Agent Selection
-          false, // Knowledge & Examples
         ]
       : [
           !!(errors.name || errors.description), // Agent Identity
-          !!errors.instructions, // Behavior & Guidelines
+          !!errors.instructions, // Instructions
           !!errors.tools, // Tool/Agent Selection
-          false, // Knowledge & Examples
+          ...(showKnowledge ? [false] : []), // Knowledge
         ];
   };
 
@@ -236,23 +242,11 @@ const CreateAgentNew = ({
       setTools(agentData.tools || []);
       setRagData(agentData.rags || []);
 
-      if (agentData.system_prompt) {
-        try {
-          const systemPrompt = JSON.parse(agentData.system_prompt);
-          setRole(systemPrompt.role || '');
-          setInstructions(systemPrompt.instructions?.join('\n') || '');
-          setConstraints(systemPrompt.constraints?.join('\n') || '');
-          setToolUsage(systemPrompt.tool_usage?.toolUsage || '');
-          if (typeof systemPrompt.examples === 'string') {
-            setExamples(systemPrompt.examples || '');
-          } else {
-            setExamples(JSON.stringify(systemPrompt.examples) || '');
-          }
-        } catch (error) {
-          setInstructions(agentData.system_prompt);
-          console.error('Error parsing system_prompt:', error);
-        }
-      }
+      const { markdown, converted } = promptToMarkdown(agentData.system_prompt);
+      setInstructions(markdown);
+      setLoadedPrompt({ stored: agentData.system_prompt || '', shown: markdown, converted });
+      setModelTier(agentData.config?.model_tier || 'reasoning');
+      setThinkingLevel(agentData.config?.thinking_level || 'low');
     }
 
     if (customizeMode && agentData) {
@@ -261,11 +255,10 @@ const CreateAgentNew = ({
       setDescription(agentData.description);
       setTools([]);
       setRagData([]);
-      setRole('');
       setInstructions('');
-      setConstraints('');
-      setToolUsage('');
-      setExamples('');
+      setLoadedPrompt({ stored: '', shown: '', converted: false });
+      setModelTier('reasoning');
+      setThinkingLevel('low');
     }
   }, [accountId, editMode, customizeMode, agentData]);
 
@@ -281,12 +274,35 @@ const CreateAgentNew = ({
     return !(newErrors.name || newErrors.description || newErrors.instructions || (editMode && newErrors.status));
   };
 
+  // The agent's stored config with the settings this form shows. A setting
+  // left at its default is written only when the agent already had it.
+  const agentConfig = () => {
+    const config = { ...(editMode && agentData?.config ? agentData.config : {}) };
+    if (modelTier !== 'reasoning' || 'model_tier' in config) {
+      config.model_tier = modelTier;
+    }
+    if (thinkingLevel !== 'low' || 'thinking_level' in config) {
+      config.thinking_level = thinkingLevel;
+    }
+    return config;
+  };
+
   const descriptionValidation = (description) => {
     return !description.trim() ? 'Description cannot be empty.' : '';
   };
 
   const instructionsValidation = (instructions) => {
-    return !instructions.trim() ? 'Instructions cannot be empty.' : '';
+    if (!instructions.trim()) {
+      return 'Instructions cannot be empty.';
+    }
+    // Tool usage for a tool the agent doesn't have. Names the agent already
+    // had are left to the server, which also allows them.
+    const selected = new Set(tools.map((t) => String(t?.value || t).toLowerCase()));
+    const stored = new Set(toolUsageNames(loadedPrompt.shown).map((n) => n.toLowerCase()));
+    const unknown = toolUsageNames(instructions).filter((n) => !selected.has(n.toLowerCase()) && !stored.has(n.toLowerCase()));
+    return unknown.length
+      ? `Tool Usage names ${unknown.join(', ')}, which ${unknown.length > 1 ? 'are not selected tools' : 'is not a selected tool'}.`
+      : '';
   };
 
   const statusValidation = (status) => {
@@ -356,19 +372,10 @@ const CreateAgentNew = ({
     const agentPayload = {
       description: description,
       name: name,
-      system_prompt: JSON.stringify({
-        role: role,
-        instructions: [instructions.trim()],
-        constraints: [constraints.trim()],
-        tool_usage: {
-          toolUsage,
-        },
-        output_format: 'Markdown',
-        examples: examples?.trim() ?? '',
-      }),
+      system_prompt: instructions === loadedPrompt.shown && loadedPrompt.stored ? loadedPrompt.stored : instructions.trim(),
       system_prompt_variables: [],
       tools: tools.map((f) => f?.value || f),
-      config: {}, // Assuming config is not editable for now
+      config: agentConfig(),
       // Only include rags when creating a new agent, not when updating
       ...((!editMode || customizeMode) && { rags: ragData }),
       ...(showScope && { visibility, account_ids: visibility === SCOPE_SELECTED_ACCOUNTS ? scopeAccountIds : [] }),
@@ -670,70 +677,64 @@ const CreateAgentNew = ({
             </FormCard>
           </Box>
 
-          {/* Behavior & Guidelines Card */}
+          {/* Instructions Card */}
           <Box ref={step2Ref}>
             <FormCard
-              title='Behavior & Guidelines'
-              description='Define How Your Agent Should Behave And Act In Different Situations'
+              title='Instructions'
+              description='Write How The Agent Works, In Markdown'
               number={editMode ? 3 : 2}
               columns={1}
               sx={getActiveStepSx(editMode ? 3 : 2)}
             >
               <FormField
-                label='Role'
-                description="Define the agent's role and responsibilities in a professional manner"
-                value={role}
-                onChange={(e) => {
-                  setRole(e.target.value);
-                  clearFieldError('role');
-                }}
-                placeholder='You are a [role], responsible for [specific task].'
-                fieldType='textarea'
-                rows={4}
-                maxRows={6}
-                maxLength={1000}
-                disabled={loading}
-                error={hasSubmitted ? errors.role : ''}
-              />
-              <FormField
+                id='agent-instructions'
                 label='Instructions'
-                description='Provide step-by-step instructions on how the agent should behave and act'
+                description='Headings are optional. Role, Instructions, Constraints, Tool Usage (one ### line per tool), Output Format and Examples are placed where the model expects them; anything else is kept as instructions.'
                 value={instructions}
                 onChange={(e) => {
                   setInstructions(e.target.value);
                   clearFieldError('instructions');
                 }}
-                placeholder={`Key responsibilities:
-1. [Primary responsibility]
-2. [Secondary responsibility]
-3. [Additional responsibility]`}
+                placeholder={NEW_AGENT_PROMPT_PLACEHOLDER}
                 required={true}
                 fieldType='textarea'
-                minRows={7}
-                maxRows={16}
+                minRows={18}
+                maxRows={40}
                 maxLength={500000}
                 disabled={loading}
                 error={hasSubmitted ? errors.instructions : ''}
               />
+              {loadedPrompt.converted && (
+                <Callout
+                  tone='info'
+                  message={
+                    instructions === loadedPrompt.shown
+                      ? 'This agent was saved in the older format and is shown here as Markdown. It stays as it is unless you change the instructions.'
+                      : 'Saving stores these instructions as Markdown, replacing the older format.'
+                  }
+                />
+              )}
 
               <FormField
-                label='Constraints'
-                description='Define limitations, rules, and boundaries the agent must follow'
-                value={constraints}
-                onChange={(e) => {
-                  setConstraints(e.target.value);
-                  clearFieldError('constraints');
-                }}
-                placeholder={`1. Always use appropriate tools for interactions
-2. Do not expose sensitive information
-3. Format responses in markdown
-4. Ask for clarification when needed`}
-                fieldType='textarea'
-                minRows={6}
-                maxRows={16}
-                maxLength={500000}
+                label='Model'
+                description='Which of the configured models the agent runs on'
+                value={modelTier}
+                onChange={(e) => setModelTier(e.target.value)}
+                fieldType='select'
+                options={MODEL_TIER_OPTIONS}
+                minWidth='350px'
                 disabled={loading}
-                error={hasSubmitted ? errors.constraints : ''}
+              />
+
+              <FormField
+                label='Thinking level'
+                description='How much the model reasons before answering, on models that support it'
+                value={thinkingLevel}
+                onChange={(e) => setThinkingLevel(e.target.value)}
+                fieldType='select'
+                options={THINKING_LEVEL_OPTIONS}
+                minWidth='350px'
+                disabled={loading}
               />
             </FormCard>
           </Box>
@@ -762,66 +763,13 @@ const CreateAgentNew = ({
                 minWidth={'65%'}
                 error={hasSubmitted ? errors.tools : ''}
               />
-
-              <FormField
-                label='Tool Usage'
-                description='Explain how and when the agent should use specific tools with examples'
-                value={toolUsage}
-                onChange={(e) => {
-                  setToolUsage(e.target.value);
-                  clearFieldError('toolUsage');
-                }}
-                placeholder={`Tool: [Tool Name]
-Purpose: [What this tool does]
-When to use: [Specific scenarios]
-Input format: [Expected input]
-Output format: [Expected output]
-
-Example usage:
-\`\`\`
-[Example command or usage]
-\`\`\``}
-                fieldType='textarea'
-                minRows={7}
-                maxRows={16}
-                maxLength={500000}
-                disabled={loading}
-                error={hasSubmitted ? errors.toolUsage : ''}
-              />
             </FormCard>
           </Box>
 
-          {/* Knowledge & Examples Card */}
-          <Box ref={step4Ref}>
-            <FormCard
-              title='Knowledge & Examples'
-              description='Provide Training Data And Examples For Better Agent Performance'
-              number={editMode ? 5 : 4}
-              columns={1}
-              sx={getActiveStepSx(editMode ? 5 : 4)}
-            >
-              <FormField
-                label='Examples'
-                description='Provide sample questions and answers to train the agent on interactions'
-                value={examples}
-                onChange={(e) => setExamples(e.target.value)}
-                placeholder={`Example 1:
-Question: [Sample question]
-Answer: [Sample answer]
-Explanation: [Why this approach was taken]
-
-Example 2:
-Question: [Another question]
-Answer: [Another answer]
-Explanation: [Reasoning behind the answer]`}
-                fieldType='textarea'
-                minRows={7}
-                maxRows={12}
-                maxLength={500000}
-                disabled={loading}
-              />
-
-              {!editMode && !customizeMode && (
+          {/* Knowledge Card */}
+          {showKnowledge && (
+            <Box ref={step4Ref}>
+              <FormCard title='Knowledge' description='Provide Files The Agent Can Reference' number={4} columns={1} sx={getActiveStepSx(4)}>
                 <>
                   <FormField
                     label='Upload RAG Data Files'
@@ -912,9 +860,9 @@ Explanation: [Reasoning behind the answer]`}
                     </Box>
                   )}
                 </>
-              )}
-            </FormCard>
-          </Box>
+              </FormCard>
+            </Box>
+          )}
         </Box>
       </Box>
     </Box>

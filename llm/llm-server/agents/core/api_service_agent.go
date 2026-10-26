@@ -298,6 +298,11 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 	if agent.SystemPrompt == "" {
 		return AgentDto{}, errors.New("agent.system_prompt is required")
 	}
+	if !extensionManaged(agent.Config) {
+		if err := validateCustomAgentPrompt(agent.SystemPrompt, "", agentToolNames(accountId, agent.Tools)); err != nil {
+			return AgentDto{}, err
+		}
+	}
 
 	agent.Id = uuid.NewString()
 	agent.Type = AgentTypeCustom
@@ -813,6 +818,18 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 				"agent_id", originalAgent.Id,
 				"name", originalAgent.Name,
 				"status", originalAgent.Status)
+		}
+
+		if agent.SystemPrompt != nil && errOriginal == nil && !extensionManaged(originalAgent.Config) && !extensionManaged(agent.Config) {
+			// The tool_usage check needs the tool list; a request that leaves
+			// tools unchanged is checked against the stored ones.
+			tools := agent.Tools
+			if tools == nil {
+				tools = originalAgent.Tools
+			}
+			if err := validateCustomAgentPrompt(*agent.SystemPrompt, originalAgent.SystemPrompt, agentToolNames(accountId, tools)); err != nil {
+				return AgentUpdateDto{}, err
+			}
 		}
 
 		// Build the update query and arguments

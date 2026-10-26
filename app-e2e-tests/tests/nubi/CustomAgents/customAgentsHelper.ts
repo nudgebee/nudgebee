@@ -140,8 +140,7 @@ export async function fillAgentForm(nubi: NubiLocators, name: string): Promise<v
   await nubi.agentNameInput.waitFor({ state: "visible", timeout: 30000 });
   await nubi.agentNameInput.fill(name);
   await nubi.agentDescriptionInput.fill("Created by the automated e2e coverage pass.");
-  await nubi.agenRole.fill("You are a helpful assistant.");
-  await nubi.agentInstructionsInput.fill("Testing Only");
+  await nubi.fillAgentInstructions();
 
   await nubi.selectAgentOrTool.click();
   await nubi.listOfAgentsOrTools.waitFor({ state: "visible", timeout: 15000 });
@@ -149,7 +148,6 @@ export async function fillAgentForm(nubi: NubiLocators, name: string): Promise<v
   // The picker is a multiple Select — it stays open after a pick, and its backdrop
   // would swallow the next click.
   await nubi.closeSelectPopover();
-  await nubi.agentToolUsage.fill("Used for automated testing.");
 }
 
 // How many listed agents carry exactly this name. Counted off listedAgentNames() rather
