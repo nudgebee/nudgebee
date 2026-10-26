@@ -43,6 +43,7 @@ func (t KGSearchNodesTool) Description() string {
 		`K8sService, Ingress, NetworkPolicy, ConfigMap, K8sSecret, PersistentVolumeClaim, PersistentVolume; ` +
 		`HelmChart, HelmRelease, Configuration, Repository. ` +
 		`A node's type says what it is; its ROLE says what it does: a Workload or ComputeInstance can act as a database, cache, message queue and so on. ` +
+		`Built-in roles: ` + strings.Join(kgNodeRoleValues, ", ") + `. Users may also give a node a role of their own, written lowercase with hyphens (e.g. "etl-worker", "session-store"); search those by the same name. A role is what a node does; the technology (postgres, kafka, redis) is its engine, shown in brackets in the Role column. ` +
 		"`roles`" + ` finds nodes by what they act as, including nodes whose type already is that role (` + "`roles:[\"database\"]`" + ` returns RDS/Cloud SQL Database nodes AND in-cluster or VM databases). For "find all databases / caches / queues" pass ` + "`roles`" + ` ALONE: combined with ` + "`node_types`" + ` both must match, which drops one side. ` +
 		`Input JSON: {"query":"redis% | exact", "node_types":["Workload"], "roles":["database"], "namespace":"...", "source":"k8s|aws|gcp|azure|selfhosted", "labels":"{\"app\":\"x\"}", "account_ids":["aws-prod"], "limit":20} — at least one filter is required (` + "`query`" + ` alone works, or ` + "`node_types`" + `/` + "`roles`" + `/` + "`namespace`" + ` without a query). ` +
 		"`account_ids`" + ` takes account NAMES or UUIDs, never the cloud provider's own account number.`
@@ -64,8 +65,9 @@ func (t KGSearchNodesTool) InputSchema() core.ToolSchema {
 			"roles": {
 				Type: core.ToolSchemaTypeArray,
 				Description: `Filter by what a node acts as, whatever its type: a node tagged with the role (a redis Workload set to "cache", a VM set to "database") ` +
-					`or a node whose type is that role (a Database node for "database"). Pass it without node_types for "all databases / caches / queues".`,
-				Items: map[string]any{"type": "string", "enum": kgNodeRoleValuesAny()},
+					`or, for a built-in role, a node whose type is that role (a Database node for "database"). Built-in roles: ` + strings.Join(kgNodeRoleValues, ", ") + `. ` +
+					`A user-defined role (lowercase with hyphens, e.g. "etl-worker") matches only nodes tagged with it. Pass it without node_types for "all databases / caches / queues".`,
+				Items: map[string]any{"type": "string"},
 			},
 			"namespace": {
 				Type:        core.ToolSchemaTypeString,
@@ -199,6 +201,9 @@ func (t KGSearchNodesTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 	// Reuse the map fetched above for column rendering. nil is fine —
 	// accountDisplay falls back to UUIDs when the map is missing or partial.
 	formatted := formatKGSearchResponse(data, nameMap)
+	if nodes, _ := data["nodes"].([]any); len(nodes) == 0 {
+		formatted += kgRoleSearchMissHint(parsed.Roles, stringsFromAny(data["custom_roles_in_use"]))
+	}
 
 	return core.NBToolResponse{
 		Data:              formatted,
@@ -206,6 +211,46 @@ func (t KGSearchNodesTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 		Status:            core.NBToolResponseStatusSuccess,
 		AdditionalDetails: data,
 	}, nil
+}
+
+// stringsFromAny reads a JSON array of strings ([]any after decoding),
+// skipping anything that is not a non-empty string.
+func stringsFromAny(v any) []string {
+	items, _ := v.([]any)
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if s, ok := it.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// kgRoleSearchMissHint follows an empty roles search. Roles are open (users
+// type their own), so the tool does not refuse an unknown one; an empty result
+// instead names the roles that exist: the built-ins, and the custom roles in
+// use in the tenant, which the api-server returns with an empty roles search
+// (custom_roles_in_use). A guessed name ("etl-job", "db") is then retried as
+// the real one ("etl-worker", "database") rather than reported as "none exist".
+func kgRoleSearchMissHint(roles, customInUse []string) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	unknown := false
+	for _, r := range roles {
+		if !isKGNodeRole(r) {
+			unknown = true
+		}
+	}
+	if !unknown && len(customInUse) == 0 {
+		return "" // a built-in with no match is an ordinary empty result
+	}
+	hint := fmt.Sprintf("\n\nNo node in this scope has the role(s) %s. Built-in roles: %s.",
+		strings.Join(roles, ", "), strings.Join(kgNodeRoleValues, ", "))
+	if len(customInUse) > 0 {
+		hint += " Custom roles in use in this tenant: " + strings.Join(customInUse, ", ") + "."
+	}
+	return hint + " If the user meant one of these, search it once; otherwise none exists here."
 }
 
 // validateKGSearchInput returns a rejection response when the parsed input is
@@ -227,16 +272,6 @@ func validateKGSearchInput(parsed kgSearchInput) *core.NBToolResponse {
 			Status: core.NBToolResponseStatusError,
 			Data: "kg_search_nodes: at least one of query, node_types, roles, namespace, source, labels, or account_ids must be non-empty. " +
 				"Empty query is only valid when another filter (e.g. node_types=[\"Database\"] + namespace=\"prod\") narrows the search.",
-		}
-	}
-	// An unknown role matches nothing, and an empty result reads as an
-	// authoritative "none exist"; say which values exist instead.
-	for _, r := range parsed.Roles {
-		if !isKGNodeRole(r) {
-			return &core.NBToolResponse{
-				Status: core.NBToolResponseStatusError,
-				Data:   fmt.Sprintf("kg_search_nodes: unknown role %q. Roles are: %s.", r, strings.Join(kgNodeRoleValues, ", ")),
-			}
 		}
 	}
 	return nil

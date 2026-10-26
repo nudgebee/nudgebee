@@ -49,6 +49,36 @@ func ListNodeRolesByTenant(q sqlx.Queryer, tenantID string) (map[string]NodeRole
 	return nodeRolesByID(rows), nil
 }
 
+// CustomNodeRole is a role a user typed, with how many live nodes carry it.
+type CustomNodeRole struct {
+	Value string `db:"role" json:"value"`
+	Count int    `db:"node_count" json:"count"`
+}
+
+// maxCustomNodeRoleSuggestions caps the suggestions the role picker gets.
+const maxCustomNodeRoleSuggestions = 200
+
+// ListCustomNodeRoles returns the custom (non-built-in) roles in use in a
+// tenant, most used first, for the role picker to suggest. It counts live
+// nodes, so a role left only on a tombstoned or re-keyed node (rows are never
+// swept) is not suggested. Reads kg_node_roles by its tenant index and joins
+// each row to its node by primary key: no scan of the node table.
+func ListCustomNodeRoles(q sqlx.Queryer, tenantID string) ([]CustomNodeRole, error) {
+	if ready, err := nodeRolesTableReady(q); err != nil || !ready {
+		return []CustomNodeRole{}, err
+	}
+	out := []CustomNodeRole{}
+	if err := sqlx.Select(q, &out, `SELECT r.role, count(*) AS node_count
+		FROM kg_node_roles r
+		JOIN knowledge_graph_node n ON n.id = r.kg_node_id AND n.tenant_id = r.tenant_id
+		WHERE r.tenant_id = $1 AND r.role <> ALL($2::text[]) AND n.is_active = true AND n.level = 'Tenant'
+		GROUP BY r.role ORDER BY node_count DESC, r.role LIMIT $3`,
+		tenantID, pq.Array(BuiltInNodeRoleValues()), maxCustomNodeRoleSuggestions); err != nil {
+		return nil, fmt.Errorf("list custom node roles: %w", err)
+	}
+	return out, nil
+}
+
 // ListNodeRolesByIDs returns the roles of the given nodes, keyed by node id.
 func ListNodeRolesByIDs(q sqlx.Queryer, tenantID string, nodeIDs []string) (map[string]NodeRole, error) {
 	if len(nodeIDs) == 0 {

@@ -339,6 +339,11 @@ func ToEvidenceNodes(nodes []KgNode) []KgEvidenceNode {
 				properties[key] = value
 			}
 		}
+		// A free "role" a custom kind describes itself with is not a role;
+		// the investigation agent must not read it as one.
+		if _, _, ok := NodeRoleOf(nodes[i].Properties); !ok {
+			delete(properties, PropRole)
+		}
 		evidenceNodes = append(evidenceNodes, KgEvidenceNode{
 			ID:           nodes[i].ID,
 			NodeType:     nodes[i].NodeType,

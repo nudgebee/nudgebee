@@ -85,10 +85,10 @@ func TestManualNodeRole_MergeShowsRoleOnCollectedNodeAtOnce(t *testing.T) {
 func TestManualNodeRole_RefusesBadRoleBeforeWriting(t *testing.T) {
 	f := newManualNodeFixture(t)
 	_, err := f.repo.Create(context.Background(), f.kg, flow_sources.ManualNodeCreate{
-		TenantID: f.tenantID, NodeType: "Database", Name: "billing-db", Role: "db",
+		TenantID: f.tenantID, NodeType: "Database", Name: "billing-db", Role: "kafka/broker",
 	})
 	if err == nil {
-		t.Fatal("an unknown role must be refused")
+		t.Fatal("an invalid role must be refused")
 	}
 	var n int
 	if err := f.db.Db.Get(&n, `SELECT count(*) FROM kg_manual_nodes WHERE tenant_id = $1`, f.tenantID); err != nil || n != 0 {

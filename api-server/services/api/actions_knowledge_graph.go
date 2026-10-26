@@ -858,7 +858,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		return
 
 	case "kg_list_node_roles":
-		handleKgListNodeRoles(c)
+		handleKgListNodeRoles(actionPayload, c, tracer, meter, logger)
 		return
 	case "kg_upsert_node_role":
 		handleKgWriteNodeRole(actionPayload, c, tracer, meter, logger, true)

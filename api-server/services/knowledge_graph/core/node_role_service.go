@@ -21,7 +21,7 @@ var (
 	ErrNodeRoleForbidden = errors.New("not allowed to change the role of this node")
 	// ErrNodeRoleNotTarget: the node's type cannot carry a role (IsNodeRoleTarget).
 	ErrNodeRoleNotTarget = errors.New("this type of node cannot carry a role")
-	// ErrNodeRoleInvalid wraps an unknown role or a malformed engine.
+	// ErrNodeRoleInvalid wraps a role that is neither a built-in nor a valid custom role, or a malformed engine.
 	ErrNodeRoleInvalid = errors.New("invalid role")
 )
 
@@ -94,11 +94,11 @@ type lockedRoleNode struct {
 // it is one machine with (SAME_AS twins: a self-hosted VM host and its EC2
 // instance), so either card and every walk agree.
 func (s *Service) SetNodeRole(req NodeRoleWrite) (*NodeRoleResult, error) {
-	engine, err := ValidateNodeRole(req.Role, req.Engine)
+	role, engine, err := ValidateNodeRole(req.Role, req.Engine)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNodeRoleInvalid, err)
 	}
-	req.Engine = engine
+	req.Role, req.Engine = role, engine
 	return s.writeNodeRole(req, true)
 }
 

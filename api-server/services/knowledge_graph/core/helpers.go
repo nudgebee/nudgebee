@@ -1156,7 +1156,7 @@ func ConvertKgNodeToKgNodeSlim(kgNode KgNode) KgNodeSlim {
 		if nameVal, ok := kgNode.Properties["name"]; ok {
 			name = fmt.Sprintf("%v", nameVal)
 		}
-		role = getNodeProp(kgNode.Properties, "role")
+		role, _, _ = NodeRoleOf(kgNode.Properties) // "" unless it is a role
 		engine = getNodeProp(kgNode.Properties, "engine")
 		location = extractNodeLocation(kgNode.Properties)
 		namespace = extractNodeNamespace(kgNode.Properties)

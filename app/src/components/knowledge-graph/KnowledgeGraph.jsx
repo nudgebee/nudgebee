@@ -67,7 +67,7 @@ import {
 import { getAutoFitCenter } from './kgViewport';
 import { getFocusCenter } from './kgFocusView';
 import { humanizeType } from './ManualNodesTable';
-import { nodeRoleLabel } from './nodeRoleLabels';
+import { nodeRoleLabel, nodeRoleState } from './nodeRoleLabels';
 import { getCurrentTenant, isTenantAdmin } from '@lib/auth';
 import PropTypes from 'prop-types';
 
@@ -757,7 +757,7 @@ const useGraphBuilder = (rawData, onInfoClick, accMap, onFocusClick) => {
           login,
           borderColor: n.kind === 'Workload' ? 'var(--ds-blue-500)' : 'var(--ds-green-400)',
           subType: n.logo_id,
-          role: n.role, // datastore facet: 'database' | 'cache' | 'messagequeue' (in-cluster datastores)
+          role: n.role, // what the node acts as: a built-in or a user-typed role (the server fills it only for a role)
           location: n.location, // region/zone/AZ for cloud resources; disambiguates same-named nodes (e.g. "default" subnets)
           namespace: n.namespace, // K8s namespace; the k8s analogue of location, which k8s nodes leave blank
           id: n.id,
@@ -1136,7 +1136,7 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       const patchCard = (node) =>
         setNodes((nds) =>
           nds.map((n) =>
-            n.id === node.id ? { ...n, data: { ...n.data, role: node.properties?.role, subType: node.logo_id ?? n.data?.subType } } : n
+            n.id === node.id ? { ...n, data: { ...n.data, role: nodeRoleState(node.properties).role, subType: node.logo_id ?? n.data?.subType } } : n
           )
         );
       patchCard(updated);

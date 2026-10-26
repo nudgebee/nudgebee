@@ -462,7 +462,7 @@ func prepareRole(n *ManualNode, req ManualNodeCreate) error {
 	if !core.IsNodeRoleTarget(core.NodeType(n.NodeType)) {
 		return fmt.Errorf("a %s cannot carry a role", n.NodeType)
 	}
-	engine, err := core.ValidateNodeRole(role, req.Engine)
+	role, engine, err := core.ValidateNodeRole(role, req.Engine)
 	if err != nil {
 		return err
 	}

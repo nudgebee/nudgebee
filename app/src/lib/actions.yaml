@@ -4586,7 +4586,7 @@ actions:
       - role: account_admin_readonly
       - role: account_admin
       - role: tenant_admin
-    comment: the roles a Knowledge Graph node can act as (database, cache, ...) and the node types that can carry one. Static vocabulary, no tenant data.
+    comment: the roles a Knowledge Graph node can act as - the built-ins (database, cache, ...) and the custom roles users typed in the tenant, with how many live nodes carry each - and the node types that can carry one. Tenant-wide; same permissions as kg_get_node, which already shows a node's role.
   - name: kg_upsert_node_role
     definition:
       kind: synchronous

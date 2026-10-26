@@ -377,8 +377,9 @@ func accountDisplay(accountId string, nameMap map[string]string) string {
 	return accountId
 }
 
-// kgNodeRoleValues is the closed list of roles a node can act as: what it
-// does, as opposed to its type (what it is). Mirrors NodeRoles in
+// kgNodeRoleValues are the built-in roles a node can act as: what it does, as
+// opposed to its type (what it is). Users may also type their own (custom
+// roles such as "etl-worker"). Mirrors NodeRoles in
 // api-server/services/knowledge_graph/core/node_roles.go;
 // TestKGNodeRolesMatchAPIServer keeps the two lists in step.
 var kgNodeRoleValues = []string{
@@ -395,19 +396,23 @@ func isKGNodeRole(role string) bool {
 	return false
 }
 
-func kgNodeRoleValuesAny() []any {
-	out := make([]any, len(kgNodeRoleValues))
-	for i, r := range kgNodeRoleValues {
-		out[i] = r
+// kgRoleOf returns the role a node's properties carry, and whether it is a
+// role at all: a built-in, or anything a user set (role_source "user"). A
+// custom kind's own free "role" property ("core-switch") is not a role. Same
+// rule as core.NodeRoleOf in the api-server.
+func kgRoleOf(props map[string]any) (role, engine string, ok bool) {
+	role = stringFromAny(props["role"])
+	if role == "" || (!isKGNodeRole(role) && stringFromAny(props["role_source"]) != "user") {
+		return "", "", false
 	}
-	return out
+	return role, stringFromAny(props["engine"]), true
 }
 
-// kgRoleText renders the role a node acts as, with its engine: "cache (redis)".
-// A value outside the vocabulary (a custom kind's free "core-switch") is not a
-// role and renders as "".
+// kgRoleText renders a role with its engine: "cache (redis)". Callers decide
+// first that the value is a role (kgRoleOf, or a slim node the api-server
+// already filtered).
 func kgRoleText(role, engine string) string {
-	if !isKGNodeRole(role) {
+	if role == "" {
 		return ""
 	}
 	if engine != "" {
@@ -468,11 +473,12 @@ func formatKGSearchResponse(data map[string]any, accountNames map[string]string)
 			continue
 		}
 		props, _ := node["properties"].(map[string]any)
+		role, engine, _ := kgRoleOf(props)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
 			stringFromAny(node["id"]),
 			stringFromAny(node["name"]),
 			kgNodeTypeDisplay(stringFromAny(node["node_type"]), stringFromAny(node["specific_type"]), stringFromAny(node["source"])),
-			kgRoleText(stringFromAny(props["role"]), stringFromAny(props["engine"])),
+			kgRoleText(role, engine),
 			stringFromAny(node["namespace"]),
 			stringFromAny(node["source"]),
 			accountDisplay(stringFromAny(node["cloud_account_id"]), accountNames),
@@ -613,7 +619,8 @@ func nameKindFor(nodeByID map[string]map[string]any, id string) (name, kind stri
 
 // kindWithRole renders a traversal node's type with the role it acts as:
 // "Workload, acts as cache (redis)". A data dependency then reads as one
-// whether it is an RDS Database or an in-cluster redis.
+// whether it is an RDS Database or an in-cluster redis. A slim node's role is
+// already filtered by the api-server (only a built-in or a user-set role).
 func kindWithRole(node map[string]any) string {
 	kind := stringFromAny(node["kind"])
 	if role := kgRoleText(stringFromAny(node["role"]), stringFromAny(node["engine"])); role != "" {
@@ -676,30 +683,35 @@ func formatKGGetNodeResponse(node map[string]any) string {
 // by a user (which wins), or detected from the workload's runtime protocol.
 func writeKGNodeRole(b *strings.Builder, node map[string]any) {
 	props, _ := node["properties"].(map[string]any)
-	role := kgRoleText(stringFromAny(props["role"]), stringFromAny(props["engine"]))
-	if role == "" {
+	r, e, ok := kgRoleOf(props)
+	if !ok {
 		return
 	}
+	role := kgRoleText(r, e)
 	if stringFromAny(props["role_source"]) != "user" {
 		fmt.Fprintf(b, kgKVLineFmt, "Role", role+", detected")
 		return
 	}
 	text := role + ", set by a user"
-	if detected := kgRoleText(stringFromAny(props["detected_role"]), stringFromAny(props["detected_engine"])); detected != "" && detected != role {
-		text += "; detected: " + detected
+	// Only a classifier detects roles, and only built-ins; a custom kind's free
+	// "role" kept aside here is not a detection.
+	if dr := stringFromAny(props["detected_role"]); isKGNodeRole(dr) {
+		if detected := kgRoleText(dr, stringFromAny(props["detected_engine"])); detected != role {
+			text += "; detected: " + detected
+		}
 	}
 	fmt.Fprintf(b, kgKVLineFmt, "Role", text)
 }
 
 // propertiesWithoutRoleBookkeeping drops the keys the Role line already shows:
-// the bookkeeping keys always, and role/engine when they form a vocabulary role.
+// the bookkeeping keys always, and role/engine when they are a role (kgRoleOf).
 // A custom kind's free role (e.g. "core-switch") is not a role and stays.
 func propertiesWithoutRoleBookkeeping(raw any) any {
 	m, ok := raw.(map[string]any)
 	if !ok {
 		return raw
 	}
-	roleShown := isKGNodeRole(stringFromAny(m["role"]))
+	_, _, roleShown := kgRoleOf(m)
 	out := make(map[string]any, len(m))
 	for k, v := range m {
 		if kgRoleBookkeepingKeys[k] || (roleShown && (k == "role" || k == "engine")) {

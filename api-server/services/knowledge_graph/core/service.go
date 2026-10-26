@@ -5401,16 +5401,21 @@ func (s *Service) SearchNodes(tenantID string, params SearchNodesParams) (*Searc
 		args = append(args, pq.Array(params.SpecificTypes))
 		argIdx++
 	}
-	if len(params.Roles) > 0 {
+	if roles := NormalizeNodeRoles(params.Roles); len(roles) > 0 {
 		// A role is either carried (a tagged workload or VM) or implied by the
-		// type (an RDS Database), so "find all databases" is one query.
+		// type (an RDS Database), so "find all databases" is one query. A
+		// carried value counts only when it is a role (NodeRoleOf): a built-in,
+		// or one a user set. A custom kind's or declared workload's own free
+		// "role" property is hoisted into query_attributes too, and must not
+		// answer a roles search.
 		typeStrings := make([]string, 0)
-		for _, nt := range NodeTypesForRoles(params.Roles) {
+		for _, nt := range NodeTypesForRoles(roles) {
 			typeStrings = append(typeStrings, string(nt))
 		}
-		whereClause += fmt.Sprintf(" AND (query_attributes->>'role' = ANY($%d::text[]) OR node_type = ANY($%d::text[]))", argIdx, argIdx+1)
-		args = append(args, pq.Array(params.Roles), pq.Array(typeStrings))
-		argIdx += 2
+		whereClause += fmt.Sprintf(" AND ((query_attributes->>'role' = ANY($%d::text[]) AND (properties->>'%s' = '%s' OR query_attributes->>'role' = ANY($%d::text[]))) OR node_type = ANY($%d::text[]))",
+			argIdx, PropRoleSource, RoleSourceUser, argIdx+1, argIdx+2)
+		args = append(args, pq.Array(roles), pq.Array(BuiltInNodeRoleValues()), pq.Array(typeStrings))
+		argIdx += 3
 	}
 	if params.Source != "" {
 		whereClause += fmt.Sprintf(" AND source = $%d", argIdx)
@@ -5520,13 +5525,32 @@ func (s *Service) SearchNodes(tenantID string, params SearchNodesParams) (*Searc
 		}
 	}
 
-	return &SearchNodesResponse{
+	resp := &SearchNodesResponse{
 		Nodes: results,
 		// True graph-node total (pre-LIMIT) plus any synth Pods appended above.
 		// When the graph result was capped, totalCount stays > len(results) so the
 		// caller can surface "showing M of N"; otherwise it equals len(results).
 		TotalCount: totalCount + (len(results) - graphResultCount),
-	}, nil
+	}
+	if len(results) == 0 && len(params.Roles) > 0 {
+		resp.CustomRolesInUse = s.customRolesInUse(tenantID)
+	}
+	return resp, nil
+}
+
+// customRolesInUse lists the tenant's custom role names for an empty roles
+// search. Best effort: a failure only loses the hint, never the search.
+func (s *Service) customRolesInUse(tenantID string) []string {
+	custom, err := ListCustomNodeRoles(s.dbManager.Db, tenantID)
+	if err != nil {
+		s.logger.Warn("list custom node roles for an empty roles search", "error", err)
+		return nil
+	}
+	out := make([]string, 0, len(custom))
+	for _, c := range custom {
+		out = append(out, c.Value)
+	}
+	return out
 }
 
 // TraverseDirectional performs directional graph traversal from seed nodes (or inline search).

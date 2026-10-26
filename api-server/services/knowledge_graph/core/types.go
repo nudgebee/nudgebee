@@ -1288,6 +1288,11 @@ type SearchNodeResult struct {
 type SearchNodesResponse struct {
 	Nodes      []SearchNodeResult `json:"nodes"`
 	TotalCount int                `json:"total_count"`
+	// CustomRolesInUse is set only when a roles search found nothing: the
+	// custom roles users typed in this tenant, most used first, so a caller
+	// (Nubi) that guessed a name ("etl-job") can retry with the one in use
+	// ("etl-worker"). The built-ins are fixed and callers already know them.
+	CustomRolesInUse []string `json:"custom_roles_in_use,omitempty"`
 }
 
 // TraverseParams defines parameters for kg_list_path.

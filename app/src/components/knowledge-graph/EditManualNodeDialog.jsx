@@ -29,7 +29,8 @@ import { toast as snackbar } from '@ui/Toast';
 import { Form } from '@shared/forms/Form';
 import apiKnowledgeGraph from '@api1/knowledge-graph';
 import { humanizeType } from './ManualNodesTable';
-import { useNodeRoles } from './nodeRoles';
+import { resetNodeRoleVocabulary, useNodeRoles } from './nodeRoles';
+import NodeRolePicker from './NodeRolePicker';
 import { ds } from 'src/utils/colors';
 
 // The schema's place for "outside any connected account" has no account id.
@@ -191,7 +192,7 @@ const EditManualNodeDialog = ({ open, row, initial, schema, onClose, onSaved, on
   // through the role actions when an existing one is edited.
   const [role, setRole] = useState('');
   const [roleEngine, setRoleEngine] = useState('');
-  const { roles } = useNodeRoles();
+  const { roles, custom } = useNodeRoles();
 
   // Seed the form whenever it opens: the row being edited, a prefill from an
   // unmatched dependency endpoint, or blank.
@@ -417,7 +418,13 @@ const EditManualNodeDialog = ({ open, row, initial, schema, onClose, onSaved, on
     if (errors?.length) {
       throw new Error(errors[0]?.message ?? 'Unknown error');
     }
-    return role ? { role, engine: engine || undefined } : { role: undefined, engine: undefined };
+    if (!role) {
+      return { role: undefined, engine: undefined };
+    }
+    // The server stores the role normalized ("ETL Worker" → "etl-worker"):
+    // show what it stored, not what was typed.
+    const stored = res?.data?.data?.kg_upsert_node_role?.data?.node?.properties;
+    return { role: stored?.role || role, engine: (stored ? stored.engine : engine) || undefined };
   };
 
   const handleSubmit = async () => {
@@ -437,6 +444,7 @@ const EditManualNodeDialog = ({ open, row, initial, schema, onClose, onSaved, on
         const updated = res?.data?.data?.kg_update_manual_node?.data;
         try {
           const nextRole = await syncEditedRole();
+          resetNodeRoleVocabulary(); // a new custom role is suggested from now on
           snackbar.success('Node updated.');
           onSaved(updated ? { ...updated, ...nextRole } : updated);
         } catch (roleErr) {
@@ -497,6 +505,7 @@ const EditManualNodeDialog = ({ open, row, initial, schema, onClose, onSaved, on
         return;
       }
       snackbar.success('Node declared.');
+      resetNodeRoleVocabulary(); // a new custom role is suggested from now on
       onSaved(res?.data?.data?.kg_create_manual_node?.data);
     } catch (err) {
       console.error('Manual node save failed:', err);
@@ -622,12 +631,16 @@ const EditManualNodeDialog = ({ open, row, initial, schema, onClose, onSaved, on
                   <Input size='sm' value={description} onChange={setDescription} placeholder='What it is and who owns it' />
                 </Form.Field>
                 <Form.Row ratio={[1, 1]}>
-                  <Form.Field label='Acts as' helperText='What the node does. The graph, its filters and the assistant use it.'>
-                    <Select
-                      size='sm'
-                      options={[{ value: '', label: 'Nothing in particular' }, ...roles.map((r) => ({ value: r.value, label: r.label }))]}
+                  <Form.Field
+                    label='Acts as'
+                    helperText='What the node does: pick a role or type your own. The graph, its filters and the assistant use it.'
+                  >
+                    <NodeRolePicker
+                      roles={roles}
+                      custom={custom}
                       value={role}
-                      onChange={(next) => setRole(next || '')}
+                      onChange={setRole}
+                      noneLabel='Nothing in particular'
                       placeholder='Nothing in particular'
                       id='manual-node-role'
                     />

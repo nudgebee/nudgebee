@@ -15,15 +15,19 @@ jest.mock('@ui/Toast', () => ({ toast: { success: jest.fn(), error: jest.fn(), w
 // A native select stands in for the design-system one.
 jest.mock('@ui/Select', () => ({
   __esModule: true,
-  Select: ({ id, options, value, onChange }) => (
-    <select data-testid={id} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value=''>-</option>
-      {options.map((o) => (
-        <option key={o.value} value={o.value}>
-          {o.label}
-        </option>
-      ))}
-    </select>
+  Select: ({ id, options, value, onChange, onCreateOption }) => (
+    <>
+      <select data-testid={id} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value=''>-</option>
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      {/* Stands in for typing an unmatched value and picking "Add …". */}
+      {onCreateOption && <input data-testid={`${id}-create`} onChange={(e) => onCreateOption(e.target.value)} />}
+    </>
   ),
 }));
 // The modal shell renders its children and footer inline.
@@ -55,8 +59,25 @@ beforeEach(() => {
       { value: 'database', label: 'Database' },
       { value: 'cache', label: 'Cache' },
     ],
+    custom: [{ value: 'kafka-broker', count: 2 }],
     target_node_types: ['Workload'],
   });
+});
+
+it('suggests roles typed in the workspace and saves a new one as typed', async () => {
+  apiKnowledgeGraph.setNodeRole.mockResolvedValue({ data: { data: { kg_upsert_node_role: { data: result() } } } });
+  render(<NodeRoleDialog open node={detectedNode} onClose={jest.fn()} onSaved={jest.fn()} />);
+
+  // A role another user typed is offered next to the built-ins.
+  await screen.findByRole('option', { name: 'Kafka broker' });
+  // A new one is sent as typed: the server normalizes it.
+  fireEvent.change(screen.getByTestId('kg-node-role-select-create'), { target: { value: ' ETL Worker ' } });
+  fireEvent.click(screen.getByTestId('kg-node-role-save'));
+
+  await waitFor(() => expect(apiKnowledgeGraph.setNodeRole).toHaveBeenCalledWith({ node_id: 'n1', role: 'ETL Worker', engine: '' }));
+  // The cached list is dropped, so the next picker suggests the new role.
+  render(<NodeRoleDialog open node={detectedNode} onClose={jest.fn()} />);
+  await waitFor(() => expect(apiKnowledgeGraph.listNodeRoles).toHaveBeenCalledTimes(2));
 });
 
 it('shows what was detected and saves the chosen role with its engine', async () => {
