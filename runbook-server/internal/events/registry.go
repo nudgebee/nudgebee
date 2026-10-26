@@ -14,6 +14,13 @@ import (
 	"github.com/nikolalohinski/gonja/v2/exec"
 )
 
+func init() {
+	model.EventFilterValidator = func(filter string) error {
+		_, err := CompileFilter(filter)
+		return err
+	}
+}
+
 type TriggerStore interface {
 	FindEventTriggers(ctx context.Context) ([]model.WorkflowEventTriggerRule, error)
 }
@@ -53,7 +60,7 @@ func (r *EventRegistry) Refresh(ctx context.Context) error {
 	for _, rule := range rules {
 		var query *exec.Template
 		if rule.Filter != "" {
-			q, err := gonjasafe.FromString(rule.Filter)
+			q, err := CompileFilter(rule.Filter)
 			if err != nil {
 				r.logger.Error("failed to compile gonja filter", "workflow_id", rule.WorkflowID, "filter", rule.Filter, "error", err)
 				continue
@@ -162,6 +169,9 @@ func (r *EventRegistry) evaluateRules(candidates []CompiledRule, accountID strin
 // CompileFilter compiles a filter the same way Refresh does, so callers outside the
 // registry report the same syntax errors the live evaluator would.
 func CompileFilter(filter string) (*exec.Template, error) {
+	if err := model.ValidateFilterDelimiters(filter); err != nil {
+		return nil, fmt.Errorf("syntax error in filter: %w", err)
+	}
 	return gonjasafe.FromString(filter)
 }
 

@@ -60,4 +60,7 @@ func TestEvaluateFilter_NilQueryMatchesEverything(t *testing.T) {
 func TestCompileFilter_RejectsBadSyntax(t *testing.T) {
 	_, err := CompileFilter(`{{ event.event_type == }}`)
 	assert.Error(t, err)
+
+	q, err2 := CompileFilter(`{{ event.priority in [ }}`)
+	t.Logf("err2: %v, q: %v", err2, q)
 }
