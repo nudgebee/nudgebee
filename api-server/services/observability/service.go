@@ -3999,18 +3999,9 @@ func FetchMetricUtilisation(ctx *security.RequestContext, req GetUtilisationTren
 		instant = v
 	}
 
-	// Cluster utilisation aggregations follow the picker range instead of a hardcoded
-	// 24h window. Harmless for other providers/kinds, which ignore these fields.
-	meta.RangeWindow, meta.Step, meta.RateWindow = resolveAggWindows(req.StartTime, req.EndTime, req.Step)
-	meta.EndMs = req.EndTime
-
-	// Validated once, at the door, so no builder has to interpret the string or guess
-	// what an unknown value means.
-	meta.Aggregate, err = parseAggregate(req.Aggregate)
-	if err != nil {
+	if err := resolveRequestScope(&meta, req); err != nil {
 		return OutputMetricQuery{}, err
 	}
-	meta.PodNames, meta.PodNamesSupplied = req.PodNames, req.PodNames != nil
 
 	// A collapse answers with one point per series, so the range/instant distinction
 	// does not apply — and it cannot be honoured uniformly anyway: Elasticsearch's
@@ -4360,6 +4351,41 @@ func computePercentileFromSeries(series []Result, percentile float64) Result {
 	}
 
 	return result
+}
+
+// resolveRequestScope fills in what meta takes from the request itself rather than
+// its map: the aggregation windows, the aggregate and the exact pod list.
+func resolveRequestScope(meta *RequestMetadata, req GetUtilisationTrendRequest) error {
+	// Cluster utilisation aggregations follow the picker range instead of a hardcoded
+	// 24h window. Harmless for other providers/kinds, which ignore these fields.
+	meta.RangeWindow, meta.Step, meta.RateWindow = resolveAggWindows(req.StartTime, req.EndTime, req.Step)
+	meta.EndMs = req.EndTime
+
+	// Validated once, at the door, so no builder has to interpret the string or guess
+	// what an unknown value means.
+	var err error
+	meta.Aggregate, err = parseAggregate(req.Aggregate)
+	if err != nil {
+		return err
+	}
+	meta.PodNames, meta.PodNamesSupplied = req.PodNames, req.PodNames != nil
+	return nil
+}
+
+// PrometheusWorkloadQueries is the PromQL FetchMetricUtilisation runs for a workload
+// request on a Prometheus-compatible provider, keyed by utilisation key, with the
+// __CLUSTER__ placeholder still in place. It is for tools that must query exactly
+// what production does without an account behind them (the forecast backtest
+// exporter); node and VM kinds are not covered.
+func PrometheusWorkloadQueries(req GetUtilisationTrendRequest) (map[string]string, error) {
+	meta, err := parseRequestMetadata(req.Request)
+	if err != nil {
+		return nil, err
+	}
+	if err := resolveRequestScope(&meta, req); err != nil {
+		return nil, err
+	}
+	return buildPrometheusWorkloadQueries(meta, meta.RequestedMetrics), nil
 }
 
 // --- Helper Structs & Parsing ---

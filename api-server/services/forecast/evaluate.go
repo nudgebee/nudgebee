@@ -147,15 +147,7 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 		return fail(StatusInsufficientHistory, "no pods of this workload were seen in the last 3 days")
 	}
 
-	out, err := fetchWithTimeout(ctx, observability.GetUtilisationTrendRequest{
-		AccountId:    req.AccountId,
-		StartTime:    start.UnixMilli(),
-		EndTime:      end.UnixMilli(),
-		StepInterval: int(sampleStep.Seconds()),
-		Step:         int(sampleStep.Seconds()),
-		PodNames:     pods,
-		Request:      metricsRequest(req, preset),
-	})
+	out, err := fetchWithTimeout(ctx, TrendRequest(req, preset, pods, start, end))
 	if err != nil {
 		return fail(StatusError, "could not fetch metrics: "+err.Error())
 	}
@@ -168,6 +160,16 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 		series[r.QueryKey] = r
 	}
 
+	fit := fromSeries(req, preset, series, end, paramsFor(req.Condition))
+	fit.Provider = res.Provider
+	fit.EvaluatedAt = now
+	return fit, series
+}
+
+// fromSeries is everything Evaluate does once the series are fetched: bucket them by
+// hour, put the limit and usage per pod, and fit. It reads nothing else, so the
+// backtest (see Replay) replays recorded series through exactly this code.
+func fromSeries(req Request, preset Preset, series Series, end time.Time, params Params) Result {
 	usage := hourly(series[string(preset.Usage)])
 	limit := hourly(series[string(preset.Limit)])
 	perPodLimit, perPodUsage := limit, usage
@@ -176,31 +178,70 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 		perPodLimit, perPodUsage = divide(limit, podCount, 1), divide(usage, podCount, 1)
 	}
 
-	values := scale(hourly(series[string(preset.Value)]), 100)
-	if preset.Per != "" {
-		values = divide(hourly(series[string(preset.Value)]), hourly(series[string(preset.Per)]), 100)
-	}
-
 	fit := Fit(FitInput{
 		Condition:     req.Condition,
 		ThresholdPct:  req.ThresholdPct,
-		Value:         values,
+		Value:         percentSeries(preset, series),
 		PerPodLimit:   perPodLimit,
 		PerPodUsage:   perPodUsage,
 		RoundStep:     preset.RoundStep,
 		NoLimitReason: preset.NoLimitReason,
 		Resource:      preset.Resource,
 		Now:           end,
-		Params:        paramsFor(req.Condition),
+		Params:        params,
 	})
 	fit.LimitUnit = preset.Unit
-	fit.Namespace, fit.Workload, fit.Kind, fit.Container = res.Namespace, res.Workload, res.Kind, res.Container
+	fit.Namespace, fit.Workload, fit.Kind = req.Namespace, req.Name, req.Kind
+	if preset.ContainerScoped {
+		fit.Container = req.Container
+	}
 	if preset.OOMRestarts != "" {
 		fit.OOMRestarts6h = int(math.Round(lastSample(series[string(preset.OOMRestarts)])))
 	}
-	fit.Provider = res.Provider
-	fit.EvaluatedAt = now
-	return fit, series
+	return fit
+}
+
+// percentSeries is the preset's value in percent, hourly: Value, or Value / Per.
+func percentSeries(preset Preset, series Series) []Point {
+	if preset.Per != "" {
+		return divide(hourly(series[string(preset.Value)]), hourly(series[string(preset.Per)]), 100)
+	}
+	return scale(hourly(series[string(preset.Value)]), 100)
+}
+
+// TrendRequest is the metrics request of one forecast of req over [start, end]: the
+// preset's keys at the sample step, scoped to pods. The backtest exporter renders its
+// PromQL from this same request, so it records exactly what Evaluate fetches.
+func TrendRequest(req Request, preset Preset, pods []string, start, end time.Time) observability.GetUtilisationTrendRequest {
+	return observability.GetUtilisationTrendRequest{
+		AccountId:    req.AccountId,
+		StartTime:    start.UnixMilli(),
+		EndTime:      end.UnixMilli(),
+		StepInterval: int(sampleStep.Seconds()),
+		Step:         int(sampleStep.Seconds()),
+		PodNames:     pods,
+		Request:      metricsRequest(req, preset),
+	}
+}
+
+// Replay forecasts req on recorded series as Evaluate would have with its window
+// ending at end, with params in place of the configured ones. It is the backtest's
+// entry point; series older than the history window are the caller's to drop.
+func Replay(req Request, series Series, end time.Time, params Params) (Result, []Point) {
+	preset, ok := PresetFor(req.Condition)
+	if !ok {
+		return Result{Status: StatusError, Reason: fmt.Sprintf("unknown metric %q", req.Condition), Condition: req.Condition}, nil
+	}
+	if req.ThresholdPct <= 0 {
+		req.ThresholdPct = preset.DefaultThreshold
+	}
+	req.Kind = normalizeKind(req.Kind)
+	return fromSeries(req, preset, series, end.UTC(), params), percentSeries(preset, series)
+}
+
+// ConfiguredParams are the fit's guard rails for c as the deployment configures them.
+func ConfiguredParams(c Condition) Params {
+	return paramsFor(c)
 }
 
 // metricsRequest is the observability request of one forecast; a container-scoped

@@ -1,0 +1,4 @@
+# Recorded fixtures hold cluster data: never commit them. See ../README.md.
+*
+!.gitignore
+!README.md
