@@ -99,12 +99,12 @@ const spendWindowsSums = `COALESCE(sum(x.spend) FILTER (WHERE x.date >= p.m_star
 		COALESCE(sum(x.credits) FILTER (WHERE x.date >= p.m_start AND x.date <= a.d), 0) AS mtd_credits,
 		COALESCE(sum(x.spend) FILTER (WHERE x.date >= p.lm_start AND x.date <= ` + spendWindowsSamePeriodEnd + `), 0) AS lm_same_period_spend,
 		COALESCE(sum(x.spend) FILTER (WHERE x.date >= p.lm_start AND x.date < p.m_start), 0) AS lm_full_spend,
-		sum(x.spend) FILTER (WHERE x.date > a.d - 7 AND x.date <= a.d) AS last7_spend,
-		count(*) FILTER (WHERE x.has_spend AND x.date > a.d - 7 AND x.date <= a.d) AS last7_days`
+		percentile_cont(0.5) WITHIN GROUP (ORDER BY x.spend) FILTER (WHERE x.has_spend AND x.date > a.d - 7 AND x.date <= a.d) AS last7_median`
 
 // spendWindowsDerived are the columns computed from the sums: the run rate is
-// the trailing 7 days ending D over the days that have rows, falling back to
-// the month-to-date average.
+// the median day of the trailing 7 days ending D, among the days that have
+// rows, so one large day (a monthly fee, a usage spike) is not repeated over
+// the rest of the month; it falls back to the month-to-date average.
 const spendWindowsDerived = `to_char(w.d, 'YYYY-MM-DD') AS data_through,
 		w.mtd_spend::float AS mtd_spend,
 		w.mtd_charges::float AS mtd_charges,
@@ -122,7 +122,7 @@ const spendWindowsDerived = `to_char(w.d, 'YYYY-MM-DD') AS data_through,
 
 const spendWindowsRunRate = `CROSS JOIN LATERAL (
 		SELECT CASE WHEN w.d IS NULL THEN NULL
-			WHEN w.last7_days > 0 THEN w.last7_spend / w.last7_days
+			WHEN w.last7_median IS NOT NULL THEN w.last7_median
 			ELSE w.mtd_spend / extract(day FROM w.d)::int
 		END AS run_rate_daily
 	) rr`

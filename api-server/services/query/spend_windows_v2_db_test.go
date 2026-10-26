@@ -187,6 +187,20 @@ func TestSpendWindows_DB(t *testing.T) {
 		assert.False(t, r.Change.Valid, "no spend in the same days last month")
 	})
 
+	t.Run("one large day in the last 7 is not repeated over the rest of the month", func(t *testing.T) {
+		a := account(15)
+		daily(a, "USD", "", "2026-08-25", "2026-08-31", 4000)
+		insert(spendRow{tenant: tenant, account: a, unit: "USD", date: day("2026-09-01"), amount: 50000})
+		insert(spendRow{tenant: tenant, account: a, unit: "USD", date: day("2026-09-02"), amount: 28000})
+		daily(a, "USD", "", "2026-09-03", "2026-09-04", 3000)
+
+		r := one(run("2026-09-05", accountCols, scoped(a)))
+		assert.Equal(t, "2026-09-03", r.DataThrough.String)
+		assert.InDelta(t, 81000, r.MTD.Float64, 1e-9, "the large days still count in the month so far")
+		assert.InDelta(t, 4000, r.RunRate.Float64, 1e-9, "median of 28 Aug – 3 Sep")
+		assert.InDelta(t, 81000+4000*27, r.Projected.Float64, 1e-9)
+	})
+
 	t.Run("each billing currency of an account is its own row", func(t *testing.T) {
 		a := account(4)
 		daily(a, "USD", "", "2026-10-01", "2026-10-25", 1)

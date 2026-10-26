@@ -205,7 +205,7 @@ days can opt into `max(date)`.
 | `lm_same_period_spend` | Σ spend over `[first(M−1), first(M−1) + day(D) − 1]`, clamped to the end of M−1; 0 when D is NULL |
 | `lm_full_spend` | Σ spend over M−1 |
 | `ytd_spend` | Σ spend over `[first(year), D]`; when D is NULL, through the end of M−1 |
-| `run_rate_daily` | Σ spend over the 7 days ending D ÷ the number of those days that have rows; falls back to `mtd_spend ÷ day(D)` |
+| `run_rate_daily` | the median day of the 7 days ending D, among the days that have rows, so one large day is not repeated over the month; falls back to `mtd_spend ÷ day(D)` |
 | `projected_month_end` | `mtd_spend + run_rate_daily × (days_in(M) − day(D))`; NULL when D is NULL |
 | `change_vs_same_period_pct` | `(mtd_spend − lm_same_period_spend) ÷ abs(lm_same_period_spend) × 100`; NULL when the denominator is 0 |
 | `top_mover_service`, `top_mover_delta` | the service with the largest absolute change `mtd − lm_same_period` in this account and currency, and that change (for D9's one-line insight). Computed only when requested *(r4)* |
