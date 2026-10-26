@@ -533,6 +533,11 @@ func (m DynatraceWebhook) ProcessEventWebook(sc *security.RequestContext, settin
 		eventURL = fmt.Sprintf("https://dt-url.net/%s", payload.ProblemID)
 	}
 
+	// The ProblemID is the RuleId, but a recurrence is a new problem with a new id,
+	// and this parser's event rule is keyed on the title. Flag it so event-type
+	// registration does not add an event_rules row per problem.
+	labels[event.LabelUnstableAggregationKey] = "true"
+
 	// Step 17: Build investigation.
 	investigation := core.EventIncomingWebhookInvestigation{
 		RuleName:    title,
@@ -924,6 +929,9 @@ func (m DynatraceWebhook) processDavisProblemPayload(sc *security.RequestContext
 		description = fmt.Sprintf("Dynatrace Problem %s: %s (Severity: %s, Impact: %s)",
 			problemID, title, severity, impactStr)
 	}
+
+	// Per-problem RuleId; see the classic path.
+	labels[event.LabelUnstableAggregationKey] = "true"
 
 	investigation := core.EventIncomingWebhookInvestigation{
 		RuleName:    title,
@@ -1757,6 +1765,10 @@ func (m DynatraceWebhook) processDavisEventPayload(sc *security.RequestContext, 
 	if payload.EventCategory != "" {
 		eventTags = append(eventTags, payload.EventCategory)
 	}
+
+	// event.id is new per Davis event and this parser's event rule is keyed on the
+	// title; see the classic path.
+	labels[event.LabelUnstableAggregationKey] = "true"
 
 	investigation := core.EventIncomingWebhookInvestigation{
 		RuleName:    title,

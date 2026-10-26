@@ -357,6 +357,10 @@ func processIncidentEvent(servicenowEvent ServicenowEvent, rawPayload map[string
 		fingerprint = servicenowEvent.CorrelationID
 	}
 
+	// The RuleId is the incident number, new for every incident, so it would add an
+	// event_rules row per incident if it were registered as an Event Type.
+	labels[event.LabelUnstableAggregationKey] = "true"
+
 	investigation := core.EventIncomingWebhookInvestigation{
 		RuleName:    title,
 		RuleId:      servicenowEvent.Number,
@@ -452,6 +456,9 @@ func processEmEvent(servicenowEvent ServicenowEvent, rawPayload map[string]any, 
 	fingerprint := servicenowEvent.MessageKey
 	if fingerprint == "" {
 		fingerprint = servicenowEvent.SysID
+		// The fingerprint is also the RuleId, and sys_id names this one em_event
+		// record, so it must not become an Event Type.
+		labels[event.LabelUnstableAggregationKey] = "true"
 	}
 
 	// Build evidence
