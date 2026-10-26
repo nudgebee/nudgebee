@@ -326,3 +326,30 @@ func TestParseRdsReservedOffersIsDeterministicAndCheapestFirst(t *testing.T) {
 func TestRdsServerlessClassIsRecognised(t *testing.T) {
 	assert.Equal(t, "db.serverless", rdsServerlessInstanceClass)
 }
+
+func TestRdsFreeStorageIsLow(t *testing.T) {
+	const threshold = 10.0
+	series := func(values ...float64) []providers.MetricItem {
+		return []providers.MetricItem{{Name: "FreeStorageSpace", Values: values}}
+	}
+	tests := []struct {
+		name    string
+		items   []providers.MetricItem
+		wantLow bool
+		wantMin float64
+	}{
+		{name: "no series", items: nil},
+		{name: "series without samples", items: series()},
+		{name: "every sample at or below threshold", items: series(8, 4, 10), wantLow: true, wantMin: 4},
+		{name: "one sample above threshold", items: series(4, 11, 3)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			minValue, low := rdsFreeStorageIsLow(tt.items, threshold)
+			assert.Equal(t, tt.wantLow, low)
+			if tt.wantLow {
+				assert.Equal(t, tt.wantMin, minValue)
+			}
+		})
+	}
+}

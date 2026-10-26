@@ -917,6 +917,23 @@ const (
 	rdsReservedLeaseHours = 365 * 24
 )
 
+// rdsFreeStorageIsLow reports whether every FreeStorageSpace sample in the first
+// series is at or below threshold bytes, and the smallest sample. A missing or
+// empty series is never low: there is nothing to say the storage is full.
+func rdsFreeStorageIsLow(items []providers.MetricItem, threshold float64) (float64, bool) {
+	if len(items) == 0 || len(items[0].Values) == 0 {
+		return 0, false
+	}
+	minValue := math.Inf(1)
+	for _, value := range items[0].Values {
+		if value > threshold {
+			return 0, false
+		}
+		minValue = math.Min(minValue, value)
+	}
+	return minValue, true
+}
+
 // rdsReservedOffer is one reserved-instance offering for an instance type, with
 // any upfront fee amortised across the term so offerings can be compared on a
 // single number.
@@ -1975,11 +1992,11 @@ func (a *amazonRds) GetRecommendations(ctx providers.CloudProviderContext, accou
 			})
 		}
 
-		// RDS Free Storage Space
-		if allocatedStorageVal, ok := meta["AllocatedStorage"].(float64); ok {
+		// RDS Free Storage Space. Aurora storage grows on its own: it has no
+		// FreeStorageSpace metric and its AllocatedStorage is a placeholder.
+		if allocatedStorageVal, ok := meta["AllocatedStorage"].(float64); ok && !isAurora {
 			allcatedStorage := allocatedStorageVal * 1024 * 1024 * 1024
 			allcatedStorage10Pct := allcatedStorage * 0.1
-			isStorageFull := true
 			storageMetrics, err := a.QueryMetrices(ctx, account, providers.QueryMetricsRequest{
 				ResourceIds: []string{resource.Id},
 				ServiceName: resource.ServiceName,
@@ -1994,19 +2011,7 @@ func (a *amazonRds) GetRecommendations(ctx providers.CloudProviderContext, accou
 				ctx.GetLogger().Error("Error getting metrics", "resourceId", resource.Id, "error", err)
 				return nil, err
 			}
-			minValue := float64(math.MaxInt)
-			if len(storageMetrics.Items) > 0 {
-				for _, metric := range storageMetrics.Items[0].Values {
-					if metric > allcatedStorage10Pct {
-						isStorageFull = false
-						break
-					}
-					if metric < minValue {
-						minValue = metric
-					}
-				}
-			}
-			if isStorageFull && len(storageMetrics.Items) > 0 {
+			if minValue, isStorageFull := rdsFreeStorageIsLow(storageMetrics.Items, allcatedStorage10Pct); isStorageFull {
 				recommendations = append(recommendations, providers.Recommendation{
 					CategoryName: providers.RecommendationCategoryRightSizing,
 					RuleName:     "aws_rds_free_storage_space",
