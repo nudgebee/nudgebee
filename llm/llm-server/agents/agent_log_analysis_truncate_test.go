@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,25 +14,33 @@ func TestTruncateText_MultipleLines(t *testing.T) {
 	agent := LogAnalysisAgent{}
 	ctx := security.NewRequestContextForSuperAdmin()
 
-	// Build input: 100 lines, each ~4-5 tokens
+	// 100 numbered lines, each a few tokens.
 	lines := make([]string, 100)
 	for i := range lines {
-		lines[i] = "error: something went wrong here"
+		lines[i] = fmt.Sprintf("error %03d: something went wrong here", i)
 	}
 	text := strings.Join(lines, "\n")
 
-	// Use a small token budget that will force truncation
-	// Each line is roughly 5-6 tokens; budget for ~10 lines worth
-	result := agent.truncateText(ctx, text, 60, "fallback", "fallback")
+	// A budget for some, not all, of the lines.
+	result := agent.truncateText(ctx, text, 300, "fallback", "fallback")
 
 	resultLines := strings.Split(result, "\n")
-	assert.Greater(t, len(resultLines), 0, "should return at least 1 line")
 	assert.Less(t, len(resultLines), 100, "should have truncated some lines")
 
-	// Verify each returned line is from the original
+	// Both ends are kept — either can be the newest — and the middle is
+	// replaced by one marker that counts what was dropped.
+	assert.Equal(t, lines[0], resultLines[0])
+	assert.Equal(t, lines[99], resultLines[len(resultLines)-1])
+	markers := 0
 	for _, line := range resultLines {
-		assert.Equal(t, "error: something went wrong here", line)
+		if strings.HasPrefix(line, "[... ") {
+			markers++
+			assert.Equal(t, fmt.Sprintf("[... %d log lines omitted here to fit the model's context; the log's first and last lines are kept ...]", 100-(len(resultLines)-1)), line)
+			continue
+		}
+		assert.Contains(t, lines, line, "every other line is an original line")
 	}
+	assert.Equal(t, 1, markers)
 }
 
 func TestTruncateText_SingleLineExceedsBudget(t *testing.T) {
@@ -78,26 +87,46 @@ func TestTruncateText_SimulatesErrorLinesTruncation(t *testing.T) {
 	ctx := security.NewRequestContextForSuperAdmin()
 
 	// Simulate real errorLines
-	errorLines := []string{
-		`{"asctime": "2025-04-24 14:46:05", "levelname": "ERROR", "message": "Error executing query"}`,
-		`{"asctime": "2025-04-24 14:46:05", "levelname": "ERROR", "message": "invalid input syntax for type uuid"}`,
-		`{"asctime": "2025-04-24 14:46:04", "levelname": "ERROR", "message": "connection refused to database"}`,
-		`{"asctime": "2025-04-24 14:46:03", "levelname": "ERROR", "message": "timeout waiting for response from upstream"}`,
-		`{"asctime": "2025-04-24 14:46:02", "levelname": "ERROR", "message": "failed to authenticate with service account"}`,
+	var errorLines []string
+	for i := 0; i < 20; i++ {
+		errorLines = append(errorLines, fmt.Sprintf(`{"asctime": "2025-04-24 14:46:%02d", "levelname": "ERROR", "message": "connection refused to database"}`, i))
 	}
 
 	// Join with newlines (the new approach)
 	text := strings.Join(errorLines, "\n")
 
-	// Budget enough for ~2-3 lines
-	result := agent.truncateText(ctx, text, 80, "fallback", "fallback")
+	// Budget enough for some lines
+	result := agent.truncateText(ctx, text, 250, "fallback", "fallback")
 
 	resultLines := strings.Split(result, "\n")
-	assert.Greater(t, len(resultLines), 0, "should keep at least 1 line")
-	assert.Less(t, len(resultLines), 5, "should truncate some lines")
+	assert.Less(t, len(resultLines), 20, "should truncate some lines")
 
 	// Each returned line should be a complete original line (not cut mid-JSON)
 	for _, line := range resultLines {
+		if strings.HasPrefix(line, "[... ") {
+			continue
+		}
 		assert.Contains(t, line, `"levelname": "ERROR"`, "each line should be a complete error entry")
 	}
+}
+
+func TestTruncateText_BudgetTooSmallForMarkerKeepsTheStart(t *testing.T) {
+	agent := LogAnalysisAgent{}
+	ctx := security.NewRequestContextForSuperAdmin()
+	text := strings.Repeat("error: x\n", 30) + "error: x"
+	result := agent.truncateText(ctx, text, 40, "fallback", "fallback")
+	assert.NotEmpty(t, result)
+	assert.NotContains(t, result, "[... ")
+	assert.True(t, strings.HasPrefix(text, result))
+}
+
+func TestTruncateText_MarkerNamesTheEndsKept(t *testing.T) {
+	agent := LogAnalysisAgent{}
+	ctx := security.NewRequestContextForSuperAdmin()
+	// The first line alone is over half the budget, so only the end is kept.
+	text := strings.Repeat("error token ", 200) + "\n" + strings.Repeat("error: x\n", 30) + "error: x"
+	result := agent.truncateText(ctx, text, 300, "fallback", "fallback")
+	lines := strings.Split(result, "\n")
+	assert.Contains(t, lines[0], "the log's last lines are kept")
+	assert.Equal(t, "error: x", lines[len(lines)-1])
 }

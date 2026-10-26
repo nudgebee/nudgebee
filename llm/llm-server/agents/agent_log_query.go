@@ -122,6 +122,9 @@ type logQueryResult struct {
 	// changes, so the bar keeps showing the limit that will run — without another
 	// generation call.
 	Where *toolcore.QueryWhereClause `json:"where,omitempty"`
+	// WindowNote says the query was resolved over a wider window than the one
+	// asked for (tools.WidenedWindowNote); empty when it was not.
+	WindowNote string `json:"window_note,omitempty"`
 }
 
 // Execute generates a canonical log query from the user's question and resolves
@@ -150,7 +153,7 @@ func (l *LogQueryAgent) Execute(ctx *security.RequestContext, request core.NBAge
 		return errorResponse(l.GetName(), fmt.Errorf("canonical query generation: %w", err)), nil
 	}
 
-	queryBuilder, configs, err := buildCanonicalTimeConfigs(ctx, request, jsonQuery)
+	queryBuilder, configs, windowNote, err := buildCanonicalTimeConfigs(ctx, request, jsonQuery)
 	if err != nil {
 		return errorResponse(l.GetName(), fmt.Errorf("parsing canonical query: %w", err)), nil
 	}
@@ -171,10 +174,11 @@ func (l *LogQueryAgent) Execute(ctx *security.RequestContext, request core.NBAge
 	}
 
 	result := logQueryResult{
-		Query:    query,
-		Provider: l.provider.Provider,
-		Index:    index,
-		Where:    &queryBuilder.Where,
+		Query:      query,
+		Provider:   l.provider.Provider,
+		Index:      index,
+		Where:      &queryBuilder.Where,
+		WindowNote: windowNote,
 	}
 	data, err := common.MarshalJson(result)
 	if err != nil {
@@ -246,7 +250,7 @@ func (l *LogQueryAgent) effectiveLimit(generatedLimit int) int {
 // execution path's tool call, this never touches toolcore.NBQueryConfig-driven
 // per-tool config resolution — LogQueryAgent has no registered tool, just a
 // canonical query and services-server's query-builder endpoint.
-func buildCanonicalTimeConfigs(ctx *security.RequestContext, request core.NBAgentRequest, jsonQuery string) (toolcore.QueryBuilder, map[string]any, error) {
+func buildCanonicalTimeConfigs(ctx *security.RequestContext, request core.NBAgentRequest, jsonQuery string) (toolcore.QueryBuilder, map[string]any, string, error) {
 	toolCtx := toolcore.NewNbToolContext(
 		ctx, nil, request.AccountId,
 		request.UserId, request.ConversationId, request.MessageId, request.AgentId,
@@ -254,7 +258,7 @@ func buildCanonicalTimeConfigs(ctx *security.RequestContext, request core.NBAgen
 	)
 	queryBuilder, err := toolcore.BuildLogQueryBuilder(toolCtx, jsonQuery)
 	if err != nil {
-		return queryBuilder, nil, err
+		return queryBuilder, nil, "", err
 	}
 	if queryBuilder.Limit == 0 {
 		queryBuilder.Limit = 1000
@@ -277,6 +281,7 @@ func buildCanonicalTimeConfigs(ctx *security.RequestContext, request core.NBAgen
 		start = t1
 		end = t2
 	}
+	requestedStart, requestedEnd := start, end
 	start, end = tools.ExpandNarrowTimeWindow(ctx.GetLogger(), start, end)
 
 	configs := map[string]any{
@@ -287,5 +292,5 @@ func buildCanonicalTimeConfigs(ctx *security.RequestContext, request core.NBAgen
 	if queryBuilder.Index != "" {
 		configs["index"] = queryBuilder.Index
 	}
-	return queryBuilder, configs, nil
+	return queryBuilder, configs, tools.WidenedWindowNote(requestedStart, requestedEnd, start, end), nil
 }

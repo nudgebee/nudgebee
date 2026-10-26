@@ -135,8 +135,10 @@ func (t *NBLogToolV2) Call(nbRequestContext core.NbToolContext, input core.NBToo
 	// conversation, then the last hour.
 	now := time.Now()
 	start, end := now.Add(-1*time.Hour), now
+	defaultedNote := ""
 	if window, ok := ResolveLogQueryWindow(queryBuilder, args, now); ok {
 		start, end = window.Start, window.End
+		defaultedNote = window.Note
 	} else if t1, t2, ok := resolveWindowFromLabelsAt(nbRequestContext.QueryConfig.Labels, now.UTC()); ok {
 		start, end = t1.UTC(), t2.UTC()
 	}
@@ -178,6 +180,16 @@ func (t *NBLogToolV2) Call(nbRequestContext core.NbToolContext, input core.NBToo
 			start, end = requestedStart, requestedEnd
 			response, err = read(start, end)
 		}
+	}
+	if err == nil {
+		// start/end are the requested window again when the widened read
+		// was replaced, and the note is then empty. A read whose coverage
+		// already names the wider window (ReadStart) says it there.
+		widenedNote := WidenedWindowNote(requestedStart, requestedEnd, start, end)
+		if response.Coverage != nil && response.Coverage.ReadStart != "" {
+			widenedNote = ""
+		}
+		response.WindowNote = JoinWindowNotes(defaultedNote, widenedNote, response.WindowNote)
 	}
 	if err != nil {
 		nbRequestContext.Ctx.GetLogger().Error("logs_v2: unable to execute canonical query", "provider", logProvider.Provider, "error", err.Error())

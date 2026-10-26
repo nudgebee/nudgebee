@@ -162,10 +162,10 @@ func (m GithubCliTool) execute(nbRequestContext core.NbToolContext, command stri
 		}, err
 	}
 
+	// A command piped into grep, tail, head, sed or awk already chose its lines; it is not reduced again.
 	isLogView := strings.Contains(command, "run view") && (strings.Contains(command, "--log") || strings.Contains(command, "--log-failed"))
-	if isLogView {
-		processedLines := GetErrorLinesFromLogStringOrDefault(response, true)
-		response = strings.Join(processedLines, "\n")
+	if isLogView && !pipesToLineSelector(command) {
+		response = ReduceCILog(response, "gh")
 	}
 
 	return githubReply(nbRequestContext, response), nil

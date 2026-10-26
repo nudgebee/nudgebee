@@ -180,6 +180,7 @@ func (m SplunkMetricsQueryTool) Call(nbRequestContext core.NbToolContext, input 
 	if t1, t2, err := ExtractStartEndtimeFromLabels(nbRequestContext, args); err == nil {
 		startTime, endTime = t1, t2
 	}
+	requestedStart, requestedEnd := startTime, endTime
 	startTime, endTime = ExpandNarrowTimeWindow(logger, startTime, endTime)
 
 	logger.Info("splunk_metrics_query: executing", "spl", spl, "start", startTime, "end", endTime)
@@ -210,6 +211,9 @@ func (m SplunkMetricsQueryTool) Call(nbRequestContext core.NbToolContext, input 
 	}
 
 	summarized, refs, metadata := inlineESResponse(nbRequestContext, response, "splunk_metrics_query", "Splunk")
+	if note := WidenedWindowNote(requestedStart, requestedEnd, startTime, endTime); note != "" {
+		summarized["window_note"] = note
+	}
 	data, err := common.MarshalJson(summarized)
 	if err != nil {
 		return core.NBToolResponse{Status: core.NBToolResponseStatusError}, fmt.Errorf("splunk_metrics_query: marshal response: %w", err)

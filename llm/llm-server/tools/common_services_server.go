@@ -57,6 +57,8 @@ type fetchLogParams struct {
 	offset    int
 	request   map[string]any
 	index     string
+	// windowNote says the window was reset because it was empty or inverted.
+	windowNote string
 }
 
 // parseFetchLogConfigs normalizes the loosely-typed `configs` map into typed
@@ -106,7 +108,10 @@ func parseFetchLogConfigs(configs map[string]any) (fetchLogParams, error) {
 	// default to a 1-hour window ending at endTime.
 	if p.startTime >= p.endTime {
 		slog.Warn("parseFetchLogConfigs: startTime >= endTime, defaulting to 1h window", "startTime", p.startTime, "endTime", p.endTime)
+		askedStart := p.startTime
 		p.startTime = p.endTime - time.Hour.Milliseconds()
+		p.windowNote = fmt.Sprintf("the start asked for (%s) was not before the end (%s), so the window was reset to the hour before the end: %s to %s",
+			formatWindowMs(askedStart), formatWindowMs(p.endTime), formatWindowMs(p.startTime), formatWindowMs(p.endTime))
 	}
 
 	if val, ok := configs["offset"]; ok {
@@ -140,6 +145,21 @@ func parseFetchLogConfigs(configs map[string]any) (fetchLogParams, error) {
 		}
 	}
 	return p, nil
+}
+
+func formatWindowMs(ms int64) string {
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+// annotateLogRead records on a read's response what the tool changed before
+// reading: a limit lowered to the provider's cap (requestedLimit > 0), and a
+// reset window. A lowered limit only matters when the read reached the cap,
+// which is when the response carries coverage.
+func annotateLogRead(logs *core.ObservabilityLogResponse, p fetchLogParams, requestedLimit int) {
+	if requestedLimit > 0 && logs.Coverage != nil {
+		logs.Coverage.RequestedLimit = requestedLimit
+	}
+	logs.WindowNote = JoinWindowNotes(logs.WindowNote, p.windowNote)
 }
 
 // setRequestIndex puts the resolved index into the free-form `request` bag, which
@@ -182,8 +202,10 @@ func executeFetchLogs(ctx core.NbToolContext, logProvider services_server.Observ
 	// ceiling (Loki: HTTP 400 `limit exceeds maximum of 5000`); rather than
 	// letting that surface to the LLM as an opaque error, cap the request and
 	// log it. A capped fetch is strictly more useful than a failed one.
+	requestedLimit := 0
 	if newLimit, clamped := clampLogLimitForProvider(logProvider.Provider, p.limit); clamped {
 		slog.Warn("executeFetchLogs: clamped limit to provider backend cap", "provider", logProvider.Provider, "requested", p.limit, "capped_to", newLimit)
+		requestedLimit = p.limit
 		p.limit = newLimit
 	}
 
@@ -214,6 +236,7 @@ func executeFetchLogs(ctx core.NbToolContext, logProvider services_server.Observ
 	if err != nil {
 		return core.ObservabilityLogResponse{}, err
 	}
+	annotateLogRead(&logs, p, requestedLimit)
 	return logs, nil
 }
 
@@ -249,8 +272,10 @@ func executeFetchLogsCanonical(ctx core.NbToolContext, logProvider services_serv
 	}
 
 	// Same per-provider limit clamp as the legacy path (Loki rejects >5000).
+	requestedLimit := 0
 	if newLimit, clamped := clampLogLimitForProvider(logProvider.Provider, p.limit); clamped {
 		slog.Warn("executeFetchLogsCanonical: clamped limit to provider backend cap", "provider", logProvider.Provider, "requested", p.limit, "capped_to", newLimit)
+		requestedLimit = p.limit
 		p.limit = newLimit
 	}
 
@@ -298,6 +323,7 @@ func executeFetchLogsCanonical(ctx core.NbToolContext, logProvider services_serv
 		return core.ObservabilityLogResponse{}, err
 	}
 	slog.Info("executeFetchLogsCanonical: QueryLogs complete", "log_count", len(logs.Logs), "suggestion", logs.Suggestion)
+	annotateLogRead(&logs, p, requestedLimit)
 	return logs, nil
 }
 

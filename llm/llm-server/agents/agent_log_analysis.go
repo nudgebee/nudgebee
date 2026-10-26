@@ -648,17 +648,52 @@ func tryParseJSON(data string) (map[string]any, error) {
 	return nil, fmt.Errorf("all parsing attempts failed")
 }
 
-// truncateText splits text by newlines and truncates to fit within maxTokens.
+// truncateText splits text by newlines and, when it does not fit within
+// maxTokens, keeps lines from both ends and replaces the middle with a marker
+// saying how many lines were dropped. Both ends, because the order of the lines
+// depends on the backend: either end can be the newest.
 func (l LogAnalysisAgent) truncateText(context *security.RequestContext, text string, maxTokens int, provider string, model string) string {
 	lines := strings.Split(text, "\n")
-	ctx := &TruncateContext{
-		lines:     lines,
-		model:     model,
-		provider:  provider,
-		maxTokens: maxTokens,
+	whole := &TruncateContext{lines: lines, model: model, provider: provider, maxTokens: maxTokens}
+	l.truncateToMaxTokens(context, whole)
+	if whole.truncateIndex == len(lines) {
+		return text
 	}
-	l.truncateToMaxTokens(context, ctx)
-	return strings.Join(ctx.lines[:ctx.truncateIndex], "\n")
+
+	// The marker takes some of the budget: it is about 30 tokens. A budget
+	// too small for it keeps the lines that fit from the start, as before.
+	budget := maxTokens - 50
+	if budget <= 0 {
+		return strings.Join(lines[:whole.truncateIndex], "\n")
+	}
+	head := &TruncateContext{lines: lines, model: model, provider: provider, maxTokens: budget / 2}
+	l.truncateToMaxTokens(context, head)
+	reversed := slices.Clone(lines[head.truncateIndex:])
+	slices.Reverse(reversed)
+	tail := &TruncateContext{lines: reversed, model: model, provider: provider, maxTokens: budget - head.tokensUsed}
+	l.truncateToMaxTokens(context, tail)
+
+	kept := head.truncateIndex + tail.truncateIndex
+	if kept == 0 {
+		return ""
+	}
+	dropped := len(lines) - kept
+	if dropped <= 0 {
+		return text
+	}
+	ends := "first and last lines are"
+	switch {
+	case tail.truncateIndex == 0:
+		ends = "first lines are"
+	case head.truncateIndex == 0:
+		ends = "last lines are"
+	}
+	marker := fmt.Sprintf("[... %d log lines omitted here to fit the model's context; the log's %s kept ...]", dropped, ends)
+	out := make([]string, 0, kept+1)
+	out = append(out, lines[:head.truncateIndex]...)
+	out = append(out, marker)
+	out = append(out, lines[len(lines)-tail.truncateIndex:]...)
+	return strings.Join(out, "\n")
 }
 
 // truncateToMaxTokens truncates lines sequentially to fit within maxTokens.
@@ -677,6 +712,7 @@ func (l LogAnalysisAgent) truncateToMaxTokens(context *security.RequestContext, 
 		if totalTokens+batchTokens <= ctx.maxTokens {
 			totalTokens += batchTokens
 			ctx.truncateIndex = end
+			ctx.tokensUsed = totalTokens
 			continue
 		}
 
@@ -689,6 +725,7 @@ func (l LogAnalysisAgent) truncateToMaxTokens(context *security.RequestContext, 
 				return
 			}
 			totalTokens += lineTokens
+			ctx.tokensUsed = totalTokens
 		}
 		ctx.truncateIndex = end
 	}
@@ -703,6 +740,8 @@ type TruncateContext struct {
 	provider      string
 	maxTokens     int
 	truncateIndex int
+	// tokensUsed counts the tokens of lines[:truncateIndex].
+	tokensUsed int
 }
 
 func (l LogAnalysisAgent) GetModelCategory() llmruntime.ModelTier {

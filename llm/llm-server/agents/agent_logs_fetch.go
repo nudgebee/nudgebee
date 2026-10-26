@@ -517,6 +517,9 @@ func logReadCoverageNote(logs string) string {
 	default:
 		fmt.Fprintf(&b, "partial read: the read stopped at its limit of %d lines, so the window may hold more lines than were read", coverage.Limit)
 	}
+	if coverage.RequestedLimit > coverage.Limit {
+		fmt.Fprintf(&b, "; %d lines were asked for, but the log backend caps a read at %d", coverage.RequestedLimit, coverage.Limit)
+	}
 	if coverage.Total != nil {
 		if coverage.TotalRelation == "gte" {
 			fmt.Fprintf(&b, "; the backend counts at least %d matching lines in the window", *coverage.Total)
@@ -538,6 +541,22 @@ func logReadCoverageNote(logs string) string {
 	}
 	b.WriteString("; lines in the window outside the returned span were not read, and nothing can be concluded about them; reading them takes a narrower window or filter")
 	return b.String()
+}
+
+// logWindowNote returns the payload's window_note: the read ran over a window
+// other than the one asked for (widened, defaulted or reset). Empty when it
+// did not, or the payload is not a backend read.
+func logWindowNote(logs string) string {
+	if !strings.Contains(logs, `"window_note"`) {
+		return ""
+	}
+	var doc struct {
+		WindowNote string `json:"window_note"`
+	}
+	if err := json.Unmarshal([]byte(logs), &doc); err != nil {
+		return ""
+	}
+	return doc.WindowNote
 }
 
 // logsCompleteMarker closes the inline logs when every fetched line is shown
@@ -1067,6 +1086,10 @@ func makeFetchResponse(agentName, query, logs, flattened, fileRef string, refs [
 		// short its preview: what was fetched is part of the window.
 		inlineLogs += "\n\n[... " + coverageNote + " ...]"
 	}
+	windowNote := logWindowNote(logs)
+	if windowNote != "" {
+		inlineLogs += "\n\n[... " + windowNote + " ...]"
+	}
 	envelope := map[string]any{
 		"query":    query,
 		"logs":     inlineLogs,
@@ -1091,6 +1114,9 @@ func makeFetchResponse(agentName, query, logs, flattened, fileRef string, refs [
 	}
 	if coverageNote != "" {
 		envelope["read_coverage"] = coverageNote
+	}
+	if windowNote != "" {
+		envelope["window_note"] = windowNote
 	}
 	// saveLogsToWorkspace measured the file once; reuse it rather than scan a
 	// multi-MB body again.
@@ -2591,7 +2617,9 @@ func fetchResponseIsEmpty(resp core.NBAgentResponse) bool {
 	var doc struct {
 		Logs []json.RawMessage `json:"logs"`
 	}
-	if strings.Contains(logs, `"logs"`) && json.Unmarshal([]byte(logs), &doc) == nil && len(doc.Logs) == 0 {
+	// Decode only the leading payload: notes (window_note) may follow it as
+	// bracketed text.
+	if strings.Contains(logs, `"logs"`) && json.NewDecoder(strings.NewReader(logs)).Decode(&doc) == nil && len(doc.Logs) == 0 {
 		return true
 	}
 	return false
@@ -3068,13 +3096,9 @@ func validateLogQueryPlan(request core.NBAgentRequest, provider services_server.
 		}
 		plan.QueryType = "native"
 		plan.Native.Query = validated
+		// A missing limit or start is defaulted where the query runs
+		// (nativeQueryExecutionArgs), which says so in the result.
 		applyLogPlanConstraints(request, &plan, time.Now())
-		if plan.Native.Limit <= 0 {
-			plan.Native.Limit = 1000
-		}
-		if plan.Native.TimeRange == "" && plan.Native.StartTime == "" {
-			plan.Native.TimeRange = "1h"
-		}
 	case "canonical":
 		encoded, err := json.Marshal(plan.CanonicalQuery)
 		if err != nil {
@@ -3129,6 +3153,7 @@ func (a *FetchLogsAgent) executeNativeQueryDirect(ctx *security.RequestContext, 
 	if err != nil {
 		return errorResponse(a.GetName(), fmt.Errorf("native %s query: %w", provider.Provider, err)), nil
 	}
+	response.WindowNote = tools.JoinWindowNotes(nativeQueryDefaultWindowNote(plan, start, end), response.WindowNote)
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		return errorResponse(a.GetName(), fmt.Errorf("encode native %s response: %w", provider.Provider, err)), nil
@@ -3148,6 +3173,22 @@ func (a *FetchLogsAgent) executeNativeQueryDirect(ctx *security.RequestContext, 
 	return makeFetchResponse(a.GetName(), executedLogQuery(logs, plan.Query), logs, flattened, fileRef, fileRefs), nil
 }
 
+// The window and limit a native log query runs with when its plan names none.
+const (
+	defaultNativeLogWindow = time.Hour
+	defaultNativeLogLimit  = 1000
+)
+
+// nativeQueryDefaultWindowNote says the plan named no start, so the query ran
+// over the default window before its end. Empty when the plan named one.
+func nativeQueryDefaultWindowNote(plan nativeLogQueryPlan, start, end time.Time) string {
+	if strings.TrimSpace(plan.TimeRange) != "" || strings.TrimSpace(plan.StartTime) != "" {
+		return ""
+	}
+	return fmt.Sprintf("no start or time range was given, so the read covered the default %s before the end: %s to %s; give a time range to read further back",
+		strings.TrimSuffix(defaultNativeLogWindow.String(), "0m0s"), start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+}
+
 func nativeQueryExecutionArgs(plan nativeLogQueryPlan, provider services_server.ObservabilityProvider, now time.Time) (time.Time, time.Time, int, string, error) {
 	end := now
 	if value := strings.TrimSpace(plan.EndTime); value != "" {
@@ -3157,7 +3198,7 @@ func nativeQueryExecutionArgs(plan nativeLogQueryPlan, provider services_server.
 		}
 		end = parsed
 	}
-	start := end.Add(-24 * time.Hour)
+	start := end.Add(-defaultNativeLogWindow)
 	if value := strings.TrimSpace(plan.TimeRange); value != "" {
 		window, ok := parseRelativeWindow(value)
 		if !ok || window <= 0 {
@@ -3180,7 +3221,7 @@ func nativeQueryExecutionArgs(plan nativeLogQueryPlan, provider services_server.
 	}
 	limit := plan.Limit
 	if limit <= 0 {
-		limit = 5000
+		limit = defaultNativeLogLimit
 	}
 	index := strings.TrimSpace(plan.Index)
 	if index == "" {
