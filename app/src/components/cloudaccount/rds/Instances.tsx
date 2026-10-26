@@ -788,7 +788,9 @@ const InstancesView = (props: {
   useEffect(() => {
     if (props?.accountId) {
       apiCloudAccount.getDistinctTagKeys(props.accountId, props?.serviceName).then(setAvailableTagKeys);
-      apiCloudAccount.getDistinctRegions(props.accountId, props?.serviceName).then(setAvailableRegions);
+      // undefined type/metric: the RDS listing narrows on serviceName alone, so the
+      // region options must not narrow any further than it does.
+      apiCloudAccount.getInstanceRegions(props.accountId, props?.serviceName, undefined).then(setAvailableRegions);
     }
   }, [props?.accountId, props?.serviceName]);
 

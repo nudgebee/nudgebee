@@ -178,7 +178,7 @@ const InstancesView = (props: {
   useEffect(() => {
     if (props?.accountId) {
       apiCloudAccount.getDistinctTagKeys(props.accountId, props.serviceName, s3Type).then(setAvailableTagKeys);
-      apiCloudAccount.getDistinctRegions(props.accountId, props.serviceName).then(setAvailableRegions);
+      apiCloudAccount.getInstanceRegions(props.accountId, props.serviceName, s3Type).then(setAvailableRegions);
     }
   }, [props?.accountId, props.serviceName]);
 
