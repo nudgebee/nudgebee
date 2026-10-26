@@ -4,6 +4,7 @@ import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import * as React from 'react';
 import Button from '@mui/material/Button';
+import { Button as DsButton } from '@ui/Button';
 import { Input } from '@ui/Input';
 import Head from 'next/head';
 import { googleAuth, oktaAuth, oneloginAuth, azureAuth, auth0Auth, NBIconSignIn } from '@assets';
@@ -336,6 +337,9 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
   const teleportProvider = Object.values(providers).find((p: any) => p.name === 'Teleport');
   const credentialsProvider = Object.values(providers).find((p: any) => p.name === 'Credentials');
   const otherIconProviders = Object.values(providers).filter((provider: any) => iconProviders.includes(provider.name));
+  const hasMethodList = !!(emailProvider || ldapProvider || teleportProvider || credentialsProvider);
+  // The SSO slot draws its own "or" above the SSO button when provider buttons sit above it
+  const ssoSlotDrawsDivider = samlEnabled && otherIconProviders.length > 0;
 
   // Render Magic Link Form View
   const renderMagicLinkView = () => (
@@ -394,34 +398,16 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
           }}
         />
       </Box>
-      <Button
-        variant='contained'
+      <DsButton
+        tone='primary'
+        size='lg'
         fullWidth
         id='magic-link-submit'
         disabled={magicLinkSending}
         onClick={(e) => emailProvider && handleMagicLink(magicLinkEmail, emailProvider, e)}
-        sx={{
-          borderRadius: ds.radius.lg,
-          backgroundColor: ds.yellow[500],
-          color: ds.gray[700],
-          fontSize: 'var(--ds-text-body-lg)',
-          fontWeight: 'var(--ds-font-weight-semibold)',
-          textTransform: 'none',
-          fontFamily: 'Roboto, sans-serif',
-          padding: ds.space[3],
-          boxShadow: 'none',
-          '&:hover': {
-            backgroundColor: ds.yellow[600],
-            boxShadow: 'none',
-          },
-          '&:disabled': {
-            backgroundColor: 'var(--ds-brand-150)',
-            color: 'var(--ds-gray-400)',
-          },
-        }}
       >
         {magicLinkSending ? 'Sending...' : 'Get magic link'}
-      </Button>
+      </DsButton>
     </Box>
   );
 
@@ -494,28 +480,9 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
         />
       </Box>
 
-      <Button
-        variant='contained'
-        fullWidth
-        onClick={(ev) => ldapProvider && handleLdapSubmit(ldapProvider, ev)}
-        sx={{
-          borderRadius: ds.radius.lg,
-          backgroundColor: ds.yellow[500],
-          color: ds.gray[700],
-          fontSize: 'var(--ds-text-body-lg)',
-          fontWeight: 'var(--ds-font-weight-semibold)',
-          textTransform: 'none',
-          fontFamily: 'Roboto, sans-serif',
-          padding: ds.space[3],
-          boxShadow: 'none',
-          '&:hover': {
-            backgroundColor: ds.yellow[600],
-            boxShadow: 'none',
-          },
-        }}
-      >
+      <DsButton tone='primary' size='lg' fullWidth onClick={(ev) => ldapProvider && handleLdapSubmit(ldapProvider, ev)}>
         Sign in
-      </Button>
+      </DsButton>
     </Box>
   );
 
@@ -589,28 +556,9 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
         />
       </Box>
 
-      <Button
-        variant='contained'
-        fullWidth
-        onClick={(ev) => credentialsProvider && handleCredentialsSubmit(credentialsProvider, ev)}
-        sx={{
-          borderRadius: ds.radius.lg,
-          backgroundColor: ds.yellow[500],
-          color: ds.gray[700],
-          fontSize: 'var(--ds-text-body-lg)',
-          fontWeight: 'var(--ds-font-weight-semibold)',
-          textTransform: 'none',
-          fontFamily: 'Roboto, sans-serif',
-          padding: ds.space[3],
-          boxShadow: 'none',
-          '&:hover': {
-            backgroundColor: ds.yellow[600],
-            boxShadow: 'none',
-          },
-        }}
-      >
+      <DsButton tone='primary' size='lg' fullWidth onClick={(ev) => credentialsProvider && handleCredentialsSubmit(credentialsProvider, ev)}>
         Sign in
-      </Button>
+      </DsButton>
     </Box>
   );
 
@@ -696,112 +644,87 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
 
       {samlEnabled && <SignInProviderExtraSlot variant='v2' hasOtherProviders={otherIconProviders.length > 0} />}
 
-      {/* Divider between providers and Magic Link */}
-      {(otherIconProviders.length > 0 || samlEnabled) && emailProvider && (
+      {/* The page's only "or", under the provider buttons. With SSO on, the SSO
+          slot draws it above its own button instead. */}
+      {!ssoSlotDrawsDivider && (otherIconProviders.length > 0 || samlEnabled) && hasMethodList && (
         <Box sx={{ my: ds.space[5] }}>
           <Divider label='OR' color={ds.gray[300]} sx={{ my: 0 }} />
         </Box>
       )}
 
-      {/* 2. Magic Link Button */}
-      {emailProvider && (
-        <Box sx={{ mb: ds.space[4] }}>
-          <AuthMethodButton
-            title='Login via Magic Link'
-            subtitle='Get a secure link sent to your email'
-            onClick={() => setCurrentView('magic-link')}
-            icon={
-              <svg width='18' height='18' viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg' style={{ color: ds.blue[400] }}>
-                <path
-                  d='M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z'
-                  stroke='currentColor'
-                  strokeWidth='2'
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                />
-                <path d='M22 6L12 13L2 6' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' />
-              </svg>
-            }
-          />
-        </Box>
-      )}
-
-      {/* Divider between Magic Link and LDAP */}
-      {emailProvider && ldapProvider && (
-        <Box sx={{ my: ds.space[5] }}>
-          <Divider label='OR' color={ds.gray[300]} sx={{ my: 0 }} />
-        </Box>
-      )}
-
-      {/* 3. LDAP Button */}
-      {ldapProvider && (
-        <Box sx={{ mb: ds.space[4] }}>
-          <AuthMethodButton
-            title='Login via LDAP'
-            subtitle='Use your organization credentials'
-            onClick={() => setCurrentView('ldap')}
-            icon={
-              <svg width='18' height='18' viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg' style={{ color: ds.blue[400] }}>
-                <rect x='3' y='11' width='18' height='11' rx='2' stroke='currentColor' strokeWidth='2' />
-                <path d='M7 11V7C7 4.23858 9.23858 2 12 2C14.7614 2 17 4.23858 17 7V11' stroke='currentColor' strokeWidth='2' strokeLinecap='round' />
-                <circle cx='12' cy='16' r='1' fill='currentColor' />
-              </svg>
-            }
-          />
-        </Box>
-      )}
-
-      {/* Divider before Teleport */}
-      {ldapProvider && teleportProvider && (
-        <Box sx={{ my: ds.space[5] }}>
-          <Divider label='OR' color={ds.gray[300]} sx={{ my: 0 }} />
-        </Box>
-      )}
-
-      {/* 4. Teleport Button */}
-      {teleportProvider && (
-        <Box sx={{ mb: ds.space[4] }}>
-          <AuthMethodButton
-            title='Login via Teleport'
-            subtitle='Use Teleport SSO authentication'
-            onClick={() => handleTeleportLink(teleportProvider)}
-            icon={
-              <svg width='18' height='18' viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg' style={{ color: ds.blue[400] }}>
-                <circle cx='12' cy='12' r='10' stroke='currentColor' strokeWidth='2' />
-                <path d='M12 6V12L16 14' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' />
-              </svg>
-            }
-          />
-        </Box>
-      )}
-
-      {/* Divider before Credentials */}
-      {(ldapProvider || teleportProvider || emailProvider) && credentialsProvider && (
-        <Box sx={{ my: ds.space[5] }}>
-          <Divider label='OR' color={ds.gray[300]} sx={{ my: 0 }} />
-        </Box>
-      )}
-
-      {/* 5. Credentials (Admin) Button */}
-      {credentialsProvider && (
-        <Box sx={{ mb: ds.space[4] }}>
-          <AuthMethodButton
-            title='Admin Login'
-            subtitle='Sign in with admin credentials'
-            onClick={() => setCurrentView('credentials')}
-            icon={
-              <svg width='18' height='18' viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg' style={{ color: ds.blue[400] }}>
-                <path
-                  d='M20 21V19C20 17.9391 19.5786 16.9217 18.8284 16.1716C18.0783 15.4214 17.0609 15 16 15H8C6.93913 15 5.92172 15.4214 5.17157 16.1716C4.42143 16.9217 4 17.9391 4 19V21'
-                  stroke='currentColor'
-                  strokeWidth='2'
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                />
-                <circle cx='12' cy='7' r='4' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' />
-              </svg>
-            }
-          />
+      {/* 2-5. Magic Link, LDAP, Teleport, Admin: one stack, spaced like the provider grid */}
+      {hasMethodList && (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[3], mt: ssoSlotDrawsDivider ? ds.space[3] : 0 }}>
+          {!!emailProvider && (
+            <AuthMethodButton
+              title='Login via Magic Link'
+              subtitle='Get a secure link sent to your email'
+              onClick={() => setCurrentView('magic-link')}
+              icon={
+                <svg width='18' height='18' viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg' style={{ color: ds.blue[400] }}>
+                  <path
+                    d='M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z'
+                    stroke='currentColor'
+                    strokeWidth='2'
+                    strokeLinecap='round'
+                    strokeLinejoin='round'
+                  />
+                  <path d='M22 6L12 13L2 6' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' />
+                </svg>
+              }
+            />
+          )}
+          {!!ldapProvider && (
+            <AuthMethodButton
+              title='Login via LDAP'
+              subtitle='Use your organization credentials'
+              onClick={() => setCurrentView('ldap')}
+              icon={
+                <svg width='18' height='18' viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg' style={{ color: ds.blue[400] }}>
+                  <rect x='3' y='11' width='18' height='11' rx='2' stroke='currentColor' strokeWidth='2' />
+                  <path
+                    d='M7 11V7C7 4.23858 9.23858 2 12 2C14.7614 2 17 4.23858 17 7V11'
+                    stroke='currentColor'
+                    strokeWidth='2'
+                    strokeLinecap='round'
+                  />
+                  <circle cx='12' cy='16' r='1' fill='currentColor' />
+                </svg>
+              }
+            />
+          )}
+          {!!teleportProvider && (
+            <AuthMethodButton
+              title='Login via Teleport'
+              subtitle='Use Teleport SSO authentication'
+              onClick={() => handleTeleportLink(teleportProvider)}
+              icon={
+                <svg width='18' height='18' viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg' style={{ color: ds.blue[400] }}>
+                  <circle cx='12' cy='12' r='10' stroke='currentColor' strokeWidth='2' />
+                  <path d='M12 6V12L16 14' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' />
+                </svg>
+              }
+            />
+          )}
+          {!!credentialsProvider && (
+            <AuthMethodButton
+              title='Admin Login'
+              subtitle='Sign in with admin credentials'
+              onClick={() => setCurrentView('credentials')}
+              icon={
+                <svg width='18' height='18' viewBox='0 0 24 24' fill='none' xmlns='http://www.w3.org/2000/svg' style={{ color: ds.blue[400] }}>
+                  <path
+                    d='M20 21V19C20 17.9391 19.5786 16.9217 18.8284 16.1716C18.0783 15.4214 17.0609 15 16 15H8C6.93913 15 5.92172 15.4214 5.17157 16.1716C4.42143 16.9217 4 17.9391 4 19V21'
+                    stroke='currentColor'
+                    strokeWidth='2'
+                    strokeLinecap='round'
+                    strokeLinejoin='round'
+                  />
+                  <circle cx='12' cy='7' r='4' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' />
+                </svg>
+              }
+            />
+          )}
         </Box>
       )}
     </Box>
