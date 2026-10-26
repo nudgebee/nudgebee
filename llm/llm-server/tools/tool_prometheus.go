@@ -2165,7 +2165,7 @@ func (s SearchMetricsTool) Call(nbRequestContext core.NbToolContext, input core.
 
 	results := knowledge.QueryRAG(
 		nbRequestContext.UserId, nbRequestContext.AccountId, query,
-		"prometheus", 5,
+		"prometheus", searchMetricsLimit,
 		nbRequestContext.ConversationId, nbRequestContext.MessageId, nbRequestContext.ParentAgentId, true,
 	)
 
@@ -2177,7 +2177,7 @@ func (s SearchMetricsTool) Call(nbRequestContext core.NbToolContext, input core.
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Found %d matching metrics:\n\n", len(results))
+	sb.WriteString(searchMetricsHeader(len(results)))
 	for i, result := range results {
 		var doc map[string]any
 		if err := json.Unmarshal([]byte(result.Document), &doc); err != nil {
@@ -2214,6 +2214,19 @@ func (s SearchMetricsTool) Call(nbRequestContext core.NbToolContext, input core.
 		Data:   sb.String(),
 		Status: core.NBToolResponseStatusSuccess,
 	}, nil
+}
+
+// searchMetricsLimit is how many semantic matches search_metrics returns.
+const searchMetricsLimit = 5
+
+// searchMetricsHeader opens the search_metrics result. Semantic search returns
+// only the closest matches and no total, so a full page says more may exist and
+// points to the keyword tool, which can list every matching name.
+func searchMetricsHeader(found int) string {
+	if found < searchMetricsLimit {
+		return fmt.Sprintf("Found %d matching metrics:\n\n", found)
+	}
+	return fmt.Sprintf("Note: showing the top %d matching metrics; more may exist. Refine the description, or use metrics_list with a keyword to list every matching metric name.\n\n", searchMetricsLimit)
 }
 
 func getESMetricIndexPattern(nbRequestContext core.NbToolContext, defaultIndex string) string {

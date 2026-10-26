@@ -24,6 +24,9 @@ const (
 	nudgebeeDocsResultLimit     = 5
 	nudgebeeDocsExcerptMaxRunes = 1600
 	nudgebeeDocsOutputMaxRunes  = 6000
+	// nudgebeeDocsNoteMaxRunes is held back from the output budget for the
+	// cut-off notes, so the result stays within nudgebeeDocsOutputMaxRunes.
+	nudgebeeDocsNoteMaxRunes    = 400
 	nudgebeeDocsNoResult        = "No matching Nudgebee product documentation was found for this query."
 	nudgebeeEventFreshness      = 45 * time.Minute
 	nudgebeeDailySyncFreshness  = 36 * time.Hour
@@ -1091,8 +1094,15 @@ func (NudgebeeDocsSearchTool) Call(nbCtx core.NbToolContext, input core.NBToolCa
 		nudgebeeDocsResultLimit, nbCtx.ConversationId, nbCtx.MessageId,
 		nbCtx.ParentAgentId, true, map[string]any{"source": nudgebeeDocsSource},
 	)
+	rawCount := len(results)
 	results = knowledge.JudgeKBResults(nbCtx.Ctx, nbCtx.AccountId, userID, nbCtx.ConversationId, nbCtx.MessageId, input.Command, results, traceID)
 	data, references, selected, truncated := formatNudgebeeDocsResults(results)
+	// Retrieval returned as many results as it was asked for, so more pages may
+	// match. Counted before the judge, so the note names the retrieval limit
+	// rather than how many results are shown.
+	if selected > 0 && rawCount >= nudgebeeDocsResultLimit {
+		data += fmt.Sprintf("\n\nNote: the search returned its limit of %d matches; more documentation may match. Refine the query to find other pages.", nudgebeeDocsResultLimit)
+	}
 	if nbCtx.Ctx != nil {
 		nbCtx.Ctx.GetLogger().Info("nudgebee: product docs search completed",
 			"source", nudgebeeDocsSource,
@@ -1116,6 +1126,8 @@ func formatNudgebeeDocsResults(results knowledge.RAGSearchResults) (string, []co
 	seenURLs := make(map[string]bool)
 	totalRunes := utf8.RuneCountInString("Nudgebee product documentation:\n")
 	truncated := false
+	excerptCut := false
+	budgetCut := false
 
 	for _, result := range results {
 		title := nudgebeeMetadataString(result.Metadata, "title")
@@ -1131,6 +1143,7 @@ func formatNudgebeeDocsResults(results knowledge.RAGSearchResults) (string, []co
 		if utf8.RuneCountInString(excerpt) > nudgebeeDocsExcerptMaxRunes {
 			excerpt = truncateNudgebeeDocsText(excerpt, nudgebeeDocsExcerptMaxRunes)
 			truncated = true
+			excerptCut = true
 		}
 		dedupeKey := strings.ToLower(sourceURL + "\x00" + title + "\x00" + section + "\x00" + excerpt)
 		if seenDocuments[dedupeKey] {
@@ -1151,8 +1164,9 @@ func formatNudgebeeDocsResults(results knowledge.RAGSearchResults) (string, []co
 		}
 		block := fmt.Sprintf("[%d] %s", len(blocks)+1, strings.Join(lines, "\n"))
 		blockRunes := utf8.RuneCountInString(block) + 2
-		if totalRunes+blockRunes > nudgebeeDocsOutputMaxRunes {
+		if totalRunes+blockRunes > nudgebeeDocsOutputMaxRunes-nudgebeeDocsNoteMaxRunes {
 			truncated = true
+			budgetCut = true
 			break
 		}
 		blocks = append(blocks, block)
@@ -1170,7 +1184,14 @@ func formatNudgebeeDocsResults(results knowledge.RAGSearchResults) (string, []co
 	if len(blocks) == 0 {
 		return nudgebeeDocsNoResult, nil, 0, truncated
 	}
-	return "Nudgebee product documentation:\n" + strings.Join(blocks, "\n\n"), references, len(blocks), truncated
+	data := "Nudgebee product documentation:\n" + strings.Join(blocks, "\n\n")
+	if budgetCut {
+		data += fmt.Sprintf("\n\nNote: output limit of %d characters reached; %d results shown and more matched. Refine the query to see the others.", nudgebeeDocsOutputMaxRunes, len(blocks))
+	}
+	if excerptCut {
+		data += fmt.Sprintf("\n\nNote: excerpts marked … were cut at %d characters; open the Source URL for the full page.", nudgebeeDocsExcerptMaxRunes)
+	}
+	return data, references, len(blocks), truncated
 }
 
 func normalizeNudgebeeDocsText(value string) string {

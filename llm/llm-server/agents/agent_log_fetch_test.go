@@ -1253,7 +1253,7 @@ func TestParseKubectlDiscoveryCandidates(t *testing.T) {
 			b.WriteString("nudgebee   pod/relay-server-" + string(rune('a'+i)) + "   1/1   Running   0   1d\n")
 		}
 		got := parseKubectlDiscoveryCandidates(b.String())
-		assert.Len(t, got, discoveryCandidateCap)
+		assert.Len(t, got, discoveryCandidateCap+1, "one extra row tells the hint that more matched")
 	})
 
 	t.Run("empty input yields no candidates", func(t *testing.T) {
@@ -1271,6 +1271,18 @@ func TestFormatDiscoveryHint(t *testing.T) {
 		assert.Contains(t, hint, "Similar resources found via discovery:")
 		assert.Contains(t, hint, "nudgebee/relay-server-68868457d8-62cwv (pod)")
 		assert.Contains(t, hint, "retry fetch_logs with the corrected namespace/resource name")
+		assert.NotContains(t, hint, "more resources match")
+	})
+
+	t.Run("more candidates than the cap shows the cap and says more exist", func(t *testing.T) {
+		var candidates []string
+		for i := 0; i <= discoveryCandidateCap; i++ {
+			candidates = append(candidates, fmt.Sprintf("nudgebee/pod-%d (pod)", i))
+		}
+		hint := formatDiscoveryHint(candidates)
+		assert.Contains(t, hint, fmt.Sprintf("nudgebee/pod-%d (pod)", discoveryCandidateCap-1))
+		assert.NotContains(t, hint, fmt.Sprintf("nudgebee/pod-%d (pod)", discoveryCandidateCap))
+		assert.Contains(t, hint, fmt.Sprintf("These are the first %d; more resources match", discoveryCandidateCap))
 	})
 }
 

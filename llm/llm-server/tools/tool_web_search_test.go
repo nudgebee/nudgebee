@@ -284,3 +284,23 @@ func TestCrawlExecuteTool2(t *testing.T) {
 		assert.NotNil(t, resp)
 	}
 }
+func TestCapWebSearchLinks(t *testing.T) {
+	links := func(n int) []map[string]string {
+		out := make([]map[string]string, n)
+		for i := range out {
+			out[i] = map[string]string{"url": "https://example.test/" + string(rune('a'+i))}
+		}
+		return out
+	}
+
+	t.Run("under the cap is unchanged", func(t *testing.T) {
+		assert.Equal(t, links(3), capWebSearchLinks(links(3), 5))
+	})
+
+	t.Run("over the cap keeps the top links and says how many matched", func(t *testing.T) {
+		got := capWebSearchLinks(links(8), 5)
+		assert.Len(t, got, 6)
+		assert.Equal(t, links(5), got[:5])
+		assert.Equal(t, "Showing the top 5 of 8 results. Refine the query to find others.", got[5]["note"])
+	})
+}

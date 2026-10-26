@@ -1179,3 +1179,11 @@ func TestBackendAcceptsDottedNames(t *testing.T) {
 func TestMetricsBackendAcceptsDottedNamesWithoutAccount(t *testing.T) {
 	assert.False(t, metricsBackendAcceptsDottedNames(""))
 }
+
+func TestSearchMetricsHeader(t *testing.T) {
+	assert.Equal(t, "Found 3 matching metrics:\n\n", searchMetricsHeader(3))
+
+	full := searchMetricsHeader(searchMetricsLimit)
+	assert.Contains(t, full, fmt.Sprintf("showing the top %d matching metrics; more may exist", searchMetricsLimit))
+	assert.Contains(t, full, "metrics_list", "points to the keyword tool for the full list")
+}

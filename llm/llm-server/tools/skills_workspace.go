@@ -88,7 +88,11 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 			if len(menu) == 0 {
 				return knowledgeFailure(fmt.Errorf("no indexed documents found in this knowledge base"))
 			}
-			return core.NBToolResponse{Status: core.NBToolResponseStatusSuccess, Type: core.NBToolResponseTypeText, Data: "Select an exact indexed document with load_skills:\n" + withSearchGuidance(menu, "\n")}, nil
+			data := "Select an exact indexed document with load_skills:\n" + withSearchGuidance(menu, "\n")
+			if note := searchSkillsOverflowNote(ragSkillUsable(scoped), false); note != "" {
+				data += "\n" + note
+			}
+			return core.NBToolResponse{Status: core.NBToolResponseStatusSuccess, Type: core.NBToolResponseTypeText, Data: data}, nil
 		}
 		if c.FileSHA256 != "" && selected.Version != c.Version {
 			return knowledgeFailure(fmt.Errorf("manual knowledge changed; select its name again"))

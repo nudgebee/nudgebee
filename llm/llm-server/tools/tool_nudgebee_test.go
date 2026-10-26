@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"nudgebee/llm/knowledge"
 
@@ -863,6 +864,7 @@ func TestNudgebeeDocsSearchFiltersAndFormatsProductDocs(t *testing.T) {
 	assert.NotContains(t, resp.Data, "<p>")
 	assert.Contains(t, resp.Data, "Accounts can contain integrations.")
 	assert.Equal(t, 1, strings.Count(resp.Data, "Evidence: An account groups resources."))
+	assert.NotContains(t, resp.Data, "Note:", "four results is under the top-K limit, so nothing was cut")
 	require.Len(t, resp.References, 1)
 	assert.Equal(t, "https://docs.nudgebee.com/accounts", resp.References[0].Url)
 	assert.Equal(t, "Accounts & access", resp.References[0].Text)
@@ -929,4 +931,50 @@ func TestTruncateNudgebeeDocsTextPreservesRuneBound(t *testing.T) {
 	assert.Equal(t, "…", truncateNudgebeeDocsText("évidence", 1))
 	assert.Equal(t, "év…", truncateNudgebeeDocsText("évidence", 3))
 	assert.Equal(t, "short", truncateNudgebeeDocsText("short", 5))
+}
+
+func TestNudgebeeDocsSearchSaysWhenTopKIsFull(t *testing.T) {
+	previous := queryNudgebeeDocs
+	t.Cleanup(func() { queryNudgebeeDocs = previous })
+	queryNudgebeeDocs = func(_ context.Context, _, _, _, _, _, _ string, count int, _, _, _ string, _ bool, _ ...map[string]any) knowledge.RAGSearchResults {
+		var out knowledge.RAGSearchResults
+		for i := range count {
+			out = append(out, knowledge.RAGSearchResult{Document: fmt.Sprintf("result %d", i)})
+		}
+		return out
+	}
+
+	resp, err := NudgebeeDocsSearchTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Command: "accounts"})
+	require.NoError(t, err)
+	assert.Contains(t, resp.Data, fmt.Sprintf("the search returned its limit of %d matches; more documentation may match", nudgebeeDocsResultLimit))
+}
+
+func TestFormatNudgebeeDocsResultsNotesCutOffs(t *testing.T) {
+	t.Run("output budget cut says how many were shown", func(t *testing.T) {
+		var results knowledge.RAGSearchResults
+		for i := range 10 {
+			results = append(results, knowledge.RAGSearchResult{Document: fmt.Sprintf("%d %s", i, strings.Repeat("x", nudgebeeDocsExcerptMaxRunes-10))})
+		}
+		data, _, selected, truncated := formatNudgebeeDocsResults(results)
+		assert.True(t, truncated)
+		assert.Less(t, selected, len(results))
+		assert.Contains(t, data, fmt.Sprintf("output limit of %d characters reached; %d results shown and more matched", nudgebeeDocsOutputMaxRunes, selected))
+		assert.NotContains(t, data, "excerpts marked")
+		assert.LessOrEqual(t, utf8.RuneCountInString(data), nudgebeeDocsOutputMaxRunes)
+	})
+
+	t.Run("shortened excerpt points to the source", func(t *testing.T) {
+		data, _, _, truncated := formatNudgebeeDocsResults(knowledge.RAGSearchResults{
+			{Document: strings.Repeat("word ", nudgebeeDocsExcerptMaxRunes)},
+		})
+		assert.True(t, truncated)
+		assert.Contains(t, data, fmt.Sprintf("cut at %d characters; open the Source URL", nudgebeeDocsExcerptMaxRunes))
+		assert.NotContains(t, data, "output limit")
+	})
+
+	t.Run("nothing cut adds no note", func(t *testing.T) {
+		data, _, _, truncated := formatNudgebeeDocsResults(knowledge.RAGSearchResults{{Document: "short"}})
+		assert.False(t, truncated)
+		assert.NotContains(t, data, "Note:")
+	})
 }

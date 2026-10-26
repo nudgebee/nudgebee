@@ -368,8 +368,8 @@ func discoverKubectlCandidates(ctx *security.RequestContext, accountId string, r
 		return ""
 	}
 	cmd := fmt.Sprintf(
-		"kubectl get pods,deployments,statefulsets,daemonsets --all-namespaces --no-headers | grep -F -i -- '%s' | head -5",
-		escapeShellSingleQuoted(term),
+		"kubectl get pods,deployments,statefulsets,daemonsets --all-namespaces --no-headers | grep -F -i -- '%s' | head -%d",
+		escapeShellSingleQuoted(term), discoveryCandidateCap+1,
 	)
 	out, _, err := callTool(ctx, accountId, request, tools.ToolExecuteKubectlCommand, cmd)
 	if err != nil {
@@ -439,11 +439,13 @@ const discoveryCandidateCap = 5
 
 // parseKubectlDiscoveryCandidates parses `kubectl get <types> -A --no-headers`
 // lines ("<namespace> <kind>/<name> ...") into "<namespace>/<name> (<kind>)".
+// It keeps one more than discoveryCandidateCap so formatDiscoveryHint can tell
+// that more resources matched than it shows.
 func parseKubectlDiscoveryCandidates(stdout string) []string {
 	if stdout == "" {
 		return nil
 	}
-	candidates := make([]string, 0, discoveryCandidateCap)
+	candidates := make([]string, 0, discoveryCandidateCap+1)
 	for _, line := range strings.Split(stdout, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
@@ -455,7 +457,7 @@ func parseKubectlDiscoveryCandidates(stdout string) []string {
 			continue
 		}
 		candidates = append(candidates, fmt.Sprintf("%s/%s (%s)", namespace, typeName[1], typeName[0]))
-		if len(candidates) >= discoveryCandidateCap {
+		if len(candidates) > discoveryCandidateCap {
 			break
 		}
 	}
@@ -466,9 +468,14 @@ func formatDiscoveryHint(candidates []string) string {
 	if len(candidates) == 0 {
 		return ""
 	}
+	more := ""
+	if len(candidates) > discoveryCandidateCap {
+		candidates = candidates[:discoveryCandidateCap]
+		more = fmt.Sprintf(" These are the first %d; more resources match, so if none fits, retry with the namespace or a more specific name.", discoveryCandidateCap)
+	}
 	return fmt.Sprintf(
-		"Similar resources found via discovery: %s. If one of these matches your intent, retry fetch_logs with the corrected namespace/resource name.",
-		strings.Join(candidates, ", "),
+		"Similar resources found via discovery: %s. If one of these matches your intent, retry fetch_logs with the corrected namespace/resource name.%s",
+		strings.Join(candidates, ", "), more,
 	)
 }
 

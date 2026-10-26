@@ -455,3 +455,20 @@ func TestSearchResponseGuidanceIgnoresPurposeTextInsideAHit(t *testing.T) {
 	response := withSearchGuidance([]string{hit}, "\n")
 	assert.NotContains(t, response, `<guidance purpose="procedure">`)
 }
+
+func TestRagSkillUsable(t *testing.T) {
+	docs := knowledge.RAGSearchResults{{Document: "  "}, {Document: "a"}, {Document: "b"}}
+	assert.Equal(t, 2, ragSkillUsable(docs), "empty documents are not counted")
+}
+
+func TestSearchSkillsOverflowNote(t *testing.T) {
+	assert.Empty(t, searchSkillsOverflowNote(ragSkillTopK-1, false))
+	assert.Equal(t,
+		fmt.Sprintf("Note: 2 more knowledge-base matches were not shown (top %d kept). Refine the query to find the others.", ragSkillTopK),
+		searchSkillsOverflowNote(ragSkillTopK+2, false))
+	assert.Contains(t, searchSkillsOverflowNote(ragSkillTopK, false),
+		fmt.Sprintf("showing the top %d knowledge-base matches; more may exist", ragSkillTopK), "a full page means more may exist")
+	manual := searchSkillsOverflowNote(0, true)
+	assert.Contains(t, manual, fmt.Sprintf("more manual knowledge bases matched than the %d listed", manualKBSearchLimit))
+	assert.NotContains(t, manual, "knowledge-base matches")
+}

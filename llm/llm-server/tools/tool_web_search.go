@@ -308,9 +308,7 @@ func (m SearchExecuteTool) searchBrave(nbRequestContext core.NbToolContext, inpu
 		}
 	})
 
-	if len(links) > 5 {
-		links = links[:5]
-	}
+	links = capWebSearchLinks(links, braveMaxLinks)
 
 	// we are not able to get links then so return full body and let LLM return the links
 	if len(links) == 0 {
@@ -321,8 +319,23 @@ func (m SearchExecuteTool) searchBrave(nbRequestContext core.NbToolContext, inpu
 		})
 	}
 
-	//limit the links to top 5
 	return links, nil
+}
+
+// braveMaxLinks is how many Brave results are returned.
+const braveMaxLinks = 5
+
+// capWebSearchLinks keeps the first limit links and, when any were cut, appends
+// an entry saying how many matched, so the model knows the list is partial.
+func capWebSearchLinks(links []map[string]string, limit int) []map[string]string {
+	if len(links) <= limit {
+		return links
+	}
+	total := len(links)
+	links = links[:limit:limit]
+	return append(links, map[string]string{
+		"note": fmt.Sprintf("Showing the top %d of %d results. Refine the query to find others.", limit, total),
+	})
 }
 
 const SerperApiUrl = "https://google.serper.dev/search"
