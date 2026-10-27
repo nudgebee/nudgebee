@@ -12,6 +12,7 @@ import Datetime from '@shared/format/Datetime';
 import TagsCell from '@components/cloudaccount/TagsCell';
 import { buildStateApiParams, getStateDropdownOptions } from '@components/cloudaccount/stateFilter';
 import { usePagination } from '@hooks/usePagination';
+import { useCurrencySymbol } from '@hooks/useCurrencySymbol';
 import { ListingLayout } from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
@@ -77,6 +78,8 @@ const InstancesView = (props: {
   const [availableRegions, setAvailableRegions] = useState<{ label: string; value: string }[]>([]);
   const stateOptions = getStateDropdownOptions(props?.serviceName);
 
+  const currencySymbol = useCurrencySymbol(props?.accountId);
+
   const { page, rowsPerPage, changePage, setPage } = usePagination(10);
   const s3OptimizeInstancesTable = 's3OptimizeInstancesTable';
   const s3TypeMap: Record<string, string> = { AmazonS3: 'storage', 'Cloud Storage': 'storage.googleapis.com/Bucket' };
@@ -136,7 +139,7 @@ const InstancesView = (props: {
           data.push({
             component: <Datetime value={resourceCreatedAt(item)} />,
           });
-          data.push({ component: <Currency value={item?.spends_aggregate?.aggregate?.sum?.amount} precison={1} /> });
+          data.push({ component: <Currency value={item?.spends_aggregate?.aggregate?.sum?.amount} precison={1} prefix={currencySymbol} /> });
           data.push({
             component: writeAccess ? (
               <Box display={'flex'} justifyContent={'flex-end'} gap={ds.space[1]}>
@@ -196,7 +199,18 @@ const InstancesView = (props: {
     return () => {
       stale = true;
     };
-  }, [props?.accountId, props?.serviceName, page, rowsPerPage, selectedTagKey, selectedTagValue, selectedState, selectedRegion, appliedInstanceName]);
+  }, [
+    props?.accountId,
+    props?.serviceName,
+    page,
+    rowsPerPage,
+    selectedTagKey,
+    selectedTagValue,
+    selectedState,
+    selectedRegion,
+    appliedInstanceName,
+    currencySymbol,
+  ]);
 
   return (
     <ListingLayout id='right-sizing'>
