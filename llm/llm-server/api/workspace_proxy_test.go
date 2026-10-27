@@ -858,6 +858,8 @@ func TestWorkspaceExecuteReply(t *testing.T) {
 	status, body := workspaceExecuteReply(notFound, &tools.RelayCommandExitError{ExitCode: 1})
 	assert.Equal(t, http.StatusOK, status, "non-zero exit must stay 200 so the shim prints the output")
 	assert.Equal(t, notFound, body["result"])
+	assert.Equal(t, "failed", body["status"])
+	assert.Equal(t, 1, body["exit_code"])
 	assert.Equal(t, "command exited with status 1", body["error"])
 
 	status, body = workspaceExecuteReply("pod/app-1 Running\n", nil)
@@ -874,6 +876,8 @@ func TestWorkspaceExecuteReply(t *testing.T) {
 	status, body = workspaceExecuteReply(refusal, &tools.RelayCommandRefusedError{StatusCode: 500, Message: refusal})
 	assert.Equal(t, http.StatusOK, status, "a refusal must stay 200 so the shim prints the agent's reason")
 	assert.Equal(t, refusal, body["result"])
+	assert.Equal(t, "failed", body["status"])
+	assert.Equal(t, 1, body["exit_code"])
 	assert.Contains(t, body["error"], refusal)
 
 	// Output over the size limit fails the command with the advice on how to
@@ -888,6 +892,8 @@ func TestWorkspaceExecuteReply(t *testing.T) {
 	// actionable reason instead of the shim's "Server returned 500" wrapper.
 	status, body = workspaceExecuteReply(nil, errors.New("agent not connected"))
 	assert.Equal(t, http.StatusOK, status, "agent not connected must stay 200 so the shim prints the reason")
+	assert.Equal(t, "failed", body["status"])
+	assert.Equal(t, 1, body["exit_code"])
 	assert.Equal(t, "agent not connected", body["error"])
 	assert.Contains(t, body["result"], "agent not connected")
 	assert.Contains(t, body["result"], "Do not switch to another cluster, account, or integration")

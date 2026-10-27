@@ -925,18 +925,37 @@ const workspaceAgentNotConnectedReply = "agent not connected: the Nudgebee agent
 func workspaceExecuteReply(result any, err error) (int, gin.H) {
 	var exitErr *tools.RelayCommandExitError
 	if errors.As(err, &exitErr) {
-		return http.StatusOK, gin.H{"result": result, "error": exitErr.Error()}
+		code := exitErr.ExitCode
+		if code == 0 {
+			code = 1
+		}
+		return http.StatusOK, gin.H{
+			"status":    "failed",
+			"exit_code": code,
+			"error":     exitErr.Error(),
+			"result":    result,
+		}
 	}
 	var refusedErr *tools.RelayCommandRefusedError
 	if errors.As(err, &refusedErr) {
-		return http.StatusOK, gin.H{"result": result, "error": refusedErr.Error()}
+		return http.StatusOK, gin.H{
+			"status":    "failed",
+			"exit_code": 1,
+			"error":     refusedErr.Error(),
+			"result":    result,
+		}
 	}
 	var tooLargeErr *tools.RelayOutputTooLargeError
 	if errors.As(err, &tooLargeErr) {
 		return http.StatusOK, gin.H{"error": tooLargeErr.Error()}
 	}
 	if err != nil && strings.Contains(err.Error(), "agent not connected") {
-		return http.StatusOK, gin.H{"result": workspaceAgentNotConnectedReply, "error": err.Error()}
+		return http.StatusOK, gin.H{
+			"status":    "failed",
+			"exit_code": 1,
+			"result":    workspaceAgentNotConnectedReply,
+			"error":     err.Error(),
+		}
 	}
 	if err != nil {
 		return http.StatusInternalServerError, gin.H{"error": err.Error(), "result": result}
