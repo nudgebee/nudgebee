@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,6 +32,18 @@ func TestParseStreamingChatResponse_FinishReason(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
+	assert.Equal(t, FinishReason("stop"), resp.Choices[0].FinishReason)
+
+	// The gateway re-frames vLLM's trailing usage chunk with an empty choice;
+	// it must not erase the finish reason reported just before it.
+	mockBody = `data: {"choices":[{"index":0,"finish_reason":"stop","delta":{"content":"}"}}]}
+
+data: {"choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}
+
+data: [DONE]`
+	r = &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(mockBody))}
+	resp, err = parseStreamingChatResponse(ctx, r, req)
+	require.NoError(t, err)
 	assert.Equal(t, FinishReason("stop"), resp.Choices[0].FinishReason)
 }
 
@@ -121,4 +134,24 @@ func TestChatMessage_MarshalUnmarshal_WithReasoning(t *testing.T) {
 	err = json.Unmarshal(text, &msg2)
 	require.NoError(t, err)
 	require.Equal(t, msg, msg2)
+}
+
+func TestParseStreamingChatResponse_CancelledStreamIsAnError(t *testing.T) {
+	t.Parallel()
+	// A body that never ends, as when the provider is still generating.
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	go func() {
+		_, _ = pw.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"cla\"}}]}\n\n"))
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	// net/http fails the body read once the request context ends.
+	go func() { <-ctx.Done(); _ = pw.CloseWithError(ctx.Err()) }()
+	r := &http.Response{StatusCode: http.StatusOK, Body: pr}
+	req := &ChatRequest{StreamingFunc: func(_ context.Context, _ []byte) error { return nil }}
+
+	resp, err := parseStreamingChatResponse(ctx, r, req)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "a cut-off stream must not look like a complete (empty) reply")
+	assert.Nil(t, resp)
 }

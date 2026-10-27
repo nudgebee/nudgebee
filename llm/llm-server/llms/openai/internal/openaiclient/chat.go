@@ -695,7 +695,9 @@ func combineStreamingChatResponse(
 		}
 		reasoningChunk := []byte(reasoningDelta)
 		response.Choices[0].Message.Content += choice.Delta.Content
-		response.Choices[0].FinishReason = choice.FinishReason
+		if choice.FinishReason != "" {
+			response.Choices[0].FinishReason = choice.FinishReason
+		}
 		response.Choices[0].Message.ReasoningContent += reasoningDelta
 
 		if choice.Delta.FunctionCall != nil {
@@ -719,6 +721,11 @@ func combineStreamingChatResponse(
 				return nil, fmt.Errorf("streaming reasoning func returned an error: %w", err)
 			}
 		}
+	}
+	// NUDGEBEE: the reader stops silently when ctx ends, so a cut-off stream
+	// would otherwise come back as a complete reply holding only its prefix.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("error reading streaming response: %w", err)
 	}
 	return &response, nil
 }
