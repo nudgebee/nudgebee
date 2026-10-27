@@ -259,6 +259,8 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"nudgebee_integration_get_status":         CapabilityScopeNarrow,
 	"nudgebee_integrations_count":             CapabilityScopeNarrow,
 	"nudgebee_integrations_list":              CapabilityScopeNarrow,
+	"nudgebee_notification_deliveries_list":   CapabilityScopeNarrow,
+	"nudgebee_notification_rules_list":        CapabilityScopeNarrow,
 	"propose_recommendation_apply":            CapabilityScopeNarrow,
 	"recommendation_record_ticket_resolution": CapabilityScopeNarrow,
 	"recommendation_set_dismissal":            CapabilityScopeNarrow,

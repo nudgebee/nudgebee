@@ -123,6 +123,12 @@ func TestNudgebeeToolsRequireRequestingUser(t *testing.T) {
 		func() (core.NBToolResponse, error) {
 			return NudgebeeAgentHealthGetTool{}.Call(nudgebeeContextWithoutUser(), core.NBToolCallRequest{})
 		},
+		func() (core.NBToolResponse, error) {
+			return NudgebeeNotificationDeliveriesListTool{}.Call(nudgebeeContextWithoutUser(), core.NBToolCallRequest{Arguments: map[string]any{}})
+		},
+		func() (core.NBToolResponse, error) {
+			return NudgebeeNotificationRulesListTool{}.Call(nudgebeeContextWithoutUser(), core.NBToolCallRequest{Arguments: map[string]any{}})
+		},
 	}
 	for _, call := range calls {
 		resp, err := call()
@@ -371,7 +377,10 @@ func TestNudgebeeIntegrationGetStatusTool(t *testing.T) {
 	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
 		assert.Equal(t, "integrations_list", action)
 		where := input["where"].(map[string]any)
-		assert.Equal(t, "%Datadog%", where["name"].(map[string]any)["_ilike"])
+		assert.Equal(t, []any{
+			map[string]any{"name": map[string]any{"_ilike": "%Datadog%"}},
+			map[string]any{"type": map[string]any{"_ilike": "%Datadog%"}},
+		}, where["_or"])
 		assert.Equal(t, []any{"id", "name", "type", "status", "updated_at"}, input["columns"])
 		return http.StatusOK, `{"rows":[{"name":"Datadog","status":"active"}]}`
 	})
@@ -381,6 +390,160 @@ func TestNudgebeeIntegrationGetStatusTool(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
 	assert.Contains(t, resp.Data, `"status":"active"`)
+}
+
+// A Slack app is named after its workspace id, so a type word must find it by type.
+func TestNudgebeeIntegrationGetStatusMatchesTypeWord(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		clauses := input["where"].(map[string]any)["_or"].([]any)
+		assert.Equal(t, map[string]any{"type": map[string]any{"_ilike": "%google_chat%"}}, clauses[1])
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeIntegrationGetStatusTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{"name": "google chat"}})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+}
+
+func TestNudgebeeNotificationDeliveriesListReadsAnAlertsDeliveries(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		switch action {
+		case "notifications_list_deliveries":
+			where := input["where"].(map[string]any)
+			assert.Equal(t, map[string]any{"_eq": true}, where["is_final"])
+			assert.Equal(t, map[string]any{"_eq": "event-1"}, where["event_id"])
+			assert.Equal(t, map[string]any{"_eq": "fp-1"}, where["fingerprint"])
+			assert.NotContains(t, where, "created_at")
+			assert.Contains(t, input["columns"], "routed_by")
+			assert.Equal(t, float64(21), input["limit"])
+			return http.StatusOK, `{"rows":[{"status":"sent","platform":"slack","destination_name":"#alerts","routed_by":"[{\"id\":\"r1\",\"name\":\"Allow dev\"}]"}]}`
+		case "notifications_aggregate_deliveries":
+			assert.Equal(t, []any{"first_at"}, input["columns"], "an alert lookup reads no summary")
+			return http.StatusOK, `{"rows":[{"first_at":"2026-10-20T00:00:00Z"}]}`
+		}
+		t.Fatalf("unexpected action %s", action)
+		return 0, ""
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{
+		"event_id": "event-1", "fingerprint": "fp-1",
+	}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	row := out["deliveries"].([]any)[0].(map[string]any)
+	assert.Equal(t, []any{map[string]any{"id": "r1", "name": "Allow dev"}}, row["routed_by"])
+	assert.Equal(t, "2026-10-20T00:00:00Z", out["history_starts_at"])
+	assert.NotContains(t, out, "note")
+}
+
+func TestNudgebeeNotificationDeliveriesListExplainsAnAlertWithoutDeliveries(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{"event_id": "event-1"}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	assert.Contains(t, out["note"], "only HIGH-priority alerts that triage did not silence")
+	assert.NotContains(t, out, "history_starts_at")
+}
+
+func TestNudgebeeNotificationDeliveriesListWithoutAnAlertReadsATimeWindow(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		where, _ := input["where"].(map[string]any)
+		switch {
+		case action == "notifications_list_deliveries":
+			since, err := time.Parse(time.RFC3339, where["created_at"].(map[string]any)["_gte"].(string))
+			require.NoError(t, err)
+			assert.WithinDuration(t, time.Now().Add(-6*time.Hour), since, time.Minute)
+			assert.Equal(t, map[string]any{"_eq": "slack"}, where["platform"])
+			return http.StatusOK, `{"rows":[{"status":"sent","destination_name":"#alerts"}]}`
+		case input["group_by"] != nil:
+			assert.Equal(t, []any{"status", "platform", "destination"}, input["group_by"])
+			assert.Equal(t, map[string]any{"_eq": "slack"}, where["platform"])
+			assert.Contains(t, where, "created_at")
+			return http.StatusOK, `{"rows":[{"status":"failed","destination":"C1","count":40,"last_reason":"channel_not_found"}]}`
+		}
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{
+		"platform": "slack", "hours": float64(6),
+	}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	assert.Equal(t, "channel_not_found", out["summary"].([]any)[0].(map[string]any)["last_reason"])
+	assert.NotContains(t, out, "note")
+}
+
+func TestNudgebeeNotificationDeliveriesListReportsAFailedRead(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		return http.StatusForbidden, `{"error":"permission denied"}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{"event_id": "event-1"}})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
+}
+
+func TestNudgebeeNotificationRulesListTool(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		assert.Equal(t, "notifications_list_rules", action)
+		assert.Contains(t, input["columns"], "notification_rule_mappings")
+		assert.Equal(t, "%dev%", input["where"].(map[string]any)["name"].(map[string]any)["_ilike"])
+		return http.StatusOK, `{"rows":[{"name":"Allow dev","sources":["troubleshoot"]}]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationRulesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{"name": "dev"}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	assert.Contains(t, resp.Data, `"rules":[{"name":"Allow dev"`)
+	assert.Contains(t, resp.Data, `"truncated":false`)
+}
+
+// For a reader without a tenant-wide role api-server returns only the rules of
+// their own accounts, which would read as the tenant's whole list.
+func TestNudgebeeNotificationRulesListRefusesAccountScopedReaders(t *testing.T) {
+	called := false
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		called = true
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	readerContext := func(fields string) core.NbToolContext {
+		secCtx := &security.SecurityContext{}
+		require.NoError(t, json.Unmarshal([]byte(`{"TenantId":"tenant-123","UserId":"user-1","AccountIds":["acc-1"],`+fields+`}`), secCtx))
+		return core.NbToolContext{
+			AccountId: "acc-1",
+			Ctx:       security.NewRequestContext(context.Background(), secCtx, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil),
+		}
+	}
+
+	resp, err := NudgebeeNotificationRulesListTool{}.Call(readerContext(`"Roles":["account_admin"]`), core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
+	assert.Contains(t, resp.Data, "not permitted")
+	assert.False(t, called)
+
+	for _, fields := range []string{`"Roles":["tenant_admin_readonly"]`, `"Roles":[],"CustomPermissions":{"notifications:Read":true}`} {
+		resp, err = NudgebeeNotificationRulesListTool{}.Call(readerContext(fields), core.NBToolCallRequest{Arguments: map[string]any{}})
+		require.NoError(t, err)
+		assert.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, fields)
+	}
+	assert.True(t, called)
 }
 
 func TestNudgebeeLookupToolsRequireIdentifier(t *testing.T) {
@@ -419,6 +582,8 @@ func TestNudgebeeToolsAreReadOnly(t *testing.T) {
 		NudgebeeIntegrationDiagnoseTool{},
 		NudgebeeAgentHealthGetTool{},
 		NudgebeeDocsSearchTool{},
+		NudgebeeNotificationDeliveriesListTool{},
+		NudgebeeNotificationRulesListTool{},
 	}
 	for _, tool := range tools {
 		requestType, err := tool.InferToolRequestType(nil, "", "")

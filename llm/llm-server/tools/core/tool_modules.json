@@ -148,6 +148,12 @@
     "nudgebee_integrations_list": [
       "integrations"
     ],
+    "nudgebee_notification_deliveries_list": [
+      "events"
+    ],
+    "nudgebee_notification_rules_list": [
+      "notifications"
+    ],
     "prometheus_execute": [
       "metrics"
     ],

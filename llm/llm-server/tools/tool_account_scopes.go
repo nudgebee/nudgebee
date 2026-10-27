@@ -29,7 +29,8 @@ func init() {
 		"kg_get_node", "kg_traverse", "load_skills", "mermaid_validation",
 		"nudgebee_account_get", "nudgebee_accounts_count", "nudgebee_accounts_list",
 		"nudgebee_docs_search", "nudgebee_integration_diagnose", "nudgebee_integration_get_status",
-		"nudgebee_integrations_count", "nudgebee_integrations_list", "search_docs", "search_execute",
+		"nudgebee_integrations_count", "nudgebee_integrations_list", "nudgebee_notification_deliveries_list",
+		"nudgebee_notification_rules_list", "search_docs", "search_execute",
 		"search_skills", "think", "ticket_master_v2",
 		"update_notebook", "update_notebook_v2",
 	)
