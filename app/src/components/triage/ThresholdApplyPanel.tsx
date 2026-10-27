@@ -633,7 +633,14 @@ const ThresholdApplyPanel: React.FC<ThresholdApplyPanelProps> = ({ data, onAppli
                     </>
                   )}
                   <Input value={gitBranch} onChange={setGitBranch} label='Base branch' placeholder='main' />
-                  <Input value={gitFilePath} onChange={setGitFilePath} label='Rule file path' placeholder='prometheus/rules/app.yaml' />
+                  <Input
+                    value={gitFilePath}
+                    onChange={setGitFilePath}
+                    label='Rule file path'
+                    placeholder='prometheus/rules/app.yaml'
+                    required
+                    error={!gitFilePath.trim() ? 'Rule file path is required.' : undefined}
+                  />
                 </>
               )}
             </Box>
