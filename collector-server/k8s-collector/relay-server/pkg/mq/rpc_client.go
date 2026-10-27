@@ -3,6 +3,7 @@ package mq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -72,6 +73,9 @@ type RPCClient interface {
 // is what sets the relay's peak memory.
 const replyPrefetchCount = 20
 
+// ErrUnroutable indicates an AMQP message was returned because no queue was bound to the routing key.
+var ErrUnroutable = errors.New("message unroutable")
+
 // alreadyAbandoned is the channel AbandonCh hands back for a correlation ID it
 // no longer holds. It is closed once at init and shared: every such caller is
 // abandoned by definition, so they can all read the same closed channel.
@@ -91,6 +95,7 @@ var alreadyAbandoned = func() chan struct{} {
 type pendingCall struct {
 	resp    chan []byte
 	abandon chan struct{}
+	err     chan error
 }
 
 // ClientImpl manages the AMQP connection, channels, and request/response dispatch.
@@ -150,6 +155,7 @@ func (c *ClientImpl) reconnect() error {
 		return fmt.Errorf("open pub channel: %w", err)
 	}
 	pubClose := pubCh.NotifyClose(make(chan *amqp.Error, 1))
+	retCh := pubCh.NotifyReturn(make(chan amqp.Return, 100))
 
 	// 3) open consumer channel for replies
 	consCh, err := c.connMgr.GetChannel(context.Background())
@@ -207,8 +213,9 @@ func (c *ClientImpl) reconnect() error {
 		}
 	}()
 
-	// start dispatching replies
+	// start dispatching replies and returns
 	go c.dispatchLoop(msgs)
+	go c.dispatchReturns(retCh)
 
 	// on first connect, start watching
 	c.initOnce.Do(func() {
@@ -256,6 +263,37 @@ func (c *ClientImpl) dispatchLoop(msgs <-chan amqp.Delivery) {
 		}
 	}
 	c.logger.Warn("RPCClient: reply consumer closed")
+}
+
+// dispatchReturns delivers returned unroutable messages to pending callers.
+func (c *ClientImpl) dispatchReturns(returns <-chan amqp.Return) {
+	for r := range returns {
+		if c.logger != nil {
+			c.logger.Warn("RPCClient: unroutable message returned",
+				"corrID", r.CorrelationId,
+				"routingKey", r.RoutingKey,
+				"replyCode", r.ReplyCode,
+				"replyText", r.ReplyText,
+			)
+		}
+		if !c.deliverErr(r.CorrelationId, fmt.Errorf("%w (code %d: %s): no queue bound for routing key %q", ErrUnroutable, r.ReplyCode, r.ReplyText, r.RoutingKey)) {
+			if c.logger != nil {
+				c.logger.Warn("RPCClient: no pending channel for corrID", "corrID", r.CorrelationId)
+			}
+		}
+	}
+}
+
+// deliverErr notifies a waiting pendingCall of an unroutable return error.
+func (c *ClientImpl) deliverErr(corrID string, err error) bool {
+	callAny, ok := c.pending.LoadAndDelete(corrID)
+	if !ok {
+		return false
+	}
+	call := callAny.(*pendingCall)
+	call.err <- err
+	close(call.err)
+	return true
 }
 
 // deliver hands body to the caller waiting on corrID, reporting whether there
@@ -317,6 +355,7 @@ func (c *ClientImpl) Call(
 	call := &pendingCall{
 		resp:    make(chan []byte, 1),
 		abandon: make(chan struct{}),
+		err:     make(chan error, 1),
 	}
 	c.pending.Store(corrID, call)
 
@@ -335,12 +374,12 @@ func (c *ClientImpl) Call(
 		headers[HeaderRelayDeadline] = deadline.UnixNano()
 	}
 
-	// publish the RPC request
+	// publish the RPC request with mandatory=true so unroutable messages are returned
 	err := c.pubCh.PublishWithContext(
 		ctx,
 		exchange,
 		routingKey,
-		false, false,
+		true, false,
 		amqp.Publishing{
 			ContentType:   "application/json",
 			Body:          payload,
@@ -354,10 +393,12 @@ func (c *ClientImpl) Call(
 		return nil, fmt.Errorf("publish rpc request: %w", err)
 	}
 
-	// wait for either the reply or context cancellation
+	// wait for either the reply, return error, or context cancellation
 	select {
 	case resp := <-call.resp:
 		return resp, nil
+	case err := <-call.err:
+		return nil, err
 	case <-ctx.Done():
 		// LoadAndDelete so this races cleanly with a reply arriving at the
 		// same instant: whichever path retires the entry wins, and abandon is

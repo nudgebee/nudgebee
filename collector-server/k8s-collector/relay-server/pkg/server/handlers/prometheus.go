@@ -255,6 +255,11 @@ func processRequest(c *gin.Context, accountID string, logger *slog.Logger, store
 	logger.Info("publishing RPC", "corr", requestID, "rk", rk)
 	resp, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, rk, payload, requestID)
 	if err != nil {
+		if errors.Is(err, mq.ErrUnroutable) {
+			logger.Info("agent not connected", "account", accountID, "corr", requestID, "err", err)
+			c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
+			return
+		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			logger.Error("RPC timeout", "corr", requestID, "action_name", actionName, "action_params", actionParams.String(), "err", err)
 			c.JSON(504, utils.BuildError(504, "timeout waiting for agent"))

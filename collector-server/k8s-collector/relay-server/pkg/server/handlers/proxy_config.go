@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -112,6 +113,11 @@ func NewProxyConfigPushHandler(
 
 		resp, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if errors.Is(err, mq.ErrUnroutable) {
+				logger.Info("agent not connected", "account_id", req.AccountID, "request_id", reqID, "err", err)
+				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
+				return
+			}
 			logger.Error("config push RPC failed", "account_id", req.AccountID, "err", err)
 			c.JSON(http.StatusGatewayTimeout, utils.BuildError(504, "timeout pushing config to agent"))
 			return
@@ -208,6 +214,11 @@ func NewProxyConfigTestHandler(
 
 		resp, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if errors.Is(err, mq.ErrUnroutable) {
+				logger.Info("agent not connected", "account_id", req.AccountID, "request_id", reqID, "err", err)
+				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
+				return
+			}
 			logger.Error("test config RPC failed", "account_id", req.AccountID, "err", err)
 			c.JSON(http.StatusGatewayTimeout, utils.BuildError(504, "timeout testing datasource config"))
 			return

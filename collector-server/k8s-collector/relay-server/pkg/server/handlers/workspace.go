@@ -4,6 +4,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -186,6 +187,11 @@ func NewWorkspaceExecuteHandler(
 		logger.Info("workspace: publishing RPC", "tool", toolName, "corr_id", reqID, "action", actionName)
 		respBytes, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if errors.Is(err, mq.ErrUnroutable) {
+				logger.Warn("workspace: agent not connected", "account_id", req.AccountId, "corr_id", reqID, "err", err)
+				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
+				return
+			}
 			logger.Error("workspace: RPC call failed", "corr_id", reqID, "err", err)
 			c.JSON(http.StatusGatewayTimeout, utils.BuildError(504, "timeout waiting for agent"))
 			return

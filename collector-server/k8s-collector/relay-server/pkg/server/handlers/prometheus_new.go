@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -109,6 +110,11 @@ func NewPrometheusHandler(
 		logger.Info("publishing Prometheus RPC", "account", acct, "request_id", reqID, "routing_key", routingKey)
 		respBytes, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if errors.Is(err, mq.ErrUnroutable) {
+				logger.Info("agent not connected", "account", acct, "request_id", reqID, "err", err)
+				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
+				return
+			}
 			logger.Error("Prometheus RPC call failed", "request_id", reqID, "err", err)
 			c.JSON(http.StatusGatewayTimeout, utils.BuildError(504, "timeout waiting for agent"))
 			return
