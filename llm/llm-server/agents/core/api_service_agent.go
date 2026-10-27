@@ -333,6 +333,13 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 	}
 
 	agentConfigJson := []byte("{}")
+	if len(agent.Config) > 0 {
+		agentConfigJson, err = common.MarshalJson(agent.Config)
+		if err != nil {
+			getLogger(context).Error("agent: failed to marshal agent config", "error", err)
+			return AgentDto{}, err
+		}
+	}
 	systemPromptVariablesJson := []byte("[]")
 	if len(agent.SystemPromptVariables) > 0 {
 		systemPromptVariablesJson, err = common.MarshalJson(agent.SystemPromptVariables)

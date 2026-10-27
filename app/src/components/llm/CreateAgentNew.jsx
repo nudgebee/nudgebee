@@ -906,7 +906,7 @@ const CreateAgentNew = ({
                 columns={1}
                 sx={getActiveStepSx(stepNumber('skills'))}
               >
-                <AgentKnowledgeList priorities={kbPriorities} agentName={editMode ? agentData?.name : name} />
+                <AgentKnowledgeList priorities={kbPriorities} agentName={editMode ? agentData?.name : name} compact />
               </FormCard>
             </Box>
           )}

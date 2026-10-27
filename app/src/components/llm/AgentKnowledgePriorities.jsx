@@ -287,7 +287,8 @@ export const useAgentKnowledgePriorities = () => {
 // The list of an account's knowledge bases with the agent's priorities and
 // "Always load" marks. Why a skill cannot be always loaded is written in the
 // row, not hidden in a tooltip.
-export const AgentKnowledgeList = ({ priorities, agentName }) => {
+// compact leaves out Status and Created By, so the list fits the narrower wizard card.
+export const AgentKnowledgeList = ({ priorities, agentName, compact = false }) => {
   const { availableKbs, filteredKbs, isLoadingKbs, kbSearchTerm, setKbSearchTerm, selectedKbIds, alreadyMappedKbIds, allAgentsKbIds } = priorities;
 
   if (isLoadingKbs) {
@@ -327,14 +328,23 @@ export const AgentKnowledgeList = ({ priorities, agentName }) => {
         </ListingLayout.Toolbar>
         <ListingLayout.Body>
           <CustomTable
-            headers={[
-              { name: '', width: '5%' },
-              { name: 'Name', width: '22%' },
-              { name: 'Description', width: '25%' },
-              { name: 'Always load', width: '20%' },
-              { name: 'Status', width: '12%' },
-              { name: 'Created By', width: '16%' },
-            ]}
+            headers={
+              compact
+                ? [
+                    { name: '', width: '6%' },
+                    { name: 'Name', width: '32%' },
+                    { name: 'Description', width: '38%' },
+                    { name: 'Always load', width: '24%' },
+                  ]
+                : [
+                    { name: '', width: '5%' },
+                    { name: 'Name', width: '22%' },
+                    { name: 'Description', width: '25%' },
+                    { name: 'Always load', width: '20%' },
+                    { name: 'Status', width: '12%' },
+                    { name: 'Created By', width: '16%' },
+                  ]
+            }
             tableData={filteredKbs.map((kb) => {
               const isAlreadyMapped = alreadyMappedKbIds.includes(kb.id);
               const isMappedToAllAgents = allAgentsKbIds.includes(kb.id);
@@ -343,7 +353,7 @@ export const AgentKnowledgeList = ({ priorities, agentName }) => {
               // and can always be cleared, whatever else applies now.
               const isMarked = priorities.selectedAlwaysLoadKbIds.includes(kb.id);
               const alwaysLoadReason = isMarked ? '' : alwaysLoadDisabledReason(kb, { isMappedToAllAgents, isSelected });
-              return [
+              const row = [
                 {
                   component: (
                     <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'inline-flex' }}>
@@ -404,6 +414,7 @@ export const AgentKnowledgeList = ({ priorities, agentName }) => {
                   component: <Text value={kb.created_by?.display_name || '-'} />,
                 },
               ];
+              return compact ? row.slice(0, 4) : row;
             })}
             rowsPerPage={10}
             totalRows={filteredKbs.length}
@@ -426,4 +437,5 @@ export const AgentKnowledgeList = ({ priorities, agentName }) => {
 AgentKnowledgeList.propTypes = {
   priorities: PropTypes.object.isRequired,
   agentName: PropTypes.string,
+  compact: PropTypes.bool,
 };
