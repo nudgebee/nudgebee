@@ -665,10 +665,12 @@ func (t ListEventsTool) Description() string {
 		"evidence manifest per event (available evidence types + key insights), not full raw evidence — " +
 		"use get_event_by_id or get_event_evidence to drill into a specific event afterward. Use this for " +
 		"any 'show me recent/list events matching X' question instead of writing raw SQL. SLO breach " +
-		"forecasts are events with aggregation_key CPUThrottlingPredicted, CPUSaturationPredicted or " +
-		"MemorySaturationPredicted (status FIRING = projected breach; the title carries the ETA); an actual breach " +
-		"is CPUThrottlingSLOBreached, CPUSaturationSLOBreached or MemorySaturationSLOBreached, whose evidence " +
-		"carries the daily climb that led to it. Memory ones name their container in the title and the container label."
+		"forecasts are events with aggregation_key CPUThrottlingPredicted, CPUSaturationPredicted, " +
+		"MemorySaturationPredicted or DiskSaturationPredicted (status FIRING = projected breach; the title carries " +
+		"the ETA); an actual breach is CPUThrottlingSLOBreached, CPUSaturationSLOBreached, MemorySaturationSLOBreached " +
+		"or DiskSaturationSLOBreached, whose evidence carries the daily climb that led to it. Memory ones name their " +
+		"container in the title and the container label; disk ones are about a PersistentVolumeClaim, named in the " +
+		"title and the persistentvolumeclaim label."
 }
 
 func (t ListEventsTool) InputSchema() core.ToolSchema {

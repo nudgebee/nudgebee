@@ -21,7 +21,7 @@ import KubernetesApplicationGroupingSummaryDashboard from './KubernetesApplicati
 import { ds } from '@utils/colors';
 import apiTrace from '@api1/kubernetes/trace';
 import Tooltip from '@ui/Tooltip';
-import { isBreachedForecastSlo } from '@components/k8s/common/cpuForecast';
+import { isBreachedForecastSlo, isPVCScopedSloName } from '@components/k8s/common/cpuForecast';
 
 const KubernetesApplicationGroupingSummary = ({ accountId, applications, setTab, setEventsFilter }) => {
   const router = useRouter();
@@ -361,7 +361,9 @@ const KubernetesApplicationGroupingSummary = ({ accountId, applications, setTab,
       ]);
 
       // Total configured SLOs (distinct workloads) for this group's applications
-      const configuredSLOs = configResponse?.data?.data?.slo_config || [];
+      // Applications are workloads: a claim's disk SLO, stored under the claim's name, is
+      // not one of their SLOs even when the names match.
+      const configuredSLOs = (configResponse?.data?.data?.slo_config || []).filter((config) => !isPVCScopedSloName(config.name));
       const configuredWorkloads = new Set();
       configuredSLOs.forEach((config) => {
         configuredWorkloads.add(`${config.workload_namespace}/${config.workload_name}`);

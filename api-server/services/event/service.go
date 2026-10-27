@@ -607,12 +607,14 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 			return EventRecommendationApplyResponse{}, err
 		}
 		recommendationRequest = revertRequest
-	} else if *r.AggregationKey == "KubePersistentVolumeFillingUp" || *r.AggregationKey == "KubernetesVolumeOutOfDiskSpace" {
+	} else if isPVCResizeResolvable(*r.AggregationKey) {
 		if queryData["size"] == "" || queryData["size"] == nil {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("recommendation: to increase persistent volume size is required")
 		}
-		var persistentVolumeClaimName = ""
-		if r.Evidences.IsArray() {
+		// A disk forecast names its claim in a label; Alertmanager alerts carry it in
+		// the alert-labels evidence table.
+		var persistentVolumeClaimName = labelValue(r.Labels, "persistentvolumeclaim")
+		if persistentVolumeClaimName == "" && r.Evidences.IsArray() {
 			for _, item := range r.Evidences.Array() {
 				switch v := item.(type) {
 				case map[string]any:
@@ -643,6 +645,9 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 
 		if persistentVolumeClaimName == "" {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("recommendation: persistent volume claim not found")
+		}
+		if err := checkVolumeExpansion(*r.CloudAccountId, common.StrVal(r.SubjectNamespace), persistentVolumeClaimName); err != nil {
+			return EventRecommendationApplyResponse{}, err
 		}
 		recommendationRequest = adapter.ApplyRecommendationRequest{
 			Data: query.Data.(map[string]any),

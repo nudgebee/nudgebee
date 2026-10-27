@@ -6,6 +6,7 @@ import {
   isBreachedForecastSlo,
   isForecastSloName,
   isContainerScopedSloName,
+  isPVCScopedSloName,
   defaultMemoryContainer,
   memoryLimitedContainers,
   FORECAST_EVENT_KEYS,
@@ -118,7 +119,7 @@ describe('cpuForecast', () => {
     expect(FORECAST_EVENT_KEYS).toEqual(
       expect.arrayContaining(['CPUThrottlingPredicted', 'MemorySaturationPredicted', 'MemorySaturationSLOBreached'])
     );
-    expect(FORECAST_EVENT_KEYS).toHaveLength(6);
+    expect(FORECAST_EVENT_KEYS).toHaveLength(8);
   });
 
   describe('a stored forecast the hourly run has not refreshed', () => {
@@ -150,5 +151,27 @@ describe('cpuForecast', () => {
       expect(isBreachedForecastSlo(breached(at(125)), now)).toBe(false);
       expect(isBreachedForecastSlo(breached(at(10)), now)).toBe(true);
     });
+  });
+});
+
+describe('disk SLO', () => {
+  it('is a forecast SLO scoped to a claim, never to a container', () => {
+    expect(isForecastSloName('disk_saturation')).toBe(true);
+    expect(isPVCScopedSloName('Disk_Saturation')).toBe(true);
+    expect(isPVCScopedSloName('memory_saturation')).toBe(false);
+    expect(isContainerScopedSloName('disk_saturation')).toBe(false);
+  });
+
+  it('lists the disk alert keys as forecast keys', () => {
+    expect(FORECAST_EVENT_KEYS).toEqual(expect.arrayContaining(['DiskSaturationPredicted', 'DiskSaturationSLOBreached']));
+  });
+
+  it('says a claim with no capacity series has no volume stats, not no limit', () => {
+    expect(forecastStatus({ status: 'no_limit', condition: 'disk_saturation' }).text).toBe('No volume stats');
+    expect(forecastStatus({ status: 'no_limit', condition: 'cpu_saturation' }).text).toBe('No limit');
+  });
+
+  it('writes capacity in GiB', () => {
+    expect(quantity(112, 'GiB')).toBe('112 GiB');
   });
 });

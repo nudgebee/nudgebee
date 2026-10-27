@@ -206,3 +206,17 @@ func TestMetricForecastTool_DeclaredFollowsTarget(t *testing.T) {
 	assert.Equal(t, core.AccountScopeFollowsTarget, d.Scope)
 	assert.Contains(t, core.ModelInputSchema(MetricForecastTool{}).Properties, "target")
 }
+
+func TestParseMetricForecastInput_DiskIsAClaim(t *testing.T) {
+	req, err := parseMetricForecastInput(core.NBToolCallRequest{Arguments: map[string]any{
+		"workload_namespace": "kafka", "workload_name": "data-kafka-0", "metric": "disk_saturation", "kind": "statefulset",
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, "persistentvolumeclaim", req.Kind, "a disk forecast always measures a claim")
+	assert.Equal(t, "data-kafka-0", req.WorkloadName)
+
+	_, err = parseMetricForecastInput(core.NBToolCallRequest{Arguments: map[string]any{
+		"workload_namespace": "kafka", "workload_name": "data-kafka-0", "metric": "cpu_saturation", "kind": "persistentvolumeclaim",
+	}})
+	assert.ErrorContains(t, err, "disk_saturation")
+}

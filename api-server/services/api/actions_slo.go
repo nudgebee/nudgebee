@@ -5,7 +5,9 @@ import (
 	"log/slog"
 	"nudgebee/services/audit"
 	"nudgebee/services/common"
+	"nudgebee/services/forecast"
 	"nudgebee/services/slo"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -60,7 +62,7 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 			AccountId:      sloConfigRequest.AccountId,
 			EventTime:      time.Now().UTC(),
 			EventCategory:  audit.EventCategoryRecommendation,
-			EventTarget:    fmt.Sprintf("%s/%s", sloConfigRequest.WorkloadName, sloConfigRequest.Namespace),
+			EventTarget:    sloAuditTarget(sloConfigRequest.WorkloadName, sloConfigRequest.Namespace, sloRequestNames(sloConfigRequest)...),
 			EventType:      audit.EventTypeSLOCreate,
 			EventState:     sloConfigRequest,
 			EventPrevState: nil,
@@ -104,7 +106,7 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 			AccountId:      sloConfigRequest.AccountId,
 			EventTime:      time.Now().UTC(),
 			EventCategory:  audit.EventCategoryRecommendation,
-			EventTarget:    fmt.Sprintf("%s/%s", sloConfigRequest.WorkloadName, sloConfigRequest.Namespace),
+			EventTarget:    sloAuditTarget(sloConfigRequest.WorkloadName, sloConfigRequest.Namespace, sloRequestNames(sloConfigRequest)...),
 			EventType:      audit.EventTypeSLOUpdate,
 			EventState:     sloConfigRequest,
 			EventPrevState: nil,
@@ -152,7 +154,7 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 			AccountId:      sloDeleteRequest.AccountId,
 			EventTime:      time.Now().UTC(),
 			EventCategory:  audit.EventCategoryRecommendation,
-			EventTarget:    fmt.Sprintf("%s/%s", sloDeleteRequest.WorkloadName, sloDeleteRequest.Namespace),
+			EventTarget:    sloAuditTarget(sloDeleteRequest.WorkloadName, sloDeleteRequest.Namespace, sloDeleteRequest.Name),
 			EventType:      audit.EventTypeSLODelete,
 			EventState:     nil,
 			EventPrevState: sloDeleteRequest,
@@ -177,4 +179,24 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 		c.JSON(200, map[string]any{"data": resp})
 		return
 	}
+}
+
+// sloAuditTarget names what an SLO change was made on: "<workload>/<namespace>", or
+// "pvc/<namespace>/<claim>" for a PVC-scoped SLO, which stores its claim as the
+// workload name.
+func sloAuditTarget(name, namespace string, sloNames ...string) string {
+	for _, n := range sloNames {
+		if forecast.IsPVCScoped(strings.ToLower(n)) {
+			return fmt.Sprintf("pvc/%s/%s", namespace, name)
+		}
+	}
+	return fmt.Sprintf("%s/%s", name, namespace)
+}
+
+func sloRequestNames(r slo.SLORequest) []string {
+	names := make([]string, 0, len(r.Config))
+	for _, c := range r.Config {
+		names = append(names, c.Name)
+	}
+	return names
 }

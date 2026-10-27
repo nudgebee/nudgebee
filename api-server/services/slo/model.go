@@ -161,10 +161,16 @@ type SLOListRequest struct {
 	WorkloadId   []string `json:"workload_id" validate:"required"`
 	WorkloadName []string `json:"workload_name" validate:"required"`
 	Namespace    []string `json:"namespace" validate:"required"`
+	// Scope narrows the list to one kind of target: ScopeWorkload (the default),
+	// ScopePVC or ScopeAll. A PVC SLO stores its claim in workload_name, so without it
+	// a workload's dialog would load a same-named claim's SLO and save it back.
+	Scope string `json:"scope,omitempty"`
 }
 
 type SLOResponse struct {
-	Id           string              `json:"id" validate:"required"`
+	Id string `json:"id" validate:"required"`
+	// SubjectKind is what WorkloadName names: ScopeWorkload or ScopePVC.
+	SubjectKind  string              `json:"subject_kind"`
 	AccountId    string              `json:"cloud_account_id" validate:"required"`
 	WorkloadId   string              `json:"workload_id" validate:"required"`
 	WorkloadName string              `json:"workload_name" validate:"required"`

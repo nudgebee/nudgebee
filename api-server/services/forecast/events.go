@@ -49,6 +49,8 @@ func AggregationKey(c Condition) string {
 		return keys.CPUSaturationPredicted
 	case ConditionMemorySaturation:
 		return keys.MemorySaturationPredicted
+	case ConditionDiskSaturation:
+		return keys.DiskSaturationPredicted
 	}
 	return keys.CPUThrottlingPredicted
 }
@@ -60,6 +62,8 @@ func BreachedAggregationKey(c Condition) string {
 		return keys.CPUSaturationSLOBreached
 	case ConditionMemorySaturation:
 		return keys.MemorySaturationSLOBreached
+	case ConditionDiskSaturation:
+		return keys.DiskSaturationSLOBreached
 	}
 	return keys.CPUThrottlingSLOBreached
 }
@@ -265,10 +269,17 @@ func buildEvent(t Target, res Result, series Series, level Level, fp, findingId 
 	// own, which is part of its identity and so never changes; a workload-wide one names
 	// a container only when exactly one has a CPU limit, otherwise the event offers
 	// replicas and restart, not a resize.
-	if Presets[res.Condition].ContainerScoped {
+	// A claim has no container, and a CPU-limited container of a workload that shares
+	// the claim's name is not its own. The claim label is what the resize fix reads.
+	switch p := Presets[res.Condition]; {
+	case p.PVCScoped:
+		labels[KindPVC] = res.Workload
+	case p.ContainerScoped:
 		labels["container"] = res.Container
-	} else if c := limitedContainer(t, res); c != "" {
-		labels["container"] = c
+	default:
+		if c := limitedContainer(t, res); c != "" {
+			labels["container"] = c
+		}
 	}
 	return event.Event{
 		AccountId:        t.AccountId,
@@ -306,10 +317,11 @@ func Title(res Result) string {
 		subject += "/" + res.Container
 	}
 	ofLimit := Presets[res.Condition].OfLimit
+	noun := Presets[res.Condition].limitNoun()
 	if res.Status == StatusBreached {
 		slo := trimFloat(res.ThresholdPct) + "%"
 		if ofLimit {
-			slo += " of limit"
+			slo += " of " + noun
 		}
 		trend := ""
 		if res.SlopePctPerDay > 0 {
@@ -323,7 +335,7 @@ func Title(res Result) string {
 	}
 	suffix := ""
 	if ofLimit {
-		suffix = " of its limit"
+		suffix = " of its " + noun
 	}
 	return fmt.Sprintf("%s: %s projected to reach %s%%%s %s (now %s%%)",
 		subject, what, trimFloat(res.ThresholdPct), suffix, eta, trimFloat(res.CurrentPct))
@@ -334,6 +346,15 @@ func conditionNoun(c Condition) string {
 		return p.Noun
 	}
 	return string(c)
+}
+
+// perPod is " per pod" for a preset measured on a workload's pods, and "" for one
+// measured on a claim.
+func perPod(c Condition) string {
+	if Presets[c].PVCScoped {
+		return ""
+	}
+	return " per pod"
 }
 
 // resourceOf names the limited resource of c, e.g. "CPU" or "memory".
@@ -404,6 +425,9 @@ var evidenceTitles = map[observability.UtilisationKey]string{
 	observability.KeyContainerMemoryRSSLimitRatio:  "Memory (RSS) as a share of the limit (highest pod)",
 	observability.KeyContainerMemoryRSSMiB:         "Memory RSS (MiB, busiest pod)",
 	observability.KeyContainerMemoryLimitPerPodMiB: "Memory limit (MiB, largest per pod)",
+	observability.KeyPVCUsedCapacityRatio:          "Disk used as a share of capacity",
+	observability.KeyPVCUsedGiB:                    "Disk used (GiB)",
+	observability.KeyPVCCapacityGiB:                "Disk capacity (GiB)",
 }
 
 func evidenceTitle(key observability.UtilisationKey) string {
@@ -427,9 +451,10 @@ func summaryEvidence(res Result) eventtypes.EventEvidence {
 		fmt.Fprintf(&b, "- Projected breach: %s UTC\n", res.ETAAt.Format("2006-01-02 15:04"))
 	}
 	resource := resourceOf(res.Condition)
-	fmt.Fprintf(&b, "- Fitted on %d hours of data since the %s limit last changed\n", res.HoursOfData, resource)
+	noun := Presets[res.Condition].limitNoun()
+	fmt.Fprintf(&b, "- Fitted on %d hours of data since the %s %s last changed\n", res.HoursOfData, resource, noun)
 	if res.PerPodLimit > 0 {
-		fmt.Fprintf(&b, "- %s limit per pod: %s", resource, quantity(res.PerPodLimit, res.LimitUnit))
+		fmt.Fprintf(&b, "- %s %s%s: %s", resource, noun, perPod(res.Condition), quantity(res.PerPodLimit, res.LimitUnit))
 		if res.SuggestedLimit > 0 {
 			fmt.Fprintf(&b, "; suggested: %s", quantity(res.SuggestedLimit, res.LimitUnit))
 		}
@@ -478,8 +503,9 @@ func trendInsights(res Result) []eventtypes.EventEvidenceInsight {
 			conditionNoun(res.Condition), basis, strings.Join(days, ", "), trimFloat(res.CurrentPct), slopePhrase(res.SlopePctPerDay))
 		first, last := observed[0], observed[len(observed)-1]
 		if first.PerPodUsage > 0 && last.PerPodUsage > 0 && res.PerPodLimit > 0 {
-			msg += fmt.Sprintf(". %s usage per pod went from %s to %s against a %s limit", resourceOf(res.Condition),
-				quantity(first.PerPodUsage, res.LimitUnit), quantity(last.PerPodUsage, res.LimitUnit), quantity(res.PerPodLimit, res.LimitUnit))
+			msg += fmt.Sprintf(". %s usage%s went from %s to %s against a %s %s", resourceOf(res.Condition), perPod(res.Condition),
+				quantity(first.PerPodUsage, res.LimitUnit), quantity(last.PerPodUsage, res.LimitUnit), quantity(res.PerPodLimit, res.LimitUnit),
+				Presets[res.Condition].limitNoun())
 		}
 		insights = append(insights, eventtypes.EventEvidenceInsight{Message: msg, Severity: severity})
 	}
@@ -487,7 +513,11 @@ func trendInsights(res Result) []eventtypes.EventEvidenceInsight {
 	case res.Status == StatusBreached:
 		msg := fmt.Sprintf("Breached the %s%% SLO after a gradual climb", trimFloat(res.ThresholdPct))
 		if res.SlopePctPerDay > 0 {
-			msg += fmt.Sprintf("; still rising, so it will get worse unless the %s limit is raised or the load drops", resourceOf(res.Condition))
+			if Presets[res.Condition].PVCScoped {
+				msg += "; still rising, so the volume fills unless it is resized or data is removed"
+			} else {
+				msg += fmt.Sprintf("; still rising, so it will get worse unless the %s limit is raised or the load drops", resourceOf(res.Condition))
+			}
 		}
 		insights = append(insights, eventtypes.EventEvidenceInsight{Message: msg, Severity: severity})
 	case res.ETAAt != nil && res.ETAHours != nil:
@@ -497,8 +527,8 @@ func trendInsights(res Result) []eventtypes.EventEvidenceInsight {
 			msg += "; projected daily mean: " + strings.Join(projected, ", ")
 		}
 		if res.SuggestedLimit > 0 {
-			msg += fmt.Sprintf(". Suggested %s limit per pod: %s, sized for the usage projected a day past the breach",
-				resourceOf(res.Condition), quantity(res.SuggestedLimit, res.LimitUnit))
+			msg += fmt.Sprintf(". Suggested %s %s%s: %s, sized for the usage projected a day past the breach",
+				resourceOf(res.Condition), Presets[res.Condition].limitNoun(), perPod(res.Condition), quantity(res.SuggestedLimit, res.LimitUnit))
 		}
 		insights = append(insights, eventtypes.EventEvidenceInsight{Message: msg, Severity: severity})
 	}
@@ -551,6 +581,9 @@ func tableEvidence(res Result) eventtypes.EventEvidence {
 // pod and its limit the largest per pod, which during a rollout can be different pods.
 func tableHeaders(c Condition) []string {
 	resource := strings.ToLower(resourceOf(c))
+	if Presets[c].PVCScoped {
+		return []string{"day", string(c), resource + " used", resource + " capacity", ""}
+	}
 	if Presets[c].LimitShape == LimitPerPod {
 		usage := resource + " of busiest pod"
 		if Presets[c].HourlyPeak {

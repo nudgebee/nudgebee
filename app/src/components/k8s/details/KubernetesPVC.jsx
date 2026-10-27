@@ -9,7 +9,7 @@ import { Box, Grid, Typography } from '@mui/material';
 import { Modal } from '@ui/Modal';
 import Datetime from '@shared/format/Datetime';
 import PropTypes from 'prop-types';
-import { getAllowedNamespaces, hasWriteAccess } from '@lib/auth';
+import { canOnAccount, getAllowedNamespaces, hasWriteAccess } from '@lib/auth';
 import { useRouter } from 'next/router';
 import { applyFiltersOnRouter } from '@lib/router';
 import recommendationApi from '@api1/recommendation';
@@ -22,6 +22,8 @@ import { action } from 'src/utils/actionStyles';
 import AutoPilotSettingIcon from '@assets/application/auto-pilot-new.svg';
 import { DeleteIconRed as DeleteIcon } from '@assets';
 import EditFileIcon from '@assets/application/edit-new.svg';
+import SLOInspectionIcon from '@assets/kubernetes/slo-inspection.svg';
+import SLOConfigDialog from '@components/k8s/common/SLOConfigDialog';
 
 const NAMESPACE_HEADERS = [
   { name: 'Name', width: '22%' },
@@ -50,6 +52,8 @@ const KubernetesPVCTable = ({ accountId }) => {
   const [isAutoPilotModalOpen, setIsAutoPilotModalOpen] = useState(false);
   const [autoPilotModalData, setAutoPilotModalData] = useState({});
   const [fetchRecommendationAutoPilot, setFetchRecommendationAutoPilot] = useState(false);
+  // The claim whose disk SLO dialog is open.
+  const [sloPvc, setSloPvc] = useState(null);
 
   const kubernetesPVCTable = 'kubernetesPVCTable';
 
@@ -64,12 +68,26 @@ const KubernetesPVCTable = ({ accountId }) => {
     }
   };
 
+  // ThreeDotsMenu hands the clicked row's data as the second argument.
+  const onRowMenuClick = (item, row) => {
+    if (item.id === 'disk-slo') {
+      setSloPvc({ name: row.metadata.name, namespace: row.metadata.namespace, cloud_resource_id: row.metadata.uid ?? '' });
+      return;
+    }
+    onMenuClick(item);
+  };
+
   function getMenuItems(item, rightSizeCounts) {
+    // A disk SLO is saved by namespace admins too, as a workload's SLO is.
+    const sloMenu = canOnAccount('slo', 'Write', accountId, item.metadata.namespace)
+      ? [{ icon: SLOInspectionIcon, label: 'Disk SLO', id: 'disk-slo' }]
+      : [];
     if (!hasWriteAccess(accountId, item.metadata.namespace)) {
-      return [];
+      return sloMenu;
     }
 
     let menus = [
+      ...sloMenu,
       {
         icon: AutoPilotSettingIcon,
         label: 'Auto Optimize',
@@ -164,7 +182,7 @@ const KubernetesPVCTable = ({ accountId }) => {
             {
               component: (
                 <Box display={'flex'} justifyContent={'flex-end'} alignItems={'center'}>
-                  <ThreeDotsMenu sx={{ ...action.primary }} menuItems={getMenuItems(item, 0)} data={item} onMenuClick={onMenuClick} />
+                  <ThreeDotsMenu sx={{ ...action.primary }} menuItems={getMenuItems(item, 0)} data={item} onMenuClick={onRowMenuClick} />
                 </Box>
               ),
             },
@@ -232,7 +250,7 @@ const KubernetesPVCTable = ({ accountId }) => {
                     sx={{ ...action.primary }}
                     menuItems={getMenuItems(data[i][0].drilldownQuery.data, count)}
                     data={data[i][0].drilldownQuery.data}
-                    onMenuClick={onMenuClick}
+                    onMenuClick={onRowMenuClick}
                   />
                 </Box>
               );
@@ -318,6 +336,7 @@ const KubernetesPVCTable = ({ accountId }) => {
             currentData={{}}
           />
         </Modal>
+        <SLOConfigDialog open={sloPvc !== null} onClose={() => setSloPvc(null)} accountId={accountId} pvc={sloPvc} />
       </ListingLayout.Body>
     </ListingLayout>
   );

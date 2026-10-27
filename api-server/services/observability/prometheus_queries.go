@@ -531,6 +531,23 @@ func buildPrometheusWorkloadQueries(meta RequestMetadata, metrics []string) map[
 			queries[metricKey] = fmt.Sprintf(
 				`max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{__CLUSTER__ %s})`,
 				pvcFilter)
+		case KeyPVCUsedCapacityRatio, KeyPVCCapacityGiB, KeyPVCUsedGiB:
+			// One exact claim or nothing: pvcFilter falls back to a prefix of the
+			// workload name, which for a forecast would read another claim's volume.
+			if safeMeta.PVCName == "" || safeMeta.Namespace == "" {
+				continue
+			}
+			used := fmt.Sprintf(`max(kubelet_volume_stats_used_bytes{__CLUSTER__ %s})`, pvcFilter)
+			capacity := fmt.Sprintf(`max(kubelet_volume_stats_capacity_bytes{__CLUSTER__ %s})`, pvcFilter)
+			switch UtilisationKey(metricKey) {
+			case KeyPVCUsedCapacityRatio:
+				// `> 0` leaves a claim kubelet reports no capacity for with no series.
+				queries[metricKey] = used + " / (" + capacity + " > 0)"
+			case KeyPVCCapacityGiB:
+				queries[metricKey] = capacity + " / 1073741824"
+			default:
+				queries[metricKey] = used + " / 1073741824"
+			}
 		case KeyPVCUsage:
 			queries[metricKey] = fmt.Sprintf(`sum(kubelet_volume_stats_used_bytes{__CLUSTER__ %s})`, pvcFilter)
 		case KeyPVCRequests:

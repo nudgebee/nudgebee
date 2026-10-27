@@ -43,8 +43,13 @@ type FitInput struct {
 	NoLimitReason string
 	// Resource names the limited resource in reasons ("CPU", "memory"); empty is "CPU".
 	Resource string
-	Now      time.Time
-	Params   Params
+	// LimitNoun names the limit in reasons ("capacity"); empty is "limit".
+	LimitNoun string
+	// SuggestFloor is the least multiple of the current limit a suggestion may be; zero
+	// is defaultSuggestFloor.
+	SuggestFloor float64
+	Now          time.Time
+	Params       Params
 }
 
 // limitChangeTolerance is how far the per-pod limit may wander before it counts as a
@@ -86,6 +91,11 @@ const maxDataAge = 24 * time.Hour
 
 // headroom is the share of a suggested limit the projected usage may fill.
 const headroom = 0.8
+
+// defaultSuggestFloor is the least multiple of the current limit a suggestion may be
+// when the preset sets none: a throttled container's usage is capped by its limit, so
+// its own trend understates what it would use if it could.
+const defaultSuggestFloor = 1.25
 
 // Fit projects when Value crosses ThresholdPct. It is pure: the same input always
 // yields the same Result, so the whole decision is table-testable.
@@ -158,10 +168,14 @@ func Fit(in FitInput) Result {
 		if resource == "" {
 			resource = "CPU"
 		}
+		noun := in.LimitNoun
+		if noun == "" {
+			noun = "limit"
+		}
 		res.Status = StatusInsufficientHistory
-		res.Reason = fmt.Sprintf("fewer than %d hours of data since the %s limit last changed", minHours, resource)
+		res.Reason = fmt.Sprintf("fewer than %d hours of data since the %s %s last changed", minHours, resource, noun)
 		if !since.IsZero() {
-			res.Reason = fmt.Sprintf("the %s limit changed recently; fewer than %d hours of data since then", resource, minHours)
+			res.Reason = fmt.Sprintf("the %s %s changed recently; fewer than %d hours of data since then", resource, noun, minHours)
 		}
 		return res
 	}
@@ -197,7 +211,11 @@ func Fit(in FitInput) Result {
 		res.Level = LevelHigh
 	}
 	res.Daily = append(res.Daily, projectedRows(window, slopePerHour, intercept, at)...)
-	res.SuggestedLimit = suggestLimit(in.PerPodUsage, since, currentLimit, etaHours, in.RoundStep)
+	floor := in.SuggestFloor
+	if floor <= 0 {
+		floor = defaultSuggestFloor
+	}
+	res.SuggestedLimit = suggestLimit(in.PerPodUsage, since, currentLimit, etaHours, in.RoundStep, floor)
 	return res
 }
 
@@ -419,11 +437,10 @@ func projectedRows(window []Point, slopePerHour, intercept float64, eta time.Tim
 }
 
 // suggestLimit sizes a per-pod limit for the usage projected a day past the breach,
-// leaving headroom. It never suggests less than a quarter above the current limit:
-// a throttled container's usage is capped by that limit, so its own trend
-// understates what it would use if it could.
-func suggestLimit(usage []Point, since time.Time, currentLimit, etaHours, step float64) float64 {
-	floor := currentLimit * 1.25
+// leaving headroom. It never suggests less than floorMult times the current limit (see
+// defaultSuggestFloor).
+func suggestLimit(usage []Point, since time.Time, currentLimit, etaHours, step, floorMult float64) float64 {
+	floor := currentLimit * floorMult
 	points := pointsSince(finitePoints(usage), since)
 	if len(points) < 2 {
 		return roundUpTo(floor, step)

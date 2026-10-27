@@ -2502,8 +2502,11 @@ func forecastTrendGuidance(source, condition string) string {
 	if source != "forecast" {
 		return ""
 	}
-	if condition == "memory_saturation" {
+	switch condition {
+	case "memory_saturation":
 		return memoryForecastTrendGuidance
+	case "disk_saturation":
+		return diskForecastTrendGuidance
 	}
 	return "\n\n## CPU SLO Forecast Alert\n" +
 		"This alert was raised by Nudgebee's CPU SLO forecast on a gradual climb over days, not on a single spike. " +
@@ -2535,6 +2538,23 @@ const memoryForecastTrendGuidance = "\n\n## Memory SLO Forecast Alert\n" +
 	"say that the container's OOMKilled alert (if one was raised) covers the kills; never present that count as a " +
 	"number of OOM kills. Then explain what is driving the climb (a leak, a growing cache or working data, more " +
 	"load), naming the container."
+
+// diskForecastTrendGuidance is forecastTrendGuidance for a disk SLO: one
+// PersistentVolumeClaim's used bytes against its capacity. The fix is a resize, not a
+// limit, and it is only possible when the StorageClass allows volume expansion.
+const diskForecastTrendGuidance = "\n\n## Disk SLO Forecast Alert\n" +
+	"This alert was raised by Nudgebee's disk SLO forecast on a gradual climb over days of ONE PersistentVolumeClaim's " +
+	"used bytes (the claim named in the title and the persistentvolumeclaim label) as a share of its capacity. In " +
+	"Quick Investigation, before the cause, state the trend from the Collected Evidence insights: the value on each " +
+	"day (\"by day (daily mean)\"), the current value, the rate of increase, and the used GiB against the capacity. " +
+	"Show the daily values as a small markdown table (day | value | disk used) inside Quick Investigation, not under " +
+	"a heading of its own. When the forecast insight lists a \"projected daily mean\", continue the same table with " +
+	"one row per projected day after the observed days, marking each day \"(projected)\" and leaving its used GiB as " +
+	"\"-\"; never invent rows the insights do not give. For a projection, lead with when the volume is expected to " +
+	"reach the threshold, and give the suggested capacity from the forecast insight. A volume can only be resized " +
+	"when its StorageClass has allowVolumeExpansion: true, and a resize cannot be undone. Then explain what is " +
+	"filling it (data growth, logs or WAL that are not rotated or compacted, a retention setting), and whether " +
+	"removing data is an alternative to a resize."
 
 // capNamespace / capWorkload are the event's resolved workload
 // (resolveEventWorkload); the caller resolves them once and reuses them.

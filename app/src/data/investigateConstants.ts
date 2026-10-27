@@ -22,6 +22,9 @@ export const AGGREGATION_KEY = {
   CPU_SATURATION_SLO_BREACHED: 'CPUSaturationSLOBreached',
   MEMORY_SATURATION_PREDICTED: 'MemorySaturationPredicted',
   MEMORY_SATURATION_SLO_BREACHED: 'MemorySaturationSLOBreached',
+  KUBERNETES_VOLUME_OUT_OF_DISK_SPACE: 'KubernetesVolumeOutOfDiskSpace',
+  DISK_SATURATION_PREDICTED: 'DiskSaturationPredicted',
+  DISK_SATURATION_SLO_BREACHED: 'DiskSaturationSLOBreached',
 } as const;
 
 // Alert keys that take the CPU fixes: raise the CPU limit, add replicas, or restart.
@@ -42,9 +45,20 @@ export const MEMORY_LIMIT_ALERT_KEYS: readonly string[] = [
   AGGREGATION_KEY.MEMORY_SATURATION_SLO_BREACHED,
 ];
 
+// Alert keys that take the PVC resize fix. The disk SLO forecasts and breach alerts take
+// it too; the server refuses it when the claim's StorageClass does not allow expansion.
+export const PVC_RESIZE_ALERT_KEYS: readonly string[] = [
+  AGGREGATION_KEY.KUBE_PERSISTENT_VOLUME_FILLING_UP,
+  AGGREGATION_KEY.KUBERNETES_VOLUME_OUT_OF_DISK_SPACE,
+  AGGREGATION_KEY.DISK_SATURATION_PREDICTED,
+  AGGREGATION_KEY.DISK_SATURATION_SLO_BREACHED,
+];
+
 // Alert keys that support the "Resolve Event" action
 export const RESOLVABLE_ALERT_KEYS = [
   AGGREGATION_KEY.KUBE_PERSISTENT_VOLUME_FILLING_UP,
+  AGGREGATION_KEY.DISK_SATURATION_PREDICTED,
+  AGGREGATION_KEY.DISK_SATURATION_SLO_BREACHED,
   ...CPU_LIMIT_ALERT_KEYS,
   ...MEMORY_LIMIT_ALERT_KEYS,
   AGGREGATION_KEY.IMAGE_PULL_BACKOFF_REPORTER,

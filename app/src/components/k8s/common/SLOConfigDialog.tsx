@@ -16,6 +16,8 @@ import { formatObjectivePercent } from 'src/utils/common';
 import {
   CPU_SLO_TYPES,
   CpuSloType,
+  DISK_SLO_CAVEATS,
+  DISK_SLO_TYPES,
   FORECAST_SLO_TYPES,
   ForecastResult,
   MEMORY_SLO_CAVEATS,
@@ -38,6 +40,16 @@ interface SLOConfigDialogProps {
     namespace: string;
     cloud_resource_id: string;
   } | null;
+  /**
+   * A PersistentVolumeClaim to configure instead of a workload (from the cluster's PVC tab
+   * or a PVC row of the SLO list). Only the Disk section is shown, and the dialog loads
+   * the claim's own saved SLO.
+   */
+  pvc?: {
+    name: string;
+    namespace: string;
+    cloud_resource_id?: string;
+  } | null;
   /** Pre-loaded SLO config for editing (from workloads page). */
   initialConfig?: any[];
   /** Whether the pre-loaded config is an existing one (edit mode). */
@@ -58,7 +70,13 @@ const isConfigured = (c: any) =>
 type ForecastState = { loading: boolean; result?: ForecastResult | null; error?: string };
 
 /** "CPU saturation" / "Memory saturation", for messages. */
-const forecastSloLabel = (t: CpuSloType) => `${t.containerScoped ? 'Memory' : 'CPU'} ${t.title.toLowerCase()}`;
+const forecastSloLabel = (t: CpuSloType) => `${t.pvcScoped ? 'Disk' : t.containerScoped ? 'Memory' : 'CPU'} ${t.title.toLowerCase()}`;
+
+/** The suggestion line under a Check now result, in the result's own unit. */
+const suggestionText = (f: ForecastResult) =>
+  f.limit_unit === 'GiB'
+    ? `Suggested capacity: ${quantity(f.suggested_limit ?? 0, f.limit_unit)}`
+    : `Suggested ${f.limit_unit === 'MiB' ? 'memory' : 'CPU'} limit per pod: ${quantity(f.suggested_limit ?? 0, f.limit_unit)}`;
 
 const SectionCard = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <Box
@@ -83,7 +101,7 @@ const SectionCard = ({ title, children }: { title: string; children: React.React
   </Box>
 );
 
-const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accountId, workload, initialConfig, isEdit = false, onSuccess }) => {
+const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accountId, workload, pvc, initialConfig, isEdit = false, onSuccess }) => {
   const [sloConfig, setSloConfig] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
@@ -101,8 +119,9 @@ const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accoun
   const [selectedNamespace, setSelectedNamespace] = useState<string>('');
   const [selectedWorkload, setSelectedWorkload] = useState<any>(null);
 
-  const showWorkloadSelector = !workload;
-  const activeWorkload = workload || selectedWorkload;
+  const showWorkloadSelector = !workload && !pvc;
+  // A claim is saved and checked under workload_name, as the backend stores it.
+  const activeWorkload = pvc || workload || selectedWorkload;
   const requestIdRef = useRef(0);
 
   // Reset state when dialog closes, hydrate when open/props change
@@ -127,6 +146,26 @@ const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accoun
       setIsEditMode(isEdit);
     }
   }, [open, workload, initialConfig, isEdit]);
+
+  // A claim loads its own saved SLO, scoped to claims so a same-named workload's SLOs
+  // are never loaded into it.
+  useEffect(() => {
+    if (!open || !pvc) return;
+    const reqId = ++requestIdRef.current;
+    apiKubernetes1
+      .getSLOConfig({ cloud_account_id: accountId, namespace: pvc.namespace, workload_name: pvc.name, scope: 'pvc' })
+      .then((res: any) => {
+        if (reqId !== requestIdRef.current) return;
+        const rows = res?.data?.data?.slo_config_list?.data || [];
+        setSloConfig(rows.map((n: any) => n.config[0]));
+        setIsEditMode(rows.length > 0);
+      })
+      .catch(() => {
+        if (reqId !== requestIdRef.current) return;
+        setSloConfig([]);
+        setIsEditMode(false);
+      });
+  }, [open, accountId, pvc?.name, pvc?.namespace]);
 
   // Fetch namespaces when dialog opens (only for workload selector mode)
   useEffect(() => {
@@ -161,6 +200,7 @@ const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accoun
         cloud_account_id: accountId,
         namespace: selectedWorkload.namespace,
         workload_name: selectedWorkload.name,
+        scope: 'workload',
       })
       .then((res: any) => {
         if (reqId !== requestIdRef.current) return;
@@ -182,7 +222,7 @@ const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accoun
 
   // The memory SLO measures one container; list the ones that have a memory limit.
   useEffect(() => {
-    if (!open || !activeWorkload?.name || !activeWorkload?.namespace) {
+    if (!open || pvc || !activeWorkload?.name || !activeWorkload?.namespace) {
       setMemoryContainers([]);
       return;
     }
@@ -456,10 +496,7 @@ const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accoun
         )}
         {f.result.suggested_limit ? (
           <Typography variant='caption' sx={{ color: ds.gray[700] }}>
-            {`Suggested ${f.result.limit_unit === 'MiB' ? 'memory' : 'CPU'} limit per pod: ${quantity(
-              f.result.suggested_limit,
-              f.result.limit_unit
-            )}`}
+            {suggestionText(f.result)}
           </Typography>
         ) : null}
         {f.result.oom_restarts_6h ? (
@@ -583,8 +620,19 @@ const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accoun
           </SectionCard>
         )}
 
+        {/* A claim has only the disk SLO */}
+        {pvc && (
+          <SectionCard title='Disk'>
+            <Typography variant='body2' sx={{ color: ds.gray[700], marginBottom: 'var(--ds-space-3)' }}>
+              Forecast hourly from the last 3 days of the volume&apos;s used space, alerting before it reaches the threshold of its capacity.{' '}
+              {DISK_SLO_CAVEATS}
+            </Typography>
+            {DISK_SLO_TYPES.map((t) => renderForecastRow(t))}
+          </SectionCard>
+        )}
+
         {/* SLO config form - shown after workload is available */}
-        {activeWorkload && (
+        {activeWorkload && !pvc && (
           <>
             {/* Availability Section */}
             <SectionCard title='Availability'>
@@ -708,7 +756,7 @@ const SLOConfigDialog: React.FC<SLOConfigDialogProps> = ({ open, onClose, accoun
     );
   };
 
-  const dialogTitle = `${isEditMode ? 'Update' : 'Create'} SLO Config${activeWorkload ? ' for ' + activeWorkload.name : ''}`;
+  const dialogTitle = `${isEditMode ? 'Update' : 'Create'} SLO Config${activeWorkload ? ' for ' + activeWorkload.name : ''}${pvc ? ' (volume)' : ''}`;
 
   return (
     <Modal

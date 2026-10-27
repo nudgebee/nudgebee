@@ -54,6 +54,8 @@ EVENT_DISPLAY_NAMES = {
     "CPUSaturationSLOBreached": "CPU saturation SLO breached",
     "MemorySaturationPredicted": "Memory saturation breach predicted",
     "MemorySaturationSLOBreached": "Memory saturation SLO breached",
+    "DiskSaturationPredicted": "Disk saturation breach predicted",
+    "DiskSaturationSLOBreached": "Disk saturation SLO breached",
     "job_failure": "Job failed",
     "KubeJobFailed": "Job failed",
     "KubeJobCompletion": "Job overdue",

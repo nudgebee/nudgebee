@@ -99,7 +99,12 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 	if req.ThresholdPct <= 0 {
 		req.ThresholdPct = preset.DefaultThreshold
 	}
-	if req.Kind == "" {
+	// A PVC-scoped preset always measures a claim, whatever kind the caller sent; a
+	// workload preset asked about a claim is refused below.
+	askedPVC := strings.EqualFold(req.Kind, KindPVC)
+	if preset.PVCScoped {
+		req.Kind = KindPVC
+	} else if req.Kind == "" {
 		// A caller that does not know the kind (Check now, Nubi) would otherwise be
 		// treated as a Deployment, and a StatefulSet would find no pods.
 		req.Kind = inventoryKind(req.AccountId, req.Namespace, req.Name)
@@ -129,6 +134,10 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 		// Never run unscoped: the fingerprint, the label and the fix all name it.
 		return fail(StatusError, fmt.Sprintf("%s needs a container", req.Condition))
 	}
+	if askedPVC && !preset.PVCScoped {
+		return fail(StatusError, fmt.Sprintf("%s measures a workload, not a PersistentVolumeClaim; use one of %s",
+			req.Condition, strings.Join(PVCScopedNames(), ", ")))
+	}
 
 	provider, _, err := metricsProviderFor(ctx, req.AccountId, "", "metrics", "")
 	if err != nil {
@@ -139,12 +148,16 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 		return fail(StatusProviderUnsupported, fmt.Sprintf("%s forecasts do not support the %q metrics provider yet", preset.Resource, provider))
 	}
 
-	pods, err := workloadPods(req.AccountId, req.Namespace, req.Name, req.Kind, start)
-	if err != nil {
-		return fail(StatusError, "could not read the workload's pods: "+err.Error())
-	}
-	if len(pods) == 0 {
-		return fail(StatusInsufficientHistory, "no pods of this workload were seen in the last 3 days")
+	// A claim has no pods to look up: its keys are filtered by the claim's name.
+	var pods []string
+	if !preset.PVCScoped {
+		pods, err = workloadPods(req.AccountId, req.Namespace, req.Name, req.Kind, start)
+		if err != nil {
+			return fail(StatusError, "could not read the workload's pods: "+err.Error())
+		}
+		if len(pods) == 0 {
+			return fail(StatusInsufficientHistory, "no pods of this workload were seen in the last 3 days")
+		}
 	}
 
 	out, err := fetchWithTimeout(ctx, TrendRequest(req, preset, pods, start, end))
@@ -187,9 +200,15 @@ func fromSeries(req Request, preset Preset, series Series, end time.Time, params
 		RoundStep:     preset.RoundStep,
 		NoLimitReason: preset.NoLimitReason,
 		Resource:      preset.Resource,
+		LimitNoun:     preset.LimitNoun,
+		SuggestFloor:  preset.SuggestFloor,
 		Now:           end,
 		Params:        params,
 	})
+	if preset.PVCScoped && fit.Status == StatusInsufficientHistory && strings.HasPrefix(fit.Reason, "no data") {
+		// kubelet reports a volume only while it is mounted.
+		fit.Reason = "no volume stats in the last 24 hours: the claim is not mounted, was deleted, or kubelet does not report this volume type"
+	}
 	fit.LimitUnit = preset.Unit
 	fit.Namespace, fit.Workload, fit.Kind = req.Namespace, req.Name, req.Kind
 	if scopedToContainer(req, preset) {
@@ -256,6 +275,9 @@ func metricsRequest(req Request, preset Preset) map[string]any {
 	if scopedToContainer(req, preset) {
 		m["container_name"] = req.Container
 	}
+	if preset.PVCScoped {
+		m["pvc_name"] = req.Name
+	}
 	return m
 }
 
@@ -305,7 +327,7 @@ func providerSupported(provider string) bool {
 
 func normalizeKind(kind string) string {
 	switch strings.ToLower(kind) {
-	case "statefulset", "daemonset":
+	case "statefulset", "daemonset", KindPVC:
 		return strings.ToLower(kind)
 	default:
 		return "deployment"

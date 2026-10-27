@@ -23,6 +23,7 @@ import { toast as snackbar } from '@ui/Toast';
 import { canOnAccount } from '@lib/auth';
 import SafeIcon from '@shared/icons/SafeIcon';
 import {
+  DISK_EVENT_KEYS,
   FORECAST_EVENT_KEYS,
   FORECAST_SLO_TYPES,
   forecastStatus,
@@ -30,7 +31,9 @@ import {
   isBreachedForecastSlo,
   isContainerScopedSloName,
   isForecastSloName,
+  isPVCScopedSloName,
   parseForecast,
+  PVC_SCOPED_SLO_NAMES,
 } from '@components/k8s/common/cpuForecast';
 
 // The status cell: FIRING with the firing SLOs' names, or OK.
@@ -50,6 +53,7 @@ const breachedCpuSloNames = (row: any[]) =>
 // What a forecast SLO is called in the list: CPU types by their title, memory by its container.
 const forecastSloTitle = (c: any) => {
   if (isContainerScopedSloName(c.name)) return c.container ? `Memory (${c.container})` : 'Memory';
+  if (isPVCScopedSloName(c.name)) return 'Disk';
   return FORECAST_SLO_TYPES.find((t) => t.name === String(c.name).toLowerCase())?.title ?? c.name;
 };
 
@@ -89,11 +93,14 @@ const KubernetesSLOConfigs: React.FC<KubernetesSLOConfigsProps> = ({ accountId }
   const [selectedWorkload, setSelectedWorkload] = useState<string>('');
   const [openSLODialog, setOpenSLODialog] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [deleteTarget, setDeleteTarget] = useState<{ workloadName: string; workloadNamespace: string } | null>(null);
+  // isPvc: the row is a PersistentVolumeClaim's disk SLO, deleted by name so a same-named
+  // workload's SLOs are left alone.
+  const [deleteTarget, setDeleteTarget] = useState<{ workloadName: string; workloadNamespace: string; isPvc?: boolean } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [editTarget, setEditTarget] = useState<{
     workload: { name: string; namespace: string; cloud_resource_id: string };
     config: any[];
+    isPvc?: boolean;
   } | null>(null);
 
   // Cross-filter: namespace options narrow when a workload is selected
@@ -108,34 +115,35 @@ const KubernetesSLOConfigs: React.FC<KubernetesSLOConfigsProps> = ({ accountId }
     return Array.from(new Set(base.map((d: any) => d.workload_name as string).filter(Boolean)));
   }, [allSLOData, selectedNamespace]);
 
-  const handleDelete = (workloadName: string, workloadNamespace: string) => {
+  const handleDelete = (workloadName: string, workloadNamespace: string, isPvc = false) => {
     if (!canOnAccount('slo', 'Write', accountId)) {
       snackbar.error('You do not have write access to delete SLO configs');
       return;
     }
-    setDeleteTarget({ workloadName, workloadNamespace });
+    setDeleteTarget({ workloadName, workloadNamespace, isPvc });
   };
 
-  const handleEdit = (workloadName: string, workloadNamespace: string, config: any[]) => {
+  const handleEdit = (workloadName: string, workloadNamespace: string, config: any[], isPvc = false) => {
     if (!canOnAccount('slo', 'Write', accountId, workloadNamespace)) {
       snackbar.error('You do not have write access to update SLO configs');
       return;
     }
     // slo_config stores no workload id and the upsert keys on name/namespace, so none is needed.
-    setEditTarget({ workload: { name: workloadName, namespace: workloadNamespace, cloud_resource_id: '' }, config });
+    setEditTarget({ workload: { name: workloadName, namespace: workloadNamespace, cloud_resource_id: '' }, config, isPvc });
   };
 
   const confirmDelete = () => {
     if (!deleteTarget) return;
     setDeleting(true);
-    apiKubernetes1
-      .deleteSLOConfig({
-        cloud_account_id: accountId,
-        workload_name: deleteTarget.workloadName,
-        namespace: deleteTarget.workloadNamespace,
-      })
-      .then((res: any) => {
-        if (res?.data?.data?.slo_config_delete?.data?.success) {
+    const base = { cloud_account_id: accountId, workload_name: deleteTarget.workloadName, namespace: deleteTarget.workloadNamespace };
+    // A workload delete leaves a same-named claim's SLOs alone on the server, so a claim's
+    // row is deleted by each of its SLO names.
+    const deletes = deleteTarget.isPvc
+      ? PVC_SCOPED_SLO_NAMES.map((name) => apiKubernetes1.deleteSLOConfig({ ...base, name }))
+      : [apiKubernetes1.deleteSLOConfig(base)];
+    Promise.all(deletes)
+      .then((results: any[]) => {
+        if (results.some((res) => res?.data?.data?.slo_config_delete?.data?.success)) {
           snackbar.success('SLO Config deleted');
           setRefreshKey((prev) => prev + 1);
         } else {
@@ -209,10 +217,14 @@ const KubernetesSLOConfigs: React.FC<KubernetesSLOConfigsProps> = ({ accountId }
               last_forecast,
               container,
             } = cur;
-            const key = `${workload_namespace}_${workload_name}`;
+            // A claim's disk SLO is stored under the claim's name; it is its own row,
+            // never merged into a same-named workload's.
+            const isPvc = isPVCScopedSloName(name);
+            const key = `${isPvc ? 'pvc' : 'workload'}_${workload_namespace}_${workload_name}`;
 
             if (!acc[key]) {
               acc[key] = {
+                isPvc,
                 workload_name,
                 workload_namespace,
                 window,
@@ -247,19 +259,22 @@ const KubernetesSLOConfigs: React.FC<KubernetesSLOConfigsProps> = ({ accountId }
                 latency = latencyConfig[0].threshold;
               }
             }
-            workloadFqdn.push(m.workload_namespace + '.' + m.workload_name);
+            // SLO report observations are per workload; a claim has none.
+            if (!m.isPvc) workloadFqdn.push(m.workload_namespace + '.' + m.workload_name);
+            const idPrefix = m.isPvc ? 'slo-pvc' : 'slo';
             return [
               {
                 component: (
                   <>
                     <Text value={m.workload_name} />
-                    <Text value={`ns: ${m.workload_namespace}`} secondaryText />
+                    <Text value={`${m.isPvc ? 'volume · ' : ''}ns: ${m.workload_namespace}`} secondaryText />
                   </>
                 ),
                 drilldownQuery: {
                   availabilityConfig: availabilityConfig[0],
                   latencyConfig: latencyConfig[0],
                   cpuConfigs,
+                  isPvc: m.isPvc,
                   workloadName: m.workload_name,
                   workloadNamespace: m.workload_namespace,
                 },
@@ -293,8 +308,8 @@ const KubernetesSLOConfigs: React.FC<KubernetesSLOConfigsProps> = ({ accountId }
                       tone='secondary'
                       composition='icon-only'
                       aria-label={`Edit SLO config for ${m.workload_name}`}
-                      id={`slo-edit-${m.workload_namespace}-${m.workload_name}`}
-                      onClick={() => handleEdit(m.workload_name, m.workload_namespace, m.config)}
+                      id={`${idPrefix}-edit-${m.workload_namespace}-${m.workload_name}`}
+                      onClick={() => handleEdit(m.workload_name, m.workload_namespace, m.config, m.isPvc)}
                       icon={<SafeIcon src={EditIcon} alt='edit' width={20} height={20} />}
                     />
                     {canOnAccount('slo', 'Write', accountId) && (
@@ -303,8 +318,8 @@ const KubernetesSLOConfigs: React.FC<KubernetesSLOConfigsProps> = ({ accountId }
                         composition='icon-only'
                         aria-label={`Delete SLO config for ${m.workload_name}`}
                         disabled={deleting}
-                        id={`slo-delete-${m.workload_namespace}-${m.workload_name}`}
-                        onClick={() => handleDelete(m.workload_name, m.workload_namespace)}
+                        id={`${idPrefix}-delete-${m.workload_namespace}-${m.workload_name}`}
+                        onClick={() => handleDelete(m.workload_name, m.workload_namespace, m.isPvc)}
                         icon={<SafeIcon src={DeleteIcon} alt='delete' width={20} height={20} />}
                       />
                     )}
@@ -524,7 +539,8 @@ const KubernetesSLOConfigs: React.FC<KubernetesSLOConfigsProps> = ({ accountId }
         open={editTarget !== null}
         onClose={() => setEditTarget(null)}
         accountId={accountId}
-        workload={editTarget?.workload}
+        workload={editTarget?.isPvc ? null : editTarget?.workload}
+        pvc={editTarget?.isPvc ? editTarget.workload : null}
         initialConfig={editTarget?.config}
         isEdit
         onSuccess={() => setRefreshKey((prev) => prev + 1)}
@@ -756,6 +772,8 @@ const SLOCpuAlerts = ({ drilldownQuery = {} as any, accountId = '' }) => {
   if (!drilldownQuery.cpuConfigs?.length) {
     return <Typography>No CPU SLO on this workload</Typography>;
   }
+  // A claim and a workload can share a name: each row shows only its own alerts.
+  const keys = drilldownQuery.isPvc ? DISK_EVENT_KEYS : FORECAST_EVENT_KEYS.filter((k) => !DISK_EVENT_KEYS.includes(k));
   return (
     <KubernetesEventsTable
       accountId={accountId}
@@ -767,7 +785,7 @@ const SLOCpuAlerts = ({ drilldownQuery = {} as any, accountId = '' }) => {
         workloadName: drilldownQuery.workloadName,
         startTime: range.startTime,
         endTime: range.endTime,
-        aggregation_key: FORECAST_EVENT_KEYS,
+        aggregation_key: keys,
         finding_type: '',
       }}
       showTimeFilter={false}

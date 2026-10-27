@@ -301,6 +301,7 @@ export const SLO_LIST = `
 mutation SLOConfigList($data: SLOListRequest!) {
   slo_config_list(request: $data) {
     data {
+      subject_kind
       namespace
       workload_name
       cloud_account_id

@@ -10,6 +10,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/event"
+	"nudgebee/services/forecast"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/observability"
 	"nudgebee/services/relay"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 )
 
 // mqPublish is common.MqPublish. A variable so tests can read what the package
@@ -408,6 +410,9 @@ func CreateOrUpdateSLOConfig(context *security.RequestContext, sloConfigRequest 
 		return data, err
 	}
 	context.GetLogger().Info("CreateSLOConfig", "data", sloConfigRequest)
+	if err := checkOneSubjectKind(sloConfigRequest.Config); err != nil {
+		return data, err
+	}
 	for _, config := range sloConfigRequest.Config {
 		filterGoodQuery := ""
 		filterBadQuery := ""
@@ -514,6 +519,11 @@ func DeleteSLOConfig(context *security.RequestContext, request SLODeleteRequest)
 	if request.Name != "" {
 		nameFilter = ` AND lower("name") = lower($5)`
 		args = append(args, request.Name)
+	} else {
+		// A workload's delete leaves a same-named claim's SLOs alone: those are removed
+		// by name, from the claim.
+		nameFilter = ` AND NOT (lower("name") = ANY($5))`
+		args = append(args, pq.Array(forecast.PVCScopedNames()))
 	}
 
 	// Read the config names being removed before they're deleted, so their
@@ -607,7 +617,7 @@ func GetSLOConfig(context *security.RequestContext, sloListRequest SLOListReques
 			response.Config = append(response.Config, configResponse)
 			sloResponseMap[configKey] = response
 		} else {
-			response := SLOResponse{Id: config.Id, AccountId: config.CloudAccountId, WorkloadName: config.WorkloadName, Namespace: config.Namespace, Config: make([]SLOConfigResponse, 0)}
+			response := SLOResponse{Id: config.Id, SubjectKind: subjectKindOf(config.Name), AccountId: config.CloudAccountId, WorkloadName: config.WorkloadName, Namespace: config.Namespace, Config: make([]SLOConfigResponse, 0)}
 			configResponse := SLOConfigResponse{Id: config.Id, Name: config.Name, Goal: config.Goal, Threshold: config.ThresholdBucket, Enabled: config.Enabled, LastForecast: lastForecastJSON(config.LastForecast), Container: common.StrVal(config.Container)}
 			response.Config = append(response.Config, configResponse)
 			sloResponseMap[configKey] = response
@@ -638,6 +648,17 @@ func configListFiltersToWhereClause(tenantId string, filters SLOListRequest) (st
 	if len(filters.WorkloadName) > 0 {
 		conditions = append(conditions, "workload_name in (?)")
 		args = append(args, filters.WorkloadName)
+	}
+	switch filters.Scope {
+	case "", ScopeWorkload:
+		conditions = append(conditions, `lower("name") not in (?)`)
+		args = append(args, forecast.PVCScopedNames())
+	case ScopePVC:
+		conditions = append(conditions, `lower("name") in (?)`)
+		args = append(args, forecast.PVCScopedNames())
+	case ScopeAll:
+	default:
+		return "", nil, fmt.Errorf("invalid scope %q; one of %s, %s, %s", filters.Scope, ScopeWorkload, ScopePVC, ScopeAll)
 	}
 	return strings.Join(conditions, " AND "), args, nil
 }

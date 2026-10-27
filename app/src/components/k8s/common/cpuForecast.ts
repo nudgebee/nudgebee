@@ -1,16 +1,18 @@
-// Forecast SLOs (cpu_throttling, cpu_saturation, memory_saturation) are threshold SLOs
+// Forecast SLOs (cpu_throttling, cpu_saturation, memory_saturation, disk_saturation) are threshold SLOs
 // the backend evaluates with a forecast instead of a good/bad ratio. This module holds
 // what the SLO dialog and the SLO list both need to describe one: the types and the
 // wording of a forecast result (the forecast_generate response and
 // slo_config.last_forecast share one shape).
 
 export interface CpuSloType {
-  name: 'cpu_throttling' | 'cpu_saturation' | 'memory_saturation';
+  name: 'cpu_throttling' | 'cpu_saturation' | 'memory_saturation' | 'disk_saturation';
   title: string;
   description: string;
   unit: string;
   /** Measures one container, which the SLO must name. */
   containerScoped?: boolean;
+  /** Measures one PersistentVolumeClaim, stored as the SLO's workload_name. */
+  pvcScoped?: boolean;
 }
 
 export const CPU_SLO_TYPES: CpuSloType[] = [
@@ -39,9 +41,29 @@ export const MEMORY_SLO_TYPES: CpuSloType[] = [
   },
 ];
 
-export const FORECAST_SLO_TYPES: CpuSloType[] = [...CPU_SLO_TYPES, ...MEMORY_SLO_TYPES];
+/** The disk forecast SLO: one PersistentVolumeClaim's used bytes as a share of its capacity. */
+export const DISK_SLO_TYPES: CpuSloType[] = [
+  {
+    name: 'disk_saturation',
+    title: 'Saturation',
+    description: "Alert before the volume's used space reaches",
+    unit: 'of its capacity',
+    pvcScoped: true,
+  },
+];
 
-/** Every forecast alert key (events.aggregation_key), CPU and memory. */
+export const FORECAST_SLO_TYPES: CpuSloType[] = [...CPU_SLO_TYPES, ...MEMORY_SLO_TYPES, ...DISK_SLO_TYPES];
+
+/**
+ * The SLO types that target a PersistentVolumeClaim, not a workload. Such a row stores the
+ * claim in workload_name, so this name list is what tells the two apart; it must equal
+ * api-server's forecast.PVCScopedNames (a Go test reads this line).
+ */
+export const PVC_SCOPED_SLO_NAMES = ['disk_saturation'];
+
+export const DISK_EVENT_KEYS = ['DiskSaturationPredicted', 'DiskSaturationSLOBreached'];
+
+/** Every forecast alert key (events.aggregation_key): CPU, memory and disk. */
 export const FORECAST_EVENT_KEYS = [
   'CPUThrottlingPredicted',
   'CPUSaturationPredicted',
@@ -49,6 +71,7 @@ export const FORECAST_EVENT_KEYS = [
   'CPUSaturationSLOBreached',
   'MemorySaturationPredicted',
   'MemorySaturationSLOBreached',
+  ...DISK_EVENT_KEYS,
 ];
 
 /** What the memory SLO's help text says it cannot see. */
@@ -58,6 +81,12 @@ export const MEMORY_SLO_CAVEATS =
 export const isForecastSloName = (name?: string) => FORECAST_SLO_TYPES.some((t) => t.name === String(name ?? '').toLowerCase());
 
 export const isContainerScopedSloName = (name?: string) => MEMORY_SLO_TYPES.some((t) => t.name === String(name ?? '').toLowerCase());
+
+export const isPVCScopedSloName = (name?: string) => PVC_SCOPED_SLO_NAMES.includes(String(name ?? '').toLowerCase());
+
+/** What the disk SLO's help text says it cannot see. */
+export const DISK_SLO_CAVEATS =
+  'Read from kubelet volume stats, which exist only while the volume is mounted and not for every volume type (some CSI drivers, hostPath and local volumes report none). Inode exhaustion is not covered. A resize is offered only when the StorageClass allows volume expansion, and cannot be undone.';
 
 /**
  * A forecast SLO whose latest forecast says it is breached. Forecast SLOs write no
@@ -182,7 +211,7 @@ export const forecastStatus = (f: ForecastResult | null, now = Date.now()): { te
     case 'insufficient_history':
       return { text: 'Not enough data', tone: 'neutral' };
     case 'no_limit':
-      return { text: 'No limit', tone: 'neutral' };
+      return { text: isPVCScopedSloName(f.condition) ? 'No volume stats' : 'No limit', tone: 'neutral' };
     case 'provider_unsupported':
       return { text: 'Unsupported', tone: 'neutral' };
     case 'error':
