@@ -177,6 +177,21 @@ const ActionNode = ({ id, data, isConnectable, selected, onTestTask, accountId, 
     return null;
   };
 
+  const getValidationTooltip = (): string | undefined => {
+    if (data.serverError) {
+      return data.serverError;
+    }
+    if (data.taskConfig?.valid === false) {
+      if (data.taskConfig?.errors && Object.keys(data.taskConfig.errors).length > 0) {
+        return Object.entries(data.taskConfig.errors)
+          .map(([field, msg]) => (msg ? `${field}: ${msg}` : field))
+          .join(', ');
+      }
+      return 'Task configuration has validation errors';
+    }
+    return undefined;
+  };
+
   const getExecutionIcon = () => {
     if (!data.executionStatus) {
       return null;
@@ -443,6 +458,7 @@ const ActionNode = ({ id, data, isConnectable, selected, onTestTask, accountId, 
 
       {!getExecutionIcon() && getValidationIcon() && (
         <div
+          title={getValidationTooltip()}
           style={{
             display: 'flex',
             alignItems: 'center',
