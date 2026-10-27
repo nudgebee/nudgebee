@@ -36,6 +36,24 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin: func(_ *http.Request) bool { return true },
 }
 
+// errWSClosed ends a register session when the agent's websocket closes.
+//
+// It has to be an error, not nil. errgroup cancels the session's context only
+// when a goroutine returns an error, and nothing else stops the writer, the
+// pinger and the queue consumers. A reader that returned nil on close left them
+// running against a dead socket whenever the agent dropped without a close frame
+// (code 1006, which SetCloseHandler never sees): the session — still consuming
+// the agent's request queue, and still CONNECTED — lived until some later write
+// happened to fail, anywhere from seconds to 20+ minutes.
+var errWSClosed = errors.New("ws closed")
+
+// sessionEndedCleanly reports whether eg.Wait's result is a normal end of
+// session — the agent closing its websocket, or the session being cancelled —
+// rather than a failure worth logging as one.
+func sessionEndedCleanly(err error) bool {
+	return err == nil || errors.Is(err, context.Canceled) || errors.Is(err, errWSClosed)
+}
+
 // sessionQueueNames lists the request queues a register session consumes, the
 // agent's own queue first. See the call site in RegisterHandler.
 func sessionQueueNames(accountID, agentType, agentID string) []string {
@@ -322,7 +340,7 @@ func RegisterHandler(
 					if err != nil {
 						if ce, ok := err.(*websocket.CloseError); ok {
 							logger.Info("ws write closed", "code", ce.Code)
-							return nil
+							return fmt.Errorf("%w: code %d", errWSClosed, ce.Code)
 						}
 						return fmt.Errorf("ws write error: %w", err)
 					}
@@ -388,7 +406,7 @@ func RegisterHandler(
 				if err != nil {
 					if ce, ok := err.(*websocket.CloseError); ok {
 						logger.Info("ws read closed", "code", ce.Code)
-						return nil
+						return fmt.Errorf("%w: code %d", errWSClosed, ce.Code)
 					}
 					return fmt.Errorf("ws read error: %w", err)
 				}
@@ -688,7 +706,7 @@ func RegisterHandler(
 		waitErr := eg.Wait()
 		// Every delivery goroutine is in eg, so nothing publishes any more.
 		replyCh.close()
-		if err := waitErr; err != nil && !errors.Is(err, context.Canceled) {
+		if err := waitErr; !sessionEndedCleanly(err) {
 			logger.Error("register session ended with error", "err", err, "account", accountID)
 		} else {
 			logger.Info("register session ended cleanly", "account", accountID)
