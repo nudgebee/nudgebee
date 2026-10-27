@@ -764,3 +764,116 @@ func TestExecuteContainerJob_AgentRefusalIsAnError(t *testing.T) {
 		})
 	}
 }
+
+// goAgentGzipKubectlRelayResponse is goAgentKubectlRelayResponse for a caller
+// that asked for output_encoding=gzip: stdout arrives compressed and
+// base64-encoded in stdout_gzip_b64 instead of stdout.
+func goAgentGzipKubectlRelayResponse(t *testing.T, stdoutGzipB64 string, stdoutBytes, exitCode int) map[string]any {
+	t.Helper()
+	inner, err := json.Marshal(map[string]any{
+		"stdout_gzip_b64": stdoutGzipB64, "output_encoding": "gzip", "stdout_bytes": stdoutBytes,
+		"stderr": "", "exit_code": exitCode,
+	})
+	require.NoError(t, err)
+	blocks, err := json.Marshal([]any{map[string]any{"type": "json", "data": string(inner)}})
+	require.NoError(t, err)
+	return map[string]any{
+		"data": map[string]any{
+			"success":  true,
+			"findings": []any{map[string]any{"evidence": []any{map[string]any{"data": string(blocks)}}}},
+		},
+	}
+}
+
+// The workspace shim asks for gzip-compressed kubectl output so a command that
+// prints hundreds of MB no longer OOM-kills the cluster agent. The param must
+// reach the agent only for raw kubectl callers that sent it, and the
+// compressed reply must come back untouched: decompressing it here would move
+// the OOM into this server.
+func TestExecuteContainerJob_KubectlOutputEncoding(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reqCtx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), logger, nil, nil)
+	const encoded = "H4sIAAAAAAAE/wASAO3/bmFtZXNwYWNlL2RlZmF1bHQKAQAA///STctREgAAAA=="
+
+	tests := []struct {
+		name      string
+		module    RelayJob
+		command   string
+		configs   map[string]any
+		raw       bool
+		wantParam bool
+	}{
+		{name: "workspace shim asks for gzip", configs: map[string]any{"output_encoding": "gzip"}, raw: true, wantParam: true},
+		{name: "raw caller without the argument", raw: true},
+		{name: "unknown encoding is not forwarded", configs: map[string]any{"output_encoding": "zstd"}, raw: true},
+		{name: "non-raw callers read the output themselves", configs: map[string]any{"output_encoding": "gzip"}},
+		{name: "other modules do not get it", module: RelayJobHelm, command: "helm list -A", configs: map[string]any{"output_encoding": "gzip"}, raw: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				var req struct {
+					Body struct {
+						ActionParams map[string]any `json:"action_params"`
+					} `json:"body"`
+				}
+				require.NoError(t, json.Unmarshal(body, &req), "relay request: %s", body)
+				sent = req.Body.ActionParams
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(goAgentGzipKubectlRelayResponse(t, encoded, 18, 0))
+			}))
+			defer srv.Close()
+			orig := config.Config.RelayServerEndpoint
+			config.Config.RelayServerEndpoint = srv.URL
+			defer func() { config.Config.RelayServerEndpoint = orig }()
+
+			module, command := tc.module, tc.command
+			if module == "" {
+				module, command = RelayJobKubectl, "kubectl get ns default -o name"
+			}
+			toolCtx := core.NbToolContext{AccountId: "test-account", Ctx: reqCtx}
+			result, err := ExecuteContainerJob(toolCtx, module, command, "test-account", tc.configs, tc.raw)
+			require.NoError(t, err)
+
+			got, present := sent["output_encoding"]
+			if tc.wantParam {
+				assert.Equal(t, "gzip", got)
+			} else {
+				assert.False(t, present, "output_encoding sent to the agent: %v", got)
+			}
+
+			if module == RelayJobKubectl && tc.raw {
+				out, ok := result.(string)
+				require.True(t, ok)
+				var reply map[string]any
+				require.NoError(t, json.Unmarshal([]byte(out), &reply), "raw reply must stay the agent's JSON: %s", out)
+				assert.Equal(t, encoded, reply["stdout_gzip_b64"], "compressed output must pass through unchanged")
+				assert.Equal(t, "gzip", reply["output_encoding"])
+				assert.NotContains(t, reply, "stdout")
+			}
+		})
+	}
+}
+
+// A failed kubectl command still reports its exit status when its output came
+// back compressed.
+func TestExecuteContainerJob_GzipOutputKeepsExitCode(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reqCtx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), logger, nil, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(goAgentGzipKubectlRelayResponse(t, "H4sIAAAAAAAE/wEAAP//AAAAAAAAAAA=", 0, 1))
+	}))
+	defer srv.Close()
+	orig := config.Config.RelayServerEndpoint
+	config.Config.RelayServerEndpoint = srv.URL
+	defer func() { config.Config.RelayServerEndpoint = orig }()
+
+	toolCtx := core.NbToolContext{AccountId: "test-account", Ctx: reqCtx}
+	_, err := ExecuteContainerJob(toolCtx, RelayJobKubectl, "kubectl get pod gone", "test-account", map[string]any{"output_encoding": "gzip"}, true)
+	var exitErr *RelayCommandExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 1, exitErr.ExitCode)
+}

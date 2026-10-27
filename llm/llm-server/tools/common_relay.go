@@ -1120,6 +1120,9 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 	if module == RelayJobKubectl {
 		actionName = "kubectl_command_executor"
 		actionParams["command"] = query
+		if raw && configs[RelayOutputEncodingParam] == RelayOutputEncodingGzip {
+			actionParams[RelayOutputEncodingParam] = RelayOutputEncodingGzip
+		}
 	}
 
 	actionParam := relay.ActionExecuteBody{
@@ -1176,6 +1179,19 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 	}
 	return result, err
 }
+
+// A raw kubectl caller that can decode compressed output (the workspace shim)
+// sets arguments.output_encoding="gzip". It is forwarded to the cluster agent,
+// which then gzips stdout as it streams in and returns it base64-encoded in
+// stdout_gzip_b64, with output_encoding and stdout_bytes beside it. The reply
+// is passed back as-is and never decompressed here: an uncompressed copy of a
+// command that printed hundreds of MB is what OOM-killed the agent, and would
+// do the same to this server. An agent that predates the param returns plain
+// stdout, so the caller reads output_encoding from the reply.
+const (
+	RelayOutputEncodingParam = "output_encoding"
+	RelayOutputEncodingGzip  = "gzip"
+)
 
 // RelayCommandExitError reports a command that ran on the relay target and
 // exited non-zero. It is not a transport failure: the command's output is
