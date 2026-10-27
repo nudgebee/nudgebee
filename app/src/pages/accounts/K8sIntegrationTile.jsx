@@ -51,6 +51,17 @@ import {
   buildEventAnalysisValue,
   parseEventAnalysisForm,
 } from '@api1/account/eventAnalysisSettings';
+import {
+  ABANDONED_RESOURCE_ATTR,
+  CERTIFICATE_EXPIRY_ATTR,
+  DEFAULT_CERTIFICATE_EXPIRY_DAYS,
+  DEFAULT_NETWORK_THRESHOLD,
+  DEFAULT_OBSERVATION_DAYS,
+  buildAbandonedResourceValue,
+  buildCertificateExpiryValue,
+  parseAbandonedResource,
+  parseCertificateExpiry,
+} from '@api1/account/recommendationSettings';
 import { parseHttpResponseBodyMessage, safeJSONParse } from 'src/utils/common';
 import apiUser from '@api1/user';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -93,9 +104,9 @@ const K8sIntegrationTile = () => {
   const [logAppLabel, setLogAppLabel] = useState('');
   const [cloudAccountAttributes, setCloudAccountAttributes] = useState({});
   const [traceSettings, setTraceSettings] = useState({ ...EMPTY_TRACE_LABEL_SETTINGS });
-  const [certificateExpiry, setCertificateExpiry] = useState(0);
-  const [networkThreshold, setNetworkThreshold] = useState(0);
-  const [observationDays, setObservationDays] = useState(0);
+  const [certificateExpiry, setCertificateExpiry] = useState('');
+  const [networkThreshold, setNetworkThreshold] = useState('');
+  const [observationDays, setObservationDays] = useState('');
   // Image scanning is on for every account until someone turns it off here.
   const [imageScanEnabled, setImageScanEnabled] = useState(true);
   const [imageScanExcludedNamespaces, setImageScanExcludedNamespaces] = useState('');
@@ -369,6 +380,10 @@ const K8sIntegrationTile = () => {
       setImageScanExcludedNamespaces((imageScan.excluded_namespaces || []).join(', '));
       setEventAnalysisForm(parseEventAnalysisForm(accountAttrs.find((l) => l.name === EVENT_ANALYSIS_ATTR)?.value));
       setNudgebeeWorkloadsForm(parseNudgebeeWorkloadsForm(accountAttrs.find((l) => l.name === NUDGEBEE_WORKLOADS_ATTR)?.value));
+      setCertificateExpiry(parseCertificateExpiry(accountAttrs.find((l) => l.name === CERTIFICATE_EXPIRY_ATTR)?.value));
+      const abandonedResource = parseAbandonedResource(accountAttrs.find((l) => l.name === ABANDONED_RESOURCE_ATTR)?.value);
+      setNetworkThreshold(abandonedResource.networkThreshold);
+      setObservationDays(abandonedResource.observationDays);
       if (
         selectedAccountId in cloudAccountAttributes &&
         cloudAccountAttributes[selectedAccountId] &&
@@ -388,18 +403,6 @@ const K8sIntegrationTile = () => {
             if (logLabelValues.namespace) {
               setLogNamespaceLabel(logLabelValues.namespace);
             }
-          }
-        }
-        const certificateExpiryValue = cloudAccountAttributes[selectedAccountId].filter((l) => l.name == 'certificate_expiry_recommendation');
-        if (certificateExpiryValue && certificateExpiryValue.length == 1) {
-          setCertificateExpiry(certificateExpiryValue[0].value);
-        }
-        const abandonedResourceConfig = cloudAccountAttributes[selectedAccountId].filter((l) => l.name == 'abandoned_resource');
-        if (abandonedResourceConfig && abandonedResourceConfig.length == 1) {
-          const abandonedResourceValue = safeJSONParse(abandonedResourceConfig[0].value);
-          if (abandonedResourceValue) {
-            setNetworkThreshold(abandonedResourceValue.network_threshold);
-            setObservationDays(abandonedResourceValue.observation_days);
           }
         }
       }
@@ -456,9 +459,9 @@ const K8sIntegrationTile = () => {
     setLogNamespaceLabel('');
     setLogPodLabel('');
     setTraceSettings({ ...EMPTY_TRACE_LABEL_SETTINGS });
-    setCertificateExpiry(0);
-    setNetworkThreshold(0);
-    setObservationDays(0);
+    setCertificateExpiry('');
+    setNetworkThreshold('');
+    setObservationDays('');
     setAccountEnv(DEFAULT_ACCOUNT_ENV);
     setInitialAccountEnv(DEFAULT_ACCOUNT_ENV);
     setUpdating(false);
@@ -578,26 +581,18 @@ const K8sIntegrationTile = () => {
         value: nudgebeeWorkloadsValue.value,
         cloud_account_id: selectedAccountId,
       },
+      // Unconditional too: a blank field is saved as blank so the default applies again.
+      {
+        name: CERTIFICATE_EXPIRY_ATTR,
+        value: buildCertificateExpiryValue(certificateExpiry),
+        cloud_account_id: selectedAccountId,
+      },
+      {
+        name: ABANDONED_RESOURCE_ATTR,
+        value: buildAbandonedResourceValue({ networkThreshold, observationDays }),
+        cloud_account_id: selectedAccountId,
+      },
     ];
-
-    if (certificateExpiry && certificateExpiry > 0) {
-      data.push({
-        name: 'certificate_expiry_recommendation',
-        value: certificateExpiry,
-        cloud_account_id: selectedAccountId,
-      });
-    }
-
-    if (networkThreshold > 0 && observationDays > 0) {
-      data.push({
-        name: 'abandoned_resource',
-        value: JSON.stringify({
-          network_threshold: networkThreshold,
-          observation_days: observationDays,
-        }),
-        cloud_account_id: selectedAccountId,
-      });
-    }
     try {
       const res = await apiAccount.insertAccAttr(data);
 
@@ -837,7 +832,8 @@ const K8sIntegrationTile = () => {
             <Box display='flex' flexDirection='column'>
               <Typography sx={styles.label}>Certificate Expiry</Typography>
               <Input
-                value={String(certificateExpiry ?? '')}
+                value={certificateExpiry}
+                placeholder={`${DEFAULT_CERTIFICATE_EXPIRY_DAYS} (default)`}
                 type='number'
                 inputMode='numeric'
                 onChange={(value) => setCertificateExpiry(value)}
@@ -857,7 +853,8 @@ const K8sIntegrationTile = () => {
             <Box display='flex' flexDirection='column'>
               <Typography sx={styles.label}>Network Threshold</Typography>
               <Input
-                value={String(networkThreshold ?? '')}
+                value={networkThreshold}
+                placeholder={`${DEFAULT_NETWORK_THRESHOLD} (default)`}
                 type='number'
                 inputMode='numeric'
                 onChange={(value) => setNetworkThreshold(value)}
@@ -871,7 +868,8 @@ const K8sIntegrationTile = () => {
             <Box display='flex' flexDirection='column'>
               <Typography sx={styles.label}>Observation Days</Typography>
               <Input
-                value={String(observationDays ?? '')}
+                value={observationDays}
+                placeholder={`${DEFAULT_OBSERVATION_DAYS} (default)`}
                 type='number'
                 inputMode='numeric'
                 onChange={(value) => setObservationDays(value)}
