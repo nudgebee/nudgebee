@@ -941,7 +941,14 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 		switch query.JobName {
 		case "spot_scan":
 			go func() {
-				err := processSpotInstanceRecommendations(ctx, query.AccountId, dbms)
+				// Detach from the caller's context, which is cancelled as soon as this
+				// function returns — the HTTP handler's request, or the first-connect
+				// dispatch — and killed every run with "context canceled". Bounded so a
+				// hung run can't leak the goroutine or the in-flight job guard.
+				detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.GetContext()), 15*time.Minute)
+				defer cancel()
+				taskCtx := security.NewRequestContext(detachedCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+				err := processSpotInstanceRecommendations(taskCtx, query.AccountId, dbms)
 				if err != nil {
 					ctx.GetLogger().Error("error processing spot instance recommendations", "error", err)
 				}
@@ -1027,7 +1034,13 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 						ctx.GetLogger().Error("scan_orchestrator: RunOne panicked", "scanner", query.JobName, "panic", r)
 					}
 				}()
-				if err := scan_orchestrator.RunOne(ctx, account, query.JobName, nil); err != nil {
+				// Detached for the same reason as spot_scan above. RunScan enforces
+				// scan_orchestrator.OverallTimeout itself; the extra margin bounds the
+				// persist step after it without ever cutting a scan short.
+				detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.GetContext()), scan_orchestrator.OverallTimeout+5*time.Minute)
+				defer cancel()
+				taskCtx := security.NewRequestContext(detachedCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+				if err := scan_orchestrator.RunOne(taskCtx, account, query.JobName, nil); err != nil {
 					ctx.GetLogger().Error("scan_orchestrator: RunOne failed", "scanner", query.JobName, "error", err)
 				}
 			}()

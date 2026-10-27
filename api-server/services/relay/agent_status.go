@@ -84,6 +84,17 @@ func AgentConnected(accountID string) bool {
 	return connected
 }
 
+// ForgetAgentStatus drops this process's cached answer for the account, so the
+// next AgentConnected call reads the agent row again. Call it when the caller
+// knows the answer just changed — the agent-connected event, above all: a "not
+// connected" cached while the agent was down would otherwise fail every request
+// the connect kicks off for up to agentNotConnectedCacheTTL.
+func ForgetAgentStatus(accountID string) {
+	agentStatusCache.Lock()
+	delete(agentStatusCache.entries, accountID)
+	agentStatusCache.Unlock()
+}
+
 func queryAgentConnected(accountID string) bool {
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {

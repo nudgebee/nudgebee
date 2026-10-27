@@ -7,6 +7,7 @@ import (
 
 	"nudgebee/services/account"
 	"nudgebee/services/internal/database"
+	"nudgebee/services/relay"
 	"nudgebee/services/security"
 )
 
@@ -81,6 +82,11 @@ func TriggerInitialScans(ctx *security.RequestContext, accountId, tenantId strin
 			"account_id", accountId, "status", a.Status)
 		return nil
 	}
+
+	// This runs because the agent just connected, but this process may still hold
+	// a "not connected" answer cached while it was down, and every scan below
+	// would fail on it without reaching the relay.
+	relay.ForgetAgentStatus(accountId)
 
 	ctx.GetLogger().Info("initial scan: triggering server-side scans",
 		"account_id", accountId, "tenant_id", tenantId, "jobs", len(initialScanJobNames))
