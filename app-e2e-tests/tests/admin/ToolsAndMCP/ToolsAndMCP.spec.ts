@@ -67,7 +67,7 @@ import {
 test.describe("Admin AI & Tools - Tools & MCP", () => {
   test(
     "Tools & MCP sanity - deep-link to Admin AI & Tools Tools & MCP, verify the Tools toggle is selected and the tenant-wide listing renders Name, Description, Status and Account columns with Actions and the Create Tool control available to the tenant admin",
-    { tag: ["@dev", "@sanity", "@functional", "@oss"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -97,7 +97,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP sanity - switch the toggle to MCP Servers and back to Tools, verify the read-only banner and MCP columns replace the tools listing and the tools search box comes back",
-    { tag: ["@dev", "@sanity", "@functional", "@oss"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -124,7 +124,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP sanity - open the MCP Servers sub-view, verify the account filter is hidden and the read-only banner offers the Manage in Integrations action",
-    { tag: ["@dev", "@sanity", "@functional", "@oss"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -148,7 +148,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - type a tool name word into Search Tool, verify only tools whose name contains that word are listed, then clear the box and verify the full catalogue returns",
-    { tag: ["@dev", "@smoke", "@search", "@oss"] },
+    { tag: ["@dev", "@test", "@smoke", "@search", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -183,7 +183,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - filter Created By to User Created, verify every listed tool carries the User Created badge, then switch to System Generated and verify none of them do",
-    { tag: ["@dev", "@regression", "@functional", "@oss"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -220,7 +220,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - filter Status to the first status the catalogue offers, verify every listed tool reports that status in its Status column",
-    { tag: ["@dev", "@regression", "@functional", "@oss"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -251,7 +251,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - narrow the account filter from All accounts to a single account, verify the listing swaps the Account column for NB Tool Type and Actions and reveals the Create Tool control",
-    { tag: ["@dev", "@regression", "@functional", "@oss"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -275,7 +275,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - open Create Tool and submit it empty, verify the Name, Description and Container Image rejections, that the dialog stays open and that no tool created toast appears",
-    { tag: ["@dev", "@regression", "@negative", "@validation", "@oss"] },
+    { tag: ["@dev", "@test", "@regression", "@negative", "@validation", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -304,7 +304,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - open Create Tool and enter a name that starts with a digit, verify the name must start with a letter rejection and that Description and Container Image are not blamed",
-    { tag: ["@dev", "@regression", "@negative", "@validation", "@oss"] },
+    { tag: ["@dev", "@test", "@regression", "@negative", "@validation", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -335,7 +335,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - open Create Tool, fill the name and image, cancel the dialog, reopen it and verify the form is back to empty with no tool created toast",
-    { tag: ["@dev", "@regression", "@functional", "@oss"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -375,7 +375,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - create a container tool under an account, reload the page and verify the tool is listed with its User Created badge, then delete it and verify the row is gone",
-    { tag: ["@dev", "@regression", "@crud", "@oss"] },
+    { tag: ["@dev", "@test", "@regression", "@crud", "@oss"] },
     async ({ page }) => {
       test.setTimeout(CRUD_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
@@ -444,7 +444,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
 
   test(
     "Tools & MCP - switch the MCP Servers status filter from Enabled to Disabled, verify every listed server reports Disabled or the listing shows its no-data state",
-    { tag: ["@dev", "@regression", "@functional", "@oss"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
       const locators = await openToolsAndMcp(page);
