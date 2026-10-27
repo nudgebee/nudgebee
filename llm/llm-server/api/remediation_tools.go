@@ -123,7 +123,7 @@ func (ScheduleRecheckTool) Name() string { return toolcore.ToolScheduleRecheck }
 func (ScheduleRecheckTool) GetType() toolcore.NBToolType { return toolcore.NBToolTypeTool }
 
 func (ScheduleRecheckTool) Description() string {
-	return `Asks NudgeBee to run this follow-up check again later, during a follow-up check after a remediation step. Call it when it is too early to tell whether the step worked: for example the metric behind the alert is averaged over a window that still includes the time before the step, a rollout is still in progress, or the alert has cleared and must stay clear for a while to count as fixed. Pass how many minutes to wait at most (5 to 120) and what the next check should look at. To look again as soon as something is true in the alert's cluster (a rollout finished, all pods ready, no new restarts), also pass until_command, a kubectl read of the alert's own cluster, and until_expect, a regular expression its output must match (until_negate: until it stops matching); NudgeBee runs it every minute. Without until_command the next check runs when the minutes pass. Your current turn still ends with your report; the next check runs in this conversation. It is refused after you proposed a new plan and after the follow-up's re-checks are used up.`
+	return `Asks NudgeBee to run this follow-up check again later, during a follow-up check after a remediation step. Call it when it is too early to tell whether the step worked: for example the metric behind the alert is averaged over a window that still includes the time before the step, a rollout is still in progress, or the alert has cleared and must stay clear for a while to count as fixed. Pass how many minutes to wait at most (5 to 120) and what the next check should look at. To look again as soon as something is true in the alert's cluster or cloud account (a rollout finished, all pods ready, an alarm back to OK), also pass until_command, a kubectl read of the alert's own cluster or, on a cloud account, a read with its CLI (aws, az or gcloud), and until_expect, a regular expression its output must match (until_negate: until it stops matching); NudgeBee runs it every minute. Without until_command the next check runs when the minutes pass. Your current turn still ends with your report; the next check runs in this conversation. It is refused after you proposed a new plan and after the follow-up's re-checks are used up.`
 }
 
 func (ScheduleRecheckTool) InputSchema() toolcore.ToolSchema {
@@ -132,7 +132,7 @@ func (ScheduleRecheckTool) InputSchema() toolcore.ToolSchema {
 		Properties: map[string]toolcore.ToolSchemaProperty{
 			"minutes":       {Type: toolcore.ToolSchemaTypeInteger, Description: "Minutes to wait at most before the next check, 5 to 120"},
 			"reason":        {Type: toolcore.ToolSchemaTypeString, Description: "Why it is too early to tell, and what the next check should look at"},
-			"until_command": {Type: toolcore.ToolSchemaTypeString, Description: "Optional. A kubectl read of the alert's own cluster (no cluster or context flag) whose output says the next check can run now"},
+			"until_command": {Type: toolcore.ToolSchemaTypeString, Description: "Optional. A kubectl read of the alert's own cluster (no cluster or context flag), or on a cloud account a read with its CLI (aws, az or gcloud), whose output says the next check can run now"},
 			"until_expect":  {Type: toolcore.ToolSchemaTypeString, Description: "With until_command: a regular expression the command's output must match"},
 			"until_negate":  {Type: toolcore.ToolSchemaTypeBoolean, Description: "With until_command: look again once the output stops matching until_expect"},
 		},
@@ -884,8 +884,8 @@ const (
 
 // scheduleRecheck is schedule_recheck (#40734): in a follow-up the agent asks to look again, at most N minutes on.
 // It only records the request; at turn end the job turns it into a wait (requestRecheck: a watch, #42461), or drops
-// it if the turn proposed. With until the watch ends as soon as a strict kubectl read of the alert's own cluster
-// matches; without it, when the minutes pass. Hard limits (not a follow-up, ended/proposed, newer run, run cap,
+// it if the turn proposed. With until the watch ends as soon as a strict read of the alert's own cluster or cloud
+// account matches; without it, when the minutes pass. Hard limits (not a follow-up, ended/proposed, newer run, run cap,
 // re-check cap, a condition that is not a strict read) refuse with a reason the model reads.
 func scheduleRecheck(ctx toolcore.NbToolContext, minutes int, reason string, until events.RecheckCondition) (string, error) {
 	if minutes < recheckMinMinutes || minutes > recheckMaxMinutes {
@@ -929,16 +929,31 @@ func scheduleRecheck(ctx toolcore.NbToolContext, minutes int, reason string, unt
 // recheckAccountProvider is the cloud provider of an account ("k8s" for a cluster). A var so tests can stub it.
 var recheckAccountProvider = tools.GetCloudProviderForAccount
 
+// recheckTools is the CLI tool a re-check condition runs with, by the account's provider.
+var recheckTools = map[string]string{"k8s": tools.ToolExecuteKubectlCommand, "aws": tools.ToolExecuteAwsCliCommand,
+	"azure": tools.ToolExecuteAzureCliCommand, "gcp": tools.ToolExecuteGcpCliCommand}
+
+// recheckTool is the CLI tool a re-check condition on accountId runs with, or "" for an account with none.
+func recheckTool(accountId string) string {
+	return recheckTools[strings.ToLower(recheckAccountProvider(accountId))]
+}
+
 // recheckConditionRefusal says why until cannot be a re-check condition on accountId, or "" when it can: only a
-// strict kubectl read of a Kubernetes account's own cluster, which NudgeBee runs with no one to confirm it.
+// strict read, which NudgeBee runs with no one to confirm it, of a Kubernetes account's own cluster (kubectl) or
+// a cloud account's own account (its CLI, tools.ValidateCloudReadOnly).
 func recheckConditionRefusal(ctx toolcore.NbToolContext, accountId string, until events.RecheckCondition) string {
-	if !strings.EqualFold(recheckAccountProvider(accountId), "k8s") {
-		return "until_command only works on a Kubernetes account. Pass minutes alone"
+	tool := recheckTool(accountId)
+	if tool == "" {
+		return "until_command only works on a Kubernetes, AWS, Azure or GCP account. Pass minutes alone"
 	}
 	if len(until.Command) > recheckUntilMaxCommand {
 		return fmt.Sprintf("until_command is longer than %d characters", recheckUntilMaxCommand)
 	}
-	if reason := checkRejection(ctx.Ctx, accountId, "k8s", until.Command); reason != "" {
+	if tool != tools.ToolExecuteKubectlCommand {
+		if err := tools.ValidateCloudReadOnly(tool, until.Command); err != nil {
+			return "until_command: " + err.Error()
+		}
+	} else if reason := checkRejection(ctx.Ctx, accountId, "k8s", until.Command); reason != "" {
 		return "until_command: " + reason + " Use a plain read such as kubectl get"
 	}
 	if _, err := regexp.Compile(until.Expect); err != nil {

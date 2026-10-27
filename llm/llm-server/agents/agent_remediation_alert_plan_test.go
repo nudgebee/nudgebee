@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -182,20 +183,41 @@ func loopOnFor(t *testing.T, accounts ...string) {
 	t.Cleanup(func() { events.RemediationLoopOn = prev })
 }
 
-// Review of #41596: on a cloud account the follow-up check gets no CLI (no deny-list covers every secret read);
-// a person's alert chat keeps it.
-func TestAlertCheckGetsNoCloudCli(t *testing.T) {
+// The follow-up check and the planning turn get the cloud account's CLI, which runs only strict reads there
+// (tools.ValidateCloudReadOnly), each classified as a read by its own static rules with no model deciding. A
+// person's alert chat keeps the account's CLI as before.
+func TestAlertCheckCloudCli(t *testing.T) {
 	const enabled = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 	loopOnFor(t, enabled)
-	providerIs(t, "AWS")
+	check := core.WithReadOnlyRun(security.NewRequestContextForSuperAdmin())
 	agent, chat := RemediationAgent{accountId: enabled}, core.NBAgentRequest{AccountId: enabled, SessionId: "event-fp-1"}
-	assert.Contains(t, toolNames(agent.GetSupportedToolsForRequest(security.NewRequestContextForSuperAdmin(), chat)), tools.ToolExecuteAwsCliCommand)
 	followup := chat
 	followup.QueryConfig = toolcore.NBQueryConfig{ReadOnlyRun: true, StrictReadOnly: true}
-	assert.NotContains(t, toolNames(agent.GetSupportedToolsForRequest(core.WithReadOnlyRun(security.NewRequestContextForSuperAdmin()), followup)), tools.ToolExecuteAwsCliCommand)
-	// Nor does its prompt offer one (review of #41596).
-	prompt := strings.Join(remediationAlertCheckPrompt().Instructions, " ")
-	for _, cli := range []string{tools.ToolExecuteAwsCliCommand, tools.ToolExecuteAzureCliCommand, tools.ToolExecuteGcpCliCommand} {
-		assert.NotContains(t, prompt, cli)
+	planning := followup
+	planning.QueryConfig.RemediationPlanTurn = "auto"
+	for provider, read := range map[string]struct{ cli, command string }{
+		"AWS":   {tools.ToolExecuteAwsCliCommand, "aws cloudwatch describe-alarms --alarm-names cpu-high"},
+		"Azure": {tools.ToolExecuteAzureCliCommand, "az monitor metrics alert show -g rg -n cpu-high"},
+		"GCP":   {tools.ToolExecuteGcpCliCommand, "gcloud sql instances describe db1"},
+	} {
+		providerIs(t, provider)
+		assert.Contains(t, toolNames(agent.GetSupportedToolsForRequest(security.NewRequestContextForSuperAdmin(), chat)), read.cli, provider)
+		for _, turn := range []core.NBAgentRequest{followup, planning} {
+			assert.Contains(t, toolNames(agent.GetSupportedToolsForRequest(check, turn)), read.cli, provider)
+			input, _ := json.Marshal(map[string]string{"command": read.command})
+			_, requestType, err := core.IsAgentToolAuthorizedToProcessRequest(check, agent, turn, core.NBAgentPlannerToolAction{Tool: read.cli, ToolInput: string(input)})
+			require.NoError(t, err, provider)
+			assert.Equal(t, toolcore.ToolRequestTypeRead, *requestType, provider)
+		}
+	}
+	// Another read-only turn there (the automatic investigation, not strict) gets no CLI.
+	providerIs(t, "AWS")
+	assert.NotContains(t, toolNames(agent.GetSupportedToolsForRequest(check, chat)), tools.ToolExecuteAwsCliCommand)
+	// The prompts offer each CLI.
+	for _, prompt := range []core.NBAgentPrompt{remediationAlertCheckPrompt(), remediationAlertPlanningPrompt()} {
+		text := strings.Join(prompt.Instructions, " ")
+		for _, cli := range []string{tools.ToolExecuteKubectlCommand, tools.ToolExecuteAwsCliCommand, tools.ToolExecuteAzureCliCommand, tools.ToolExecuteGcpCliCommand} {
+			assert.Contains(t, text, cli)
+		}
 	}
 }

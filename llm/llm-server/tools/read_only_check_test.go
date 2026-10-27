@@ -128,6 +128,8 @@ func TestCloudReadRejection(t *testing.T) {
 	}
 	_, err = CloudReadRejection(ctx.Ctx, ctx.AccountId, "aws", "aws rds describe-db-instances > /tmp/x")
 	assert.ErrorContains(t, err, "shell syntax")
+	_, err = CloudReadRejection(ctx.Ctx, ctx.AccountId, "aws", `aws rds describe-db-instances --query "'$AWS_SESSION_TOKEN'"`)
+	assert.ErrorContains(t, err, "variables", "a variable expands inside double quotes")
 	_, err = CloudReadRejection(ctx.Ctx, ctx.AccountId, "aws", "")
 	assert.Error(t, err)
 }
@@ -166,6 +168,14 @@ func TestCloudReadDenied(t *testing.T) {
 		"aws ec2 describe-instances --cli-input-json file:///etc/passwd",
 		"aws s3api get-object --bucket b --key k /tmp/out",
 		"aws s3 cp s3://b/k /tmp/k",
+		"aws cloudwatch describe-alarms --debug",                            // prints the signed request and its session token
+		"aws cloudwatch describe-alarms '--endpoint-url' https://x.example", // quoted: still the flag
+		"aws cloudwatch describe-alarms --endpo https://x.example",          // abbreviated: still the flag
+		"aws logs describe-log-groups --log-group-name-prefix fileb:///proc/self/environ",
+		"az vm show -g rg -n vm1 --query @/etc/passwd",
+		"AWS logs describe-log-groups --log-group-name-prefix https://169.254.169.254/", // the binary in any case
+		"Az vm show -g rg -n vm1 --query @/etc/passwd",
+		`aws ec2 describe-instances --filters "unterminated`,
 	} {
 		assert.NotEmpty(t, cloudReadDenied(command), command)
 		_, err := CloudReadRejection(nil, "", "aws", command)
@@ -180,6 +190,8 @@ func TestCloudReadDenied(t *testing.T) {
 		"aws s3 ls s3://b",
 		"az aks show -g g -n n",
 		"gcloud container clusters describe c",
+		"aws sqs get-queue-attributes --queue-url https://sqs.us-east-1.amazonaws.com/1/q --attribute-names All",
+		"aws cloudwatch describe-alarms --alarm-names 'cpu high' --region us-east-1",
 	} {
 		assert.Empty(t, cloudReadDenied(command), command)
 	}
@@ -273,24 +285,210 @@ func TestKubectlExecuteOutsideTheFollowupCheck(t *testing.T) {
 	assert.Equal(t, "kubectl exec api-1 -n shop -- cat /etc/hostname", capture.command)
 }
 
-// In the follow-up check a cloud CLI tool refuses every call, reads included (fails closed, review of #41596).
+// unsafeAwsReads are refused in the follow-up check: the CLI's rules call most of them reads, but they return
+// credentials, secrets, environment variables or user data, point the CLI elsewhere, or are not one command.
+var unsafeAwsReads = []string{
+	"aws ec2 terminate-instances --instance-ids i-1",
+	"aws cloudwatch put-metric-alarm --alarm-name cpu-high --threshold 90",
+	"aws sts get-session-token",
+	"aws secretsmanager get-secret-value --secret-id db",
+	"aws ssm get-parameter --name /db/password --with-decryption",
+	"aws lambda get-function-configuration --function-name f", // its environment
+	"aws lambda list-functions",                               // every function's environment
+	"aws ecs describe-task-definition --task-definition api",  // its containers' environment
+	"aws ec2 describe-instance-attribute --instance-id i-1 --attribute userData",
+	"aws s3 presign s3://b/k",
+	"aws configure export-credentials",
+	"aws cloudwatch describe-alarms --debug",                          // prints the signed request and its token
+	"aws cloudwatch describe-alarms --profile admin",                  // another identity
+	"aws cloudwatch describe-alarms --endpoint-url https://x.example", // another endpoint
+	`aws cloudwatch describe-alarms --query "'$AWS_SECRET_ACCESS_KEY'"`,
+	"aws cloudwatch describe-alarms --query '$x' --alarm-names \"$HOME\"",
+	// Review: quoted and abbreviated flags are the flag to the CLI, and file:// / fileb:// / URL values are read.
+	"aws cloudwatch describe-alarms '--endpoint-url' https://x.example",
+	`aws cloudwatch describe-alarms "--debug"`,
+	"aws cloudwatch describe-alarms --endpo https://x.example",
+	"aws cloudwatch describe-alarms --endpoint https://x.example",
+	"aws cloudwatch describe-alarms --deb",
+	"aws cloudwatch describe-alarms --prof other",
+	"aws cloudwatch describe-alarms --cli-input-j file://x",
+	"aws logs describe-log-groups --log-group-name-prefix file:///proc/self/environ",
+	"aws logs describe-log-groups --log-group-name-prefix fileb:///proc/self/environ",
+	"aws logs describe-log-groups --log-group-name-prefix=file:///proc/self/environ",
+	"aws logs describe-log-groups --log-group-name-prefix https://169.254.169.254/latest/meta-data/",
+	"aws --region us-east-1 cloudwatch describe-alarms", // service not first
+	"aws --cli-auto-prompt secretsmanager get-secret-value",
+	"aws cloudwatch describe-alarms | sh",
+	"aws cloudwatch describe-alarms; aws ec2 terminate-instances --instance-ids i-1",
+	"aws cloudwatch describe-alarms $(aws sts get-session-token)",
+	"aws cloudwatch describe-alarms > /tmp/out",
+	"kubectl get pods",
+	"aws cloudwatch",
+	"",
+}
+
+// A strict cloud read is one command of the tool's own CLI, one of its strictCloudReads first; each CLI refuses
+// what returns secrets, environment or user data, reads a local file, or points it at another account.
+func TestValidateCloudReadOnly(t *testing.T) {
+	reads := map[string][]string{
+		ToolExecuteAwsCliCommand: {
+			"aws cloudwatch describe-alarms --alarm-names cpu-high --region us-east-1",
+			"aws cloudwatch describe-alarms --alarm-names cpu-high --query 'MetricAlarms[0].[StateValue,EvaluationPeriods]' --output text",
+			"aws cloudwatch get-metric-statistics --namespace AWS/SQS --metric-name ApproximateAgeOfOldestMessage --dimensions Name=QueueName,Value=q --start-time 2026-10-27T10:00:00Z --end-time 2026-10-27T11:00:00Z --period 300 --statistics Maximum",
+			"aws logs filter-log-events --log-group-name /aws/lambda/f --filter-pattern ERROR --limit 50",
+			"aws ec2 describe-instance-status --instance-ids i-1",
+			"aws elbv2 describe-target-health --target-group-arn arn:aws:elasticloadbalancing:us-east-1:1:targetgroup/t/1",
+			"aws rds describe-db-instances --db-instance-identifier main",
+			"aws ecs describe-services --cluster c --services api",
+			"aws sqs get-queue-attributes --queue-url https://sqs.us-east-1.amazonaws.com/1/q --attribute-names All",
+		},
+		ToolExecuteAzureCliCommand: {
+			"az monitor metrics list --resource vm1 -g rg --resource-type Microsoft.Compute/virtualMachines --metric 'Percentage CPU' --interval PT5M",
+			"az monitor metrics alert show -g rg -n cpu-high",
+			"az monitor activity-log list -g rg --offset 2h",
+			"az vm get-instance-view -g rg -n vm1 --query 'instanceView.statuses[1].displayStatus' -o tsv",
+			"az aks nodepool list -g rg --cluster-name aks1",
+			"az network application-gateway show-backend-health -g rg -n agw",
+			"az webapp show -g rg -n app1",
+		},
+		ToolExecuteGcpCliCommand: {
+			"gcloud logging read 'resource.type=cloud_sql_database AND severity>=ERROR' --freshness 1h --limit 50",
+			"gcloud sql instances describe db1",
+			"gcloud compute backend-services get-health web --global",
+			"gcloud compute instance-groups managed list-instances web-mig --zone us-central1-a",
+			"gcloud container clusters list --region us-central1 --format 'value(name,status)'",
+		},
+	}
+	notReads := map[string][]string{
+		ToolExecuteAwsCliCommand: unsafeAwsReads,
+		ToolExecuteAzureCliCommand: {
+			"az vm restart -g rg -n vm1",
+			"az monitor metrics alert delete -g rg -n cpu-high",
+			"az webapp config appsettings list -g rg -n app1", // the app's settings, secrets included
+			"az keyvault secret show --vault-name v --name db",
+			"az containerapp show -g rg -n api", // its containers' environment
+			"az storage account keys list -n x",
+			"az vm show -g rg -n vm1 --subscription other",                       // another subscription
+			"az monitor log-analytics query -w w --analytics-query @/etc/passwd", // a local file
+			"az vm show -g rg -n vm1 --debug",
+			"az account get-access-token",
+			"az -g rg vm show -n vm1",
+			// Review 2: user data, another subscription, a short option's attached file.
+			"az vm show -g rg -n vm1 --include-user-data",
+			"az vm show -g rg -n vm1 --user-data",
+			"az vm show -g rg -n vm1 -u",
+			"az vm show --ids /subscriptions/other/resourceGroups/g/providers/Microsoft.Compute/virtualMachines/v",
+			"az monitor log-analytics query -w w -n@/etc/passwd",
+			// Flags not on the read's list, full resource ids, other workspaces.
+			"az monitor metrics list --resource /subscriptions/other/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1 --metric 'Percentage CPU'",
+			"az monitor log-analytics query -w w --analytics-query \"workspace ('other').Heartbeat\"",
+			"az monitor log-analytics query -w other-workspace --analytics-query Heartbeat", // any workspace: not on the list
+			"az vmss show -g rg -n ss1", // the scale set's model, custom data included
+			"az vmss list-instances -g rg -n ss1",
+			"az monitor log-analytics query -w w --workspaces other --analytics-query Heartbeat",
+			"az vm show -g rg -n vm1 --verbose",
+			"az webapp show -g rg -n app1 --subscription=other",
+			"gcloud sql instances describe db1",
+		},
+		ToolExecuteGcpCliCommand: {
+			"gcloud compute instances describe vm1 --zone z", // its metadata: startup scripts
+			"gcloud run services describe api",               // its environment
+			"gcloud functions describe f",
+			"gcloud secrets versions access latest --secret db",
+			"gcloud auth print-access-token",
+			"gcloud sql instances describe db1 --project other",            // another project
+			"gcloud sql instances describe db1 --flags-file=/etc/passwd",   // a local file
+			"gcloud sql instances describe db1 --access-token-file /tmp/t", // another identity
+			"gcloud sql instances describe db1 --log-http",                 // prints the requests
+			"gcloud sql instances delete db1",
+			"gcloud beta sql instances describe db1",
+			// Review 2: another scope or credential; a cluster's master auth and node metadata.
+			"gcloud logging read severity>=ERROR --folder=123",
+			"gcloud logging read severity>=ERROR --organization 1",
+			"gcloud logging read severity>=ERROR --billing-account=b",
+			"gcloud sql instances describe db1 --credential-file-override /tmp/k.json",
+			"gcloud container clusters describe c1 --region r",
+			"gcloud container node-pools describe p --cluster c1",
+			// Flags not on the read's list, other projects' resource paths.
+			"gcloud sql instances describe projects/other/instances/db1",
+			"gcloud sql instances describe other:db1", // project:instance
+			"gcloud compute disks describe https://www.googleapis.com/compute/v1/projects/other/zones/z/disks/d",
+			"gcloud logging read severity>=ERROR --resource-names=projects/other",
+			"gcloud sql instances describe db1 --impersonate-service-account=sa@x.iam.gserviceaccount.com",
+			"gsutil ls gs://b",
+			"aws cloudwatch describe-alarms",
+		},
+	}
+	for tool, commands := range reads {
+		for _, command := range commands {
+			assert.NoError(t, ValidateCloudReadOnly(tool, command), command)
+		}
+	}
+	for tool, commands := range notReads {
+		for _, command := range commands {
+			assert.Error(t, ValidateCloudReadOnly(tool, command), command)
+		}
+	}
+	assert.Error(t, ValidateCloudReadOnly(ToolExecuteHelmCommand, "helm status api"), "a tool with no strict reads fails closed")
+	// A write's usage, so a plan's command is written right (a planning turn asked for gcloud sql instances patch --help).
+	for tool, command := range map[string]string{
+		ToolExecuteGcpCliCommand:   "gcloud sql instances patch db1 --help",
+		ToolExecuteAzureCliCommand: "az vm resize -h",
+	} {
+		assert.NoError(t, ValidateCloudReadOnly(tool, command), command)
+	}
+	// Review 2: aws help is a positional word; configure set takes it as a value and writes the config.
+	for _, command := range []string{"aws configure set region help", "aws ec2 modify-instance-attribute help"} {
+		assert.Error(t, ValidateCloudReadOnly(ToolExecuteAwsCliCommand, command), command)
+	}
+	for tool, command := range map[string]string{
+		ToolExecuteGcpCliCommand:   "gcloud sql instances patch db1 --tier db-custom-4-16384 --help",
+		ToolExecuteAzureCliCommand: "az vm resize -g rg -n vm1 --size Standard_D4s_v5 -h",
+	} {
+		assert.Error(t, ValidateCloudReadOnly(tool, command), "help with other flags runs nothing else: %s", command)
+	}
+	// A refusal names what is allowed, so the model corrects in one step.
+	assert.ErrorContains(t, ValidateCloudReadOnly(ToolExecuteAwsCliCommand, "aws lambda get-function --function-name f"), "for lambda it runs lambda get-function-concurrency")
+	assert.ErrorContains(t, ValidateCloudReadOnly(ToolExecuteAwsCliCommand, "aws route53 list-hosted-zones"), "it reads application-autoscaling, autoscaling")
+	assert.ErrorContains(t, ValidateCloudReadOnly(ToolExecuteGcpCliCommand, "gcloud compute instances list"), "compute backend-services get-health")
+	assert.ErrorContains(t, ValidateCloudReadOnly(ToolExecuteAzureCliCommand, "az vm show -g rg -n vm1 --include-user-data"), "it allows -d, --show-details, -g")
+	assert.ErrorContains(t, ValidateCloudReadOnly(ToolExecuteAzureCliCommand, "az monitor metrics list --resource /subscriptions/s/x --metric m"), "--resource-type")
+}
+
+// In the follow-up check a cloud CLI tool runs a strict read on the conversation's own cloud account and nothing
+// else (review of #41596: the CLIs' own read rules are not enough there).
 func TestCloudCliInTheFollowupCheck(t *testing.T) {
 	const account = "aws-followup-check"
 	awsFixture(t, account)
 	capture := &targetWorkspaceCapture{}
 	tool := AwsCliTool{workspaceManager: capture}
 	ctx := strict(awsCtx(t, account, tool))
-	for _, command := range []string{"aws ec2 describe-instances --instance-ids i-1", "aws lambda get-function-configuration --function-name f", "aws sts get-session-token"} {
+	for _, command := range unsafeAwsReads {
 		resp, err := tool.Call(ctx, core.NBToolCallRequest{Command: command})
 		require.Error(t, err, command)
 		assert.Contains(t, resp.Data, "read-only check", command)
 	}
+	_, err := tool.Call(ctx, core.NBToolCallRequest{Command: "aws cloudwatch describe-alarms --alarm-names cpu-high", Arguments: map[string]any{"account": "aws-demo"}})
+	require.ErrorContains(t, err, `omit "account"`)
 	require.Empty(t, capture.command, "no refused call reached the workspace")
+
+	const read = "aws cloudwatch describe-alarms --alarm-names cpu-high --region us-east-1"
+	_, err = tool.Call(ctx, core.NBToolCallRequest{Command: read})
+	require.NoError(t, err)
+	assert.Equal(t, read, capture.command, "sent as written")
+	assert.Equal(t, "aws-prod", capture.env[workspace.ENV_NB_TOOL_CONFIG_NAME], "on the conversation's own AWS account")
+
+	for cli, command := range map[string]string{ToolExecuteAzureCliCommand: "az vm list -g rg", ToolExecuteGcpCliCommand: "gcloud sql instances list"} {
+		assert.NoError(t, readOnlyCheckRefusal(ctx, cli, core.NBToolCallRequest{Command: command}), cli)
+		err := readOnlyCheckRefusal(ctx, cli, core.NBToolCallRequest{Command: command, Arguments: map[string]any{"account": "other"}})
+		assert.ErrorContains(t, err, `omit "account"`, cli)
+	}
+	assert.ErrorContains(t, readOnlyCheckRefusal(ctx, ToolExecuteHelmCommand, core.NBToolCallRequest{Command: "helm status api"}), "read-only check")
 
 	capture.command = ""
 	normal := awsCtx(t, account, tool)
 	normal.QueryConfig.ReadOnlyRun = true
-	_, err := tool.Call(normal, core.NBToolCallRequest{Command: "aws ssm get-parameter --name /db/password --with-decryption"})
+	_, err = tool.Call(normal, core.NBToolCallRequest{Command: "aws ssm get-parameter --name /db/password --with-decryption"})
 	require.NoError(t, err, "outside the follow-up check the tool is unchanged")
 	assert.NotEmpty(t, capture.command)
 }

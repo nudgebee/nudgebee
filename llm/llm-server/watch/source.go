@@ -116,8 +116,8 @@ type toolSourceConfig struct {
 	// config for the account. Mirroring the chat planner's
 	// `nb_tool_config_name` resolution.
 	ToolConfigName string `json:"tool_config_name,omitempty"`
-	// StrictReadOnly runs every poll under NBQueryConfig.StrictReadOnly: only strict kubectl reads of the watch's
-	// own cluster, no cloud CLI (the rule a remediation follow-up turn runs under, #42461). NudgeBee sets it on its own
+	// StrictReadOnly runs every poll under NBQueryConfig.StrictReadOnly: only strict kubectl or cloud CLI reads of
+	// the watch's own cluster or cloud account (the rule a remediation follow-up turn runs under, #42461). NudgeBee sets it on its own
 	// watches; a model that sets it only makes its own watch stricter.
 	StrictReadOnly bool `json:"strict_read_only,omitempty"`
 }

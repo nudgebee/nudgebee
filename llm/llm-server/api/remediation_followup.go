@@ -22,7 +22,6 @@ import (
 	"nudgebee/llm/config"
 	"nudgebee/llm/events"
 	"nudgebee/llm/security"
-	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 	"nudgebee/llm/watch"
 )
@@ -261,7 +260,8 @@ var startFollowupMessage = func(run followupRun, messageId uuid.UUID) (string, b
 }
 
 // followupConfig is the follow-up turn's config, saved with its message so a recovered turn keeps it: read-only,
-// its kubectl calls are strict reads of the alert's own cluster, no cloud CLI (tools.readOnlyCheckRefusal).
+// its kubectl and cloud CLI calls are strict reads of the alert's own cluster or cloud account
+// (tools.readOnlyCheckRefusal).
 var followupConfig = toolcore.NBQueryConfig{ReadOnlyRun: true, StrictReadOnly: true, SystemNote: "Nubi checked whether the step worked"}
 
 // followupTurnState is the status and answer of run's current turn, and whether that turn's message exists.
@@ -531,8 +531,8 @@ type recheckRequest struct {
 }
 
 // requestRecheck turns the turn's recheck_request into a wait (#42461): a watch on the alert's conversation, made by
-// NudgeBee with no user — a strict read of the alert's own cluster that ends when it matches, or a timer that ends
-// when the minutes pass. It returns the wait's deadline; empty when the turn asked for none, proposed, or the
+// NudgeBee with no user — a strict read of the alert's own cluster or cloud account that ends when it matches, or a
+// timer that ends when the minutes pass. It returns the wait's deadline; empty when the turn asked for none, proposed, or the
 // re-checks are used up. When the watch is made but the follow-up moved on meanwhile, the watch is cancelled.
 func requestRecheck(db *sqlx.DB, run followupRun, summary string) (string, error) {
 	var d struct {
@@ -569,7 +569,8 @@ func requestRecheck(db *sqlx.DB, run followupRun, summary string) (string, error
 	kind := "timer"
 	if req.Command != "" {
 		kind = "condition"
-		cfg, _ := json.Marshal(map[string]any{"tool_name": tools.ToolExecuteKubectlCommand,
+		// The CLI recheckConditionRefusal checked the condition for.
+		cfg, _ := json.Marshal(map[string]any{"tool_name": recheckTool(run.AccountId),
 			"tool_input": map[string]any{"command": req.Command}, "strict_read_only": true})
 		in.SourceKind, in.SourceConfig = watch.SourceKindTool, cfg
 		in.PredicateKind, in.PredicateExpr, in.PredicateNegate = watch.PredicateKindRegex, req.Expect, req.Negate

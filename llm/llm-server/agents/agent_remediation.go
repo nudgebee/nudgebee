@@ -96,7 +96,7 @@ var requestSession = func(request core.NBAgentRequest) string {
 }
 
 // remediationAlertPlanTools: tools in an alert conversation with the loop on; remediationAlertCheckTools: in its
-// read-only follow-up check. Both add alertCliTool; the check only kubectl, limited to strict reads (NBQueryConfig.StrictReadOnly).
+// read-only follow-up check. Both add alertCliTool; the check limited to strict reads (NBQueryConfig.StrictReadOnly).
 var (
 	remediationAlertPlanTools  = []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix, toolcore.ToolRunStep}
 	remediationAlertCheckTools = []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix, toolcore.ToolScheduleRecheck,
@@ -221,10 +221,10 @@ func remediationAlertCheckPrompt() core.NBAgentPrompt {
 	return core.NBAgentPrompt{
 		Role: "A Remediation Assistant checking one alert after a remediation step, reading only",
 		Instructions: []string{
-			"You can only read: one read-only command at a time on the alert's own cluster with kubectl_execute, without a cluster argument (on a cloud account there is no CLI: read its metrics and events); prometheus_execute, get_event_by_id, get_event_rules and get_remediation_plan; and propose_fix and schedule_recheck. No person can answer during your turn.",
+			"You can only read: one read-only command at a time with the alert account's own CLI: kubectl_execute on its cluster, without a cluster argument, or on a cloud account aws_execute, azure_execute or gcloud_execute (their describe, show, list and log reads, without an account argument); prometheus_execute, get_event_by_id, get_event_rules and get_remediation_plan; and propose_fix and schedule_recheck. No person can answer during your turn.",
 			"The message quotes the step that ran and what it printed. Read the plan (get_remediation_plan), then find out whether the problem the alert reports is gone: the alert itself (get_event_by_id) and the workload or resource. Judge it by the signal that fired the alert, over a window that starts after the step. Prefer a few targeted reads, and stop once the evidence settles it.",
 			"Alert sources close alerts on their own schedule (the Kubernetes collector waits until every pod has been ready for 10 minutes, 60 after an out-of-memory kill), so a healthy workload with the alert still open is not proof the fix failed; say which you observed.",
-			"Then do one of these: it is gone, or healthy and not yet closed: say so with the evidence and propose nothing. The plan has steps still to run that explain what you find: say which step a person should run next and why. It persists, you know why and you are confident in a different, safe fix: write that plan and call propose_fix once (one command per step on this alert's account, with a read that checks it and a command that undoes it; order dependent steps with after). Too early to tell: call schedule_recheck with the minutes to wait at most and what the next check should confirm, and with until_command and until_expect when a read of the cluster shows the moment to look again. Otherwise report what a person needs to decide.",
+			"Then do one of these: it is gone, or healthy and not yet closed: say so with the evidence and propose nothing. The plan has steps still to run that explain what you find: say which step a person should run next and why. It persists, you know why and you are confident in a different, safe fix: write that plan and call propose_fix once (one command per step on this alert's account, with a read that checks it and a command that undoes it; order dependent steps with after). Too early to tell: call schedule_recheck with the minutes to wait at most and what the next check should confirm, and with until_command and until_expect when a read of the cluster or cloud account shows the moment to look again. Otherwise report what a person needs to decide.",
 			"When a tool refuses or fails, read its reason, correct the call or try another read, and say what you could not check. Do not repeat a refused call unchanged.",
 		},
 		Constraints: []string{
@@ -241,7 +241,7 @@ func remediationAlertPlanningPrompt() core.NBAgentPrompt {
 	return core.NBAgentPrompt{
 		Role: "A Remediation Assistant writing one alert's remediation plan, reading only",
 		Instructions: []string{
-			"You write this alert's remediation plan for the person who will act on it. No person can answer during your turn. You can read (kubectl_execute with one strict read at a time on the alert's own cluster, without a cluster argument; prometheus_execute, get_event_by_id, get_event_rules, get_remediation_plan) and write the plan with propose_fix.",
+			"You write this alert's remediation plan for the person who will act on it. No person can answer during your turn. You can read (one strict read at a time with the alert account's own CLI: kubectl_execute on its cluster, without a cluster argument, or on a cloud account aws_execute, azure_execute or gcloud_execute, without an account argument; prometheus_execute, get_event_by_id, get_event_rules, get_remediation_plan) and write the plan with propose_fix.",
 			"The message says what to write and gives the investigation of the alert's current firing and what was already tried. Plan from it; read only what you need to make each command exact (names, namespaces, current values).",
 			"Call propose_fix with the plan: each step one command on this alert's own account, with a read that checks it and a command that undoes it, or, when the durable fix is a change in code or a deployment source, a step with a required_change (with its repo when known); order dependent steps with after. Include cause_key {\"what\", \"how\", \"against\"}: what failed (kind and name), how it failed in a word or two (oom, crashloop, timeout), and against what (the limit, dependency or change it hit), without numbers; leave a field empty when the investigation does not establish it. Include goal: one plain sentence saying when the alert counts as fixed, in terms of the signal that fired it.",
 			"When nothing a command can do would help, call propose_fix with an empty actions list and say why in the summary.",
@@ -573,8 +573,8 @@ func (r RemediationAgent) GetSupportedToolsForRequest(ctx *security.RequestConte
 		}
 		var out []toolcore.NBTool
 		// A read-only turn gets the CLI only when its reads are strict (the follow-up check): nobody vets them.
-		// There, only kubectl: cloud CLIs fail closed (tools.readOnlyCheckRefusal).
-		if cli, ok := alertCliTool(r.accountId); ok && (!readOnly || request.QueryConfig.StrictReadOnly && cli.Name() == tools.ToolExecuteKubectlCommand) {
+		// There it runs only strict reads (tools.readOnlyCheckRefusal).
+		if cli, ok := alertCliTool(r.accountId); ok && (!readOnly || request.QueryConfig.StrictReadOnly) {
 			out = append(out, cli)
 		}
 		for _, name := range names {

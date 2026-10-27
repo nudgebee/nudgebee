@@ -2548,7 +2548,8 @@ func TestFollowupRecheck(t *testing.T) {
 }
 
 // With until_command the wait is a strict read of the alert's own cluster (#42461): the next turn runs as soon as
-// it matches and is told what it printed; a condition that is not a strict read, or on a cloud account, is refused;
+// it matches and is told what it printed; on a cloud account it is a strict read with its CLI; a condition that is
+// not a strict read, or on an account with no CLI, is refused;
 // a cancelled watch never starts a turn, and a watch that is lost past its deadline does, saying so.
 func TestFollowupRecheckUntilCondition(t *testing.T) {
 	const rollout = "kubectl get deploy api -n shop -o jsonpath='{.status.readyReplicas}/{.spec.replicas}'"
@@ -2610,13 +2611,57 @@ func TestFollowupRecheckUntilCondition(t *testing.T) {
 	require.Equal(t, 2, f2.turnCount(), "past its deadline a cancelled wait is claimed, as lost")
 	assert.Contains(t, f2.queries[1], "was lost before it ended")
 
-	// Not on a cloud account.
-	swap(t, &recheckAccountProvider, func(string) string { return "aws" })
+	// On an AWS account the condition is a strict AWS read, polled with aws_execute; a kubectl read or an AWS call
+	// off the allow-list is refused.
+	swap(t, &recheckAccountProvider, func(string) string { return "AWS" })
+	const alarm = "aws cloudwatch describe-alarms --alarm-names cpu-high --query 'MetricAlarms[0].StateValue' --output text"
 	f3 := newFollowupFixture(t)
 	f3.insertRun(f3.event, "Success", 6*time.Minute, nil)
-	f3.during = []func(toolcore.NbToolContext){func(ctx toolcore.NbToolContext) { _, duringErr = scheduleRecheck(ctx, 10, "rollout", until) }}
+	f3.during = []func(toolcore.NbToolContext){func(ctx toolcore.NbToolContext) {
+		for _, bad := range []struct{ command, want string }{
+			{rollout, "not a single aws command"},
+			{"aws lambda get-function-configuration --function-name f", "not a read this check runs"},
+			{"aws cloudwatch describe-alarms --debug", "--debug"},
+		} {
+			if _, err := scheduleRecheck(ctx, 10, "alarm", events.RecheckCondition{Command: bad.command, Expect: "OK"}); err == nil || !strings.Contains(err.Error(), bad.want) {
+				duringErr = errors.Join(duringErr, fmt.Errorf("%s: got %v, want %q", bad.command, err, bad.want))
+			}
+		}
+		_, err := scheduleRecheck(ctx, 30, "the alarm evaluates over 2 periods", events.RecheckCondition{Command: alarm, Expect: `^OK$`})
+		duringErr = errors.Join(duringErr, err)
+	}}
 	f3.tick(2)
-	require.ErrorContains(t, duringErr, "only works on a Kubernetes account")
+	require.NoError(t, duringErr)
+	require.Len(t, f3.waits, 1)
+	cfg = nil
+	require.NoError(t, json.Unmarshal(f3.waits[0].SourceConfig, &cfg))
+	assert.Equal(t, tools.ToolExecuteAwsCliCommand, cfg["tool_name"])
+	assert.Equal(t, true, cfg["strict_read_only"])
+
+	// On Azure and GCP with their CLI's strict read; not on an account with no CLI.
+	for provider, c := range map[string]struct{ tool, command string }{
+		"Azure": {tools.ToolExecuteAzureCliCommand, "az monitor metrics alert show -g rg -n cpu-high --query enabled"},
+		"GCP":   {tools.ToolExecuteGcpCliCommand, "gcloud sql instances describe db1 --format 'value(state)'"},
+	} {
+		swap(t, &recheckAccountProvider, func(string) string { return provider })
+		fc := newFollowupFixture(t)
+		fc.insertRun(fc.event, "Success", 6*time.Minute, nil)
+		fc.during = []func(toolcore.NbToolContext){func(ctx toolcore.NbToolContext) {
+			_, duringErr = scheduleRecheck(ctx, 10, "state", events.RecheckCondition{Command: c.command, Expect: "RUNNABLE|true"})
+		}}
+		fc.tick(2)
+		require.NoError(t, duringErr, provider)
+		require.Len(t, fc.waits, 1, provider)
+		cfg = nil
+		require.NoError(t, json.Unmarshal(fc.waits[0].SourceConfig, &cfg))
+		assert.Equal(t, c.tool, cfg["tool_name"], provider)
+	}
+	swap(t, &recheckAccountProvider, func(string) string { return "SelfHosted" })
+	f4 := newFollowupFixture(t)
+	f4.insertRun(f4.event, "Success", 6*time.Minute, nil)
+	f4.during = []func(toolcore.NbToolContext){func(ctx toolcore.NbToolContext) { _, duringErr = scheduleRecheck(ctx, 10, "rollout", until) }}
+	f4.tick(2)
+	require.ErrorContains(t, duringErr, "only works on a Kubernetes, AWS, Azure or GCP account")
 }
 
 // The turn is told until when a cleared alert must hold only when this look saw it clear (#42461): a hold from an
