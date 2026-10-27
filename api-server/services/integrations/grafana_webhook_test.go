@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nudgebee/services/event"
+	"nudgebee/services/integrations/core"
 )
 
 func TestMapGrafanaAlertToEvent_Firing(t *testing.T) {
@@ -103,4 +104,11 @@ func TestMapGrafanaAlertToEvent_MissingFingerprintErrors(t *testing.T) {
 	got, err := mapGrafanaAlertToEvent("acct-4", alert)
 	require.Error(t, err)
 	assert.Nil(t, got)
+}
+
+func TestGrafanaWebhookValidateConfig_GrafanaURL(t *testing.T) {
+	m := GrafanaWebhook{}
+	assert.Empty(t, m.ValidateConfig(nil, nil, ""), "the Grafana API connection is optional")
+	assert.Empty(t, m.ValidateConfig(nil, []core.IntegrationConfigValue{{Name: GrafanaWebhookConfigURL, Value: "https://grafana.example.com"}}, ""))
+	assert.Len(t, m.ValidateConfig(nil, []core.IntegrationConfigValue{{Name: GrafanaWebhookConfigURL, Value: "grafana.example.com"}}, ""), 1)
 }

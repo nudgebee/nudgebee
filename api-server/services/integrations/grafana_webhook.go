@@ -22,6 +22,14 @@ type GrafanaWebhook struct{}
 
 const IntegrationGrafanaWebhook = "grafana_webhook"
 
+// The Grafana API connection is optional. With it, an alert's rule is read back
+// from Grafana so its query can be charted as evidence; observability/alertrule
+// reads these keys.
+const (
+	GrafanaWebhookConfigURL      = "grafana_url"
+	GrafanaWebhookConfigAPIToken = "grafana_api_token"
+)
+
 func (m GrafanaWebhook) Name() string {
 	return IntegrationGrafanaWebhook
 }
@@ -73,11 +81,34 @@ func (m GrafanaWebhook) ConfigSchema() core.IntegrationSchema {
 				Default:  "",
 				Priority: 70,
 			},
+			GrafanaWebhookConfigURL: {
+				Type: core.ToolSchemaTypeString,
+				Description: "Optional. Base URL of the Grafana that sends these alerts (e.g. https://grafana.example.com). " +
+					"With an API token, each alert's rule query is charted as evidence.",
+				Default:  "",
+				Priority: 60,
+			},
+			GrafanaWebhookConfigAPIToken: {
+				Type:        core.ToolSchemaTypeString,
+				Description: "Optional. Grafana service account token that can read alert rules and query their datasources.",
+				Default:     "",
+				IsEncrypted: true,
+				Priority:    58,
+			},
 		},
 	}
 }
 
 func (m GrafanaWebhook) ValidateConfig(sc *security.SecurityContext, config []core.IntegrationConfigValue, accountId string) []error {
+	for _, c := range config {
+		if c.Name != GrafanaWebhookConfigURL {
+			continue
+		}
+		url := strings.TrimSpace(c.Value)
+		if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+			return []error{fmt.Errorf("%s must start with http:// or https:// (got %q)", GrafanaWebhookConfigURL, url)}
+		}
+	}
 	return []error{}
 }
 
