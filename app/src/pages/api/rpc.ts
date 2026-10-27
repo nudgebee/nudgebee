@@ -118,6 +118,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         authSpan.recordException(e);
         authSpan.setStatus({ code: SpanStatusCode.ERROR, message: e.message });
         authSpan.end();
+        if (e?.name === 'AuthUnavailableError') {
+          res.setHeader('Retry-After', '5');
+          res.status(503).json(rpcError(rpcId, RPC_UPSTREAM_ERROR, 'service_unavailable'));
+          return;
+        }
         res.status(401).json(rpcError(rpcId, RPC_AUTH_ERROR, 'invalid_token'));
         return;
       }

@@ -183,6 +183,13 @@ export async function createBearerSession(userAccount: any): Promise<BearerSessi
   };
 }
 
+export class AuthUnavailableError extends Error {
+  constructor(message = 'Metastore unavailable') {
+    super(message);
+    this.name = 'AuthUnavailableError';
+  }
+}
+
 export type ApiTokenAuth = {
   // Signed session JWT to forward upstream. Never the PAT itself: upstream
   // handlers decode this bearer, and a raw PAT would fail that decode.
@@ -209,7 +216,7 @@ export async function authenticateApiToken(rawToken: string): Promise<ApiTokenAu
   if (lookup?.errors) {
     // Fail closed: a metastore we cannot reach must not authenticate anyone.
     console.error('[apiToken] token lookup failed', JSON.stringify(lookup.errors));
-    return null;
+    throw new AuthUnavailableError('Metastore unavailable');
   }
 
   const userAccount = lookup?.data?.user_auths?.[0];
