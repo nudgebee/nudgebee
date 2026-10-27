@@ -168,9 +168,12 @@ const parseInsightApps = (applications) => {
 // Distinct workloads/services affected across a set of insights. Deduped by
 // name:namespace so a workload hit by several insights is counted once — a
 // truthful "N workloads affected" figure rather than an inflated sum.
+// Skips VM CVE insights (rules 131/132), whose applications are CVE identifiers
+// rather than workloads.
 const countAffectedWorkloads = (items) => {
   const seen = new Set();
   for (const item of items) {
+    if (isSelfHostedVmRule(item?.rule)) continue;
     for (const app of parseInsightApps(item?.applications)) {
       if (app?.name) seen.add(`${app.name}:${app.namespace ?? ''}`);
     }
