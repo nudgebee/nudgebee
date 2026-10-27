@@ -128,6 +128,9 @@ func run(ctx context.Context, o options, hc *http.Client) (written, failed int, 
 				continue
 			}
 			switch preset := forecast.Presets[forecast.Condition(cond)]; {
+			case preset.PVCScoped:
+				// Measures a PersistentVolumeClaim, not a workload: this exporter
+				// records workloads only.
 			case preset.ContainerScoped:
 				for _, ctr := range w.MemoryContainers {
 					items = append(items, item{w, preset.Condition, ctr})
