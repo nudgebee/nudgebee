@@ -91,13 +91,12 @@ func TestKnowledgeIndexRequestCarriesTagsWithoutChangingSource(t *testing.T) {
 		var docs []string
 		require.NoError(t, json.Unmarshal([]byte(payload.Data), &docs))
 		require.Equal(t, []string{"unaltered source"}, docs)
-		_, _ = w.Write([]byte(`{"status":"success","document_count":1}`))
+		_, _ = w.Write([]byte(`{"status":"accepted","collection":"kb_kb"}`))
 	}))
 	defer server.Close()
 	config.Config.RAGServerUrl = server.URL
-	n, err := createKBVectorCollection(kbOwner{AccountId: "account"}, "kb", "unaltered source", "text", "", "tester", "user_update", []string{"service: checkout", "payments"})
+	err := createKBVectorCollection(kbOwner{AccountId: "account"}, "kb", "unaltered source", "text", "", "tester", "user_update", []string{"service: checkout", "payments"})
 	require.NoError(t, err)
-	require.Equal(t, 1, n)
 }
 
 func TestKnowledgeMappedCandidatesIncludeTagsWithoutFilteringUntagged(t *testing.T) {

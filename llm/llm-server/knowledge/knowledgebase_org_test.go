@@ -101,16 +101,33 @@ func TestOrganisationKBIsIndexedForItsTenant(t *testing.T) {
 	var payload map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
-		_, _ = w.Write([]byte(`{"status":"success","document_count":1}`))
+		_, _ = w.Write([]byte(`{"status":"accepted","collection":"kb_kb-1"}`))
 	}))
 	defer server.Close()
 	config.Config.RAGServerUrl = server.URL
 
-	_, err := createKBVectorCollection(kbOwner{TenantId: orgTestTenant}, "kb-1", "steps", "text", "", "tester", "user_create", nil)
+	err := createKBVectorCollection(kbOwner{TenantId: orgTestTenant}, "kb-1", "steps", "text", "", "tester", "user_create", nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, orgTestTenant, payload["tenant_id"])
 	assert.NotContains(t, payload, "account_id")
+}
+
+func TestOrganisationIntegrationKBDeleteRemovesItsCollection(t *testing.T) {
+	old := config.Config.RAGServerUrl
+	t.Cleanup(func() { config.Config.RAGServerUrl = old })
+	var method, path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		_, _ = w.Write([]byte(`{"data":"ok"}`))
+	}))
+	defer server.Close()
+	config.Config.RAGServerUrl = server.URL
+
+	require.NoError(t, deleteRAGCollection("integ-1_knowledge_base"))
+	assert.Equal(t, http.MethodDelete, method)
+	// rag-server mounts its collection routes without the /api/v1 prefix.
+	assert.Equal(t, "/collections/integ-1_knowledge_base", path)
 }
 
 func TestWideningUpdatesTheRowThenRescopesTheCollection(t *testing.T) {

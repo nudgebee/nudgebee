@@ -124,13 +124,73 @@ def test_create_without_an_owner_is_rejected():
     assert exc.value.status_code == 400
 
 
+def test_create_replies_before_the_load_finishes(monkeypatch):
+    release = asyncio.Event()
+    finished = []
+
+    async def slow_load(request):
+        await release.wait()
+        finished.append(request.kb_id)
+
+    monkeypatch.setattr(kb, "_ingest_kb", slow_load)
+
+    async def scenario():
+        reply = await kb.create_kb(kb.KBCreateRequest(account_id=ACCOUNT, kb_id="k1", data="step 1"))
+        assert reply == {"status": "accepted", "collection": "kb_k1"}
+        assert finished == []
+        release.set()
+        await asyncio.gather(*kb._kb_ingest_tasks)
+
+    asyncio.run(scenario())
+    assert finished == ["k1"]
+
+
+@pytest.mark.parametrize(
+    "failure, reason",
+    [
+        (HTTPException(status_code=400, detail="The file is not a readable PDF"), "The file is not a readable PDF"),
+        (RuntimeError("embedding provider unreachable"), "embedding provider unreachable"),
+    ],
+)
+def test_a_failed_background_load_marks_the_kb_as_error(monkeypatch, failure, reason):
+    async def failing_load(request):
+        raise failure
+
+    recorded = []
+    monkeypatch.setattr(kb, "_ingest_kb", failing_load)
+    monkeypatch.setattr(kb, "update_kb_load_result", lambda *args, **kwargs: recorded.append((args, kwargs)))
+
+    async def scenario():
+        await kb.create_kb(kb.KBCreateRequest(account_id=ACCOUNT, kb_id="k1", data="step 1"))
+        await asyncio.gather(*kb._kb_ingest_tasks)
+
+    asyncio.run(scenario())
+    assert recorded == [(("k1", "error"), {"error_message": reason})]
+
+
+def test_a_collection_that_cannot_be_set_up_marks_the_kb_as_error(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(kb, "get_embeddings", lambda account_id: None)
+    monkeypatch.setattr(kb, "process_documents", lambda **kwargs: (None, None))
+    monkeypatch.setattr(kb, "update_kb_load_result", lambda *args, **kwargs: recorded.append((args, kwargs)))
+
+    async def scenario():
+        await kb.create_kb(kb.KBCreateRequest(account_id=ACCOUNT, kb_id="k1", data="step 1"))
+        await asyncio.gather(*kb._kb_ingest_tasks)
+
+    asyncio.run(scenario())
+    assert recorded == [
+        (("k1", "error"), {"error_message": "The search index for this knowledge base could not be set up"})
+    ]
+
+
 def test_organisation_kb_is_indexed_for_the_tenant(monkeypatch):
     calls = {}
     monkeypatch.setattr(kb, "get_first_active_account_for_tenant", lambda tenant_id: ACCOUNT)
     monkeypatch.setattr(kb, "get_embeddings", lambda account_id: calls.setdefault("embeddings_account", account_id))
     monkeypatch.setattr(kb, "process_documents", lambda **kwargs: calls.update(kwargs) or ("kb_k1", ["d1"]))
 
-    result = asyncio.run(kb.create_kb(kb.KBCreateRequest(tenant_id=TENANT, kb_id="k1", data="step 1")))
+    result = asyncio.run(kb._ingest_kb(kb.KBCreateRequest(tenant_id=TENANT, kb_id="k1", data="step 1")))
 
     assert result["status"] == "success"
     assert calls["account_id"] is None
@@ -144,7 +204,7 @@ def test_account_kb_is_indexed_for_its_account_as_before(monkeypatch):
     monkeypatch.setattr(kb, "get_embeddings", lambda account_id: calls.setdefault("embeddings_account", account_id))
     monkeypatch.setattr(kb, "process_documents", lambda **kwargs: calls.update(kwargs) or ("kb_k1", ["d1"]))
 
-    asyncio.run(kb.create_kb(kb.KBCreateRequest(account_id=ACCOUNT, tenant_id=TENANT, kb_id="k1", data="step 1")))
+    asyncio.run(kb._ingest_kb(kb.KBCreateRequest(account_id=ACCOUNT, tenant_id=TENANT, kb_id="k1", data="step 1")))
 
     assert calls["account_id"] == ACCOUNT
     assert calls["tenant_id"] is None
