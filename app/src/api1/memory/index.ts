@@ -129,6 +129,7 @@ export interface PreferenceRow {
   source_conversation_id?: string;
   source_session_id?: string;
   source_account_id?: string;
+  description?: string;
 }
 
 /** A preference the user accepted, as opposed to one still awaiting review. */
@@ -136,6 +137,9 @@ export const isKeptPreference = (row: PreferenceRow) => row.origin === 'inferred
 
 /** Every preference that came from inference, kept or not — the b-Cortex list. */
 export const isInferredPreference = (row: PreferenceRow) => row.origin === 'inferred' || row.source === 'inferred';
+
+/** A preference saved as the user's own sentence (key derived from it), not a Settings field. */
+export const isSentencePreference = (row: PreferenceRow) => /^note_[0-9a-f]{12}$/.test(row?.key ?? '');
 
 export const prefsList = (opts: { userId?: string; agentModule?: string; scope?: Scope } = {}) =>
   call<MemoryLayerResponse<PreferenceRow>>('ai_memory_list', {
@@ -398,3 +402,19 @@ export const memoryExport = (opts: { userId?: string; format?: string } = {}) =>
     user_id: opts.userId ?? '',
     format: opts.format ?? 'json',
   });
+
+// ── Saved-to-memory line under an answer ─────────────────────────────────
+
+/** One memory an answer saved, from the message metadata's `memory_saved` list. */
+export interface SavedMemoryNote {
+  op: 'add' | 'update';
+  layer: 'preference' | 'team_knowledge' | 'decision' | 'playbook';
+  kind?: string;
+  owner: 'user' | 'team';
+  source: 'user' | 'nubi';
+  description: string;
+}
+
+/** Undo: removes what that answer saved. `removed` is false when the memory was already there before it. */
+export const memoryDeleteSaved = (opts: { messageId: string; layer: string; description: string }) =>
+  call<{ removed: boolean }>('ai_memory_delete_saved', { message_id: opts.messageId, layer: opts.layer, description: opts.description });

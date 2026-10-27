@@ -1816,6 +1816,19 @@ actions:
       - role: tenant_admin
       - role: account_admin
     comment: Keep an inferred preference — makes it explicit so agents inject it, while retaining its evidence and inferred origin so it stays reviewable and reversible. Preferences layer, user scope only.
+  - name: ai_memory_delete_saved
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/memory_v2'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: tenant_usage
+      - role: tenant_admin
+      - role: account_admin
+    comment: Undo on the "Saved to memory" line under an answer — removes the memory that answer saved, for the calling user only, and only if the answer created it.
   - name: ai_memory_unconfirm
     definition:
       kind: "synchronous"

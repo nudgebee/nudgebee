@@ -485,6 +485,7 @@ const KubernetesLLMResponseGenerator = ({ accountId, query = '', popup = false, 
                   references: responseReferences,
                   ack_message: conversationMessage.ack_message,
                   status: conversationMessage.status,
+                  metadata: conversationMessage.metadata,
                 };
               }
               const finalData = messageSequence.map((s) => toolRequestResponse[s]);

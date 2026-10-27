@@ -28,6 +28,7 @@ import { LogDate } from '@components/k8s/common/LogDate';
 import { AgentTokenUsage } from './common/TokenUsageDisplay';
 import { Button } from '@ui/Button';
 import ReferencesPopover from './common/ReferencesModal';
+import SavedMemoryLine from './common/SavedMemoryLine';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import CheckIcon from '@mui/icons-material/Check';
 import { toast } from '@ui/Toast';
@@ -1143,6 +1144,9 @@ const KubernetesLLMRequestResponse = (props) => {
               groupIndex={props.groupIndex}
             />
           </Box>
+          {props.toolCall.type == 'response' && !props.isResponseInProgress && (
+            <SavedMemoryLine key={props.toolCall.id} metadata={props.toolCall.metadata} messageId={props.toolCall.id} />
+          )}
           <Box display={'flex'} alignItems={'center'} justifyContent={'space-between'} mt={ds.space[3]}>
             {props.toolCall.type == 'response' && !props.isResponseInProgress && (
               <>
