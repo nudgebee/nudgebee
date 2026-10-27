@@ -35,6 +35,17 @@ func testHTTPFailure(status int, requestID string) error {
 	return &smithy.OperationError{ServiceID: "Kafka", OperationName: "ListClustersV2", Err: &retry.MaxAttemptsError{Attempt: 5, Err: respErr}}
 }
 
+// The daily Direct Connect failure in me-central-1: AWS answers 500 with a request
+// id and its own error code on every attempt.
+var testDirectConnectServerError = &smithy.OperationError{ServiceID: "Direct Connect", OperationName: "DescribeConnections",
+	Err: &retry.MaxAttemptsError{Attempt: 5, Err: &awshttp.ResponseError{
+		ResponseError: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusInternalServerError}},
+			Err:      &smithy.GenericAPIError{Code: "DirectConnectServerException", Message: "Unable to process request"},
+		},
+		RequestID: "00000000-0000-4000-8000-000000000500",
+	}}}
+
 // The failure the issue describes: DescribeAlarms in me-south-1 never connects.
 var testDialFailure = &url.Error{Op: "Post", URL: "https://monitoring.me-south-1.amazonaws.com/",
 	Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("i/o timeout")}}
@@ -50,9 +61,10 @@ func TestClassifyRegionSkip(t *testing.T) {
 		{"service not offered in region", &smithy.GenericAPIError{Code: "InvalidAction"}, regionSkipServiceUnavailable},
 		{"connection never established", testDialFailure, regionSkipUnreachable},
 		{"5xx from a gateway, no AWS request id", testHTTPFailure(504, ""), regionSkipUnreachable},
-		{"5xx from AWS itself is a real error", testHTTPFailure(503, "4f1c2a"), regionSkipNone},
+		{"5xx from AWS itself, after retries", testHTTPFailure(503, "4f1c2a"), regionSkipServerError},
+		{"5xx with request id and AWS error code", testDirectConnectServerError, regionSkipServerError},
 		{"4xx without a request id is a real error", testHTTPFailure(400, ""), regionSkipNone},
-		{"5xx with an AWS error code is a real error", &smithy.OperationError{ServiceID: "Kafka", OperationName: "ListClustersV2", Err: errors.Join(testHTTPFailure(500, ""), &smithy.GenericAPIError{Code: "InternalServerError"})}, regionSkipNone},
+		{"5xx with an AWS error code but no request id", &smithy.OperationError{ServiceID: "Kafka", OperationName: "ListClustersV2", Err: errors.Join(testHTTPFailure(500, ""), &smithy.GenericAPIError{Code: "InternalServerError"})}, regionSkipServerError},
 		{"region not enabled", &smithy.GenericAPIError{Code: "OptInRequired"}, regionSkipDisabled},
 		{"rate limited", &smithy.GenericAPIError{Code: "ThrottlingException"}, regionSkipThrottled},
 		{"permission gap is a real error", &smithy.GenericAPIError{Code: "AccessDenied"}, regionSkipNone},
@@ -79,6 +91,14 @@ func TestSkipRegionLogsOnceAtTheRightLevel(t *testing.T) {
 	assert.Contains(t, out, "skipping unreachable region endpoint")
 	assert.Contains(t, out, "region=me-south-1")
 	assert.Contains(t, out, `service="cloudwatch alarms"`)
+	assert.NotContains(t, out, "level=ERROR")
+
+	logs.Reset()
+	assert.True(t, skipRegion(logger, testDirectConnectServerError, "me-central-1", "service", "AWSDirectConnect"))
+	out = logs.String()
+	assert.Contains(t, out, "level=WARN")
+	assert.Contains(t, out, "skipping region where AWS returned a server error")
+	assert.Contains(t, out, "DirectConnectServerException")
 	assert.NotContains(t, out, "level=ERROR")
 
 	logs.Reset()

@@ -17,6 +17,7 @@ const (
 	regionSkipUnreachable
 	regionSkipDisabled
 	regionSkipThrottled
+	regionSkipServerError
 )
 
 // classifyRegionSkip is the one place that decides whether a regional AWS call
@@ -38,13 +39,15 @@ func classifyRegionSkip(err error) regionSkipKind {
 		return regionSkipDisabled
 	case isThrottleError(err):
 		return regionSkipThrottled
+	case isAWSServerError(err):
+		return regionSkipServerError
 	}
 	return regionSkipNone
 }
 
 // logRegionSkip logs a skipped region once, at the level its kind deserves: an
-// endpoint that does not exist is expected (debug), an unreachable or rate-limited
-// region is worth a warning, and the rest are informational. attrs are extra
+// endpoint that does not exist is expected (debug), an unreachable, rate-limited or
+// failing region is worth a warning, and the rest are informational. attrs are extra
 // key-value pairs, such as the service and account.
 func logRegionSkip(logger *slog.Logger, kind regionSkipKind, err error, region string, attrs ...any) {
 	attrs = append([]any{"region", region}, attrs...)
@@ -59,6 +62,8 @@ func logRegionSkip(logger *slog.Logger, kind regionSkipKind, err error, region s
 		logger.Info("skipping region not enabled for this account", append(attrs, "error", err)...)
 	case regionSkipThrottled:
 		logger.Warn("skipping rate-limited region; will retry next sync", append(attrs, "error", err)...)
+	case regionSkipServerError:
+		logger.Warn("skipping region where AWS returned a server error; will retry next sync", append(attrs, "error", err)...)
 	}
 }
 
