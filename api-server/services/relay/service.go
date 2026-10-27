@@ -1037,6 +1037,17 @@ func ExecuteProxyWithAgentType(accountID string, action string, datasourceID str
 // ExecuteProxyWithAgentTypeContext is ExecuteProxyWithAgentType that stops when
 // ctx is done, so an abandoned query does not hold the relay call open.
 func ExecuteProxyWithAgentTypeContext(ctx context.Context, accountID string, action string, datasourceID string, params map[string]any, timeoutSeconds int, agentType string) (map[string]any, error) {
+	return executeProxy(ctx, accountID, action, datasourceID, params, timeoutSeconds, agentType, 0)
+}
+
+// ExecuteProxySingleAttempt is ExecuteProxyWithAgentTypeContext that sends the
+// request once. For callers working to a deadline: a retry after a timeout only
+// makes the answer later, and repeats the command on the target.
+func ExecuteProxySingleAttempt(ctx context.Context, accountID string, action string, datasourceID string, params map[string]any, timeoutSeconds int, agentType string) (map[string]any, error) {
+	return executeProxy(ctx, accountID, action, datasourceID, params, timeoutSeconds, agentType, 1)
+}
+
+func executeProxy(ctx context.Context, accountID string, action string, datasourceID string, params map[string]any, timeoutSeconds int, agentType string, maxAttempts int) (map[string]any, error) {
 	if agentType == "" {
 		agentType = "proxy"
 	}
@@ -1057,6 +1068,7 @@ func ExecuteProxyWithAgentTypeContext(ctx context.Context, accountID string, act
 		Cache:          false,
 		AgentType:      agentType,
 		TimeoutSeconds: timeoutSeconds,
+		MaxAttempts:    maxAttempts,
 	}
 
 	response, err := ExecuteContext(ctx, relayRequest)
@@ -1081,11 +1093,16 @@ func ExecuteProxyWithAgentTypeContext(ctx context.Context, accountID string, act
 	}
 
 	if errMsg, ok := result["error"].(string); ok && errMsg != "" {
-		return nil, fmt.Errorf("proxy agent error: %s", errMsg)
+		return nil, fmt.Errorf("%w: %s", ErrProxyAgent, errMsg)
 	}
 
 	return result, nil
 }
+
+// ErrProxyAgent marks an error the proxy agent reported itself: the agent
+// answered, and the action failed on its side (for ssh_command: the host
+// refused, timed out or rejected the key).
+var ErrProxyAgent = errors.New("proxy agent error")
 
 // ActionSucceeded returns an error when an Execute response reports that the
 // agent ran the action and it failed (data.success == false). Execute itself only

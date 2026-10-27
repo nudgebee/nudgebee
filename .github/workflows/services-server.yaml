@@ -6,6 +6,8 @@ on:
     branches: ["main"]
     paths:
       - api-server/services/**
+      # Shared with llm-server's vm_execute: the api-server copy of its SSH-target rules runs it too.
+      - llm/llm-server/tools/testdata/vm_ssh_target.json
       - .github/workflows/services-server.yaml
       - deploy/kubernetes/services-server/**
 

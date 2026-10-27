@@ -147,7 +147,7 @@ type VMExecuteTool struct{}
 func (VMExecuteTool) Name() string             { return ToolVMExecute }
 func (VMExecuteTool) GetType() core.NBToolType { return core.NBToolTypeTool }
 func (VMExecuteTool) Description() string {
-	return "Run one non-interactive command on one inventoried VM, using an account-linked dynamic SSH proxy. Requires the VM resource ID returned by vm_list_execute. Reports the exact target and datasource used."
+	return "Run one non-interactive command on one inventoried VM, using an account-linked SSH proxy that covers it (a dynamic proxy whose allowed hosts include the VM, or a static proxy for exactly this VM). Requires the VM resource ID returned by vm_list_execute. Reports the exact target and datasource used."
 }
 func (VMExecuteTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{
@@ -230,6 +230,19 @@ func vmAddresses(target vmTarget) ([]netip.Addr, error) {
 	return addresses, nil
 }
 
+// The VM lookup and its SSH datasource lookup. The same rules are copied in
+// api-server/services/observability/eventrule_action_vm_snapshot.go; both test
+// suites run testdata/vm_ssh_target.json so the copies cannot drift apart.
+const vmInventoryTargetSQL = `SELECT name, resourse_id, meta FROM cloud_resourses WHERE id = $1 AND account = $2 AND tenant = $3 AND is_active IS TRUE AND type IN ('VM', 'compute-instance')`
+
+const vmSSHSourcesSQL = `SELECT i.id::text AS id, i.name, i.labels,
+		COALESCE((SELECT value FROM integration_config_values WHERE integration_id = i.id AND name = 'datasource_key'), '') AS datasource_key,
+		COALESCE((SELECT value FROM integration_config_values WHERE integration_id = i.id AND name = 'agent_type'), 'proxy') AS agent_type
+		FROM integrations i JOIN integrations_cloud_accounts ia ON ia.integration_id = i.id
+		WHERE ia.cloud_account_id = $1 AND ia.tenant_id = $2 AND ia.link_role = 'own'
+		AND i.tenant_id = $2 AND i.type = 'ssh' AND i.source = 'agent' AND i.status = 'enabled'
+		AND EXISTS (SELECT 1 FROM integration_config_values WHERE integration_id = i.id AND name = 'connection_mode' AND value = 'vm_agent')`
+
 type vmSSHSource struct {
 	ID     string `db:"id"`
 	Name   string `db:"name"`
@@ -238,14 +251,25 @@ type vmSSHSource struct {
 	Agent  string `db:"agent_type"`
 }
 
-var errNoEligibleVMSSHSource = errors.New("no eligible account-linked dynamic SSH datasource covers this VM")
+var errNoEligibleVMSSHSource = errors.New("no eligible account-linked SSH datasource covers this VM")
 
+// vmSSHAllows: a dynamic login covers the addresses in its allowed hosts; a
+// static login dials one fixed host, so it covers a VM only when that host is
+// exactly the VM's address (a hostname is not resolved to check).
 func vmSSHAllows(labels []byte, ip netip.Addr) bool {
 	var metadata struct {
 		Mode         string   `json:"mode"`
+		Host         string   `json:"host"`
 		AllowedHosts []string `json:"allowed_hosts"`
 	}
-	if json.Unmarshal(labels, &metadata) != nil || metadata.Mode != "dynamic" || len(metadata.AllowedHosts) == 0 {
+	if json.Unmarshal(labels, &metadata) != nil {
+		return false
+	}
+	if metadata.Mode == "static" {
+		addr, err := netip.ParseAddr(strings.TrimSpace(metadata.Host))
+		return err == nil && addr.Unmap() == ip
+	}
+	if metadata.Mode != "dynamic" || len(metadata.AllowedHosts) == 0 {
 		return false
 	}
 	for _, raw := range metadata.AllowedHosts {
@@ -317,7 +341,7 @@ func (VMExecuteTool) Call(ctx core.NbToolContext, input core.NBToolCallRequest) 
 		return vmToolError(fmt.Errorf("vm execute: database: %w", err))
 	}
 	var target vmTarget
-	err = dbms.Db.GetContext(ctx.GoContext(), &target, `SELECT name, resourse_id, meta FROM cloud_resourses WHERE id = $1 AND account = $2 AND tenant = $3 AND is_active IS TRUE AND type IN ('VM', 'compute-instance')`, resourceID, ctx.AccountId, tenantID)
+	err = dbms.Db.GetContext(ctx.GoContext(), &target, vmInventoryTargetSQL, resourceID, ctx.AccountId, tenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return vmToolError(errors.New("vm execute: VM is not active in the selected account"))
 	}
@@ -329,13 +353,7 @@ func (VMExecuteTool) Call(ctx core.NbToolContext, input core.NBToolCallRequest) 
 		return vmToolError(fmt.Errorf("vm execute: %w", err))
 	}
 	var sources []vmSSHSource
-	err = dbms.Db.SelectContext(ctx.GoContext(), &sources, `SELECT i.id::text AS id, i.name, i.labels,
-		COALESCE((SELECT value FROM integration_config_values WHERE integration_id = i.id AND name = 'datasource_key'), '') AS datasource_key,
-		COALESCE((SELECT value FROM integration_config_values WHERE integration_id = i.id AND name = 'agent_type'), 'proxy') AS agent_type
-		FROM integrations i JOIN integrations_cloud_accounts ia ON ia.integration_id = i.id
-		WHERE ia.cloud_account_id = $1 AND ia.tenant_id = $2 AND ia.link_role = 'own'
-		AND i.tenant_id = $2 AND i.type = 'ssh' AND i.source = 'agent' AND i.status = 'enabled'
-		AND EXISTS (SELECT 1 FROM integration_config_values WHERE integration_id = i.id AND name = 'connection_mode' AND value = 'vm_agent')`, ctx.AccountId, tenantID)
+	err = dbms.Db.SelectContext(ctx.GoContext(), &sources, vmSSHSourcesSQL, ctx.AccountId, tenantID)
 	if err != nil {
 		return vmToolError(fmt.Errorf("vm execute: SSH datasource lookup: %w", err))
 	}

@@ -106,11 +106,13 @@ func TestEventForEnrichment_CarriesPlaybookInputs(t *testing.T) {
 		SubjectOwner:     strPtr("asg-1"),
 		SubjectOwnerKind: strPtr("AutoScalingGroup"),
 		Cluster:          strPtr("prod"),
+		Status:           strPtr("CLOSED"),
 		StartsAt:         &startsAt,
 	})
 
 	assert.NoError(t, err)
 	assert.Equal(t, "AWS_CloudWatch_Alarm", got.Source)
+	assert.Equal(t, EventStatusClosed, got.Status, "an alert that ended before enrichment ran must say so to the playbook")
 	assert.Equal(t, "HighCPU", got.AggregationKey)
 	assert.Equal(t, "i-123", got.SubjectName)
 	assert.Equal(t, "asg-1", got.SubjectOwner)

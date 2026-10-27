@@ -554,7 +554,9 @@ func (a *observabilityMetricsAction) AutoExecute(ctx playbooks.PlaybookActionCon
 }
 
 // autoExecuteByWorkload fetches workload CPU utilisation for the event's K8s
-// workload. It delegates to FetchMetricUtilisation, which builds the correct
+// workload. It has no VM path, which is why vm_host_snapshot runs on every VM
+// alert; adding one means gating that action on it
+// (TestVMSnapshotRunsBecauseMetricsHasNoVMPath). It delegates to FetchMetricUtilisation, which builds the correct
 // query AND provider-specific options (label filters, groupBy, etc.) for every
 // supported metrics provider — prometheus, chronosphere, victoria_metrics,
 // datadog, newrelic, dynatrace, solarwinds, and Elasticsearch. CloudWatch is not

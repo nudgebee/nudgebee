@@ -110,6 +110,7 @@ func eventForEnrichment(eventObj models.Event) (Event, error) {
 		AccountId:        accountId,
 		Tenant:           deref(eventObj.Tenant),
 		Source:           deref(eventObj.Source),
+		Status:           EventStatus(deref(eventObj.Status)),
 		AggregationKey:   deref(eventObj.AggregationKey),
 		FindingType:      deref(eventObj.FindingType),
 		SubjectType:      deref(eventObj.SubjectType),
