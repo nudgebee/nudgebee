@@ -75,6 +75,33 @@ func TestGetStepDuration_24hRange(t *testing.T) {
 	}
 }
 
+// Calendar ranges (Last Month, Current Month, Current Week) are rarely a whole
+// number of hours, so rangeSeconds/60 is not a multiple of 60 and CloudWatch
+// rejects the period with "must be a multiple of 60". getStepDuration must round
+// the step up to the next whole minute (#42350).
+func TestGetStepDuration_NonWholeHourRange_RoundsToMultipleOf60(t *testing.T) {
+	cases := []struct {
+		name  string
+		start time.Time
+		end   time.Time
+	}{
+		// Last Month: Sep 1 00:00:00 -> Sep 30 23:59:59 (30d - 1s). 2591999/60 = 43199.
+		{"last month", time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 9, 30, 23, 59, 59, 0, time.UTC)},
+		// Current Month: Oct 1 00:00:00 -> Oct 27 12:21:54.
+		{"current month", time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 27, 12, 21, 54, 0, time.UTC)},
+		// Current Week: Mon Oct 26 00:00:00 -> Oct 27 12:21:54. 130914/60 = 2181.
+		{"current week", time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 27, 12, 21, 54, 0, time.UTC)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := getStepDuration(0, &tc.start, &tc.end)
+			if secs := int(got.Seconds()); secs%60 != 0 {
+				t.Errorf("getStepDuration(0, %s) = %v (%ds), not a multiple of 60", tc.name, got, secs)
+			}
+		})
+	}
+}
+
 // Every Metrics Insights target runs in its own call, in REF ID order, and a
 // failing target becomes an error result instead of hiding the others (#39201).
 func TestCloudMetricsFetchMetricsQuery_RunsEveryQueryKey(t *testing.T) {
