@@ -340,7 +340,7 @@ const VmInventory = ({ accountId, vulnId, scopeLabel, onClearScope }: VmInventor
           ) : (
             <SearchInput
               id='vm-inventory-search'
-              label='Search By Name Or Resource ID'
+              label='Search By Name, IP Or Resource ID'
               value={searchInput}
               onChange={(next: string) => {
                 if (searchInput !== '' && next === '') {

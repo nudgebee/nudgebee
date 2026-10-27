@@ -679,7 +679,18 @@ const apiVm = {
       // Match the typed text literally — escape %, _ and \ so a search like "%" does
       // not become the ILIKE wildcard that matches every VM (#41436).
       const pattern = `%${escapeLikePattern(search)}%`;
-      where._and = [{ _or: [{ name: { _ilike: pattern } }, { resourse_id: { _ilike: pattern } }] }];
+      where._and = [
+        {
+          _or: [
+            { name: { _ilike: pattern } },
+            { resourse_id: { _ilike: pattern } },
+            { meta: { _contains: JSON.stringify({ PrivateIpAddress: search }) } },
+            { meta: { _contains: JSON.stringify({ private_ip: search }) } },
+            { meta: { _contains: JSON.stringify({ PublicIpAddress: search }) } },
+            { meta: { _contains: JSON.stringify({ public_ip: search }) } },
+          ],
+        },
+      ];
     }
     const response = await queryGraphQLCached(LIST_VMS.replaceAll('__WHERE__', gqlStringify(where)), 'ListVms', { limit, offset });
     const rows = response?.data?.data?.vms?.rows || [];
