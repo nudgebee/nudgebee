@@ -125,7 +125,7 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 		Account:      accountID,
 	}
 	if parsed.HasMore {
-		out.Note += " The list was cut at " + fmt.Sprint(len(parsed.Rows)) + " rows and is not complete: name the accounts you need with target, or drop by_service."
+		out.Note += " The list was cut at " + fmt.Sprint(len(parsed.Rows)) + " rows and is not complete, and neither are the totals: name the accounts you need with target, or drop by_service."
 	}
 	if byService {
 		out.Grain = "service"
@@ -141,6 +141,19 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 	}
 	if len(out.Rows) == 0 {
 		out.Note = note + "No billing rows for this scope: the account may have no billing data connected yet. Do not read this as zero spend."
+	}
+	earliest, latest, undated := spendForecastDataThroughRange(parsed.Rows)
+	switch {
+	case earliest == "":
+	case earliest == latest && !undated:
+		out.DataThrough = latest
+	case undated:
+		out.Note += fmt.Sprintf(" data_through differs by account (%s to %s, and some accounts have no billing this month): give each account its own date, never one date for all.", earliest, latest)
+	default:
+		out.Note += fmt.Sprintf(" data_through differs by account (%s to %s): give each account its own date, never one date for all.", earliest, latest)
+	}
+	if scope == spendForecastScopeAllAccounts && !byService {
+		out.Totals = spendForecastTotals(parsed.Rows)
 	}
 
 	body, err := json.Marshal(out)
@@ -163,9 +176,26 @@ type spendForecastResult struct {
 	Scope        string                 `json:"scope"`
 	Grain        string                 `json:"grain"`
 	Account      string                 `json:"account_id,omitempty"`
+	DataThrough  string                 `json:"data_through,omitempty"`
+	Totals       []spendForecastTotal   `json:"totals,omitempty"`
 	Rows         []map[string]any       `json:"rows"`
 	AccountsRead []spendForecastAccount `json:"accounts_read"`
 	Note         string                 `json:"note"`
+}
+
+// spendForecastTotal is one billing currency's sum across the accounts read,
+// so the model quotes a total instead of adding rows itself.
+type spendForecastTotal struct {
+	CurrencyType            string   `json:"currency_type"`
+	Accounts                int      `json:"accounts"`
+	MtdSpend                float64  `json:"mtd_spend"`
+	LmSamePeriodSpend       float64  `json:"lm_same_period_spend"`
+	ChangeVsSamePeriodPct   *float64 `json:"change_vs_same_period_pct"`
+	LmFullSpend             float64  `json:"lm_full_spend"`
+	ProjectedMonthEnd       float64  `json:"projected_month_end"`
+	ProjectedVsLastMonthPct *float64 `json:"projected_vs_last_month_pct,omitempty"`
+	DataThroughEarliest     string   `json:"data_through_earliest,omitempty"`
+	DataThroughLatest       string   `json:"data_through_latest,omitempty"`
 }
 
 // spendForecastPinnedToOwnAccount reports whether an all-accounts request must
@@ -244,6 +274,80 @@ func spendForecastRow(row map[string]any, accountName string, byService bool) ma
 		out["projected_vs_last_month_pct"] = math.Round((projected-lastMonth)/math.Abs(lastMonth)*1000) / 10
 	}
 	return out
+}
+
+// spendForecastTotals sums the account rows per billing currency, in the order
+// each currency first appears. Percentages are taken from the sums, never
+// averaged across rows.
+func spendForecastTotals(rows []map[string]any) []spendForecastTotal {
+	byCurrency := map[string]*spendForecastTotal{}
+	order := []string{}
+	for _, row := range rows {
+		currency, _ := row["currency_type"].(string)
+		t, seen := byCurrency[currency]
+		if !seen {
+			t = &spendForecastTotal{CurrencyType: currency}
+			byCurrency[currency] = t
+			order = append(order, currency)
+		}
+		t.Accounts++
+		t.MtdSpend += spendForecastFloat(row, "mtd_spend")
+		t.LmSamePeriodSpend += spendForecastFloat(row, "lm_same_period_spend")
+		t.LmFullSpend += spendForecastFloat(row, "lm_full_spend")
+		t.ProjectedMonthEnd += spendForecastFloat(row, "projected_month_end")
+		if d, _ := row["data_through"].(string); d != "" {
+			if t.DataThroughEarliest == "" || d < t.DataThroughEarliest {
+				t.DataThroughEarliest = d
+			}
+			if d > t.DataThroughLatest {
+				t.DataThroughLatest = d
+			}
+		}
+	}
+	out := make([]spendForecastTotal, 0, len(order))
+	for _, currency := range order {
+		t := *byCurrency[currency]
+		if t.LmSamePeriodSpend != 0 {
+			pct := math.Round((t.MtdSpend-t.LmSamePeriodSpend)/math.Abs(t.LmSamePeriodSpend)*10000) / 100
+			t.ChangeVsSamePeriodPct = &pct
+		}
+		if t.LmFullSpend != 0 {
+			pct := math.Round((t.ProjectedMonthEnd-t.LmFullSpend)/math.Abs(t.LmFullSpend)*1000) / 10
+			t.ProjectedVsLastMonthPct = &pct
+		}
+		t.MtdSpend = math.Round(t.MtdSpend*100) / 100
+		t.LmSamePeriodSpend = math.Round(t.LmSamePeriodSpend*100) / 100
+		t.LmFullSpend = math.Round(t.LmFullSpend*100) / 100
+		t.ProjectedMonthEnd = math.Round(t.ProjectedMonthEnd*100) / 100
+		out = append(out, t)
+	}
+	return out
+}
+
+// spendForecastDataThroughRange returns the earliest and latest data_through
+// across the rows, both empty when no row carries one, and whether any row has
+// none (an account with no billing this month).
+func spendForecastDataThroughRange(rows []map[string]any) (string, string, bool) {
+	earliest, latest, undated := "", "", false
+	for _, row := range rows {
+		d, _ := row["data_through"].(string)
+		if d == "" {
+			undated = true
+			continue
+		}
+		if earliest == "" || d < earliest {
+			earliest = d
+		}
+		if d > latest {
+			latest = d
+		}
+	}
+	return earliest, latest, undated
+}
+
+func spendForecastFloat(row map[string]any, key string) float64 {
+	f, _ := row[key].(float64)
+	return f
 }
 
 func spendForecastAccountName(accountID string) string {

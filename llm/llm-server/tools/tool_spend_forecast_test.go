@@ -71,6 +71,60 @@ func TestSpendForecast(t *testing.T) {
 		assert.NotContains(t, out.Rows[1], "projected_vs_last_month_pct", "no comparison with an empty last month")
 		assert.Equal(t, []spendForecastAccount{{AccountID: "acc-1", AccountName: "aws-prod"}}, out.AccountsRead)
 		assert.Contains(t, out.Note, "never add rows with different currency_type")
+		assert.Equal(t, "2026-10-25", out.DataThrough, "one date to quote when every row agrees")
+		assert.Empty(t, out.Totals, "totals are for all_accounts only")
+	})
+
+	t.Run("all_accounts returns one total per currency, summed by the tool", func(t *testing.T) {
+		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"}, `[
+			{"account_id":"acc-1","currency_type":"USD","data_through":"2026-10-26","mtd_spend":4235.74,"lm_same_period_spend":4744.99,
+			 "lm_full_spend":5395.61,"projected_month_end":5068.27},
+			{"account_id":"acc-2","currency_type":"INR","data_through":"2026-10-25","mtd_spend":165740.5,"lm_same_period_spend":45169.16,
+			 "lm_full_spend":55922.87,"projected_month_end":208787.12},
+			{"account_id":"acc-3","currency_type":"USD","data_through":"2026-10-13","mtd_spend":336.54,"lm_same_period_spend":629.16,
+			 "lm_full_spend":1185.77,"projected_month_end":832.69},
+			{"account_id":"acc-4","currency_type":"USD","data_through":"2026-10-25","mtd_spend":675.58,"lm_same_period_spend":0,
+			 "lm_full_spend":0,"projected_month_end":844.62}
+		]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		require.Len(t, out.Totals, 2)
+		usd, inr := out.Totals[0], out.Totals[1]
+		assert.Equal(t, "USD", usd.CurrencyType)
+		assert.Equal(t, 3, usd.Accounts)
+		assert.Equal(t, 5247.86, usd.MtdSpend)
+		assert.Equal(t, 6745.58, usd.ProjectedMonthEnd)
+		require.NotNil(t, usd.ChangeVsSamePeriodPct)
+		assert.Equal(t, -2.35, *usd.ChangeVsSamePeriodPct, "taken from the sums, not averaged across rows")
+		require.NotNil(t, usd.ProjectedVsLastMonthPct)
+		assert.Equal(t, 2.5, *usd.ProjectedVsLastMonthPct)
+		assert.Equal(t, "2026-10-13", usd.DataThroughEarliest)
+		assert.Equal(t, "2026-10-26", usd.DataThroughLatest)
+		assert.Equal(t, "INR", inr.CurrencyType)
+		assert.Equal(t, 208787.12, inr.ProjectedMonthEnd)
+
+		assert.Empty(t, out.DataThrough, "no single date when accounts differ")
+		assert.Contains(t, out.Note, "data_through differs by account (2026-10-13 to 2026-10-26)")
+	})
+
+	t.Run("an account with no billing this month keeps the date from collapsing to one", func(t *testing.T) {
+		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"}, `[
+			{"account_id":"acc-1","currency_type":"USD","data_through":"2026-10-25","mtd_spend":100},
+			{"account_id":"acc-2","currency_type":"USD","data_through":null,"lm_full_spend":500}
+		]`)
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		assert.Empty(t, out.DataThrough)
+		assert.Contains(t, out.Note, "some accounts have no billing this month")
+	})
+
+	t.Run("a currency with no last month has no change percentage", func(t *testing.T) {
+		totals := spendForecastTotals([]map[string]any{{"currency_type": "INR", "mtd_spend": 12513.41, "projected_month_end": 16466.52}})
+		require.Len(t, totals, 1)
+		assert.Nil(t, totals[0].ChangeVsSamePeriodPct)
+		assert.Nil(t, totals[0].ProjectedVsLastMonthPct)
 	})
 
 	t.Run("all_accounts sends no account filter, so the engine limits rows to what the user can read", func(t *testing.T) {
@@ -100,6 +154,11 @@ func TestSpendForecast(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
 		assert.Equal(t, "service", out.Grain)
 		assert.Equal(t, "AmazonEC2", out.Rows[0]["resource_service_name"])
+
+		resp, _ = callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"by_service": true, "scope": "all_accounts"},
+			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mtd_spend":10}]`)
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		assert.Empty(t, out.Totals, "top services are not summed")
 	})
 
 	t.Run("a run with no person behind it reads only its own account", func(t *testing.T) {

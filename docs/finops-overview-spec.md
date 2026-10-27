@@ -401,7 +401,9 @@ scope kind: the kind would carry no mechanism of its own (the rule lives in the 
     system user, or a read-only alert investigation) reads only its own account, because the
     engine answers an empty user as tenant admin; a request with no user at all is refused.
   - `by_service=true` reads the service grain, the top 5 services per account.
-  - The response lists the accounts it read.
+  - The response lists the accounts it read. With `scope=all_accounts` it also returns one total per
+    billing currency, summed by the tool, with the earliest and latest `data_through`: a total the
+    model adds itself is not the screens' number.
 - **`spend_summary` is not touched *(r3)*.** It keeps answering arbitrary windows.
 - **Preloaded context** stays on its in-process SQL and timeouts *(r5)*: it is cached per
   account, so reading it as the requesting user would let the first user's permissions decide
