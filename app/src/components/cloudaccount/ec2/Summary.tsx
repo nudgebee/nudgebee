@@ -53,7 +53,7 @@ const CLOUD_LABEL_MAP: Record<string, Record<string, string>> = {
     storageVolume: 'EBS Volumes',
     networkInterface: 'ENIs',
     spotLabel: 'Spot',
-    reservedLabel: 'Reserved',
+    reservedLabel: 'On-Demand',
   },
   'microsoft.compute/virtualmachines': {
     totalInstances: 'Total VMs',
@@ -79,7 +79,7 @@ const DEFAULT_CLOUD_LABELS: Record<string, string> = {
   storageVolume: 'Storage Volumes',
   networkInterface: 'Network Interfaces',
   spotLabel: 'Spot',
-  reservedLabel: 'Reserved',
+  reservedLabel: 'On-Demand',
 };
 
 const getCloudLabels = (serviceName: string) => {
@@ -228,7 +228,7 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
   const [loading, _setLoading] = useState(false);
   const [instanceData, setInstanceData] = useState([]);
   const [showAllInstanceTypes, setShowAllInstanceTypes] = useState(false);
-  const reservedInstances = instancesCount - spotInstances;
+  const onDemandInstances = instancesCount - spotInstances;
 
   // "View all instances" deeplink — subtab=2 + `#…/instances` hash convention
   // shared across cloud-account Summary tabs. Populated post-mount via useEffect
@@ -362,7 +362,7 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
           <Chart.Doughnut
             borderWidth={0}
             borderRadius={0}
-            values={[reservedInstances, spotInstances]}
+            values={[onDemandInstances, spotInstances]}
             labels={[labels.reservedLabel, labels.spotLabel]}
             displayValue={instancesCount}
             valueUnit=''
@@ -384,7 +384,7 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
             <StateLabel
               color={RESERVATION_CHART_COLORS[0]}
               label={labels.reservedLabel}
-              value={reservedInstances}
+              value={onDemandInstances}
               onClick={handleNavigateToInstances}
             />
             <StateLabel color={RESERVATION_CHART_COLORS[1]} label={labels.spotLabel} value={spotInstances} onClick={handleNavigateToInstances} />
