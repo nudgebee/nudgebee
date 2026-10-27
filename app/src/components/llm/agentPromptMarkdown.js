@@ -18,9 +18,6 @@ You are a [role], responsible for [specific task].
 ### [tool_name]
 [When and how to use this tool.]
 
-## Output Format
-Markdown
-
 ## Examples
 **Question:** [Sample question]
 **Answer:** [Sample answer]
@@ -185,4 +182,90 @@ export const toolUsageNames = (markdown) => {
     }
   }
   return names;
+};
+
+// The variables a custom prompt can use; the server fills them in on every run
+// (custom_agent.go customPromptBuiltinVariables) and leaves any other
+// {{ … }} as written.
+export const PROMPT_VARIABLES = [
+  { name: 'account_id', description: 'the account the run is for' },
+  { name: 'user_id', description: 'the user who asked' },
+  { name: 'query', description: 'the question, or the request another agent handed over' },
+  { name: 'conversation_id', description: 'the conversation' },
+];
+
+const VARIABLE_RE = /\{\{-?\s*\.([A-Za-z_][A-Za-z0-9_]*)\s*-?\}\}/g;
+
+// The {{.name}} variables a prompt uses.
+export const promptVariableNames = (markdown) => [...new Set([...(markdown || '').matchAll(VARIABLE_RE)].map((m) => m[1]))];
+
+// Answer formats offered in the form. Each writes its text as the prompt's
+// "## Output Format" section, which is where the server reads the format
+// from; a prompt without one answers in Markdown.
+export const ANSWER_FORMATS = [
+  { value: 'markdown', label: 'Markdown', text: 'Markdown' },
+  { value: 'json', label: 'JSON', text: 'Respond with one valid JSON object and nothing else. Do not wrap it in a code block.' },
+  { value: 'text', label: 'Plain text', text: 'Plain text. Do not use Markdown formatting.' },
+];
+
+const isFence = (line) => /^\s*(```|~~~)/.test(line);
+
+// Splits a prompt around its "## Output Format" section (outside code
+// fences): the lines before it, the section's body, and the lines after it.
+const splitOutputFormat = (markdown) => {
+  const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n');
+  let inFence = false;
+  let start = -1;
+  let end = lines.length;
+  lines.forEach((line, i) => {
+    if (isFence(line)) {
+      inFence = !inFence;
+    }
+    if (inFence || !line.startsWith('## ')) {
+      return;
+    }
+    if (start === -1 && line.slice(3).trim().toLowerCase() === 'output format') {
+      start = i;
+    } else if (start !== -1 && i > start && end === lines.length) {
+      end = i;
+    }
+  });
+  if (start === -1) {
+    return null;
+  }
+  return {
+    before: lines.slice(0, start),
+    body: lines
+      .slice(start + 1, end)
+      .join('\n')
+      .trim(),
+    after: lines.slice(end),
+  };
+};
+
+// Which answer format a prompt asks for: one of ANSWER_FORMATS' values,
+// 'markdown' when it has no Output Format section (the server default), or
+// 'custom' for text of the author's own.
+export const answerFormatOf = (markdown) => {
+  const parts = splitOutputFormat(markdown);
+  if (!parts || !parts.body) {
+    return 'markdown';
+  }
+  return ANSWER_FORMATS.find((f) => f.text === parts.body)?.value || 'custom';
+};
+
+// Sets the prompt's Output Format section to the given format's text, adding
+// the section at the end when there is none.
+export const withAnswerFormat = (markdown, value) => {
+  const format = ANSWER_FORMATS.find((f) => f.value === value);
+  if (!format) {
+    return markdown;
+  }
+  const parts = splitOutputFormat(markdown);
+  if (!parts) {
+    const base = (markdown || '').trimEnd();
+    return `${base}${base ? '\n\n' : ''}## Output Format\n${format.text}`;
+  }
+  const after = parts.after.length ? ['', ...parts.after] : [];
+  return [...parts.before, '## Output Format', format.text, ...after].join('\n');
 };

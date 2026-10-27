@@ -455,6 +455,10 @@ func handleAgentsApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) {
 			common.MetricsApiRequestsTotal("agents_account_override_update")
 			agentUpdateAccountOverride(c, context, payload)
 			return
+		case "ai_get_agent_defaults":
+			common.MetricsApiRequestsTotal("agents_defaults_get")
+			c.JSON(200, BuildApiResponse(core.GetCustomAgentDefaults(), nil))
+			return
 		case "ai_list_agent_account_overrides":
 			common.MetricsApiRequestsTotal("agents_account_overrides_list")
 			agentListAccountOverrides(c, context, payload)

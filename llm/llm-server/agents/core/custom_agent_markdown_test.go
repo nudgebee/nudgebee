@@ -3,6 +3,7 @@ package core
 import (
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -145,11 +146,48 @@ func TestCustomAgentMarkdownPromptReachesModelInSections(t *testing.T) {
 	assert.Contains(t, rendered, "<instructions>\n- Check pods first.\n")
 	assert.NotContains(t, rendered, "Investigation Summary", "an output format in the prompt replaces the default investigation format")
 
-	// Without one, the planner's default investigation format applies, as for plain-text agents today.
+	// Without one, a custom agent answers in Markdown, not the planner's investigation template.
 	agent = &nbCustomAgent{agent: AgentDto{Name: "md_agent", SystemPrompt: "## Instructions\nCheck pods first.\n"}}
-	rendered, err = GetPromptTemplate(agent.GetSystemPrompt(nil, req), req, AgentPlannerTypeReAct).Format(map[string]any{"input": req.Query})
+	prompt := agent.GetSystemPrompt(nil, req)
+	assert.Equal(t, "Markdown", prompt.OutputFormat)
+	rendered, err = GetPromptTemplate(prompt, req, AgentPlannerTypeReAct).Format(map[string]any{"input": req.Query})
 	require.NoError(t, err)
-	assert.Contains(t, rendered, "Investigation Summary")
+	assert.NotContains(t, rendered, "Investigation Summary")
+
+	// An agent managed by an extension (a bee) keeps the planner default.
+	agent = &nbCustomAgent{agent: AgentDto{Name: "bee_agent", SystemPrompt: "Check pods first.", Config: map[string]any{"requires_extension": "bee"}}}
+	assert.Empty(t, agent.GetSystemPrompt(nil, req).OutputFormat)
+}
+
+func TestCustomAgentMaxIterations(t *testing.T) {
+	tests := []struct {
+		name   string
+		config map[string]any
+		want   int
+	}{
+		{name: "not set", config: nil, want: 0},
+		{name: "set (JSON number)", config: map[string]any{"max_turns": float64(12)}, want: 12},
+		{name: "negative", config: map[string]any{"max_turns": float64(-3)}, want: 0},
+		{name: "not a number", config: map[string]any{"max_turns": "12"}, want: 0},
+		{name: "bee keeps its budget to its own runs", config: map[string]any{"max_turns": float64(30), "requires_extension": "bee"}, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &nbCustomAgent{agent: AgentDto{Config: tt.config}}
+			assert.Equal(t, tt.want, agent.GetMaxIterations())
+		})
+	}
+
+	// The cap only lowers the server limit.
+	low := &nbCustomAgent{agent: AgentDto{Config: map[string]any{"max_turns": float64(1)}}}
+	assert.Equal(t, 1, resolveMaxIterations(low, NBAgentRequest{}))
+	high := &nbCustomAgent{agent: AgentDto{Config: map[string]any{"max_turns": float64(100000)}}}
+	assert.Equal(t, resolveMaxIterations(&nbCustomAgent{}, NBAgentRequest{}), resolveMaxIterations(high, NBAgentRequest{}))
+}
+
+func TestCustomAgentBuiltinVariablesMatchSubstitution(t *testing.T) {
+	vars := (&nbCustomAgent{}).customPromptVariables(NBAgentRequest{})
+	assert.ElementsMatch(t, customPromptBuiltinVariables, lo.Keys(vars))
 }
 
 func TestCustomAgentPromptVariables(t *testing.T) {

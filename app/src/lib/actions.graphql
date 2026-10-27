@@ -496,6 +496,12 @@ type Query {
 }
 
 type Query {
+  ai_get_agent_defaults(
+    request: GetAgentDefaultsRequest!
+  ): GetAgentDefaultsResponse
+}
+
+type Query {
   ai_list_agents_with_kb_counts(
     request: ListAgentsWithKBCountsRequest!
   ): ListAgentsWithKBCountsResponse
@@ -4776,6 +4782,14 @@ input SloReportObservationWhereRequest {
 
 input SaveLLMConversationRequest {
   conversation_id: String!
+}
+
+input GetAgentDefaultsRequest {
+  account_id: String
+}
+
+type GetAgentDefaultsResponse {
+  data: jsonb
 }
 
 input ListAgentRequest {

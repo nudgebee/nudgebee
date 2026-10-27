@@ -34,8 +34,9 @@ func extensionManaged(config map[string]any) bool {
 // existed can still be edited. It rejects only what is certainly wrong; the
 // older shapes the read side still accepts (plain text, legacy {toolUsage}
 // key, string examples) pass. toolNames are the names the agent's tools may
-// be written under; nil skips the tool_usage check.
-func validateCustomAgentPrompt(systemPrompt, previous string, toolNames []string) error {
+// be written under; nil skips the tool_usage check. variables are the
+// agent's declared system_prompt_variables.
+func validateCustomAgentPrompt(systemPrompt, previous string, toolNames, variables []string) error {
 	text := strings.TrimSpace(systemPrompt)
 	if text == strings.TrimSpace(previous) {
 		return nil
@@ -47,6 +48,16 @@ func validateCustomAgentPrompt(systemPrompt, previous string, toolNames []string
 	for _, tag := range plannerProtocolTagRe.FindAllString(unescape(text), -1) {
 		if !lo.Contains(previousTags, strings.ToLower(tag)) {
 			return common.ErrorBadRequest(fmt.Sprintf("agent.system_prompt contains %s, which is reserved for the planner's answer format; describe the answer in words instead", tag))
+		}
+	}
+
+	// Only the built-in and declared variables get a value; any other
+	// {{.name}} would reach the model as literal text.
+	previousVars := customPromptVariableNames(previous)
+	for _, name := range customPromptVariableNames(text) {
+		if !lo.Contains(customPromptBuiltinVariables, name) && !lo.Contains(variables, name) && !lo.Contains(previousVars, name) {
+			return common.ErrorBadRequest(fmt.Sprintf("agent.system_prompt uses {{.%s}}, which has no value; the variables that work are %s", name,
+				strings.Join(lo.Map(customPromptBuiltinVariables, func(v string, _ int) string { return "{{." + v + "}}" }), ", ")))
 		}
 	}
 
@@ -70,6 +81,11 @@ func validateCustomAgentPrompt(systemPrompt, previous string, toolNames []string
 		}
 	}
 	return nil
+}
+
+// customPromptVariableNames lists the {{.name}} variables text uses.
+func customPromptVariableNames(text string) []string {
+	return lo.Uniq(lo.Map(customPromptVariableRe.FindAllStringSubmatch(text, -1), func(m []string, _ int) string { return m[1] }))
 }
 
 // promptToolUsageNames lists the tools a stored prompt gives usage for: the

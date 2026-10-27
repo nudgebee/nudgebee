@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
@@ -102,6 +103,7 @@ var _ NBAgentAccountContextProvider = (*nbCustomAgent)(nil)
 var _ NBAgentMemoryProvider = (*nbCustomAgent)(nil)
 var _ NBAgentThinkingLevelProvider = (*nbCustomAgent)(nil)
 var _ NBAgentReActPlannerCritiqueSupport = (*nbCustomAgent)(nil)
+var _ NBAgentIterationProvider = (*nbCustomAgent)(nil)
 
 // OptOutDefaultTools implements DefaultToolsOptOut. Custom agents are user-curated:
 // the operator picks the operational tool list explicitly via the UI/API. If the
@@ -138,6 +140,40 @@ func (a *nbCustomAgent) GetMemoryEnabled() bool {
 func (a *nbCustomAgent) CritiqueEnabled() bool {
 	enabled, _ := a.agent.Config["enable_shared_critiquer"].(bool)
 	return enabled
+}
+
+// GetMaxIterations reads the optional step cap (config max_turns). It can only
+// lower the server's limit (resolveMaxIterations), and an agent that sets one
+// is not adjusted by investigation depth. Agents managed by an extension (bees)
+// return 0: their max_turns is a budget for their own runs, applied there by
+// the run policy.
+func (a *nbCustomAgent) GetMaxIterations() int {
+	if extensionManaged(a.agent.Config) {
+		return 0
+	}
+	switch v := a.agent.Config["max_turns"].(type) {
+	case float64:
+		return max(int(v), 0)
+	case int:
+		return max(v, 0)
+	}
+	return 0
+}
+
+// CustomAgentDefaults are the server limits a custom agent's max_turns can
+// lower, shown in the agent form. Investigation depth may adjust them per run.
+type CustomAgentDefaults struct {
+	MaxTurns         int `json:"max_turns"`
+	SubAgentMaxTurns int `json:"sub_agent_max_turns"`
+}
+
+// GetCustomAgentDefaults returns the server's step limits for an agent run
+// directly and for one called by another agent.
+func GetCustomAgentDefaults() CustomAgentDefaults {
+	return CustomAgentDefaults{
+		MaxTurns:         config.Config.LLMServerAgentReActMaxIterations,
+		SubAgentMaxTurns: config.Config.LLMServerAgentReActSubAgentMaxIterations,
+	}
 }
 
 // GetThinkingLevel reads the optional custom-agent planner preference. Custom
@@ -403,6 +439,13 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 		}
 	}
 
+	// A custom agent's answer format lives in its prompt (## Output Format).
+	// Without one it answers in Markdown, not the planner's investigation
+	// template; agents managed by an extension keep the planner default.
+	if strings.TrimSpace(prompt.OutputFormat) == "" && !extensionManaged(a.agent.Config) {
+		prompt.OutputFormat = "Markdown"
+	}
+
 	// Answer instructions from the run policy. Added before the escaping
 	// below, which also covers them.
 	if format := policyFor(ctx).AnswerInstructions(ctx, a); format != "" {
@@ -481,6 +524,10 @@ func escapeCustomPromptTemplateSyntax(p *NBAgentPrompt) {
 // customPromptVariableRe matches {{.name}} / {{ .name }}, the only template
 // syntax a custom prompt is given values for.
 var customPromptVariableRe = regexp.MustCompile(`\{\{-?\s*\.([A-Za-z_][A-Za-z0-9_]*)\s*-?\}\}`)
+
+// customPromptBuiltinVariables are the variables every custom prompt can use;
+// the wizard lists the same four.
+var customPromptBuiltinVariables = []string{"account_id", "user_id", "query", "conversation_id"}
 
 // customPromptVariables are the values a custom prompt may reference: the
 // request's account, user, query and conversation, plus each declared

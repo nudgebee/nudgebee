@@ -900,6 +900,28 @@ const api = {
       return null;
     }
   },
+  /** The server's step limits ({ max_turns, sub_agent_max_turns }) a custom agent's max steps can lower. */
+  async getAgentDefaults(accountId: string) {
+    if (accountId === 'demo') return null;
+    const GET_AGENT_DEFAULTS = `
+    query GetAgentDefaults {
+      ai_get_agent_defaults(request: __WHERE__) {
+        data
+      }
+    }
+    `;
+    try {
+      const response = await queryGraphQL(
+        GET_AGENT_DEFAULTS.replaceAll('__WHERE__', gqlStringify({ account_id: accountId || '' })),
+        'GetAgentDefaults',
+        {}
+      );
+      return response?.data?.data?.ai_get_agent_defaults?.data ?? null;
+    } catch (error) {
+      console.error('failed to fetch agent defaults', error);
+      return null;
+    }
+  },
   async listAgents(data: ListAgentsRequest) {
     if (data.accountId === 'demo') return null;
     const LIST_AGENTS = `

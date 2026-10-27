@@ -45,6 +45,7 @@
   "ai_generate_metrics_query": "ai_generation:Execute",
   "ai_generate_remediation_plan": "ai_misc:Execute",
   "ai_generate_workflow": "ai_generation:Execute",
+  "ai_get_agent_defaults": "ai_agents:Read",
   "ai_get_budget_status": "ai_budget:Read",
   "ai_get_budget_system_defaults": "ai_budget:Read",
   "ai_get_conversation_agent": "ai_agents:Read",

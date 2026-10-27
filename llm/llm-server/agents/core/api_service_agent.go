@@ -299,7 +299,7 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 		return AgentDto{}, errors.New("agent.system_prompt is required")
 	}
 	if !extensionManaged(agent.Config) {
-		if err := validateCustomAgentPrompt(agent.SystemPrompt, "", agentToolNames(accountId, agent.Tools)); err != nil {
+		if err := validateCustomAgentPrompt(agent.SystemPrompt, "", agentToolNames(accountId, agent.Tools), agent.SystemPromptVariables); err != nil {
 			return AgentDto{}, err
 		}
 	}
@@ -827,7 +827,11 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 			if tools == nil {
 				tools = originalAgent.Tools
 			}
-			if err := validateCustomAgentPrompt(*agent.SystemPrompt, originalAgent.SystemPrompt, agentToolNames(accountId, tools)); err != nil {
+			variables := agent.SystemPromptVariables
+			if len(variables) == 0 { // an empty list leaves the stored one unchanged
+				variables = originalAgent.SystemPromptVariables
+			}
+			if err := validateCustomAgentPrompt(*agent.SystemPrompt, originalAgent.SystemPrompt, agentToolNames(accountId, tools), variables); err != nil {
 				return AgentUpdateDto{}, err
 			}
 		}

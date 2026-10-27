@@ -16,7 +16,17 @@ import { ds } from '@utils/colors';
 import { FormCard, FormField } from '@shared/forms/FormComponents';
 import OrgScopeField, { isOrgItem, isOrgScope, SCOPE_SELECTED_ACCOUNTS } from './OrgScopeField';
 import Callout from '@ui/Callout';
-import { NEW_AGENT_PROMPT_PLACEHOLDER, promptToMarkdown, toolUsageNames } from './agentPromptMarkdown';
+import {
+  ANSWER_FORMATS,
+  NEW_AGENT_PROMPT_PLACEHOLDER,
+  PROMPT_VARIABLES,
+  answerFormatOf,
+  promptToMarkdown,
+  promptVariableNames,
+  toolUsageNames,
+  withAnswerFormat,
+} from './agentPromptMarkdown';
+import { AgentKnowledgeList, useAgentKnowledgePriorities } from './AgentKnowledgePriorities';
 
 const MODEL_TIER_OPTIONS = [
   { label: 'Reasoning (default)', value: 'reasoning' },
@@ -50,6 +60,11 @@ const CreateAgentNew = ({
   const [loadedPrompt, setLoadedPrompt] = useState({ stored: '', shown: '', converted: false });
   const [modelTier, setModelTier] = useState('reasoning');
   const [thinkingLevel, setThinkingLevel] = useState('low');
+  // Step cap (config max_turns); '' leaves the server's limit.
+  const [maxTurns, setMaxTurns] = useState('');
+  // The server's limits max steps can lower: { max_turns, sub_agent_max_turns }.
+  const [stepDefaults, setStepDefaults] = useState(null);
+  const kbPriorities = useAgentKnowledgePriorities();
   const [status, setStatus] = useState(agentData?.status || '');
 
   const [toolOptions, setToolOptions] = useState([]);
@@ -88,24 +103,36 @@ const CreateAgentNew = ({
   const step2Ref = useRef(null);
   const step3Ref = useRef(null);
   const step4Ref = useRef(null);
+  const step5Ref = useRef(null);
 
   // Define agent creation steps
   // Files can be attached only when an agent is created.
   const showKnowledge = !editMode && !customizeMode;
+  // Knowledge priorities are per account and keyed by agent name: set here for
+  // an agent of this account. An organisation agent's are set from its row in
+  // each account, and a system-agent override shares the system agent's name.
+  const showSkills = !customizeMode && !orgAgent && !!accountId;
   const agentSteps = [
     ...(editMode ? [{ id: 'agent-status', title: 'Agent Status', description: 'Configure agent status and settings' }] : []),
     { id: 'agent-identity', title: 'Agent Identity', description: 'Define agent name and identity' },
     { id: 'behavior-guidelines', title: 'Instructions', description: 'Write how the agent works' },
     { id: 'tool-selection', title: 'Tool/Agent Selection', description: 'Select tools and agents' },
-    ...(showKnowledge ? [{ id: 'knowledge-examples', title: 'Knowledge', description: 'Add files the agent can reference' }] : []),
+    ...(showSkills ? [{ id: 'skills', title: 'Skills', description: 'Knowledge to prioritize or always load' }] : []),
+    ...(showKnowledge ? [{ id: 'knowledge-examples', title: 'Agent Files', description: 'Add files only this agent can reference' }] : []),
   ];
+  const stepNumber = (id) => agentSteps.findIndex((step) => step.id === id) + 1;
 
   // Update stepRefs array when component mounts or updates
   useEffect(() => {
-    stepRefs.current = editMode
-      ? [statusRef.current, step1Ref.current, step2Ref.current, step3Ref.current, step4Ref.current]
-      : [step1Ref.current, step2Ref.current, step3Ref.current, step4Ref.current];
-  }, [editMode]);
+    stepRefs.current = [
+      ...(editMode ? [statusRef.current] : []),
+      step1Ref.current,
+      step2Ref.current,
+      step3Ref.current,
+      ...(showSkills ? [step4Ref.current] : []),
+      ...(showKnowledge ? [step5Ref.current] : []),
+    ];
+  }, [editMode, showSkills, showKnowledge]);
 
   // Common function to get active step styling
   const getActiveStepSx = (stepNumber) => {
@@ -180,24 +207,39 @@ const CreateAgentNew = ({
         observer.disconnect();
       }
     };
-  }, []);
+  }, [showSkills, showKnowledge]);
 
   // Step validation errors
-  const getStepErrors = () => {
-    return editMode
-      ? [
-          !!errors.status, // Status step (edit mode only)
-          !!(errors.name || errors.description), // Agent Identity
-          !!errors.instructions, // Instructions
-          !!errors.tools, // Tool/Agent Selection
-        ]
-      : [
-          !!(errors.name || errors.description), // Agent Identity
-          !!errors.instructions, // Instructions
-          !!errors.tools, // Tool/Agent Selection
-          ...(showKnowledge ? [false] : []), // Knowledge
-        ];
-  };
+  const getStepErrors = () => [
+    ...(editMode ? [!!errors.status] : []), // Status step (edit mode only)
+    !!(errors.name || errors.description), // Agent Identity
+    !!(errors.instructions || errors.maxTurns), // Instructions
+    !!errors.tools, // Tool/Agent Selection
+    ...(showSkills ? [false] : []), // Skills
+    ...(showKnowledge ? [false] : []), // Agent Files
+  ];
+
+  useEffect(() => {
+    let active = true;
+    apiAskNudgebee.getAgentDefaults(accountId).then((defaults) => {
+      if (active && defaults) setStepDefaults(defaults);
+    });
+    return () => {
+      active = false;
+    };
+  }, [accountId]);
+
+  // Loaded once per account and agent: hiding the step (an organisation
+  // visibility picked for a while) keeps what was ticked.
+  const skillsLoadedFor = useRef(null);
+  useEffect(() => {
+    const key = `${accountId}|${editMode ? agentData?.name : ''}`;
+    if (showSkills && skillsLoadedFor.current !== key) {
+      skillsLoadedFor.current = key;
+      // A new agent has no priorities of its own yet.
+      kbPriorities.load(accountId, editMode ? agentData?.name : '');
+    }
+  }, [showSkills, accountId, editMode, agentData?.name]);
 
   useEffect(() => {
     let active = true;
@@ -247,6 +289,7 @@ const CreateAgentNew = ({
       setLoadedPrompt({ stored: agentData.system_prompt || '', shown: markdown, converted });
       setModelTier(agentData.config?.model_tier || 'reasoning');
       setThinkingLevel(agentData.config?.thinking_level || 'low');
+      setMaxTurns(agentData.config?.max_turns > 0 ? String(agentData.config.max_turns) : '');
     }
 
     if (customizeMode && agentData) {
@@ -259,6 +302,7 @@ const CreateAgentNew = ({
       setLoadedPrompt({ stored: '', shown: '', converted: false });
       setModelTier('reasoning');
       setThinkingLevel('low');
+      setMaxTurns('');
     }
   }, [accountId, editMode, customizeMode, agentData]);
 
@@ -267,11 +311,12 @@ const CreateAgentNew = ({
       name: nameValidation(name),
       description: descriptionValidation(description),
       instructions: instructionsValidation(instructions),
+      maxTurns: maxTurnsValidation(maxTurns),
       status: editMode ? statusValidation(status) : '',
     };
     setErrors(newErrors);
 
-    return !(newErrors.name || newErrors.description || newErrors.instructions || (editMode && newErrors.status));
+    return !(newErrors.name || newErrors.description || newErrors.instructions || newErrors.maxTurns || (editMode && newErrors.status));
   };
 
   // The agent's stored config with the settings this form shows. A setting
@@ -284,7 +329,22 @@ const CreateAgentNew = ({
     if (thinkingLevel !== 'low' || 'thinking_level' in config) {
       config.thinking_level = thinkingLevel;
     }
+    // Cleared: 0 means no cap (an empty config would leave the stored one as it is).
+    if (maxTurns.trim()) {
+      config.max_turns = Number(maxTurns);
+    } else if ('max_turns' in config) {
+      config.max_turns = 0;
+    }
     return config;
+  };
+
+  // Knowledge priorities are written after the agent itself, under the name
+  // they are keyed by; save reports its own result.
+  const saveSkillsThenClose = async (agentName) => {
+    if (showSkills) {
+      await kbPriorities.save(accountId, agentName);
+    }
+    handleClose('success');
   };
 
   const descriptionValidation = (description) => {
@@ -300,9 +360,32 @@ const CreateAgentNew = ({
     const selected = new Set(tools.map((t) => String(t?.value || t).toLowerCase()));
     const stored = new Set(toolUsageNames(loadedPrompt.shown).map((n) => n.toLowerCase()));
     const unknown = toolUsageNames(instructions).filter((n) => !selected.has(n.toLowerCase()) && !stored.has(n.toLowerCase()));
-    return unknown.length
-      ? `Tool Usage names ${unknown.join(', ')}, which ${unknown.length > 1 ? 'are not selected tools' : 'is not a selected tool'}.`
+    if (unknown.length) {
+      return `Tool Usage names ${unknown.join(', ')}, which ${unknown.length > 1 ? 'are not selected tools' : 'is not a selected tool'}.`;
+    }
+    // Only the listed variables get a value; the server refuses any other {{.name}} the agent did not already have.
+    const known = new Set([
+      ...PROMPT_VARIABLES.map((v) => v.name),
+      ...(agentData?.system_prompt_variables || []),
+      ...promptVariableNames(loadedPrompt.shown),
+    ]);
+    const unknownVariables = promptVariableNames(instructions).filter((n) => !known.has(n));
+    return unknownVariables.length
+      ? `{{.${unknownVariables[0]}}} has no value. The variables you can use are ${PROMPT_VARIABLES.map((v) => `{{.${v.name}}}`).join(', ')}.`
       : '';
+  };
+
+  const maxTurnsValidation = (value) => {
+    if (!value.trim()) {
+      return '';
+    }
+    if (!/^[1-9][0-9]*$/.test(value.trim())) {
+      return 'Max steps must be a whole number above 0.';
+    }
+    if (stepDefaults?.max_turns && Number(value) > stepDefaults.max_turns) {
+      return `Max steps can only lower the server limit of ${stepDefaults.max_turns}.`;
+    }
+    return '';
   };
 
   const statusValidation = (status) => {
@@ -404,7 +487,7 @@ const CreateAgentNew = ({
             return;
           }
           snackbar.success('Agent updated successfully');
-          handleClose('success');
+          saveSkillsThenClose(agentData.name);
         })
         .catch((error) => {
           setLoading(false);
@@ -435,7 +518,7 @@ const CreateAgentNew = ({
             return;
           }
           snackbar.success(customizeMode ? 'Custom agent created successfully. It will override the original agent.' : 'Agent created successfully');
-          handleClose('success');
+          saveSkillsThenClose(name);
         })
         .catch((error) => {
           setLoading(false);
@@ -628,9 +711,9 @@ const CreateAgentNew = ({
             <FormCard
               title='Agent Identity'
               description='Enter A Unique Name For Your Agent Using Letters And Underscores Only'
-              number={editMode ? 2 : 1}
+              number={stepNumber('agent-identity')}
               columns={1}
-              sx={getActiveStepSx(editMode ? 2 : 1)}
+              sx={getActiveStepSx(stepNumber('agent-identity'))}
             >
               <FormField
                 label='Name'
@@ -682,9 +765,9 @@ const CreateAgentNew = ({
             <FormCard
               title='Instructions'
               description='Write How The Agent Works, In Markdown'
-              number={editMode ? 3 : 2}
+              number={stepNumber('behavior-guidelines')}
               columns={1}
-              sx={getActiveStepSx(editMode ? 3 : 2)}
+              sx={getActiveStepSx(stepNumber('behavior-guidelines'))}
             >
               <FormField
                 id='agent-instructions'
@@ -715,6 +798,52 @@ const CreateAgentNew = ({
                 />
               )}
 
+              <Callout
+                tone='info'
+                message={`Variables you can use: ${PROMPT_VARIABLES.map((v) => `{{.${v.name}}} (${v.description})`).join(
+                  ', '
+                )}. Another {{.name}} has no value and is refused on save; other {{ … }} text, such as a Helm or Actions snippet, is kept as written.`}
+              />
+
+              <FormField
+                id='agent-answer-format'
+                label='Answer format'
+                description="How the agent answers. Choosing one writes the instructions' Output Format section; edit that section for a format of your own."
+                value={answerFormatOf(instructions)}
+                onChange={(e) => {
+                  if (e.target.value !== 'custom') {
+                    setInstructions(withAnswerFormat(instructions, e.target.value));
+                  }
+                }}
+                fieldType='select'
+                options={[
+                  ...ANSWER_FORMATS.map((f) => ({ label: f.label, value: f.value })),
+                  ...(answerFormatOf(instructions) === 'custom' ? [{ label: 'Custom (Output Format section)', value: 'custom' }] : []),
+                ]}
+                minWidth='350px'
+                disabled={loading}
+              />
+
+              <FormField
+                id='agent-max-steps'
+                label='Max steps'
+                description='The most steps the agent may take in one run. It can only lower the server limit, and a set value is not changed by investigation depth.'
+                value={maxTurns}
+                onChange={(e) => {
+                  setMaxTurns(e.target.value);
+                  clearFieldError('maxTurns');
+                }}
+                placeholder={
+                  stepDefaults
+                    ? `Server default: ${stepDefaults.max_turns}, or ${stepDefaults.sub_agent_max_turns} when another agent calls it`
+                    : 'Server default'
+                }
+                fieldType='textfield'
+                sx={{ width: '50%' }}
+                disabled={loading}
+                error={hasSubmitted ? errors.maxTurns : ''}
+              />
+
               <FormField
                 label='Model'
                 description='Which of the configured models the agent runs on'
@@ -744,9 +873,9 @@ const CreateAgentNew = ({
             <FormCard
               title='Tool/Agent Selection'
               description='Configure Tools And Resources Available To Your Agent'
-              number={editMode ? 4 : 3}
+              number={stepNumber('tool-selection')}
               columns={1}
-              sx={getActiveStepSx(editMode ? 4 : 3)}
+              sx={getActiveStepSx(stepNumber('tool-selection'))}
             >
               <FormField
                 label='Tool/Agent'
@@ -767,9 +896,30 @@ const CreateAgentNew = ({
           </Box>
 
           {/* Knowledge Card */}
-          {showKnowledge && (
+          {/* Skills Card */}
+          {showSkills && (
             <Box ref={step4Ref}>
-              <FormCard title='Knowledge' description='Provide Files The Agent Can Reference' number={4} columns={1} sx={getActiveStepSx(4)}>
+              <FormCard
+                title='Skills'
+                description='Knowledge This Agent Prioritizes Or Always Loads'
+                number={stepNumber('skills')}
+                columns={1}
+                sx={getActiveStepSx(stepNumber('skills'))}
+              >
+                <AgentKnowledgeList priorities={kbPriorities} agentName={editMode ? agentData?.name : name} />
+              </FormCard>
+            </Box>
+          )}
+
+          {showKnowledge && (
+            <Box ref={step5Ref}>
+              <FormCard
+                title='Agent Files'
+                description='Upload Files Only This Agent Can Reference'
+                number={stepNumber('knowledge-examples')}
+                columns={1}
+                sx={getActiveStepSx(stepNumber('knowledge-examples'))}
+              >
                 <>
                   <FormField
                     label='Upload RAG Data Files'

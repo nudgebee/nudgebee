@@ -1,4 +1,4 @@
-import { promptToMarkdown, toolUsageNames } from '@components/llm/agentPromptMarkdown';
+import { answerFormatOf, promptToMarkdown, promptVariableNames, toolUsageNames, withAnswerFormat } from '@components/llm/agentPromptMarkdown';
 
 describe('promptToMarkdown', () => {
   it('converts the old wizard JSON into the Markdown headings', () => {
@@ -60,5 +60,35 @@ describe('toolUsageNames', () => {
     expect(toolUsageNames(md)).toEqual(['kubectl_execute', 'loki_query']);
     const fenced = '## Tool Usage\n### kubectl_execute\n```bash\n### not a tool\n## not a heading\n```\n### loki_query';
     expect(toolUsageNames(fenced)).toEqual(['kubectl_execute', 'loki_query']);
+  });
+});
+
+describe('answer format', () => {
+  it('reads the format from the Output Format section; none means Markdown', () => {
+    expect(answerFormatOf('## Instructions\nHelp')).toBe('markdown');
+    expect(answerFormatOf('## Output Format\nPlain text. Do not use Markdown formatting.')).toBe('text');
+    expect(answerFormatOf('## Output Format\nA table of pods')).toBe('custom');
+  });
+
+  it('adds the section when missing and replaces it in place, outside code fences', () => {
+    const added = withAnswerFormat('## Instructions\nHelp', 'json');
+    expect(added).toBe(
+      '## Instructions\nHelp\n\n## Output Format\nRespond with one valid JSON object and nothing else. Do not wrap it in a code block.'
+    );
+    expect(answerFormatOf(added)).toBe('json');
+
+    const md = '## Role\nX\n\n```\n## Output Format\nnot this\n```\n\n## Output Format\nA table\n\n## Examples\n**Question:** q';
+    expect(withAnswerFormat(md, 'markdown')).toBe(
+      '## Role\nX\n\n```\n## Output Format\nnot this\n```\n\n## Output Format\nMarkdown\n\n## Examples\n**Question:** q'
+    );
+  });
+});
+
+describe('promptVariableNames', () => {
+  it('lists {{.name}} variables, not other template text', () => {
+    expect(promptVariableNames('{{.account_id}} {{ .query }} {{ .Values.image.tag }} ${{ secrets.X }} {{.account_id}}')).toEqual([
+      'account_id',
+      'query',
+    ]);
   });
 });

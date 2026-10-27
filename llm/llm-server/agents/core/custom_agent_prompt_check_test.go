@@ -9,11 +9,12 @@ import (
 func TestValidateCustomAgentPrompt(t *testing.T) {
 	tools := []string{"kubectl_execute", "Loki_Query"}
 	tests := []struct {
-		name     string
-		prompt   string
-		previous string
-		tools    []string
-		wantErr  string
+		name      string
+		prompt    string
+		previous  string
+		tools     []string
+		variables []string
+		wantErr   string
 	}{
 		{name: "typed prompt", prompt: `{"role":"r","instructions":["a"],"tool_usage":{"kubectl_execute":["use it"]}}`, tools: tools},
 		{name: "tool_usage key matches case-insensitively", prompt: `{"tool_usage":{"loki_query":["x"]}}`, tools: tools},
@@ -41,11 +42,16 @@ func TestValidateCustomAgentPrompt(t *testing.T) {
 		{name: "new plain text starting with a brace", prompt: "{Role} You are a helpful assistant.", tools: tools},
 		{name: "broken JSON with a quoted key", prompt: `{"role": `, tools: tools, wantErr: "not valid JSON"},
 		{name: "JSON-escaped tag in a new prompt", prompt: `{"instructions":["Wrap it in \u003cfinal_answer\u003e"]}`, tools: tools, wantErr: "<final_answer>"},
+		{name: "built-in variable", prompt: "Account {{ .account_id }} for {{.user_id}}", tools: tools},
+		{name: "declared variable", prompt: "Team {{.team}}", tools: tools, variables: []string{"team"}},
+		{name: "unknown variable", prompt: "Namespace {{.namespace}}", tools: tools, wantErr: "{{.namespace}}"},
+		{name: "unknown variable already stored", prompt: "## Role\nnew\nNamespace {{.namespace}}", previous: "## Role\nold\nNamespace {{.namespace}}", tools: tools},
+		{name: "foreign template text is not a variable", prompt: "Helm {{ .Values.image.tag }} and ${{ secrets.TOKEN }}", tools: tools},
 		{name: "other angle brackets are fine", prompt: `{"instructions":["Use <pod-name> placeholders and <b>bold</b>"]}`, tools: tools},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateCustomAgentPrompt(tt.prompt, tt.previous, tt.tools)
+			err := validateCustomAgentPrompt(tt.prompt, tt.previous, tt.tools, tt.variables)
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
 				return
