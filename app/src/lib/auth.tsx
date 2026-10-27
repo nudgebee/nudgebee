@@ -324,6 +324,17 @@ export function hasReadAccess(accountId?: string, namespace?: string): boolean {
   return false;
 }
 
+/**
+ * Whether the user can read spend for at least one account. The gateway admits
+ * tenant and account admins to spend; namespace-scoped roles are refused, so
+ * they do not count here.
+ */
+export function canReadSpend(): boolean {
+  if (userData?.roles?.includes('tenant_admin') || userData?.roles?.includes('tenant_admin_readonly')) return true;
+  if (userData?.accountIds?.length || userData?.readOnlyAccountIds?.length) return true;
+  return hasPermission('spend', 'Read');
+}
+
 export function hasWriteAccess(accountId?: string, namespace?: string): boolean {
   if (userData?.roles?.includes('tenant_admin')) {
     return true;

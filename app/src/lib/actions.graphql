@@ -7811,6 +7811,7 @@ type TraceRowGroupResponse {
 
 type RecommendationGroupingResponse {
   rows: [RecommendationGroupingRowResponse]
+  has_more: Boolean
 }
 
 type RecommendationGroupingRowResponse {

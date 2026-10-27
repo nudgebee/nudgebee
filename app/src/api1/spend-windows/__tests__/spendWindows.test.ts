@@ -1,5 +1,12 @@
 import { queryGraphQL } from '@lib/HttpService';
-import apiSpendWindows, { formatDataThrough, primarySpendWindow, samePeriodCaption, type SpendWindow } from '../index';
+import apiSpendWindows, {
+  daysLeftInMonth,
+  formatDataThrough,
+  primarySpendWindow,
+  samePeriodCaption,
+  summarizeSpendByCurrency,
+  type SpendWindow,
+} from '../index';
 
 jest.mock('@lib/HttpService', () => ({ queryGraphQL: jest.fn() }));
 
@@ -34,6 +41,13 @@ describe('listSpendWindows', () => {
     await expect(apiSpendWindows.listSpendWindows({ accountIds: ['a'] })).rejects.toThrow('permission denied');
     (queryGraphQL as jest.Mock).mockResolvedValue({ data: {} });
     await expect(apiSpendWindows.listSpendWindows({ accountIds: ['a'] })).rejects.toThrow('Failed to load spend');
+  });
+
+  it('marks a permission refusal so the caller can say why, not offer a retry', async () => {
+    (queryGraphQL as jest.Mock).mockResolvedValue({ data: { errors: [{ message: 'forbidden', extensions: { code: 'FORBIDDEN' } }] } });
+    await expect(apiSpendWindows.listSpendWindows({ accountIds: ['a'] })).rejects.toMatchObject({ denied: true });
+    (queryGraphQL as jest.Mock).mockResolvedValue({ data: { errors: [{ message: 'boom' }] } });
+    await expect(apiSpendWindows.listSpendWindows({ accountIds: ['a'] })).rejects.toMatchObject({ denied: false });
   });
 
   it('maps rows and keeps a missing projection as null, not 0', async () => {
@@ -96,5 +110,86 @@ describe('captions', () => {
 
   it("reads the final day as a calendar day, whatever the viewer's zone", () => {
     expect(formatDataThrough('2026-10-01')).toBe('1 Oct');
+  });
+});
+
+describe('listDailySpend', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('reads the same spend rows as the windows, scoped to the accounts', async () => {
+    (queryGraphQL as jest.Mock).mockResolvedValue({
+      data: { data: { spend_groupings_v2: { rows: [{ spend_date: '2026-10-01T00:00:00Z', currency_type: 'INR', spend_amount: 12 }] } } },
+    });
+    const rows = await apiSpendWindows.listDailySpend({ accountIds: ['a', 'b'], from: '2026-07-27', to: '2026-10-25' });
+    const vars = (queryGraphQL as jest.Mock).mock.calls[0][2];
+    expect(vars.where).toEqual({
+      account_id: { _in: ['a', 'b'] },
+      exclude_aggregate: { _eq: false },
+      spend_date: { _between: { _gte: '2026-07-27', _lt: '2026-10-25' } },
+    });
+    expect(rows).toEqual([{ day: '2026-10-01', currency: 'INR', amount: 12 }]);
+  });
+
+  it('treats a full page as a failure rather than a short trend', async () => {
+    const limit = 5000;
+    (queryGraphQL as jest.Mock).mockResolvedValue({ data: { data: { spend_groupings_v2: { rows: new Array(limit).fill({}) } } } });
+    await expect(apiSpendWindows.listDailySpend({ accountIds: ['a'], from: 'x', to: 'y' })).rejects.toThrow('Failed to load spend trend');
+  });
+});
+
+describe('summarizeSpendByCurrency', () => {
+  const w = (overrides: Partial<SpendWindow>): SpendWindow => ({
+    accountId: 'a',
+    currency: 'USD',
+    dataThrough: '2026-10-24',
+    mtdSpend: 0,
+    mtdCharges: 0,
+    mtdAdjustments: 0,
+    mtdCredits: 0,
+    lmSamePeriodSpend: 0,
+    lmFullSpend: 0,
+    ytdSpend: 0,
+    runRateDaily: null,
+    projectedMonthEnd: null,
+    changeVsSamePeriodPct: null,
+    ...overrides,
+  });
+
+  it('keeps currencies apart and compares like for like', () => {
+    const blocks = summarizeSpendByCurrency(
+      [
+        w({ accountId: 'a', mtdSpend: 600, lmSamePeriodSpend: 700, lmFullSpend: 900, runRateDaily: 20, projectedMonthEnd: 740 }),
+        w({ accountId: 'b', dataThrough: '2026-10-23', mtdSpend: 400, lmSamePeriodSpend: 300, lmFullSpend: 400 }),
+        w({ accountId: 'c', currency: 'CAD', mtdSpend: 50, lmFullSpend: 60 }),
+      ],
+      (id) => id.toUpperCase()
+    );
+    expect(blocks.map((b) => b.currency)).toEqual(['USD', 'CAD']);
+    const usd = blocks[0];
+    expect(usd).toMatchObject({
+      accountIds: ['a', 'b'],
+      accountNames: ['A', 'B'],
+      dataThrough: '2026-10-24',
+      firstDataThrough: '2026-10-23',
+      mtd: 1000,
+      lmSamePeriod: 1000,
+      lastMonth: 1300,
+      projected: 740,
+      runRateDaily: 20,
+      mtdChange: 0,
+    });
+    // Only the account with a projection is compared with its own close.
+    expect(usd.projectedChange).toBe(-17.8);
+  });
+
+  it('drops a currency with nothing this month or last', () => {
+    expect(summarizeSpendByCurrency([w({ currency: 'EUR' })], (id) => id)).toEqual([]);
+  });
+});
+
+describe('daysLeftInMonth', () => {
+  it('counts the days after the final day', () => {
+    expect(daysLeftInMonth('2026-10-24')).toBe(7);
+    expect(daysLeftInMonth('2028-02-28')).toBe(1);
   });
 });

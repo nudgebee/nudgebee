@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import recommendationApi from '@api1/recommendation';
 import apiHome from '@api1/home';
-import apiSpendWindows, { currencySymbolFor, primarySpendWindow, spendWindowsByAccount } from '@api1/spend-windows';
+import apiSpendWindows, { currencySymbolFor, primarySpendWindow, spendWindowsByAccount, summarizeSpendByCurrency } from '@api1/spend-windows';
 import { NON_SECURITY_CATEGORIES, DEFAULT_STATUS, UPGRADE_PLANNER_RULES } from '../utils';
 import { transformApiToInsight, mapCategoryAndSubCategory, deriveEnvironment } from './transformRecommendation';
 import type { CurrencyCostSummary, AccountCost } from './AccountClusterPane';
@@ -432,71 +432,8 @@ export function useSummaryData(accountId?: string | null, envFilter?: string | n
         const rows = await apiSpendWindows.listSpendWindows({ accountIds, withYtd: true });
         if (cancelled) return;
 
-        const byCurrency: Record<
-          string,
-          {
-            currencySymbol: string;
-            accountNames: string[];
-            dataThrough: string | null;
-            firstDataThrough: string | null;
-            mtd: number;
-            lmSamePeriod: number;
-            lastMonth: number;
-            projected: number | null;
-            // Last month for only the accounts that have a projection, so the
-            // projection is compared with the same accounts' close.
-            lastMonthProjected: number;
-            ytd: number;
-          }
-        > = {};
-        let nonUsdBilling = false;
-        for (const row of rows) {
-          if (row.currency && row.currency !== SAVINGS_CURRENCY) nonUsdBilling = true;
-          // Keyed by currency code: USD, CAD and AUD all render as "$" and must
-          // never be added together. A row with no currency is read as USD.
-          const currency = row.currency || SAVINGS_CURRENCY;
-          const block = (byCurrency[currency] ||= {
-            currencySymbol: getCurrencySymbol(currency),
-            accountNames: [],
-            dataThrough: null,
-            firstDataThrough: null,
-            mtd: 0,
-            lmSamePeriod: 0,
-            lastMonth: 0,
-            projected: null,
-            lastMonthProjected: 0,
-            ytd: 0,
-          });
-          const name = accounts[row.accountId]?.account_name || row.accountId;
-          if (!block.accountNames.includes(name)) block.accountNames.push(name);
-          if (row.dataThrough && (!block.dataThrough || row.dataThrough > block.dataThrough)) block.dataThrough = row.dataThrough;
-          if (row.dataThrough && (!block.firstDataThrough || row.dataThrough < block.firstDataThrough)) block.firstDataThrough = row.dataThrough;
-          block.mtd += row.mtdSpend;
-          block.lmSamePeriod += row.lmSamePeriodSpend;
-          block.lastMonth += row.lmFullSpend;
-          block.ytd += row.ytdSpend || 0;
-          if (row.projectedMonthEnd !== null) {
-            block.projected = (block.projected || 0) + row.projectedMonthEnd;
-            block.lastMonthProjected += row.lmFullSpend;
-          }
-        }
-
-        const pct = (value: number, base: number) => Math.round(((value - base) / Math.abs(base)) * 1000) / 10;
-        const costSummaries: CurrencyCostSummary[] = Object.entries(byCurrency)
-          .filter(([, v]) => v.mtd > 0 || v.lastMonth > 0)
-          .map(([currency, v]) => ({
-            currency,
-            currencySymbol: v.currencySymbol,
-            accountNames: v.accountNames,
-            dataThrough: v.dataThrough,
-            firstDataThrough: v.firstDataThrough,
-            mtd: v.mtd,
-            lastMonth: v.lastMonth,
-            projected: v.projected,
-            ytd: v.ytd,
-            mtdChange: v.dataThrough && v.lmSamePeriod !== 0 ? pct(v.mtd, v.lmSamePeriod) : null,
-            projectedChange: v.projected !== null && v.lastMonthProjected !== 0 ? pct(v.projected, v.lastMonthProjected) : null,
-          }));
+        const nonUsdBilling = rows.some((row) => row.currency && row.currency !== SAVINGS_CURRENCY);
+        const costSummaries: CurrencyCostSummary[] = summarizeSpendByCurrency(rows, (id) => accounts[id]?.account_name || id);
 
         const perAccount: Record<string, AccountCost> = {};
         Object.entries(spendWindowsByAccount(rows)).forEach(([id, accountRows]) => {

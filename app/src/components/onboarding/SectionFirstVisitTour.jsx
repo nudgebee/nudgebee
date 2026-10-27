@@ -75,8 +75,9 @@ export const SECTION_TOURS = [
     path: '/optimise',
     tourId: 'optimize-overview',
     pref: PREFERENCE_OPTIMIZE_TOUR_SEEN,
-    // Optimize lands on Summary; the fragment is absent until the tab bar sets it.
-    landingFragments: ['', 'summary'],
+    // Optimize lands on Spend, or on Summary for a user who cannot read spend;
+    // the fragment is absent until the tab bar sets it.
+    landingFragments: ['', 'spend', 'summary'],
     welcome: {
       title: 'Welcome to Optimize',
       description:

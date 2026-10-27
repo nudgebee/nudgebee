@@ -46,6 +46,7 @@ import {
   PlayCircleIcon,
   OptimizeSummaryIcon,
   DollarIcon,
+  BillingIcon,
   RecommendationResolutionIcon,
   SecuritytoolsBlue,
   ToolIconBlue,
@@ -498,6 +499,13 @@ const PageLayout = ({ children }) => {
     // condition is already false for every grants-only user, so it declares none
     // rather than guess one and hide the tab from a legitimate holder.
     const optimizeSections = [
+      {
+        text: 'Spend',
+        path: '/optimise#spend',
+        id: 'sidenav-optimise-spend',
+        modules: ['spend', 'recommendations'],
+        icon: BillingIcon,
+      },
       { text: 'Summary', path: '/optimise#summary', id: 'sidenav-optimise-summary', module: 'recommendations', icon: OptimizeSummaryIcon },
       {
         text: 'Cost',
@@ -686,7 +694,7 @@ const PageLayout = ({ children }) => {
         // The union of the modules its sub-items declare, so the section opens for
         // any grant that entitles something inside it — and the sub-item gates
         // decide what is actually reachable once it is open.
-        modules: ['recommendations', 'autooptimize'],
+        modules: ['spend', 'recommendations', 'autooptimize'],
         subItems: optimizeSections,
       },
       // Tenant-level, not per-account: the gateway usage actions admit every tenant role

@@ -77,6 +77,6 @@ describe('Optimise tab registration', () => {
     // Cost, Configuration and Security are lists to triage; Resolutions is the
     // record of what was already actioned, so it follows rather than splits them.
     const names = parseTabs().map((t) => t.name);
-    expect(names.slice(0, names.indexOf('Resolutions'))).toEqual(['Summary', 'Cost', 'Configuration', 'Security']);
+    expect(names.slice(0, names.indexOf('Resolutions'))).toEqual(['Spend', 'Summary', 'Cost', 'Configuration', 'Security']);
   });
 });

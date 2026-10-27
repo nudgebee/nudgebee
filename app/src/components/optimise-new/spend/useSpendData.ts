@@ -1,0 +1,203 @@
+import { useEffect, useMemo, useState } from 'react';
+import apiHome from '@api1/home';
+import recommendationApi from '@api1/recommendation';
+import apiSpendWindows, { summarizeSpendByCurrency, type DailySpend, type SpendCurrencyBlock, type SpendWindow } from '@api1/spend-windows';
+import { DEFAULT_STATUS, RECOMMENDATION_CATEGORIES, UPGRADE_PLANNER_RULES } from '../utils';
+import { deriveEnvironment } from '../summary/transformRecommendation';
+import type { Environment } from '../summary/insights';
+import { buildAccountRows, buildSavingsSummary, type AccountRow, type SavingsSummary } from './spendModel';
+
+export interface SpendAccount {
+  account_name: string;
+  cloud_provider: string;
+  account_env?: string;
+}
+
+export type BandStatus = 'loading' | 'ok' | 'error' | 'denied';
+
+export interface Band<T> {
+  status: BandStatus;
+  data: T | null;
+}
+
+const LOADING: Band<never> = { status: 'loading', data: null };
+
+// Bounded by accounts × 4 safety bands × categories × 5 severities.
+const SAVINGS_ROW_LIMIT = 10000;
+
+const TREND_DAYS = 90;
+
+const toBand = <T>(promise: Promise<T>, setBand: (band: Band<T>) => void, isCancelled: () => boolean) => {
+  promise
+    .then((data) => {
+      if (!isCancelled()) setBand({ status: 'ok', data });
+    })
+    .catch((err) => {
+      console.error('Spend tab: failed to load a band:', err);
+      if (!isCancelled()) setBand({ status: err?.denied ? 'denied' : 'error', data: null });
+    });
+};
+
+const utcDay = (date: Date) => date.toISOString().slice(0, 10);
+
+/**
+ * Everything the Spend tab shows, one band per request so each loads and fails
+ * on its own. Spend figures come from spend_windows_v2; this hook only adds them
+ * up within a currency and joins them with savings per account.
+ */
+export function useSpendData(accountId: string | null, envFilter: Environment | null) {
+  const [accounts, setAccounts] = useState<Band<Record<string, SpendAccount>>>(LOADING);
+  const [accountsAttempt, setAccountsAttempt] = useState(0);
+  const [windows, setWindows] = useState<Band<SpendWindow[]>>(LOADING);
+  const [trend, setTrend] = useState<Band<DailySpend[]>>(LOADING);
+  const [spendAttempt, setSpendAttempt] = useState(0);
+  const [savingsRows, setSavingsRows] = useState<Band<Awaited<ReturnType<typeof recommendationApi.getRecommendationSavingsBreakdown>>>>(LOADING);
+  const [savingsAttempt, setSavingsAttempt] = useState(0);
+  const [results, setResults] = useState<Band<Record<string, { count: number; savings: number }>>>(LOADING);
+  const [resultsAttempt, setResultsAttempt] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAccounts(LOADING);
+    apiHome
+      .getCloudAccounts()
+      .then((data: any) => {
+        if (cancelled) return;
+        if (!Array.isArray(data)) {
+          setAccounts({ status: 'error', data: null });
+          return;
+        }
+        const map: Record<string, SpendAccount> = {};
+        data.forEach((a: any) => {
+          if (a.id) map[a.id] = { account_name: a.account_name, cloud_provider: a.cloud_provider, account_env: a.account_env };
+        });
+        setAccounts({ status: 'ok', data: map });
+      })
+      .catch((err: unknown) => {
+        console.error('Spend tab: failed to load accounts:', err);
+        if (!cancelled) setAccounts({ status: 'error', data: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountsAttempt]);
+
+  const accountMap = accounts.data;
+
+  // Every account the scope bar selects. Spend always sends the explicit list,
+  // so its scans stay on the account index; savings and results send none when
+  // nothing is filtered, which is how the Cost and Resolutions tabs read "all".
+  const scopedIds = useMemo((): string[] | null => {
+    if (!accountMap) return null;
+    const inEnv = (id: string) => !envFilter || deriveEnvironment(accountMap[id]?.account_env, accountMap[id]?.account_name || '') === envFilter;
+    if (accountId) return inEnv(accountId) ? [accountId] : [];
+    return Object.keys(accountMap).filter(inEnv);
+  }, [accountMap, accountId, envFilter]);
+  const filtered = Boolean(accountId || envFilter);
+  const scopeKey = JSON.stringify(scopedIds);
+
+  useEffect(() => {
+    if (accounts.status === 'error') {
+      setWindows({ status: 'error', data: null });
+      setTrend({ status: 'error', data: null });
+      return;
+    }
+    if (!scopedIds) return;
+    if (scopedIds.length === 0) {
+      setWindows({ status: 'ok', data: [] });
+      setTrend({ status: 'ok', data: [] });
+      return;
+    }
+    let cancelled = false;
+    const isCancelled = () => cancelled;
+    setWindows(LOADING);
+    setTrend(LOADING);
+    const today = new Date();
+    const from = new Date(today.getTime() - (TREND_DAYS + 2) * 24 * 60 * 60 * 1000);
+    toBand(apiSpendWindows.listSpendWindows({ accountIds: scopedIds }), setWindows, isCancelled);
+    toBand(apiSpendWindows.listDailySpend({ accountIds: scopedIds, from: utcDay(from), to: utcDay(today) }), setTrend, isCancelled);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey, accounts.status, spendAttempt]);
+
+  useEffect(() => {
+    if (accounts.status === 'error') {
+      setSavingsRows({ status: 'error', data: null });
+      return;
+    }
+    if (!scopedIds) return;
+    if (scopedIds.length === 0) {
+      setSavingsRows({ status: 'ok', data: [] });
+      return;
+    }
+    let cancelled = false;
+    setSavingsRows(LOADING);
+    toBand(
+      recommendationApi.getRecommendationSavingsBreakdown({
+        accountId: filtered ? scopedIds : undefined,
+        category: RECOMMENDATION_CATEGORIES,
+        excludeRuleName: UPGRADE_PLANNER_RULES,
+        status: DEFAULT_STATUS,
+        limit: SAVINGS_ROW_LIMIT,
+      }),
+      setSavingsRows,
+      () => cancelled
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey, accounts.status, savingsAttempt]);
+
+  useEffect(() => {
+    if (accounts.status === 'error') {
+      setResults({ status: 'error', data: null });
+      return;
+    }
+    if (!scopedIds) return;
+    // An empty account list means "every account" to this endpoint.
+    if (scopedIds.length === 0) {
+      setResults({ status: 'ok', data: {} });
+      return;
+    }
+    let cancelled = false;
+    setResults(LOADING);
+    toBand(recommendationApi.getRecommendationResolutionStatusTotals({ accountId: filtered ? scopedIds : undefined }), setResults, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey, accounts.status, resultsAttempt]);
+
+  const accountName = (id: string) => accountMap?.[id]?.account_name || id;
+
+  const spendBlocks = useMemo(
+    (): SpendCurrencyBlock[] | null => (windows.data ? summarizeSpendByCurrency(windows.data, accountName) : null),
+    [windows.data, accountMap]
+  ); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const savings = useMemo((): SavingsSummary | null => (savingsRows.data ? buildSavingsSummary(savingsRows.data) : null), [savingsRows.data]);
+
+  const accountRows = useMemo(
+    (): AccountRow[] => buildAccountRows(scopedIds || [], accountMap || {}, windows.data, savingsRows.data),
+    [scopedIds, accountMap, windows.data, savingsRows.data]
+  );
+
+  return {
+    accounts,
+    scopedIds: scopedIds || [],
+    filtered,
+    spend: { status: windows.status, data: spendBlocks } as Band<SpendCurrencyBlock[]>,
+    trend,
+    savings: { status: savingsRows.status, data: savings } as Band<SavingsSummary>,
+    results,
+    accountRows,
+    spendRowsStatus: windows.status,
+    savingsRowsStatus: savingsRows.status,
+    retrySpend: () => (accounts.status === 'error' ? setAccountsAttempt((n) => n + 1) : setSpendAttempt((n) => n + 1)),
+    retrySavings: () => (accounts.status === 'error' ? setAccountsAttempt((n) => n + 1) : setSavingsAttempt((n) => n + 1)),
+    retryResults: () => (accounts.status === 'error' ? setAccountsAttempt((n) => n + 1) : setResultsAttempt((n) => n + 1)),
+  };
+}

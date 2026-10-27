@@ -13,7 +13,7 @@ if (!BASE_URL) {
 // Fragments from filterOptions in app/src/pages/optimise/index.jsx. LLM Analyser and
 // AI Gateway are omitted deliberately: both are feature-flagged per tenant, so a suite
 // that asserted them would pass or fail on the flag rather than on the module.
-export type OptimizeModuleTab = "summary" | "cost" | "resolutions" | "security" | "auto-optimize";
+export type OptimizeModuleTab = "spend" | "summary" | "cost" | "resolutions" | "security" | "auto-optimize";
 
 // Precondition named once, so an environment that never rendered the strip fails with
 // the reason rather than with an unexplained missing element on every test.
@@ -33,6 +33,21 @@ export function noMatchTerm(): string {
 // is asserted against.
 export async function expectSelectedTab(tab: Locator): Promise<void> {
   await expect(tab).toHaveAttribute("data-tab-selected", "true", { timeout: 30000 });
+}
+
+// A bare /optimise opens Spend, or Summary for a user who cannot read spend
+// and on an app that does not have the Spend tab yet. Returns the tab that
+// opened, after checking it is the only one selected.
+export async function expectLandingTab(locators: OptimizeModuleLocators): Promise<Locator> {
+  const selected = async (tab: Locator) => (await tab.count()) > 0 && (await tab.getAttribute("data-tab-selected")) === "true";
+  await expect.poll(async () => (await selected(locators.SpendTab)) || (await selected(locators.SummaryTab)), { timeout: 30000 }).toBe(true);
+  const landed = (await selected(locators.SpendTab)) ? locators.SpendTab : locators.SummaryTab;
+  const others = [locators.SpendTab, locators.SummaryTab, locators.RecommendationsTab, locators.ResolutionsTab, locators.securityTab, locators.AutoOptimizeTab];
+  for (const tab of others) {
+    if (tab === landed || (await tab.count()) === 0) continue;
+    await expect(tab).toHaveAttribute("data-tab-selected", "false");
+  }
+  return landed;
 }
 
 // Lands on a bare /optimise, with no fragment, and waits for the strip. Which tab that
@@ -66,6 +81,8 @@ export async function openOptimizeTab(page: Page, fragment: OptimizeModuleTab): 
 
 export function tabLocator(locators: OptimizeModuleLocators, fragment: OptimizeModuleTab): Locator {
   switch (fragment) {
+    case "spend":
+      return locators.SpendTab;
     case "summary":
       return locators.SummaryTab;
     case "cost":

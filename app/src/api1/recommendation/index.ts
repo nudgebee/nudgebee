@@ -1,4 +1,5 @@
 import { queryGraphQL, splitAndParallelQuery, gqlStringify } from '@lib/HttpService';
+import { GraphQLReadError, throwOnGraphQLErrors } from '@lib/accessDenied';
 export const RECOMMENDATION_STATUS = ['Open', 'Archive', 'Closed', 'Dismissed', 'Assigned', 'InProgress'];
 export const RECOMMENDATION_SERVERITY = ['Critical', 'High', 'Medium', 'Low', 'Info'];
 import { getStartOfDay, getEndOfDay } from '@lib/datetime';
@@ -2942,6 +2943,51 @@ const apiRecommendations = {
     }, {});
   },
   /**
+   * Open savings grouped by account, safety band, category and severity, in one
+   * read. Throws on failure and on a truncated answer, so a band built from it
+   * never shows a short total. Rows per account are bounded by
+   * bands (4) × categories × severities (5).
+   */
+  async getRecommendationSavingsBreakdown({
+    accountId,
+    category,
+    excludeRuleName,
+    status,
+    limit,
+  }: {
+    accountId?: string | string[];
+    category: string[];
+    excludeRuleName: string[];
+    status: string[];
+    limit: number;
+  }): Promise<
+    { account_id: string; safety_band: string | null; category: string; severity: string; count: number; sum_estimated_savings: number }[]
+  > {
+    const where: any = { category: { _in: category }, status: { _in: status } };
+    if (Array.isArray(accountId)) where.account_id = { _in: accountId };
+    else if (accountId) where.account_id = { _eq: accountId };
+    if (excludeRuleName.length > 0) where.rule_name = { _not_in: excludeRuleName };
+    const query = `
+    query RecommendationSavingsBreakdown($where: RecommendationGroupingWhereRequest, $limit: Int) {
+      recommendation_aggregate: recommendation_groupings_v2(where: $where, group_by: ["account_id", "safety_band", "category", "severity"], limit: $limit) {
+        rows { account_id safety_band category severity count sum_estimated_savings }
+        has_more
+      }
+    }`;
+    const response = await queryGraphQL(query, 'RecommendationSavingsBreakdown', { where, limit });
+    throwOnGraphQLErrors(response, 'Failed to load savings');
+    const result = response?.data?.data?.recommendation_aggregate;
+    if (!Array.isArray(result?.rows) || result.has_more) throw new GraphQLReadError('Failed to load savings', false);
+    return result.rows.map((r: any) => ({
+      account_id: r.account_id,
+      safety_band: r.safety_band ?? null,
+      category: r.category,
+      severity: r.severity,
+      count: Number(r.count) || 0,
+      sum_estimated_savings: Number(r.sum_estimated_savings) || 0,
+    }));
+  },
+  /**
    * Resolution counts per status, each paired with the monthly savings of the
    * recommendations behind them, for the Optimise Summary's tiles. Kept apart
    * from getRecommendationResolutionStatusCounts so the Resolutions tab doesn't
@@ -2975,7 +3021,9 @@ const apiRecommendations = {
       where.account_id = { _eq: accountId };
     }
     const response = await queryGraphQL(query, 'RecommendationResolutionStatusTotals', { where });
-    const rows = response?.data?.data?.recommendation_resolution?.rows || [];
+    throwOnGraphQLErrors(response, 'Failed to load resolutions');
+    const rows = response?.data?.data?.recommendation_resolution?.rows;
+    if (!Array.isArray(rows)) throw new GraphQLReadError('Failed to load resolutions', false);
     return rows.reduce((totals: Record<string, { count: number; savings: number }>, row: any) => {
       if (row?.status) {
         const prev = totals[row.status] || { count: 0, savings: 0 };

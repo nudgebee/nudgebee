@@ -210,3 +210,25 @@ export function reportAccessDeniedForOperation(operationName: string | undefined
   const section = sectionForOperation(operationName);
   if (section) notifyAccessDenied(section);
 }
+
+/**
+ * A failed read that remembers whether it was a permission refusal, so a
+ * section can say why it is empty instead of offering a retry that cannot help.
+ */
+export class GraphQLReadError extends Error {
+  readonly denied: boolean;
+
+  constructor(message: string, denied: boolean) {
+    super(message);
+    this.name = 'GraphQLReadError';
+    this.denied = denied;
+  }
+}
+
+/** Throws a {@link GraphQLReadError} when a queryGraphQL response carries errors. */
+export function throwOnGraphQLErrors(response: unknown, fallbackMessage: string): void {
+  const errors = extractGraphQLErrors(response);
+  if (errors.length === 0) return;
+  const message = (errors[0] as { message?: string })?.message || fallbackMessage;
+  throw new GraphQLReadError(message, errors.some(isForbiddenError));
+}

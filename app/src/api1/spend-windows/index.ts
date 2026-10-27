@@ -1,4 +1,5 @@
 import { queryGraphQL } from '@lib/HttpService';
+import { GraphQLReadError, throwOnGraphQLErrors } from '@lib/accessDenied';
 
 /**
  * Monthly spend windows from `spend_windows_v2`: one row per account and billing
@@ -69,12 +70,9 @@ const apiSpendWindows = {
     if (serviceName) where.resource_service_name = { _eq: serviceName };
 
     const response = await queryGraphQL(spendWindowsQuery(columns), 'SpendWindows', { where, columns });
-    const errors = response?.data?.errors;
-    if (Array.isArray(errors) && errors.length > 0) {
-      throw new Error(errors[0]?.message || 'Failed to load spend');
-    }
+    throwOnGraphQLErrors(response, 'Failed to load spend');
     const rows = response?.data?.data?.spend_windows_v2?.rows;
-    if (!Array.isArray(rows)) throw new Error('Failed to load spend');
+    if (!Array.isArray(rows)) throw new GraphQLReadError('Failed to load spend', false);
     return rows.map((r: any) => ({
       accountId: r.account_id,
       currency: r.currency_type || '',
@@ -91,7 +89,125 @@ const apiSpendWindows = {
       changeVsSamePeriodPct: toNullableNumber(r.change_vs_same_period_pct),
     }));
   },
+
+  /**
+   * Daily spend per billing currency over [from, to), on the same rows the
+   * windows call spend (`exclude_aggregate = false`), for the given accounts.
+   */
+  async listDailySpend({ accountIds, from, to }: { accountIds: string[]; from: string; to: string }): Promise<DailySpend[]> {
+    if (!accountIds?.length) return [];
+    const where = {
+      account_id: accountIds.length === 1 ? { _eq: accountIds[0] } : { _in: accountIds },
+      exclude_aggregate: { _eq: false },
+      spend_date: { _between: { _gte: from, _lt: to } },
+    };
+    const response = await queryGraphQL(DAILY_SPEND_QUERY, 'SpendDailyByCurrency', { where, limit: DAILY_SPEND_LIMIT });
+    throwOnGraphQLErrors(response, 'Failed to load spend trend');
+    const rows = response?.data?.data?.spend_groupings_v2?.rows;
+    if (!Array.isArray(rows) || rows.length >= DAILY_SPEND_LIMIT) throw new GraphQLReadError('Failed to load spend trend', false);
+    return rows.map((r: any) => ({
+      day: String(r.spend_date || '').slice(0, 10),
+      currency: r.currency_type || '',
+      amount: toNumber(r.spend_amount),
+    }));
+  },
 };
+
+export interface DailySpend {
+  day: string;
+  currency: string;
+  amount: number;
+}
+
+// Ninety days in dozens of currencies fit with room to spare; a full page means the answer was cut.
+const DAILY_SPEND_LIMIT = 5000;
+
+const DAILY_SPEND_QUERY = `
+query SpendDailyByCurrency($where: SpendGroupingsWhereRequest, $limit: Int) {
+  spend_groupings_v2(where: $where, limit: $limit, order_by: [{column: "spend_date", order: asc}], column_transformations: [{name: "spend_date", expr: "date_unit", args: ["day"]}]) {
+    rows { spend_date currency_type spend_amount }
+  }
+}`;
+
+/** Spend summed within one billing currency across a set of accounts. */
+export interface SpendCurrencyBlock {
+  /** ISO code ("USD"); blocks are per currency, never per symbol. */
+  currency: string;
+  currencySymbol: string;
+  accountIds: string[];
+  accountNames: string[];
+  /** Latest final billing day among the block's accounts; null before any day of this month is final. */
+  dataThrough: string | null;
+  /** Earliest final billing day among them; differs from dataThrough when accounts lag each other. */
+  firstDataThrough: string | null;
+  mtd: number;
+  lmSamePeriod: number;
+  lastMonth: number;
+  projected: number | null;
+  /** Daily rate summed over the accounts that have a projection. */
+  runRateDaily: number | null;
+  ytd: number;
+  /** vs the same days of last month; null when there is nothing to compare. */
+  mtdChange: number | null;
+  /** Projected month end vs last month's close. */
+  projectedChange: number | null;
+}
+
+const DEFAULT_CURRENCY = 'USD';
+
+/**
+ * Sums spend windows into one block per billing currency. USD, CAD and AUD all
+ * render as "$" and are never added together; a row with no currency is read as
+ * USD. Blocks with nothing this month or last month are dropped.
+ */
+export function summarizeSpendByCurrency(rows: SpendWindow[], accountName: (accountId: string) => string): SpendCurrencyBlock[] {
+  const byCurrency: Record<string, SpendCurrencyBlock & { lastMonthProjected: number }> = {};
+  for (const row of rows) {
+    const currency = row.currency || DEFAULT_CURRENCY;
+    const block = (byCurrency[currency] ||= {
+      currency,
+      currencySymbol: currencySymbolFor(currency),
+      accountIds: [],
+      accountNames: [],
+      dataThrough: null,
+      firstDataThrough: null,
+      mtd: 0,
+      lmSamePeriod: 0,
+      lastMonth: 0,
+      projected: null,
+      runRateDaily: null,
+      ytd: 0,
+      mtdChange: null,
+      projectedChange: null,
+      // Last month for only the accounts that have a projection, so the
+      // projection is compared with the same accounts' close.
+      lastMonthProjected: 0,
+    });
+    if (!block.accountIds.includes(row.accountId)) block.accountIds.push(row.accountId);
+    const name = accountName(row.accountId);
+    if (!block.accountNames.includes(name)) block.accountNames.push(name);
+    if (row.dataThrough && (!block.dataThrough || row.dataThrough > block.dataThrough)) block.dataThrough = row.dataThrough;
+    if (row.dataThrough && (!block.firstDataThrough || row.dataThrough < block.firstDataThrough)) block.firstDataThrough = row.dataThrough;
+    block.mtd += row.mtdSpend;
+    block.lmSamePeriod += row.lmSamePeriodSpend;
+    block.lastMonth += row.lmFullSpend;
+    block.ytd += row.ytdSpend || 0;
+    if (row.projectedMonthEnd !== null) {
+      block.projected = (block.projected || 0) + row.projectedMonthEnd;
+      block.runRateDaily = (block.runRateDaily || 0) + (row.runRateDaily || 0);
+      block.lastMonthProjected += row.lmFullSpend;
+    }
+  }
+
+  const pct = (value: number, base: number) => Math.round(((value - base) / Math.abs(base)) * 1000) / 10;
+  return Object.values(byCurrency)
+    .filter((v) => v.mtd > 0 || v.lastMonth > 0)
+    .map(({ lastMonthProjected, ...v }) => ({
+      ...v,
+      mtdChange: v.dataThrough && v.lmSamePeriod !== 0 ? pct(v.mtd, v.lmSamePeriod) : null,
+      projectedChange: v.projected !== null && lastMonthProjected !== 0 ? pct(v.projected, lastMonthProjected) : null,
+    }));
+}
 
 /**
  * The row a single-currency surface shows for an account: the currency it
@@ -158,6 +274,12 @@ export function samePeriodCaption(day: string, firstDay: string = day): string {
   if (firstDay !== day) return `vs the same days of ${MONTHS[lastMonth]}`;
   const lastMonthDays = new Date(Date.UTC(y, m, 0)).getUTCDate();
   return `vs 1–${Math.min(d, lastMonthDays)} ${MONTHS[lastMonth]}`;
+}
+
+/** Days of the month still to come after `day`, the last final billing day. */
+export function daysLeftInMonth(day: string): number {
+  const { y, m, d } = parseDay(day);
+  return new Date(Date.UTC(y, m + 1, 0)).getUTCDate() - d;
 }
 
 /** The current UTC month's and last month's names, for "No November data yet" and "October, closed". */

@@ -120,6 +120,7 @@ export const navSearchPages: NavSearchPage[] = [
   { group: 'Dashboards', label: 'Custom Dashboards', path: '/dashboards#list' },
   { group: 'Dashboards', label: 'Application Grouping', path: '/dashboards#groups' },
 
+  { group: 'Optimize', label: 'Optimize Spend', path: '/optimise#spend' },
   { group: 'Optimize', label: 'Optimize Summary', path: '/optimise#summary' },
   { group: 'Optimize', label: 'Optimize Cost', path: '/optimise#cost' },
   { group: 'Optimize', label: 'Optimize Configuration', path: '/optimise#configuration' },

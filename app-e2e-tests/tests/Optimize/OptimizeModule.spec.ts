@@ -1,7 +1,7 @@
 // Not for OSS
 import { test, expect } from "@playwright/test";
 import { RESOLUTIONS_TABLE, SAFETY_BANDS, SEVERITY_BANDS } from "./optimizeModuleLocators";
-import { expectSelectedTab, landOnOptimize, noMatchTerm, openOptimizeTab, parkCursor, waitForRecommendations } from "./optimizeModuleHelper";
+import { expectLandingTab, expectSelectedTab, landOnOptimize, noMatchTerm, openOptimizeTab, parkCursor, waitForRecommendations } from "./optimizeModuleHelper";
 
 // Optimize — the tenant-level module at /optimise (app/src/pages/optimise/index.jsx),
 // not the per-cluster Optimize tabs already covered under tests/ClusterDetails.
@@ -21,7 +21,7 @@ test.beforeEach(() => {
 
 test.describe("Optimize", () => {
   test(
-    "Optimize sanity - land on the Optimize page with no fragment, verify the tab strip lists Summary, Cost, Resolutions, Security and Auto Optimize and opens on Summary",
+    "Optimize sanity - land on the Optimize page with no fragment, verify the tab strip lists Spend, Summary, Cost, Resolutions, Security and Auto Optimize and opens on Spend, or on Summary for a user who cannot read spend",
     { tag: ["@dev", "@sanity", "@functional"] },
     async ({ page }) => {
       const locators = await landOnOptimize(page);
@@ -30,6 +30,11 @@ test.describe("Optimize", () => {
         // filterOptions in app/src/pages/optimise/index.jsx. LLM Analyser and AI
         // Gateway are excluded — both are per-tenant feature flags, so asserting them
         // would test the flag rather than the module.
+        // Spend is checked only where the deployed app has it, so the spec passes
+        // both before and after the tab reaches the environment under test.
+        if ((await locators.SpendTab.count()) > 0) {
+          await expect(locators.SpendTab).toContainText("Spend");
+        }
         const strip = [
           { tab: locators.SummaryTab, name: "Summary" },
           // The strip labels this tab "Cost" and its fragment is `cost`; its id
@@ -46,11 +51,8 @@ test.describe("Optimize", () => {
         }
       });
 
-      await test.step("A bare /optimise opens Summary, and only Summary", async () => {
-        await expectSelectedTab(locators.SummaryTab);
-        for (const tab of [locators.RecommendationsTab, locators.ResolutionsTab, locators.securityTab, locators.AutoOptimizeTab]) {
-          await expect(tab).toHaveAttribute("data-tab-selected", "false");
-        }
+      await test.step("A bare /optimise opens one landing tab, and only that tab", async () => {
+        await expectLandingTab(locators);
       });
     }
   );
@@ -296,7 +298,7 @@ test.describe("Optimize", () => {
     { tag: ["@dev", "@regression", "@functional"] },
     async ({ page }) => {
       const locators = await landOnOptimize(page);
-      await expectSelectedTab(locators.SummaryTab);
+      await expectLandingTab(locators);
 
       await test.step("Clicking Cost opens it and writes its fragment", async () => {
         await locators.RecommendationsTab.click();
@@ -306,7 +308,7 @@ test.describe("Optimize", () => {
         await waitForRecommendations(locators);
       });
 
-      await test.step("Clicking Summary brings the first tab back, with its own content", async () => {
+      await test.step("Clicking Summary brings it back, with its own content", async () => {
         await locators.SummaryTab.click();
         await parkCursor(page);
         await expectSelectedTab(locators.SummaryTab);

@@ -1529,11 +1529,11 @@ const optimizeSummaryTour: TourDef = {
     {
       element: '#anchor-tab-summary',
       title: 'The Summary tab',
-      description: 'Where Optimize opens — the whole savings picture before you drill into individual recommendations.',
+      description: 'The whole savings picture before you drill into individual recommendations.',
       side: 'bottom',
       align: 'start',
-      // Summary is the default tab, but re-assert it so the guide works when
-      // launched from Recommendations or any other tab.
+      // Open Summary so the guide works when launched from Spend,
+      // Recommendations or any other tab.
       onBeforeNext: () => {
         document.querySelector<HTMLElement>('#anchor-tab-summary')?.click();
       },
