@@ -296,6 +296,8 @@ services:
     image: ghcr.io/nudgebee/llm-server:edge
     build:
       context: ./llm/llm-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee, workspace]
     ports:

@@ -1,18 +1,18 @@
-# syntax=docker/dockerfile:1.7
-FROM ghcr.io/nudgebee/golang:1.26.10-alpine AS builder
+# code-analysis (workspace) image on Red Hat UBI 9 micro, for the OpenShift certification
+# (#40132). Packages are installed into a chroot on full UBI and copied onto ubi9-micro,
+# which has no package manager (the pattern Keycloak's container image uses). The image
+# runs as a random non-root UID with group 0, as OpenShift assigns.
+
+FROM ghcr.io/nudgebee/golang:1.26.10 AS builder
 
 WORKDIR /app
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
 # GOTOOLCHAIN=local future-proofs a base bump (a hardcoded version would silently
 # download+reuse the old toolchain) and gives the build a distinct cache key so a
-# stale registry-cached go-build layer can't be reused (see the cloud-collector/
-# llm-server toolchain-cache fix). The copied /usr/local/go in the final stage
-# therefore also matches the builder.
+# stale registry-cached go-build layer can't be reused. The copied /usr/local/go in
+# the final stage therefore also matches the builder.
 ENV GOTOOLCHAIN=local
-
-# Install git and other dependencies needed for build and runtime
-RUN apk add --no-cache git make ca-certificates openssh-client
 
 # Copy go mod and sum files
 COPY go.mod go.sum ./
@@ -25,11 +25,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Copy source code
 COPY . .
 
-# Build the application
+# Build the application and the shim (static, so they run on the glibc runtime)
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux go build -o code-analysis-agent ./cmd/main.go
-# Build the shim
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux go build -o shim ./cmd/shim/main.go
@@ -40,167 +39,100 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
     go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
-# Install the GitLab CLI (glab) from source rather than `apk add glab`.
-# Two reasons: (1) Alpine v3.22 community pins glab at 1.58.0-r5, which is far
-# behind, and (2) llm-server's base image has no glab apt package and builds it
-# from source too — building both from the same pinned version keeps the
-# workspace pod and llm-server's local-exec fallback on identical glab, so a
-# prompt that works in one works in the other. `gh` follows the same rule: Alpine's
-# `github-cli` package is a prebuilt Go binary that lags Go security releases, so
-# it is built here at the version llm-server's base image pins.
-# Consumed by llm-server's gitlab_execute tool (tools/tool_gitlab.go) and by
-# this service's own glab tool (tools/glab_tool.go).
-#
-# glab gets its own stage because v1.122+ (the first release on patched
-# x/net/x/image/x/crypto) requires Go 1.27. It is a static CGO-free binary, so
-# building it on a newer toolchain than the shipped /usr/local/go is safe —
-# unlike golangci-lint, which must match the toolchain it analyses with.
-FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS glab-builder
-ENV GOTOOLCHAIN=local
+# glab and gh are Go binaries with no UBI package, so they are built from source on the
+# patched toolchain, at the versions llm-server's base image builds (keep them in
+# lockstep: a version split makes the same agent prompt behave differently on the two
+# execution paths). The real binaries go to /usr/local/libexec in the final stage
+# (outside PATH): /usr/local/bin/{gh,glab,git} are the SCM wrapper that routes them
+# through llm-server's credential-adding proxy.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
-    go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
+    CGO_ENABLED=0 GOOS=linux GOBIN=/out/gh \
     go install github.com/cli/cli/v2/cmd/gh@v2.103.3
 
 # nbctl, Nubi's metrics and logs CLI in the workspace. It calls llm-server's
 # workspace nbctl proxy with the per-command execution token, never the
-# backend directly, and the proxy only serves read-only metrics and logs. Only
-# llm-server puts it to use, behind llm_server_workspace_nbctl_enabled. Built
-# from source like glab so the image builds for either architecture. v0.0.4
-# has logs query -o json as one object ({logs, series, truncated, partial,
-# total}); llm-server's nbctl shell hint describes that shape, so bump the two
-# together.
+# backend directly, and the proxy only serves read-only metrics and logs. Built
+# from source so the image builds for either architecture. v0.0.4 has
+# logs query -o json as one object ({logs, series, truncated, partial, total});
+# llm-server's nbctl shell hint describes that shape, so bump the two together.
 ARG NBCTL_VERSION=v0.0.4
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
     go install github.com/nudgebee/nbctl@${NBCTL_VERSION}
 
-# Final stage
-FROM ghcr.io/nudgebee/alpine:3.23
-ARG IMAGE_VERSION=0.0.0
-ARG IMAGE_RELEASE=1
-LABEL name="nudgebee-code-analysis" \
-      maintainer="nudgebee" \
-      vendor="nudgebee" \
-      version="${IMAGE_VERSION}" \
-      release="${IMAGE_RELEASE}" \
-      summary="Nudgebee code analysis agent" \
-      description="Code analysis agent used by Nudgebee to investigate and fix issues in source repositories."
+# glab v1.122+ requires Go 1.27, so it gets its own stage on the 1.27 builder. It is a
+# static CGO-free binary, so building it on a newer toolchain than the shipped
+# /usr/local/go is safe.
+FROM ghcr.io/nudgebee/golang:1.27.3 AS glab-builder
+ENV CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin GOTOOLCHAIN=local
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
 
+# Everything the runtime installs from packages is assembled under /rootfs here.
+FROM registry.access.redhat.com/ubi9 AS rootfs-builder
+ARG RG_VERSION=14.1.1
+ARG TREE_VERSION=2.1.3
 
-WORKDIR /app
-
-# Install runtime dependencies
-# git, curl, openssh-client, bind-tools (dig), iputils (ping), net-tools (netstat), nmap-ncat (nc)
-# jq, grep, findutils, coreutils, sed, awk, tar, unzip, procps
-# ripgrep (rg), the_silver_searcher (ag)
-# py3-requests for skill scripts; tzdata so Python's zoneinfo resolves time zones
-# OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) changes this layer's
-# cache key so BuildKit re-runs the apk install and pulls current Alpine security
-# patches instead of a stale cached layer. Committed (not a build-arg) so each
-# refresh is a reviewable, revertable diff; bump when the Trivy scan flags a stale
-# package (e.g. c-ares CVE-2026-33630).
-# Currently W44 pulls ca-certificates 20261020, which drops the distrusted
-# emSign ECC Root CA - G3.
+# OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) changes this layer's cache key
+# so BuildKit re-runs the dnf install and pulls current security patches instead of a
+# stale cached layer. Committed (not a build-arg) so each refresh is a reviewable,
+# revertable diff; bump it together with the epoch in the other images.
 ARG OS_PKG_EPOCH=2026-W44
+# Runtime dependencies for the agent and the commands it runs on cloned repositories:
+# git, curl, openssh-clients, bind-utils (dig), iputils (ping), net-tools (netstat),
+# nmap-ncat (nc), jq, grep, findutils, coreutils, sed, gawk, tar, unzip, procps-ng,
+# tzdata (Python zoneinfo), make, gcc + glibc-devel (`go test -race` needs cgo),
+# python3.12 and node 22. The last two lines are the tools Alpine ships by default that
+# the agent reaches for (diff, which, wget, bc, vim, compressors, lsof, ip, ...).
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && apk upgrade --no-cache \
-    && apk add --no-cache \
-    git \
-    curl \
-    openssh-client \
-    bind-tools \
-    iputils \
-    net-tools \
-    nmap-ncat \
-    jq \
-    grep \
-    findutils \
-    coreutils \
-    sed \
-    gawk \
-    tar \
-    unzip \
-    procps \
-    ripgrep \
-    the_silver_searcher \
-    ca-certificates \
-    python3 \
-    py3-pip \
-    py3-pyflakes \
-    py3-requests \
-    tzdata \
-    bash
+ && dnf -y --setopt=module_platform_id=platform:el9 module enable nodejs:22 \
+ && dnf -y --installroot /rootfs --releasever 9 --setopt=module_platform_id=platform:el9 \
+      module enable nodejs:22 \
+ && dnf install -y --installroot /rootfs --releasever 9 --setopt=install_weak_deps=false --nodocs \
+      bash coreutils git curl openssh-clients bind-utils iputils net-tools nmap-ncat jq grep \
+      findutils sed gawk tar unzip procps-ng make gcc glibc-devel tzdata ca-certificates \
+      python3.12 python3.12-pip nodejs npm \
+      diffutils which wget bc vim-minimal vim-common bzip2 xz cpio psmisc lsof iproute hostname time dos2unix \
+      file less patch zip openssl binutils \
+ && dnf --installroot /rootfs clean all && rm -rf /rootfs/var/cache/*
 
-# Keep dependency/build caches in explicit, workspace-owned locations so the
-# runtime can share them across worktrees and remove them safely when idle.
-ENV GOCACHE=/tmp/code-analysis/shared-cache/go-build \
-    GOMODCACHE=/tmp/code-analysis/shared-cache/go-mod \
-    GOLANGCI_LINT_CACHE=/tmp/code-analysis/shared-cache/go-lint \
-    PIP_CACHE_DIR=/tmp/code-analysis/shared-cache/python/pip \
-    PYTHONPYCACHEPREFIX=/tmp/code-analysis/shared-cache/python/pycache \
-    npm_config_cache=/tmp/code-analysis/shared-cache/node/npm \
-    PNPM_HOME=/tmp/code-analysis/shared-cache/node/pnpm \
-    MAVEN_OPTS=-Dmaven.repo.local=/tmp/code-analysis/shared-cache/maven \
-    GRADLE_USER_HOME=/tmp/code-analysis/shared-cache/gradle
+# ripgrep is not in the UBI repos: official release binary for the build architecture
+RUN case "$(uname -m)" in \
+      x86_64)  rg_target=x86_64-unknown-linux-musl ;; \
+      aarch64) rg_target=aarch64-unknown-linux-gnu ;; \
+      *) echo "unsupported architecture $(uname -m)"; exit 1 ;; \
+    esac \
+ && curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/ripgrep-${RG_VERSION}-${rg_target}.tar.gz" \
+  | tar -xz --strip-components=1 -C /rootfs/usr/local/bin --wildcards '*/rg'
 
-# Install build & development tools for code verification
-# These enable the agent to run build/lint/test commands on cloned repositories.
-# Go is copied from the builder stage instead of `apk add go` because Alpine
-# ships an older Go than the builder, which fails on target repos whose go.mod
-# requires a newer toolchain (e.g. nudgebee/api-server/services requires >= 1.26.1).
-#
-# gcc + musl-dev: `go test -race` needs cgo and a C compiler; without them a
-# race-enabled test target stops at "-race requires cgo". cgo stays off by
-# default (see go.env below), so a race run opts in with CGO_ENABLED=1.
-# yamllint: lets the agent confirm that a YAML file it edited (Helm values, plain
-# manifests) still parses. The stock config also reports style findings and exits
-# non-zero on a line over 80 characters, which reads as "I broke this" on a file
-# that was already like that. /usr/local/bin/yamllint therefore defaults to a
-# config that reports only syntax errors and duplicate keys. It is a wrapper
-# rather than an ENV so the default also holds on the /execute path, which builds
-# its own environment. A repository's own .yamllint, or a YAMLLINT_CONFIG_FILE set
-# by the caller, still wins. Helm chart templates are Go templates, not YAML, and
-# report a syntax error either way.
-# The last three lines fail the build if that default stops working: a valid
-# document must pass, a duplicate key and a broken indent must not.
-RUN apk add --no-cache \
-    make \
-    nodejs \
-    npm \
-    gcc \
-    musl-dev \
-    yamllint \
-    && mkdir -p /etc/yamllint \
-    && printf 'rules:\n  key-duplicates: enable\n' > /etc/yamllint/syntax-only.yaml \
-    && printf '%s\n' \
-        '#!/bin/sh' \
-        'export YAMLLINT_CONFIG_FILE="${YAMLLINT_CONFIG_FILE:-/etc/yamllint/syntax-only.yaml}"' \
-        'exec /usr/bin/yamllint "$@"' > /usr/local/bin/yamllint \
-    && chmod 755 /usr/local/bin/yamllint \
-    && printf 'a: 1\nb: [x, y]\n' | yamllint - \
-    && ! printf 'a: 1\na: 2\n' | yamllint - > /dev/null \
-    && ! printf 'a: 1\n b: 2\n' | yamllint - > /dev/null
+# tree is not in the UBI repos: build it from source (a single small C program)
+RUN dnf install -y gcc make \
+ && curl -fsSL https://gitlab.com/OldManProgrammer/unix-tree/-/archive/${TREE_VERSION}/unix-tree-${TREE_VERSION}.tar.gz | tar -xz -C /tmp \
+ && make -C /tmp/unix-tree-${TREE_VERSION} \
+ && install -m 0755 /tmp/unix-tree-${TREE_VERSION}/tree /rootfs/usr/local/bin/tree
 
-# Install common linters and package managers
+# Alpine layout compatibility: python and pip names, and the Debian/Alpine CA bundle path
+# that scripts hardcode (RHEL keeps the bundle under /etc/pki; /etc/ssl/certs is a symlink to it).
+RUN test -x /rootfs/usr/bin/pip3.12 \
+ && ln -s python3.12 /rootfs/usr/bin/python \
+ && ln -s pip3.12 /rootfs/usr/bin/pip && ln -s pip3.12 /rootfs/usr/bin/pip3 \
+ && mkdir -p /rootfs/etc/pki/tls/certs \
+ && ln -sf ca-bundle.crt /rootfs/etc/pki/tls/certs/ca-certificates.crt
+
 # Python tools are installed in a venv to avoid polluting system site-packages
-# Alpine's npm package lags npm's own dependency fixes (tar, minimatch, pacote), so
-# replace it with a pinned npm from the same major. The prefix keeps it out of the
-# paths `apk del` removes, and the apk copy has to go or scanners keep reporting it.
-RUN npm install -g --prefix=/usr/local npm@11.21.1 yarn pnpm && \
-    apk del --no-cache npm && \
-    python3 -m venv /opt/python-tools && \
-    /opt/python-tools/bin/pip install --no-cache-dir --upgrade pip && \
-    /opt/python-tools/bin/pip install --no-cache-dir poetry black flake8 mypy && \
-    ln -s /opt/python-tools/bin/poetry /usr/local/bin/poetry && \
-    ln -s /opt/python-tools/bin/black /usr/local/bin/black && \
-    ln -s /opt/python-tools/bin/flake8 /usr/local/bin/flake8 && \
-    ln -s /opt/python-tools/bin/mypy /usr/local/bin/mypy
+# (yamllint, pyflakes and requests are not in the UBI repos either). The venv is built at
+# its final path so the script shebangs resolve, then copied into the rootfs.
+RUN dnf install -y python3.12 python3.12-pip nodejs npm \
+ && python3.12 -m venv /opt/python-tools \
+ && /opt/python-tools/bin/pip install --no-cache-dir --upgrade pip \
+ && /opt/python-tools/bin/pip install --no-cache-dir poetry black flake8 mypy yamllint pyflakes requests \
+ && mkdir -p /rootfs/opt && cp -a /opt/python-tools /rootfs/opt/python-tools \
+ && ln -s python3.12 /rootfs/usr/bin/python3 \
+ && python3.12 -m pip install --no-cache-dir --root /rootfs --prefix /usr requests \
+ && npm install -g --prefix /rootfs/usr/local yarn pnpm
 
 # Patch pnpm's vendored node-tar.
 # pnpm vendors its own copy of node-tar, and 11.17.0 shipped tar 7.5.20 carrying
@@ -217,38 +149,58 @@ RUN npm install -g --prefix=/usr/local npm@11.21.1 yarn pnpm && \
 # TAR_VERSION afterwards. Bump TAR_VERSION when the Trivy scan flags it again.
 ARG TAR_VERSION=7.5.22
 RUN npm install --no-save --prefix /tmp/tarfix "tar@${TAR_VERSION}" \
-    && for d in $(find /usr/local/lib/node_modules/pnpm \
+    && for d in $(find /rootfs/usr/local/lib/node_modules/pnpm \
                     -type d -path '*/node_modules/tar' -prune -print); do \
          rm -rf "$d" && cp -R /tmp/tarfix/node_modules/tar "$d"; \
        done \
     && rm -rf /tmp/tarfix \
-    && for d in $(find /usr/local/lib/node_modules/pnpm \
+    && for d in $(find /rootfs/usr/local/lib/node_modules/pnpm \
                     -type d -path '*/node_modules/tar' -prune -print); do \
          grep -q "\"version\": \"${TAR_VERSION}\"" "$d/package.json" \
            || { echo "ERROR: unpatched pnpm vendored tar at $d"; exit 1; }; \
        done
 
-# Patch npm's bundled undici the same way: every npm release up to 12.2.1 ships
-# 6.29.0 (GHSA-xjj6-f33q-929c, HIGH). undici has no dependencies and this is a
-# patch-level bump. Bump UNDICI_VERSION when the scan flags it again.
-ARG UNDICI_VERSION=6.29.1
-RUN npm install --no-save --prefix /tmp/undicifix "undici@${UNDICI_VERSION}" \
-    && for d in $(find /usr/local/lib/node_modules/npm \
-                    -type d -path '*/node_modules/undici' -prune -print); do \
-         rm -rf "$d" && cp -R /tmp/undicifix/node_modules/undici "$d"; \
-       done \
-    && rm -rf /tmp/undicifix \
-    && for d in $(find /usr/local/lib/node_modules/npm \
-                    -type d -path '*/node_modules/undici' -prune -print); do \
-         grep -q "\"version\": \"${UNDICI_VERSION}\"" "$d/package.json" \
-           || { echo "ERROR: unpatched npm bundled undici at $d"; exit 1; }; \
-       done
+# Final stage
+FROM registry.access.redhat.com/ubi9/ubi-micro
+ARG IMAGE_VERSION=0.0.0
+ARG IMAGE_RELEASE=1
+LABEL name="nudgebee-code-analysis" \
+      maintainer="nudgebee" \
+      vendor="nudgebee" \
+      version="${IMAGE_VERSION}" \
+      release="${IMAGE_RELEASE}" \
+      summary="Nudgebee code analysis agent" \
+      description="Code analysis agent used by Nudgebee to investigate and fix issues in source repositories."
+
+# Keep dependency/build caches in explicit, workspace-owned locations so the
+# runtime can share them across worktrees and remove them safely when idle.
+ENV HOME=/home/appuser LANG=C.UTF-8 \
+    PATH=/usr/local/go/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin \
+    GOCACHE=/tmp/code-analysis/shared-cache/go-build \
+    GOMODCACHE=/tmp/code-analysis/shared-cache/go-mod \
+    GOLANGCI_LINT_CACHE=/tmp/code-analysis/shared-cache/go-lint \
+    PIP_CACHE_DIR=/tmp/code-analysis/shared-cache/python/pip \
+    PYTHONPYCACHEPREFIX=/tmp/code-analysis/shared-cache/python/pycache \
+    npm_config_cache=/tmp/code-analysis/shared-cache/node/npm \
+    PNPM_HOME=/tmp/code-analysis/shared-cache/node/pnpm \
+    MAVEN_OPTS=-Dmaven.repo.local=/tmp/code-analysis/shared-cache/maven \
+    GRADLE_USER_HOME=/tmp/code-analysis/shared-cache/gradle
+
+COPY --from=rootfs-builder /rootfs/ /
 
 # Copy Go toolchain and golangci-lint from builder.
-# Builder uses golang:1.26-alpine; matching that here keeps build/vet runnable
-# against modules that pin go >= 1.26.
+# Go is copied from the builder stage because the UBI repos ship an older Go than the
+# builder, which fails on target repos whose go.mod requires a newer toolchain
+# (e.g. nudgebee/api-server/services requires >= 1.26.1).
 COPY --from=builder /usr/local/go /usr/local/go
-ENV PATH=/usr/local/go/bin:$PATH
+COPY --from=builder /usr/local/bin/golangci-lint /usr/local/bin/nbctl /usr/local/bin/
+# The real glab and gh sit outside PATH: /usr/local/bin/{glab,gh} are the SCM wrapper below.
+COPY --from=glab-builder /usr/local/bin/glab /usr/local/libexec/glab
+COPY --from=builder /out/gh/gh /usr/local/libexec/gh
+COPY --from=builder /app/code-analysis-agent /app/code-analysis-agent
+COPY --from=builder /app/shim /usr/local/bin/shim
+COPY --from=repo deploy/containers/ubi/nb-uid-entrypoint.sh /usr/local/bin/nb-uid-entrypoint.sh
+
 # gcc is installed above for race tests, and a C compiler on PATH flips Go's
 # default to CGO_ENABLED=1 for every build. Keep cgo off by default so the agent's
 # builds and the automatic build check compile exactly as they did without gcc.
@@ -256,25 +208,29 @@ ENV PATH=/usr/local/go/bin:$PATH
 # which builds its own environment. CGO_ENABLED=1 on a command still overrides it.
 RUN echo 'CGO_ENABLED=0' >> /usr/local/go/go.env \
     && test "$(go env CGO_ENABLED)" = "0"
-COPY --from=builder /usr/local/bin/golangci-lint /usr/local/bin/golangci-lint
-# The real glab and gh sit outside PATH: /usr/local/bin/glab and /usr/local/bin/gh are the SCM wrapper below.
-# (OSS-side: glab and gh come from glab-builder, not builder; kept that source.)
-COPY --from=glab-builder /usr/local/bin/glab /usr/local/libexec/glab
-COPY --from=glab-builder /usr/local/bin/gh /usr/local/libexec/gh
-COPY --from=glab-builder /usr/local/bin/nbctl /usr/local/bin/nbctl
 
-# Create a non-root user
-RUN adduser -D -g '' appuser
-
-# Create workspace directory and set ownership
-RUN mkdir -p /tmp/code-analysis && \
-    mkdir -p /app/workspaces && \
-    chown -R appuser:appuser /tmp/code-analysis /app
-
-# Copy binary from builder
-COPY --from=builder /app/code-analysis-agent .
-COPY --from=builder /app/shim /usr/local/bin/shim
-RUN chown appuser:appuser ./code-analysis-agent /usr/local/bin/shim
+# yamllint: lets the agent confirm that a YAML file it edited (Helm values, plain
+# manifests) still parses. The stock config also reports style findings and exits
+# non-zero on a line over 80 characters, which reads as "I broke this" on a file
+# that was already like that. /usr/local/bin/yamllint therefore defaults to a
+# config that reports only syntax errors and duplicate keys. It is a wrapper
+# rather than an ENV so the default also holds on the /execute path, which builds
+# its own environment. A repository's own .yamllint, or a YAMLLINT_CONFIG_FILE set
+# by the caller, still wins. Helm chart templates are Go templates, not YAML, and
+# report a syntax error either way.
+# The last three lines fail the build if that default stops working: a valid
+# document must pass, a duplicate key and a broken indent must not.
+RUN for t in poetry black flake8 mypy pyflakes; do ln -s /opt/python-tools/bin/$t /usr/local/bin/$t; done \
+ && mkdir -p /etc/yamllint \
+ && printf 'rules:\n  key-duplicates: enable\n' > /etc/yamllint/syntax-only.yaml \
+ && printf '%s\n' \
+      '#!/bin/sh' \
+      'export YAMLLINT_CONFIG_FILE="${YAMLLINT_CONFIG_FILE:-/etc/yamllint/syntax-only.yaml}"' \
+      'exec /opt/python-tools/bin/yamllint "$@"' > /usr/local/bin/yamllint \
+ && chmod 755 /usr/local/bin/yamllint \
+ && printf 'a: 1\nb: [x, y]\n' | yamllint - \
+ && ! printf 'a: 1\na: 2\n' | yamllint - > /dev/null \
+ && ! printf 'a: 1\n b: 2\n' | yamllint - > /dev/null
 
 # gh, glab and git reach GitHub/GitLab through llm-server, which adds the
 # integration's credential, when llm-server sets NB_SCM_PROXY_URL for a
@@ -309,11 +265,33 @@ RUN ln -sf /usr/local/bin/shim /usr/local/bin/kubectl && \
     ln -sf /usr/local/bin/shim /usr/local/bin/sqlplus && \
     ln -sf /usr/local/bin/shim /usr/local/bin/ssh
 
-# Switch to non-root user
-USER appuser
+# OpenShift runs the container as a random UID in group 0, so everything the agent
+# Red Hat certification (HasLicense): license text must be under /licenses.
+# `repo` is a named build context pointing at the repo root:
+#   docker buildx build --build-context repo=<path to repo root> .
+COPY --from=repo LICENSE /licenses/LICENSE
 
-# Expose port
+# The workspace pod (llm-server/workspace/workspace.go) overrides the command, so the
+# entrypoint below does not run there. It runs as UID 1000 / GID 3000 on a read-only root
+# filesystem, with emptyDirs over /tmp, /home/appuser and /tmp/code-analysis, so the
+# passwd/group entries for that user have to exist in the image (the Alpine image had
+# `appuser`). The entrypoint covers any other random UID (OpenShift) at container start.
+# COPY --from creates the destination dirs as root 755, so permissions are set here.
+RUN mkdir -p /home/appuser /app/workspaces /tmp/code-analysis \
+ && chgrp -R 0 /home/appuser /tmp/code-analysis /app && chmod -R g=u /home/appuser /tmp/code-analysis /app \
+ && echo "appuser:x:1000:3000:appuser:/home/appuser:/sbin/nologin" >> /etc/passwd \
+ && echo "appuser:x:3000:" >> /etc/group \
+ && echo "nbuser:x:1001:0:nbuser:/home/appuser:/sbin/nologin" >> /etc/passwd \
+ && chmod g=u /etc/passwd
+
+# Parity gate: fail the build if a command the agent relies on is not on PATH.
+COPY ubi/required-commands.txt /tmp/required-commands.txt
+RUN missing=""; for c in $(grep -v '^#' /tmp/required-commands.txt); do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done; \
+    rm -f /tmp/required-commands.txt; \
+    if [ -n "$missing" ]; then echo "MISSING COMMANDS:$missing"; exit 1; fi
+
+WORKDIR /app
+USER 1001
 EXPOSE 8080
-
-# Run the application
+ENTRYPOINT ["/usr/local/bin/nb-uid-entrypoint.sh"]
 CMD ["/app/code-analysis-agent"]

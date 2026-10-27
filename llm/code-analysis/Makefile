@@ -79,7 +79,7 @@ vet: ## Run go vet
 
 docker-build: ## Build Docker image
 	@echo "Building Docker image..."
-	docker build -t $(DOCKER_IMAGE):$(DOCKER_TAG) -t $(DOCKER_IMAGE):$(VERSION) .
+	docker build --build-context repo=../.. -t $(DOCKER_IMAGE):$(DOCKER_TAG) -t $(DOCKER_IMAGE):$(VERSION) .
 
 docker-run: ## Run Docker container in CLI mode
 	@echo "Running Docker CLI container..."

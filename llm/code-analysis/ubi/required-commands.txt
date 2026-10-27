@@ -1,0 +1,14 @@
+# Commands the code agent is expected to find on PATH (parity with the Alpine image).
+# The image build fails if any is missing. Source: busybox/Alpine inventory diff plus
+# commands the agent actually ran (git grep ls find sed gh cat base64 go strings
+# python3 rg which ps objdump gofmt nl yamllint).
+git grep egrep fgrep ls find sed awk gawk cat base64 head tail nl pwd wc sort uniq tr cut xargs tee
+diff cmp patch comm basename dirname realpath readlink stat touch mkdir cp mv rm ln chmod od
+file less vi xxd bc dc tree
+curl wget tar unzip zip gzip gunzip zcat bzip2 bunzip2 bzcat xz unxz xzcat cpio
+jq rg gh glab golangci-lint nbctl
+go gofmt make gcc strings objdump nm readelf
+python python3 pip pip3 poetry black flake8 mypy pyflakes yamllint
+node npm npx pnpm yarn
+ps kill pkill pgrep killall pstree lsof hostname time which env timeout sleep date
+dig ping nc ip ifconfig ssh openssl dos2unix sh bash
