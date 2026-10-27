@@ -13,7 +13,7 @@
 set -e
 
 case "$(basename "$0")" in
-gh) real=/usr/bin/gh ;;
+gh) real=/usr/local/libexec/gh ;;
 git) real=/usr/bin/git ;;
 glab) real=/usr/local/libexec/glab ;;
 *)

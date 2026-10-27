@@ -43,7 +43,7 @@ func (m GithubCliTool) Description() string {
 		**Usage:**
 
 		* **Prioritize this tool:** Whenever you need to interact with GitHub resources or perform GitHub operations, use this tool.
-		* **Input:** Provide a valid, 'gh' command as input. Always pass --repo owner/repo: gh cannot infer the repository from a local clone here.
+		* **Input:** Provide a valid, 'gh' command as input. Pass --repo owner/repo unless you are inside a clone.
 		* **Output:** The tool will return the raw output of the executed 'gh' command.
 
 		**Examples:**

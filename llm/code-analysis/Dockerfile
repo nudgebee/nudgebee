@@ -257,10 +257,10 @@ ENV PATH=/usr/local/go/bin:$PATH
 RUN echo 'CGO_ENABLED=0' >> /usr/local/go/go.env \
     && test "$(go env CGO_ENABLED)" = "0"
 COPY --from=builder /usr/local/bin/golangci-lint /usr/local/bin/golangci-lint
-# The real glab sits outside PATH: /usr/local/bin/glab is the SCM wrapper below.
+# The real glab and gh sit outside PATH: /usr/local/bin/glab and /usr/local/bin/gh are the SCM wrapper below.
 # (OSS-side: glab and gh come from glab-builder, not builder; kept that source.)
 COPY --from=glab-builder /usr/local/bin/glab /usr/local/libexec/glab
-COPY --from=glab-builder /usr/local/bin/gh /usr/bin/gh
+COPY --from=glab-builder /usr/local/bin/gh /usr/local/libexec/gh
 COPY --from=glab-builder /usr/local/bin/nbctl /usr/local/bin/nbctl
 
 # Create a non-root user
