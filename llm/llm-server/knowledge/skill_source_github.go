@@ -32,35 +32,67 @@ var githubCommitETags sync.Map // key -> githubCommitETag
 
 type githubCommitETag struct{ etag, commit string }
 
-// FetchGitHubSkillSource resolves ref (a branch, or "" for the default branch)
-// to a commit. When that commit is knownCommit it returns no archive: nothing
-// changed. Otherwise it returns the repo tarball at that commit as a stream,
-// for the caller to read and close.
+// FetchGitHubSkillSource resolves ref (a branch or a commit, or "" for the
+// default branch) to a commit. When that commit is knownCommit it returns no
+// archive: nothing changed. Otherwise it returns the repo tarball at that commit
+// as a stream, for the caller to read and close.
 func FetchGitHubSkillSource(ctx context.Context, tenantId, repo, ref, knownCommit string) (string, io.ReadCloser, error) {
-	apiURL, token := githubAnonymousAPIBase, ""
-	var integrationErr error
-	if GitHubTokenResolver != nil {
-		u, t, err := GitHubTokenResolver(ctx, tenantId)
-		if err != nil {
-			// A broken or expired integration must not block public repos:
-			// fetch anonymously, and name the integration if that fails too.
-			integrationErr = err
-			slog.Warn("skill source: GitHub integration unavailable, fetching anonymously", "tenant_id", tenantId, "repo", repo, "error", err)
-		} else {
-			if u != "" {
-				apiURL = strings.TrimRight(u, "/")
-			}
-			token = t
-		}
-	}
+	apiURL, token, integrationErr := githubSkillSourceAuth(ctx, tenantId, repo)
 	commit, tarball, err := fetchGitHubSkillSource(ctx, tenantId, apiURL, token, repo, ref, knownCommit)
-	if err != nil && integrationErr != nil {
-		return "", nil, fmt.Errorf("%w (the GitHub integration could not be used: %v)", err, integrationErr)
+	return commit, tarball, withIntegrationErr(err, integrationErr)
+}
+
+// ResolveGitHubSkillSourceCommit resolves ref to a commit without downloading
+// anything: the check a source with Auto sync off gets on the schedule.
+func ResolveGitHubSkillSourceCommit(ctx context.Context, tenantId, repo, ref string) (string, error) {
+	apiURL, token, integrationErr := githubSkillSourceAuth(ctx, tenantId, repo)
+	commit, err := resolveGitHubCommit(ctx, tenantId, apiURL, token, repo, ref)
+	return commit, withIntegrationErr(err, integrationErr)
+}
+
+// githubSkillSourceAuth returns the API base and token to use for tenantId. A
+// broken or expired integration must not block public repos: it falls back to
+// anonymous access and returns the integration's error for withIntegrationErr.
+func githubSkillSourceAuth(ctx context.Context, tenantId, repo string) (apiURL, token string, integrationErr error) {
+	apiURL = githubAnonymousAPIBase
+	if GitHubTokenResolver == nil {
+		return apiURL, "", nil
 	}
-	return commit, tarball, err
+	u, t, err := GitHubTokenResolver(ctx, tenantId)
+	if err != nil {
+		slog.Warn("skill source: GitHub integration unavailable, fetching anonymously", "tenant_id", tenantId, "repo", repo, "error", err)
+		return apiURL, "", err
+	}
+	if u != "" {
+		apiURL = strings.TrimRight(u, "/")
+	}
+	return apiURL, t, nil
+}
+
+// withIntegrationErr names the integration when an anonymous fallback failed too.
+func withIntegrationErr(err, integrationErr error) error {
+	if err != nil && integrationErr != nil {
+		return fmt.Errorf("%w (the GitHub integration could not be used: %v)", err, integrationErr)
+	}
+	return err
 }
 
 func fetchGitHubSkillSource(ctx context.Context, tenantId, apiURL, token, repo, ref, knownCommit string) (string, io.ReadCloser, error) {
+	commit, err := resolveGitHubCommit(ctx, tenantId, apiURL, token, repo, ref)
+	if err != nil {
+		return "", nil, err
+	}
+	if commit == knownCommit {
+		return commit, nil, nil
+	}
+	tarball, err := githubGet(ctx, fmt.Sprintf("%s/repos/%s/tarball/%s", apiURL, repo, commit), token, "application/vnd.github+json", "")
+	if err != nil {
+		return "", nil, err
+	}
+	return commit, tarball.Body, nil
+}
+
+func resolveGitHubCommit(ctx context.Context, tenantId, apiURL, token, repo, ref string) (string, error) {
 	if ref == "" {
 		ref = "HEAD"
 	}
@@ -76,7 +108,7 @@ func fetchGitHubSkillSource(ctx context.Context, tenantId, apiURL, token, repo, 
 	}
 	resp, err := githubGet(ctx, commitURL, token, "application/vnd.github.sha", known.etag)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	commit := known.commit
 	if resp.StatusCode == http.StatusNotModified {
@@ -85,7 +117,7 @@ func fetchGitHubSkillSource(ctx context.Context, tenantId, apiURL, token, repo, 
 		body, err := readLimited(resp.Body, 1<<10)
 		_ = resp.Body.Close()
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 		commit = strings.TrimSpace(string(body))
 		if etag := resp.Header.Get("ETag"); etag != "" && len(commit) >= 7 {
@@ -93,16 +125,9 @@ func fetchGitHubSkillSource(ctx context.Context, tenantId, apiURL, token, repo, 
 		}
 	}
 	if len(commit) < 7 {
-		return "", nil, fmt.Errorf("could not resolve %q in %s", ref, repo)
+		return "", fmt.Errorf("could not resolve %q in %s", ref, repo)
 	}
-	if commit == knownCommit {
-		return commit, nil, nil
-	}
-	tarball, err := githubGet(ctx, fmt.Sprintf("%s/repos/%s/tarball/%s", apiURL, repo, commit), token, "application/vnd.github+json", "")
-	if err != nil {
-		return "", nil, err
-	}
-	return commit, tarball.Body, nil
+	return commit, nil
 }
 
 // githubGet sends one GitHub API request and maps its errors. A 2xx, or a 304

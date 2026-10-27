@@ -343,6 +343,7 @@ func main() {
 	// integration token, and re-sync each source once per KB sync interval.
 	knowledge.GitHubTokenResolver = tools.ResolveTenantGithubToken
 	knowledge.FetchSkillSource = knowledge.FetchGitHubSkillSource
+	knowledge.ResolveSkillSourceCommit = knowledge.ResolveGitHubSkillSourceCommit
 	if err := common.NewLeaderIntervalJob("skill_source_sync", knowledge.SyncDueSkillSources, 10*time.Minute); err != nil {
 		slog.Warn("main: failed to register skill source sync job", "error", err)
 	}

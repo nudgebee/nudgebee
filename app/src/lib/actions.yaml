@@ -2198,7 +2198,7 @@ actions:
           value_from_env: LLM_SERVER_TOKEN
     permissions:
       - role: tenant_admin
-    comment: Change which accounts use the skills of a skill source
+    comment: Change which accounts use the skills of a skill source, or its Auto sync
   - name: ai_sync_kb_skill_source
     definition:
       kind: synchronous

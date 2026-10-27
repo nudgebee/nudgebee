@@ -94,6 +94,10 @@ export interface SkillSource {
   visibility: string;
   account_ids?: string[];
   last_commit?: string;
+  // Off: the schedule only records a newer commit in available_commit, which
+  // an admin reviews and applies with Sync now.
+  auto_sync?: boolean;
+  available_commit?: string | null;
   last_synced_at?: string;
   status: 'pending' | 'syncing' | 'active' | 'error' | string;
   error_message?: string;
@@ -178,6 +182,8 @@ const SKILL_SOURCE_FIELDS = `
   visibility
   account_ids
   last_commit
+  auto_sync
+  available_commit
   last_synced_at
   status
   error_message
@@ -1360,7 +1366,29 @@ const apiKnowledgeBase = {
     );
   },
 
-  syncSkillSource: async (id: string) => {
+  setSkillSourceAutoSync: async (id: string, autoSync: boolean) => {
+    const UPDATE_SKILL_SOURCE = `
+      mutation UpdateKBSkillSource($request: UpdateKBSkillSourceRequest!) {
+        ai_update_kb_skill_source(request: $request) {
+          data {${SKILL_SOURCE_FIELDS}}
+          errors {
+            message
+          }
+        }
+      }
+    `;
+    return runSkillSourceAction<SkillSource>(
+      UPDATE_SKILL_SOURCE,
+      'UpdateKBSkillSource',
+      'ai_update_kb_skill_source',
+      { request: { id, auto_sync: autoSync } },
+      'Failed to change Auto sync'
+    );
+  },
+
+  // commit: the update the admin was shown (available_commit); the server
+  // refuses a sync to anything newer than what was reviewed.
+  syncSkillSource: async (id: string, commit?: string | null) => {
     const SYNC_SKILL_SOURCE = `
       mutation SyncKBSkillSource($request: KBSkillSourceIdRequest!) {
         ai_sync_kb_skill_source(request: $request) {
@@ -1385,7 +1413,7 @@ const apiKnowledgeBase = {
       SYNC_SKILL_SOURCE,
       'SyncKBSkillSource',
       'ai_sync_kb_skill_source',
-      { request: { id } },
+      { request: commit ? { id, commit } : { id } },
       'Failed to sync the skill source'
     );
   },

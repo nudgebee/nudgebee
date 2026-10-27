@@ -21,6 +21,9 @@ type kbSkillSourceRequest struct {
 	Branch     string   `json:"branch"`
 	Visibility string   `json:"visibility"`
 	AccountIds []string `json:"account_ids"`
+	AutoSync   *bool    `json:"auto_sync"`
+	// Commit is the update the admin was shown, for Sync now.
+	Commit string `json:"commit"`
 }
 
 func kbSkillSourceDecode(c *gin.Context, context *security.RequestContext, payload map[string]any, needId bool) (kbSkillSourceRequest, bool) {
@@ -76,7 +79,20 @@ func kbUpdateSkillSourceVisibility(c *gin.Context, context *security.RequestCont
 	if !ok {
 		return
 	}
-	resp, err := knowledge.UpdateSkillSourceVisibility(context, request.Id, request.Visibility, request.AccountIds)
+	if request.AutoSync == nil && request.Visibility == "" {
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: visibility or auto_sync is required")}))
+		return
+	}
+	// Visibility first: it is the one that validates input, so a bad request
+	// changes nothing.
+	var resp knowledge.SkillSource
+	var err error
+	if request.Visibility != "" {
+		resp, err = knowledge.UpdateSkillSourceVisibility(context, request.Id, request.Visibility, request.AccountIds)
+	}
+	if err == nil && request.AutoSync != nil {
+		resp, err = knowledge.SetSkillSourceAutoSync(context, request.Id, *request.AutoSync)
+	}
 	if err != nil {
 		slog.Warn("kb: failed to update skill source", "error", err, "source_id", request.Id)
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
@@ -90,7 +106,7 @@ func kbSyncSkillSource(c *gin.Context, context *security.RequestContext, payload
 	if !ok {
 		return
 	}
-	report, err := knowledge.SyncSkillSource(context, request.Id)
+	report, err := knowledge.SyncSkillSourceTo(context, request.Id, request.Commit)
 	if err != nil {
 		slog.Warn("kb: skill source sync failed", "error", err, "source_id", request.Id)
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))

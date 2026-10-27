@@ -6041,12 +6041,14 @@ input CreateKBSkillSourceRequest {
 
 input UpdateKBSkillSourceRequest {
   id: String!
-  visibility: String!
+  visibility: String
   account_ids: [String!]
+  auto_sync: Boolean
 }
 
 input KBSkillSourceIdRequest {
   id: String!
+  commit: String
 }
 
 type KBSkillSource {
@@ -6059,6 +6061,8 @@ type KBSkillSource {
   visibility: String!
   account_ids: [String!]
   last_commit: String
+  auto_sync: Boolean
+  available_commit: String
   last_synced_at: timestamp
   status: String!
   error_message: String
