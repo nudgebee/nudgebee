@@ -155,7 +155,7 @@ const Panel = ({ title, definition, children }: { title: string; definition: str
  * fewer investigations is not, and a single "green means up" rule would tell
  * the reader the opposite of the truth on half these tiles.
  */
-const DeltaStat = ({
+export const DeltaStat = ({
   label,
   value,
   previous,
@@ -170,7 +170,7 @@ const DeltaStat = ({
 }) => {
   const delta = value - previous;
   const pct = previous > 0 ? Math.round((delta / previous) * 100) : null;
-  const flat = delta === 0 || pct === null;
+  const flat = delta === 0;
   const improving = betterWhenDown ? delta < 0 : delta > 0;
   // Stat's delta owns the colour (via cost-axis tone) and the arrow (via
   // direction), so the "fewer-is-good" judgement maps to a tone rather than a
@@ -196,7 +196,7 @@ const DeltaStat = ({
         label={label}
         value={value.toLocaleString()}
         delta={{
-          value: flat ? 'no change' : `${Math.abs(delta).toLocaleString()} (${Math.abs(pct)}%)`,
+          value: flat ? 'no change' : pct === null ? 'new' : `${Math.abs(delta).toLocaleString()} (${Math.abs(pct)}%)`,
           period,
           tone,
           direction,
