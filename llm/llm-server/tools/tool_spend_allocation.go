@@ -38,8 +38,8 @@ func (t SpendAllocationTool) Description() string {
 	return "Attributes cloud spend to a dimension for cost showback / chargeback: who or what is spending. " +
 		"group_by: 'namespace' (default, Kubernetes namespace), 'workload' (k8s controller/Deployment), 'service', 'region', 'resource_type', or 'tag'. " +
 		"When group_by='tag', provide tag_key (the tag or k8s label key to group by, e.g. 'team', 'env', 'cost-center'). " +
-		"Optional account_id (defaults to current account) and window (any '{N}d' from 1 to 365 days, e.g. '7d', '15d', '30d', '90d'; defaults to '30d'). " +
-		"Returns each dimension value with its spend (USD), resource count, and share of attributed spend."
+		"Covers one account: the current one, or another account passed as target. Optional window (any '{N}d' from 1 to 365 days, e.g. '7d', '15d', '30d', '90d'; defaults to '30d'). " +
+		"Returns each dimension value with its spend in the account's billing currency (currency_type), resource count, and share of attributed spend."
 }
 
 func (t SpendAllocationTool) InputSchema() core.ToolSchema {
@@ -59,10 +59,6 @@ func (t SpendAllocationTool) InputSchema() core.ToolSchema {
 			"tag_key": {
 				Type:        core.ToolSchemaTypeString,
 				Description: "The tag or Kubernetes label key to group by. Required when group_by='tag' (e.g. 'team', 'env', 'app.kubernetes.io/name').",
-			},
-			"account_id": {
-				Type:        core.ToolSchemaTypeString,
-				Description: "UUID of a specific cloud account to scope results to. Defaults to the current account.",
 			},
 			"window": {
 				Type:        core.ToolSchemaTypeString,
@@ -85,10 +81,12 @@ func (t SpendAllocationTool) InferToolRequestType(_ *security.RequestContext, _,
 
 func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
 	nbCtx = nbCtx.ForTarget()
+	if v, _ := input.Arguments["account_id"].(string); v != "" {
+		return core.NBToolResponse{Data: spendAccountIDRefusal(ToolSpendAllocation), Status: core.NBToolResponseStatusError}, nil
+	}
 	groupBy := "namespace"
 	tagKey := ""
 	window := "30d"
-	accountId := ""
 	filter := ""
 	namespaceScope := ""
 
@@ -101,18 +99,13 @@ func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCal
 	if v, ok := input.Arguments["window"].(string); ok && v != "" {
 		window = v
 	}
-	if v, ok := input.Arguments["account_id"].(string); ok && v != "" {
-		accountId = v
-	}
 	if v, ok := input.Arguments["filter"].(string); ok && v != "" {
 		filter = strings.TrimSpace(v)
 	}
 	if v, ok := input.Arguments["namespace"].(string); ok && v != "" {
 		namespaceScope = strings.TrimSpace(v)
 	}
-	if accountId == "" {
-		accountId = nbCtx.AccountId
-	}
+	accountId := nbCtx.AccountId
 
 	if _, ok := allocationDimensions[groupBy]; !ok {
 		return core.NBToolResponse{
@@ -170,13 +163,53 @@ func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCal
 		}, nil
 	}
 
-	rows, err := querySpendAllocation(dbManager, tenantId, accountId, groupBy, tagKey, filter, namespaceScope, windowStart, windowEnd)
+	currencies, err := spendCurrencies(dbManager, tenantId, accountId, allocationSpendView(groupBy), windowStart.AddDate(0, 0, -windowDays), windowEnd)
+	if err != nil {
+		slog.Error("spend_allocation: currency query failed", "error", err, "account_id", accountId)
+		return core.NBToolResponse{
+			Data:   fmt.Sprintf("Error querying spend data: %s", err.Error()),
+			Status: core.NBToolResponseStatusError,
+		}, nil
+	}
+
+	responseMap, err := spendByCurrency(currencies, "", func(currency *string, split bool) (map[string]any, error) {
+		return spendAllocationResponse(dbManager, tenantId, accountId, groupBy, tagKey, filter, namespaceScope, currency, split, windowStart, windowEnd)
+	})
 	if err != nil {
 		slog.Error("spend_allocation: query failed", "error", err, "group_by", groupBy, "window", window, "account_id", accountId)
 		return core.NBToolResponse{
 			Data:   fmt.Sprintf("Error querying spend data: %s", err.Error()),
 			Status: core.NBToolResponseStatusError,
 		}, nil
+	}
+	responseMap["window"] = window
+	responseMap["account_id"] = accountId
+
+	jsonBytes, err := json.Marshal(responseMap)
+	if err != nil {
+		return core.NBToolResponse{
+			Data:   fmt.Sprintf("Error formatting response: %s", err.Error()),
+			Status: core.NBToolResponseStatusError,
+		}, nil
+	}
+
+	return core.NBToolResponse{
+		Data:   string(jsonBytes),
+		Type:   core.NBToolResponseTypeJson,
+		Status: core.NBToolResponseStatusSuccess,
+	}, nil
+}
+
+// spendAllocationResponse is the response for spend billed in currency (nil:
+// no rows); split filters the queries to that currency.
+func spendAllocationResponse(dbManager *common.DatabaseManager, tenantId, accountId, groupBy, tagKey, filter, namespaceScope string, currency *string, split bool, windowStart, windowEnd time.Time) (map[string]any, error) {
+	unit := currency
+	if !split {
+		unit = nil
+	}
+	rows, err := querySpendAllocation(dbManager, tenantId, accountId, groupBy, tagKey, filter, namespaceScope, unit, windowStart, windowEnd)
+	if err != nil {
+		return nil, err
 	}
 
 	// grand_total / dimension_count are identical on every row (window aggregates),
@@ -195,7 +228,6 @@ func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCal
 
 	responseMap := map[string]any{
 		"group_by":                  groupBy,
-		"window":                    window,
 		"window_start":              windowStart.Format("2006-01-02"),
 		"window_end":                windowEnd.Format("2006-01-02"),
 		"total_attributed":          roundCents(grandTotal),
@@ -215,10 +247,10 @@ func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCal
 	var note string
 	switch {
 	case filter != "":
-		note = fmt.Sprintf("Filtered to %s values matching %q; shares are of the matched total ($%.2f), not the whole account.", groupBy, filter, grandTotal)
+		note = fmt.Sprintf("Filtered to %s values matching %q; shares are of the matched total (%s), not the whole account.", groupBy, filter, spendAmount(grandTotal, currency))
 	case dimensionCount > len(rows):
-		note = fmt.Sprintf("Showing the top %d of %d %s values by spend; shares are of the total attributed spend ($%.2f) across all of them.",
-			len(rows), dimensionCount, groupBy, grandTotal)
+		note = fmt.Sprintf("Showing the top %d of %d %s values by spend; shares are of the total attributed spend (%s) across all of them.",
+			len(rows), dimensionCount, groupBy, spendAmount(grandTotal, currency))
 	default:
 		note = "Shares are of the total attributed spend across ALL dimension values. Spend on resources lacking this dimension is excluded."
 	}
@@ -228,7 +260,7 @@ func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCal
 		// optional namespace), INCLUDING those with no value for this dimension.
 		// Comparing it to grand_total lets the agent report coverage honestly —
 		// important where a dimension is sparse (e.g. non-k8s spend has no workload).
-		scopeTotal, scopeErr := querySpendScopeTotal(dbManager, tenantId, accountId, groupBy, namespaceScope, windowStart, windowEnd)
+		scopeTotal, scopeErr := querySpendScopeTotal(dbManager, tenantId, accountId, groupBy, namespaceScope, unit, windowStart, windowEnd)
 		if scopeErr != nil {
 			slog.Warn("spend_allocation: scope total query failed", "error", scopeErr, "account_id", accountId)
 		} else {
@@ -239,8 +271,8 @@ func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCal
 			responseMap["scope_total"] = roundCents(scopeTotal)
 			responseMap["unattributed"] = roundCents(unattributed)
 			if scopeTotal > 0 && unattributed > 0.005 {
-				note += fmt.Sprintf(" Coverage: $%.2f of $%.2f in-scope spend is attributed to a %s (%.1f%%); the remaining $%.2f has no %s value (unlabeled resources).",
-					grandTotal, scopeTotal, groupBy, grandTotal/scopeTotal*100, unattributed, groupBy)
+				note += fmt.Sprintf(" Coverage: %s of %s in-scope spend is attributed to a %s (%.1f%%); the remaining %s has no %s value (unlabeled resources).",
+					spendAmount(grandTotal, currency), spendAmount(scopeTotal, currency), groupBy, grandTotal/scopeTotal*100, spendAmount(unattributed, currency), groupBy)
 			}
 			if groupBy == "tag" {
 				note += " Tag values can exist on both cloud resources and the k8s workloads running on them, so tag coverage can overlap."
@@ -251,9 +283,6 @@ func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCal
 	if groupBy == "tag" {
 		responseMap["tag_key"] = tagKey
 	}
-	if accountId != "" {
-		responseMap["account_id"] = accountId
-	}
 	if filter != "" {
 		responseMap["filter"] = filter
 	}
@@ -261,19 +290,7 @@ func (t SpendAllocationTool) Call(nbCtx core.NbToolContext, input core.NBToolCal
 		responseMap["namespace"] = namespaceScope
 	}
 
-	jsonBytes, err := json.Marshal(responseMap)
-	if err != nil {
-		return core.NBToolResponse{
-			Data:   fmt.Sprintf("Error formatting response: %s", err.Error()),
-			Status: core.NBToolResponseStatusError,
-		}, nil
-	}
-
-	return core.NBToolResponse{
-		Data:   string(jsonBytes),
-		Type:   core.NBToolResponseTypeJson,
-		Status: core.NBToolResponseStatusSuccess,
-	}, nil
+	return responseMap, nil
 }
 
 type allocationRow struct {
@@ -361,7 +378,7 @@ func allocationSpendView(groupBy string) string {
 	}
 }
 
-func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId, groupBy, tagKey, filter, namespaceScope string, windowStart, windowEnd time.Time) ([]allocationRow, error) {
+func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId, groupBy, tagKey, filter, namespaceScope string, currency *string, windowStart, windowEnd time.Time) ([]allocationRow, error) {
 	args := []any{tenantId, windowStart, windowEnd}
 
 	// Resolve the dimension expression. For tag/label, bind the key as a parameter.
@@ -382,6 +399,7 @@ func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId
 		resourceFilter = fmt.Sprintf(" AND cr.account = $%d", idx)
 		spendFilter = fmt.Sprintf(" AND spends.cloud_account = $%d", idx)
 	}
+	spendFilter += spendCurrencyFilter(currency, &args)
 
 	// Optional namespace scope (exact match), independent of group_by — lets the
 	// agent break ONE namespace down by another dimension (e.g. by workload).
@@ -469,7 +487,7 @@ func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId
 // dedup-free 1:1 spend↔cloud_resourses join used by querySpendAllocation, and
 // MUST read the same spend view (allocationSpendView) as the breakdown it is
 // the denominator for — a mixed-view denominator counts the bill twice.
-func querySpendScopeTotal(dbManager *common.DatabaseManager, tenantId, accountId, groupBy, namespaceScope string, windowStart, windowEnd time.Time) (float64, error) {
+func querySpendScopeTotal(dbManager *common.DatabaseManager, tenantId, accountId, groupBy, namespaceScope string, currency *string, windowStart, windowEnd time.Time) (float64, error) {
 	args := []any{tenantId, windowStart, windowEnd}
 	spendFilter, resourceFilter := "", ""
 	if accountId != "" {
@@ -478,6 +496,7 @@ func querySpendScopeTotal(dbManager *common.DatabaseManager, tenantId, accountId
 		spendFilter = fmt.Sprintf(" AND spends.cloud_account = $%d", idx)
 		resourceFilter = fmt.Sprintf(" AND cr.account = $%d", idx)
 	}
+	spendFilter += spendCurrencyFilter(currency, &args)
 	if namespaceScope != "" {
 		args = append(args, namespaceScope)
 		resourceFilter += fmt.Sprintf(" AND cr.meta->>'namespace' = $%d", len(args))
