@@ -29,6 +29,7 @@ const PagerDutyAccountModal = ({ openModal, handleClose, editConfig = null }) =>
   const [rcaWritebackEnabled, setRcaWritebackEnabled] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
+  const [connectionVerified, setConnectionVerified] = useState(isEdit);
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [errors, setErrors] = useState({});
 
@@ -39,11 +40,13 @@ const PagerDutyAccountModal = ({ openModal, handleClose, editConfig = null }) =>
         setPagerDutyEmail(editConfig.username || '');
         setPagerDutyApiKey(TOKEN_PLACEHOLDER);
         setRcaWritebackEnabled(!!editConfig.rca_writeback_enabled);
+        setConnectionVerified(true);
       } else {
         setPagerDutyName('');
         setPagerDutyEmail('');
         setPagerDutyApiKey('');
         setRcaWritebackEnabled(false);
+        setConnectionVerified(false);
       }
       setErrors({});
       setHasAttemptedSubmit(false);
@@ -74,11 +77,14 @@ const PagerDutyAccountModal = ({ openModal, handleClose, editConfig = null }) =>
         tool: 'pagerduty',
       });
       if (result?.success) {
+        setConnectionVerified(true);
         snackbar.success('PagerDuty connection successful');
       } else {
+        setConnectionVerified(false);
         snackbar.error(result?.error || 'PagerDuty connection test failed');
       }
     } catch {
+      setConnectionVerified(false);
       snackbar.error('Failed to test PagerDuty connection');
     } finally {
       setIsTesting(false);
@@ -116,6 +122,7 @@ const PagerDutyAccountModal = ({ openModal, handleClose, editConfig = null }) =>
     setHasAttemptedSubmit(false);
     setErrors({});
     setIsTesting(false);
+    setConnectionVerified(false);
     handleClose(shouldRefresh);
   };
 
@@ -252,6 +259,7 @@ const PagerDutyAccountModal = ({ openModal, handleClose, editConfig = null }) =>
               required
               onChange={(value) => {
                 setPagerDutyEmail(value);
+                setConnectionVerified(false);
                 if (errors.email) {
                   setErrors((prev) => ({ ...prev, email: '' }));
                 }
@@ -288,6 +296,7 @@ const PagerDutyAccountModal = ({ openModal, handleClose, editConfig = null }) =>
               }}
               onChange={(value) => {
                 setPagerDutyApiKey(value);
+                setConnectionVerified(false);
                 if (errors.apiKey) {
                   setErrors((prev) => ({ ...prev, apiKey: '' }));
                 }
@@ -341,7 +350,7 @@ const PagerDutyAccountModal = ({ openModal, handleClose, editConfig = null }) =>
           tone='primary'
           size='md'
           loading={isSubmitting}
-          disabled={isSubmitting || isTesting}
+          disabled={isSubmitting || isTesting || !connectionVerified}
           onClick={() => {
             submitForm(
               {
