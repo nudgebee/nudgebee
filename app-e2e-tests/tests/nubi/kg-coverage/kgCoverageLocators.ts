@@ -7,7 +7,7 @@ import { KgManualDependenciesLocators } from "../kg-manual-dependencies/kgManual
 // `grep -c data-testid` returns 0 for KGCoverageTab.jsx and KGSettings.jsx, so nothing here is reachable at rung 1.
 
 // KGCoverageTab's FLOW_SOURCES labels, in render order.
-export const FLOW_SOURCE_LABELS = ["eBPF", "Traces", "Datadog APM", "New Relic APM"] as const;
+export const FLOW_SOURCE_LABELS = ["eBPF", "Traces", "Datadog APM", "Elastic APM", "New Relic APM"] as const;
 
 function exactText(label: string): RegExp {
   return new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
@@ -26,6 +26,11 @@ export class KgCoverageLocators extends KgManualDependenciesLocators {
   readonly coverageCancelBtn: Locator;
   readonly coverageSaveBtn: Locator;
   readonly notificationsRegion: Locator;
+  readonly removalWarningBanner: Locator;
+  readonly emptySelectionBanner: Locator;
+  readonly confirmRemoveDialog: Locator;
+  readonly confirmRemoveBtn: Locator;
+  readonly confirmRemoveCancelBtn: Locator;
 
   constructor(page: Page) {
     super(page);
@@ -63,6 +68,24 @@ export class KgCoverageLocators extends KgManualDependenciesLocators {
 
     // The snackbar root is aria-hidden while a dialog is open, so it is matched by attribute rather than role.
     this.notificationsRegion = page.locator('[aria-label="Notifications"]');
+
+    // ds/Banner with tone="warning" renders role="alert" (feedbackTones.ts); scoped to the Settings dialog,
+    // which is still on screen (not aria-hidden) while either banner shows — no nested modal is open yet.
+    // KGCoverageTab shows at most one of the two at a time (same role, different title), so each is its own locator.
+    this.removalWarningBanner = this.settingsDialog.locator('[role="alert"]').filter({ hasText: "Saving will remove data from the graph" }).first();
+    this.emptySelectionBanner = this.settingsDialog.locator('[role="alert"]').filter({ hasText: /An empty selection means/ }).first();
+
+    // ConfirmDialog renders through ds/Modal, which stamps #alert-dialog-title like every other dialog here;
+    // matched at page level (not scoped to settingsDialog) since opening it marks the Settings dialog aria-hidden.
+    this.confirmRemoveDialog = this.dialogWithTitle(/^Remove coverage from the Knowledge Graph\?$/);
+    this.confirmRemoveBtn = this.confirmRemoveDialog
+      .getByRole("button", { name: "Remove and save", exact: true })
+      .or(this.confirmRemoveDialog.locator("button").filter({ hasText: /^Remove and save$/ }))
+      .first();
+    this.confirmRemoveCancelBtn = this.confirmRemoveDialog
+      .getByRole("button", { name: "Cancel", exact: true })
+      .or(this.confirmRemoveDialog.locator("button").filter({ hasText: /^Cancel$/ }))
+      .first();
   }
 
   flowSourceCheckbox(label: string): Locator {

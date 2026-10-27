@@ -130,7 +130,7 @@ export function expectedAccountChecked(load: CoverageLoad, account: CloudAccount
 }
 
 // KGCoverageTab's FLOW_SOURCES ids; the backend expands an empty flow_sources list to exactly these.
-export const TOGGLEABLE_FLOW_SOURCE_IDS = ["ebpf", "traces", "datadog-apm", "newrelic-apm"];
+export const TOGGLEABLE_FLOW_SOURCE_IDS = ["ebpf", "traces", "datadog-apm", "elastic-apm", "newrelic-apm"];
 
 // Why an unchanged Save would still remove something, or null when it is a true no-op.
 // A saved id the tab cannot show (an inactive account, a non-toggleable flow source) is dropped when a full selection collapses to [].
@@ -144,7 +144,13 @@ export function unsafeSaveReason(load: CoverageLoad): string | null {
 }
 
 export function expectedFlowSourcesChecked(load: CoverageLoad): Record<string, boolean> {
-  const ids: Record<string, string> = { eBPF: "ebpf", Traces: "traces", "Datadog APM": "datadog-apm", "New Relic APM": "newrelic-apm" };
+  const ids: Record<string, string> = {
+    eBPF: "ebpf",
+    Traces: "traces",
+    "Datadog APM": "datadog-apm",
+    "Elastic APM": "elastic-apm",
+    "New Relic APM": "newrelic-apm",
+  };
   const saved = load.filter?.flow_sources ?? [];
   const result: Record<string, boolean> = {};
   for (const label of FLOW_SOURCE_LABELS) result[label] = saved.length === 0 || saved.includes(ids[label]);

@@ -247,7 +247,7 @@ export class KgManualDependenciesLocators extends CommonLocators {
   // rather than getByRole("dialog"): a ds/Select panel opened inside a dialog makes
   // MUI aria-hide that dialog, and a role lookup would then read "closed" while it
   // is still on screen.
-  private dialogWithTitle(title: RegExp): Locator {
+  protected dialogWithTitle(title: RegExp): Locator {
     return this.page
       .locator('[role="dialog"]')
       .filter({ has: this.page.locator("#alert-dialog-title").filter({ hasText: title }) })
