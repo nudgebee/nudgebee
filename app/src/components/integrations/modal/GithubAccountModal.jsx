@@ -27,12 +27,15 @@ const HELPER_TEXT_SX = {
 // submit/test is treated as "leave the stored value untouched".
 const TOKEN_PLACEHOLDER = '••••••••';
 
+const DEFAULT_GITHUB_URL = 'api.github.com';
+
 const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
   const { title: baseTitle } = useBrandingConfig();
   const isEdit = !!editConfig;
   const [githubName, setGithubName] = useState('');
   const [githubToken, setGithubToken] = useState('');
   const [githubUserName, setGithubUserName] = useState('');
+  const [githubUrl, setGithubUrl] = useState(DEFAULT_GITHUB_URL);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [errors, setErrors] = useState({});
@@ -40,19 +43,19 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
   const popupCheckIntervalRef = useRef(null);
   const successTimeoutRef = useRef(null);
 
-  const githubUrl = 'api.github.com';
-
   // Prefill fields in edit mode
   useEffect(() => {
     if (isEdit && editConfig) {
       setGithubName(editConfig.name || '');
       setGithubToken(TOKEN_PLACEHOLDER);
       setGithubUserName(editConfig.username || '');
+      setGithubUrl(editConfig.url || DEFAULT_GITHUB_URL);
       setAuthType(editConfig.auth_type === 'application' ? 'github-app' : 'user-token');
     } else {
       setGithubName('');
       setGithubToken('');
       setGithubUserName('');
+      setGithubUrl(DEFAULT_GITHUB_URL);
     }
     setErrors({});
     setIsSubmitting(false);
@@ -66,6 +69,9 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
     return trimmed && trimmed !== TOKEN_PLACEHOLDER ? trimmed : '';
   };
 
+  // GitHub App integrations live on github.com only; an emptied field keeps the default.
+  const urlForSubmit = () => (authType === 'user-token' ? githubUrl.trim() || DEFAULT_GITHUB_URL : editConfig?.url || DEFAULT_GITHUB_URL);
+
   const handleTestConnection = async () => {
     if (!githubName.trim() || !githubUserName.trim()) {
       snackbar.error('Please fill name and username before testing');
@@ -76,7 +82,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
       const result = await apiIntegrations.testTicketConnectionByConfig({
         ...(isEdit ? { id: editConfig.id } : {}),
         name: githubName.trim(),
-        url: githubUrl,
+        url: urlForSubmit(),
         username: githubUserName.trim(),
         password: tokenForSubmit(),
         tool: 'github',
@@ -157,6 +163,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
     setGithubName('');
     setGithubToken('');
     setGithubUserName('');
+    setGithubUrl(DEFAULT_GITHUB_URL);
     setAuthType('github-app');
     setErrors({});
     handleClose(trigger);
@@ -181,6 +188,9 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
       }
       if (!trimmedUserName) {
         newErrors.githubUserName = 'User Name is required';
+      }
+      if (/\s/.test(githubUrl.trim())) {
+        newErrors.githubUrl = 'Enter a server address without spaces, e.g. https://github.example.com';
       }
     }
 
@@ -377,6 +387,24 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
 
               {authType === 'user-token' && (
                 <Input
+                  value={githubUrl}
+                  size='sm'
+                  id='githubUrl'
+                  label='GitHub URL'
+                  instructionText='Keep api.github.com for github.com. For GitHub Enterprise Server, enter your server address, e.g. https://github.example.com'
+                  onChange={(value) => {
+                    setGithubUrl(value);
+                    if (errors.githubUrl) {
+                      setErrors((prev) => ({ ...prev, githubUrl: '' }));
+                    }
+                  }}
+                  disabled={isSubmitting}
+                  error={errors.githubUrl}
+                />
+              )}
+
+              {authType === 'user-token' && (
+                <Input
                   value={githubUserName}
                   size='sm'
                   id='githubUserName'
@@ -411,7 +439,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
                         </Tooltip>
                       </Box>
                     ) : (
-                      'Personal access token for authentication with GitHub'
+                      'Personal access token with repo, read:org and workflow scopes'
                     )
                   }
                   required={!isEdit}
@@ -469,7 +497,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
                 {
                   name: githubName,
                   password: githubToken,
-                  url: githubUrl,
+                  url: urlForSubmit(),
                   username: githubUserName,
                 },
                 'GITHUB'

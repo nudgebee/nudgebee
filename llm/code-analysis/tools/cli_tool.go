@@ -585,10 +585,10 @@ func (t *CLITool) executeCommand(ctx context.Context, command, workingDir string
 	// directly (not just via the repo_clone tool) authenticates the same way.
 	var extraEnv []string
 	if isGitHubCommand(command) && githubToken != "" {
-		extraEnv = append(extraEnv, fmt.Sprintf("GITHUB_TOKEN=%s", githubToken))
+		extraEnv = append(extraEnv, GHTokenEnv(workingDir, githubToken)...)
 	}
 	if commandInvokesGit(command) {
-		extraEnv = append(extraEnv, gitHTTPSAuthEnv(githubToken)...)
+		extraEnv = append(extraEnv, gitHTTPSAuthEnv(workingDir, githubToken)...)
 	}
 	// Tools the repository's setup script installed (see repo_setup.go).
 	if toolsPath := repoToolsPathEnv(workingDir); toolsPath != "" {
@@ -978,17 +978,19 @@ func commandInvokesGit(command string) bool {
 // variables (an insteadOf rewrite) so the token is scoped to this process and is
 // never persisted into the cloned repo's config. GIT_TERMINAL_PROMPT=0 is always
 // set so a missing or invalid token fails fast instead of blocking on an
-// interactive username prompt. github.com only — GitHub Enterprise and GitLab
-// clones continue to route through the provider-aware repo_clone tool.
-func gitHTTPSAuthEnv(token string) []string {
+// interactive username prompt. The rewrite is for the GitHub server the clone in
+// workingDir is on (github.com outside a clone), so a GitHub Enterprise token
+// is not sent to github.com; GitLab clones route through repo_clone.
+func gitHTTPSAuthEnv(workingDir, token string) []string {
 	env := []string{"GIT_TERMINAL_PROMPT=0"}
 	if token == "" {
 		return env
 	}
+	host := githubRemoteHost(workingDir)
 	return append(env,
 		"GIT_CONFIG_COUNT=1",
-		fmt.Sprintf("GIT_CONFIG_KEY_0=url.https://x-access-token:%s@github.com/.insteadOf", token),
-		"GIT_CONFIG_VALUE_0=https://github.com/",
+		fmt.Sprintf("GIT_CONFIG_KEY_0=url.https://x-access-token:%s@%s/.insteadOf", token, host),
+		fmt.Sprintf("GIT_CONFIG_VALUE_0=https://%s/", host),
 	)
 }
 

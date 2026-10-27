@@ -188,7 +188,10 @@ func QuickValidateCredentials(ctx context.Context, configuration models.TicketCo
 
 func quickValidateGithub(ctx context.Context, configuration models.TicketConfigurations) error {
 	if configuration.AuthType != "application" {
-		client := clients.CreateGithubClient(configuration.Password)
+		client, err := clients.CreateGithubClient(configuration.Password, configuration.URL)
+		if err != nil {
+			return err
+		}
 		user, _, err := client.Users.Get(ctx, configuration.Username)
 		if err != nil || user.Login == nil || configuration.Username != *user.Login {
 			return fmt.Errorf("github auth failed for user %s: %w", configuration.Username, err)
@@ -580,7 +583,10 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 	var err error
 
 	if configuration.AuthType != "application" {
-		client = clients.CreateGithubClient(configuration.Password)
+		client, err = clients.CreateGithubClient(configuration.Password, configuration.URL)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		installationIDStr := configuration.Password
 		installationID, err := strconv.ParseInt(installationIDStr, 10, 64)

@@ -2281,7 +2281,7 @@ func (a *OrchestratorAgent) createPullRequest(ctx context.Context, sessionCtx *s
 					lines := strings.Split(strings.TrimSpace(stdout), "\n")
 					if len(lines) > 0 {
 						lastLine := strings.TrimSpace(lines[len(lines)-1])
-						if strings.HasPrefix(lastLine, "https://github.com/") {
+						if isGitHubPRURL(lastLine) {
 							prURL = lastLine
 						}
 					}
@@ -2290,8 +2290,8 @@ func (a *OrchestratorAgent) createPullRequest(ctx context.Context, sessionCtx *s
 		}
 
 		// Fallback to result field
-		if prURL == "" && strings.HasPrefix(prResult.Result, "https://github.com/") {
-			prURL = prResult.Result
+		if result := strings.TrimSpace(prResult.Result); prURL == "" && isGitHubPRURL(result) {
+			prURL = result
 		}
 
 		if prURL == "" {
@@ -3152,6 +3152,12 @@ func (a *OrchestratorAgent) stripExistingBranding(description string) string {
 
 	return result
 }
+
+// githubPRURLRegex matches a pull request URL on github.com or on a GitHub
+// Enterprise Server host.
+var githubPRURLRegex = regexp.MustCompile(`^https://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+(?:[/?#]\S*)?$`)
+
+func isGitHubPRURL(s string) bool { return githubPRURLRegex.MatchString(s) }
 
 // looksLikeGitSHA reports whether s is a 7-40 char lowercase hex string,
 // matching abbreviated or full git commit SHAs. Used to guard PR-base

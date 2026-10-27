@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import GithubAccountModal from '@components/integrations/modal/GithubAccountModal';
+import apiIntegrations from '@api1/integrations';
 
 jest.mock('@utils/colors');
 
@@ -169,6 +170,62 @@ describe('GithubAccountModal', () => {
     fireEvent.click(screen.getByTestId('create-github-acc'));
     await waitFor(() => {
       expect(screen.getByText('Name is required')).toBeInTheDocument();
+    });
+  });
+
+  describe('GitHub URL', () => {
+    const fill = (id, value) => fireEvent.change(screen.getByTestId(id), { target: { value } });
+    const fillTokenForm = () => {
+      fill('githubName', 'my-github');
+      fill('githubUserName', 'octo');
+      fill('githubToken', 'ghp_example_token');
+    };
+
+    it('defaults to api.github.com and saves it unchanged', async () => {
+      render(<GithubAccountModal {...defaultProps} />);
+      fireEvent.click(screen.getByText('User Token'));
+      expect(screen.getByTestId('githubUrl')).toHaveValue('api.github.com');
+
+      fillTokenForm();
+      fireEvent.click(screen.getByTestId('create-github-acc'));
+      await waitFor(() => expect(apiIntegrations.createTicketIntegration).toHaveBeenCalled());
+      expect(apiIntegrations.createTicketIntegration.mock.calls[0][0].url).toBe('api.github.com');
+    });
+
+    it('tests and saves an Enterprise Server URL', async () => {
+      render(<GithubAccountModal {...defaultProps} />);
+      fireEvent.click(screen.getByText('User Token'));
+      fill('githubUrl', 'https://github.example.com');
+      fillTokenForm();
+
+      fireEvent.click(screen.getByTestId('test-github-connection'));
+      await waitFor(() => expect(apiIntegrations.testTicketConnectionByConfig).toHaveBeenCalled());
+      expect(apiIntegrations.testTicketConnectionByConfig.mock.calls[0][0].url).toBe('https://github.example.com');
+
+      fireEvent.click(screen.getByTestId('create-github-acc'));
+      await waitFor(() => expect(apiIntegrations.createTicketIntegration).toHaveBeenCalled());
+      expect(apiIntegrations.createTicketIntegration.mock.calls[0][0].url).toBe('https://github.example.com');
+    });
+
+    // Update used to send api.github.com, turning an Enterprise integration back into a github.com one.
+    it('keeps a stored Enterprise URL when editing', async () => {
+      const editConfig = { id: 'cfg-1', name: 'enterprise', username: 'octo', url: 'https://github.example.com', auth_type: 'token' };
+      render(<GithubAccountModal {...defaultProps} editConfig={editConfig} />);
+      expect(screen.getByTestId('githubUrl')).toHaveValue('https://github.example.com');
+
+      fireEvent.click(screen.getByTestId('update-github-acc'));
+      await waitFor(() => expect(apiIntegrations.createTicketIntegration).toHaveBeenCalled());
+      expect(apiIntegrations.createTicketIntegration.mock.calls[0][0]).toMatchObject({ id: 'cfg-1', url: 'https://github.example.com' });
+    });
+
+    it('falls back to api.github.com when the field is emptied', async () => {
+      render(<GithubAccountModal {...defaultProps} />);
+      fireEvent.click(screen.getByText('User Token'));
+      fill('githubUrl', '');
+      fillTokenForm();
+      fireEvent.click(screen.getByTestId('create-github-acc'));
+      await waitFor(() => expect(apiIntegrations.createTicketIntegration).toHaveBeenCalled());
+      expect(apiIntegrations.createTicketIntegration.mock.calls[0][0].url).toBe('api.github.com');
     });
   });
 });

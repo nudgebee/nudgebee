@@ -1573,12 +1573,12 @@ func resolvePRState(ctx *security.RequestContext, dbms *database.DatabaseManager
 	return observedPRState{}, false
 }
 
-// resolveGitHubPRState does GET /repos/{org}/{repo}/pulls/{n} and reads state +
-// merged_at. Matches the existing GetRecommendationResolutionStatus path: the
-// public api.github.com host (GHE PR-status is not supported there either), and
-// an installation token minted from the App installation id for auth_type
-// "application". cannotSee reports that this integration's credential cannot
-// see the PR, so another integration may.
+// resolveGitHubPRState does GET /repos/{org}/{repo}/pulls/{n} on the
+// integration's server and reads state + merged_at. Matches the existing
+// GetRecommendationResolutionStatus path, including an installation token
+// minted from the App installation id for auth_type "application". cannotSee
+// reports that this integration's credential cannot see the PR, so another
+// integration may.
 func resolveGitHubPRState(ctx *security.RequestContext, meta prMetadata, cfg map[string]string) (state observedPRState, known, cannotSee bool) {
 	org, repo, number := prCoordinatesFromMeta(meta)
 	if org == "" || repo == "" || number == "" {
@@ -1591,7 +1591,7 @@ func resolveGitHubPRState(ctx *security.RequestContext, meta prMetadata, cfg map
 		return observedPRState{}, false, true
 	}
 	body, status, ok := httpGetJSON(ctx,
-		fmt.Sprintf("%s/repos/%s/%s/pulls/%s", githubAPIBase, org, repo, number),
+		fmt.Sprintf("%s/repos/%s/%s/pulls/%s", githubAPIRoot(cfg), org, repo, number),
 		map[string]string{"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"})
 	if !ok || status != 200 {
 		ctx.GetLogger().Warn("pr_lifecycle: PR state lookup did not return 200", "pr_url", meta.PRURL, "status", status)

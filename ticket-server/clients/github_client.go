@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"nudgebee/tickets-server/common"
 	"strings"
 	"time"
@@ -25,9 +26,49 @@ var githubHTTPClient = &http.Client{
 	Timeout: githubHTTPTimeout,
 }
 
-func CreateGithubClient(password string) *github.Client {
+// GithubEnterpriseAPI is the REST root (no trailing slash) of a GitHub
+// Enterprise Server named by an integration's stored url, or "" for public
+// GitHub (empty, bare "api.github.com", "github.com", "www.github.com", any
+// port). Same rule as api-server's common.GithubEndpointsFor.
+func GithubEnterpriseAPI(configuredURL string) string {
+	u := strings.TrimSpace(configuredURL)
+	if u == "" {
+		return ""
+	}
+	if !strings.Contains(u, "://") {
+		u = "https://" + u
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "", "github.com", "www.github.com", "api.github.com":
+		return ""
+	}
+	scheme := "https"
+	if parsed.Scheme == "http" {
+		scheme = "http"
+	}
+	return scheme + "://" + strings.ToLower(parsed.Host) + "/api/v3"
+}
+
+// GithubGraphQLURL is the GraphQL endpoint of the integration's server.
+func GithubGraphQLURL(configuredURL string) string {
+	if api := GithubEnterpriseAPI(configuredURL); api != "" {
+		return strings.TrimSuffix(api, "/v3") + "/graphql"
+	}
+	return "https://api.github.com/graphql"
+}
+
+// CreateGithubClient returns a token-authenticated client for the integration's
+// server: its Enterprise Server when configuredURL names one, else github.com.
+func CreateGithubClient(password, configuredURL string) (*github.Client, error) {
 	client := github.NewClient(nil).WithAuthToken(password)
-	return client
+	if api := GithubEnterpriseAPI(configuredURL); api != "" {
+		return client.WithEnterpriseURLs(api+"/", api+"/")
+	}
+	return client, nil
 }
 
 func CreateGithubClientWithInstallationToken(ctx context.Context, installationID int64) (*github.Client, error) {

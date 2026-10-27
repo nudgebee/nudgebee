@@ -940,7 +940,11 @@ func (a *PRFollowupAgent) buildCLIEnv() []string {
 		case gitprovider.GitProviderGitLab:
 			env = append(env, "GITLAB_TOKEN="+a.gitToken)
 		default:
-			env = append(env, "GITHUB_TOKEN="+a.gitToken, "GH_TOKEN="+a.gitToken)
+			ghEnv := tools.GHTokenEnv(a.workspaceDir, a.gitToken)
+			env = append(env, ghEnv...)
+			if ghEnv[0] == "GITHUB_TOKEN="+a.gitToken {
+				env = append(env, "GH_TOKEN="+a.gitToken)
+			}
 		}
 	}
 	// Match the identity used by orchestrator_agent.go:commitChanges so all

@@ -2,9 +2,11 @@ package common
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"nudgebee/services/config"
 	"strconv"
 	"strings"
@@ -12,6 +14,69 @@ import (
 
 	"github.com/golang-jwt/jwt/v4"
 )
+
+const githubPublicHost = "github.com"
+
+// ErrGithubAppOnEnterprise: Nudgebee's GitHub App is registered on github.com,
+// and its signed JWT must never be sent to another host.
+var ErrGithubAppOnEnterprise = errors.New("GitHub App authentication works only with github.com; use a personal access token for GitHub Enterprise Server")
+
+// GithubEndpoints is where one GitHub integration's server answers.
+type GithubEndpoints struct {
+	Host string // lower-case host[:port]; "github.com" for public GitHub
+	API  string // REST root, no trailing slash
+	Web  string // web root with a trailing slash; clone URLs start with it
+}
+
+func (e GithubEndpoints) IsPublic() bool { return e.Host == githubPublicHost }
+
+// GithubEndpointsFor reads a GitHub integration's stored url. Stored values
+// vary: empty, a bare "api.github.com", "https://github.com", or an Enterprise
+// host with or without its /api/v3 suffix.
+func GithubEndpointsFor(configuredURL string) GithubEndpoints {
+	scheme, host, _ := splitGithubURL(configuredURL)
+	if host == githubPublicHost {
+		return GithubEndpoints{Host: githubPublicHost, API: "https://api.github.com", Web: "https://github.com/"}
+	}
+	root := scheme + "://" + host
+	return GithubEndpoints{Host: host, API: root + "/api/v3", Web: root + "/"}
+}
+
+// GithubRepoFromURL splits an http(s) repository URL such as
+// https://github.example.com/org/repo.git into its host, org and repo.
+func GithubRepoFromURL(repoURL string) (host, org, repo string, err error) {
+	_, host, path := splitGithubURL(repoURL)
+	parts := strings.Split(strings.TrimSuffix(strings.Trim(path, "/"), ".git"), "/")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", "", fmt.Errorf("invalid GitHub repo URL: %s (expected format: https://<host>/org/repo)", repoURL)
+	}
+	return host, parts[0], parts[1], nil
+}
+
+// splitGithubURL returns the scheme, canonical host and path of u. An empty
+// or public-GitHub host (github.com, www.github.com, api.github.com) is
+// "github.com".
+func splitGithubURL(u string) (scheme, host, path string) {
+	u = strings.TrimSpace(u)
+	if u != "" && !strings.Contains(u, "://") {
+		u = "https://" + u
+	}
+	scheme = "https"
+	hostname := ""
+	if parsed, err := url.Parse(u); err == nil {
+		host = strings.ToLower(parsed.Host)
+		hostname = strings.ToLower(parsed.Hostname())
+		path = parsed.Path
+		if parsed.Scheme == "http" {
+			scheme = "http"
+		}
+	}
+	switch hostname {
+	case "", githubPublicHost, "www.github.com", "api.github.com":
+		host = githubPublicHost
+	}
+	return scheme, host, path
+}
 
 // GetGithubAppInstallationToken generates an installation access token for a GitHub App
 // installationID can be either int64, int, or string (will be converted)
