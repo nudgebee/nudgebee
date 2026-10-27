@@ -1876,14 +1876,15 @@ const Investigate = () => {
   // bar is now a signpost to this tab, so excluding it only hid the most direct fix from the one
   // place that claims to list them all — and undercounted the badge with it. It still renders under
   // its diff too; both open the same modal.
-  const shouldShowResolveButton = (option) => cardOffersAction(option) && hasWriteAccess(router.query.accountId);
-
-  const remediationRows = matchedOptions.filter(shouldShowResolveButton);
+  const remediationRows = useMemo(
+    () => matchedOptions.filter((option) => cardOffersAction(option) && hasWriteAccess(router.query.accountId)),
+    [matchedOptions, router.query.accountId]
+  );
 
   // The assistant's saved plan, held here so the tab can count its actions before the tab is opened.
   // The page is its one owner: it reads the saved plan when the analysis completes or is refreshed
   // (a read never generates one), and the panel reports a plan it generates through onPlanChange.
-  const askAiCard = matchedOptions.find((option) => option?.id === 'AskAiCard');
+  const askAiCard = useMemo(() => matchedOptions.find((option) => option?.id === 'AskAiCard'), [matchedOptions]);
   const remediationEventId = row?.id || router.query.id;
   const remediationAccountId = row?.cloud_account_id || router.query.accountId;
   // Names the analysis the plan belongs to; '' until that analysis is complete, which is also when
@@ -2176,12 +2177,11 @@ const Investigate = () => {
   }, [eventResolutions, matchedOptions]);
 
   const aiAnalysisFeedback = () => {
-    const askAiCardObject = matchedOptions.find((option) => option?.id === 'AskAiCard');
     return (
       <>
-        {row?.id && matchedOptions.some((option) => option?.id === 'AskAiCard') && (
+        {row?.id && askAiCard && (
           <Box sx={{ display: 'flex', gap: 'var(--ds-space-6)', justifyContent: 'space-between' }}>
-            {askAiCardObject?.isCompleted() && (
+            {askAiCard?.isCompleted() && (
               <Box
                 sx={{
                   display: 'flex',
@@ -2241,14 +2241,17 @@ const Investigate = () => {
     };
   }, [showTrendChart]);
 
-  const showReferenceLinks = () => {
+  const referenceLinks = useMemo(() => {
     const evidences = row?.evidences || [];
-    const referenceLinks = evidences
+    return evidences
       ?.map((e, i) => ({
         title: e?.additional_info?.title || e?.additional_info?.action_name || `Reference ${i}`,
         url: e?.additional_info?.reference_url,
       }))
       .filter((f) => f.url);
+  }, [row?.evidences]);
+
+  const showReferenceLinks = () => {
     if (referenceLinks.length) {
       return (
         <Box sx={{ mt: ds.space[4] }}>
