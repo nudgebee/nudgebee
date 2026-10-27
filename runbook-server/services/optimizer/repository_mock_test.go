@@ -148,8 +148,8 @@ func (m *MockOptimizerRepository) ExpireAutoOptimizeApprovals(ctx context.Contex
 	return args.Get(0).([]model.AutoOptimizeApproval), args.Error(1)
 }
 
-func (m *MockOptimizerRepository) CancelPendingAutoOptimizeApprovals(ctx context.Context, autoOptimizeID uuid.UUID) ([]model.AutoOptimizeApproval, error) {
-	args := m.Called(ctx, autoOptimizeID)
+func (m *MockOptimizerRepository) CancelPendingAutoOptimizeApprovals(ctx context.Context, autoOptimizeID uuid.UUID, actorID *uuid.UUID, reason string) ([]model.AutoOptimizeApproval, error) {
+	args := m.Called(ctx, autoOptimizeID, actorID, reason)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}

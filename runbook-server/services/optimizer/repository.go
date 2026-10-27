@@ -35,7 +35,7 @@ type OptimizerRepository interface {
 	GetPendingAutoOptimizeApprovals(ctx context.Context, autoOptimizeID uuid.UUID) ([]model.AutoOptimizeApproval, error)
 	DecideAutoOptimizeApproval(ctx context.Context, id uuid.UUID, from, to model.AutoOptimizeApprovalStatus, reviewerID *uuid.UUID, comments *string, unexpiredAt *time.Time) (bool, error)
 	ExpireAutoOptimizeApprovals(ctx context.Context, autoOptimizeID uuid.UUID, now time.Time) ([]model.AutoOptimizeApproval, error)
-	CancelPendingAutoOptimizeApprovals(ctx context.Context, autoOptimizeID uuid.UUID) ([]model.AutoOptimizeApproval, error)
+	CancelPendingAutoOptimizeApprovals(ctx context.Context, autoOptimizeID uuid.UUID, actorID *uuid.UUID, reason string) ([]model.AutoOptimizeApproval, error)
 	MoveAutoOptimizeTasks(ctx context.Context, ids []uuid.UUID, from, to model.AutopilotTaskStatus, reason *string) ([]uuid.UUID, error)
 	GetRecommendationSnapshots(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]model.RecommendationSnapshot, error)
 	SetAutoOptimizeExecutionStatus(ctx context.Context, id uuid.UUID, status model.AutopilotExecutionStatus) error

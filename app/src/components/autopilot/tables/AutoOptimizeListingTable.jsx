@@ -85,6 +85,7 @@ const AutoOptimizeListingTable = ({
   const [recordsPerPage, setRecordsPerPage] = useState(apiUser.getUserPreferencesTablePageSize());
   const [selectedCategory, setSelectedCategory] = useState('');
   const [approvalStatusModalOpen, setApprovalStatusModalOpen] = useState(false);
+  const [waitingForApprovalIds, setWaitingForApprovalIds] = useState(new Set());
 
   const getMenuItems = (item) => {
     if (!hasWriteAccess(item?.account_id || selectedAccountId || router.query?.KubernetesDetails)) {
@@ -151,6 +152,7 @@ const AutoOptimizeListingTable = ({
       .then(async (res) => {
         const ids = (res?.data?.auto_pilot_listing ?? []).map((item) => item.id);
         const waitingForApproval = await apiAutoPilot.getAutoPilotIdsWaitingForApproval(ids).catch(() => new Set());
+        setWaitingForApprovalIds(waitingForApproval);
         let data = res?.data?.auto_pilot_listing?.map((item) => {
           return [
             {
@@ -320,7 +322,11 @@ const AutoOptimizeListingTable = ({
             <Banner
               tone='warning'
               title={`Disable "${selectedAutopilot.name}"?`}
-              message='This will stop the schedule from running. Existing recommendations are not reverted. You can re-enable any time.'
+              message={`This will stop the schedule from running. Existing recommendations are not reverted. You can re-enable any time.${
+                waitingForApprovalIds.has(selectedAutopilot.id)
+                  ? ' Its run waiting for approval will be cancelled, so none of its planned changes will be applied.'
+                  : ''
+              }`}
               surface='section'
             />
           ) : (

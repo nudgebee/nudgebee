@@ -449,7 +449,8 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 	// A parked plan was made under the old settings. Keep it only if this edit
 	// left the plan-affecting settings alone (a new notification channel, say).
 	if !ao.RequiresApproval() || ao.PlanFingerprint() != oldAO.PlanFingerprint() {
-		s.cancelPendingApprovals(ctx, &ao)
+		reason, actorID := editCancelReason(&ao)
+		s.cancelPendingApprovals(ctx, &ao, actorID, reason)
 	}
 
 	err = s.dao.DeleteResourceFilters(ctx, ao.ID)
@@ -612,7 +613,11 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 		if err := s.dao.DeleteScheduledTasks(ctx, autoOptimizeID); err != nil {
 			return fmt.Errorf("failed to cleanup scheduled tasks: %w", err)
 		}
-		s.cancelPendingApprovals(ctx, ao)
+		var actorID *uuid.UUID
+		if id, err := uuid.Parse(sc.GetSecurityContext().GetUserId()); err == nil {
+			actorID = &id
+		}
+		s.cancelPendingApprovals(ctx, ao, actorID, reasonCancelDisabled)
 
 		err = s.temporalClient.ScheduleClient().GetHandle(ctx, s.scheduleID(ao.ID)).Pause(ctx, client.SchedulePauseOptions{
 			Note: "Disabled by user",

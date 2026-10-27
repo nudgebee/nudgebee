@@ -370,7 +370,7 @@ func (s *optimizerService) checkPreFlight(ctx context.Context, ao *model.AutoOpt
 		if err != nil {
 			slog.Error("failed to pause schedule for expired auto optimize", "id", ao.ID, "error", err)
 		}
-		s.cancelPendingApprovals(ctx, ao)
+		s.cancelPendingApprovals(ctx, ao, nil, reasonCancelEnded)
 
 		return true, nil
 	}

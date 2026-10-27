@@ -175,15 +175,18 @@ func (d *OptimizerDao) ExpireAutoOptimizeApprovals(ctx context.Context, autoOpti
 }
 
 // CancelPendingAutoOptimizeApprovals marks every PENDING approval of the
-// automation CANCELLED and returns them.
-func (d *OptimizerDao) CancelPendingAutoOptimizeApprovals(ctx context.Context, autoOptimizeID uuid.UUID) ([]model.AutoOptimizeApproval, error) {
+// automation CANCELLED, recording why and by whom, and returns them. An actor
+// that is not a user (an API token, say) is recorded as nobody rather than
+// failing the cancel on the reviewer foreign key.
+func (d *OptimizerDao) CancelPendingAutoOptimizeApprovals(ctx context.Context, autoOptimizeID uuid.UUID, actorID *uuid.UUID, reason string) ([]model.AutoOptimizeApproval, error) {
 	var rows []approvalRow
 	err := d.db.SelectContext(ctx, &rows, `UPDATE auto_pilot_approvals
-		SET status = $1, updated_at = $2
+		SET status = $1, updated_at = $2,
+			reviewer_id = (SELECT id FROM users WHERE id = $6), reviewer_comments = $7
 		WHERE autopilot_id = $3 AND status = $4 AND auto_pilot_type = $5
 		RETURNING `+approvalColumns,
 		string(model.AutoOptimizeApprovalStatusCancelled), time.Now().UTC(), autoOptimizeID,
-		string(model.AutoOptimizeApprovalStatusPending), model.AutoOptimizeApprovalType)
+		string(model.AutoOptimizeApprovalStatusPending), model.AutoOptimizeApprovalType, actorID, reason)
 	if err != nil {
 		return nil, fmt.Errorf("failed to cancel approvals for %s: %w", autoOptimizeID, err)
 	}
