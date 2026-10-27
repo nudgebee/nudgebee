@@ -249,12 +249,13 @@ func traceParticipantName(e *models.Event) string {
 
 // traceEvidenceQueryModes identifies evidence entries produced by the trace
 // auto-action. The `metadata.query.mode` field is unique to that producer —
-// the three values below cover error-centric expansion, attribute-error
-// recovery, and the recent-sample fallback path.
+// the values below cover error-centric expansion, attribute-error recovery,
+// the recent-sample fallback, and the slowest requests ahead of that sample.
 var traceEvidenceQueryModes = map[string]bool{
-	"error_plus_expansion":      true,
-	"error_plus_expansion_attr": true,
-	"fallback_recent_sample":    true,
+	"error_plus_expansion":                true,
+	"error_plus_expansion_attr":           true,
+	"fallback_recent_sample":              true,
+	"slowest_requests_plus_recent_sample": true,
 }
 
 // extractTraceServiceSet returns the set of service names that participated in
