@@ -876,6 +876,14 @@ func TestWorkspaceExecuteReply(t *testing.T) {
 	assert.Equal(t, refusal, body["result"])
 	assert.Contains(t, body["error"], refusal)
 
+	// Output over the size limit fails the command with the advice on how to
+	// narrow it, not the shim's "Server returned 500" wrapper (#42521).
+	tooLarge := &tools.RelayOutputTooLargeError{Bytes: 484 << 20, Limit: 32 << 20}
+	status, body = workspaceExecuteReply(nil, tooLarge)
+	assert.Equal(t, http.StatusOK, status, "output over the limit must stay 200 so the shim prints the advice")
+	assert.NotContains(t, body, "result", "the shim prints a result to stdout, into the command's pipe")
+	assert.Contains(t, body["error"], "484.0 MB (limit 32.0 MB)")
+
 	// A cluster whose agent is not connected fails the command with an
 	// actionable reason instead of the shim's "Server returned 500" wrapper.
 	status, body = workspaceExecuteReply(nil, errors.New("agent not connected"))

@@ -796,6 +796,10 @@ type appConfig struct {
 	LlmServerRelayCommandExecutionTimeoutSeconds int `mapstructure:"llm_server_relay_command_execution_timeout_seconds"`
 	// LlmServerRelayPodExecutionTimeoutSeconds caps the time allowed for a pod-based operation to complete on a relay.
 	LlmServerRelayPodExecutionTimeoutSeconds int `mapstructure:"llm_server_relay_pod_execution_timeout_seconds"`
+	// LlmServerRelayMaxOutputBytes caps a relayed command's uncompressed output.
+	// A larger reply is discarded with an error that tells the model to narrow
+	// the command (#42521). 0 disables the cap.
+	LlmServerRelayMaxOutputBytes int64 `mapstructure:"llm_server_relay_max_output_bytes"`
 	// LlmServerMCPDiscoveryTimeoutSeconds caps the time allowed for MCP tools/list discovery calls.
 	LlmServerMCPDiscoveryTimeoutSeconds int `mapstructure:"llm_server_mcp_discovery_timeout_seconds"`
 	// LlmServerMCPExecutionTimeoutSeconds caps the time allowed for MCP tools/call execution.
@@ -1654,6 +1658,7 @@ func init() {
 	viper.SetDefault("llm_hf_enable_thinking", false)
 	viper.SetDefault("llm_server_relay_command_execution_timeout_seconds", 120)
 	viper.SetDefault("llm_server_relay_pod_execution_timeout_seconds", 120)
+	viper.SetDefault("llm_server_relay_max_output_bytes", 8<<20)
 	viper.SetDefault("llm_server_mcp_discovery_timeout_seconds", 15)
 	viper.SetDefault("llm_server_mcp_execution_timeout_seconds", 120)
 	viper.SetDefault("llm_server_tool_circuit_breaker_enabled", false)

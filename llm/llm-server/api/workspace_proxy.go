@@ -915,6 +915,10 @@ const workspaceAgentNotConnectedReply = "agent not connected: the Nudgebee agent
 // reads as an infrastructure fault; the agent's own reason (a read-only
 // allowlist, an unregistered action) is what it needs to see.
 //
+// So is output over the size limit (#42521), but with no result: the shim
+// prints a result to stdout, into the command's pipe or file, and the error to
+// stderr. Its message says how to get the answer with a command that prints less.
+//
 // A cluster whose agent is not connected is answered the same way. Read as an
 // infrastructure fault, the bare relay error led investigations to retry on
 // every other cluster the workspace could reach (#37223).
@@ -926,6 +930,10 @@ func workspaceExecuteReply(result any, err error) (int, gin.H) {
 	var refusedErr *tools.RelayCommandRefusedError
 	if errors.As(err, &refusedErr) {
 		return http.StatusOK, gin.H{"result": result, "error": refusedErr.Error()}
+	}
+	var tooLargeErr *tools.RelayOutputTooLargeError
+	if errors.As(err, &tooLargeErr) {
+		return http.StatusOK, gin.H{"error": tooLargeErr.Error()}
 	}
 	if err != nil && strings.Contains(err.Error(), "agent not connected") {
 		return http.StatusOK, gin.H{"result": workspaceAgentNotConnectedReply, "error": err.Error()}

@@ -1144,6 +1144,10 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 	}
 	actionParam.Timeout = time.Second * time.Duration(config.Config.LlmServerRelayPodExecutionTimeoutSeconds)
 	response, err := relay.Execute(toolContext.GoContext(), actionParam)
+	limit := config.Config.LlmServerRelayMaxOutputBytes
+	if errors.Is(err, relay.ErrResponseTooLarge) {
+		return nil, &RelayOutputTooLargeError{Limit: limit}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1159,6 +1163,22 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 	responseParsed, err := getRelayCommandResponseData(response)
 	if err != nil {
 		return nil, err
+	}
+	// A reply under the wire limit can still unpack to far more: gzip output is
+	// a quarter of its size or less, and the workspace decompresses it and
+	// feeds it to jq.
+	n, sized := relayOutputBytes(responseParsed)
+	if limit > 0 && !sized {
+		return nil, errors.New("relay: gzip output without stdout_bytes, so its size is unknown and it was discarded")
+	}
+	// Output sizes over 1 MiB are logged to tune the cap from real commands.
+	// The command can carry secrets or customer data: log its length only.
+	if n > relayLargeOutputLogBytes {
+		toolContext.Ctx.GetLogger().Info("relay: large command output", "module", module, "query_length", len(query),
+			"output_bytes", n, "output_encoding", responseParsed[RelayOutputEncodingParam], "limit_bytes", limit, "discarded", limit > 0 && n > limit)
+	}
+	if limit > 0 && n > limit {
+		return nil, &RelayOutputTooLargeError{Bytes: n, Limit: limit}
 	}
 	result, err := formatRelayCommandResponse(toolContext, module, query, raw, explainQuery, responseParsed)
 	// Raw callers (the workspace shim and remediation) hand the output to
@@ -1216,6 +1236,55 @@ type RelayCommandRefusedError struct {
 
 func (e *RelayCommandRefusedError) Error() string {
 	return fmt.Sprintf("cluster agent returned status %d: %s", e.StatusCode, e.Message)
+}
+
+// RelayOutputTooLargeError reports a command whose output was over
+// llm_server_relay_max_output_bytes and was discarded instead of being passed
+// on (#42521). Bytes is the output's uncompressed size, or 0 when the reply was
+// cut off before it could be read. The message tells the model how to get the
+// same answer with a command that prints less. No result is returned with it:
+// the workspace would print one to stdout, into the command's pipe or file.
+// It unwraps to relay.ErrResponseTooLarge, so layers that classify failures
+// (circuit breaker, MCP health) treat both caps alike.
+type RelayOutputTooLargeError struct {
+	Bytes int64
+	Limit int64
+}
+
+func (e *RelayOutputTooLargeError) Unwrap() error { return relay.ErrResponseTooLarge }
+
+// relayLargeOutputLogBytes is the output size above which a command is logged.
+const relayLargeOutputLogBytes = 1 << 20
+
+func (e *RelayOutputTooLargeError) Error() string {
+	size := "too large to read"
+	if e.Bytes > 0 {
+		size = fmt.Sprintf("%.1f MB", float64(e.Bytes)/(1<<20))
+	}
+	return fmt.Sprintf("command output was %s (limit %.1f MB), so it was discarded. Run a narrower command that prints less. "+
+		"For metric discovery do not call Prometheus or VictoriaMetrics /api/v1/series through kubectl exec: list metric names with the metrics_list or metrics_label_values tool, or `nbctl metrics list-metrics`; "+
+		"if you need /api/v1/series, pass a __name__ matcher and limit=. "+
+		"For logs use the logs tools or `nbctl logs query` with a narrower selector and time window. "+
+		"For kubectl, filter in the cluster (-n, -l, --field-selector, -o jsonpath) instead of piping a full dump into jq.",
+		size, float64(e.Limit)/(1<<20))
+}
+
+// relayOutputBytes is the uncompressed size of a parsed relay command reply:
+// stdout_bytes for gzip output, else the length of stdout or the legacy
+// response string. It reports false for gzip output without stdout_bytes,
+// whose size cannot be known without decompressing it.
+func relayOutputBytes(responseParsed map[string]any) (int64, bool) {
+	if responseParsed[RelayOutputEncodingParam] == RelayOutputEncodingGzip {
+		n, ok := relayIntField(responseParsed, "stdout_bytes")
+		return int64(n), ok
+	}
+	if s, ok := responseParsed["stdout"].(string); ok {
+		return int64(len(s)), true
+	}
+	if s, ok := responseParsed["response"].(string); ok {
+		return int64(len(s)), true
+	}
+	return 0, true
 }
 
 // relayAgentRefusal returns the failure a relay reply reports through a

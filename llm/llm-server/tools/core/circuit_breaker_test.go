@@ -2,10 +2,13 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	"nudgebee/llm/relay"
 )
 
 // newTestBreaker returns a toolCircuitBreaker with deterministic threshold
@@ -237,6 +240,14 @@ func TestClassifyAsInfraFailure_ClassifierWins(t *testing.T) {
 	// Tool says "no infra" even on non-nil err — classifier wins.
 	custom = classifierTool{infra: false}
 	assert.False(t, ClassifyAsInfraFailure(custom, errors.New("logical"), NBToolResponse{}))
+}
+
+// A reply over the relay size limit means the call asked for too much, so it
+// never opens the breaker, whatever the tool's own classifier says (#42521).
+func TestClassifyAsInfraFailure_ReplyTooLargeIsNotInfra(t *testing.T) {
+	tooLarge := fmt.Errorf("relay MCP request failed: %w", relay.ErrResponseTooLarge)
+	assert.False(t, ClassifyAsInfraFailure(stubTool{}, tooLarge, NBToolResponse{}))
+	assert.False(t, ClassifyAsInfraFailure(classifierTool{infra: true}, tooLarge, NBToolResponse{}))
 }
 
 func TestImplTypeFor(t *testing.T) {
