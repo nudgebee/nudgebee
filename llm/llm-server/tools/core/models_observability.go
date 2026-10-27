@@ -282,8 +282,10 @@ type ObservabilityMetricsQueryRequest struct {
 	StartTime      int64             `json:"start_time"`
 	EndTime        int64             `json:"end_time"`
 	// StepInterval is the range step in seconds; zero lets the provider pick.
-	StepInterval int            `json:"step_interval,omitempty"`
-	Request      map[string]any `json:"request,omitempty"`
+	StepInterval int `json:"step_interval,omitempty"`
+	// Instant asks for an instant query at EndTime instead of a range.
+	Instant bool           `json:"instant,omitempty"`
+	Request map[string]any `json:"request,omitempty"`
 }
 
 // ObservabilityMetricsQueryResponse mirrors api-server's OutputMetricQuery.

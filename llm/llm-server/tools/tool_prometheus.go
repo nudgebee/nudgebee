@@ -204,6 +204,7 @@ func (m PrometheusExecuteTool) Description() string {
 		Usage:
 		* Input: Provide a well-formatted PromQL query as input. To run multiple queries in one call, separate them with ';' (NOT ','). Optionally pass a time window via start_time/end_time (RFC3339 or Unix timestamp) or range (e.g. '1h', '2d').
 		* Output: The tool will return the time series data retrieved from Prometheus based on your query.
+		* Current values: for "now" / "current" questions pass instant: true. A range query's points are aligned to its step (about 24 minutes for the default 24h window), so its last point can be that old; each series' stats carry "last" and "last_timestamp" — quote the timestamp with the value.
 
 		Purpose: This tool enables you to access and analyze Kubernetes monitoring data, such as CPU usage, memory consumption, network traffic, and other key metrics, allowing you to provide informed assistance and insights to users.
 
@@ -237,6 +238,10 @@ func (m PrometheusExecuteTool) InputSchema() core.ToolSchema {
 			"step": {
 				Type:        core.ToolSchemaTypeString,
 				Description: "Optional resolution between points (e.g. '30s', '5m', '1h', or a number of seconds). Omit for ~60 points over the window. Minimum 15s; a step too fine for the window is raised so each series stays within 11,000 points, and the response says so.",
+			},
+			"instant": {
+				Type:        core.ToolSchemaTypeBoolean,
+				Description: "Set true for a value right now (\"current\", \"right now\", \"at the moment\"): runs an instant query at end_time instead of a range. Leave unset for trends over a window.",
 			},
 		},
 		Required: []string{"command"},
@@ -478,7 +483,13 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 			Status: core.NBToolResponseStatusError,
 		}, nil
 	}
-	stepSeconds, stepNote := resolvePromStep(requestedStep, endTime.Sub(startTime))
+	// An instant query has no step and returns one point per series, so neither
+	// the step note nor the long-window file below applies to it.
+	instant := boolArg(input, "instant")
+	stepSeconds, stepNote := 0, ""
+	if !instant {
+		stepSeconds, stepNote = resolvePromStep(requestedStep, endTime.Sub(startTime))
+	}
 
 	queryAccountId := nbRequestContext.AccountId
 	if target := nbRequestContext.QueryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
@@ -514,6 +525,7 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 			"end_time":     endTime.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			"start_time":   startTime.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			"step_seconds": stepSeconds,
+			"instant":      instant,
 		})
 
 		if err != nil {
@@ -572,14 +584,20 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 
 				avgValue := sum / float64(len(valuesFloat))
 
-				// Get timestamps for min/max
-				var minTimestamp, maxTimestamp any
+				// Get timestamps for min/max, and for the last point: a range
+				// query's points sit on its step, so the last one can be a step old
+				// and a "current value" answer must say when it was taken.
+				lastIdx := len(valuesFloat) - 1
+				var minTimestamp, maxTimestamp, lastTimestamp any
 				if tsAny, ok := ss["timestamps"].([]any); ok {
 					if minIdx < len(tsAny) {
 						minTimestamp = tsAny[minIdx]
 					}
 					if maxIdx < len(tsAny) {
 						maxTimestamp = tsAny[maxIdx]
+					}
+					if lastIdx < len(tsAny) {
+						lastTimestamp = tsAny[lastIdx]
 					}
 				}
 
@@ -594,12 +612,14 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 				}
 
 				statsMap := map[string]any{
-					"min":           sortedValues[0],
-					"max":           sortedValues[len(sortedValues)-1],
-					"avg":           avgValue,
-					"p99":           sortedValues[p99Index],
-					"min_timestamp": minTimestamp,
-					"max_timestamp": maxTimestamp,
+					"min":            sortedValues[0],
+					"max":            sortedValues[len(sortedValues)-1],
+					"avg":            avgValue,
+					"p99":            sortedValues[p99Index],
+					"min_timestamp":  minTimestamp,
+					"max_timestamp":  maxTimestamp,
+					"last":           valuesFloat[lastIdx],
+					"last_timestamp": lastTimestamp,
 				}
 				ss["stats"] = statsMap
 				// Write sanitized values back to replace raw values (which may contain +Inf/NaN strings)
@@ -696,7 +716,7 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 	}
 	if oversized {
 		dataNotes = append(dataNotes, seriesFileNote(fileRef, saveFailed, totalSeries, totalPoints, shown))
-	} else if endTime.Sub(startTime) > 24*time.Hour {
+	} else if !instant && endTime.Sub(startTime) > 24*time.Hour {
 		// A history longer than the default day is what a trend is computed from, so it
 		// lands in a file even when it is small enough to stay inline as well.
 		longRef, longRefs, err := saveSeriesToWorkspace(convCtx, seriesByQuery)
@@ -776,13 +796,22 @@ func (m PrometheusExecuteTool) executePromQl(nbRequestContext core.NbToolContext
 	if nbRequestContext.Ctx == nil {
 		return nil, fmt.Errorf("executePromQl: nil request context")
 	}
-	response, err := promQueryMetrics(*nbRequestContext.Ctx, core.ObservabilityMetricsQueryRequest{
+	req := core.ObservabilityMetricsQueryRequest{
 		AccountId:    accountId,
 		Queries:      map[string]string{"query": query},
 		StartTime:    startTime.UnixMilli(),
 		EndTime:      endTime.UnixMilli(),
 		StepInterval: stepSeconds,
-	})
+	}
+	if instant, _ := configs["instant"].(bool); instant {
+		// api-server's sources read the flag from two places: Prometheus and
+		// Chronosphere from request.instant, CubeAPM, SigNoz, OpenObserve and the
+		// rest from the top-level field. Set both so every provider runs it.
+		req.Instant = true
+		req.Request = map[string]any{"instant": true}
+		req.StepInterval = 0
+	}
+	response, err := promQueryMetrics(*nbRequestContext.Ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("executePromQl: metrics query: %w", err)
 	}
