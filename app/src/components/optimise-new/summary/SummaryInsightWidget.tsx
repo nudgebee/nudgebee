@@ -381,7 +381,7 @@ interface SummaryInsightWidgetProps {
   onViewWorkInProgress: () => void;
   /** Deep-links into the Resolutions tab, Success-filtered and carrying the current account scope. */
   onViewResolved: () => void;
-  /** Deep-links into the Recommendations tab, severity=Critical, carrying the current account scope. */
+  /** Narrows the "Top findings" table below to severity=critical and scrolls to it — same-page, so the count shown here always matches what the table filters down to. */
   onViewCritical: () => void;
   /** Narrows the "Top findings" table below to one category and scrolls to it. */
   onFocusCategory: (category: MainCategory) => void;
