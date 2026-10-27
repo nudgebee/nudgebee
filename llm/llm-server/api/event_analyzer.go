@@ -448,14 +448,14 @@ func handleAnalysisApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) 
 
 		isDefault := false
 		if format == "" {
-			format = agents.DefaultRCAFormat
+			format = agents.DefaultPostmortemFormat
 			isDefault = true
 		}
 
 		c.JSON(200, BuildApiResponse(RCAFormatResponse{
 			Format:        format,
 			IsDefault:     isDefault,
-			DefaultFormat: agents.DefaultRCAFormat,
+			DefaultFormat: agents.DefaultPostmortemFormat,
 		}, nil))
 	})
 
@@ -507,14 +507,14 @@ func handleAnalysisApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) 
 		responseFormat := request.Format
 		isDefault := false
 		if responseFormat == "" {
-			responseFormat = agents.DefaultRCAFormat
+			responseFormat = agents.DefaultPostmortemFormat
 			isDefault = true
 		}
 
 		c.JSON(200, BuildApiResponse(RCAFormatResponse{
 			Format:        responseFormat,
 			IsDefault:     isDefault,
-			DefaultFormat: agents.DefaultRCAFormat,
+			DefaultFormat: agents.DefaultPostmortemFormat,
 		}, nil))
 	})
 
@@ -1749,12 +1749,25 @@ func analyzeEventRCAUsingAgentsAndUpdateDb(ctx *security.RequestContext, request
 			dataBuilder.WriteString("\n\n")
 		}
 
-		rcaPrompt := "Generate a detailed Root Cause Analysis (RCA) report based on the provided event summary, investigation findings, and log analysis."
-		if customRCAFormat != "" {
-			rcaPrompt += "\n\nUse the following report format:\n" + customRCAFormat
-		} else {
-			rcaPrompt += "\n\nUse the following report format:\n" + agents.DefaultRCAFormat
+		// The postmortem's timeline, fix and the alert's other runs are stored rows, not the model's recall (#42462).
+		investigationEventId := ""
+		if investigation != nil {
+			investigationEventId = investigation.RelatedEventId
 		}
+		if facts := buildPostmortemFacts(ctx, request.AccountId, request.EventId, investigationEventId); facts != "" {
+			dataBuilder.WriteString("## Incident Facts (from NudgeBee's records)\n")
+			dataBuilder.WriteString(facts)
+			dataBuilder.WriteString("\n\n")
+		}
+
+		rcaPrompt := "Write the incident report based on the provided event summary, investigation findings, log analysis and incident facts. " +
+			"Take the timeline, the fix, who acted and the alert's other runs only from the incident facts, and write \"not recorded\" where they are silent. " +
+			"State the root cause as the investigation findings give it; do not re-derive it."
+		reportFormat := customRCAFormat
+		if reportFormat == "" {
+			reportFormat = agents.DefaultPostmortemFormat
+		}
+		rcaPrompt += "\n\nUse the following report format:\n" + reportFormat
 
 		resp, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rcaAgent, eventRequest.UserId, eventRequest.AccountId, parentSessionId, rcaPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithQueryContext(dataBuilder.String()), core.ConversationSessionRequestWithoutConversationHistory())
 		if err != nil {

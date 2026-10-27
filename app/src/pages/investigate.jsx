@@ -393,8 +393,8 @@ const Investigate = () => {
           format_source: response.format_source,
           generated_at: response.generated_at,
         };
-        card.insightData = card.insightData.filter((i) => i.message !== 'RCA is underway — check back shortly for results');
-        card.insightData.push({ message: 'RCA report is ready', severity: 'Info' });
+        card.insightData = card.insightData.filter((i) => i.message !== 'Postmortem is underway — check back shortly for results');
+        card.insightData.push({ message: 'Postmortem is ready', severity: 'Info' });
       } else if (status === RCA_STATUS.FAILED) {
         card.rcaData = {
           ...response,
@@ -403,9 +403,9 @@ const Investigate = () => {
           analysis: response.analysis,
           generated_at: response.generated_at,
         };
-        card.insightData = card.insightData.filter((i) => i.message !== 'RCA is underway — check back shortly for results');
+        card.insightData = card.insightData.filter((i) => i.message !== 'Postmortem is underway — check back shortly for results');
         card.insightData.push({
-          message: response.status_reason || 'RCA hit a snag — try re-triggering or check back later',
+          message: response.status_reason || 'Postmortem hit a snag — try re-triggering or check back later',
           severity: 'Error',
         });
       }
@@ -415,9 +415,9 @@ const Investigate = () => {
     });
 
     if (status === RCA_STATUS.COMPLETED) {
-      snackbar.success('Root cause analysis is ready.');
+      snackbar.success('Postmortem is ready.');
     } else if (status === RCA_STATUS.FAILED) {
-      snackbar.error('Root cause analysis failed. Try re-triggering it.');
+      snackbar.error('Postmortem failed. Try re-triggering it.');
     }
   }, []);
   const {
@@ -1813,7 +1813,7 @@ const Investigate = () => {
               format_source: response.format_source,
               generated_at: response.generated_at,
             };
-            rcaCard.insightData = [{ message: 'RCA report is ready', severity: 'Info' }];
+            rcaCard.insightData = [{ message: 'Postmortem is ready', severity: 'Info' }];
           } else if (responseStatus === RCA_STATUS.FAILED) {
             rcaCard.rcaData = {
               ...response,
@@ -1823,12 +1823,12 @@ const Investigate = () => {
               generated_at: response.generated_at,
             };
             rcaCard.insightData = [
-              { message: response.status_reason || 'RCA hit a snag — try re-triggering or check back later', severity: 'Error' },
+              { message: response.status_reason || 'Postmortem hit a snag — try re-triggering or check back later', severity: 'Error' },
             ];
           } else {
             // IN_PROGRESS — start polling
             rcaCard.rcaData = { ...response, status: RCA_STATUS.IN_PROGRESS };
-            rcaCard.insightData = [{ message: 'RCA is underway — check back shortly for results', severity: 'Info' }];
+            rcaCard.insightData = [{ message: 'Postmortem is underway — check back shortly for results', severity: 'Info' }];
             startRcaPolling();
           }
 
@@ -1849,8 +1849,8 @@ const Investigate = () => {
         }
       })
       .catch((err) => {
-        console.error('Failed to generate RCA', { id, accountId: router.query.accountId, err });
-        snackbar.error('Failed to generate RCA. Try again.');
+        console.error('Failed to generate postmortem', { id, accountId: router.query.accountId, err });
+        snackbar.error('Failed to generate the postmortem. Try again.');
       });
   };
   handleGenerateRCARef.current = handleGenerateRCA;
@@ -2557,7 +2557,7 @@ const Investigate = () => {
                               value={1}
                             />
                             {!isGeneratingCards && matchedOptions.some((option) => option?.id === 'RCACard') && (
-                              <Tab label='RCA Report' {...a11yProps(2)} value={2} />
+                              <Tab label='Postmortem' {...a11yProps(2)} value={2} />
                             )}
                             {/* One home for acting on the event. Every way of fixing it lives here —
                                 known fixes, the generated plan, automations — instead of being spread
@@ -2655,7 +2655,7 @@ const Investigate = () => {
                               </Box>
                             ) : null}
                           </Box>
-                          {/* Generate RCA */}
+                          {/* Postmortem */}
                           {hasWriteAccess(router.query.accountId) && generateRcaVisible ? (
                             <Box sx={{ mr: 'var(--ds-space-2)' }}>
                               <Button
@@ -2665,7 +2665,7 @@ const Investigate = () => {
                                 disabled={!generateRcaVisible || isRcaPolling}
                                 data-testid='generate-rca-btn'
                               >
-                                {isRcaPolling ? 'Generating RCA...' : 'Generate RCA'}
+                                {isRcaPolling ? 'Generating postmortem...' : 'Postmortem'}
                               </Button>
                             </Box>
                           ) : null}
@@ -2954,7 +2954,7 @@ const Investigate = () => {
                                     ...(draft ? { draft } : {}),
                                   })
                                 }
-                                // The page's own re-run of this event's investigation (the refresh button by Generate RCA).
+                                // The page's own re-run of this event's investigation (the refresh button by Postmortem).
                                 onReinvestigate={
                                   hasWriteAccess(router.query.accountId) && askAiCard?.refreshInvestigation
                                     ? () => askAiCard.refreshInvestigation()

@@ -74,7 +74,7 @@ describe('RCA version selection', () => {
     apiKubernetes.generateRCA.mockClear();
     const regenerate = jest.fn();
     render(<RCAReport data={data} onRegenerate={regenerate} eventId='event' />);
-    fireEvent.click(screen.getByLabelText('RCA version'));
+    fireEvent.click(screen.getByLabelText('Postmortem version'));
     fireEvent.click(screen.getByText(formatClockCompact(earlier)));
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('old report');
     expect(screen.queryByTestId('rca-regenerate-btn')).not.toBeInTheDocument();
@@ -106,13 +106,13 @@ describe('RCA version selection', () => {
   });
   it.each([undefined, [], [data.rca_versions[0]]])('keeps the version control visible when history is unavailable (%j)', (rca_versions) => {
     render(<RCAReport data={{ ...data, rca_versions }} />);
-    expect(screen.getByLabelText('RCA version')).toBeDisabled();
+    expect(screen.getByLabelText('Postmortem version')).toBeDisabled();
     expect(screen.getByText('History unavailable')).toBeInTheDocument();
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('new report');
   });
   it('allows selecting a single historical version when the latest report is separate', () => {
     render(<RCAReport data={{ ...data, rca_versions: [data.rca_versions[1]] }} />);
-    fireEvent.click(screen.getByLabelText('RCA version'));
+    fireEvent.click(screen.getByLabelText('Postmortem version'));
     fireEvent.click(screen.getByText(formatClockCompact(earlier)));
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('old report');
   });

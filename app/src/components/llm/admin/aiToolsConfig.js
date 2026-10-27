@@ -138,7 +138,7 @@ export const AI_TOOLS_SUB_TABS = [
   {
     id: 'rca-format',
     fragment: 'rca-format',
-    text: 'RCA Format',
+    text: 'Postmortem Format',
     icon: FileOutlineIcon,
     Body: RCAFormatAdminTab,
     modules: ['ai_rca'],

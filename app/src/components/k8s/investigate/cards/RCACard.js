@@ -74,7 +74,7 @@ const RCAInProgress = () => {
               mb: 'var(--ds-space-1)',
             }}
           >
-            Generating RCA report
+            Generating postmortem
           </Typography>
           <Typography
             sx={{
@@ -261,9 +261,9 @@ const RCAReportToolbar = ({ report, formatSource, generatedAt, onRegenerate, eve
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(report);
-      snackbar.success('RCA report copied as Markdown');
+      snackbar.success('Postmortem copied as Markdown');
     } catch (error) {
-      console.error('Failed to copy RCA report:', error);
+      console.error('Failed to copy postmortem:', error);
       snackbar.error('Failed to copy the report');
     }
   };
@@ -273,7 +273,7 @@ const RCAReportToolbar = ({ report, formatSource, generatedAt, onRegenerate, eve
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `rca-report-${eventId || 'event'}.md`;
+    a.download = `postmortem-${eventId || 'event'}.md`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -365,7 +365,7 @@ export const RCAReport = ({ data = {}, onRegenerate, eventId }) => {
               htmlFor='rca-version-select'
               sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600], whiteSpace: 'nowrap' }}
             >
-              RCA version
+              Postmortem version
             </Typography>
             <Box sx={{ width: '14rem', minWidth: 0 }}>
               <Select
@@ -454,14 +454,14 @@ class RCACard {
       let rcaData = response;
       if (rcaData?.status.toUpperCase() === 'IN_PROGRESS') {
         this.insightData.push({
-          message: 'RCA is underway — check back shortly for results',
+          message: 'Postmortem is underway — check back shortly for results',
           severity: 'Info',
         });
         this.rcaData = { ...rcaData };
       } else if (rcaData?.status.toUpperCase() === 'COMPLETED') {
         try {
           this.insightData.push({
-            message: 'RCA report is ready',
+            message: 'Postmortem is ready',
             severity: 'Info',
           });
           this.rcaData = {
@@ -475,15 +475,15 @@ class RCACard {
             generated_at: rcaData.generated_at,
           };
         } catch (error) {
-          console.error('Error parsing RCA summary for insights:', error);
+          console.error('Error parsing postmortem for insights:', error);
           this.insightData.push({
-            message: 'Error parsing RCA summary for insights',
+            message: 'Error parsing postmortem for insights',
             severity: 'Error',
           });
         }
       } else if (rcaData?.status.toUpperCase() === 'FAILED') {
         this.insightData.push({
-          message: rcaData.status_reason || 'RCA hit a snag — try re-triggering or check back later',
+          message: rcaData.status_reason || 'Postmortem hit a snag — try re-triggering or check back later',
           severity: 'Error',
         });
         // Keep the failure reason and any report retained from an earlier

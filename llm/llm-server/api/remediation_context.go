@@ -733,6 +733,32 @@ type attempt struct {
 // attemptsSection lists what was already tried for this alert, here and on earlier firings. Without
 // it a regenerate proposes the failed command again, or claims no fix exists while a PR sits open.
 func attemptsSection(ctx *security.RequestContext, dbms *common.DatabaseManager, accountId, eventId, subjectNS string, now time.Time) string {
+	lines := []string{}
+	for _, a := range loadAttempts(ctx, dbms, accountId, eventId, now, 4*maxAttempts) { // headroom: attemptInScope filters after
+		if len(lines) == maxAttempts {
+			break
+		}
+		if !attemptInScope(a, subjectNS) {
+			continue
+		}
+		lines = append(lines, renderAttempt(a))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "## Remediation already attempted\n" + strings.Join(lines, "\n") +
+		"\nA run refused by NudgeBee's permissions does not show the command was wrong: keep it while the evidence supports it " +
+		"(it is shown to the operator to run). A run that failed with a stated error: address that error. A failed run with no " +
+		"recorded reason: do not swap in a different or placeholder value on that basis; keep it if the evidence supports it and " +
+		"say its failure reason is unknown. " +
+		"A merged fix followed by this firing either did not address this cause or fixed a different one: " +
+		"check what it changed before relying on it. An open fix pull request that addresses this cause is " +
+		"the fix to recommend, so name it."
+}
+
+// loadAttempts reads the newest attempts at fixing this alert in the account, here and on earlier firings,
+// up to limit, with each failed run's reason. Nil when the lookup fails.
+func loadAttempts(ctx *security.RequestContext, dbms *common.DatabaseManager, accountId, eventId string, now time.Time, limit int) []attempt {
 	rows, err := dbms.Db.Queryx(
 		`SELECT er.type, COALESCE(er.type_reference_id,''), COALESCE(er.status,''),
 		        COALESCE(er.pr_lifecycle_state,''), COALESCE(er.data->>'pr_branch', er.data->>'branch', ''),
@@ -749,39 +775,26 @@ func attemptsSection(ctx *security.RequestContext, dbms *common.DatabaseManager,
 		    AND other.cloud_account_id = $2
 		    AND other.fingerprint = e.fingerprint
 		    AND er.created_at <= $4
-		  ORDER BY er.created_at DESC LIMIT $3`, eventId, accountId, 4*maxAttempts, now) // headroom: attemptInScope filters after
+		  ORDER BY er.created_at DESC LIMIT $3`, eventId, accountId, limit, now)
 	if err != nil {
 		ctx.GetLogger().Warn("remediation facts: attempt lookup failed", "error", err)
-		return ""
+		return nil
 	}
 	defer func() { _ = rows.Close() }()
 
-	lines := []string{}
-	for rows.Next() && len(lines) < maxAttempts {
+	var out []attempt
+	for rows.Next() {
 		var a attempt
 		if err := rows.Scan(&a.Kind, &a.Ref, &a.Status, &a.Lifecycle, &a.Branch, &a.Data, &a.At, &a.SameEvent, &a.FiredAfter, &a.LastFired); err != nil {
 			continue
 		}
-		if !attemptInScope(a, subjectNS) {
-			continue
-		}
 		a.Reason = failedRunReason(ctx, a)
-		lines = append(lines, renderAttempt(a))
+		out = append(out, a)
 	}
 	if err := rows.Err(); err != nil {
 		ctx.GetLogger().Warn("remediation facts: attempt rows ended early", "error", err)
 	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return "## Remediation already attempted\n" + strings.Join(lines, "\n") +
-		"\nA run refused by NudgeBee's permissions does not show the command was wrong: keep it while the evidence supports it " +
-		"(it is shown to the operator to run). A run that failed with a stated error: address that error. A failed run with no " +
-		"recorded reason: do not swap in a different or placeholder value on that basis; keep it if the evidence supports it and " +
-		"say its failure reason is unknown. " +
-		"A merged fix followed by this firing either did not address this cause or fixed a different one: " +
-		"check what it changed before relying on it. An open fix pull request that addresses this cause is " +
-		"the fix to recommend, so name it."
+	return out
 }
 
 // attemptInScope drops kubectl attempts in another namespace: a demo/cart patch recorded on a

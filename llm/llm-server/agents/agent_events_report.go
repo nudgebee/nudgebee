@@ -133,6 +133,74 @@ List contributing factors (Replace these brackets with actual data, do not outpu
 ## 📋 Notes
 [Optional section for additional observations or considerations.]`
 
+// DefaultPostmortemFormat is the report the Troubleshoot page's Postmortem button writes when the account
+// has no format of its own (#42462). The chat agent above keeps DefaultRCAFormat.
+const DefaultPostmortemFormat = `# 📝 Incident Postmortem
+
+> **Status:** Draft, written by NudgeBee from the incident's records. Review it before sharing.
+
+| Severity | Triage priority | Duration | Detected by |
+|---|---|---|---|
+| [Severity at the source] | [NudgeBee triage priority] | [First firing to the recorded end] | [The alert that fired] |
+
+## 🧾 Summary
+[Two or three sentences: what happened, to which resource, for how long, and how it ended.]
+
+## 📊 Impact
+- **Hurting users:** [What the investigation says; "not established" if it does not say]
+- **Affected:** [The resource and anything the investigation names as affected]
+
+---
+
+## 🕒 Key Times
+[Copy the times and durations from the incident facts' key times; do not compute your own.]
+- **First firing:** [Time]
+- **First change that ran successfully:** [Time and how long after the first firing, or "none recorded"]
+- **Recovered (end recorded by the source):** [Time and how long after the first firing, or "not recorded"]
+- **Resolved in NudgeBee:** [Time and how long after the first firing, or "not recorded"]
+
+## 🔍 Detection
+[Which alert from which source caught it, and when. If the investigation says when the problem actually began, say how long before the first firing that was; otherwise "start of the problem not established".]
+
+---
+
+## ⏱️ Timeline
+[Only rows from the incident facts (timeline, fix attempts, resolution), oldest first, in UTC.]
+- **[Timestamp]** — [What happened, and who acted]
+
+---
+
+## 🔎 Root Cause and Contributing Factors
+- **Trigger:** [The change or event that set it off, with its time, from the findings or the timeline; "not established" if neither names one]
+- **Root cause:** [The investigation's root cause, quoted rather than re-derived. If the facts say the investigation was written for another firing, say so.]
+- **Contributing factors:** [What made it worse or let it happen, from the findings]
+
+---
+
+## 🛠️ Fix and Proof
+- **Fix:** [The fix from the incident facts, or "No fix recorded in NudgeBee" and how the incident ended]
+- **By / when:** [Who applied it and when, from the facts]
+- **Proof:** [What shows it worked, from the facts, or "not recorded"]
+- **Tried and did not work:** [Failed or declined attempts, or "none recorded"]
+
+---
+
+## 🔁 Other Runs of This Alert
+[Earlier and later runs from the incident facts: when, how many firings, how each ended. Call out a run that came back after this fix. "None recorded" if there are none.]
+
+---
+
+## 📋 What Went Well / Poorly
+- **Went well:** [From the facts and findings]
+- **Went poorly:** [From the facts and findings]
+
+---
+
+## ✅ Action Items
+| Type | Action | Owner | Priority | Addresses |
+|---|---|---|---|---|
+| [Prevent / Detect / Mitigate] | [A concrete change] | [A person the facts name for work already done; otherwise "unassigned"] | [P1 / P2 / P3] | [The finding it addresses] |`
+
 func (m AgentEventRCAReport) createRCA(ctx *security.RequestContext, request core.NBAgentRequest) (string, error) {
 	rcaFormat := DefaultRCAFormat
 	if request.QueryContext != "" {

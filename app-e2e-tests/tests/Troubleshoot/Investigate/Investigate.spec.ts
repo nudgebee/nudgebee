@@ -110,7 +110,7 @@ test(
 );
 
 test(
-  "Investigate - open an investigation, verify Investigation Analysis and RCA Report are offered only when the event produced them",
+  "Investigate - open an investigation, verify Investigation Analysis and Postmortem are offered only when the event produced them",
   { tag: ["@dev", "@test", "@regression", "@functional"] },
   async ({ page }) => {
     const investigate = await openFirstInvestigation(page);

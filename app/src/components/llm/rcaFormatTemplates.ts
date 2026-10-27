@@ -7,7 +7,7 @@
  * hand-written format is stored today.
  *
  * The "Nudgebee default" option is deliberately NOT defined here. Its canonical
- * text is the Go constant `DefaultRCAFormat` in
+ * text is the Go constant `DefaultPostmortemFormat` in
  * `llm/llm-server/agents/agent_events_report.go`, delivered to the client via the
  * `default_format` field on the `ai_get_rcaformat` response — one source of
  * truth. The heading vocabulary below (emoji-prefixed headings, `---` dividers,
