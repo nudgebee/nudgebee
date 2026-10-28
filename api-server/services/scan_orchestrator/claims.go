@@ -18,9 +18,9 @@ import (
 // request. Every Job-based start schedules a Kubernetes Job on the customer's
 // cluster, so two routes overlapping meant two Jobs: on 2026-10-27 dev showed
 // first connect (worker pod) and the first heartbeat (API pod) each starting every
-// Job-based scanner, 93 ms apart. In-process guards (heartbeatEvaluationInFlight,
-// recommendation.tryStartAccountJob) can't see across pods, so the claim lives in
-// Postgres: one scan_claims row per (account, scanner), taken before a run starts
+// Job-based scanner, 93 ms apart. In-process guards (the heartbeat's former
+// per-pod map, recommendation.tryStartAccountJob) can't see across pods, so the
+// claim lives in Postgres: one scan_claims row per (account, scanner), taken before a run starts
 // and released after its result is written.
 
 // ErrScanInProgress is returned when another run already holds the scanner's
@@ -149,6 +149,26 @@ func (c *scanClaim) release() {
 		slog.Error("scan_orchestrator: claim release failed; it expires with its lease",
 			"account_id", c.accountID, "scanner", c.scanner, "error", err)
 	}
+}
+
+// runningScanners returns the scanners with a live claim for the account.
+func runningScanners(accountID string) ([]string, error) {
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, fmt.Errorf("running scanners: db: %w", err)
+	}
+	return runningScannersWith(dbms.Db, accountID)
+}
+
+func runningScannersWith(db *sqlx.DB, accountID string) ([]string, error) {
+	var out []string
+	if err := db.Select(&out, `
+		SELECT scanner FROM scan_claims
+		 WHERE account_id = $1 AND finished_at IS NULL AND lease_until > now()
+	`, accountID); err != nil {
+		return nil, fmt.Errorf("running scanners: %w", err)
+	}
+	return out, nil
 }
 
 // withScanClaim runs fn while holding the scanner's claim for the account, and

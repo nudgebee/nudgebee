@@ -141,3 +141,50 @@ func TestRunMissedOneDoesNotStampFailureWhenClaimFails(t *testing.T) {
 		t.Fatalf("stamped FAILED for %v though the scan never started", *stamped)
 	}
 }
+
+// A second evaluation for the same account must skip without running a scanner.
+func TestRunMissedEvaluationSkipsWhenAnotherIsRunning(t *testing.T) {
+	var mu sync.Mutex
+	claimed := []string{}
+	stubClaims(t, func(scanner string) (heldClaim, error) {
+		mu.Lock()
+		claimed = append(claimed, scanner)
+		mu.Unlock()
+		return nil, nil
+	})
+	runMissedEvaluation(persistTestCtx(), claimTestAccount, []string{"popeye_scan", "unused_pv"}, persistTestCtx().GetLogger())
+	if len(claimed) != 1 || claimed[0] != heartbeatEvaluationClaim {
+		t.Fatalf("claimed %v, want only the evaluation claim", claimed)
+	}
+}
+
+// With the evaluation claim held, each scanner still takes its own claim.
+func TestRunMissedEvaluationClaimsEachScanner(t *testing.T) {
+	var mu sync.Mutex
+	claimed := []string{}
+	eval := &fakeClaim{attempts: 1, held: true}
+	stubClaims(t, func(scanner string) (heldClaim, error) {
+		mu.Lock()
+		claimed = append(claimed, scanner)
+		mu.Unlock()
+		if scanner == heartbeatEvaluationClaim {
+			return eval, nil
+		}
+		return nil, nil // held elsewhere, so nothing reaches the relay
+	})
+	runMissedEvaluation(persistTestCtx(), claimTestAccount, []string{"popeye_scan", "unused_pv"}, persistTestCtx().GetLogger())
+	sort.Strings(claimed)
+	want := []string{heartbeatEvaluationClaim, "popeye_scan", "unused_pv"}
+	sort.Strings(want)
+	if len(claimed) != len(want) {
+		t.Fatalf("claimed %v, want %v", claimed, want)
+	}
+	for i := range want {
+		if claimed[i] != want[i] {
+			t.Fatalf("claimed %v, want %v", claimed, want)
+		}
+	}
+	if eval.released != 1 {
+		t.Fatalf("evaluation claim released %d times, want 1", eval.released)
+	}
+}

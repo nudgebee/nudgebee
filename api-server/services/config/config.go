@@ -511,6 +511,13 @@ type appConfig struct {
 	FeatureAgentConnectQueueEnabled bool `mapstructure:"feature_agent_connect_queue_enabled"`
 	RabbitMqAgentConnectConcurrency int  `mapstructure:"rabbit_mq_agent_connect_concurrency"`
 
+	// Scanner heartbeat queue: the missed scans an agent heartbeat finds. Queued
+	// so they run on the worker deployment instead of in a goroutine on whichever
+	// API pod took the heartbeat. Turn the feature off to fall back to that
+	// in-process path without a release.
+	FeatureScannerHeartbeatQueueEnabled bool `mapstructure:"feature_scanner_heartbeat_queue_enabled"`
+	RabbitMqScannerHeartbeatConcurrency int  `mapstructure:"rabbit_mq_scanner_heartbeat_concurrency"`
+
 	// LLM investigation-completed callback consumer. llm-server publishes a
 	// completion envelope here when an event investigation reaches a terminal
 	// state; this consumer runs the downstream event processors that were
@@ -817,6 +824,12 @@ func init() {
 	// last one's scans wait behind everyone else's OpenCost sync.
 	viper.SetDefault("feature_agent_connect_queue_enabled", true)
 	viper.SetDefault("rabbit_mq_agent_connect_concurrency", 5)
+
+	// Scanner heartbeat queue configuration. One message can run for up to 30
+	// minutes, so concurrency stays above 1: a fleet of clusters that missed a
+	// cron tick together must not wait behind one another's scans.
+	viper.SetDefault("feature_scanner_heartbeat_queue_enabled", true)
+	viper.SetDefault("rabbit_mq_scanner_heartbeat_concurrency", 5)
 
 	// LLM investigation-completed callback consumer. Exchange + routing key
 	// MUST match llm-server's publisher defaults; queue MUST differ from

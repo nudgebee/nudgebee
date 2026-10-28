@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
+	"nudgebee/services/config"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 
@@ -23,23 +25,33 @@ type HeartbeatResult struct {
 	Reason    string   `json:"reason,omitempty"`
 }
 
-// heartbeatEvaluationInFlight tracks per-account heartbeats whose missed-scan
-// evaluation is currently running, so back-to-back heartbeats don't double-
-// fire the same scanners. Mirrors the inFlightUpdates pattern in
-// services/account/agent_service.go.
-var heartbeatEvaluationInFlight sync.Map // key: accountID, value: struct{}
-
-// heartbeatEvaluationTimeout caps the detached background context so a hung
-// scanner can't lock the account out of future heartbeat evaluations
-// indefinitely. Sized for the worst case: 7 scanners, MaxConcurrentScans=4
-// workers, OverallTimeout=15min per scanner = ceil(7/4) * 15min = 30min.
+// heartbeatEvaluationTimeout caps one evaluation's run, on the worker or in the
+// API-pod fallback, so a hung scanner can't hold a consumer slot or a goroutine
+// indefinitely. Sized for the worst case: 8 scanners, MaxConcurrentScans=4
+// workers, OverallTimeout=15min per scanner = ceil(8/4) * 15min = 30min.
 const heartbeatEvaluationTimeout = 30 * time.Minute
+
+// heartbeatEvaluationClaim is the scan_claims key one account's evaluation runs
+// under, beside its per-scanner claims. Those are taken one by one as
+// runMissedScanners' workers reach each scanner, so without it a heartbeat a
+// minute into a run would queue the scanners not reached yet, and one account
+// could hold several consumer slots and run more than MaxConcurrentScans scans.
+// It is not a scanner, so a give-up's FAILED stamp on it records nothing.
+const heartbeatEvaluationClaim = "heartbeat_evaluation"
+
+// Indirection seams so EvaluateHeartbeat is unit-testable without a broker.
+var (
+	runningScannersFn    = runningScanners
+	publishHeartbeatFn   = publishHeartbeat
+	runMissedInProcessFn = runMissedInProcess
+)
 
 // EvaluateHeartbeat is invoked by the Python telemetry handler after the agent
 // connection_status has been updated. It inspects schedule_jobs on the
 // just-updated connection_status to determine which scanners are "missed" —
 // either never-run for this account, or whose last_exec_time_sec is older
-// than one cron interval. Each missed scanner is queued for an async run.
+// than one cron interval. The missed scanners are queued for the worker
+// deployment (see heartbeat_queue.go), which re-derives the list itself.
 //
 // Returns immediately after queuing — the caller (telemetry POST) is treated
 // as a notification, not a blocking RPC. Errors during the async runs land in
@@ -80,17 +92,61 @@ func EvaluateHeartbeat(ctx *security.RequestContext, accountID, tenantID string)
 		return HeartbeatResult{Evaluated: true}
 	}
 
-	if _, loaded := heartbeatEvaluationInFlight.LoadOrStore(accountID, struct{}{}); loaded {
-		logger.Info("scan_orchestrator: heartbeat evaluation skipped, prior evaluation in-flight",
-			"missed", missed)
+	// Leave out scanners another run is already on, so a scan in progress isn't
+	// re-queued on every heartbeat until it finishes. The claim each run takes is
+	// what actually prevents a duplicate; this only saves the round trip, so a
+	// failed read queues the full list.
+	account := ScanAccount{AccountID: accountID, TenantID: tenantID}
+	running, err := runningScannersFn(accountID)
+	if err != nil {
+		logger.Warn("scan_orchestrator: heartbeat evaluation: read running scanners", "error", err)
+	}
+	missed = withoutScanners(missed, running)
+	if len(missed) == 0 || slices.Contains(running, heartbeatEvaluationClaim) {
 		return HeartbeatResult{Evaluated: true, Reason: "in-flight"}
 	}
 
-	// The HTTP request that triggered this evaluation returns immediately
-	// (HTTP 202) while the goroutine keeps running for minutes — detach the
-	// request-scoped context so downstream DB / relay calls aren't cut off
-	// when the response is sent. WithTimeout caps the detached context so a
-	// hung scanner can't keep the in-flight guard set forever.
+	dispatchMissedScanners(ctx, account, missed, logger)
+	logger.Info("scan_orchestrator: heartbeat evaluation queued", "missed", missed)
+	return HeartbeatResult{Evaluated: true, Queued: missed}
+}
+
+// dispatchMissedScanners hands the account's missed scans to the worker
+// deployment through the scanner_heartbeat queue. If the publish fails, or the
+// queue is switched off, they run on this pod as they did before the queue
+// existed, rather than waiting for the next heartbeat.
+//
+// The publish runs off the request path, so a slow or unreachable broker never
+// holds up the 202, and on a context detached from the request, so the caller
+// hanging up can't fail a publish the broker has already taken.
+func dispatchMissedScanners(ctx *security.RequestContext, account ScanAccount, missed []string, logger *slog.Logger) {
+	if !config.Config.FeatureScannerHeartbeatQueueEnabled {
+		runMissedInProcessFn(ctx, account, missed, logger)
+		return
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("scan_orchestrator: panic queueing heartbeat evaluation", "panic", r)
+			}
+		}()
+		publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.GetContext()), heartbeatPublishTimeout)
+		err := publishHeartbeatFn(publishCtx, account)
+		cancel()
+		if err == nil {
+			return
+		}
+		logger.Warn("scan_orchestrator: could not queue heartbeat evaluation, running it on this pod", "error", err)
+		runMissedInProcessFn(ctx, account, missed, logger)
+	}()
+}
+
+// runMissedInProcess runs the missed scanners in a goroutine on this pod.
+//
+// The HTTP request that triggered the evaluation has already been answered, so
+// the request-scoped context is detached to keep DB and relay calls from being
+// cut off, and bounded by heartbeatEvaluationTimeout.
+func runMissedInProcess(ctx *security.RequestContext, account ScanAccount, missed []string, logger *slog.Logger) {
 	detached, cancel := context.WithTimeout(
 		context.WithoutCancel(ctx.GetContext()),
 		heartbeatEvaluationTimeout,
@@ -102,20 +158,48 @@ func EvaluateHeartbeat(ctx *security.RequestContext, accountID, tenantID string)
 		ctx.GetTracer(),
 		ctx.GetMeter(),
 	)
-
 	go func() {
 		defer cancel()
-		defer heartbeatEvaluationInFlight.Delete(accountID)
 		defer func() {
 			if r := recover(); r != nil {
 				logger.Error("scan_orchestrator: heartbeat evaluation worker panicked", "panic", r)
 			}
 		}()
-		runMissedScanners(bgCtx, ScanAccount{AccountID: accountID, TenantID: tenantID}, missed, logger)
+		runMissedEvaluation(bgCtx, account, missed, logger)
 	}()
+}
 
-	logger.Info("scan_orchestrator: heartbeat evaluation queued", "missed", missed)
-	return HeartbeatResult{Evaluated: true, Queued: missed}
+// runMissedEvaluation runs the account's missed scanners under the account's
+// evaluation claim, so only one evaluation per account runs at a time across
+// pods. A second one — a later heartbeat's message, or the fallback after a
+// publish whose confirm timed out — skips at once. Each scanner still takes its
+// own claim inside runMissedScanners.
+func runMissedEvaluation(ctx *security.RequestContext, account ScanAccount, missed []string, logger *slog.Logger) {
+	err := withScanClaim(ctx, account, heartbeatEvaluationClaim, func(heldClaim) error {
+		runMissedScanners(ctx, account, missed, logger)
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrScanInProgress) {
+		logger.Error("scan_orchestrator: heartbeat evaluation not run", "error", err)
+	}
+}
+
+// withoutScanners returns scanners minus those in drop, keeping order.
+func withoutScanners(scanners, drop []string) []string {
+	if len(drop) == 0 {
+		return scanners
+	}
+	skip := make(map[string]struct{}, len(drop))
+	for _, d := range drop {
+		skip[d] = struct{}{}
+	}
+	out := make([]string, 0, len(scanners))
+	for _, s := range scanners {
+		if _, ok := skip[s]; !ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // accountIsActive reports whether the tenant's cloud account has status

@@ -104,6 +104,26 @@ func TestScanClaims_DB(t *testing.T) {
 		next.release()
 	})
 
+	t.Run("running scanners lists live claims only", func(t *testing.T) {
+		live, err := claimScanWith(db, account, "certificate_scanner")
+		require.NoError(t, err)
+		require.NotNil(t, live)
+		stale, err := claimScanWith(db, account, "unused_pv")
+		require.NoError(t, err)
+		require.NotNil(t, stale)
+		expire("unused_pv")
+
+		running, err := runningScannersWith(db, account.AccountID)
+		require.NoError(t, err)
+		require.Equal(t, []string{"certificate_scanner"}, running, "an expired or finished claim was reported as running")
+
+		live.release()
+		stale.release()
+		running, err = runningScannersWith(db, account.AccountID)
+		require.NoError(t, err)
+		require.Empty(t, running)
+	})
+
 	t.Run("the fence extends the lease of the run about to write", func(t *testing.T) {
 		c, err := claimScanWith(db, account, "helm_chart_upgrade")
 		require.NoError(t, err)
