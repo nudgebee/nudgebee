@@ -167,7 +167,7 @@ constraints = [
     { name = "types-beautifulsoup4", specifier = "==4.12.0.20250516" },
     { name = "types-botocore", specifier = "==1.0.2" },
     { name = "types-html5lib", specifier = "==1.1.11.20260518" },
-    { name = "types-psutil", specifier = "==7.2.2.20260130" },
+    { name = "types-psutil", specifier = "==7.2.2.20260906" },
     { name = "types-requests", specifier = "==2.33.0.20260712" },
     { name = "types-webencodings", specifier = "==0.5.0.20260408" },
     { name = "typing-extensions", specifier = "==4.16.0" },
@@ -2486,7 +2486,7 @@ requires-dist = [
     { name = "types-beautifulsoup4", specifier = "==4.12.0.20250516" },
     { name = "types-botocore", specifier = "==1.0.2" },
     { name = "types-html5lib", specifier = "==1.1.11.20260518" },
-    { name = "types-psutil", specifier = "==7.2.2.20260130" },
+    { name = "types-psutil", specifier = "==7.2.2.20260906" },
     { name = "types-requests", specifier = "==2.33.0.20260712" },
     { name = "urllib3", specifier = "==2.8.0" },
     { name = "uvicorn", extras = ["standard"], specifier = "==0.54.0" },
@@ -3099,11 +3099,11 @@ wheels = [
 
 [[package]]
 name = "types-psutil"
-version = "7.2.2.20260130"
+version = "7.2.2.20260906"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/69/14/fc5fb0a6ddfadf68c27e254a02ececd4d5c7fdb0efcb7e7e917a183497fb/types_psutil-7.2.2.20260130.tar.gz", hash = "sha256:15b0ab69c52841cf9ce3c383e8480c620a4d13d6a8e22b16978ebddac5590950", size = 26535, upload-time = "2026-01-30T03:58:14.116Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/97/0a/f48b9b0ab5ba8599fd117309e345152bf82c756c72be2ff0f635780c2792/types_psutil-7.2.2.20260906.tar.gz", hash = "sha256:93abf22cf9a62b915f724e433bde702995ac274865425fd4a76d1d9b5828da1a", size = 27396, upload-time = "2026-09-06T06:35:24.499Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/17/d7/60974b7e31545d3768d1770c5fe6e093182c3bfd819429b33133ba6b3e89/types_psutil-7.2.2.20260130-py3-none-any.whl", hash = "sha256:15523a3caa7b3ff03ac7f9b78a6470a59f88f48df1d74a39e70e06d2a99107da", size = 32876, upload-time = "2026-01-30T03:58:13.172Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/8d/81a86107486e1c23f5ca21bea1e9e5b18a50754242e7a0b82f41f9ae8384/types_psutil-7.2.2.20260906-py3-none-any.whl", hash = "sha256:db00baf7f96c3f63421c4d3d68d373923094a0dfddf13e922c5c5fbc42488159", size = 33383, upload-time = "2026-09-06T06:35:23.575Z" },
 ]
 
 [[package]]
