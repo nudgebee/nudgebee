@@ -98,3 +98,35 @@ func TestBuildAuthoredEvidenceCarriesTheAuthorsHighlight(t *testing.T) {
 	assert.Equal(t, "3 pods never became ready", evidence.Summary)
 	assert.Equal(t, "Critical", evidence.Severity)
 }
+
+// Issue #41851: Validate runs the same evidence checks the run does.
+func TestValidateAddEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+		want   string
+	}{
+		{"table without headers", map[string]any{"type": "table", "rows": `[["a"]]`}, "headers are required for table evidence"},
+		{"table without rows", map[string]any{"type": "table", "headers": []any{"Pod"}}, "rows must be a JSON array of arrays"},
+		{"markdown without content", map[string]any{"type": "markdown"}, "content is required for markdown evidence"},
+		{"invalid json", map[string]any{"type": "json", "json_data": "{not json"}, "json_data is not valid JSON"},
+		{"unknown type", map[string]any{"type": "html"}, "type must be one of"},
+		{"unknown severity", map[string]any{"type": "markdown", "content": "c", "severity": "Low"}, "severity must be one of"},
+		{"valid table", map[string]any{"event_id": "e1", "type": "table", "headers": []any{"Pod"}, "rows": `[["api-7f9"]]`}, ""},
+		{"valid json", map[string]any{"type": "json", "json_data": `{"replicas": 3}`}, ""},
+		{"no type", map[string]any{"event_id": "e1"}, ""},
+		{"legacy evidences", map[string]any{"evidences": []any{map[string]any{"type": "markdown", "data": "x"}}}, ""},
+		{"templated json", map[string]any{"type": "json", "json_data": "{{ Tasks.s.output }}"}, ""},
+		{"templated event id is not a card field", map[string]any{"event_id": "{{ Inputs.event.id }}", "type": "markdown"}, "content is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateAddEvidence(tc.params)
+			if tc.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}

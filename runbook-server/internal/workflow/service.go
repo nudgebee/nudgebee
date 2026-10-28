@@ -17,6 +17,7 @@ import (
 	"nudgebee/runbook/internal/storage"
 	"nudgebee/runbook/internal/tasks"
 	aiTasks "nudgebee/runbook/internal/tasks/ai"
+	eventTasks "nudgebee/runbook/internal/tasks/events"
 	"nudgebee/runbook/internal/tasks/types"
 	"nudgebee/runbook/services/audit"
 	"nudgebee/runbook/services/cloud"
@@ -276,6 +277,14 @@ func (s *Service) validateTaskTypes(ctx *security.RequestContext, accountID stri
 				case "scripting.run_script":
 					if err := validateScriptAccount(ctx, accountID, task); err != nil {
 						return err
+					}
+				case "events.store":
+					if err := eventTasks.ValidateStoreEvidences(task.Params); err != nil {
+						return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameters validation failed: %v", task.ID, err))
+					}
+				case "events.add_evidence":
+					if err := eventTasks.ValidateAddEvidence(task.Params); err != nil {
+						return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameters validation failed: %v", task.ID, err))
 					}
 				case "data.filter":
 					if condition, ok := task.Params["condition"].(string); ok && condition != "" {

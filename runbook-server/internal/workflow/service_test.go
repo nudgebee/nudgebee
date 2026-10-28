@@ -1085,6 +1085,28 @@ func TestValidateTaskTypes(t *testing.T) {
 		err := service.validateTaskTypes(testCtx, "test_account_id", wf)
 		assert.Error(t, err)
 	})
+
+	// Issue #41851: evidence mistakes fail Validate with the run's message.
+	t.Run("events.store evidence is checked", func(t *testing.T) {
+		service := NewService(&MockTemporalClient{}, new(MockWorkflowStore), converter.GetDefaultDataConverter(), tasks.NewInitializedTaskRegistry(), &WorkflowExecutor{}, new(MockConfigService))
+		storeWith := func(evidence map[string]any) model.Workflow {
+			return model.Workflow{Definition: model.WorkflowDefinition{Tasks: []model.Task{{
+				ID:   "store1",
+				Type: "events.store",
+				Params: map[string]any{"event": map[string]any{
+					"title": "t", "description": "d", "aggregation_key": "k", "finding_type": "issue",
+					"subject_name": "s", "priority": "HIGH", "finding_id": "f1", "status": "FIRING",
+					"evidences": []any{evidence},
+				}},
+			}}}}
+		}
+
+		err := service.validateTaskTypes(testCtx, "test_account_id", storeWith(map[string]any{"type": "table", "headers": []any{}, "rows": ""}))
+		assert.ErrorContains(t, err, "headers are required for table evidence")
+
+		err = service.validateTaskTypes(testCtx, "test_account_id", storeWith(map[string]any{"type": "table", "headers": []any{"Pod"}, "rows": `[["api-7f9"]]`}))
+		assert.NoError(t, err)
+	})
 }
 
 func TestWebhookTriggers(t *testing.T) {

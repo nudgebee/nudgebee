@@ -106,6 +106,50 @@ func TestSplitEventEvidencesNamesTheBadCard(t *testing.T) {
 	}
 }
 
+// Issue #41851: Validate runs the same evidence checks the run does.
+func TestValidateStoreEvidences(t *testing.T) {
+	validMarkdown := map[string]any{"type": "markdown", "content": "pods not ready"}
+	for _, tc := range []struct {
+		name string
+		item any
+		want string
+	}{
+		{"table without headers", map[string]any{"type": "table", "headers": []any{}, "rows": `[["a"]]`}, "headers are required for table evidence"},
+		{"table without rows", map[string]any{"type": "table", "headers": []any{"Pod"}, "rows": ""}, "rows must be a JSON array of arrays"},
+		{"table with empty rows", map[string]any{"type": "table", "headers": []any{"Pod"}, "rows": "[]"}, "rows must not be empty"},
+		{"markdown without content", map[string]any{"type": "markdown", "title": "t", "content": ""}, "content is required for markdown evidence"},
+		{"invalid json", map[string]any{"type": "json", "json_data": "{not json"}, "json_data is not valid JSON"},
+		{"unknown type", map[string]any{"type": "html", "content": "<b>x</b>"}, "type must be one of"},
+		{"unknown severity", map[string]any{"type": "markdown", "content": "c", "severity": "Low"}, "severity must be one of"},
+		{"valid markdown", map[string]any{"type": "markdown", "content": "c", "severity": "High"}, ""},
+		{"valid json", map[string]any{"type": "json", "json_data": `{"replicas": 3}`}, ""},
+		{"valid table", map[string]any{"type": "table", "headers": []any{"Pod"}, "rows": `[["api-7f9"]]`}, ""},
+		{"legacy item", map[string]any{"type": "markdown", "data": "body", "filename": "x.md"}, ""},
+		{"templated content", map[string]any{"type": "markdown", "content": "{{ Tasks.s.output.summary }}"}, ""},
+		{"templated rows", map[string]any{"type": "table", "headers": []any{"Pod"}, "rows": "{{ Tasks.s.output.rows }}"}, ""},
+		{"templated headers", map[string]any{"type": "table", "headers": []any{"{{ Inputs.col }}"}, "rows": `[["a"]]`}, ""},
+		{"templated type", map[string]any{"type": "{{ Inputs.kind }}", "content": "c"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := map[string]any{"event": map[string]any{"title": "t", "evidences": []any{validMarkdown, tc.item}}}
+			err := ValidateStoreEvidences(params)
+			if tc.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "evidence 2")
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+
+	t.Run("no evidences or a templated list", func(t *testing.T) {
+		assert.NoError(t, ValidateStoreEvidences(map[string]any{}))
+		assert.NoError(t, ValidateStoreEvidences(map[string]any{"event": "{{ Inputs.event }}"}))
+		assert.NoError(t, ValidateStoreEvidences(map[string]any{"event": map[string]any{"evidences": "{{ Tasks.s.output }}"}}))
+	})
+}
+
 func TestEvidenceTaskIDIsDistinctPerCard(t *testing.T) {
 	assert.Equal(t, "store_1#evidence-1", evidenceTaskID("store_1", 0))
 	assert.NotEqual(t, evidenceTaskID("store_1", 0), evidenceTaskID("store_1", 1))
