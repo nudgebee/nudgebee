@@ -127,6 +127,18 @@ func TestSpendForecast(t *testing.T) {
 		assert.Nil(t, totals[0].ProjectedVsLastMonthPct)
 	})
 
+	t.Run("an account with no billing this month is left out of the projection's comparison", func(t *testing.T) {
+		totals := spendForecastTotals([]map[string]any{
+			{"currency_type": "USD", "data_through": "2026-10-25", "lm_full_spend": 1000.0, "projected_month_end": 1100.0},
+			{"currency_type": "USD", "data_through": nil, "lm_full_spend": 500.0, "projected_month_end": nil},
+		})
+		require.Len(t, totals, 1)
+		assert.Equal(t, 1500.0, totals[0].LmFullSpend, "last month still counts every account")
+		assert.Equal(t, 1100.0, totals[0].ProjectedMonthEnd)
+		require.NotNil(t, totals[0].ProjectedVsLastMonthPct)
+		assert.Equal(t, 10.0, *totals[0].ProjectedVsLastMonthPct, "1,100 against the same account's 1,000, not against 1,500")
+	})
+
 	t.Run("all_accounts sends no account filter, so the engine limits rows to what the user can read", func(t *testing.T) {
 		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"}, `[
 			{"account_id":"acc-1","currency_type":"USD","mtd_spend":100},

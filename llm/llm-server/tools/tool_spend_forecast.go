@@ -278,9 +278,11 @@ func spendForecastRow(row map[string]any, accountName string, byService bool) ma
 
 // spendForecastTotals sums the account rows per billing currency, in the order
 // each currency first appears. Percentages are taken from the sums, never
-// averaged across rows.
+// averaged across rows, and the projection is compared with last month for
+// only the accounts that have one.
 func spendForecastTotals(rows []map[string]any) []spendForecastTotal {
 	byCurrency := map[string]*spendForecastTotal{}
+	lastMonthProjected := map[string]float64{}
 	order := []string{}
 	for _, row := range rows {
 		currency, _ := row["currency_type"].(string)
@@ -294,7 +296,10 @@ func spendForecastTotals(rows []map[string]any) []spendForecastTotal {
 		t.MtdSpend += spendForecastFloat(row, "mtd_spend")
 		t.LmSamePeriodSpend += spendForecastFloat(row, "lm_same_period_spend")
 		t.LmFullSpend += spendForecastFloat(row, "lm_full_spend")
-		t.ProjectedMonthEnd += spendForecastFloat(row, "projected_month_end")
+		if projected, ok := row["projected_month_end"].(float64); ok {
+			t.ProjectedMonthEnd += projected
+			lastMonthProjected[currency] += spendForecastFloat(row, "lm_full_spend")
+		}
 		if d, _ := row["data_through"].(string); d != "" {
 			if t.DataThroughEarliest == "" || d < t.DataThroughEarliest {
 				t.DataThroughEarliest = d
@@ -311,8 +316,8 @@ func spendForecastTotals(rows []map[string]any) []spendForecastTotal {
 			pct := math.Round((t.MtdSpend-t.LmSamePeriodSpend)/math.Abs(t.LmSamePeriodSpend)*10000) / 100
 			t.ChangeVsSamePeriodPct = &pct
 		}
-		if t.LmFullSpend != 0 {
-			pct := math.Round((t.ProjectedMonthEnd-t.LmFullSpend)/math.Abs(t.LmFullSpend)*1000) / 10
+		if base := lastMonthProjected[currency]; base != 0 {
+			pct := math.Round((t.ProjectedMonthEnd-base)/math.Abs(base)*1000) / 10
 			t.ProjectedVsLastMonthPct = &pct
 		}
 		t.MtdSpend = math.Round(t.MtdSpend*100) / 100
