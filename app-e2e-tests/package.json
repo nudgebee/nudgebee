@@ -47,7 +47,7 @@
   "dependencies": {
     "@axe-core/playwright": "^4.14.0",
     "axios": "^1.20.0",
-    "googleapis": "^182.0.0",
+    "googleapis": "^188.0.0",
     "node-fetch": "^3.3.2"
   }
 }
