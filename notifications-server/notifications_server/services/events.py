@@ -1464,7 +1464,7 @@ class Events:
         if is_conversation_in_progress_error(error_response):
             return get_llm_busy_message(other_asker_name)
         if status == 429 or is_budget_exceeded_error(error_response):
-            return get_budget_exceeded_message()
+            return get_budget_exceeded_message(error_response)
         return get_llm_offline_message()
 
     @staticmethod

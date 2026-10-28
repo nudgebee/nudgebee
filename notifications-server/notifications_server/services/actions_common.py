@@ -1243,7 +1243,7 @@ def analysis_refusal(error) -> Optional[str]:
         return None
     status = error.response.status_code
     if status == 429:
-        return get_budget_exceeded_message()
+        return get_budget_exceeded_message(Events._safe_error_response(error))
     if status == 503:
         return f"{settings.urls.assistant_name} is analyzing a lot of alerts right now. Try again in a few minutes."
     if status == 404:

@@ -7,6 +7,7 @@ a system interface.
 """
 
 import random
+import re
 from typing import List, Optional
 
 from notifications_server.configs import settings
@@ -406,12 +407,28 @@ def is_budget_exceeded_error(error_response: Optional[dict]) -> bool:
     return "budget" in error_msg and "exceeded" in error_msg
 
 
-def get_budget_exceeded_message() -> str:
+def _budget_rejection_reason(error_response: Optional[dict]) -> str:
+    """The limit llm-server named in a budget rejection, without its "budget:" tag
+    ("daily investigation count limit exceeded for this account"), or "" when the
+    body does not name one."""
+    errors = error_response.get("errors") if isinstance(error_response, dict) else None
+    first = errors[0] if isinstance(errors, list) and errors else None
+    message = first.get("message") if isinstance(first, dict) else None
+    if not isinstance(message, str) or "budget" not in message.lower():
+        return ""
+    return re.sub(r"^budget:\s*", "", message.strip(), flags=re.IGNORECASE).strip().rstrip(".")
+
+
+def get_budget_exceeded_message(error_response: Optional[dict] = None) -> str:
     """
     User-facing message for a budget-limit-exceeded (HTTP 429) error.
 
-    Kept in sync with the web app's Nubi snackbar copy (``mapUpstreamError`` in
-    ``app/src/lib/errorMessages.ts``) so the same branded text appears whether
-    the user is chatting with Nubi in the web app or in Slack/Teams/Google Chat.
+    Names the limit llm-server reported, the way the web app does
+    (``budgetRejectionMessage`` in ``app/src/lib/errorMessages.ts``), so the same
+    text appears in the web app and in Slack/Teams/Google Chat.
     """
-    return f"Monthly Budget Limit exceeded for this account. Contact {settings.urls.branding_name} Support team."
+    support = f"Contact {settings.urls.branding_name} Support team."
+    reason = _budget_rejection_reason(error_response)
+    if not reason:
+        return f"Monthly Budget Limit exceeded for this account. {support}"
+    return f"{reason[0].upper()}{reason[1:]}. {support}"
