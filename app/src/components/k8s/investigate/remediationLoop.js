@@ -221,6 +221,102 @@ export const optionDescription = (action) => {
   return description && optionTitle(action) !== description ? description : '';
 };
 
+// ── Steps in order (after) ──
+// An option's `after` names the option (by its action) that must be applied first; options without one are
+// alternatives (llm-server RemediationAction.After). Options linked this way form a chain of steps.
+
+// prevStepOf is, per option (from 0), the index of the option it comes after, or -1. An after naming an id two
+// options share names neither.
+const prevStepOf = (options) => {
+  const ids = options.map((a) => trimmed(a?.action));
+  return options.map((a, i) => {
+    const after = trimmed(a?.after);
+    const j = after ? ids.indexOf(after) : -1;
+    return j === i || ids.lastIndexOf(after) !== j ? -1 : j;
+  });
+};
+
+// planSteps is, per option (from 0), its place in a chain of two or more steps: {step, of, prev} (prev is the option
+// number it comes after, 0 for the first step), or null for an option on its own. A loop of afters is no chain, nor
+// is a tree (two options after the same one are alternatives sharing a prerequisite, not steps in one order).
+export function planSteps(options) {
+  const prev = prevStepOf(options);
+  const place = options.map((_, i) => {
+    const seen = new Set([i]);
+    let depth = 0;
+    let at = i;
+    while (prev[at] >= 0) {
+      at = prev[at];
+      if (seen.has(at)) return null;
+      seen.add(at);
+      depth += 1;
+    }
+    return { root: at, depth };
+  });
+  const length = {};
+  const members = {};
+  place.forEach((p) => {
+    if (!p) return;
+    length[p.root] = Math.max(length[p.root] || 0, p.depth + 1);
+    members[p.root] = (members[p.root] || 0) + 1;
+  });
+  // One step per depth, else it branches somewhere.
+  const chain = (p) => p && members[p.root] > 1 && members[p.root] === length[p.root];
+  return place.map((p, i) => (chain(p) ? { step: p.depth + 1, of: length[p.root], prev: p.depth ? prev[i] + 1 : 0, chain: p.root + 1 } : null));
+}
+
+// nextStepOf is the option (from 1) that comes right after option n in its chain, or 0.
+export function nextStepOf(options, n) {
+  return planSteps(options).findIndex((s) => s && s.prev === n) + 1;
+}
+
+// stepLabel is "Step k of N" for an option (from 1) in a chain, else ''.
+export function stepLabel(options, n) {
+  const s = n >= 1 ? planSteps(options)[n - 1] : null;
+  return s ? `Step ${s.step} of ${s.of}` : '';
+}
+
+// nextStepOffer is the step (from 1) offered once option n's attempt ended in phase `phaseKey` (runPhase), or 0: the
+// step right after it, once the follow-up settled and did not find the alert fixed. After a mitigation it is offered
+// whatever the follow-up found: buying time leaves the cause in place.
+const SETTLED_PHASES = ['fixed', 'cleared_before_change', 'not_fixed', 'unclear', 'checked', 'needs_human'];
+export function nextStepOffer(options, n, phaseKey) {
+  const next = n >= 1 ? nextStepOf(options, n) : 0;
+  if (!next || !SETTLED_PHASES.includes(phaseKey)) return 0;
+  const mitigation = trimmed(options[n - 1]?.kind).toLowerCase() === 'mitigation';
+  return mitigation || !['fixed', 'cleared_before_change'].includes(phaseKey) ? next : 0;
+}
+
+// stepNote is what the plan says beside option n (from 1) once option `chosen` is under way: 'next' (the step
+// offered next), 'tried' (run in an earlier attempt), 'not run' (an earlier step of the chosen one's chain that never
+// ran), 'after step k' (a later step), or 'not chosen' (an alternative).
+export function stepNote({ options, n, chosen, next = 0, tried = [] }) {
+  if (n === next) return 'next';
+  if (tried.includes(n)) return 'tried';
+  const steps = planSteps(options);
+  const s = steps[n - 1];
+  const c = steps[chosen - 1];
+  if (!s || !c || s.chain !== c.chain) return 'not chosen';
+  return s.step < c.step ? 'not run' : `after step ${s.step - 1}`;
+}
+
+// triedOptions is every plan option (from 1) a recorded run carried out on the shown plan.
+export const triedOptions = (res, rows) => [
+  ...new Set(
+    attemptRuns(rows)
+      .filter((r) => readData(r).slot !== 'rollback')
+      .map((r) => runOption(res, r))
+      .filter(Boolean)
+  ),
+];
+
+// pickableStep: an option a person can start with — one on its own, a chain's first step, or a step whose previous
+// step only buys time (a fix need not wait for a silence).
+export function pickableStep(options, n) {
+  const s = planSteps(options)[n - 1];
+  return !s || !s.prev || trimmed(options[s.prev - 1]?.kind).toLowerCase() === 'mitigation';
+}
+
 // ── Changes no command applies (required_change) ──
 // A fix whose change is made in code, a deployment source, infrastructure, a dependency or a process carries
 // required_change {where, target, change, repo?, reason?} and no command. A code change with a repository can be
@@ -411,14 +507,20 @@ const runCommand = (row) => {
 // runOptionTitle is the plan option a run carried out, in words, or '' when the run names none on this plan. A step
 // decided on the tab ("I ran it", Mark fixed) names its step ("1:apply" is option 2) rather than an option.
 export function runOptionTitle(res, row) {
+  const option = runOption(res, row);
+  return option ? optionTitle(planOptions(res)[option - 1]) : '';
+}
+
+// runOption is the plan option (from 1) a run carried out, or 0.
+export function runOption(res, row) {
   const data = readData(row);
   const options = planOptions(res);
   // Only an apply step names its option: a rollback ("0:rollback") is told as "Rollback", not as the fix it undoes.
   const step = /^(\d+):apply$/.exec(trimmed(data.step));
   const option = Number(data.option) || (step ? Number(step[1]) + 1 : NaN);
-  if (!Number.isInteger(option) || option < 1 || option > options.length) return '';
-  if (trimmed(data.plan_version) && trimmed(res?.plan_version) && data.plan_version !== res.plan_version) return '';
-  return optionTitle(options[option - 1]);
+  if (!Number.isInteger(option) || option < 1 || option > options.length) return 0;
+  if (trimmed(data.plan_version) && trimmed(res?.plan_version) && data.plan_version !== res.plan_version) return 0;
+  return option;
 }
 
 // summaryStatusLine is the "Status" line of a follow-up's markdown summary, as plain text on one line ('' when the
@@ -560,8 +662,10 @@ export function attemptsOf(res, rows, assistant = 'The assistant') {
     const phase = runPhase(r);
     const command = runCommand(r);
     const prUrl = r.type === 'PullRequest' && /^https?:\/\//.test(trimmed(r.type_reference_id)) ? trimmed(r.type_reference_id) : '';
+    // A step of a chain says which: "Step 1 of 6 · Disable …".
+    const step = stepLabel(planOptions(res), runOption(res, r));
     const title =
-      runOptionTitle(res, r) ||
+      (runOptionTitle(res, r) && [step, runOptionTitle(res, r)].filter(Boolean).join(' · ')) ||
       (r.type === 'PullRequest'
         ? 'PR raised'
         : r.type === 'WorkflowExecution' || data.tool === 'automation' || data.kind === 'automation'

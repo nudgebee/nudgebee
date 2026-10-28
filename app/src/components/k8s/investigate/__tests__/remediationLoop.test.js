@@ -27,6 +27,12 @@ import {
   automationOf,
   automationHref,
   optionOfCommand,
+  planSteps,
+  nextStepOf,
+  nextStepOffer,
+  stepNote,
+  pickableStep,
+  triedOptions,
 } from '../remediationLoop';
 import { decisionsByStep } from '../resolutionStatus';
 
@@ -461,5 +467,99 @@ describe("an option that runs the account's own automation (#42459)", () => {
     expect(ran('InProgress')).toMatchObject({ text: 'Running: automation Restart VM service', href: 'https://example.com/run', live: true });
     expect(ran('Success')).toMatchObject({ text: 'Completed: automation Restart VM service', detail: '' });
     expect(ran('Failed')).toMatchObject({ tone: 'critical', detail: 'Automation "Restart VM service" ended failed, stopped at step 2 of 3.' });
+  });
+});
+
+describe('steps in order (after)', () => {
+  // Shaped like the dev plans: six rule changes each after the one before; a silence then the fix; two alternatives.
+  const aws = ['instance-state', 'asg-term', 'rebalance', 'scheduled', 'spot-term', 'decommission'].map((id, i, all) => ({
+    action: id,
+    kind: 'fix',
+    title: `Step ${id}`,
+    ...(i ? { after: all[i - 1] } : {}),
+  }));
+  const churn = [
+    { action: 'silence_alert', kind: 'mitigation', title: 'Silence the alert' },
+    { action: 'fix_cache_key', kind: 'fix', title: 'Fix the cache key', after: 'silence_alert' },
+  ];
+  const alternatives = [
+    { action: 'raise-memory', kind: 'fix' },
+    { action: 'patch-live', kind: 'mitigation' },
+  ];
+
+  it('a chain is numbered in order; each step names the one before it', () => {
+    expect(planSteps(aws).map((s) => `${s.step}/${s.of} after ${s.prev}`)).toEqual([
+      '1/6 after 0',
+      '2/6 after 1',
+      '3/6 after 2',
+      '4/6 after 3',
+      '5/6 after 4',
+      '6/6 after 5',
+    ]);
+    expect(nextStepOf(aws, 1)).toBe(2);
+    expect(nextStepOf(aws, 6)).toBe(0);
+  });
+
+  it('alternatives are no steps; an after naming no option, itself, or a loop is none either', () => {
+    expect(planSteps(alternatives)).toEqual([null, null]);
+    expect(
+      planSteps([
+        { action: 'a', after: 'missing' },
+        { action: 'b', after: 'b' },
+      ])
+    ).toEqual([null, null]);
+    expect(
+      planSteps([
+        { action: 'a', after: 'b' },
+        { action: 'b', after: 'a' },
+      ])
+    ).toEqual([null, null]);
+  });
+
+  it('two options after the same one are alternatives sharing a prerequisite, and an after naming a shared id links nothing', () => {
+    const tree = [{ action: 'a' }, { action: 'b', after: 'a' }, { action: 'c', after: 'a' }];
+    expect(planSteps(tree)).toEqual([null, null, null]);
+    expect(nextStepOf(tree, 1)).toBe(0);
+    expect(pickableStep(tree, 3)).toBe(true);
+    expect(planSteps([{ action: 'a' }, { action: 'a' }, { action: 'b', after: 'a' }])).toEqual([null, null, null]);
+  });
+
+  it('a mix: a chain beside an alternative, listed out of order', () => {
+    const mix = [{ action: 'restart', after: 'config' }, { action: 'scale' }, { action: 'config' }];
+    expect(planSteps(mix)).toEqual([{ step: 2, of: 2, prev: 3, chain: 3 }, null, { step: 1, of: 2, prev: 0, chain: 3 }]);
+    expect(pickableStep(mix, 1)).toBe(false);
+    expect(pickableStep(mix, 2)).toBe(true);
+    expect(pickableStep(mix, 3)).toBe(true);
+  });
+
+  it('the next step is offered once the attempt settled unfixed; a fixed one ends the chain; a mitigation never does', () => {
+    expect(nextStepOffer(aws, 1, 'not_fixed')).toBe(2);
+    expect(nextStepOffer(aws, 1, 'unclear')).toBe(2);
+    expect(nextStepOffer(aws, 1, 'verifying')).toBe(0);
+    expect(nextStepOffer(aws, 1, 'fixed')).toBe(0);
+    expect(nextStepOffer(aws, 6, 'not_fixed')).toBe(0);
+    expect(nextStepOffer(churn, 1, 'fixed')).toBe(2);
+    expect(nextStepOffer(churn, 1, 'running')).toBe(0);
+    expect(nextStepOffer(alternatives, 1, 'not_fixed')).toBe(0);
+    // A fix after a silence can be picked first.
+    expect(pickableStep(churn, 2)).toBe(true);
+    expect(pickableStep(aws, 2)).toBe(false);
+  });
+
+  it('beside the attempted step: next, tried, not run, after step k; an alternative is not chosen', () => {
+    const tried = triedOptions({ plan_version: 'pv', actions: aws }, [
+      { type: 'CommandExecution', status: 'Failed', created_at: '2026-10-27T23:26:00Z', data: { option: 1, plan_version: 'pv' } },
+      { type: 'CommandExecution', status: 'Success', created_at: '2026-10-27T23:30:00Z', data: { option: 1, plan_version: 'pv', slot: 'rollback' } },
+    ]);
+    expect(tried).toEqual([1]);
+    expect([2, 3].map((n) => stepNote({ options: aws, n, chosen: 1, next: 2, tried }))).toEqual(['next', 'after step 2']);
+    expect(stepNote({ options: churn, n: 1, chosen: 2 })).toBe('not run');
+    expect(stepNote({ options: alternatives, n: 2, chosen: 1 })).toBe('not chosen');
+  });
+
+  it('an attempt on a step says which step it was', () => {
+    const res = { plan_version: 'pv', actions: aws };
+    const row = { id: 'r1', type: 'CommandExecution', status: 'Failed', created_at: '2026-10-27T23:26:00Z', data: { option: 1, plan_version: 'pv' } };
+    expect(attemptsOf(res, [row])[0].title).toBe('Step 1 of 6 · Step instance-state');
   });
 });

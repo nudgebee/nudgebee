@@ -76,6 +76,11 @@ import {
   prOf,
   prRequestText,
   requiredChangeOf,
+  planSteps,
+  nextStepOffer,
+  stepNote,
+  triedOptions,
+  pickableStep,
 } from '../remediationLoop';
 
 // The Remediation tab while the tenant's remediation loop is on (#40734). It only reads: the assistant writes the
@@ -258,6 +263,8 @@ function OptionRow({
   error,
   showAsk = true,
   showConfidence = true,
+  label,
+  note,
 }) {
   const [details, setDetails] = useState(false);
   // A change no command applies: a code fix (raised as a PR from the alert's chat when it names a repository), or a
@@ -328,7 +335,9 @@ function OptionRow({
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)', minWidth: 0 }} data-testid={`remediation-loop-option-${index}`}>
       <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 'var(--ds-space-3)' }}>
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--ds-space-2)', minWidth: 0 }}>
-          <Box component='span' sx={headSx}>{`${index} · ${optionTitle(action)}`}</Box>
+          <Box component='span' sx={headSx}>
+            {label || `${index} · ${optionTitle(action)}`}
+          </Box>
           {kind ? <Label tone={kind.tone} size='sm' text={kind.text} /> : null}
           {/* Only a number the plan carries and that tells the options apart, said for what it is. */}
           {showConfidence && confidence ? (
@@ -337,6 +346,11 @@ function OptionRow({
         </Box>
         {askButton ? <Box sx={{ flexShrink: 0 }}>{askButton}</Box> : null}
       </Box>
+      {note ? (
+        <Box sx={hintSx} data-testid={`remediation-loop-option-note-${index}`}>
+          {note}
+        </Box>
+      ) : null}
       {optionDescription(action) ? <Box sx={hintSx}>{optionDescription(action)}</Box> : null}
       {change ? (
         <Box
@@ -472,6 +486,9 @@ OptionRow.propTypes = {
   showAsk: PropTypes.bool,
   // Confidence is shown only when it tells the options apart.
   showConfidence: PropTypes.bool,
+  // The heading in place of "N · title" ("Step 2 of 6 · title"), and a line under it ("after step 1").
+  label: PropTypes.string,
+  note: PropTypes.string,
 };
 
 // ClampText is a labelled paragraph kept to two lines, with "more" when it is longer.
@@ -1213,6 +1230,9 @@ const RemediationLoopPanel = ({
     }
   };
   const options = planOptions(remediation);
+  // Options linked by `after` are steps of one change, in order; the rest are alternatives.
+  const steps = planSteps(options);
+  const stepTitle = (n) => (steps[n - 1] ? `Step ${steps[n - 1].step} of ${steps[n - 1].of} · ` : '') + optionTitle(options[n - 1]);
   const hardening = Array.isArray(remediation?.optional_hardening) ? remediation.optional_hardening.filter((h) => trimmed(h?.change)) : [];
   const hasPlan = planExists(remediation);
   const preparing = loop.plan_status === 'preparing';
@@ -1265,11 +1285,14 @@ const RemediationLoopPanel = ({
   const busy = Boolean(loop.conversation_busy);
   const [picked, setPicked] = useStoredState(eventId ? `remediation-loop:${eventId}:picked` : '', sentPick);
   const [pickError, setPickError] = useState({ option: 0, message: '', notRun: false });
+  // The run recorded when this tab picked is an earlier step's (the pick is the next step of a chain): the pick is
+  // still under way until another run lands.
+  const recordedForPick = Boolean(recorded) && !(picked?.priorRunId && String(recorded.row?.id) === picked.priorRunId);
   const pickedHere =
-    !recorded && picked && !picked.sending && picked.planVersion === trimmed(remediation?.plan_version)
+    !recordedForPick && picked && !picked.sending && picked.planVersion === trimmed(remediation?.plan_version)
       ? { option: picked.option, preparing: true }
       : null;
-  const chosen = recorded || pickedHere;
+  const chosen = pickedHere || recorded;
   // A run or PR of the not-run pick's option recorded since that pick wins over "didn't run it": the runs list can be
   // read before the row lands. An older run of the same option does not.
   const recordedSincePick =
@@ -1277,7 +1300,7 @@ const RemediationLoopPanel = ({
   // Right after the send the conversation may not read busy yet; a pick that never saw it busy ends after a grace.
   const PICK_GRACE_MS = 60 * 1000;
   useEffect(() => {
-    if (!picked || picked.sending || recorded) return;
+    if (!picked || picked.sending || recordedForPick) return;
     if (busy) {
       if (!picked.sawBusy) setPicked((p) => (p ? { ...p, sawBusy: true } : p));
       return;
@@ -1289,7 +1312,7 @@ const RemediationLoopPanel = ({
     }
     // Re-evaluated on every read of the remediation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remediation, busy, web.length, slack.length, recorded, picked]);
+  }, [remediation, busy, web.length, slack.length, recordedForPick, picked]);
   const resolved = String(nbStatus || '').toUpperCase() === 'RESOLVED';
   const stale = Boolean(loop?.relevance?.stale);
   const duplicate = trimmed(loop?.primary_event_id);
@@ -1304,12 +1327,13 @@ const RemediationLoopPanel = ({
   const sendPick = async (n, text, { pr = false, repo = '' } = {}) => {
     if (picked?.sending) return false;
     setPickError({ option: 0, message: '', notRun: false });
-    setPicked({ option: n, planVersion: trimmed(remediation?.plan_version), sending: true, pr });
+    const priorRunId = recorded?.row?.id ? String(recorded.row.id) : '';
+    setPicked({ option: n, planVersion: trimmed(remediation?.plan_version), sending: true, pr, priorRunId });
     try {
       // The text is what the chat shows until the server's own words replace it; the server checks and words the pick.
       const pick = { option: n, kind: pr ? 'pr' : 'run', planVersion: trimmed(remediation?.plan_version), repo };
       await sendToConversation({ accountId, sessionId, eventId: targetEventId, text, pick });
-      setPicked({ option: n, planVersion: trimmed(remediation?.plan_version), sending: false, at: Date.now(), sawBusy: false, pr });
+      setPicked({ option: n, planVersion: trimmed(remediation?.plan_version), sending: false, at: Date.now(), sawBusy: false, pr, priorRunId });
       onReload?.();
       return true;
     } catch (e) {
@@ -1504,6 +1528,33 @@ const RemediationLoopPanel = ({
   const phase = runPhase(currentRun);
   const pickedOptionNumber = pickedHere?.option || picked?.option || pickError.option || 0;
   const titleOfOption = (n) => (n >= 1 && n <= options.length ? optionTitle(options[n - 1]) : '');
+  // The step after the one attempted, once its attempt settled without fixing the alert (or only bought time): the
+  // card offers it as the next action. Only for the run the card reports on (the newest plan step), and not while
+  // this tab's pick of the next step is under way.
+  const attemptedOption = recorded && recorded.row === currentRun && !pickedHere ? recorded.option : 0;
+  const attemptedMitigation = attemptedOption > 0 && trimmed(options[attemptedOption - 1]?.kind).toLowerCase() === 'mitigation';
+  const nextStep = attemptedOption ? nextStepOffer(options, attemptedOption, runPhase(recorded.row).key) : 0;
+  const nextStepEl = nextStep ? (
+    <Box sx={{ borderTop: '1px solid var(--ds-gray-200)', pt: 'var(--ds-space-2)' }} data-testid='remediation-loop-next-step'>
+      <OptionRow
+        index={nextStep}
+        action={options[nextStep - 1]}
+        label={`Next: step ${steps[nextStep - 1].step} of ${steps[nextStep - 1].of} — ${optionTitle(options[nextStep - 1])}`}
+        accountId={accountId}
+        showConfidence={false}
+        disabled={busy || !canAct || Boolean(picked?.sending)}
+        sending={picked?.sending === true && picked.option === nextStep}
+        error={!pickError.notRun && pickError.option === nextStep ? pickError.message : ''}
+        assistantLabel={assistantLabel}
+        onAsk={goWith}
+        repo={optionRepoOf(loop, nextStep)}
+        onRaisePr={raisePr}
+        onPickRepo={(n, action) => setRepoPicker({ option: n, action })}
+        onMarkDone={canAct ? markDone : undefined}
+        marking={marking === nextStep}
+      />
+    </Box>
+  ) : null;
   const currentTitle =
     (currentRun &&
       (runOptionTitle(remediation, currentRun) ||
@@ -1739,6 +1790,7 @@ const RemediationLoopPanel = ({
       ]
         .filter(Boolean)
         .join(' · '),
+      body: nextStepEl,
       action:
         onReinvestigate && canAct && reinv !== 'done' ? (
           <Box sx={{ display: 'flex', gap: 'var(--ds-space-2)', flexWrap: 'wrap' }}>
@@ -1891,15 +1943,23 @@ const RemediationLoopPanel = ({
   } else if (currentRun && ['fixed', 'cleared_before_change'].includes(phase.key)) {
     // The verdict is a suggestion: a person confirms it and resolves the event.
     const clearedBefore = phase.key === 'cleared_before_change';
+    // A mitigation that held only bought time: the step after it fixes the cause.
+    const boughtTime = attemptedMitigation && Boolean(nextStep);
     where = {
       key: 'likely-fixed',
-      tone: 'success',
-      headline: clearedBefore ? 'Cleared before the change' : `Likely fixed${currentTitle ? `: ${currentTitle}` : ''}`,
+      tone: boughtTime ? 'info' : 'success',
+      headline: boughtTime
+        ? `Bought time${currentTitle ? `: ${currentTitle}` : ''}`
+        : clearedBefore
+        ? 'Cleared before the change'
+        : `Likely fixed${currentTitle ? `: ${currentTitle}` : ''}`,
       lines: [
+        boughtTime ? 'This step is a mitigation: the cause is still there until the next step.' : '',
         phase.reason ? `${phase.reason.charAt(0).toUpperCase()}${phase.reason.slice(1)}.` : '',
         `Based on the alert’s own firings: ${assistantLabel} did not check that the alert’s monitoring is healthy.`,
         canAct ? '' : 'A person with write access resolves the event.',
       ].filter(Boolean),
+      body: nextStepEl,
       detail: resolveState.error ? (
         <Box component='span' sx={{ color: 'var(--ds-red-600)' }} data-testid='remediation-loop-resolve-error'>
           {resolveState.error}
@@ -1909,7 +1969,7 @@ const RemediationLoopPanel = ({
       ),
       action: canAct ? (
         <Button
-          tone='primary'
+          tone={boughtTime ? 'secondary' : 'primary'}
           size='xs'
           onClick={() => confirmResolve(currentRun)}
           disabled={resolveState.sending}
@@ -1985,13 +2045,15 @@ const RemediationLoopPanel = ({
           ? `Not fixed — ${phase.reason || 'the alert is still firing after the change'}`
           : `Couldn’t confirm the fix — ${phase.reason || 'it is not known whether the change worked'}`,
       detail: currentTitle ? `Attempt: ${currentTitle}` : '',
-      action: askButton('recheck', 'Re-check the fix', 'remediation-loop-recheck-plan'),
+      body: nextStepEl,
+      action: askButton('recheck', 'Re-check the fix', 'remediation-loop-recheck-plan', nextStep ? 'secondary' : 'primary'),
     };
   } else if (currentRun && phase.key === 'checked') {
     where = {
       key: 'checked',
       headline: `${assistantLabel} checked the change${phase.reason ? ` — ${phase.reason}` : ''}`,
       detail: currentTitle ? `Attempt: ${currentTitle}` : '',
+      body: nextStepEl,
       action: askButton('recheck', 'Re-check the fix', 'remediation-loop-recheck-plan', 'secondary'),
     };
   } else if (currentRun && phase.key === 'needs_human') {
@@ -2000,6 +2062,7 @@ const RemediationLoopPanel = ({
       tone: 'warning',
       headline: `${assistantLabel} needs a person${phase.reason ? ` — ${phase.reason}` : ''}`,
       detail: currentTitle ? `Attempt: ${currentTitle}` : '',
+      body: nextStepEl,
       action: (
         <Button tone='primary' size='xs' onClick={() => openChat('')} data-testid='remediation-loop-needs-human-chat'>
           Open the conversation
@@ -2052,7 +2115,15 @@ const RemediationLoopPanel = ({
           ? 'Cause is in code — fix needs a change'
           : 'The fix is a change made outside the cluster'
         : fixOptionsName(remediation, loop),
-      detail: [`${options.length} ${options.length === 1 ? 'option' : 'options'} below`, stillFiring].filter(Boolean).join(' · '),
+      detail: [
+        // One chain of steps is one change made in order, not options to choose from.
+        steps[0] && steps.every((x) => x && x.chain === steps[0].chain)
+          ? `${options.length} steps below, in order`
+          : `${options.length} ${options.length === 1 ? 'option' : 'options'} below`,
+        stillFiring,
+      ]
+        .filter(Boolean)
+        .join(' · '),
       ...(refreshIdle
         ? {
             lines: [
@@ -2108,6 +2179,7 @@ const RemediationLoopPanel = ({
   const wholeCard = ['approval', 'approval-slack', 'resolved'].includes(where.key);
   const collapsed = Boolean(chosen) || resolved || wholeCard;
   const chosenTitle = chosen ? titleOfOption(chosen.option) : '';
+  const tried = triedOptions(remediation, resolutions);
   const chosenPhase = recorded ? runPhase(recorded.row) : null;
   const chosenChip = resolved
     ? resultChip('fixed', assistantLabel)
@@ -2139,12 +2211,20 @@ const RemediationLoopPanel = ({
             i + 1 === chosen.option ? (
               <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)' }} data-testid='remediation-loop-chosen'>
                 <Box component='span' sx={headSx}>
-                  {optionTitle(a)}
+                  {stepTitle(i + 1)}
                 </Box>
                 {chosenChip ? <Label tone={chosenChip.tone} size='sm' text={chosenChip.text} /> : null}
               </Box>
             ) : (
-              <Box key={i} sx={hintSx} data-testid='remediation-loop-not-chosen'>{`${optionTitle(a)} · not chosen`}</Box>
+              <Box key={i} sx={hintSx} data-testid={steps[i] ? 'remediation-loop-step' : 'remediation-loop-not-chosen'}>{`${stepTitle(
+                i + 1
+              )} · ${stepNote({
+                options,
+                n: i + 1,
+                chosen: chosen.option,
+                next: nextStep,
+                tried,
+              })}`}</Box>
             )
           )}
           {!resolved ? (
@@ -2167,8 +2247,10 @@ const RemediationLoopPanel = ({
               <OptionRow
                 index={i + 1}
                 action={a}
+                label={steps[i] ? stepTitle(i + 1) : undefined}
+                note={steps[i]?.prev ? `after step ${steps[i].step - 1}` : undefined}
                 accountId={accountId}
-                showAsk={picking}
+                showAsk={picking && pickableStep(options, i + 1)}
                 showConfidence={distinctConfidence && confidences[i] !== 50}
                 disabled={Boolean(goDisabledReason) || Boolean(picked?.sending)}
                 sending={picked?.sending === true && picked.option === i + 1}
