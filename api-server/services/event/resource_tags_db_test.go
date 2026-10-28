@@ -96,6 +96,12 @@ func TestSyncResourceTagLabels_DB(t *testing.T) {
 	require.Equal(t, map[string]string{"alarm": "cpu-high", "nb_internal": "x"}, labelsOf(ev),
 		"an event no longer linked to a resource carries no tags")
 
+	pushed := event("azure_monitor_webhook", `{"alertname": "appservice-5xx-high"}`, &billing)
+	require.EqualValues(t, 1, sync(pushed), "an Azure alert pushed by webhook is about its linked resource")
+	require.Equal(t, map[string]string{
+		"alertname": "appservice-5xx-high", "tag.application-name": "Billing", "nb_tags_resource": billing,
+	}, labelsOf(pushed))
+
 	k8s := event("prometheus", `{"alertname": "KubePodCrashLooping"}`, &citrix)
 	require.EqualValues(t, 0, sync(k8s), "only cloud alarms are about their linked resource")
 	require.Equal(t, map[string]string{"alertname": "KubePodCrashLooping"}, labelsOf(k8s))
