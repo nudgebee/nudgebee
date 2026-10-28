@@ -149,6 +149,10 @@ func handleServiceError(c *gin.Context, err error, genericMessage string) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, context.Canceled) {
+		c.JSON(http.StatusBadRequest, common.ErrorActionBadRequest(fmt.Sprintf("%s: request canceled", genericMessage)))
+		return true
+	}
 	var commonErr common.Error
 	if errors.As(err, &commonErr) {
 		statusCode := commonErr.Code

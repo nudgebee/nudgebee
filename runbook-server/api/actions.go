@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -1223,7 +1224,11 @@ func (s *Server) handleWorkflowCount(c *gin.Context, sc *security.RequestContext
 
 	response, err := s.workflowService.CountWorkflows(sc, req)
 	if err != nil {
-		s.logger.Error("failed to count workflows via RPC", "error", err)
+		if errors.Is(err, context.Canceled) {
+			s.logger.Info("failed to count workflows via RPC: context canceled", "error", err)
+		} else {
+			s.logger.Error("failed to count workflows via RPC", "error", err)
+		}
 		handleServiceError(c, err, "failed to count workflows")
 		return
 	}
@@ -1274,7 +1279,11 @@ func (s *Server) handleWorkflowExecutionCount(c *gin.Context, sc *security.Reque
 
 	response, err := s.workflowService.CountWorkflowExecutions(sc, req)
 	if err != nil {
-		s.logger.Error("failed to count workflow executions via RPC", "error", err)
+		if errors.Is(err, context.Canceled) {
+			s.logger.Info("failed to count workflow executions via RPC: context canceled", "error", err)
+		} else {
+			s.logger.Error("failed to count workflow executions via RPC", "error", err)
+		}
 		handleServiceError(c, err, "failed to count workflow executions")
 		return
 	}

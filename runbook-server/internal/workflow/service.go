@@ -5536,7 +5536,11 @@ func (s *Service) CountWorkflowExecutions(ctx *security.RequestContext, req mode
 		Query: query,
 	})
 	if err != nil {
-		slog.Error("failed to count workflow executions", "error", err, "query", query)
+		if errors.Is(err, context.Canceled) {
+			slog.Info("workflow execution count canceled", "error", err, "query", query)
+		} else {
+			slog.Error("failed to count workflow executions", "error", err, "query", query)
+		}
 		return model.WorkflowExecutionCountResponse{}, fmt.Errorf("failed to count workflow executions: %w", err)
 	}
 
