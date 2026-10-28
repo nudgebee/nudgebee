@@ -1,6 +1,14 @@
 import { primarySpendWindow, spendWindowsByAccount, type DailySpend, type SpendService, type SpendWindow } from '@api1/spend-windows';
 import { CATEGORY_LABELS } from '../utils';
 
+/** "$6,512", "₹4,056.7k": whole units below 100k, thousands above. */
+export function formatMoney(value: number, symbol: string): string {
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value);
+  if (abs >= 100000) return `${sign}${symbol}${(abs / 1000).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}k`;
+  return `${sign}${symbol}${Math.round(abs).toLocaleString('en-US')}`;
+}
+
 export interface SavingsRow {
   account_id: string;
   safety_band: string | null;

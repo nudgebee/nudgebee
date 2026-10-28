@@ -235,6 +235,7 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
     accounts,
     scopedIds: scopedIds || [],
     filtered,
+    windows,
     spend: { status: windows.status, data: spendBlocks } as Band<SpendCurrencyBlock[]>,
     trend,
     tableWindows,

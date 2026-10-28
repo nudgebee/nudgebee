@@ -5,6 +5,7 @@ import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalance
 import SavingsOutlinedIcon from '@mui/icons-material/SavingsOutlined';
 import TaskAltOutlinedIcon from '@mui/icons-material/TaskAltOutlined';
 import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
+import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
 import { ds } from '@utils/colors';
 import { Card } from '@ui/Card';
 import { Stat } from '@ui/Stat';
@@ -20,6 +21,8 @@ import { List } from '@ui/List';
 import { Toggle } from '@ui/Toggle';
 import { ProgressBar } from '@ui/ProgressBar';
 import CustomTable from '@shared/tables/CustomTable';
+import CustomDrawer from '@shared/CustomDrawer';
+import DownloadButton from '@shared/buttons/DownloadButton';
 import CloudProviderIcon from '@shared/icons/CloudProviderIcon';
 import {
   currencySymbolFor,
@@ -33,11 +36,14 @@ import {
 } from '@api1/spend-windows';
 import type { Environment } from '../summary/insights';
 import { useSpendData, type Band, type BandStatus, type SpendAccount } from './useSpendData';
+import { useTagKeys, useTagResources, useTagValues } from './useAllocationData';
+import { buildKeyCoverage, buildSplit, cloudTotals, defaultTagKey, type KeyCoverage, type SplitBlock, type SplitRow } from './allocationModel';
 import {
   accountTopServices,
   buildTableBlocks,
   categoryLabel,
   dailySeries,
+  formatMoney,
   lastDayOfPreviousMonth,
   matchesSearch,
   sortTableRows,
@@ -65,13 +71,7 @@ const CATEGORY_COLOR: Record<string, string> = {
 
 const TREND_DAYS = 90;
 
-/** "$6,512", "₹4,056.7k": whole units below 100k, thousands above. */
-export function formatMoney(value: number, symbol: string): string {
-  const sign = value < 0 ? '-' : '';
-  const abs = Math.abs(value);
-  if (abs >= 100000) return `${sign}${symbol}${(abs / 1000).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}k`;
-  return `${sign}${symbol}${Math.round(abs).toLocaleString('en-US')}`;
-}
+export { formatMoney };
 
 const usd = (value: number) => formatMoney(value, '$');
 
@@ -393,11 +393,12 @@ const CurrencyBlock = ({
   );
 };
 
-export type SpendLayout = 'cards' | 'table';
+export type SpendLayout = 'cards' | 'table' | 'tags';
 
 const LAYOUTS: { value: SpendLayout; label: string }[] = [
   { value: 'cards', label: 'Cards' },
   { value: 'table', label: 'Table' },
+  { value: 'tags', label: 'Tags' },
 ];
 
 const LayoutToggle = ({ value, onChange }: { value: SpendLayout; onChange: (next: SpendLayout) => void }) => (
@@ -1204,13 +1205,517 @@ const SpendTableView = ({
   );
 };
 
+// ─── Tags view ─────────────────────────────────────────────────────────────
+
+// The split bar colours its five largest values; the rest of the tagged spend is
+// one lighter band, the spend without the key grey.
+const SPLIT_COLORS = [ds.blue[600], ds.blue[500], ds.blue[400], ds.blue[300], ds.blue[200]];
+
+const SectionLabel = ({ children }: { children: ReactNode }) => (
+  <Typography
+    sx={{ fontSize: ds.text.caption, fontWeight: ds.weight.semibold, color: ds.gray[600], textTransform: 'uppercase', letterSpacing: '0.04em' }}
+  >
+    {children}
+  </Typography>
+);
+
+const SplitChangeCell = ({ row, symbol }: { row: SplitRow; symbol: string }) => {
+  const up = row.change > 0;
+  const down = row.change < 0;
+  if (!up && !down) return <Box sx={{ ...num, color: ds.gray[500] }}>no change</Box>;
+  return (
+    <Box sx={{ ...num, color: up ? ds.red[600] : ds.green[600] }}>
+      {up ? '+' : ''}
+      {formatMoney(row.change, symbol)}
+      {row.changePct !== null ? (
+        <Box component='span' sx={{ ml: ds.space[2] }}>
+          {up ? '▲' : '▼'} {Math.abs(row.changePct).toFixed(1)}%
+        </Box>
+      ) : (
+        up && <Caption sx={{ ml: ds.space[2] }}>· new</Caption>
+      )}
+    </Box>
+  );
+};
+
+const SplitBar = ({ block }: { block: SplitBlock }) => {
+  if (block.total <= 0) return null;
+  const width = (v: number) => `${Math.max(0, (v / block.total) * 100)}%`;
+  const values = block.rows.filter((r) => r.kind === 'value');
+  const rest = values.slice(SPLIT_COLORS.length).reduce((s, r) => s + r.mtd, 0) + (block.rows.find((r) => r.kind === 'other')?.mtd || 0);
+  const none = block.rows.find((r) => r.kind === 'none')?.mtd || 0;
+  return (
+    <Box
+      role='img'
+      aria-label={`${Math.round(block.coveredPct)}% of the ${block.currency} bill carries the key`}
+      sx={{ display: 'flex', height: 10, borderRadius: ds.radius.pill, overflow: 'hidden', backgroundColor: ds.gray[100] }}
+    >
+      {values.slice(0, SPLIT_COLORS.length).map((r, i) => (
+        <Box key={r.label} sx={{ width: width(r.mtd), backgroundColor: SPLIT_COLORS[i] }} />
+      ))}
+      {rest > 0 && <Box sx={{ width: width(rest), backgroundColor: ds.blue[100] }} />}
+      {none > 0 && <Box sx={{ width: width(none), backgroundColor: ds.gray[300] }} />}
+    </Box>
+  );
+};
+
+const blockCaption = (block: SplitBlock) =>
+  `${formatMoney(block.total, currencySymbolFor(block.currency))} cloud bill across ${block.accounts} account${block.accounts === 1 ? '' : 's'}` +
+  (block.dataThrough ? ` · through ${formatDataThrough(block.dataThrough)} · change ${samePeriodCaption(block.dataThrough)}` : '');
+
+const csvMoney = (v: number) => v.toFixed(2);
+
+// Tag values and resource names come from customers' clouds; a leading = + - or @
+// would run as a formula when the file is opened in a spreadsheet.
+const csvText = (v: string) => (/^[=+\-@]/.test(v) ? `'${v}` : v);
+
+const TagCoverageCard = ({
+  coverage,
+  currencies,
+  status,
+  selected,
+  onSelect,
+  onRetry,
+  layout,
+}: {
+  coverage: KeyCoverage[];
+  currencies: string[];
+  status: BandStatus;
+  selected: string | null;
+  onSelect: (key: string) => void;
+  onRetry: () => void;
+  layout: ReactNode;
+}) => {
+  const [search, setSearch] = useState('');
+  const visible = coverage.filter((k) => !search || k.label.toLowerCase().includes(search.toLowerCase()));
+  const headers = [
+    { name: 'Tag key', width: '28%' },
+    ...currencies.map((c) => ({ name: `${c} covered`, width: '20%' })),
+    { name: 'Values', align: 'right', width: '8%' },
+    { name: '', width: '16%' },
+  ];
+  const tableData = visible.map((k) => [
+    {
+      component: (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], minWidth: 0 }}>
+          <Box component='span' sx={{ fontSize: ds.text.body, fontWeight: ds.weight.medium, color: ds.gray[700] }}>
+            {k.label}
+          </Box>
+          {k.provider && (
+            <Chip size='2xs' tone='subtle'>
+              Provider
+            </Chip>
+          )}
+        </Box>
+      ),
+    },
+    ...currencies.map((c) => ({
+      component: k.byCurrency[c] ? (
+        <Box sx={{ width: 180 }}>
+          <ProgressBar
+            value={k.byCurrency[c].pct}
+            size='sm'
+            tone='info'
+            showValue
+            formatValue={(_v, _m, pct) => `${pct < 1 && pct > 0 ? '<1' : Math.round(pct)}%`}
+          />
+        </Box>
+      ) : (
+        muted
+      ),
+    })),
+    { component: <Box sx={num}>{k.valueCount.toLocaleString('en-US')}</Box> },
+    {
+      component:
+        k.key === selected ? (
+          <Chip size='2xs' tone='info'>
+            Showing below
+          </Chip>
+        ) : (
+          <Button tone='link' size='sm' id={`spend-tag-split-${k.label}`} onClick={() => onSelect(k.key)}>
+            Split spend →
+          </Button>
+        ),
+    },
+  ]);
+  const csv = () => ({
+    fileName: 'tag-coverage.csv',
+    table: {
+      header: [['Tag key', ...currencies.map((c) => `${c} covered %`), 'Values']],
+      data: visible.map((k) => [
+        csvText(k.key),
+        ...currencies.map((c) => (k.byCurrency[c] ? k.byCurrency[c].pct.toFixed(1) : '')),
+        String(k.valueCount),
+      ]),
+    },
+  });
+
+  return (
+    <Card
+      id='spend-tag-coverage'
+      variant='outlined'
+      size='md'
+      header={
+        <BandHeader
+          icon={LocalOfferOutlinedIcon}
+          title='Tag coverage'
+          subtitle="share of this month's cloud bill that carries each key · Kubernetes clusters are left out"
+          action={
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
+              <SearchInput id='spend-tag-search' label='Search tag keys' value={search} onChange={(v: string) => setSearch(v)} />
+              {status === 'ok' && <DownloadButton id='spend-tag-coverage-download' size='sm' onClick={csv} />}
+              {layout}
+            </Box>
+          }
+        />
+      }
+    >
+      {status === 'loading' && <Skeleton.TableRow columns={headers.length} />}
+      {(status === 'error' || status === 'denied') && (
+        <BandNotice
+          status={status}
+          what='tag coverage'
+          denial='Spend needs the Spend permission. A tenant admin can grant it under Admin → Roles.'
+          onRetry={onRetry}
+        />
+      )}
+      {status === 'ok' && coverage.length === 0 && (
+        <EmptyState
+          id='spend-tag-empty'
+          size='inline'
+          title="No tags on this month's cloud bill"
+          description='Tags your cloud accounts put on billing lines show up here once the next billing sync brings them in.'
+        />
+      )}
+      {status === 'ok' && coverage.length > 0 && visible.length === 0 && <Caption>No tag key matches.</Caption>}
+      {status === 'ok' && visible.length > 0 && <CustomTable id='spend-tag-coverage-table' key={search} headers={headers} tableData={tableData} />}
+    </Card>
+  );
+};
+
+const SplitBlockView = ({ block, keyLabel }: { block: SplitBlock; keyLabel: string }) => {
+  const symbol = currencySymbolFor(block.currency);
+  const headers = [
+    { name: keyLabel, width: '30%' },
+    { name: 'This month', align: 'right', width: '14%' },
+    { name: 'vs same days', align: 'right', width: '20%' },
+    { name: 'Share', align: 'right', width: '10%' },
+    { name: 'Accounts', align: 'right', width: '10%' },
+    { name: 'Resources', align: 'right', width: '10%' },
+  ];
+  const tableData = block.rows.map((r) => [
+    {
+      component: (
+        <Box component='span' sx={{ fontSize: ds.text.body, fontWeight: ds.weight.medium, color: r.kind === 'value' ? ds.gray[700] : ds.gray[600] }}>
+          {r.label}
+        </Box>
+      ),
+    },
+    { component: <Box sx={num}>{formatMoney(r.mtd, symbol)}</Box> },
+    { component: <SplitChangeCell row={r} symbol={symbol} /> },
+    { component: <Box sx={num}>{r.share < 1 && r.share > 0 ? '<1' : r.share.toFixed(1)}%</Box> },
+    { component: <Box sx={num}>{r.accounts}</Box> },
+    { component: <Box sx={num}>{r.resources.toLocaleString('en-US')}</Box> },
+  ]);
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
+      <Box sx={{ display: 'flex', alignItems: 'baseline', gap: ds.space[2], flexWrap: 'wrap' }}>
+        <SectionLabel>{block.currency}</SectionLabel>
+        <Caption>{blockCaption(block)}</Caption>
+        <Caption sx={{ ml: 'auto', color: ds.gray[600] }}>
+          {keyLabel} covers {block.coveredPct < 1 && block.coveredPct > 0 ? '<1' : Math.round(block.coveredPct)}%
+        </Caption>
+      </Box>
+      <SplitBar block={block} />
+      {block.coveredPct === 0 && (
+        <Caption sx={{ color: ds.gray[600] }}>
+          No {block.currency} account carries {keyLabel} this month, so all of its bill is without it.
+        </Caption>
+      )}
+      <CustomTable id={`spend-tag-split-${block.currency}`} headers={headers} tableData={tableData} />
+    </Box>
+  );
+};
+
+const MissingBlockView = ({ block, onOpen }: { block: SplitBlock; onOpen: (currency: string, service: string) => void }) => {
+  const symbol = currencySymbolFor(block.currency);
+  const none = block.rows.find((r) => r.kind === 'none');
+  if (!none || block.missing.length === 0) return null;
+  const headers = [
+    { name: 'Service', width: '40%' },
+    { name: 'This month', align: 'right', width: '16%' },
+    { name: 'Share without the key', align: 'right', width: '18%' },
+    { name: '', width: '26%' },
+  ];
+  const tableData = block.missing.map((m) => [
+    {
+      component: (
+        <Box component='span' sx={{ fontSize: ds.text.body, color: m.named ? ds.gray[700] : ds.gray[600] }}>
+          {m.service}
+        </Box>
+      ),
+    },
+    { component: <Box sx={num}>{formatMoney(m.mtd, symbol)}</Box> },
+    { component: <Box sx={num}>{m.share < 1 && m.share > 0 ? '<1' : m.share.toFixed(1)}%</Box> },
+    {
+      component:
+        m.named && m.resources > 0 ? (
+          <Button tone='link' size='sm' id={`spend-tag-missing-${block.currency}-${m.service}`} onClick={() => onOpen(block.currency, m.service)}>
+            See resources →
+          </Button>
+        ) : m.named ? (
+          <Caption>billing lines with no resource, such as fees and tax</Caption>
+        ) : null,
+    },
+  ]);
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
+      <Box sx={{ display: 'flex', alignItems: 'baseline', gap: ds.space[2] }}>
+        <SectionLabel>{block.currency}</SectionLabel>
+        <Caption>
+          {formatMoney(none.mtd, symbol)} of {formatMoney(block.total, symbol)} ({none.share < 1 && none.share > 0 ? '<1' : Math.round(none.share)}%)
+        </Caption>
+      </Box>
+      <CustomTable id={`spend-tag-missing-${block.currency}`} headers={headers} tableData={tableData} />
+    </Box>
+  );
+};
+
+const UntaggedResourcesDrawer = ({
+  open,
+  onClose,
+  accountIds,
+  tagKey,
+  keyLabel,
+  currency,
+  service,
+  accounts,
+}: {
+  open: boolean;
+  onClose: () => void;
+  accountIds: string[];
+  tagKey: string;
+  keyLabel: string;
+  currency: string;
+  service: string | null;
+  accounts: Record<string, SpendAccount>;
+}) => {
+  const { resources, retry } = useTagResources(accountIds, open ? tagKey : null, open ? service : null);
+  // The server picks the top resources but returns them unordered.
+  const rows = (resources.data || []).filter((r) => r.currency === currency).sort((a, b) => b.mtdSpend - a.mtdSpend);
+  const symbol = currencySymbolFor(currency);
+  const headers = [
+    { name: 'Resource', width: '50%' },
+    { name: 'Account', width: '30%' },
+    { name: 'This month', align: 'right', width: '20%' },
+  ];
+  const tableData = rows.map((r) => [
+    {
+      component: (
+        <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+          <Box component='span' sx={{ fontSize: ds.text.body, color: ds.gray[700], overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {r.resourceName || r.resourceId}
+          </Box>
+          {r.resourceName && <Caption>{r.resourceId}</Caption>}
+        </Box>
+      ),
+    },
+    { component: <Box sx={{ fontSize: ds.text.body, color: ds.gray[600] }}>{accounts[r.accountId]?.account_name || r.accountId}</Box> },
+    { component: <Box sx={num}>{formatMoney(r.mtdSpend, symbol)}</Box> },
+  ]);
+  const csv = () => ({
+    fileName: `${service}-without-${keyLabel}.csv`.replace(/[^\w.-]+/g, '-'),
+    table: {
+      header: [['Resource', 'Resource id', 'Account', `This month (${currency})`]],
+      data: rows.map((r) => [
+        csvText(r.resourceName || ''),
+        csvText(r.resourceId),
+        csvText(accounts[r.accountId]?.account_name || r.accountId),
+        csvMoney(r.mtdSpend),
+      ]),
+    },
+  });
+  return (
+    <CustomDrawer open={open} onClose={onClose} title={`${service || ''} without ${keyLabel}`} width='44%' resizable={false}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[3], p: ds.space[4] }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
+          <Caption>
+            The largest {currency} resources this month whose bill carries no {keyLabel} tag, up to 100.
+          </Caption>
+          <Box sx={{ ml: 'auto' }}>{resources.status === 'ok' && <DownloadButton id='spend-tag-resources-download' size='sm' onClick={csv} />}</Box>
+        </Box>
+        {resources.status === 'loading' && <Skeleton.TableRow columns={headers.length} />}
+        {(resources.status === 'error' || resources.status === 'denied') && (
+          <BandNotice status={resources.status} what='resources' denial='Resources need the Spend permission.' onRetry={retry} />
+        )}
+        {resources.status === 'ok' && rows.length === 0 && <Caption>No resources without the key.</Caption>}
+        {resources.status === 'ok' && rows.length > 0 && <CustomTable id='spend-tag-resources-table' headers={headers} tableData={tableData} />}
+      </Box>
+    </CustomDrawer>
+  );
+};
+
+const AllocationView = ({
+  scopedIds,
+  accounts,
+  windows,
+  layout,
+  onRetrySpend,
+}: {
+  scopedIds: string[];
+  accounts: Band<Record<string, SpendAccount>>;
+  windows: Band<SpendWindow[]>;
+  layout: ReactNode;
+  onRetrySpend: () => void;
+}) => {
+  const accountMap = useMemo(() => accounts.data || {}, [accounts.data]);
+  const isCluster = (id: string) => isK8s(accountMap[id]?.cloud_provider || '');
+  const cloudIds = useMemo(
+    () => (accounts.status === 'ok' ? scopedIds.filter((id) => !isCluster(id)) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [accounts.status, JSON.stringify(scopedIds), accountMap]
+  );
+  const [picked, setPicked] = useState<string | null>(null);
+  const [drawer, setDrawer] = useState<{ currency: string; service: string } | null>(null);
+  const totals = useMemo(() => (windows.data ? cloudTotals(windows.data, isCluster) : []), [windows.data, accountMap]); // eslint-disable-line react-hooks/exhaustive-deps
+  const currencies = totals.map((t) => t.currency);
+
+  const { keys, retryKeys } = useTagKeys(cloudIds);
+  const coverage = useMemo(() => buildKeyCoverage(keys.data || [], totals), [keys.data, totals]);
+  // The default key is the best covered, which needs the totals: no key, and no
+  // split request, until both coverage and the windows are in.
+  const ready = keys.status === 'ok' && windows.status === 'ok';
+  const tagKey = !ready ? null : picked && coverage.some((k) => k.key === picked) ? picked : defaultTagKey(coverage);
+  const { values, retryValues } = useTagValues(cloudIds, tagKey);
+  const selected = coverage.find((k) => k.key === tagKey);
+  const keyLabel = selected?.label || '';
+  const blocks = useMemo(() => (values.data && tagKey ? buildSplit(values.data, totals, keyLabel) : []), [values.data, totals, keyLabel, tagKey]);
+
+  // The totals come from the same windows the Cards view reads.
+  const coverageStatus: BandStatus = accounts.status === 'error' ? 'error' : windows.status !== 'ok' ? windows.status : keys.status;
+  const splitStatus: BandStatus = windows.status !== 'ok' ? windows.status : values.status;
+  const symbolCsv = (block: SplitBlock) =>
+    block.rows.map((r) => [
+      block.currency,
+      csvText(r.label),
+      csvMoney(r.mtd),
+      csvMoney(r.lm),
+      r.share.toFixed(1),
+      String(r.accounts),
+      String(r.resources),
+    ]);
+  const splitCsv = () => ({
+    fileName: `spend-by-${keyLabel}.csv`.replace(/[^\w.-]+/g, '-'),
+    table: {
+      header: [['Currency', csvText(keyLabel), 'This month', 'Same days last month', 'Share %', 'Accounts', 'Resources']],
+      data: blocks.flatMap(symbolCsv),
+    },
+  });
+
+  if (cloudIds && cloudIds.length === 0) {
+    return (
+      <Card
+        id='spend-allocation-view'
+        variant='outlined'
+        size='md'
+        header={<BandHeader icon={LocalOfferOutlinedIcon} title='Tag coverage' action={layout} />}
+      >
+        <EmptyState
+          id='spend-allocation-no-cloud'
+          size='inline'
+          title='No cloud accounts in this scope'
+          description='Spend by tag reads cloud bills. Kubernetes clusters are left out, because their cost is an estimate of compute already on a cloud bill.'
+        />
+      </Card>
+    );
+  }
+
+  return (
+    <Box id='spend-allocation-view' sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[4] }}>
+      <TagCoverageCard
+        coverage={coverage}
+        currencies={currencies}
+        status={coverageStatus}
+        selected={tagKey}
+        onSelect={setPicked}
+        onRetry={windows.status === 'ok' ? retryKeys : onRetrySpend}
+        layout={layout}
+      />
+      {tagKey && (
+        <Card
+          id='spend-tag-split'
+          variant='outlined'
+          size='md'
+          header={
+            <BandHeader
+              icon={LocalOfferOutlinedIcon}
+              title={`Spend by ${keyLabel}`}
+              subtitle='the top 50 values per currency, the rest combined'
+              action={splitStatus === 'ok' ? <DownloadButton id='spend-tag-split-download' size='sm' onClick={splitCsv} /> : undefined}
+            />
+          }
+        >
+          {splitStatus === 'loading' && <Skeleton.TableRow columns={6} />}
+          {(splitStatus === 'error' || splitStatus === 'denied') && (
+            <BandNotice
+              status={splitStatus}
+              what='the split'
+              denial='Spend needs the Spend permission.'
+              onRetry={windows.status === 'ok' ? retryValues : onRetrySpend}
+            />
+          )}
+          {splitStatus === 'ok' && (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[5] }}>
+              {blocks.map((block) => (
+                <SplitBlockView key={block.currency} block={block} keyLabel={keyLabel} />
+              ))}
+            </Box>
+          )}
+        </Card>
+      )}
+      {tagKey && splitStatus === 'ok' && blocks.some((b) => b.missing.length > 0) && (
+        <Card
+          id='spend-tag-missing'
+          variant='outlined'
+          size='md'
+          header={
+            <BandHeader
+              icon={LocalOfferOutlinedIcon}
+              title={`Biggest spend without ${keyLabel}`}
+              subtitle='by service · open one for its resources'
+            />
+          }
+        >
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[5] }}>
+            {blocks.map((block) => (
+              <MissingBlockView key={block.currency} block={block} onOpen={(currency, service) => setDrawer({ currency, service })} />
+            ))}
+          </Box>
+        </Card>
+      )}
+      {tagKey && cloudIds && (
+        <UntaggedResourcesDrawer
+          open={drawer !== null}
+          onClose={() => setDrawer(null)}
+          accountIds={cloudIds}
+          tagKey={tagKey}
+          keyLabel={keyLabel}
+          currency={drawer?.currency || ''}
+          service={drawer?.service || null}
+          accounts={accountMap}
+        />
+      )}
+    </Box>
+  );
+};
+
 // ─── Page ──────────────────────────────────────────────────────────────────
 
 const SpendView = () => {
   const router = useRouter();
   const [accountFilter, setAccountFilter] = useState<string | null>(null);
   const [envFilter, setEnvFilter] = useState<Environment | null>(null);
-  const queryLayout: SpendLayout = router.query?.view === 'table' ? 'table' : 'cards';
+  const queryLayout: SpendLayout = router.query?.view === 'table' || router.query?.view === 'tags' ? router.query.view : 'cards';
   const [layout, setLayoutState] = useState<SpendLayout>(queryLayout);
   // Follow the URL when it changes after mount (back and forward, a pasted link).
   useEffect(() => setLayoutState(queryLayout), [queryLayout]);
@@ -1233,12 +1738,12 @@ const SpendView = () => {
   const costHref = (safety?: string[]) => `/optimise?${queryString({ severity: SEVERITIES, safety, account: scopeAccounts })}#cost`;
   const resolutionsHref = (status?: string) => `/optimise?${queryString({ status, accountId: scopeAccounts })}#resolutions`;
 
-  // The layout is kept in the URL, so a link opens the Table view.
+  // The layout is kept in the URL, so a link opens the Table or Tags view.
   const setLayout = (next: SpendLayout) => {
     setLayoutState(next);
     const { view: _view, ...query } = router.query || {};
     router
-      .replace({ pathname: router.pathname, query: next === 'table' ? { ...query, view: 'table' } : query, hash: 'spend' }, undefined, {
+      .replace({ pathname: router.pathname, query: next === 'cards' ? query : { ...query, view: next }, hash: 'spend' }, undefined, {
         shallow: true,
       })
       .catch(() => {});
@@ -1284,6 +1789,14 @@ const SpendView = () => {
 
       {data.accounts.status === 'ok' && data.filtered && data.scopedIds.length === 0 ? (
         <EmptyState id='spend-scope-empty' size='inline' title='No accounts match these filters' description='Pick another account or environment.' />
+      ) : layout === 'tags' ? (
+        <AllocationView
+          scopedIds={data.scopedIds}
+          accounts={data.accounts}
+          windows={data.windows}
+          layout={layoutToggle}
+          onRetrySpend={data.retrySpend}
+        />
       ) : layout === 'table' ? (
         <SpendTableView
           windows={data.tableWindows}
