@@ -18,7 +18,7 @@ import { getTicketProjectFieldLabel } from '@components/tickets/ticketProjectLab
 import { useOptionsSource } from './hooks/data-fetchers/useOptionsSource';
 import { useDmUserOptions } from './hooks/data-fetchers/useDmUserOptions';
 import { useSelectedNodeConfig } from './hooks/useSelectedNodeConfig';
-import { validateTaskData } from './hooks/useTaskValidation';
+import { validateTaskData, TCP_PORT_ERROR } from './hooks/useTaskValidation';
 import TemplateTextField, { TemplateSuggestion } from './components/TemplateTextField';
 import PlatformFieldItem from './components/PlatformFieldItem';
 import HybridField from './components/HybridField';
@@ -332,6 +332,9 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
     if (!schema?.input_schema) return committedValidationErrors;
     return validateTaskData(selectedActionType, localData, taskDefinitions).errors;
   }, [selectedActionType, localData, taskDefinitions, committedValidationErrors]);
+  // A malformed TCP port can only fail the run, so block Run Task. Empty required
+  // fields still reach the server on purpose: its message is the one users see.
+  const hasInvalidPort = selectedActionType === 'network.tcp' && validationErrors.port === TCP_PORT_ERROR;
   // Non-blocking date-format lint warnings (e.g. mixing strftime %-codes with the Go
   // reference layout). Surfaced as an advisory banner, not per-field errors.
   const validationWarnings = useMemo(() => {
@@ -1933,7 +1936,7 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
               fullWidth
               icon={<PlayArrow sx={{ fontSize: ds.text.title }} />}
               loading={runTaskLoading}
-              disabled={runTaskLoading || currentDryRunLoading || viewOnlyMode || !onRunTask || !supportsIndividualRun}
+              disabled={runTaskLoading || currentDryRunLoading || viewOnlyMode || !onRunTask || !supportsIndividualRun || hasInvalidPort}
               onClick={handleRunTask}
             >
               {runTaskLoading ? 'Executing...' : 'Run Task'}
@@ -1941,12 +1944,16 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
             <Typography
               sx={{
                 fontSize: 'var(--ds-text-caption)',
-                color: !supportsIndividualRun ? ds.red[500] : ds.gray[400],
+                color: !supportsIndividualRun || hasInvalidPort ? ds.red[500] : ds.gray[400],
                 mt: ds.space[1],
                 textAlign: 'center',
               }}
             >
-              {!supportsIndividualRun ? 'Individual task execution is not supported for this task type' : 'Executes only this task in isolation'}
+              {!supportsIndividualRun
+                ? 'Individual task execution is not supported for this task type'
+                : hasInvalidPort
+                ? 'Fix the port to run this task'
+                : 'Executes only this task in isolation'}
             </Typography>
           </Box>
         </Box>

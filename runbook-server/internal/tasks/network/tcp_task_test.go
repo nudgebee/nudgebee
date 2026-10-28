@@ -115,6 +115,25 @@ func TestTcpTask_Execute(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("%d", port), resultMap["port"])
 	})
 
+	t.Run("Host with surrounding spaces is trimmed and dialled", func(t *testing.T) {
+		res, err := task.Execute(taskCtx, map[string]any{
+			"host": " 127.0.0.1 ",
+			"port": port,
+		})
+		assert.NoError(t, err)
+
+		resultMap, ok := res.(map[string]any)
+		assert.True(t, ok)
+		assert.True(t, resultMap["reachable"].(bool), "error: %v", resultMap["error"])
+		assert.Equal(t, "127.0.0.1", resultMap["host"])
+	})
+
+	t.Run("Blank host is refused", func(t *testing.T) {
+		res, err := task.Execute(taskCtx, map[string]any{"host": "   ", "port": port})
+		assert.Nil(t, res)
+		assert.Error(t, err)
+	})
+
 	t.Run("Service name port is still accepted", func(t *testing.T) {
 		// The dialer has always resolved names like "https"; saved steps using
 		// one must keep running, whatever the local port 443 answers.
