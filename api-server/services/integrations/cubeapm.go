@@ -11,8 +11,10 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func init() {
@@ -230,11 +232,68 @@ func (m CubeAPM) TestConnection(sc *security.RequestContext, config []core.Integ
 	case http.StatusForbidden:
 		return fmt.Errorf("insufficient permissions for CubeAPM (HTTP 403)")
 	case http.StatusNotFound:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err, ok := CubeAPMUnreachableResponse(url, resp.StatusCode, body); ok {
+			return err
+		}
 		return fmt.Errorf("CubeAPM /api/metrics/api/v1/query not found at %s — check that cubeapm_url "+
 			"points at the query port (%s), not the UI port", url, CubeAPMDefaultQueryPort)
 	default:
 		return fmt.Errorf("CubeAPM API returned unexpected status: HTTP %d", resp.StatusCode)
 	}
+}
+
+// ErrCubeAPMUnreachable marks a response that did not come from CubeAPM at all —
+// a proxy or tunnel in front of it answering with its own error page, most often
+// because the real server behind it is offline. errors.Is lets callers tell this
+// apart from a CubeAPM-shaped failure (a missing endpoint, a rejected query, bad
+// credentials), which the status code alone cannot do: an offline tunnel and a
+// genuinely missing endpoint can both answer 404.
+var ErrCubeAPMUnreachable = errors.New("response did not come from CubeAPM")
+
+// CubeAPMUnreachableResponse reports whether body reads as something other than a
+// CubeAPM response — CubeAPM's API answers in JSON or plain text, never HTML, so
+// an HTML body is a proxy or tunnel's own page landing in its place. ok is false
+// when body looks like it came from CubeAPM, and the caller should classify the
+// status normally.
+func CubeAPMUnreachableResponse(url string, status int, body []byte) (error, bool) {
+	if !looksLikeProxyPage(body) {
+		return nil, false
+	}
+	return fmt.Errorf("CubeAPM at %s could not be reached (HTTP %d) — %w: %s",
+		url, status, ErrCubeAPMUnreachable, cubeAPMResponseExcerpt(body)), true
+}
+
+// looksLikeProxyPage reports whether body is HTML rather than a CubeAPM response.
+func looksLikeProxyPage(body []byte) bool {
+	trimmed := strings.TrimLeft(string(body), " \t\r\n")
+	return strings.HasPrefix(trimmed, "<!") || strings.HasPrefix(strings.ToLower(trimmed), "<html")
+}
+
+// cubeAPMHTMLTag matches a single HTML tag for stripping one down to its text.
+var cubeAPMHTMLTag = regexp.MustCompile(`<[^>]*>`)
+
+// cubeAPMResponseExcerpt turns a response body into a short, readable summary for
+// an error message: HTML is stripped to its text content, so a proxy or tunnel's
+// error page reads as prose instead of raw markup, and the result is capped so
+// one large page cannot dominate the message.
+func cubeAPMResponseExcerpt(body []byte) string {
+	text := string(body)
+	if looksLikeProxyPage(body) {
+		text = cubeAPMHTMLTag.ReplaceAllString(text, " ")
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	const maxLen = 200
+	if len(text) > maxLen {
+		// Byte-slicing at maxLen could split a multi-byte rune; cut at the nearest
+		// rune boundary instead so the excerpt never carries invalid UTF-8.
+		cut := maxLen
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = strings.TrimSpace(text[:cut]) + "…"
+	}
+	return text
 }
 
 // CubeAPMAlertRulesPath is the admin API's rule collection. The alertrule package
@@ -348,6 +407,11 @@ func probeCubeAPMTraceQueryAPI(url, token string) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode == http.StatusNotFound {
+		if err, ok := CubeAPMUnreachableResponse(url, resp.StatusCode, body); ok {
+			return err
+		}
+	}
 	if resp.StatusCode == http.StatusNotFound ||
 		(resp.StatusCode == http.StatusBadRequest && strings.Contains(string(body), "unsupported path requested")) {
 		return fmt.Errorf("CubeAPM at %s does not serve the trace query API (%s) — traces from this "+

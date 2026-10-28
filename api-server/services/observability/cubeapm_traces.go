@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	neturl "net/url"
@@ -492,9 +493,11 @@ func cubeAPMTraceGroupSort(orderBy []query.QueryOrderBy) string {
 // isCubeAPMMissingTraceEndpoint reports whether a request failed because this
 // CubeAPM does not serve the LogsQL trace API, as opposed to a bad query or an
 // unreachable server. CubeAPM answers an unknown path with a 400 "unsupported path
-// requested"; a reverse proxy in front of it answers 404.
+// requested"; a reverse proxy in front of it answers 404. An offline server behind
+// a proxy or tunnel can answer that same 404, so ErrCubeAPMUnreachable is checked
+// first — it must not be reported as a missing endpoint.
 func isCubeAPMMissingTraceEndpoint(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, integrations.ErrCubeAPMUnreachable) {
 		return false
 	}
 	msg := err.Error()

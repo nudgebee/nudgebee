@@ -796,6 +796,26 @@ func TestCubeAPMTraceMissingEndpointIsReported(t *testing.T) {
 	}
 }
 
+// An offline server behind a proxy or tunnel answers the trace query with the
+// tunnel's own HTML 404 page, not CubeAPM's. That must read as unreachable, not
+// as "does not serve the trace query API" — #40604.
+func TestCubeAPMTraceOfflineTunnelIsReportedAsUnreachable(t *testing.T) {
+	const ngrokOfflinePage = `<!DOCTYPE html><html><body>ERR_NGROK_3200 The endpoint is offline.</body></html>`
+	fake := newFakeCubeAPM(t, map[string]func(form map[string]string) (int, string){
+		cubeAPMTracesQueryPath: func(map[string]string) (int, string) {
+			return http.StatusNotFound, ngrokOfflinePage
+		},
+	})
+
+	_, err := queryCubeAPMTraces(fake.cfg(), `{event.domain="span"}`, TracesV3Request{})
+	if err == nil {
+		t.Fatal("expected an error for an offline tunnel")
+	}
+	if strings.Contains(err.Error(), "does not serve the trace query API") {
+		t.Errorf("an offline tunnel must not be reported as a missing endpoint: %v", err)
+	}
+}
+
 func TestIsCubeAPMMissingTraceEndpoint(t *testing.T) {
 	if !isCubeAPMMissingTraceEndpoint(fmt.Errorf(`CubeAPM returned HTTP 400: unsupported path requested: "/select/logsql/query"`)) {
 		t.Error("CubeAPM's unknown-path answer should be recognised")
@@ -808,6 +828,9 @@ func TestIsCubeAPMMissingTraceEndpoint(t *testing.T) {
 	}
 	if isCubeAPMMissingTraceEndpoint(nil) {
 		t.Error("nil is not a missing endpoint")
+	}
+	if err, _ := integrations.CubeAPMUnreachableResponse("http://cube:3140", 404, []byte("<html>offline</html>")); isCubeAPMMissingTraceEndpoint(err) {
+		t.Error("an unreachable server must not be reported as a missing endpoint, even though it also carries HTTP 404")
 	}
 }
 

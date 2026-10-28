@@ -386,7 +386,7 @@ func cubeAPMGet(cfg integrations.CubeAPMConfig, endpoint string, timeout time.Du
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, cubeAPMStatusError(resp.StatusCode, body)
+		return nil, cubeAPMStatusError(endpoint, resp.StatusCode, body)
 	}
 	return body, nil
 }
@@ -405,7 +405,7 @@ func cubeAPMPostForm(cfg integrations.CubeAPMConfig, endpoint string, form netur
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, cubeAPMStatusError(resp.StatusCode, body)
+		return nil, cubeAPMStatusError(endpoint, resp.StatusCode, body)
 	}
 	return body, nil
 }
@@ -413,7 +413,15 @@ func cubeAPMPostForm(cfg integrations.CubeAPMConfig, endpoint string, form netur
 // cubeAPMStatusError turns a non-200 into an error whose text says what to fix.
 // The body is truncated because CubeAPM echoes the offending query back on a parse
 // error, and an unbounded query string in a UI toast is unreadable.
-func cubeAPMStatusError(status int, body []byte) error {
+func cubeAPMStatusError(endpoint string, status int, body []byte) error {
+	// A proxy or tunnel in front of CubeAPM can answer in its place — most often
+	// because the real server is offline — and its error page is not shaped like
+	// anything below, so it is checked first rather than falling into "unexpected
+	// status" or, on a 404, a hint to fix a port that was never wrong.
+	if err, ok := integrations.CubeAPMUnreachableResponse(endpoint, status, body); ok {
+		return err
+	}
+
 	text := strings.TrimSpace(string(body))
 	if len(text) > 500 {
 		text = text[:500] + "…"
