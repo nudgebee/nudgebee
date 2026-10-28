@@ -986,6 +986,7 @@ const TableBlockView = ({
   sort,
   onSort,
   onRetry,
+  resetKey,
 }: {
   block: TableBlock;
   services: Band<SpendService[]>;
@@ -995,6 +996,8 @@ const TableBlockView = ({
   sort: { key: TableSortKey; order: 'asc' | 'desc' } | null;
   onSort: (key: TableSortKey) => void;
   onRetry: () => void;
+  /** Changes with the search, filter and sort, which re-order the rows. */
+  resetKey: string;
 }) => {
   const symbol = currencySymbolFor(block.currency);
   const caption = block.dataThrough ? samePeriodCaption(block.dataThrough) : 'vs the same days last month';
@@ -1055,6 +1058,10 @@ const TableBlockView = ({
         {block.dataThrough ? ` · through ${formatDataThrough(block.dataThrough)}` : ''}
       </Typography>
       <CustomTable
+        // The table keeps expanded rows by position, so a new search, filter or
+        // sort starts it closed rather than opening whichever account moved into
+        // an expanded row's place.
+        key={resetKey}
         id={`spend-table-${block.currency}`}
         headers={headers}
         tableData={tableData}
@@ -1180,6 +1187,7 @@ const SpendTableView = ({
           {visible.map((block) => (
             <TableBlockView
               key={block.currency}
+              resetKey={`${search}|${onlyAction}|${sort?.key ?? ''}|${sort?.order ?? ''}`}
               block={block}
               services={services}
               accountRows={accountsById}

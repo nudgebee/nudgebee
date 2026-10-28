@@ -385,6 +385,23 @@ describe('Spend tab', () => {
     expect(windows.mock.calls.filter(([args]) => args?.withYtd)).toHaveLength(1);
   });
 
+  it('closes expanded rows when a search moves another account into their place', async () => {
+    windows.mockResolvedValue([
+      w({ accountId: 'aws-a', mtdSpend: 1500, lmSamePeriodSpend: 1000, changeVsSamePeriodPct: 50 }),
+      w({ accountId: 'k8s-b', mtdSpend: 100, lmSamePeriodSpend: 90, changeVsSamePeriodPct: 11.1 }),
+    ]);
+    render(<SpendView />);
+    fireEvent.click(await screen.findByText('Table'));
+    await waitFor(() => expect(document.getElementById('spend-table-USD')).not.toBeNull());
+    const first = await within(document.getElementById('spend-table-USD') as HTMLElement).findByText('aws-a');
+    fireEvent.click((first.closest('tr') as HTMLElement).querySelectorAll('td')[1]);
+    await waitFor(() => expect(document.getElementById('spend-account-services-aws-a')).not.toBeNull());
+
+    fireEvent.change(screen.getByPlaceholderText('Search accounts or services'), { target: { value: 'k8s' } });
+    await waitFor(() => expect(within(document.getElementById('spend-table-USD') as HTMLElement).queryByText('aws-a')).toBeNull());
+    expect(document.getElementById('spend-account-services-k8s-b')).toBeNull();
+  });
+
   it('says savings failed in the Table view rather than showing every account without savings', async () => {
     savings.mockRejectedValue(new GraphQLReadError('boom', false));
     render(<SpendView />);
