@@ -1,4 +1,4 @@
-import { useMemo, useState, type ElementType, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ElementType, type ReactNode } from 'react';
 import { useRouter } from 'next/router';
 import { Box, Typography } from '@mui/material';
 import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
@@ -16,6 +16,8 @@ import { EmptyState } from '@ui/EmptyState';
 import FilterDropdown from '@ui/FilterDropdown';
 import Chart from '@ui/Chart';
 import { List } from '@ui/List';
+import { Toggle } from '@ui/Toggle';
+import { ProgressBar } from '@ui/ProgressBar';
 import CustomTable from '@shared/tables/CustomTable';
 import CloudProviderIcon from '@shared/icons/CloudProviderIcon';
 import {
@@ -25,11 +27,20 @@ import {
   monthNames,
   samePeriodCaption,
   type SpendCurrencyBlock,
-  type SpendMover,
+  type SpendService,
 } from '@api1/spend-windows';
 import type { Environment } from '../summary/insights';
 import { useSpendData, type Band, type BandStatus, type SpendAccount } from './useSpendData';
-import { categoryLabel, dailySeries, lastDayOfPreviousMonth, topMovers, type AccountRow, type SavingsSummary } from './spendModel';
+import {
+  accountTopServices,
+  categoryLabel,
+  dailySeries,
+  lastDayOfPreviousMonth,
+  topMovers,
+  topSpend,
+  type AccountRow,
+  type SavingsSummary,
+} from './spendModel';
 
 const ENV_CHIPS: { value: Environment; label: string }[] = [
   { value: 'prod', label: 'Production' },
@@ -160,62 +171,107 @@ const PerMonth = ({ value, color }: { value: number; color?: string }) => (
 // ─── Spend ─────────────────────────────────────────────────────────────────
 
 // A cluster's spend is node cost, stored with no service tag.
-const moverService = (mover: SpendMover, accounts: Record<string, SpendAccount>) =>
-  mover.service === 'Untagged' && isK8s(accounts[mover.accountId]?.cloud_provider || '') ? 'Node cost' : mover.service;
+const serviceLabel = (service: SpendService, accounts: Record<string, SpendAccount>) =>
+  service.service === 'Untagged' && isK8s(accounts[service.accountId]?.cloud_provider || '') ? 'Node cost' : service.service;
 
-const MoversCard = ({
+const ServiceRow = ({ label, account, value }: { label: string; account?: string; value: ReactNode }) => (
+  <Box sx={{ display: 'flex', alignItems: 'baseline', gap: ds.space[2], py: ds.space[1] }}>
+    <Box
+      sx={{ minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: ds.text.body, color: ds.gray[700] }}
+    >
+      {label}
+      {account && <Caption> · {account}</Caption>}
+    </Box>
+    {value}
+  </Box>
+);
+
+const SharePct = ({ pct }: { pct: number | null }) =>
+  pct === null ? null : <Caption sx={{ ml: ds.space[1] }}>{pct < 1 ? '<1' : Math.round(pct)}%</Caption>;
+
+type ServicesView = 'changes' | 'spend';
+
+const SERVICES_VIEWS: { value: ServicesView; label: string }[] = [
+  { value: 'changes', label: 'Biggest changes' },
+  { value: 'spend', label: 'Top spend' },
+];
+
+const ServicesCard = ({
   block,
-  movers,
+  services,
   accounts,
   onRetry,
 }: {
   block: SpendCurrencyBlock;
-  movers: Band<SpendMover[]>;
+  services: Band<SpendService[]>;
   accounts: Record<string, SpendAccount>;
   onRetry: () => void;
 }) => {
   const months = monthNames();
-  const top = useMemo(() => (movers.data ? topMovers(movers.data, block.currency) : []), [movers.data, block.currency]);
-  const caption = block.dataThrough ? samePeriodCaption(block.dataThrough, block.firstDataThrough || block.dataThrough) : null;
+  const [view, setView] = useState<ServicesView>('changes');
+  const rows = useMemo(
+    () => (services.data ? (view === 'changes' ? topMovers : topSpend)(services.data, block.currency) : []),
+    [services.data, block.currency, view]
+  );
+  const caption = !block.dataThrough
+    ? null
+    : view === 'changes'
+    ? samePeriodCaption(block.dataThrough, block.firstDataThrough || block.dataThrough)
+    : `1–${formatDataThrough(block.dataThrough)} · share of its account`;
+  const accountName = (id: string) => accounts[id]?.account_name || id;
 
   return (
-    <Card id={`spend-movers-${block.currency}`} variant='outlined' size='sm' sx={{ gridColumn: { xs: '1 / -1', lg: 'auto' }, minWidth: 0 }}>
-      <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.gray[600], mb: ds.space[2] }}>
-        Biggest changes{caption ? ` ${caption}` : ''}
-      </Typography>
-      {movers.status === 'loading' && <Skeleton.Card width='100%' lines={5} />}
-      {(movers.status === 'error' || movers.status === 'denied') && (
-        <BandNotice status={movers.status} what='the biggest changes' denial='Changes need the Spend permission.' onRetry={onRetry} />
+    <Card id={`spend-services-${block.currency}`} variant='outlined' size='sm' sx={{ gridColumn: { xs: '1 / -1', lg: 'auto' }, minWidth: 0 }}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[1], mb: ds.space[2] }}>
+        <Toggle
+          id={`spend-services-view-${block.currency}`}
+          size='sm'
+          options={SERVICES_VIEWS}
+          activeValue={view}
+          onChange={(value) => setView(value as ServicesView)}
+        />
+        {caption && <Caption>{caption}</Caption>}
+      </Box>
+      {services.status === 'loading' && <Skeleton.Card width='100%' lines={5} />}
+      {(services.status === 'error' || services.status === 'denied') && (
+        <BandNotice status={services.status} what='services' denial='Services need the Spend permission.' onRetry={onRetry} />
       )}
-      {movers.status === 'ok' && (
+      {services.status === 'ok' && (
         <List
-          items={top}
+          items={rows}
           bordered={false}
           divider='between'
-          keyFor={(m) => `${m.accountId}|${m.service}`}
-          empty={<Caption>{block.dataThrough ? 'No service changed' : `No ${months.current} data yet`}</Caption>}
-          renderItem={(m) => (
-            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: ds.space[2], py: ds.space[1] }}>
-              <Box
-                sx={{
-                  minWidth: 0,
-                  flex: 1,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                  fontSize: ds.text.body,
-                  color: ds.gray[700],
-                }}
-              >
-                {moverService(m, accounts)}
-                <Caption> · {accounts[m.accountId]?.account_name || m.accountId}</Caption>
-              </Box>
-              <Box sx={{ ...num, color: m.change > 0 ? ds.red[600] : ds.green[600] }}>
-                {m.change > 0 ? '+' : ''}
-                {formatMoney(m.change, block.currencySymbol)}
-              </Box>
-            </Box>
-          )}
+          keyFor={(r) => `${view}|${r.accountId}|${r.service}`}
+          empty={
+            <Caption>
+              {!block.dataThrough ? `No ${months.current} data yet` : view === 'changes' ? 'No service changed' : 'No spend this month'}
+            </Caption>
+          }
+          renderItem={(r) =>
+            view === 'changes' ? (
+              <ServiceRow
+                label={serviceLabel(r, accounts)}
+                account={accountName(r.accountId)}
+                value={
+                  <Box sx={{ ...num, color: r.change > 0 ? ds.red[600] : ds.green[600] }}>
+                    {r.change > 0 ? '+' : ''}
+                    {formatMoney(r.change, block.currencySymbol)}
+                  </Box>
+                }
+              />
+            ) : (
+              <ServiceRow
+                label={serviceLabel(r, accounts)}
+                account={accountName(r.accountId)}
+                value={
+                  <Box sx={num}>
+                    {formatMoney(r.mtdSpend, block.currencySymbol)}
+                    <SharePct pct={r.shareOfAccountPct} />
+                  </Box>
+                }
+              />
+            )
+          }
         />
       )}
     </Card>
@@ -226,14 +282,14 @@ const CurrencyBlock = ({
   block,
   latest,
   trend,
-  movers,
+  services,
   accounts,
   onRetry,
 }: {
   block: SpendCurrencyBlock;
   latest: string | null;
   trend: Band<any>;
-  movers: Band<SpendMover[]>;
+  services: Band<SpendService[]>;
   accounts: Record<string, SpendAccount>;
   onRetry: () => void;
 }) => {
@@ -323,7 +379,7 @@ const CurrencyBlock = ({
             />
           )}
         </Card>
-        <MoversCard block={block} movers={movers} accounts={accounts} onRetry={onRetry} />
+        <ServicesCard block={block} services={services} accounts={accounts} onRetry={onRetry} />
       </Box>
     </Box>
   );
@@ -332,14 +388,14 @@ const CurrencyBlock = ({
 const SpendBand = ({
   spend,
   trend,
-  movers,
+  services,
   accounts,
   latest,
   onRetry,
 }: {
   spend: Band<SpendCurrencyBlock[]>;
   trend: Band<any>;
-  movers: Band<SpendMover[]>;
+  services: Band<SpendService[]>;
   accounts: Record<string, SpendAccount>;
   latest: string | null;
   onRetry: () => void;
@@ -380,7 +436,15 @@ const SpendBand = ({
       {spend.status === 'ok' && !empty && (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[5] }}>
           {(spend.data || []).map((block) => (
-            <CurrencyBlock key={block.currency} block={block} latest={latest} trend={trend} movers={movers} accounts={accounts} onRetry={onRetry} />
+            <CurrencyBlock
+              key={block.currency}
+              block={block}
+              latest={latest}
+              trend={trend}
+              services={services}
+              accounts={accounts}
+              onRetry={onRetry}
+            />
           ))}
         </Box>
       )}
@@ -548,20 +612,158 @@ const ChangeCell = ({ pct }: { pct: number | null }) => {
   );
 };
 
+// Used where the account table's columns cannot be measured (tests, first paint).
+const SERVICES_GRID_FALLBACK = 'minmax(180px, 2fr) 120px 160px minmax(160px, 1fr)';
+
+interface ColumnEdge {
+  right: number;
+  padRight: number;
+}
+
+/**
+ * The right edges of the account table's columns, relative to `ref`, so an
+ * expanded row's services sit under the account's own columns. Null until the
+ * table has been laid out.
+ */
+function useTableColumnEdges(ref: React.RefObject<HTMLElement>): ColumnEdge[] | null {
+  const [edges, setEdges] = useState<ColumnEdge[] | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const table = el?.closest('table');
+    if (!el || !table) return;
+    const measure = () => {
+      const base = el.getBoundingClientRect().left;
+      // This table's own header row only, never a table nested in a row.
+      const cells = Array.from(table.tHead?.rows[0]?.cells ?? []);
+      const measured = cells.map((th) => ({
+        right: th.getBoundingClientRect().right - base,
+        padRight: parseFloat(getComputedStyle(th).paddingRight) || 0,
+      }));
+      const next = measured.length >= 7 && measured[0].right > 0 ? measured : null;
+      // An unchanged measurement keeps the state, so a resize never re-renders for nothing.
+      setEdges((prev) =>
+        prev && next && prev.length === next.length && prev.every((e, i) => e.right === next[i].right && e.padRight === next[i].padRight)
+          ? prev
+          : next
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(table);
+    return () => observer.disconnect();
+  }, [ref]);
+  return edges;
+}
+
+/** An expanded account row: its top services by spend this month, highest first, under the account's columns. */
+const AccountServices = ({
+  row,
+  services,
+  spendStatus,
+  onRetry,
+}: {
+  row: AccountRow;
+  services: Band<SpendService[]>;
+  spendStatus: BandStatus;
+  onRetry: () => void;
+}) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const edges = useTableColumnEdges(ref);
+  const body = () => {
+    if (isK8s(row.provider)) return <Caption>A cluster&apos;s spend is node cost, with no service breakdown.</Caption>;
+    if (services.status === 'loading' || spendStatus === 'loading') return <Skeleton.Card width='100%' lines={3} />;
+    if (spendStatus === 'error' || spendStatus === 'denied') {
+      return <BandNotice status={spendStatus} what='spend' denial='Spend needs the Spend permission.' onRetry={onRetry} />;
+    }
+    if (services.status === 'error' || services.status === 'denied') {
+      return <BandNotice status={services.status} what='services' denial='Services need the Spend permission.' onRetry={onRetry} />;
+    }
+    const top = row.spend ? accountTopServices(services.data || [], row.accountId, row.spend.currency) : [];
+    if (!row.spend || top.length === 0) return <Caption>No spend this month.</Caption>;
+    const symbol = currencySymbolFor(row.spend.currency);
+    const covered = top.reduce((sum, s) => sum + (s.shareOfAccountPct || 0), 0);
+
+    // Service under Account, spend under Spend this month, change under the
+    // change column, and the share across the remaining columns.
+    const aligned = edges && edges.length >= 7;
+    const grid = {
+      display: 'grid',
+      alignItems: 'center',
+      gridTemplateColumns: aligned
+        ? [edges[0].right, edges[1].right - edges[0].right, edges[2].right - edges[1].right, edges[6].right - edges[2].right]
+            .map((w) => `${Math.max(w, 0)}px`)
+            .join(' ')
+        : SERVICES_GRID_FALLBACK,
+    };
+    const rightCell = (i: number) => ({ textAlign: 'right' as const, pr: aligned ? `${edges[i].padRight}px` : ds.space[4] });
+    const shareCell = { pl: aligned ? `${edges[3].padRight}px` : ds.space[4], pr: aligned ? `${edges[6].padRight}px` : 0 };
+    const headerCell = { fontSize: ds.text.caption, fontWeight: ds.weight.medium, color: ds.gray[500] };
+
+    return (
+      <>
+        <Box sx={{ ...grid, pb: ds.space[1], borderBottom: `1px solid ${ds.gray[200]}` }}>
+          <Box sx={headerCell}>Top services this month</Box>
+          <Box sx={{ ...headerCell, ...rightCell(1) }}>Spend</Box>
+          <Box sx={{ ...headerCell, ...rightCell(2) }}>
+            Change {row.spend.dataThrough ? samePeriodCaption(row.spend.dataThrough) : 'vs the same days last month'}
+          </Box>
+          <Box sx={{ ...headerCell, ...shareCell }}>Share of account</Box>
+        </Box>
+        {top.map((s) => (
+          <Box key={s.service} sx={{ ...grid, py: ds.space[1], borderBottom: `1px solid ${ds.gray[100]}` }}>
+            <Box
+              sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: ds.text.body, color: ds.gray[700] }}
+            >
+              {s.service}
+            </Box>
+            <Box sx={{ ...num, ...rightCell(1) }}>{formatMoney(s.mtdSpend, symbol)}</Box>
+            <Box sx={{ ...num, ...rightCell(2), color: s.change > 0 ? ds.red[600] : s.change < 0 ? ds.green[600] : ds.gray[500] }}>
+              {s.change > 0 ? '+' : ''}
+              {formatMoney(s.change, symbol)}
+            </Box>
+            <Box sx={{ ...shareCell, display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
+              <Box sx={{ flex: 1 }}>
+                <ProgressBar value={Math.max(0, Math.min(100, s.shareOfAccountPct || 0))} size='sm' tone='info' />
+              </Box>
+              <Caption sx={{ minWidth: 32, textAlign: 'right' }}>
+                {s.shareOfAccountPct !== null && s.shareOfAccountPct < 1 ? '<1' : Math.round(s.shareOfAccountPct || 0)}%
+              </Caption>
+            </Box>
+          </Box>
+        ))}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3], pt: ds.space[2] }}>
+          <Caption>
+            Top {top.length} services · {Math.round(covered)}% of {row.name}&apos;s spend this month
+          </Caption>
+          <Link href={accountHref(row)}>Open account →</Link>
+        </Box>
+      </>
+    );
+  };
+  return (
+    <Box ref={ref} id={`spend-account-services-${row.accountId}`}>
+      {body()}
+    </Box>
+  );
+};
+
 const AccountsBand = ({
   rows,
+  services,
   accountsStatus,
   spendStatus,
   savingsStatus,
   onRetry,
 }: {
   rows: AccountRow[];
+  services: Band<SpendService[]>;
   accountsStatus: BandStatus;
   spendStatus: BandStatus;
   savingsStatus: BandStatus;
   onRetry: () => void;
 }) => {
-  const router = useRouter();
+  const byId = useMemo(() => Object.fromEntries(rows.map((r) => [r.accountId, r])), [rows]);
   const spendCell = (render: (row: AccountRow) => ReactNode, row: AccountRow) => {
     if (spendStatus === 'loading') return <Skeleton shape='text' size='text' width={60} />;
     if (spendStatus !== 'ok' || !row.spend) return <Box sx={{ ...num, color: ds.gray[400] }}>—</Box>;
@@ -597,11 +799,13 @@ const AccountsBand = ({
   ];
   const tableData = rows.map((row) => [
     {
-      drilldownQuery: { href: accountHref(row) },
+      drilldownQuery: { accountId: row.accountId },
       component: (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
           <CloudProviderIcon cloud_provider={row.provider} width='16px' height='16px' />
-          <Typography sx={{ fontSize: ds.text.body, color: ds.gray[700] }}>{row.name}</Typography>
+          <Link href={accountHref(row)} onClick={(e) => e.stopPropagation()}>
+            {row.name}
+          </Link>
         </Box>
       ),
     },
@@ -623,7 +827,13 @@ const AccountsBand = ({
       id='spend-accounts-band'
       variant='outlined'
       size='md'
-      header={<BandHeader icon={TableRowsOutlinedIcon} title='By account' subtitle="sorted by open savings · spend in each account's own currency" />}
+      header={
+        <BandHeader
+          icon={TableRowsOutlinedIcon}
+          title='By account'
+          subtitle="sorted by open savings · spend in each account's own currency · expand a row for its top services"
+        />
+      }
     >
       {accountsStatus === 'loading' && <Skeleton.TableRow columns={headers.length} />}
       {(accountsStatus === 'error' || accountsStatus === 'denied') && (
@@ -635,7 +845,17 @@ const AccountsBand = ({
           id='spend-accounts-table'
           headers={headers}
           tableData={tableData}
-          onRowClick={(query: { href?: string }) => query.href && router.push(query.href)}
+          expandable={{
+            tabs: [
+              {
+                text: 'Top services',
+                componentFn: (_: unknown, query: { accountId?: string }) =>
+                  query.accountId && byId[query.accountId] ? (
+                    <AccountServices row={byId[query.accountId]} services={services} spendStatus={spendStatus} onRetry={onRetry} />
+                  ) : null,
+              },
+            ],
+          }}
         />
       )}
     </Card>
@@ -707,7 +927,7 @@ const SpendView = () => {
         <EmptyState id='spend-scope-empty' size='inline' title='No accounts match these filters' description='Pick another account or environment.' />
       ) : (
         <>
-          <SpendBand spend={data.spend} trend={data.trend} movers={data.movers} accounts={accountMap} latest={latest} onRetry={data.retrySpend} />
+          <SpendBand spend={data.spend} trend={data.trend} services={data.services} accounts={accountMap} latest={latest} onRetry={data.retrySpend} />
 
           <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: ds.space[4] }}>
             <SavingsBand savings={data.savings} costHref={costHref} onRetry={data.retrySavings} />
@@ -716,6 +936,7 @@ const SpendView = () => {
 
           <AccountsBand
             rows={data.accountRows}
+            services={data.services}
             accountsStatus={data.accounts.status}
             spendStatus={data.spendRowsStatus}
             savingsStatus={data.savingsRowsStatus}

@@ -1,4 +1,4 @@
-import { primarySpendWindow, spendWindowsByAccount, type DailySpend, type SpendMover, type SpendWindow } from '@api1/spend-windows';
+import { primarySpendWindow, spendWindowsByAccount, type DailySpend, type SpendService, type SpendWindow } from '@api1/spend-windows';
 import { CATEGORY_LABELS } from '../utils';
 
 export interface SavingsRow {
@@ -122,9 +122,32 @@ export function lastDayOfPreviousMonth(today: Date = new Date()): string {
  * either way first. Each account sends its own top movers, so the currency's
  * top `count` are always among them.
  */
-export function topMovers(movers: SpendMover[], currency: string, count = 5): SpendMover[] {
-  return movers
-    .filter((m) => (m.currency || 'USD') === currency && m.change !== 0)
+export function topMovers(services: SpendService[], currency: string, count = 5): SpendService[] {
+  return services
+    .filter((s) => (s.currency || 'USD') === currency && s.moverRank !== null && s.change !== 0)
     .sort((a, b) => Math.abs(b.change) - Math.abs(a.change) || a.service.localeCompare(b.service) || a.accountId.localeCompare(b.accountId))
     .slice(0, count);
+}
+
+/**
+ * The `count` services with the most spend this month in one currency across
+ * the accounts. Each account sends its own top services by spend, so the
+ * currency's top `count` are always among them.
+ */
+export function topSpend(services: SpendService[], currency: string, count = 5): SpendService[] {
+  return services
+    .filter((s) => (s.currency || 'USD') === currency && s.serviceRank !== null && s.mtdSpend > 0)
+    .sort((a, b) => b.mtdSpend - a.mtdSpend || a.service.localeCompare(b.service) || a.accountId.localeCompare(b.accountId))
+    .slice(0, count);
+}
+
+/**
+ * One account's top `count` services by spend in one currency, in the server's
+ * order. Every service row carries its spend rank, including the ones read only
+ * because they are top movers, so the rank is what bounds the list.
+ */
+export function accountTopServices(services: SpendService[], accountId: string, currency: string, count = 5): SpendService[] {
+  return services
+    .filter((s) => s.accountId === accountId && (s.currency || 'USD') === (currency || 'USD') && s.serviceRank !== null && s.serviceRank <= count)
+    .sort((a, b) => (a.serviceRank as number) - (b.serviceRank as number));
 }

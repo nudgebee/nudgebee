@@ -422,4 +422,44 @@ func TestSpendWindows_DB(t *testing.T) {
 		}
 		assert.ElementsMatch(t, []float64{-240, 120, 96, 0}, changes, "naming mtd_change alone reads the service grain")
 	})
+
+	t.Run("one request reads each account's top movers and top spend", func(t *testing.T) {
+		a, other := account(31), account(32)
+		for i, amount := range []float64{100, 90, 80, 70, 60} {
+			svc := fmt.Sprintf("Big%d", i+1)
+			daily(a, "USD", svc, "2026-09-01", "2026-09-30", amount)
+			daily(a, "USD", svc, "2026-10-01", "2026-10-25", amount)
+		}
+		daily(a, "USD", "Rising", "2026-10-01", "2026-10-25", 10)
+		daily(a, "USD", "Falling", "2026-09-01", "2026-09-30", 20)
+		daily(a, "USD", "Falling", "2026-10-01", "2026-10-25", 5)
+		daily(a, "USD", "Small", "2026-09-01", "2026-09-30", 1)
+		daily(a, "USD", "Small", "2026-10-01", "2026-10-25", 1)
+		daily(other, "USD", "Elsewhere", "2026-10-01", "2026-10-25", 1000)
+
+		// The shape the app sends once fixWhereClause has run: its account
+		// filter beside an _or, inside the security layer's _and.
+		where := scoped(a, other)
+		where.And = append(where.And, QueryWhereClause{
+			Binary: BinaryWhereClause{"account_id": {In: []string{a}}},
+			Or: []QueryWhereClause{
+				{Binary: BinaryWhereClause{"mover_rank": {Lte: 5}}},
+				{Binary: BinaryWhereClause{"service_rank": {Lte: 5}}},
+			},
+		})
+		services := map[string]row{}
+		for _, r := range run("2026-10-26", allCols, where) {
+			assert.Equal(t, a, r.AccountID, "the _or stays inside the account filter")
+			services[r.Service.String] = r
+		}
+		names := []string{}
+		for name := range services {
+			names = append(names, name)
+		}
+		assert.ElementsMatch(t, []string{"Big1", "Big2", "Big3", "Big4", "Big5", "Rising", "Falling"}, names)
+		assert.Equal(t, int64(1), services["Big1"].ServiceRank.Int64)
+		assert.False(t, services["Big1"].MoverRank.Valid, "a service that did not change is top spend only")
+		assert.Equal(t, int64(1), services["Falling"].MoverRank.Int64, "fell 360 over 1–24 Oct")
+		assert.Equal(t, int64(2), services["Rising"].MoverRank.Int64, "rose 240")
+	})
 }

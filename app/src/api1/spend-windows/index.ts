@@ -113,25 +113,30 @@ const apiSpendWindows = {
   },
 
   /**
-   * Each account's services that changed most this month against the same days
-   * of last month, ranked by the server (`mover_rank`, the order of
-   * `top_mover_*`); services that did not change are left out.
+   * Each account's top services in one read, both ranked by the server: the
+   * ones that changed most this month against the same days of last month
+   * (`mover_rank`, the order of `top_mover_*`) and the ones it spends most on
+   * (`service_rank`). A service can be both.
    */
-  async listSpendMovers({ accountIds }: { accountIds: string[] }): Promise<SpendMover[]> {
+  async listSpendServices({ accountIds }: { accountIds: string[] }): Promise<SpendService[]> {
     if (!accountIds?.length) return [];
     const where = {
       account_id: accountIds.length === 1 ? { _eq: accountIds[0] } : { _in: accountIds },
-      mover_rank: { _lte: MOVERS_PER_ACCOUNT },
+      _or: [{ mover_rank: { _lte: SERVICES_PER_ACCOUNT } }, { service_rank: { _lte: SERVICES_PER_ACCOUNT } }],
     };
-    const response = await queryGraphQL(SPEND_MOVERS_QUERY, 'SpendMovers', { where, limit: MOVERS_LIMIT });
-    throwOnGraphQLErrors(response, 'Failed to load the biggest changes');
+    const response = await queryGraphQL(SPEND_SERVICES_QUERY, 'SpendServices', { where, limit: SERVICES_LIMIT });
+    throwOnGraphQLErrors(response, 'Failed to load services');
     const rows = response?.data?.data?.spend_windows_v2?.rows;
-    if (!Array.isArray(rows) || rows.length >= MOVERS_LIMIT) throw new GraphQLReadError('Failed to load the biggest changes', false);
+    if (!Array.isArray(rows) || rows.length >= SERVICES_LIMIT) throw new GraphQLReadError('Failed to load services', false);
     return rows.map((r: any) => ({
       accountId: r.account_id || '',
       currency: r.currency_type || '',
       service: r.resource_service_name || '',
+      mtdSpend: toNumber(r.mtd_spend),
+      shareOfAccountPct: toNullableNumber(r.share_of_account_pct),
       change: toNumber(r.mtd_change),
+      moverRank: toNullableNumber(r.mover_rank),
+      serviceRank: toNullableNumber(r.service_rank),
       dataThrough: r.data_through || null,
     }));
   },
@@ -143,25 +148,32 @@ export interface DailySpend {
   amount: number;
 }
 
-/** One service's change this month against the same days of last month, in its account's currency. */
-export interface SpendMover {
+/** One of an account's top services this month, in its account's currency. */
+export interface SpendService {
   accountId: string;
   currency: string;
   service: string;
+  mtdSpend: number;
+  /** This service's share of its account's spend this month. */
+  shareOfAccountPct: number | null;
   /** mtd_spend − lm_same_period_spend, as the server computes it. */
   change: number;
+  /** 1 = the account's biggest change; null when the service did not change. */
+  moverRank: number | null;
+  /** 1 = the account's biggest spend this month. */
+  serviceRank: number | null;
   dataThrough: string | null;
 }
 
-// At most MOVERS_PER_ACCOUNT rows per account and currency; a full page means the answer was cut.
-const MOVERS_LIMIT = 10000;
+// At most 2 × SERVICES_PER_ACCOUNT rows per account and currency; a full page means the answer was cut.
+const SERVICES_LIMIT = 10000;
 
-const MOVERS_PER_ACCOUNT = 5;
+const SERVICES_PER_ACCOUNT = 5;
 
-const SPEND_MOVERS_QUERY = `
-query SpendMovers($where: SpendWindowsWhereRequest, $limit: Int) {
+const SPEND_SERVICES_QUERY = `
+query SpendServices($where: SpendWindowsWhereRequest, $limit: Int) {
   spend_windows_v2(where: $where, limit: $limit) {
-    rows { account_id currency_type resource_service_name mtd_change data_through }
+    rows { account_id currency_type resource_service_name mtd_spend share_of_account_pct mtd_change mover_rank service_rank data_through }
   }
 }`;
 

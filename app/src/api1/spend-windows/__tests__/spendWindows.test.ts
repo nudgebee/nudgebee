@@ -137,22 +137,58 @@ describe('listDailySpend', () => {
   });
 });
 
-describe('listSpendMovers', () => {
+describe('listSpendServices', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it("asks the server for each account's top 5 movers and keeps its change as given", async () => {
+  it("asks the server for each account's top 5 movers and top 5 by spend in one read", async () => {
     (queryGraphQL as jest.Mock).mockResolvedValue(
-      ok([{ account_id: 'a', currency_type: 'INR', resource_service_name: 'Vertex AI', mtd_change: -972702.5, data_through: '2026-10-26' }])
+      ok([
+        {
+          account_id: 'a',
+          currency_type: 'INR',
+          resource_service_name: 'Vertex AI',
+          mtd_spend: 12000,
+          share_of_account_pct: 41.5,
+          mtd_change: -972702.5,
+          mover_rank: 1,
+          service_rank: 2,
+          data_through: '2026-10-26',
+        },
+      ])
     );
-    const rows = await apiSpendWindows.listSpendMovers({ accountIds: ['a', 'b'] });
+    const rows = await apiSpendWindows.listSpendServices({ accountIds: ['a', 'b'] });
     const vars = (queryGraphQL as jest.Mock).mock.calls[0][2];
-    expect(vars.where).toEqual({ account_id: { _in: ['a', 'b'] }, mover_rank: { _lte: 5 } });
-    expect(rows).toEqual([{ accountId: 'a', currency: 'INR', service: 'Vertex AI', change: -972702.5, dataThrough: '2026-10-26' }]);
+    expect(vars.where).toEqual({
+      account_id: { _in: ['a', 'b'] },
+      _or: [{ mover_rank: { _lte: 5 } }, { service_rank: { _lte: 5 } }],
+    });
+    expect(rows).toEqual([
+      {
+        accountId: 'a',
+        currency: 'INR',
+        service: 'Vertex AI',
+        mtdSpend: 12000,
+        shareOfAccountPct: 41.5,
+        change: -972702.5,
+        moverRank: 1,
+        serviceRank: 2,
+        dataThrough: '2026-10-26',
+      },
+    ]);
+  });
+
+  it('keeps a service that did not change unranked as a mover', async () => {
+    (queryGraphQL as jest.Mock).mockResolvedValue(
+      ok([{ account_id: 'a', resource_service_name: 'S3', mtd_spend: 5, mtd_change: 0, mover_rank: null, service_rank: 1 }])
+    );
+    const [row] = await apiSpendWindows.listSpendServices({ accountIds: ['a'] });
+    expect(row.moverRank).toBeNull();
+    expect(row.serviceRank).toBe(1);
   });
 
   it('treats a full page as a failure rather than a short list', async () => {
     (queryGraphQL as jest.Mock).mockResolvedValue(ok(new Array(10000).fill({})));
-    await expect(apiSpendWindows.listSpendMovers({ accountIds: ['a'] })).rejects.toThrow('Failed to load the biggest changes');
+    await expect(apiSpendWindows.listSpendServices({ accountIds: ['a'] })).rejects.toThrow('Failed to load services');
   });
 });
 

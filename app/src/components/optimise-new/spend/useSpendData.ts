@@ -5,7 +5,7 @@ import apiSpendWindows, {
   summarizeSpendByCurrency,
   type DailySpend,
   type SpendCurrencyBlock,
-  type SpendMover,
+  type SpendService,
   type SpendWindow,
 } from '@api1/spend-windows';
 import { DEFAULT_STATUS, RECOMMENDATION_CATEGORIES, UPGRADE_PLANNER_RULES } from '../utils';
@@ -56,7 +56,7 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
   const [accountsAttempt, setAccountsAttempt] = useState(0);
   const [windows, setWindows] = useState<Band<SpendWindow[]>>(LOADING);
   const [trend, setTrend] = useState<Band<DailySpend[]>>(LOADING);
-  const [movers, setMovers] = useState<Band<SpendMover[]>>(LOADING);
+  const [services, setServices] = useState<Band<SpendService[]>>(LOADING);
   const [spendAttempt, setSpendAttempt] = useState(0);
   const [savingsRows, setSavingsRows] = useState<Band<Awaited<ReturnType<typeof recommendationApi.getRecommendationSavingsBreakdown>>>>(LOADING);
   const [savingsAttempt, setSavingsAttempt] = useState(0);
@@ -107,26 +107,26 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
     if (accounts.status === 'error') {
       setWindows({ status: 'error', data: null });
       setTrend({ status: 'error', data: null });
-      setMovers({ status: 'error', data: null });
+      setServices({ status: 'error', data: null });
       return;
     }
     if (!scopedIds) return;
     if (scopedIds.length === 0) {
       setWindows({ status: 'ok', data: [] });
       setTrend({ status: 'ok', data: [] });
-      setMovers({ status: 'ok', data: [] });
+      setServices({ status: 'ok', data: [] });
       return;
     }
     let cancelled = false;
     const isCancelled = () => cancelled;
     setWindows(LOADING);
     setTrend(LOADING);
-    setMovers(LOADING);
+    setServices(LOADING);
     const today = new Date();
     const from = new Date(today.getTime() - (TREND_DAYS + 2) * 24 * 60 * 60 * 1000);
     toBand(apiSpendWindows.listSpendWindows({ accountIds: scopedIds }), setWindows, isCancelled);
     toBand(apiSpendWindows.listDailySpend({ accountIds: scopedIds, from: utcDay(from), to: utcDay(today) }), setTrend, isCancelled);
-    toBand(apiSpendWindows.listSpendMovers({ accountIds: scopedIds }), setMovers, isCancelled);
+    toBand(apiSpendWindows.listSpendServices({ accountIds: scopedIds }), setServices, isCancelled);
     return () => {
       cancelled = true;
     };
@@ -202,7 +202,7 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
     filtered,
     spend: { status: windows.status, data: spendBlocks } as Band<SpendCurrencyBlock[]>,
     trend,
-    movers,
+    services,
     savings: { status: savingsRows.status, data: savings } as Band<SavingsSummary>,
     results,
     accountRows,
