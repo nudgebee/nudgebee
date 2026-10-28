@@ -6,6 +6,23 @@ import apiAccount from '@api1/account';
 import observability from '@api1/observability';
 import apiUser from '@api1/user';
 
+// The shared jest.setup.js router mock has no `isReady`, so it stays undefined/falsy.
+// The URL-param-init effect below bails out on `!router.isReady`, which the other
+// describe blocks in this file never exercise — override it locally for the
+// queryFromProps-driven fetch this suite needs.
+jest.mock('next/router', () => ({
+  useRouter: () => ({
+    push: jest.fn(),
+    replace: jest.fn(),
+    pathname: '/',
+    query: {},
+    asPath: '/',
+    route: '/',
+    isReady: true,
+    prefetch: jest.fn().mockResolvedValue(null),
+  }),
+}));
+
 // KubernetesLogs pulls in useTenantBranding, which calls useSession at render.
 jest.mock('next-auth/react', () => ({
   useSession: () => ({ data: null, status: 'unauthenticated' }),
@@ -232,6 +249,64 @@ describe('KubernetesLogs ES', () => {
       expect(container.querySelector('button[aria-label="History"]')).toBeInTheDocument();
     });
     expect(apiUser.getHistory).not.toHaveBeenCalled();
+  });
+});
+
+// #42123: a request that fails upstream (HTTP 200, `logs_list: null` + a GraphQL-style
+// `errors` array) must not render as "No Data Available" — that reads as an empty
+// result when the request never succeeded.
+describe('KubernetesLogs load error (#42123)', () => {
+  const accountId = '123';
+
+  beforeEach(() => {
+    useData.mockReturnValue({
+      selectedCluster: {
+        agent: { connection_status: { logsConnectionProvider: 'ES' } },
+        cloud_account_attrs: [],
+      },
+    });
+
+    apiAccount.getDefaultProvider.mockResolvedValue({
+      data: { data: { observability_get_default_provider: { provider: 'ES' } }, errors: null },
+    });
+
+    observability.fetchLogs.mockResolvedValue({
+      data: {
+        data: { logs_list: null },
+        errors: [{ message: 'index is required for dsl query', path: ['logs_list'] }],
+      },
+      error: null,
+    });
+
+    observability.fetchLogLabels.mockResolvedValue({
+      data: { data: { logs_list_labels: [] } },
+      error: null,
+    });
+  });
+
+  it('shows the upstream failure reason with a retry action instead of the empty state', async () => {
+    render(
+      <KubernetesLogs
+        accountId={accountId}
+        showQueryTextBox={true}
+        showDateFilter={false}
+        showPolling={false}
+        dateTime={{
+          startTime: new Date().getTime() - 3600 * 1000,
+          endTime: new Date().getTime(),
+        }}
+        queryFromProps={JSON.stringify({ namespaceName: 'nudgebee', workloadName: 'workflow-server' })}
+      />
+    );
+
+    await waitFor(() => {
+      expect(observability.fetchLogs).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/index is required for dsl query/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/no data available/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
   });
 });
 

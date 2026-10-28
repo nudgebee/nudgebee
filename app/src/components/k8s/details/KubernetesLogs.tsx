@@ -6,6 +6,8 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import Loader from '@shared/Loader';
 import { Box } from '@mui/material';
 import { ToggleGroup } from '@ui/ToggleGroup';
+import { EmptyState } from '@ui/EmptyState';
+import ErrorOutlineRoundedIcon from '@mui/icons-material/ErrorOutlineRounded';
 import dynamic from 'next/dynamic';
 const KubernetesTable = dynamic(() => import('@components/k8s/common/KubernetesTable'));
 import FilterDropdown from '@ui/FilterDropdown';
@@ -815,6 +817,7 @@ const KubernetesLogs: React.FC<KubernetesLogProps> = ({
       } catch (err: any) {
         const errMsg = err.message || 'Error fetching logs';
         snackbar.error(`Error: ${errMsg}`);
+        setErrorMsg(errMsg);
         setLoading(false);
       }
     },
@@ -1361,20 +1364,29 @@ const KubernetesLogs: React.FC<KubernetesLogProps> = ({
               </Box>
             </Box>
           )}
-          <KubernetesTable
-            id={k8sLogs}
-            totalRows={data.length}
-            data={data}
-            headers={['Date', { name: 'Message', width: '90%' }, '']}
-            rowsPerPage={data.length}
-            showExpandable={true}
-            expandable={{ tabs: showPlusMinusTab ? tabs : tabs.filter((f) => f.value !== 1) }}
-            loading={loading}
-            errorMessage={errorMsg}
-            onPageChange={undefined}
-            onSortChange={undefined}
-            stickyColumnIndex='3'
-          />
+          {errorMsg && !loading ? (
+            <EmptyState
+              id='k8s-logs-load-error'
+              title='Could not load logs'
+              description={errorMsg}
+              icon={<ErrorOutlineRoundedIcon sx={{ fontSize: 20, color: 'var(--ds-red-500)' }} />}
+              action={{ label: 'Retry', onClick: () => handleSubmit(true), id: 'k8s-logs-retry-btn' }}
+            />
+          ) : (
+            <KubernetesTable
+              id={k8sLogs}
+              totalRows={data.length}
+              data={data}
+              headers={['Date', { name: 'Message', width: '90%' }, '']}
+              rowsPerPage={data.length}
+              showExpandable={true}
+              expandable={{ tabs: showPlusMinusTab ? tabs : tabs.filter((f) => f.value !== 1) }}
+              loading={loading}
+              onPageChange={undefined}
+              onSortChange={undefined}
+              stickyColumnIndex='3'
+            />
+          )}
         </ListingLayout.Body>
       </ListingLayout>
     </div>
