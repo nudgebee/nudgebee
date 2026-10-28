@@ -103,6 +103,7 @@ const QueryModeSwitcher = ({
   limit,
 }) => {
   const { assistantName } = useTenantBranding();
+  const askInChat = assistantName ? `Ask ${assistantName} in chat instead.` : 'Ask in chat instead.';
   const [mounted, setMounted] = useState(false);
   const [internalQLEditor, setInternalQLEditor] = useState('code');
   const currentQLEditor = qLEditor !== undefined ? qLEditor : internalQLEditor;
@@ -867,6 +868,8 @@ const QueryModeSwitcher = ({
                       onQueryChange({ query: queryData.query, queryKeys: [key], ...esIndexEcho(queryData) });
                     }
                     sendConversationIdAndLLMResponseToParent(result.conversationId, queryData.query);
+                  } else if (queryData?.unsupported) {
+                    snackbar.warning(`${queryData.unsupported} ${askInChat}`);
                   }
                 }
               } else {
@@ -884,6 +887,8 @@ const QueryModeSwitcher = ({
                 onQueryChange({ query: queryData.query, queryKeys: [key], ...esIndexEcho(queryData) });
               }
               sendConversationIdAndLLMResponseToParent(data?.conversation_id ?? '', queryData.query);
+            } else if (queryData?.unsupported) {
+              snackbar.warning(`${queryData.unsupported} ${askInChat}`);
             }
             setIsLoadingGenerateQuestionText(false);
             if (onAiLoadingChange) {

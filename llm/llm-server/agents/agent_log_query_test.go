@@ -92,6 +92,24 @@ func TestLogQueryAgent_Execute_RequestedProviderNotConfigured(t *testing.T) {
 // "logs" when marshaled from a map. Callers of this envelope read fields by
 // name, not by key order, but this guards the contract's shape (query/provider
 // only — no logs field; a preview-only query resolution fetches no log data).
+// A decline -> COMPLETED with a reason and no query; a real query is never read as a decline.
+func TestDeclineReason(t *testing.T) {
+	for in, want := range map[string]string{
+		"```json\n{\"unsupported\": \"Log searches cannot count lines.\"}\n```":          "Log searches cannot count lines.",
+		`{"where": {"app": {"_eq": "checkout"}}, "index": "logs-*", "time_range": "1h"}`: "",
+		`{"unsupported": ""}`:     "",
+		`{"unsupported": "  \n"}`: "",
+		"not json":                "",
+	} {
+		assert.Equal(t, want, declineReason(in), in)
+	}
+
+	resp, err := (&LogQueryAgent{}).completed(logQueryResult{Provider: "loki", Unsupported: "Log searches cannot count lines."})
+	assert.NoError(t, err)
+	assert.Equal(t, core.ConversationStatusCompleted, resp.Status)
+	assert.JSONEq(t, `{"query":"","provider":"loki","unsupported":"Log searches cannot count lines."}`, resp.Response[0])
+}
+
 func TestLogQueryResult_Marshal(t *testing.T) {
 	result := logQueryResult{
 		Query:    `{app="checkout"}`,

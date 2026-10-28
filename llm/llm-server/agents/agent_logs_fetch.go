@@ -2815,8 +2815,8 @@ func buildCanonicalLogQueryPrompt(provider services_server.ObservabilityProvider
 		b.WriteString("- Prefer the `_contains` operator for substring text matches over `_eq`.\n")
 	}
 	b.WriteString("- **HARD RULE — values come from the QUESTION, never from the examples.** Copy every workload / pod / namespace / container name from the user's question VERBATIM into the filter value (\"llm-server\", \"nudgebee\", \"ordered-app-0\"). NEVER substitute a different name you happen to know (do NOT turn \"ordered-app\" into \"order-service\", or \"nudgebee\" into \"production\"), and NEVER drop a name the user gave (a question naming both an app AND a namespace MUST produce a filter on BOTH). The literal values in the examples below (checkout, prod, ...) are ILLUSTRATIVE ONLY.\n")
-	b.WriteString("- Do not answer questions without generating a query.\n")
-	b.WriteString("- Return only the JSON query object enclosed in triple backticks.\n")
+	b.WriteString("- A query can only fetch matching log lines, and they always come back newest first. It cannot change that order, count, group or calculate anything. If the question needs any of that, do not write a query; return `{\"unsupported\": \"<one short sentence on what the question needs that a log search cannot do>\"}` instead. A question that only asks to see or find log lines always gets a query.\n")
+	b.WriteString("- Return only the JSON object enclosed in triple backticks.\n")
 
 	b.WriteString("\n**Strategy is the caller's responsibility, not yours:**\n")
 	b.WriteString("Translate the natural-language question into a query that reflects exactly what was asked. ")
@@ -2930,6 +2930,11 @@ func canonicalQueryExamples(supportedOperators []string) []core.NBAgentPromptExa
 			Question:    "warn or error logs for checkout",
 			Answer:      `{"where": {"<WORKLOAD_FIELD>": {"_eq": "checkout"}, "_or": [{"<LOG_TEXT_FIELD>": {"` + contains + `": "%warn%"}}, {"<LOG_TEXT_FIELD>": {"` + contains + `": "%error%"}}]}, "time_range": "24h", "limit": 5000}`,
 			Explanation: "Multiple values for the same concept → _or over the log-body canonical_name.",
+		},
+		{
+			Question:    "errors from payment api in the last hour",
+			Answer:      `{"where": {"<WORKLOAD_FIELD>": {"` + contains + `": "%payment%api%"}, "<LOG_TEXT_FIELD>": {"` + contains + `": "%error%"}}, "time_range": "1h", "limit": 5000}`,
+			Explanation: "Real names have no spaces, so a name typed with spaces is one name whose words are joined by `-`, `_` or `.`. Keep every word and match it with the pattern operator, never `_eq`.",
 		},
 		{
 			Question:    "logs for pod checkout-7f8b9c-x2k in namespace prod",

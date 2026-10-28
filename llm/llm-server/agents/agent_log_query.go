@@ -125,6 +125,8 @@ type logQueryResult struct {
 	// WindowNote says the query was resolved over a wider window than the one
 	// asked for (tools.WidenedWindowNote); empty when it was not.
 	WindowNote string `json:"window_note,omitempty"`
+	// Unsupported is why no query was written, when a log search cannot answer the question.
+	Unsupported string `json:"unsupported,omitempty"`
 }
 
 // Execute generates a canonical log query from the user's question and resolves
@@ -152,6 +154,9 @@ func (l *LogQueryAgent) Execute(ctx *security.RequestContext, request core.NBAge
 	if err != nil {
 		return errorResponse(l.GetName(), fmt.Errorf("canonical query generation: %w", err)), nil
 	}
+	if reason := declineReason(jsonQuery); reason != "" {
+		return l.completed(logQueryResult{Provider: l.provider.Provider, Unsupported: reason})
+	}
 
 	queryBuilder, configs, windowNote, err := buildCanonicalTimeConfigs(ctx, request, jsonQuery)
 	if err != nil {
@@ -173,13 +178,25 @@ func (l *LogQueryAgent) Execute(ctx *security.RequestContext, request core.NBAge
 		return errorResponse(l.GetName(), err), nil
 	}
 
-	result := logQueryResult{
+	return l.completed(logQueryResult{
 		Query:      query,
 		Provider:   l.provider.Provider,
 		Index:      index,
 		Where:      &queryBuilder.Where,
 		WindowNote: windowNote,
+	})
+}
+
+// declineReason returns the generator's "unsupported" reason; "" for a query.
+func declineReason(jsonQuery string) string {
+	var declined logQueryResult
+	if common.ExtractAndUnmarshalJSON([]byte(jsonQuery), &declined) != nil {
+		return ""
 	}
+	return strings.TrimSpace(declined.Unsupported)
+}
+
+func (l *LogQueryAgent) completed(result logQueryResult) (core.NBAgentResponse, error) {
 	data, err := common.MarshalJson(result)
 	if err != nil {
 		return errorResponse(l.GetName(), fmt.Errorf("marshal log query result: %w", err)), nil

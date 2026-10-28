@@ -610,3 +610,43 @@ func TestLogAgentNativeAndCanonical_E2E(t *testing.T) {
 		})
 	}
 }
+
+// Logs-page box (#42226): unanswerable questions -> reason & no query; "show me"
+// questions -> query; a spaced name keeps every word.
+func TestLogQueryAgent_Unanswerable_E2E(t *testing.T) {
+	tenant, user, account := os.Getenv("TEST_TENANT"), os.Getenv("TEST_USER"), os.Getenv("TEST_ACCOUNT")
+	if tenant == "" || user == "" || account == "" {
+		t.Skip("set TEST_TENANT / TEST_USER / TEST_ACCOUNT to run")
+	}
+	ctx := security.NewRequestContextForTenantAccountAdmin(tenant, user, []string{account})
+	for q, answerable := range map[string]bool{
+		"show me the oldest log":                               false,
+		"what was the trend of services-server this month?":    false,
+		"how many error logs did services-server write today?": false,
+		"show me errors from services-server in the last hour": true,
+		"show me the latest logs in the nudgebee namespace":    true,
+	} {
+		resp, err := NewLogQueryAgent(account, "", "", 0).Execute(ctx, core.NBAgentRequest{UserId: user, AccountId: account, Query: q, OriginalQuery: q})
+		require.NoError(t, err)
+		require.Equal(t, core.ConversationStatusCompleted, resp.Status, "%q: %v", q, resp.Response)
+		var got logQueryResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Response[0]), &got), "%q", q)
+		t.Logf("%q -> query=%q unsupported=%q", q, got.Query, got.Unsupported)
+		if answerable {
+			assert.NotEmpty(t, got.Query, "%q should get a query", q)
+			assert.Empty(t, got.Unsupported, "%q", q)
+		} else {
+			assert.Empty(t, got.Query, "%q should get no query", q)
+			assert.NotEmpty(t, got.Unsupported, "%q should say why", q)
+		}
+	}
+
+	q := "show me errors from notifications server"
+	resp, err := NewLogQueryAgent(account, "", "", 0).Execute(ctx, core.NBAgentRequest{UserId: user, AccountId: account, Query: q, OriginalQuery: q})
+	require.NoError(t, err)
+	var got logQueryResult
+	require.NoError(t, json.Unmarshal([]byte(resp.Response[0]), &got), "%v", resp.Response)
+	where, _ := json.Marshal(got.Where)
+	t.Logf("%q -> query=%q where=%s", q, got.Query, where)
+	assert.Contains(t, string(where), "%notifications%server%")
+}
