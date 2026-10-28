@@ -402,6 +402,8 @@ services:
     image: ghcr.io/nudgebee/rag-server:edge
     build:
       context: ./llm/rag-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:

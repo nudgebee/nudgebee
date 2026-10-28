@@ -1,65 +1,43 @@
 # syntax=docker/dockerfile:1.7
-# Base image. OSS installs use the public GHCR mirror of our internal
-# ML base (conda + conda `myenv` Python 3.11 + ML deps preinstalled). EE deploys
-# override PYTHON_BASE to their internal registry via --build-arg.
-# Pinned to the :wolfi tag (the Wolfi-based, continuously-patched, build-
-# essential-free conda base that ml-k8s-server also uses). The Wolfi migration
-# cleared the Debian-essential perl-base CRITICALs + ~121 NOFIX Debian OS CVEs
-# the old debian:trixie-slim base carried. rag-server's requires-python
-# (>=3.10,<=3.14) is satisfied by the base's Python 3.11.8, and its heavy deps
-# (sentence-transformers -> torch) install from prebuilt wheels, so the
-# toolchain-free base is sufficient.
-ARG PYTHON_BASE=ghcr.io/nudgebee/nudgebee-ml-base:wolfi
-FROM ${PYTHON_BASE} AS uv-base
-LABEL org.nudgebee.image.authors="dev@nudgebee.com"
+# rag-server on Red Hat UBI 9 for the OpenShift / Red Hat container certification (#40411).
+#
+# Built straight on ubi9/python-312 with uv, with no conda and no shared ML base image:
+# rag-server needs only Python (3.12 is inside its >=3.11,<=3.13 range) and prebuilt
+# manylinux wheels (torch comes from the CPU index pinned in uv.lock), so the conda env of
+# nudgebee-ml-base:wolfi is not required. ml-k8s-server still uses that base and is not
+# changed here.
+#
+# Build with the repo root as a named context so the licence can be copied in:
+#   docker build --build-context repo=<repo root> .
+FROM registry.access.redhat.com/ubi9/python-312 AS builder
 
-ARG TARGETARCH
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/app-root \
+    UV_LINK_MODE=copy \
+    UV_CACHE_DIR=/tmp/uv-cache
+
+USER 0
+# No `--upgrade pip`: the final stage uninstalls the image's pip, and a second pip layered
+# over the base's would leave the older one's files behind.
+RUN pip install --no-cache-dir uv
 
 WORKDIR /app
-
 COPY uv.lock pyproject.toml ./
 
-# Install dependencies from uv.lock into the conda env via `uv sync`.
-# Cache mounts persist /root/.cache/{uv,pip} across builds via
-# BuildKit; the previous explicit `rm -rf` of those dirs is removed
-# because the cache mount itself keeps them out of the image layer.
-# UV_PROJECT_ENVIRONMENT points uv at the existing conda env instead of
-# creating its own .venv; --frozen trusts the committed uv.lock as-is
-# (no re-resolve); --no-install-project skips building/installing the
-# local rag-server package itself, matching the deps-only install this
-# replaced. --inexact keeps uv from removing the base image's preinstalled
-# conda/ML packages that aren't tracked in uv.lock.
-# Drop pip from the conda envs. Dependencies are installed with uv and
-# nothing calls pip at runtime, but pip vendors its own msgpack, urllib3 and
-# setuptools copies that Trivy flags (still unpatched in pip 26.2.2). Its
-# extracted copies in the conda package cache carry the same manifest.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    --mount=type=cache,target=/root/.cache/pip \
+# Install the locked dependencies into the image's own /opt/app-root venv. --frozen trusts
+# the committed uv.lock (no re-resolve); --no-install-project skips the local package
+# itself (the source is copied in the final stage). UV_CACHE_DIR is pinned to the cache
+# mount because HOME is /opt/app-root/src here: the default cache would land under it and
+# be copied into the final image (1.9 GB).
+RUN --mount=type=cache,target=/tmp/uv-cache \
     set -e; \
-    (conda run -n myenv pip uninstall -y importlib-metadata || true); \
-    export UV_PROJECT_ENVIRONMENT=/opt/conda/envs/myenv; \
-    success=0; \
-    arch=$(uname -m); \
     for i in 1 2 3; do \
-        echo "Attempt $i [arch=$arch]: Installing dependencies..."; \
-        if conda run -n myenv uv sync --frozen --inexact --no-install-project; then \
-            success=1; break; \
-        else \
-            echo "Attempt $i [arch=$arch] failed, retrying in $((i*5)) seconds..."; \
-            sleep $((i*5)); \
-        fi; \
-    done; \
-    [ "$success" -eq 1 ] || exit 1; \
-    for env in myenv base; do \
-        if conda list -n "$env" --json | grep -q '"name": "pip"'; then conda remove -y --force -n "$env" pip || exit 1; fi; \
-    done && \
-    rm -rf /opt/conda/pkgs/pip-* && \
-    conda clean --yes --all
+        if uv sync --frozen --no-install-project --no-dev; then exit 0; fi; \
+        echo "uv sync attempt $i failed, retrying in $((i*5))s"; sleep $((i*5)); \
+    done; exit 1
 
-# `production` image used for runtime
-FROM uv-base AS production
+FROM registry.access.redhat.com/ubi9/python-312 AS production
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-rag-server" \
@@ -70,26 +48,40 @@ LABEL name="nudgebee-rag-server" \
       summary="Nudgebee RAG server" \
       description="Retrieval-augmented generation server for the Nudgebee platform."
 
-# Copy conda environment from builder
-COPY --from=uv-base /opt/conda /opt/conda
-ENV PATH=/opt/conda/envs/myenv/bin:$PATH
+USER 0
+# OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) re-runs the dnf upgrade so the
+# layer picks up current security patches instead of a stale cached one. Bump it together
+# with the epoch in the other images.
+# libgomp: OpenMP runtime the numpy/torch/onnxruntime wheels dlopen. file-libs: libmagic,
+# which `unstructured` loads through python-magic for file-type detection.
+ARG OS_PKG_EPOCH=2026-W44
+RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
+    && dnf -y upgrade --refresh --security \
+    && dnf -y install --setopt=install_weak_deps=0 --nodocs libgomp file-libs \
+    && dnf clean all && rm -rf /var/cache/dnf /var/cache/yum
+
+COPY --from=repo LICENSE /licenses/LICENSE
+COPY --from=builder /opt/app-root /opt/app-root
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    UVICORN_WORKERS=1 \
+    RAGSERVER_PORT=9999
 
 WORKDIR /app
-ENV PYTHONPATH=/app
 COPY . /app
+# pip and uv are build tools and not needed at runtime; pip also vendors copies of urllib3
+# and msgpack that scanners flag. Qdrant persistent path: group 0 + g=u so the image also
+# runs under an arbitrary UID (OpenShift restricted SCC); /opt/app-root and the HOME cache
+# dir are already 1001:0 g+w.
+RUN pip uninstall -y pip uv \
+    && chmod +x /app/entrypoint.sh \
+    && mkdir -p /nudgebee/rag-server/db \
+    && chgrp -R 0 /app /nudgebee && chmod -R g=u /app /nudgebee
 
-# Uvicorn configuration (single worker for Qdrant persistent mode)
-ENV UVICORN_WORKERS=1
-ENV RAGSERVER_PORT=9999
+USER 1001
 EXPOSE 9999
 
-# Copy the entrypoint script and make it executable
-COPY entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/entrypoint.sh
-
-# Set the entrypoint script to be executed when the container starts
 ENTRYPOINT ["/app/entrypoint.sh"]
-
-# The default command is to start the web server
 CMD ["web"]
-
