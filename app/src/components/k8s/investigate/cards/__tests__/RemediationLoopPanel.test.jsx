@@ -1942,6 +1942,47 @@ describe('Round 17: a PR attempt follows pr_lifecycle_state', () => {
     expect(screen.getByTestId('remediation-loop-pr-mark-fixed')).toBeInTheDocument();
   });
 
+  describe('merged: the alert’s firings since the merge, against how often it fired before', () => {
+    // Every 40 min from 08:00, 5 min each; the PR merged at 11:40.
+    const every40 = ['08:00', '08:40', '09:20', '10:00', '10:40', '11:20'].map((t, i) => ({
+      event_id: `f${i}`,
+      starts_at: Z(t),
+      ends_at: new Date(new Date(Z(t)).getTime() + 5 * 60000).toISOString(),
+    }));
+    const merged = pr({ pr_lifecycle_state: 'merged', status: 'Success', last_pr_check_at: Z('11:40') });
+    const at = (hhmm) => jest.spyOn(Date, 'now').mockReturnValue(new Date(Z(hhmm)).getTime());
+    const show = (firings) => renderPanel({ ...plan, loop: { ...ready, firings } }, { resolutions: [merged] });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('quiet for three of its usual gaps: likely fixed, mark it fixed', () => {
+      at('16:40');
+      show(every40);
+      expect(headline()).toHaveTextContent('Likely fixed — quiet 5 h since the PR merged');
+      expect(where()).toHaveTextContent('Before the merge it fired about every 40 min.');
+      expect(where()).not.toHaveTextContent('already stopped');
+      expect(screen.getByTestId('remediation-loop-pr-mark-fixed')).toBeInTheDocument();
+    });
+    it('quiet, but not yet long enough to tell', () => {
+      at('12:10');
+      show(every40);
+      expect(headline()).toHaveTextContent('PR merged — quiet 30 min so far');
+    });
+    it('fired again after the merge: re-check, not mark fixed', () => {
+      at('13:00');
+      show([...every40, { event_id: 'f9', starts_at: Z('12:10'), ends_at: null }]);
+      expect(headline()).toHaveTextContent('PR merged, but the alert fired again 30 min later');
+      expect(where()).toHaveTextContent('The change may not be deployed yet, or it did not fix the cause.');
+      expect(screen.getByTestId('remediation-loop-pr-merged-recheck')).toBeInTheDocument();
+      expect(screen.queryByTestId('remediation-loop-pr-mark-fixed')).not.toBeInTheDocument();
+    });
+    it('already quiet long before the merge: says the quiet may not be the PR’s', () => {
+      at('20:00');
+      show(every40.slice(0, 3));
+      expect(headline()).toHaveTextContent('PR merged — quiet 8 h, but it had stopped before the merge');
+      expect(where()).toHaveTextContent('It had already stopped 2 h before the merge');
+    });
+  });
+
   it('with no state, the row status decides: in progress is open, Success merged, Failed closed', () => {
     const { unmount } = render(<RemediationLoopPanel {...baseProps()} remediation={plan} resolutions={[pr({})]} />);
     expect(step()).toHaveTextContent('· open');

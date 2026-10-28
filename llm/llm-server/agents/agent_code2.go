@@ -2323,7 +2323,8 @@ func prPlanLink(db prTrackingEventLookup, accountId, eventId, gitRepo string) ma
 	return link
 }
 
-// prPlanOption is the 1-based step of the stored plan a PR against gitRepo carries out, or 0 when it is not clear.
+// prPlanOption is the 1-based step of the stored plan a PR against gitRepo carries out, or 0 when it is not clear:
+// the only source change, else the only one whose repo is gitRepo's, else the only one naming it.
 func prPlanOption(analysis, gitRepo string) int {
 	var plan struct {
 		Actions []struct {
@@ -2331,6 +2332,7 @@ func prPlanOption(analysis, gitRepo string) int {
 			RequiredChange *struct {
 				Where  string `json:"where"`
 				Target string `json:"target"`
+				Repo   string `json:"repo"`
 			} `json:"required_change"`
 		} `json:"actions"`
 	}
@@ -2339,19 +2341,28 @@ func prPlanOption(analysis, gitRepo string) int {
 	}
 	_, repo := parseOrgRepo(gitRepo)
 	repo = strings.ToLower(strings.TrimSpace(repo))
-	var source, naming []int
+	var source, inRepo, naming []int
 	for i, a := range plan.Actions {
 		if a.RequiredChange == nil || strings.TrimSpace(a.RequiredChange.Target) == "" || strings.TrimSpace(a.ExecuteCommand) != "" {
 			continue
 		}
 		source = append(source, i+1)
-		if repo != "" && strings.Contains(strings.ToLower(a.RequiredChange.Where+" "+a.RequiredChange.Target), repo) {
+		if repo == "" {
+			continue
+		}
+		// The plan's repo is "org/repo"; its last part is the repository.
+		if parts := strings.Split(strings.Trim(strings.ToLower(strings.TrimSpace(a.RequiredChange.Repo)), "/"), "/"); parts[len(parts)-1] == repo {
+			inRepo = append(inRepo, i+1)
+		}
+		if strings.Contains(strings.ToLower(a.RequiredChange.Where+" "+a.RequiredChange.Target), repo) {
 			naming = append(naming, i+1)
 		}
 	}
 	switch {
 	case len(source) == 1:
 		return source[0]
+	case len(inRepo) == 1:
+		return inRepo[0]
 	case len(naming) == 1:
 		return naming[0]
 	}

@@ -13,6 +13,7 @@ import {
   refireLabel,
   resolutionSummary,
   runPhase,
+  cameBackOf,
   winningRun,
   isPlanStepRun,
   confirmedByName,
@@ -166,6 +167,17 @@ describe('options, runs and attempts', () => {
       key: 'not_fixed',
       reason: 'the alert fired again after the change',
     });
+  });
+
+  it('a failed run changed nothing: the alert cannot come back after it', () => {
+    const loop = {
+      firings: [
+        { event_id: 'a', starts_at: '2026-10-22T20:00:00Z', ends_at: '2026-10-22T20:30:00Z' },
+        { event_id: 'b', starts_at: '2026-10-22T21:00:00Z', ends_at: null },
+      ],
+    };
+    expect(cameBackOf({ ...c1(), status: 'Failed' }, loop)).toBeNull();
+    expect(cameBackOf(c1(), loop)).toMatchObject({ firedAt: '2026-10-22T21:00:00Z' });
   });
 
   it('writes reasons as sentences, never as codes', () => {
@@ -332,6 +344,29 @@ describe('timelineOf: an approved run says what was recorded with its approval',
   });
   it('a change a person made carries no approval note', () => {
     expect(approvedText({ manual: true, approval_note: 'x' })).toBe('Made by Asha');
+  });
+  it('a step marked done with no command is titled by its option and shows no "change:" key as a command', () => {
+    const marked = { ...row({ manual: true, command: '', option: undefined, step: '0:apply' }), type_reference_id: 'change:restart_the_api' };
+    const [attempt] = attemptsOf(res, [marked]);
+    expect(attempt.title).toBe('Restart the API');
+    expect(attempt.command).toBe('');
+    const ran = timelineOf({ res, rows: [marked], loop: {} })
+      .flatMap((it) => it.steps || [])
+      .find((st) => st.key === 'ran');
+    expect(ran.text).toBe('Marked done');
+  });
+  it('a rollback step is told as "Rollback", not as the fix it undoes', () => {
+    const rollback = row({ slot: 'rollback', step: '0:rollback', option: undefined, command: 'kubectl rollout undo deploy/api -n shop' });
+    expect(attemptsOf(res, [rollback])[0].title).toBe('Rollback');
+  });
+  it('a change a person made reads "Marked done", with its command when it has one: NudgeBee did not run it', () => {
+    const ranText = (data) =>
+      timelineOf({ res, rows: [row(data)], loop: {} })
+        .flatMap((it) => it.steps || [])
+        .find((st) => st.key === 'ran')?.text;
+    expect(ranText({ manual: true })).toMatch(/^Marked done · /);
+    expect(ranText({ manual: true, command: '' })).toBe('Marked done');
+    expect(ranText({ exit_code: 0, exit_code_reported: true })).toMatch(/^Ran /);
   });
 });
 

@@ -71,6 +71,8 @@ import {
   automationHref,
   optionOfCommand,
   optionRepoOf,
+  sinceMerge,
+  spanText,
   prOf,
   prRequestText,
   requiredChangeOf,
@@ -1710,12 +1712,39 @@ const RemediationLoopPanel = ({
         {`${pr.number ? `#${pr.number}` : 'View PR'} ↗`}
       </Link>
     ) : null;
+    // Merged is not deployed, and the tab cannot see the deploy: the alert's own firings since the merge are the
+    // evidence, weighed against how often it fired before. It stays a suggestion; a person marks it fixed.
+    const merge = phase.key === 'pr_merged' ? sinceMerge(pr?.endedAt, loop) : null;
+    const quietEnough = Boolean(merge?.typicalGapMs) && merge.quietMs >= Math.max(3 * merge.typicalGapMs, 60 * 60 * 1000);
+    // A pause longer than its usual gap before the merge: an alert that clears between bursts always stopped "before" it.
+    const stoppedBefore = Boolean(merge) && merge.stoppedBeforeMs > Math.max(merge.typicalGapMs, 60 * 60 * 1000);
+    const mergedHeadline = !merge
+      ? 'PR merged — mark fixed after it’s deployed'
+      : merge.firedAgainAt
+      ? `PR merged, but the alert fired again ${spanText((timeMs(merge.firedAgainAt) || 0) - (timeMs(pr.endedAt) || 0))} later`
+      : merge.stillFiring
+      ? 'PR merged — the alert is still firing'
+      : stoppedBefore
+      ? `PR merged — quiet ${spanText(merge.quietMs)}, but it had stopped before the merge`
+      : quietEnough
+      ? `Likely fixed — quiet ${spanText(merge.quietMs)} since the PR merged`
+      : `PR merged — quiet ${spanText(merge.quietMs)} so far`;
+    const mergedLines = merge
+      ? [
+          merge.typicalGapMs ? `Before the merge it fired about every ${spanText(merge.typicalGapMs)}.` : '',
+          stoppedBefore ? `It had already stopped ${spanText(merge.stoppedBeforeMs)} before the merge, so the quiet may not be this PR’s doing.` : '',
+          merge.firedAgainAt || merge.stillFiring
+            ? 'The change may not be deployed yet, or it did not fix the cause.'
+            : 'Mark it fixed once the change is deployed.',
+        ].filter(Boolean)
+      : [];
     where =
       phase.key === 'pr_merged'
         ? {
             key: 'pr-merged',
-            tone: 'success',
-            headline: 'PR merged — mark fixed after it’s deployed',
+            tone: merge?.firedAgainAt || merge?.stillFiring ? 'warning' : stoppedBefore ? 'neutral' : 'success',
+            headline: mergedHeadline,
+            lines: mergedLines,
             detail: (
               <>
                 {currentTitle ? `${currentTitle} · ` : ''}
@@ -1723,19 +1752,21 @@ const RemediationLoopPanel = ({
                 {prLink}
               </>
             ),
-            action:
-              prOption >= 1 && prOption <= options.length ? (
-                <Button
-                  tone='primary'
-                  size='xs'
-                  onClick={() => markDone(prOption, options[prOption - 1])}
-                  loading={marking === prOption}
-                  disabled={!canAct || Boolean(marking)}
-                  data-testid='remediation-loop-pr-mark-fixed'
-                >
-                  Mark fixed
-                </Button>
-              ) : null,
+            // Fired again after the merge: the fix is in doubt, so the next step is a re-check, not marking it fixed.
+            action: merge?.firedAgainAt ? (
+              askButton('recheck', 'Re-check the fix', 'remediation-loop-pr-merged-recheck')
+            ) : prOption >= 1 && prOption <= options.length ? (
+              <Button
+                tone='primary'
+                size='xs'
+                onClick={() => markDone(prOption, options[prOption - 1])}
+                loading={marking === prOption}
+                disabled={!canAct || Boolean(marking)}
+                data-testid='remediation-loop-pr-mark-fixed'
+              >
+                Mark fixed
+              </Button>
+            ) : null,
           }
         : phase.key === 'pr_closed'
         ? {
@@ -2111,11 +2142,17 @@ const RemediationLoopPanel = ({
         data-testid='remediation-loop-options'
       >
         {collapsed ? (
-          <Box>
+          // The line names the chosen option, which can be long: it is cut to the card's width, not run past it.
+          <Box
+            sx={{ minWidth: 0, '& button': { maxWidth: '100%', justifyContent: 'flex-start' }, '& button > span': { display: 'flex', minWidth: 0 } }}
+          >
             <Button tone='ghost' size='xs' onClick={() => setPlanOpen((v) => !v)} aria-expanded={planOpen} data-testid='remediation-loop-plan-toggle'>
-              {`${fixOptionsName(remediation, loop)}${chosenTitle ? ` · ${chosenTitle}` : ''}${
-                hardening.length ? ` · ${hardening.length} hardening ${hardening.length === 1 ? 'idea' : 'ideas'}` : ''
-              }${planTag ? ` · ${planTag}` : ''} ${planOpen ? '▾' : '▸'}`}
+              <Box component='span' sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {`${fixOptionsName(remediation, loop)}${chosenTitle ? ` · ${chosenTitle}` : ''}${
+                  hardening.length ? ` · ${hardening.length} hardening ${hardening.length === 1 ? 'idea' : 'ideas'}` : ''
+                }${planTag ? ` · ${planTag}` : ''}`}
+              </Box>
+              {` ${planOpen ? '▾' : '▸'}`}
             </Button>
           </Box>
         ) : (

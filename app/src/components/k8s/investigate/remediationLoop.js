@@ -393,16 +393,21 @@ export const runApprover = (row) => {
   return (row?.resolver_type === 'User' && trimmed(row?.resolver_display_name)) || trimmed(data.approved_by);
 };
 
+// A change a person made with no command is keyed "change:<action>" (llm-server operatorStepRef): a key, not a command.
 const runCommand = (row) => {
   const data = readData(row);
-  return trimmed(data.command) || (row?.type === 'CommandExecution' ? trimmed(row?.type_reference_id) : '');
+  const ref = row?.type === 'CommandExecution' ? trimmed(row?.type_reference_id) : '';
+  return trimmed(data.command) || (ref.startsWith('change:') ? '' : ref);
 };
 
-// runOptionTitle is the plan option a run carried out, in words, or '' when the run names none on this plan.
+// runOptionTitle is the plan option a run carried out, in words, or '' when the run names none on this plan. A step
+// decided on the tab ("I ran it", Mark fixed) names its step ("1:apply" is option 2) rather than an option.
 export function runOptionTitle(res, row) {
   const data = readData(row);
   const options = planOptions(res);
-  const option = Number(data.option);
+  // Only an apply step names its option: a rollback ("0:rollback") is told as "Rollback", not as the fix it undoes.
+  const step = /^(\d+):apply$/.exec(trimmed(data.step));
+  const option = Number(data.option) || (step ? Number(step[1]) + 1 : NaN);
   if (!Number.isInteger(option) || option < 1 || option > options.length) return '';
   if (trimmed(data.plan_version) && trimmed(res?.plan_version) && data.plan_version !== res.plan_version) return '';
   return optionTitle(options[option - 1]);
@@ -694,15 +699,55 @@ export function alertEpisodes(loop) {
   return episodes;
 }
 
+// spanText is a duration in words, rounded: "40 min", "12 h", "3 days".
+export function spanText(ms) {
+  const min = Math.max(1, Math.round(ms / 60000));
+  if (min < 90) return `${min} min`;
+  const h = Math.round(min / 60);
+  return h < 48 ? `${h} h` : `${Math.round(h / 24)} days`;
+}
+
+// sinceMerge is what the alert's own firings say about a merged pull request, since the tab cannot see the deploy:
+// firedAgainAt (the first episode that started after the merge), stillFiring (an episode open since before the
+// merge), quietMs (how long it has been quiet since the merge or its last clear, whichever is later), typicalGapMs
+// (the median gap between episode starts before the merge, 0 with fewer than three episodes) and stoppedBeforeMs (how
+// long before the merge it had already cleared). Null without a merge time or any firing.
+export function sinceMerge(mergedAt, loop, now = Date.now()) {
+  const at = timeOf(mergedAt);
+  const episodes = alertEpisodes(loop);
+  if (!at || !episodes.length) return null;
+  const startOf = (e) => timeOf(e.firings[0].starts_at) || 0;
+  const after = episodes.find((e) => startOf(e) > at);
+  const before = episodes.filter((e) => startOf(e) <= at);
+  const starts = before.map(startOf);
+  const gaps = starts
+    .slice(1)
+    .map((s, i) => s - starts[i])
+    .sort((a, b) => a - b);
+  const last = before[before.length - 1];
+  const stillFiring = Boolean(last && !last.ended);
+  return {
+    firedAgainAt: after ? after.firings[0].starts_at : '',
+    stillFiring,
+    quietMs: after || stillFiring ? 0 : now - Math.max(at, last?.endedAt || 0),
+    typicalGapMs: gaps.length >= 2 ? gaps[Math.floor(gaps.length / 2)] : 0,
+    stoppedBeforeMs: last?.ended && last.endedAt < at ? at - last.endedAt : 0,
+  };
+}
+
 // cameBackOf says whether the alert came back after a run: the alert cleared after the change (an episode ended after
 // the run), and a new episode started after it. {firedAt, minutes (from the run), cause} or null. loop.refire_after_run
 // describes only the newest run, so it gives the cause (and the server's minutes) only for that run; without
 // loop.firings it is the only source.
 export function cameBackOf(row, loop, episodes = alertEpisodes(loop)) {
-  if (!row) return null;
+  // A run that failed changed nothing, so the alert cannot come back after it.
+  if (!row || row.status === 'Failed') return null;
+  // A pull request changes nothing until it merges: it is judged from its merge, and an unmerged one not at all.
+  const pr = prOf(row);
+  if (pr && (pr.state !== 'merged' || !pr.endedAt)) return null;
   const refire = loop?.refire_after_run;
   const match = refire?.run_id && String(refire.run_id) === String(row.id);
-  const ran = timeOf(row.created_at) || 0;
+  const ran = timeOf(pr ? pr.endedAt : row.created_at) || 0;
   let firedAt = '';
   if (episodes.length) {
     const i = episodes.findIndex(
@@ -907,8 +952,8 @@ export function timelineOf({ res, rows, labels, loop, nbStatus, pending = {}, as
         key: 'ran',
         icon: 'ran',
         tone: exit ? 'critical' : '',
-        // A change a person made outside (no command): marked done, not run.
-        text: data.manual === true && !full ? 'Marked done' : ranText('Ran'),
+        // A change a person made, with or without its command, is marked done: NudgeBee did not run it.
+        text: data.manual === true ? `Marked done${summary ? ` · ${summary}` : ''}` : ranText('Ran'),
         command: full,
         at: r.updated_at || r.created_at || '',
       });

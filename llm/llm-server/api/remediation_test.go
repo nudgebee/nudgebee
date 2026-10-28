@@ -3348,3 +3348,24 @@ func TestAutomationStepRunsOnceAsTheApprover(t *testing.T) {
 		assert.Equal(t, "exec-1", rows[0]["execution_id"])
 	})
 }
+
+// A step marked fixed after its pull request merged is judged from the merge: the record carries the merge time as
+// settled_at, so a clear between the merge and the click counts for the PR. Without a merged PR it carries none.
+func TestMarkedFixedAfterMergeIsJudgedFromTheMerge(t *testing.T) {
+	merged := time.Date(2026, 10, 27, 17, 34, 11, 0, time.UTC)
+	f := newRunFixture(t)
+	_, err := f.db.Exec(`INSERT INTO event_resolution (id, event_id, type, data, status, type_reference_id, resolver_type, resolver_id, pr_lifecycle_state, last_pr_check_at)
+		VALUES ($1, $2, 'PullRequest', $3, 'Success', 'https://github.com/acme/app/pull/7', 'NBLLM', 'conversation-1', 'merged', $4)`,
+		uuid.NewString(), f.event, fmt.Sprintf(`{"plan_version": %q, "option": 1}`, f.stored.Version), merged)
+	require.NoError(t, err)
+	code, _ := f.decideStep(RemediationSlotManual, "")
+	require.Equal(t, http.StatusOK, code)
+	var settled string
+	require.NoError(t, f.db.Get(&settled, `SELECT data->>'settled_at' FROM event_resolution WHERE event_id = $1 AND type = 'CommandExecution'`, f.event))
+	assert.Equal(t, merged.Format(time.RFC3339Nano), settled)
+
+	other := newRunFixture(t)
+	code, _ = other.decideStep(RemediationSlotManual, "")
+	require.Equal(t, http.StatusOK, code)
+	assert.Nil(t, other.rows()[0]["settled_at"], "no merged pull request: judged from when it was marked done")
+}
