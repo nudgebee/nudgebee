@@ -526,8 +526,16 @@ const CloudAccounts = () => {
     return merged.sort((a, b) => a.value - b.value);
   }, [selectedCluster]);
 
+  const [hashChangeCount, setHashChangeCount] = useState(0);
   useEffect(() => {
-    const hash = router.asPath.split('#')[1];
+    const onHashChange = () => setHashChangeCount((n) => n + 1);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    const hashRaw = typeof window !== 'undefined' && window.location.hash ? window.location.hash.replace('#', '') : router.asPath.split('#')[1];
+    const hash = hashRaw ? decodeURIComponent(hashRaw) : '';
     if (!hash) {
       setSelectedFilter(0);
       setBlockedTab(null);
@@ -560,7 +568,7 @@ const CloudAccounts = () => {
     // If cloud_provider is not yet set, cloud-specific tabs (ec2, rds, etc.)
     // may not be in filterOptions yet. The effect re-runs when filterOptions updates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterOptions]);
+  }, [filterOptions, hashChangeCount]);
 
   useEffect(() => {
     if (!accountId) {
