@@ -68,6 +68,8 @@ func getDialect(source database.DatabaseManagerType) sqlDialect {
 //                            pass. A ReplaceAll per placeholder also rewrites
 //                            a placeholder name inside a value an earlier
 //                            pass inserted, and breaks its quoting.
+//   - json_key column arg  — the JSON key a column transformation reads is a
+//                            value: passed through dialect.QuoteLiteral.
 //
 // Identifiers cannot be bound via $N placeholders in Postgres, so the
 // allowlist (tableDef.Columns + table-metadata registry) is the canonical
@@ -111,6 +113,9 @@ func validateDateUnits(columns []QueryColumn) error {
 	return nil
 }
 
+// maxJSONKeyLength bounds the key a json_key column expression reads.
+const maxJSONKeyLength = 256
+
 func generateColumnExpression(columnDef ColumnDefinition, column QueryColumn, tableDef TableDefinition, accountId string, ctx *security.RequestContext) string {
 	dialect := getDialect(tableDef.Source)
 	castType := lo.Ternary(tableDef.Source == database.AgentWarehouseBigQuery, "STRING", "TEXT")
@@ -132,7 +137,16 @@ func generateColumnExpression(columnDef ColumnDefinition, column QueryColumn, ta
 	} else if columnDef.Type == "string" {
 		return fmt.Sprintf("cast(%s as %s)", lo.Ternary(columnDef.Def == "", column.Name, columnDef.Def), castType)
 	} else if columnDef.Type == "json" {
-		return fmt.Sprintf("cast(%s as %s)", lo.Ternary(columnDef.Def == "", column.Name, columnDef.Def), castType)
+		base := lo.Ternary(columnDef.Def == "", column.Name, columnDef.Def)
+		// json_key reads one key of a JSON column, so it can be selected and
+		// grouped on: the values of one alert label with a count per value. The
+		// key is a value, not an identifier, and goes through QuoteLiteral. ->> is
+		// Postgres; other sources keep the whole column.
+		if column.Expr == "json_key" && len(column.Args) == 1 && len(column.Args[0]) <= maxJSONKeyLength &&
+			tableDef.Source == database.Metastore && dialect != nil {
+			return fmt.Sprintf("cast(%s ->> %s as %s)", base, dialect.QuoteLiteral(column.Args[0]), castType)
+		}
+		return fmt.Sprintf("cast(%s as %s)", base, castType)
 	} else if tableDef.Type == Aggregate && columnDef.IsAggregated && (columnDef.Type == ColumnDefinitionTypeInt || columnDef.Type == ColumnDefinitionTypeFloat) {
 		definitionColumn := ""
 		if columnDef.DefGenerator != nil {
@@ -1046,6 +1060,9 @@ func GenerateSqlQuery(ctx *security.RequestContext, accountId string, request Qu
 // generateSqlQuery builds the SQL for request. accountScope is a server-built
 // predicate (see TableDefinition.AccountScope) ANDed with the request's WHERE.
 func generateSqlQuery(ctx *security.RequestContext, accountId string, request QueryRequest, tableDef TableDefinition, accountScope string) (string, error) {
+	if err := validateJSONKeyColumns(request, tableDef); err != nil {
+		return "", err
+	}
 	if groupsByAggregate(request, tableDef) {
 		// Without a distinct count there is no unit to evaluate the aggregate
 		// over; generateGroupClause rejects the request as it always has.
@@ -1054,6 +1071,24 @@ func generateSqlQuery(ctx *security.RequestContext, accountId string, request Qu
 		}
 	}
 	return generateSelectQuery(ctx, accountId, request, tableDef, accountScope, true)
+}
+
+// validateJSONKeyColumns rejects a json_key transformation the column expression
+// cannot honour, rather than letting it fall back to the whole column: a caller
+// grouping on one key would get one group per distinct JSON document instead.
+func validateJSONKeyColumns(request QueryRequest, tableDef TableDefinition) error {
+	for _, column := range request.Columns {
+		if column.Expr != "json_key" {
+			continue
+		}
+		if columnDef, ok := tableDef.Columns[column.Name]; !ok || columnDef.Type != "json" || tableDef.Source != database.Metastore {
+			return fmt.Errorf("json_key is not supported on column %s", column.Name)
+		}
+		if len(column.Args) != 1 || column.Args[0] == "" || len(column.Args[0]) > maxJSONKeyLength {
+			return fmt.Errorf("json_key takes one key of at most %d characters", maxJSONKeyLength)
+		}
+	}
+	return nil
 }
 
 // groupsByAggregate reports whether request groups by an aggregated column.

@@ -223,6 +223,10 @@ func applyEnrichment(sc *security.RequestContext, eventId string, webhookEvent *
 	if affected, aerr := res.RowsAffected(); aerr == nil && affected == 0 {
 		return fmt.Errorf("event %s not found", eventId)
 	}
+	// Enrichment can link the event to its resource for the first time.
+	if err := syncResourceTagLabels(dbms.Db, eventId); err != nil {
+		sc.GetLogger().Error("event: failed to copy resource tags onto the event", "error", err, "event_id", eventId)
+	}
 
 	sc.GetLogger().Info("event: applied enrichment",
 		"event_id", eventId,

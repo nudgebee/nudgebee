@@ -514,3 +514,54 @@ func assertEveryCopyIntact(t *testing.T, query, value string, msgAndArgs ...any)
 	assert.Positive(t, intact, msgAndArgs...)
 	assert.Equal(t, strings.Count(query, "'"+value[:1]), intact, msgAndArgs...)
 }
+
+// A json_key column transformation reads one key of a JSON column. The key comes
+// from the request, so it must reach SQL as a quoted literal, and grouping must
+// use the same expression the column selects.
+func TestJSONKeyColumn_QuotesTheKeyAndGroupsOnIt(t *testing.T) {
+	tableDef := TableDefinition{
+		Type:   Aggregate,
+		Source: database.Metastore,
+		Name:   "test_groupings",
+		Columns: map[string]ColumnDefinition{
+			"labels":      {Type: ColumnDefinitionTypeJson, Def: "events.labels"},
+			"event_count": {Type: ColumnDefinitionTypeInt, Def: "count(*)", IsAggregated: true},
+		},
+	}
+	request := QueryRequest{
+		Table:   "test_groupings",
+		Columns: []QueryColumn{{Name: "labels", Expr: "json_key", Args: []string{"tag.app' OR 1=1 --"}}, {Name: "event_count"}},
+		GroupBy: []string{"labels"},
+	}
+
+	selectClause, err := generateSelectColumnsClause(request, tableDef, "", nil)
+	assert.NoError(t, err)
+	assert.Contains(t, selectClause, "cast(events.labels ->> 'tag.app'' OR 1=1 --' as TEXT) AS labels")
+
+	groupClause, err := generateGroupClause(request, tableDef, "", nil)
+	assert.NoError(t, err)
+	assert.Equal(t, "cast(events.labels ->> 'tag.app'' OR 1=1 --' as TEXT)", groupClause)
+
+	// Without the transformation, or on a source that is not Postgres, the
+	// column is the whole JSON value as before.
+	plain, _ := generateSelectColumnsClause(QueryRequest{Columns: []QueryColumn{{Name: "labels"}}}, tableDef, "", nil)
+	assert.Equal(t, "cast(events.labels as TEXT) AS labels", plain)
+	warehouse := tableDef
+	warehouse.Source = database.AgentWarehouse
+	other, _ := generateSelectColumnsClause(request, warehouse, "", nil)
+	assert.NotContains(t, other, "->>")
+
+	// A json_key the expression cannot honour is an error, not the whole column.
+	assert.NoError(t, validateJSONKeyColumns(request, tableDef))
+	assert.Error(t, validateJSONKeyColumns(request, warehouse))
+	for _, args := range [][]string{nil, {""}, {"a", "b"}, {strings.Repeat("k", maxJSONKeyLength+1)}} {
+		bad := request
+		bad.Columns = []QueryColumn{{Name: "labels", Expr: "json_key", Args: args}}
+		assert.Error(t, validateJSONKeyColumns(bad, tableDef), "args %v", args)
+	}
+	onCount := request
+	onCount.Columns = []QueryColumn{{Name: "event_count", Expr: "json_key", Args: []string{"k"}}}
+	assert.Error(t, validateJSONKeyColumns(onCount, tableDef))
+	_, err = GenerateSqlQuery(nil, "", onCount, tableDef)
+	assert.Error(t, err)
+}

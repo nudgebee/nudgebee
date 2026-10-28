@@ -3089,6 +3089,12 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		return id, err
 	}
 	id = storedId
+	// Both branches of the upsert write cloud_resource_id, so both sync the tags
+	// copied from it. Before the post-processing publish below: triage reads the
+	// row back and its rules match on these labels.
+	if err := syncResourceTagLabels(dbms.Db, id); err != nil {
+		slog.Error("event: failed to copy resource tags onto the event", "error", err, "event_id", id)
+	}
 
 	// Publish new events for post-processing (replaces RPC new_event_notification trigger).
 	// Use background-retry: the row is already committed and the caller (webhook / cron /
@@ -3458,6 +3464,11 @@ func InvestigateEvent(sc *security.RequestContext, webhookEvent Event, id string
 		if err != nil {
 			sc.GetLogger().Error("event: failed to update existing event", "error", err)
 			return "", err
+		}
+		// A repeat can move the event to another resource; the sync is a no-op
+		// when it did not.
+		if err := syncResourceTagLabels(dbms.Db, existingEventId); err != nil {
+			sc.GetLogger().Error("event: failed to copy resource tags onto the event", "error", err, "event_id", existingEventId)
 		}
 
 		// Honour close transitions only: a FIRING on a CLOSED event leaves it

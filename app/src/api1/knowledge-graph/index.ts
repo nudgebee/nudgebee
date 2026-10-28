@@ -532,6 +532,17 @@ const apiKnowledgeGraph = {
     return await queryGraphQL(KG_GET_FILTER_OPTIONS.replace('__WHERE__', gqlStringify(request)), 'KgFilterOptions', {});
   },
 
+  // Label keys of an account's graph nodes; for cloud resources these are their tags.
+  getLabelKeys: async function (accountIds: string[]): Promise<string[]> {
+    const request = accountIds.length ? { account_ids: accountIds } : {};
+    const response = await queryGraphQL(
+      `query KgLabelKeys { kg_get_filter_options(request: ${gqlStringify(request)}) { data { label_keys } } }`,
+      'KgLabelKeys',
+      {}
+    );
+    return response?.data?.data?.kg_get_filter_options?.data?.label_keys ?? [];
+  },
+
   getFilterOptionLabelValues: async function (data: {
     filterType: string;
     filterKey: string;

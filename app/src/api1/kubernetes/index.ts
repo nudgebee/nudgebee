@@ -1,6 +1,6 @@
 import { queryGraphQL, gqlStringify, unwrapGraphQL } from '@lib/HttpService';
 import { isAccessDenied } from '@lib/accessDenied';
-import { eventSearchClause } from '@lib/eventSearch';
+import { eventLabelsClause, eventSearchClause } from '@lib/eventSearch';
 
 import { getStartOfDay, getEndOfDay, getStartOfMonth, getEndOfMonth, getStartOfLastMonth, getYesterday, formatDateTime } from '@lib/datetime';
 import { getBudgetExpectedMonthlyExpense, getExpectedYearlyExpense } from '@lib/budget';
@@ -928,6 +928,10 @@ function buildEventFilterParams(query: any) {
   }
   if (query?.searchByLabel) {
     filterParams['labels'] = { _contains: query.searchByLabel };
+  }
+  const labelsClause = eventLabelsClause(query?.labelFilter);
+  if (labelsClause) {
+    and.push(labelsClause);
   }
   const searchClause = eventSearchClause(query?.messageSearch);
   if (searchClause) {
@@ -1994,6 +1998,8 @@ query list_k8_issues_count {
       nb_status?: string | string[];
       is_new_issue?: boolean;
       search?: string;
+      // Label / resource-tag filter text ("application-name=Citrix"), see eventLabelsClause.
+      labelFilter?: string;
     } = {
       account_id: 'demo',
       onlyGroupingCount: false,
@@ -2157,9 +2163,9 @@ query list_k8_issues_count {
       if (query.is_new_issue !== undefined) {
         filterParams['is_new_issue'] = { _eq: query.is_new_issue };
       }
-      const searchClause = eventSearchClause(query.search);
-      if (searchClause) {
-        filterParams['_and'] = [searchClause];
+      const clauses = [eventSearchClause(query.search), eventLabelsClause(query.labelFilter)].filter(Boolean);
+      if (clauses.length) {
+        filterParams['_and'] = clauses;
       }
 
       const endDate = query.end_date;
@@ -2241,6 +2247,36 @@ query k8s_event_groupings($limit:Int,$offset:Int){
       console.log('Your Error is', error);
       return error;
     }
+  },
+
+  // Values of one label over the alerts in view, most frequent first, with how many
+  // alerts carry each: the suggestions of the tag filter. json_key groups on one key
+  // of the labels column; alerts without the label come back as a null value.
+  async getEventLabelValueCounts(query: { account_id?: string[]; start_date: Date; end_date: Date; labelKey: string }, limit = 50) {
+    const where: any = {
+      _and: [{ created_at: { _gte: query.start_date.toISOString() } }, { created_at: { _lte: query.end_date.toISOString() } }],
+    };
+    if (query.account_id?.length) {
+      where.account_id = { _in: query.account_id };
+    }
+    const gql = `
+query event_label_values($limit:Int){
+  values: event_groupings_v2(where:${gqlStringify(where)}, group_by:["labels"], column_transformations:${gqlStringify([
+      { name: 'labels', expr: 'json_key', args: [query.labelKey] },
+    ])}, order_by:${gqlStringify([{ column: 'event_count', order: 'desc' }], ['order'])}, limit:$limit){
+    rows{
+      labels
+      event_count
+    }
+  }
+}
+`;
+    const response = await queryGraphQL(gql, 'event_label_values', { limit: limit + 1 });
+    const rows: Array<{ labels: string | null; event_count: number }> = response?.data?.data?.values?.rows ?? [];
+    return rows
+      .filter((row) => row.labels !== null && row.labels !== '')
+      .slice(0, limit)
+      .map((row) => ({ value: row.labels as string, count: Number(row.event_count) }));
   },
 
   async getK8sNamespaceNames(accountId: string) {

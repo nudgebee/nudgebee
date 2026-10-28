@@ -34,6 +34,7 @@ import k8sApi from '@api1/kubernetes';
 import apiUser from '@api1/user';
 import ticketsApi from '@api1/tickets';
 import { applyFiltersOnRouter } from '@lib/router';
+import { parseLabelFilter } from '@lib/eventSearch';
 import { hasWriteAccess, canCreateTicket, getCurrentTenant } from '@lib/auth';
 import {
   titleCaseForAggregationKey,
@@ -56,6 +57,7 @@ import { action } from 'src/utils/actionStyles';
 import CategoryOutlinedIcon from '@mui/icons-material/CategoryOutlined';
 import { infoIcon, TicketsIcon } from '@assets';
 import WorkflowIcon from '@assets/WorkflowIcon';
+import ResourceTagFilter from '@components/events/ResourceTagFilter';
 
 // --- Types & Interfaces ---
 interface KubernetesGroupedEventsTableProps {
@@ -554,6 +556,12 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
     return (Array.isArray(param) ? param[0] : param) ?? '';
   });
   const [appliedSearchText, setAppliedSearchText] = useState<string>(searchText);
+  // Label / resource-tag filter ("application-name=Citrix"), applied on Enter.
+  const [labelText, setLabelText] = useState<string>(() => {
+    const param = router?.query?.labelFilter;
+    return (Array.isArray(param) ? param[0] : param) ?? '';
+  });
+  const [appliedLabelText, setAppliedLabelText] = useState<string>(labelText);
 
   const sortByOptions = useMemo(() => {
     if (groupEventType === 'fingerprint') {
@@ -955,6 +963,7 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
       nb_status: selectedNBStatus.length > 0 ? selectedNBStatus.map((s) => s?.value || s) : undefined,
       is_new_issue: selectedIssueType === 'new' ? true : selectedIssueType === 'recurring' ? false : undefined,
       search: appliedSearchText || undefined,
+      labelFilter: appliedLabelText || undefined,
     };
 
     if (isK8sFilterVisible) {
@@ -1095,6 +1104,7 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
     selectedIssueType,
     selectedServiceName,
     appliedSearchText,
+    appliedLabelText,
     resolvedAccountType,
     isK8sFilterVisible,
     isCloudFilterVisible,
@@ -1212,6 +1222,16 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
     setAppliedSearchText(text);
     setCurrentPage(1);
     applyFiltersOnRouter(router, { messageSearch: text });
+  };
+
+  const applyLabelFilter = (text: string) => {
+    const { invalid } = parseLabelFilter(text);
+    if (invalid.length) {
+      snackbar.error(`Use key=value, e.g. application-name=Citrix. Could not read: ${invalid.join(', ')}`);
+    }
+    setAppliedLabelText(text);
+    setCurrentPage(1);
+    applyFiltersOnRouter(router, { labelFilter: text });
   };
 
   const onServiceNamesFilterChange = (e: any) => {
@@ -1446,6 +1466,31 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
               onEnterPress={() => applySearch(searchText.trim())}
               // SearchInput's X calls onChange('') first, which already drops the applied filter.
               onClear={() => setSearchText('')}
+            />
+            <SearchInput
+              id='filter-search-labels-grouped-events'
+              label='Filter by label or tag (key=value)'
+              value={labelText}
+              onChange={(next: string) => {
+                if (labelText.trim() !== '' && next.trim() === '') {
+                  applyLabelFilter('');
+                }
+                setLabelText(next);
+              }}
+              onEnterPress={() => applyLabelFilter(labelText.trim())}
+              onClear={() => setLabelText('')}
+            />
+            <ResourceTagFilter
+              idPrefix='filter-grouped-events'
+              accountIds={selectedAccountId}
+              accounts={accounts}
+              startDate={selectedDateRange.startDate}
+              endDate={selectedDateRange.endDate}
+              labelFilter={appliedLabelText}
+              onChange={(text) => {
+                setLabelText(text);
+                applyLabelFilter(text);
+              }}
             />
             {filterDropdownsLegacyShape.map((opt: any, idx: number) => (
               <FilterDropdown
