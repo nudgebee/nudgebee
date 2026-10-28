@@ -10,6 +10,11 @@ jest.mock('@api1/kubernetes', () => ({
   default: { generateRCA: jest.fn() },
 }));
 
+const mockSaveAs = jest.fn();
+jest.mock('file-saver', () => ({
+  saveAs: (...args) => mockSaveAs(...args),
+}));
+
 jest.mock('@shared/viewers/MarkDowns', () => ({
   __esModule: true,
   default: ({ data }) => <pre data-testid='markdown-data'>{data}</pre>,
@@ -84,23 +89,17 @@ describe('RCA version selection', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     fireEvent.click(screen.getByTestId('rca-copy-btn'));
     expect(writeText).toHaveBeenCalledWith('old report');
-    const createObjectURL = jest.fn().mockReturnValue('blob:report');
-    const revokeObjectURL = jest.fn();
-    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
-    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
-    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    fireEvent.click(screen.getByTestId('rca-download-btn'));
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
-    const blob = createObjectURL.mock.calls[0][0];
+    mockSaveAs.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    expect(mockSaveAs).toHaveBeenCalledTimes(1);
+    const [blob, fileName] = mockSaveAs.mock.calls[0];
+    expect(fileName).toBe('postmortem-event.md');
     const downloaded = await new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
       reader.readAsText(blob);
     });
     expect(downloaded).toBe('old report');
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:report');
-    click.mockRestore();
     expect(apiKubernetes.generateRCA).not.toHaveBeenCalled();
     expect(regenerate).not.toHaveBeenCalled();
   });

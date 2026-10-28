@@ -11,6 +11,7 @@ import { Button } from '@ui/Button';
 import { Chip } from '@ui/Chip';
 import { toast as snackbar } from '@ui/Toast';
 import { formatClockCompact } from '@shared/format/Datetime';
+import DownloadButton from '@shared/buttons/DownloadButton';
 
 dayjs.extend(relativeTime);
 
@@ -268,17 +269,11 @@ const RCAReportToolbar = ({ report, formatSource, generatedAt, onRegenerate, eve
     }
   };
 
-  const handleDownload = () => {
-    const blob = new Blob([report], { type: 'text/markdown' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `postmortem-${eventId || 'event'}.md`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  };
+  const handleDownload = () => ({
+    data: report,
+    fileName: `postmortem-${eventId || 'event'}.md`,
+    fileType: 'text/markdown',
+  });
 
   return (
     <Box sx={{ display: 'flex', flex: '1 1 auto', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-3)', minWidth: 0 }}>
@@ -294,9 +289,7 @@ const RCAReportToolbar = ({ report, formatSource, generatedAt, onRegenerate, eve
         <Button tone='secondary' size='xs' onClick={handleCopy} data-testid='rca-copy-btn'>
           Copy
         </Button>
-        <Button tone='secondary' size='xs' onClick={handleDownload} data-testid='rca-download-btn'>
-          Download
-        </Button>
+        <DownloadButton id='rca-download-btn' size='xs' onClick={handleDownload} />
         {onRegenerate && (
           <Button tone='secondary' size='xs' onClick={() => onRegenerate()} data-testid='rca-regenerate-btn'>
             Regenerate
