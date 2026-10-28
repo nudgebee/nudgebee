@@ -351,6 +351,7 @@ const PagerDutyAccountModal = ({ openModal, handleClose, editConfig = null }) =>
           size='md'
           loading={isSubmitting}
           disabled={isSubmitting || isTesting || !connectionVerified}
+          tooltip={!connectionVerified && !isTesting ? 'Run Test Connection successfully to enable saving' : undefined}
           onClick={() => {
             submitForm(
               {

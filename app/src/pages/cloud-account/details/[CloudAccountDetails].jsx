@@ -535,7 +535,12 @@ const CloudAccounts = () => {
 
   useEffect(() => {
     const hashRaw = typeof window !== 'undefined' && window.location.hash ? window.location.hash.replace('#', '') : router.asPath.split('#')[1];
-    const hash = hashRaw ? decodeURIComponent(hashRaw) : '';
+    let hash = hashRaw || '';
+    try {
+      hash = decodeURIComponent(hash);
+    } catch {
+      // Malformed percent-encoding (e.g. a hand-edited URL) — match on the raw hash.
+    }
     if (!hash) {
       setSelectedFilter(0);
       setBlockedTab(null);

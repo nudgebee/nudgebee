@@ -1,6 +1,6 @@
 import React from 'react';
 import dayjs from 'dayjs';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import apiKubernetes from '@api1/kubernetes';
 import RCACard, { RCAReport } from '@components/k8s/investigate/cards/RCACard';
 import { formatClockCompact } from '@shared/format/Datetime';
@@ -97,7 +97,7 @@ describe('RCA version selection', () => {
     expect(writeText).toHaveBeenCalledWith('old report');
     mockSaveAs.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Download' }));
-    expect(mockSaveAs).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
     const [blob, fileName] = mockSaveAs.mock.calls[0];
     expect(fileName).toBe('postmortem-event.md');
     const downloaded = await new Promise((resolve) => {
