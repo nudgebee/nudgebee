@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import PropTypes from 'prop-types';
 import { Box, CircularProgress } from '@mui/material';
 import { Button } from '@ui/Button';
@@ -1098,6 +1098,55 @@ function friendlySendError(message, assistantLabel) {
 
 const timeMs = (value) => (value ? new Date(value).getTime() : NaN);
 
+// useStoredState is useState kept in this browser tab's sessionStorage under key: a pick or an approval in flight
+// survives the panel unmounting (switching to another tab of the page and back) and a reload. A value is kept for
+// STORED_MAX_AGE_MS from when it was set, and only while keep(value) holds (a send still under way is not kept: the
+// panel cannot finish it once unmounted). Without a key or storage it is plain useState.
+const STORED_MAX_AGE_MS = 30 * 60 * 1000;
+function readStored(key, keep) {
+  if (!key) return { value: null, savedAt: 0 };
+  try {
+    const v = JSON.parse(window.sessionStorage.getItem(key) || 'null');
+    return v && Date.now() - v.savedAt < STORED_MAX_AGE_MS && keep(v.value) ? { value: v.value, savedAt: v.savedAt } : { value: null, savedAt: 0 };
+  } catch {
+    return { value: null, savedAt: 0 };
+  }
+}
+const keepAll = () => true;
+function useStoredState(key, keep = keepAll) {
+  const [state, setState] = useState(() => ({ key, ...readStored(key, keep) }));
+  // Another event opened in place reads its own value once, and the state follows it (React's adjust-state-on-prop
+  // pattern), so it is not re-read on every render.
+  let current = state;
+  if (state.key !== key) {
+    current = { key, ...readStored(key, keep) };
+    setState(current);
+  }
+  const setValue = useCallback(
+    (next) =>
+      setState((s) => {
+        const prev = s.key === key ? s.value : readStored(key, keep).value;
+        return { key, value: typeof next === 'function' ? next(prev) : next, savedAt: Date.now() };
+      }),
+    // keep is a module-level function at every call site.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key]
+  );
+  useEffect(() => {
+    if (!key || state.key !== key) return;
+    try {
+      if (state.value === null || state.value === undefined || !keep(state.value)) window.sessionStorage.removeItem(key);
+      else window.sessionStorage.setItem(key, JSON.stringify({ savedAt: state.savedAt, value: state.value }));
+    } catch {
+      // Not kept: the value lasts as long as the panel.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, state]);
+  return [current.value, setValue];
+}
+// A pick is kept once it was sent; while its send is under way it lives only in the panel.
+const sentPick = (p) => !p?.sending;
+
 const RemediationLoopPanel = ({
   accountId,
   eventId,
@@ -1169,7 +1218,7 @@ const RemediationLoopPanel = ({
   const recheckWaiting = Boolean(recheckAsked && !recheckAsked.sawPreparing && !preparing);
   // "Raise a PR" sent from here: {option, planVersion, at (ISO), title}. A pull request row names no plan option, so
   // the newest one opened after this send is taken as that option's attempt (kept for this tab only).
-  const [prPick, setPrPick] = useState(null);
+  const [prPick, setPrPick] = useStoredState(eventId ? `remediation-loop:${eventId}:pr-pick` : '');
   const prRowForPick = prPick
     ? (resolutions || [])
         .filter(
@@ -1195,7 +1244,7 @@ const RemediationLoopPanel = ({
   // assistant's turn ended without running it, and the card says so until the person's next action. A failed send
   // leaves the options as they were, with the error on the option.
   const busy = Boolean(loop.conversation_busy);
-  const [picked, setPicked] = useState(null);
+  const [picked, setPicked] = useStoredState(eventId ? `remediation-loop:${eventId}:picked` : '', sentPick);
   const [pickError, setPickError] = useState({ option: 0, message: '', notRun: false });
   const pickedHere =
     !recorded && picked && !picked.sending && picked.planVersion === trimmed(remediation?.plan_version)
@@ -1368,7 +1417,7 @@ const RemediationLoopPanel = ({
   // Approve clicked here: {messageId, at, option, knownRunIds, sawBusy}. From the click the card says the change is
   // running; it stays so until a run row that was not there at the click appears, and the tab reads again meanwhile.
   // If the conversation goes idle with no new run, the assistant ran nothing.
-  const [approved, setApproved] = useState(null);
+  const [approved, setApproved] = useStoredState(eventId ? `remediation-loop:${eventId}:approved` : '');
   const [approveError, setApproveError] = useState('');
   const newRunSinceApprove = approved ? runs.some((r) => !approved.knownRunIds.includes(String(r.id))) : false;
   const approvedPending = Boolean(approved) && !newRunSinceApprove;
@@ -2216,7 +2265,7 @@ const RemediationLoopPanel = ({
             }}
             data-testid='remediation-loop-status'
           >
-            {where.spinner ? <CircularProgress size={14} thickness={5} /> : null}
+            {where.spinner && !where.detail ? <CircularProgress size={14} thickness={5} /> : null}
             <Box component='span'>{where.headline}</Box>
           </Box>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-1)', flexShrink: 0 }}>
@@ -2246,9 +2295,11 @@ const RemediationLoopPanel = ({
             {headerExtras}
           </Box>
         </Box>
+        {/* The spinner sits on the line saying what is under way, so the headline lines up with the text below it. */}
         {where.detail ? (
-          <Box sx={hintSx} data-testid='remediation-loop-where-detail'>
-            {where.detail}
+          <Box sx={{ ...hintSx, display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)' }} data-testid='remediation-loop-where-detail'>
+            {where.spinner ? <CircularProgress size={12} thickness={5} data-testid='remediation-loop-spinner' /> : null}
+            <Box component='span'>{where.detail}</Box>
           </Box>
         ) : null}
         {(where.lines || []).map((line, i) => (
@@ -2305,26 +2356,33 @@ const RemediationLoopPanel = ({
         </Box>
       ) : null}
       {showTimeline ? (
-        <Box
-          sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row-reverse' }, alignItems: { md: 'flex-start' }, gap: 'var(--ds-space-5)' }}
-          data-testid='remediation-loop-columns'
-        >
+        // Side by side only when the panel itself is wide enough (the chat drawer narrows it at any screen size):
+        // narrower, the actions stack on top of the timeline.
+        <Box sx={{ containerType: 'inline-size' }}>
           <Box
             sx={{
-              flex: { md: '0 0 60%' },
-              minWidth: 0,
               display: 'flex',
               flexDirection: 'column',
-              gap: 'var(--ds-space-4)',
-              position: { md: 'sticky' },
-              top: { md: 'var(--ds-space-4)' },
+              gap: 'var(--ds-space-5)',
+              '@container (min-width: 760px)': { flexDirection: 'row-reverse', alignItems: 'flex-start' },
             }}
-            data-testid='remediation-loop-actions-column'
+            data-testid='remediation-loop-columns'
           >
-            {whereEl}
-          </Box>
-          <Box sx={{ flex: { md: '1 1 40%' }, minWidth: 0 }} data-testid='remediation-loop-timeline-column'>
-            <TimelineList items={timeline} onOpenChat={() => openChat('')} onOpenEvent={onOpenEvent} />
+            <Box
+              sx={{
+                minWidth: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 'var(--ds-space-4)',
+                '@container (min-width: 760px)': { flex: '0 0 60%', position: 'sticky', top: 'var(--ds-space-4)' },
+              }}
+              data-testid='remediation-loop-actions-column'
+            >
+              {whereEl}
+            </Box>
+            <Box sx={{ minWidth: 0, '@container (min-width: 760px)': { flex: '1 1 40%' } }} data-testid='remediation-loop-timeline-column'>
+              <TimelineList items={timeline} onOpenChat={() => openChat('')} onOpenEvent={onOpenEvent} />
+            </Box>
           </Box>
         </Box>
       ) : (

@@ -85,7 +85,11 @@ const renderPanel = (remediation, { resolutions = [], nbStatus = 'OPEN', ...rest
   return props;
 };
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  // A pick in flight is kept in sessionStorage per event: no test sees another's.
+  window.sessionStorage.clear();
+});
 
 const pending = () => new Promise(() => {});
 const sentOk = { data: { data: { ai_execute_investigation: { data: { query: 'q', status: 'QUEUED' } } } } };
@@ -2256,5 +2260,71 @@ describe("an option that runs the account's own automation (#42459)", () => {
       'Runs automation "Restart VM service" with host=vm-1, service=nginx'
     );
     expect(where()).not.toHaveTextContent('automation:wf-restart');
+  });
+});
+
+describe('the card across tab switches and its layout', () => {
+  it('a pick in flight survives the panel unmounting (switching tabs and back)', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    const props = baseProps();
+    const busy = { ...v6, loop: { ...ready, conversation_busy: true } };
+    const first = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    await screen.findByTestId('remediation-loop-preparing-change');
+    first.unmount();
+    render(<RemediationLoopPanel {...props} remediation={busy} />);
+    expect(headline()).toHaveTextContent('Fixing: Live patch the Deployment');
+    expect(screen.queryByTestId('remediation-loop-ask-option-2')).not.toBeInTheDocument();
+  });
+
+  it('a pick whose send was still under way is not kept, and a kept one expires 30 minutes after it was made', async () => {
+    let resolveSend;
+    apiAskNudgebee.aiGenerateInvestigate.mockReturnValue(new Promise((r) => (resolveSend = r)));
+    const props = baseProps();
+    const first = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    first.unmount();
+    resolveSend(sentOk);
+    render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    expect(screen.getByTestId('remediation-loop-ask-option-2')).not.toBeDisabled();
+    const key = 'remediation-loop:ev-1:picked';
+    const old = Date.now() - 31 * 60 * 1000;
+    window.sessionStorage.setItem(key, JSON.stringify({ savedAt: old, value: { option: 2, planVersion: 'pv1', sending: false, at: old } }));
+    render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: { ...ready, conversation_busy: true } }} />);
+    expect(screen.getAllByTestId('remediation-loop-status').pop()).not.toHaveTextContent('Fixing');
+  });
+
+  it('a stored pick belongs to its event: another event shows its own options', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    const props = baseProps();
+    const busy = { ...v6, loop: { ...ready, conversation_busy: true } };
+    const first = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    await screen.findByTestId('remediation-loop-preparing-change');
+    first.unmount();
+    render(<RemediationLoopPanel {...props} eventId='ev-2' remediation={busy} />);
+    expect(screen.getByTestId('remediation-loop-ask-option-2')).toBeInTheDocument();
+  });
+
+  it('opening another event in place shows that event’s card, and coming back shows the pick again', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    const props = baseProps();
+    const busy = { ...v6, loop: { ...ready, conversation_busy: true } };
+    const { rerender } = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    await screen.findByTestId('remediation-loop-preparing-change');
+    rerender(<RemediationLoopPanel {...props} eventId='ev-2' remediation={busy} />);
+    expect(screen.queryByTestId('remediation-loop-preparing-change')).not.toBeInTheDocument();
+    rerender(<RemediationLoopPanel {...props} remediation={busy} />);
+    expect(headline()).toHaveTextContent('Fixing: Live patch the Deployment');
+  });
+
+  it('the spinner sits on the line saying what is under way, not before the headline', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    renderPanel({ ...v6, loop: ready });
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    await screen.findByTestId('remediation-loop-preparing-change');
+    expect(within(screen.getByTestId('remediation-loop-where-detail')).getByTestId('remediation-loop-spinner')).toBeInTheDocument();
+    expect(headline().querySelector('.MuiCircularProgress-root')).toBeNull();
   });
 });
