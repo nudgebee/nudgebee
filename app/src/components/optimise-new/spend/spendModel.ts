@@ -151,3 +151,136 @@ export function accountTopServices(services: SpendService[], accountId: string, 
     .filter((s) => s.accountId === accountId && (s.currency || 'USD') === (currency || 'USD') && s.serviceRank !== null && s.serviceRank <= count)
     .sort((a, b) => (a.serviceRank as number) - (b.serviceRank as number));
 }
+
+// ─── Table view ────────────────────────────────────────────────────────────
+
+/** Spend up by more than this % against the same days of last month asks for attention. */
+export const NEEDS_ACTION_RISE_PCT = 20;
+
+export type NeedsAction = { kind: 'rise'; pct: number; service: string | null; amount: number | null } | { kind: 'safe'; amount: number };
+
+export interface TableRow {
+  /** Account and currency: an account billed in two currencies has a row in each block. */
+  key: string;
+  accountId: string;
+  name: string;
+  provider: string;
+  currency: string;
+  dataThrough: string | null;
+  mtd: number;
+  /** This month against the same days of last month; null before any day of this month is final. */
+  change: number | null;
+  changePct: number | null;
+  lastMonth: number;
+  projected: number | null;
+  ytd: number | null;
+  /** Savings are per account, so only the account's main currency row carries them. */
+  savings: { open: number; safe: number; critical: number } | null;
+  action: NeedsAction | null;
+}
+
+export interface TableBlock {
+  currency: string;
+  /** The latest final billing day among the block's accounts. */
+  dataThrough: string | null;
+  rows: TableRow[];
+}
+
+/**
+ * Why an account needs attention, the first that applies: spend up more than
+ * NEEDS_ACTION_RISE_PCT, naming its largest rising service by the server's
+ * mover rank; else savings safe to apply now.
+ */
+export function needsAction(row: Omit<TableRow, 'action' | 'key'>, services: SpendService[]): NeedsAction | null {
+  if (row.changePct !== null && row.changePct > NEEDS_ACTION_RISE_PCT) {
+    const rising = services
+      .filter((s) => s.accountId === row.accountId && (s.currency || 'USD') === row.currency && s.moverRank !== null && s.change > 0)
+      .sort((a, b) => (a.moverRank as number) - (b.moverRank as number))[0];
+    return { kind: 'rise', pct: row.changePct, service: rising?.service ?? null, amount: rising?.change ?? null };
+  }
+  if (row.savings && row.savings.safe > 0) return { kind: 'safe', amount: row.savings.safe };
+  return null;
+}
+
+/** One block per billing currency, one row per account in it, from the windows the server computed. */
+export function buildTableBlocks(windows: SpendWindow[], accountRows: AccountRow[], services: SpendService[]): TableBlock[] {
+  const accounts = Object.fromEntries(accountRows.map((a) => [a.accountId, a]));
+  // Each account's main currency, from these same windows, so its savings sit on one row.
+  const mainCurrency = Object.fromEntries(
+    Object.entries(spendWindowsByAccount(windows)).map(([id, rows]) => [id, primarySpendWindow(rows)?.currency || 'USD'])
+  );
+  const blocks: Record<string, TableBlock> = {};
+  for (const w of windows) {
+    const account = accounts[w.accountId];
+    if (!account) continue;
+    const currency = w.currency || 'USD';
+    const block = (blocks[currency] ||= { currency, dataThrough: null, rows: [] });
+    if (w.dataThrough && (!block.dataThrough || w.dataThrough > block.dataThrough)) block.dataThrough = w.dataThrough;
+    const main = mainCurrency[w.accountId] === currency;
+    const base = {
+      accountId: w.accountId,
+      name: account.name,
+      provider: account.provider,
+      currency,
+      dataThrough: w.dataThrough,
+      mtd: w.mtdSpend,
+      change: w.dataThrough ? w.mtdSpend - w.lmSamePeriodSpend : null,
+      changePct: w.changeVsSamePeriodPct,
+      lastMonth: w.lmFullSpend,
+      projected: w.projectedMonthEnd,
+      ytd: w.ytdSpend,
+      savings: main ? { open: account.openSavings, safe: account.safeSavings, critical: account.critical } : null,
+    };
+    block.rows.push({ ...base, key: `${w.accountId}|${currency}`, action: needsAction(base, services) });
+  }
+  // USD first, then the other currencies by name.
+  return Object.values(blocks).sort((a, b) => (a.currency === 'USD' ? -1 : b.currency === 'USD' ? 1 : a.currency.localeCompare(b.currency)));
+}
+
+export type TableSortKey = 'name' | 'mtd' | 'change' | 'lastMonth' | 'projected' | 'ytd' | 'open' | 'safe' | 'critical' | 'action';
+
+const sortValue = (row: TableRow, key: TableSortKey): number | string | null => {
+  switch (key) {
+    case 'name':
+      return row.name.toLowerCase();
+    case 'open':
+      return row.savings?.open ?? null;
+    case 'safe':
+      return row.savings?.safe ?? null;
+    case 'critical':
+      return row.savings?.critical ?? null;
+    case 'action':
+      return row.action ? (row.action.kind === 'rise' ? 2 : 1) : null;
+    default:
+      return row[key];
+  }
+};
+
+/**
+ * Rows in the order asked for, rows without a value last. With no sort chosen,
+ * the largest change either way comes first.
+ */
+export function sortTableRows(rows: TableRow[], sort: { key: TableSortKey; order: 'asc' | 'desc' } | null): TableRow[] {
+  const byName = (a: TableRow, b: TableRow) => a.name.localeCompare(b.name);
+  if (!sort) {
+    const size = (r: TableRow) => (r.change === null ? -1 : Math.abs(r.change));
+    return [...rows].sort((a, b) => size(b) - size(a) || byName(a, b));
+  }
+  const dir = sort.order === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const va = sortValue(a, sort.key);
+    const vb = sortValue(b, sort.key);
+    if (va === null || vb === null) return va === vb ? byName(a, b) : va === null ? 1 : -1;
+    if (va < vb) return -dir;
+    if (va > vb) return dir;
+    return byName(a, b);
+  });
+}
+
+/** Whether a row matches the search: its account name or one of its top services. */
+export function matchesSearch(row: TableRow, query: string, services: SpendService[]): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (row.name.toLowerCase().includes(q)) return true;
+  return services.some((s) => s.accountId === row.accountId && (s.currency || 'USD') === row.currency && s.service.toLowerCase().includes(q));
+}

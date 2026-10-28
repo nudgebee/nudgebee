@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ElementType, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ElementType, type ReactNode } from 'react';
 import { useRouter } from 'next/router';
 import { Box, Typography } from '@mui/material';
 import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
@@ -14,6 +14,7 @@ import Link from '@ui/Link';
 import { Skeleton } from '@ui/Skeleton';
 import { EmptyState } from '@ui/EmptyState';
 import FilterDropdown from '@ui/FilterDropdown';
+import SearchInput from '@ui/SearchInput';
 import Chart from '@ui/Chart';
 import { List } from '@ui/List';
 import { Toggle } from '@ui/Toggle';
@@ -28,18 +29,25 @@ import {
   samePeriodCaption,
   type SpendCurrencyBlock,
   type SpendService,
+  type SpendWindow,
 } from '@api1/spend-windows';
 import type { Environment } from '../summary/insights';
 import { useSpendData, type Band, type BandStatus, type SpendAccount } from './useSpendData';
 import {
   accountTopServices,
+  buildTableBlocks,
   categoryLabel,
   dailySeries,
   lastDayOfPreviousMonth,
+  matchesSearch,
+  sortTableRows,
   topMovers,
   topSpend,
   type AccountRow,
   type SavingsSummary,
+  type TableBlock,
+  type TableRow,
+  type TableSortKey,
 } from './spendModel';
 
 const ENV_CHIPS: { value: Environment; label: string }[] = [
@@ -385,12 +393,24 @@ const CurrencyBlock = ({
   );
 };
 
+export type SpendLayout = 'cards' | 'table';
+
+const LAYOUTS: { value: SpendLayout; label: string }[] = [
+  { value: 'cards', label: 'Cards' },
+  { value: 'table', label: 'Table' },
+];
+
+const LayoutToggle = ({ value, onChange }: { value: SpendLayout; onChange: (next: SpendLayout) => void }) => (
+  <Toggle id='spend-layout-toggle' size='sm' options={LAYOUTS} activeValue={value} onChange={(next) => onChange(next as SpendLayout)} />
+);
+
 const SpendBand = ({
   spend,
   trend,
   services,
   accounts,
   latest,
+  action,
   onRetry,
 }: {
   spend: Band<SpendCurrencyBlock[]>;
@@ -398,6 +418,7 @@ const SpendBand = ({
   services: Band<SpendService[]>;
   accounts: Record<string, SpendAccount>;
   latest: string | null;
+  action?: ReactNode;
   onRetry: () => void;
 }) => {
   const router = useRouter();
@@ -412,6 +433,7 @@ const SpendBand = ({
           icon={AccountBalanceWalletOutlinedIcon}
           title='Spend'
           subtitle={empty || spend.status === 'denied' ? undefined : 'after discounts, before credits · billing currency'}
+          action={action}
         />
       }
     >
@@ -614,6 +636,7 @@ const ChangeCell = ({ pct }: { pct: number | null }) => {
 
 // Used where the account table's columns cannot be measured (tests, first paint).
 const SERVICES_GRID_FALLBACK = 'minmax(180px, 2fr) 120px 160px minmax(160px, 1fr)';
+const SERVICES_GRID_FALLBACK_DETAILED = 'minmax(180px, 2fr) 110px 150px 110px 110px minmax(160px, 1fr)';
 
 interface ColumnEdge {
   right: number;
@@ -656,17 +679,28 @@ function useTableColumnEdges(ref: React.RefObject<HTMLElement>): ColumnEdge[] | 
   return edges;
 }
 
-/** An expanded account row: its top services by spend this month, highest first, under the account's columns. */
+/**
+ * An expanded account row: its top services by spend this month, highest
+ * first, under the account's columns. `detailed` (the Table view) adds each
+ * service's last month and projection under those columns.
+ */
 const AccountServices = ({
   row,
   services,
   spendStatus,
   onRetry,
+  detailed = false,
+  currency,
+  dataThrough,
 }: {
   row: AccountRow;
   services: Band<SpendService[]>;
   spendStatus: BandStatus;
   onRetry: () => void;
+  detailed?: boolean;
+  /** The row's own currency and final day, when the caller has its own windows (the Table view). */
+  currency?: string;
+  dataThrough?: string | null;
 }) => {
   const ref = useRef<HTMLDivElement>(null);
   const edges = useTableColumnEdges(ref);
@@ -679,25 +713,34 @@ const AccountServices = ({
     if (services.status === 'error' || services.status === 'denied') {
       return <BandNotice status={services.status} what='services' denial='Services need the Spend permission.' onRetry={onRetry} />;
     }
-    const top = row.spend ? accountTopServices(services.data || [], row.accountId, row.spend.currency) : [];
-    if (!row.spend || top.length === 0) return <Caption>No spend this month.</Caption>;
-    const symbol = currencySymbolFor(row.spend.currency);
+    const rowCurrency = currency ?? row.spend?.currency;
+    const rowDataThrough = currency !== undefined ? dataThrough ?? null : row.spend?.dataThrough ?? null;
+    const top = rowCurrency !== undefined ? accountTopServices(services.data || [], row.accountId, rowCurrency) : [];
+    if (rowCurrency === undefined || top.length === 0) return <Caption>No spend this month.</Caption>;
+    const symbol = currencySymbolFor(rowCurrency);
     const covered = top.reduce((sum, s) => sum + (s.shareOfAccountPct || 0), 0);
 
     // Service under Account, spend under Spend this month, change under the
     // change column, and the share across the remaining columns.
-    const aligned = edges && edges.length >= 7;
+    // The columns the services sit under; the share spans from the first
+    // column after them to the last data column.
+    const numberCols = detailed ? [1, 2, 3, 4] : [1, 2];
+    const shareFrom = numberCols[numberCols.length - 1] + 1;
+    const lastCol = detailed ? 9 : 6;
+    const aligned = edges && edges.length > lastCol;
     const grid = {
       display: 'grid',
       alignItems: 'center',
       gridTemplateColumns: aligned
-        ? [edges[0].right, edges[1].right - edges[0].right, edges[2].right - edges[1].right, edges[6].right - edges[2].right]
+        ? [edges[0].right, ...numberCols.map((i) => edges[i].right - edges[i - 1].right), edges[lastCol].right - edges[shareFrom - 1].right]
             .map((w) => `${Math.max(w, 0)}px`)
             .join(' ')
+        : detailed
+        ? SERVICES_GRID_FALLBACK_DETAILED
         : SERVICES_GRID_FALLBACK,
     };
     const rightCell = (i: number) => ({ textAlign: 'right' as const, pr: aligned ? `${edges[i].padRight}px` : ds.space[4] });
-    const shareCell = { pl: aligned ? `${edges[3].padRight}px` : ds.space[4], pr: aligned ? `${edges[6].padRight}px` : 0 };
+    const shareCell = { pl: aligned ? `${edges[shareFrom].padRight}px` : ds.space[4], pr: aligned ? `${edges[lastCol].padRight}px` : 0 };
     const headerCell = { fontSize: ds.text.caption, fontWeight: ds.weight.medium, color: ds.gray[500] };
 
     return (
@@ -706,8 +749,10 @@ const AccountServices = ({
           <Box sx={headerCell}>Top services this month</Box>
           <Box sx={{ ...headerCell, ...rightCell(1) }}>Spend</Box>
           <Box sx={{ ...headerCell, ...rightCell(2) }}>
-            Change {row.spend.dataThrough ? samePeriodCaption(row.spend.dataThrough) : 'vs the same days last month'}
+            Change {rowDataThrough ? samePeriodCaption(rowDataThrough) : 'vs the same days last month'}
           </Box>
+          {detailed && <Box sx={{ ...headerCell, ...rightCell(3) }}>Last month</Box>}
+          {detailed && <Box sx={{ ...headerCell, ...rightCell(4) }}>Projected</Box>}
           <Box sx={{ ...headerCell, ...shareCell }}>Share of account</Box>
         </Box>
         {top.map((s) => (
@@ -722,6 +767,12 @@ const AccountServices = ({
               {s.change > 0 ? '+' : ''}
               {formatMoney(s.change, symbol)}
             </Box>
+            {detailed && <Box sx={{ ...num, ...rightCell(3) }}>{formatMoney(s.lmFullSpend, symbol)}</Box>}
+            {detailed && (
+              <Box sx={{ ...num, ...rightCell(4), color: s.projectedMonthEnd === null ? ds.gray[400] : num.color }}>
+                {s.projectedMonthEnd === null ? '—' : formatMoney(s.projectedMonthEnd, symbol)}
+              </Box>
+            )}
             <Box sx={{ ...shareCell, display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
               <Box sx={{ flex: 1 }}>
                 <ProgressBar value={Math.max(0, Math.min(100, s.shareOfAccountPct || 0))} size='sm' tone='info' />
@@ -862,12 +913,300 @@ const AccountsBand = ({
   );
 };
 
+// ─── Table view ────────────────────────────────────────────────────────────
+
+const TABLE_COLUMNS: { key: TableSortKey; name: string; width: string; align?: 'right' }[] = [
+  { key: 'name', name: 'Account', width: '17%' },
+  { key: 'mtd', name: 'This month', width: '8%', align: 'right' },
+  { key: 'change', name: 'vs same days', width: '12%', align: 'right' },
+  { key: 'lastMonth', name: 'Last month', width: '8%', align: 'right' },
+  { key: 'projected', name: 'Projected', width: '8%', align: 'right' },
+  { key: 'ytd', name: 'Year to date', width: '9%', align: 'right' },
+  { key: 'open', name: 'Open savings', width: '9%', align: 'right' },
+  { key: 'safe', name: 'Safe now', width: '7%', align: 'right' },
+  { key: 'critical', name: 'Critical', width: '6%', align: 'right' },
+  { key: 'action', name: 'Needs action', width: '16%' },
+];
+
+const muted = <Box sx={{ ...num, color: ds.gray[400] }}>—</Box>;
+
+const ChangeAmountCell = ({ row, symbol }: { row: TableRow; symbol: string }) => {
+  if (row.change === null) return muted;
+  const up = row.change > 0;
+  const down = row.change < 0;
+  return (
+    <Box sx={{ ...num, color: up ? ds.red[600] : down ? ds.green[600] : ds.gray[500] }}>
+      {up ? '+' : ''}
+      {formatMoney(row.change, symbol)}
+      {row.changePct !== null ? (
+        <Box component='span' sx={{ ml: ds.space[2] }}>
+          {up ? '▲' : down ? '▼' : ''} {Math.abs(row.changePct).toFixed(1)}%
+        </Box>
+      ) : (
+        // Nothing on the same days of last month: the account is new.
+        up && <Caption sx={{ ml: ds.space[2] }}>· new</Caption>
+      )}
+    </Box>
+  );
+};
+
+const NeedsActionCell = ({ row, symbol, caption }: { row: TableRow; symbol: string; caption: string }) => {
+  const action = row.action;
+  if (!action) return muted;
+  const text =
+    action.kind === 'safe'
+      ? `${usd(action.amount)}/mo safe to apply`
+      : action.service && action.amount !== null
+      ? `${action.service} up ${formatMoney(action.amount, symbol)} ${caption}`
+      : `Spend up ${Math.round(action.pct)}% ${caption}`;
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], minWidth: 0 }}>
+      <Box
+        sx={{
+          width: 8,
+          height: 8,
+          flex: 'none',
+          borderRadius: ds.radius.pill,
+          backgroundColor: action.kind === 'rise' ? ds.red[500] : ds.green[500],
+        }}
+      />
+      <Box component='span' sx={{ fontSize: ds.text.body, color: ds.gray[700], overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {text}
+      </Box>
+    </Box>
+  );
+};
+
+const TableBlockView = ({
+  block,
+  services,
+  accountRows,
+  spendStatus,
+  savingsStatus,
+  sort,
+  onSort,
+  onRetry,
+}: {
+  block: TableBlock;
+  services: Band<SpendService[]>;
+  accountRows: Record<string, AccountRow>;
+  spendStatus: BandStatus;
+  savingsStatus: BandStatus;
+  sort: { key: TableSortKey; order: 'asc' | 'desc' } | null;
+  onSort: (key: TableSortKey) => void;
+  onRetry: () => void;
+}) => {
+  const symbol = currencySymbolFor(block.currency);
+  const caption = block.dataThrough ? samePeriodCaption(block.dataThrough) : 'vs the same days last month';
+  const money = (v: number | null) => (v === null ? muted : <Box sx={num}>{formatMoney(v, symbol)}</Box>);
+  const savings = (row: TableRow, value: number | undefined, kind: 'money' | 'count') => {
+    if (savingsStatus === 'loading') return <Skeleton shape='text' size='text' width={56} />;
+    if (!row.savings || !value) return muted;
+    if (kind === 'count') {
+      return (
+        <Chip size='2xs' tone='critical'>
+          {value.toLocaleString('en-US')}
+        </Chip>
+      );
+    }
+    return (
+      <Link href={`/optimise?${queryString({ severity: SEVERITIES, account: row.accountId })}#cost`} onClick={(e) => e.stopPropagation()}>
+        <Box component='span' sx={num}>
+          {usd(value)}/mo
+        </Box>
+      </Link>
+    );
+  };
+  const byKey = useMemo(() => Object.fromEntries(block.rows.map((r) => [r.key, r])), [block.rows]);
+  const headers = TABLE_COLUMNS.map((c) => ({ name: c.name, align: c.align, width: c.width, sortEnabled: true }));
+  const tableData = block.rows.map((row) => [
+    {
+      drilldownQuery: { rowKey: row.key },
+      component: (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], minWidth: 0 }}>
+          <CloudProviderIcon cloud_provider={row.provider} width='16px' height='16px' />
+          <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+            <Link href={accountHref(accountRows[row.accountId])} onClick={(e) => e.stopPropagation()}>
+              {row.name}
+            </Link>
+            <Caption>{row.dataThrough ? `through ${formatDataThrough(row.dataThrough)}` : 'no billing this month'}</Caption>
+          </Box>
+        </Box>
+      ),
+    },
+    { component: row.dataThrough ? money(row.mtd) : muted },
+    { component: <ChangeAmountCell row={row} symbol={symbol} /> },
+    { component: money(row.lastMonth) },
+    { component: money(row.projected) },
+    { component: money(row.ytd) },
+    { component: savings(row, row.savings?.open, 'money') },
+    { component: savings(row, row.savings?.safe, 'money') },
+    { component: savings(row, row.savings?.critical, 'count') },
+    { component: <NeedsActionCell row={row} symbol={symbol} caption={caption} /> },
+  ]);
+  const activeSort = sort ? { name: TABLE_COLUMNS.find((c) => c.key === sort.key)?.name, order: sort.order } : {};
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
+      <Typography
+        sx={{ fontSize: ds.text.caption, fontWeight: ds.weight.semibold, color: ds.gray[600], textTransform: 'uppercase', letterSpacing: '0.04em' }}
+      >
+        {block.currency} · {block.rows.length} account{block.rows.length === 1 ? '' : 's'}
+        {block.dataThrough ? ` · through ${formatDataThrough(block.dataThrough)}` : ''}
+      </Typography>
+      <CustomTable
+        id={`spend-table-${block.currency}`}
+        headers={headers}
+        tableData={tableData}
+        sort={activeSort}
+        onSortChange={(next: { name: string }) => {
+          const column = TABLE_COLUMNS.find((c) => c.name === next.name);
+          if (column) onSort(column.key);
+        }}
+        expandable={{
+          tabs: [
+            {
+              text: 'Top services',
+              componentFn: (_: unknown, query: { rowKey?: string }) => {
+                const row = query.rowKey ? byKey[query.rowKey] : undefined;
+                const account = row ? accountRows[row.accountId] : undefined;
+                return row && account ? (
+                  <AccountServices
+                    row={account}
+                    services={services}
+                    spendStatus={spendStatus}
+                    onRetry={onRetry}
+                    detailed
+                    currency={row.currency}
+                    dataThrough={row.dataThrough}
+                  />
+                ) : null;
+              },
+            },
+          ],
+        }}
+      />
+    </Box>
+  );
+};
+
+const SpendTableView = ({
+  windows,
+  services,
+  accountRows,
+  spendStatus,
+  savingsStatus,
+  layout,
+  onRetry,
+  onRetrySavings,
+}: {
+  windows: Band<SpendWindow[]>;
+  services: Band<SpendService[]>;
+  accountRows: AccountRow[];
+  spendStatus: BandStatus;
+  savingsStatus: BandStatus;
+  layout: ReactNode;
+  onRetry: () => void;
+  onRetrySavings: () => void;
+}) => {
+  const [search, setSearch] = useState('');
+  const [onlyAction, setOnlyAction] = useState(false);
+  const [sort, setSort] = useState<{ key: TableSortKey; order: 'asc' | 'desc' } | null>(null);
+  const accountsById = useMemo(() => Object.fromEntries(accountRows.map((r) => [r.accountId, r])), [accountRows]);
+  const blocks = useMemo(
+    () => (windows.data ? buildTableBlocks(windows.data, accountRows, services.data || []) : []),
+    [windows.data, accountRows, services.data]
+  );
+  const visible = useMemo(
+    () =>
+      blocks
+        .map((b) => ({
+          ...b,
+          rows: sortTableRows(
+            b.rows.filter((r) => matchesSearch(r, search, services.data || []) && (!onlyAction || r.action)),
+            sort
+          ),
+        }))
+        .filter((b) => b.rows.length > 0),
+    [blocks, search, onlyAction, sort, services.data]
+  );
+  const actionCount = blocks.reduce((n, b) => n + b.rows.filter((r) => r.action && matchesSearch(r, search, services.data || [])).length, 0);
+  // Each column's first direction (A→Z for names, largest first for amounts), then the other, then the default order.
+  const toggleSort = (key: TableSortKey) =>
+    setSort((prev) => {
+      const first = key === 'name' ? 'asc' : 'desc';
+      if (prev?.key !== key) return { key, order: first };
+      return prev.order === first ? { key, order: first === 'asc' ? 'desc' : 'asc' } : null;
+    });
+
+  return (
+    <Card
+      id='spend-table-view'
+      variant='outlined'
+      size='md'
+      header={
+        <BandHeader
+          icon={TableRowsOutlinedIcon}
+          title='Every account'
+          subtitle="spend in each account's own currency · savings in USD"
+          action={
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
+              <SearchInput id='spend-table-search' label='Search accounts or services' value={search} onChange={(v: string) => setSearch(v)} />
+              <Chip size='sm' pressed={onlyAction} onClick={() => setOnlyAction(!onlyAction)} id='spend-table-needs-action'>
+                Needs action · {actionCount}
+              </Chip>
+              {layout}
+            </Box>
+          }
+        />
+      }
+    >
+      {windows.status === 'loading' && <Skeleton.TableRow columns={TABLE_COLUMNS.length} />}
+      {(windows.status === 'error' || windows.status === 'denied') && (
+        <BandNotice
+          status={windows.status}
+          what='spend'
+          denial='Spend needs the Spend permission. A tenant admin can grant it under Admin → Roles.'
+          onRetry={onRetry}
+        />
+      )}
+      {(savingsStatus === 'error' || savingsStatus === 'denied') && windows.status === 'ok' && (
+        <BandNotice status={savingsStatus} what='savings' denial='Savings columns need the Recommendations permission.' onRetry={onRetrySavings} />
+      )}
+      {windows.status === 'ok' && blocks.length === 0 && <Caption>No billing data for these accounts yet.</Caption>}
+      {windows.status === 'ok' && blocks.length > 0 && visible.length === 0 && <Caption>No account matches.</Caption>}
+      {windows.status === 'ok' && visible.length > 0 && (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[5] }}>
+          {visible.map((block) => (
+            <TableBlockView
+              key={block.currency}
+              block={block}
+              services={services}
+              accountRows={accountsById}
+              spendStatus={spendStatus}
+              savingsStatus={savingsStatus}
+              sort={sort}
+              onSort={toggleSort}
+              onRetry={onRetry}
+            />
+          ))}
+        </Box>
+      )}
+    </Card>
+  );
+};
+
 // ─── Page ──────────────────────────────────────────────────────────────────
 
 const SpendView = () => {
+  const router = useRouter();
   const [accountFilter, setAccountFilter] = useState<string | null>(null);
   const [envFilter, setEnvFilter] = useState<Environment | null>(null);
-  const data = useSpendData(accountFilter, envFilter);
+  const queryLayout: SpendLayout = router.query?.view === 'table' ? 'table' : 'cards';
+  const [layout, setLayoutState] = useState<SpendLayout>(queryLayout);
+  // Follow the URL when it changes after mount (back and forward, a pasted link).
+  useEffect(() => setLayoutState(queryLayout), [queryLayout]);
+  const data = useSpendData(accountFilter, envFilter, layout === 'table');
   const accountMap = data.accounts.data || {};
 
   const accountOptions = useMemo(
@@ -885,6 +1224,18 @@ const SpendView = () => {
   const scopeAccounts = data.filtered ? data.scopedIds : undefined;
   const costHref = (safety?: string[]) => `/optimise?${queryString({ severity: SEVERITIES, safety, account: scopeAccounts })}#cost`;
   const resolutionsHref = (status?: string) => `/optimise?${queryString({ status, accountId: scopeAccounts })}#resolutions`;
+
+  // The layout is kept in the URL, so a link opens the Table view.
+  const setLayout = (next: SpendLayout) => {
+    setLayoutState(next);
+    const { view: _view, ...query } = router.query || {};
+    router
+      .replace({ pathname: router.pathname, query: next === 'table' ? { ...query, view: 'table' } : query, hash: 'spend' }, undefined, {
+        shallow: true,
+      })
+      .catch(() => {});
+  };
+  const layoutToggle = <LayoutToggle value={layout} onChange={setLayout} />;
 
   return (
     <Box id='spend-view' sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[4], pt: ds.space[4], pb: ds.space[7] }}>
@@ -925,9 +1276,28 @@ const SpendView = () => {
 
       {data.accounts.status === 'ok' && data.filtered && data.scopedIds.length === 0 ? (
         <EmptyState id='spend-scope-empty' size='inline' title='No accounts match these filters' description='Pick another account or environment.' />
+      ) : layout === 'table' ? (
+        <SpendTableView
+          windows={data.tableWindows}
+          services={data.services}
+          accountRows={data.accountRows}
+          spendStatus={data.tableWindows.status}
+          savingsStatus={data.savingsRowsStatus}
+          layout={layoutToggle}
+          onRetry={data.retrySpend}
+          onRetrySavings={data.retrySavings}
+        />
       ) : (
         <>
-          <SpendBand spend={data.spend} trend={data.trend} services={data.services} accounts={accountMap} latest={latest} onRetry={data.retrySpend} />
+          <SpendBand
+            spend={data.spend}
+            trend={data.trend}
+            services={data.services}
+            accounts={accountMap}
+            latest={latest}
+            action={layoutToggle}
+            onRetry={data.retrySpend}
+          />
 
           <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: ds.space[4] }}>
             <SavingsBand savings={data.savings} costHref={costHref} onRetry={data.retrySavings} />

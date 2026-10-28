@@ -1,12 +1,24 @@
 import '@testing-library/jest-dom';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import SpendView, { formatMoney } from '@components/optimise-new/spend/SpendView';
-import { buildAccountRows, buildSavingsSummary, dailySeries, topMovers, topSpend, type SavingsRow } from '@components/optimise-new/spend/spendModel';
+import {
+  buildAccountRows,
+  buildSavingsSummary,
+  buildTableBlocks,
+  dailySeries,
+  matchesSearch,
+  sortTableRows,
+  topMovers,
+  topSpend,
+  type AccountRow,
+  type SavingsRow,
+} from '@components/optimise-new/spend/spendModel';
 import { GraphQLReadError } from '@lib/accessDenied';
 import type { SpendService, SpendWindow } from '@api1/spend-windows';
 
 const push = jest.fn();
-jest.mock('next/router', () => ({ useRouter: () => ({ push, query: {}, pathname: '/optimise' }) }));
+const replace = jest.fn(() => Promise.resolve(true));
+jest.mock('next/router', () => ({ useRouter: () => ({ push, replace, query: {}, pathname: '/optimise' }) }));
 jest.mock('@ui/Chart', () => ({ __esModule: true, default: { TimeSeries: () => <div data-testid='trend-chart' /> } }));
 
 const windows = jest.fn();
@@ -63,6 +75,8 @@ const m = (overrides: Partial<SpendService>): SpendService => ({
   currency: 'USD',
   service: 'AmazonEC2',
   mtdSpend: 0,
+  lmFullSpend: 0,
+  projectedMonthEnd: null,
   shareOfAccountPct: null,
   change: 0,
   moverRank: 1,
@@ -179,6 +193,88 @@ describe('Spend tab model', () => {
   });
 });
 
+describe('Spend table view model', () => {
+  const acct = (overrides: Partial<AccountRow>): AccountRow => ({
+    accountId: 'aws-a',
+    name: 'aws-a',
+    provider: 'AWS',
+    spend: w({}),
+    openSavings: 0,
+    safeSavings: 0,
+    critical: 0,
+    ...overrides,
+  });
+
+  it('gives an account a row per currency, with its savings on its main currency only, read from the same windows', () => {
+    const blocks = buildTableBlocks(
+      [
+        w({ accountId: 'aws-a', currency: 'USD', mtdSpend: 1000, lmSamePeriodSpend: 1200, changeVsSamePeriodPct: -16.7, ytdSpend: 9000 }),
+        w({ accountId: 'aws-a', currency: 'INR', mtdSpend: 500, lmSamePeriodSpend: 400, changeVsSamePeriodPct: 25 }),
+        w({ accountId: 'gone', currency: 'USD', mtdSpend: 5 }),
+      ],
+      // No Cards-view windows for the account: the table does not need them.
+      [acct({ spend: null, openSavings: 300, safeSavings: 40, critical: 2 })],
+      []
+    );
+    expect(blocks.map((b) => b.currency)).toEqual(['USD', 'INR']);
+    const [usd, inr] = blocks;
+    expect(usd.rows).toHaveLength(1);
+    expect(usd.rows[0]).toMatchObject({ change: -200, ytd: 9000, savings: { open: 300, safe: 40, critical: 2 } });
+    expect(inr.rows[0].savings).toBeNull();
+  });
+
+  it('flags a rise over 20% with the largest rising service, else savings safe to apply', () => {
+    const services = [
+      m({ service: 'Falling', change: -500, moverRank: 1 }),
+      m({ service: 'Rising', change: 300, moverRank: 2 }),
+      m({ service: 'Smaller', change: 100, moverRank: 3 }),
+    ];
+    const [rising] = buildTableBlocks(
+      [w({ mtdSpend: 1500, lmSamePeriodSpend: 1000, changeVsSamePeriodPct: 50 })],
+      [acct({ safeSavings: 40 })],
+      services
+    );
+    expect(rising.rows[0].action).toEqual({ kind: 'rise', pct: 50, service: 'Rising', amount: 300 });
+
+    const [noService] = buildTableBlocks([w({ mtdSpend: 1500, lmSamePeriodSpend: 1000, changeVsSamePeriodPct: 50 })], [acct({})], []);
+    expect(noService.rows[0].action).toEqual({ kind: 'rise', pct: 50, service: null, amount: null });
+
+    const [safe] = buildTableBlocks(
+      [w({ mtdSpend: 1050, lmSamePeriodSpend: 1000, changeVsSamePeriodPct: 5 })],
+      [acct({ safeSavings: 40 })],
+      services
+    );
+    expect(safe.rows[0].action).toEqual({ kind: 'safe', amount: 40 });
+
+    const [none] = buildTableBlocks([w({ mtdSpend: 1050, lmSamePeriodSpend: 1000, changeVsSamePeriodPct: 5 })], [acct({})], services);
+    expect(none.rows[0].action).toBeNull();
+  });
+
+  it('puts the largest change either way first, rows without a change last', () => {
+    const [block] = buildTableBlocks(
+      [
+        w({ accountId: 'a', mtdSpend: 100, lmSamePeriodSpend: 90 }),
+        w({ accountId: 'b', mtdSpend: 100, lmSamePeriodSpend: 400 }),
+        w({ accountId: 'c', dataThrough: null }),
+        w({ accountId: 'd', mtdSpend: 300, lmSamePeriodSpend: 100 }),
+      ],
+      ['a', 'b', 'c', 'd'].map((id) => acct({ accountId: id, name: id })),
+      []
+    );
+    expect(sortTableRows(block.rows, null).map((r) => r.accountId)).toEqual(['b', 'd', 'a', 'c']);
+    expect(sortTableRows(block.rows, { key: 'change', order: 'asc' }).map((r) => r.accountId)).toEqual(['b', 'a', 'd', 'c']);
+    expect(sortTableRows(block.rows, { key: 'name', order: 'desc' }).map((r) => r.accountId)).toEqual(['d', 'c', 'b', 'a']);
+  });
+
+  it('matches an account by its name or one of its services', () => {
+    const [block] = buildTableBlocks([w({})], [acct({ name: 'aws-prod' })], []);
+    const services = [m({ service: 'AmazonRDS' })];
+    expect(matchesSearch(block.rows[0], 'prod', services)).toBe(true);
+    expect(matchesSearch(block.rows[0], 'rds', services)).toBe(true);
+    expect(matchesSearch(block.rows[0], 'lambda', services)).toBe(false);
+  });
+});
+
 describe('Spend tab', () => {
   it('shows each band from its own request, with links that reproduce the tiles', async () => {
     render(<SpendView />);
@@ -247,6 +343,53 @@ describe('Spend tab', () => {
     const expanded = within(document.getElementById('spend-account-services-aws-a') as HTMLElement);
     expect(await expanded.findByText("Couldn't load spend.")).toBeInTheDocument();
     expect(expanded.queryByText('No spend this month.')).toBeNull();
+  });
+
+  it('switches to the Table view, kept in the URL, with year to date and what needs action', async () => {
+    windows.mockImplementation((args: { withYtd?: boolean }) =>
+      Promise.resolve([
+        w({
+          mtdSpend: 1500,
+          lmSamePeriodSpend: 1000,
+          lmFullSpend: 1300,
+          changeVsSamePeriodPct: 50,
+          projectedMonthEnd: 1800,
+          ytdSpend: args?.withYtd ? 12345 : null,
+        }),
+      ])
+    );
+    render(<SpendView />);
+    fireEvent.click(await screen.findByText('Table'));
+    expect(replace).toHaveBeenCalledWith(expect.objectContaining({ query: { view: 'table' }, hash: 'spend' }), undefined, { shallow: true });
+    const table = await waitFor(() => {
+      const el = document.getElementById('spend-table-USD');
+      expect(el).not.toBeNull();
+      return within(el as HTMLElement);
+    });
+    expect(await table.findByText('$12,345')).toBeInTheDocument();
+    expect(table.getByText('+$500')).toBeInTheDocument();
+    // The only service that moved for this account fell, so none is named.
+    expect(table.getByText('Spend up 50% vs 1–24 Sep')).toBeInTheDocument();
+    expect(windows).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'], withYtd: true });
+    expect(document.getElementById('spend-band')).toBeNull();
+  });
+
+  it("reuses the Table view's year to date when switching back to it", async () => {
+    render(<SpendView />);
+    fireEvent.click(await screen.findByText('Table'));
+    await waitFor(() => expect(document.getElementById('spend-table-USD')).not.toBeNull());
+    fireEvent.click(screen.getByText('Cards'));
+    await waitFor(() => expect(document.getElementById('spend-band')).not.toBeNull());
+    fireEvent.click(screen.getByText('Table'));
+    await waitFor(() => expect(document.getElementById('spend-table-USD')).not.toBeNull());
+    expect(windows.mock.calls.filter(([args]) => args?.withYtd)).toHaveLength(1);
+  });
+
+  it('says savings failed in the Table view rather than showing every account without savings', async () => {
+    savings.mockRejectedValue(new GraphQLReadError('boom', false));
+    render(<SpendView />);
+    fireEvent.click(await screen.findByText('Table'));
+    expect(await screen.findByText("Couldn't load savings.")).toBeInTheDocument();
   });
 
   it('fails the services box on its own, keeping the tiles', async () => {

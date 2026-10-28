@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import apiHome from '@api1/home';
 import recommendationApi from '@api1/recommendation';
 import apiSpendWindows, {
@@ -51,12 +51,16 @@ const utcDay = (date: Date) => date.toISOString().slice(0, 10);
  * on its own. Spend figures come from spend_windows_v2; this hook only adds them
  * up within a currency and joins them with savings per account.
  */
-export function useSpendData(accountId: string | null, envFilter: Environment | null) {
+export function useSpendData(accountId: string | null, envFilter: Environment | null, tableView = false) {
   const [accounts, setAccounts] = useState<Band<Record<string, SpendAccount>>>(LOADING);
   const [accountsAttempt, setAccountsAttempt] = useState(0);
   const [windows, setWindows] = useState<Band<SpendWindow[]>>(LOADING);
   const [trend, setTrend] = useState<Band<DailySpend[]>>(LOADING);
   const [services, setServices] = useState<Band<SpendService[]>>(LOADING);
+  const [tableWindows, setTableWindows] = useState<Band<SpendWindow[]>>(LOADING);
+  // The scope and attempt the Table view's windows were last loaded for, so
+  // switching back to the table reuses them instead of scanning again.
+  const tableLoadedFor = useRef<string | null>(null);
   const [spendAttempt, setSpendAttempt] = useState(0);
   const [savingsRows, setSavingsRows] = useState<Band<Awaited<ReturnType<typeof recommendationApi.getRecommendationSavingsBreakdown>>>>(LOADING);
   const [savingsAttempt, setSavingsAttempt] = useState(0);
@@ -133,6 +137,37 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey, accounts.status, spendAttempt]);
 
+  // Year to date widens the scan to 1 January, so only the Table view asks for
+  // it, and only while it is open.
+  useEffect(() => {
+    if (!tableView) return;
+    if (accounts.status === 'error') {
+      setTableWindows({ status: 'error', data: null });
+      return;
+    }
+    if (!scopedIds) return;
+    if (scopedIds.length === 0) {
+      setTableWindows({ status: 'ok', data: [] });
+      return;
+    }
+    const loadKey = `${scopeKey}|${spendAttempt}`;
+    if (tableLoadedFor.current === loadKey) return;
+    let cancelled = false;
+    setTableWindows(LOADING);
+    toBand(
+      apiSpendWindows.listSpendWindows({ accountIds: scopedIds, withYtd: true }).then((rows) => {
+        if (!cancelled) tableLoadedFor.current = loadKey;
+        return rows;
+      }),
+      setTableWindows,
+      () => cancelled
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey, accounts.status, spendAttempt, tableView]);
+
   useEffect(() => {
     if (accounts.status === 'error') {
       setSavingsRows({ status: 'error', data: null });
@@ -202,6 +237,7 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
     filtered,
     spend: { status: windows.status, data: spendBlocks } as Band<SpendCurrencyBlock[]>,
     trend,
+    tableWindows,
     services,
     savings: { status: savingsRows.status, data: savings } as Band<SavingsSummary>,
     results,

@@ -350,22 +350,29 @@ cross-tenant scan, in the PR bodies.
 
 ### D9. Table view (leadership request)
 
-A "Cards | Table" toggle (`ds/Toggle`) on the tab. Same scope, same numbers, laid out so a
-technical user can scan every account and its services for what needs action.
+A "Cards | Table" toggle (`ds/Toggle`) at the right end of the Spend band's header bar, and in
+the same place on the table's header in the Table view; the choice is kept in the URL
+(`?view=table`) so a link opens it *(r6)*. Same scope bar, same numbers, laid out so a technical
+user can scan every account and its services for what needs action. **Cards is the tab as it
+stands, unchanged** (its By account table keeps its columns and its expandable service rows); the
+detail lives in the Table view *(r6)*.
 
 - **Account rows** (`CustomTable`), grouped in one block per billing currency: spend this
   month (MTD), last month, variance (change vs the same days last month, amount and %),
-  projected month end, year to date, open savings (USD, labelled), and **Needs action** with a
-  one-line insight.
-- **Expanding a cloud account** shows its top 5 services with the same columns and each
-  service's share of the account, as a nested table in the row's expand slot whose columns
+  projected month end, year to date, open savings and safe now (USD, labelled), critical
+  findings, and **Needs action** with a one-line insight. The data-through day sits under the
+  account name. An account billed in two currencies has a row in each block; its savings show
+  on its main currency's row only, so they are never counted twice *(r6)*.
+- **Expanding a cloud account** shows its top 5 services with this month, change, last month
+  and projected (the service grain carries all four) and each service's share of the account, as a nested table in the row's expand slot whose columns
   line up with the parent's (`CustomTable` renders the expand slot as one full-width cell,
   `CustomTable.jsx:498-506`) *(r3)*. Kubernetes accounts do not expand: their spend is node
   cost with no service tag, and a namespace breakdown is out of scope *(r3)*.
 - **Needs action** is a flag, not a score. It is set when either holds, and the one-line
   insight states the first that applies *(r3: the insights feed is dropped)*:
-  1. spend is up more than 20% vs the same days → "{top_mover_service} up {top_mover_delta} vs
-     1–{D} {Mon}";
+  1. spend is up more than 20% vs the same days → "{service} up {change} vs 1–{D} {Mon}", the
+     account's largest rising service by the service grain's `mover_rank` (the order of
+     `top_mover_*`), else "Spend up {pct}% vs 1–{D} {Mon}" *(r6)*;
   2. savings safe to apply → "{amount}/mo safe to apply".
   Rows sort by variance within their currency block, largest absolute change first; every
   column sorts within the block; a search box matches account and service names.
@@ -374,7 +381,8 @@ technical user can scan every account and its services for what needs action.
   the service grain filtered to `service_rank <= 5`, requested with an explicit limit of 2,000
   rows; a response with `hasMore` set shows "Too many accounts to list; narrow the scope"
   instead of a partial table *(r3)*. The browser only renders and sorts what the server
-  returned. Open and safe savings come from the D4 savings aggregate grouped by account.
+  returned. Open and safe savings come from the D4 savings aggregate grouped by account. Year
+  to date widens the scan, so only the Table view asks for it, when it opens *(r6)*.
 - **Permissions.** Spend and savings are separate requests; a refused one blanks only its
   columns, with the reason in the column header tooltip (D6); the flag's rules skip a source
   the user cannot read.

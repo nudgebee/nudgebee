@@ -133,6 +133,8 @@ const apiSpendWindows = {
       currency: r.currency_type || '',
       service: r.resource_service_name || '',
       mtdSpend: toNumber(r.mtd_spend),
+      lmFullSpend: toNumber(r.lm_full_spend),
+      projectedMonthEnd: toNullableNumber(r.projected_month_end),
       shareOfAccountPct: toNullableNumber(r.share_of_account_pct),
       change: toNumber(r.mtd_change),
       moverRank: toNullableNumber(r.mover_rank),
@@ -154,6 +156,9 @@ export interface SpendService {
   currency: string;
   service: string;
   mtdSpend: number;
+  lmFullSpend: number;
+  /** Null before any day of this month is final. */
+  projectedMonthEnd: number | null;
   /** This service's share of its account's spend this month. */
   shareOfAccountPct: number | null;
   /** mtd_spend − lm_same_period_spend, as the server computes it. */
@@ -173,7 +178,10 @@ const SERVICES_PER_ACCOUNT = 5;
 const SPEND_SERVICES_QUERY = `
 query SpendServices($where: SpendWindowsWhereRequest, $limit: Int) {
   spend_windows_v2(where: $where, limit: $limit) {
-    rows { account_id currency_type resource_service_name mtd_spend share_of_account_pct mtd_change mover_rank service_rank data_through }
+    rows {
+      account_id currency_type resource_service_name mtd_spend lm_full_spend projected_month_end share_of_account_pct mtd_change mover_rank
+      service_rank data_through
+    }
   }
 }`;
 
