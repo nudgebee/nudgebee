@@ -269,6 +269,8 @@ const transformIntegrationToLegacyFormat = (integration: any) => {
     url: getConfigValue('url'),
     username: getConfigValue('username'),
     auth_type: getConfigValue('auth_type'),
+    // A GitHub integration's own App; its private key is never sent to the browser.
+    app_id: getConfigValue('app_id'),
     projects: parseJSON(getConfigValue('projects')),
     priorities: parseJSON(getConfigValue('priorities')),
     users: parseJSON(getConfigValue('users')),

@@ -5,6 +5,7 @@ package agents
 import (
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/security"
+	"nudgebee/llm/utils"
 	"os"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestLogAnalysisGithub_SearchFile(t *testing.T) {
 	logAnalysis := LogGithubAgent{}
 	sc := security.NewRequestContextForTenantAccountAdmin(os.Getenv("TEST_TENANT"), os.Getenv("TEST_USER"), []string{})
 
-	path, content, error := logAnalysis.searchFileAndGetContentFromGithub(sc, "https://api.github.com", "token", os.Getenv("TEST_GITHUB_USER"), os.Getenv("TEST_GITHUB_TOKEN"), "nudgebee/example-distributed-tracing", []map[string]any{{"file_name": "users.go", "file_path": "/app/users.go"}})
+	path, content, error := logAnalysis.searchFileAndGetContentFromGithub(sc, "https://api.github.com", "token", os.Getenv("TEST_GITHUB_USER"), os.Getenv("TEST_GITHUB_TOKEN"), utils.GithubApp{}, "nudgebee/example-distributed-tracing", []map[string]any{{"file_name": "users.go", "file_path": "/app/users.go"}})
 	assert.Nil(t, error)
 	assert.Equal(t, path, "users/users.go")
 	assert.NotEmpty(t, content)

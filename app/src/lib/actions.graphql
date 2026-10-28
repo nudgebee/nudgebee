@@ -3098,6 +3098,8 @@ input ticket_integration_create_config_input {
   auth_type: String
   id: uuid
   config_values: [TicketIntegrationConfigValueInput]
+  app_id: String
+  private_key: String
 }
 
 input tickets_insert_one_input {

@@ -185,14 +185,15 @@ func cachedGithubToken(ctx context.Context, cfg toolcore.ToolConfig) (apiUrl, to
 		}
 		return apiUrl, password, nil
 	}
-	key := apiUrl + "|" + password
+	app := tools.GithubConfigApp(cfg)
+	key := apiUrl + "|" + app.ID + "|" + password
 	scmAppTokensMu.Lock()
 	cached, ok := scmAppTokens[key]
 	scmAppTokensMu.Unlock()
 	if ok && time.Now().Before(cached.expires) {
 		return apiUrl, cached.token, nil
 	}
-	token, err = tools.ResolveGithubToken(ctx, authType, apiUrl, password)
+	token, err = tools.ResolveGithubToken(ctx, authType, apiUrl, password, app)
 	if err != nil {
 		return "", "", fmt.Errorf("github app token: %w", err)
 	}

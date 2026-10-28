@@ -115,7 +115,7 @@ func githubBearerToken(ctx context.Context, config models.TicketConfigurations) 
 	if err != nil {
 		return "", fmt.Errorf("invalid installation ID: %w", err)
 	}
-	return clients.GetGithubAppInstallationToken(ctx, installationID)
+	return clients.GetGithubAppInstallationToken(ctx, clients.GithubApp{URL: config.URL, ID: config.AppID, PrivateKeyPEM: config.PrivateKey}, installationID)
 }
 
 type githubBodyHTMLResponse struct {
@@ -213,7 +213,7 @@ func (s *GitHubService) Get(ctx *gin.Context, config models.TicketConfigurations
 		if err != nil {
 			return nil, fmt.Errorf("invalid installation ID: %w", err)
 		}
-		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: config.URL, ID: config.AppID, PrivateKeyPEM: config.PrivateKey}, installationID)
 		if err != nil {
 			return nil, err
 		}
@@ -325,7 +325,7 @@ func CreateGithubIssue(ctx *gin.Context, configuration models.TicketConfiguratio
 		if err != nil {
 			return ticket, fmt.Errorf("invalid installation ID: %w", err)
 		}
-		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: configuration.URL, ID: configuration.AppID, PrivateKeyPEM: configuration.PrivateKey}, installationID)
 		if err != nil {
 			return ticket, err
 		}
@@ -1241,7 +1241,7 @@ func githubClientForConfiguration(ctx *gin.Context, configuration models.TicketC
 	if err != nil {
 		return nil, fmt.Errorf("invalid installation ID: %w", err)
 	}
-	return clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+	return clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: configuration.URL, ID: configuration.AppID, PrivateKeyPEM: configuration.PrivateKey}, installationID)
 }
 
 func githubGraphQLErrors(errors []githubGraphQLError) error {
@@ -1686,7 +1686,7 @@ func FetchGithubComments(ctx *gin.Context, config models.TicketConfigurations, t
 		if err != nil {
 			return nil, fmt.Errorf("invalid installation ID: %w", err)
 		}
-		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: config.URL, ID: config.AppID, PrivateKeyPEM: config.PrivateKey}, installationID)
 		if err != nil {
 			return nil, err
 		}
@@ -1758,7 +1758,7 @@ func AddGithubComment(ctx *gin.Context, configuration models.TicketConfiguration
 		if err != nil {
 			return fmt.Errorf("invalid installation ID: %w", err)
 		}
-		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: configuration.URL, ID: configuration.AppID, PrivateKeyPEM: configuration.PrivateKey}, installationID)
 		if err != nil {
 			return err
 		}
@@ -1811,7 +1811,7 @@ func (s *GitHubService) List(ctx *gin.Context, config models.TicketConfiguration
 		if err != nil {
 			return nil, fmt.Errorf("invalid installation ID: %w", err)
 		}
-		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: config.URL, ID: config.AppID, PrivateKeyPEM: config.PrivateKey}, installationID)
 		if err != nil {
 			return nil, err
 		}
@@ -1927,7 +1927,7 @@ func (s *GitHubService) UpdateWithStatus(ctx *gin.Context, config models.TicketC
 		if err != nil {
 			return "", fmt.Errorf("invalid installation ID: %w", err)
 		}
-		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+		githubClient, err = clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: config.URL, ID: config.AppID, PrivateKeyPEM: config.PrivateKey}, installationID)
 		if err != nil {
 			return "", err
 		}

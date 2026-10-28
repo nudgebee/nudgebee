@@ -143,7 +143,7 @@ func (l LogGithubAgent) Execute(ctx *security.RequestContext, query core.NBAgent
 
 	// check multiple credentials
 	for _, githubCredential := range githubCredentials {
-		path, gitFileAndContent, err = l.searchFileAndGetContentFromGithub(ctx, githubCredential.Url, githubCredential.AuthType, githubCredential.Username, githubCredential.Password, actualRepo, logGithubAnalysisRequest.Files)
+		path, gitFileAndContent, err = l.searchFileAndGetContentFromGithub(ctx, githubCredential.Url, githubCredential.AuthType, githubCredential.Username, githubCredential.Password, githubCredential.App, actualRepo, logGithubAnalysisRequest.Files)
 		if path != "" {
 			break
 		}
@@ -205,10 +205,10 @@ func (l LogGithubAgent) Execute(ctx *security.RequestContext, query core.NBAgent
 	return core.NBAgentResponse{Response: []string{string(finalResponse1)}}, nil
 }
 
-func (l LogGithubAgent) searchFileAndGetContentFromGithub(ctx *security.RequestContext, githubApiUrl string, githubAuthType string, githubUsername string, githubPassword string, githubRepo string, files []map[string]any) (string, string, error) {
+func (l LogGithubAgent) searchFileAndGetContentFromGithub(ctx *security.RequestContext, githubApiUrl string, githubAuthType string, githubUsername string, githubPassword string, githubApp utils.GithubApp, githubRepo string, files []map[string]any) (string, string, error) {
 
 	// use github apis to search for file in the given repo & return all the possible files based on file name
-	client, err := utils.CreateGithubClient(ctx.GetContext(), githubApiUrl, githubAuthType, githubUsername, githubPassword)
+	client, err := utils.CreateGithubClient(ctx.GetContext(), githubApiUrl, githubAuthType, githubUsername, githubPassword, githubApp)
 	if err != nil {
 		ctx.GetLogger().Error("loganalysisgithub: unable to create github client", "error", err)
 		return "", "", err
@@ -293,6 +293,22 @@ type GitCredentials struct {
 	AuthType string              `json:"auth_type"`
 	Projects []map[string]string `json:"projects"`
 	Provider string              `json:"provider"` // "github" or "gitlab"
+	// App is the github integration's own App (app_id + decrypted private_key);
+	// zero for Nudgebee's App. Never serialised: it holds a signing key.
+	App utils.GithubApp `json:"-"`
+}
+
+// loadGithubApp decrypts a github integration's own App from its stored
+// app_id and private_key; the zero value when it has none.
+func loadGithubApp(appID, encryptedKey *string) (utils.GithubApp, error) {
+	if appID == nil || *appID == "" || encryptedKey == nil || *encryptedKey == "" {
+		return utils.GithubApp{}, nil
+	}
+	key, err := common.Decrypt(*encryptedKey)
+	if err != nil {
+		return utils.GithubApp{}, err
+	}
+	return utils.GithubApp{ID: *appID, PrivateKeyPEM: key}, nil
 }
 
 func (l LogGithubAgent) getGitCredentials(ctx *security.RequestContext, repo string, accountId string) ([]GitCredentials, string, error) {
@@ -315,7 +331,9 @@ func (l LogGithubAgent) getGitCredentials(ctx *security.RequestContext, repo str
 			MAX(CASE WHEN icv.name = 'url' THEN icv.value END) as url,
 			MAX(CASE WHEN icv.name = 'password' THEN icv.value END) as password,
 			MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END) as auth_type,
-			MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects
+			MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects,
+			MAX(CASE WHEN icv.name = 'app_id' THEN icv.value END) as app_id,
+			MAX(CASE WHEN icv.name = 'private_key' THEN icv.value END) as private_key
 		FROM integrations i
 		JOIN integration_config_values icv ON i.id = icv.integration_id
 		WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1)
@@ -342,8 +360,9 @@ func (l LogGithubAgent) getGitCredentials(ctx *security.RequestContext, repo str
 		var password *string
 		var auth_type *string
 		var projects *string
+		var appID, appKey *string
 
-		err := rows.Scan(&integrationID, &username, &url, &password, &auth_type, &projects)
+		err := rows.Scan(&integrationID, &username, &url, &password, &auth_type, &projects, &appID, &appKey)
 		if err != nil {
 			ctx.GetLogger().Error("unable to scan integration row", "error", err)
 			continue
@@ -389,6 +408,11 @@ func (l LogGithubAgent) getGitCredentials(ctx *security.RequestContext, repo str
 		if auth_type != nil {
 			authType = *auth_type
 		}
+		app, err := loadGithubApp(appID, appKey)
+		if err != nil {
+			ctx.GetLogger().Error("error decrypting github app private key", "error", err)
+			return credentials, actualRepo, common.ErrorInternal("error: unable to process request")
+		}
 
 		credentials = append(credentials, GitCredentials{
 			Username: *username,
@@ -396,6 +420,7 @@ func (l LogGithubAgent) getGitCredentials(ctx *security.RequestContext, repo str
 			Password: decryptedPassword,
 			AuthType: authType,
 			Projects: projectsMap,
+			App:      app,
 		})
 	}
 

@@ -36,6 +36,8 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
   const [githubToken, setGithubToken] = useState('');
   const [githubUserName, setGithubUserName] = useState('');
   const [githubUrl, setGithubUrl] = useState(DEFAULT_GITHUB_URL);
+  const [githubAppId, setGithubAppId] = useState('');
+  const [githubAppKey, setGithubAppKey] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [errors, setErrors] = useState({});
@@ -50,12 +52,20 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
       setGithubToken(TOKEN_PLACEHOLDER);
       setGithubUserName(editConfig.username || '');
       setGithubUrl(editConfig.url || DEFAULT_GITHUB_URL);
-      setAuthType(editConfig.auth_type === 'application' ? 'github-app' : 'user-token');
+      setGithubAppId(editConfig.app_id || '');
+      setGithubAppKey('');
+      if (editConfig.auth_type === 'application') {
+        setAuthType(editConfig.app_id ? 'own-app' : 'github-app');
+      } else {
+        setAuthType('user-token');
+      }
     } else {
       setGithubName('');
       setGithubToken('');
       setGithubUserName('');
       setGithubUrl(DEFAULT_GITHUB_URL);
+      setGithubAppId('');
+      setGithubAppKey('');
     }
     setErrors({});
     setIsSubmitting(false);
@@ -69,8 +79,14 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
     return trimmed && trimmed !== TOKEN_PLACEHOLDER ? trimmed : '';
   };
 
-  // GitHub App integrations live on github.com only; an emptied field keeps the default.
-  const urlForSubmit = () => (authType === 'user-token' ? githubUrl.trim() || DEFAULT_GITHUB_URL : editConfig?.url || DEFAULT_GITHUB_URL);
+  const isOwnApp = authType === 'own-app';
+  // Nudgebee's GitHub App lives on github.com only; an emptied field keeps the default.
+  const urlForSubmit = () => (authType === 'github-app' ? editConfig?.url || DEFAULT_GITHUB_URL : githubUrl.trim() || DEFAULT_GITHUB_URL);
+
+  // A customer's own GitHub App: the server looks the installation up from the
+  // App and the org, and keeps a stored private key when this one is blank.
+  const ownAppFields = () =>
+    isOwnApp ? { auth_type: 'application', app_id: githubAppId.trim(), ...(githubAppKey.trim() ? { private_key: githubAppKey.trim() } : {}) } : {};
 
   const handleTestConnection = async () => {
     if (!githubName.trim() || !githubUserName.trim()) {
@@ -84,8 +100,9 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
         name: githubName.trim(),
         url: urlForSubmit(),
         username: githubUserName.trim(),
-        password: tokenForSubmit(),
+        password: isOwnApp ? '' : tokenForSubmit(),
         tool: 'github',
+        ...ownAppFields(),
       });
       if (result?.success) {
         snackbar.success('Github connection successful');
@@ -164,6 +181,8 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
     setGithubToken('');
     setGithubUserName('');
     setGithubUrl(DEFAULT_GITHUB_URL);
+    setGithubAppId('');
+    setGithubAppKey('');
     setAuthType('github-app');
     setErrors({});
     handleClose(trigger);
@@ -172,7 +191,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
   const validateFields = () => {
     const newErrors = {};
 
-    if (authType === 'user-token') {
+    if (authType === 'user-token' || isOwnApp) {
       const trimmedName = githubName.trim();
       const tokenEntered = githubToken.trim() === TOKEN_PLACEHOLDER ? '' : githubToken.trim();
       const trimmedUserName = githubUserName.trim();
@@ -181,7 +200,14 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
         newErrors.githubName = 'Name is required';
       }
 
-      if (!isEdit && !tokenEntered) {
+      if (isOwnApp) {
+        if (!/^\d+$/.test(githubAppId.trim())) {
+          newErrors.githubAppId = 'Enter the numeric App ID from your GitHub App settings';
+        }
+        if (!isEdit && !githubAppKey.trim()) {
+          newErrors.githubAppKey = 'Private key is required';
+        }
+      } else if (!isEdit && !tokenEntered) {
         newErrors.githubToken = 'Token is required';
       } else if (isEdit && tokenEntered && tokenEntered.length < 8) {
         newErrors.githubToken = 'Token must be at least 8 characters long.';
@@ -206,10 +232,11 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
     setIsSubmitting(true);
     const bodyData = {
       name: data.name,
-      password: tokenForSubmit(),
+      password: isOwnApp ? '' : tokenForSubmit(),
       url: data.url,
       tool: 'github',
       username: data.username,
+      ...ownAppFields(),
     };
 
     try {
@@ -240,6 +267,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
           username: bodyData.username,
           password: bodyData.password || undefined,
           tool: 'github',
+          ...ownAppFields(),
         });
 
         const { data } = updateRes;
@@ -306,6 +334,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
                   options={[
                     { value: 'github-app', label: 'Application', disabled: isSubmitting },
                     { value: 'user-token', label: 'User Token', disabled: isSubmitting },
+                    { value: 'own-app', label: 'Own GitHub App', disabled: isSubmitting },
                   ]}
                 />
               </Box>
@@ -365,8 +394,15 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
             </Box>
           )}
 
-          {/* User Token Fields */}
-          {(authType === 'user-token' || isEdit) && (
+          {isOwnApp && !isEdit && (
+            <Typography component='span' sx={HELPER_TEXT_SX}>
+              Use a GitHub App you created on your own GitHub (for example GitHub Enterprise Server) and installed on your organization. Give it
+              Contents, Pull requests and Actions access.
+            </Typography>
+          )}
+
+          {/* User Token / Own App Fields */}
+          {(authType !== 'github-app' || isEdit) && (
             <>
               <Input
                 value={githubName}
@@ -385,7 +421,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
                 error={errors.githubName}
               />
 
-              {authType === 'user-token' && (
+              {authType !== 'github-app' && (
                 <Input
                   value={githubUrl}
                   size='sm'
@@ -403,13 +439,13 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
                 />
               )}
 
-              {authType === 'user-token' && (
+              {authType !== 'github-app' && (
                 <Input
                   value={githubUserName}
                   size='sm'
                   id='githubUserName'
-                  label='Username'
-                  instructionText='Your GitHub username'
+                  label={isOwnApp ? 'Organization or user' : 'Username'}
+                  instructionText={isOwnApp ? 'Where your GitHub App is installed' : 'Your GitHub username'}
                   required
                   onChange={(value) => {
                     setGithubUserName(value);
@@ -419,6 +455,50 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
                   }}
                   disabled={isSubmitting}
                   error={errors.githubUserName}
+                />
+              )}
+
+              {isOwnApp && (
+                <Input
+                  value={githubAppId}
+                  size='sm'
+                  id='githubAppId'
+                  label='App ID'
+                  instructionText='Shown on your GitHub App settings page'
+                  required
+                  onChange={(value) => {
+                    setGithubAppId(value);
+                    if (errors.githubAppId) {
+                      setErrors((prev) => ({ ...prev, githubAppId: '' }));
+                    }
+                  }}
+                  disabled={isSubmitting}
+                  error={errors.githubAppId}
+                />
+              )}
+
+              {isOwnApp && (
+                <Input
+                  value={githubAppKey}
+                  size='sm'
+                  id='githubAppKey'
+                  label='Private key'
+                  instructionText={
+                    isEdit
+                      ? 'A private key is stored. Paste a new one to replace it, or leave empty to keep it.'
+                      : 'Paste the .pem private key generated for your GitHub App. It is stored encrypted and never shown again.'
+                  }
+                  type='textarea'
+                  minRows={4}
+                  required={!isEdit}
+                  onChange={(value) => {
+                    setGithubAppKey(value);
+                    if (errors.githubAppKey) {
+                      setErrors((prev) => ({ ...prev, githubAppKey: '' }));
+                    }
+                  }}
+                  disabled={isSubmitting || isTesting}
+                  error={errors.githubAppKey}
                 />
               )}
 
@@ -439,7 +519,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
                         </Tooltip>
                       </Box>
                     ) : (
-                      'Personal access token with repo, read:org and workflow scopes'
+                      'Classic token with repo, read:org and workflow scopes, or a fine-grained token with Contents, Pull requests and Actions access'
                     )
                   }
                   required={!isEdit}
@@ -473,7 +553,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
         <Button id='cancel-btn' tone='secondary' size='md' onClick={() => handleCloseGithubModal()} disabled={isSubmitting || isTesting}>
           Cancel
         </Button>
-        {(authType === 'user-token' || isEdit) && (
+        {(authType !== 'github-app' || isEdit) && (
           <Button
             id='test-github-connection'
             tone='secondary'
@@ -485,7 +565,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
             Test Connection
           </Button>
         )}
-        {(authType === 'user-token' || isEdit) && (
+        {(authType !== 'github-app' || isEdit) && (
           <Button
             id={isEdit ? 'update-github-acc' : 'create-github-acc'}
             tone='primary'
@@ -521,6 +601,7 @@ GithubAccountModal.propTypes = {
     url: PropTypes.string,
     username: PropTypes.string,
     auth_type: PropTypes.string,
+    app_id: PropTypes.string,
   }),
 };
 

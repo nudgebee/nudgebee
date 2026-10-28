@@ -72,7 +72,9 @@ func ListIntegrationsByType(ctx *security.RequestContext, accountId, integration
 				MAX(CASE WHEN icv.name = 'url' THEN icv.value END) as url,
 				MAX(CASE WHEN icv.name = 'password' THEN icv.value END) as password,
 				MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END) as auth_type,
-				MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects
+				MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects,
+				MAX(CASE WHEN icv.name = 'app_id' THEN icv.value END) as app_id,
+				MAX(CASE WHEN icv.name = 'private_key' THEN icv.value END) as private_key
 			FROM integrations i
 			JOIN integration_config_values icv ON i.id = icv.integration_id
 			WHERE i.tenant_id = $1
@@ -96,9 +98,10 @@ func ListIntegrationsByType(ctx *security.RequestContext, accountId, integration
 		for configRows.Next() {
 			var configId, configName string
 			var username, url, password, authType sql.NullString
-			var projects sql.NullString // projects can be null
+			var projects sql.NullString          // projects can be null
+			var appID, privateKey sql.NullString // the integration's own GitHub App, if any
 
-			err = configRows.Scan(&configId, &configName, &username, &url, &password, &authType, &projects)
+			err = configRows.Scan(&configId, &configName, &username, &url, &password, &authType, &projects, &appID, &privateKey)
 			if err != nil {
 				slog.Error("integrations: failed to scan github config", "error", err)
 				return []IntegrationConfig{}, fmt.Errorf("failed to scan github configuration: %w", err)
@@ -119,6 +122,15 @@ func ListIntegrationsByType(ctx *security.RequestContext, accountId, integration
 				}
 				decryptedPassword = decrypted
 			}
+			decryptedPrivateKey := ""
+			if privateKey.Valid && privateKey.String != "" {
+				decrypted, err := common.Decrypt(privateKey.String)
+				if err != nil {
+					slog.Error("integrations: failed to decrypt github app private key", "error", err)
+					return []IntegrationConfig{}, fmt.Errorf("failed to decrypt github app private key: %w", err)
+				}
+				decryptedPrivateKey = decrypted
+			}
 
 			authTypeValue := "token"
 			if authType.Valid {
@@ -136,6 +148,8 @@ func ListIntegrationsByType(ctx *security.RequestContext, accountId, integration
 					{Name: "url", Value: url.String},
 					{Name: "password", Value: decryptedPassword},
 					{Name: "auth_type", Value: authTypeValue},
+					{Name: "app_id", Value: appID.String},
+					{Name: "private_key", Value: decryptedPrivateKey},
 				},
 			}
 			if projects.Valid {

@@ -68,9 +68,11 @@ func ValidateAndGetMetadataWithContext(ctx context.Context, configuration models
 // flows rehydrate when the request omits them. Found reports whether the
 // integration was located at all (independent of whether a secret is stored).
 type ExistingConfig struct {
-	Password string
-	AuthType string
-	Found    bool
+	Password   string
+	AuthType   string
+	AppID      string
+	PrivateKey string
+	Found      bool
 }
 
 // LoadExistingConfig returns the stored, decrypted password and auth_type for an
@@ -115,42 +117,64 @@ func LoadExistingConfig(id, tenant, name, tool string) (ExistingConfig, error) {
 	}
 	result.Found = true
 
-	// Fetch both rehydratable config values in one round-trip.
+	// Fetch the rehydratable config values in one round-trip.
 	var rows []struct {
 		Name  string `db:"name"`
 		Value string `db:"value"`
 	}
 	if err := dbManager.Select(&rows, `
 		SELECT name, value FROM integration_config_values
-		WHERE integration_id = $1 AND name IN ('password', 'auth_type')
+		WHERE integration_id = $1 AND name IN ('password', 'auth_type', 'app_id', 'private_key')
 	`, ids[0]); err != nil {
 		return result, fmt.Errorf("lookup stored integration config: %w", err)
 	}
 	for _, row := range rows {
 		switch row.Name {
-		case "password":
+		case "password", "private_key":
 			if row.Value == "" {
 				continue
 			}
 			plaintext, err := common.Decrypt(row.Value)
 			if err != nil {
-				return result, fmt.Errorf("decrypt stored password: %w", err)
+				return result, fmt.Errorf("decrypt stored %s: %w", row.Name, err)
 			}
-			result.Password = plaintext
+			if row.Name == "password" {
+				result.Password = plaintext
+			} else {
+				result.PrivateKey = plaintext
+			}
 		case "auth_type":
 			result.AuthType = row.Value
+		case "app_id":
+			result.AppID = row.Value
 		}
 	}
 
 	return result, nil
 }
 
+// ResolveGithubAppInstallation fills in the installation id of a GitHub
+// integration that brings its own App, so customers need not look it up.
+func ResolveGithubAppInstallation(ctx context.Context, configuration *models.TicketConfigurations) error {
+	if configuration.Tool != "github" || configuration.AuthType != "application" || configuration.AppID == "" || configuration.PrivateKey == "" {
+		return nil
+	}
+	app := clients.GithubApp{URL: configuration.URL, ID: configuration.AppID, PrivateKeyPEM: configuration.PrivateKey}
+	id, err := clients.GithubAppInstallationID(ctx, app, configuration.Username)
+	if err != nil {
+		return fmt.Errorf("github app: %w", err)
+	}
+	configuration.Password = strconv.FormatInt(id, 10)
+	return nil
+}
+
 // ShouldRehydrateCredentials reports whether an edit should reload the password/
 // auth_type the frontend left blank. Gated on an id: a create is validated as
 // submitted, so a user-token GitHub config can't inherit a same-named App
 // integration's auth_type (both are type="github", differing only by auth_type).
-func ShouldRehydrateCredentials(id, password, authType string) bool {
-	return id != "" && (password == "" || authType == "")
+// A GitHub App edit without a private key also reloads, to keep the stored key.
+func ShouldRehydrateCredentials(id, password, authType, privateKey string) bool {
+	return id != "" && (password == "" || authType == "" || (authType == "application" && privateKey == ""))
 }
 
 // duplicateNameError maps a Postgres unique-violation on the integration name to a
@@ -203,7 +227,7 @@ func quickValidateGithub(ctx context.Context, configuration models.TicketConfigu
 	if err != nil {
 		return fmt.Errorf("invalid github app installation ID: %w", err)
 	}
-	client, err := clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+	client, err := clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: configuration.URL, ID: configuration.AppID, PrivateKeyPEM: configuration.PrivateKey}, installationID)
 	if err != nil {
 		return fmt.Errorf("github app auth failed: %w", err)
 	}
@@ -593,7 +617,7 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 		if err != nil {
 			return nil, err
 		}
-		client, err = clients.CreateGithubClientWithInstallationToken(ctx, installationID)
+		client, err = clients.CreateGithubClientWithInstallationToken(ctx, clients.GithubApp{URL: configuration.URL, ID: configuration.AppID, PrivateKeyPEM: configuration.PrivateKey}, installationID)
 		if err != nil {
 			return nil, err
 		}
@@ -881,6 +905,8 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 		"users":                true,
 		"last_connected":       true,
 		"metadata_sync_status": true,
+		"app_id":               true,
+		"private_key":          true,
 	}
 
 	var (
@@ -914,6 +940,16 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 			return response, fmt.Errorf("encrypt password: %w", err)
 		}
 		encryptedPassword = encrypted
+	}
+	// The App private key signs tokens for the customer's org: stored encrypted,
+	// and an empty one on edit keeps the stored key (empty values are skipped).
+	encryptedAppKey := ""
+	if config.PrivateKey != "" {
+		encrypted, err := common.Encrypt(config.PrivateKey)
+		if err != nil {
+			return response, fmt.Errorf("encrypt app private key: %w", err)
+		}
+		encryptedAppKey = encrypted
 	}
 
 	// Get database manager
@@ -998,6 +1034,8 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 			"priorities":     {string(prioritiesJson), false},
 			"users":          {string(usersJson), false},
 			"last_connected": {now.Format(time.RFC3339), false},
+			"app_id":         {config.AppID, false},
+			"private_key":    {encryptedAppKey, true},
 		}
 
 		for name, cv := range configValues {
@@ -1083,6 +1121,8 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 		"priorities":     {string(prioritiesJson), false},
 		"users":          {string(usersJson), false},
 		"last_connected": {now.Format(time.RFC3339), false},
+		"app_id":         {config.AppID, false},
+		"private_key":    {encryptedAppKey, true},
 	}
 
 	for name, cv := range configValues {

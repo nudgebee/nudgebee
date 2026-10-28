@@ -17,11 +17,48 @@ import (
 	"golang.org/x/oauth2"
 )
 
+// ErrGithubAppOnEnterprise: Nudgebee's GitHub App is registered on github.com,
+// and its signed JWT must never be sent to another host.
+var ErrGithubAppOnEnterprise = errors.New("the Nudgebee GitHub App works only with github.com; for GitHub Enterprise Server use your own GitHub App or a personal access token")
+
+// GithubApp is a GitHub App an integration registered itself (its app_id and
+// private_key). The zero value means Nudgebee's App, whose key comes from the
+// environment and is only ever used on github.com.
+type GithubApp struct {
+	ID            string
+	PrivateKeyPEM string
+}
+
+// Own reports whether the integration brings its own App.
+func (a GithubApp) Own() bool { return a.ID != "" && a.PrivateKeyPEM != "" }
+
+// IsPublicGithub reports whether an integration's stored url is github.com:
+// empty, github.com, www.github.com or api.github.com, any port.
+func IsPublicGithub(apiUrl string) bool {
+	u := strings.TrimSpace(apiUrl)
+	if u == "" {
+		return true
+	}
+	if !strings.Contains(u, "://") {
+		u = "https://" + u
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return false // unknown host: never treat it as github.com
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "", "github.com", "www.github.com", "api.github.com":
+		return true
+	}
+	return false
+}
+
 // CreateGithubClient creates a GitHub client based on the authentication type.
 // It supports both "token" authentication and "application" (GitHub App) authentication.
-// For GitHub App authentication, the password field contains the installation_id.
+// For GitHub App authentication, the password field contains the installation_id
+// and app is the integration's own App (zero for Nudgebee's).
 // apiUrl parameter supports GitHub Enterprise installations (e.g., "https://github.mycompany.com/api/v3")
-func CreateGithubClient(ctx context.Context, apiUrl, authType, username, password string) (*github.Client, error) {
+func CreateGithubClient(ctx context.Context, apiUrl, authType, username, password string, app GithubApp) (*github.Client, error) {
 	var client *github.Client
 	var err error
 
@@ -33,15 +70,16 @@ func CreateGithubClient(ctx context.Context, apiUrl, authType, username, passwor
 		// GitHub App authentication - password contains installation_id
 		installationID := int64(0)
 		if _, err := fmt.Sscanf(password, "%d", &installationID); err != nil {
-			return nil, errors.New("invalid installation_id in password field: not a number")
+			return nil, fmt.Errorf("invalid installation_id in password field: %w", err)
 		}
 		if installationID == 0 {
 			return nil, fmt.Errorf("installation_id is required for GitHub App authentication")
 		}
-		client, err = CreateGithubClientWithInstallationToken(ctx, apiUrl, installationID)
+		client, err = CreateGithubClientWithInstallationToken(ctx, apiUrl, app, installationID)
 		if err != nil {
 			return nil, err
 		}
+		return client, nil
 	default:
 		// Basic authentication (legacy)
 		tp := github.BasicAuthTransport{
@@ -52,7 +90,7 @@ func CreateGithubClient(ctx context.Context, apiUrl, authType, username, passwor
 	}
 
 	// Configure for GitHub Enterprise if apiUrl is provided and not github.com
-	if client != nil && !isPublicGithub(apiUrl) {
+	if client != nil && !IsPublicGithub(apiUrl) {
 		client, err = configureEnterpriseURLs(client, apiUrl)
 		if err != nil {
 			return nil, err
@@ -64,8 +102,8 @@ func CreateGithubClient(ctx context.Context, apiUrl, authType, username, passwor
 
 // CreateGithubClientWithInstallationToken creates a GitHub client using GitHub App installation token.
 // apiUrl parameter supports GitHub Enterprise installations.
-func CreateGithubClientWithInstallationToken(ctx context.Context, apiUrl string, installationID int64) (*github.Client, error) {
-	token, err := GetGithubAppInstallationToken(ctx, apiUrl, installationID)
+func CreateGithubClientWithInstallationToken(ctx context.Context, apiUrl string, app GithubApp, installationID int64) (*github.Client, error) {
+	token, err := GetGithubAppInstallationToken(ctx, apiUrl, app, installationID)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +116,7 @@ func CreateGithubClientWithInstallationToken(ctx context.Context, apiUrl string,
 	client := github.NewClient(tc)
 
 	// Configure for GitHub Enterprise if apiUrl is provided and not github.com
-	if !isPublicGithub(apiUrl) {
+	if !IsPublicGithub(apiUrl) {
 		client, err = configureEnterpriseURLs(client, apiUrl)
 		if err != nil {
 			return nil, err
@@ -88,31 +126,34 @@ func CreateGithubClientWithInstallationToken(ctx context.Context, apiUrl string,
 	return client, nil
 }
 
-// GetGithubAppInstallationToken retrieves an installation access token for a GitHub App.
-// apiUrl parameter supports GitHub Enterprise installations.
-func GetGithubAppInstallationToken(ctx context.Context, apiUrl string, installationID int64) (string, error) {
-	appID := os.Getenv("GITHUB_APP_ID")
-	if appID == "" {
-		return "", fmt.Errorf("GITHUB_APP_ID environment variable is not set")
+// GetGithubAppInstallationToken retrieves an installation access token for a
+// GitHub App: the integration's own App on its own server, or Nudgebee's App
+// on github.com only, so Nudgebee's signed JWT never reaches another host.
+func GetGithubAppInstallationToken(ctx context.Context, apiUrl string, app GithubApp, installationID int64) (string, error) {
+	if !app.Own() {
+		if !IsPublicGithub(apiUrl) {
+			return "", ErrGithubAppOnEnterprise
+		}
+		app = GithubApp{ID: os.Getenv("GITHUB_APP_ID"), PrivateKeyPEM: os.Getenv("GITHUB_PRIVATE_KEY")}
+		if app.ID == "" {
+			return "", fmt.Errorf("GITHUB_APP_ID environment variable is not set")
+		}
+		if app.PrivateKeyPEM == "" {
+			return "", fmt.Errorf("GITHUB_PRIVATE_KEY environment variable is not set")
+		}
 	}
 
-	privateKeyPEM := os.Getenv("GITHUB_PRIVATE_KEY")
-	if privateKeyPEM == "" {
-		return "", fmt.Errorf("GITHUB_PRIVATE_KEY environment variable is not set")
-	}
-
-	privateKeyPEM = replaceEscapedNewlines(privateKeyPEM)
-	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(privateKeyPEM))
+	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(replaceEscapedNewlines(app.PrivateKeyPEM)))
 	if err != nil {
-		return "", fmt.Errorf("failed to parse private key: %w", err)
+		return "", fmt.Errorf("failed to parse GitHub App private key: %w", err)
 	}
 
 	// JWT for GitHub App
 	now := time.Now()
 	claims := jwt.RegisteredClaims{
 		IssuedAt:  jwt.NewNumericDate(now.Add(-60 * time.Second)),
-		ExpiresAt: jwt.NewNumericDate(now.Add(10 * time.Minute)),
-		Issuer:    appID,
+		ExpiresAt: jwt.NewNumericDate(now.Add(9 * time.Minute)), // GitHub rejects exp > 10m; leave room for clock skew
+		Issuer:    app.ID,
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
@@ -121,10 +162,8 @@ func GetGithubAppInstallationToken(ctx context.Context, apiUrl string, installat
 		return "", fmt.Errorf("failed to sign JWT: %w", err)
 	}
 
-	installationTokenURL, err := buildInstallationTokenURL(apiUrl, installationID)
-	if err != nil {
-		return "", err
-	}
+	// Build installation token URL (supports GitHub Enterprise)
+	installationTokenURL := buildInstallationTokenURL(apiUrl, installationID)
 
 	req, err := http.NewRequestWithContext(ctx, "POST", installationTokenURL, nil)
 	if err != nil {
@@ -163,41 +202,22 @@ func replaceEscapedNewlines(privateKeyPEM string) string {
 	return strings.ReplaceAll(privateKeyPEM, `\n`, "\n")
 }
 
-// ErrGithubAppOnEnterprise is returned when an integration on a host other than
-// github.com asks for a token from Nudgebee's GitHub App.
-var ErrGithubAppOnEnterprise = errors.New("the Nudgebee GitHub App works only with github.com; for GitHub Enterprise Server use a personal access token")
+// buildInstallationTokenURL constructs the installation token URL for GitHub or GitHub Enterprise.
+func buildInstallationTokenURL(apiUrl string, installationID int64) string {
+	// Default to GitHub.com
+	if IsPublicGithub(apiUrl) {
+		return fmt.Sprintf("https://api.github.com/app/installations/%d/access_tokens", installationID)
+	}
 
-// buildInstallationTokenURL returns where Nudgebee's GitHub App mints an
-// installation token. The request carries a JWT signed with the platform-wide
-// GITHUB_PRIVATE_KEY, which can mint tokens for every installation of the App,
-// so it only ever goes to github.com. The App is registered on github.com and
-// cannot be installed on a GitHub Enterprise Server, so no other host is valid.
-func buildInstallationTokenURL(apiUrl string, installationID int64) (string, error) {
-	if !isPublicGithub(apiUrl) {
-		return "", ErrGithubAppOnEnterprise
-	}
-	return fmt.Sprintf("https://api.github.com/app/installations/%d/access_tokens", installationID), nil
-}
+	// For GitHub Enterprise, ensure we have the correct API endpoint
+	baseURL := strings.TrimSuffix(apiUrl, "/")
 
-// isPublicGithub reports whether an integration URL names github.com: empty,
-// github.com, www.github.com or api.github.com, with or without scheme or port.
-func isPublicGithub(raw string) bool {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return true
+	// If the URL doesn't end with /api/v3, append it
+	if !strings.HasSuffix(baseURL, "/api/v3") {
+		baseURL = baseURL + "/api/v3"
 	}
-	if !strings.Contains(raw, "://") {
-		raw = "https://" + raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "github.com", "www.github.com", "api.github.com":
-		return true
-	}
-	return false
+
+	return fmt.Sprintf("%s/app/installations/%d/access_tokens", baseURL, installationID)
 }
 
 // configureEnterpriseURLs configures the GitHub client for Enterprise installations.

@@ -11,6 +11,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/internal/annotations"
 	"nudgebee/services/internal/database"
+	"strings"
 	"time"
 )
 
@@ -143,7 +144,7 @@ func (a *githubPRHistoryAction) Execute(ctx PlaybookActionContext, rawParams map
 		return nil, err
 	}
 
-	token, apiBase, err := fetchGitHubCredentials(ctx.GetTenantId(), params.ConfigName, host)
+	token, apiBase, err := fetchGitHubCredentials(ctx.GetTenantId(), params.ConfigName, host, org+"/"+repo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch GitHub credentials: %w", err)
 	}
@@ -207,8 +208,8 @@ func (a *githubPRHistoryAction) Execute(ctx PlaybookActionContext, rawParams map
 	if ciRepoURL, ok := rawParams["ci_repo_url"].(string); ok && ciRepoURL != "" && ciRepoURL != params.RepoURL {
 		ciHost, ciOrg, ciRepo, ciErr := parseRepoURL(ciRepoURL)
 		ciToken, ciAPIBase := token, apiBase
-		if ciErr == nil && ciHost != host {
-			ciToken, ciAPIBase, ciErr = fetchGitHubCredentials(ctx.GetTenantId(), "", ciHost)
+		if ciErr == nil && (ciHost != host || ciOrg != org) {
+			ciToken, ciAPIBase, ciErr = fetchGitHubCredentials(ctx.GetTenantId(), "", ciHost, ciOrg+"/"+ciRepo)
 		}
 		if ciErr != nil {
 			ctx.GetLogger().Debug("github_pr_history: skipping CI repo workflow runs", "ci_repo_url", ciRepoURL, "error", ciErr)
@@ -577,13 +578,17 @@ type githubIntegrationRow struct {
 	EncryptedPassword string
 	AuthType          string
 	URL               string
+	AppID             string
+	EncryptedAppKey   string
+	Projects          string // synced repo list, JSON [{"key":"org/repo"}]
 }
 
 // fetchGitHubCredentials returns a token for, and the API root of, the enabled
-// GitHub integration whose server is repoHost. The repo URL's host only picks
-// the integration; requests go to the integration's own url, so a workload
+// GitHub integration whose server is repoHost, preferring one that lists repo
+// (org/repo) among its synced projects. The repo URL's host only picks the
+// integration; requests go to the integration's own url, so a workload
 // annotation cannot send the token to another host.
-func fetchGitHubCredentials(tenantId, configName, repoHost string) (token, apiBase string, err error) {
+func fetchGitHubCredentials(tenantId, configName, repoHost, repo string) (token, apiBase string, err error) {
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
 		return "", "", err
@@ -592,7 +597,10 @@ func fetchGitHubCredentials(tenantId, configName, repoHost string) (token, apiBa
 	query := `SELECT i.name,
 	            COALESCE(MAX(CASE WHEN icv.name = 'password' THEN icv.value END), '') as password,
 	            COALESCE(MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END), '') as auth_type,
-	            COALESCE(MAX(CASE WHEN icv.name = 'url' THEN icv.value END), '') as url
+	            COALESCE(MAX(CASE WHEN icv.name = 'url' THEN icv.value END), '') as url,
+	            COALESCE(MAX(CASE WHEN icv.name = 'app_id' THEN icv.value END), '') as app_id,
+	            COALESCE(MAX(CASE WHEN icv.name = 'private_key' THEN icv.value END), '') as private_key,
+	            COALESCE(MAX(CASE WHEN icv.name = 'projects' THEN icv.value END), '') as projects
               FROM integrations i
               JOIN integration_config_values icv ON i.id = icv.integration_id
               WHERE i.tenant_id = $1 AND i.status = 'enabled' AND i.type = 'github'`
@@ -615,7 +623,7 @@ func fetchGitHubCredentials(tenantId, configName, repoHost string) (token, apiBa
 	var integrations []githubIntegrationRow
 	for rows.Next() {
 		var row githubIntegrationRow
-		if err := rows.Scan(&row.Name, &row.EncryptedPassword, &row.AuthType, &row.URL); err != nil {
+		if err := rows.Scan(&row.Name, &row.EncryptedPassword, &row.AuthType, &row.URL, &row.AppID, &row.EncryptedAppKey, &row.Projects); err != nil {
 			return "", "", fmt.Errorf("scanning GitHub integration: %w", err)
 		}
 		integrations = append(integrations, row)
@@ -624,7 +632,7 @@ func fetchGitHubCredentials(tenantId, configName, repoHost string) (token, apiBa
 		return "", "", fmt.Errorf("iterating GitHub integrations: %w", err)
 	}
 
-	integration, err := pickGitHubIntegration(integrations, repoHost, configName)
+	integration, err := pickGitHubIntegration(integrations, repoHost, repo, configName)
 	if err != nil {
 		return "", "", err
 	}
@@ -642,10 +650,13 @@ func fetchGitHubCredentials(tenantId, configName, repoHost string) (token, apiBa
 
 	// For GitHub App auth, password is the installation ID — generate an installation token
 	if integration.AuthType == "application" {
-		if !endpoints.IsPublic() {
-			return "", "", common.ErrGithubAppOnEnterprise
+		app := common.GithubApp{ID: integration.AppID}
+		if integration.EncryptedAppKey != "" {
+			if app.PrivateKeyPEM, err = common.Decrypt(integration.EncryptedAppKey); err != nil {
+				return "", "", fmt.Errorf("failed to decrypt GitHub App private key: %w", err)
+			}
 		}
-		token, err = common.GetGithubAppInstallationToken(context.Background(), password)
+		token, err = common.GithubAppInstallationToken(context.Background(), integration.URL, app, password)
 		if err != nil {
 			return "", "", fmt.Errorf("failed to get GitHub App installation token: %w", err)
 		}
@@ -655,12 +666,24 @@ func fetchGitHubCredentials(tenantId, configName, repoHost string) (token, apiBa
 	return password, endpoints.API, nil
 }
 
-// pickGitHubIntegration returns the first integration whose server is repoHost.
-func pickGitHubIntegration(integrations []githubIntegrationRow, repoHost, configName string) (githubIntegrationRow, error) {
-	for _, integration := range integrations {
-		if common.GithubEndpointsFor(integration.URL).Host == repoHost {
+// pickGitHubIntegration returns the integration whose server is repoHost:
+// the first that lists repo among its synced projects (two integrations on one
+// server can each see different repos), else the first on that server.
+func pickGitHubIntegration(integrations []githubIntegrationRow, repoHost, repo, configName string) (githubIntegrationRow, error) {
+	var first *githubIntegrationRow
+	for i, integration := range integrations {
+		if common.GithubEndpointsFor(integration.URL).Host != repoHost {
+			continue
+		}
+		if integrationListsRepo(integration.Projects, repo) {
 			return integration, nil
 		}
+		if first == nil {
+			first = &integrations[i]
+		}
+	}
+	if first != nil {
+		return *first, nil
 	}
 	if configName != "" {
 		if len(integrations) == 0 {
@@ -669,6 +692,21 @@ func pickGitHubIntegration(integrations []githubIntegrationRow, repoHost, config
 		return githubIntegrationRow{}, fmt.Errorf("GitHub integration %q is for %s, not %s", configName, common.GithubEndpointsFor(integrations[0].URL).Host, repoHost)
 	}
 	return githubIntegrationRow{}, fmt.Errorf("GitHub configuration not found: no enabled GitHub integration for %s", repoHost)
+}
+
+func integrationListsRepo(projectsJSON, repo string) bool {
+	var projects []struct {
+		Key string `json:"key"`
+	}
+	if repo == "" || json.Unmarshal([]byte(projectsJSON), &projects) != nil {
+		return false
+	}
+	for _, p := range projects {
+		if strings.EqualFold(p.Key, repo) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseRepoURL splits an http(s) repo URL into its host, org and repo.

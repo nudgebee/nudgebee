@@ -20,6 +20,10 @@ const (
 	GithubConfigProjects      = "projects"
 	GithubConfigUsers         = "users"
 	GithubConfigLastConnected = "last_connected"
+	// A customer's own GitHub App (auth_type "application"); without these the
+	// integration uses Nudgebee's App, on github.com only.
+	GithubConfigAppID      = "app_id"
+	GithubConfigPrivateKey = "private_key"
 )
 
 func init() {
@@ -74,6 +78,15 @@ func (g GithubIssues) ConfigSchema() core.IntegrationSchema {
 				Type:        core.ToolSchemaTypeString,
 				Description: "Last sync timestamp",
 			},
+			GithubConfigAppID: {
+				Type:        core.ToolSchemaTypeString,
+				Description: "ID of your own GitHub App (application auth)",
+			},
+			GithubConfigPrivateKey: {
+				Type:        core.ToolSchemaTypeString,
+				Description: "Private key (PEM) of your own GitHub App",
+				IsEncrypted: true,
+			},
 		},
 	}
 }
@@ -83,6 +96,7 @@ func (g GithubIssues) ValidateConfig(ctx *security.SecurityContext, values []cor
 	password := ""
 	authType := "token"
 	url := ""
+	var app common.GithubApp
 
 	// Extract config values
 	for _, config := range values {
@@ -95,6 +109,10 @@ func (g GithubIssues) ValidateConfig(ctx *security.SecurityContext, values []cor
 			authType = config.Value
 		case GithubConfigUrl:
 			url = config.Value
+		case GithubConfigAppID:
+			app.ID = config.Value
+		case GithubConfigPrivateKey:
+			app.PrivateKeyPEM = config.Value
 		}
 	}
 	endpoints := common.GithubEndpointsFor(url)
@@ -102,6 +120,13 @@ func (g GithubIssues) ValidateConfig(ctx *security.SecurityContext, values []cor
 	// Validate required fields
 	if username == "" {
 		return []error{fmt.Errorf("github username is required")}
+	}
+	if authType == "application" && app.Own() {
+		// The customer's own App: it must be installed for username on that server.
+		if _, err := common.GithubAppInstallationID(context.Background(), url, app, username); err != nil {
+			return []error{fmt.Errorf("github app check failed: %w", err)}
+		}
+		return nil
 	}
 	if password == "" {
 		return []error{fmt.Errorf("github token/installation id is required")}

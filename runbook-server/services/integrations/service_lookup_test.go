@@ -105,8 +105,8 @@ func TestListIntegrationsByType_GitHub_EmptyAccountIdStillResolvesViaTenant(t *t
 
 	sharedMock.ExpectQuery(githubQueryPattern).
 		WithArgs(tenantId).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "username", "url", "password", "auth_type", "projects"}).
-			AddRow("613674b5-9891-4996-be63-74f0eaaeb534", "nudgebee", "nudgebee", "api.github.com", "", "application", `[{"name":"nudgebee","key":"nudgebee/nudgebee"}]`))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "username", "url", "password", "auth_type", "projects", "app_id", "private_key"}).
+			AddRow("613674b5-9891-4996-be63-74f0eaaeb534", "nudgebee", "nudgebee", "api.github.com", "", "application", `[{"name":"nudgebee","key":"nudgebee/nudgebee"}]`, nil, nil))
 
 	ctx := tenantContext(tenantId)
 	configs, err := ListIntegrationsByType(ctx, "", "github")

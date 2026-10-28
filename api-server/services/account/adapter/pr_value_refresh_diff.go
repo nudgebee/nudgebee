@@ -175,12 +175,10 @@ func githubAPIToken(ctx context.Context, cfg map[string]string) (string, error) 
 	if cfg["auth_type"] != "application" {
 		return token, nil
 	}
-	if !common.GithubEndpointsFor(cfg["url"]).IsPublic() {
-		return "", fmt.Errorf("%w: %w", errAppTokenFailed, common.ErrGithubAppOnEnterprise)
-	}
 	tokCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	appToken, err := common.GetGithubAppInstallationToken(tokCtx, token)
+	app := common.GithubApp{ID: cfg["app_id"], PrivateKeyPEM: cfg["private_key"]}
+	appToken, err := common.GithubAppInstallationToken(tokCtx, cfg["url"], app, token)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errAppTokenFailed, err)
 	}

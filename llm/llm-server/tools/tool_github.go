@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"errors"
 	"fmt"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -115,15 +114,15 @@ func (m GithubCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 		// the tenant's DB config is otherwise correct. GITHUB_TOKEN matches
 		// the existing local-testing fallback in agent_code2.go's
 		// resolveGitToken — reuse the same var instead of adding a new one.
-		if localToken := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); localToken != "" {
+		if localToken := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); localToken != "" && utils.IsPublicGithub(apiUrl) {
 			githubToken = localToken
 		} else {
 			installationID := int64(0)
 			if _, err := fmt.Sscanf(password, "%d", &installationID); err != nil {
-				return core.NBToolResponse{}, errors.New("invalid installation_id in password field: not a number")
+				return core.NBToolResponse{}, fmt.Errorf("invalid installation_id in password field: %w", err)
 			}
 
-			token, err := utils.GetGithubAppInstallationToken(nbRequestContext.Ctx.GetContext(), apiUrl, installationID)
+			token, err := utils.GetGithubAppInstallationToken(nbRequestContext.Ctx.GetContext(), apiUrl, extractGithubApp(nbRequestContext.ToolConfig.Values), installationID)
 			if err != nil {
 				nbRequestContext.Ctx.GetLogger().Error("github: unable to get installation token", "error", err.Error())
 				return core.NBToolResponse{}, fmt.Errorf("failed to get GitHub App installation token: %w", err)
@@ -134,11 +133,7 @@ func (m GithubCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 
 	command = expandEscapedNewlines(command)
 
-	// Prepare env with GITHUB_TOKEN
-	env := map[string]string{
-		"GITHUB_TOKEN": githubToken,
-	}
-	return m.execute(nbRequestContext, command, env)
+	return m.execute(nbRequestContext, command, githubCLIEnv(apiUrl, githubToken))
 }
 
 // execute runs a gh command in the conversation's workspace with env.

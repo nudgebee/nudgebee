@@ -1,7 +1,11 @@
 package adapter
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -70,6 +74,25 @@ func TestGitHubAppTokenRefusedForEnterprise(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, common.ErrGithubAppOnEnterprise))
 	assert.True(t, errCredentialCannotSee(err))
+}
+
+// The customer's own App signs with its own key against its own server.
+func TestGitHubAppTokenFromTheCustomersOwnApp(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v3/app/installations/77/access_tokens", r.URL.Path)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"token":"ghs_own_app"}`))
+	}))
+	defer server.Close()
+
+	token, err := githubAPIToken(t.Context(), map[string]string{
+		"auth_type": "application", "password": "77", "url": server.URL, "app_id": "4242", "private_key": keyPEM,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "ghs_own_app", token)
 }
 
 func TestAgentRepoURL(t *testing.T) {

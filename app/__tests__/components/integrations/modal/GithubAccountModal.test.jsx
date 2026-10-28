@@ -227,5 +227,60 @@ describe('GithubAccountModal', () => {
       await waitFor(() => expect(apiIntegrations.createTicketIntegration).toHaveBeenCalled());
       expect(apiIntegrations.createTicketIntegration.mock.calls[0][0].url).toBe('api.github.com');
     });
+
+    it('saves a customer-owned GitHub App with its key, and no token', async () => {
+      render(<GithubAccountModal {...defaultProps} />);
+      fireEvent.click(screen.getByText('Own GitHub App'));
+      fill('githubName', 'acme-ghes-app');
+      fill('githubUrl', 'https://github.example.com');
+      fill('githubUserName', 'acme');
+      fill('githubAppId', '4242');
+      fill('githubAppKey', 'test-private-key-pem');
+      expect(screen.queryByTestId('githubToken')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('create-github-acc'));
+      await waitFor(() => expect(apiIntegrations.createTicketIntegration).toHaveBeenCalled());
+      expect(apiIntegrations.createTicketIntegration.mock.calls[0][0]).toMatchObject({
+        url: 'https://github.example.com',
+        username: 'acme',
+        auth_type: 'application',
+        app_id: '4242',
+        private_key: 'test-private-key-pem',
+        password: '',
+      });
+    });
+
+    it('requires a numeric App ID and a private key for an own GitHub App', async () => {
+      render(<GithubAccountModal {...defaultProps} />);
+      fireEvent.click(screen.getByText('Own GitHub App'));
+      fill('githubName', 'acme-ghes-app');
+      fill('githubUserName', 'acme');
+      fill('githubAppId', 'abc');
+      fireEvent.click(screen.getByTestId('create-github-acc'));
+      await waitFor(() => expect(screen.getByText('Enter the numeric App ID from your GitHub App settings')).toBeInTheDocument());
+      expect(screen.getByText('Private key is required')).toBeInTheDocument();
+      expect(apiIntegrations.createTicketIntegration).not.toHaveBeenCalled();
+    });
+
+    // The key is never sent to the browser; an edit that leaves it blank keeps the stored one.
+    it('edits an own GitHub App without resending its key', async () => {
+      const editConfig = {
+        id: 'cfg-2',
+        name: 'acme-ghes-app',
+        username: 'acme',
+        url: 'https://github.example.com',
+        auth_type: 'application',
+        app_id: '4242',
+      };
+      render(<GithubAccountModal {...defaultProps} editConfig={editConfig} />);
+      expect(screen.getByTestId('githubAppId')).toHaveValue('4242');
+      expect(screen.getByTestId('githubAppKey')).toHaveValue('');
+
+      fireEvent.click(screen.getByTestId('update-github-acc'));
+      await waitFor(() => expect(apiIntegrations.createTicketIntegration).toHaveBeenCalled());
+      const sent = apiIntegrations.createTicketIntegration.mock.calls[0][0];
+      expect(sent).toMatchObject({ id: 'cfg-2', auth_type: 'application', app_id: '4242', url: 'https://github.example.com' });
+      expect(sent).not.toHaveProperty('private_key');
+    });
   });
 });

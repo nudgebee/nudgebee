@@ -100,6 +100,7 @@ const transformIntegrationToLegacyFormat = (integration) => {
     url: getConfigValue('url'),
     username: getConfigValue('username'),
     auth_type: getConfigValue('auth_type'),
+    app_id: getConfigValue('app_id'),
     projects: getConfigValue('projects') ? JSON.parse(getConfigValue('projects')) : null,
     priorities: getConfigValue('priorities') ? JSON.parse(getConfigValue('priorities')) : null,
     users: getConfigValue('users') ? JSON.parse(getConfigValue('users')) : null,

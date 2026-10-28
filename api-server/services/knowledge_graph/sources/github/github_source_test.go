@@ -1,10 +1,13 @@
 package github
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	gogithub "github.com/google/go-github/v61/github"
 
+	"nudgebee/services/common"
 	"nudgebee/services/knowledge_graph/core"
 )
 
@@ -153,5 +156,30 @@ func TestNewUserNodeKeysOnLogin(t *testing.T) {
 	want := "github:integration-1::UserAccount::octocat"
 	if node.UniqueKey != want {
 		t.Errorf("UniqueKey = %q, want %q", node.UniqueKey, want)
+	}
+}
+
+func TestBuildClientTalksOnlyToTheIntegrationsServer(t *testing.T) {
+	cases := []struct{ url, wantBase string }{
+		{"", "https://api.github.com/"},
+		{"https://api.github.com", "https://api.github.com/"},
+		{"https://github.example.com", "https://github.example.com/api/v3/"},
+		{"https://github.example.com/api/v3/", "https://github.example.com/api/v3/"},
+	}
+	for _, c := range cases {
+		client, err := buildClient(context.Background(), &integrationConfig{Username: "acme", Password: "pat", AuthType: "token", URL: c.url})
+		if err != nil {
+			t.Fatalf("url %q: %v", c.url, err)
+		}
+		if got := client.BaseURL.String(); got != c.wantBase {
+			t.Errorf("url %q: base %q, want %q", c.url, got, c.wantBase)
+		}
+	}
+}
+
+func TestBuildClientRefusesNudgebeesAppOnEnterprise(t *testing.T) {
+	_, err := buildClient(context.Background(), &integrationConfig{Username: "acme", Password: "42", AuthType: "application", URL: "https://github.example.com"})
+	if !errors.Is(err, common.ErrGithubAppOnEnterprise) {
+		t.Fatalf("got %v, want ErrGithubAppOnEnterprise", err)
 	}
 }

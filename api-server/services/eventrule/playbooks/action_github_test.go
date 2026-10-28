@@ -259,33 +259,44 @@ func TestPickGitHubIntegration(t *testing.T) {
 
 	t.Run("a tenant with both servers gets the one the repo lives on", func(t *testing.T) {
 		for _, rows := range [][]githubIntegrationRow{{public, enterprise}, {enterprise, public}} {
-			got, err := pickGitHubIntegration(rows, "github.example.com", "")
+			got, err := pickGitHubIntegration(rows, "github.example.com", "", "")
 			require.NoError(t, err)
 			assert.Equal(t, "enterprise", got.Name)
 
-			got, err = pickGitHubIntegration(rows, "github.com", "")
+			got, err = pickGitHubIntegration(rows, "github.com", "", "")
 			require.NoError(t, err)
 			assert.Equal(t, "public", got.Name)
 		}
 	})
 
+	t.Run("two integrations on one server: the one that lists the repo answers", func(t *testing.T) {
+		app := githubIntegrationRow{Name: "a-app", URL: "https://github.example.com", Projects: `[{"key":"acme/widgets"}]`}
+		token := githubIntegrationRow{Name: "b-token", URL: "https://github.example.com", Projects: `[{"key":"octo/tools"}]`}
+		got, err := pickGitHubIntegration([]githubIntegrationRow{app, token}, "github.example.com", "octo/tools", "")
+		require.NoError(t, err)
+		assert.Equal(t, "b-token", got.Name)
+		got, err = pickGitHubIntegration([]githubIntegrationRow{app, token}, "github.example.com", "nobody/else", "")
+		require.NoError(t, err)
+		assert.Equal(t, "a-app", got.Name, "no project match falls back to the first on that server")
+	})
+
 	t.Run("an integration without a url is github.com", func(t *testing.T) {
-		got, err := pickGitHubIntegration([]githubIntegrationRow{{Name: "legacy"}}, "github.com", "")
+		got, err := pickGitHubIntegration([]githubIntegrationRow{{Name: "legacy"}}, "github.com", "", "")
 		require.NoError(t, err)
 		assert.Equal(t, "legacy", got.Name)
 	})
 
 	t.Run("no integration for the repo's host is an error, not another server's token", func(t *testing.T) {
-		_, err := pickGitHubIntegration([]githubIntegrationRow{public}, "github.example.com", "")
+		_, err := pickGitHubIntegration([]githubIntegrationRow{public}, "github.example.com", "", "")
 		assert.ErrorContains(t, err, "no enabled GitHub integration for github.example.com")
 
-		_, err = pickGitHubIntegration([]githubIntegrationRow{public}, "github.example.com", "public")
+		_, err = pickGitHubIntegration([]githubIntegrationRow{public}, "github.example.com", "", "public")
 		assert.ErrorContains(t, err, `GitHub integration "public" is for github.com, not github.example.com`)
 
-		_, err = pickGitHubIntegration(nil, "github.com", "")
+		_, err = pickGitHubIntegration(nil, "github.com", "", "")
 		assert.Error(t, err)
 
-		_, err = pickGitHubIntegration(nil, "github.com", "missing")
+		_, err = pickGitHubIntegration(nil, "github.com", "", "missing")
 		assert.ErrorContains(t, err, `integration "missing" does not exist or is not enabled`)
 	})
 }

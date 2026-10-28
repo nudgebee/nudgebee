@@ -2622,7 +2622,7 @@ func resolveGitToken(ctx *security.RequestContext, creds []GitCredentials, repoU
 					// abstained with "repository inaccessible".
 					logger.Warn("code: github app credential password is not a numeric installation id; cannot mint token", "error", err)
 				} else {
-					token, err := utils.GetGithubAppInstallationToken(ctx.GetContext(), cred.Url, installationID)
+					token, err := utils.GetGithubAppInstallationToken(ctx.GetContext(), cred.Url, cred.App, installationID)
 					if err != nil {
 						logger.Warn("code: failed to mint github app installation token; clone will be unauthenticated", "error", err, "installation_id", installationID)
 					} else {
@@ -2639,8 +2639,8 @@ func resolveGitToken(ctx *security.RequestContext, creds []GitCredentials, repoU
 	if gitToken == "" {
 		if provider == "gitlab" {
 			gitToken = os.Getenv("GITLAB_TOKEN")
-		} else {
-			gitToken = os.Getenv("GITHUB_TOKEN")
+		} else if utils.IsPublicGithub(repoURL) {
+			gitToken = os.Getenv("GITHUB_TOKEN") // a github.com token, never sent to an Enterprise host
 		}
 	}
 	return gitToken
@@ -2780,7 +2780,9 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 			MAX(CASE WHEN icv.name = 'password' THEN icv.value END) as password,
 			BOOL_OR(CASE WHEN icv.name = 'password' THEN icv.is_encrypted ELSE false END) as password_is_encrypted,
 			MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END) as auth_type,
-			MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects
+			MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects,
+			MAX(CASE WHEN icv.name = 'app_id' THEN icv.value END) as app_id,
+			MAX(CASE WHEN icv.name = 'private_key' THEN icv.value END) as private_key
 		FROM integrations i
 		JOIN integration_config_values icv ON i.id = icv.integration_id
 		WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1)
@@ -2807,8 +2809,9 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 		var passwordIsEncrypted bool
 		var authType *string
 		var projects *string
+		var appID, appKey *string
 
-		err := rows.Scan(&provider, &username, &url, &password, &passwordIsEncrypted, &authType, &projects)
+		err := rows.Scan(&provider, &username, &url, &password, &passwordIsEncrypted, &authType, &projects, &appID, &appKey)
 		if err != nil {
 			return credentials, actualRepo, detectedProvider, err
 		}
@@ -2844,6 +2847,11 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 		if authType != nil && *authType != "" {
 			finalAuthType = *authType
 		}
+		app, err := loadGithubApp(appID, appKey)
+		if err != nil {
+			ctx.GetLogger().Error("error decrypting github app private key", "error", err)
+			return credentials, actualRepo, detectedProvider, common.ErrorInternal("error: unable to process request")
+		}
 
 		credentials = append(credentials, GitCredentials{
 			Username: username,
@@ -2852,6 +2860,7 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 			AuthType: finalAuthType,
 			Projects: projectsMap,
 			Provider: provider,
+			App:      app,
 		})
 	}
 

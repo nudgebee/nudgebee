@@ -142,24 +142,27 @@ func TestFetchCreateMetaCached(t *testing.T) {
 // rehydrate, so a token config can't inherit a same-named App's auth_type (#33173).
 func TestShouldRehydrateCredentials(t *testing.T) {
 	cases := []struct {
-		name     string
-		id       string
-		password string
-		authType string
-		want     bool
+		name       string
+		id         string
+		password   string
+		authType   string
+		privateKey string
+		want       bool
 	}{
-		{"create with token, no auth_type (the reported bug) -> no rehydrate", "", "ghp_pat", "", false},
-		{"create with token and auth_type -> no rehydrate", "", "ghp_pat", "token", false},
-		{"create with everything blank, no id -> no rehydrate", "", "", "", false},
-		{"edit, password omitted -> rehydrate", "cfg-1", "", "token", true},
-		{"edit, auth_type omitted -> rehydrate", "cfg-1", "ghp_pat", "", true},
-		{"edit, both omitted -> rehydrate", "cfg-1", "", "", true},
-		{"edit, both present -> no rehydrate", "cfg-1", "ghp_pat", "application", false},
+		{"create with token, no auth_type (the reported bug) -> no rehydrate", "", "ghp_pat", "", "", false},
+		{"create with token and auth_type -> no rehydrate", "", "ghp_pat", "token", "", false},
+		{"create with everything blank, no id -> no rehydrate", "", "", "", "", false},
+		{"edit, password omitted -> rehydrate", "cfg-1", "", "token", "", true},
+		{"edit, auth_type omitted -> rehydrate", "cfg-1", "ghp_pat", "", "", true},
+		{"edit, both omitted -> rehydrate", "cfg-1", "", "", "", true},
+		{"edit, both present -> no rehydrate", "cfg-1", "ghp_pat", "token", "", false},
+		{"edit, GitHub App with key -> no rehydrate", "cfg-1", "42", "application", "pem", false},
+		{"edit, GitHub App without key -> rehydrate to keep the stored key", "cfg-1", "42", "application", "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ShouldRehydrateCredentials(tc.id, tc.password, tc.authType); got != tc.want {
-				t.Errorf("ShouldRehydrateCredentials(%q, %q, %q) = %v, want %v", tc.id, tc.password, tc.authType, got, tc.want)
+			if got := ShouldRehydrateCredentials(tc.id, tc.password, tc.authType, tc.privateKey); got != tc.want {
+				t.Errorf("ShouldRehydrateCredentials(%q, %q, %q, key set=%v) = %v, want %v", tc.id, tc.password, tc.authType, tc.privateKey != "", got, tc.want)
 			}
 		})
 	}
