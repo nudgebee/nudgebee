@@ -7,11 +7,6 @@
 # golang-migrate binary and its multi-stage builder are no longer needed and
 # have been removed.
 
-# Alpine 3.23: 3.22 stays on curl 8.14.1, which scanners report with 23
-# critical/high CVEs and no fix. Alpine base: its OS packages are continuously
-# patched, unlike ubuntu:24.04
-# whose noble snapshot accrues fixable-but-unpatched CVEs. This image only
-# needs psql + the atlas binary + bash + curl, all clean on Alpine.
 # Atlas Community (Apache 2.0, ariga/atlas) compiled from a pinned commit, not the
 # release binary: that binary carries the Go toolchain and module versions frozen
 # at release time, so its CVEs stay until upstream cuts a new release. Only the
@@ -38,7 +33,10 @@ RUN apk add --no-cache git && \
         -ldflags "-s -w -X ariga.io/atlas/cmd/atlas/internal/cmdapi.version=${ATLAS_VERSION}" \
         -o /out/atlas .
 
-FROM ghcr.io/nudgebee/alpine:3.23
+# Runtime on Red Hat UBI 9 minimal (Red Hat container certification, #40411). The
+# runtime only needs psql + bash + curl + python3, all in the UBI repos; the atlas
+# binary built above is static.
+FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-migrations" \
@@ -51,23 +49,29 @@ LABEL name="nudgebee-migrations" \
 
 ENV TZ=Etc/UTC
 
-# postgresql17-client provides psql (pinned: same major as on Alpine 3.22), used by run-migrations.sh to
+# postgresql provides psql, used by run-migrations.sh to
 #   * pre-create the nudgebee schema (Atlas does not auto-create the schema
 #     its revisions table lives in)
 #   * detect cutover state (legacy nudgebee.schema_migrations vs new
 #     nudgebee.atlas_schema_revisions) before handing off to atlas
-# bash runs the script; curl does the services-server / RabbitMQ health
-# probes; ca-certificates/tzdata cover TLS + timezone. python3 runs the
-# search_path checks in run-migrations.sh. Stdlib only, no pip or venv.
+# bash runs the script; curl (curl-minimal in the base) does the services-server /
+# RabbitMQ health probes; ca-certificates/tzdata cover TLS + timezone; gawk is the
+# awk run-migrations.sh calls. python3 runs the search_path checks in
+# run-migrations.sh. Stdlib only, no pip or venv.
 # OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) changes this layer's
-# cache key so BuildKit re-runs the apk upgrade and pulls current Alpine security
-# patches — a registry cache otherwise serves a stale package layer forever.
+# cache key so BuildKit re-runs the upgrade and pulls current security patches --
+# a registry cache otherwise serves a stale package layer forever.
 # Committed (not a build-arg) so each refresh is a reviewable, revertable diff.
-# W44 pulls ca-certificates 20261020, which drops the distrusted emSign ECC Root CA - G3.
 ARG OS_PKG_EPOCH=2026-W48
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" && \
-    apk upgrade --no-cache && \
-    apk add --no-cache bash postgresql17-client curl ca-certificates tzdata python3
+    microdnf -y upgrade --refresh --nodocs && \
+    microdnf -y install --nodocs --setopt=install_weak_deps=0 bash postgresql python3 ca-certificates tzdata gawk sed && \
+    microdnf clean all
+
+# Red Hat certification (HasLicense): license text must be under /licenses.
+# `repo` is a named build context pointing at the repo root:
+#   docker buildx build --build-context repo=<path to repo root> .
+COPY --from=repo LICENSE /licenses/LICENSE
 
 RUN mkdir -p /hasura-migrations
 
@@ -84,13 +88,10 @@ RUN atlas version
 
 # Run the Job as a non-root user. run-migrations.sh only reads the world-
 # readable migration files under /hasura-migrations and talks to Postgres /
-# RabbitMQ over the network — it writes nothing to disk — so no root is
-# needed. Alpine has no built-in unprivileged user, so create one at uid 1000
-# (matching the uid of the `ubuntu` user the previous ubuntu:24.04 base
-# provided). USER lands AFTER the atlas install so we still have root to
-# write /usr/local/bin/atlas; atlas is chmod +x above and readable by all
-# users at runtime.
-RUN adduser -D -u 1000 appuser
-USER appuser
+# RabbitMQ over the network -- it writes nothing to disk -- so no root is
+# needed. A numeric uid keeps runAsNonRoot verifiable without a passwd entry; USER
+# lands AFTER the atlas install so we still have root to write
+# /usr/local/bin/atlas (chmod +x above, readable by all users at runtime).
+USER 1000
 
 CMD ["/bin/bash", "./run-migrations.sh"]

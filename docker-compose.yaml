@@ -177,7 +177,10 @@ services:
   # because local infra-only flows have no services-server to receive the
   # playbook-load curl; the cron registers itself on first services-server boot.
   migrations:
-    build: ./api-server/migrations
+    build:
+      context: ./api-server/migrations
+      additional_contexts:
+        repo: .
     networks: [nudgebee]
     restart: "no"
     depends_on:
@@ -204,6 +207,8 @@ services:
     image: ghcr.io/nudgebee/services-server:edge
     build:
       context: ./api-server/services
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     # Every service defaults its backend calls to http://services-server:8000
     # (the SaaS service name). This alias makes that default resolve to this
