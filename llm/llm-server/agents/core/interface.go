@@ -393,6 +393,10 @@ type NBAgentPlannerFinishAction struct {
 	Followup          FollowupRequest    `json:"followup"`
 	AdditionalDetails map[string]any     `json:"additional_details,omitempty"`
 	Invocations       []ToolInvocation   `json:"invocations,omitempty"`
+	// memoryUsed is the answer's <memory_used> positions, saved only when the
+	// planner returns this answer; nil when the turn had no memory index, empty
+	// when it had one and none was used.
+	memoryUsed []int
 }
 
 type ToolInvocation struct {

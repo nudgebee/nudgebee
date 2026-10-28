@@ -1192,6 +1192,10 @@ type appConfig struct {
 	// and team knowledge, which the extractor then leaves to it.
 	// See llm/llm-server/ee/memory/docs/memory-tools-plan.md.
 	MemoryToolsEnabled bool `mapstructure:"llm_memory_tools_enabled"`
+	// MemoryRefsInAnswer moves memory attribution out of the tool definitions:
+	// the final answer ends with one <memory_used> line instead of every tool
+	// carrying a required _memory_refs argument. Off: the per-call argument, as before.
+	MemoryRefsInAnswer bool `mapstructure:"llm_memory_refs_in_answer"`
 	// MemorySaverSources is a comma-separated list of conversation sources the
 	// saver runs for. A run with no person in it (an alert, an automation)
 	// saves only team knowledge Nubi found.
@@ -1812,6 +1816,7 @@ func init() {
 	viper.SetDefault("llm_memory_rerank_threshold", 0.6)
 	viper.SetDefault("llm_memory_inject_enabled", false)
 	viper.SetDefault("llm_memory_tools_enabled", false)
+	viper.SetDefault("llm_memory_refs_in_answer", true)
 	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli,Investigation,InstantNotification")
 	viper.SetDefault("llm_memory_prestep_enabled", false)
 	viper.SetDefault("llm_server_notebook_v2_enabled", false)

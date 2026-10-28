@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,7 +186,7 @@ func NewReActAgent4(ctx *security.RequestContext, request NBAgentRequest, nbAgen
 	// With the pre-step on, the memory index comes and goes per turn; keep the
 	// attribution schemas on for every top-level turn so the tool definitions
 	// (part of the cached prompt prefix) don't flip with it.
-	if isTopLevel && (hasMemoryIndex(request.MemoryContext) || config.Config.MemoryPrestepEnabled) {
+	if isTopLevel && !config.Config.MemoryRefsInAnswer && (hasMemoryIndex(request.MemoryContext) || config.Config.MemoryPrestepEnabled) {
 		llmTools = withReact4MemoryAttributionSchemas(llmTools)
 	}
 
@@ -515,6 +516,19 @@ func (o *NBReActPlanner4) Unmarshal(data []byte) error {
 // budget (maxRefinementAttempts) is counted across the whole turn via
 // len(refinementData), not reset per iteration.
 func (o *NBReActPlanner4) Plan(
+	ctx context.Context,
+	intermediateSteps []NBAgentPlannerToolActionStep,
+	input string,
+) ([]NBAgentPlannerToolAction, *NBAgentPlannerFinishAction, error) {
+	actions, finish, err := o.planTurn(ctx, intermediateSteps, input)
+	// Only the answer the planner returns is attributed, not one it rejected.
+	if err == nil && finish != nil && finish.memoryUsed != nil {
+		o.saveMemoryUsed(finish.memoryUsed)
+	}
+	return actions, finish, err
+}
+
+func (o *NBReActPlanner4) planTurn(
 	ctx context.Context,
 	intermediateSteps []NBAgentPlannerToolActionStep,
 	input string,
@@ -1267,7 +1281,8 @@ func hasMemoryIndex(memoryContext string) bool {
 }
 
 // react4MemoryContext retains the memory slab/index but replaces ReAct3's XML
-// action examples with native per-call argument instructions.
+// action examples: a <memory_used> line ending the final answer, or, with
+// llm_memory_refs_in_answer off, the native per-call argument.
 func react4MemoryContext(memoryContext string) string {
 	const endTag = "</memory_index>"
 	end := strings.Index(memoryContext, endTag)
@@ -1275,6 +1290,15 @@ func react4MemoryContext(memoryContext string) string {
 		return memoryContext
 	}
 	base := strings.TrimSpace(memoryContext[:end+len(endTag)])
+	if config.Config.MemoryRefsInAnswer {
+		return base + `
+
+When you give your final answer, end it with one line
+<memory_used>m2, m5</memory_used> listing the items from <memory_index> that
+changed your answer or the functions you called. Write <memory_used></memory_used>
+when none did. Do not cite memory that was only considered or was overridden by
+the current <question>, and do not mention memory anywhere else in the answer.`
+	}
 	return base + `
 
 For every native function call, set the required _memory_refs argument to the
@@ -1284,6 +1308,43 @@ an empty array when none were applied. Each item has the shape
 Applied means the memory value changed the selected function or its executable
 arguments. Do not cite memory that was only considered or was overridden by the
 current <question>. Attribution is per sibling function call.`
+}
+
+var (
+	memoryUsedPattern = regexp.MustCompile(`(?is)[ \t]*<memory_used>(.*?)</memory_used>`)
+	// A reply cut off inside the line: drop the unclosed tail.
+	memoryUsedUnclosed = regexp.MustCompile(`(?is)\s*<memory_used>[^<]*$`)
+	memoryUsedRef      = regexp.MustCompile(`(?i)\bm?(\d+)\b`)
+)
+
+// extractMemoryUsed removes the <memory_used> line from a final answer and
+// returns the [mN] positions it lists.
+func extractMemoryUsed(text string) (string, []int, bool) {
+	text = memoryUsedUnclosed.ReplaceAllString(text, "")
+	all := memoryUsedPattern.FindAllStringSubmatch(text, -1)
+	if all == nil {
+		return strings.TrimSpace(text), nil, false
+	}
+	// The line ends the answer, so the last one counts; every copy is removed.
+	var used []int
+	for _, ref := range memoryUsedRef.FindAllStringSubmatch(all[len(all)-1][1], -1) {
+		if n, err := strconv.Atoi(ref[1]); err == nil && n > 0 && !slices.Contains(used, n) {
+			used = append(used, n)
+		}
+	}
+	cleaned := strings.TrimSpace(memoryUsedPattern.ReplaceAllString(text, ""))
+	return cleaned, used, true
+}
+
+// saveMemoryUsed records the answer's memory attribution on the message,
+// under this agent, since each agent numbers its memory from [m1].
+func (o *NBReActPlanner4) saveMemoryUsed(used []int) {
+	if o.request.MessageId == "" {
+		return
+	}
+	if err := GetConversationDao().SaveMemoryUsed(o.request.MessageId, o.request.AgentId, used); err != nil {
+		o.ctx.GetLogger().Warn("react4: could not save memory_used", "error", err)
+	}
 }
 
 func stripLegacyActionGrammar(text string) string {
@@ -1406,14 +1467,33 @@ func (o *NBReActPlanner4) parseCompletion(choice *llms.ContentChoice) ([]NBAgent
 		// The same leak happens without the wrapper (a bare leading <thought>
 		// block) and with an unclosed one, so splitFinalAnswer handles all three;
 		// plain-text answers (the expected react_4 shape) pass through untouched.
-		answer, notes := splitFinalAnswer(choice.Content)
+		content := choice.Content
+		var memoryUsed []int
+		if config.Config.MemoryRefsInAnswer {
+			// Taken from the raw reply, before any unwrap, so no answer shape
+			// hides the line. A turn with memory records [] when the line is
+			// missing.
+			var used []int
+			content, used, _ = extractMemoryUsed(content)
+			if strings.TrimSpace(content) == "" {
+				return nil, nil, fmt.Errorf("react4: final answer holds only the memory_used line: %w", ErrParseFailure)
+			}
+			if hasMemoryIndex(o.request.MemoryContext) {
+				memoryUsed = used
+				if memoryUsed == nil {
+					memoryUsed = []int{}
+				}
+			}
+		}
+		answer, notes := splitFinalAnswer(content)
 		if notes == "" {
-			notes = choice.Content
+			notes = content
 		}
 		return nil, &NBAgentPlannerFinishAction{
 			Data:       answer,
 			Log:        notes,
 			IsTerminal: true,
+			memoryUsed: memoryUsed,
 		}, nil
 	}
 

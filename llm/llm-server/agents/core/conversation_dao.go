@@ -180,6 +180,7 @@ type IConversationDao interface {
 	UpdateConversationMessageContext(messageId string, context map[string]any) error
 	UpdateConversationMessage(id, response string, status ConversationStatus) error
 	UpdateConversationMessageMetadata(id string, metadata map[string]any) error
+	SaveMemoryUsed(messageID, agentID string, positions []int) error
 	SetMessageLiveStatus(messageId, key string, status *llmruntime.LiveStatus) error
 	UpdateConversationMessageAsync(id, response string, status ConversationStatus)
 	UpdateMessageCompactResponse(context *security.RequestContext, messageId, compactResponse string) error
@@ -334,8 +335,9 @@ type ConversationReference struct {
 	Metadata       map[string]any     `json:"metadata,omitempty" db:"metadata"`
 	Content        *string            `json:"content" db:"content"`
 	CreatedAt      time.Time          `json:"created_at" db:"created_at"`
-	// Used is derived at read time from EXISTS on llm_conversation_tool_calls.memory_refs
-	// containing this reference's position (metadata->>'position'). Point 7
+	// Used is derived at read time: this reference's position (metadata->>'position')
+	// is in llm_conversation_tool_calls.memory_refs, or in the answer's
+	// metadata.memory_used for the same agent. Point 7
 	// of the memory data-audit baseline — the audit UI shows a "used ✓"
 	// chip when the LLM self-attributed at least one action to this row.
 	Used bool `json:"used" db:"used"`
@@ -391,7 +393,8 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 				-- used = point 7 audit signal. Only meaningful for memory_* rows:
 				-- true when at least one llm_conversation_tool_calls row on the
 				-- same message_id carries this reference's position in its
-				-- memory_refs jsonb. False (or trivially false) for context_state,
+				-- memory_refs jsonb, or the answer's metadata.memory_used lists
+				-- it for the same agent. False (or trivially false) for context_state,
 				-- memory (legacy), and knowledge_base — those aren't in the
 				-- <memory_index> the LLM cites from.
 				CASE
@@ -417,6 +420,15 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 							WHERE tc.conversation_id = r.conversation_uuid
 							  AND tc.message_id = r.message_uuid
 							  AND tc.memory_refs @> jsonb_build_array(jsonb_build_object('position', r.metadata->'position'))
+						) OR EXISTS (
+							-- The answer's own <memory_used> line, kept per agent
+							-- since each agent numbers its memory from [m1].
+							SELECT 1 FROM llm_conversation_messages lm
+							WHERE lm.id = r.message_uuid
+							  AND CASE WHEN (r.metadata->>'position') ~ '^[0-9]{1,9}$'
+								THEN lm.metadata->'memory_used'->(r.agent_id::text) @> jsonb_build_array((r.metadata->>'position')::int)
+								ELSE FALSE
+							  END
 						)
 					ELSE FALSE
 				END AS used,
@@ -1807,6 +1819,31 @@ func (chat *ConversationDao) UpdateConversationMessageMetadata(id string, metada
               WHERE id = $1`
 	if _, err := chat.dbManager.Db.Exec(query, id, string(b)); err != nil {
 		return fmt.Errorf("history: failed to update message metadata: %w", err)
+	}
+	return nil
+}
+
+// SaveMemoryUsed records which [mN] memory positions an agent's answer used,
+// under metadata.memory_used.<agent id>, keeping other agents' entries.
+func (chat *ConversationDao) SaveMemoryUsed(messageID, agentID string, positions []int) error {
+	if messageID == "" || agentID == "" {
+		return nil
+	}
+	if positions == nil {
+		positions = []int{}
+	}
+	b, err := common.MarshalJson(positions)
+	if err != nil {
+		return fmt.Errorf("history: failed to marshal memory_used: %w", err)
+	}
+	query := `UPDATE llm_conversation_messages
+              SET metadata = jsonb_set(COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb), '{memory_used}',
+                    CASE WHEN jsonb_typeof(metadata->'memory_used') = 'object' THEN metadata->'memory_used' ELSE '{}'::jsonb END
+                    || jsonb_build_object($2::text, $3::jsonb)),
+                  updated_at = now()
+              WHERE id = $1`
+	if _, err := chat.dbManager.Db.Exec(query, messageID, agentID, string(b)); err != nil {
+		return fmt.Errorf("history: failed to save memory_used: %w", err)
 	}
 	return nil
 }

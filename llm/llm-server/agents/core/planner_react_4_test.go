@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"nudgebee/llm/config"
 	"nudgebee/llm/llms/googleai"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
@@ -262,6 +263,9 @@ func TestReAct4_ParseCompletion_ExtractsMemoryRefsPerNativeCall(t *testing.T) {
 }
 
 func TestReAct4_MemoryContextRemovesLegacyActionGrammar(t *testing.T) {
+	prev := config.Config.MemoryRefsInAnswer
+	t.Cleanup(func() { config.Config.MemoryRefsInAnswer = prev })
+	config.Config.MemoryRefsInAnswer = false
 	legacy := `<user_memory><preferences>default_namespace: payments</preferences></user_memory>
 <memory_index>
   [m1] preferences: default_namespace
@@ -290,6 +294,75 @@ func TestReAct4_MemorySchemaRequiresExplicitPerCallDeclaration(t *testing.T) {
 	assert.Contains(t, parameters["properties"].(map[string]any), react4MemoryRefsArgument)
 	assert.Contains(t, parameters["required"].([]string), react4MemoryRefsArgument)
 	assert.NoError(t, googleai.ValidateTools(augmented))
+}
+
+// With the setting on, memory attribution is one line at the end of the
+// final answer instead of an argument on every tool.
+func TestReAct4_MemoryRefsInAnswer(t *testing.T) {
+	prev := config.Config.MemoryRefsInAnswer
+	t.Cleanup(func() { config.Config.MemoryRefsInAnswer = prev })
+	config.Config.MemoryRefsInAnswer = true
+
+	got := react4MemoryContext("<memory_index>\n  [m1] preferences: default_namespace\n</memory_index>")
+	assert.Contains(t, got, "<memory_used>")
+	assert.NotContains(t, got, react4MemoryRefsArgument)
+
+	o := &NBReActPlanner4{}
+	_, finish, err := o.parseCompletion(&llms.ContentChoice{Content: "Payments has 3 pods running.\n\n<memory_used>m2, m5</memory_used>"})
+	require.NoError(t, err)
+	require.NotNil(t, finish)
+	assert.Equal(t, "Payments has 3 pods running.", finish.Data)
+	assert.NotContains(t, finish.Log, "<memory_used>")
+	assert.Nil(t, finish.memoryUsed, "no memory index, nothing to record")
+
+	// With memory loaded the positions ride on the answer; Plan saves them
+	// only if it returns this answer. A missing line records none used.
+	withMemory := &NBReActPlanner4{request: NBAgentRequest{MemoryContext: "<memory_index>\n  [m1] preferences: x\n</memory_index>"}}
+	_, finish, err = withMemory.parseCompletion(&llms.ContentChoice{Content: "Done.\n<memory_used>m2, m5</memory_used>"})
+	require.NoError(t, err)
+	assert.Equal(t, []int{2, 5}, finish.memoryUsed)
+	_, finish, err = withMemory.parseCompletion(&llms.ContentChoice{Content: "Done."})
+	require.NoError(t, err)
+	assert.NotNil(t, finish.memoryUsed, "a turn with memory records none used")
+	assert.Empty(t, finish.memoryUsed)
+
+	// The line is found even outside an old-style answer wrapper.
+	_, finish, err = o.parseCompletion(&llms.ContentChoice{Content: "<final_answer><thought>t</thought><content>Three pods.</content></final_answer>\n<memory_used>m1</memory_used>"})
+	require.NoError(t, err)
+	assert.Equal(t, "Three pods.", finish.Data)
+
+	// An answer that is only the line is an empty reply.
+	_, _, err = o.parseCompletion(&llms.ContentChoice{Content: "<memory_used>m1</memory_used>"})
+	assert.ErrorIs(t, err, ErrParseFailure)
+}
+
+func TestExtractMemoryUsed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in, want string
+		used     []int
+		found    bool
+	}{
+		"list":              {"Done.\n<memory_used>m2, m5</memory_used>", "Done.", []int{2, 5}, true},
+		"bare numbers":      {"Done. <memory_used>1,3</memory_used>", "Done.", []int{1, 3}, true},
+		"bracketed":         {"Done.\n<memory_used>[m4]</memory_used>", "Done.", []int{4}, true},
+		"none used":         {"Done.\n<memory_used></memory_used>", "Done.", nil, true},
+		"no line":           {"Done.", "Done.", nil, false},
+		"middle of text":    {"Part one.\n<memory_used>m1</memory_used>\nPart two.", "Part one.\n\nPart two.", []int{1}, true},
+		"capital M":         {"Done.\n<memory_used>M3</memory_used>", "Done.", []int{3}, true},
+		"repeated":          {"Done.\n<memory_used>m2, m2</memory_used>", "Done.", []int{2}, true},
+		"windows lines":     {"Done.\r\n<memory_used>m1,\r\nm2</memory_used>", "Done.", []int{1, 2}, true},
+		"closed then cut":   {"Done.\n<memory_used>m1</memory_used>\n<memory_used>m2, m", "Done.", []int{1}, true},
+		"semicolons":        {"Done.\n<memory_used>m1; m3</memory_used>", "Done.", []int{1, 3}, true},
+		"words with digits": {"Done.\n<memory_used>m2 (system1 alarm4)</memory_used>", "Done.", []int{2}, true},
+		"cut off":           {"Done.\n<memory_used>m2, m", "Done.", nil, false},
+		"quoted earlier":    {"The tag <memory_used>m9</memory_used> is internal.\n<memory_used>m1</memory_used>", "The tag is internal.", []int{1}, true},
+		"stray close":       {"Done.</memory_used>\n<memory_used>m2</memory_used>", "Done.</memory_used>", []int{2}, true},
+	} {
+		got, used, found := extractMemoryUsed(tc.in)
+		assert.Equal(t, tc.want, got, name)
+		assert.Equal(t, tc.used, used, name)
+		assert.Equal(t, tc.found, found, name)
+	}
 }
 
 func TestReAct4_ParseCompletion_StripsLegacyActionXMLFromNativeToolThought(t *testing.T) {
