@@ -2372,6 +2372,36 @@ type Query {
   ): SpendWindowsResponse
 }
 
+type Query {
+  spend_tag_keys_v2(
+    where: SpendTagWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendTagKeysResponse
+}
+
+type Query {
+  spend_tag_values_v2(
+    where: SpendTagWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendTagValuesResponse
+}
+
+type Query {
+  spend_tag_resources_v2(
+    where: SpendTagWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendTagResourcesResponse
+}
+
 type Mutation {
   tenant_attribute_delete(
     names: [String!]!
@@ -3702,6 +3732,17 @@ input SpendWindowsWhereRequest {
   resource_service_name: QueryWhereStringRequest
   service_rank: QueryWhereIntRequest
   mover_rank: QueryWhereIntRequest
+}
+
+input SpendTagWhereRequest {
+  _and: [SpendTagWhereRequest]
+  _or: [SpendTagWhereRequest]
+  _not: SpendTagWhereRequest
+  tenant_id: QueryWhereStringRequest
+  account_id: QueryWhereStringRequest
+  currency_type: QueryWhereStringRequest
+  tag_key: QueryWhereStringRequest
+  resource_service_name: QueryWhereStringRequest
 }
 
 input SpendCurrencyWhereRequest {
@@ -7537,6 +7578,56 @@ type SpendWindowsRowResponse {
   share_of_account_pct: Float
   mtd_change: Float
   mover_rank: Int
+}
+
+type SpendTagKeysResponse {
+  rows: [SpendTagKeysRowResponse]
+  has_more: Boolean
+}
+
+type SpendTagKeysRowResponse {
+  tenant_id: String
+  account_id: String
+  currency_type: String
+  tag_key: String
+  covered_spend: Float
+  value_count: Int
+  data_through: String
+}
+
+type SpendTagValuesResponse {
+  rows: [SpendTagValuesRowResponse]
+  has_more: Boolean
+}
+
+type SpendTagValuesRowResponse {
+  tenant_id: String
+  account_id: String
+  currency_type: String
+  tag_key: String
+  row_kind: String
+  tag_value: String
+  resource_service_name: String
+  mtd_spend: Float
+  lm_same_period_spend: Float
+  resource_count: Int
+  data_through: String
+}
+
+type SpendTagResourcesResponse {
+  rows: [SpendTagResourcesRowResponse]
+  has_more: Boolean
+}
+
+type SpendTagResourcesRowResponse {
+  tenant_id: String
+  account_id: String
+  currency_type: String
+  tag_key: String
+  resource_service_name: String
+  resource_id: String
+  resource_name: String
+  mtd_spend: Float
 }
 
 type SpendSummaryWindowsResponse {

@@ -3082,6 +3082,74 @@ var table_metadata = map[string]TableDefinition{
 			"mover_rank":                {Type: ColumnDefinitionTypeInt},
 		},
 	},
+	// The spend-by-tag tables (spend_tags_v2.go). Their filter columns carry no
+	// Def: the outer WHERE reads them from the derived row.
+	"spend_tag_keys_v2": {
+		PermissionModule:    "spend",
+		Type:                Derived,
+		Source:              database.Metastore,
+		Name:                "spend_tag_keys_v2",
+		TenantIdColumnName:  "tenant_id",
+		AccountIdColumnName: "account_id",
+		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			def, request := spendTagKeysDef(request)
+			return def, request, nil
+		},
+		Columns: map[string]ColumnDefinition{
+			"tenant_id":     {Type: ColumnDefinitionTypeString},
+			"account_id":    {Type: ColumnDefinitionTypeString},
+			"currency_type": {Type: ColumnDefinitionTypeString},
+			"tag_key":       {Type: ColumnDefinitionTypeString},
+			"covered_spend": {Type: ColumnDefinitionTypeFloat},
+			"value_count":   {Type: ColumnDefinitionTypeInt},
+			"data_through":  {Type: ColumnDefinitionTypeString},
+		},
+	},
+	"spend_tag_values_v2": {
+		PermissionModule:    "spend",
+		Type:                Derived,
+		Source:              database.Metastore,
+		Name:                "spend_tag_values_v2",
+		TenantIdColumnName:  "tenant_id",
+		AccountIdColumnName: "account_id",
+		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			return spendTagValuesDef(request)
+		},
+		Columns: map[string]ColumnDefinition{
+			"tenant_id":             {Type: ColumnDefinitionTypeString},
+			"account_id":            {Type: ColumnDefinitionTypeString},
+			"currency_type":         {Type: ColumnDefinitionTypeString},
+			"tag_key":               {Type: ColumnDefinitionTypeString},
+			"row_kind":              {Type: ColumnDefinitionTypeString},
+			"tag_value":             {Type: ColumnDefinitionTypeString},
+			"resource_service_name": {Type: ColumnDefinitionTypeString},
+			"mtd_spend":             {Type: ColumnDefinitionTypeFloat},
+			"lm_same_period_spend":  {Type: ColumnDefinitionTypeFloat},
+			"resource_count":        {Type: ColumnDefinitionTypeInt},
+			"data_through":          {Type: ColumnDefinitionTypeString},
+		},
+	},
+	"spend_tag_resources_v2": {
+		PermissionModule:    "spend",
+		Type:                Derived,
+		Source:              database.Metastore,
+		Name:                "spend_tag_resources_v2",
+		TenantIdColumnName:  "tenant_id",
+		AccountIdColumnName: "account_id",
+		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			return spendTagResourcesDef(request)
+		},
+		Columns: map[string]ColumnDefinition{
+			"tenant_id":             {Type: ColumnDefinitionTypeString},
+			"account_id":            {Type: ColumnDefinitionTypeString},
+			"currency_type":         {Type: ColumnDefinitionTypeString},
+			"tag_key":               {Type: ColumnDefinitionTypeString},
+			"resource_service_name": {Type: ColumnDefinitionTypeString},
+			"resource_id":           {Type: ColumnDefinitionTypeString},
+			"resource_name":         {Type: ColumnDefinitionTypeString},
+			"mtd_spend":             {Type: ColumnDefinitionTypeFloat},
+		},
+	},
 	"audits_v2": {
 		Type:                Normal,
 		Source:              getSource("audits_v2"),
