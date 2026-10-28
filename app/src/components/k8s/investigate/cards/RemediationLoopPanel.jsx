@@ -79,7 +79,8 @@ import {
 // The Remediation tab while the tenant's remediation loop is on (#40734). It only reads: the assistant writes the
 // plan in the background, every change waits on the assistant's own approval (answered here, in web chat, or in
 // Slack when asked from Slack), and the run records say what happened. Three parts: where it stands (one headline,
-// one detail, at most one action), the plan, and the attempts. No Run, Decline or "I ran this" here.
+// one detail, at most one action), the plan, and the attempts. No Run or Decline here; "I ran it" only for a change a
+// person makes or a step the executor was refused.
 
 // A mitigation restores service while the cause survives: it is labelled for what it does.
 const KIND_META = {
@@ -695,6 +696,7 @@ const ATTEMPT_ACCENT = {
   not_fixed: 'var(--ds-red-500)',
   unclear: 'var(--ds-amber-500)',
   needs_human: 'var(--ds-amber-500)',
+  refused: 'var(--ds-amber-500)',
   checked: 'var(--ds-gray-400)',
   came_back: 'var(--ds-amber-500)',
   denied: 'var(--ds-gray-400)',
@@ -1818,6 +1820,62 @@ const RemediationLoopPanel = ({
           Resolve
         </Button>
       ) : null,
+    };
+  } else if (currentRun && phase.key === 'refused') {
+    // The executor was refused permission, so the step is the person's: they run the command with access that allows
+    // it and mark it done, or run it again once that access is granted. Either way the alert is re-checked.
+    const n = recorded?.row === currentRun ? recorded.option : 0;
+    const action = n >= 1 && n <= options.length ? options[n - 1] : null;
+    const command = trimmed(readData(currentRun).command) || trimmed(currentRun.type_reference_id);
+    where = {
+      key: 'refused',
+      tone: 'warning',
+      headline: `Needs you — ${assistantLabel} isn’t allowed to make this change`,
+      lines: [
+        phase.reason ? (
+          <Box component='span' key='reason' sx={{ overflowWrap: 'anywhere' }} data-testid='remediation-loop-refused-reason'>
+            {phase.reason}
+          </Box>
+        ) : (
+          ''
+        ),
+        `Run it with access that allows it, then mark it done: ${assistantLabel} re-checks the alert. Or run it again once that access is granted.`,
+      ].filter(Boolean),
+      body: command ? <CommandBlock command={command} /> : null,
+      detail:
+        pickError.option === n && pickError.message ? (
+          <Box component='span' sx={{ color: 'var(--ds-red-600)' }} data-testid='remediation-loop-refused-error'>
+            {pickError.message}
+          </Box>
+        ) : currentTitle ? (
+          `Attempt: ${currentTitle}`
+        ) : (
+          ''
+        ),
+      action:
+        canAct && action ? (
+          <Box sx={{ display: 'flex', gap: 'var(--ds-space-2)', flexWrap: 'wrap' }}>
+            <Button
+              tone='primary'
+              size='xs'
+              onClick={() => markDone(n, action)}
+              loading={marking === n}
+              disabled={Boolean(marking) || Boolean(picked?.sending)}
+              data-testid='remediation-loop-refused-mark-done'
+            >
+              I ran it
+            </Button>
+            <Button
+              tone='secondary'
+              size='xs'
+              onClick={() => goWith(n, action)}
+              disabled={Boolean(marking) || Boolean(picked?.sending) || busy}
+              data-testid='remediation-loop-refused-run-again'
+            >
+              {picked?.sending ? `Asking ${assistantLabel}…` : 'Run again'}
+            </Button>
+          </Box>
+        ) : null,
     };
   } else if (currentRun && (phase.key === 'not_fixed' || phase.key === 'unclear')) {
     where = {

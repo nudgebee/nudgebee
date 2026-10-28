@@ -105,6 +105,13 @@ export function dedupeSentences(value) {
 // the server uses). With none, the person can ask for one.
 export const planExists = (res) => planOptions(res).length > 0 || !!trimmed(res?.root_cause) || !!trimmed(res?.summary);
 
+// errorFirstLine is the first line of a run's error that says something: not blank, not the "[account: …]" tag.
+const errorFirstLine = (value) =>
+  trimmed(value)
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l && !/^\[account: .*\]$/.test(l)) || '';
+
 const commandLine = (value) => {
   const first = trimmed(value).split('\n')[0];
   return trimmed(value).includes('\n') ? `${first} …` : first;
@@ -494,6 +501,8 @@ export function runPhase(row) {
   }
   const data = readData(row);
   const f = data.followup || {};
+  // Refused for lack of permission (llm-server markRefusal): the step is the person's to run, whatever the re-check said.
+  if (row.status === 'Failed' && data.refused === true) return { key: 'refused', reason: trimmed(data.refused_reason) };
   if (f.verdict) return { key: f.verdict, reason: plainReason(f.verdict_reason), at: f.verdict_at || '' };
   if (row.status === 'Failed') return { key: 'not_fixed', reason: plainReason('change_failed') };
   if (f.done_at) {
@@ -515,6 +524,7 @@ export const RESULT_CHIP = {
   not_fixed: { text: 'Not fixed', tone: 'critical' },
   unclear: { text: 'Couldn’t confirm', tone: 'warning' },
   needs_human: { text: 'Needs you', tone: 'warning' },
+  refused: { text: 'Refused', tone: 'warning' },
   checked: { text: 'Checked by {assistant}', tone: 'neutral' },
   running: { text: 'Running', tone: 'info' },
   checking: { text: 'Checking', tone: 'info' },
@@ -883,7 +893,15 @@ export function timelineOf({ res, rows, labels, loop, nbStatus, pending = {}, as
         live: running,
       });
     } else if (r.status === 'Failed') {
-      steps.push({ key: 'ran', icon: 'ran', tone: 'critical', text: ranText('Failed'), command: full, at: r.updated_at || r.created_at || '' });
+      steps.push({
+        key: 'ran',
+        icon: 'ran',
+        tone: 'critical',
+        text: ranText(data.refused === true ? 'Refused' : 'Failed'),
+        command: full,
+        detail: trimmed(data.refused_reason) || errorFirstLine(data.error),
+        at: r.updated_at || r.created_at || '',
+      });
     } else if (r.status === 'Success' || r.status === 'Unknown') {
       steps.push({
         key: 'ran',
@@ -910,7 +928,7 @@ export function timelineOf({ res, rows, labels, loop, nbStatus, pending = {}, as
       );
     }
     if (f.verdict) {
-      const why = plainReason(f.verdict_reason);
+      const why = data.refused === true ? `${assistant} wasn’t allowed to make the change` : plainReason(f.verdict_reason);
       steps.push({
         key: 'recheck',
         icon: VERDICT_ICON[f.verdict] || 'check',

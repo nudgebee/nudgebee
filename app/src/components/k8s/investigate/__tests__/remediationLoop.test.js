@@ -27,6 +27,7 @@ import {
   automationHref,
   optionOfCommand,
 } from '../remediationLoop';
+import { decisionsByStep } from '../resolutionStatus';
 
 // Fixtures shaped exactly like the contracts: the C7 read (plan fields top level + loop), C1 run rows, C3 pull
 // request rows, the C4 verdict on a run row, and the C5 / C6 event labels.
@@ -331,6 +332,47 @@ describe('timelineOf: an approved run says what was recorded with its approval',
   });
   it('a change a person made carries no approval note', () => {
     expect(approvedText({ manual: true, approval_note: 'x' })).toBe('Made by Asha');
+  });
+});
+
+describe('a run the executor refused for permission (#40734)', () => {
+  const reason =
+    'An error occurred (AccessDeniedException) when calling the DisableRule operation: User: r is not authorized to perform: events:DisableRule';
+  const res = { plan_version: 'pv1', actions: [{ action: 'Disable the rule', execute_command: 'aws events disable-rule --name r1' }] };
+  const row = (data) => ({
+    id: 'r1',
+    type: 'CommandExecution',
+    status: 'Failed',
+    created_at: '2026-10-28T04:56:00Z',
+    data: {
+      command: 'aws events disable-rule --name r1',
+      option: 1,
+      plan_version: 'pv1',
+      step: '0:apply',
+      exit_code: 254,
+      exit_code_reported: true,
+      error: `[account: prod]\n\n${reason}\nError from tool: command exited with status 254`,
+      followup: { verdict: 'not_fixed', verdict_reason: 'change_failed', verdict_at: '2026-10-28T04:57:00Z' },
+      ...data,
+    },
+  });
+  const steps = (data) => timelineOf({ res, rows: [row(data)], loop: {}, assistant: 'Nubi' }).flatMap((it) => it.steps || []);
+  it('is the person’s step, whatever the re-check said', () => {
+    expect(runPhase(row({ refused: true, refused_reason: reason }))).toMatchObject({ key: 'refused', reason });
+    expect(runPhase(row({}))).toMatchObject({ key: 'not_fixed' });
+  });
+  it('the timeline says why it failed', () => {
+    const ran = steps({ refused: true, refused_reason: reason }).find((st) => st.key === 'ran');
+    expect(ran.text).toMatch(/^Refused /);
+    expect(ran.detail).toBe(reason);
+    expect(steps({ refused: true, refused_reason: reason }).find((st) => st.key === 'recheck').text).toBe(
+      'Re-check: Nubi wasn’t allowed to make the change'
+    );
+    // Any other failure: the first line of its error that says something.
+    expect(steps({}).find((st) => st.key === 'ran').detail).toBe(reason);
+  });
+  it('decides nothing, like a run that was never sent (llm-server decisionRow.decides)', () => {
+    expect(decisionsByStep([row({ refused: true })])).toEqual({});
   });
 });
 

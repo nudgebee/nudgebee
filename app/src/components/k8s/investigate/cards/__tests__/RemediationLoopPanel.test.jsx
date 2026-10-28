@@ -272,6 +272,56 @@ describe('A. Where it stands', () => {
     expect(headline()).not.toHaveTextContent('alert_state_unread');
   });
 
+  it('refused for permission: the reason, the command to run, I ran it and Run again (#40734)', async () => {
+    apiKubernetes.executeRemediationCommand.mockResolvedValue({ status: 'Success' });
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    const cmd = 'aws events disable-rule --name r1 --region us-east-1';
+    const reason =
+      'An error occurred (AccessDeniedException) when calling the DisableRule operation: User: arn:aws:sts::1:assumed-role/r is not authorized to perform: events:DisableRule';
+    const remediation = {
+      ...v6,
+      actions: [v6.actions[0], { ...v6.actions[1], execute_command: cmd, delivery: 'operator', delivery_retry: true }],
+      loop: ready,
+    };
+    const refused = {
+      ...run,
+      status: 'Failed',
+      type_reference_id: cmd,
+      data: {
+        ...run.data,
+        command: cmd,
+        tool: 'aws',
+        exit_code: 254,
+        refused: true,
+        refused_reason: reason,
+        error: `[account: prod-east]\n\n${reason}`,
+        followup: { verdict: 'not_fixed', verdict_reason: 'change_failed', verdict_at: '2026-10-22T20:15:00Z' },
+      },
+    };
+    render(<RemediationLoopPanel {...baseProps()} remediation={remediation} resolutions={[refused]} />);
+    expect(headline()).toHaveTextContent('Needs you — Nubi isn’t allowed to make this change');
+    expect(screen.getByTestId('remediation-loop-refused-reason')).toHaveTextContent('is not authorized to perform: events:DisableRule');
+    expect(where()).toHaveTextContent(cmd);
+
+    fireEvent.click(screen.getByTestId('remediation-loop-refused-mark-done'));
+    await waitFor(() =>
+      expect(apiKubernetes.executeRemediationCommand).toHaveBeenCalledWith(
+        'acc-1',
+        cmd,
+        'ev-1',
+        undefined,
+        'manual',
+        undefined,
+        'Live patch the Deployment',
+        {
+          planVersion: 'pv1',
+        }
+      )
+    );
+    fireEvent.click(screen.getByTestId('remediation-loop-refused-run-again'));
+    await waitFor(() => expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalled());
+  });
+
   it('Nubi ran nothing: "didn’t run it — see the reply in chat" with Try again, until the next action', async () => {
     apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
     const props = baseProps();

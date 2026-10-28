@@ -332,14 +332,14 @@ export const describeUndoTarget = (card, event) => {
 
 const trimmed = (value) => (typeof value === 'string' ? value.trim() : '');
 
-// decisionsByStep keys runs by plan version + step, newest wins. not_sent runs decide nothing and are skipped,
-// so they never hide an earlier unknown outcome (the server's rule too).
+// decisionsByStep keys runs by plan version + step, newest wins. not_sent and permission-refused runs decide nothing
+// and are skipped, so they never hide an earlier unknown outcome (the server's rule too).
 export function decisionsByStep(rows) {
   const out = {};
   (rows || []).forEach((r) => {
     if (r?.type !== 'CommandExecution') return;
     const data = readData(r);
-    if (!data.plan_version || !data.step || data.not_sent === true) return;
+    if (!data.plan_version || !data.step || data.not_sent === true || data.refused === true) return;
     const key = `${data.plan_version}|${data.step}`;
     if (!out[key] || (r.created_at || '') > (out[key].created_at || '')) out[key] = r;
   });

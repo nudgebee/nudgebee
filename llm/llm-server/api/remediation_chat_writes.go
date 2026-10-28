@@ -524,6 +524,14 @@ func chatWriteOutcome(write chatWrite, resp toolcore.NBToolResponse, callErr err
 	default:
 		message = "Ran from the alert's chat"
 	}
+	if status == events.RunStatusFailed && !notRun {
+		// The CLI's own refusal is in what it printed; the call's error may carry only the exit status.
+		text := output
+		if callErr != nil {
+			text += "\n" + callErr.Error()
+		}
+		markRefusal(patch, text)
+	}
 	return status, patch, message
 }
 

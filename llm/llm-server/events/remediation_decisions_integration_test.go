@@ -295,6 +295,24 @@ func TestNotSentRunIsRetried(t *testing.T) {
 	require.NotEqual(t, first, second)
 }
 
+// A run the executor refused for permission leaves its step to the person: they mark it done (under the same
+// approval key, which the unique index must allow), or run it again; whichever comes first decides it.
+func TestRefusedRunLeavesTheStepOpen(t *testing.T) {
+	f := newDecisionFixture(t)
+	event := f.event()
+	refused, c := f.decide(event, RunStatusInProgress, restart)
+	require.Nil(t, c)
+	f.settle(refused, RunStatusFailed, map[string]any{"refused": true, "error": `cannot patch resource "deployments"`})
+
+	done, c := f.decide(event, RunStatusSuccess, restart)
+	require.Nil(t, c, "marked done after the refusal")
+	require.NotEqual(t, refused, done)
+
+	_, c = f.decide(event, RunStatusInProgress, restart)
+	require.NotNil(t, c)
+	require.Equal(t, DecisionAlreadyDecided, c.Reason, "marking it done decided the step")
+}
+
 // Two alerts proposing the same command: neither may send it while the other's run is in flight or
 // unresolved. Each alert's step is its own decision, so the second may run once the first has ended.
 func TestSameCommandOnTwoEventsIsNotSentConcurrently(t *testing.T) {

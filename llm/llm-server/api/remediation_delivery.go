@@ -302,6 +302,17 @@ func isPermissionRefusal(text string) bool {
 	return false
 }
 
+// markRefusal records on a sent run that failed whether the executor refused it for lack of permission, and the
+// executor's sentence saying so. A refused run does not decide its step (events decisionRow.decides): the person
+// runs it themselves and marks it done, or runs it again once the permission is granted.
+func markRefusal(patch map[string]any, text string) {
+	if !isPermissionRefusal(text) {
+		return
+	}
+	patch["refused"] = true
+	patch["refused_reason"] = truncateForRecord(errorLine(text, isPermissionRefusal))
+}
+
 // executorVerb is the part of a command the executor authorizes: the kubectl/helm/argocd verb, or a
 // cloud CLI's service and action. Empty when the command has none.
 func executorVerb(command string) string {
