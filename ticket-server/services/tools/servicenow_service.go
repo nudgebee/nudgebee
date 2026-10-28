@@ -547,6 +547,12 @@ func getServiceNowIncidentRecord(ctx context.Context, config models.TicketConfig
 		return nil, fmt.Errorf("snow get: returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	trimmedBody := bytes.TrimSpace(body)
+	if strings.Contains(contentType, "text/html") || strings.Contains(contentType, "text/xml") || bytes.HasPrefix(trimmedBody, []byte("<")) {
+		return nil, fmt.Errorf("snow get: received non-JSON/HTML response (check instance URL, SSO, or proxy configuration)")
+	}
+
 	var envelope struct {
 		Result []map[string]any `json:"result"`
 	}
