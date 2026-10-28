@@ -286,6 +286,11 @@ type Recommendation struct {
 	// tells the store step to leave a row this rule raised earlier for the resource
 	// as it is, since "could not check" must not read as "no longer applies".
 	Unevaluated bool `json:"unevaluated,omitempty"`
+	// UnevaluatedChildren widens an Unevaluated placeholder from ResourceId itself to
+	// every resource under it, for a rule that raises rows on a resource's children
+	// (Cosmos DB databases and containers under their account) and could not even
+	// list them this run.
+	UnevaluatedChildren bool `json:"unevaluated_children,omitempty"`
 }
 
 type ListRecommendationsRequest struct {
@@ -295,6 +300,10 @@ type ListRecommendationsRequest struct {
 	// path sets it: only the store step needs the rule's result. Not settable
 	// from a request body.
 	SkipDiskPerformance bool `json:"-"`
+	// SkipCosmosThroughput leaves out the Cosmos DB throughput rule, which reads 14
+	// days of usage per database and container. Set by the read-only list path, like
+	// SkipDiskPerformance. Not settable from a request body.
+	SkipCosmosThroughput bool `json:"-"`
 }
 
 type ListSupportedRecommendationsResponse struct {

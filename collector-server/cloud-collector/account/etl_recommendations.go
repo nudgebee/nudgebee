@@ -173,9 +173,9 @@ func storeRecommendations(ctx *security.RequestContext, accountId string, filter
 	// A rule that could not be evaluated for a resource reports a placeholder
 	// instead of a recommendation. Take those out before anything is stored, and
 	// keep the rows they stand for out of this sync's archive step below.
-	var protectedKeys []string
-	recommendations.Items, protectedKeys = splitUnevaluatedRecommendations(account, recommendations.Items)
-	archiveQuery, archiveArgs := archiveOpenRecommendationsQuery(accountId, filter.ServiceName, protectedKeys)
+	var protectedKeys, protectedPrefixes []string
+	recommendations.Items, protectedKeys, protectedPrefixes = splitUnevaluatedRecommendations(account, recommendations.Items)
+	archiveQuery, archiveArgs := archiveOpenRecommendationsQuery(accountId, filter.ServiceName, protectedKeys, protectedPrefixes)
 
 	if len(recommendations.Items) == 0 {
 		// Only Open recommendations are this sync's to archive. Anything a user
@@ -339,10 +339,12 @@ const unevaluatedKeySeparator = "\x1f"
 // placeholders a rule reports for resources it could not evaluate in this run (see
 // providers.Recommendation.Unevaluated). It returns the recommendations to store, and
 // for each placeholder a key naming the row it stands for: the rule name joined to the
-// same account object id the row was stored under.
-func splitUnevaluatedRecommendations(account providers.Account, items []providers.Recommendation) (toStore []providers.Recommendation, protectedKeys []string) {
+// same account object id the row was stored under. A placeholder that covers a
+// resource's children (UnevaluatedChildren) yields a prefix instead: the key of the
+// resource followed by "/", which every child's account object id starts with.
+func splitUnevaluatedRecommendations(account providers.Account, items []providers.Recommendation) (toStore []providers.Recommendation, protectedKeys, protectedPrefixes []string) {
 	if !slices.ContainsFunc(items, func(r providers.Recommendation) bool { return r.Unevaluated }) {
-		return items, nil
+		return items, nil, nil
 	}
 	toStore = make([]providers.Recommendation, 0, len(items))
 	for _, r := range items {
@@ -351,9 +353,13 @@ func splitUnevaluatedRecommendations(account providers.Account, items []provider
 			continue
 		}
 		accountObjectId := buildExternalResourceId(account.CloudProvider, account.AccountNumber, r.ResourceRegion, r.ResourceServiceName, r.ResourceType, r.ResourceId, "")
+		if r.UnevaluatedChildren {
+			protectedPrefixes = append(protectedPrefixes, r.RuleName+unevaluatedKeySeparator+accountObjectId+"/")
+			continue
+		}
 		protectedKeys = append(protectedKeys, r.RuleName+unevaluatedKeySeparator+accountObjectId)
 	}
-	return toStore, protectedKeys
+	return toStore, protectedKeys, protectedPrefixes
 }
 
 // archiveOpenRecommendationsQuery builds the statement that archives a service's Open
@@ -367,15 +373,27 @@ func splitUnevaluatedRecommendations(account providers.Account, items []provider
 // service wrote it (its stored service_name matches, or is absent on legacy rows).
 // Cross-service sources such as Azure Advisor and Defender link rows to resources of
 // other services; archiving those here left them archived until their own next sync.
-func archiveOpenRecommendationsQuery(accountId, serviceName string, protectedKeys []string) (string, []any) {
+func archiveOpenRecommendationsQuery(accountId, serviceName string, protectedKeys, protectedPrefixes []string) (string, []any) {
 	query := `update recommendation set status = 'Archive' where cloud_account_id = $1 and status = 'Open' and ((resource_id in (select id from cloud_resourses where lower(service_name) = $2 and account = $1) and (recommendation ->> 'service_name') is null) or lower(recommendation ->> 'service_name') = $2)`
 	args := []any{accountId, strings.ToLower(serviceName)}
 	if len(protectedKeys) > 0 {
-		query += ` and not ((rule_name || chr(31) || coalesce(account_object_id, '')) = ANY($3::text[]))`
 		args = append(args, pq.Array(protectedKeys))
+		query += fmt.Sprintf(` and not ((rule_name || chr(31) || coalesce(account_object_id, '')) = ANY($%d::text[]))`, len(args))
+	}
+	if len(protectedPrefixes) > 0 {
+		// LIKE patterns: the prefix matched literally, then anything.
+		patterns := make([]string, len(protectedPrefixes))
+		for i, p := range protectedPrefixes {
+			patterns[i] = likeEscaper.Replace(p) + "%"
+		}
+		args = append(args, pq.Array(patterns))
+		query += fmt.Sprintf(` and not ((rule_name || chr(31) || coalesce(account_object_id, '')) LIKE ANY($%d::text[]))`, len(args))
 	}
 	return query, args
 }
+
+// likeEscaper makes a string match itself in a LIKE pattern (default escape: backslash).
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func getRecommendationsInternal(ctx *security.RequestContext, accountId string, filter providers.ListRecommendationsRequest) (providers.ListRecommendationsResponse, providers.Account, error) {
 	ctx.GetLogger().Info("fetching recommendations", "accountId", accountId, "filter", slog.AnyValue(filter))

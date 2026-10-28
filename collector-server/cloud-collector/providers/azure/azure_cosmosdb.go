@@ -159,6 +159,14 @@ func (s *cosmosDBService) QueryMetrices(ctx providers.CloudProviderContext, acco
 
 func (s *cosmosDBService) GetRecommendations(ctx providers.CloudProviderContext, account providers.Account, filter providers.ListRecommendationsRequest, existingResources []providers.Resource) ([]providers.Recommendation, error) {
 	var allRecommendations []providers.Recommendation
+	// Advisor is read once per run, and only when an account gets as far as sizing.
+	var covered map[string]bool
+	advisorCovered := func() map[string]bool {
+		if covered == nil {
+			covered = cosmosAdvisorCoverage(ctx, account)
+		}
+		return covered
+	}
 	for _, resource := range existingResources {
 		meta := resource.Meta
 		if len(meta) == 0 {
@@ -226,6 +234,9 @@ func (s *cosmosDBService) GetRecommendations(ctx providers.CloudProviderContext,
 				})
 			}
 		}
+
+		// Size the throughput of the account's databases and containers
+		allRecommendations = append(allRecommendations, s.throughputRecommendations(ctx, account, filter, resource, advisorCovered)...)
 
 		// Check for missing Azure Monitor metric alerts
 		cosmosAlarmTemplates, loadErr := LoadAzureAlarmTemplates("cosmosdb")

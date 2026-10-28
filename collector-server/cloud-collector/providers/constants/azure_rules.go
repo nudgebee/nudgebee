@@ -153,6 +153,10 @@ const (
 	// =============================================================================
 	AzureCosmosDBAutomaticFailoverDisabled = "azure_cosmosdb_automatic_failover_disabled"
 	AzureCosmosDBSingleRegion              = "azure_cosmosdb_single_region"
+	// Throughput sizing (NoSQL API): reserved RU/s against 14 days of usage
+	AzureCosmosDBManualThroughputOversized = "azure_cosmosdb_manual_throughput_oversized"
+	AzureCosmosDBAutoscaleMaxOversized     = "azure_cosmosdb_autoscale_max_oversized"
+	AzureCosmosDBThroughputThrottled       = "azure_cosmosdb_throughput_throttled"
 
 	// =============================================================================
 	// Azure ExpressRoute Recommendations
