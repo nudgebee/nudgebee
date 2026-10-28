@@ -1548,6 +1548,12 @@ func (ah *AgenticAnalyzeHandler) createQueryConfigWithPath(req AgenticAnalyzeReq
 		config["repository_type"] = "remote"
 	}
 
+	// The caller knows which integration owns the repo; guessing from the URL
+	// only recognises gitlab.com, so a self-hosted GitLab would be driven with gh.
+	if req.GitRepository.Provider != "" {
+		config["git_provider"] = req.GitRepository.Provider
+	}
+
 	// Add recommendation metadata if provided
 	if req.RecommendationId != "" {
 		config["recommendation_id"] = req.RecommendationId

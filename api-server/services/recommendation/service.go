@@ -255,7 +255,7 @@ func ApplyRecommendation(ctx *security.RequestContext, query RecommendationApply
 		if gitRepoURL == "" {
 			return RecommendationApplyResponse{}, fmt.Errorf("recommendation: %s annotation not found on workload", annotations.CIGitRepo)
 		}
-		detected := adapter.DetectGitProviderFromURL(gitRepoURL)
+		detected := adapter.DetectGitProvider(ctx, gitRepoURL)
 		ctx.GetLogger().Info("DEBUG: provider detection result",
 			"detected_provider", detected,
 			"git_repo_url", gitRepoURL,

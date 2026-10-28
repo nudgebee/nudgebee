@@ -2635,12 +2635,14 @@ func resolveGitToken(ctx *security.RequestContext, creds []GitCredentials, repoU
 		}
 	}
 
-	// Fallback to env var when no credentials are provided (e.g. local testing)
+	// Fallback to env var when no credentials are provided (e.g. local testing).
+	// Those are gitlab.com / github.com tokens: never send one to another server.
 	if gitToken == "" {
-		if provider == "gitlab" {
+		host := gitRepoHost(repoURL)
+		if provider == "gitlab" && (host == "" || host == "gitlab.com") {
 			gitToken = os.Getenv("GITLAB_TOKEN")
-		} else if utils.IsPublicGithub(repoURL) {
-			gitToken = os.Getenv("GITHUB_TOKEN") // a github.com token, never sent to an Enterprise host
+		} else if provider != "gitlab" && (host == "" || host == "github.com") {
+			gitToken = os.Getenv("GITHUB_TOKEN")
 		}
 	}
 	return gitToken
@@ -2656,7 +2658,23 @@ func resolveGitToken(ctx *security.RequestContext, creds []GitCredentials, repoU
 // enumerated at connect time; fall back to provider, then to the first
 // credential, so a tenant whose project list is empty or stale behaves exactly
 // as before.
+//
+// Only credentials on the repo's own server are candidates: a same-named repo
+// on another server must never get this server's token. A repo with no host
+// (bare "org/repo") keeps the name match, since its clone URL is then built
+// from the chosen credential's server.
 func selectGitCredential(logger *slog.Logger, creds []GitCredentials, repoURL string, provider string) GitCredentials {
+	if host := gitRepoHost(repoURL); host != "" {
+		onHost := credentialsOnHost(creds, host)
+		if len(onHost) == 0 {
+			if logger != nil {
+				logger.Warn("code: no git integration is connected to this repository's server; cloning without credentials",
+					"host", host, "credential_count", len(creds))
+			}
+			return GitCredentials{}
+		}
+		creds = onHost
+	}
 	if len(creds) == 1 {
 		return creds[0]
 	}
@@ -2888,6 +2906,12 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 			// Multiple repos — don't pick blindly, let the caller handle selection
 			ctx.GetLogger().Info("code: multiple repositories found in credentials, caller should ask user", "count", len(allProjectURLs), "repos", allProjectURLs)
 		}
+	}
+
+	// The integration connected to the repo's server knows its provider; the
+	// URL heuristic only recognises hosts that say "gitlab".
+	if p := providerForRepoHost(credentials, repo); p != "" {
+		detectedProvider = p
 	}
 
 	// If provider still not detected, try to detect from actualRepo

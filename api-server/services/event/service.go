@@ -518,7 +518,7 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 		if gitRepoURL == "" {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("event resolution: %s annotation not found on workload", annotations.CIGitRepo)
 		}
-		detected := adapter.DetectGitProviderFromURL(gitRepoURL)
+		detected := adapter.DetectGitProvider(ctx, gitRepoURL)
 		if detected == "" {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("event resolution: unable to detect git provider from URL - %s", gitRepoURL)
 		}

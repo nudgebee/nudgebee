@@ -140,11 +140,9 @@ func (t *GLabTool) Execute(ctx context.Context, input map[string]any) core.NBToo
 	cmd := exec.Command("glab", args...)
 	cmd.Dir = repoDir
 
-	// Set GITLAB_TOKEN environment variable for authenticated API calls
+	// Authenticate glab against the clone's own GitLab server
 	if t.gitlabToken != "" {
-		env := os.Environ()
-		env = append(env, fmt.Sprintf("GITLAB_TOKEN=%s", t.gitlabToken))
-		cmd.Env = env
+		cmd.Env = append(os.Environ(), GLabTokenEnv(repoDir, t.gitlabToken)...)
 	}
 
 	var stdout, stderr bytes.Buffer

@@ -35,6 +35,11 @@ func githubRemoteHost(repoDir string) string {
 
 // gitRemoteHost is the lower-case host of origin in repoDir, or "".
 func gitRemoteHost(repoDir string) string {
+	return remoteURLHost(gitOriginURL(repoDir))
+}
+
+// gitOriginURL is origin's URL in repoDir, or "".
+func gitOriginURL(repoDir string) string {
 	if repoDir == "" {
 		return ""
 	}
@@ -42,7 +47,7 @@ func gitRemoteHost(repoDir string) string {
 	if err != nil {
 		return ""
 	}
-	return remoteURLHost(strings.TrimSpace(string(out)))
+	return strings.TrimSpace(string(out))
 }
 
 // remoteURLHost reads the host from an http(s), ssh:// or scp-like

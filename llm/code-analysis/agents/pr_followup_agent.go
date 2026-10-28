@@ -938,7 +938,7 @@ func (a *PRFollowupAgent) buildCLIEnv() []string {
 	if a.gitToken != "" {
 		switch a.provider {
 		case gitprovider.GitProviderGitLab:
-			env = append(env, "GITLAB_TOKEN="+a.gitToken)
+			env = append(env, tools.GLabTokenEnv(a.workspaceDir, a.gitToken)...)
 		default:
 			ghEnv := tools.GHTokenEnv(a.workspaceDir, a.gitToken)
 			env = append(env, ghEnv...)
