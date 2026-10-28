@@ -356,12 +356,13 @@ const WorkflowListing: React.FC = () => {
   const [selectedLastExecutionStatus, setSelectedLastExecutionStatus] = useState<string>(
     (router?.query?.last_execution_status as string) || persistedSeed.last_execution_status || 'All'
   );
-  const [selectedTriggerType, setSelectedTriggerType] = useState<string>((router?.query?.type as string) || persistedSeed.type || '');
+  const [selectedTriggerType, setSelectedTriggerType] = useState<string>((router?.query?.type as string) || persistedSeed.type || 'All');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [rowsPerPage, setRowsPerPage] = useState<number>(10);
   const [totalRows, setTotalRows] = useState<number>(0);
 
   const triggerTypeOptions = [
+    { label: 'All', value: 'All' },
     { label: 'Manual', value: 'manual' },
     { label: 'Schedule', value: 'schedule' },
     { label: 'Webhook', value: 'webhook' },
@@ -1284,9 +1285,9 @@ const WorkflowListing: React.FC = () => {
 
       const getTriggerTypeFilter = (type: string) => {
         // `type` is a CSV of lowercase trigger types (e.g. "manual,schedule").
-        // Empty string → no filter; backend OR's the values together.
-        const trimmed = (type || '').trim();
-        return trimmed === '' ? undefined : trimmed.toLowerCase();
+        // Empty string or 'all' → no filter; backend OR's the values together.
+        const normalized = (type || '').trim().toLowerCase();
+        return normalized === '' || normalized === 'all' ? undefined : normalized;
       };
 
       const statusFilter = getStatusFilter(selectedStatus);
@@ -1519,7 +1520,7 @@ const WorkflowListing: React.FC = () => {
 
     setSelectedStatus((status as string) || persisted.status || 'All');
     setSelectedLastExecutionStatus((last_execution_status as string) || persisted.last_execution_status || 'All');
-    setSelectedTriggerType((type as string) || persisted.type || '');
+    setSelectedTriggerType((type as string) || persisted.type || 'All');
     setSearchName((name as string) || persisted.name || '');
     setCommittedSearchName((name as string) || persisted.name || '');
     setSelectedTags((tags as string) || persisted.tags || '');
@@ -2119,7 +2120,7 @@ const WorkflowListing: React.FC = () => {
               options={triggerTypeOptions}
               value={selectedTriggerType}
               onSelect={(e: React.ChangeEvent<HTMLInputElement>) => {
-                const next = e?.target?.value || '';
+                const next = e.target.value;
                 setSelectedTriggerType(next);
                 applyFiltersOnRouter(router, { type: next });
                 persistFilters({ type: next });
