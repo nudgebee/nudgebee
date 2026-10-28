@@ -1040,7 +1040,7 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 				detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.GetContext()), scan_orchestrator.OverallTimeout+5*time.Minute)
 				defer cancel()
 				taskCtx := security.NewRequestContext(detachedCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
-				if err := scan_orchestrator.RunOne(taskCtx, account, query.JobName, nil); err != nil {
+				if err := scan_orchestrator.RunOne(taskCtx, account, query.JobName, nil); err != nil && !errors.Is(err, scan_orchestrator.ErrScanInProgress) {
 					ctx.GetLogger().Error("scan_orchestrator: RunOne failed", "scanner", query.JobName, "error", err)
 				}
 			}()
@@ -1065,7 +1065,7 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 				detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.GetContext()), 15*time.Minute)
 				defer cancel()
 				taskCtx := security.NewRequestContext(detachedCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
-				if err := runDirectAPIScan(taskCtx, account, query.JobName, nil); err != nil {
+				if err := runDirectAPIScan(taskCtx, account, query.JobName, nil); err != nil && !errors.Is(err, scan_orchestrator.ErrScanInProgress) {
 					ctx.GetLogger().Error("scan_orchestrator: RunOne failed", "scanner", query.JobName, "error", err)
 				}
 			}()

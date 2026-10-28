@@ -249,17 +249,37 @@ func runMissedOne(ctx *security.RequestContext, account ScanAccount, scanner str
 		scopedLogger.Error("scan_orchestrator: heartbeat unknown scanner")
 		return
 	}
-	if err := runDirectAPIScanner(ctx, account, scanner); err != nil {
+	err := runDirectAPIScanner(ctx, account, scanner)
+	if errors.Is(err, ErrScanInProgress) {
+		return
+	}
+	if errors.Is(err, errScanNotStarted) {
+		// The scan never ran, so it didn't fail: a DB blip while claiming must
+		// not push a monthly scanner back a whole cron tick.
+		scopedLogger.Error("scan_orchestrator: heartbeat direct-API scan not started", "error", err)
+		return
+	}
+	if err != nil {
 		scopedLogger.Error("scan_orchestrator: heartbeat direct-API scan failed", "error", err)
 		// Same back-off for direct-API scanners: stamp FAILED so the next attempt
 		// is the next cron tick, not the next heartbeat.
-		UpsertScheduleJobFailure(ctx, account, scanner)
+		stampScanFailureFn(ctx, account, scanner)
 	}
 }
 
-// runDirectAPIScanner runs one DirectAPIScanners entry. Each runner persists
-// its own results and schedule-job state.
+// runDirectAPIScanner runs one DirectAPIScanners entry under its claim. Each
+// runner persists its own results and schedule-job state.
+//
+// The runners are not fenced before they write the way Job-based scans are:
+// they make a few get_resource calls through the relay and finish in seconds,
+// well inside the lease, and schedule nothing on the cluster.
 func runDirectAPIScanner(ctx *security.RequestContext, account ScanAccount, scanner string) error {
+	return withScanClaim(ctx, account, scanner, func(heldClaim) error {
+		return runDirectAPIScannerUnclaimed(ctx, account, scanner)
+	})
+}
+
+func runDirectAPIScannerUnclaimed(ctx *security.RequestContext, account ScanAccount, scanner string) error {
 	switch scanner {
 	case "certificate_scanner":
 		return RunCertificateScan(ctx, account)
