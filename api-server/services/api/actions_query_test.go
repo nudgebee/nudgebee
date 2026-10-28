@@ -27,6 +27,15 @@ func TestGQLFieldParsing(t *testing.T) {
 		assert.Equal(t, []string{"a", "b", "c"}, lo.Map(cols, func(item query.QueryColumn, index int) string { return item.Name }))
 	})
 
+	t.Run("TestGQLFieldParsingSkipsResponseFields", func(t *testing.T) {
+		cols, err := parseSelectColumns(&ActionRequest{
+			RequestQuery: `query MyQuery{ recommendation_groupings_v2(limit: 10){ has_more rows{ account_id count } execution_time __typename }}`,
+		})
+
+		assert.Nil(t, err)
+		assert.Equal(t, []string{"account_id", "count"}, lo.Map(cols, func(item query.QueryColumn, index int) string { return item.Name }))
+	})
+
 	t.Run("TestGQLFieldParsingWithExpr", func(t *testing.T) {
 		cols, err := parseSelectColumns(&ActionRequest{
 			RequestQuery: `query MyQuery{ dw_query_groupings_v2(where:{a:{_eq:1},b:{_eq:2},c:{_eq:3}}){k:a(x: "y") b c}}`,

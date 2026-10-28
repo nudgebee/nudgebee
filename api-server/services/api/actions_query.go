@@ -107,6 +107,14 @@ func parseSelectColumns(actionPayload *ActionRequest) ([]query.QueryColumn, erro
 		return cols, nil
 	}
 	fields := rootField.SelectionSet.Selections
+	// In the { rows { ... } } shape the columns are the rows' fields; anything
+	// beside rows (has_more, execution_time) is the response's own, never a column.
+	for _, field := range fields {
+		if f, ok := field.(*ast.Field); ok && f.Name.Value == "rows" && f.SelectionSet != nil {
+			fields = []ast.Selection{f}
+			break
+		}
+	}
 
 	for _, field := range fields {
 		if f, ok := field.(*ast.Field); ok {
