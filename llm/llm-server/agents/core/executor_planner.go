@@ -5537,7 +5537,9 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 	// Single-shot internal classifiers (e.g. webhook_subject_name_extractor) run
 	// on a throwaway conversation and produce a bare label, not an investigation
 	// worth remembering — skip the memory_extractor / session-memory LLM calls.
-	if status == AgentExecutionStatusSuccess && len(response) > 0 && agent.GetName() != llmruntime.ToolLlm && !isSingleShotClassifier(agent) {
+	// Memory reads the turn the user sees, not each sub-agent's brief.
+	topLevel := request.ParentAgentId == "" || request.ParentAgentId == request.AgentId
+	if topLevel && status == AgentExecutionStatusSuccess && len(response) > 0 && agent.GetName() != llmruntime.ToolLlm && !isSingleShotClassifier(agent) {
 		bgCtx := security.NewRequestContext(
 			context.Background(),
 			ctx.GetSecurityContext(),
@@ -5560,11 +5562,8 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 		// any turn that built a notebook was a real multi-step task, so it still
 		// extracts even if the keyword classifier reads the query as retrieval.
 		//
-		// Classify on the top-level user intent (OriginalQuery), not the delegated
-		// sub-query: this block also runs for sub-agents, whose request.Query is a
-		// mechanical brief ("list pods") that would misclassify an investigation as
-		// trivial and drop its memory. OriginalQuery holds the user's verbatim
-		// question and falls back to Query for top-level turns (executor.go sets it).
+		// Classify on the user's question (OriginalQuery): on a resumed follow-up,
+		// Query is only the reply. It falls back to Query when unset.
 		queryForClassification := request.OriginalQuery
 		if queryForClassification == "" {
 			queryForClassification = request.Query
@@ -5600,17 +5599,15 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 			ctx.GetLogger().Error("agentexecutor: failed to submit session-extractor task", "error", serr)
 		}
 
-		// The saver reads the turn the user sees, not each sub-agent's.
-		if request.ParentAgentId == "" || request.ParentAgentId == request.AgentId {
-			invocations, wroteMemory := toolInvocations, memoryWriteSucceeded(toolInvocations)
-			if serr := conversationAsyncTaskWorkerPool.Submit(submissionCtx, func() {
-				SaveMemoriesFn(bgCtx, request, response, invocations, wroteMemory)
-			}); serr != nil {
-				ctx.GetLogger().Error("agentexecutor: failed to submit memory saver task", "error", serr)
-			}
+		invocations, wroteMemory := toolInvocations, memoryWriteSucceeded(toolInvocations)
+		if serr := conversationAsyncTaskWorkerPool.Submit(submissionCtx, func() {
+			SaveMemoriesFn(bgCtx, request, response, invocations, wroteMemory)
+		}); serr != nil {
+			ctx.GetLogger().Error("agentexecutor: failed to submit memory saver task", "error", serr)
 		}
 	} else {
 		ctx.GetLogger().Info("agentexecutor: skipping memory extraction - conditions not met",
+			"top_level", topLevel,
 			"status", status,
 			"is_success", status == AgentExecutionStatusSuccess,
 			"response_len", len(response))

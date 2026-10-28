@@ -47,8 +47,8 @@ var (
 	// tenant. OSS default: always false.
 	IsMemoryV2ActiveFn = func(tenantID string) bool { return false }
 
-	// SaverKeepsMemoriesFn reports whether the memory saver keeps this
-	// conversation's memories, so the extractor has nothing to do. OSS
+	// SaverKeepsMemoriesFn reports whether the memory saver is this tenant's
+	// memory writer, so the extractor has nothing to do for any source. OSS
 	// default: always false.
 	SaverKeepsMemoriesFn = func(tenantID string, request NBAgentRequest) bool { return false }
 
@@ -355,7 +355,7 @@ type MemoryExtractionStats struct {
 func memoryWriteSucceeded(invocations []ToolInvocation) bool {
 	for _, inv := range invocations {
 		if !inv.Failed && inv.Call.FunctionCall != nil && inv.Call.FunctionCall.Name == "memory_write" &&
-			!strings.HasPrefix(inv.Response.Content, toolcore.MemoryWriteNotSaved) {
+			toolcore.MemoryWriteSaved(inv.Response.Content) {
 			return true
 		}
 	}
@@ -376,7 +376,7 @@ func extractLongTermMemory(ctx *security.RequestContext, agent NBAgent, request 
 	// legacy llm_conversation_memory table and its RAG index are not written.
 	tenantID := ctx.GetSecurityContext().GetTenantId()
 	if SaverKeepsMemoriesFn(tenantID, request) {
-		ctx.GetLogger().Info("agentexecutor: skipping long-term memory extraction, the saver keeps this conversation's memories")
+		ctx.GetLogger().Info("agentexecutor: skipping long-term memory extraction, the saver keeps this tenant's memories")
 		return stats
 	}
 	memoryModuleActive := IsMemoryV2ActiveFn(tenantID)

@@ -1,5 +1,7 @@
 package core
 
+import "strings"
+
 // MemoryWriteShapes is the one description of what memory_write saves and
 // which type each shape takes. The planner nudge (agents) and the tool's own
 // description (ee/memory) both embed it, so the trigger the planner reads and
@@ -20,5 +22,17 @@ const MemoryWriteShapes = "Save in one of these five shapes:\n" +
 	"- type=decision — a choice this user made, with the reason they gave: a runbook or tool picked, a recommendation accepted or turned down. `choice` is the choice as one full sentence, `reason` is their why. No reason given, nothing to save. A choice the team made as a rule ('we decided', 'our rule') is a fact.\n"
 
 // MemoryWriteNotSaved starts the memory_write reply that returns related
-// memories instead of saving, so callers can tell nothing was saved.
+// memories instead of saving.
 const MemoryWriteNotSaved = "Not saved yet."
+
+// The memory_write replies that mean a memory was saved. Every other reply,
+// a refusal included, saved nothing.
+const (
+	MemoryWriteRemembered = "Remembered:"
+	MemoryWriteUpdated    = "Updated:"
+)
+
+// MemoryWriteSaved reports whether a memory_write reply says it saved.
+func MemoryWriteSaved(reply string) bool {
+	return strings.HasPrefix(reply, MemoryWriteRemembered) || strings.HasPrefix(reply, MemoryWriteUpdated)
+}

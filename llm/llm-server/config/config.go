@@ -1186,6 +1186,10 @@ type appConfig struct {
 	// and team knowledge, which the extractor then leaves to it.
 	// See llm/llm-server/ee/memory/docs/memory-tools-plan.md.
 	MemoryToolsEnabled bool `mapstructure:"llm_memory_tools_enabled"`
+	// MemorySaverSources is a comma-separated list of conversation sources the
+	// saver runs for. A run with no person in it (an alert, an automation)
+	// saves only team knowledge Nubi found.
+	MemorySaverSources string `mapstructure:"llm_memory_saver_sources"`
 	// MemoryPrestepEnabled makes the chat path inject memory only when a small
 	// pre-step model says the question needs it (style and session notes stay
 	// always-on). Off: every consented layer is injected on every turn, as
@@ -1799,6 +1803,7 @@ func init() {
 	viper.SetDefault("llm_memory_rerank_threshold", 0.6)
 	viper.SetDefault("llm_memory_inject_enabled", false)
 	viper.SetDefault("llm_memory_tools_enabled", false)
+	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli,Investigation,InstantNotification")
 	viper.SetDefault("llm_memory_prestep_enabled", false)
 	viper.SetDefault("llm_server_notebook_v2_enabled", false)
 	viper.SetDefault("llm_memory_prestep_timeout_seconds", 5)
