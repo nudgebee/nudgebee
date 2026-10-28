@@ -15,6 +15,12 @@ jest.mock('file-saver', () => ({
   saveAs: (...args) => mockSaveAs(...args),
 }));
 
+const mockPrintPostmortem = jest.fn();
+jest.mock('@components/k8s/investigate/cards/postmortemPdf', () => ({
+  ...jest.requireActual('@components/k8s/investigate/cards/postmortemPdf'),
+  printPostmortem: (...args) => mockPrintPostmortem(...args),
+}));
+
 jest.mock('@shared/viewers/MarkDowns', () => ({
   __esModule: true,
   default: ({ data }) => <pre data-testid='markdown-data'>{data}</pre>,
@@ -79,7 +85,7 @@ describe('RCA version selection', () => {
     apiKubernetes.generateRCA.mockClear();
     const regenerate = jest.fn();
     render(<RCAReport data={data} onRegenerate={regenerate} eventId='event' />);
-    fireEvent.click(screen.getByLabelText('Postmortem version'));
+    fireEvent.click(screen.getByRole('button', { name: /^Version/ }));
     fireEvent.click(screen.getByText(formatClockCompact(earlier)));
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('old report');
     expect(screen.queryByTestId('rca-regenerate-btn')).not.toBeInTheDocument();
@@ -103,15 +109,34 @@ describe('RCA version selection', () => {
     expect(apiKubernetes.generateRCA).not.toHaveBeenCalled();
     expect(regenerate).not.toHaveBeenCalled();
   });
+  it('saves the selected report as a PDF, named after its date', () => {
+    render(<RCAReport data={data} eventId='event' />);
+    fireEvent.click(screen.getByRole('button', { name: /^Version/ }));
+    fireEvent.click(screen.getByText(formatClockCompact(earlier)));
+    mockPrintPostmortem.mockClear();
+    fireEvent.click(screen.getByTestId('rca-pdf-btn'));
+    expect(mockPrintPostmortem).toHaveBeenCalledWith('old report', `postmortem-${dayjs(earlier).format('YYYY-MM-DD')}`);
+  });
   it.each([undefined, [], [data.rca_versions[0]]])('keeps the version control visible when history is unavailable (%j)', (rca_versions) => {
     render(<RCAReport data={{ ...data, rca_versions }} />);
-    expect(screen.getByLabelText('Postmortem version')).toBeDisabled();
-    expect(screen.getByText('History unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Version/ })).toBeDisabled();
+    expect(screen.queryByText('History unavailable')).not.toBeInTheDocument();
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('new report');
+  });
+  it.each([
+    ['account', 'Account format'],
+    ['rule', 'Rule format'],
+  ])('names a %s format, which explains a different layout', (format_source, text) => {
+    render(<RCAReport data={{ ...data, format_source }} />);
+    expect(screen.getByText(new RegExp(text))).toBeInTheDocument();
+  });
+  it('says nothing about the default format', () => {
+    render(<RCAReport data={{ ...data, format_source: 'default' }} />);
+    expect(screen.queryByText(/format/)).not.toBeInTheDocument();
   });
   it('allows selecting a single historical version when the latest report is separate', () => {
     render(<RCAReport data={{ ...data, rca_versions: [data.rca_versions[1]] }} />);
-    fireEvent.click(screen.getByLabelText('Postmortem version'));
+    fireEvent.click(screen.getByRole('button', { name: /^Version/ }));
     fireEvent.click(screen.getByText(formatClockCompact(earlier)));
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('old report');
   });

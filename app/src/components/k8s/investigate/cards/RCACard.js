@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Select } from '@ui/Select';
+import FilterDropdown from '@ui/FilterDropdown';
 import { Box, Typography, CircularProgress } from '@mui/material';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
@@ -8,10 +8,10 @@ import apiKubernetes from '@api1/kubernetes';
 import RCAIcon from '@assets/investigation/rca-icon.svg';
 import { ds } from '@utils/colors';
 import { Button } from '@ui/Button';
-import { Chip } from '@ui/Chip';
 import { toast as snackbar } from '@ui/Toast';
 import { formatClockCompact } from '@shared/format/Datetime';
 import DownloadButton from '@shared/buttons/DownloadButton';
+import { postmortemFileName, printPostmortem } from './postmortemPdf';
 
 dayjs.extend(relativeTime);
 
@@ -275,21 +275,27 @@ const RCAReportToolbar = ({ report, formatSource, generatedAt, onRegenerate, eve
     fileType: 'text/markdown',
   });
 
+  const handlePdf = () => printPostmortem(report, postmortemFileName(report, generatedAt));
+
   return (
     <Box sx={{ display: 'flex', flex: '1 1 auto', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-3)', minWidth: 0 }}>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-2)' }}>
-        {formatSource ? (
-          <Chip size='sm' tone='neutral'>
-            {FORMAT_SOURCE_LABELS[formatSource] || formatSource}
-          </Chip>
-        ) : null}
         <Timestamp label='Generated' value={generatedAt} />
+        {/* Only a format other than the default explains anything: why this report is laid out differently. */}
+        {formatSource && formatSource !== 'default' ? (
+          <Typography component='span' sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
+            · {FORMAT_SOURCE_LABELS[formatSource] || formatSource}
+          </Typography>
+        ) : null}
       </Box>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-2)', ml: 'auto' }}>
         <Button tone='secondary' size='xs' onClick={handleCopy} data-testid='rca-copy-btn'>
           Copy
         </Button>
         <DownloadButton id='rca-download-btn' size='xs' onClick={handleDownload} />
+        <Button tone='secondary' size='xs' onClick={handlePdf} data-testid='rca-pdf-btn'>
+          Save as PDF
+        </Button>
         {onRegenerate && (
           <Button tone='secondary' size='xs' onClick={() => onRegenerate()} data-testid='rca-regenerate-btn'>
             Regenerate
@@ -342,45 +348,22 @@ export const RCAReport = ({ data = {}, onRegenerate, eventId }) => {
     <Box sx={{ width: '100%', minWidth: 0 }}>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-4)', mb: 'var(--ds-space-4)' }}>
         {(report?.trim() || versions.length > 0) && (
-          <Box
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 'var(--ds-space-2)',
-              flexWrap: 'wrap',
-              flex: '0 1 auto',
-              minWidth: 0,
-              maxWidth: '100%',
-            }}
-          >
-            <Typography
-              component='label'
-              htmlFor='rca-version-select'
-              sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600], whiteSpace: 'nowrap' }}
-            >
-              Postmortem version
-            </Typography>
-            <Box sx={{ width: '14rem', minWidth: 0 }}>
-              <Select
-                id='rca-version-select'
-                size='sm'
-                value={historical ? selectedId : 'live'}
-                onChange={setSelectedId}
-                clearable={false}
-                disabled={historicalVersions.length === 0}
-                options={[
-                  { value: 'live', label: 'Latest report' },
-                  ...historicalVersions.map((version) => ({
-                    value: version.id,
-                    label: formatClockCompact(version.generated_at) || 'Previous report · Date unavailable',
-                  })),
-                ]}
-              />
-            </Box>
-            {historicalVersions.length === 0 && (
-              <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>History unavailable</Typography>
-            )}
-          </Box>
+          <FilterDropdown
+            id='rca-version-select'
+            label='Version'
+            size='sm'
+            clearable={false}
+            disabled={historicalVersions.length === 0}
+            value={historical ? selectedId : 'live'}
+            options={[
+              { value: 'live', label: 'Latest report' },
+              ...historicalVersions.map((version) => ({
+                value: version.id,
+                label: formatClockCompact(version.generated_at) || 'Previous report · Date unavailable',
+              })),
+            ]}
+            onSelect={(event) => setSelectedId(event?.target?.value || 'live')}
+          />
         )}
         {report?.trim() && (
           <RCAReportToolbar
