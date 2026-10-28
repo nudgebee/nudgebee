@@ -29,4 +29,12 @@ describe('RCA format templates', () => {
       expect(template.body).toMatch(/\[[A-Za-z]/);
     }
   });
+
+  // A postmortem is shared outside the team, so headings stay plain.
+  it('uses no emoji or horizontal-rule dividers', () => {
+    for (const template of NAMED_RCA_FORMAT_TEMPLATES) {
+      expect(template.body).not.toMatch(/\p{Extended_Pictographic}/u);
+      expect(template.body).not.toMatch(/^---$/m);
+    }
+  });
 });

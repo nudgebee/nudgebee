@@ -4,7 +4,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -488,4 +491,149 @@ func postmortemWithinBudget(sections []string) string {
 
 func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
+}
+
+// stepCitation is a citation of an investigation step as the investigation writes it: [<tool> - E3](#task-<id>).
+var stepCitation = regexp.MustCompile(`\[([^\[\]]*)\]\(#task-([A-Za-z0-9_-]+)\)`)
+
+// evidenceKey splits a citation's label into what ran and the E<n> the investigation numbers its evidence by.
+var evidenceKey = regexp.MustCompile(`^(.*?)\s*-\s*(E\d+)$`)
+
+// citedStep is an investigation step the report cites: the key it is cited by, what ran, and the link that opens it.
+type citedStep struct {
+	Key, Name, URL string
+}
+
+// incidentPageUrl links to an event's page in its account, or "" when the app's address is not an absolute one.
+// The account rides in the link: without it the page re-routes to add it and drops the #task- anchor.
+func incidentPageUrl(eventId, accountId string) string {
+	page := eventPageUrl(eventId)
+	if page == "" || accountId == "" {
+		return page
+	}
+	return page + "&accountId=" + url.QueryEscape(accountId)
+}
+
+// referenceStepCitations turns the report's step citations into reference links, [E3], each pointing at the
+// incident's page, which opens the cited step. A postmortem is copied and downloaded: a bare #task- anchor leads
+// nowhere off the page, and the same long link repeated inline buried the text of the .md file. Unchanged, with no
+// steps, when the app's address is not an absolute one.
+func referenceStepCitations(report, eventId, accountId string) (string, []citedStep) {
+	page := incidentPageUrl(eventId, accountId)
+	if page == "" {
+		return report, nil
+	}
+	var steps []citedStep
+	byTask := map[string]int{}
+	used := map[string]bool{}
+	out := stepCitation.ReplaceAllStringFunc(report, func(m string) string {
+		sub := stepCitation.FindStringSubmatch(m)
+		task := sub[2]
+		i, ok := byTask[task]
+		if !ok {
+			name, key := strings.TrimSpace(sub[1]), ""
+			if parts := evidenceKey.FindStringSubmatch(name); parts != nil {
+				name, key = parts[1], parts[2]
+			}
+			for n := len(steps) + 1; key == "" || used[key]; n++ {
+				key = fmt.Sprintf("S%d", n)
+			}
+			used[key] = true
+			i = len(steps)
+			byTask[task] = i
+			steps = append(steps, citedStep{Key: key, Name: name, URL: page + "#task-" + task})
+		}
+		return "[" + steps[i].Key + "]"
+	})
+	// Listed in evidence order, E2 before E10, as the investigation numbers them; keys it did not number come last.
+	sort.SliceStable(steps, func(i, j int) bool {
+		ei, ni := citedStepOrder(steps[i].Key)
+		ej, nj := citedStepOrder(steps[j].Key)
+		if ei != ej {
+			return ei
+		}
+		return ni < nj
+	})
+	return out, steps
+}
+
+// citedStepOrder says whether a key is the investigation's own E<n>, and its number.
+func citedStepOrder(key string) (numbered bool, n int) {
+	numbered = strings.HasPrefix(key, "E")
+	n, _ = strconv.Atoi(key[1:])
+	return numbered, n
+}
+
+// withLinkDefinitions ends the report with the links its reference citations point at.
+func withLinkDefinitions(report string, steps []citedStep) string {
+	if len(steps) == 0 {
+		return report
+	}
+	defs := make([]string, 0, len(steps))
+	for _, s := range steps {
+		defs = append(defs, "["+s.Key+"]: "+s.URL)
+	}
+	return strings.TrimRight(report, "\n") + "\n\n" + strings.Join(defs, "\n") + "\n"
+}
+
+// postmortemSupportingInfo lists the report's supporting links, written in code so that they are real. "" when
+// there is nothing to link.
+func postmortemSupportingInfo(ctx *security.RequestContext, accountId, eventId string, steps []citedStep) string {
+	dbms, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return ""
+	}
+	now := time.Now().UTC()
+	return renderSupportingInfo(eventId, accountId, steps, loadAttempts(ctx, dbms, accountId, eventId, now, maxPostmortemTries), loadAlertRuns(ctx, dbms, accountId, eventId, now))
+}
+
+// renderSupportingInfo links the incident's page (its investigation and evidence), the investigation steps the
+// report cites, the fix pull requests made for this alert, and the alert's other runs.
+func renderSupportingInfo(eventId, accountId string, steps []citedStep, attempts []attempt, runs []alertRun) string {
+	var lines []string
+	if page := incidentPageUrl(eventId, accountId); page != "" {
+		lines = append(lines, "- [Incident page]("+page+"): the investigation and its evidence")
+	}
+	if len(steps) > 0 {
+		cited := make([]string, 0, len(steps))
+		for _, s := range steps {
+			cited = append(cited, strings.TrimSpace("["+s.Key+"] "+s.Name))
+		}
+		lines = append(lines, "- Investigation steps cited above: "+strings.Join(cited, " · "))
+	}
+	seen := map[string]bool{}
+	for _, a := range attempts {
+		if a.Kind != "PullRequest" || seen[a.Ref] || !strings.HasPrefix(a.Ref, "https://") && !strings.HasPrefix(a.Ref, "http://") {
+			continue
+		}
+		seen[a.Ref] = true
+		scope := "an earlier firing of this alert"
+		if a.SameEvent {
+			scope = "this incident"
+		}
+		lines = append(lines, fmt.Sprintf("- [Fix pull request](%s): %s, made for %s", a.Ref, firstNonEmpty(a.Lifecycle, "state not recorded"), scope))
+	}
+	for _, r := range runs {
+		page := incidentPageUrl(r.Chain, accountId)
+		if r.Current || page == "" {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- [Other run of this alert](%s): %s to %s UTC, %d firing(s)", page, r.FirstAt.UTC().Format("2006-01-02 15:04"), r.LastAt.UTC().Format("2006-01-02 15:04"), r.Firings))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// supportingInfoHeading is an account format's own Supporting Information heading.
+var supportingInfoHeading = regexp.MustCompile(`(?im)^#{1,6}[ \t]*supporting information[ \t]*$`)
+
+// withSupportingInfo puts the links under the report's Supporting Information heading, or adds that section at the
+// end when the format has none.
+func withSupportingInfo(report, links string) string {
+	if links == "" {
+		return report
+	}
+	if loc := supportingInfoHeading.FindStringIndex(report); loc != nil {
+		return report[:loc[1]] + "\n" + links + "\n" + report[loc[1]:]
+	}
+	return strings.TrimRight(report, "\n") + "\n\n## Supporting Information\n" + links + "\n"
 }

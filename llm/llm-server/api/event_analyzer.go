@@ -1762,7 +1762,9 @@ func analyzeEventRCAUsingAgentsAndUpdateDb(ctx *security.RequestContext, request
 
 		rcaPrompt := "Write the incident report based on the provided event summary, investigation findings, log analysis and incident facts. " +
 			"Take the timeline, the fix, who acted and the alert's other runs only from the incident facts, and write \"not recorded\" where they are silent. " +
-			"State the root cause as the investigation findings give it; do not re-derive it."
+			"State the root cause as the investigation findings give it; do not re-derive it. " +
+			"Keep the findings' citations, links of the form [label](#task-<id>), unchanged next to each statement you take from them. " +
+			"Do not write a Supporting Information section; it is added after the report."
 		reportFormat := customRCAFormat
 		if reportFormat == "" {
 			reportFormat = agents.DefaultPostmortemFormat
@@ -1802,6 +1804,8 @@ func analyzeEventRCAUsingAgentsAndUpdateDb(ctx *security.RequestContext, request
 
 	if hasResponse {
 		rcaResponse = stripRCAFormatScaffolding(rcaResponse)
+		report, steps := referenceStepCitations(rcaResponse, request.EventId, request.AccountId)
+		rcaResponse = withLinkDefinitions(withSupportingInfo(report, postmortemSupportingInfo(ctx, request.AccountId, request.EventId, steps)), steps)
 		ctx.GetLogger().Debug("analyzer: saving RCA report to database")
 		// Save the response to the database
 		if request.AttemptID != "" {

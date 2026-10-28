@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 )
 
 // The label as a person's resolve writes it: a JSON string inside the labels object.
@@ -202,4 +203,92 @@ func TestAttemptsSectionListsAutomationRunsAndCardChangesWithCommands(t *testing
 
 func TestAttemptsSectionSaysNoneWhenNothingWasTried(t *testing.T) {
 	require.Contains(t, postmortemAttemptsSection(nil, nil), "None.")
+}
+
+// A postmortem is copied and downloaded, so a step citation has to work off the page, and its .md stays readable:
+// each step is linked once, by reference, however often it is cited.
+func TestReferenceStepCitationsLinkEachStepOnceByItsEvidenceKey(t *testing.T) {
+	swap(t, &config.Config.BaseUrl, "https://app.example.com/")
+	report := "Redis refused connections [Logs - E1](#task-aa), [Shell Execute - E3](#task-bb) and [runbook](https://example.com/rb). " +
+		"The lock timed out [Logs - E1](#task-aa)."
+
+	out, steps := referenceStepCitations(report, "e1", "a1")
+
+	require.Equal(t, "Redis refused connections [E1], [E3] and [runbook](https://example.com/rb). The lock timed out [E1].", out)
+	page := "https://app.example.com/investigate?id=e1&accountId=a1"
+	require.Equal(t, []citedStep{{Key: "E1", Name: "Logs", URL: page + "#task-aa"}, {Key: "E3", Name: "Shell Execute", URL: page + "#task-bb"}}, steps)
+	require.Equal(t, out+"\n\n[E1]: "+page+"#task-aa\n[E3]: "+page+"#task-bb\n", withLinkDefinitions(out, steps))
+}
+
+// A label without an E<n>, or one two steps share, still gets its own key; the list follows the evidence order.
+func TestReferenceStepCitationsKeyStepsTheLabelDoesNotNumber(t *testing.T) {
+	swap(t, &config.Config.BaseUrl, "https://app.example.com")
+
+	out, steps := referenceStepCitations("[Logs](#task-aa) [Logs - E10](#task-bb) [Metrics - E10](#task-cc) [Logs - E2](#task-dd)", "e1", "a1")
+
+	require.Equal(t, "[S1] [E10] [S3] [E2]", out)
+	keys := []string{}
+	for _, s := range steps {
+		keys = append(keys, s.Key)
+	}
+	require.Equal(t, []string{"E2", "E10", "S1", "S3"}, keys, "listed in evidence order")
+}
+
+func TestReferenceStepCitationsLeaveTheReportAloneWithoutTheAppAddress(t *testing.T) {
+	swap(t, &config.Config.BaseUrl, "")
+	report := "[Logs - E1](#task-0df92736)"
+
+	out, steps := referenceStepCitations(report, "e1", "a1")
+
+	require.Equal(t, report, out)
+	require.Empty(t, steps)
+	require.Equal(t, report, withLinkDefinitions(report, steps))
+}
+
+func TestSupportingInfoLinksTheIncidentItsFixPullRequestsAndOtherRuns(t *testing.T) {
+	swap(t, &config.Config.BaseUrl, "https://app.example.com")
+	t0 := time.Date(2026, 10, 26, 19, 14, 0, 0, time.UTC)
+	pr := "https://github.com/acme/infra/pull/7"
+	attempts := []attempt{
+		{Kind: "PullRequest", Ref: pr, Lifecycle: "merged", SameEvent: true},
+		{Kind: "PullRequest", Ref: pr, Lifecycle: "merged"},
+		{Kind: "CommandExecution", Ref: "kubectl rollout restart deploy/api"},
+	}
+	runs := []alertRun{
+		{Chain: "e1", Current: true, FirstAt: t0, LastAt: t0, Firings: 2},
+		{Chain: "e0", FirstAt: t0.Add(-48 * time.Hour), LastAt: t0.Add(-47 * time.Hour), Firings: 3},
+	}
+
+	steps := []citedStep{{Key: "E1", Name: "Logs"}, {Key: "S2"}}
+
+	out := renderSupportingInfo("e1", "a1", steps, attempts, runs)
+
+	require.Equal(t, strings.Join([]string{
+		"- [Incident page](https://app.example.com/investigate?id=e1&accountId=a1): the investigation and its evidence",
+		"- Investigation steps cited above: [E1] Logs · [S2]",
+		"- [Fix pull request](" + pr + "): merged, made for this incident",
+		"- [Other run of this alert](https://app.example.com/investigate?id=e0&accountId=a1): 2026-10-24 19:14 to 2026-10-24 20:14 UTC, 3 firing(s)",
+	}, "\n"), out)
+}
+
+func TestSupportingInfoKeepsPullRequestsWithoutTheAppAddress(t *testing.T) {
+	swap(t, &config.Config.BaseUrl, "")
+
+	out := renderSupportingInfo("e1", "a1", nil, []attempt{{Kind: "PullRequest", Ref: "https://github.com/acme/infra/pull/7"}}, []alertRun{{Chain: "e0", Firings: 1}})
+
+	require.Equal(t, "- [Fix pull request](https://github.com/acme/infra/pull/7): state not recorded, made for an earlier firing of this alert", out)
+}
+
+func TestWithSupportingInfoAppendsTheSection(t *testing.T) {
+	out := withSupportingInfo("# Postmortem\n\n## Timeline\n- 09:21 fired\n", "- [Incident page](https://x.example.com)")
+
+	require.Equal(t, "# Postmortem\n\n## Timeline\n- 09:21 fired\n\n## Supporting Information\n- [Incident page](https://x.example.com)\n", out)
+	require.Equal(t, "# Postmortem", withSupportingInfo("# Postmortem", ""))
+}
+
+// An account's own format may carry the section; the links go under its heading instead of a second one.
+func TestWithSupportingInfoFillsTheFormatsOwnSection(t *testing.T) {
+	out := withSupportingInfo("# Postmortem\n\n### Supporting information\n- Dashboard: not recorded\n", "- [Incident page](https://x.example.com)")
+
+	require.Equal(t, "# Postmortem\n\n### Supporting information\n- [Incident page](https://x.example.com)\n\n- Dashboard: not recorded\n", out)
 }
