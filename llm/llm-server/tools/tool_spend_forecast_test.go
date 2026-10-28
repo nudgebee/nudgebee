@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -95,7 +96,9 @@ func TestSpendForecast(t *testing.T) {
 		assert.Equal(t, "USD", usd.CurrencyType)
 		assert.Equal(t, 3, usd.Accounts)
 		assert.Equal(t, 5247.86, usd.MtdSpend)
-		assert.Equal(t, 6745.58, usd.ProjectedMonthEnd)
+		require.NotNil(t, usd.ProjectedMonthEnd)
+		assert.Equal(t, 6745.58, *usd.ProjectedMonthEnd)
+		assert.Equal(t, 3, usd.AccountsProjected)
 		require.NotNil(t, usd.ChangeVsSamePeriodPct)
 		assert.Equal(t, -2.35, *usd.ChangeVsSamePeriodPct, "taken from the sums, not averaged across rows")
 		require.NotNil(t, usd.ProjectedVsLastMonthPct)
@@ -103,7 +106,8 @@ func TestSpendForecast(t *testing.T) {
 		assert.Equal(t, "2026-10-13", usd.DataThroughEarliest)
 		assert.Equal(t, "2026-10-26", usd.DataThroughLatest)
 		assert.Equal(t, "INR", inr.CurrencyType)
-		assert.Equal(t, 208787.12, inr.ProjectedMonthEnd)
+		require.NotNil(t, inr.ProjectedMonthEnd)
+		assert.Equal(t, 208787.12, *inr.ProjectedMonthEnd)
 
 		assert.Empty(t, out.DataThrough, "no single date when accounts differ")
 		assert.Contains(t, out.Note, "data_through differs by account (2026-10-13 to 2026-10-26)")
@@ -134,7 +138,9 @@ func TestSpendForecast(t *testing.T) {
 		})
 		require.Len(t, totals, 1)
 		assert.Equal(t, 1500.0, totals[0].LmFullSpend, "last month still counts every account")
-		assert.Equal(t, 1100.0, totals[0].ProjectedMonthEnd)
+		require.NotNil(t, totals[0].ProjectedMonthEnd)
+		assert.Equal(t, 1100.0, *totals[0].ProjectedMonthEnd)
+		assert.Equal(t, 1, totals[0].AccountsProjected)
 		require.NotNil(t, totals[0].ProjectedVsLastMonthPct)
 		assert.Equal(t, 10.0, *totals[0].ProjectedVsLastMonthPct, "1,100 against the same account's 1,000, not against 1,500")
 	})
@@ -154,13 +160,19 @@ func TestSpendForecast(t *testing.T) {
 		assert.Len(t, out.AccountsRead, 2)
 	})
 
-	t.Run("by_service asks for the top five services of each account", func(t *testing.T) {
+	t.Run("by_service asks for each account's top five services by spend and by change", func(t *testing.T) {
 		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"by_service": true},
 			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"share_of_account_pct":38.2}]`)
 		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
 		where := input["where"].(map[string]any)
-		assert.Equal(t, map[string]any{"_lte": float64(5)}, where["service_rank"])
+		assert.Equal(t, []any{
+			map[string]any{"mover_rank": map[string]any{"_lte": float64(5)}},
+			map[string]any{"service_rank": map[string]any{"_lte": float64(5)}},
+		}, where["_or"], "the same rows the Spend tab reads")
+		assert.Equal(t, map[string]any{"_eq": "acc-1"}, where["account_id"])
 		assert.Contains(t, input["columns"], "resource_service_name")
+		assert.Contains(t, input["columns"], "mtd_change")
+		assert.Contains(t, input["columns"], "mover_rank")
 
 		var out spendForecastResult
 		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
@@ -171,6 +183,94 @@ func TestSpendForecast(t *testing.T) {
 			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mtd_spend":10}]`)
 		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
 		assert.Empty(t, out.Totals, "top services are not summed")
+	})
+
+	t.Run("movers name a service that grew most even when it is not among the top spenders", func(t *testing.T) {
+		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"by_service": true, "scope": "all_accounts"}, `[
+			{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mover_rank":2,"mtd_spend":3000,"mtd_change":-120.5},
+			{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonRDS","service_rank":2,"mover_rank":null,"mtd_spend":900,"mtd_change":0},
+			{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AWSLambda","service_rank":9,"mover_rank":1,"mtd_spend":410,"mtd_change":395.25},
+			{"account_id":"acc-2","currency_type":"USD","resource_service_name":"AmazonS3","service_rank":1,"mover_rank":1,"mtd_spend":200,"mtd_change":120.5},
+			{"account_id":"acc-2","currency_type":"INR","resource_service_name":"Gemini API","service_rank":1,"mover_rank":1,"mtd_spend":310700,"mtd_change":310700}
+		]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		require.Len(t, out.Movers, 2, "one list per billing currency")
+		usd := out.Movers[0]
+		assert.Equal(t, "USD", usd.CurrencyType)
+		services := []string{}
+		for _, row := range usd.Services {
+			services = append(services, row["resource_service_name"].(string)+"@"+row["account_id"].(string))
+		}
+		assert.Equal(t, []string{"AWSLambda@acc-1", "AmazonEC2@acc-1", "AmazonS3@acc-2"}, services,
+			"by the size of the change across accounts, ties by service; an unchanged service is not a mover")
+		assert.Equal(t, "aws-prod", usd.Services[0]["account_name"])
+		assert.Equal(t, "INR", out.Movers[1].CurrencyType)
+		assert.Len(t, out.Rows, 5, "rows still carry every service read")
+		assert.Contains(t, out.Note, "quote movers as given")
+	})
+
+	t.Run("a tie on the change is ordered by service name ignoring case, as the Spend tab orders it", func(t *testing.T) {
+		rows := []map[string]any{
+			{"account_id": "acc-1", "currency_type": "USD", "resource_service_name": "AWS Lambda", "mover_rank": 1.0, "mtd_change": 50.0},
+			{"account_id": "acc-1", "currency_type": "USD", "resource_service_name": "Amazon EC2", "mover_rank": 2.0, "mtd_change": -50.0},
+		}
+		movers := spendForecastRankMovers(rows, rows)
+		require.Len(t, movers, 1)
+		assert.Equal(t, "Amazon EC2", movers[0].Services[0]["resource_service_name"])
+	})
+
+	t.Run("says so when no service changed, rather than leaving movers to be guessed", func(t *testing.T) {
+		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"by_service": true},
+			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mover_rank":null,"mtd_change":0}]`)
+		assert.NotContains(t, resp.Data, `"movers"`)
+		assert.Contains(t, resp.Data, "there are no movers")
+	})
+
+	t.Run("movers stop at five per currency", func(t *testing.T) {
+		rows := []map[string]any{}
+		for i := 1; i <= 7; i++ {
+			rows = append(rows, map[string]any{"account_id": "acc-1", "currency_type": "USD", "resource_service_name": fmt.Sprintf("svc-%d", i),
+				"mover_rank": float64(i), "mtd_change": float64(100 - i)})
+		}
+		movers := spendForecastRankMovers(rows, rows)
+		require.Len(t, movers, 1)
+		require.Len(t, movers[0].Services, 5)
+		assert.Equal(t, "svc-1", movers[0].Services[0]["resource_service_name"])
+	})
+
+	t.Run("on the first of the month a total with no projected account is null, never 0", func(t *testing.T) {
+		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"}, `[
+			{"account_id":"acc-1","currency_type":"USD","data_through":null,"mtd_spend":0,"lm_full_spend":5395.61,"projected_month_end":null},
+			{"account_id":"acc-2","currency_type":"USD","data_through":null,"mtd_spend":0,"lm_full_spend":1185.77,"projected_month_end":null}
+		]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		assert.Contains(t, resp.Data, `"projected_month_end":null,"accounts_projected":0`)
+
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		require.Len(t, out.Totals, 1)
+		assert.Nil(t, out.Totals[0].ProjectedMonthEnd)
+		assert.Nil(t, out.Totals[0].ProjectedVsLastMonthPct)
+		assert.Contains(t, out.Note, "too early to project")
+		assert.Contains(t, out.Note, "covers only accounts_projected")
+	})
+
+	t.Run("one account with no final day yet is told apart from zero spend", func(t *testing.T) {
+		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{},
+			`[{"account_id":"acc-1","currency_type":"USD","data_through":null,"mtd_spend":0,"lm_full_spend":5395.61,"projected_month_end":null}]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		assert.Contains(t, resp.Data, "too early to project that account, never call it 0")
+		assert.NotContains(t, resp.Data, "covers only accounts_projected", "no totals for one account")
+	})
+
+	t.Run("a fully projected scope carries no projection caveat", func(t *testing.T) {
+		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"},
+			`[{"account_id":"acc-1","currency_type":"USD","data_through":"2026-10-25","mtd_spend":100,"projected_month_end":130}]`)
+		assert.NotContains(t, resp.Data, "too early to project")
+		assert.NotContains(t, resp.Data, "covers only accounts_projected")
 	})
 
 	t.Run("a run with no person behind it reads only its own account", func(t *testing.T) {
