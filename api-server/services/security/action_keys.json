@@ -142,6 +142,7 @@
   "anomaly_grouping_v2": "anomalies:Read",
   "anomaly_template_list": "anomalies:Read",
   "anomaly_type_v2": "anomalies:Read",
+  "anomaly_update_spend_status": "anomalies:Write",
   "applications_aggregate_group_mappings": "applications:Read",
   "applications_aggregate_groups": "applications:Read",
   "applications_convert_profile": "applications:Execute",

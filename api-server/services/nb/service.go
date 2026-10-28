@@ -483,16 +483,17 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 				// One row per anomaly detection; no table references anomaly, and readers
 				// (UI list, anomaly_execute tool) look back at most a month. Metric anomalies
 				// link to their event by fingerprint and have a NULL anomaly_status.
-				// Cloud-spend anomalies stay OPEN while the spend stays high and their event's
-				// finding_id is the row id, so an OPEN row is kept regardless of age: deleting
-				// it would leave its event FIRING forever and re-open a duplicate.
+				// Cloud-spend anomalies stay OPEN while the spend stays high, or STALE while
+				// their account sends no data, and their event's finding_id is the row id, so
+				// an OPEN or STALE row is kept regardless of age: deleting it would leave its
+				// event FIRING forever and re-open a duplicate.
 				Name:      "anomaly",
 				Metastore: database.Metastore,
 				Batched:   true,
 				Query: fmt.Sprintf(`WITH to_del AS (
 					SELECT id FROM anomaly
 					WHERE created_at < now() - interval '%d days'
-					  AND anomaly_status IS DISTINCT FROM 'OPEN'
+					  AND COALESCE(anomaly_status, '') NOT IN ('OPEN', 'STALE')
 					LIMIT %d
 				) DELETE FROM anomaly WHERE id IN (SELECT id FROM to_del)`,
 					config.Config.NBRetentionDaysAnomalies, cleanupBatchSize),

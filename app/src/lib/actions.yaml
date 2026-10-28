@@ -6285,6 +6285,18 @@ actions:
     permissions:
       - role: tenant_admin
       - role: account_admin
+  - name: anomaly_update_spend_status
+    comment: Mark an open spend anomaly expected, with a reason; it resolves and its baseline restarts
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/anomaly'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: account_admin
   - name: upgrade_execute_command
     comment: Execute a Kubernetes upgrade command
     definition:

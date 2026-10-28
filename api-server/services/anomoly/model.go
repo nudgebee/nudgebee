@@ -47,6 +47,19 @@ type SpendAnomalyStatus string
 const (
 	SpendAnomalyStatusOpen     SpendAnomalyStatus = "OPEN"
 	SpendAnomalyStatusResolved SpendAnomalyStatus = "RESOLVED"
+	// SpendAnomalyStatusStale is an anomaly whose account stopped sending spend.
+	// Missing data can be an outage, so it is not a recovery: no resolved event is
+	// sent, and the anomaly reopens if data returns.
+	SpendAnomalyStatusStale SpendAnomalyStatus = "STALE"
+)
+
+// Values of reference_value.resolution on a RESOLVED spend anomaly that did not
+// recover on its own.
+const (
+	spendResolutionAccepted       = "accepted"
+	spendResolutionNoData         = "no_data"
+	spendResolutionAccountDeleted = "account_deleted"
+	spendResolutionDetectionOff   = "detection_off"
 )
 
 // OpenSpendAnomaly represents an active spend anomaly being tracked.
@@ -67,6 +80,9 @@ type OpenSpendAnomaly struct {
 	MaxDailyImpact        float64
 	AnomalyDays           int
 	ConsecutiveNormalDays int
+	// EventSuppressed is an account anomaly whose jump its service anomalies
+	// explain: they raise the events, so it raises none.
+	EventSuppressed bool
 }
 
 // ParseReferenceValue extracts tracking fields from reference_value JSON.
@@ -96,6 +112,9 @@ func (o *OpenSpendAnomaly) ParseReferenceValue() {
 	if v, ok := ref["consecutive_normal_days"].(float64); ok {
 		o.ConsecutiveNormalDays = int(v)
 	}
+	if v, ok := ref["event_suppressed"].(bool); ok {
+		o.EventSuppressed = v
+	}
 }
 
 type SpendAnomalyResult struct {
@@ -122,4 +141,18 @@ type TriggerAnomalyExecuteRequest struct {
 type TriggerAnomalyExecuteResponse struct {
 	Status  string `json:"status"`
 	Message string `json:"message"`
+}
+
+// UpdateSpendAnomalyStatusRequest marks an open spend anomaly with a person's
+// decision. "accepted" (Expected) is the only status today.
+type UpdateSpendAnomalyStatusRequest struct {
+	AnomalyId string `json:"anomaly_id"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason"`
+}
+
+type UpdateSpendAnomalyStatusResponse struct {
+	AnomalyId  string   `json:"anomaly_id"`
+	Status     string   `json:"status"`
+	AlsoClosed []string `json:"also_closed"`
 }

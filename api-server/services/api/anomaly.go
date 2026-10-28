@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"nudgebee/services/anomoly"
@@ -37,6 +38,39 @@ func handleAnomaly(actionPayload *ActionRequest, c *gin.Context, tracer *trace.T
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})
+		return
+	}
+
+	if actionPayload.Action.Name == "anomaly_update_spend_status" {
+		var request anomoly.UpdateSpendAnomalyStatusRequest
+		if actionRequest["request"] != nil {
+			actionRequest = actionRequest["request"].(map[string]interface{})
+		}
+		if err := common.UnmarshalMapToStruct(actionRequest, &request); err != nil {
+			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			return
+		}
+		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
+		if err != nil {
+			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			return
+		}
+		resp, err := anomoly.UpdateSpendAnomalyStatus(ctx, request)
+		switch {
+		case errors.Is(err, anomoly.ErrInvalidSpendAnomalyRequest):
+			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		case errors.Is(err, anomoly.ErrSpendAnomalyForbidden):
+			c.JSON(403, common.ErrorActionForbidden(err.Error()))
+		case errors.Is(err, anomoly.ErrSpendAnomalyNotFound):
+			c.JSON(404, common.ErrorActionBadRequest(err.Error()))
+		case errors.Is(err, anomoly.ErrSpendAnomalyNotOpen):
+			c.JSON(409, common.ErrorActionBadRequest(err.Error()))
+		case err != nil:
+			ctx.GetLogger().Error("anomaly_update_spend_status failed", "error", err, "anomaly_id", request.AnomalyId)
+			c.JSON(500, common.ErrorActionInternal("failed to update the spend anomaly"))
+		default:
+			c.JSON(200, resp)
+		}
 		return
 	}
 
