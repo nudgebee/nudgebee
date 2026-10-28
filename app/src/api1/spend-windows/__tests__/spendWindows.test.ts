@@ -137,6 +137,25 @@ describe('listDailySpend', () => {
   });
 });
 
+describe('listSpendMovers', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("asks the server for each account's top 5 movers and keeps its change as given", async () => {
+    (queryGraphQL as jest.Mock).mockResolvedValue(
+      ok([{ account_id: 'a', currency_type: 'INR', resource_service_name: 'Vertex AI', mtd_change: -972702.5, data_through: '2026-10-26' }])
+    );
+    const rows = await apiSpendWindows.listSpendMovers({ accountIds: ['a', 'b'] });
+    const vars = (queryGraphQL as jest.Mock).mock.calls[0][2];
+    expect(vars.where).toEqual({ account_id: { _in: ['a', 'b'] }, mover_rank: { _lte: 5 } });
+    expect(rows).toEqual([{ accountId: 'a', currency: 'INR', service: 'Vertex AI', change: -972702.5, dataThrough: '2026-10-26' }]);
+  });
+
+  it('treats a full page as a failure rather than a short list', async () => {
+    (queryGraphQL as jest.Mock).mockResolvedValue(ok(new Array(10000).fill({})));
+    await expect(apiSpendWindows.listSpendMovers({ accountIds: ['a'] })).rejects.toThrow('Failed to load the biggest changes');
+  });
+});
+
 describe('summarizeSpendByCurrency', () => {
   const w = (overrides: Partial<SpendWindow>): SpendWindow => ({
     accountId: 'a',

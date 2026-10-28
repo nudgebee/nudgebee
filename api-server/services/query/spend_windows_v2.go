@@ -15,7 +15,7 @@ const spendWindowsServiceExpr = "COALESCE(s.tags -> 'nb_service_name' ->> 0, 'Un
 const spendWindowsUnitExpr = "COALESCE(s.unit, '')"
 
 var (
-	spendWindowsServiceCols = map[string]bool{"resource_service_name": true, "service_rank": true, "share_of_account_pct": true}
+	spendWindowsServiceCols = map[string]bool{"resource_service_name": true, "service_rank": true, "share_of_account_pct": true, "mtd_change": true, "mover_rank": true}
 	spendWindowsMoverCols   = map[string]bool{"top_mover_service": true, "top_mover_delta": true}
 	spendWindowsYTDCols     = map[string]bool{"ytd_spend": true}
 )
@@ -213,7 +213,9 @@ SELECT cast(w.tenant AS text) AS tenant_id, cast(w.cloud_account AS text) AS acc
 		w.ytd_spend::float AS ytd_spend,
 		` + moverCols + `,
 		NULL::int AS service_rank,
-		NULL::float AS share_of_account_pct
+		NULL::float AS share_of_account_pct,
+		NULL::float AS mtd_change,
+		NULL::int AS mover_rank
 	FROM sums w CROSS JOIN p
 	` + spendWindowsRunRate + moverJoin
 
@@ -221,8 +223,10 @@ SELECT cast(w.tenant AS text) AS tenant_id, cast(w.cloud_account AS text) AS acc
 }
 
 // spendWindowsServiceSQL is the service grain: the month windows per service,
-// each measured against its account's D, ranked by spend this month. It scans
-// two months only; year to date exists at the account grain.
+// each measured against its account's D, ranked by spend this month and by the
+// size of its change (mover_rank, in top_mover_*'s order; a service that did
+// not change is not ranked). It scans two months only; year to date exists at
+// the account grain.
 func spendWindowsServiceSQL(scope string) string {
 	sql := `WITH ` + spendWindowsParams + `,
 daily AS (
@@ -254,7 +258,12 @@ SELECT cast(w.tenant AS text) AS tenant_id, cast(w.cloud_account AS text) AS acc
 		row_number() OVER (PARTITION BY w.tenant, w.cloud_account, w.unit ORDER BY w.mtd_spend DESC, w.service) AS service_rank,
 		CASE WHEN sum(w.mtd_spend) OVER (PARTITION BY w.tenant, w.cloud_account, w.unit) <> 0
 			THEN (w.mtd_spend / sum(w.mtd_spend) OVER (PARTITION BY w.tenant, w.cloud_account, w.unit) * 100)::float
-		END AS share_of_account_pct
+		END AS share_of_account_pct,
+		(w.mtd_spend - w.lm_same_period_spend)::float AS mtd_change,
+		CASE WHEN w.mtd_spend - w.lm_same_period_spend <> 0
+			THEN row_number() OVER (PARTITION BY w.tenant, w.cloud_account, w.unit
+				ORDER BY w.mtd_spend - w.lm_same_period_spend = 0, abs(w.mtd_spend - w.lm_same_period_spend) DESC, w.service)
+		END AS mover_rank
 	FROM sums w CROSS JOIN p
 	` + spendWindowsRunRate
 

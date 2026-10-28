@@ -3078,6 +3078,8 @@ var table_metadata = map[string]TableDefinition{
 			"top_mover_delta":           {Type: ColumnDefinitionTypeFloat},
 			"service_rank":              {Type: ColumnDefinitionTypeInt},
 			"share_of_account_pct":      {Type: ColumnDefinitionTypeFloat},
+			"mtd_change":                {Type: ColumnDefinitionTypeFloat},
+			"mover_rank":                {Type: ColumnDefinitionTypeInt},
 		},
 	},
 	"audits_v2": {

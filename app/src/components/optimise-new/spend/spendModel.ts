@@ -1,4 +1,4 @@
-import { primarySpendWindow, spendWindowsByAccount, type DailySpend, type SpendWindow } from '@api1/spend-windows';
+import { primarySpendWindow, spendWindowsByAccount, type DailySpend, type SpendMover, type SpendWindow } from '@api1/spend-windows';
 import { CATEGORY_LABELS } from '../utils';
 
 export interface SavingsRow {
@@ -115,4 +115,16 @@ export function dailySeries(rows: DailySpend[], currency: string, lastDay: strin
 /** The last day of the month before `today`'s, for a trend when no day of this month is final. */
 export function lastDayOfPreviousMonth(today: Date = new Date()): string {
   return new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0)).toISOString().slice(0, 10);
+}
+
+/**
+ * The `count` largest changes in one currency across the accounts, largest
+ * either way first. Each account sends its own top movers, so the currency's
+ * top `count` are always among them.
+ */
+export function topMovers(movers: SpendMover[], currency: string, count = 5): SpendMover[] {
+  return movers
+    .filter((m) => (m.currency || 'USD') === currency && m.change !== 0)
+    .sort((a, b) => Math.abs(b.change) - Math.abs(a.change) || a.service.localeCompare(b.service) || a.accountId.localeCompare(b.accountId))
+    .slice(0, count);
 }

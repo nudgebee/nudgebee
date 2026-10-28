@@ -15,12 +15,21 @@ import { Skeleton } from '@ui/Skeleton';
 import { EmptyState } from '@ui/EmptyState';
 import FilterDropdown from '@ui/FilterDropdown';
 import Chart from '@ui/Chart';
+import { List } from '@ui/List';
 import CustomTable from '@shared/tables/CustomTable';
 import CloudProviderIcon from '@shared/icons/CloudProviderIcon';
-import { currencySymbolFor, daysLeftInMonth, formatDataThrough, monthNames, samePeriodCaption, type SpendCurrencyBlock } from '@api1/spend-windows';
+import {
+  currencySymbolFor,
+  daysLeftInMonth,
+  formatDataThrough,
+  monthNames,
+  samePeriodCaption,
+  type SpendCurrencyBlock,
+  type SpendMover,
+} from '@api1/spend-windows';
 import type { Environment } from '../summary/insights';
-import { useSpendData, type Band, type BandStatus } from './useSpendData';
-import { categoryLabel, dailySeries, lastDayOfPreviousMonth, type AccountRow, type SavingsSummary } from './spendModel';
+import { useSpendData, type Band, type BandStatus, type SpendAccount } from './useSpendData';
+import { categoryLabel, dailySeries, lastDayOfPreviousMonth, topMovers, type AccountRow, type SavingsSummary } from './spendModel';
 
 const ENV_CHIPS: { value: Environment; label: string }[] = [
   { value: 'prod', label: 'Production' },
@@ -150,15 +159,82 @@ const PerMonth = ({ value, color }: { value: number; color?: string }) => (
 
 // ─── Spend ─────────────────────────────────────────────────────────────────
 
+// A cluster's spend is node cost, stored with no service tag.
+const moverService = (mover: SpendMover, accounts: Record<string, SpendAccount>) =>
+  mover.service === 'Untagged' && isK8s(accounts[mover.accountId]?.cloud_provider || '') ? 'Node cost' : mover.service;
+
+const MoversCard = ({
+  block,
+  movers,
+  accounts,
+  onRetry,
+}: {
+  block: SpendCurrencyBlock;
+  movers: Band<SpendMover[]>;
+  accounts: Record<string, SpendAccount>;
+  onRetry: () => void;
+}) => {
+  const months = monthNames();
+  const top = useMemo(() => (movers.data ? topMovers(movers.data, block.currency) : []), [movers.data, block.currency]);
+  const caption = block.dataThrough ? samePeriodCaption(block.dataThrough, block.firstDataThrough || block.dataThrough) : null;
+
+  return (
+    <Card id={`spend-movers-${block.currency}`} variant='outlined' size='sm' sx={{ gridColumn: { xs: '1 / -1', lg: 'auto' }, minWidth: 0 }}>
+      <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.gray[600], mb: ds.space[2] }}>
+        Biggest changes{caption ? ` ${caption}` : ''}
+      </Typography>
+      {movers.status === 'loading' && <Skeleton.Card width='100%' lines={5} />}
+      {(movers.status === 'error' || movers.status === 'denied') && (
+        <BandNotice status={movers.status} what='the biggest changes' denial='Changes need the Spend permission.' onRetry={onRetry} />
+      )}
+      {movers.status === 'ok' && (
+        <List
+          items={top}
+          bordered={false}
+          divider='between'
+          keyFor={(m) => `${m.accountId}|${m.service}`}
+          empty={<Caption>{block.dataThrough ? 'No service changed' : `No ${months.current} data yet`}</Caption>}
+          renderItem={(m) => (
+            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: ds.space[2], py: ds.space[1] }}>
+              <Box
+                sx={{
+                  minWidth: 0,
+                  flex: 1,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  fontSize: ds.text.body,
+                  color: ds.gray[700],
+                }}
+              >
+                {moverService(m, accounts)}
+                <Caption> · {accounts[m.accountId]?.account_name || m.accountId}</Caption>
+              </Box>
+              <Box sx={{ ...num, color: m.change > 0 ? ds.red[600] : ds.green[600] }}>
+                {m.change > 0 ? '+' : ''}
+                {formatMoney(m.change, block.currencySymbol)}
+              </Box>
+            </Box>
+          )}
+        />
+      )}
+    </Card>
+  );
+};
+
 const CurrencyBlock = ({
   block,
   latest,
   trend,
+  movers,
+  accounts,
   onRetry,
 }: {
   block: SpendCurrencyBlock;
   latest: string | null;
   trend: Band<any>;
+  movers: Band<SpendMover[]>;
+  accounts: Record<string, SpendAccount>;
   onRetry: () => void;
 }) => {
   const months = monthNames();
@@ -179,7 +255,13 @@ const CurrencyBlock = ({
         {block.currency} · {block.accountIds.length} account{block.accountIds.length === 1 ? '' : 's'}
         {lagging ? ` · through ${formatDataThrough(block.dataThrough as string)}` : ''}
       </Typography>
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 1fr) 2fr', gap: ds.space[4] }}>
+      <Box
+        sx={{
+          display: 'grid',
+          gridTemplateColumns: { xs: 'minmax(260px, 1fr) 2fr', lg: 'minmax(240px, 1fr) 2fr minmax(260px, 1.1fr)' },
+          gap: ds.space[4],
+        }}
+      >
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[3] }}>
           <Tile>
             <Stat
@@ -241,6 +323,7 @@ const CurrencyBlock = ({
             />
           )}
         </Card>
+        <MoversCard block={block} movers={movers} accounts={accounts} onRetry={onRetry} />
       </Box>
     </Box>
   );
@@ -249,11 +332,15 @@ const CurrencyBlock = ({
 const SpendBand = ({
   spend,
   trend,
+  movers,
+  accounts,
   latest,
   onRetry,
 }: {
   spend: Band<SpendCurrencyBlock[]>;
   trend: Band<any>;
+  movers: Band<SpendMover[]>;
+  accounts: Record<string, SpendAccount>;
   latest: string | null;
   onRetry: () => void;
 }) => {
@@ -293,7 +380,7 @@ const SpendBand = ({
       {spend.status === 'ok' && !empty && (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[5] }}>
           {(spend.data || []).map((block) => (
-            <CurrencyBlock key={block.currency} block={block} latest={latest} trend={trend} onRetry={onRetry} />
+            <CurrencyBlock key={block.currency} block={block} latest={latest} trend={trend} movers={movers} accounts={accounts} onRetry={onRetry} />
           ))}
         </Box>
       )}
@@ -620,7 +707,7 @@ const SpendView = () => {
         <EmptyState id='spend-scope-empty' size='inline' title='No accounts match these filters' description='Pick another account or environment.' />
       ) : (
         <>
-          <SpendBand spend={data.spend} trend={data.trend} latest={latest} onRetry={data.retrySpend} />
+          <SpendBand spend={data.spend} trend={data.trend} movers={data.movers} accounts={accountMap} latest={latest} onRetry={data.retrySpend} />
 
           <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: ds.space[4] }}>
             <SavingsBand savings={data.savings} costHref={costHref} onRetry={data.retrySavings} />

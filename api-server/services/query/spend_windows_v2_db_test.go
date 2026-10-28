@@ -103,11 +103,13 @@ func TestSpendWindows_DB(t *testing.T) {
 		TopMoverDelta    sql.NullFloat64 `db:"top_mover_delta"`
 		ServiceRank      sql.NullInt64   `db:"service_rank"`
 		ShareOfAccountPc sql.NullFloat64 `db:"share_of_account_pct"`
+		MTDChange        sql.NullFloat64 `db:"mtd_change"`
+		MoverRank        sql.NullInt64   `db:"mover_rank"`
 	}
 	allCols := []string{"account_id", "currency_type", "resource_service_name", "data_through", "mtd_spend", "mtd_charges",
 		"mtd_adjustments", "mtd_credits", "lm_same_period_spend", "lm_full_spend", "ytd_spend", "run_rate_daily",
 		"projected_month_end", "change_vs_same_period_pct", "top_mover_service", "top_mover_delta", "service_rank",
-		"share_of_account_pct"}
+		"share_of_account_pct", "mtd_change", "mover_rank"}
 	accountCols := []string{"account_id", "currency_type", "data_through", "mtd_spend", "mtd_charges", "mtd_adjustments",
 		"mtd_credits", "lm_same_period_spend", "lm_full_spend", "ytd_spend", "run_rate_daily", "projected_month_end",
 		"change_vs_same_period_pct", "top_mover_service", "top_mover_delta"}
@@ -379,5 +381,45 @@ func TestSpendWindows_DB(t *testing.T) {
 		r := one(run("2026-10-26", accountCols, scoped(a)))
 		assert.Equal(t, "Down", r.TopMover.String)
 		assert.InDelta(t, -240, r.TopMoverDelta.Float64, 1e-9, "Down fell 240 over 1–24 Oct; Up rose 120")
+	})
+
+	t.Run("the service grain ranks movers in the top mover's order", func(t *testing.T) {
+		a := account(21)
+		daily(a, "USD", "Up", "2026-09-01", "2026-09-24", 25)
+		daily(a, "USD", "Up", "2026-10-01", "2026-10-25", 30)
+		daily(a, "USD", "Down", "2026-09-01", "2026-09-24", 20)
+		daily(a, "USD", "Down", "2026-10-01", "2026-10-25", 10)
+		daily(a, "USD", "TieB", "2026-10-01", "2026-10-25", 4)
+		daily(a, "USD", "TieA", "2026-10-01", "2026-10-25", 4)
+		daily(a, "USD", "Flat", "2026-09-01", "2026-09-24", 3)
+		daily(a, "USD", "Flat", "2026-10-01", "2026-10-25", 3)
+
+		acct := one(run("2026-10-26", accountCols, scoped(a)))
+		rows := run("2026-10-26", allCols, scoped(a))
+		require.Len(t, rows, 5)
+		byRank := map[int64]row{}
+		for _, r := range rows {
+			if r.Service.String == "Flat" {
+				assert.False(t, r.MoverRank.Valid, "a service that did not change is not a mover")
+				assert.InDelta(t, 0, r.MTDChange.Float64, 1e-9)
+				continue
+			}
+			assert.InDelta(t, r.MTD.Float64-r.LMSamePeriod.Float64, r.MTDChange.Float64, 1e-9)
+			byRank[r.MoverRank.Int64] = r
+		}
+		assert.Equal(t, acct.TopMover.String, byRank[1].Service.String, "rank 1 is the account's top mover")
+		assert.InDelta(t, acct.TopMoverDelta.Float64, byRank[1].MTDChange.Float64, 1e-9)
+		assert.Equal(t, "Up", byRank[2].Service.String)
+		assert.Equal(t, "TieA", byRank[3].Service.String, "equal changes rank by service name")
+		assert.Equal(t, "TieB", byRank[4].Service.String)
+
+		where := scoped(a)
+		where.And = append(where.And, QueryWhereClause{Binary: BinaryWhereClause{"mover_rank": {Lte: 2}}})
+		assert.Len(t, run("2026-10-26", []string{"account_id", "resource_service_name", "mtd_change", "mover_rank"}, where), 2)
+		changes := []float64{}
+		for _, r := range run("2026-10-26", []string{"account_id", "currency_type", "mtd_change"}, scoped(a)) {
+			changes = append(changes, r.MTDChange.Float64)
+		}
+		assert.ElementsMatch(t, []float64{-240, 120, 96, 0}, changes, "naming mtd_change alone reads the service grain")
 	})
 }

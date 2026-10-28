@@ -111,6 +111,30 @@ const apiSpendWindows = {
       amount: toNumber(r.spend_amount),
     }));
   },
+
+  /**
+   * Each account's services that changed most this month against the same days
+   * of last month, ranked by the server (`mover_rank`, the order of
+   * `top_mover_*`); services that did not change are left out.
+   */
+  async listSpendMovers({ accountIds }: { accountIds: string[] }): Promise<SpendMover[]> {
+    if (!accountIds?.length) return [];
+    const where = {
+      account_id: accountIds.length === 1 ? { _eq: accountIds[0] } : { _in: accountIds },
+      mover_rank: { _lte: MOVERS_PER_ACCOUNT },
+    };
+    const response = await queryGraphQL(SPEND_MOVERS_QUERY, 'SpendMovers', { where, limit: MOVERS_LIMIT });
+    throwOnGraphQLErrors(response, 'Failed to load the biggest changes');
+    const rows = response?.data?.data?.spend_windows_v2?.rows;
+    if (!Array.isArray(rows) || rows.length >= MOVERS_LIMIT) throw new GraphQLReadError('Failed to load the biggest changes', false);
+    return rows.map((r: any) => ({
+      accountId: r.account_id || '',
+      currency: r.currency_type || '',
+      service: r.resource_service_name || '',
+      change: toNumber(r.mtd_change),
+      dataThrough: r.data_through || null,
+    }));
+  },
 };
 
 export interface DailySpend {
@@ -118,6 +142,28 @@ export interface DailySpend {
   currency: string;
   amount: number;
 }
+
+/** One service's change this month against the same days of last month, in its account's currency. */
+export interface SpendMover {
+  accountId: string;
+  currency: string;
+  service: string;
+  /** mtd_spend − lm_same_period_spend, as the server computes it. */
+  change: number;
+  dataThrough: string | null;
+}
+
+// At most MOVERS_PER_ACCOUNT rows per account and currency; a full page means the answer was cut.
+const MOVERS_LIMIT = 10000;
+
+const MOVERS_PER_ACCOUNT = 5;
+
+const SPEND_MOVERS_QUERY = `
+query SpendMovers($where: SpendWindowsWhereRequest, $limit: Int) {
+  spend_windows_v2(where: $where, limit: $limit) {
+    rows { account_id currency_type resource_service_name mtd_change data_through }
+  }
+}`;
 
 // Ninety days in dozens of currencies fit with room to spare; a full page means the answer was cut.
 const DAILY_SPEND_LIMIT = 5000;

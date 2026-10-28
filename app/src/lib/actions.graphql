@@ -3699,6 +3699,7 @@ input SpendWindowsWhereRequest {
   currency_type: QueryWhereStringRequest
   resource_service_name: QueryWhereStringRequest
   service_rank: QueryWhereIntRequest
+  mover_rank: QueryWhereIntRequest
 }
 
 input SpendCurrencyWhereRequest {
@@ -7532,6 +7533,8 @@ type SpendWindowsRowResponse {
   top_mover_delta: Float
   service_rank: Int
   share_of_account_pct: Float
+  mtd_change: Float
+  mover_rank: Int
 }
 
 type SpendSummaryWindowsResponse {

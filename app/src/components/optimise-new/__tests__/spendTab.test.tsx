@@ -1,9 +1,9 @@
 import '@testing-library/jest-dom';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import SpendView, { formatMoney } from '@components/optimise-new/spend/SpendView';
-import { buildAccountRows, buildSavingsSummary, dailySeries, type SavingsRow } from '@components/optimise-new/spend/spendModel';
+import { buildAccountRows, buildSavingsSummary, dailySeries, topMovers, type SavingsRow } from '@components/optimise-new/spend/spendModel';
 import { GraphQLReadError } from '@lib/accessDenied';
-import type { SpendWindow } from '@api1/spend-windows';
+import type { SpendMover, SpendWindow } from '@api1/spend-windows';
 
 const push = jest.fn();
 jest.mock('next/router', () => ({ useRouter: () => ({ push, query: {}, pathname: '/optimise' }) }));
@@ -11,6 +11,7 @@ jest.mock('@ui/Chart', () => ({ __esModule: true, default: { TimeSeries: () => <
 
 const windows = jest.fn();
 const daily = jest.fn();
+const movers = jest.fn();
 const savings = jest.fn();
 const totals = jest.fn();
 jest.mock('@api1/home', () => ({
@@ -26,7 +27,11 @@ jest.mock('@api1/home', () => ({
 jest.mock('@api1/spend-windows', () => ({
   ...jest.requireActual('@api1/spend-windows'),
   __esModule: true,
-  default: { listSpendWindows: (args: unknown) => windows(args), listDailySpend: (args: unknown) => daily(args) },
+  default: {
+    listSpendWindows: (args: unknown) => windows(args),
+    listDailySpend: (args: unknown) => daily(args),
+    listSpendMovers: (args: unknown) => movers(args),
+  },
 }));
 jest.mock('@api1/recommendation', () => ({
   __esModule: true,
@@ -53,6 +58,15 @@ const w = (overrides: Partial<SpendWindow>): SpendWindow => ({
   ...overrides,
 });
 
+const m = (overrides: Partial<SpendMover>): SpendMover => ({
+  accountId: 'aws-a',
+  currency: 'USD',
+  service: 'AmazonEC2',
+  change: 0,
+  dataThrough: '2026-10-24',
+  ...overrides,
+});
+
 const s = (overrides: Partial<SavingsRow>): SavingsRow => ({
   account_id: 'aws-a',
   safety_band: null,
@@ -70,6 +84,7 @@ beforeEach(() => {
     w({ mtdSpend: 6512, lmSamePeriodSpend: 7284, lmFullSpend: 9104, runRateDaily: 258, projectedMonthEnd: 8318, changeVsSamePeriodPct: -10.6 }),
   ]);
   daily.mockResolvedValue([]);
+  movers.mockResolvedValue([m({ service: 'AmazonEC2', change: -612 }), m({ accountId: 'k8s-b', service: 'Untagged', change: 96 })]);
   savings.mockResolvedValue([
     s({ safety_band: 'safe', count: 3, sum_estimated_savings: 120, severity: 'Critical' }),
     s({ safety_band: 'review', count: 2, sum_estimated_savings: 80, account_id: 'k8s-b' }),
@@ -115,6 +130,24 @@ describe('Spend tab model', () => {
     expect(series).toEqual({ labels: ['2026-10-22', '2026-10-23', '2026-10-24'], values: [0, 0, 5] });
   });
 
+  it('ranks movers within a currency by the size of the change, either way', () => {
+    const rows = [
+      m({ service: 'Up', change: 120 }),
+      m({ service: 'Down', change: -240 }),
+      m({ accountId: 'aws-c', service: 'Down', change: -240 }),
+      m({ service: 'Other currency', currency: 'INR', change: -9000 }),
+      m({ service: 'Flat', change: 0 }),
+      m({ service: 'No currency', currency: '', change: 50 }),
+    ];
+    expect(topMovers(rows, 'USD', 3).map((r) => [r.service, r.accountId])).toEqual([
+      ['Down', 'aws-a'],
+      ['Down', 'aws-c'],
+      ['Up', 'aws-a'],
+    ]);
+    expect(topMovers(rows, 'USD').map((r) => r.service)).toEqual(['Down', 'Down', 'Up', 'No currency']);
+    expect(topMovers(rows, 'INR').map((r) => r.service)).toEqual(['Other currency']);
+  });
+
   it('formats large amounts in thousands', () => {
     expect(formatMoney(6512, '$')).toBe('$6,512');
     expect(formatMoney(4056700, '₹')).toBe('₹4,056.7k');
@@ -141,6 +174,26 @@ describe('Spend tab', () => {
     // Savings and results read every account, as the Cost and Resolutions tabs do.
     expect(savings.mock.calls[0][0].accountId).toBeUndefined();
     expect(totals).toHaveBeenCalledWith({ accountId: undefined });
+  });
+
+  it("lists the biggest changes with their account, and a cluster's spend as node cost", async () => {
+    render(<SpendView />);
+    const panel = await screen
+      .findByText('Biggest changes vs 1–24 Sep')
+      .then(() => within(document.getElementById('spend-movers-USD') as HTMLElement));
+    expect(await panel.findByText('AmazonEC2')).toBeInTheDocument();
+    expect(panel.getByText('-$612')).toBeInTheDocument();
+    expect(panel.getByText('Node cost')).toBeInTheDocument();
+    expect(panel.getByText('+$96')).toBeInTheDocument();
+    expect(panel.queryByText('Untagged')).toBeNull();
+    expect(movers).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'] });
+  });
+
+  it('fails the biggest changes on their own, keeping the tiles', async () => {
+    movers.mockRejectedValue(new GraphQLReadError('boom', false));
+    render(<SpendView />);
+    expect(await screen.findByText("Couldn't load the biggest changes.")).toBeInTheDocument();
+    expect(within(document.getElementById('spend-band') as HTMLElement).getByText('$6,512')).toBeInTheDocument();
   });
 
   it('says why spend is empty for a role without the Spend permission, and still shows savings', async () => {
