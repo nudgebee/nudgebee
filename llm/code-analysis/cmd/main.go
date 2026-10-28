@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -90,6 +91,12 @@ func main() {
 	flag.StringVar(&raisePRValue, "raisepr", "", "Automatically raise a pull request if a fix is generated (true/false, default: false)")
 
 	flag.Parse()
+
+	// Server mode: route stdlib log through a JSON stdout logger instead of the
+	// default stderr. CLI analysis mode keeps stderr so stdout stays parseable.
+	if !*analyze {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	}
 
 	// Wire the global W3C trace-context propagator so code-analysis joins the
 	// caller's distributed trace (inbound in server mode, TRACEPARENT env in CLI).
