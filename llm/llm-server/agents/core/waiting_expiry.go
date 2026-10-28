@@ -38,7 +38,9 @@ const waitingExpiryBatchSize = 500
 //
 // Each conversation is ended the way Stop ends it, with a note in place of the
 // unanswered prompt saying why, so the old approval card can no longer be
-// answered. Content is never deleted. Set both
+// answered. Content is never deleted. The same run closes what is left live,
+// past the same idle times, in conversations that have already ended
+// (closeLapsedRows). Set both
 // LLM_SERVER_WAITING_EXPIRE_DAYS and LLM_SERVER_WAITING_EXPIRE_UNATTENDED_HOURS
 // to 0 to disable.
 func RegisterWaitingConversationExpiry(ctx context.Context) error {
@@ -56,7 +58,9 @@ func RegisterWaitingConversationExpiry(ctx context.Context) error {
 			slog.Error("waiting-expiry: failed to get database manager", "error", err)
 			return nil
 		}
-		expireWaitingConversations(ctx, dbms.Db, &ConversationDao{dbManager: dbms}, expireDays, unattendedHours)
+		dao := &ConversationDao{dbManager: dbms}
+		expireWaitingConversations(ctx, dbms.Db, dao, expireDays, unattendedHours)
+		closeLapsedRows(ctx, dbms.Db, dao, expireDays, unattendedHours)
 		return nil
 	}, 1*time.Hour)
 }
@@ -67,6 +71,10 @@ type selecter interface {
 
 type waitingExpirer interface {
 	ExpireWaitingConversation(ctx *security.RequestContext, accountId, conversationId, note string) (bool, error)
+}
+
+type lapsedRowCloser interface {
+	CloseLapsedRows(ctx context.Context, accountId, conversationId string, idleFor time.Duration) (int, error)
 }
 
 type waitingConversation struct {
@@ -134,5 +142,58 @@ func expireWaitingBatch(ctx context.Context, db selecter, dao waitingExpirer, ru
 	}
 	if expired > 0 {
 		slog.Info("waiting-expiry: expired stale waiting conversations", "rule", rule, "count", expired)
+	}
+}
+
+// lapsedRowsQuery selects conversations that have already ended but hold a message still live and untouched for the
+// rule's idle time ($2, seconds). KILLED is left out: a turn there is never saved back, so freeing the conversation
+// would only run turns whose answers are dropped.
+const lapsedRowsQuery = `SELECT c.id, c.account_id FROM llm_conversations c
+	 WHERE c.status IN ('COMPLETED', 'FAILED', 'TERMINATED') AND %s
+	   AND c.id IN (SELECT m.conversation_id FROM llm_conversation_messages m
+	     WHERE m.status IN ('IN_PROGRESS', 'WAITING', 'WAITING_FOR_CLIENT_TOOL', 'PENDING') AND m.updated_at < LOCALTIMESTAMP - make_interval(secs => $2))
+	 ORDER BY c.updated_at LIMIT $3`
+
+// closeLapsedRows closes the live messages left in ended conversations (ConversationDao.CloseLapsedRows), after the
+// idle times a waiting conversation gets. Rows like these, left by the first version of this job and by any write
+// that ends a conversation without its messages, refuse every new turn in the conversation; for an alert, every
+// investigation. No hook runs: an ended conversation's prompt is no longer offered anywhere.
+func closeLapsedRows(ctx context.Context, db selecter, dao lapsedRowCloser, expireDays, unattendedHours int) {
+	unattended := []string{}
+	if unattendedHours > 0 {
+		unattended = unattendedConversationSources
+		closeLapsedRowsBatch(ctx, db, dao, "unattended", time.Duration(unattendedHours)*time.Hour,
+			fmt.Sprintf(lapsedRowsQuery, "c.source = ANY($1)"), pq.Array(unattended))
+	}
+	if expireDays > 0 {
+		closeLapsedRowsBatch(ctx, db, dao, "chat", time.Duration(expireDays)*24*time.Hour,
+			fmt.Sprintf(lapsedRowsQuery, "COALESCE(c.source, '') <> ALL($1)"), pq.Array(unattended))
+	}
+}
+
+func closeLapsedRowsBatch(ctx context.Context, db selecter, dao lapsedRowCloser, rule string, idleFor time.Duration, query string, sources any) {
+	selectCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	var conversations []waitingConversation
+	if err := db.SelectContext(selectCtx, &conversations, query, sources, idleFor.Seconds(), waitingExpiryBatchSize); err != nil {
+		if ctx.Err() == nil {
+			slog.Error("waiting-expiry: failed to list conversations with lapsed rows", "rule", rule, "error", err)
+		}
+		return
+	}
+	closed := 0
+	for _, c := range conversations {
+		if ctx.Err() != nil {
+			return
+		}
+		n, err := dao.CloseLapsedRows(ctx, c.AccountID, c.ID, idleFor)
+		if err != nil {
+			slog.Error("waiting-expiry: failed to close lapsed rows", "rule", rule, "conversation_id", c.ID, "error", err)
+			continue
+		}
+		closed += n
+	}
+	if closed > 0 {
+		slog.Info("waiting-expiry: closed lapsed rows in ended conversations", "rule", rule, "conversations", len(conversations), "messages", closed)
 	}
 }

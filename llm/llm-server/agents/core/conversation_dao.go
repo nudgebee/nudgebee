@@ -2103,6 +2103,77 @@ func (chat *ConversationDao) CloseWaitingConversation(ctx *security.RequestConte
 	return err == nil, err
 }
 
+// CloseLapsedRows ends the messages left live in a conversation that has already ended (COMPLETED, FAILED or
+// TERMINATED) and untouched for idleFor. Nothing finishes them: a resume only takes a waiting or running
+// conversation. Yet they count as a turn under way, so every new turn there is refused and the alert's
+// investigation waits on them for good. A prompt (a follow-up, or a turn waiting on one), and anything left in a
+// TERMINATED conversation, is closed as an unanswered one is (TERMINATED, lapsed); any other turn takes the
+// conversation's status, as dead-worker recovery does. Their
+// agents and tool calls end too, or a revived conversation could still resume an approval through them. Responses,
+// updated_at and responded_at are kept, so the rows still end when they were last touched. Returns how many
+// messages it closed.
+func (chat *ConversationDao) CloseLapsedRows(ctx context.Context, accountId, conversationId string, idleFor time.Duration) (int, error) {
+	tx, err := chat.dbManager.Db.BeginTxx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("history: failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var status ConversationStatus
+	if err = tx.GetContext(ctx, &status, `SELECT status FROM llm_conversations WHERE id = $1 AND account_id = $2 FOR UPDATE`, conversationId, accountId); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if status != ConversationStatusCompleted && status != ConversationStatusFailed && status != ConversationStatusTerminated {
+		return 0, nil
+	}
+	// The idle bound is applied here, under the lock, so a turn admitted since the job's select is never touched.
+	const lapsed = `conversation_id = $1 AND account_id = $2 AND status IN ('IN_PROGRESS', 'WAITING', 'WAITING_FOR_CLIENT_TOOL', 'PENDING')
+		AND updated_at < LOCALTIMESTAMP - make_interval(secs => $3)`
+	prompts := ` AND (message_type = 'followup' OR status IN ('WAITING', 'WAITING_FOR_CLIENT_TOOL'))`
+	if status == ConversationStatusTerminated {
+		// Stop ends every live row, so what is left in a stopped conversation was left by NudgeBee: all of it is closed
+		// as NudgeBee closing it, or automaticTurnIdle would read the conversation as stopped by a person.
+		prompts = ""
+	}
+	var closed, turns []string
+	if err = tx.SelectContext(ctx, &closed, `UPDATE llm_conversation_messages SET status = $4,
+		metadata = COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object('closed_reason', $5::text)
+		WHERE `+lapsed+prompts+` RETURNING id::text`,
+		conversationId, accountId, idleFor.Seconds(), string(ConversationStatusTerminated), ClosedReasonLapsed); err != nil {
+		return 0, fmt.Errorf("history: failed to close lapsed prompts: %w", err)
+	}
+	if status != ConversationStatusTerminated {
+		if err = tx.SelectContext(ctx, &turns, `UPDATE llm_conversation_messages SET status = $4 WHERE `+lapsed+` RETURNING id::text`,
+			conversationId, accountId, idleFor.Seconds(), string(status)); err != nil {
+			return 0, fmt.Errorf("history: failed to close lapsed turns: %w", err)
+		}
+		closed = append(closed, turns...)
+	}
+	if len(closed) == 0 {
+		return 0, tx.Commit()
+	}
+	var agents []string
+	if err = tx.SelectContext(ctx, &agents, `UPDATE llm_conversation_agent SET status = $2
+		WHERE account_id = $1 AND (message_id = ANY($3::uuid[]) OR followup_message_id = ANY($3::uuid[])) AND status IN ($4, $5, $6) RETURNING id::text`,
+		accountId, string(AgentExecutionStatusTerminated), pq.Array(closed),
+		string(AgentExecutionStatusInProgress), string(AgentExecutionStatusWaiting), string(AgentExecutionStatusWaitingForClientTool)); err != nil {
+		return 0, fmt.Errorf("history: failed to close lapsed agents: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE llm_conversation_tool_calls SET status = $2
+		WHERE account_id = $1 AND (message_id = ANY($3::uuid[]) OR agent_id = ANY($4::uuid[])) AND status IN ($5, $6, $7)`,
+		accountId, strings.ToLower(string(toolcore.NBToolResponseStatusTerminated)), pq.Array(closed), pq.Array(agents),
+		strings.ToLower(string(toolcore.NBToolResponseStatusInProgress)), strings.ToLower(string(toolcore.NBToolResponseStatusWaiting)),
+		strings.ToLower(string(toolcore.NBToolResponseStatusWaitingForClient))); err != nil {
+		return 0, fmt.Errorf("history: failed to close lapsed tool calls: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(closed), nil
+}
+
 func (chat *ConversationDao) terminateConversation(ctx *security.RequestContext, accountId, conversationId, messageID, userID string, isAdmin bool, how termination) (*ConversationMessage, error) {
 	tx, err := chat.dbManager.Db.Beginx()
 	if err != nil {
