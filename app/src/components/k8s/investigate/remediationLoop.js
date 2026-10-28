@@ -257,10 +257,18 @@ export function repoChangeOf(action) {
 }
 
 // optionRepoOf is how option n's repository is known (loop.option_repos, llm-server optionRepos): {repo, known} with
-// known 'workload' (the workload comes from it), 'integration' (a connected repository) or '' (none known).
+// known 'workload' (the workload comes from it), 'integration' (a connected repository) or '' (none known). When the
+// server read that repository's files: targetMissing (the target is in none of them, on branch targetRef) and
+// otherEnvs (the same file for another environment, also in the repository).
 export function optionRepoOf(loop, n) {
   const found = (Array.isArray(loop?.option_repos) ? loop.option_repos : []).find((r) => Number(r?.option) === n);
-  return { repo: trimmed(found?.repo), known: trimmed(found?.known) };
+  return {
+    repo: trimmed(found?.repo),
+    known: trimmed(found?.known),
+    targetMissing: found?.target_found === false,
+    targetRef: trimmed(found?.target_ref),
+    otherEnvs: (Array.isArray(found?.other_envs) ? found.other_envs : []).map(trimmed).filter(Boolean),
+  };
 }
 
 // automationOf is the account's own automation an option runs (#42459): {id, name, inputs: [[key, text]]}, or null.

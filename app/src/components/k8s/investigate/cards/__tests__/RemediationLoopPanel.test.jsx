@@ -2328,3 +2328,36 @@ describe('the card across tab switches and its layout', () => {
     expect(headline().querySelector('.MuiCircularProgress-root')).toBeNull();
   });
 });
+
+describe('a fix option checked against its repository', () => {
+  const change = (target) => ({
+    action: `change-${target}`,
+    kind: 'fix',
+    required_change: { where: 'code', target, change: 'x', repo: 'example-org/shop' },
+  });
+
+  it('says a path is not in the repository, and which other environments a one-environment change leaves out', () => {
+    renderPanel({
+      ...v6,
+      actions: [change('pkg/relay/publisher'), change('deploy/cart/values-dev.yaml'), change('pkg/queue')],
+      loop: {
+        ...ready,
+        option_repos: [
+          { option: 1, repo: 'https://github.com/example-org/shop', known: 'workload', target_found: false, target_ref: 'main' },
+          { option: 2, repo: 'https://github.com/example-org/shop', known: 'workload', other_envs: ['deploy/cart/values-prod.yaml'] },
+          { option: 3, repo: 'https://github.com/example-org/shop', known: 'workload' },
+        ],
+      },
+    });
+    expect(screen.getByTestId('remediation-loop-option-target-missing-1')).toHaveTextContent(
+      'Path not found in https://github.com/example-org/shop on main'
+    );
+    expect(screen.getByTestId('remediation-loop-raise-pr-1')).toBeInTheDocument();
+    expect(screen.getByTestId('remediation-loop-option-other-envs-2')).toHaveTextContent(
+      'Changes one environment only: deploy/cart/values-prod.yaml is not changed.'
+    );
+    expect(screen.queryByTestId('remediation-loop-option-target-missing-2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('remediation-loop-option-target-missing-3')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('remediation-loop-option-other-envs-3')).not.toBeInTheDocument();
+  });
+});

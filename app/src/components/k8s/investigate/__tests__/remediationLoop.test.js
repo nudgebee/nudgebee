@@ -142,7 +142,7 @@ describe('how an option is carried out (llm-server pickMode and optionRepos)', (
     expect(optionMode(change('code'), optionRepoOf(loop, 3))).toBe('pr_pick');
     expect(optionMode(change('process'), optionRepoOf(loop, 3))).toBe('manual');
     expect(optionMode({ action: 'x', execute_command: 'kubectl get pods' })).toBe('run');
-    expect(optionRepoOf({}, 1)).toEqual({ repo: '', known: '' });
+    expect(optionRepoOf({}, 1)).toEqual({ repo: '', known: '', targetMissing: false, targetRef: '', otherEnvs: [] });
   });
 });
 

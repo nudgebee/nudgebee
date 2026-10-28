@@ -354,6 +354,19 @@ function OptionRow({
               {change.repo ? <Box component='span' sx={{ color: 'var(--ds-gray-600)' }}>{` · repo ${change.repo}`}</Box> : null}
             </Box>
           ) : null}
+          {/* What the server found when it read the repository's files: said as a check, the person decides. */}
+          {change.target && repo?.targetMissing ? (
+            <Box sx={{ color: 'var(--ds-amber-700)', overflowWrap: 'anywhere' }} data-testid={`remediation-loop-option-target-missing-${index}`}>
+              {`Path not found in ${repo.repo || 'the repository'}${
+                repo.targetRef ? ` on ${repo.targetRef}` : ''
+              }: check where the change belongs before raising a PR.`}
+            </Box>
+          ) : null}
+          {change.target && repo?.otherEnvs?.length ? (
+            <Box sx={{ ...hintSx, overflowWrap: 'anywhere' }} data-testid={`remediation-loop-option-other-envs-${index}`}>
+              {`Changes one environment only: ${repo.otherEnvs.join(', ')} ${repo.otherEnvs.length === 1 ? 'is' : 'are'} not changed.`}
+            </Box>
+          ) : null}
           <Box sx={{ overflowWrap: 'anywhere' }}>
             <Box component='span' sx={{ color: 'var(--ds-gray-600)' }}>
               {'Change: '}
@@ -436,7 +449,13 @@ OptionRow.propTypes = {
   disabled: PropTypes.bool,
   onAsk: PropTypes.func.isRequired,
   // How the option's repository is known ({repo, known}: optionRepoOf).
-  repo: PropTypes.shape({ repo: PropTypes.string, known: PropTypes.string }),
+  repo: PropTypes.shape({
+    repo: PropTypes.string,
+    known: PropTypes.string,
+    targetMissing: PropTypes.bool,
+    targetRef: PropTypes.string,
+    otherEnvs: PropTypes.arrayOf(PropTypes.string),
+  }),
   // A change in the repository the workload comes from: sends the PR request into the alert's chat.
   onRaisePr: PropTypes.func,
   // A change in a repository the person confirms or picks first: opens the repository picker.
