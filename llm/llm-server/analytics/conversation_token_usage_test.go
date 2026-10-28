@@ -175,3 +175,36 @@ func TestGetConversationTokenUsage_PricingLookupFailedFlagsNothing(t *testing.T)
 // Pricing gained a tenant_id so a tenant can price its own models — a custom
 // OpenAI-compatible endpoint, or a negotiated rate on a built-in provider —
 // without colliding with another tenant using the same model name.
+
+// The metrics popup prices an older custom row (cost_usd NULL) live, and no longer flags it unpriced.
+func TestGetConversationTokenUsage_CustomProviderBorrowsModelPrice(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	dao := &Store{dbManager: &common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}}
+
+	mock.ExpectQuery("FROM llm_model_pricing").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"provider_name", "model_name",
+			"cost_per_million_input_tokens", "cost_per_million_output_tokens",
+			"cache_cost_per_million_tokens_per_hour", "cost_per_million_cached_input_tokens",
+			"cost_per_million_cache_creation_tokens", "cost_per_million_cached_storage_per_hour",
+			"context_threshold_tokens", "cost_per_million_input_tokens_long_ctx",
+			"cost_per_million_output_tokens_long_ctx", "cost_per_million_cached_input_tokens_long_ctx",
+			"cost_per_million_cache_creation_tokens_long_ctx",
+		}).AddRow(
+			"googleai", "gemini-3.6-flash", 0.75, 3.75, nil, 0.075, nil, nil, nil, nil, nil, nil, nil))
+	mock.ExpectQuery("FROM llm_conversation_token_usage").
+		WithArgs("sess-1", "acc-1").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"agentname", "inputtokens", "outputtokens", "cachedinputtokens",
+			"cachecreationtokens", "thinkingtokens", "modelname", "modelprovidername",
+			"messageid", "conversationid",
+		}).AddRow("k8s_debug", 1_000_000, 0, 0, 0, 0, "gemini-3.6-flash", "custom", "msg-1", "conv-1"))
+
+	agents, err := dao.GetConversationTokenUsage("sess-1", "acc-1")
+	require.NoError(t, err)
+	require.Len(t, agents, 1)
+	assert.InDelta(t, 0.75, agents[0].Cost, 1e-9)
+	assert.Zero(t, agents[0].UnpricedRequests)
+}

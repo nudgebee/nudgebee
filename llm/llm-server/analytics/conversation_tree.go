@@ -233,7 +233,7 @@ func (chat *Store) GetConversationTree(sessionID, accountID string) (Conversatio
 		if m.CostUsd.Valid {
 			cost = m.CostUsd.Float64
 		} else {
-			p := pricing[m.Provider+":"+m.Model]
+			p, _ := llmruntime.LookupPricing(pricing, m.Provider, m.Model)
 			nonCached := m.InputTokens - m.CachedInputTokens
 			if nonCached < 0 {
 				nonCached = 0

@@ -290,7 +290,7 @@ func (chat *Store) GetConversationAgentDetail(sessionID, accountID, agentID, mod
 	var agentCost, agentLatency float64
 	var agentIn, agentOut int64
 	for _, m := range mcScans {
-		p := pricing[m.Provider+":"+m.Model]
+		p, _ := llmruntime.LookupPricing(pricing, m.Provider, m.Model)
 		nonCached := m.InputTokens - m.CachedInputTokens
 		if nonCached < 0 {
 			nonCached = 0

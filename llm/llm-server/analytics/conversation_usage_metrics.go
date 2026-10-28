@@ -537,7 +537,7 @@ func calculateModelUsageStats(records []TokenUsageDetailedRecord, tenantId strin
 		// did, wildly inflating cost.
 		if record.CostUsd.Valid {
 			stat.CostUsd += record.CostUsd.Float64
-		} else if pricing, ok := costs[record.LLMProvider+":"+record.LLMModel]; ok {
+		} else if pricing, ok := llmruntime.LookupPricing(costs, record.LLMProvider, record.LLMModel); ok {
 			nonCachedTokens := record.InputTokens - record.CachedInputTokens
 			if nonCachedTokens < 0 {
 				nonCachedTokens = 0
@@ -594,7 +594,7 @@ func calculateCacheSavings(records []TokenUsageDetailedRecord, actualCost float6
 		totalCachedTokens += record.CachedInputTokens
 		totalPromptTokens += llmruntime.PromptTokens(record.LLMProvider, record.InputTokens, record.CacheCreationTokens)
 
-		if pricing, ok := costs[record.LLMProvider+":"+record.LLMModel]; ok {
+		if pricing, ok := llmruntime.LookupPricing(costs, record.LLMProvider, record.LLMModel); ok {
 			// "Without cache" hypothetical: the whole prompt billed at the
 			// non-cached rate, no cache creation, same output and thinking.
 			// For Anthropic and Bedrock the prompt includes the cache-write

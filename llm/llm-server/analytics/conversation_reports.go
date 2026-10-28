@@ -144,8 +144,7 @@ func (chat *Store) GetConversationTokenUsage(conversationId, accountId string) (
 		if call.CostUsd.Valid {
 			cost = call.CostUsd.Float64
 		} else if call.ModelProviderName.Valid && call.ModelName.Valid {
-			key := call.ModelProviderName.String + ":" + call.ModelName.String
-			if pricing, ok := pricingMap[key]; ok {
+			if pricing, ok := llmruntime.LookupPricing(pricingMap, call.ModelProviderName.String, call.ModelName.String); ok {
 				priced = true
 				cost = llmruntime.CalculateTotalCost(
 					&pricing,

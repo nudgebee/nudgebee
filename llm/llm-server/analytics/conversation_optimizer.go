@@ -431,7 +431,7 @@ func (chat *Store) GetConversationOptimizationProfile(sessionID, accountID strin
 	toolDurByAgentID := map[string]float64{} // tool wall-time per agent instance
 
 	for _, m := range mcScans {
-		p := pricing[m.Provider+":"+m.Model]
+		p, _ := llmruntime.LookupPricing(pricing, m.Provider, m.Model)
 		nonCached := m.InputTokens - m.CachedInputTokens
 		if nonCached < 0 {
 			nonCached = 0
