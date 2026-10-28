@@ -1320,12 +1320,14 @@ const FollowupSheet = ({ followup, accountId, conversationId, selectedModel, pop
           child flex layout (body `flex: 1` + footer) identical to the un-wrapped tree; `none`
           when collapsed hides without unmounting so draft text / selections are preserved. */}
       <Box sx={{ display: isCollapsed ? 'none' : 'contents' }}>
-        {(isLongQuestion || sheetType === 'single' || sheetType === 'multi') && (
+        {isLongQuestion && (
           <Box
+            data-testid='followup-question-scroll'
             sx={{
               padding: `${ds.space[3]} ${ds.space.mul(0, 7)} ${ds.space[1]}`,
               flex: '1 1 auto',
-              minHeight: 0,
+              // Options sit outside this scroll box (#36269); keep a few question lines visible.
+              minHeight: ds.space.mul(5, 3),
               overflowY: 'auto',
               // Hide the inner scrollbar entirely so it doesn't visually clash with the page
               // scrollbar; mouse-wheel and trackpad scroll still work for navigating long prompts.
@@ -1340,39 +1342,50 @@ const FollowupSheet = ({ followup, accountId, conversationId, selectedModel, pop
               WebkitMaskImage: 'linear-gradient(to bottom, black calc(100% - 12px), transparent 100%)',
             }}
           >
-            {isLongQuestion && (
-              <Box
-                sx={{
-                  fontSize: 'var(--ds-text-body-lg)',
-                  fontWeight: 'var(--ds-font-weight-medium)',
-                  lineHeight: 1.6,
-                  color: 'var(--ds-brand-600)',
-                  wordBreak: 'break-word',
-                  marginBottom: sheetType === 'single' || sheetType === 'multi' ? ds.space.mul(0, 7) : '0px',
-                  paddingBottom: sheetType === 'single' || sheetType === 'multi' ? ds.space[3] : '0px',
-                  borderBottom: sheetType === 'single' || sheetType === 'multi' ? '1px solid var(--ds-gray-200)' : 'none',
-                  '& p': { margin: `0 0 ${ds.space[2]}` },
-                  '& p:last-child': { margin: 0 },
-                  '& code': {
-                    fontFamily: ds.font.mono,
-                    fontSize: 'var(--ds-text-body)',
-                    background: 'var(--ds-background-200)',
-                    padding: `${ds.space[0]} ${ds.space.mul(0, 3)}`,
-                    borderRadius: ds.radius.sm,
-                    border: `1px solid ${'var(--ds-gray-200)'}`,
-                  },
-                  '& ul, & ol': { paddingLeft: ds.space.mul(1, 5), margin: `0 0 ${ds.space[2]}` },
-                  '& li': { marginBottom: ds.space[0] },
-                  '& strong': { fontWeight: 'var(--ds-font-weight-semibold)' },
-                }}
-              >
-                <MarkDowns data={question} />
-              </Box>
-            )}
+            <Box
+              sx={{
+                fontSize: 'var(--ds-text-body-lg)',
+                fontWeight: 'var(--ds-font-weight-medium)',
+                lineHeight: 1.6,
+                color: 'var(--ds-brand-600)',
+                wordBreak: 'break-word',
+                marginBottom: sheetType === 'single' || sheetType === 'multi' ? ds.space.mul(0, 7) : '0px',
+                paddingBottom: sheetType === 'single' || sheetType === 'multi' ? ds.space[3] : '0px',
+                borderBottom: sheetType === 'single' || sheetType === 'multi' ? '1px solid var(--ds-gray-200)' : 'none',
+                '& p': { margin: `0 0 ${ds.space[2]}` },
+                '& p:last-child': { margin: 0 },
+                '& code': {
+                  fontFamily: ds.font.mono,
+                  fontSize: 'var(--ds-text-body)',
+                  background: 'var(--ds-background-200)',
+                  padding: `${ds.space[0]} ${ds.space.mul(0, 3)}`,
+                  borderRadius: ds.radius.sm,
+                  border: `1px solid ${'var(--ds-gray-200)'}`,
+                },
+                '& ul, & ol': { paddingLeft: ds.space.mul(1, 5), margin: `0 0 ${ds.space[2]}` },
+                '& li': { marginBottom: ds.space[0] },
+                '& strong': { fontWeight: 'var(--ds-font-weight-semibold)' },
+              }}
+            >
+              <MarkDowns data={question} />
+            </Box>
+          </Box>
+        )}
+        {(sheetType === 'single' || sheetType === 'multi') && (
+          <Box
+            data-testid='followup-options'
+            sx={{
+              padding: `${isLongQuestion ? '0px' : ds.space[3]} ${ds.space.mul(0, 7)} ${ds.space[1]}`,
+              // Don't shrink beside a long question, or flex squeezes the options too.
+              flex: isLongQuestion ? '0 0 auto' : '0 1 auto',
+              minHeight: 0,
+              overflowY: 'auto',
+            }}
+          >
             {showFilter && renderFilter()}
             {sheetType === 'single' && renderSingle()}
             {sheetType === 'multi' && renderMulti()}
-            {(sheetType === 'single' || sheetType === 'multi') && renderFreetextRow()}
+            {renderFreetextRow()}
           </Box>
         )}
         {sheetType === 'multi' && renderMultiFooter()}
