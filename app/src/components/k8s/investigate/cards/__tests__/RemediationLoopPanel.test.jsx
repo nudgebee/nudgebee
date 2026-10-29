@@ -701,6 +701,38 @@ describe('C. Timeline (vertical stepper)', () => {
     expect(chips).toEqual(expect.arrayContaining(['+ Scale to 0 replicas', '+ Update image', '− Restore image']));
   });
 
+  it('a step renamed in a re-check reads as reworded, not as one removed and one added', () => {
+    renderPanel(
+      {
+        ...v6,
+        version: 3,
+        generated_at: '2026-10-22T20:30:00Z',
+        actions: [
+          { action: 'implement-publisher-validation', title: 'Implement publishing validation in relay-server', kind: 'fix' },
+          { action: 'configure-alternate-exchange', title: 'Configure an alternate exchange', kind: 'fix' },
+        ],
+        revision: {
+          kind: 'recheck',
+          changes: [
+            'Reworded: implement-publisher-validation',
+            'Reworded: configure-alternate-exchange',
+            'Removed: configure-alternate-exchange-policy',
+          ],
+        },
+        loop: ready,
+      },
+      { resolutions: [{ ...run, created_at: '2026-10-22T20:13:00Z' }] }
+    );
+    const chips = within(screen.getByTestId('remediation-loop-timeline-plan-changes'))
+      .getAllByText(/./)
+      .map((n) => n.textContent);
+    // The marker leads: a chip is cut to its width, and the word "reworded" must survive the cut.
+    expect(chips[0]).toMatch(/^~ Reworded: Implement publishing/);
+    expect(chips[1]).toMatch(/^~ Reworded: Configure an alternate/);
+    expect(chips[2]).toBe('− Configure alternate exchange policy');
+    expect(chips).toHaveLength(3);
+  });
+
   it('the attempt header names the option, else a short command summary', () => {
     const offPlan = {
       ...run,

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -1061,34 +1062,67 @@ func stampLoopPlan(plan *RemediationPlan, prev *RemediationPlan, prevVersion str
 	plan.Revision = &rev
 }
 
-// planChanges says what changed from prev to next: the cause, and each step added, removed or with a different
-// command (steps are matched by name).
+// planChanges says what changed from prev to next: the cause, and each step added, removed, reworded or with a
+// different command. Steps are matched by name, ignoring case and separators ("scale-api" is "scale_api"); a step
+// whose name changed is matched to the removed one it rewords (rewordedPairs), so a re-check that only renames a
+// step does not read as one removed and one added.
 func planChanges(prev, next RemediationPlan) []string {
 	key := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 	name := func(a RemediationAction) string { return firstNonEmpty(a.Action, a.Title) }
+	stepKey := func(a RemediationAction) string {
+		if words := nameWords(name(a)); len(words) > 0 {
+			return strings.Join(words, "-")
+		}
+		return key(name(a))
+	}
 	var changes []string
 	if key(prev.RootCause) != key(next.RootCause) {
 		changes = append(changes, "Cause: "+truncate(next.RootCause, 300))
 	}
 	before := map[string]RemediationAction{}
 	for _, a := range prev.Actions {
-		before[key(name(a))] = a
+		before[stepKey(a)] = a
 	}
-	after := map[string]bool{}
+	inNext := map[string]bool{}
 	for _, a := range next.Actions {
-		k := key(name(a))
-		after[k] = true
-		old, ok := before[k]
+		inNext[stepKey(a)] = true
+	}
+	var removed, added []RemediationAction
+	for _, a := range prev.Actions {
+		if !inNext[stepKey(a)] {
+			removed = append(removed, a)
+		}
+	}
+	for _, a := range next.Actions {
+		if _, ok := before[stepKey(a)]; !ok {
+			added = append(added, a)
+		}
+	}
+	reworded := rewordedPairs(removed, added)
+	ai := 0
+	for _, a := range next.Actions {
+		old, ok := before[stepKey(a)]
 		switch {
+		case !ok && reworded[ai] >= 0:
+			changes = append(changes, "Reworded: "+name(a))
 		case !ok:
 			changes = append(changes, "Added: "+name(a))
 		case stepRef(old) != stepRef(a) || automationInputsText(automationInputsOf(old)) != automationInputsText(automationInputsOf(a)) ||
 			strings.TrimSpace(old.RollbackCommand) != strings.TrimSpace(a.RollbackCommand) || !sameRequiredChange(old.RequiredChange, a.RequiredChange):
 			changes = append(changes, "Changed: "+name(a))
 		}
+		if !ok {
+			ai++
+		}
 	}
-	for _, a := range prev.Actions {
-		if !after[key(name(a))] {
+	paired := map[int]bool{}
+	for _, j := range reworded {
+		if j >= 0 {
+			paired[j] = true
+		}
+	}
+	for j, a := range removed {
+		if !paired[j] {
 			changes = append(changes, "Removed: "+name(a))
 		}
 	}
@@ -1096,6 +1130,132 @@ func planChanges(prev, next RemediationPlan) []string {
 		changes = append(changes, "No change to the cause or the steps")
 	}
 	return changes
+}
+
+// rewordedPairs matches each added step to the removed step it rewords, one to one. Both are the same kind and
+// carried out the same way (a command, an automation or a required change). The match is the same command or
+// automation, else the same required-change target with a word of the name in common, else the removed step whose name is most alike (nameOverlap:
+// the same first word and at least half of the shorter name's other words, and no tie). out[i] is the index in removed that added[i] rewords, or -1.
+func rewordedPairs(removed, added []RemediationAction) []int {
+	out := make([]int, len(added))
+	for i := range out {
+		out[i] = -1
+	}
+	taken := make([]bool, len(removed))
+	alike := func(a, b RemediationAction) bool {
+		return strings.EqualFold(strings.TrimSpace(a.Kind), strings.TrimSpace(b.Kind)) && stepMode(a) == stepMode(b)
+	}
+	target := func(a RemediationAction) string {
+		if a.RequiredChange == nil || strings.TrimSpace(a.RequiredChange.Target) == "" {
+			return ""
+		}
+		return strings.ToLower(strings.TrimSpace(a.RequiredChange.Where)) + "|" + strings.TrimSpace(a.RequiredChange.Target)
+	}
+	// A file holds many changes, so a step on the same file is the same step only if the names share a word too.
+	for k, same := range []func(RemediationAction) string{stepRef, target} {
+		for i, a := range added {
+			ref := same(a)
+			if out[i] >= 0 || ref == "" || ref == automationRefPrefix {
+				continue
+			}
+			aName := firstNonEmpty(a.Action, a.Title)
+			for j, r := range removed {
+				if !taken[j] && alike(a, r) && same(r) == ref && (k == 0 || sharesWord(aName, firstNonEmpty(r.Action, r.Title))) {
+					out[i], taken[j] = j, true
+					break
+				}
+			}
+		}
+	}
+	for i, a := range added {
+		if out[i] >= 0 {
+			continue
+		}
+		best, bestScore, tie := -1, 0.0, false
+		aName := firstNonEmpty(a.Action, a.Title)
+		for j, r := range removed {
+			if taken[j] || !alike(a, r) {
+				continue
+			}
+			switch score := nameOverlap(aName, firstNonEmpty(r.Action, r.Title)); {
+			case score > bestScore:
+				best, bestScore, tie = j, score, false
+			case score == bestScore && score > 0:
+				tie = true
+			}
+		}
+		if best >= 0 && !tie && bestScore >= 0.5 {
+			out[i], taken[best] = best, true
+		}
+	}
+	return out
+}
+
+// stepMode is how a step is carried out: a required change, an automation, or a command.
+func stepMode(a RemediationAction) string {
+	switch {
+	case a.RequiredChange != nil:
+		return "change"
+	case a.Automation != nil:
+		return "automation"
+	}
+	return "command"
+}
+
+// nameOverlap is how alike two step names are: 0 when they start with different words ("restart-api" and
+// "scale-api" do different things), else the share of the shorter name's other words (nameStems) the other name
+// also has.
+func nameOverlap(a, b string) float64 {
+	x, y := nameStems(a), nameStems(b)
+	if len(x) < 2 || len(y) < 2 || x[0] != y[0] {
+		return 0
+	}
+	x, y = x[1:], y[1:]
+	if len(x) > len(y) {
+		x, y = y, x
+	}
+	inY := map[string]bool{}
+	for _, w := range y {
+		inY[w] = true
+	}
+	shared, seen := 0, map[string]bool{}
+	for _, w := range x {
+		if inY[w] && !seen[w] {
+			shared++
+		}
+		seen[w] = true
+	}
+	return float64(shared) / float64(len(seen))
+}
+
+// sharesWord reports whether two step names have a word in common (nameStems).
+func sharesWord(a, b string) bool {
+	in := map[string]bool{}
+	for _, w := range nameStems(a) {
+		in[w] = true
+	}
+	for _, w := range nameStems(b) {
+		if in[w] {
+			return true
+		}
+	}
+	return false
+}
+
+// nameStems is a step name's words cut to their first five letters, so "publisher" and "publishing" are one word.
+func nameStems(s string) []string {
+	out := nameWords(s)
+	for i, w := range out {
+		if r := []rune(w); len(r) > 5 {
+			out[i] = string(r[:5])
+		}
+	}
+	return out
+}
+
+// nameWords is a step name's words, lower case: "Scale_API-server" is scale, api, server.
+func nameWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 }
 
 func sameRequiredChange(a, b *RequiredChange) bool {

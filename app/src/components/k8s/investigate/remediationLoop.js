@@ -592,7 +592,8 @@ export function attemptsOf(res, rows, assistant = 'The assistant') {
 }
 
 // planChanges turns plan.revision.changes ("Added: scale_to_zero, restore_image", "Removed: update_image") into
-// chips: a sign and the action's title where the slug names one of the plan's actions, else the slug in words.
+// chips: a sign and the action's title where the slug names one of the plan's actions, else the slug in words. A
+// step the server matched to a removed one under a new name ("Reworded: …") reads as reworded, not as − and +.
 export function planChanges(res) {
   const rev = res?.revision || {};
   const options = planOptions(res);
@@ -600,22 +601,23 @@ export function planChanges(res) {
     const action = options.find((a) => trimmed(a?.action) === slug);
     return action ? optionTitle(action) : capitalize(slug.replace(/[-_]+/g, ' '));
   };
-  const SIGN = { added: '+', removed: '−', changed: '~' };
+  const SIGN = { added: '+', removed: '−', changed: '~', reworded: '~' };
   const out = [];
   (Array.isArray(rev.changes) ? rev.changes : [])
     .map(trimmed)
     .filter(Boolean)
     .forEach((change) => {
-      const m = /^(added|removed|changed)\s*:\s*(.+)$/i.exec(change);
+      const m = /^(added|removed|changed|reworded)\s*:\s*(.+)$/i.exec(change);
       if (!m) {
         out.push({ sign: '', text: change });
         return;
       }
+      const verb = m[1].toLowerCase();
       m[2]
         .split(',')
         .map(trimmed)
         .filter(Boolean)
-        .forEach((slug) => out.push({ sign: SIGN[m[1].toLowerCase()], text: titleOf(slug) }));
+        .forEach((slug) => out.push({ sign: SIGN[verb], text: verb === 'reworded' ? `Reworded: ${titleOf(slug)}` : titleOf(slug) }));
     });
   return out;
 }
