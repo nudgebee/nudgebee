@@ -181,7 +181,7 @@ Applied in `services/service.py:_round_value`, **after** the strategy — the st
 not what users see.
 
 - CPU is rounded up to the millicore, memory up to the MiB.
-- Floors: `cpu_min_value` **100m**, `memory_min_value` **100Mi** (`models/config.py`).
+- Floors: `cpu_min_value` **10m**, `memory_min_value` **100Mi**, set by the scan entry point (`server/recommendation/vertical_rightsizing/__init__.py`); the `models/config.py` default of 100m CPU is not used by the scan.
 - Escape hatch: if the rounded value is below the floor *and* the container's current allocation is
   also below the floor, the current allocation is used instead — so a deliberately tiny sidecar is
   not force-upgraded to 100Mi.

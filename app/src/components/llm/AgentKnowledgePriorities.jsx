@@ -13,6 +13,7 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import { DataBaseDark } from '@assets';
 import { ds } from 'src/utils/colors';
 import { toast as snackbar } from '@ui/Toast';
+import { isOSSDeploymentMode } from '@hooks/useBCortexEnabled';
 
 // The knowledge an agent prioritizes, and which skills it always loads, shared
 // by the agent row's "Prioritize knowledge" dialog and the agent form's Skills
@@ -304,7 +305,7 @@ export const AgentKnowledgeList = ({ priorities, agentName, compact = false }) =
         <SafeIcon src={DataBaseDark} alt='database' width={48} height={48} style={{ opacity: 0.5 }} />
         <Typography sx={{ textAlign: 'center', color: ds.gray[600], fontSize: ds.text.bodyLg }}>No knowledge bases found.</Typography>
         <Typography sx={{ textAlign: 'center', color: ds.gray[500], fontSize: ds.text.small }}>
-          Create a knowledge base in Settings → Knowledge Base first.
+          {isOSSDeploymentMode() ? 'Create a knowledge base first.' : 'Create a knowledge base in b-Cortex → Knowledge → Knowledge Base first.'}
         </Typography>
       </Box>
     );

@@ -349,7 +349,7 @@ export const OBSERVED_AGE_HELP =
   'How long before this assessment an active traffic signal (eBPF, traces or APM) last saw this dependency. A window, not an instant — dependencies stay listed for up to 7 days after traffic stops, so an old sighting may mean the dependency is already gone.';
 
 export const CRITICALITY_HELP =
-  'How business-critical this workload is, curated in Settings → Workload Criticality. Informational: it explains why a dependent matters, but it does not change the safety verdict.';
+  'How business-critical this workload is, curated per cluster under Events → Service Criticality. Informational: it explains why a dependent matters, but it does not change the safety verdict.';
 
 // isProdEnvironment mirrors the backend's isProdEnv so prod dependents get the
 // critical treatment consistently.

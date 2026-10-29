@@ -61,14 +61,22 @@ export function firstLine(cellText: string): string {
 // Opens a single-select filter's panel and picks one option. FilterDropdown's single-select
 // path closes the popover itself as part of committing the pick (FilterDropdown.jsx:962-964),
 // so the panel detaching is the signal the value was taken — not a sleep, and not a guess.
-export async function selectFilterOption(locators: EventResolutionsLocators, trigger: Locator, label: string): Promise<void> {
+// `altLabel` accepts a second spelling of the same option, for a label that differs between app
+// builds (the Type options read "PullRequest" before #42733 and "Pull Request" after it).
+export async function selectFilterOption(
+  locators: EventResolutionsLocators,
+  trigger: Locator,
+  label: string,
+  altLabel?: string
+): Promise<void> {
   await expect(trigger).toBeEnabled();
   await trigger.click();
 
   const panel = locators.openFilterPanel();
   await expect(panel, `The ${label} filter panel never opened`).toBeVisible({ timeout: 30000 });
 
-  const option = locators.filterOption(panel, label);
+  const primary = locators.filterOption(panel, label);
+  const option = altLabel && altLabel !== label ? primary.or(locators.filterOption(panel, altLabel)).first() : primary;
   await expect(option, `No "${label}" option in the filter panel`).toBeVisible({ timeout: 30000 });
   await option.click();
   await expect(panel).toHaveCount(0, { timeout: 30000 });

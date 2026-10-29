@@ -24,7 +24,8 @@ def _disclosure_text() -> str:
     return (
         f":wave: {settings.urls.assistant_name} is now following this channel so it has context when someone "
         "asks it for help. It only takes action when explicitly @mentioned — everything else is reference only. "
-        f"This can be turned off anytime in {settings.urls.branding_name} under Settings → Integrations."
+        f"This can be turned off anytime in {settings.urls.branding_name} under "
+        "Admin → Integrations → Slack → Watched Channels."
     )
 
 

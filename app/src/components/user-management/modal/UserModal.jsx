@@ -28,7 +28,12 @@ function CardHeader({ title, description }) {
 
 const STATUS_OPTIONS = [
   { value: 'active', label: 'Active', dotColor: ds.green[600], helper: 'User can sign in and access the tenant.' },
-  { value: 'inactive', label: 'Inactive', dotColor: ds.gray[400], helper: 'User cannot sign in but can be reactivated anytime.' },
+  {
+    value: 'inactive',
+    label: 'Inactive',
+    dotColor: ds.gray[400],
+    helper: 'Invited or created, but has not signed in yet. Signing in makes the user Active; use Suspended to block sign-in.',
+  },
   { value: 'suspended', label: 'Suspended', dotColor: ds.red[600], helper: 'Sign-in blocked. Active sessions revoked immediately.' },
 ];
 

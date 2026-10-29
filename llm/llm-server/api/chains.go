@@ -1045,7 +1045,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 						"agent", missing.AgentName, "tools", missing.MissingTools)
 					c.JSON(http.StatusOK, BuildApiResponse(core.NBAgentResponse{
 						Response: []string{fmt.Sprintf(
-							"@%s needs an integration to run. Configure one of: %s. Open Settings → Integrations to connect it.",
+							"@%s needs an integration to run. Configure one of: %s. Open Admin → Integrations to connect it.",
 							missing.AgentName, strings.Join(missing.MissingTools, ", "))},
 						AgentName:      agent.GetName(),
 						Query:          request.Query,

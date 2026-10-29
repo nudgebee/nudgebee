@@ -110,7 +110,7 @@ const PRIORITY_OPTIONS = [
 
 const EVENT_FILTER_EXAMPLE = '{{ event.event_type == "KubePodCrashLooping" and event.cluster == "prod-us-east-1" }}';
 
-const EVENT_PAYLOAD_DOCS_URL = docsUrl('/docs/features/workflow-builder/#event-payload-schema');
+const EVENT_PAYLOAD_DOCS_URL = docsUrl('/docs/features/workflow-builder/triggers/#event-payload-schema');
 const DOCS_HOSTNAME = (() => {
   try {
     return new URL(DOCS_BASE_URL).hostname;

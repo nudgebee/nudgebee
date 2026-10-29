@@ -68,7 +68,7 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
 
   const deployScript =
     deployMethod === 'script'
-      ? `curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh | \\\n  NB_ACCESS_KEY=${accessKey} \\\n  NB_ACCESS_SECRET=${accessSecret} \\\n  NB_RELAY_URL=${relayUrl} \\\n${
+      ? `curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh | \\\n  sudo NB_ACCESS_KEY=${accessKey} \\\n  NB_ACCESS_SECRET=${accessSecret} \\\n  NB_RELAY_URL=${relayUrl} \\\n${
           signingPublicKey ? `  NB_SIGNING_PUBLIC_KEY=${signingPublicKey} \\\n` : ''
         }  bash`
       : deployMethod === 'macos'
@@ -165,7 +165,8 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
               {deployMethod === 'script' && (
                 <>
                   {'curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh | \\\n'}
-                  <span style={{ color: 'var(--ds-blue-300)' }}>{'  NB_ACCESS_KEY'}</span>
+                  {'  sudo '}
+                  <span style={{ color: 'var(--ds-blue-300)' }}>{'NB_ACCESS_KEY'}</span>
                   {'='}
                   <span style={{ color: 'var(--ds-red-400)' }}>{accessKey}</span>
                   {' \\\n'}

@@ -85,13 +85,10 @@ export const STATUS_OF_LABEL: Record<string, string> = {
 };
 export const statusOfCell = (cellText: string): string => STATUS_OF_LABEL[cellText.trim()] ?? cellText.trim();
 
-// The five Type options (EventResolutions.jsx:336) — every value the event_resolution CHECK
-// constraint allows. Their labels go through snakeToTitleCase, which splits on underscores
-// only, so a CamelCase value passes through UNCHANGED and the option reads "PullRequest".
-// The Resolution cell renders the same value spaced at each lower->upper boundary (:174), so
-// it reads "Pull Request" for the row the "PullRequest" option selects. The two spellings of
-// one value are the app's own inconsistency; both are pinned here so the filter cases can
-// assert the cell text a chosen option is expected to produce.
+// The five Type option values (EventResolutions.jsx) — every value the event_resolution CHECK
+// constraint allows. The option label and the Resolution cell both read the value spaced at
+// each lower->upper boundary ("Pull Request"), so typeCellText() gives the label to select.
+// Older app builds labelled the option with the raw value, so the spec also accepts that.
 export const TYPE_OPTIONS = ["PullRequest", "Ticket", "DeploymentChange", "WorkflowExecution", "CommandExecution"] as const;
 
 // The four Resolver options (EventResolutions.jsx:349). The Resolver cell runs the value

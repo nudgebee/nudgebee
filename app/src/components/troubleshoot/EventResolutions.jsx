@@ -369,10 +369,13 @@ const EventResolutions = () => {
       // Every type the event_resolution CHECK constraint allows, so a resolution kind cannot be
       // recorded but be unreachable through the filter — CommandExecution and WorkflowExecution rows
       // were both invisible here.
-      options: ['PullRequest', 'Ticket', 'DeploymentChange', 'WorkflowExecution', 'CommandExecution'].map((t) => ({
-        label: snakeToTitleCase(t),
-        value: t,
-      })),
+      options: [
+        { value: 'PullRequest', label: 'Pull Request' },
+        { value: 'Ticket', label: 'Ticket' },
+        { value: 'DeploymentChange', label: 'Deployment Change' },
+        { value: 'WorkflowExecution', label: 'Workflow Execution' },
+        { value: 'CommandExecution', label: 'Command Execution' },
+      ],
       onSelect: (e) => {
         setSelectedType(e.target.value);
         setCurrentPage(0);

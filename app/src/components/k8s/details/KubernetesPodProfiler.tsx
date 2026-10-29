@@ -15,7 +15,7 @@ import { StackedLineChartOutlined } from '@mui/icons-material';
 import { KubernetesPodProfilerHistory } from '@components/k8s/common/KubernetesTable';
 import { useNubiGlobalChat } from '@context/NubiGlobalChatContext';
 import SafeIcon from '@shared/icons/SafeIcon';
-import { DEFAULT_TITLE, getNubiIconUrl } from '@hooks/useTenantBranding';
+import { getNubiIconUrl, toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 import { ds } from '@utils/colors';
 import {
   AUTO_DETECT_LANGUAGE,
@@ -64,6 +64,7 @@ type OutputOptions = {
 };
 
 const KubernetesPodProfiler: React.FC<KubernetesPodProfilerProps> = ({ accountId, query, findings = [], readOnlyMode = false }) => {
+  const assistantLabel = toAssistantLabel(useBrandingConfig().assistantName);
   // Consolidated state
   const [profilerState, setProfilerState] = useState<ProfilerState>({
     svgData: [],
@@ -399,18 +400,18 @@ const KubernetesPodProfiler: React.FC<KubernetesPodProfilerProps> = ({ accountId
           return (
             <div key={index}>
               <Box display='flex' justifyContent='flex-end' mb={ds.space[2]} gap={ds.space[2]}>
-                <Tooltip title={`Ask ${DEFAULT_TITLE} for analysis`}>
+                <Tooltip title={`Ask ${assistantLabel} for analysis`}>
                   <Box sx={{ display: 'inline-flex', mr: 'var(--ds-space-1)' }}>
                     <DsButton
                       tone='secondary'
                       size='md'
                       composition='icon-only'
-                      aria-label={`Ask ${DEFAULT_TITLE}`}
+                      aria-label={`Ask ${assistantLabel}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         handleGenerateAnalysis(analysisType, data);
                       }}
-                      icon={<SafeIcon src={getNubiIconUrl()} width={24} height={24} alt={`Ask ${DEFAULT_TITLE}`} />}
+                      icon={<SafeIcon src={getNubiIconUrl()} width={24} height={24} alt={`Ask ${assistantLabel}`} />}
                     />
                   </Box>
                 </Tooltip>

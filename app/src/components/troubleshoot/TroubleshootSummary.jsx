@@ -270,8 +270,9 @@ const TroubleshootSummary = ({ tab = 'auto', range }) => {
           size='md'
           label='Total Investigations'
           info={{
-            tooltip:
-              'Total Events tracks the number of automatically investigated events in the last 24 hours. The percentage indicates the change in volume processed compared to the previous 24-hour period.',
+            tooltip: `Number of ${
+              tab === 'manual' ? 'manually started' : 'automatically started'
+            } investigations in the last 24 hours. The percentage shows the change from the previous 24 hours.`,
             position: 'right',
           }}
           value={

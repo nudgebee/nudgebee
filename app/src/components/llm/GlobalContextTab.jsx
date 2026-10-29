@@ -45,6 +45,9 @@ const formatDate = (dateString) => {
   return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 };
 
+// Mirrors the llm-server default for llm_server_max_gc_bytes (10240), which rejects larger content on save.
+const MAX_CONTEXT_FILE_KB = 10;
+
 // Account Context Card Component
 const GlobalContextCard = ({ context, onEdit, onDelete, hasAccess, showAccount, elevation = 'raised' }) => {
   const MENU_ITEMS = [
@@ -192,7 +195,7 @@ const GlobalContextFormModal = ({ open, onClose, onSubmit, editContext, loading 
 
   const validateFile = (file) => {
     const validTypes = ['text/plain'];
-    const maxSize = 5 * 1024 * 1024; // 5MB limit
+    const maxSize = MAX_CONTEXT_FILE_KB * 1024;
 
     if (!validTypes.includes(file.type) && !file.name.endsWith('.txt')) {
       snackbar.error('Please select only .txt files');
@@ -200,7 +203,7 @@ const GlobalContextFormModal = ({ open, onClose, onSubmit, editContext, loading 
     }
 
     if (file.size > maxSize) {
-      snackbar.error('File size must be less than 5MB');
+      snackbar.error(`File size must be ${MAX_CONTEXT_FILE_KB} KB or less`);
       return false;
     }
 
@@ -397,7 +400,7 @@ const GlobalContextFormModal = ({ open, onClose, onSubmit, editContext, loading 
                 textAlign: 'center',
               }}
             >
-              Maximum file size: 5MB
+              Maximum file size: {MAX_CONTEXT_FILE_KB} KB
             </Typography>
           </Box>
         </Box>

@@ -30,7 +30,7 @@ deploy/kubernetes/
 ├── k8s-collector/                  # K8s metrics collector
 ├── relay-server/                   # K8s relay gateway
 ├── benchmark-server/               # LLM benchmark harness
-├── migrations/                     # Database migration job (post-install/post-upgrade hook)
+├── migrations/                     # Database migration job (pre-install/pre-upgrade hook)
 │
 ├── nudgebee-qdrant-server/         # Qdrant vector DB (local chart over upstream image)
 ├── nudgebee-python-base-image/     # Shared Python base image
@@ -316,7 +316,7 @@ helm upgrade nudgebee oci://ghcr.io/nudgebee/charts/nudgebee \
   --wait --timeout 20m
 ```
 
-A post-install / post-upgrade Helm hook runs DB migrations via golang-migrate (see [`api-server/migrations/README.md`](../../api-server/migrations/README.md)). If the migration job fails, the Helm release is marked failed — fix the root cause and retry the upgrade. Pass `--atomic` if you want Helm to automatically roll back on failure.
+A post-install / pre-upgrade Helm hook runs DB migrations via Atlas (see [`api-server/migrations/README.md`](../../api-server/migrations/README.md)). If the migration job fails, the Helm release is marked failed — fix the root cause and retry the upgrade. Pass `--atomic` if you want Helm to automatically roll back on failure.
 
 Don't use `--reuse-values`: it keeps the previous chart's defaults, including the app image tags each release pins, so the release would keep running the old images. The chart stops such an upgrade with an error. Pass your values file (`-f`) as above, or `--reset-then-reuse-values`.
 

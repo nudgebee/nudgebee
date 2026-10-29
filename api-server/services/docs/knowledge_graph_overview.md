@@ -280,18 +280,18 @@ blast-radius questions and to ground investigations.
 | **Status** | Merged & in active use — V2 (KG-only) merged 30 Apr 2026 (PR #29505) |
 | **What it does** | Answers natural-language questions about service dependencies, connectivity, and blast radius by reasoning over the KG |
 | **How it works** | KG-only agent using the ReAct3 planner; tools = `kg_search_nodes`, `kg_traverse`, `kg_get_node`, `resource_search` |
-| **Feature flag** | `llm_server_service_dependency_graph_v2_enabled` flips the agent from V1 (runtime-metric tool) to V2 (KG). V1 and V2 are mutually exclusive at init. |
+| **Feature flag** | None. The V1 runtime-metric agent and its `llm_server_service_dependency_graph_v2_enabled` flag were removed; the agent is KG-only. |
 | **Validation** | 47 / 47 scripted API scenarios passed; one real bug found & fixed during testing |
 | **Real-world usage** | 264 production invocations (6 May – 17 Jun 2026), 99% success (263/264) |
 
-Agent code: [`../../../llm/llm-server/agents/agent_service_dependency_V2.go`](../../../llm/llm-server/agents/agent_service_dependency_V2.go).
+Agent code: [`../../../llm/llm-server/agents/agent_service_dependency.go`](../../../llm/llm-server/agents/agent_service_dependency.go).
 
 ### 5.1 From V1 to V2 — why the KG version is better
 
 V1 inferred dependencies from runtime metrics alone. V2 reads the KG, so it sees the full structural +
 behavioural topology — not just "who talked to whom recently" but also what hosts, configures, deploys,
 and exposes each service, across cloud and Kubernetes. The flag-gated, mutually-exclusive cutover let
-us ship V2 safely and fall back instantly if needed.
+us ship V2 safely and fall back instantly if needed; the flag and V1 have since been removed.
 
 ### 5.2 Validation report (KG Traversal API)
 

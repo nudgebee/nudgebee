@@ -44,6 +44,7 @@ const RULE_TYPE_OPTIONS = [
   { label: 'Suppression', value: 'suppression' },
   { label: 'Scoring', value: 'scoring' },
   { label: 'Classification', value: 'classification' },
+  { label: 'Priority Pin', value: 'priority_pin' },
 ];
 
 const STATUS_OPTIONS = ['Enabled', 'Disabled'];
@@ -78,6 +79,17 @@ const parseScoreAdjustment = (actionValue: string | undefined, isSystemRule?: bo
     return { primary: `Adjust score ${sign}${parsed.adjustment}`, reason };
   } catch {
     return { primary: 'Adjust Score: N/A' };
+  }
+};
+
+// priority_pin rules store the pinned level as {"priority": "P1", ...} in action_value.
+const parsePinnedPriority = (actionValue: string | undefined): string | undefined => {
+  if (!actionValue) return undefined;
+  try {
+    const parsed = JSON.parse(actionValue);
+    return typeof parsed?.priority === 'string' ? parsed.priority : undefined;
+  } catch {
+    return undefined;
   }
 };
 
@@ -436,6 +448,8 @@ const TriageRulesManager: React.FC<TriageRulesManagerProps> = ({ accountId, prov
       return rule.action === 'drop' ? 'Drop Events' : 'Suppress Events';
     } else if (rule.rule_type === 'classification') {
       return `Auto-classify: ${rule.action}`;
+    } else if (rule.rule_type === 'priority_pin') {
+      return `Pin priority: ${parsePinnedPriority(rule.action_value) ?? '-'}`;
     }
     return rule.action;
   };

@@ -654,7 +654,9 @@ const VmVulnerabilities = ({
               {scopeLabel}
             </Chip>
           ) : null}
-          <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500], alignSelf: 'center' }}>Open findings only</Typography>
+          <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500], alignSelf: 'center' }}>
+            {statusFilter === 'Dismissed' ? 'Dismissed or snoozed findings only' : 'Open findings only'}
+          </Typography>
         </ListingLayout.Toolbar>
         <ListingLayout.Body>{table}</ListingLayout.Body>
       </ListingLayout>

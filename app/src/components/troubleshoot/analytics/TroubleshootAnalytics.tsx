@@ -17,7 +17,7 @@ import { ds } from 'src/utils/colors';
 
 // Troubleshoot > Analytics.
 //
-// The briefing above this tab already reports what came in and how Nubi ranked
+// The Nubi briefing on the All Events tab already reports what came in and how Nubi ranked
 // it. Repeating those counts here would add nothing, so this tab only answers
 // what the briefing structurally cannot:
 //
@@ -555,7 +555,7 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
           tone='critical'
           surface='section'
           title='Analytics unavailable'
-          message="Couldn't load event aggregates for this window. The briefing above and the events list are unaffected."
+          message="Couldn't load event aggregates for this window. The other Troubleshoot tabs are unaffected."
         />
       </Box>
     );
@@ -589,7 +589,7 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
   } = model;
 
   // Writes the same URL params the range picker owns, so the whole page — this
-  // tab and the briefing above it — moves together and the control still
+  // tab and the briefing on All Events — moves together and the control still
   // reflects reality.
   const switchToSevenDays = () => {
     const end = Date.now();

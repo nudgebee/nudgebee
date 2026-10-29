@@ -50,7 +50,7 @@ knowledge_graph/
 - [api-server/services/api/cron.go](../api/cron.go) — hourly cron (`30 * * * *`), fans out via queue
 - [api-server/services/traces/knowledge_graph_service.go](../traces/knowledge_graph_service.go) — trace→KG bridge
 - [collector-server/cloud-collector/account/kg_update.go](../../../collector-server/cloud-collector/account/kg_update.go) — publishes update on cloud-resource change
-- [llm/llm-server/agents/agent_service_dependency_V2.go](../../../llm/llm-server/agents/agent_service_dependency_V2.go) — KG-only SDG V2 agent
+- [llm/llm-server/agents/agent_service_dependency.go](../../../llm/llm-server/agents/agent_service_dependency.go) — KG-only service dependency agent
 - [llm/llm-server/tools/tool_kg_search.go](../../../llm/llm-server/tools/tool_kg_search.go), [tool_kg_traverse.go](../../../llm/llm-server/tools/tool_kg_traverse.go), [tool_kg_get_node.go](../../../llm/llm-server/tools/tool_kg_get_node.go)
 
 ---
@@ -290,13 +290,13 @@ Exposed via RPC actions in [actions_knowledge_graph.go](../api/actions_knowledge
 
 **Event investigation** — [core/action_service_map.go](core/action_service_map.go) auto-fetches a KG neighbourhood when an event has namespace+owner.
 
-**LLM-server (SDG V2 agent)** — flag `llm_server_service_dependency_graph_v2_enabled` flips the `service_dependency_graph` agent from V1 (runtime-metric tool) to V2 (KG-only). V2 exposes:
-- `kg_list_nodes` — discovery
-- `kg_list_path` — directional BFS, returns `truncated`
+**LLM-server (service dependency agent)** — the `service_dependency_graph` agent is KG-only. It exposes:
+- `kg_search_nodes` — discovery
+- `kg_traverse` — directional BFS, returns `truncated`
 - `kg_get_node` — drill-down (gated separately by `KGGetNodeEnabled` flag for payload control)
-- `resource_search` — fuzzy name resolver
+- `resource_search_execute` — fuzzy name resolver
 
-V2 declares the **ReAct** planner type (runs the ReAct3 engine). V1 and V2 are **mutually exclusive at init time** — when the flag is on, V1's metric-based runtime SDG tool is not registered.
+It declares the **ReAct** planner type (runs the ReAct3 engine).
 
 ---
 
@@ -325,7 +325,7 @@ V2 declares the **ReAct** planner type (runs the ReAct3 engine). V1 and V2 are *
 | Record a near-miss classification from a new source | [core/classification_review.go](core/classification_review.go) (recorder + candidate shape) → copy the producer→carrier→flush wiring in [traces/helpers.go](../traces/helpers.go) `detectApplicationType` and [flow_sources/traces_flow_source.go](flow_sources/traces_flow_source.go) `recordUncertainClassificationIfAny` → give each new guard its own `ReasonCode` |
 | Debug a missing edge | confirm both endpoint nodes exist with correct unique_key → check source priority in [flow_sources/edge_priority.go](flow_sources/edge_priority.go) → check tombstone state (`is_active`) |
 | Debug a stuck/slow build | [queue/consumer.go](queue/consumer.go) (lock state) → BuildGraphs phase logs in [core/service.go:570](core/service.go#L570) → batch sizes in SaveNodes/SaveEdges |
-| Work on the LLM SDG V2 agent | [llm/llm-server/agents/agent_service_dependency_V2.go](../../../llm/llm-server/agents/agent_service_dependency_V2.go) → [tool_kg_traverse.go](../../../llm/llm-server/tools/tool_kg_traverse.go) → [TraverseDirectional:3463](core/service.go#L3463) |
+| Work on the LLM service dependency agent | [llm/llm-server/agents/agent_service_dependency.go](../../../llm/llm-server/agents/agent_service_dependency.go) → [tool_kg_traverse.go](../../../llm/llm-server/tools/tool_kg_traverse.go) → [TraverseDirectional:3463](core/service.go#L3463) |
 
 ---
 

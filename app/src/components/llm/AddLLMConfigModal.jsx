@@ -857,7 +857,7 @@ const PricingFields = ({ idPrefix, provider, price, recordedImageSupport, onChan
       help={
         provider === 'custom'
           ? 'Optional. We ship no rate for custom endpoints, so without this the model reports $0 spend.'
-          : 'Optional. Overrides the built-in rate for this tenant. Any long-context tier or cache rate you leave blank is preserved — edit it from Settings → Model Pricing.'
+          : 'Optional. Overrides the built-in rate for this tenant. Any long-context tier or cache rate you leave blank is preserved — edit it from Admin → AI & Tools → Budgets & Limits → Model Pricing.'
       }
     />
     <Input
@@ -2349,16 +2349,22 @@ const AddLLMConfigModal = ({ open, onClose, editData, onSaved, accountId }) => {
       }
     }
     if (!flagOnly && (pr.input === '' || pr.output === '')) {
-      snackbar.error(`${what} not saved — enter both an input and an output rate. Set it from Settings → Model Pricing.`);
+      snackbar.error(
+        `${what} not saved — enter both an input and an output rate. Set it from Admin → AI & Tools → Budgets & Limits → Model Pricing.`
+      );
       return;
     }
     if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
-      snackbar.error(`${what} not saved — rates must be zero or a positive number. Set it from Settings → Model Pricing.`);
+      snackbar.error(
+        `${what} not saved — rates must be zero or a positive number. Set it from Admin → AI & Tools → Budgets & Limits → Model Pricing.`
+      );
       return;
     }
     // Cache rates are independently optional; an omitted one falls back to the input rate.
     if ([pr.cachedInput, pr.cacheCreation].some((v) => v !== '' && !(Number(v) >= 0))) {
-      snackbar.error(`${what} not saved — cache rates must be zero or a positive number. Set it from Settings → Model Pricing.`);
+      snackbar.error(
+        `${what} not saved — cache rates must be zero or a positive number. Set it from Admin → AI & Tools → Budgets & Limits → Model Pricing.`
+      );
       return;
     }
 
@@ -2447,7 +2453,7 @@ const AddLLMConfigModal = ({ open, onClose, editData, onSaved, accountId }) => {
       } catch (err) {
         // Losing an existing tier or cache rate silently is worse than not pricing at all.
         console.error('could not read existing pricing', err);
-        snackbar.error(`Provider saved, but ${what.toLowerCase()} was skipped — set it from Settings → Model Pricing.`);
+        snackbar.error(`Provider saved, but ${what.toLowerCase()} was skipped — set it from Admin → AI & Tools → Budgets & Limits → Model Pricing.`);
         return;
       }
     }

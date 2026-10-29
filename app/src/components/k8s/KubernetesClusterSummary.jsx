@@ -864,7 +864,7 @@ const CostSummary = ({ clusterSummary = {}, accountId }) => {
     {
       links: [
         {
-          name: 'Query Metrices',
+          name: 'Query Metrics',
           fragment: 'monitoring/query', // Tab 4, Subtab 2
           icon: MatricsIcon,
         },
