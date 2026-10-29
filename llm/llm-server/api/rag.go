@@ -123,7 +123,7 @@ func createAgentRagData(c *gin.Context, context *security.RequestContext, payloa
 
 	if err != nil {
 		slog.Error("rag: failed to create agent rag", "error", err)
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "rag: request failed")
 		return
 	}
 
