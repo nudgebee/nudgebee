@@ -1257,10 +1257,12 @@ type appConfig struct {
 	// MemoryMaintenanceRagSweepSchedule drives the memory-v2 RAG
 	// tombstone sweeper — hourly by default. See
 	// memory/maintenance/patterns_rag_ttl_sweeper.go.
-	MemoryMaintenanceRagSweepSchedule     string `mapstructure:"llm_memory_maintenance_rag_sweep_schedule"`
-	MemoryMaintenanceRagSweepBatch        int    `mapstructure:"llm_memory_maintenance_rag_sweep_batch"`
-	MemoryMaintenancePreferencesDecayDays int    `mapstructure:"llm_memory_maintenance_preferences_decay_days"`
-	MemoryMaintenancePatternsRetireDays   int    `mapstructure:"llm_memory_maintenance_patterns_retire_days"`
+	MemoryMaintenanceRagSweepSchedule string `mapstructure:"llm_memory_maintenance_rag_sweep_schedule"`
+	MemoryMaintenanceRagSweepBatch    int    `mapstructure:"llm_memory_maintenance_rag_sweep_batch"`
+	// MemoryMaintenancePreferencesDecayDays retires a guessed preference no
+	// answer has used for this many days; each use resets the clock.
+	MemoryMaintenancePreferencesDecayDays int `mapstructure:"llm_memory_maintenance_preferences_decay_days"`
+	MemoryMaintenancePatternsRetireDays   int `mapstructure:"llm_memory_maintenance_patterns_retire_days"`
 	// MemoryMaintenancePatternsFadingDays / StaleDays drive the
 	// active → fading → stale lifecycle that RunPatternsConsolidate writes
 	// onto llm_memory_patterns.decay_state. The UI's filter chips read this
@@ -1862,7 +1864,7 @@ func init() {
 	// pass never floods rag-server; the partial index keeps the scan cheap.
 	viper.SetDefault("llm_memory_maintenance_rag_sweep_schedule", "0 * * * *")
 	viper.SetDefault("llm_memory_maintenance_rag_sweep_batch", 100)
-	viper.SetDefault("llm_memory_maintenance_preferences_decay_days", 60)
+	viper.SetDefault("llm_memory_maintenance_preferences_decay_days", 30)
 	// Decay ladder: active -> fading (14d) -> stale (30d) -> retired (60d).
 	// Must be strictly increasing; a shorter retire than stale would retire a
 	// pattern before it can go stale.

@@ -516,7 +516,7 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 	// llm_conversation_memory / llm_knowledgebases fails to resolve (orphaned
 	// reference rows), which previously surfaced as literal "null" entries of
 	// type=memory in the UI's Additional Contexts panel.
-	seen := make(map[string]struct{})
+	seen := make(map[string]int)
 	for rows.Next() {
 		var ref ConversationReference
 		var metaStr sql.NullString
@@ -541,16 +541,20 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 			}
 		}
 		dedupKey := string(ref.Type) + "\x00" + trimmedContent
-		if _, ok := seen[dedupKey]; ok {
+		if i, ok := seen[dedupKey]; ok {
+			// Each agent keeps its own memory row; the merged row is used if any agent used it.
+			if ref.Used && !references[i].Used {
+				references[i].Used, references[i].UsedByAgent = true, ref.UsedByAgent
+			}
 			continue
 		}
-		seen[dedupKey] = struct{}{}
 		ref.Content = &trimmedContent
 		if metaStr.Valid && metaStr.String != "" {
 			if err := common.UnmarshalJson([]byte(metaStr.String), &ref.Metadata); err != nil {
 				slog.Warn("history: failed to unmarshal agent reference metadata", "error", err, "id", ref.ID)
 			}
 		}
+		seen[dedupKey] = len(references)
 		references = append(references, ref)
 	}
 	return references, nil
@@ -566,6 +570,8 @@ func (chat *ConversationDao) SaveAgentReferences(accountId, conversationId, mess
 	// (conversation_id, message_id, reference_id, reference_type). This prevents
 	// duplicate entries when the same skill propagates through a delegation chain
 	// (e.g. logs → logs_default → resource_search) and each agent tries to save it.
+	// Memory rows are kept per agent: each agent numbers its memory from [m1], so
+	// its citations only match its own row.
 	//
 	// $7 is cast to varchar so Postgres can unify its inferred type across the
 	// bare SELECT projection (which has no FROM clause to derive types from)
@@ -573,10 +579,11 @@ func (chat *ConversationDao) SaveAgentReferences(accountId, conversationId, mess
 	// Without the cast, the planner emits 42P08 "inconsistent types deduced
 	// for parameter $7" and every reference write fails silently.
 	query := `INSERT INTO llm_conversation_references (id, account_id, conversation_id, message_id, agent_id, reference_id, reference_type, metadata, created_at)
-		SELECT $1, $2, $3, $4, $5, $6, $7::varchar, $8, NOW()
+		SELECT $1, $2, $3, $4, $5::uuid, $6, $7::varchar, $8, NOW()
 		WHERE NOT EXISTS (
 			SELECT 1 FROM llm_conversation_references
 			WHERE conversation_id = $3 AND message_id = $4 AND reference_id = $6 AND reference_type = $7::varchar
+			  AND ($7::varchar NOT LIKE 'memory\_%' OR agent_id = $5::uuid)
 		)`
 	// A document's search hit and its read share one key, and the hit is often first. The read carries the handle the
 	// model cites the document by and the text it read, so it fills in the row the hit wrote, which has neither: a

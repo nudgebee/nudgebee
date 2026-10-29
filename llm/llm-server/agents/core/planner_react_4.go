@@ -1345,6 +1345,12 @@ func (o *NBReActPlanner4) saveMemoryUsed(used []int) {
 	if err := GetConversationDao().SaveMemoryUsed(o.request.MessageId, o.request.AgentId, used); err != nil {
 		o.ctx.GetLogger().Warn("react4: could not save memory_used", "error", err)
 	}
+	if len(used) == 0 {
+		return
+	}
+	if err := RecordMemoryUseFn(o.request.MessageId, o.request.AgentId, used); err != nil {
+		o.ctx.GetLogger().Warn("react4: could not record memory use", "error", err)
+	}
 }
 
 func stripLegacyActionGrammar(text string) string {

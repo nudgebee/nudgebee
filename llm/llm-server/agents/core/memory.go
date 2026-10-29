@@ -52,6 +52,10 @@ var (
 	// default: always false.
 	SaverKeepsMemoriesFn = func(tenantID string, request NBAgentRequest) bool { return false }
 
+	// RecordMemoryUseFn marks each memory an answer cited, by its [mN]
+	// position, as just used. OSS default: no-op.
+	RecordMemoryUseFn = func(messageID, agentID string, positions []int) error { return nil }
+
 	// RecordExtractedFactViaMemoryV2Fn writes a single extracted fact to
 	// the memory-v2 typed stores. OSS default: returns an error so the
 	// caller records stats.Errors and moves on.
