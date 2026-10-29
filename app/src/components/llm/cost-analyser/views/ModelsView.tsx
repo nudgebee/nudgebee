@@ -109,6 +109,13 @@ export function ModelsView({ metrics, filters }: ModelsViewProps) {
     [metrics, filters.startDate, filters.endDate, filters.granularity]
   );
 
+  // Hooks stay above the empty-state return below: going from rows to none must
+  // render the same hooks, or React throws and the section shows the error
+  // boundary instead of the empty state.
+  // Relative outlier highlighting: rank total cost / avg latency across models.
+  const costSev = React.useMemo(() => makeSeverity(summaries.map((m) => m.totalCost)), [summaries]);
+  const latSev = React.useMemo(() => makeSeverity(summaries.map((m) => m.avgLatencyMs)), [summaries]);
+
   if (!rows.length) {
     return (
       <EmptyState
@@ -129,10 +136,6 @@ export function ModelsView({ metrics, filters }: ModelsViewProps) {
     { name: 'Avg tok', width: '16%', secondryText: '(in/out)' },
     { name: 'Avg latency', width: '14%', sortEnabled: true },
   ];
-
-  // Relative outlier highlighting: rank total cost / avg latency across models.
-  const costSev = React.useMemo(() => makeSeverity(summaries.map((m) => m.totalCost)), [summaries]);
-  const latSev = React.useMemo(() => makeSeverity(summaries.map((m) => m.avgLatencyMs)), [summaries]);
 
   const tableData = summaries.map((m) => [
     {
