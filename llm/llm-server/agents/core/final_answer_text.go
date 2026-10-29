@@ -19,7 +19,7 @@ func splitFinalAnswer(output string) (answer, notes string) {
 	var removed []string
 	if strings.Contains(answer, "<final_answer>") {
 		thought := xmlBlockContent(answer, "thought")
-		content := xmlBlockContent(answer, "content")
+		content := FinalAnswerContent(answer, xmlBlockContent)
 		if content == "" {
 			content = strings.TrimSpace(stripXMLBlocks(xmlBlockContent(answer, "final_answer"), "thought"))
 		}
@@ -51,6 +51,20 @@ func splitFinalAnswer(output string) (answer, notes string) {
 		}
 	}
 	return answer, strings.Join(kept, "\n\n")
+}
+
+// FinalAnswerContent is a final answer's <content>. When a <thought> opens before the first <content> and closes, the
+// answer is looked for after it: a thought that quotes the answer instructions ("a <content> tag") holds the first
+// <content> in the reply, and the answer then began with the quoted instructions (#41809). With no <content> after
+// that thought there is none ("" sends the caller to its no-content path). A <thought> inside the content is the
+// answer's own text and is kept. extract reads one tag's content.
+func FinalAnswerContent(text string, extract func(text, tag string) string) string {
+	if open := strings.Index(text, "<thought>"); open >= 0 && strings.Index(text, "<content>") > open {
+		if end := strings.Index(text[open:], "</thought>"); end >= 0 {
+			return extract(text[open+end+len("</thought>"):], "content")
+		}
+	}
+	return extract(text, "content")
 }
 
 func hasMarkdownHeading(text string) bool {

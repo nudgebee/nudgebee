@@ -5544,7 +5544,7 @@ RULES:
 		}
 
 		// Check for final answer
-		finalContent := common.XmlExtractTagContent(content, "content")
+		finalContent := core.FinalAnswerContent(content, common.XmlExtractTagContent)
 		if finalContent == "" {
 			finalContent = common.XmlExtractTagContent(content, "final_answer")
 		}
