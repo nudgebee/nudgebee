@@ -477,7 +477,7 @@ func (t TriageDryRunTool) InputSchema() core.ToolSchema {
 			"match_namespace":    str("Optional: exact match on subject_namespace."),
 			"match_service":      str("Optional: regex match on subject_owner."),
 			"match_fingerprint":  str("Optional: exact match on fingerprint."),
-			"match_priority":     str("Optional: exact match on priority."),
+			"match_priority":     str("Optional: event priority to match, one of HIGH, MEDIUM, LOW, INFO, DEBUG."),
 			"match_finding_type": str("Optional: exact match on finding_type."),
 			"match_labels":       str("Optional: JSON object string for label containment match."),
 		},

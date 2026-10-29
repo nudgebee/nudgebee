@@ -29,13 +29,24 @@ func TestDeriveCriticalityFromFacts(t *testing.T) {
 
 func TestNormalizeDeclaredTier(t *testing.T) {
 	cases := map[string]string{
-		"tier=critical":    CriticalityCritical,
-		"criticality=Gold": CriticalityCritical,
-		"tier=tier-1":      CriticalityHigh,
-		"tier=P2":          CriticalityMedium,
-		"service.tier=low": CriticalityLow,
-		"tier=42":          "", // numeric-only is too ambiguous
-		"random=value":     "",
+		"tier=critical":              CriticalityCritical,
+		"criticality=Gold":           CriticalityCritical,
+		"tier=tier-1":                CriticalityHigh,
+		"tier=P2":                    CriticalityMedium,
+		"service.tier=low":           CriticalityLow,
+		"tier=non-critical":          CriticalityLow,
+		"tier=noncritical":           CriticalityLow,
+		"tier=not_critical":          CriticalityLow,
+		"tier=non.critical":          CriticalityLow,
+		"tier=uncritical":            CriticalityLow,
+		"tier=semi-critical":         CriticalityLow,
+		"tier=mission_critical":      CriticalityCritical,
+		"tier=non-mission-critical":  CriticalityLow,
+		"tier=not-business-critical": CriticalityLow,
+		"tier=nonprod-critical":      CriticalityCritical,
+		"tier=business-critical":     CriticalityCritical,
+		"tier=42":                    "", // numeric-only is too ambiguous
+		"random=value":               "",
 	}
 	for in, want := range cases {
 		if got := normalizeDeclaredTier(in); got != want {
