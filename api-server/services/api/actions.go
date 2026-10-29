@@ -518,3 +518,21 @@ func handleApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logger
 		handleLogsAction(&actionPayload, c, tracer, meter, logger)
 	})
 }
+
+// respondIfInternal answers a server-side failure (common.IsInternal) with a 500
+// and a generic message, logging the cause under the request's trace id. It
+// writes nothing and returns false for any other error, so the caller keeps its
+// own answer for the caller's mistakes. A request the client already abandoned
+// is never internal: Postgres reports its cancelled statement as a bare 57014.
+func respondIfInternal(c *gin.Context, err error, message string) bool {
+	ctx := context.Background()
+	if c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	if errors.Is(ctx.Err(), context.Canceled) || !common.IsInternal(err) {
+		return false
+	}
+	slog.ErrorContext(ctx, message, "error", err)
+	c.JSON(500, common.ErrorActionInternal(message))
+	return true
+}

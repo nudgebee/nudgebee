@@ -97,6 +97,9 @@ func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 
 func respondOwnership(c *gin.Context, resp any, err error) {
 	if err != nil {
+		if respondIfInternal(c, err, "ownership request failed") {
+			return
+		}
 		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
 		return
 	}

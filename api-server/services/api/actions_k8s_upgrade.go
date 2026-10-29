@@ -31,6 +31,9 @@ func upgradeError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, common.ErrorActionBadRequest(err.Error()))
 		return
 	}
+	if respondIfInternal(c, err, "upgrade plan request failed") {
+		return
+	}
 	c.JSON(400, common.ErrorActionBadRequest(err.Error()))
 }
 

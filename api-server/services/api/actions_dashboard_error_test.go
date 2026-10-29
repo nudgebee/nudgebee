@@ -9,6 +9,7 @@ import (
 	"nudgebee/services/dashboard"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -25,6 +26,7 @@ func TestDashboardErrorStatus(t *testing.T) {
 		"not found":        {dashboard.ErrNotFound, 404},
 		"forbidden":        {dashboard.ErrForbidden, 403},
 		"anything else":    {errors.New("panel 0: title is required"), 400},
+		"database failure": {fmt.Errorf("list dashboards: %w", &pq.Error{Code: "08006"}), 500},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
