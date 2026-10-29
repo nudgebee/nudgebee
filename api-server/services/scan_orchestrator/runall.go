@@ -116,10 +116,16 @@ func RunOne(ctx *security.RequestContext, account ScanAccount, scannerName strin
 	if _, ok := DirectAPIScanners[scannerName]; ok {
 		return runDirectAPIScanner(ctx, account, scannerName)
 	}
-	// image_scanner runs per image and backs each one off through its image-scan
-	// summary; it takes no per-account claim.
+	// image_scanner runs per image, so its claim is per image: two routes asking
+	// for the same image (a double-clicked "Scan image", a click during the cron
+	// pass) start one trivy Job, while different images still run side by side.
 	if scannerName == "image_scanner" {
-		return runOneAndPersist(ctx, account, scannerName, params, nil)
+		if account.TargetImage == "" {
+			return errors.New("scan_orchestrator: image_scanner needs a TargetImage")
+		}
+		return withScanClaim(ctx, account, imageClaimKey(account.TargetImage), func(c heldClaim) error {
+			return runOneAndPersist(ctx, account, scannerName, params, c)
+		})
 	}
 	return withScanClaim(ctx, account, scannerName, func(c heldClaim) error {
 		return runOneAndPersist(ctx, account, scannerName, params, c)

@@ -129,9 +129,10 @@ resources:
 # worker — runbook-server bakes the URL into its schedules at startup.
 #
 # Worth knowing before enabling: background work started from inside a
-# user-facing HTTP handler (scan_orchestrator's heartbeat evaluation,
-# application/profiler tickers, triage's rule-match batcher) is NOT moved by
-# this — it still runs on the API pods. Don't size API resources down on the
+# user-facing HTTP handler (application/profiler tickers, triage's rule-match
+# batcher) is NOT moved by this — it still runs on the API pods. The agent
+# heartbeat's missed scans, first-connect scans and manual image scans are
+# queued to the worker instead (scanner_heartbeat, agent_connect, image_scan). Don't size API resources down on the
 # assumption they are now HTTP-only.
 worker:
   enabled: false

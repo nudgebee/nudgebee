@@ -828,38 +828,15 @@ func ScanImage(ctx *security.RequestContext, query RecommendationScanImageReques
 		return RecommendationApplyResponse{}, common.ErrorBadRequest("no images to scan")
 	}
 
-	// Server-orchestrated: schedule a trivy fs Job per image, poll, parse, UPSERT.
-	// Replaces the legacy agent_task dispatch (the current agent has no
-	// image_scanner action). Detached + bounded so the UI returns immediately;
-	// results land in the recommendation table for the Image Scan tab.
-	detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.GetContext()), 30*time.Minute)
-	scanCtx := security.NewRequestContext(detachedCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
-	go func() {
-		defer cancel()
-		defer func() {
-			if r := recover(); r != nil {
-				ctx.GetLogger().Error("image_scanner: manual scan panicked", "panic", r)
-			}
-		}()
-		for _, p := range pending {
-			if err := scan_orchestrator.RunOne(scanCtx, scan_orchestrator.ScanAccount{
-				AccountID: query.AccountId,
-				// Use the account's tenant (already fetched + validated against the
-				// caller's tenant above). Scanning it from the per-pod k8s_pods row
-				// failed: tenant_id is a uuid column, so MapScan hands back a
-				// non-string value and the `.(string)` assertion yielded "" — which
-				// tripped scan_orchestrator's "TenantID is required" guard and made
-				// every manual "Scan Image" no-op before a Job was ever scheduled.
-				TenantID:        a.Tenant,
-				TargetImage:     p.image,
-				TargetNode:      p.node,
-				TargetNamespace: p.namespace,
-				TargetPodName:   p.pod,
-			}, "image_scanner", nil); err != nil {
-				ctx.GetLogger().Error("image_scanner: manual per-image scan failed", "image", p.image, "error", err)
-			}
-		}
-	}()
+	// Server-orchestrated: a trivy fs Job per image, polled, parsed and UPSERTed.
+	// The response goes back now; results land in the recommendation table for
+	// the Image Scan tab. The scans themselves run on the worker deployment (see
+	// image_scan_queue.go), or on this pod if they can't be queued.
+	targets := make([]manualImageScan, 0, len(pending))
+	for _, p := range pending {
+		targets = append(targets, manualImageScan{Image: p.image, Pod: p.pod, Namespace: p.namespace, Node: p.node})
+	}
+	dispatchManualImageScans(ctx, query.AccountId, a.Tenant, query.Namespace, query.Workload, targets)
 
 	ctx.GetLogger().Info("image_scanner: manual scan started", "images", len(images), "account_id", query.AccountId)
 	return RecommendationApplyResponse{

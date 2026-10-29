@@ -113,9 +113,15 @@ func TestScanClaims_DB(t *testing.T) {
 		require.NotNil(t, stale)
 		expire("unused_pv")
 
+		image, err := claimScanWith(db, account, imageClaimKey("nginx:1.27"))
+		require.NoError(t, err)
+		require.NotNil(t, image)
+
 		running, err := runningScannersWith(db, account.AccountID)
 		require.NoError(t, err)
-		require.Equal(t, []string{"certificate_scanner"}, running, "an expired or finished claim was reported as running")
+		require.Equal(t, []string{"certificate_scanner"}, running,
+			"an expired or finished claim, or an image's claim, was reported as a running scanner")
+		image.release()
 
 		live.release()
 		stale.release()

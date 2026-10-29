@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"nudgebee/services/internal/database"
@@ -68,10 +69,22 @@ type heldClaim interface {
 	attemptCount() int
 }
 
+// imageClaimPrefix keys an image scan's claim: image_scanner runs per image, so
+// its claim is per (account, image) rather than per (account, scanner) — one
+// account-wide claim would let one image's scan block every other image.
+const imageClaimPrefix = "image_scanner:"
+
+func imageClaimKey(image string) string { return imageClaimPrefix + image }
+
 // Indirection seams so the run paths are unit-testable without a database.
 var (
-	claimScanFn        = claimScan
-	stampScanFailureFn = UpsertScheduleJobFailure
+	claimScanFn         = claimScan
+	stampScanFailureFn  = UpsertScheduleJobFailure
+	stampImageFailureFn = func(ctx *security.RequestContext, account ScanAccount, cause error) {
+		if err := upsertImageScanSummary(ctx, account, imageScanStatusFailed, nil, cause); err != nil {
+			ctx.GetLogger().Error("scan_orchestrator: image scan summary persist error", "image", account.TargetImage, "error", err)
+		}
+	}
 )
 
 // claimScan takes the scanner's claim for the account. It returns (nil, nil) when
@@ -165,7 +178,8 @@ func runningScannersWith(db *sqlx.DB, accountID string) ([]string, error) {
 	if err := db.Select(&out, `
 		SELECT scanner FROM scan_claims
 		 WHERE account_id = $1 AND finished_at IS NULL AND lease_until > now()
-	`, accountID); err != nil {
+		   AND scanner NOT LIKE $2
+	`, accountID, imageClaimPrefix+"%"); err != nil {
 		return nil, fmt.Errorf("running scanners: %w", err)
 	}
 	return out, nil
@@ -192,10 +206,17 @@ func withScanClaim(ctx *security.RequestContext, account ScanAccount, scanner st
 	if attempts := claim.attemptCount(); attempts > maxClaimAttempts {
 		ctx.GetLogger().Error("scan_orchestrator: scanner keeps dying mid-run, giving up until its next cron tick",
 			"scanner", scanner, "account_id", account.AccountID, "attempts", attempts)
-		// Stamp FAILED so the heartbeat waits for the next cron tick. The release
-		// below then resets the count, and that run starts fresh.
-		stampScanFailureFn(ctx, account, scanner)
-		return fmt.Errorf("%w: %s abandoned after %d unfinished runs", errScanNotStarted, scanner, attempts-1)
+		abandoned := fmt.Errorf("%w: %s abandoned after %d unfinished runs", errScanNotStarted, scanner, attempts-1)
+		// Record the failure where the scanner's next run is decided, so it waits
+		// instead of being picked straight back up. The release below then resets
+		// the count, and that run starts fresh. An image backs off through its
+		// image-scan summary; a scheduled scanner through its schedule-job state.
+		if strings.HasPrefix(scanner, imageClaimPrefix) {
+			stampImageFailureFn(ctx, account, abandoned)
+		} else {
+			stampScanFailureFn(ctx, account, scanner)
+		}
+		return abandoned
 	}
 	return fn(claim)
 }

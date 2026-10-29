@@ -188,3 +188,63 @@ func TestRunMissedEvaluationClaimsEachScanner(t *testing.T) {
 		t.Fatalf("evaluation claim released %d times, want 1", eval.released)
 	}
 }
+
+// An image's claim is keyed by the image, so a second request for the same
+// image skips while other images still run.
+func TestRunOneImageScannerClaimsPerImage(t *testing.T) {
+	var mu sync.Mutex
+	claimed := []string{}
+	stubClaims(t, func(scanner string) (heldClaim, error) {
+		mu.Lock()
+		claimed = append(claimed, scanner)
+		mu.Unlock()
+		return nil, nil // held elsewhere, so nothing reaches the relay
+	})
+	account := ScanAccount{AccountID: "acc", TenantID: "ten", TargetImage: "nginx:1.27"}
+	err := RunOne(persistTestCtx(), account, "image_scanner", nil)
+	if !errors.Is(err, ErrScanInProgress) {
+		t.Fatalf("err = %v, want ErrScanInProgress", err)
+	}
+	if len(claimed) != 1 || claimed[0] != "image_scanner:nginx:1.27" {
+		t.Fatalf("claimed %v, want [image_scanner:nginx:1.27]", claimed)
+	}
+}
+
+func TestRunOneImageScannerWithoutImageTakesNoClaim(t *testing.T) {
+	stubClaims(t, func(scanner string) (heldClaim, error) {
+		t.Errorf("claimed %q for an image scan with no image", scanner)
+		return nil, nil
+	})
+	if err := RunOne(persistTestCtx(), claimTestAccount, "image_scanner", nil); err == nil {
+		t.Fatal("want an error for an image scan with no TargetImage")
+	}
+}
+
+// A given-up image backs off through its image-scan summary. The schedule-job
+// stamp is a no-op for images, so using it would let the scheduled pass pick
+// the image straight back up.
+func TestWithScanClaimGivesUpOnImageThroughItsSummary(t *testing.T) {
+	c := &fakeClaim{attempts: maxClaimAttempts + 1, held: true}
+	scheduleStamped := stubClaims(t, func(string) (heldClaim, error) { return c, nil })
+	prev := stampImageFailureFn
+	var imageStamped []string
+	stampImageFailureFn = func(_ *security.RequestContext, account ScanAccount, _ error) {
+		imageStamped = append(imageStamped, account.TargetImage)
+	}
+	t.Cleanup(func() { stampImageFailureFn = prev })
+
+	account := ScanAccount{AccountID: "acc", TenantID: "ten", TargetImage: "nginx:1.27"}
+	err := withScanClaim(persistTestCtx(), account, imageClaimKey("nginx:1.27"), func(heldClaim) error {
+		t.Fatal("ran an image that was given up on")
+		return nil
+	})
+	if !errors.Is(err, errScanNotStarted) {
+		t.Fatalf("err = %v, want errScanNotStarted", err)
+	}
+	if len(imageStamped) != 1 || imageStamped[0] != "nginx:1.27" {
+		t.Fatalf("image summary stamped for %v, want [nginx:1.27]", imageStamped)
+	}
+	if len(*scheduleStamped) != 0 {
+		t.Fatalf("schedule-job state stamped for %v; an image has none", *scheduleStamped)
+	}
+}

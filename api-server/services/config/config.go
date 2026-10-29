@@ -518,6 +518,13 @@ type appConfig struct {
 	FeatureScannerHeartbeatQueueEnabled bool `mapstructure:"feature_scanner_heartbeat_queue_enabled"`
 	RabbitMqScannerHeartbeatConcurrency int  `mapstructure:"rabbit_mq_scanner_heartbeat_concurrency"`
 
+	// Manual image scan queue: the images a "Scan image" click asks for, one
+	// message each. Queued so the scans run on the worker deployment instead of
+	// in a goroutine on whichever API pod took the click. Turn the feature off to
+	// fall back to that in-process path without a release.
+	FeatureImageScanQueueEnabled bool `mapstructure:"feature_image_scan_queue_enabled"`
+	RabbitMqImageScanConcurrency int  `mapstructure:"rabbit_mq_image_scan_concurrency"`
+
 	// LLM investigation-completed callback consumer. llm-server publishes a
 	// completion envelope here when an event investigation reaches a terminal
 	// state; this consumer runs the downstream event processors that were
@@ -830,6 +837,12 @@ func init() {
 	// cron tick together must not wait behind one another's scans.
 	viper.SetDefault("feature_scanner_heartbeat_queue_enabled", true)
 	viper.SetDefault("rabbit_mq_scanner_heartbeat_concurrency", 5)
+
+	// Manual image scan queue configuration. Each message is one trivy Job on a
+	// customer cluster, and the agent runs at most a handful at once; 2 matches
+	// the scheduled image pass's own per-account concurrency.
+	viper.SetDefault("feature_image_scan_queue_enabled", true)
+	viper.SetDefault("rabbit_mq_image_scan_concurrency", 2)
 
 	// LLM investigation-completed callback consumer. Exchange + routing key
 	// MUST match llm-server's publisher defaults; queue MUST differ from

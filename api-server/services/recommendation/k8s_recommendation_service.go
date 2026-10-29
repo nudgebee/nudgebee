@@ -636,7 +636,7 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 				TargetNamespace: p.namespace,
 				TargetPodName:   p.podName,
 			}
-			if err := scan_orchestrator.RunOne(ctx, scanAccount, "image_scanner", nil); err != nil {
+			if err := scan_orchestrator.RunOne(ctx, scanAccount, "image_scanner", nil); err != nil && !errors.Is(err, scan_orchestrator.ErrScanInProgress) {
 				ctx.GetLogger().Error("image_scanner: per-image scan failed", "image", p.image, "node", p.node, "error", err)
 			}
 		}()
