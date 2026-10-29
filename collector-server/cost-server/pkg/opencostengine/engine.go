@@ -7,8 +7,8 @@
 // an in-cluster exporter — querying standard kube-state-metrics instead of the
 // exporter's own metrics — is injected via a custom MetricsQuerier wrapped in a
 // DataSource (see querier.go / datasource.go). Per cluster we build an upstream
-// costmodel.Accesses and call its public ComputeAllocationHandler in-process, so
-// the JSON we return is byte-identical to the old standalone opencost server.
+// costmodel.Accesses and query it in-process; the response is streamed (see
+// allocation_stream.go) but byte-identical to the old standalone opencost server.
 package opencostengine
 
 import (
@@ -184,6 +184,9 @@ func AllocationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseAccess(orgID)
+	if serveAllocationStreaming(access, w, r) {
+		return
+	}
 	access.ComputeAllocationHandler(w, r, httprouter.Params{})
 }
 
