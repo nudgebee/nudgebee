@@ -433,6 +433,19 @@ func (s *OtelClickhouseLogSource) QueryLabelValues(ctx *security.RequestContext,
 	if req.AccountId == "" {
 		return nil, fmt.Errorf("otel_clickhouse: account ID is required")
 	}
+	// level (severity) holds only the values its expression produces, so they are
+	// listed without a query, whatever the window and chips. Listing them used to be a
+	// DISTINCT over a multiIf of three match(Body, ...) calls across the whole window,
+	// which every zero count's diagnosis ran over seven days; it is also checked before
+	// the window, so the diagnosis's widened window cannot fail the lookup.
+	if s.labelName(req.LabelName) == "level" {
+		values := logql2ch.LevelValues()
+		out := make([]OutputLogLabelValue, len(values))
+		for i, v := range values {
+			out[i] = OutputLogLabelValue{Value: v, Attributes: map[string]any{}}
+		}
+		return out, nil
+	}
 	var params url.Values
 	if q, ok := req.Request["query"].(string); ok {
 		params, _ = url.ParseQuery(q)

@@ -50,7 +50,9 @@ type LogCountQuery struct {
 	Interval time.Duration
 	// Limit is how many groups the caller keeps. A source that must cap groups in the
 	// backend keeps at least this many, largest first, and reports how many it found in
-	// GroupsTotal; a source that lists every group may ignore it.
+	// GroupsTotal; a source that lists every group may ignore it. A source with a row
+	// budget may keep fewer when Limit × buckets would pass it (otel_clickhouse keeps
+	// 50 groups at 1000 buckets), and then reports the exact GroupsTotal.
 	Limit int
 }
 

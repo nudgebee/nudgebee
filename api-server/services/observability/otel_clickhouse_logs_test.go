@@ -19,16 +19,19 @@ import (
 )
 
 // fakeOtelLogsExec stands in for the relay: it answers the schema probe with
-// probeCols (or probeErr) and every other statement with rows (or err), and
-// records the SQL it was sent.
+// probeCols (or probeErr) and every other statement with rows (or err), or with
+// answer when it is set, and records the SQL it was sent.
 type fakeOtelLogsExec struct {
 	mu        sync.Mutex
 	probeCols []string
 	probeErr  error
 	rows      RawTraceResult
 	err       error
-	sqls      []string
-	probes    int
+	// answer, when set, answers each statement other than the probe in place of
+	// rows and err, so a test can give each statement its own answer.
+	answer func(sql string) (RawTraceResult, error)
+	sqls   []string
+	probes int
 	// deadlines records whether each statement's context had a deadline,
 	// probe first.
 	deadlines []bool
@@ -51,6 +54,9 @@ func (f *fakeOtelLogsExec) exec(ctx context.Context, sql, _ string) (RawTraceRes
 		return out, nil
 	}
 	f.sqls = append(f.sqls, sql)
+	if f.answer != nil {
+		return f.answer(sql)
+	}
 	return f.rows, f.err
 }
 
@@ -365,6 +371,37 @@ func TestOtelClickhouseLogs_Labels(t *testing.T) {
 	_, err = s.QueryLabelValues(otelLogsCtx(), FetchLogLabelValuesRequest{AccountId: "acc", LabelName: "instance"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `unknown label "instance"`)
+}
+
+// level (and severity, its canonical name) holds only the values the level
+// expression produces, so the listing is that closed set with no SQL at all. Listing
+// it used to be a DISTINCT over a multiIf of three match(Body, ...) calls over the whole
+// window, which every zero count's diagnosis ran over seven days.
+func TestOtelClickhouseLogs_LevelValuesSendNoSQL(t *testing.T) {
+	f := &fakeOtelLogsExec{probeCols: runnerLabelColumns, rows: RawTraceResult{Columns: []string{"v"}, Rows: [][]any{{"p1"}}}}
+	withFakeOtelLogs(t, f)
+	s := &OtelClickhouseLogSource{}
+	want := []OutputLogLabelValue{}
+	for _, v := range []string{"critical", "debug", "error", "info", "unknown", "warning"} {
+		want = append(want, OutputLogLabelValue{Value: v, Attributes: map[string]any{}})
+	}
+	for _, name := range []string{"level", "severity"} {
+		values, err := s.QueryLabelValues(otelLogsCtx(), FetchLogLabelValuesRequest{
+			AccountId: "acc", LabelName: name, StartTime: otelLogsStartMs, EndTime: otelLogsEndMs,
+			CurrentFilters: map[string]string{"namespace": "demo"},
+		})
+		require.NoError(t, err, name)
+		assert.Equal(t, want, values, name)
+	}
+	assert.Empty(t, f.sqls, "no statement for level")
+	assert.Equal(t, 0, f.probes, "not even the schema probe")
+
+	_, err := s.QueryLabelValues(otelLogsCtx(), FetchLogLabelValuesRequest{
+		AccountId: "acc", LabelName: "pod", StartTime: otelLogsStartMs, EndTime: otelLogsEndMs,
+	})
+	require.NoError(t, err)
+	require.Len(t, f.sqls, 1, "any other label still lists its values")
+	assert.True(t, strings.HasPrefix(f.sqls[0], "SELECT DISTINCT pod AS v FROM otel_logs WHERE"), f.sqls[0])
 }
 
 func TestOtelClickhouseLogs_LogGroup(t *testing.T) {
