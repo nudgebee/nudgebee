@@ -1108,6 +1108,9 @@ class GroupedMessageHandler:
             attempted_indexes.update(effective_indexes)
             self.message_service.point_at(installed_platforms, ip, channel)
             events = [batch[i][0]["parameters"] for i in effective_indexes]
+            if orig_type == "anomaly":
+                # Mark expected's button carries the tenant whose digest it is.
+                events = [{**event, "tenant_id": tenant_id} for event in events]
             if orig_type in ("anomaly", "slo_alert") and settings.notifications.digest_resolved_enabled:
                 # A firing alert and its resolve in one window show once, as resolved;
                 # an SLO's hourly repeats show once too. SLO items carry no updated_at,

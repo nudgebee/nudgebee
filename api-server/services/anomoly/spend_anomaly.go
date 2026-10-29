@@ -981,6 +981,19 @@ func insertNewSpendAnomaly(
 	}
 }
 
+// firstFireLabels are the labels a spend anomaly's event carries from its first
+// detection: the stats and the first day's facts.
+func firstFireLabels(anomaly *Anomaly, evidences []any, cfg spendAnomalyConfig) map[string]string {
+	labels := spendStatLabels(anomaly, cfg.money)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	for k, v := range spendFactsLabels(anomaly.Id, factsOf(evidences)) {
+		labels[k] = v
+	}
+	return labels
+}
+
 func generateSpendAnomalyEvent(dbms *database.DatabaseManager, anomaly *Anomaly, cloudAccountName, cloudProvider, accountId string, cfg spendAnomalyConfig) error {
 	evidences := buildSpendEvidences(dbms, anomaly, cloudAccountName, cloudProvider, accountId, cfg)
 
@@ -1017,7 +1030,7 @@ func generateSpendAnomalyEvent(dbms *database.DatabaseManager, anomaly *Anomaly,
 		StartsAt:         anomaly.EvaluatedAt,
 		Fingerprint:      fmt.Sprintf("spend-anomaly-%s-%s-%s", anomaly.AccountId, anomaly.AnomalyType, anomaly.Name),
 		Cluster:          cloudAccountName,
-		Labels:           spendStatLabels(anomaly, cfg.money),
+		Labels:           firstFireLabels(anomaly, evidences, cfg),
 	}
 
 	_, err := event.InsertEvent(eventObj, "", event.ScheduledDetection())

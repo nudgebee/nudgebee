@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Alerts show a couple of numbers ("current vs baseline"), but notifications
@@ -18,6 +19,16 @@ const (
 	LabelAnomalyBaseline = "anomaly_baseline"
 	LabelAnomalyZScore   = "anomaly_zscore"
 	LabelAnomalyChange   = "anomaly_change"
+
+	// A spend anomaly's first-day facts (spend_anomaly_facts), for the Slack
+	// anomaly digest. Written when the anomaly first fires; the event upsert
+	// never changes labels, so they stay the first day's.
+	LabelAnomalyID           = "anomaly_id"
+	LabelAnomalyTop          = "anomaly_top"
+	LabelAnomalyTopShare     = "anomaly_top_share"
+	LabelAnomalyTopFirstSeen = "anomaly_top_first_seen"
+	LabelAnomalyTopNew       = "anomaly_top_new"
+	LabelAnomalyBillingGap   = "anomaly_billing_gap"
 )
 
 // metricStatLabels renders the observed value and, when the reference data
@@ -63,6 +74,63 @@ func spendStatLabels(anomaly *Anomaly, money func(float64) string) map[string]st
 		labels[LabelAnomalyChange] = fmt.Sprintf("%s%s (%s%.1f%%)", sign, money(change), sign, pctChange)
 	}
 	return labels
+}
+
+// spendFactsLabels renders the first-day facts the digest shows: the anomaly
+// (for Mark expected), where the rise is, whether that contributor is new, and
+// any billing gap just before the jump.
+func spendFactsLabels(anomalyID string, facts *spendFacts) map[string]string {
+	labels := map[string]string{}
+	if anomalyID != "" {
+		labels[LabelAnomalyID] = anomalyID
+	}
+	if facts == nil {
+		return labels
+	}
+	if len(facts.Contributors) > 0 {
+		top := facts.Contributors[0]
+		if top.Share != nil && *top.Share > 0 {
+			labels[LabelAnomalyTop] = top.Name
+			labels[LabelAnomalyTopShare] = shareLabel(*top.Share)
+			if top.FirstSeen != "" {
+				labels[LabelAnomalyTopFirstSeen] = top.FirstSeen
+				if start, err := time.Parse("2006-01-02", facts.StartDate); err == nil && isNewAt(top.FirstSeen, start) {
+					labels[LabelAnomalyTopNew] = "true"
+				}
+			}
+		}
+	}
+	for _, c := range facts.Checks {
+		if c.Check == "billing_gap" && len(c.Dates) > 0 {
+			labels[LabelAnomalyBillingGap] = strings.Join(c.Dates, ",")
+		}
+	}
+	return labels
+}
+
+// shareLabel is a share of the rise as people read it: "92%", ">99%" short of
+// all of it, "<1%" for a sliver.
+func shareLabel(share float64) string {
+	if share > 0.99 && share < 1 {
+		return ">99%"
+	}
+	pct := math.Round(share * 100)
+	if pct == 0 {
+		return "<1%"
+	}
+	return strconv.FormatFloat(pct, 'f', 0, 64) + "%"
+}
+
+// factsOf returns the spend_anomaly_facts an evidence list carries.
+func factsOf(evidences []any) *spendFacts {
+	for _, e := range evidences {
+		if m, ok := e.(map[string]any); ok && m["type"] == "spend_anomaly_facts" {
+			if f, ok := m["data"].(*spendFacts); ok {
+				return f
+			}
+		}
+	}
+	return nil
 }
 
 // metricBaseline digs the comparison value out of the reference map. The two

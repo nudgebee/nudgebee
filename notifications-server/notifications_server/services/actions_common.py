@@ -34,7 +34,7 @@ from notifications_server.services.actions import (
 )
 from notifications_server.services.channel_ingest import ChannelIngestService
 from notifications_server.services.common import CommonService
-from notifications_server.services import remediation_actions, remediation_thread
+from notifications_server.services import remediation_actions, remediation_thread, spend_anomaly_actions
 from notifications_server.services.events import Events, event_cache
 from notifications_server.services.messaging_installations import load_installation, load_installation_by_team
 from notifications_server.services.ms_teams.bot_installations import record_team_installations
@@ -164,6 +164,9 @@ class SlackInteractiveActionsService(SlackActionsBaseService):
         return data
 
     def execute_action(self, data, background_tasks=None):
+        if spend_anomaly_actions.is_view_submission(data):
+            # Mark expected's dialog: its errors go back to Slack as the response.
+            return spend_anomaly_actions.handle_view_submission(self, data, background_tasks)
         if remediation_actions.is_view_submission(data):
             # A remediation modal's submit (#40734): it has no channel or message of its own.
             return remediation_actions.handle_view_submission(self, data)
@@ -236,6 +239,7 @@ class SlackInteractiveActionsService(SlackActionsBaseService):
             "workflow_approval_action": self.handle_approval_action,
             "ai_cost_show_top_models": self.handle_show_ai_cost_top_models,
             "ai_cost_show_top_sources": self.handle_show_ai_cost_top_sources,
+            spend_anomaly_actions.ACTION_NAME: self.handle_mark_spend_expected,
         }
 
         handler = action_methods.get(action_name)
@@ -247,6 +251,9 @@ class SlackInteractiveActionsService(SlackActionsBaseService):
                 handler(channel_id, team_id, slack_user_id, user_email, data, action_params, background_tasks)
             else:
                 handler(channel_id, team_id, slack_user_id, user_email, data, action_params)
+
+    def handle_mark_spend_expected(self, channel_id, team_id, slack_user_id, user_email, data, action_params):
+        spend_anomaly_actions.open_dialog(self, channel_id, team_id, slack_user_id, user_email, data, action_params)
 
     def handle_event_analysis_call(
         self, channel_id, team_id, slack_user_id, user_email, data, action_params, background_tasks=None

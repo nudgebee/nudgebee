@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from notifications_server.configs.settings import settings, URLRoutes
 from notifications_server.message_templates.base import is_resolved
+from notifications_server.services.spend_anomaly_actions import item_callback_id, mark_expected_button
 from notifications_server.message_templates.slack.recommendation_nudge_digest import (
     STRIPE_HIGH,
     STRIPE_SAVINGS,
@@ -62,14 +63,18 @@ class AnomalyAlertParams(BaseModel):
     # Evidences never reach a notification — the post-process consumer nils them
     # before publishing — so the numbers an alert shows travel on labels.
     labels: Optional[Dict[str, Any]] = None
+    # The digest's tenant, set by the sender: Mark expected's button carries it.
+    tenant_id: Optional[str] = None
     # Set by the router on an anomaly that had cleared and fired again
     # (`finding_returned`); its line carries the "returned" label.
     returned: Optional[bool] = None
 
 
-# Dollar amounts, percentages, and Nx multipliers in the producer sentence get
-# mrkdwn bold so the observed-vs-baseline numbers pop (matches the mocks).
-_STAT_PATTERN = re.compile(r"\$[\d,]+(?:\.\d+)?|\b\d+(?:\.\d+)?(?:%|x|×)")
+# Amounts in the account's billing currency, percentages, and Nx multipliers in
+# the producer sentence get mrkdwn bold so the observed-vs-baseline numbers pop
+# (matches the mocks). The detector writes "$12.00" or "₹12.00"; an unmapped
+# currency ("EUR 12.00") stays plain rather than risk bolding "DEV 01".
+_STAT_PATTERN = re.compile(r"[$₹€£¥][\d,]+(?:\.\d+)?|\b\d+(?:\.\d+)?(?:%|x|×)")
 
 
 def _anomaly_value_line(alert: AnomalyAlertParams) -> str:
@@ -87,6 +92,15 @@ LABEL_CURRENT = "anomaly_current"
 LABEL_BASELINE = "anomaly_baseline"
 LABEL_ZSCORE = "anomaly_zscore"
 LABEL_CHANGE = "anomaly_change"
+# A spend anomaly's first-day facts (api-server anomoly/stat_labels.go).
+LABEL_ANOMALY_ID = "anomaly_id"
+LABEL_TOP = "anomaly_top"
+LABEL_TOP_SHARE = "anomaly_top_share"
+LABEL_TOP_FIRST_SEEN = "anomaly_top_first_seen"
+LABEL_TOP_NEW = "anomaly_top_new"
+LABEL_BILLING_GAP = "anomaly_billing_gap"
+
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
 def _label(alert: AnomalyAlertParams, key: str) -> str:
@@ -120,6 +134,43 @@ def _anomaly_stats_line(alert: AnomalyAlertParams) -> str:
     if baseline:
         return f"Current *{current}* vs baseline *{baseline}*"
     return f"Current value *{current}*"
+
+
+def _escape(text: str) -> str:
+    """mrkdwn control characters in a cloud resource's name."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _day(iso: str) -> str:
+    """ "14 Sep" for a YYYY-MM-DD date; the input unchanged when it is not one."""
+    try:
+        parsed = datetime.strptime(iso[:10], "%Y-%m-%d")
+    except ValueError:
+        return iso
+    return f"{parsed.day} {_MONTHS[parsed.month - 1]}"
+
+
+def _spend_facts_lines(alert: AnomalyAlertParams) -> List[str]:
+    """A spend anomaly's first-day facts: where the rise was, whether that
+    contributor is new, and a billing gap just before the jump. The labels are
+    written when the anomaly first fires and never change, so the line says
+    they are the first day's; the event page has the live view."""
+    lines = []
+    top, share = _label(alert, LABEL_TOP), _label(alert, LABEL_TOP_SHARE)
+    if top and share:
+        # ">99%" in Slack mrkdwn opens a quote, even escaped: say it in words.
+        share = share.replace(">", "over ").replace("<", "under ")
+        where = f"On its first day, *{_escape(top)}* carried *{_escape(share)}* of the rise."
+        first_seen = _label(alert, LABEL_TOP_FIRST_SEEN)
+        if first_seen:
+            new = _label(alert, LABEL_TOP_NEW) == "true"
+            where += f" {'New' if new else 'Not new'}: first seen {_day(first_seen)}."
+        lines.append(where)
+    gap = _label(alert, LABEL_BILLING_GAP)
+    if gap:
+        days = ", ".join(_day(d) for d in gap.split(",") if d)
+        lines.append(f"Billing data is missing for {days}, so this may be late data.")
+    return lines
 
 
 class AnomalyAlertSummaryParams(BaseModel):
@@ -253,6 +304,7 @@ def get_grouped_anomaly_alerts_template(input_data: List[AnomalyAlertParams]) ->
         stats_line = _anomaly_stats_line(alert)
         if stats_line:
             lines.append(stats_line)
+        lines.extend(_spend_facts_lines(alert))
 
         subject = f"{alert.subject_name} ({alert.subject_namespace})" if alert.subject_namespace else alert.subject_name
         facts_bits = [
@@ -270,7 +322,22 @@ def get_grouped_anomaly_alerts_template(input_data: List[AnomalyAlertParams]) ->
             )
             actions = [link_button("Details", details_url, style="primary")]
 
-        attachments.append(legacy_attachment(STRIPE_HIGH, title, text="\n".join(lines), actions=actions))
+        attachment = legacy_attachment(STRIPE_HIGH, title, text="\n".join(lines), actions=actions)
+        anomaly_id = _label(alert, LABEL_ANOMALY_ID)
+        if anomaly_id and alert.cloud_account_id and alert.tenant_id:
+            # A spend anomaly can be marked expected from here; the callback_id
+            # finds this item again when it is.
+            attachment["actions"] = (attachment.get("actions") or []) + [
+                mark_expected_button(
+                    alert.tenant_id,
+                    anomaly_id,
+                    alert.cloud_account_id,
+                    f"{alert.subject_name} in {alert.cluster}" if alert.cluster else alert.subject_name,
+                    "",
+                )
+            ]
+            attachment["callback_id"] = item_callback_id(anomaly_id)
+        attachments.append(attachment)
 
     remaining = len(firing) - MAX_ANOMALY_ITEMS
     resolved_remaining = len(resolved) - MAX_RESOLVED_ITEMS
