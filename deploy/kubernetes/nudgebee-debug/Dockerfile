@@ -1,3 +1,22 @@
+# Go CLIs built from source on a patched toolchain, fetched through the Go module
+# proxy.
+# - sqlcmd: the go-sqlcmd v1.10.0 release binary is built on Go 1.26.0 and carries
+#   stdlib CVEs fixed in later patch releases; there is no newer go-sqlcmd release,
+#   so rebuild the same tag.
+# - helm: the OpenShift mirror's "latest" tarball is v3.17.4, which links
+#   containerd v1.7.24 and docker/cli v25 (both with fixed CVEs). Current helm v3
+#   no longer depends on either. A source build also sidesteps get.helm.sh, which
+#   the self-hosted CI runner's egress cannot reach.
+FROM ghcr.io/nudgebee/golang:1.26.6 AS go-builder
+ENV CGO_ENABLED=0
+ENV GOTOOLCHAIN=local
+RUN SQLCMD_VERSION="v1.10.0" && \
+    go install -ldflags "-X main.version=${SQLCMD_VERSION}" \
+    "github.com/microsoft/go-sqlcmd/cmd/modern@${SQLCMD_VERSION}"
+RUN HELM_VERSION="v3.22.1" && \
+    go install -ldflags "-s -w -X helm.sh/helm/v3/internal/version.version=${HELM_VERSION}" \
+    "helm.sh/helm/v3/cmd/helm@${HELM_VERSION}"
+
 # glibc base (Debian). The previous python:3.13-alpine (musl) base could not run
 # the official ClickHouse binary — it is glibc-linked and crashed with
 # "Segmentation fault (core dumped)" on musl (gcompat / alpine-pkg-glibc are
@@ -20,6 +39,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
     echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80-retries && \
     apt-get update && \
+    apt-get upgrade -y && \
     apt-get install -y --no-install-recommends \
     # build/code
     build-essential git bash bash-completion ncurses-bin vim tmux jq less gawk \
@@ -45,24 +65,14 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
 
 # kubectl (no apt package on Debian — install the released binary)
 RUN ARCH=$([ "$(uname -m)" = "x86_64" ] && echo "amd64" || echo "arm64") && \
-    K8S_VERSION="v1.32.2" && \
+    K8S_VERSION="v1.32.13" && \
     curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 \
     -o /usr/local/bin/kubectl \
     "https://dl.k8s.io/release/${K8S_VERSION}/bin/linux/${ARCH}/kubectl" && \
     chmod +x /usr/local/bin/kubectl
 
-# helm — downloaded from the Red Hat OpenShift mirror. The self-hosted CI
-# runner's egress resets connections to get.helm.sh, so neither the get-helm-3
-# script nor a direct tarball download works there. mirror.openshift.com provides
-# reliable multi-arch tarballs without pulling from Docker Hub.
-RUN ARCH=$([ "$(uname -m)" = "x86_64" ] && echo "amd64" || echo "arm64") && \
-    curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 \
-    -o helm.tar.gz \
-    "https://mirror.openshift.com/pub/openshift-v4/clients/helm/latest/helm-linux-${ARCH}.tar.gz" && \
-    tar -xzf helm.tar.gz -C /usr/local/bin "helm-linux-${ARCH}" && \
-    mv "/usr/local/bin/helm-linux-${ARCH}" /usr/local/bin/helm && \
-    chmod +x /usr/local/bin/helm && \
-    rm -f helm.tar.gz
+# helm, built in the go-builder stage above
+COPY --from=go-builder /go/bin/helm /usr/local/bin/helm
 
 RUN curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 \
     -o /usr/bin/rabbitmqadmin \
@@ -94,11 +104,15 @@ RUN curl -fsSL --connect-timeout 15 https://sdk.cloud.google.com | bash
 ENV PATH=/root/google-cloud-sdk/bin:$PATH
 RUN gcloud components install beta alpha --quiet && rm -rf /root/google-cloud-sdk/.install/.backup
 RUN pip install --no-cache-dir azure-cli
+# Lift transitive Python packages pulled in above (azure-cli, gcloud) past their
+# published CVE fixes.
+RUN pip install --no-cache-dir --upgrade \
+    'setuptools>=78.1.1' 'urllib3>=2.8.0' 'certifi>=2026.10.18' 'msgpack>=1.2.3'
 
 RUN ARCH=$([ "$(uname -m)" = "x86_64" ] && echo "amd64" || echo "arm64") && \
     curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 \
     -o /usr/local/bin/argocd \
-    "https://github.com/argoproj/argo-cd/releases/download/v3.0.11/argocd-linux-${ARCH}" && \
+    "https://github.com/argoproj/argo-cd/releases/download/v3.5.6/argocd-linux-${ARCH}" && \
     chmod +x /usr/local/bin/argocd
 
 # ClickHouse client — downloaded directly from ClickHouse GitHub releases
@@ -113,13 +127,7 @@ RUN ARCH=$([ "$(uname -m)" = "x86_64" ] && echo "amd64" || echo "arm64") && \
     chmod +x /usr/local/bin/clickhouse && \
     rm -f /tmp/clickhouse.tgz
 
-# mssql-tools (sqlcmd)
-RUN ARCH=$([ "$(uname -m)" = "x86_64" ] && echo "amd64" || echo "arm64") && \
-    curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 \
-    -o sqlcmd.tar.bz2 \
-    "https://github.com/microsoft/go-sqlcmd/releases/download/v1.10.0/sqlcmd-linux-${ARCH}.tar.bz2" && \
-    tar -xjf sqlcmd.tar.bz2 -C /usr/local/bin sqlcmd && \
-    chmod +x /usr/local/bin/sqlcmd && \
-    rm sqlcmd.tar.bz2
+# mssql-tools (sqlcmd), built in the go-builder stage above
+COPY --from=go-builder /go/bin/modern /usr/local/bin/sqlcmd
 
 ENTRYPOINT ["bash"]
