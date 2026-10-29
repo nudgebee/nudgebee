@@ -1,3 +1,4 @@
+import type { SpendAnomalyMarker } from '@api1/spend-anomaly';
 import { primarySpendWindow, spendWindowsByAccount, type DailySpend, type SpendService, type SpendWindow } from '@api1/spend-windows';
 import { CATEGORY_LABELS } from '../utils';
 
@@ -291,4 +292,61 @@ export function matchesSearch(row: TableRow, query: string, services: SpendServi
   if (!q) return true;
   if (row.name.toLowerCase().includes(q)) return true;
   return services.some((s) => s.accountId === row.accountId && (s.currency || 'USD') === row.currency && s.service.toLowerCase().includes(q));
+}
+
+// ─── Spend anomalies ───────────────────────────────────────────────────────
+
+/** What an account's spend anomalies say: the account's own, and each service's. */
+export interface AccountAnomalies {
+  /** 'anomaly' when any is open, else 'expected'. */
+  marker: SpendAnomalyMarker['marker'];
+  account: SpendAnomalyMarker | null;
+  services: Record<string, SpendAnomalyMarker>;
+}
+
+// An open anomaly outranks one marked expected for the same account or service.
+const stronger = (a: SpendAnomalyMarker | null | undefined, b: SpendAnomalyMarker) =>
+  !a || (a.marker === 'expected' && b.marker === 'anomaly') ? b : a;
+
+export function anomaliesByAccount(markers: SpendAnomalyMarker[]): Record<string, AccountAnomalies> {
+  const out: Record<string, AccountAnomalies> = {};
+  for (const m of markers) {
+    const acc = (out[m.accountId] ||= { marker: 'expected', account: null, services: {} });
+    if (m.scope === 'account') acc.account = stronger(acc.account, m);
+    else acc.services[m.name] = stronger(acc.services[m.name], m);
+    if (m.marker === 'anomaly') acc.marker = 'anomaly';
+  }
+  return out;
+}
+
+/** The accounts with an open spend anomaly: the ones the header offers to show. */
+export function accountsWithAnomaly(byAccount: Record<string, AccountAnomalies>): string[] {
+  return Object.keys(byAccount).filter((id) => byAccount[id].marker === 'anomaly');
+}
+
+/** The flagged services an account's top list leaves out, biggest spend first, from the services the page has. */
+export function flaggedOutsideTop(
+  anomalies: AccountAnomalies | undefined,
+  top: SpendService[],
+  services: SpendService[],
+  accountId: string,
+  currency: string
+): SpendService[] {
+  if (!anomalies) return [];
+  const shown = new Set(top.map((s) => s.service));
+  const seen = new Set<string>();
+  return services
+    .filter((s) => {
+      if (s.accountId !== accountId || (s.currency || 'USD') !== (currency || 'USD') || shown.has(s.service) || !anomalies.services[s.service])
+        return false;
+      if (seen.has(s.service)) return false;
+      seen.add(s.service);
+      return true;
+    })
+    .sort((a, b) => b.mtdSpend - a.mtdSpend);
+}
+
+/** The event page an anomaly is triaged on; null when it has no event. */
+export function anomalyHref(marker: SpendAnomalyMarker): string | null {
+  return marker.eventId ? `/investigate?id=${marker.eventId}&accountId=${marker.accountId}` : null;
 }

@@ -124,25 +124,35 @@ const apiSpendWindows = {
       account_id: accountIds.length === 1 ? { _eq: accountIds[0] } : { _in: accountIds },
       _or: [{ mover_rank: { _lte: SERVICES_PER_ACCOUNT } }, { service_rank: { _lte: SERVICES_PER_ACCOUNT } }],
     };
-    const response = await queryGraphQL(SPEND_SERVICES_QUERY, 'SpendServices', { where, limit: SERVICES_LIMIT });
-    throwOnGraphQLErrors(response, 'Failed to load services');
-    const rows = response?.data?.data?.spend_windows_v2?.rows;
-    if (!Array.isArray(rows) || rows.length >= SERVICES_LIMIT) throw new GraphQLReadError('Failed to load services', false);
-    return rows.map((r: any) => ({
-      accountId: r.account_id || '',
-      currency: r.currency_type || '',
-      service: r.resource_service_name || '',
-      mtdSpend: toNumber(r.mtd_spend),
-      lmFullSpend: toNumber(r.lm_full_spend),
-      projectedMonthEnd: toNullableNumber(r.projected_month_end),
-      shareOfAccountPct: toNullableNumber(r.share_of_account_pct),
-      change: toNumber(r.mtd_change),
-      moverRank: toNullableNumber(r.mover_rank),
-      serviceRank: toNullableNumber(r.service_rank),
-      dataThrough: r.data_through || null,
-    }));
+    return readSpendServices(where);
+  },
+
+  /** The named services of these accounts, whatever their rank: a flagged service can sit outside the top. */
+  async listSpendServicesByName({ accountIds, services }: { accountIds: string[]; services: string[] }): Promise<SpendService[]> {
+    if (!accountIds?.length || !services?.length) return [];
+    return readSpendServices({ account_id: { _in: accountIds }, resource_service_name: { _in: services } });
   },
 };
+
+async function readSpendServices(where: Record<string, unknown>): Promise<SpendService[]> {
+  const response = await queryGraphQL(SPEND_SERVICES_QUERY, 'SpendServices', { where, limit: SERVICES_LIMIT });
+  throwOnGraphQLErrors(response, 'Failed to load services');
+  const rows = response?.data?.data?.spend_windows_v2?.rows;
+  if (!Array.isArray(rows) || rows.length >= SERVICES_LIMIT) throw new GraphQLReadError('Failed to load services', false);
+  return rows.map((r: any) => ({
+    accountId: r.account_id || '',
+    currency: r.currency_type || '',
+    service: r.resource_service_name || '',
+    mtdSpend: toNumber(r.mtd_spend),
+    lmFullSpend: toNumber(r.lm_full_spend),
+    projectedMonthEnd: toNullableNumber(r.projected_month_end),
+    shareOfAccountPct: toNullableNumber(r.share_of_account_pct),
+    change: toNumber(r.mtd_change),
+    moverRank: toNullableNumber(r.mover_rank),
+    serviceRank: toNullableNumber(r.service_rank),
+    dataThrough: r.data_through || null,
+  }));
+}
 
 export interface DailySpend {
   day: string;

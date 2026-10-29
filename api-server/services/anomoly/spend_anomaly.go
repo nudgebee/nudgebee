@@ -514,7 +514,7 @@ func updateOpenAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly,
 		SubjectType:      "cloud_account",
 		Status:           "FIRING",
 		StartsAt:         &evalTime,
-		Fingerprint:      fmt.Sprintf("spend-anomaly-%s-%s-%s", oa.AccountID, oa.AnomalyType, oa.Name),
+		Fingerprint:      spendAnomalyFingerprint(oa.AccountID, string(oa.AnomalyType), oa.Name),
 		Cluster:          accountName,
 	}
 
@@ -652,7 +652,7 @@ func resolveAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly, ac
 		Status:           "RESOLVED",
 		StartsAt:         &startsAt,
 		EndsAt:           &endsAt,
-		Fingerprint:      fmt.Sprintf("spend-anomaly-%s-%s-%s", oa.AccountID, oa.AnomalyType, oa.Name),
+		Fingerprint:      spendAnomalyFingerprint(oa.AccountID, string(oa.AnomalyType), oa.Name),
 		Cluster:          accountName,
 	}
 
@@ -994,6 +994,13 @@ func firstFireLabels(anomaly *Anomaly, evidences []any, cfg spendAnomalyConfig) 
 	return labels
 }
 
+// spendAnomalyFingerprint is the fingerprint of a spend anomaly's event. The
+// Spend tab's markers (query.SpendAnomalyMarkersDef) find the event by
+// rebuilding it in SQL; TestSpendAnomalyMarkers_DB keeps the two in step.
+func spendAnomalyFingerprint(accountId, anomalyType, name string) string {
+	return fmt.Sprintf("spend-anomaly-%s-%s-%s", accountId, anomalyType, name)
+}
+
 func generateSpendAnomalyEvent(dbms *database.DatabaseManager, anomaly *Anomaly, cloudAccountName, cloudProvider, accountId string, cfg spendAnomalyConfig) error {
 	evidences := buildSpendEvidences(dbms, anomaly, cloudAccountName, cloudProvider, accountId, cfg)
 
@@ -1028,7 +1035,7 @@ func generateSpendAnomalyEvent(dbms *database.DatabaseManager, anomaly *Anomaly,
 		SubjectType:      "cloud_account",
 		Status:           "FIRING",
 		StartsAt:         anomaly.EvaluatedAt,
-		Fingerprint:      fmt.Sprintf("spend-anomaly-%s-%s-%s", anomaly.AccountId, anomaly.AnomalyType, anomaly.Name),
+		Fingerprint:      spendAnomalyFingerprint(anomaly.AccountId, string(anomaly.AnomalyType), anomaly.Name),
 		Cluster:          cloudAccountName,
 		Labels:           firstFireLabels(anomaly, evidences, cfg),
 	}

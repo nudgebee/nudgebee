@@ -2,10 +2,14 @@ import '@testing-library/jest-dom';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import SpendView, { formatMoney } from '@components/optimise-new/spend/SpendView';
 import {
+  accountsWithAnomaly,
+  anomaliesByAccount,
+  anomalyHref,
   buildAccountRows,
   buildSavingsSummary,
   buildTableBlocks,
   dailySeries,
+  flaggedOutsideTop,
   matchesSearch,
   sortTableRows,
   topMovers,
@@ -15,6 +19,7 @@ import {
 } from '@components/optimise-new/spend/spendModel';
 import { GraphQLReadError } from '@lib/accessDenied';
 import type { SpendService, SpendWindow } from '@api1/spend-windows';
+import type { SpendAnomalyMarker } from '@api1/spend-anomaly';
 
 const push = jest.fn();
 const replace = jest.fn(() => Promise.resolve(true));
@@ -26,6 +31,8 @@ const daily = jest.fn();
 const services = jest.fn();
 const savings = jest.fn();
 const totals = jest.fn();
+const markers = jest.fn();
+const servicesByName = jest.fn();
 jest.mock('@api1/home', () => ({
   __esModule: true,
   default: {
@@ -43,7 +50,12 @@ jest.mock('@api1/spend-windows', () => ({
     listSpendWindows: (args: unknown) => windows(args),
     listDailySpend: (args: unknown) => daily(args),
     listSpendServices: (args: unknown) => services(args),
+    listSpendServicesByName: (args: unknown) => servicesByName(args),
   },
+}));
+jest.mock('@api1/spend-anomaly', () => ({
+  ...jest.requireActual('@api1/spend-anomaly'),
+  listSpendAnomalyMarkers: (args: unknown) => markers(args),
 }));
 jest.mock('@api1/recommendation', () => ({
   __esModule: true,
@@ -85,6 +97,19 @@ const m = (overrides: Partial<SpendService>): SpendService => ({
   ...overrides,
 });
 
+const a = (overrides: Partial<SpendAnomalyMarker>): SpendAnomalyMarker => ({
+  id: 'an-1',
+  accountId: 'aws-a',
+  scope: 'service',
+  name: 'AmazonEC2',
+  marker: 'anomaly',
+  startDate: '2026-09-14',
+  acceptedAt: null,
+  acceptReason: null,
+  eventId: 'ev-1',
+  ...overrides,
+});
+
 const s = (overrides: Partial<SavingsRow>): SavingsRow => ({
   account_id: 'aws-a',
   safety_band: null,
@@ -114,6 +139,8 @@ beforeEach(() => {
     s({ safety_band: 'review', count: 2, sum_estimated_savings: 80, account_id: 'k8s-b' }),
   ]);
   totals.mockResolvedValue({ Success: { count: 6, savings: 40 }, InProgress: { count: 1, savings: 0 } });
+  markers.mockResolvedValue([]);
+  servicesByName.mockResolvedValue([]);
 });
 
 describe('Spend tab model', () => {
@@ -452,5 +479,95 @@ describe('Spend tab', () => {
     screen.getByText('Non-production').click();
     expect(await screen.findByText('No accounts match these filters')).toBeInTheDocument();
     expect(screen.queryByText('No billing data yet')).toBeNull();
+  });
+});
+
+describe('Spend anomaly markers model', () => {
+  it('lets an open anomaly outrank one marked expected, per account and per service', () => {
+    const byAccount = anomaliesByAccount([
+      a({ id: 'x', name: 'AmazonEC2', marker: 'expected' }),
+      a({ id: 'y', name: 'AmazonEC2', marker: 'anomaly' }),
+      a({ id: 'z', accountId: 'gcp', scope: 'account', name: 'gcp', marker: 'expected' }),
+    ]);
+    expect(byAccount['aws-a'].marker).toBe('anomaly');
+    expect(byAccount['aws-a'].services.AmazonEC2.id).toBe('y');
+    expect(byAccount.gcp.marker).toBe('expected');
+    expect(byAccount.gcp.account?.id).toBe('z');
+    expect(accountsWithAnomaly(byAccount)).toEqual(['aws-a']);
+  });
+
+  it('lists the flagged services a top list leaves out, biggest spend first, once each', () => {
+    const flags = anomaliesByAccount([a({ name: 'AmazonRDS' }), a({ id: 'b', name: 'AmazonECR' }), a({ id: 'c', name: 'AmazonEC2' })]);
+    const top = [m({ service: 'AmazonEC2' })];
+    const all = [
+      m({ service: 'AmazonEC2' }),
+      m({ service: 'AmazonECR', mtdSpend: 5 }),
+      m({ service: 'AmazonRDS', mtdSpend: 50 }),
+      m({ service: 'AmazonRDS', mtdSpend: 50 }),
+      m({ service: 'AmazonRDS', mtdSpend: 50, currency: 'EUR' }),
+    ];
+    expect(flaggedOutsideTop(flags['aws-a'], top, all, 'aws-a', 'USD').map((x) => x.service)).toEqual(['AmazonRDS', 'AmazonECR']);
+    expect(flaggedOutsideTop(undefined, top, all, 'aws-a', 'USD')).toEqual([]);
+  });
+
+  it('links to the anomaly event, or nowhere when it has none', () => {
+    expect(anomalyHref(a({}))).toBe('/investigate?id=ev-1&accountId=aws-a');
+    expect(anomalyHref(a({ eventId: null }))).toBeNull();
+  });
+});
+
+describe('Spend anomaly markers', () => {
+  it('counts the accounts with an open anomaly and narrows the table to them', async () => {
+    markers.mockResolvedValue([a({})]);
+    render(<SpendView />);
+    expect(await screen.findByText('1 account has a spend anomaly')).toBeInTheDocument();
+    const table = within(document.getElementById('spend-accounts-table') as HTMLElement);
+    expect(table.getByText('k8s-b')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Show it'));
+    expect(await screen.findByText('Showing the 1 account with a spend anomaly')).toBeInTheDocument();
+    const narrowed = within(document.getElementById('spend-accounts-table') as HTMLElement);
+    expect(narrowed.getByText('aws-a')).toBeInTheDocument();
+    expect(narrowed.queryByText('k8s-b')).toBeNull();
+    fireEvent.click(screen.getByText('Show all'));
+    expect(await within(document.getElementById('spend-accounts-table') as HTMLElement).findByText('k8s-b')).toBeInTheDocument();
+    expect(markers).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'] });
+  });
+
+  it('expands an account from its marker, to the service it flags and the account line, each linking to its event', async () => {
+    markers.mockResolvedValue([a({}), a({ id: 'acct', scope: 'account', name: 'aws-a', startDate: '2026-10-07', eventId: 'ev-acct' })]);
+    render(<SpendView />);
+    const table = await screen.findByText('aws-a').then(() => within(document.getElementById('spend-accounts-table') as HTMLElement));
+    fireEvent.click(await table.findByText('Anomaly'));
+    const expanded = within(await waitFor(() => document.getElementById('spend-account-services-aws-a') as HTMLElement));
+    expect((await expanded.findByText('Anomaly · since 14 Sep')).closest('a')).toHaveAttribute('href', '/investigate?id=ev-1&accountId=aws-a');
+    expect(expanded.getByText('Account spend unusual since 7 Oct')).toBeInTheDocument();
+    expect(expanded.getByText('See what changed →').closest('a')).toHaveAttribute('href', '/investigate?id=ev-acct&accountId=aws-a');
+  });
+
+  it('lists a flagged service outside the top, reading the ones the page does not have', async () => {
+    markers.mockResolvedValue([a({ name: 'AmazonBedrock' }), a({ id: 'rds', name: 'AmazonRDS', marker: 'expected', acceptReason: 'migration' })]);
+    servicesByName.mockResolvedValue([
+      m({ service: 'AmazonRDS', mtdSpend: 40, shareOfAccountPct: 0.6, change: 40, moverRank: null, serviceRank: 9 }),
+    ]);
+    render(<SpendView />);
+    const table = await screen.findByText('aws-a').then(() => within(document.getElementById('spend-accounts-table') as HTMLElement));
+    fireEvent.click(await table.findByText('$6,512'));
+    const expanded = within(await waitFor(() => document.getElementById('spend-account-services-aws-a') as HTMLElement));
+    expect(await expanded.findByText('Flagged, outside the top 2')).toBeInTheDocument();
+    expect(expanded.getByText('AmazonBedrock')).toBeInTheDocument();
+    expect(await expanded.findByText('AmazonRDS')).toBeInTheDocument();
+    expect(expanded.getByText('Expected')).toBeInTheDocument();
+    expect(expanded.getByText("Top 2 services + 2 flagged · 91% of aws-a's spend this month")).toBeInTheDocument();
+    expect(servicesByName).toHaveBeenCalledWith({ accountIds: ['aws-a'], services: ['AmazonRDS'] });
+  });
+
+  it('shows no markers and no notice when anomalies cannot be read', async () => {
+    markers.mockRejectedValue(new GraphQLReadError('denied', true));
+    render(<SpendView />);
+    await screen.findByText('aws-a');
+    await waitFor(() => expect(markers).toHaveBeenCalled());
+    expect(screen.queryByText(/spend anomal/)).toBeNull();
+    expect(screen.queryByText('Anomaly')).toBeNull();
+    expect(screen.queryByText(/Couldn.t load/)).toBeNull();
   });
 });

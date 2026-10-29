@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import apiHome from '@api1/home';
 import recommendationApi from '@api1/recommendation';
+import { listSpendAnomalyMarkers, type SpendAnomalyMarker } from '@api1/spend-anomaly';
 import apiSpendWindows, {
   summarizeSpendByCurrency,
   type DailySpend,
@@ -11,7 +12,7 @@ import apiSpendWindows, {
 import { DEFAULT_STATUS, RECOMMENDATION_CATEGORIES, UPGRADE_PLANNER_RULES } from '../utils';
 import { deriveEnvironment } from '../summary/transformRecommendation';
 import type { Environment } from '../summary/insights';
-import { buildAccountRows, buildSavingsSummary, type AccountRow, type SavingsSummary } from './spendModel';
+import { anomaliesByAccount, buildAccountRows, buildSavingsSummary, type AccountRow, type SavingsSummary } from './spendModel';
 
 export interface SpendAccount {
   account_name: string;
@@ -66,6 +67,8 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
   const [savingsAttempt, setSavingsAttempt] = useState(0);
   const [results, setResults] = useState<Band<Record<string, { count: number; savings: number }>>>(LOADING);
   const [resultsAttempt, setResultsAttempt] = useState(0);
+  const [markers, setMarkers] = useState<Band<SpendAnomalyMarker[]>>(LOADING);
+  const [flaggedServices, setFlaggedServices] = useState<SpendService[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -217,6 +220,54 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey, accounts.status, resultsAttempt]);
 
+  // Spend anomalies only mark rows: without them (no access, a failed read) the
+  // tab shows no markers and no notice.
+  useEffect(() => {
+    if (!scopedIds || scopedIds.length === 0) {
+      setMarkers({ status: 'ok', data: [] });
+      return;
+    }
+    let cancelled = false;
+    setMarkers(LOADING);
+    toBand(listSpendAnomalyMarkers({ accountIds: scopedIds }), setMarkers, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey, spendAttempt]);
+
+  const anomalies = useMemo(() => anomaliesByAccount(markers.data || []), [markers.data]);
+
+  // A flagged service outside an account's top services is not in the services
+  // band; read just those, so its row shows the same figures as the others.
+  useEffect(() => {
+    if (!services.data) return;
+    const loaded = new Set(services.data.map((s) => `${s.accountId}|${s.service}`));
+    const missing = Object.entries(anomalies).flatMap(([id, a]) =>
+      Object.keys(a.services)
+        .filter((name) => !loaded.has(`${id}|${name}`))
+        .map((name) => [id, name])
+    );
+    if (missing.length === 0) {
+      setFlaggedServices([]);
+      return;
+    }
+    let cancelled = false;
+    const wanted = new Set(missing.map(([id, name]) => `${id}|${name}`));
+    apiSpendWindows
+      .listSpendServicesByName({ accountIds: [...new Set(missing.map(([id]) => id))], services: [...new Set(missing.map(([, name]) => name))] })
+      .then((rows) => {
+        if (!cancelled) setFlaggedServices(rows.filter((s) => wanted.has(`${s.accountId}|${s.service}`)));
+      })
+      .catch((err) => {
+        console.error('Spend tab: failed to load flagged services:', err);
+        if (!cancelled) setFlaggedServices([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [services.data, anomalies]);
+
   const accountName = (id: string) => accountMap?.[id]?.account_name || id;
 
   const spendBlocks = useMemo(
@@ -240,6 +291,8 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
     trend,
     tableWindows,
     services,
+    anomalies,
+    flaggedServices,
     savings: { status: savingsRows.status, data: savings } as Band<SavingsSummary>,
     results,
     accountRows,

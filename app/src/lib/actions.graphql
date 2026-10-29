@@ -2377,6 +2377,16 @@ type Query {
 }
 
 type Query {
+  anomaly_spend_markers_v2(
+    where: SpendAnomalyMarkersWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendAnomalyMarkersResponse
+}
+
+type Query {
   spend_tag_keys_v2(
     where: SpendTagWhereRequest
     limit: Int
@@ -3739,6 +3749,15 @@ input SpendWindowsWhereRequest {
   resource_service_name: QueryWhereStringRequest
   service_rank: QueryWhereIntRequest
   mover_rank: QueryWhereIntRequest
+}
+
+input SpendAnomalyMarkersWhereRequest {
+  _and: [SpendAnomalyMarkersWhereRequest]
+  _or: [SpendAnomalyMarkersWhereRequest]
+  _not: SpendAnomalyMarkersWhereRequest
+  account_id: QueryWhereStringRequest
+  anomaly_type: QueryWhereStringRequest
+  marker: QueryWhereStringRequest
 }
 
 input SpendTagWhereRequest {
@@ -7562,6 +7581,23 @@ type SpendCurrencyRowResponse {
   tenant_id: String
   account_id: String
   currency_type: String
+}
+
+type SpendAnomalyMarkersResponse {
+  rows: [SpendAnomalyMarkersRowResponse]
+  has_more: Boolean
+}
+
+type SpendAnomalyMarkersRowResponse {
+  id: String
+  account_id: String
+  anomaly_type: String
+  name: String
+  marker: String
+  start_date: String
+  accepted_at: String
+  accept_reason: String
+  event_id: String
 }
 
 type SpendWindowsResponse {

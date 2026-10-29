@@ -5671,6 +5671,20 @@ actions:
       - role: account_admin
       - role: tenant_admin_readonly
       - role: tenant_admin
+  - name: anomaly_spend_markers_v2
+    comment: Spend anomalies the Spend tab marks per account and service — open, or marked expected in the last 14 days — with each one's event
+    definition:
+      kind: "synchronous"
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/query'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: account_admin_readonly
+      - role: account_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
   - name: spend_tag_keys_v2
     comment: This month's cloud bill that carries each tag key, per account and billing currency, with the key's value count
     definition:

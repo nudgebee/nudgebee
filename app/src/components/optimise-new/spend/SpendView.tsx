@@ -20,6 +20,7 @@ import Chart from '@ui/Chart';
 import { List } from '@ui/List';
 import { Toggle } from '@ui/Toggle';
 import { ProgressBar } from '@ui/ProgressBar';
+import Tooltip from '@ui/Tooltip';
 import CustomTable from '@shared/tables/CustomTable';
 import CustomDrawer from '@shared/CustomDrawer';
 import DownloadButton from '@shared/buttons/DownloadButton';
@@ -34,21 +35,26 @@ import {
   type SpendService,
   type SpendWindow,
 } from '@api1/spend-windows';
+import type { SpendAnomalyMarker } from '@api1/spend-anomaly';
 import type { Environment } from '../summary/insights';
 import { useSpendData, type Band, type BandStatus, type SpendAccount } from './useSpendData';
 import { useTagKeys, useTagResources, useTagValues } from './useAllocationData';
 import { buildKeyCoverage, buildSplit, cloudTotals, defaultTagKey, type KeyCoverage, type SplitBlock, type SplitRow } from './allocationModel';
 import {
+  accountsWithAnomaly,
   accountTopServices,
+  anomalyHref,
   buildTableBlocks,
   categoryLabel,
   dailySeries,
+  flaggedOutsideTop,
   formatMoney,
   lastDayOfPreviousMonth,
   matchesSearch,
   sortTableRows,
   topMovers,
   topSpend,
+  type AccountAnomalies,
   type AccountRow,
   type SavingsSummary,
   type TableBlock,
@@ -635,6 +641,108 @@ const ChangeCell = ({ pct }: { pct: number | null }) => {
   );
 };
 
+// ─── Spend anomalies ───────────────────────────────────────────────────────
+
+/** The spend anomalies the page marks, and the flagged services outside each account's top list. */
+interface Anomalies {
+  byAccount: Record<string, AccountAnomalies>;
+  flaggedServices: SpendService[];
+}
+
+const NO_ANOMALIES: Anomalies = { byAccount: {}, flaggedServices: [] };
+
+const sinceDay = (m: SpendAnomalyMarker) => (m.startDate ? formatDataThrough(m.startDate.slice(0, 10)) : null);
+
+// " on 27 Oct: moved to the new cluster"
+const expectedDetail = (m: SpendAnomalyMarker) =>
+  `${m.acceptedAt ? ` on ${formatDataThrough(m.acceptedAt.slice(0, 10))}` : ''}${m.acceptReason ? `: ${m.acceptReason}` : ''}`;
+
+const markerTip = (m: SpendAnomalyMarker) => {
+  if (m.marker === 'expected') return `Marked expected${expectedDetail(m)}`;
+  const since = sinceDay(m);
+  return `Unusual spend${since ? ` since ${since}` : ''}.${anomalyHref(m) ? ' Click to see what changed.' : ''}`;
+};
+
+// A marker carries no numbers, so it never disagrees with the figures beside it.
+const AnomalyChip = ({ marker, label, tip, id }: { marker: SpendAnomalyMarker['marker']; label: string; tip: string; id?: string }) => (
+  <Tooltip title={tip} placement='top'>
+    <Box component='span' id={id} sx={{ display: 'inline-flex', flexShrink: 0 }}>
+      <Chip size='2xs' tone={marker === 'anomaly' ? 'warning' : 'neutral'} dot>
+        {label}
+      </Chip>
+    </Box>
+  </Tooltip>
+);
+
+// idScope tells apart the copies of one marker: the Table view gives an account a row per currency.
+const ServiceAnomaly = ({ marker, idScope }: { marker: SpendAnomalyMarker; idScope: string }) => {
+  const since = sinceDay(marker);
+  const label = marker.marker === 'expected' ? 'Expected' : `Anomaly${since ? ` · since ${since}` : ''}`;
+  const chip = <AnomalyChip marker={marker.marker} label={label} tip={markerTip(marker)} id={`spend-anomaly-${marker.id}-${idScope}`} />;
+  const href = anomalyHref(marker);
+  return href ? <Link href={href}>{chip}</Link> : chip;
+};
+
+const AccountAnomalyLine = ({ marker, idScope }: { marker: SpendAnomalyMarker; idScope: string }) => {
+  const since = sinceDay(marker);
+  const href = anomalyHref(marker);
+  const anomaly = marker.marker === 'anomaly';
+  return (
+    <Box
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: ds.space[2],
+        mb: ds.space[3],
+        px: ds.space[3],
+        py: ds.space[2],
+        borderRadius: ds.radius.md,
+        border: `1px solid ${anomaly ? ds.amber[200] : ds.gray[200]}`,
+        backgroundColor: anomaly ? ds.amber[100] : ds.gray[100],
+        fontSize: ds.text.body,
+        color: anomaly ? ds.amber[700] : ds.gray[700],
+      }}
+    >
+      <Box component='span' sx={{ flex: 1 }}>
+        {anomaly ? `Account spend unusual${since ? ` since ${since}` : ''}` : `Account spend marked expected${expectedDetail(marker)}`}
+      </Box>
+      {href && (
+        <Box component='span' id={`spend-anomaly-${marker.id}-${idScope}`}>
+          <Link href={href}>See what changed →</Link>
+        </Box>
+      )}
+    </Box>
+  );
+};
+
+/** The header line that narrows By account to the accounts with an open spend anomaly. */
+const AnomalyFilter = ({ count, only, onToggle }: { count: number; only: boolean; onToggle: () => void }) => (
+  <Box
+    sx={{
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: ds.space[2],
+      px: ds.space[3],
+      py: ds.space[1],
+      borderRadius: ds.radius.md,
+      border: `1px solid ${ds.amber[200]}`,
+      backgroundColor: ds.amber[100],
+      fontSize: ds.text.small,
+      color: ds.amber[700],
+    }}
+  >
+    <Box component='span' aria-hidden sx={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: ds.amber[500] }} />
+    <span>
+      {only
+        ? `Showing the ${count} account${count === 1 ? '' : 's'} with a spend anomaly`
+        : `${count} account${count === 1 ? ' has' : 's have'} a spend anomaly`}
+    </span>
+    <Button tone='link' size='sm' id='spend-anomaly-filter' onClick={onToggle}>
+      {only ? 'Show all' : count === 1 ? 'Show it' : 'Show them'}
+    </Button>
+  </Box>
+);
+
 // Used where the account table's columns cannot be measured (tests, first paint).
 const SERVICES_GRID_FALLBACK = 'minmax(180px, 2fr) 120px 160px minmax(160px, 1fr)';
 const SERVICES_GRID_FALLBACK_DETAILED = 'minmax(180px, 2fr) 110px 150px 110px 110px minmax(160px, 1fr)';
@@ -693,12 +801,14 @@ const AccountServices = ({
   detailed = false,
   currency,
   dataThrough,
+  anomalies = NO_ANOMALIES,
 }: {
   row: AccountRow;
   services: Band<SpendService[]>;
   spendStatus: BandStatus;
   onRetry: () => void;
   detailed?: boolean;
+  anomalies?: Anomalies;
   /** The row's own currency and final day, when the caller has its own windows (the Table view). */
   currency?: string;
   dataThrough?: string | null;
@@ -719,7 +829,10 @@ const AccountServices = ({
     const top = rowCurrency !== undefined ? accountTopServices(services.data || [], row.accountId, rowCurrency) : [];
     if (rowCurrency === undefined || top.length === 0) return <Caption>No spend this month.</Caption>;
     const symbol = currencySymbolFor(rowCurrency);
-    const covered = top.reduce((sum, s) => sum + (s.shareOfAccountPct || 0), 0);
+    const flags = anomalies.byAccount[row.accountId];
+    // A flagged service is always listed, inside the top or after it.
+    const flagged = flaggedOutsideTop(flags, top, [...(services.data || []), ...anomalies.flaggedServices], row.accountId, rowCurrency);
+    const covered = [...top, ...flagged].reduce((sum, s) => sum + (s.shareOfAccountPct || 0), 0);
 
     // Service under Account, spend under Spend this month, change under the
     // change column, and the share across the remaining columns.
@@ -743,9 +856,39 @@ const AccountServices = ({
     const rightCell = (i: number) => ({ textAlign: 'right' as const, pr: aligned ? `${edges[i].padRight}px` : ds.space[4] });
     const shareCell = { pl: aligned ? `${edges[shareFrom].padRight}px` : ds.space[4], pr: aligned ? `${edges[lastCol].padRight}px` : 0 };
     const headerCell = { fontSize: ds.text.caption, fontWeight: ds.weight.medium, color: ds.gray[500] };
+    const serviceRow = (s: SpendService) => (
+      <Box key={s.service} sx={{ ...grid, py: ds.space[1], borderBottom: `1px solid ${ds.gray[100]}` }}>
+        <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: ds.space[2], fontSize: ds.text.body, color: ds.gray[700] }}>
+          <Box component='span' sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {s.service}
+          </Box>
+          {flags?.services[s.service] && <ServiceAnomaly marker={flags.services[s.service]} idScope={rowCurrency} />}
+        </Box>
+        <Box sx={{ ...num, ...rightCell(1) }}>{formatMoney(s.mtdSpend, symbol)}</Box>
+        <Box sx={{ ...num, ...rightCell(2), color: s.change > 0 ? ds.red[600] : s.change < 0 ? ds.green[600] : ds.gray[500] }}>
+          {s.change > 0 ? '+' : ''}
+          {formatMoney(s.change, symbol)}
+        </Box>
+        {detailed && <Box sx={{ ...num, ...rightCell(3) }}>{formatMoney(s.lmFullSpend, symbol)}</Box>}
+        {detailed && (
+          <Box sx={{ ...num, ...rightCell(4), color: s.projectedMonthEnd === null ? ds.gray[400] : num.color }}>
+            {s.projectedMonthEnd === null ? '—' : formatMoney(s.projectedMonthEnd, symbol)}
+          </Box>
+        )}
+        <Box sx={{ ...shareCell, display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
+          <Box sx={{ flex: 1 }}>
+            <ProgressBar value={Math.max(0, Math.min(100, s.shareOfAccountPct || 0))} size='sm' tone='info' />
+          </Box>
+          <Caption sx={{ minWidth: 32, textAlign: 'right' }}>
+            {s.shareOfAccountPct !== null && s.shareOfAccountPct < 1 ? '<1' : Math.round(s.shareOfAccountPct || 0)}%
+          </Caption>
+        </Box>
+      </Box>
+    );
 
     return (
       <>
+        {flags?.account && <AccountAnomalyLine marker={flags.account} idScope={rowCurrency} />}
         <Box sx={{ ...grid, pb: ds.space[1], borderBottom: `1px solid ${ds.gray[200]}` }}>
           <Box sx={headerCell}>Top services this month</Box>
           <Box sx={{ ...headerCell, ...rightCell(1) }}>Spend</Box>
@@ -756,37 +899,17 @@ const AccountServices = ({
           {detailed && <Box sx={{ ...headerCell, ...rightCell(4) }}>Projected</Box>}
           <Box sx={{ ...headerCell, ...shareCell }}>Share of account</Box>
         </Box>
-        {top.map((s) => (
-          <Box key={s.service} sx={{ ...grid, py: ds.space[1], borderBottom: `1px solid ${ds.gray[100]}` }}>
-            <Box
-              sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: ds.text.body, color: ds.gray[700] }}
-            >
-              {s.service}
-            </Box>
-            <Box sx={{ ...num, ...rightCell(1) }}>{formatMoney(s.mtdSpend, symbol)}</Box>
-            <Box sx={{ ...num, ...rightCell(2), color: s.change > 0 ? ds.red[600] : s.change < 0 ? ds.green[600] : ds.gray[500] }}>
-              {s.change > 0 ? '+' : ''}
-              {formatMoney(s.change, symbol)}
-            </Box>
-            {detailed && <Box sx={{ ...num, ...rightCell(3) }}>{formatMoney(s.lmFullSpend, symbol)}</Box>}
-            {detailed && (
-              <Box sx={{ ...num, ...rightCell(4), color: s.projectedMonthEnd === null ? ds.gray[400] : num.color }}>
-                {s.projectedMonthEnd === null ? '—' : formatMoney(s.projectedMonthEnd, symbol)}
-              </Box>
-            )}
-            <Box sx={{ ...shareCell, display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
-              <Box sx={{ flex: 1 }}>
-                <ProgressBar value={Math.max(0, Math.min(100, s.shareOfAccountPct || 0))} size='sm' tone='info' />
-              </Box>
-              <Caption sx={{ minWidth: 32, textAlign: 'right' }}>
-                {s.shareOfAccountPct !== null && s.shareOfAccountPct < 1 ? '<1' : Math.round(s.shareOfAccountPct || 0)}%
-              </Caption>
-            </Box>
-          </Box>
-        ))}
+        {top.map(serviceRow)}
+        {flagged.length > 0 && (
+          <>
+            <Box sx={{ ...headerCell, pt: ds.space[2], pb: ds.space[1] }}>Flagged, outside the top {top.length}</Box>
+            {flagged.map(serviceRow)}
+          </>
+        )}
         <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3], pt: ds.space[2] }}>
           <Caption>
-            Top {top.length} services · {Math.round(covered)}% of {row.name}&apos;s spend this month
+            Top {top.length} services{flagged.length > 0 ? ` + ${flagged.length} flagged` : ''} · {Math.round(covered)}% of {row.name}&apos;s spend
+            this month
           </Caption>
           <Link href={accountHref(row)}>Open account →</Link>
         </Box>
@@ -803,6 +926,7 @@ const AccountServices = ({
 const AccountsBand = ({
   rows,
   services,
+  anomalies,
   accountsStatus,
   spendStatus,
   savingsStatus,
@@ -810,12 +934,23 @@ const AccountsBand = ({
 }: {
   rows: AccountRow[];
   services: Band<SpendService[]>;
+  anomalies: Anomalies;
   accountsStatus: BandStatus;
   spendStatus: BandStatus;
   savingsStatus: BandStatus;
   onRetry: () => void;
 }) => {
   const byId = useMemo(() => Object.fromEntries(rows.map((r) => [r.accountId, r])), [rows]);
+  const withAnomaly = useMemo(() => new Set(accountsWithAnomaly(anomalies.byAccount)), [anomalies.byAccount]);
+  const flaggedRows = useMemo(() => rows.filter((r) => withAnomaly.has(r.accountId)), [rows, withAnomaly]);
+  const [onlyFlagged, setOnlyFlagged] = useState(false);
+  // Once no account is flagged, a later scope with flagged accounts starts unfiltered.
+  useEffect(() => {
+    if (flaggedRows.length === 0) setOnlyFlagged(false);
+  }, [flaggedRows.length]);
+  // The flagged accounts sit wherever savings sort them, often pages in.
+  const showFlagged = onlyFlagged && flaggedRows.length > 0;
+  const shownRows = showFlagged ? flaggedRows : rows;
   const spendCell = (render: (row: AccountRow) => ReactNode, row: AccountRow) => {
     if (spendStatus === 'loading') return <Skeleton shape='text' size='text' width={60} />;
     if (spendStatus !== 'ok' || !row.spend) return <Box sx={{ ...num, color: ds.gray[400] }}>—</Box>;
@@ -849,7 +984,7 @@ const AccountsBand = ({
     { name: 'Critical', align: 'right' },
     { name: 'Data through' },
   ];
-  const tableData = rows.map((row) => [
+  const tableData = shownRows.map((row) => [
     {
       drilldownQuery: { accountId: row.accountId },
       component: (
@@ -858,6 +993,18 @@ const AccountsBand = ({
           <Link href={accountHref(row)} onClick={(e) => e.stopPropagation()}>
             {row.name}
           </Link>
+          {/* Not a button: a click on it reaches the row, which expands to show where. */}
+          {anomalies.byAccount[row.accountId] && (
+            <AnomalyChip
+              marker={anomalies.byAccount[row.accountId].marker}
+              label={anomalies.byAccount[row.accountId].marker === 'anomaly' ? 'Anomaly' : 'Expected'}
+              tip={
+                anomalies.byAccount[row.accountId].marker === 'anomaly'
+                  ? 'Unusual spend in this account. Expand the row to see where.'
+                  : 'A rise in this account was marked expected. Expand the row to see it.'
+              }
+            />
+          )}
         </Box>
       ),
     },
@@ -884,6 +1031,11 @@ const AccountsBand = ({
           icon={TableRowsOutlinedIcon}
           title='By account'
           subtitle="sorted by open savings · spend in each account's own currency · expand a row for its top services"
+          action={
+            flaggedRows.length > 0 ? (
+              <AnomalyFilter count={flaggedRows.length} only={showFlagged} onToggle={() => setOnlyFlagged(!showFlagged)} />
+            ) : undefined
+          }
         />
       }
     >
@@ -894,6 +1046,7 @@ const AccountsBand = ({
       {accountsStatus === 'ok' && rows.length === 0 && <Caption>No accounts in this scope.</Caption>}
       {accountsStatus === 'ok' && rows.length > 0 && (
         <CustomTable
+          key={showFlagged ? 'flagged' : 'all'}
           id='spend-accounts-table'
           headers={headers}
           tableData={tableData}
@@ -903,7 +1056,13 @@ const AccountsBand = ({
                 text: 'Top services',
                 componentFn: (_: unknown, query: { accountId?: string }) =>
                   query.accountId && byId[query.accountId] ? (
-                    <AccountServices row={byId[query.accountId]} services={services} spendStatus={spendStatus} onRetry={onRetry} />
+                    <AccountServices
+                      row={byId[query.accountId]}
+                      services={services}
+                      anomalies={anomalies}
+                      spendStatus={spendStatus}
+                      onRetry={onRetry}
+                    />
                   ) : null,
               },
             ],
@@ -981,6 +1140,7 @@ const NeedsActionCell = ({ row, symbol, caption }: { row: TableRow; symbol: stri
 const TableBlockView = ({
   block,
   services,
+  anomalies,
   accountRows,
   spendStatus,
   savingsStatus,
@@ -991,6 +1151,7 @@ const TableBlockView = ({
 }: {
   block: TableBlock;
   services: Band<SpendService[]>;
+  anomalies: Anomalies;
   accountRows: Record<string, AccountRow>;
   spendStatus: BandStatus;
   savingsStatus: BandStatus;
@@ -1082,6 +1243,7 @@ const TableBlockView = ({
                   <AccountServices
                     row={account}
                     services={services}
+                    anomalies={anomalies}
                     spendStatus={spendStatus}
                     onRetry={onRetry}
                     detailed
@@ -1101,6 +1263,7 @@ const TableBlockView = ({
 const SpendTableView = ({
   windows,
   services,
+  anomalies,
   accountRows,
   spendStatus,
   savingsStatus,
@@ -1110,6 +1273,7 @@ const SpendTableView = ({
 }: {
   windows: Band<SpendWindow[]>;
   services: Band<SpendService[]>;
+  anomalies: Anomalies;
   accountRows: AccountRow[];
   spendStatus: BandStatus;
   savingsStatus: BandStatus;
@@ -1191,6 +1355,7 @@ const SpendTableView = ({
               resetKey={`${search}|${onlyAction}|${sort?.key ?? ''}|${sort?.order ?? ''}`}
               block={block}
               services={services}
+              anomalies={anomalies}
               accountRows={accountsById}
               spendStatus={spendStatus}
               savingsStatus={savingsStatus}
@@ -1720,6 +1885,10 @@ const SpendView = () => {
   // Follow the URL when it changes after mount (back and forward, a pasted link).
   useEffect(() => setLayoutState(queryLayout), [queryLayout]);
   const data = useSpendData(accountFilter, envFilter, layout === 'table');
+  const anomalies = useMemo(
+    (): Anomalies => ({ byAccount: data.anomalies, flaggedServices: data.flaggedServices }),
+    [data.anomalies, data.flaggedServices]
+  );
   const accountMap = data.accounts.data || {};
 
   const accountOptions = useMemo(
@@ -1801,6 +1970,7 @@ const SpendView = () => {
         <SpendTableView
           windows={data.tableWindows}
           services={data.services}
+          anomalies={anomalies}
           accountRows={data.accountRows}
           spendStatus={data.tableWindows.status}
           savingsStatus={data.savingsRowsStatus}
@@ -1828,6 +1998,7 @@ const SpendView = () => {
           <AccountsBand
             rows={data.accountRows}
             services={data.services}
+            anomalies={anomalies}
             accountsStatus={data.accounts.status}
             spendStatus={data.spendRowsStatus}
             savingsStatus={data.savingsRowsStatus}

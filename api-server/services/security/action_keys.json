@@ -141,6 +141,7 @@
   "anomalies_list_v2": "anomalies:Read",
   "anomaly_execute": "anomalies:Execute",
   "anomaly_grouping_v2": "anomalies:Read",
+  "anomaly_spend_markers_v2": "anomalies:Read",
   "anomaly_template_list": "anomalies:Read",
   "anomaly_type_v2": "anomalies:Read",
   "anomaly_update_spend_status": "anomalies:Write",
