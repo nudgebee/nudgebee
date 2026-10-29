@@ -142,9 +142,10 @@ func formatValidationError(err error) string {
 
 // handleServiceError writes the appropriate HTTP error response for RPC
 // action handlers. Returns true if an error was handled, false if err is nil.
-// Status is clamped to 4xx because RPC wraps 5xx responses in
-// `extensions.internal`, which leaks the response body to callers. Internal
-// failures are therefore surfaced as 400 with a RPC-action-shaped payload.
+// A server-side failure (common.IsInternal) answers 500 with the generic
+// message only — callers log the cause, found by the request's trace id. A
+// typed common.Error keeps its own code and message; anything else answers 400
+// with the generic message and the error's own text.
 func handleServiceError(c *gin.Context, err error, genericMessage string) bool {
 	if err == nil {
 		return false
@@ -156,10 +157,16 @@ func handleServiceError(c *gin.Context, err error, genericMessage string) bool {
 	var commonErr common.Error
 	if errors.As(err, &commonErr) {
 		statusCode := commonErr.Code
-		if statusCode == 0 || statusCode >= http.StatusInternalServerError {
+		if statusCode == 0 {
 			statusCode = http.StatusBadRequest
 		}
 		c.JSON(statusCode, common.ErrorActionBadRequest(commonErr.Message))
+		return true
+	}
+	// A request the client already abandoned is never internal: Postgres
+	// reports its cancelled statement as a bare 57014.
+	if (c.Request == nil || !errors.Is(c.Request.Context().Err(), context.Canceled)) && common.IsInternal(err) {
+		c.JSON(http.StatusInternalServerError, common.ErrorActionInternal(genericMessage))
 		return true
 	}
 	c.JSON(http.StatusBadRequest, common.ErrorActionInternal(fmt.Sprintf("%s: %s", genericMessage, err.Error())))
