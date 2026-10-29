@@ -1805,11 +1805,11 @@ func (t WorkflowConfigSaveTool) Call(ctx core.NbToolContext, input core.NBToolCa
 
 // --- Workflow Dry-Run Tool ---
 
-// WorkflowDryRunTool executes an automation against the runbook engine WITHOUT
-// persisting external side effects, so the agent can prove a workflow works and
-// ground failure diagnosis in real task-level errors. It is classified `create`
-// so the executor gates it behind explicit user approval — dry-run is not assumed
-// to be free of side effects.
+// WorkflowDryRunTool executes an automation against the runbook engine so the
+// agent can prove a workflow works and ground failure diagnosis in real
+// task-level errors. Most tasks do not honour dry-run and reach external
+// systems as in a real run. It is classified `create` so the executor gates it
+// behind explicit user approval.
 type WorkflowDryRunTool struct {
 	// accountId is the conversation's account; Call dry-runs on the one a call
 	// names (account_id), else this one.
@@ -1825,7 +1825,7 @@ func (t WorkflowDryRunTool) RequestedAccountID(toolInput string) string {
 func (t WorkflowDryRunTool) Name() string             { return ToolWorkflowDryRun }
 func (t WorkflowDryRunTool) GetType() core.NBToolType { return core.NBToolTypeTool }
 func (t WorkflowDryRunTool) Description() string {
-	return "Dry-runs an automation: executes its tasks against the engine without persisting external side effects, returning per-task status and errors. Use it to verify an automation works and to diagnose why a run failed. Provide either an automation `id` or a raw `definition`; pass account_id for an automation listed under other_accounts."
+	return "Dry-runs an automation: runs its tasks and returns per-task status and errors; most tasks still change external systems, as in a real run. Use it to verify an automation works and to diagnose why a run failed. To read an automation's steps, use workflow_get. Provide either an automation `id` or a raw `definition`; pass account_id for an automation listed under other_accounts."
 }
 
 // InferToolRequestType classifies dry-run as create so it is gated behind user
@@ -1861,9 +1861,12 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 	userId := ctx.Ctx.GetSecurityContext().GetUserId()
 
 	definition := input.Arguments["definition"]
+	// id is the saved automation the dry run is of, sent with any definition.
+	// runbook-server gates a dry run of a saved automation as it does a real
+	// run, and needs the id to do so.
+	id, _ := input.Arguments["id"].(string)
 	if definition == nil {
-		id, ok := input.Arguments["id"].(string)
-		if !ok || id == "" {
+		if id == "" {
 			return core.NBToolResponse{}, errors.New("provide either `id` or `definition` to dry-run")
 		}
 		wfResp, err := DoRunbookRequest("GET", fmt.Sprintf("workflows/%s", id), nil, accountId, tenantId, userId)
@@ -1881,6 +1884,9 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 	}
 
 	body := map[string]any{"definition": definition}
+	if id != "" {
+		body["workflow_id"] = id
+	}
 	if inputs := input.Arguments["inputs"]; inputs != nil {
 		body["inputs"] = inputs
 	}
@@ -1899,6 +1905,11 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 				Type: core.NBToolResponseTypeText,
 			}, nil
 		}
+		if id != "" {
+			if refused, ok := runNotStartedResponse(refusedAutomationName(ctx, ToolWorkflowDryRun, id), err); ok {
+				return refused, nil
+			}
+		}
 		return core.NBToolResponse{}, err
 	}
 	return core.NBToolResponse{Data: SummarizeDryRunResponse(resp), Type: core.NBToolResponseTypeJson}, nil
@@ -1906,13 +1917,19 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 
 // SummarizeDryRunResponse trims a DryRunWorkflowResponse to the fields the agent
 // needs to diagnose: overall status, top-level error, and per-task id/type/status/
-// error/rendered_params. Falls back to the raw body if the shape is unexpected.
+// error/rendered_params. It keeps the execution id, which the run record shows
+// (tool_workflow_run_record.go). Falls back to the raw body if the shape is
+// unexpected.
 func SummarizeDryRunResponse(resp []byte) string {
 	var dr map[string]interface{}
 	if err := json.Unmarshal(resp, &dr); err != nil {
 		return string(resp)
 	}
 	out := map[string]interface{}{"status": dr["status"]}
+	if e, ok := dr["execution_id"].(string); ok && e != "" {
+		out["execution_id"] = e
+		out["note"] = "dry run"
+	}
 	if e, ok := dr["error"]; ok && e != nil && e != "" {
 		out["error"] = e
 	}

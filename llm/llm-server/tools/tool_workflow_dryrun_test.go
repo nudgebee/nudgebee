@@ -92,8 +92,9 @@ func TestWorkflowDryRunTool_WithIdFetchesDefinition(t *testing.T) {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			assert.NotNil(t, body["definition"], "definition resolved from the fetched workflow")
+			assert.Equal(t, "wf-1", body["workflow_id"], "the saved automation is named so runbook-server can gate the run")
 			w.WriteHeader(200)
-			_, _ = w.Write([]byte(`{"status":"COMPLETED","tasks":[]}`))
+			_, _ = w.Write([]byte(`{"execution_id":"dry-run-1","status":"COMPLETED","tasks":[]}`))
 		default:
 			w.WriteHeader(404)
 		}
@@ -106,6 +107,54 @@ func TestWorkflowDryRunTool_WithIdFetchesDefinition(t *testing.T) {
 	assert.True(t, sawGet, "must fetch the workflow to resolve its definition")
 	assert.True(t, sawDryRun, "must then dry-run")
 	assert.Contains(t, resp.Data, `"status":"COMPLETED"`)
+	assert.Contains(t, resp.Data, `"execution_id":"dry-run-1"`)
+}
+
+// A dry run executes the automation's steps, so runbook-server refuses one of
+// an automation the assistant may not run, and the refusal reaches the model
+// as "no run started" like a refused trigger.
+func TestWorkflowDryRunTool_RefusedSavedAutomationIsNoRunStarted(t *testing.T) {
+	withRunbookServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/workflows/wf-1"):
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"id":"wf-1","name":"test-scale-down","definition":{"version":"v1","tasks":[]}}`))
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/workflows/dry-run"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(gateBody("not_opted_in")))
+		default:
+			w.WriteHeader(404)
+		}
+	})
+
+	resp, err := WorkflowDryRunTool{}.Call(dryRunToolContext(), core.NBToolCallRequest{
+		Arguments: map[string]any{"id": "wf-1"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
+	statement, ok := RunNotStartedStatement(resp.Data)
+	require.True(t, ok, resp.Data)
+	assert.Contains(t, statement, `"test-scale-down" was not run`)
+	assert.Contains(t, statement, "not enabled for the AI assistant")
+}
+
+// A definition passed with an id is still a dry run of that automation, so
+// the id goes along and runbook-server gates it.
+func TestWorkflowDryRunTool_DefinitionWithIdSendsId(t *testing.T) {
+	var gotBody map[string]any
+	withRunbookServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"status":"COMPLETED","tasks":[]}`))
+	})
+
+	def := map[string]any{"version": "v1", "triggers": []any{}, "tasks": []any{}}
+	_, err := WorkflowDryRunTool{}.Call(dryRunToolContext(), core.NBToolCallRequest{
+		Arguments: map[string]any{"id": "wf-1", "definition": def},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "wf-1", gotBody["workflow_id"])
+	assert.Equal(t, def, gotBody["definition"])
 }
 
 func TestWorkflowDryRunTool_RequiresIdOrDefinition(t *testing.T) {

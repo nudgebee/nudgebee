@@ -212,9 +212,10 @@ type Workflow struct {
 	// waiting for a publish + make-live, and a version rollback cannot silently
 	// re-expose an automation. Enforced server-side on every AI-originated
 	// workflow run, so it is a real boundary and not merely a discovery filter
-	// — within its scope, which is workflow execution. Running a single task
-	// standalone and dry-running a composed definition are separate routes that
-	// have no workflow to opt in; see the SCOPE note on assertAIInvocationAllowed.
+	// — within its scope, which is workflow execution, including a dry run of
+	// a saved workflow. Running a single task standalone and dry-running a
+	// composed definition are separate routes that have no workflow to opt in;
+	// see the SCOPE note on assertAIInvocationAllowed.
 	//
 	// Setting it requires the definition to carry a non-empty LLMDescription and
 	// a manual trigger (see validateWorkflowStructLevel).
@@ -1213,13 +1214,19 @@ type DryRunWorkflowRequest struct {
 	// Name is the automation name, surfaced in notifications (e.g. approval
 	// emails). Falls back to a synthetic placeholder when empty.
 	Name string `json:"name,omitempty"`
+	// WorkflowID names the saved automation Definition was read from, when it
+	// was. An AI-originated dry run that names one faces the same gate as a
+	// real run of it (assertAIDryRunAllowed).
+	WorkflowID string `json:"workflow_id,omitempty"`
 }
 
 // DryRunWorkflowResponse defines the output for a workflow dry-run.
 type DryRunWorkflowResponse struct {
-	Status WorkflowExecutionStatus `json:"status"`
-	Output any                     `json:"output,omitempty"`
-	Error  string                  `json:"error,omitempty"`
-	Tasks  []TaskExecutionDetails  `json:"tasks,omitempty"`
-	Inputs map[string]any          `json:"inputs,omitempty"`
+	// ExecutionID is the dry run's Temporal workflow id ("dry-run-…").
+	ExecutionID string                  `json:"execution_id,omitempty"`
+	Status      WorkflowExecutionStatus `json:"status"`
+	Output      any                     `json:"output,omitempty"`
+	Error       string                  `json:"error,omitempty"`
+	Tasks       []TaskExecutionDetails  `json:"tasks,omitempty"`
+	Inputs      map[string]any          `json:"inputs,omitempty"`
 }

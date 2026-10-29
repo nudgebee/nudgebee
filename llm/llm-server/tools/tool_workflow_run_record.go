@@ -39,8 +39,9 @@ var aiGateCode = regexp.MustCompile(`\((no_user|not_enabled|not_opted_in|not_act
 
 // runToolNames are the built-in tools that start an automation run. Each
 // AI-invocable automation is also a tool of its own, named with
-// automationToolPrefix.
-var runToolNames = []string{ToolWorkflowTrigger, ToolWorkflowExecutionRetrigger}
+// automationToolPrefix. A dry run is one: most tasks do not honour dry-run,
+// so its steps run for real.
+var runToolNames = []string{ToolWorkflowTrigger, ToolWorkflowExecutionRetrigger, ToolWorkflowDryRun}
 
 // RunToolNames returns the built-in tools that start an automation run.
 func RunToolNames() []string { return append([]string(nil), runToolNames...) }

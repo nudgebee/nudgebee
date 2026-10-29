@@ -1665,6 +1665,9 @@ func (s *Service) DryRunWorkflow(ctx *security.RequestContext, accountId string,
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return model.DryRunWorkflowResponse{}, common.ErrorUnauthorized("account not accessible")
 	}
+	if err := s.assertAIDryRunAllowed(ctx, accountId, request.WorkflowID); err != nil {
+		return model.DryRunWorkflowResponse{}, err
+	}
 
 	// 1. Validate provided inputs against workflow definition
 	if err := s.validateWorkflowInputs(request.Definition.Inputs, request.Inputs); err != nil {
@@ -1724,7 +1727,8 @@ func (s *Service) DryRunWorkflow(ctx *security.RequestContext, accountId string,
 	err = run.Get(context.Background(), &result)
 
 	response := model.DryRunWorkflowResponse{
-		Status: model.WorkflowExecutionStatusCompleted,
+		ExecutionID: runWorkflowID,
+		Status:      model.WorkflowExecutionStatusCompleted,
 	}
 
 	if err != nil {
@@ -1934,6 +1938,9 @@ func (s *Service) DryRunWorkflowAsync(ctx *security.RequestContext, accountId st
 	if !ctx.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) &&
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return "", "", common.ErrorUnauthorized("account not accessible")
+	}
+	if err := s.assertAIDryRunAllowed(ctx, accountId, request.WorkflowID); err != nil {
+		return "", "", err
 	}
 
 	// Validate provided inputs against workflow definition

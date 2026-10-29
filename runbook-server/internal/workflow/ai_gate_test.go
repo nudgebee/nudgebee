@@ -8,6 +8,7 @@ import (
 	"nudgebee/runbook/services/security"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -143,4 +144,81 @@ func TestTriggerWorkflowFromDraftRejectsAI(t *testing.T) {
 	_, err := s.TriggerWorkflowFromDraft(aiRequestContext(true), "test-account", "wf-1", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot run draft workflows")
+}
+
+// dryRunGateService is a Service whose store holds wf as the saved workflow
+// "wf-1" and live as its live version. Its temporal client has no
+// expectations, so starting any run fails the test.
+func dryRunGateService(t *testing.T, wf *model.Workflow, live model.WorkflowDefinition) (*Service, *MockWorkflowStore) {
+	t.Helper()
+	store := new(MockWorkflowStore)
+	store.On("Find", mock.Anything, "test-tenant", "test-account", "wf-1").Return(wf, nil).Maybe()
+	store.On("GetLiveWorkflowVersion", mock.Anything, "wf-1").
+		Return(&model.WorkflowVersion{ID: "v-1", WorkflowID: "wf-1", Definition: live}, nil).Maybe()
+	return &Service{store: store, temporalClient: &MockTemporalClient{}}, store
+}
+
+func TestAssertAIDryRunAllowed(t *testing.T) {
+	t.Run("allows an AI dry run of an opted-in workflow", func(t *testing.T) {
+		stubFeatureFlag(t, true, nil)
+		wf := invocableWorkflow()
+		s, _ := dryRunGateService(t, wf, wf.Definition)
+		assert.NoError(t, s.assertAIDryRunAllowed(aiRequestContext(true), "test-account", "wf-1"))
+	})
+
+	t.Run("denies an AI dry run of a workflow that is not opted in", func(t *testing.T) {
+		stubFeatureFlag(t, true, nil)
+		wf := invocableWorkflow()
+		wf.AIInvocable = false
+		s, _ := dryRunGateService(t, wf, wf.Definition)
+		err := s.assertAIDryRunAllowed(aiRequestContext(true), "test-account", "wf-1")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not_opted_in")
+	})
+
+	t.Run("checks the live version, not the draft", func(t *testing.T) {
+		stubFeatureFlag(t, true, nil)
+		wf := invocableWorkflow()
+		live := wf.Definition
+		live.Triggers = []model.Trigger{{Type: model.WorkflowTriggerSchedule}}
+		s, _ := dryRunGateService(t, wf, live)
+		err := s.assertAIDryRunAllowed(aiRequestContext(true), "test-account", "wf-1")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no_manual_trigger")
+	})
+
+	t.Run("denies an AI dry run of a bound automation", func(t *testing.T) {
+		// Only its agent starts it, through a run gate a dry run never reaches.
+		stubFeatureFlag(t, true, nil)
+		wf := invocableWorkflow()
+		wf.Binding = &model.WorkflowBinding{Bee: "k8s-upgrade", Role: model.BindingRoleAutomation}
+		s, _ := dryRunGateService(t, wf, wf.Definition)
+		assert.Error(t, s.assertAIDryRunAllowed(aiRequestContext(true), "test-account", "wf-1"))
+	})
+
+	t.Run("does not gate a person's dry run or a composed definition", func(t *testing.T) {
+		stubFeatureFlag(t, false, nil)
+		wf := invocableWorkflow()
+		wf.AIInvocable = false
+		s, store := dryRunGateService(t, wf, wf.Definition)
+		assert.NoError(t, s.assertAIDryRunAllowed(aiRequestContext(false), "test-account", "wf-1"))
+		assert.NoError(t, s.assertAIDryRunAllowed(aiRequestContext(true), "test-account", ""))
+		store.AssertNotCalled(t, "Find", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("refused dry runs start nothing", func(t *testing.T) {
+		stubFeatureFlag(t, true, nil)
+		wf := invocableWorkflow()
+		wf.AIInvocable = false
+		s, _ := dryRunGateService(t, wf, wf.Definition)
+		req := model.DryRunWorkflowRequest{Definition: wf.Definition, WorkflowID: "wf-1"}
+
+		_, err := s.DryRunWorkflow(aiRequestContext(true), "test-account", req)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not_opted_in")
+
+		_, _, err = s.DryRunWorkflowAsync(aiRequestContext(true), "test-account", req)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not_opted_in")
+	})
 }
