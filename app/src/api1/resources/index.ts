@@ -201,8 +201,7 @@ const apiResources = {
         };
       }
 
-      query.resourceStatus = query.resourceStatus ?? 'Active';
-      filterParams['resource_status'] = { _eq: query.resourceStatus };
+      filterParams['resource_status'] = query.resourceStatus ? { _eq: query.resourceStatus } : { _in: ['Active', 'Inactive'] };
 
       query.recommendationStatus = query.recommendationStatus ?? 'Open';
       filterParams['recommendation_status'] = { _eq: query.recommendationStatus };
@@ -407,7 +406,7 @@ export function buildFilteredResourceCountsWhere(accountId: string) {
   const mappedServices = Object.keys(SERVICE_PRIMARY_RESOURCE_TYPES);
   return {
     account_id: { _eq: accountId },
-    resource_status: { _eq: 'Active' },
+    resource_status: { _in: ['Active', 'Inactive'] },
     _or: [
       ...mappedServices.map((service) => ({
         resource_service_name: { _eq: service },
