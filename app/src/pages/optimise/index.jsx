@@ -106,11 +106,28 @@ const Optimise = () => {
   const canAccessModule = (modules) =>
     !isGrantsOnlyUser(selectedCluster?.value) ||
     modules.some((m) => hasPermission(m, 'Read') || hasGrantOnAccount(m, 'Read', selectedCluster?.value));
+  // Names every module in a union gate (e.g. Spend's spend/recommendations) --
+  // naming only one would wrongly imply that specific grant is required when
+  // either one unlocks the tab.
+  const moduleTooltip = (modules) =>
+    modules.length > 1
+      ? `You need one of these permissions: ${modules.map((m) => `"${m}:Read"`).join(', ')}. Ask an admin to grant it.`
+      : missingPermissionMessage(`${modules[0]}:Read`);
 
   const filterOptions = useMemo(
     () =>
       [
-        { name: 'Spend', id: 'spend', fragment: 'spend', value: 0, icon: BillingIcon, iconSize: 18, betaIcon: true },
+        {
+          name: 'Spend',
+          id: 'spend',
+          fragment: 'spend',
+          value: 0,
+          icon: BillingIcon,
+          iconSize: 18,
+          betaIcon: true,
+          disabled: !canAccessModule(['spend', 'recommendations']),
+          disabledTooltip: moduleTooltip(['spend', 'recommendations']),
+        },
         {
           name: 'Summary',
           id: 'summary',
