@@ -3,6 +3,8 @@ package opencostengine
 import (
 	"bytes"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +87,36 @@ func TestStreamedAllocationResponseMatchesUpstream(t *testing.T) {
 		withNil.Allocations["gone"] = nil
 		assertSameBytes(t, &opencost.AllocationSetRange{Allocations: []*opencost.AllocationSet{nil, withNil}})
 	})
+}
+
+// serveAllocationStreaming copies upstream's parameter defaults rather than
+// calling them, and queryAllocationChunked relies on AllocationSet.Insert merging
+// a repeated allocation the way upstream's accumulation does. A version bump has
+// to re-check both by hand: compare serveAllocationStreaming with the new
+// ComputeAllocationHandler (pkg/costmodel/aggregation.go) and the chunk loop with
+// QueryAllocation's step loop (pkg/costmodel/costmodel.go), then update
+// checkedOpenCostVersion.
+func TestOpenCostVersionPinnedForStreamingHandler(t *testing.T) {
+	const checkedOpenCostVersion = "v1.120.4"
+	// Test binaries carry no dependency build info, so read the module's go.mod
+	// (tests run in the package directory).
+	goMod, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	for _, line := range strings.Split(string(goMod), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "github.com/opencost/opencost" {
+			continue
+		}
+		if fields[1] != checkedOpenCostVersion {
+			t.Fatalf("opencost is %s but serveAllocationStreaming was checked against %s: "+
+				"compare it with the new ComputeAllocationHandler and queryAllocationChunked with QueryAllocation's step loop, then update checkedOpenCostVersion",
+				fields[1], checkedOpenCostVersion)
+		}
+		return
+	}
+	t.Fatal("github.com/opencost/opencost not required in go.mod")
 }
 
 // Requests the streaming path does not reimplement must reach upstream's

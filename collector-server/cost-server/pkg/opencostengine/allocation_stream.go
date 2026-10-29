@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
@@ -25,7 +26,8 @@ import (
 var streamableParams = map[string]bool{"window": true, "step": true, "aggregate": true}
 
 // serveAllocationStreaming answers /allocation/compute like upstream's
-// ComputeAllocationHandler, but writes the response one allocation at a time.
+// ComputeAllocationHandler, but computes the window an hour at a time (see
+// queryAllocationChunked) and writes the response one allocation at a time.
 //
 // Upstream encodes the whole AllocationSetRange before writing a byte: goccy
 // builds the set's JSON, compacts it into a second buffer, and encoding/json's
@@ -34,9 +36,18 @@ var streamableParams = map[string]bool{"window": true, "step": true, "aggregate"
 // that ran in the window, and it was the largest part of the heap at peak. Here
 // the encoder only ever holds one allocation.
 //
-// The bytes written are the same as upstream's (see allocation_stream_test.go).
-// Returns false, having written nothing, when the request uses parameters this
+// The envelope and encoding match upstream's byte for byte (see
+// allocation_stream_test.go). The content differs in two ways: pod labels and
+// annotations are left out, and each set is the sum of hourly computes, which
+// lands within ~0.5% of a single compute over the same set on the clusters
+// measured. Returns false, having written nothing, when the request uses parameters this
 // path does not handle.
+//
+// The parameter handling below is copied from upstream v1.120.4's
+// ComputeAllocationHandler. A change to QueryAllocation's signature fails to
+// compile, but a change to upstream's defaults would not, so
+// TestOpenCostVersionPinnedForStreamingHandler fails on any OpenCost bump until
+// someone re-checks this function against the new handler.
 func serveAllocationStreaming(a *costmodel.Accesses, w http.ResponseWriter, r *http.Request) bool {
 	for key := range r.URL.Query() {
 		if !streamableParams[key] {
@@ -65,7 +76,10 @@ func serveAllocationStreaming(a *costmodel.Accesses, w http.ResponseWriter, r *h
 		return true
 	}
 
-	asr, err := a.Model.QueryAllocation(window, step, aggregateBy, false, false, false, false, false, opencost.AccumulateOptionNone, false, "")
+	query := func(cw opencost.Window, cstep time.Duration) (*opencost.AllocationSetRange, error) {
+		return a.Model.QueryAllocation(cw, cstep, aggregateBy, false, false, false, false, false, opencost.AccumulateOptionNone, false, "")
+	}
+	asr, err := queryAllocationChunked(query, window, step, computeChunk(), queryResolution(), time.Now())
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "bad request") {
 			protocol.HTTP().WriteError(w, protocol.HTTP().BadRequest(err.Error()))

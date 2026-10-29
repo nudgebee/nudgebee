@@ -417,7 +417,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				ctx.GetLogger().Info("cron: syncing opencost spends from central opencost")
 				// Detached cron context never cancels on its own; bound the run so a
 				// hung relay/opencost call can't leak this goroutine indefinitely.
-				tctx, cancel := context.WithTimeout(ctx.GetContext(), 30*time.Minute)
+				tctx, cancel := context.WithTimeout(ctx.GetContext(), spend.OpenCostSyncDeadline)
 				defer cancel()
 				runCtx := security.NewRequestContext(tctx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
 				err := spend.SyncOpenCostSpends(runCtx, accountId)
