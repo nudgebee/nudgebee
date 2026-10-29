@@ -151,6 +151,7 @@ The relay serves direct-mode MCP calls itself, before any agent check, and owns 
 RELAY_HTTP_PORT=8080                    # Server port
 RELAY_HTTP_READ_TIMEOUT=180s            # Request read timeout
 RELAY_HTTP_WRITE_TIMEOUT=180s           # Response write timeout
+RELAY_WS_MAX_MESSAGE_BYTES=33554432     # Max agent websocket message (32 MiB); larger replies fail their request with 413, connection stays up
 
 # Database
 COLLECTOR_DB_URL=postgres://user:pass@host:5432/dbname

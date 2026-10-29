@@ -15,6 +15,9 @@ const SERVICE_NAME = "relay-server"
 // RabbitMQ 4's own default max_message_size.
 const DefaultRabbitMQMaxMessageBytes = 16 << 20
 
+// DefaultWSMaxMessageBytes is the default for WS.MaxMessageBytes.
+const DefaultWSMaxMessageBytes = 32 << 20
+
 // Config holds all configuration for the relay‐server service.
 type Config struct {
 	HTTP struct {
@@ -22,6 +25,15 @@ type Config struct {
 		ReadTimeout  time.Duration `mapstructure:"read_timeout"`
 		WriteTimeout time.Duration `mapstructure:"write_timeout"`
 	} `mapstructure:"http"`
+
+	WS struct {
+		// MaxMessageBytes caps one message read from an agent's /register
+		// websocket. A larger reply is discarded and its request fails with
+		// a 413 reply; the connection stays up. Env: RELAY_WS_MAX_MESSAGE_BYTES.
+		// llm-server already refuses relay replies over 32 MiB, so a reply past
+		// that is of no use to it.
+		MaxMessageBytes int64 `mapstructure:"max_message_bytes"`
+	} `mapstructure:"ws"`
 
 	Health struct {
 		// ConsumeFailureRestartAfter is how long a tenant may have no consumer,
@@ -190,6 +202,7 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("otel.grpc_max_msg_size", "OTEL_GRPC_MAX_MSG_SIZE")
 	_ = v.BindEnv("http.read_timeout", "RELAY_HTTP_READ_TIMEOUT")
 	_ = v.BindEnv("http.write_timeout", "RELAY_HTTP_WRITE_TIMEOUT")
+	_ = v.BindEnv("ws.max_message_bytes", "RELAY_WS_MAX_MESSAGE_BYTES")
 
 	_ = v.BindEnv("signing.private_key", "SIGNING_PRIVATE_KEY")
 	_ = v.BindEnv("signing.key_id", "SIGNING_KEY_ID")
@@ -211,6 +224,7 @@ func Load() (*Config, error) {
 	v.SetDefault("health.consume_failure_restart_after", "5m")
 	v.SetDefault("http.read_timeout", "180s")
 	v.SetDefault("http.write_timeout", "180s")
+	v.SetDefault("ws.max_message_bytes", DefaultWSMaxMessageBytes)
 
 	v.SetDefault("postgres.max_open_conns", 25)
 	v.SetDefault("postgres.max_idle_conns", 25)
@@ -258,6 +272,12 @@ func Load() (*Config, error) {
 
 	if cfg.RabbitMQ.MaxMessageBytes <= 0 {
 		cfg.RabbitMQ.MaxMessageBytes = DefaultRabbitMQMaxMessageBytes
+	}
+
+	// No way to turn the limit off: a zero or negative value is a mistake,
+	// not a request for unbounded reads.
+	if cfg.WS.MaxMessageBytes <= 0 {
+		cfg.WS.MaxMessageBytes = DefaultWSMaxMessageBytes
 	}
 
 	if cfg.Otel.ExporterOtlpEndpoint == "" {

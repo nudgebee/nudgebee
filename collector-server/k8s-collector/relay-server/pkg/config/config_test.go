@@ -73,3 +73,24 @@ func TestLoadMCPSessionStoreDefaultsToRedis(t *testing.T) {
 		t.Errorf("MCP.SessionStore = %q, want override %q", cfg.MCP.SessionStore, "memory")
 	}
 }
+
+func TestLoadWSMaxMessageBytes(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		want int64
+	}{
+		{"", DefaultWSMaxMessageBytes},
+		{"1048576", 1 << 20},
+		{"0", DefaultWSMaxMessageBytes},
+		{"-1", DefaultWSMaxMessageBytes},
+	} {
+		t.Setenv("RELAY_WS_MAX_MESSAGE_BYTES", tc.env)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if cfg.WS.MaxMessageBytes != tc.want {
+			t.Errorf("RELAY_WS_MAX_MESSAGE_BYTES=%q: MaxMessageBytes = %d, want %d", tc.env, cfg.WS.MaxMessageBytes, tc.want)
+		}
+	}
+}

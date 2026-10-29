@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"nudgebee/relay-server/pkg/audit"
 	"nudgebee/relay-server/pkg/config"
 	"nudgebee/relay-server/pkg/db"
+	"nudgebee/relay-server/pkg/models"
 	"nudgebee/relay-server/pkg/mq"
 	"nudgebee/relay-server/pkg/server/health"
 	"nudgebee/relay-server/pkg/server/metrics"
@@ -64,6 +67,93 @@ func sessionQueueNames(accountID, agentType, agentID string) []string {
 		return []string{shared}
 	}
 	return []string{own, shared}
+}
+
+// oversizedMessage describes an agent message that was over the read limit
+// and discarded. RequestID is empty when it could not be recovered.
+type oversizedMessage struct {
+	RequestID string
+	Size      int64
+}
+
+// oversizedTailBytes is how much of the end of an oversized message is kept
+// while it is discarded, to find a request_id the agent wrote after the
+// payload.
+const oversizedTailBytes = 4 << 10
+
+// envelopeRequestIDAtEnd matches a request_id followed only by scalar fields
+// and the envelope's closing brace — the order a Go map marshals to puts
+// status_code after it — so an id nested in the payload, which is followed by
+// more than one closing bracket, is never mistaken for it.
+var envelopeRequestIDAtEnd = regexp.MustCompile(`"request_id"\s*:\s*"([^"\\]*)"(?:\s*,\s*"\w+"\s*:\s*(?:"[^"\\]*"|-?[\d.eE+-]+|true|false|null))*\s*}\s*$`)
+
+// readAgentMessage reads one websocket message, holding at most limit bytes.
+//
+// A message over limit is read to its end and thrown away, and returned as an
+// oversizedMessage rather than an error, so the session keeps running. That is
+// why this does not use the connection's SetReadLimit: gorilla answers a
+// message over that limit by closing the connection, which fails every other
+// request in flight to the agent, not just the one with the huge reply.
+func readAgentMessage(ws *websocket.Conn, limit int64) ([]byte, *oversizedMessage, error) {
+	_, r, err := ws.NextReader()
+	if err != nil {
+		return nil, nil, err
+	}
+	head, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(head)) <= limit {
+		return head, nil, nil
+	}
+	tail := &tailWriter{max: oversizedTailBytes}
+	rest, err := io.Copy(tail, r)
+	if err != nil {
+		return nil, nil, err
+	}
+	// request_id normally precedes the payload, where gjson finds it in the
+	// truncated head; otherwise it may be the envelope's last field.
+	id := gjson.GetBytes(head, "request_id").String()
+	if id == "" {
+		if m := envelopeRequestIDAtEnd.FindSubmatch(tail.buf); m != nil {
+			id = string(m[1])
+		}
+	}
+	return nil, &oversizedMessage{RequestID: id, Size: int64(len(head)) + rest}, nil
+}
+
+// oversizedReply is the reply handed to the request whose agent reply was
+// over the limit, in the AgentResponse shape callers already treat as a
+// failure (see the "agent connection lost" reply below).
+func oversizedReply(m *oversizedMessage, limit int64) []byte {
+	reply, _ := json.Marshal(models.AgentResponse{
+		StatusCode: http.StatusRequestEntityTooLarge,
+		Action:     "error",
+		RequestID:  m.RequestID,
+		Data: fmt.Sprintf("agent reply was %.1f MiB, over the relay's %.1f MiB message limit, so it was discarded; ask for less data (a narrower query, a filter or a limit)",
+			float64(m.Size)/(1<<20), float64(limit)/(1<<20)),
+	})
+	return reply
+}
+
+// tailWriter keeps the last max bytes written to it.
+type tailWriter struct {
+	buf []byte
+	max int
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= t.max {
+		t.buf = append(t.buf[:0], p[n-t.max:]...)
+		return n, nil
+	}
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		copy(t.buf, t.buf[over:])
+		t.buf = t.buf[:t.max]
+	}
+	return n, nil
 }
 
 // RegisterHandler sets up a /register WebSocket that forwards RPCs to RabbitMQ in parallel,
@@ -227,9 +317,14 @@ func RegisterHandler(
 		})
 
 		// —— initial greeting ——
-		_, greet, err := ws.ReadMessage()
+		maxMessageBytes := cfg.WS.MaxMessageBytes
+		greet, over, err := readAgentMessage(ws, maxMessageBytes)
 		if err != nil {
 			logger.Error("greeting read failed", "err", err)
+			return
+		}
+		if over != nil {
+			logger.Error("greeting over the message size limit", "bytes", over.Size, "limit_bytes", maxMessageBytes)
 			return
 		}
 		logger.Info("greeting", "payload", string(greet))
@@ -403,13 +498,24 @@ func RegisterHandler(
 			var dispatch datasourceDispatch
 			for {
 				ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
-				_, raw, err := ws.ReadMessage()
+				raw, over, err := readAgentMessage(ws, maxMessageBytes)
 				if err != nil {
 					if ce, ok := err.(*websocket.CloseError); ok {
 						logger.Info("ws read closed", "code", ce.Code)
 						return fmt.Errorf("%w: code %d", errWSClosed, ce.Code)
 					}
 					return fmt.Errorf("ws read error: %w", err)
+				}
+				if over != nil {
+					// Fail only the request this reply was for, at once,
+					// instead of leaving it to time out.
+					logger.Warn("agent message over the size limit, discarded",
+						"request_id", over.RequestID, "bytes", over.Size, "limit_bytes", maxMessageBytes)
+					metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(metrics.AttrAccount(accountID)))
+					if over.RequestID == "" {
+						continue
+					}
+					raw = oversizedReply(over, maxMessageBytes)
 				}
 				var msg struct {
 					RequestID string `json:"request_id"`
