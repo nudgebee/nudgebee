@@ -62,10 +62,11 @@ Markdown format
 	// Role: "You are " should be stripped
 	assert.Equal(t, "a Redis expert, acting as an SRE", prompt.Role)
 
-	// Instructions: 2 paragraphs
-	assert.Len(t, prompt.Instructions, 2)
-	assert.Contains(t, prompt.Instructions[0], "First instruction")
-	assert.Contains(t, prompt.Instructions[1], "Second instruction")
+	// Instructions: the title before the first section is kept, then 2 paragraphs
+	assert.Len(t, prompt.Instructions, 3)
+	assert.Equal(t, "# Test Agent System Prompt", prompt.Instructions[0])
+	assert.Contains(t, prompt.Instructions[1], "First instruction")
+	assert.Contains(t, prompt.Instructions[2], "Second instruction")
 
 	// Constraints: 2 paragraphs
 	assert.Len(t, prompt.Constraints, 2)
@@ -148,6 +149,13 @@ Never guess.
 	prompt := ParsePromptToNBAgentPrompt(input)
 	// Both sections merged into Instructions
 	assert.Len(t, prompt.Instructions, 3)
+}
+
+// A tool's usage block is kept whole, one entry per tool, not split per line,
+// so a multi-line block renders as one bullet.
+func TestParsePromptToNBAgentPrompt_MultiLineToolUsage(t *testing.T) {
+	prompt := ParsePromptToNBAgentPrompt("## Tool Usage\n### redis_execute\nRead keys with GET.\nNever run FLUSHALL.\n")
+	assert.Equal(t, map[string][]string{"redis_execute": {"Read keys with GET.\nNever run FLUSHALL."}}, prompt.ToolUsage)
 }
 
 func TestParsePromptToNBAgentPrompt_EmptyInput(t *testing.T) {

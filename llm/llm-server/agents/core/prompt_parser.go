@@ -22,8 +22,7 @@ import (
 //
 //	## Tool Usage
 //	### {tool_name}
-//	{usage line 1}
-//	{usage line 2}
+//	{usage text: one block, kept whole, may span lines}
 //
 //	## Output Format
 //	{format description}
@@ -49,51 +48,14 @@ import (
 //	## Schema
 //	{schema paragraph 1}
 //
-// If no ## sections are found (unstructured content), the entire text is
-// treated as Instructions (paragraphs separated by blank lines).
+// Nothing the author wrote is dropped: text before the first "## " heading,
+// sections under other headings, general text under Tool Usage, a repeated
+// Role or RAG Configuration, and any example text the Examples format cannot
+// hold are kept as instructions; repeated Constraints, Schema and Output
+// Format sections add up. Headings, blank lines and "---" inside a ``` fence
+// are content, not structure. Built-in orchestrator prompts and custom agents
+// share it, so a custom agent reaches the model the way a built-in one does.
 func ParsePromptToNBAgentPrompt(text string) NBAgentPrompt {
-	prompt := NBAgentPrompt{}
-	sections := splitIntoSections(text)
-
-	if len(sections) == 0 {
-		// Unstructured file — treat whole content as Instructions
-		prompt.Instructions = parseParagraphs(text)
-		return prompt
-	}
-
-	for _, s := range sections {
-		switch normalizeHeader(s.header) {
-		case "role":
-			prompt.Role = parseRole(s.content)
-		case "instructions", "primary directive":
-			prompt.Instructions = append(prompt.Instructions, parseParagraphs(s.content)...)
-		case "constraints":
-			prompt.Constraints = parseParagraphs(s.content)
-		case "tool usage":
-			prompt.ToolUsage = parseToolUsage(s.content)
-		case "output format":
-			prompt.OutputFormat = strings.TrimSpace(s.content)
-		case "examples":
-			prompt.Examples = parseExamples(s.content)
-		case "rag configuration":
-			prompt.Rag = parseRagConfig(s.content)
-		case "schema", "database schema":
-			prompt.Schema = parseParagraphs(s.content)
-		}
-		// Unknown sections (e.g. "## Primary Directive" already handled above) are ignored.
-	}
-
-	return prompt
-}
-
-// ParseCustomAgentPrompt reads a custom agent's Markdown instructions with the
-// headings ParsePromptToNBAgentPrompt understands, so a custom agent reaches
-// the model the way a built-in one does. Unlike that parser it drops nothing
-// the author wrote: text before the first "## " heading, sections under other
-// headings, general text under Tool Usage, a repeated Role, and any example
-// text the Examples format cannot hold are kept as instructions. Headings,
-// blank lines and "---" inside a ``` fence are content, not structure.
-func ParseCustomAgentPrompt(text string) NBAgentPrompt {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	prompt := NBAgentPrompt{}
 	preamble, sections := splitCustomPromptSections(text)
@@ -294,31 +256,6 @@ type promptSection struct {
 	content string
 }
 
-// splitIntoSections splits text by lines starting with "## ".
-// Returns nil if no sections are found.
-func splitIntoSections(text string) []promptSection {
-	var sections []promptSection
-	var current *promptSection
-
-	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(line, "## ") {
-			if current != nil {
-				sections = append(sections, *current)
-			}
-			current = &promptSection{header: strings.TrimPrefix(line, "## ")}
-			continue
-		}
-		if current != nil {
-			current.content += line + "\n"
-		}
-		// Lines before the first ## section are ignored (e.g. the # Title line)
-	}
-	if current != nil {
-		sections = append(sections, *current)
-	}
-	return sections
-}
-
 // normalizeHeader lowercases and trims a section header for switch matching.
 func normalizeHeader(h string) string {
 	return strings.ToLower(strings.TrimSpace(h))
@@ -334,64 +271,6 @@ func parseRole(content string) string {
 	role = strings.TrimPrefix(role, "you are ")
 	role = strings.TrimSuffix(role, ".")
 	return strings.TrimSpace(role)
-}
-
-// parseParagraphs splits content into non-empty paragraphs (blocks separated
-// by one or more blank lines). Each paragraph becomes one item in the slice.
-func parseParagraphs(content string) []string {
-	var result []string
-	for _, para := range strings.Split(content, "\n\n") {
-		para = strings.TrimSpace(para)
-		if para != "" {
-			result = append(result, para)
-		}
-	}
-	return result
-}
-
-// parseToolUsage splits content by "### {tool_name}" sub-sections.
-// Returns a map of tool name → list of non-empty lines.
-func parseToolUsage(content string) map[string][]string {
-	result := map[string][]string{}
-	var currentTool string
-
-	for _, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(line, "### ") {
-			currentTool = strings.TrimSpace(strings.TrimPrefix(line, "### "))
-			if currentTool != "" {
-				// Initialize entry so the name is registered even with no description lines
-				if _, exists := result[currentTool]; !exists {
-					result[currentTool] = []string{}
-				}
-			}
-			continue
-		}
-		if currentTool == "" {
-			continue
-		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			result[currentTool] = append(result[currentTool], trimmed)
-		}
-	}
-	return result
-}
-
-// parseExamples parses Q&A blocks separated by "---" lines.
-func parseExamples(content string) []NBAgentPromptExample {
-	var examples []NBAgentPromptExample
-
-	for _, block := range strings.Split(content, "---") {
-		block = strings.TrimSpace(block)
-		if block == "" {
-			continue
-		}
-		ex := parseExampleBlock(block)
-		if ex.Question != "" {
-			examples = append(examples, ex)
-		}
-	}
-	return examples
 }
 
 func parseExampleBlock(block string) NBAgentPromptExample {

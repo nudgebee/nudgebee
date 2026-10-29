@@ -10,7 +10,7 @@ import (
 	llmruntime "nudgebee/llm/llms/runtime"
 )
 
-func TestParseCustomAgentPromptReadsStandardHeadings(t *testing.T) {
+func TestParsePromptToNBAgentPromptReadsStandardHeadings(t *testing.T) {
 	text := `## Role
 You are an SRE helper.
 
@@ -39,7 +39,7 @@ Markdown
 1. Tool: kubectl_execute
    Input: get pods
 `
-	p := ParseCustomAgentPrompt(text)
+	p := ParsePromptToNBAgentPrompt(text)
 	assert.Equal(t, "an SRE helper", p.Role)
 	assert.Equal(t, []string{"Check pods first.", "Then read events."}, p.Instructions)
 	assert.Equal(t, []string{"Read only."}, p.Constraints)
@@ -56,7 +56,7 @@ Markdown
 	assert.Equal(t, builtin.Examples, p.Examples)
 }
 
-func TestParseCustomAgentPromptDropsNothing(t *testing.T) {
+func TestParsePromptToNBAgentPromptDropsNothing(t *testing.T) {
 	text := `# Deploy helper
 You handle deployments.
 
@@ -71,7 +71,7 @@ use get
 ## Examples
 Answer in two lines at most.
 `
-	p := ParseCustomAgentPrompt(text)
+	p := ParsePromptToNBAgentPrompt(text)
 	assert.Equal(t, []string{
 		"# Deploy helper\nYou handle deployments.",
 		"Background:\nWe run three clusters.",
@@ -82,9 +82,9 @@ Answer in two lines at most.
 	assert.Empty(t, p.Examples)
 }
 
-func TestParseCustomAgentPromptKeepsCodeFences(t *testing.T) {
+func TestParsePromptToNBAgentPromptKeepsCodeFences(t *testing.T) {
 	text := "Intro\n```bash\n## a shell comment\nls\n\nls -la\n```\n\n## Instructions\nRun:\n\n```yaml\na: 1\n\n---\nb: 2\n```\n"
-	p := ParseCustomAgentPrompt(text)
+	p := ParsePromptToNBAgentPrompt(text)
 	assert.Equal(t, []string{
 		"Intro\n```bash\n## a shell comment\nls\n\nls -la\n```",
 		"Run:",
@@ -92,7 +92,7 @@ func TestParseCustomAgentPromptKeepsCodeFences(t *testing.T) {
 	}, p.Instructions)
 }
 
-func TestParseCustomAgentPromptExamplesLoseNothing(t *testing.T) {
+func TestParsePromptToNBAgentPromptExamplesLoseNothing(t *testing.T) {
 	text := `## Examples
 **Question:** q1
 **Answer:** a1 with a table
@@ -106,7 +106,7 @@ some free note
 second line of the question
 **Answer:** a3
 `
-	p := ParseCustomAgentPrompt(text)
+	p := ParsePromptToNBAgentPrompt(text)
 	require.Len(t, p.Examples, 1)
 	assert.Equal(t, "q1", p.Examples[0].Question)
 	assert.Equal(t, "a1 with a table\n| a | b |\n|---|---|\n| 1 | 2 |", p.Examples[0].Answer)
@@ -116,21 +116,21 @@ second line of the question
 	}, p.Instructions)
 }
 
-func TestParseCustomAgentPromptRepeatedSections(t *testing.T) {
-	p := ParseCustomAgentPrompt("## Role\nYou are X\n\n## Role\nYou are Y\n\n## Output Format\nMarkdown\n\n## Output Format\nShort answers\n")
+func TestParsePromptToNBAgentPromptRepeatedSections(t *testing.T) {
+	p := ParsePromptToNBAgentPrompt("## Role\nYou are X\n\n## Role\nYou are Y\n\n## Output Format\nMarkdown\n\n## Output Format\nShort answers\n")
 	assert.Equal(t, "X", p.Role)
 	assert.Equal(t, []string{"Role:\nYou are Y"}, p.Instructions)
 	assert.Equal(t, "Markdown\n\nShort answers", p.OutputFormat)
 }
 
-func TestParseCustomAgentPromptCRLF(t *testing.T) {
-	p := ParseCustomAgentPrompt("## Role\r\nAn SRE helper\r\n\r\n## Instructions\r\nCheck pods.\r\nThen nodes.\r\n\r\nRead events.\r\n")
+func TestParsePromptToNBAgentPromptCRLF(t *testing.T) {
+	p := ParsePromptToNBAgentPrompt("## Role\r\nAn SRE helper\r\n\r\n## Instructions\r\nCheck pods.\r\nThen nodes.\r\n\r\nRead events.\r\n")
 	assert.Equal(t, "An SRE helper", p.Role)
 	assert.Equal(t, []string{"Check pods.\nThen nodes.", "Read events."}, p.Instructions)
 }
 
-func TestParseCustomAgentPromptPlainText(t *testing.T) {
-	p := ParseCustomAgentPrompt("You are a helper.\nBe brief.\n\nNever delete.")
+func TestParsePromptToNBAgentPromptPlainText(t *testing.T) {
+	p := ParsePromptToNBAgentPrompt("You are a helper.\nBe brief.\n\nNever delete.")
 	assert.Equal(t, []string{"You are a helper.\nBe brief.", "Never delete."}, p.Instructions)
 }
 

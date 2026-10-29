@@ -304,7 +304,7 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 		err = common.UnmarshalJson([]byte(promptText), &promptMap)
 		if err != nil {
 			// Not JSON: the open agent format, Markdown with optional headings.
-			prompt = ParseCustomAgentPrompt(promptText)
+			prompt = ParsePromptToNBAgentPrompt(promptText)
 		} else {
 			if prompt.Role == "" {
 				if role, ok := promptMap["role"]; ok {

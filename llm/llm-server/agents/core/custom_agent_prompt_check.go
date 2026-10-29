@@ -104,7 +104,7 @@ func promptToolUsageNames(text string) map[string]bool {
 			}
 		}
 	case strings.TrimSpace(text) != "":
-		for name := range ParseCustomAgentPrompt(text).ToolUsage {
+		for name := range ParsePromptToNBAgentPrompt(text).ToolUsage {
 			names[name] = true
 		}
 	}
