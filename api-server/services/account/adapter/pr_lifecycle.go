@@ -795,9 +795,14 @@ func finishFollowupRun(tenantCtx *security.RequestContext, dbms *database.Databa
 			"outcome", outcome.name,
 			"unresolved", outcome.unresolved,
 			"base_synced", outcome.baseSynced,
+			"stop_reason", outcome.stopReason,
+			"input_outcomes", len(outcome.inputOutcomes),
 			"new_state", outcome.newState)
 	}
-	common.MetricsPRFollowupOutcome(tenantCtx.GetContext(), outcome.name, outcome.unresolved, outcome.baseSynced)
+	common.MetricsPRFollowupOutcome(tenantCtx.GetContext(), outcome.name, outcome.unresolved, outcome.baseSynced, outcome.stopReason)
+	for _, in := range outcome.inputOutcomes {
+		common.MetricsPRFollowupInputOutcome(tenantCtx.GetContext(), in.source, in.disposition)
+	}
 
 	// Finalize atomically and learn whether a new actionable signal arrived
 	// while this run was in flight (pr_followup_pending). If so, re-dispatch
@@ -1381,6 +1386,31 @@ type followupOutcome struct {
 	// only tags the metric. Most base syncs never invoke the planner at all, so
 	// without this tag they would be indistinguishable from real comment/CI fixes.
 	baseSynced bool
+	// stopReason and inputOutcomes are observability-only, like unresolved:
+	// how the planner ended, and each input whose disposition the run changed.
+	// Empty for an older agent.
+	stopReason    string
+	inputOutcomes []followupInputOutcome
+}
+
+type followupInputOutcome struct {
+	source, disposition string
+}
+
+// parseInputOutcomes reads the agent's additive followup_input_outcomes field.
+// Lenient like parseAddressedComments: an entry without both fields is dropped.
+func parseInputOutcomes(raw any) []followupInputOutcome {
+	items, _ := raw.([]any)
+	var out []followupInputOutcome
+	for _, item := range items {
+		m, _ := item.(map[string]any)
+		source, _ := m["source"].(string)
+		disposition, _ := m["disposition"].(string)
+		if source != "" && disposition != "" {
+			out = append(out, followupInputOutcome{source: source, disposition: disposition})
+		}
+	}
+	return out
 }
 
 // addressedCommentsJSON renders the run's addressed comments as the jsonb
@@ -1503,6 +1533,8 @@ func classifyFollowupOutcome(responses []string) followupOutcome {
 	// work — a "success" that never ran the planner — or can ride along with a
 	// normal comment/CI fix.
 	baseSynced, _ := agentResp["followup_base_synced"].(bool)
+	stopReason, _ := agentResp["followup_stop_reason"].(string)
+	inputOutcomes := parseInputOutcomes(agentResp["followup_input_outcomes"])
 
 	status, _ := agentResp["execution_status"].(string)
 	switch status {
@@ -1510,11 +1542,13 @@ func classifyFollowupOutcome(responses []string) followupOutcome {
 		outcome := followupOutcomeSuccess
 		outcome.addressed = addressed
 		outcome.baseSynced = baseSynced
+		outcome.stopReason, outcome.inputOutcomes = stopReason, inputOutcomes
 		return outcome
 	case "no_op":
 		outcome := followupOutcomeNoOp
 		outcome.addressed = addressed
 		outcome.baseSynced = baseSynced
+		outcome.stopReason, outcome.inputOutcomes = stopReason, inputOutcomes
 		// followup_unresolved is additive and may be absent (older agent) — a
 		// missing/false value keeps the plain no_op semantics.
 		if unresolved, ok := agentResp["followup_unresolved"].(bool); ok && unresolved {

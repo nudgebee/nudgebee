@@ -140,6 +140,25 @@ func TestClassifyFollowupOutcomeCarriesAddressedComments(t *testing.T) {
 		})
 	}
 
+	// The agent keys a check by name with a hash kept to 53 bits, because this
+	// service reads ids back through float64. The largest such key must come
+	// through exactly, or the next run never matches its own record.
+	t.Run("a 53-bit check key survives the response decode", func(t *testing.T) {
+		const maxKey = int64(1<<53 - 1)
+		outcome := classifyFollowupOutcome([]string{fmt.Sprintf(
+			`{"execution_status":"no_op","addressed_comments":[{"source":"check","comment_id":%d,"action":"acknowledged","addressed_at":"2026-08-24T10:00:00Z"}]}`, maxKey)})
+		require.Len(t, outcome.addressed, 1)
+		require.Equal(t, "check", outcome.addressed[0].Source)
+		require.Equal(t, maxKey, outcome.addressed[0].CommentID)
+	})
+
+	t.Run("input outcomes and stop reason are read for the metrics", func(t *testing.T) {
+		outcome := classifyFollowupOutcome([]string{`{"execution_status":"no_op","followup_stop_reason":"stalled",
+			"followup_input_outcomes":[{"source":"inline","disposition":"attempted"},{"source":"check","disposition":"needs_human"},{"source":"inline"}]}`})
+		require.Equal(t, "stalled", outcome.stopReason)
+		require.Equal(t, []followupInputOutcome{{"inline", "attempted"}, {"check", "needs_human"}}, outcome.inputOutcomes)
+	})
+
 	t.Run("older agent omitting the field", func(t *testing.T) {
 		outcome := classifyFollowupOutcome([]string{`{"execution_status":"success"}`})
 		require.Empty(t, outcome.addressed)
@@ -325,6 +344,24 @@ func TestApplyFollowupOutcomeMergesAddressedComments_DB(t *testing.T) {
 		applyFollowupOutcome(ctx, dbms, "pr_followup", id, o)
 
 		require.Len(t, readAddressed(t, dbms, id), 3)
+	})
+
+	t.Run("a check record by name is replaced by its newer clear", func(t *testing.T) {
+		id := seedFollowupRow(t, dbms, "https://github.com/acme/infra/pull/6", "addressing")
+		const key = int64(1<<53 - 1)
+
+		o1 := followupOutcomeNoOp
+		o1.addressed = []models.AddressedComment{addressedEntry("check", key, "acknowledged", base)}
+		applyFollowupOutcome(ctx, dbms, "pr_followup", id, o1)
+
+		o2 := followupOutcomeNoOp
+		o2.addressed = []models.AddressedComment{addressedEntry("check", key, "cleared", base.Add(time.Hour))}
+		applyFollowupOutcome(ctx, dbms, "pr_followup", id, o2)
+
+		got := readAddressed(t, dbms, id)
+		require.Len(t, got, 1)
+		require.Equal(t, key, got[0].CommentID)
+		require.Equal(t, "cleared", got[0].Action)
 	})
 
 	t.Run("a run recording nothing leaves the column intact", func(t *testing.T) {

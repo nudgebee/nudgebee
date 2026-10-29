@@ -65,10 +65,17 @@ type followupPlanner interface {
 // review submissions and check runs are separate id spaces and can collide —
 // the same reason answeredCommentKey already keys on both.
 type AddressedComment struct {
-	Source      string    `json:"source"`     // "inline" | "issue_comment" | "review_body" | addressedSourceCheckRun
-	CommentID   int64     `json:"comment_id"` // the provider's numeric id for the comment or CI run
-	Action      string    `json:"action"`     // "fixed" | "acknowledged" | "wont_fix"
+	Source      string    `json:"source"`     // "inline" | "issue_comment" | "review_body" | addressedSourceCheckRun | addressedSourceCheck
+	CommentID   int64     `json:"comment_id"` // the provider's numeric id for the comment or CI run, or a checkNameKey
+	Action      string    `json:"action"`     // "fixed" | "acknowledged" | "wont_fix" | actionCleared
 	AddressedAt time.Time `json:"addressed_at"`
+}
+
+// InputOutcome is a change in one input's recorded disposition. Source is the
+// AddressedComment source, with check runs and checks by name both "check".
+type InputOutcome struct {
+	Source      string `json:"source"`
+	Disposition string `json:"disposition"`
 }
 
 // addressedSourceCheckRun is the AddressedComment source for a failing CI run
@@ -79,6 +86,32 @@ type AddressedComment struct {
 // again is skipped too, which loses nothing — all the planner is ever shown
 // for a GitLab pipeline is that it failed.
 const addressedSourceCheckRun = "check_run"
+
+// addressedSourceCheck is the AddressedComment source for a failing check
+// recorded by name rather than by run, so that the record outlives a push: its
+// CommentID is checkNameKey. Only a run that changed nothing writes one — what
+// such a run was shown, it could not fix. See heldCheckKeys for how long it
+// holds.
+const addressedSourceCheck = "check"
+
+// actionCleared marks an addressedSourceCheck record void: the check was seen
+// passing, so its next failure is new work. It never skips anything.
+const actionCleared = "cleared"
+
+// actionAttempted records an inline comment the run could not settle and
+// answered with a "couldn't apply" reply (see replyAttempted). It never skips:
+// the reply's own marker keeps later runs from replying again, and a person's
+// reply in the thread makes the comment work again.
+const actionAttempted = "attempted"
+
+// addressedSourceInlineAttempted is the AddressedComment source for an
+// actionAttempted record about an inline comment. Not "inline": a code-analysis
+// that predates it skips any inline record, and would drop the comment for good.
+const addressedSourceInlineAttempted = "inline_attempted"
+
+// followupAttemptedMarkerPrefix tags a "couldn't apply" inline reply. The PR
+// head it was written for follows it, for whoever reads the thread.
+const followupAttemptedMarkerPrefix = "<!-- nb-followup-attempted:"
 
 // PRFollowupRequest contains all info needed for a followup.
 type PRFollowupRequest struct {
@@ -115,7 +148,16 @@ type PRFollowupResult struct {
 	// once the run settled it without one (see settledWithoutReply), so it
 	// records what happened rather than what the agent claimed.
 	AddressedComments []AddressedComment `json:"addressed_comments,omitempty"`
-	Error             string             `json:"error,omitempty"`
+	// InputOutcomes is one entry per input whose recorded disposition this run
+	// changed (see inputOutcomes), for a per-input outcome metric. A comment
+	// still open after another attempt adds nothing, so a stuck comment counts
+	// once, not once per retry.
+	InputOutcomes []InputOutcome `json:"input_outcomes,omitempty"`
+	// StopReason is how the planner run ended: "submitted" (the model called
+	// submit_analysis), "step_cap", "stalled", "tool_failures", or "no_submit".
+	// Empty when the planner did not run.
+	StopReason string `json:"stop_reason,omitempty"`
+	Error      string `json:"error,omitempty"`
 	// NoOp signals that the run found nothing actionable (no unaddressed
 	// comments, no CI failures) or the planner ran but produced no observable
 	// change (no commit, no metadata edit, no comment reply sent). The cron
@@ -253,7 +295,8 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 	var (
 		inlineComments, issueComments, reviewBodyComments    []reviewComment
 		inlineText, issueText, reviewBodyText, ciFailureLogs string
-		failingChecks                                        []int64
+		failingChecks                                        []shownCheck
+		clearedChecks                                        []AddressedComment
 	)
 	activity := &prActivity{}
 	if instruction == "" {
@@ -261,7 +304,17 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 		inlineComments, inlineText = a.gatherInlineComments(ctx, repoInfo, prNumber, dbAddressed, activity)
 		issueComments, issueText, answeredComments = a.gatherIssueComments(ctx, repoInfo, prNumber, dbAddressed, activity)
 		reviewBodyComments, reviewBodyText = a.gatherReviewBodyComments(ctx, repoInfo, prNumber, answeredComments, activity)
-		ciFailureLogs, failingChecks = a.gatherCIFailureLogs(ctx, repoInfo, prNumber, ciHead, dbAddressed)
+		// A person's push counts as acting on the PR too; the CI ledger needs it
+		// before it decides which checks are still held.
+		a.noteHumanCommits(activity, baseBranch)
+		var cleared []int64
+		ciFailureLogs, failingChecks, cleared = a.gatherCIFailureLogs(ctx, repoInfo, prNumber, ciHead,
+			ciLedger{handled: dbAddressed, held: heldCheckKeys(req.AddressedComments, activity.lastHuman)})
+		clearedChecks = clearedCheckRecords(cleared)
+		// The PR details carry every check's status. A failing check the CI
+		// section leaves out (already settled, logs not ready) would reach the
+		// planner through them anyway, and it would chase it.
+		prDetails = dropUnshownCheckFailures(prDetails, failingChecks)
 	}
 
 	// Merge all pending comments into one slice
@@ -296,9 +349,10 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 	if nothingForPlanner(instruction, len(pendingComments), ciFailureLogs, sync) {
 		a.logger.Log(common.EventStepComplete, "No unaddressed comments or CI failures — nothing to do", nil)
 		return &PRFollowupResult{
-			Success: true,
-			NoOp:    true,
-			Summary: "No unaddressed review comments or CI failures found",
+			Success:           true,
+			NoOp:              true,
+			Summary:           "No unaddressed review comments or CI failures found",
+			AddressedComments: clearedChecks,
 		}, nil
 	}
 
@@ -306,9 +360,10 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 	// with nobody acting on the PR in between. An instruction is an explicit
 	// request, not a reaction to the PR, so it is never held back.
 	if instruction == "" {
-		a.noteHumanCommits(activity, baseBranch)
 		if pushes := activity.pushesSinceHuman(); pushes >= followupPushBudget {
-			return a.pauseForPushBudget(repoInfo, prNumber, mrTerm, pushes, activity, sync), nil
+			result := a.pauseForPushBudget(repoInfo, prNumber, mrTerm, pushes, activity, sync)
+			result.AddressedComments = append(result.AddressedComments, clearedChecks...)
+			return result, nil
 		}
 	}
 
@@ -321,7 +376,7 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 	})
 
 	// --- Step 2: Build system prompt ---
-	systemPrompt := a.buildSystemPrompt(repoInfo.FullPath, prNumber, prDetails, prDiff, commentsText, ciFailureLogs, pendingComments, baseBranch, sync, instruction)
+	systemPrompt := a.buildSystemPrompt(repoInfo.FullPath, prNumber, prDetails, prDiff, commentsText, ciFailureLogs, pendingComments, failingChecks, baseBranch, sync, instruction)
 
 	// --- Step 3: Create tools and ReAct planner ---
 	replaceTool := tools.NewReplaceToolWithWorkspace(a.workspaceDir)
@@ -418,7 +473,8 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 	// fit for a commit message or a PR comment. Left empty unless
 	// parsedSubmit below finds something readable.
 	result := &PRFollowupResult{
-		Success: planResult.Status == "completed",
+		Success:           planResult.Status == "completed",
+		AddressedComments: clearedChecks,
 	}
 
 	parsedSubmit, submitErr := parseSubmitAnalysisData(planner.GetSubmitAnalysisData())
@@ -531,9 +587,9 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 
 	// --- Step 6: Reply to individual comments ---
 	// Route replies based on comment source: inline → thread reply, issue/review_body → issue comment
-	var responses []commentResponse
+	// The planner answers failing checks in comment_responses too, by run id.
+	responses, checkAnswers := splitCheckAnswers(a.extractCommentResponses(parsedSubmit), pendingComments, failingChecks)
 	if len(pendingComments) > 0 {
-		responses = a.extractCommentResponses(parsedSubmit)
 		// Build source and automation lookups from pending comments
 		commentSource := make(map[int64]string)
 		commentIsAutomation := make(map[int64]bool)
@@ -591,7 +647,8 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 			switch source := commentSource[resp.CommentID]; source {
 			case "inline":
 				replyErr = a.replyToComment(repoInfo, prNumber, resp.CommentID, replyBody)
-				if replyErr == nil {
+				// A comment that needs a person stays open for that person.
+				if replyErr == nil && resp.Action != "needs_human" {
 					if threadID, ok := commentThreadID[resp.CommentID]; ok {
 						if rerr := a.resolveReviewThread(threadID); rerr != nil {
 							a.logger.Error(common.EventStepFailure, "Failed to resolve review thread", rerr, map[string]any{"comment_id": resp.CommentID})
@@ -663,24 +720,52 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 		(result.CommitHash != "" || !treeTouched)
 	if settled {
 		result.AddressedComments = append(result.AddressedComments,
-			a.settledWithoutReply(pendingComments, responses, result.AddressedComments, failingChecks, agentChangedSomething)...)
+			a.settledWithoutReply(pendingComments, responses, result.AddressedComments, failingChecks, checkAnswers, agentChangedSomething)...)
+	}
+
+	result.StopReason = planResult.StopReason
+	if result.StopReason == "" {
+		result.StopReason = "no_submit"
+		if parsedSubmit != nil {
+			result.StopReason = "submitted"
+		}
 	}
 
 	// --- Step 6.5: Don't leave a human reviewer in silence ---
-	// If there were open comments but the agent produced NO structured
-	// comment_responses at all (the force-submit / ran-out-of-steps path — it
-	// never got to triage), and it changed nothing, the reviewer otherwise gets
-	// zero signal that the bot even looked. Post ONE honest status notice.
+	// An inline comment this run neither fixed nor answered gets one reply in
+	// its own thread saying so (see replyAttempted).
+	// A run that changed the PR may have fixed what it did not answer; the next
+	// run, on the new head, looks again instead.
+	var attempted []AddressedComment
+	if instruction == "" && !agentChangedSomething {
+		attempted = a.replyAttempted(repoInfo, prNumber, ciHead.SHA, pendingComments, responses, result.AddressedComments, result.StopReason)
+		result.AddressedComments = append(result.AddressedComments, attempted...)
+	}
+
+	// The other sources have no thread to answer in. If the agent produced NO
+	// structured comment_responses at all (the force-submit / ran-out-of-steps
+	// path — it never got to triage), and it changed nothing, the reviewer
+	// otherwise gets zero signal that the bot even looked. Post ONE honest
+	// status notice.
 	//
 	// This is deliberately NOT a fabricated per-comment "fixed" reply (we never
 	// claim a change we didn't make — see extractCommentResponses): it's a
 	// truthful top-level "couldn't auto-resolve this run". It does NOT set
 	// CommentPosted, so the run still counts as a no_op and the cron keeps
 	// retrying; an idempotency marker stops that retry loop from re-posting.
-	if len(pendingComments) > 0 && len(responses) == 0 && !agentChangedSomething {
-		if a.hasExistingFollowupNotice(repoInfo, prNumber, pendingComments) {
+	// Every pending comment that got no thread reply: on GitLab, or with no
+	// known head, that is all of them.
+	repliedInThread := make(map[int64]bool, len(attempted))
+	for _, r := range attempted {
+		repliedInThread[r.CommentID] = true
+	}
+	topLevel := slices.DeleteFunc(slices.Clone(pendingComments), func(c reviewComment) bool {
+		return c.Source == "inline" && repliedInThread[c.ID]
+	})
+	if len(topLevel) > 0 && len(responses) == 0 && !agentChangedSomething {
+		if a.hasExistingFollowupNotice(repoInfo, prNumber, topLevel) {
 			a.logger.Log(common.EventStepComplete, "Non-convergence notice already present for this pending comment set — skipping", nil)
-		} else if err := a.postIssueComment(repoInfo, prNumber, a.buildNonConvergenceNotice(result.Summary, pendingComments)); err != nil {
+		} else if err := a.postIssueComment(repoInfo, prNumber, a.buildNonConvergenceNotice(result.Summary, topLevel)); err != nil {
 			a.logger.Error(common.EventStepFailure, "Failed to post non-convergence notice", err, nil)
 		} else {
 			a.logger.Log(common.EventStepComplete, "Posted non-convergence notice", nil)
@@ -718,7 +803,40 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 		result.Unresolved = len(pendingComments) > 0 || ciFailureLogs != "" || mergeAbandoned || instruction != ""
 	}
 
+	result.InputOutcomes = inputOutcomes(req.AddressedComments, result.AddressedComments)
+
 	return result, nil
+}
+
+// inputOutcomes lists each input whose disposition this run changed: its record
+// in this run differs from the newest one it had before. A clear is not an
+// outcome of an input, only the end of an old one, so it is left out.
+func inputOutcomes(before, now []AddressedComment) []InputOutcome {
+	key := func(c AddressedComment) string { return answeredCommentKey(c.Source, c.CommentID) }
+	prior := map[string]AddressedComment{}
+	for _, c := range before {
+		if p, ok := prior[key(c)]; !ok || c.AddressedAt.After(p.AddressedAt) {
+			prior[key(c)] = c
+		}
+	}
+	var out []InputOutcome
+	seen := map[string]bool{}
+	for _, c := range now {
+		k := key(c)
+		if c.Action == actionCleared || seen[k] || prior[k].Action == c.Action {
+			continue
+		}
+		seen[k] = true
+		source := c.Source
+		switch source {
+		case addressedSourceCheckRun:
+			source = addressedSourceCheck
+		case addressedSourceInlineAttempted:
+			source = "inline"
+		}
+		out = append(out, InputOutcome{Source: source, Disposition: c.Action})
+	}
+	return out
 }
 
 // nothingForPlanner reports whether a followup run has no work for the planner,
@@ -867,13 +985,15 @@ func (a *PRFollowupAgent) pauseForPushBudget(repoInfo *gitprovider.RepoInfo, prN
 //   - a top-level comment from a tool. Its reply is suppressed by design (see
 //     isAutomationComment), so nothing else would ever mark it done;
 //   - a comment the agent answered with should_reply=false;
-//   - a failing check the planner was shown.
+//   - a failing check the planner was shown. By run id when the run changed the
+//     PR, so the check is looked at again once CI has run on the change; by
+//     name when it changed nothing, so the record outlives later pushes.
 //
 // Deliberately absent: a comment from a person that the agent gave no answer
 // for, a "fixed" claim Step 6 withheld because nothing changed, and a reply
 // that failed to post. Those stay open on the provider, so they must stay
 // pending here — the record may only ever agree with what a reviewer can see.
-func (a *PRFollowupAgent) settledWithoutReply(pending []reviewComment, responses []commentResponse, recorded []AddressedComment, failingChecks []int64, changed bool) []AddressedComment {
+func (a *PRFollowupAgent) settledWithoutReply(pending []reviewComment, responses []commentResponse, recorded []AddressedComment, failingChecks []shownCheck, checkAnswers map[int64]string, changed bool) []AddressedComment {
 	now := time.Now().UTC()
 	done := addressedCommentKeys(recorded)
 	answers := make(map[int64]commentResponse, len(responses))
@@ -912,12 +1032,188 @@ func (a *PRFollowupAgent) settledWithoutReply(pending []reviewComment, responses
 		out = append(out, AddressedComment{Source: c.Source, CommentID: c.ID, Action: settledAction(answer.Action), AddressedAt: now})
 	}
 
-	checkAction := "acknowledged"
-	if changed {
-		checkAction = "fixed"
+	for _, c := range failingChecks {
+		// A check the planner said it can't or won't fix is recorded by name
+		// even when the run changed other things: a push will not fix it.
+		if answer := checkAnswers[c.RunID]; answer == "needs_human" || answer == "wont_fix" || answer == "acknowledged" {
+			if c.NameKey != 0 {
+				out = append(out, AddressedComment{Source: addressedSourceCheck, CommentID: c.NameKey, Action: answer, AddressedAt: now})
+			} else {
+				out = append(out, AddressedComment{Source: addressedSourceCheckRun, CommentID: c.RunID, Action: answer, AddressedAt: now})
+			}
+			continue
+		}
+		switch {
+		case changed:
+			out = append(out, AddressedComment{Source: addressedSourceCheckRun, CommentID: c.RunID, Action: "fixed", AddressedAt: now})
+		case c.NameKey != 0:
+			out = append(out, AddressedComment{Source: addressedSourceCheck, CommentID: c.NameKey, Action: "acknowledged", AddressedAt: now})
+		default:
+			out = append(out, AddressedComment{Source: addressedSourceCheckRun, CommentID: c.RunID, Action: "acknowledged", AddressedAt: now})
+		}
 	}
-	for _, id := range failingChecks {
-		out = append(out, AddressedComment{Source: addressedSourceCheckRun, CommentID: id, Action: checkAction, AddressedAt: now})
+	return out
+}
+
+// replyAttempted answers, in its own thread, each inline comment a run that
+// changed nothing left open: no reply landed for it, nothing settled it, and the
+// planner gave no answer for it. Without this a reviewer
+// saw nothing at all, or only a top-level notice, while the run gave up. One
+// reply per comment: later runs leave the comment alone until a person replies
+// in the thread, and the thread is not resolved. Returns an actionAttempted
+// record per reply that landed.
+func (a *PRFollowupAgent) replyAttempted(repoInfo *gitprovider.RepoInfo, prNumber, head string, pending []reviewComment, responses []commentResponse, recorded []AddressedComment, stopReason string) []AddressedComment {
+	if head == "" || a.provider == gitprovider.GitProviderGitLab {
+		return nil
+	}
+	done := addressedCommentKeys(recorded)
+	// A comment the planner answered is its call, reply or not. Only a withheld
+	// "fixed" claim (nothing changed) is left open, and its text is no reason.
+	answered := make(map[int64]bool, len(responses))
+	for _, r := range responses {
+		if r.Action != "fixed" {
+			answered[r.CommentID] = true
+		}
+	}
+	var out []AddressedComment
+	for _, c := range pending {
+		if c.Source != "inline" || done[answeredCommentKey(c.Source, c.ID)] || answered[c.ID] {
+			continue
+		}
+		body := fmt.Sprintf("**Automated Followup**\n\nI couldn't apply this in this run: %s Reply in this thread to have the next run try it again.\n\n%s%s -->",
+			attemptedReason(stopReason), followupAttemptedMarkerPrefix, head)
+		if err := a.replyToComment(repoInfo, prNumber, c.ID, body); err != nil {
+			a.logger.Error(common.EventStepFailure, "Failed to post couldn't-apply reply", err, map[string]any{"comment_id": c.ID})
+			continue
+		}
+		out = append(out, AddressedComment{Source: addressedSourceInlineAttempted, CommentID: c.ID, Action: actionAttempted, AddressedAt: time.Now().UTC()})
+	}
+	return out
+}
+
+// attemptedReason says, for a "couldn't apply" reply, how the run ended. The
+// run's summary is about the run as a whole, so it is not used: on a run that
+// fixed something else it read as an answer to an unrelated comment.
+func attemptedReason(stopReason string) string {
+	switch stopReason {
+	case "step_cap":
+		return "the run used its step budget before it got to a change for this comment."
+	case "tool_failures":
+		return "the run stopped after repeated tool failures."
+	default:
+		return "the run ended without a change for this comment."
+	}
+}
+
+// splitCheckAnswers separates the planner's answers about failing checks
+// (comment_id = the check's run id) from its answers about comments. An id that
+// names both a pending comment and a check stays a comment answer.
+func splitCheckAnswers(all []commentResponse, pending []reviewComment, checks []shownCheck) ([]commentResponse, map[int64]string) {
+	if len(checks) == 0 {
+		return all, nil
+	}
+	isComment := make(map[int64]bool, len(pending))
+	for _, c := range pending {
+		isComment[c.ID] = true
+	}
+	isCheck := make(map[int64]bool, len(checks))
+	for _, c := range checks {
+		isCheck[c.RunID] = true
+	}
+	var comments []commentResponse
+	answers := map[int64]string{}
+	for _, r := range all {
+		if isCheck[r.CommentID] && !isComment[r.CommentID] {
+			answers[r.CommentID] = r.Action
+			continue
+		}
+		comments = append(comments, r)
+	}
+	return comments, answers
+}
+
+// dropUnshownCheckFailures removes from the PR details' statusCheckRollup each
+// failing check that is not among shown. Details that are not GitHub's JSON
+// (GitLab's text view) are returned unchanged.
+func dropUnshownCheckFailures(details string, shown []shownCheck) string {
+	var pr map[string]any
+	if json.Unmarshal([]byte(details), &pr) != nil {
+		return details
+	}
+	rollup, ok := pr["statusCheckRollup"].([]any)
+	if !ok {
+		return details
+	}
+	names := make(map[string]bool, len(shown))
+	for _, c := range shown {
+		names[c.Name] = true
+	}
+	kept := make([]any, 0, len(rollup))
+	dropped := false
+	for _, item := range rollup {
+		m, _ := item.(map[string]any)
+		name, _ := m["name"].(string)
+		if name == "" {
+			name, _ = m["context"].(string)
+		}
+		conclusion, _ := m["conclusion"].(string)
+		state, _ := m["state"].(string)
+		failing := conclusion == "FAILURE" || state == "FAILURE" || state == "ERROR"
+		if failing && !names[name] {
+			dropped = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	if !dropped {
+		return details
+	}
+	pr["statusCheckRollup"] = kept
+	// The body goes back to the planner, which may write it back with pr edit:
+	// keep <, > and & as they are.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(pr); err != nil {
+		return details
+	}
+	return strings.TrimSpace(buf.String())
+}
+
+// heldCheckKeys lists the checks, by checkNameKey, that the gatherer leaves out:
+// a run that changed nothing settled them (addressedSourceCheck) after the last
+// time a person commented, reviewed or pushed. That person may have fixed what
+// the agent could not, so their action lets the check be looked at again; so
+// does the check passing (actionCleared).
+func heldCheckKeys(addressed []AddressedComment, lastHuman time.Time) map[int64]bool {
+	latest := map[int64]AddressedComment{}
+	for _, c := range addressed {
+		if c.Source != addressedSourceCheck || c.CommentID == 0 {
+			continue
+		}
+		if prev, ok := latest[c.CommentID]; !ok || c.AddressedAt.After(prev.AddressedAt) {
+			latest[c.CommentID] = c
+		}
+	}
+	var held map[int64]bool
+	for key, c := range latest {
+		if c.Action == actionCleared || c.Action == "fixed" || !c.AddressedAt.After(lastHuman) {
+			continue
+		}
+		if held == nil {
+			held = map[int64]bool{}
+		}
+		held[key] = true
+	}
+	return held
+}
+
+// clearedCheckRecords records the held checks that now pass.
+func clearedCheckRecords(keys []int64) []AddressedComment {
+	var out []AddressedComment
+	now := time.Now().UTC()
+	for _, k := range keys {
+		out = append(out, AddressedComment{Source: addressedSourceCheck, CommentID: k, Action: actionCleared, AddressedAt: now})
 	}
 	return out
 }
@@ -1655,10 +1951,35 @@ func (a *PRFollowupAgent) gatherInlineComments(_ context.Context, repoInfo *gitp
 
 	// Collect top-level review comments that haven't been replied to by our bot
 	// A comment is "addressed" if there's a reply from us (containing "Automated Followup") in its thread
+	//
+	// A "couldn't apply" reply counts until a person replies after it in the
+	// thread. A new push does not reopen it: on an active PR that repeated the
+	// same reply on every open comment after each push.
 	repliedCommentIDs := make(map[int64]bool)
+	attemptedAt := map[int64]time.Time{}
+	personAt := map[int64]time.Time{}
 	for _, c := range rawComments {
-		if c.InReplyToID != nil && strings.Contains(c.Body, "Automated Followup") {
-			repliedCommentIDs[*c.InReplyToID] = true
+		if c.InReplyToID == nil {
+			continue
+		}
+		thread := *c.InReplyToID
+		at, _ := time.Parse(time.RFC3339, c.CreatedAt)
+		switch {
+		case !strings.Contains(c.Body, "Automated Followup"):
+			if !c.System && !a.isAutomationComment(c.User.Type, c.Body) && at.After(personAt[thread]) {
+				personAt[thread] = at
+			}
+		case strings.Contains(c.Body, followupAttemptedMarkerPrefix):
+			if at.After(attemptedAt[thread]) {
+				attemptedAt[thread] = at
+			}
+		default:
+			repliedCommentIDs[thread] = true
+		}
+	}
+	for thread, at := range attemptedAt {
+		if !personAt[thread].After(at) {
+			repliedCommentIDs[thread] = true
 		}
 	}
 
@@ -1930,7 +2251,9 @@ func addressedCommentKeys(addressed []AddressedComment) map[string]bool {
 	}
 	keys := make(map[string]bool, len(addressed))
 	for _, a := range addressed {
-		if a.Source == "" || a.CommentID == 0 {
+		// Check records by name are read by heldCheckKeys, which also knows
+		// when they stop holding.
+		if a.Source == "" || a.CommentID == 0 || a.Source == addressedSourceCheck || a.Action == actionAttempted {
 			continue
 		}
 		keys[answeredCommentKey(a.Source, a.CommentID)] = true
@@ -2207,10 +2530,10 @@ func (a *PRFollowupAgent) gatherDiff(_ context.Context, repoInfo *gitprovider.Re
 }
 
 // gatherCIFailureLogs fetches deterministic, commit-pinned CI summaries, and the
-// ids of the failing runs they cover. handled is the addressed set: a failing
-// run already recorded there is left out.
-func (a *PRFollowupAgent) gatherCIFailureLogs(_ context.Context, repoInfo *gitprovider.RepoInfo, prNumber string, head ciHead, handled map[string]bool) (string, []int64) {
-	return collectCIFailures(commandRunner{a}, a.provider, repoInfo.FullPath, prNumber, head, handled)
+// failing checks they cover. A failing check the ledger already covers is left
+// out; see collectCIFailures.
+func (a *PRFollowupAgent) gatherCIFailureLogs(_ context.Context, repoInfo *gitprovider.RepoInfo, prNumber string, head ciHead, ledger ciLedger) (string, []shownCheck, []int64) {
+	return collectCIFailures(commandRunner{a}, a.provider, repoInfo.FullPath, prNumber, head, ledger)
 }
 
 func (a *PRFollowupAgent) resolveCIHead(repoInfo *gitprovider.RepoInfo, prNumber string) ciHead {
@@ -2221,7 +2544,7 @@ func (a *PRFollowupAgent) resolveCIHead(repoInfo *gitprovider.RepoInfo, prNumber
 	return head
 }
 
-func (a *PRFollowupAgent) buildSystemPrompt(repo, prNumber, prDetails, diff, comments, ciLogs string, pendingComments []reviewComment, baseBranch string, sync baseSyncResult, instruction string) string {
+func (a *PRFollowupAgent) buildSystemPrompt(repo, prNumber, prDetails, diff, comments, ciLogs string, pendingComments []reviewComment, checks []shownCheck, baseBranch string, sync baseSyncResult, instruction string) string {
 	mrTerm := gitprovider.GetMergeRequestTerminology(a.provider)
 	mrFullTerm := gitprovider.GetMergeRequestFullTerminology(a.provider)
 	cliTool := gitprovider.GetCLIToolName(a.provider)
@@ -2306,7 +2629,8 @@ You own the full flow: code edits, PR metadata, git history, commit, push. The f
 Read the failure output. There is no fixed taxonomy — classify by what the failure is actually about:
 
 - **Source code** (build, lint, tests, types, format) → fix the code.
-- **PR metadata** (missing issue link, wrong title, label rules, etc.) → fix via `+"`%[1]s pr edit`"+` or `+"`glab mr update`"+`. If a labeler check is failing and the failure message doesn't tell you the rule, read the labeler config (e.g. `+"`.github/labeler.yml`"+`) — don't guess from the failure text alone.
+- **PR metadata you can fix from what you have** (title format, a required description section) → fix via `+"`%[1]s pr edit`"+` or `+"`glab mr update`"+`.
+- **Needs something only a person has** (which issue to link, screenshots, an approval) → report `+"`needs_human`"+` for it in one line. Do not search issues, PRs or config for it.
 - **Commit history** (single-commit rules, sign-off, etc.) → fix git history (amend / soft-reset+commit / squash). See safety rules below.
 - **Pipeline-only checks unrelated to the diff** (deploy gates, coverage thresholds, manual approvals) → mark wont_fix in your analysis, no code or metadata change.
 
@@ -2332,16 +2656,19 @@ Resolve the PR's actual base branch with `+"`%[1]s pr view %[3]s --repo %[4]s --
 `, cliTool, mrTerm, prNumber, repo)
 
 	// Add per-comment response instructions
-	if len(pendingComments) > 0 {
+	if len(pendingComments) > 0 || len(checks) > 0 {
 		fmt.Fprintf(&sb, `
 ## Per-comment response
 
 For each comment above, decide on an action and whether replying adds value to the conversation.
 
 Actions:
-- **"fixed"** — The comment requested a change and you made it. Reply should describe the specific change.
-- **"acknowledged"** — The comment is correct/informational and no change is needed. Reply should explain why, citing specific code.
+- **"fixed"** — The comment requested a change and you made it in this run. Reply should describe the specific change.
+- **"acknowledged"** — The comment is correct/informational and no change is needed. Reply should explain why, citing specific code. If an earlier commit already made the change, use this and name the commit.
 - **"wont_fix"** — The suggestion is valid but out of scope or you disagree. Reply should explain why.
+- **"needs_human"** — It needs something only a person can supply (an issue to link, screenshots, an approval, a decision). Say what in one line.
+
+Work on review comments first; they come from the people who decide on this PR.
 
 Whether to reply (`+"`should_reply`"+`):
 - A reply only adds value when there's a human reader who'll see it (a reviewer, the PR author, future maintainers reading history).
@@ -2363,7 +2690,15 @@ When calling submit_analysis, include `+"`comment_responses`"+`:
 			if i > 0 {
 				sb.WriteString(",\n")
 			}
-			fmt.Fprintf(&sb, `    {"comment_id": %d, "action": "fixed|acknowledged|wont_fix", "should_reply": true|false, "reply": "..."}`, c.ID)
+			fmt.Fprintf(&sb, `    {"comment_id": %d, "action": "fixed|acknowledged|wont_fix|needs_human", "should_reply": true|false, "reply": "..."}`, c.ID)
+		}
+		// A failing check is answered the same way, by its run id. Nothing is
+		// posted for it; the answer decides whether later runs look at it again.
+		for i, c := range checks {
+			if i > 0 || len(pendingComments) > 0 {
+				sb.WriteString(",\n")
+			}
+			fmt.Fprintf(&sb, `    {"comment_id": %d, "action": "fixed|acknowledged|wont_fix|needs_human", "should_reply": false}  // failing CI check %q`, c.RunID, c.Name)
 		}
 		fmt.Fprintf(&sb, `
   ]
@@ -2476,7 +2811,7 @@ func (a *PRFollowupAgent) buildSummaryComment(result *PRFollowupResult, response
 
 	// Per-comment actions
 	if len(responses) > 0 {
-		var fixed, acked, wontfix int
+		var fixed, acked, wontfix, needsHuman int
 		for _, r := range responses {
 			switch r.Action {
 			case "fixed":
@@ -2485,6 +2820,8 @@ func (a *PRFollowupAgent) buildSummaryComment(result *PRFollowupResult, response
 				acked++
 			case "wont_fix":
 				wontfix++
+			case "needs_human":
+				needsHuman++
 			default:
 				fixed++
 			}
@@ -2499,6 +2836,9 @@ func (a *PRFollowupAgent) buildSummaryComment(result *PRFollowupResult, response
 		}
 		if wontfix > 0 {
 			parts = append(parts, fmt.Sprintf("%d declined", wontfix))
+		}
+		if needsHuman > 0 {
+			parts = append(parts, fmt.Sprintf("%d need a person", needsHuman))
 		}
 		fmt.Fprintf(&sb, "**Review comments:** %s\n\n", strings.Join(parts, ", "))
 	}

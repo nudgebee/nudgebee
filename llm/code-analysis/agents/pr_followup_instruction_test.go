@@ -41,7 +41,7 @@ func TestBuildSystemPromptInstructionScopesTheRun(t *testing.T) {
 	a := newBaseSyncAgent(t.TempDir())
 	instruction := "Update the existing branch so it applies these values instead: cpu request 200m"
 
-	prompt := a.buildSystemPrompt("o/r", "12", "details", "", "", "", nil, "main", baseSyncResult{}, instruction)
+	prompt := a.buildSystemPrompt("o/r", "12", "details", "", "", "", nil, nil, "main", baseSyncResult{}, instruction)
 
 	for _, want := range []string{
 		"## Requested change",
@@ -63,7 +63,7 @@ func TestBuildSystemPromptInstructionScopesTheRun(t *testing.T) {
 	}
 
 	// The regular followup prompt is unchanged.
-	regular := a.buildSystemPrompt("o/r", "12", "details", "", "", "", nil, "main", baseSyncResult{}, "")
+	regular := a.buildSystemPrompt("o/r", "12", "details", "", "", "", nil, nil, "main", baseSyncResult{}, "")
 	if strings.Contains(regular, "## Requested change") {
 		t.Error("regular followup prompt must not carry a requested-change section")
 	}

@@ -31,6 +31,9 @@ const (
 	MetricKeyUnresolved     = "unresolved"
 	MetricKeyBaseSynced     = "base_synced"
 	MetricKeyResult         = "result"
+	MetricKeyStopReason     = "stop_reason"
+	MetricKeySource         = "source"
+	MetricKeyDisposition    = "disposition"
 )
 
 // Metric attribute value constants
@@ -73,6 +76,7 @@ var (
 	metricsKGRoute53Unmatched       metric.Int64Counter
 	metricsPRFollowupDispatchTotal  metric.Int64Counter
 	metricsPRFollowupOutcomeTotal   metric.Int64Counter
+	metricsPRFollowupInputTotal     metric.Int64Counter
 	metricsPRFollowupReclaimedTotal metric.Int64Counter
 	metricsPRFollowupWebhookTotal   metric.Int64Counter
 	metricsReplicaBroadcastTotal    metric.Int64Counter
@@ -231,6 +235,12 @@ func InitMetrics() {
 		meter,
 		"nb_services_pr_followup_outcome",
 		"Total number of PR-followup runs finalized, labelled by outcome (success/no_op/failed) and whether a no_op was actually unresolved (agent couldn't apply)",
+	)
+
+	metricsPRFollowupInputTotal = mustCreateInt64Counter(
+		meter,
+		"nb_services_pr_followup_input_outcome",
+		"Total number of changes in a PR-followup input's disposition (one per input per change, not per run; a check re-run after a push is a new input), labelled by source (inline/issue_comment/review_body/check) and disposition (fixed/acknowledged/wont_fix/needs_human/attempted)",
 	)
 
 	metricsPRFollowupReclaimedTotal = mustCreateInt64Counter(
@@ -570,7 +580,9 @@ func MetricsPRFollowupDispatch(ctx context.Context, table, trigger string) {
 // baseSynced is true when the run merged the PR's base branch into the PR branch
 // and pushed it (#36864), which separates base syncs from real comment/CI fixes —
 // most of them are "success" runs that never invoked the planner at all.
-func MetricsPRFollowupOutcome(ctx context.Context, outcome string, unresolved, baseSynced bool) {
+// stopReason is how the planner ended ("submitted", "step_cap", "stalled", ...),
+// empty when it did not run or the agent is older.
+func MetricsPRFollowupOutcome(ctx context.Context, outcome string, unresolved, baseSynced bool, stopReason string) {
 	if metricsPRFollowupOutcomeTotal == nil {
 		return
 	}
@@ -578,6 +590,20 @@ func MetricsPRFollowupOutcome(ctx context.Context, outcome string, unresolved, b
 		attribute.String(MetricKeyOutcome, outcome),
 		attribute.Bool(MetricKeyUnresolved, unresolved),
 		attribute.Bool(MetricKeyBaseSynced, baseSynced),
+		attribute.String(MetricKeyStopReason, stopReason),
+	))
+}
+
+// MetricsPRFollowupInputOutcome records one change in a PR-followup input's
+// disposition, as the agent reported it. Share of fixed + wont_fix +
+// needs_human among inline inputs is how often a review comment ends answered.
+func MetricsPRFollowupInputOutcome(ctx context.Context, source, disposition string) {
+	if metricsPRFollowupInputTotal == nil {
+		return
+	}
+	metricsPRFollowupInputTotal.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(MetricKeySource, source),
+		attribute.String(MetricKeyDisposition, disposition),
 	))
 }
 

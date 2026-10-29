@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -157,22 +159,59 @@ func isCite(text string) bool {
 	return strings.Contains(text, ":") && strings.Contains(text, ".") && cite.MatchString(text)
 }
 
+// ciLedger is what earlier runs recorded about CI, as the gatherer needs it.
+type ciLedger struct {
+	// handled holds the failing runs already shown to a planner, keyed
+	// answeredCommentKey(addressedSourceCheckRun, id).
+	handled map[string]bool
+	// held holds the checks, by checkNameKey, that a run settled with nobody
+	// acting on the PR since (see heldCheckKeys).
+	held map[int64]bool
+}
+
+// shownCheck is one failing check whose logs the planner got in full.
+type shownCheck struct {
+	RunID int64 // the check-run id, or on GitLab the pipeline id
+	Name  string
+	// NameKey is checkNameKey for the check, or 0 when it has none: GitLab
+	// pipelines, and a check that shares its name with another failing check.
+	NameKey int64
+}
+
+// checkNameKey identifies a check across runs: a push or a re-run gives it a
+// new run id but the same app, workflow and name. workflowID is 0 when not
+// known (not GitHub Actions, or the lookup failed). Generic job names such as
+// "lint" repeat across workflows, so without it a record about one workflow's
+// check also holds another's of the same name. It travels as
+// the comment_id of an addressedSourceCheck entry, and api-server reads ids
+// back through float64, so it is kept to 53 bits. Never 0, which means "no key".
+func checkNameKey(appID, workflowID int64, name string) int64 {
+	h := fnv.New64a()
+	_, _ = fmt.Fprintf(h, "%d/%d/%s", appID, workflowID, name) // a hash.Hash write never fails
+	if k := int64(h.Sum64() & (1<<53 - 1)); k != 0 {
+		return k
+	}
+	return 1
+}
+
 // collectCIFailures returns text iff it found work for the planner ("" means
 // nothing for the planner: no failed check, lookup failure, only logs that are
-// not ready yet, or only failures already in handled). The ids are the failing
-// runs the text covers, for the caller to record once the planner has seen
-// them; handled is that record from earlier runs (see addressedSourceCheckRun).
-func collectCIFailures(run cmdRunner, provider gitprovider.GitProvider, repo, prNumber string, head ciHead, handled map[string]bool) (string, []int64) {
+// not ready yet, or only failures the ledger already covers). shown is the
+// failing checks the text covers, for the caller to record once the planner has
+// seen them. cleared is the held checks that now pass at head, so a later
+// failure of the same check is new work again.
+func collectCIFailures(run cmdRunner, provider gitprovider.GitProvider, repo, prNumber string, head ciHead, ledger ciLedger) (text string, shown []shownCheck, cleared []int64) {
 	if provider == gitprovider.GitProviderGitLab {
-		return collectGitLabCIFailures(run, repo, prNumber, head, handled)
+		text, shown = collectGitLabCIFailures(run, repo, prNumber, head, ledger.handled)
+		return text, shown, nil
 	}
 	if !ciSHAPattern.MatchString(head.SHA) {
-		return "", nil
+		return "", nil, nil
 	}
 	out, err := run.Run("gh", "api", fmt.Sprintf("repos/%s/commits/%s/check-runs", repo, head.SHA), "--paginate")
 	if err != nil {
 		logCIError(run, "Failed to list CI check runs", err)
-		return "", nil
+		return "", nil, nil
 	}
 	// --paginate emits one JSON document per page, concatenated.
 	var runs []githubCheckRun
@@ -181,27 +220,64 @@ func collectCIFailures(run cmdRunner, provider gitprovider.GitProvider, repo, pr
 		var page githubCheckRuns
 		if err := dec.Decode(&page); err != nil {
 			logCIError(run, "Failed to decode CI check runs", err)
-			return "", nil
+			return "", nil, nil
 		}
 		runs = append(runs, page.CheckRuns...)
 	}
 	// Group by (app, check suite, name): different workflows share generic job
 	// names, so a later green run from another suite must not hide a failure,
-	// while re-run attempts stay inside their suite and "latest wins".
+	// while re-run attempts stay inside their suite and "latest wins". A
+	// workflow that runs again on the same head (a labeler on "opened" and
+	// again on "edited") gets a new suite each time; those runs are grouped by
+	// workflow instead, so only its latest run counts.
+	workflowOf := suiteWorkflows(run, repo, head.SHA, runs, len(ledger.held) > 0)
+	keyOf := func(c githubCheckRun) int64 { return checkNameKey(c.App.ID, workflowOf[c.CheckSuite.ID], c.Name) }
 	groups := map[string]githubCheckRun{}
 	for _, check := range runs {
 		key := fmt.Sprintf("%d/%d/%s", check.App.ID, check.CheckSuite.ID, check.Name)
+		if wf, ok := workflowOf[check.CheckSuite.ID]; ok {
+			key = fmt.Sprintf("%d/wf%d/%s", check.App.ID, wf, check.Name)
+		}
 		if previous, ok := groups[key]; !ok || checkRunLater(check, previous) {
 			groups[key] = check
 		}
 	}
+	// A name key stands for one check only when one failing check carries it.
+	// Two workflows can both have a job called "build"; a record about one of
+	// them must not hide the other, so a shared name falls back to run ids.
+	failingPerKey := map[int64]int{}
+	passing := map[int64]bool{}
+	for _, check := range groups {
+		switch check.Conclusion {
+		case "failure":
+			failingPerKey[keyOf(check)]++
+		case "success":
+			passing[keyOf(check)] = true
+		}
+	}
+	for key := range ledger.held {
+		if passing[key] && failingPerKey[key] == 0 {
+			cleared = append(cleared, key)
+		}
+	}
+	slices.Sort(cleared)
 	var failed []githubCheckRun
 	for _, check := range groups {
+		if check.Conclusion != "failure" {
+			continue
+		}
 		// A failing run an earlier followup already looked at is not new work: it
 		// has the same id only while nothing has been pushed or re-run since.
-		if check.Conclusion == "failure" && !handled[answeredCommentKey(addressedSourceCheckRun, check.ID)] {
-			failed = append(failed, check)
+		if ledger.handled[answeredCommentKey(addressedSourceCheckRun, check.ID)] {
+			continue
 		}
+		// Nor is a check a run settled with nobody acting on the PR since. A push
+		// gives it a new run id, so without this a check the agent cannot fix
+		// (an issue link, screenshots) came back after every push.
+		if key := keyOf(check); failingPerKey[key] == 1 && ledger.held[key] {
+			continue
+		}
+		failed = append(failed, check)
 	}
 	sort.Slice(failed, func(i, j int) bool {
 		if failed[i].Name == failed[j].Name {
@@ -210,11 +286,14 @@ func collectCIFailures(run cmdRunner, provider gitprovider.GitProvider, repo, pr
 		return failed[i].Name < failed[j].Name
 	})
 	if len(failed) == 0 {
-		return "", nil
+		return "", nil, cleared
 	}
 	blocks := make([]ciBlock, 0, len(failed))
 	for _, check := range failed {
 		b := ciBlock{name: check.Name, checkID: check.ID}
+		if key := keyOf(check); failingPerKey[key] == 1 {
+			b.nameKey = key
+		}
 		m := jobURL.FindStringSubmatch(check.DetailsURL)
 		if len(m) != 2 {
 			b.unavailable = "external CI, logs not fetched"
@@ -239,24 +318,59 @@ func collectCIFailures(run cmdRunner, provider gitprovider.GitProvider, repo, pr
 	}
 	section, rendered := renderCIBlocks(repo, blocks)
 	if section == "" {
-		return "", nil
+		return "", nil, cleared
 	}
 	// Report a check only if the planner got everything there is to get for it.
 	// Left out, so that a later run still looks at them: a check whose logs are
 	// not ready yet, one whose logs could not be read this time, and one whose
 	// block was dropped to fit the size budget — those are only named in the index.
-	var shown []int64
 	work := 0
 	for _, b := range blocks {
 		if b.notReady {
 			continue
 		}
 		if work < rendered && !b.retryable {
-			shown = append(shown, b.checkID)
+			shown = append(shown, shownCheck{RunID: b.checkID, Name: b.name, NameKey: b.nameKey})
 		}
 		work++
 	}
-	return section, shown
+	return section, shown, cleared
+}
+
+// suiteWorkflows maps check suite id to workflow id for the Actions runs at
+// head. It costs a call, so it is asked only when it matters: a check failed,
+// or held is set (a held check may pass now and be cleared). nil when not
+// asked or the lookup fails; grouping then stays per suite and keys carry no
+// workflow.
+func suiteWorkflows(run cmdRunner, repo, sha string, runs []githubCheckRun, held bool) map[int64]int64 {
+	if !held && !slices.ContainsFunc(runs, func(c githubCheckRun) bool { return c.Conclusion == "failure" }) {
+		return nil
+	}
+	out, err := run.Run("gh", "api", fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", repo, sha), "--paginate")
+	if err != nil {
+		logCIError(run, "Failed to list workflow runs", err)
+		return nil
+	}
+	m := map[int64]int64{}
+	dec := json.NewDecoder(strings.NewReader(out))
+	for dec.More() {
+		var page struct {
+			WorkflowRuns []struct {
+				WorkflowID   int64 `json:"workflow_id"`
+				CheckSuiteID int64 `json:"check_suite_id"`
+			} `json:"workflow_runs"`
+		}
+		if err := dec.Decode(&page); err != nil {
+			logCIError(run, "Failed to decode workflow runs", err)
+			return nil
+		}
+		for _, r := range page.WorkflowRuns {
+			if r.WorkflowID != 0 && r.CheckSuiteID != 0 {
+				m[r.CheckSuiteID] = r.WorkflowID
+			}
+		}
+	}
+	return m
 }
 
 // checkRunLater orders re-run attempts: completed_at, then started_at, then id.
@@ -283,6 +397,7 @@ type ciLine struct {
 type ciBlock struct {
 	name        string
 	checkID     int64
+	nameKey     int64
 	jobID       int64
 	lines       []ciLine
 	unavailable string
@@ -587,12 +702,12 @@ func ciLineText(idx int, l ciLine) string {
 	return l.text
 }
 
-func collectGitLabCIFailures(run cmdRunner, repo, prNumber string, head ciHead, handled map[string]bool) (string, []int64) {
-	failed := func(id int64) (string, []int64) {
+func collectGitLabCIFailures(run cmdRunner, repo, prNumber string, head ciHead, handled map[string]bool) (string, []shownCheck) {
+	failed := func(id int64) (string, []shownCheck) {
 		if handled[answeredCommentKey(addressedSourceCheckRun, id)] {
 			return "", nil
 		}
-		return fmt.Sprintf("### Failed CI checks\n\npipeline #%d failed, UNVERIFIED: job logs not fetched\n", id), []int64{id}
+		return fmt.Sprintf("### Failed CI checks\n\npipeline #%d failed, UNVERIFIED: job logs not fetched\n", id), []shownCheck{{RunID: id, Name: fmt.Sprintf("pipeline #%d", id)}}
 	}
 	// head_pipeline came from the same pre-sync MR response as the head SHA.
 	if head.PipelineID != 0 || head.PipelineStatus != "" {

@@ -348,15 +348,20 @@ type AnalysisResult struct {
 	// Additive & backward-compatible in the same way as FollowupUnresolved: an
 	// older cron ignores it, and an older agent that never emits it makes the
 	// merge a no-op. Only set on the PR-followup path.
-	AddressedComments  []agents.AddressedComment `json:"addressed_comments,omitempty"`
-	FilesModified      any                       `json:"files_modified,omitempty"`      // List of files the fixer changed
-	VerificationPassed any                       `json:"verification_passed,omitempty"` // Whether lint/build passed
-	PRCreationStatus   string                    `json:"pr_creation_status,omitempty"`  // success, skipped, failed
-	PRCreationReason   string                    `json:"pr_creation_reason,omitempty"`  // Why PR was skipped/failed
-	Review             map[string]any            `json:"review,omitempty"`              // Review agent feedback, issues, syntax errors
-	BuildVerification  map[string]any            `json:"build_verification,omitempty"`  // Lint/build command results
-	Verification       map[string]any            `json:"verification,omitempty"`        // Harness-run tri-state verdict (verified|unverified|failed) with verbatim evidence
-	FailureSummary     string                    `json:"failure_summary,omitempty"`     // Human-readable summary when pipeline fails
+	AddressedComments []agents.AddressedComment `json:"addressed_comments,omitempty"`
+	// FollowupInputOutcomes and FollowupStopReason feed the per-input outcome
+	// metric and tag the run outcome metric. Additive: an api-server that does
+	// not read them ignores them.
+	FollowupInputOutcomes []agents.InputOutcome `json:"followup_input_outcomes,omitempty"`
+	FollowupStopReason    string                `json:"followup_stop_reason,omitempty"`
+	FilesModified         any                   `json:"files_modified,omitempty"`      // List of files the fixer changed
+	VerificationPassed    any                   `json:"verification_passed,omitempty"` // Whether lint/build passed
+	PRCreationStatus      string                `json:"pr_creation_status,omitempty"`  // success, skipped, failed
+	PRCreationReason      string                `json:"pr_creation_reason,omitempty"`  // Why PR was skipped/failed
+	Review                map[string]any        `json:"review,omitempty"`              // Review agent feedback, issues, syntax errors
+	BuildVerification     map[string]any        `json:"build_verification,omitempty"`  // Lint/build command results
+	Verification          map[string]any        `json:"verification,omitempty"`        // Harness-run tri-state verdict (verified|unverified|failed) with verbatim evidence
+	FailureSummary        string                `json:"failure_summary,omitempty"`     // Human-readable summary when pipeline fails
 }
 
 type AgenticAnalyzeResponse struct {
@@ -2114,6 +2119,8 @@ func followupAnalysisResult(req AgenticAnalyzeRequest, result *agents.PRFollowup
 	// no_op (every reply skipped as unverified), and that record is worth
 	// keeping either way.
 	agentResponse.AddressedComments = result.AddressedComments
+	agentResponse.FollowupInputOutcomes = result.InputOutcomes
+	agentResponse.FollowupStopReason = result.StopReason
 	if result.CommitHash != "" {
 		agentResponse.ExecutionSummary = fmt.Sprintf("Committed and pushed: %s", result.CommitHash)
 	}

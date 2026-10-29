@@ -140,7 +140,7 @@ func TestSettledWithoutReply(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []string
-			for _, c := range a.settledWithoutReply(pending, responses, recorded, []int64{900, 901}, tc.changed) {
+			for _, c := range a.settledWithoutReply(pending, responses, recorded, []shownCheck{{RunID: 900}, {RunID: 901}}, nil, tc.changed) {
 				if c.AddressedAt.IsZero() {
 					t.Errorf("%s:%d has no addressed_at", c.Source, c.CommentID)
 				}
@@ -158,14 +158,14 @@ func TestSettledWithoutReply(t *testing.T) {
 		{ID: 9, Source: "inline", AuthorType: "User", Body: "Is this needed?"},
 		{ID: 9, Source: "issue_comment", AuthorType: "User", Body: "Please add a test."},
 	}
-	if got := a.settledWithoutReply(clash, []commentResponse{{CommentID: 9, Action: "wont_fix"}}, nil, nil, false); len(got) != 0 {
+	if got := a.settledWithoutReply(clash, []commentResponse{{CommentID: 9, Action: "wont_fix"}}, nil, nil, nil, false); len(got) != 0 {
 		t.Errorf("an ambiguous answer settled a comment: %+v", got)
 	}
 
 	// What must stay open, because a reviewer can still see it unanswered:
 	// a person's comment the agent gave no answer for (2), a reply that never
 	// landed (4), an AI reviewer's inline comment with no answer (7).
-	for _, c := range a.settledWithoutReply(pending, responses, recorded, nil, true) {
+	for _, c := range a.settledWithoutReply(pending, responses, recorded, nil, nil, true) {
 		if c.CommentID == 2 || c.CommentID == 4 || c.CommentID == 7 {
 			t.Errorf("comment %d was recorded as handled but is still unanswered on the PR", c.CommentID)
 		}
@@ -178,7 +178,7 @@ func TestSettledWithoutReply(t *testing.T) {
 func TestSettledRecordIsReadBackByTheNextRun(t *testing.T) {
 	a := &PRFollowupAgent{}
 	pending := []reviewComment{{ID: 77, Source: "issue_comment", AuthorType: "User", Body: toolCommentBody}}
-	keys := addressedCommentKeys(a.settledWithoutReply(pending, nil, nil, []int64{77}, false))
+	keys := addressedCommentKeys(a.settledWithoutReply(pending, nil, nil, []shownCheck{{RunID: 77}}, nil, false))
 
 	if !keys[answeredCommentKey("issue_comment", 77)] || !keys[answeredCommentKey(addressedSourceCheckRun, 77)] {
 		t.Fatalf("recorded items are not in the next run's skip set: %v", keys)
@@ -224,7 +224,8 @@ func TestCIHandledCheckRunIsNotWork(t *testing.T) {
 			for id, r := range tc.logs {
 				f.replies[fmt.Sprintf("gh api repos/o/r/actions/jobs/%d/logs", id)] = r
 			}
-			got, ids := collectCIFailures(f, gitprovider.GitProviderGitHub, "o/r", "12", ciHead{SHA: ciSHA}, tc.handled)
+			got, shown, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, "o/r", "12", ciHead{SHA: ciSHA}, ciLedger{handled: tc.handled})
+			ids := shownRunIDs(shown)
 
 			if !slices.Equal(ids, tc.wantIDs) {
 				t.Fatalf("ids = %v, want %v", ids, tc.wantIDs)
@@ -246,7 +247,13 @@ func TestCIHandledCheckRunIsNotWork(t *testing.T) {
 					t.Errorf("a handled check is still shown (%q):\n%s", unwanted, got)
 				}
 			}
-			if logFetches := len(f.calls) - 1; logFetches != tc.logCalls {
+			logFetches := 0
+			for _, c := range f.calls {
+				if strings.HasSuffix(c, "/logs") {
+					logFetches++
+				}
+			}
+			if logFetches != tc.logCalls {
 				t.Errorf("fetched %d job logs, want %d: %v", logFetches, tc.logCalls, f.calls)
 			}
 		})
@@ -266,7 +273,8 @@ func TestCIReportsOnlyChecksThePlannerFullySaw(t *testing.T) {
 		for id, r := range logs {
 			f.replies[fmt.Sprintf("gh api repos/o/r/actions/jobs/%d/logs", id)] = r
 		}
-		return collectCIFailures(f, gitprovider.GitProviderGitHub, "o/r", "12", ciHead{SHA: ciSHA}, nil)
+		got, shown, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, "o/r", "12", ciHead{SHA: ciSHA}, ciLedger{})
+		return got, shownRunIDs(shown)
 	}
 
 	t.Run("logs that could not be read this time are not reported", func(t *testing.T) {
@@ -312,13 +320,13 @@ func TestGitLabHandledPipelineIsNotWork(t *testing.T) {
 	head := ciHead{SHA: "aaaaaaa1111", PipelineID: 77, PipelineStatus: "failed"}
 	f := &fakeCIRunner{t: t, replies: map[string]ciReply{}}
 
-	got, ids := collectCIFailures(f, gitprovider.GitProviderGitLab, "g/p", "5", head, nil)
-	if got == "" || !slices.Equal(ids, []int64{77}) {
-		t.Fatalf("a failed pipeline is work and reports its id, got %q / %v", got, ids)
+	got, shown, _ := collectCIFailures(f, gitprovider.GitProviderGitLab, "g/p", "5", head, ciLedger{})
+	if got == "" || !slices.Equal(shown, []shownCheck{{RunID: 77, Name: "pipeline #77"}}) {
+		t.Fatalf("a failed pipeline is work and reports its id, got %q / %v", got, shown)
 	}
 	handled := map[string]bool{answeredCommentKey(addressedSourceCheckRun, 77): true}
-	if got, ids := collectCIFailures(f, gitprovider.GitProviderGitLab, "g/p", "5", head, handled); got != "" || ids != nil {
-		t.Fatalf("a pipeline already handled must not be work again, got %q / %v", got, ids)
+	if got, shown, _ := collectCIFailures(f, gitprovider.GitProviderGitLab, "g/p", "5", head, ciLedger{handled: handled}); got != "" || shown != nil {
+		t.Fatalf("a pipeline already handled must not be work again, got %q / %v", got, shown)
 	}
 }
 
@@ -475,4 +483,12 @@ func TestPauseForPushBudgetAbortsAnOpenMerge(t *testing.T) {
 	if a.mergeInProgress() {
 		t.Fatal("the base merge was left open")
 	}
+}
+
+func shownRunIDs(shown []shownCheck) []int64 {
+	var ids []int64
+	for _, c := range shown {
+		ids = append(ids, c.RunID)
+	}
+	return ids
 }

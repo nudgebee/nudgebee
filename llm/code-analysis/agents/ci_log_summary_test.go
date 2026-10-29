@@ -70,7 +70,7 @@ func collectGitHub(t *testing.T, checkRuns string, logs map[int64]ciReply) (stri
 	for id, r := range logs {
 		f.replies[jobLogsKey(id)] = r
 	}
-	got, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, ciRepo, "12", ciHead{SHA: ciSHA}, nil)
+	got, _, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, ciRepo, "12", ciHead{SHA: ciSHA}, ciLedger{})
 	return got, f
 }
 
@@ -355,7 +355,7 @@ func TestCIJobIDContaining410IsNotExpired(t *testing.T) {
 func TestCIInvalidHeadSHAIsRejected(t *testing.T) {
 	for _, sha := range []string{"", "main", "--flag", "abc..def", "abc"} {
 		f := &fakeCIRunner{t: t}
-		if got, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, ciRepo, "1", ciHead{SHA: sha}, nil); got != "" || len(f.calls) != 0 {
+		if got, _, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, ciRepo, "1", ciHead{SHA: sha}, ciLedger{}); got != "" || len(f.calls) != 0 {
 			t.Errorf("sha %q: got %q, calls %v", sha, got, f.calls)
 		}
 	}
@@ -363,14 +363,14 @@ func TestCIInvalidHeadSHAIsRejected(t *testing.T) {
 
 func TestCICheckRunsErrorMeansNoWorkButIsLogged(t *testing.T) {
 	f := &fakeCIRunner{t: t, replies: map[string]ciReply{checkRunsKey(): {err: errors.New("boom")}}}
-	if got, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, ciRepo, "1", ciHead{SHA: ciSHA}, nil); got != "" {
+	if got, _, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, ciRepo, "1", ciHead{SHA: ciSHA}, ciLedger{}); got != "" {
 		t.Errorf("got %q", got)
 	}
 	if len(f.logged) != 1 || !strings.Contains(f.logged[0], "boom") {
 		t.Errorf("error not logged: %v", f.logged)
 	}
 	f = &fakeCIRunner{t: t, replies: map[string]ciReply{checkRunsKey(): {out: "{not json"}}}
-	if got, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, ciRepo, "1", ciHead{SHA: ciSHA}, nil); got != "" || len(f.logged) != 1 {
+	if got, _, _ := collectCIFailures(f, gitprovider.GitProviderGitHub, ciRepo, "1", ciHead{SHA: ciSHA}, ciLedger{}); got != "" || len(f.logged) != 1 {
 		t.Errorf("decode error: got %q logged %v", got, f.logged)
 	}
 }
@@ -496,7 +496,7 @@ func TestGitLabHeadPipelineFromSameMRResponse(t *testing.T) {
 				t.Fatalf("head=%+v err=%v", head, err)
 			}
 			mrFetches := len(f.calls)
-			got, _ := collectCIFailures(f, gitprovider.GitProviderGitLab, "g/p", "5", head, nil)
+			got, _, _ := collectCIFailures(f, gitprovider.GitProviderGitLab, "g/p", "5", head, ciLedger{})
 			if (got != "") != tc.wantWork || !strings.Contains(got, tc.want) {
 				t.Fatalf("got %q", got)
 			}
@@ -518,7 +518,7 @@ func TestGitLabLookupFailureMeansNoWork(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error")
 	}
-	if got, _ := collectCIFailures(f, gitprovider.GitProviderGitLab, "g/p", "5", head, nil); got != "" {
+	if got, _, _ := collectCIFailures(f, gitprovider.GitProviderGitLab, "g/p", "5", head, ciLedger{}); got != "" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -539,7 +539,7 @@ func TestBuildSystemPromptPassesCISectionThrough(t *testing.T) {
 	if len(section) <= 10000 || len(section) > ciSectionMaxBytes {
 		t.Fatalf("test needs a section between the old 10000 cap and the new cap, got %d", len(section))
 	}
-	prompt := a.buildSystemPrompt("o/r", "12", "details", "", "", section, nil, "main", baseSyncResult{}, "")
+	prompt := a.buildSystemPrompt("o/r", "12", "details", "", "", section, nil, nil, "main", baseSyncResult{}, "")
 	if !strings.Contains(prompt, "## CI/CD Failure Logs\n"+section+"\n\n") {
 		t.Error("CI section was altered by buildSystemPrompt")
 	}

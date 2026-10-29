@@ -1,0 +1,78 @@
+#!/bin/sh
+# gh stand-in for the PR follow-up replay eval (pr_followup_eval_test.go).
+#
+# record: a read goes to the real gh and is saved under $FOLLOWUP_EVAL_RECORDING.
+# replay: a read is answered from the recording; a miss answers 404 and is logged.
+# Writes never reach GitHub in either mode: they are saved as would-writes and
+# answered with {}.
+rec="$FOLLOWUP_EVAL_RECORDING"
+out="$FOLLOWUP_EVAL_OUT"
+args="$*"
+
+write=0
+case " $args " in
+*" --method POST "* | *" --method PATCH "* | *" --method PUT "* | *" --method DELETE "* | \
+	*" -X POST "* | *" -X PATCH "* | *" -X PUT "* | *" -X DELETE "*)
+	write=1 ;;
+" pr edit "* | " pr comment "* | " pr review "* | " pr merge "* | " pr close "* | " pr ready "* | " pr create "* | \
+	" issue create "* | " issue comment "* | " issue edit "* | " issue close "* | " label "* | " release "* | \
+	" repo "* | " workflow "* | " run rerun "* | " run cancel "* | " secret "* | " variable "* | " auth "*)
+	write=1 ;;
+" api graphql "*mutation*) write=1 ;;
+" api graphql "*) ;;
+" api "*" -f "* | " api "*" -F "* | " api "*" --field "* | " api "*" --raw-field "* | " api "*" --input "*)
+	# gh api sends fields as a POST unless told otherwise.
+	case " $args " in
+	*" --method GET "* | *" -X GET "*) ;;
+	*) write=1 ;;
+	esac
+	;;
+esac
+
+if [ "$write" = 1 ]; then
+	f=$(mktemp "$out/write.XXXXXX")
+	printf '%s\n' "$args" >"$f"
+	case " $args " in
+	*" --input - "*) cat >"$f.in" ;;
+	esac
+	echo '{}'
+	exit 0
+fi
+
+key=$(printf '%s' "$args" | shasum -a 256 | cut -c1-40)
+
+if [ "$FOLLOWUP_EVAL_MODE" = record ]; then
+	printf '%s' "$args" >"$rec/$key.args"
+	case "$args" in
+	*"--jq .headRefOid"*)
+		# The case pins the head the run saw, not where the PR is today.
+		printf '%s\n' "$FOLLOWUP_EVAL_HEAD_SHA" >"$rec/$key.out"
+		: >"$rec/$key.err"
+		echo 0 >"$rec/$key.code"
+		;;
+	*)
+		# A network blip must not become the snapshot: retry it twice.
+		tries=0
+		while :; do
+			env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$FOLLOWUP_EVAL_GH_CONFIG_DIR" \
+				"$FOLLOWUP_EVAL_REAL_GH" "$@" >"$rec/$key.out" 2>"$rec/$key.err"
+			code=$?
+			tries=$((tries + 1))
+			if [ "$code" = 0 ] || [ "$tries" -ge 3 ] || ! grep -qiE 'timeout|connection reset|unexpected EOF' "$rec/$key.err"; then
+				break
+			fi
+			sleep 2
+		done
+		echo "$code" >"$rec/$key.code"
+		;;
+	esac
+fi
+
+if [ -f "$rec/$key.code" ]; then
+	cat "$rec/$key.out"
+	cat "$rec/$key.err" >&2
+	exit "$(cat "$rec/$key.code")"
+fi
+printf '%s\n' "$args" >>"$out/misses"
+echo "gh: Not Found (HTTP 404)" >&2
+exit 1
