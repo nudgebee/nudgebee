@@ -31,17 +31,19 @@ export const parseRecommendationMeta = (meta) => {
     return getCPUMemoryConfigs(meta.changes);
   }
 
-  const recommendation = meta?.recommendation;
-  const name = meta?.name;
+  // Keyed by container name, one list of resource changes per container.
+  const containers = Object.entries(meta?.recommendation ?? {}).filter(([, recs]) => Array.isArray(recs));
 
-  if (recommendation && name && recommendation[name]) {
+  if (containers.length) {
     const configs = [];
-    recommendation[name].forEach((rec) => {
-      const resource = rec.resource;
-      if (rec.allocated) {
+    const perContainer = containers.flatMap(([container, recs]) => recs.map((rec) => [container, rec]));
+    perContainer.forEach(([container, rec]) => {
+      const resource = rec?.resource;
+      if (rec?.allocated) {
         Object.keys(rec.allocated).forEach((key) => {
           if (rec.allocated[key] !== null || (rec.recommended && rec.recommended[key] !== null)) {
-            const resourceTitle = titleCase(`${resource} ${key}`);
+            const title = titleCase(`${resource} ${key}`);
+            const resourceTitle = containers.length > 1 ? `${container} · ${title}` : title;
             const allocatedValue = rec.allocated[key] ?? '-';
             const recommendedValue = rec.recommended ? rec.recommended[key] ?? '-' : '-';
             const isMemory = resource === 'memory';
