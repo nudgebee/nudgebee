@@ -372,7 +372,7 @@ const CloudAccountServices = (props: {
           ),
       });
 
-      data.push({ component: <Currency prefix='$' value={item.sum_recommendation_estimated_savings ?? '-'} /> });
+      data.push({ component: <Currency prefix='$' suffix='/mo' value={item.sum_recommendation_estimated_savings ?? '-'} /> });
       data.push({
         component: (
           <Box display={'flex'} justifyContent={'flex-end'} alignItems={'center'}>
@@ -1051,7 +1051,7 @@ const CloudAccountResources = (props: {
           data.push({
             component: (
               <Box sx={{ textAlign: 'center', width: '100%' }}>
-                <Currency prefix='$' value={item.sum_recommendation_estimated_savings ?? '-'} />
+                <Currency prefix='$' suffix='/mo' value={item.sum_recommendation_estimated_savings ?? '-'} />
               </Box>
             ),
           });
