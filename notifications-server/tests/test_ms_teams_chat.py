@@ -827,6 +827,55 @@ def test_the_poller_never_writes_after_the_answer_took_the_card(redis):
     sender.update.assert_not_called()
 
 
+def _poll_with(redis, deltas, before_update=None):
+    cache = cache_module.Cache()
+    cache.cache_event_entry(THREAD, _entry(thinking_id="1900", thinking_claim="turn-1"))
+    entry = cache.get_event_entry(THREAD)
+    sender = mock.Mock()
+    real_lock = cache_module.Cache.lock_teams_message
+
+    def lock(self, *args):
+        if before_update:
+            before_update()
+        return real_lock(self, *args)
+
+    feed = iter(deltas)
+    with (
+        mock.patch.object(thinking, "get_sender", return_value=sender),
+        mock.patch.object(thinking, "_fetch_delta", side_effect=lambda *a: next(feed, None)),
+        mock.patch.object(cache_module.Cache, "lock_teams_message", lock),
+        mock.patch.object(thinking.time, "sleep"),
+    ):
+        thinking._poll(entry, THREAD)
+    return sender
+
+
+def _notice_cards(sender):
+    cards = [call.args[3].attachments[0].content for call in sender.update.call_args_list]
+    return [c for c in cards if any(b["text"] == thinking._GAVE_UP_NOTICE for b in c["body"])]
+
+
+def test_the_card_says_the_steps_stopped_after_repeated_fetch_failures(redis):
+    sender = _poll_with(redis, [])
+    assert len(_notice_cards(sender)) == 1
+
+
+def test_the_card_says_the_steps_stopped_at_the_deadline(redis, monkeypatch):
+    monkeypatch.setattr(settings.slack, "thinking_steps_max_minutes", -1)
+    sender = _poll_with(redis, [STEP])
+    assert len(_notice_cards(sender)) == 1
+
+
+def test_no_stopped_notice_once_the_answer_took_the_card(redis):
+    sender = _poll_with(redis, [], before_update=lambda: cache_module.Cache().take_teams_thinking(THREAD, "turn-1"))
+    sender.update.assert_not_called()
+
+
+def test_no_stopped_notice_when_the_turn_ends_normally(redis):
+    sender = _poll_once(redis, STEP)
+    assert not _notice_cards(sender)
+
+
 def test_the_poller_skips_unchanged_steps(redis):
     sender = _poll_once(redis, {"tool_calls": []})
     sender.update.assert_not_called()

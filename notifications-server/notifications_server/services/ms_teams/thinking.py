@@ -28,7 +28,12 @@ from botbuilder.schema import Activity
 from notifications_server.configs.settings import settings
 from notifications_server.services.cache import Cache
 from notifications_server.services.ms_teams.bot_sender import TeamsBotError, card_activity, get_sender
-from notifications_server.services.slack_progress import _TOOL_STATUS_TO_TASK_STATUS, _fetch_delta, _task_title
+from notifications_server.services.slack_progress import (
+    _GAVE_UP_NOTICE,
+    _TOOL_STATUS_TO_TASK_STATUS,
+    _fetch_delta,
+    _task_title,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -47,8 +52,9 @@ _active_pollers = 0
 _pollers_lock = threading.Lock()
 
 
-def thinking_card(steps) -> dict:
-    """The Thinking card for steps, a list of (title, status)."""
+def thinking_card(steps, stalled=False) -> dict:
+    """The Thinking card for steps, a list of (title, status). stalled adds the
+    notice that the steps stopped updating."""
     body = [{"type": "TextBlock", "text": "Thinking…", "weight": "Bolder"}]
     shown = steps[-MAX_STEPS_SHOWN:]
     if len(steps) > len(shown):
@@ -67,6 +73,8 @@ def thinking_card(steps) -> dict:
                 "isSubtle": status in _STEP_MARKS,
             }
         )
+    if stalled:
+        body.append({"type": "TextBlock", "text": _GAVE_UP_NOTICE, "wrap": True, "spacing": "Medium"})
     return {
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -192,13 +200,16 @@ def _poll(entry, thread_ts) -> None:
     steps = {}  # tool call id -> (title, status), in the order they started
     shown = thinking_card([])
     updates = failures = 0
+    stalled = False
     deadline = time.monotonic() + settings.slack.thinking_steps_max_minutes * 60
     while time.monotonic() < deadline and updates < MAX_UPDATES and _owns(cache, thread_ts, claim):
         delta = _fetch_delta(entry, since)
         if delta is None:
             failures += 1
             if failures >= MAX_POLL_FAILURES:
-                return
+                LOG.warning("Teams Thinking card: giving up after %d fetch failures for %s", failures, thread_ts)
+                stalled = True
+                break
             time.sleep(settings.slack.thinking_steps_poll_seconds)
             continue
         failures = 0
@@ -217,6 +228,13 @@ def _poll(entry, thread_ts) -> None:
                 shown = card
                 updates += 1
         time.sleep(settings.slack.thinking_steps_poll_seconds)
+    # The deadline or the failure limit stopped the steps while the turn may still
+    # be running. The notice goes into the card itself, under the same lock and
+    # claim check as every other update, so it can't land beside an answer that
+    # already replaced the card.
+    if stalled or time.monotonic() >= deadline:
+        LOG.info("Teams Thinking card: steps stopped for %s (deadline or fetch failures)", thread_ts)
+        _update_owned(cache, entry, thread_ts, claim, activity_id, thinking_card(list(steps.values()), stalled=True))
 
 
 def _update_owned(cache, entry, thread_ts, claim, activity_id, card):

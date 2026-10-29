@@ -88,6 +88,14 @@ _INITIAL_HEADER = "Thinking"
 _INITIAL_TASK_ID = "starting"
 _INITIAL_TASK_TITLE = "Understanding your query"
 _CONTINUING_TASK_TITLE = "investigating..."
+# Posted in the thread when the poller stops on its own (deadline or repeated
+# fetch failures) while the turn may still be running, so the frozen panel is
+# not the last thing the user sees. Says nothing about the cause: the poller
+# cannot tell a slow turn from a stuck one.
+_GAVE_UP_NOTICE = (
+    "Nubi is still working on this, but the live progress view has stopped updating. "
+    "The answer will be posted here when it is ready."
+)
 # Placeholder stream key written before chat.startStream returns a real ts, so
 # a settle racing the stream's creation always finds a key to clear. Each claim
 # carries a unique suffix so overlapping turns can't mistake each other's claim
@@ -267,18 +275,33 @@ def _poll(common_service, entry, thread_ts):
     stream_ts = _open_stream(common_service, cache, entry, thread_ts, token, since)
     if not stream_ts:
         return
+    gave_up = False
     try:
-        _stream_updates(common_service, cache, entry, thread_ts, token, stream_ts, since)
+        gave_up = _stream_updates(common_service, cache, entry, thread_ts, token, stream_ts, since)
     finally:
         current = cache.get_event_entry(thread_ts)
         if current and current.get("stream_ts") == stream_ts:
             cache.remove_event_keys(thread_ts, ["stream_ts", "progress_since"])
+            # Before the flush: the key is already cleared, so a final answer
+            # landing during the flush's fetch posts without waiting for this
+            # panel, and a notice posted after it would sit under that answer.
+            if gave_up:
+                _post_gave_up_notice(common_service, token, entry["channel_id"], thread_ts)
             # Same rationale as the settle handler's flush: whatever made the
             # poller stop (a trusted terminal status, the deadline, giving up
             # on fetch failures) can still land a beat before the turn's own
             # last write, so take one more look before actually closing.
             _flush_final_delta(common_service, entry, entry["team_id"], entry["channel_id"], stream_ts, since)
             _stop_stream(common_service, entry["team_id"], entry["channel_id"], stream_ts)
+
+
+def _post_gave_up_notice(common_service, token, channel_id, thread_ts):
+    try:
+        common_service.slack_app.client.chat_postMessage(
+            token=token, channel=channel_id, thread_ts=thread_ts, text=_GAVE_UP_NOTICE
+        )
+    except Exception as e:
+        LOG.warning("thinking steps: failed to post gave-up notice for %s: %s", thread_ts, e)
 
 
 def _open_stream(common_service, cache, entry, thread_ts, token, since):
@@ -376,14 +399,19 @@ def _stream_updates(common_service, cache, entry, thread_ts, token, stream_ts, s
             return
 
         if time.monotonic() > deadline:
-            return
+            LOG.info(
+                "thinking steps: giving up at the %d-minute deadline for %s",
+                settings.slack.thinking_steps_max_minutes,
+                thread_ts,
+            )
+            return True
 
         delta = _fetch_delta(entry, since)
         if delta is None:
             failures += 1
             if failures >= _MAX_POLL_FAILURES:
                 LOG.warning("thinking steps: giving up after %d consecutive fetch failures for %s", failures, thread_ts)
-                return
+                return True
             time.sleep(settings.slack.thinking_steps_poll_seconds)
             continue
         failures = 0
