@@ -19,6 +19,7 @@ class SpendBreakdownChartCard {
     this.labels = [];
     this.values = [];
     this.colors = [];
+    this.symbol = '$';
   }
 
   canRenderContent = async () => {
@@ -29,10 +30,11 @@ class SpendBreakdownChartCard {
       const changeIdx = headers.indexOf('Change');
 
       this.labels = rows.map((row) => row[0]);
-      this.values = rows.map((row) => {
-        const raw = changeIdx >= 0 ? row[changeIdx] : row[1];
-        return parseFloat(String(raw).replace(/[$,+]/g, '') || 0);
-      });
+      const changeOf = (row) => String(changeIdx >= 0 ? row[changeIdx] : row[1]);
+      // Amounts arrive formatted in the account's billing currency ("+₹5647.00",
+      // "-$12.00"): keep the symbol for the axis, the number for the bar.
+      this.symbol = changeOf(rows[0]).replace(/[0-9.,+\-\s]/g, '') || '$';
+      this.values = rows.map((row) => parseFloat(changeOf(row).replace(/[^0-9.-]/g, '')) || 0);
       this.colors = this.values.map((v) => (v >= 0 ? resolveColor(ds.red[500]) : resolveColor(ds.green[500])));
 
       if (this.enricherData?.insight?.length > 0) {
@@ -64,8 +66,8 @@ class SpendBreakdownChartCard {
           callbacks: {
             label: (ctx) => {
               const val = ctx.raw;
-              const prefix = val >= 0 ? '+' : '';
-              return `${prefix}$${Math.abs(val).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+              const prefix = val >= 0 ? '+' : '-';
+              return `${prefix}${this.symbol}${Math.abs(val).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
             },
           },
         },
@@ -73,7 +75,7 @@ class SpendBreakdownChartCard {
       scales: {
         x: {
           ticks: {
-            callback: (val) => `$${val.toLocaleString()}`,
+            callback: (val) => `${this.symbol}${val.toLocaleString()}`,
           },
           grid: { display: false },
         },

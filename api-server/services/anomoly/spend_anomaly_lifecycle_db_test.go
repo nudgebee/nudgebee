@@ -43,7 +43,7 @@ func spendLifecycleDB(t *testing.T) *sqlx.DB {
 			current_value numeric NOT NULL, anomaly_type text NOT NULL, is_anomaly boolean NOT NULL,
 			evaluated_at timestamp NOT NULL, pod_name text, training_end_time timestamp, anomaly_status text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid, account_name text, cloud_provider text, status text);
-		CREATE TABLE cloud_resourses (id uuid PRIMARY KEY, service_name text);
+		CREATE TABLE cloud_resourses (id uuid PRIMARY KEY, service_name text, name text, resourse_id text, region text, first_seen timestamp, account uuid);
 		CREATE TABLE spends (
 			id serial PRIMARY KEY, date timestamp, amount double precision, unit text, tenant uuid,
 			cloud_account uuid, cloud_resource_id uuid, exclude_aggregate boolean NOT NULL DEFAULT false);
@@ -80,8 +80,14 @@ func newSpendFixture(t *testing.T, db *sqlx.DB, status string) *spendFixture {
 }
 
 func (f *spendFixture) service(name string) string {
+	return f.resource(name, name+"-resource", f.target.AddDate(0, 0, -200))
+}
+
+// resource writes a resource of a service, first seen on the given day.
+func (f *spendFixture) resource(service, name string, firstSeen time.Time) string {
 	id := uuid.NewString()
-	_, err := f.db.Exec(`INSERT INTO cloud_resourses VALUES ($1, $2)`, id, name)
+	_, err := f.db.Exec(`INSERT INTO cloud_resourses (id, service_name, name, resourse_id, region, first_seen, account)
+		VALUES ($1, $2, $3, $3, 'us-central1', $4, $5)`, id, service, name, firstSeen, f.account)
 	require.NoError(f.t, err)
 	return id
 }

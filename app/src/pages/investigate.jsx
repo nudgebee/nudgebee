@@ -132,6 +132,7 @@ import CloudTrailEventCard from '@components/cloudaccount/investigate/cards/Clou
 import EventBridgeEventCard from '@components/cloudaccount/investigate/cards/EventBridgeEventCard';
 import SpendTrendChartCard from '@components/k8s/investigate/cards/SpendTrendChartCard';
 import SpendBreakdownChartCard from '@components/k8s/investigate/cards/SpendBreakdownChartCard';
+import SpendAnomalyFactsCard from '@components/cloudaccount/investigate/cards/SpendAnomalyFactsCard';
 import KnowledgeBaseCard from '@components/k8s/investigate/cards/KnowledgeBaseCard';
 import CloudWatchAlarmEventCard from '@components/cloudaccount/investigate/cards/CloudWatchAlarmEventCard';
 import CloudWatchLogCard from '@components/cloudaccount/investigate/cards/CloudWatchLogCard';
@@ -1457,6 +1458,14 @@ const Investigate = () => {
             const card = new ShowingObjectCard(d, row, i);
             if (await card.canRenderContent()) pushCard(card);
           }
+        }
+
+        // A cloud spend anomaly's facts: drawn first, ahead of its tables. The
+        // detector stores them last, where chat notifications (which show the
+        // first few evidences) leave them out.
+        if (isCloud && d?.type === 'spend_anomaly_facts') {
+          const card = new SpendAnomalyFactsCard(d, row, i);
+          if (await card.canRenderContent()) dynamicCards.unshift(card);
         }
 
         // Table name handling
