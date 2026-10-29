@@ -88,7 +88,54 @@ func (m *SystemJobManager) EnsureSchedules(ctx context.Context, cronTriggers []C
 		m.logger.Info("Registered cron trigger", "name", trigger.Name, "schedule", trigger.Schedule, "webhook", trigger.Webhook)
 	}
 
+	if len(cronTriggers) > 0 {
+		m.deleteRetiredCronSchedules(ctx, cronTriggers)
+	}
+
 	return nil
+}
+
+// deleteRetiredCronSchedules deletes cron schedules whose trigger is no longer
+// in cron_triggers.yaml. Ensuring only creates and updates, so a trigger that is
+// removed or renamed would otherwise keep firing its old webhook forever.
+// Failures are logged, not returned: a leftover schedule is noise, a pod that
+// cannot boot is an outage.
+func (m *SystemJobManager) deleteRetiredCronSchedules(ctx context.Context, cronTriggers []CronTrigger) {
+	wanted := make(map[string]struct{}, len(cronTriggers))
+	for _, trigger := range cronTriggers {
+		wanted[cronScheduleID(trigger.Name)] = struct{}{}
+	}
+
+	scheduleClient := m.client.ScheduleClient()
+	iter, err := scheduleClient.List(ctx, client.ScheduleListOptions{PageSize: 1000})
+	if err != nil {
+		m.logger.Warn("failed to list schedules, skipping retired cron cleanup", "error", err)
+		return
+	}
+	for iter.HasNext() {
+		if ctx.Err() != nil {
+			m.logger.Warn("retired cron cleanup interrupted", "error", ctx.Err())
+			return
+		}
+		entry, err := iter.Next()
+		if err != nil {
+			m.logger.Warn("failed to list schedules, skipping retired cron cleanup", "error", err)
+			return
+		}
+		if !strings.HasPrefix(entry.ID, cronSchedulePrefix) {
+			continue
+		}
+		if _, ok := wanted[entry.ID]; ok {
+			continue
+		}
+		err = scheduleClient.GetHandle(ctx, entry.ID).Delete(ctx)
+		var notFound *serviceerror.NotFound
+		if err != nil && !errors.As(err, &notFound) {
+			m.logger.Warn("failed to delete retired cron schedule", "scheduleID", entry.ID, "error", err)
+			continue
+		}
+		m.logger.Info("Deleted retired cron schedule", "scheduleID", entry.ID)
+	}
 }
 
 type scheduleConfig struct {
@@ -165,9 +212,11 @@ func (m *SystemJobManager) ensureSchedule(ctx context.Context, cfg scheduleConfi
 	return nil
 }
 
+const cronSchedulePrefix = "cron-"
+
 // cronScheduleID converts a trigger name like "SLO Execute" to "cron-slo-execute".
 func cronScheduleID(name string) string {
-	return "cron-" + strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), " ", "-"))
+	return cronSchedulePrefix + strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), " ", "-"))
 }
 
 // cronWorkflowID converts a trigger name to a workflow run ID.
