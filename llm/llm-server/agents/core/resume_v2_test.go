@@ -67,6 +67,21 @@ func TestDelegatedTargetPersistsOnAgentNotMessage(t *testing.T) {
 	require.Nil(t, resumed.DelegatedTarget, "an empty saved config must not inherit the previous target")
 }
 
+// A sub-agent of a read-only agent keeps the mark when it resumes after a
+// question: it is saved on its agent row, never on the shared message.
+func TestReadOnlyAgentPersistsOnAgentNotMessage(t *testing.T) {
+	config := toolcore.NBQueryConfig{ReadOnlyAgent: "triage_helper"}
+	require.Empty(t, messageQueryConfig(config).ReadOnlyAgent)
+
+	encoded := `{"read_only_agent":"triage_helper"}`
+	resumed, err := withResumedAgentTarget(toolcore.NBQueryConfig{}, ConversationAgent{QueryConfig: &encoded})
+	require.NoError(t, err)
+	require.Equal(t, "triage_helper", resumed.ReadOnlyAgent)
+	resumed, err = withResumedAgentTarget(resumed, ConversationAgent{})
+	require.NoError(t, err)
+	require.Empty(t, resumed.ReadOnlyAgent, "an agent outside the read-only one must not inherit it")
+}
+
 // TestIsResumableAgentStatus locks in the contract for which agent statuses
 // V2's idempotency guard treats as eligible for resume vs already-progressed.
 //

@@ -435,6 +435,7 @@ func runAgentResumeV2(ctx *security.RequestContext, req NBAgentRequest, agent Co
 
 func withResumedAgentTarget(config toolcore.NBQueryConfig, agent ConversationAgent) (toolcore.NBQueryConfig, error) {
 	config.DelegatedTarget = nil
+	config.ReadOnlyAgent = ""
 	if agent.QueryConfig == nil || *agent.QueryConfig == "" {
 		return config, nil
 	}
@@ -443,6 +444,7 @@ func withResumedAgentTarget(config toolcore.NBQueryConfig, agent ConversationAge
 		return config, fmt.Errorf("resume_v2: decode agent query config: %w", err)
 	}
 	config.DelegatedTarget = saved.DelegatedTarget
+	config.ReadOnlyAgent = saved.ReadOnlyAgent
 	return config, nil
 }
 

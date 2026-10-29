@@ -38,6 +38,41 @@ func IsReadOnlyRun(ctx *security.RequestContext) bool {
 	return readOnly
 }
 
+type readOnlyAgentKey struct{}
+
+// NBAgentReadOnlyProvider is an agent that refuses changes: its writes, and
+// those of the agents it calls, are refused as a step, the way a read-only run
+// refuses them. Unlike a read-only run it still asks the person questions.
+type NBAgentReadOnlyProvider interface {
+	ReadOnly() bool
+}
+
+// withReadOnlyAgent marks ctx as running under the read-only agent name. The
+// first such agent in a run stays the one named.
+func withReadOnlyAgent(ctx *security.RequestContext, name string) *security.RequestContext {
+	if ctx == nil || readOnlyAgentOf(ctx) != "" {
+		return ctx
+	}
+	return ctx.WithContext(context.WithValue(ctx.GetContext(), readOnlyAgentKey{}, name))
+}
+
+// readOnlyAgentOf names the read-only agent ctx runs under, or "".
+func readOnlyAgentOf(ctx *security.RequestContext) string {
+	if ctx == nil {
+		return ""
+	}
+	name, _ := ctx.GetContext().Value(readOnlyAgentKey{}).(string)
+	return name
+}
+
+// readOnlyAgentRefusal is the observation for a write refused because the
+// agent (or the one that called it) is set to read-only.
+func readOnlyAgentRefusal(requestType toolcore.ToolRequestType, agent string) string {
+	return fmt.Sprintf("Not run: %s is set to read-only, so this %s action was refused. "+
+		"Get the same evidence a read-only way if there is one. Otherwise do not retry: tell the user the change that is needed, "+
+		"so they can make it themselves or ask an agent that may make changes.", agent, requestType)
+}
+
 // readOnlyRefusal is the observation for a write refused in a read-only run.
 // The first refusal of a tool says how to get the evidence without a change;
 // later ones say to stop trying writes. Both ask the model to report what it

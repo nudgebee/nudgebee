@@ -1,7 +1,7 @@
 // Custom-agent instructions are Markdown, the format Claude Code, Codex and
 // Antigravity agents use. Headings are optional; the ones below are read by
 // the server (llm/llm-server/agents/core/prompt_parser.go,
-// ParseCustomAgentPrompt) into the same sections a built-in agent's prompt
+// ParsePromptToNBAgentPrompt) into the same sections a built-in agent's prompt
 // has. Older agents were saved as a JSON object; promptToMarkdown shows them
 // in this format, and they are stored as Markdown once saved from the wizard.
 

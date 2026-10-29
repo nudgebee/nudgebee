@@ -162,9 +162,13 @@ type NBQueryConfig struct {
 	ToolConfigs map[string]string `json:"tool_configs,omitempty"`
 	// DelegatedTarget is scoped to one child agent invocation. It is saved on
 	// the agent row for resume, never in the conversation's message_config.
-	DelegatedTarget *ExecutionTarget  `json:"delegated_target,omitempty"`
-	ClientTools     []NBToolCommand   `json:"client_tools,omitempty"`
-	Capabilities    AgentCapabilities `json:"capabilities,omitzero"`
+	DelegatedTarget *ExecutionTarget `json:"delegated_target,omitempty"`
+	// ReadOnlyAgent names the read-only agent this run is under. Like
+	// DelegatedTarget it is saved on each child agent row, so a sub-agent
+	// resumed after a question is still refused writes.
+	ReadOnlyAgent string            `json:"read_only_agent,omitempty"`
+	ClientTools   []NBToolCommand   `json:"client_tools,omitempty"`
+	Capabilities  AgentCapabilities `json:"capabilities,omitzero"`
 	// ToolConfirmations holds the approval answers for this request, keyed
 	// per tool and target account, or per action for tools implementing
 	// ToolConfirmationScope. A new message does not inherit them

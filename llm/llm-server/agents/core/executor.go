@@ -449,6 +449,12 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 		common.MetricsAgentLatencySeconds(agentName, accountID, time.Since(start).Seconds())
 		return NBAgentResponse{}, err
 	}
+	if p, ok := agent.(NBAgentReadOnlyProvider); ok && p.ReadOnly() && request.QueryConfig.ReadOnlyAgent == "" {
+		request.QueryConfig.ReadOnlyAgent = agentName
+	}
+	if name := request.QueryConfig.ReadOnlyAgent; name != "" {
+		ctx = withReadOnlyAgent(ctx, name)
+	}
 
 	// get history and use it as context - PARALLELIZED
 	var messageHistoryFomatter []prompts.MessageFormatter

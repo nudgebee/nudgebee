@@ -128,10 +128,18 @@ func (a *nbCustomAgent) GetAccountContextEnabled() bool {
 }
 
 // GetMemoryEnabled keeps database-backed custom agents isolated from account
-// and conversation memory. Their stored prompt and explicitly selected tools
-// define the context available to the agent.
+// and conversation memory unless the agent opts in with config memory: true.
+// Otherwise their stored prompt and selected tools define the context
+// available to the agent. Extension-managed agents (bees) never opt in.
 func (a *nbCustomAgent) GetMemoryEnabled() bool {
-	return false
+	enabled, _ := a.agent.Config["memory"].(bool)
+	return enabled && !extensionManaged(a.agent.Config)
+}
+
+// ReadOnly reports config read_only: true, an agent that refuses changes.
+func (a *nbCustomAgent) ReadOnly() bool {
+	readOnly, _ := a.agent.Config["read_only"].(bool)
+	return readOnly
 }
 
 // CritiqueEnabled keeps the shared ReAct critiquer opt-in for database-backed

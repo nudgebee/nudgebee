@@ -16,6 +16,7 @@ import { ds } from '@utils/colors';
 import { FormCard, FormField } from '@shared/forms/FormComponents';
 import OrgScopeField, { isOrgItem, isOrgScope, SCOPE_SELECTED_ACCOUNTS } from './OrgScopeField';
 import Callout from '@ui/Callout';
+import { Checkbox } from '@ui/Checkbox';
 import {
   ANSWER_FORMATS,
   NEW_AGENT_PROMPT_PLACEHOLDER,
@@ -62,6 +63,8 @@ const CreateAgentNew = ({
   const [thinkingLevel, setThinkingLevel] = useState('low');
   // Step cap (config max_turns); '' leaves the server's limit.
   const [maxTurns, setMaxTurns] = useState('');
+  const [memory, setMemory] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
   // The server's limits max steps can lower: { max_turns, sub_agent_max_turns }.
   const [stepDefaults, setStepDefaults] = useState(null);
   const kbPriorities = useAgentKnowledgePriorities();
@@ -290,6 +293,8 @@ const CreateAgentNew = ({
       setModelTier(agentData.config?.model_tier || 'reasoning');
       setThinkingLevel(agentData.config?.thinking_level || 'low');
       setMaxTurns(agentData.config?.max_turns > 0 ? String(agentData.config.max_turns) : '');
+      setMemory(agentData.config?.memory === true);
+      setReadOnly(agentData.config?.read_only === true);
     }
 
     if (customizeMode && agentData) {
@@ -303,6 +308,8 @@ const CreateAgentNew = ({
       setModelTier('reasoning');
       setThinkingLevel('low');
       setMaxTurns('');
+      setMemory(false);
+      setReadOnly(false);
     }
   }, [accountId, editMode, customizeMode, agentData]);
 
@@ -328,6 +335,12 @@ const CreateAgentNew = ({
     }
     if (thinkingLevel !== 'low' || 'thinking_level' in config) {
       config.thinking_level = thinkingLevel;
+    }
+    if (memory || 'memory' in config) {
+      config.memory = memory;
+    }
+    if (readOnly || 'read_only' in config) {
+      config.read_only = readOnly;
     }
     // Cleared: 0 means no cap (an empty config would leave the stored one as it is).
     if (maxTurns.trim()) {
@@ -863,6 +876,24 @@ const CreateAgentNew = ({
                 fieldType='select'
                 options={THINKING_LEVEL_OPTIONS}
                 minWidth='350px'
+                disabled={loading}
+              />
+
+              <Checkbox
+                id='agent-memory'
+                checked={memory}
+                onChange={setMemory}
+                label='Use memory'
+                description='Recall what this account and conversation remembered. Off: the agent works only from its instructions and tools.'
+                disabled={loading}
+              />
+
+              <Checkbox
+                id='agent-read-only'
+                checked={readOnly}
+                onChange={setReadOnly}
+                label='Read-only'
+                description='Refuse the changes it would otherwise ask you to approve, including through agents it calls. It investigates and tells you what to change.'
                 disabled={loading}
               />
             </FormCard>

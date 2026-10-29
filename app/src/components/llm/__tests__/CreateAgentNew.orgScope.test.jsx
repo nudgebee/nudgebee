@@ -177,6 +177,16 @@ describe('CreateAgentNew "Who can use it" (#41073)', () => {
     expect(apiAskNudgebee.createAgent.mock.calls[0][0].agent.config).toEqual({ max_turns: 12 });
   });
 
+  it('saves memory and read-only in the config', async () => {
+    const props = { accountId: 'acct-1', scopeOptions: TENANT_ADMIN_SCOPES, initialVisibility: 'account' };
+    const { rerender } = render(<CreateAgentNew {...baseProps} {...props} triggerSubmit={false} />);
+    fireEvent.click(await screen.findByLabelText(/^Use memory/));
+    fireEvent.click(screen.getByLabelText(/^Read-only/));
+    fillAndSubmit(rerender, props);
+    await waitFor(() => expect(apiAskNudgebee.createAgent).toHaveBeenCalled());
+    expect(apiAskNudgebee.createAgent.mock.calls[0][0].agent.config).toEqual({ memory: true, read_only: true });
+  });
+
   it('refuses a variable that has no value', async () => {
     const props = { accountId: 'acct-1', scopeOptions: TENANT_ADMIN_SCOPES, initialVisibility: 'account' };
     const { rerender } = render(<CreateAgentNew {...baseProps} {...props} triggerSubmit={false} />);

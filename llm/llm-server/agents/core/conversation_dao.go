@@ -2382,8 +2382,10 @@ func (chat *ConversationDao) UpdateConversationMessageGitRepo(id, gitRepo string
 }
 
 func messageQueryConfig(config toolcore.NBQueryConfig) toolcore.NBQueryConfig {
-	// A delegated target belongs to its child agent row, not the shared turn.
+	// A delegated target and a read-only agent belong to their agent rows,
+	// not the shared turn.
 	config.DelegatedTarget = nil
+	config.ReadOnlyAgent = ""
 	return config
 }
 

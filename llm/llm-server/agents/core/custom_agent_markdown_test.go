@@ -185,6 +185,19 @@ func TestCustomAgentMaxIterations(t *testing.T) {
 	assert.Equal(t, resolveMaxIterations(&nbCustomAgent{}, NBAgentRequest{}), resolveMaxIterations(high, NBAgentRequest{}))
 }
 
+// Memory and read-only are opt-in config switches; anything but true is off,
+// and a bee never takes account memory.
+func TestCustomAgentMemoryAndReadOnly(t *testing.T) {
+	agent := func(config map[string]any) *nbCustomAgent { return &nbCustomAgent{agent: AgentDto{Config: config}} }
+	assert.False(t, agent(nil).GetMemoryEnabled())
+	assert.False(t, agent(nil).ReadOnly())
+	assert.True(t, agent(map[string]any{"memory": true}).GetMemoryEnabled())
+	assert.False(t, agent(map[string]any{"memory": "true"}).GetMemoryEnabled())
+	assert.False(t, agent(map[string]any{"memory": true, "requires_extension": "bee"}).GetMemoryEnabled())
+	assert.True(t, agent(map[string]any{"read_only": true}).ReadOnly())
+	assert.False(t, ResolveAgentMemoryEnabled(agent(nil)))
+}
+
 func TestCustomAgentBuiltinVariablesMatchSubstitution(t *testing.T) {
 	vars := (&nbCustomAgent{}).customPromptVariables(NBAgentRequest{})
 	assert.ElementsMatch(t, customPromptBuiltinVariables, lo.Keys(vars))

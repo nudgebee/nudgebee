@@ -2883,8 +2883,19 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 				e.recordRefusedCall(step)
 				return step, nil, nil
 			}
+			if agent := readOnlyAgentOf(e.ctx); !isFollowupFound && agent != "" {
+				e.ctx.GetLogger().Info("plannerexecutor: write refused by read-only agent", "tool", action.Tool, "toolId", action.ToolID, logRequestType, requestType, "read_only_agent", agent)
+				common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), "read_only_refused", e.agentRequest.AccountId)
+				step := NBAgentPlannerToolActionStep{
+					Action:      action,
+					Observation: readOnlyAgentRefusal(*requestType, agent),
+					Status:      ToolStatusFailure,
+				}
+				e.recordRefusedCall(step)
+				return step, nil, nil
+			}
 
-			// Read-only runs refuse writes above, before any rule is consulted:
+			// Read-only runs and agents refuse writes above, before any rule is consulted:
 			// a rule only removes the prompt, it never permits a write in a run
 			// that must not change anything.
 			if !isFollowupFound && config.Config.LlmServerToolApprovalPolicyEnabled {
