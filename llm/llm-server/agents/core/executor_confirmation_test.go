@@ -224,25 +224,50 @@ func TestConfirmationQuestionForAction_UsesRepairedInput(t *testing.T) {
 	assert.Empty(t, tool.ConfirmationQuestion(asString.ToolInput),
 		"precondition: the tool cannot read a bare string, which is what made the card empty")
 
-	got := confirmationQuestionForAction(tool, asString)
+	got := confirmationQuestionForAction(tool, asString, "", "")
 	assert.Contains(t, got, cmd)
 	assert.Contains(t, got, "DESTRUCTIVE")
-	assert.Equal(t, confirmationQuestionForAction(tool, asArray), got,
+	assert.Equal(t, confirmationQuestionForAction(tool, asArray, "", ""), got,
 		"a bare string and the array the model should have sent must produce the same card")
 
 	// The approval key stays on the original input (resume re-derives it from that).
 	assert.Equal(t, tool.ConfirmationKey(asString.ToolInput), confirmationKeyForAction(tool, asString))
 
 	// Tools without a custom question keep the default rendering.
-	assert.Empty(t, confirmationQuestionForAction(confirmStubTool{name: "plain_tool"}, asString))
+	assert.Empty(t, confirmationQuestionForAction(confirmStubTool{name: "plain_tool"}, asString, "", ""))
 }
 
 // Running an automation is not "creating cluster resources": both tools that
 // run one supply their own card, so the default sentence, the internal tool
+
+// promptForWriteTool is a write whose card reads as the person being asked (ToolConfirmationPromptFor).
+type promptForWriteTool struct {
+	*countingWriteTool
+	gotAccount, gotUser string
+}
+
+func (p *promptForWriteTool) ConfirmationQuestionFor(accountId, userId, _ string) string {
+	p.gotAccount, p.gotUser = accountId, userId
+	return "Turn it back on?"
+}
+
+// The gate hands such a card the conversation's account and user, in that order.
+func TestConfirmationQuestionFor_GetsTheConversationsAccountAndUser(t *testing.T) {
+	stubRecorder(t, func(*security.RequestContext, ApprovedWrite) ApprovedWriteClaim { return ApprovedWriteClaim{} })
+	tool := &promptForWriteTool{countingWriteTool: newCountingWriteTool()}
+	executor, action := approvedKubectlExecutor(tool, nil)
+	executor.agentRequest.UserId = approvedWritePerson
+
+	_, _, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), action, "")
+	require.NoError(t, err)
+	assert.Equal(t, approvalTestAccount, tool.gotAccount)
+	assert.Equal(t, approvedWritePerson, tool.gotUser)
+}
+
 // name and the raw arguments never reach the user.
 func TestConfirmationQuestionForAction_AutomationRunIsNotTheGenericCard(t *testing.T) {
 	action := NBAgentPlannerToolAction{Tool: tools.ToolWorkflowTrigger, ToolInput: `{"id":"wf-1"}`}
-	override := confirmationQuestionForAction(tools.WorkflowTriggerTool{}, action)
+	override := confirmationQuestionForAction(tools.WorkflowTriggerTool{}, action, "", "")
 	require.NotEmpty(t, override)
 
 	fr, err := FollowupRequestForToolOperationConfirmation(llmOverrideContext(),

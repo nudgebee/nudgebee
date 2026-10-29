@@ -2289,12 +2289,16 @@ func lookupToolForPlanner(nameToTool map[string]toolcore.NBTool, accountId, tool
 // confirmationQuestionForAction returns the tool's approval text ("" for the
 // default card), built from the repaired input that Call() will receive. The
 // confirmation key stays on the original input; see the coercion in doAction.
-func confirmationQuestionForAction(tool toolcore.NBTool, action NBAgentPlannerToolAction) string {
+func confirmationQuestionForAction(tool toolcore.NBTool, action NBAgentPlannerToolAction, accountId, userId string) string {
+	prompterFor, okFor := tool.(toolcore.ToolConfirmationPromptFor)
 	prompter, ok := tool.(toolcore.ToolConfirmationPrompt)
-	if !ok {
+	if !okFor && !ok {
 		return ""
 	}
 	input, _ := toolcore.CoerceScalarArrays(tool, action.ToolInput)
+	if okFor {
+		return strings.TrimSpace(prompterFor.ConfirmationQuestionFor(accountId, userId, input))
+	}
 	return strings.TrimSpace(prompter.ConfirmationQuestion(input))
 }
 
@@ -2815,7 +2819,7 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// default rendering shows the raw tool input, which for id-driven
 			// tools describes nothing the approver can judge.
 			destination := e.destinationOf(tool, action, target)
-			question := confirmationQuestionForAction(tool, action)
+			question := confirmationQuestionForAction(tool, action, e.agentRequest.AccountId, e.agentRequest.UserId)
 			if question == "" && runsSkillCode(e.agentRequest.AccountId, e.agentRequest.ConversationId, action.Tool, action.ToolInput) {
 				// Asked only because the conversation holds a skill's scripts:
 				// "update resources on cluster X" would mislead.

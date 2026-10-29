@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -2297,6 +2298,43 @@ func (t WorkflowResumeTool) Description() string {
 }
 func (t WorkflowResumeTool) InferToolRequestType(_ *security.RequestContext, _, _ string) (core.ToolRequestType, error) {
 	return core.ToolRequestTypeUpdate, nil
+}
+
+// ConfirmationQuestionFor says resuming turns the paused automation back on (was a generic "update cluster resources" card).
+func (t WorkflowResumeTool) ConfirmationQuestionFor(accountId, userId, toolInput string) string {
+	id, _ := confirmationArgs(toolInput)["id"].(string)
+	if id = strings.TrimSpace(id); id == "" {
+		return ""
+	}
+	automation := "with ID " + id
+	if name := automationName(accountId, userId, id); name != "" {
+		automation = fmt.Sprintf("%q (ID %s)", name, id)
+	}
+	return fmt.Sprintf("Turn the paused automation %s back on? Its schedule and event triggers will start running it again. This does not run it now.", automation)
+}
+
+// automationName reads the automation's name as userId, or "" when unreadable.
+// The AI-invocable list (automationForConfirmation) omits paused automations.
+func automationName(accountId, userId, id string) string {
+	if accountId == "" || userId == "" {
+		return ""
+	}
+	tenantId, err := resolveTenantForAccount(accountId)
+	if err != nil || tenantId == "" {
+		return ""
+	}
+	raw, err := DoRunbookRequest("GET", "workflows/"+url.PathEscape(id), nil, accountId, tenantId, userId)
+	if err != nil {
+		slog.Warn("workflow: automation name for the approval card not read, showing its id", "account_id", accountId, "workflow_id", id, "error", err)
+		return ""
+	}
+	var workflow struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &workflow) != nil {
+		return ""
+	}
+	return strings.TrimSpace(workflow.Name)
 }
 func (t WorkflowResumeTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{
