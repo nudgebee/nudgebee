@@ -126,7 +126,7 @@ type NBQueryConfig struct {
 	ReadOnlyAgent string            `json:"read_only_agent,omitempty"`
 	ClientTools   []NBToolCommand   `json:"client_tools,omitempty"`
 	Capabilities  AgentCapabilities `json:"capabilities,omitzero"`
-	// ToolConfirmations: approvals keyed per tool+target account (per action under ToolConfirmationScope).
+	// ToolConfirmations: approvals keyed per call (core.approvalKey); a caller may approve a tool by bare name for the request.
 	// Inherited by a resume, not a new message (core.inheritableMessageConfig).
 	ToolConfirmations map[string]string `json:"tool_confirmations,omitempty"`
 	// ToolConfirmationRefs: per ToolConfirmations key, the answered follow-up & approver -> write recorded under it.

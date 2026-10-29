@@ -837,9 +837,8 @@ func (m KubectlExecuteTool) ConfirmationKey(toolInput string) string {
 	req := core.ParseNBToolCallRequestFromInput(toolInput)
 	requested, err := RequestedKubernetesCluster(req.Command, req.Arguments)
 	if err != nil {
-		// Conflicting targets fail in Call; key on the raw input so this
-		// call can never reuse an earlier approval.
-		return m.Name() + "@" + toolInput
+		// Conflicting targets fail in Call; approvalKey's per-call digest prevents reuse.
+		return m.Name()
 	}
 	return targetConfirmationKey(m.Name(), requested)
 }

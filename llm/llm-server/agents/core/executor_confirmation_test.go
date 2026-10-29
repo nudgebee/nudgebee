@@ -123,12 +123,12 @@ func TestConfirmationApprovedForAction(t *testing.T) {
 	approved := func(confirmations map[string]string, action NBAgentPlannerToolAction) bool {
 		return isToolConfirmationApproved(confirmations, e.confirmationKeyOf(nameToTool, action))
 	}
-	assert.True(t, approved(map[string]string{"scoped_tool:a": "yes"}, action))
-	assert.False(t, approved(map[string]string{"scoped_tool:b": "yes"}, action))
+	assert.True(t, approved(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): "yes"}, action))
+	assert.False(t, approved(map[string]string{perCallApprovalKey("scoped_tool:b", "b"): "yes"}, action))
 	// A bare per-tool approval no longer unlocks a scoped tool's other actions.
 	assert.False(t, approved(map[string]string{"scoped_tool": "yes"}, action))
 	// Rejection under the right key stays a rejection.
-	assert.False(t, approved(map[string]string{"scoped_tool:a": "no"}, action))
+	assert.False(t, approved(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): "no"}, action))
 
 	// Tools absent from the map fall back to the per-tool key.
 	unknown := NBAgentPlannerToolAction{Tool: "other_tool", ToolInput: "x"}
@@ -144,10 +144,10 @@ func TestConfirmationRejectedForAction(t *testing.T) {
 	rejected := func(confirmations map[string]string) bool {
 		return confirmationRejected(confirmations, e.confirmationKeyOf(nameToTool, action))
 	}
-	assert.True(t, rejected(map[string]string{"scoped_tool:a": "no"}))
-	assert.True(t, rejected(map[string]string{"scoped_tool:a": ""}))
-	assert.False(t, rejected(map[string]string{"scoped_tool:a": "yes"}))
-	assert.False(t, rejected(map[string]string{"scoped_tool:b": "no"}))
+	assert.True(t, rejected(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): "no"}))
+	assert.True(t, rejected(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): ""}))
+	assert.False(t, rejected(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): "yes"}))
+	assert.False(t, rejected(map[string]string{perCallApprovalKey("scoped_tool:b", "b"): "no"}))
 	assert.False(t, rejected(nil))
 }
 
@@ -201,7 +201,7 @@ func TestRejectedWriteRetryRemainsToolFailure(t *testing.T) {
 	request := NBAgentRequest{
 		AccountId: "cccccccc-cccc-cccc-cccc-cccccccccccc",
 		QueryConfig: toolcore.NBQueryConfig{
-			ToolConfirmations: map[string]string{"write_tool": "no"},
+			ToolConfirmations: map[string]string{perCallApprovalKey("write_tool", "touch /tmp/probe"): "no"},
 		},
 	}
 	executor := newPlannerExecutor(security.NewRequestContextForSuperAdmin(), &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, request, 3)
@@ -289,7 +289,7 @@ func approvedWriteExecutor(ctx *security.RequestContext) (*plannerExecutor, map[
 	}
 	request := NBAgentRequest{
 		AccountId:   approvalTestAccount,
-		QueryConfig: toolcore.NBQueryConfig{ToolConfirmations: map[string]string{"write_tool": "yes"}},
+		QueryConfig: toolcore.NBQueryConfig{ToolConfirmations: map[string]string{perCallApprovalKey("write_tool", "touch /tmp/probe"): "yes"}},
 	}
 	executor := newPlannerExecutor(ctx, &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, request, 3)
 	action := NBAgentPlannerToolAction{ToolID: "approved-write", Tool: "write_tool", ToolInput: "touch /tmp/probe"}
