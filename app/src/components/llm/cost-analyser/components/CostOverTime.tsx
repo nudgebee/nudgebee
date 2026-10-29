@@ -8,10 +8,12 @@
  */
 import * as React from 'react';
 import { Box } from '@mui/material';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import BarChartIcon from '@mui/icons-material/BarChart';
 import StackedLineChartIcon from '@mui/icons-material/StackedLineChart';
 import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
+import { Button } from '@ui/Button';
 import { ToggleGroup } from '@ui/ToggleGroup';
 import { Card } from '@ui/Card';
 import Chart from '@ui/Chart';
@@ -30,6 +32,8 @@ interface CostOverTimeProps {
   endDate: string;
   /** Click a column to re-scope the report to that bucket's date span (day → that day). */
   onSelectPeriod?: (startDate: string, endDate: string) => void;
+  /** Present after a column click: a button that returns the report to the range it was drilled in from. */
+  periodReset?: { label: string; onReset: () => void };
 }
 
 const STACK_OPTIONS: { value: UsageStackDimension; label: string }[] = [
@@ -59,7 +63,7 @@ function NumberTable({ buckets, keys }: { buckets: TimeBucket[]; keys: string[] 
   return <CustomTable2 headers={headers} tableData={tableData} />;
 }
 
-export function CostOverTime({ timeSeries, granularity, startDate, endDate, onSelectPeriod }: CostOverTimeProps) {
+export function CostOverTime({ timeSeries, granularity, startDate, endDate, onSelectPeriod, periodReset }: CostOverTimeProps) {
   const [stackBy, setStackBy] = React.useState<UsageStackDimension>('model');
   const [view, setView] = React.useState<'chart' | 'table'>('chart');
   const [shape, setShape] = React.useState<'bar' | 'area'>('bar');
@@ -88,6 +92,11 @@ export function CostOverTime({ timeSeries, granularity, startDate, endDate, onSe
         icon={<ShowChartIcon />}
         right={
           <Box sx={{ display: 'flex', gap: 'var(--ds-space-2)', alignItems: 'center' }}>
+            {periodReset && (
+              <Button tone='ghost' size='sm' icon={<ArrowBackIcon sx={{ fontSize: 16 }} />} onClick={periodReset.onReset} id='cost-over-time-back'>
+                {periodReset.label}
+              </Button>
+            )}
             <ToggleGroup
               selection='single'
               size='sm'
