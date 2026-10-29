@@ -280,6 +280,10 @@ var (
 	// timeout). Unlike errMetricUnavailable — it answered, with no data — this says nothing about
 	// the rule, so the rule's last verdict is kept and the fetch is tried again on the next run.
 	errMetricQueryFailed = errors.New("metric store did not answer")
+	// errMetricNameUnsupported: the rule's metric, or one of its dimensions, has a value the
+	// cloud's metrics API cannot take (empty, too long, control characters). The query is not
+	// sent; retrying would not change the answer.
+	errMetricNameUnsupported = errors.New("metric name not supported")
 )
 
 // ruleLookupError reports a failed lookup of a rule's definition. Only a missing row means the
@@ -309,6 +313,8 @@ func plainReason(cause error) string {
 		return "This alert does not carry a readable threshold, so there is nothing to compare the metric against."
 	case errors.Is(cause, errMetricQueryFailed):
 		return "The metric store did not answer while this rule was being analysed. It will be tried again on the next run."
+	case errors.Is(cause, errMetricNameUnsupported):
+		return "The metric's name or one of its dimensions has a value the cloud's metrics API does not accept, so its history could not be read."
 	case errors.Is(cause, errMetricUnavailable):
 		return "The metric behind this rule could not be read for the last 7 days, so the threshold could not be checked against real values."
 	default:
