@@ -39,17 +39,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
     go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
-# glab and gh are Go binaries with no UBI package, so they are built from source on the
-# patched toolchain, at the versions llm-server's base image builds (keep them in
-# lockstep: a version split makes the same agent prompt behave differently on the two
-# execution paths). The real binaries go to /usr/local/libexec in the final stage
-# (outside PATH): /usr/local/bin/{gh,glab,git} are the SCM wrapper that routes them
-# through llm-server's credential-adding proxy.
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOBIN=/out/gh \
-    go install github.com/cli/cli/v2/cmd/gh@v2.103.3
-
 # nbctl, Nubi's metrics and logs CLI in the workspace. It calls llm-server's
 # workspace nbctl proxy with the per-command execution token, never the
 # backend directly, and the proxy only serves read-only metrics and logs. Built
@@ -62,14 +51,24 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
     go install github.com/nudgebee/nbctl@${NBCTL_VERSION}
 
-# glab v1.122+ requires Go 1.27, so it gets its own stage on the 1.27 builder. It is a
-# static CGO-free binary, so building it on a newer toolchain than the shipped
-# /usr/local/go is safe.
+# glab v1.122+ and gh v2.101+ require Go 1.27, so they get their own stage on the 1.27
+# builder. Both are static CGO-free binaries, so building them on a newer toolchain than
+# the shipped /usr/local/go is safe.
+# glab and gh are Go binaries with no UBI package, so they are built from source on the
+# patched toolchain, at the versions llm-server's base image builds (keep them in
+# lockstep: a version split makes the same agent prompt behave differently on the two
+# execution paths). The real binaries go to /usr/local/libexec in the final stage
+# (outside PATH): /usr/local/bin/{gh,glab,git} are the SCM wrapper that routes them
+# through llm-server's credential-adding proxy.
 FROM ghcr.io/nudgebee/golang:1.27.3 AS glab-builder
 ENV CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin GOTOOLCHAIN=local
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux GOBIN=/out/gh \
+    go install github.com/cli/cli/v2/cmd/gh@v2.103.3
 
 # Everything the runtime installs from packages is assembled under /rootfs here.
 FROM registry.access.redhat.com/ubi9 AS rootfs-builder
@@ -215,7 +214,7 @@ COPY --from=builder /usr/local/go /usr/local/go
 COPY --from=builder /usr/local/bin/golangci-lint /usr/local/bin/nbctl /usr/local/bin/
 # The real glab and gh sit outside PATH: /usr/local/bin/{glab,gh} are the SCM wrapper below.
 COPY --from=glab-builder /usr/local/bin/glab /usr/local/libexec/glab
-COPY --from=builder /out/gh/gh /usr/local/libexec/gh
+COPY --from=glab-builder /out/gh/gh /usr/local/libexec/gh
 COPY --from=builder /app/code-analysis-agent /app/code-analysis-agent
 COPY --from=builder /app/shim /usr/local/bin/shim
 COPY --from=repo deploy/containers/ubi/nb-uid-entrypoint.sh /usr/local/bin/nb-uid-entrypoint.sh

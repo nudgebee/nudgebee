@@ -28,11 +28,14 @@ RUN PWGO_VER=$(go list -m -f '{{.Version}}' github.com/mxschmitt/playwright-go) 
 # --- Base: gh and glab built on the patched Go toolchain ---
 # GitHub ships `gh` compiled on an older Go that carries stdlib CVEs, and neither gh
 # nor glab has a UBI package, so both are built from source on the pinned builder.
+# gh v2.101+ and glab v1.122+ (the first releases on patched x/net, x/crypto,
+# x/image, grpc and klauspost/compress) need Go 1.27, so this stage builds on
+# golang 1.27.3 while llm-server itself stays on 1.26.
 # llm-server shells out to them (tools/tool_github.go, tools/tool_gitlab.go). Keep the
 # versions in lockstep with llm/code-analysis/Dockerfile: that image is the workspace
 # pod, and a version split would make the same agent prompt behave differently
 # depending on which execution path served the call.
-FROM ghcr.io/nudgebee/golang:1.26.10 AS gh-builder
+FROM ghcr.io/nudgebee/golang:1.27.3 AS gh-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 RUN go install github.com/cli/cli/v2/cmd/gh@v2.103.3
 
@@ -92,8 +95,8 @@ ENV GOARCH=${TARGETARCH:-amd64}
 ENV CGO_ENABLED=0
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
-# GOTOOLCHAIN=local future-proofs a base bump (golang:1.26.5 -> compiles with
-# 1.26.5 automatically; a hardcoded version would silently download+reuse the old
+# GOTOOLCHAIN=local future-proofs a base bump (golang:1.26.10 -> compiles with
+# 1.26.10 automatically; a hardcoded version would silently download+reuse the old
 # toolchain) and gives the `go build` layer a distinct cache key so edge.yaml's
 # registry cache can't reuse an older-toolchain build — the cause of stdlib CVEs
 # lingering in the published image despite the pinned builder.

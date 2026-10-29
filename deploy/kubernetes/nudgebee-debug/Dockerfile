@@ -7,7 +7,7 @@
 #   containerd v1.7.24 and docker/cli v25 (both with fixed CVEs). Current helm v3
 #   no longer depends on either. A source build also sidesteps get.helm.sh, which
 #   the self-hosted CI runner's egress cannot reach.
-FROM ghcr.io/nudgebee/golang:1.26.6 AS go-builder
+FROM ghcr.io/nudgebee/golang:1.26.10 AS go-builder
 ENV CGO_ENABLED=0
 ENV GOTOOLCHAIN=local
 RUN SQLCMD_VERSION="v1.10.0" && \
