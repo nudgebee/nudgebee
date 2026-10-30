@@ -2391,12 +2391,10 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                 {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
               </Typography>
               <Box sx={{ flex: '1 1 300px', minWidth: '200px' }}>
-                <FormField
-                  {...DEFAULT_FORM_FIELD_PROPS}
-                  description={fieldSchema.description || ''}
+                <HybridField
+                  fieldName={fieldName}
                   value={fieldValue}
-                  onChange={(e: any) => {
-                    const newProvider = e.target.value;
+                  onChange={(newProvider: string) => {
                     // Batch update: clear team_id, channel and set provider in single state update
 
                     const updatedData = { ...localDataRef.current, team_id: '', channel: '', [fieldName]: newProvider };
@@ -2407,12 +2405,21 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                   placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
                   disabled={isReadOnly || viewOnlyMode}
                   error={validationErrors[fieldName] || ''}
-                  fieldType='select'
-                  options={options as any}
                   required={isRequired}
-                  minWidth='100%'
-                  maxLength={0}
+                  options={options as any}
+                  previousTasks={previousTasks}
+                  workflowInputs={workflowInputs}
+                  workflowConfigs={workflowConfigs}
+                  onDrop={viewOnlyMode ? undefined : (e) => handleDrop(e, fieldName, fieldValue)}
+                  onDragOver={viewOnlyMode ? undefined : (e) => handleDragOver(e, fieldName)}
+                  onDragLeave={viewOnlyMode ? undefined : handleDragLeave}
+                  isDropTarget={isDraggingOver === fieldName}
                 />
+                {fieldSchema.description && (
+                  <Typography variant='caption' color='text.secondary' sx={{ mt: ds.space[1], display: 'block' }}>
+                    {fieldSchema.description}
+                  </Typography>
+                )}
               </Box>
             </Box>
           );
@@ -2523,12 +2530,10 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                 {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
               </Typography>
               <Box sx={{ flex: '1 1 300px', minWidth: '200px' }}>
-                <FormField
-                  {...DEFAULT_FORM_FIELD_PROPS}
-                  description={fieldSchema.description || ''}
+                <HybridField
+                  fieldName={fieldName}
                   value={fieldValue}
-                  onChange={(e: any) => {
-                    const newProvider = e.target.value;
+                  onChange={(newProvider: string) => {
                     // Batch update: clear user_id and set provider
 
                     const updatedData = { ...localDataRef.current, user_id: '', [fieldName]: newProvider };
@@ -2537,12 +2542,21 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                   placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
                   disabled={isReadOnly || viewOnlyMode}
                   error={validationErrors[fieldName] || ''}
-                  fieldType='select'
-                  options={options as any}
                   required={isRequired}
-                  minWidth='100%'
-                  maxLength={0}
+                  options={options as any}
+                  previousTasks={previousTasks}
+                  workflowInputs={workflowInputs}
+                  workflowConfigs={workflowConfigs}
+                  onDrop={viewOnlyMode ? undefined : (e) => handleDrop(e, fieldName, fieldValue)}
+                  onDragOver={viewOnlyMode ? undefined : (e) => handleDragOver(e, fieldName)}
+                  onDragLeave={viewOnlyMode ? undefined : handleDragLeave}
+                  isDropTarget={isDraggingOver === fieldName}
                 />
+                {fieldSchema.description && (
+                  <Typography variant='caption' color='text.secondary' sx={{ mt: ds.space[1], display: 'block' }}>
+                    {fieldSchema.description}
+                  </Typography>
+                )}
               </Box>
             </Box>
           );
@@ -2722,12 +2736,10 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                 {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
               </Typography>
               <Box sx={{ flex: '1 1 300px', minWidth: '200px' }}>
-                <FormField
-                  {...DEFAULT_FORM_FIELD_PROPS}
-                  description={fieldSchema.description || ''}
+                <HybridField
+                  fieldName={fieldName}
                   value={fieldValue}
-                  onChange={(e: any) => {
-                    const newProvider = e.target.value;
+                  onChange={(newProvider: string) => {
                     // Batch update: clear im_channel and im_team_id when provider changes
 
                     const updatedData = { ...localDataRef.current, im_channel: '', im_team_id: '', [fieldName]: newProvider };
@@ -2736,12 +2748,21 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                   placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
                   disabled={isReadOnly || viewOnlyMode}
                   error={validationErrors[fieldName] || ''}
-                  fieldType='select'
-                  options={options as any}
                   required={isRequired}
-                  minWidth='100%'
-                  maxLength={0}
+                  options={options as any}
+                  previousTasks={previousTasks}
+                  workflowInputs={workflowInputs}
+                  workflowConfigs={workflowConfigs}
+                  onDrop={viewOnlyMode ? undefined : (e) => handleDrop(e, fieldName, fieldValue)}
+                  onDragOver={viewOnlyMode ? undefined : (e) => handleDragOver(e, fieldName)}
+                  onDragLeave={viewOnlyMode ? undefined : handleDragLeave}
+                  isDropTarget={isDraggingOver === fieldName}
                 />
+                {fieldSchema.description && (
+                  <Typography variant='caption' color='text.secondary' sx={{ mt: ds.space[1], display: 'block' }}>
+                    {fieldSchema.description}
+                  </Typography>
+                )}
               </Box>
             </Box>
           );
@@ -3681,19 +3702,30 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                     }}
                   />
                 ) : (
-                  <FormField
-                    {...DEFAULT_FORM_FIELD_PROPS}
-                    description={fieldSchema.description || ''}
-                    value={renderedValue}
-                    onChange={(e: any) => handleDataChange(fieldName, e.target.value)}
-                    placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
-                    disabled={isReadOnly || viewOnlyMode}
-                    error={validationErrors[fieldName] || ''}
-                    fieldType='select'
-                    options={options as any}
-                    required={isRequired}
-                    minWidth='100%'
-                  />
+                  <>
+                    <HybridField
+                      fieldName={fieldName}
+                      value={fieldValue}
+                      onChange={(newValue: string) => handleDataChange(fieldName, newValue)}
+                      placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
+                      disabled={isReadOnly || viewOnlyMode}
+                      error={validationErrors[fieldName] || ''}
+                      required={isRequired}
+                      options={options as any}
+                      previousTasks={previousTasks}
+                      workflowInputs={workflowInputs}
+                      workflowConfigs={workflowConfigs}
+                      onDrop={viewOnlyMode ? undefined : (e) => handleDrop(e, fieldName, fieldValue)}
+                      onDragOver={viewOnlyMode ? undefined : (e) => handleDragOver(e, fieldName)}
+                      onDragLeave={viewOnlyMode ? undefined : handleDragLeave}
+                      isDropTarget={isDraggingOver === fieldName}
+                    />
+                    {fieldSchema.description && (
+                      <Typography variant='caption' color='text.secondary' sx={{ mt: ds.space[1], display: 'block' }}>
+                        {fieldSchema.description}
+                      </Typography>
+                    )}
+                  </>
                 )}
                 {!isAccountField && (options as any[]).some((o) => o?.icon) && validationErrors[fieldName] && (
                   <Typography sx={{ mt: ds.space[1], fontSize: 'var(--ds-text-small)', color: ds.red[500] }}>
