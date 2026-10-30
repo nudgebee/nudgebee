@@ -383,6 +383,10 @@ const NON_GRANTABLE_ACTIONS = new Set<string>([
   // tenant-admin only in runbook-server (bee/modes.go, install.go checkInstaller).
   'bees_update_modes',
   'bees_check_install',
+  // Connecting the tenant's own bee repository decides which bees its admins
+  // can install: tenant-admin only in runbook-server (bee/sources.go).
+  'bees_upsert_source',
+  'bees_delete_source',
   // Reloads the shared system templates for every tenant, not the caller's:
   // tenant-admin only, never a grant.
   'workflow_sync_templates',
