@@ -1189,7 +1189,12 @@ func EventEvidenceShape(id events.InvestigateData) string {
 		case len(s.items) > 1:
 			desc += fmt.Sprintf(", list of %d entries", len(s.items))
 		}
-		if sectionDataIsString(s.items) {
+		switch {
+		case s.name == "markdown_data":
+			// A CI failure's job-log excerpt: told to decode it, agents
+			// json.load-ed it, failed and read the file again (#42851).
+			desc += ", each entry's .data is markdown text, not JSON; the start of each is below"
+		case sectionDataIsString(s.items):
 			desc += ", each entry's .data is a JSON document stored as a string: decode it a second time"
 		}
 		withData = append(withData, desc+")")
@@ -1209,6 +1214,7 @@ func EventEvidenceShape(id events.InvestigateData) string {
 	b.WriteString(previewOthers(id.Others))
 	b.WriteString(previewMetricCards(id.MetricsData))
 	b.WriteString(previewTraces(id.Traces))
+	b.WriteString(previewMarkdowns(id.Markdowns))
 	return b.String()
 }
 
