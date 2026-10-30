@@ -2,6 +2,7 @@ package triage
 
 import (
 	"context"
+	"nudgebee/services/internal/database/models"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -35,5 +36,25 @@ func TestListThresholdSuggestions_CarriesResolutionOutcome(t *testing.T) {
 	require.Nil(t, resp.Suggestions[1].PRURL)
 	require.Equal(t, "Failed", *resp.Suggestions[1].ResolutionStatus)
 	require.Equal(t, "boom", *resp.Suggestions[1].ResolutionMessage)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Only an open PR keeps a stale row listed: apply_status stays pending after a PR fails.
+func TestListThresholdSuggestions_FailedPRAgesOut(t *testing.T) {
+	raw, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raw.Close() })
+	db := sqlx.NewDb(raw, "sqlmock")
+
+	openPROnly := `apply_status = 'pending' AND EXISTS \(SELECT 1 FROM event_resolution er WHERE er\.id = event_threshold_suggestions\.resolution_id AND er\.status = \$3\)`
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM event_threshold_suggestions.*`+openPROnly).
+		WithArgs("t1", listedMaxAge, models.RecommendationResolutionStatusInProgress).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(`LEFT JOIN.*`+openPROnly).
+		WithArgs("t1", listedMaxAge, models.RecommendationResolutionStatusInProgress, 20, 0).
+		WillReturnRows(sqlmock.NewRows([]string{"alert_rule_key"}))
+
+	_, err = ListThresholdSuggestions(context.Background(), db, "t1", nil, "", "", 20, 0)
+	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

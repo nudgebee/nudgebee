@@ -97,6 +97,19 @@ type dataCleanupJob struct {
 	MaxBatches int
 }
 
+// orphanedEventResolutionsQuery deletes resolutions with no parent event. An Alert Tuning PR has
+// no event by design: its resolution is reached through event_threshold_suggestions.resolution_id,
+// so that link keeps it. Once a newer PR replaces the link, the old row is reclaimed here.
+func orphanedEventResolutionsQuery(batchSize int) string {
+	return fmt.Sprintf(`WITH to_del AS (
+					SELECT er.id FROM event_resolution er
+					WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.id = er.event_id)
+					  AND NOT EXISTS (SELECT 1 FROM event_threshold_suggestions s WHERE s.resolution_id = er.id)
+					LIMIT %d
+				) DELETE FROM event_resolution WHERE id IN (SELECT id FROM to_del)`,
+		batchSize)
+}
+
 func CleanupData(ctx *security.RequestContext, job ...string) {
 	// Only the inactive-resources sweep needs to know; skip the lookup otherwise.
 	hasRelationships := false
@@ -402,12 +415,7 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 				Name:      "event_resolutions_orphaned",
 				Metastore: database.Metastore,
 				Batched:   true,
-				Query: fmt.Sprintf(`WITH to_del AS (
-					SELECT er.id FROM event_resolution er
-					WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.id = er.event_id)
-					LIMIT %d
-				) DELETE FROM event_resolution WHERE id IN (SELECT id FROM to_del)`,
-					cleanupBatchSize),
+				Query:     orphanedEventResolutionsQuery(cleanupBatchSize),
 			},
 			{
 				// Granular telemetry metric points accumulated by collectors, OpenCost,

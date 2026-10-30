@@ -14,7 +14,7 @@ import { Label } from '@ui/Label';
 import PRLink from '@shared/links/PRLink';
 import apiUser from '@api1/user';
 import apiTriage, { type ThresholdSuggestionItem } from '@api1/triage';
-import { appliedIsCurrent, offersNumber, recommendationDisplay, recommendationTypeOf, waitChange } from './thresholdVerdict';
+import { appliedIsCurrent, offersNumber, prOutcomeOf, recommendationDisplay, recommendationTypeOf, waitChange } from './thresholdVerdict';
 import { ds } from 'src/utils/colors';
 import useKubernetesEventFilters from '@hooks/useKubernetesEventFilters';
 import ThresholdEvidence, { RecentEventsTab } from './ThresholdEvidence';
@@ -59,7 +59,6 @@ const CONFIDENCE_VARIANTS: Record<string, string> = {
 
 const APPLY_STATUS_LABELS: Record<string, { label: string; variant: string }> = {
   applied: { label: 'Applied', variant: 'green' },
-  pending: { label: 'PR pending', variant: 'yellow' },
   failed: { label: 'Apply failed', variant: 'red' },
   reverted: { label: 'Reverted', variant: 'grey' },
 };
@@ -191,6 +190,7 @@ const ThresholdSuggestionsManager: React.FC<ThresholdSuggestionsManagerProps> = 
       const recStyle = recommendationDisplay(recType, item.recommendation_label);
       // An apply made before the advice was last recomputed is history, not the state of this advice.
       const appliedEarlier = item.apply_status === 'applied' && !appliedIsCurrent(item);
+      const prOutcome = prOutcomeOf(item);
       const waitText = waitChange(recType, item.metric_stats);
       // The last run could not read the rule's metric, so the advice shown is from an earlier one.
       const fetchFailed = !!item.metric_stats?.last_fetch_failed_at;
@@ -213,12 +213,8 @@ const ThresholdSuggestionsManager: React.FC<ThresholdSuggestionsManagerProps> = 
           component: (
             <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
               <Label text={recStyle.label} variant={recStyle.variant} dot />
-              {item.apply_status === 'pending' && (item.pr_url || item.resolution_status) ? (
-                <PRLink
-                  prURL={item.pr_url || undefined}
-                  status={item.resolution_status || undefined}
-                  statusMessage={item.resolution_message || undefined}
-                />
+              {prOutcome ? (
+                <PRLink {...prOutcome} />
               ) : (
                 item.apply_status && (
                   <Label

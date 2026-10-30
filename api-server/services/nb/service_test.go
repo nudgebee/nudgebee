@@ -28,6 +28,14 @@ func TestJobCleanup(t *testing.T) {
 	CleanupData(ctx, "slo_report")
 }
 
+// An Alert Tuning PR has no event, so the sweep must keep any resolution a suggestion still links to.
+func TestOrphanedEventResolutionsQuery_KeepsLinkedSuggestionResolutions(t *testing.T) {
+	query := orphanedEventResolutionsQuery(10)
+	assert.Contains(t, query, "NOT EXISTS (SELECT 1 FROM events e WHERE e.id = er.event_id)")
+	assert.Contains(t, query, "NOT EXISTS (SELECT 1 FROM event_threshold_suggestions s WHERE s.resolution_id = er.id)")
+	assert.Contains(t, query, "LIMIT 10")
+}
+
 // Installs without the legacy relationships table drop its guard rather than fail
 // the whole inactive-resources sweep with "relation does not exist".
 func TestRelationshipGuards(t *testing.T) {

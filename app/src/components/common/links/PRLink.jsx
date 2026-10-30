@@ -3,6 +3,7 @@ import React from 'react';
 import CallMergeIcon from '@mui/icons-material/CallMerge';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import HourglassEmptyIcon from '@mui/icons-material/HourglassEmpty';
+import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import PropTypes from 'prop-types';
 import Tooltip from '@ui/Tooltip';
@@ -86,6 +87,12 @@ const STATE_BY_STATUS = {
   Failed: { tone: 'failed', icon: ErrorOutlineIcon, label: 'PR Failed', fallbackTooltip: 'PR creation failed' },
   InProgress: { tone: 'neutral', icon: HourglassEmptyIcon, label: 'PR Pending', fallbackTooltip: 'PR creation is in progress' },
   Success: { tone: 'neutral', icon: CheckCircleOutlineIcon, label: 'No PR Needed', fallbackTooltip: 'No change was required' },
+  Unknown: {
+    tone: 'neutral',
+    icon: HelpOutlineIcon,
+    label: 'PR Outcome Unknown',
+    fallbackTooltip: 'No record of this PR is left. Check the repository.',
+  },
 };
 
 /**

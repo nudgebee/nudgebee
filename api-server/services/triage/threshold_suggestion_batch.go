@@ -916,11 +916,14 @@ func ListThresholdSuggestions(ctx context.Context, db *sqlx.DB, tenantID string,
 	// A row is recomputed only while its rule keeps firing. One not recomputed for listedMaxAge
 	// belongs to a rule that went quiet, so its advice describes a past week; it leaves the list.
 	// A row with a change applied or a PR open stays, since it is where that change is reverted
-	// or tracked.
+	// or tracked. apply_status stays 'pending' whatever became of a PR, so a PR counts as open
+	// only while its resolution is in progress; a failed one ages out with the rest.
 	where := "WHERE tenant_id = $1 AND (status = 'quality_only' OR (status = 'ok' AND COALESCE(metric_stats->>'recommendation_type', '') <> 'review_alert'))" +
-		" AND (computed_at > NOW() - $2::interval OR apply_status IN ('applied', 'pending'))"
-	args := []interface{}{tenantID, listedMaxAge}
-	argIdx := 3
+		" AND (computed_at > NOW() - $2::interval OR apply_status = 'applied'" +
+		" OR (apply_status = 'pending' AND EXISTS (SELECT 1 FROM event_resolution er" +
+		" WHERE er.id = event_threshold_suggestions.resolution_id AND er.status = $3)))"
+	args := []interface{}{tenantID, listedMaxAge, models.RecommendationResolutionStatusInProgress}
+	argIdx := 4
 
 	if len(cloudAccountIDs) == 1 {
 		where += fmt.Sprintf(" AND cloud_account_id = $%d", argIdx)
