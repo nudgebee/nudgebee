@@ -200,7 +200,11 @@ const CloudAccountEvents = (props: {
   const { severityFilterType, eventNamesFilter, sourceFilter, statusFilter, nbStatusFilter } = useEventCloudFilter(
     props.accountId as string,
     { subjectNamespace: props?.serviceName },
-    { startTime: new Date(selectedDateRange.startDate).toISOString(), endTime: new Date(selectedDateRange.endDate).toISOString() }
+    {
+      startTime: new Date(selectedDateRange.startDate).toISOString(),
+      endTime: new Date(selectedDateRange.endDate).toISOString(),
+      timeColumn: 'starts_at',
+    }
   );
 
   const [selectedNbStatus, setSelectedNbStatus] = useState<Array<{ value: string }>>([]);

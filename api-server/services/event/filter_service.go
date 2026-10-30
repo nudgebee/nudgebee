@@ -6,6 +6,7 @@ import (
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/lib/pq"
@@ -405,7 +406,23 @@ func validateFilterRequest(req GetEventFilterValuesRequest) error {
 		return fmt.Errorf("label_key is required when filter_types includes 'label_value'")
 	}
 
+	if req.TimeColumn != nil && *req.TimeColumn != EventFilterTimeColumnCreatedAt && *req.TimeColumn != EventFilterTimeColumnStartsAt {
+		return fmt.Errorf("invalid time_column: %s", *req.TimeColumn)
+	}
+
 	return nil
+}
+
+// applyTimeColumn rewrites the query's StartTime/EndTime window predicates to
+// the requested column. The templates are written against created_at; only the
+// two window predicates reference it, so the targeted rewrite below cannot
+// touch anything else.
+func applyTimeColumn(query string, req GetEventFilterValuesRequest) string {
+	if req.TimeColumn == nil || *req.TimeColumn != EventFilterTimeColumnStartsAt {
+		return query
+	}
+	query = strings.ReplaceAll(query, "created_at >= $3", "starts_at >= $3")
+	return strings.ReplaceAll(query, "created_at <= $4", "starts_at <= $4")
 }
 
 // getAccessibleAccountIDs returns the list of account IDs the user can access
@@ -536,6 +553,8 @@ func executeFilterQuery(
 	default:
 		return nil, fmt.Errorf("unsupported filter type: %s", filterType)
 	}
+
+	query = applyTimeColumn(query, req)
 
 	// Execute query
 	rows, err := dbms.Db.QueryxContext(ctx, query, args...)

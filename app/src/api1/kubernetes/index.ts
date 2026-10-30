@@ -3432,7 +3432,14 @@ query event_label_values($limit:Int){
    * Get event filter values using consolidated API
    * Fetches multiple filter types in a single request for better performance
    */
-  async getEventFilterValues(params: { accountId?: string; filterTypes: string[]; startTime?: string; endTime?: string; limit?: number }) {
+  async getEventFilterValues(params: {
+    accountId?: string;
+    filterTypes: string[];
+    startTime?: string;
+    endTime?: string;
+    timeColumn?: 'created_at' | 'starts_at';
+    limit?: number;
+  }) {
     if (params.accountId === 'demo') {
       return {
         data: { event_get_filter_values: { filters: [], account_id: null } },
@@ -3461,6 +3468,7 @@ query event_label_values($limit:Int){
           filter_types: params.filterTypes,
           start_time: params.startTime || null,
           end_time: params.endTime || null,
+          time_column: params.timeColumn || null,
           limit: params.limit || null,
         },
       });
