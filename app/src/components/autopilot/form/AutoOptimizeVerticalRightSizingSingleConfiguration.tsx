@@ -39,6 +39,19 @@ const TimeHeader = ({ title, subtitle }: TimeHeaderProps) => (
   </Box>
 );
 
+// Cron day-of-week numbers for the Weekly picker's ids (buttonConfiguration.timeButtonConfigs.weekly).
+const WEEKDAY_CRON: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+
+// The schedule is stored only as a cron expression (schedule.frequency), so the Daily/Weekly pickers
+// write one: the chosen hours (ids "hour0".."hour23", midnight if none) on the chosen days.
+const buildScheduleCron = (hourIds: string[], dayIds: string[]): string => {
+  // Nothing picked: back to an empty cron, which saves as the hourly default.
+  if (!hourIds.length && !dayIds.length) return '';
+  const hours = hourIds.map((id) => Number(id.replace('hour', ''))).sort((a, b) => a - b);
+  const days = dayIds.map((id) => WEEKDAY_CRON[id]).sort((a, b) => a - b);
+  return `0 ${hours.length ? hours.join(',') : '0'} * * ${days.length ? days.join(',') : '*'}`;
+};
+
 TimeHeader.propTypes = {
   title: PropTypes.string.isRequired,
   subtitle: PropTypes.string.isRequired,
@@ -105,6 +118,8 @@ const VerticalAutoOptimizeSingleConfiguration = ({
   const [isWeeklyTimeFrameOpen, setIsWeeklyTimeFrameOpen] = useState(false);
   const [selectedTimeFrame, setSelectedTimeFrame] = useState<string>('Cron Expression');
   const [cronExpression, setCronExpression] = useState(autoOptimizeData?.schedule_time || '');
+  const [scheduleHours, setScheduleHours] = useState<string[]>([]);
+  const [scheduleDays, setScheduleDays] = useState<string[]>([]);
   const [algo, setAlgo] = useState(autoOptimizeData?.rule?.cpu?.algo ?? 'NBALGO');
   const [buffer, setBuffer] = useState(autoOptimizeData?.rule?.cpu?.buffer_pct ?? 0);
   const [memAlgo, setMemAlgo] = useState(autoOptimizeData?.rule?.memory?.algo ?? 'max');
@@ -651,9 +666,11 @@ const VerticalAutoOptimizeSingleConfiguration = ({
     if (next === 'Daily') {
       setIsDailyTimeFrameOpen(true);
       setIsWeeklyTimeFrameOpen(false);
+      if (scheduleHours.length) setCronExpression(buildScheduleCron(scheduleHours, []));
     } else if (next === 'Weekly') {
       setIsWeeklyTimeFrameOpen(true);
       setIsDailyTimeFrameOpen(true);
+      if (scheduleHours.length || scheduleDays.length) setCronExpression(buildScheduleCron(scheduleHours, scheduleDays));
     } else if (next === 'Cron Expression') {
       setIsWeeklyTimeFrameOpen(false);
       setIsDailyTimeFrameOpen(false);
@@ -662,6 +679,16 @@ const VerticalAutoOptimizeSingleConfiguration = ({
 
   const updateCronJob = (value: string) => {
     setCronExpression(value);
+  };
+
+  const handleScheduleHours = (next: string[]) => {
+    setScheduleHours(next);
+    setCronExpression(buildScheduleCron(next, selectedTimeFrame === 'Weekly' ? scheduleDays : []));
+  };
+
+  const handleScheduleDays = (next: string[]) => {
+    setScheduleDays(next);
+    setCronExpression(buildScheduleCron(scheduleHours, next));
   };
 
   const handleCancel = () => {
@@ -1284,7 +1311,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
             </Box>
           </Box>
           <Box>
-            <TimeHeader title='Cron Expression' subtitle='' />
+            <TimeHeader title='Cron Expression' subtitle='Leave empty to run every hour.' />
             <Box sx={{ width: ds.space.mul(0, 75) }}>
               <Input size='sm' value={cronExpression} name='updateCron' onChange={updateCronJob} disabled={reviewAutoOptimize} />
             </Box>
@@ -1297,8 +1324,8 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                   selection='multiple'
                   size='sm'
                   ariaLabel='Daily hours'
-                  value={[]}
-                  onChange={() => {}}
+                  value={scheduleHours}
+                  onChange={handleScheduleHours}
                   options={buttonConfiguration.timeButtonConfigs.daily.map((b) => ({
                     value: b.id,
                     label: b.label,
@@ -1314,8 +1341,8 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                   selection='multiple'
                   size='sm'
                   ariaLabel='Weekly days'
-                  value={[]}
-                  onChange={() => {}}
+                  value={scheduleDays}
+                  onChange={handleScheduleDays}
                   options={buttonConfiguration.timeButtonConfigs.weekly.map((b) => ({
                     value: b.id,
                     label: b.label,

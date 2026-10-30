@@ -48,6 +48,13 @@ function parseInsightJsonFields(rows: any[]) {
   }));
 }
 
+// Splits a comma list of Nubi ranks ("P0,P1", the urgent band) into trimmed, non-empty values.
+const splitRanks = (value: unknown): string[] =>
+  String(value)
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+
 export const LIST_k8_CLUSTER_DATA = `
 query listK8ClusterData {
   k8s_cluster_groupings: k8s_cluster_groupings_v2 {
@@ -908,6 +915,9 @@ function buildEventFilterParams(query: any) {
   if (query?.computed_priority) {
     if (Array.isArray(query['computed_priority'])) {
       filterParams['computed_priority'] = { _in: query['computed_priority'] };
+    } else if (String(query['computed_priority']).includes(',')) {
+      // "P0,P1" is the urgent band the Troubleshoot analytics drill-down opens.
+      filterParams['computed_priority'] = { _in: splitRanks(query['computed_priority']) };
     } else {
       filterParams['computed_priority'] = { _eq: query['computed_priority'] };
     }
@@ -2147,7 +2157,9 @@ query list_k8_issues_count {
       // lists then add up to more rows than the unfiltered one.
       const havingParams: any = {};
       if (query['nb_priority']) {
-        havingParams['latest_computed_priority'] = { _eq: query['nb_priority'] };
+        // "P0,P1" (the urgent band) matches either rank; a single rank matches exactly.
+        const ranks = splitRanks(query['nb_priority']);
+        havingParams['latest_computed_priority'] = ranks.length > 1 ? { _in: ranks } : { _eq: query['nb_priority'] };
       }
       if (query['latest_priority']) {
         havingParams['latest_priority'] = { _eq: query['latest_priority'] };

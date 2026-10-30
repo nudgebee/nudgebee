@@ -292,17 +292,6 @@ const TroubleshootSummary = ({ tab = 'auto', range }) => {
       <Card size='sm' sx={statCardSx}>
         <Stat
           size='md'
-          label='Total Triage'
-          info={{
-            tooltip: 'Total number of events that were triaged in the last 24 hours.',
-          }}
-          value={inv.loading ? '…' : inv.current.toLocaleString()}
-        />
-      </Card>
-
-      <Card size='sm' sx={statCardSx}>
-        <Stat
-          size='md'
           label='Total Time Saved'
           info={{
             tooltip: `Engineer time saved in the last 24h (ignores the date filter below). For each completed investigation we compare ${baseTitle}'s actual runtime to a configurable manual baseline. The badge shows the average % of manual effort automated.`,

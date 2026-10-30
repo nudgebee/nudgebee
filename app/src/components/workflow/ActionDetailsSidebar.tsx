@@ -106,10 +106,10 @@ const TASKS_WITHOUT_INDIVIDUAL_RUN = new Set([
   'core.switch',
   'core.foreach',
   'core.call-workflow',
-  'ai.router',
+  'llm.router',
   'core.approval',
   'core.wait',
-  'ai.llm_event_investigate',
+  'llm.event_investigate',
 ]);
 
 // Tasks that don't support dry run (these skip execution during dry run)

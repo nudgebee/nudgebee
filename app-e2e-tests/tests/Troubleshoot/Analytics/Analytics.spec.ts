@@ -173,9 +173,9 @@ test(
       await locators.clickableTile(URGENT_PROBLEMS_TILE).click();
       await parkCursor(page);
       await expect(page).toHaveURL(new RegExp(`#${DRILLDOWN_FRAGMENT}\\b`), { timeout: 60000 });
-      // The urgent tile pins P1 on the way through; the distinct-problems tile does not, so
-      // this is what tells the two drill-downs apart.
-      await expect(page).toHaveURL(/[?&]eventComputedPriority=P1\b/);
+      // The urgent tile pins the P0-P1 band on the way through; the distinct-problems tile does
+      // not, so this is what tells the two drill-downs apart. Builds before #42730 pinned P1 only.
+      await expect(page).toHaveURL(/[?&]eventComputedPriority=(P0(,|%2C)P1|P1)\b/);
     });
 
     await test.step("Browser back returns to Analytics, not to the events list", async () => {

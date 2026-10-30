@@ -170,12 +170,14 @@ const PVAutoOptimizeSingleConfiguration = ({
       setIsLoading(true);
     }
 
+    // A cleared field falls back to the 80% default (the same default the optimizer uses).
+    const parsedThreshold = parseInt(thresholdPct, 10);
     const data = {
       account_id: autoOptimizeData?.accountId ?? autoOptimizeData?.account_id ?? selectedCluster?.value,
       category: 'pvc_rightsize',
       resource_filter: resourceFilter,
       auto_optimize_config: {
-        rightsize_threshold_pct: thresholdPct ? parseInt(thresholdPct) : 10,
+        rightsize_threshold_pct: Number.isNaN(parsedThreshold) ? 80 : parsedThreshold,
         increase_by_pct: increasePct ? parseInt(increasePct) : 10,
       },
       schedule: {

@@ -68,6 +68,12 @@ describe('apiKubernetes.getK8sEventGroupings rank and severity filters', () => {
     expect(fullQuery()).not.toContain('__HAVING__');
   });
 
+  it('matches either rank for the P0-P1 urgent band the Troubleshoot analytics drill-down opens', async () => {
+    await apiKubernetes.getK8sEventGroupings(20, 0, { account_id: 'acc-1', nb_priority: 'P0,P1' }, GROUP_BY, GROUP_BY);
+
+    expect(listCall()).toContain('having:{latest_computed_priority:{_in:["P0","P1"]}},');
+  });
+
   it('counts the groups that pass the filter, so the total matches the rows', async () => {
     await apiKubernetes.getK8sEventGroupings(20, 0, { account_id: 'acc-1', nb_priority: 'P2', latest_priority: 'HIGH' }, GROUP_BY, GROUP_BY);
 

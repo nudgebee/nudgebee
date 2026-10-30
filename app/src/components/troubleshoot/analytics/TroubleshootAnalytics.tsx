@@ -521,7 +521,7 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
         evidence: 'Compared against the previous window of the same length.',
         actionText: 'See urgent issues',
         // An issue count, so it opens the issue ("Unique") list, not the event list.
-        action: () => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P1', eventsView: 'unique' }),
+        action: () => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P0,P1', eventsView: 'unique' }),
       });
     }
 
@@ -719,7 +719,7 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
             label='Problems we rated urgent'
             value={urgent}
             previous={prevUrgent}
-            onClick={() => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P1', eventsView: 'unique' })}
+            onClick={() => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P0,P1', eventsView: 'unique' })}
           />
           {/* No previous-period comparison, so no delta — but it sits in a row with
               two that do, so the same Card + Stat keeps its sizing aligned. */}

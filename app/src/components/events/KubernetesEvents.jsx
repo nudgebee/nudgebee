@@ -366,6 +366,7 @@ const KubernetesEventsTable = ({
     { value: 'P1', label: 'P1' },
     { value: 'P2', label: 'P2' },
     { value: 'P3', label: 'P3' },
+    { value: 'P0,P1', label: 'P0–P1 (urgent)' },
   ];
   const sortByOptions = [
     { value: 'created_at', label: 'Time' },
