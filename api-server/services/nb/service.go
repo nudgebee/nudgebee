@@ -227,9 +227,20 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 				Query:     fmt.Sprintf(`DELETE FROM cloud_account_usage_report WHERE report_date < now() - interval '%d days'`, config.Config.NBRetentionDaysCloudAccountUsageReport),
 			},
 			{
-				Name:      "k8s_pods",
-				Metastore: database.Metastore,
-				Query:     fmt.Sprintf(`DELETE FROM k8s_pods WHERE is_active = false and creation_time < now() - interval '%d days'`, config.Config.NBRetentionDaysK8sResources),
+				// Deleted pods are kept for the retention window, so high-churn clusters
+				// (Jobs, CI runners) age out hundreds of thousands of rows a day; ~106K
+				// pods/day per cluster was reported on a 4-cluster install. One unbatched
+				// DELETE held a single long transaction over all of them. 100 batches
+				// (1M per run) keeps a daily run ahead of that inflow.
+				Name:       "k8s_pods",
+				Metastore:  database.Metastore,
+				Batched:    true,
+				MaxBatches: 100,
+				Query: fmt.Sprintf(`WITH to_del AS (
+					SELECT ctid FROM k8s_pods
+					WHERE is_active = false AND creation_time < now() - interval '%d days'
+					LIMIT %d
+				) DELETE FROM k8s_pods WHERE ctid IN (SELECT ctid FROM to_del)`, config.Config.NBRetentionDaysK8sResources, cleanupBatchSize),
 			},
 			{
 				Name:      "k8s_workloads",
