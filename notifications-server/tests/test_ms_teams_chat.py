@@ -852,12 +852,19 @@ def _poll_with(redis, deltas, before_update=None):
 
 def _notice_cards(sender):
     cards = [call.args[3].attachments[0].content for call in sender.update.call_args_list]
-    return [c for c in cards if any(b["text"] == thinking._GAVE_UP_NOTICE for b in c["body"])]
+    return [c for c in cards if any(b["text"] == thinking._gave_up_notice() for b in c["body"])]
 
 
 def test_the_card_says_the_steps_stopped_after_repeated_fetch_failures(redis):
     sender = _poll_with(redis, [])
     assert len(_notice_cards(sender)) == 1
+
+
+def test_the_stopped_notice_uses_the_branded_assistant_name(redis, monkeypatch):
+    monkeypatch.setattr(settings.urls, "assistant_name", "Atlas")
+    sender = _poll_with(redis, [])
+    (card,) = _notice_cards(sender)
+    assert any(b["text"].startswith("Atlas is still working") for b in card["body"])
 
 
 def test_the_card_says_the_steps_stopped_at_the_deadline(redis, monkeypatch):

@@ -29,7 +29,7 @@ from notifications_server.configs.settings import settings
 from notifications_server.services.cache import Cache
 from notifications_server.services.ms_teams.bot_sender import TeamsBotError, card_activity, get_sender
 from notifications_server.services.slack_progress import (
-    _GAVE_UP_NOTICE,
+    _gave_up_notice,
     _TOOL_STATUS_TO_TASK_STATUS,
     _fetch_delta,
     _task_title,
@@ -74,7 +74,7 @@ def thinking_card(steps, stalled=False) -> dict:
             }
         )
     if stalled:
-        body.append({"type": "TextBlock", "text": _GAVE_UP_NOTICE, "wrap": True, "spacing": "Medium"})
+        body.append({"type": "TextBlock", "text": _gave_up_notice(), "wrap": True, "spacing": "Medium"})
     return {
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",

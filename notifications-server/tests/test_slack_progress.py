@@ -767,7 +767,7 @@ class TestPollLifecycle:
             self._run(common, cache)
         common.slack_app.client.stop_stream.assert_called_once()
         common.slack_app.client.chat_postMessage.assert_called_once_with(
-            token="xoxb-test", channel="C222", thread_ts="1000.1", text=slack_progress._GAVE_UP_NOTICE
+            token="xoxb-test", channel="C222", thread_ts="1000.1", text=slack_progress._gave_up_notice()
         )
 
     def test_notice_is_posted_before_the_final_flush(self):
@@ -781,6 +781,17 @@ class TestPollLifecycle:
             with patch.object(slack_progress, "_flush_final_delta", side_effect=lambda *a: order.append("flush")):
                 self._run(common, cache)
         assert order == ["notice", "flush"]
+
+    def test_notice_uses_the_branded_assistant_name(self):
+        common = self._common()
+        cache = MagicMock()
+        cache.get_event_entry.side_effect = [{}, {"stream_ts": "pending-fixed"}] + [{"stream_ts": "3000.3"}] * 2
+        cache.update_event_entry.return_value = True
+        with patch.object(settings.urls, "assistant_name", "Atlas"):
+            with patch.object(settings.slack, "thinking_steps_max_minutes", -1):
+                self._run(common, cache)
+        text = common.slack_app.client.chat_postMessage.call_args.kwargs["text"]
+        assert text.startswith("Atlas is still working") and "Nubi" not in text
 
     def test_posts_notice_after_repeated_fetch_failures(self):
         common = self._common()

@@ -88,14 +88,19 @@ _INITIAL_HEADER = "Thinking"
 _INITIAL_TASK_ID = "starting"
 _INITIAL_TASK_TITLE = "Understanding your query"
 _CONTINUING_TASK_TITLE = "investigating..."
+
+
 # Posted in the thread when the poller stops on its own (deadline or repeated
 # fetch failures) while the turn may still be running, so the frozen panel is
 # not the last thing the user sees. Says nothing about the cause: the poller
 # cannot tell a slow turn from a stuck one.
-_GAVE_UP_NOTICE = (
-    "Nubi is still working on this, but the live progress view has stopped updating. "
-    "The answer will be posted here when it is ready."
-)
+def _gave_up_notice():
+    return (
+        f"{settings.urls.assistant_name} is still working on this, but the live progress view has stopped "
+        "updating. The answer will be posted here when it is ready."
+    )
+
+
 # Placeholder stream key written before chat.startStream returns a real ts, so
 # a settle racing the stream's creation always finds a key to clear. Each claim
 # carries a unique suffix so overlapping turns can't mistake each other's claim
@@ -298,7 +303,7 @@ def _poll(common_service, entry, thread_ts):
 def _post_gave_up_notice(common_service, token, channel_id, thread_ts):
     try:
         common_service.slack_app.client.chat_postMessage(
-            token=token, channel=channel_id, thread_ts=thread_ts, text=_GAVE_UP_NOTICE
+            token=token, channel=channel_id, thread_ts=thread_ts, text=_gave_up_notice()
         )
     except Exception as e:
         LOG.warning("thinking steps: failed to post gave-up notice for %s: %s", thread_ts, e)
