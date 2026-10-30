@@ -171,14 +171,14 @@ func TestThrottlingTrend_ClimbFromTheRealFit(t *testing.T) {
 func TestThrottlingTrend_StandingAndBurstWording(t *testing.T) {
 	standing := Result{Status: StatusBreached, Condition: ConditionThrottling, Container: "app", HoursOfData: 72, SlopePctPerDay: 0,
 		ThresholdPct: 25, CurrentPct: 32, PerPodLimit: 0.25, LimitUnit: UnitCores, Daily: days(31, 33, 30)}
-	msg := throttlingTrend.card(standing, verdictStanding).Insight[0].Message
+	msg := throttlingTrend.card(standing, verdictStanding, testEnd).Insight[0].Message
 	assert.Equal(t, "A standing CPU shortage, not a one-off: throttling was above 25% on every full day of data. "+
 		"CPU throttling of container app by day (daily mean): 2026-10-07 31%, 2026-10-08 33%, 2026-10-09 30%; now 32% (last 6h), flat. "+
 		"The CPU limit (250m per pod) is too low for the normal load.", msg)
 
 	burst := Result{Status: StatusNotProjected, Condition: ConditionThrottling, Container: "app", HoursOfData: 72, SlopePctPerDay: -0.4,
 		ThresholdPct: 25, CurrentPct: 6, Daily: days(4, 6, 5)}
-	card := throttlingTrend.card(burst, verdictBurst)
+	card := throttlingTrend.card(burst, verdictBurst, testEnd)
 	assert.Equal(t, "info", card.Insight[0].Severity)
 	assert.Equal(t, "No multi-day climb behind this alert: the daily mean stayed under 25%. "+
 		"CPU throttling of container app by day (daily mean): 2026-10-07 4%, 2026-10-08 6%, 2026-10-09 5%; now 6% (last 6h), falling 0.4 pp/day. "+
@@ -201,12 +201,27 @@ func TestThrottlingTrend_LiveCollectorIsStandingBurstThrottling(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, verdictStanding, v, "over 25% every whole day; its 5.7 pp rise must not read as \"a climb led to this alert\"")
 
-	msg := throttlingTrend.card(res, v).Insight[0].Message
+	msg := throttlingTrend.card(res, v, end).Insight[0].Message
 	assert.Contains(t, msg, "now 40.1% (last 6h), rising 1.9 pp/day.", "the rise is still stated")
-	assert.True(t, strings.HasSuffix(msg, "Average usage is only 201m of the 1000m limit, so this is burst throttling: the limit grants "+
+	assert.True(t, strings.HasSuffix(msg, "Average usage is only 148m of the 1000m limit, so this is burst throttling: the limit grants "+
 		"100ms of CPU per 100ms CFS period, and short bursts use it up before the period ends. A higher limit removes it; "+
 		"spreading bursty load over more replicas may help."), msg)
 	assert.NotContains(t, msg, "too low for the normal load", "20% of the limit is not a load the limit is too low for")
+}
+
+// nb-forecast-test-cpu-standing on the dev cluster, its alert of 2026-10-30 00:33: the
+// alert's own partial day was a 33-minute quiet window at 42m, the day before 125m.
+func TestThrottlingTrend_PartialAlertDayDoesNotDecideTheRemedy(t *testing.T) {
+	res := Result{Status: StatusBreached, Condition: ConditionThrottling, Container: "worker", HoursOfData: 55, ThresholdPct: 25,
+		CurrentPct: 34.3, PerPodLimit: 0.2, LimitUnit: UnitCores, Daily: []DailyRow{
+			{Date: "2026-10-27", ValuePct: 33.9, PerPodUsage: 0.159},
+			{Date: "2026-10-28", ValuePct: 39.4, PerPodUsage: 0.146},
+			{Date: "2026-10-29", ValuePct: 38.9, PerPodUsage: 0.125},
+			{Date: "2026-10-30", ValuePct: 5.6, PerPodUsage: 0.042},
+		}}
+	msg := throttlingTrend.card(res, verdictStanding, time.Date(2026, 10, 30, 0, 33, 30, 0, time.UTC)).Insight[0].Message
+	assert.True(t, strings.HasSuffix(msg, "The CPU limit (200m per pod) is too low for the normal load."),
+		"the newest whole day ran 125m of 200m, which is load; the alert's 42m quiet sliver must not call it burst throttling: %s", msg)
 }
 
 func TestThrottlingTrend_BurstQuotaIsStatedForASubCoreLimit(t *testing.T) {
@@ -230,7 +245,7 @@ func TestFullDays_ADayStartingAtTheFirstBucketIsWhole(t *testing.T) {
 func TestThrottlingTrend_ShortHistoryStandingHasNoUnmeasuredSlope(t *testing.T) {
 	short := Result{Status: StatusBreached, Condition: ConditionThrottling, Container: "app", HoursOfData: 30,
 		ThresholdPct: 25, CurrentPct: 41, PerPodLimit: 0.064, LimitUnit: UnitCores, Daily: dated("2026-10-08", 40, 45)}
-	msg := throttlingTrend.card(short, verdictStanding).Insight[0].Message
+	msg := throttlingTrend.card(short, verdictStanding, testEnd).Insight[0].Message
 	assert.Contains(t, msg, "2026-10-08 40%, 2026-10-09 45%; now 41% (last 6h). The CPU limit (64m per pod)",
 		"30h is too short to fit a slope, so none is stated: a zero slope there was never measured")
 	assert.NotContains(t, msg, "flat")
@@ -372,7 +387,7 @@ func TestMemoryTrend_BurstWording(t *testing.T) {
 		v, ok := classifyTrend(res, p, testEnd)
 		require.True(t, ok)
 		require.Equal(t, verdictBurst, v)
-		in := memoryTrend.card(res, v).Insight[0]
+		in := memoryTrend.card(res, v, testEnd).Insight[0]
 		assert.Equal(t, "info", in.Severity)
 		assert.Equal(t, "RSS stayed under 80% of the limit, the alert's own bar, on every day of the window. "+
 			"Memory RSS of container api by day (daily mean of hourly peaks, % of its limit): 2026-10-07 40%, 2026-10-08 42%, 2026-10-09 41%; now 41% (last 6h), flat. "+
@@ -384,7 +399,7 @@ func TestMemoryTrend_BurstWording(t *testing.T) {
 		res := flat(85, 86, 85)
 		v, _ := classifyTrend(res, p, testEnd)
 		require.Equal(t, verdictBurst, v)
-		msg := memoryTrend.card(res, v).Insight[0].Message
+		msg := memoryTrend.card(res, v, testEnd).Insight[0].Message
 		assert.True(t, strings.HasPrefix(msg, "RSS is close to the limit with no multi-day climb: it stayed between 80% and 90% of the limit. "), msg)
 		assert.True(t, strings.HasSuffix(msg, "A load spike can push it into an OOM kill."), msg)
 		assert.NotContains(t, msg, "cache")
@@ -392,7 +407,7 @@ func TestMemoryTrend_BurstWording(t *testing.T) {
 	t.Run("an OOM restart raises the severity and the text does not contradict it", func(t *testing.T) {
 		res := flat(40, 42, 41)
 		res.OOMRestarts6h = 1
-		in := memoryTrend.card(res, verdictBurst).Insight[0]
+		in := memoryTrend.card(res, verdictBurst, testEnd).Insight[0]
 		assert.Equal(t, "warning", in.Severity, "an OOM restart outranks a calm RSS")
 		assert.True(t, strings.HasSuffix(in.Message, "check the pod's tmpfs use before raising the limit. "+
 			"The container restarted 1 time in the last 6h with its last exit OOMKilled."), in.Message)

@@ -41,7 +41,9 @@ type alertTrend struct {
 	// resource is the limit the alert is about, "cpu" or "memory": the container to
 	// measure is the alert's own, or else the workload's only one limited on it.
 	resource string
-	insight  func(res Result, observed []DailyRow, v trendVerdict) playbooks.PlaybookActionResponseInsight
+	// insight words the verdict; whole is observed's whole days (all of observed when
+	// there are none), which a decision about the workload's normal load reads.
+	insight func(res Result, observed, whole []DailyRow, v trendVerdict) playbooks.PlaybookActionResponseInsight
 }
 
 var (
@@ -142,7 +144,7 @@ func (a *alertTrend) Execute(ctx playbooks.PlaybookActionContext, rawParams map[
 			"namespace", namespace, "workload", workload, "status", res.Status, "reason", res.Reason, "hours", res.HoursOfData)
 		return nil, nil
 	}
-	return a.card(res, verdict), nil
+	return a.card(res, verdict, end), nil
 }
 
 // workloadKindOf is the forecast's kind for an owner kind, or "" for one it cannot
@@ -168,8 +170,7 @@ func classifyTrend(res Result, p Params, end time.Time) (trendVerdict, bool) {
 	}
 	// The first hourly bucket is HoursOfData-1 hours before the last one, which is
 	// end's own hour.
-	first := end.Truncate(time.Hour).Add(-time.Duration(res.HoursOfData-1) * time.Hour)
-	counted, whole := fullDays(observed, first, end)
+	counted, whole := fullDays(observed, firstBucket(res, end), end)
 	if !slopeFitted(res, p) {
 		// Breached only: it is decided on the last 6h, so the data is current. A short
 		// insufficient history may have ended a day ago, and "standing" would describe
@@ -255,8 +256,15 @@ func observedDays(res Result) []DailyRow {
 
 // card is the daily table with the verdict as its insight. Nubi's investigation reads
 // insights inline, so the sentence carries the numbers, not just the label.
-func (a *alertTrend) card(res Result, verdict trendVerdict) playbooks.PlaybookActionResponseTable {
+// firstBucket is the time of a forecast's first hourly bucket: HoursOfData-1 hours
+// before the last one, which is end's own hour.
+func firstBucket(res Result, end time.Time) time.Time {
+	return end.Truncate(time.Hour).Add(-time.Duration(res.HoursOfData-1) * time.Hour)
+}
+
+func (a *alertTrend) card(res Result, verdict trendVerdict, end time.Time) playbooks.PlaybookActionResponseTable {
 	observed := observedDays(res)
+	whole, _ := fullDays(observed, firstBucket(res, end), end)
 	rows := make([][]any, 0, len(observed)+1)
 	for _, d := range observed {
 		rows = append(rows, []any{d.Date, trimFloat(d.ValuePct) + "%", amount(d.PerPodUsage, res.LimitUnit), amount(d.PerPodLimit, res.LimitUnit)})
@@ -276,7 +284,7 @@ func (a *alertTrend) card(res Result, verdict trendVerdict) playbooks.PlaybookAc
 		Headers:        a.headers,
 		Rows:           rows,
 		AdditionalInfo: info,
-		Insight:        []playbooks.PlaybookActionResponseInsight{a.insight(res, observed, verdict)},
+		Insight:        []playbooks.PlaybookActionResponseInsight{a.insight(res, observed, whole, verdict)},
 	}
 }
 
@@ -336,19 +344,24 @@ const cfsPeriod = 100 * time.Millisecond
 // burst that spends it before the period ends is held for the rest, whatever the
 // average. The pod figure is an average, so one hot pod among idle ones looks bursty
 // too; replicas then help, so they are offered, not ruled out.
-func cpuRemedy(res Result, observed []DailyRow) string {
-	last := observed[len(observed)-1]
-	if res.LimitUnit == UnitCores && res.PerPodLimit > 0 && last.PerPodUsage > 0 && last.PerPodUsage < burstyShareOfLimit*res.PerPodLimit {
+func cpuRemedy(res Result, whole []DailyRow) string {
+	// The newest whole day, not the alert's own partial one: an alert fires mid-day, and
+	// that sliver may be a quiet hour (measured: 42m against the 125m of the day before).
+	usage := 0.0
+	if len(whole) > 0 {
+		usage = whole[len(whole)-1].PerPodUsage
+	}
+	if res.LimitUnit == UnitCores && res.PerPodLimit > 0 && usage > 0 && usage < burstyShareOfLimit*res.PerPodLimit {
 		quota := time.Duration(res.PerPodLimit * float64(cfsPeriod))
 		return fmt.Sprintf("Average usage is only %s of the %s limit, so this is burst throttling: the limit grants %s of CPU per %s "+
 			"CFS period, and short bursts use it up before the period ends. A higher limit removes it; spreading bursty load "+
-			"over more replicas may help.", quantity(last.PerPodUsage, res.LimitUnit), quantity(res.PerPodLimit, res.LimitUnit),
+			"over more replicas may help.", quantity(usage, res.LimitUnit), quantity(res.PerPodLimit, res.LimitUnit),
 			quota.Round(100*time.Microsecond), cfsPeriod)
 	}
 	return fmt.Sprintf("The CPU limit (%s per pod) is too low for the normal load.", quantity(res.PerPodLimit, res.LimitUnit))
 }
 
-func throttlingInsight(res Result, observed []DailyRow, verdict trendVerdict) playbooks.PlaybookActionResponseInsight {
+func throttlingInsight(res Result, observed, whole []DailyRow, verdict trendVerdict) playbooks.PlaybookActionResponseInsight {
 	history := fmt.Sprintf("CPU throttling of container %s by day (daily mean): %s; %s",
 		res.Container, dailyMeans(observed), nowAndTrend(res))
 	threshold := trimFloat(res.ThresholdPct) + "%"
@@ -358,12 +371,12 @@ func throttlingInsight(res Result, observed []DailyRow, verdict trendVerdict) pl
 		if res.Status == StatusProjected && res.ETAHours != nil {
 			msg += fmt.Sprintf(". The trend line reaches %s in ~%s", threshold, humanHours(*res.ETAHours))
 		}
-		msg += ". It will keep firing until this changes. " + cpuRemedy(res, observed)
+		msg += ". It will keep firing until this changes. " + cpuRemedy(res, whole)
 		return playbooks.PlaybookActionResponseInsight{Message: msg, Severity: "warning"}
 	case verdictStanding:
 		return playbooks.PlaybookActionResponseInsight{
 			Message: fmt.Sprintf("A standing CPU shortage, not a one-off: throttling was above %s on every full day of data. %s. %s",
-				threshold, history, cpuRemedy(res, observed)),
+				threshold, history, cpuRemedy(res, whole)),
 			Severity: "warning",
 		}
 	case verdictBurst:
@@ -388,7 +401,7 @@ const memoryAlertBarPct = 80
 // with RSS under the alert's own bar is likely cache, and the card says so instead of
 // calling it a burst. It never says an OOM kill is not coming: memory-backed emptyDir
 // counts in working set, not in RSS, and is not reclaimed.
-func memoryInsight(res Result, observed []DailyRow, verdict trendVerdict) playbooks.PlaybookActionResponseInsight {
+func memoryInsight(res Result, observed, _ []DailyRow, verdict trendVerdict) playbooks.PlaybookActionResponseInsight {
 	history := fmt.Sprintf("Memory RSS of container %s by day (daily mean of hourly peaks, %% of its limit): %s; %s",
 		res.Container, dailyMeans(observed), nowAndTrend(res))
 	threshold := trimFloat(res.ThresholdPct) + "%"
