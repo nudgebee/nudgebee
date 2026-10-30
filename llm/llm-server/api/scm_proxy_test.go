@@ -27,7 +27,7 @@ func scmToken(t *testing.T, scm *workspace.ScmClaims) string {
 	config.Config.LlmServerJwtSecret = "test-secret"
 	security.SetTenantIdCacheForTest("scm-workspace", "scm-tenant")
 	stubTenantAccounts(t, "scm-workspace")
-	raw, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("scm-tenant", "user", []string{"scm-workspace"}), "scm-workspace", "", time.Minute)
+	raw, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("scm-tenant", "user", []string{"scm-workspace"}), "scm-workspace", "", "", time.Minute)
 	require.NoError(t, err)
 	if scm == nil {
 		return raw

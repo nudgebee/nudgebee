@@ -33,7 +33,7 @@ func TestCommandEnvBindsScmCommandsToTheProxy(t *testing.T) {
 		"GITHUB_TOKEN":           "real-token-must-not-survive",
 	}
 
-	env, err := w.commandEnv(ctx, "ws-acct", caller)
+	env, err := w.commandEnv(ctx, "ws-acct", "", caller)
 	require.NoError(t, err)
 
 	for _, k := range []string{ENV_NB_SCM_GITHUB_TOOL, ENV_NB_SCM_GITHUB_CONFIG, ENV_NB_SCM_WRITE, "GITHUB_TOKEN", "GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITLAB_HOST", "GITLAB_TOKEN"} {
@@ -49,7 +49,7 @@ func TestCommandEnvBindsScmCommandsToTheProxy(t *testing.T) {
 	require.NotNil(t, claims.Scm)
 	assert.Equal(t, ScmClaims{Github: &ScmBinding{Tool: "github_execute", Config: "acme-github"}, Write: true}, *claims.Scm)
 
-	plain, err := w.commandEnv(ctx, "ws-acct", map[string]string{})
+	plain, err := w.commandEnv(ctx, "ws-acct", "", map[string]string{})
 	require.NoError(t, err)
 	assert.Nil(t, parseExecutionToken(t, plain[ENV_NB_WORKSPACE_TOKEN]).Scm, "other commands' tokens are not bound to an integration")
 	_, hasProxy := plain[ENV_NB_SCM_PROXY_URL]
@@ -61,7 +61,7 @@ func TestCommandEnvBindsBothProvidersAndRejectsHalfBindings(t *testing.T) {
 	w := &workspaceManager{httpClient: &http.Client{Timeout: 60 * time.Second}}
 	ctx := security.NewRequestContextForTenantAccountAdmin("t1", "u1", []string{"ws-acct"})
 
-	env, err := w.commandEnv(ctx, "ws-acct", map[string]string{
+	env, err := w.commandEnv(ctx, "ws-acct", "", map[string]string{
 		ENV_NB_SCM_GITHUB_TOOL:   "github_execute",
 		ENV_NB_SCM_GITHUB_CONFIG: "acme-github",
 		ENV_NB_SCM_GITLAB_TOOL:   "gitlab_execute",
@@ -83,7 +83,7 @@ func TestCommandEnvBindsBothProvidersAndRejectsHalfBindings(t *testing.T) {
 	assert.Equal(t, "acme-gitlab", claims.Gitlab.Config)
 	assert.False(t, claims.Write)
 
-	_, err = w.commandEnv(ctx, "ws-acct", map[string]string{ENV_NB_SCM_GITHUB_TOOL: "github_execute"})
+	_, err = w.commandEnv(ctx, "ws-acct", "", map[string]string{ENV_NB_SCM_GITHUB_TOOL: "github_execute"})
 	assert.ErrorContains(t, err, "incomplete scm proxy binding", "a half-marked command fails instead of running unbound")
 }
 

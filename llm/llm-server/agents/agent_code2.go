@@ -307,7 +307,7 @@ const codeAnalysisTokenGrace = 10 * time.Minute
 // the system user, for background runs) instead of with the pod's own token.
 // The token travels only in the request body: never log it.
 func setAnalysisWorkspaceToken(ctx *security.RequestContext, accountId string, analyzeRequest map[string]any) error {
-	token, err := workspace.ExecutionToken(ctx, accountId, "", codeAnalysisMaxPollDuration+codeAnalysisTokenGrace)
+	token, err := workspace.ExecutionToken(ctx, accountId, "", "", codeAnalysisMaxPollDuration+codeAnalysisTokenGrace)
 	if err != nil {
 		return fmt.Errorf("workspace token: %w", err)
 	}

@@ -259,6 +259,9 @@ func authorizeWorkspaceRequest(c *gin.Context, requestedAccountId string, tracer
 	if claims.TargetAccountId != "" {
 		c.Set("workspace_allowed_target", claims.TargetAccountId)
 	}
+	if claims.ConversationId != "" {
+		c.Set("workspace_conversation_id", claims.ConversationId)
+	}
 	return ctx, nil
 }
 
@@ -493,6 +496,11 @@ func handleWorkspaceExecute(c *gin.Context, tracer trace.Tracer, meter metric.Me
 			c.JSON(http.StatusForbidden, gin.H{"error": "workspace token does not permit the selected target"})
 			return
 		}
+		if err := recordWorkspaceTarget(c, tools.ConversationTargetAccount, plan.TargetAccountID); err != nil {
+			writeWorkspaceHandlerAudit(ctx, plan.Request, toolName, plan.TargetAccountID, false)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errWorkspaceTargetNotRecorded})
+			return
+		}
 		result, executeErr := handler.Execute(ctx, toolCtx, plan)
 		writeWorkspaceHandlerAudit(ctx, plan.Request, toolName, plan.TargetAccountID, executeErr == nil)
 		c.JSON(workspaceExecuteReply(result, executeErr))
@@ -523,10 +531,33 @@ func handleWorkspaceExecute(c *gin.Context, tracer trace.Tracer, meter metric.Me
 		c.JSON(http.StatusForbidden, gin.H{"error": "workspace token does not permit the selected target"})
 		return
 	}
+	recordErr := recordWorkspaceTarget(c, tools.ConversationTargetAccount, targetAccountId)
+	if recordErr == nil && workspaceIntegrationJobs[relayJob] {
+		recordErr = recordWorkspaceTarget(c, tools.ConversationTargetIntegration, toolCtx.ToolConfig.Id)
+	}
+	if recordErr != nil {
+		writeWorkspaceExecuteAudit(ctx, req, toolName, targetAccountId, false)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errWorkspaceTargetNotRecorded})
+		return
+	}
 	result, err := tools.ExecuteContainerJob(toolCtx, relayJob, req.Command, targetAccountId, req.Arguments, true)
 	writeWorkspaceExecuteAudit(ctx, req, toolName, targetAccountId, err == nil)
 	c.JSON(workspaceExecuteReply(result, err))
 }
+
+// errWorkspaceTargetNotRecorded is returned instead of running a command whose
+// target could not be recorded on its conversation.
+const errWorkspaceTargetNotRecorded = "Nudgebee could not record which account or integration this command uses, so it was not run; try again"
+
+// recordWorkspaceTarget records that the conversation running this command
+// used a target, before the command is sent; the command must not run when it
+// fails. Tokens issued without a conversation (code analysis) record nothing.
+func recordWorkspaceTarget(c *gin.Context, kind, targetID string) error {
+	return recordConversationTarget(c.GetString("workspace_conversation_id"), kind, targetID, tools.ConversationTargetViaWorkspace)
+}
+
+// recordConversationTarget is replaced in tests, which have no database.
+var recordConversationTarget = tools.RecordConversationTarget
 
 func writeWorkspaceHandlerAudit(ctx *security.RequestContext, req WorkspaceExecuteRequest, toolName, targetAccountId string, success bool) {
 	// Cloud-collector owns cloud-command outcome auditing. Retain the existing

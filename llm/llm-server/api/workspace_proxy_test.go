@@ -509,7 +509,7 @@ func TestWorkspaceTokenBindsCrossClusterTarget(t *testing.T) {
 	config.Config.LlmServerJwtSecret = "test-secret"
 	security.SetTenantIdCacheForTest("bound-workspace", "bound-tenant")
 	stubTenantAccounts(t, "bound-workspace", "selected-target")
-	token, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("bound-tenant", "user", []string{"bound-workspace", "selected-target"}), "bound-workspace", "selected-target", time.Minute)
+	token, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("bound-tenant", "user", []string{"bound-workspace", "selected-target"}), "bound-workspace", "selected-target", "", time.Minute)
 	require.NoError(t, err)
 	c := workspaceTokenRequest(token)
 	_, err = authorizeWorkspaceRequest(c, "bound-workspace", nil, nil)
@@ -519,15 +519,48 @@ func TestWorkspaceTokenBindsCrossClusterTarget(t *testing.T) {
 	require.Equal(t, "selected-target", allowed)
 	_, err = authorizeWorkspaceRequest(c, "selected-target", nil, nil)
 	require.Error(t, err)
-	_, err = workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("bound-tenant", "user", []string{"bound-workspace"}), "bound-workspace", "selected-target", time.Minute)
+	_, err = workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("bound-tenant", "user", []string{"bound-workspace"}), "bound-workspace", "selected-target", "", time.Minute)
 	require.Error(t, err)
+}
+
+// A command's token names its conversation, and the targets the command
+// reaches are recorded against it; a token with no conversation records none.
+func TestWorkspaceTokenRecordsTargetsForItsConversation(t *testing.T) {
+	config.Config.LlmServerJwtSecret = "test-secret"
+	security.SetTenantIdCacheForTest("conv-workspace", "conv-tenant")
+	stubTenantAccounts(t, "conv-workspace", "conv-target")
+	restore := recordConversationTarget
+	t.Cleanup(func() { recordConversationTarget = restore })
+	var recorded []string
+	recordConversationTarget = func(conversationID, kind, targetID, via string) error {
+		recorded = append(recorded, strings.Join([]string{conversationID, kind, targetID, via}, " "))
+		return nil
+	}
+	user := security.NewRequestContextForTenantAccountAdmin("conv-tenant", "user", []string{"conv-workspace", "conv-target"})
+
+	token, err := workspace.ExecutionToken(user, "conv-workspace", "conv-target", "conv-1", time.Minute)
+	require.NoError(t, err)
+	c := workspaceTokenRequest(token)
+	_, err = authorizeWorkspaceRequest(c, "conv-workspace", nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, recordWorkspaceTarget(c, tools.ConversationTargetAccount, "conv-target"))
+	require.Equal(t, []string{"conv-1 account conv-target workspace"}, recorded)
+
+	recorded = nil
+	token, err = workspace.ExecutionToken(user, "conv-workspace", "", "", time.Minute)
+	require.NoError(t, err)
+	c = workspaceTokenRequest(token)
+	_, err = authorizeWorkspaceRequest(c, "conv-workspace", nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, recordWorkspaceTarget(c, tools.ConversationTargetAccount, "conv-workspace"))
+	require.Equal(t, []string{" account conv-workspace workspace"}, recorded, "no conversation: RecordConversationTarget skips it")
 }
 
 func TestWorkspaceExecutionTokenWithoutTargetUsesSignedUserGrants(t *testing.T) {
 	config.Config.LlmServerJwtSecret = "test-secret"
 	security.SetTenantIdCacheForTest("grant-workspace", "grant-tenant")
 	stubTenantAccounts(t, "grant-workspace", "grant-target")
-	token, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("grant-tenant", "user", []string{"grant-workspace", "grant-target"}), "grant-workspace", "", time.Minute)
+	token, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("grant-tenant", "user", []string{"grant-workspace", "grant-target"}), "grant-workspace", "", "", time.Minute)
 	require.NoError(t, err)
 	c := workspaceTokenRequest(token)
 	ctx, err := authorizeWorkspaceRequest(c, "grant-workspace", nil, nil)
@@ -559,7 +592,7 @@ func TestWorkspaceExecutionTokensKeepConcurrentUsersIsolated(t *testing.T) {
 	} {
 		t.Run(tc.user, func(t *testing.T) {
 			caller := security.NewRequestContextForTenantAccountAdmin("isolation-tenant", tc.user, []string{workspaceAccount, tc.account})
-			token, err := workspace.ExecutionToken(caller, workspaceAccount, "", time.Minute)
+			token, err := workspace.ExecutionToken(caller, workspaceAccount, "", "", time.Minute)
 			require.NoError(t, err)
 			ctx, err := authorizeWorkspaceRequest(workspaceTokenRequest(token), workspaceAccount, nil, nil)
 			require.NoError(t, err)
@@ -585,7 +618,7 @@ func TestExecutionTokenAuthorizesAsTheUser(t *testing.T) {
 	stubTenantAccounts(t, "ws-acct")
 	var readOnly security.SecurityContext
 	require.NoError(t, json.Unmarshal([]byte(`{"TenantId":"t1","UserId":"u1","AccountIds":["ws-acct"],"Roles":["account_admin_readonly"],"ScopedEntityIds":{"account_admin_readonly":["ws-acct"]}}`), &readOnly))
-	token, err := workspace.ExecutionToken(security.NewRequestContext(context.Background(), &readOnly, slog.Default(), nil, nil), "ws-acct", "", time.Minute)
+	token, err := workspace.ExecutionToken(security.NewRequestContext(context.Background(), &readOnly, slog.Default(), nil, nil), "ws-acct", "", "", time.Minute)
 	require.NoError(t, err)
 
 	c := workspaceTokenRequest(token)
@@ -611,7 +644,7 @@ func TestExecutionTokenAdmitsCustomRoleGrant(t *testing.T) {
 	stubTenantAccounts(t, "ws-acct", "other-acct")
 	var customOnly security.SecurityContext
 	require.NoError(t, json.Unmarshal([]byte(`{"TenantId":"t1","UserId":"u1","AccountIds":["ws-acct","other-acct"],"ScopedCustomPermissions":{"ws-acct":{"ai_misc:Execute":true}}}`), &customOnly))
-	token, err := workspace.ExecutionToken(security.NewRequestContext(context.Background(), &customOnly, slog.Default(), nil, nil), "ws-acct", "", time.Minute)
+	token, err := workspace.ExecutionToken(security.NewRequestContext(context.Background(), &customOnly, slog.Default(), nil, nil), "ws-acct", "", "", time.Minute)
 	require.NoError(t, err)
 	ctx, err := authorizeWorkspaceRequest(workspaceTokenRequest(token), "ws-acct", nil, nil)
 	require.NoError(t, err)
@@ -1116,14 +1149,14 @@ func TestWorkspaceTokenCarriesAGrantScopedRun(t *testing.T) {
 
 	// A person whose access to the target comes from a k8s:Read grant reads it
 	// too; with no grant there the target stays out of reach.
-	_, err := workspace.ExecutionToken(person, "bee-workspace", "bee-target", time.Minute)
+	_, err := workspace.ExecutionToken(person, "bee-workspace", "bee-target", "", time.Minute)
 	require.NoError(t, err, "a person's k8s:Read grant reaches the target")
 	var noGrant security.SecurityContext
 	require.NoError(t, json.Unmarshal([]byte(`{"TenantId":"bee-tenant","UserId":"bee","AccountIds":["bee-workspace","bee-target"]}`), &noGrant))
-	_, err = workspace.ExecutionToken(security.NewRequestContext(context.Background(), &noGrant, slog.Default(), nil, nil), "bee-workspace", "bee-target", time.Minute)
+	_, err = workspace.ExecutionToken(security.NewRequestContext(context.Background(), &noGrant, slog.Default(), nil, nil), "bee-workspace", "bee-target", "", time.Minute)
 	require.ErrorContains(t, err, "access denied", "no built-in role and no grant on the target")
 
-	token, err := workspace.ExecutionToken(security.WithGrantScopedRun(person), "bee-workspace", "bee-target", time.Minute)
+	token, err := workspace.ExecutionToken(security.WithGrantScopedRun(person), "bee-workspace", "bee-target", "", time.Minute)
 	require.NoError(t, err)
 	ctx, err := authorizeWorkspaceRequest(workspaceTokenRequest(token), "bee-workspace", nil, nil)
 	require.NoError(t, err)

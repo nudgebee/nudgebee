@@ -150,9 +150,10 @@ func TestExecutedTargetOf(t *testing.T) {
 // call's conversation belongs to origin-id, and prod-id is k8s-prod.
 func stubStampAccounts(t *testing.T) {
 	t.Helper()
-	conv, describe := conversationAccountOf, describeAccount
-	t.Cleanup(func() { conversationAccountOf, describeAccount = conv, describe })
+	conv, describe, record := conversationAccountOf, describeAccount, recordConversationTarget
+	t.Cleanup(func() { conversationAccountOf, describeAccount, recordConversationTarget = conv, describe, record })
 	conversationAccountOf = func(core.NbToolContext) string { return "origin-id" }
+	recordConversationTarget = func(string, string, string, string) error { return nil }
 	describeAccount = func(id string) *core.ExecutionTarget {
 		if id != "prod-id" {
 			return nil
@@ -250,6 +251,50 @@ func TestStampExecutedTarget_Integration(t *testing.T) {
 	require.NotContains(t, got.AdditionalDetails, core.MetadataResolvedTarget)
 	got = StampExecutedTarget(ok, nil, RecommendationExecuteTool{}, core.NbToolContext{AccountId: "origin-id", ToolConfig: core.ToolConfig{Name: "dev-pg"}}, "")
 	require.Equal(t, "dev-pg", got.AdditionalDetails[core.MetadataResolvedTarget])
+}
+
+// A stamped call records, on its conversation, the other account it ran on
+// and the integration it ran with. The conversation's own account is already
+// recorded when the conversation is saved.
+func TestStampExecutedTarget_RecordsConversationTargets(t *testing.T) {
+	stubStampAccounts(t)
+	var recorded []string
+	recordConversationTarget = func(conversationID, kind, targetID, via string) error {
+		recorded = append(recorded, strings.Join([]string{conversationID, kind, targetID, via}, " "))
+		return nil
+	}
+	ok := core.NBToolResponse{Status: core.NBToolResponseStatusSuccess}
+
+	asProd := core.NbToolContext{AccountId: "prod-id", ConversationId: "conv", ToolConfig: core.ToolConfig{Id: "prom-prod-id", Name: "prometheus-prod"}}
+	StampExecutedTarget(core.NBToolResponse{Status: core.NBToolResponseStatusError}, nil, RecommendationExecuteTool{}, asProd, "")
+	require.Equal(t, []string{"conv account prod-id tool", "conv integration prom-prod-id tool"}, recorded, "a failed call still reached k8s-prod")
+
+	recorded = nil
+	own := core.NbToolContext{AccountId: "origin-id", ConversationId: "conv", ToolConfig: core.ToolConfig{Id: "dev-pg-id", Name: "dev-pg"}}
+	StampExecutedTarget(ok, nil, RecommendationExecuteTool{}, own, "")
+	require.Equal(t, []string{"conv integration dev-pg-id tool"}, recorded, "only the integration: the own account is recorded on save")
+
+	recorded = nil
+	StampExecutedTarget(core.NBToolResponse{Status: core.NBToolResponseStatusWaiting}, nil, RecommendationExecuteTool{}, asProd, "")
+	require.Empty(t, recorded, "a call waiting on the user has not been sent")
+}
+
+// A result whose target could not be recorded is not handed back: who may read
+// the conversation is decided from those records.
+func TestStampExecutedTarget_WithholdsUnrecordedResult(t *testing.T) {
+	stubStampAccounts(t)
+	recordConversationTarget = func(string, string, string, string) error { return errors.New("db down") }
+	asProd := core.NbToolContext{AccountId: "prod-id", ConversationId: "conv", ToolConfig: core.ToolConfig{Id: "prom-prod-id", Name: "prometheus-prod"}}
+	ok := core.NBToolResponse{Status: core.NBToolResponseStatusSuccess, Data: "secret pod list"}
+
+	got := StampExecutedTarget(ok, nil, RecommendationExecuteTool{}, asProd, "")
+	require.Equal(t, core.NBToolResponseStatusError, got.Status)
+	require.NotContains(t, got.Data, "secret pod list")
+	require.Equal(t, "prod-id", ranOnAccount(got), "the call is still stamped with where it ran")
+
+	own := core.NbToolContext{AccountId: "origin-id", ConversationId: "conv"}
+	got = StampExecutedTarget(ok, nil, RecommendationExecuteTool{}, own, "")
+	require.Equal(t, "secret pod list", got.Data, "a call on the conversation's own account records nothing, so nothing is withheld")
 }
 
 // An agent called with a target (metrics, prometheus, delegate) is stamped

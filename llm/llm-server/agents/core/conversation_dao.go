@@ -17,6 +17,7 @@ import (
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 
+	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 
 	"github.com/google/uuid"
@@ -957,6 +958,9 @@ func (chat *ConversationDao) SaveConversation(id, sessionID, tenantId, accountID
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("history: failed to save conversation: %w", err)
 	}
+	// The home account is also checked from llm_conversations.account_id, so a
+	// failure here (already logged and counted) hides nothing from its readers.
+	_ = tools.RecordConversationTarget(lastId.String(), tools.ConversationTargetAccount, accountID, tools.ConversationTargetViaConversation)
 	slog.Info("dao: SaveConversation complete", "duration", time.Since(t0).String(), "account_id", accountID, "session_id", sessionID)
 	return lastId, nil
 }
