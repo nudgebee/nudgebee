@@ -703,7 +703,7 @@ func resolveZendutySubjectFromService(sc *security.RequestContext, parsedPayload
 	}
 
 	// reServiceNamePattern (pagerduty_webhook.go) matches lowercase hyphenated
-	// identifiers — "prod-unicorn-app" passes, "Database Team" does not.
+	// identifiers — "prod-checkout-app" passes, "Database Team" does not.
 	if !reServiceNamePattern.MatchString(serviceName) ||
 		accountHasWorkloadInventory(sc, secCtx.GetTenantId(), accountId) {
 		parsedPayload.EventSubjectName = ""

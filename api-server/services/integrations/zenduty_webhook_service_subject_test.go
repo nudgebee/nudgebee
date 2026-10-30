@@ -12,16 +12,16 @@ import (
 // and it is what keeps the "Database Team" leak (TestZenduty_CustomPayload_
 // PreventsServiceNameLeak) closed on accounts with no workload inventory.
 //
-// Service names below are the real values carried by an in-house alerting stack
-// routed through Zenduty, whose alerts carry no Alertmanager labels block at all.
+// Service names below follow the shape of those an in-house alerting stack routes
+// through Zenduty, whose alerts carry no Alertmanager labels block at all.
 func TestZendutyServiceSubject_ShapeGate(t *testing.T) {
 	accepted := []string{
-		"prod-unicorn-app",
-		"dorado-grocery",
-		"dorado-shopsy-fk",
-		"lockin-falcon-prod",
-		"prod-hyd-cosmos",
-		"prod-transactmonitor",
+		"prod-checkout-app",
+		"catalog-search",
+		"catalog-search-eu",
+		"wallet-ledger-prod",
+		"prod-east-metrics",
+		"prod-ordermonitor",
 	}
 	for _, name := range accepted {
 		assert.True(t, reServiceNamePattern.MatchString(name),
