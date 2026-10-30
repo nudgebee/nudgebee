@@ -75,6 +75,8 @@ export interface SoulRow {
    * Explicit / Inferred provenance chip.
    */
   sources?: Record<string, 'user' | 'agent'>;
+  /** Why Nubi guessed each agent-set field, keyed like `sources`. */
+  evidence?: Record<string, string>;
   markdown?: string;
   created_by?: string;
   updated_by?: string;
@@ -328,6 +330,22 @@ export const sessionsList = (opts: { userId?: string; limit?: number } = {}) =>
     limit: opts.limit ?? 50,
   });
 
+// ── Activity (the caller's own; what recent answers cited) ───────────────
+
+export interface UsedMemoryRow {
+  layer: 'preferences' | 'patterns' | 'collective' | 'decisions';
+  memory_id: string;
+  text: string;
+  conversation_id: string;
+  session_id: string;
+  account_id: string;
+  chat_title: string;
+  used_at: string;
+}
+
+export const activityList = (opts: { limit?: number } = {}) =>
+  call<MemoryLayerResponse<UsedMemoryRow>>('ai_memory_list', { layer: 'activity', limit: opts.limit ?? 50 });
+
 export const sessionDelete = (opts: { userId?: string; sessionId: string }) =>
   call('ai_memory_delete', {
     layer: 'session',
@@ -347,6 +365,8 @@ export interface CollectiveRow {
   body?: string;
   confidence?: number;
   status?: string;
+  scope?: Scope;
+  last_used_at?: string;
 }
 
 export const collectiveList = (opts: { limit?: number; agentModule?: string } = {}) =>
