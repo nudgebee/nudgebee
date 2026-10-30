@@ -422,6 +422,8 @@ services:
     image: ghcr.io/nudgebee/ml-k8s-server:edge
     build:
       context: ./ml-k8s-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
