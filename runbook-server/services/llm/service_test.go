@@ -482,3 +482,39 @@ func TestStartChat_SendsExtraHeaders(t *testing.T) {
 	assert.Equal(t, "run-1", gotClaim)
 	assert.NotContains(t, gotBody, "run-1", "the claim is not in the body")
 }
+
+// A task with a deadline keeps polling past the attempt cap, and when the
+// deadline passes it stops the conversation and says it gave up.
+func TestProcessRequest_DeadlineOutlastsAttemptCapThenStopsChat(t *testing.T) {
+	var polls, stops int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "chat_stop") {
+			stops++
+		} else if strings.HasSuffix(r.URL.Path, "chat_get") {
+			polls++
+		}
+		_ = json.NewEncoder(w).Encode(llmChatResponse{Data: llmAgentResponse{ConversationId: "conv-1", Status: "IN_PROGRESS"}})
+	}))
+	defer server.Close()
+
+	oldURL := config.Config.LlmServerUrl
+	config.Config.LlmServerUrl = server.URL
+	config.Config.RunbookServerLlmRetryAttempts = 2
+	config.Config.RunbookServerLlmInitialBackoffSeconds = 1
+	defer func() { config.Config.LlmServerUrl = oldURL }()
+
+	sc, _, _ := newTestSecurityContext(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+	defer cancel()
+	reqCtx := security.NewRequestContext(ctx, sc, nil, nil, nil)
+
+	_, err := ProcessRequest(reqCtx, LLMRequest{Message: "hi", AccountId: "acc-1"})
+
+	assert.Error(t, err)
+	assert.NotContains(t, err.Error(), "max retry attempts reached")
+	assert.Contains(t, err.Error(), "gave up waiting for the agent")
+	assert.Contains(t, err.Error(), "conversation was stopped")
+	assert.Greater(t, polls, 2, "the attempt cap must not apply under a deadline")
+	assert.Equal(t, 1, stops)
+}
