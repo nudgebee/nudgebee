@@ -231,11 +231,3 @@ func TestZendutyEnrich_Apply_AlertmanagerPrecedenceUnchanged(t *testing.T) {
 	assert.Equal(t, "prometheus", alert.Labels["nb_alert_source"])
 	assert.Equal(t, "platform", alert.Labels["namespace"])
 }
-
-func TestZendutyMD5EntityID(t *testing.T) {
-	assert.True(t, zendutyMD5EntityID.MatchString("783c8bc5d79e91a5222b059d1b881787"))
-	assert.True(t, zendutyMD5EntityID.MatchString("783C8BC5D79E91A5222B059D1B881787"))
-	for _, name := range []string{"KubePodNotReady", "pod-restarts", "783c8bc5d79e91a5222b059d1b88178"} {
-		assert.False(t, zendutyMD5EntityID.MatchString(name), name)
-	}
-}

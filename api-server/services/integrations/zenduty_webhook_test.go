@@ -240,9 +240,9 @@ func TestZenduty_CustomPayload_PreventsServiceNameLeak(t *testing.T) {
 	// Zenduty grouping safely preserved under nb_ prefix
 	assert.Equal(t, "Database Team", inv.Labels["nb_zenduty_service_name"])
 
-	// Fallback values when summary has no alertname and no subject resolved
-	assert.Equal(t, "ZD-999", inv.RuleId, "falls back to UniqueID when alertname/rulename absent")
-	assert.Equal(t, "ZD-999", inv.Fingerprint, "falls back to UniqueID when there is no alert identity and no IncidentKey")
+	// The title is the alert's identity when the summary has no alertname
+	assert.Equal(t, "Disk full on prod-db-1", inv.RuleId)
+	assert.Equal(t, core.CanonicalFingerprint("zenduty", "Disk full on prod-db-1", "svc-db"), inv.Fingerprint)
 
 	// Title preserved (no annotation_summary to override with)
 	assert.Equal(t, "Disk full on prod-db-1", got.EventTitle)
@@ -332,23 +332,23 @@ func TestZenduty_RepeatFiringsShareFingerprint(t *testing.T) {
 		"a Zenduty-generated incident_key must never become the fingerprint")
 }
 
-// Test 6: IncidentKey survives as a fallback for the shape where nothing else
-// identifies the alert — no alertname, no rulename, no resolvable subject.
-// A caller that pushes through Zenduty's Events API supplies its own stable
-// incident_key there, and it beats the per-incident UniqueID.
-func TestZenduty_NoAlertIdentity_FallsBackToIncidentKey(t *testing.T) {
+// Test 6: IncidentKey survives only for a title that names nothing. A title with a
+// name outranks it, because every incident_key Zenduty has sent us is its own random
+// per-incident value.
+func TestZenduty_NoAlertName_FallsBackToIncidentKey(t *testing.T) {
 	zd := newZendutyIntegration(t)
 
-	payload := strings.Replace(zendutyCustomPayload,
-		`"unique_id": "ZD-999",`,
-		`"unique_id": "ZD-999", "incident_key": "caller-supplied-disk-full-prod-db-1",`, 1)
+	payload := strings.NewReplacer(
+		`"unique_id": "ZD-999",`, `"unique_id": "ZD-999", "incident_key": "caller-supplied-key",`,
+		`"title": "Disk full on prod-db-1",`, `"title": "4da76ebecc31ea5b21aa5853e0b9c2b8",`,
+	).Replace(zendutyCustomPayload)
 
 	out, err := zd.ProcessEventWebook(newTestCtx(), []core.IntegrationConfigValue{}, os.Getenv("TEST_ACCOUNT"), payload)
 	assert.NoError(t, err)
 	assert.Len(t, out, 1)
 
 	assert.Equal(t, "", out[0].EventSubjectName, "guard: this payload must not resolve a subject")
-	assert.Equal(t, "caller-supplied-disk-full-prod-db-1", out[0].Investigation.Fingerprint)
+	assert.Equal(t, "caller-supplied-key", out[0].Investigation.Fingerprint)
 }
 
 // Test 7: the dedup-key precedence, exercised directly. The webhook unit tests
@@ -359,7 +359,7 @@ func TestZendutyFingerprint_Precedence(t *testing.T) {
 
 	t.Run("upstream Alertmanager fingerprint wins", func(t *testing.T) {
 		assert.Equal(t, "000fd06b1274d965",
-			zendutyFingerprint(amFP, "HighP95Latency", "nudgebee", "cloud-collector-server", "a title", "zd-key", "zd-uid"))
+			zendutyFingerprint(amFP, "HighP95Latency", "nudgebee", "cloud-collector-server", "a title", "svc-1", "zd-key", "zd-uid"))
 	})
 
 	// Two sibling alerts on ONE workload, told apart only by a label the resolved
@@ -367,76 +367,82 @@ func TestZendutyFingerprint_Precedence(t *testing.T) {
 	// the canonical fallback below cannot, which is exactly why it is the fallback.
 	t.Run("sibling alerts on one workload stay apart", func(t *testing.T) {
 		detect := zendutyFingerprint(map[string]string{"nb_alert_fingerprint": "b8d86a653803d8e0"},
-			"NBLLMEgressFilterFlagging", "nudgebee", "llm-server", "a title", "", "zd-1")
+			"NBLLMEgressFilterFlagging", "nudgebee", "llm-server", "a title", "svc-1", "", "zd-1")
 		redacted := zendutyFingerprint(map[string]string{"nb_alert_fingerprint": "bd0d9149542ad5f3"},
-			"NBLLMEgressFilterFlagging", "nudgebee", "llm-server", "a title", "", "zd-2")
+			"NBLLMEgressFilterFlagging", "nudgebee", "llm-server", "a title", "svc-1", "", "zd-2")
 		assert.NotEqual(t, detect, redacted)
 
-		merged := zendutyFingerprint(nil, "NBLLMEgressFilterFlagging", "nudgebee", "llm-server", "a title", "", "zd-1")
+		merged := zendutyFingerprint(nil, "NBLLMEgressFilterFlagging", "nudgebee", "llm-server", "a title", "svc-1", "", "zd-1")
 		assert.Equal(t, merged,
-			zendutyFingerprint(nil, "NBLLMEgressFilterFlagging", "nudgebee", "llm-server", "another title", "", "zd-2"),
+			zendutyFingerprint(nil, "NBLLMEgressFilterFlagging", "nudgebee", "llm-server", "another title", "svc-1", "", "zd-2"),
 			"documents the known coarseness of the no-payload fallback: one alertname, one chain")
 	})
 
 	t.Run("canonical when no payload was recovered", func(t *testing.T) {
 		assert.Equal(t,
 			core.CanonicalFingerprint("zenduty", "HighP95Latency", "nudgebee", "cloud-collector-server"),
-			zendutyFingerprint(nil, "HighP95Latency", "nudgebee", "cloud-collector-server", "a title", "zd-key", "zd-uid"))
+			zendutyFingerprint(nil, "HighP95Latency", "nudgebee", "cloud-collector-server", "a title", "svc-1", "zd-key", "zd-uid"))
 	})
 
-	// The degraded shape that produced the dev incident: Zenduty sent no labels
-	// and the alerts API was throttled, so nothing named the alert — but a
-	// subject did resolve. Keying on the subject alone put every alert on that
-	// workload in one occurrence chain; the title has to carry the alert identity.
+	// Nothing named the alert. Keying on the subject alone put every alert on a
+	// workload in one occurrence chain, so the title carries the alert identity and
+	// the Zenduty service anchors it.
 	t.Run("title identifies the alert when nothing else does", func(t *testing.T) {
-		rollout := zendutyFingerprint(nil, "", "", "redis-replicas",
-			"[Prometheus][KubeDeploymentRolloutStuck] - Deployment rollout is not progressing.", "zd-key-1", "zd-uid-1")
-		latency := zendutyFingerprint(nil, "", "", "redis-replicas",
-			"[Prometheus][HighP95Latency] - High P95 latency for redis-replicas", "zd-key-2", "zd-uid-2")
+		rollout := zendutyFingerprint(nil, "", "", "redis-replicas", "Rollout stuck", "svc-1", "zd-key-1", "zd-uid-1")
+		latency := zendutyFingerprint(nil, "", "", "redis-replicas", "High latency", "svc-1", "zd-key-2", "zd-uid-2")
 		assert.NotEqual(t, rollout, latency,
 			"two different alerts on one workload must not share an occurrence chain")
 
-		assert.NotEqual(t, core.CanonicalFingerprint("zenduty", "", "", "redis-replicas"), rollout,
-			"the subject-only key is what merged unrelated alerts; it must not be produced")
-
-		repeat := zendutyFingerprint(nil, "", "", "redis-replicas",
-			"[Prometheus][KubeDeploymentRolloutStuck] - Deployment rollout is not progressing.", "zd-key-3", "zd-uid-3")
+		repeat := zendutyFingerprint(nil, "", "", "redis-replicas", "Rollout stuck", "svc-1", "zd-key-3", "zd-uid-3")
 		assert.Equal(t, rollout, repeat,
 			"repeat firings still share a chain — neither incident_key nor unique_id may leak in")
+	})
+
+	t.Run("title key does not depend on the resolved subject", func(t *testing.T) {
+		assert.Equal(t,
+			zendutyFingerprint(nil, "", "", "", "Rollout stuck", "svc-1", "zd-key-1", "zd-uid-1"),
+			zendutyFingerprint(nil, "", "", "guessed-subject", "Rollout stuck", "svc-1", "zd-key-2", "zd-uid-2"),
+			"a subject the LLM resolved on one firing only must not split the chain")
+	})
+
+	t.Run("one title in two services stays apart", func(t *testing.T) {
+		assert.NotEqual(t,
+			zendutyFingerprint(nil, "", "", "", "Rollout stuck", "svc-1", "", "zd-uid-1"),
+			zendutyFingerprint(nil, "", "", "", "Rollout stuck", "svc-2", "", "zd-uid-2"))
 	})
 
 	t.Run("repeat firings share a key at every tier", func(t *testing.T) {
 		// Same alert, two incidents: Zenduty mints a fresh unique_id and a fresh
 		// random incident_key for each. Neither may leak into the key.
-		a := zendutyFingerprint(amFP, "HighP95Latency", "nudgebee", "svc", "a title", "key-a", "uid-a")
-		b := zendutyFingerprint(amFP, "HighP95Latency", "nudgebee", "svc", "a title", "key-b", "uid-b")
+		a := zendutyFingerprint(amFP, "HighP95Latency", "nudgebee", "svc", "a title", "svc-1", "key-a", "uid-a")
+		b := zendutyFingerprint(amFP, "HighP95Latency", "nudgebee", "svc", "a title", "svc-1", "key-b", "uid-b")
 		assert.Equal(t, a, b)
 
-		c := zendutyFingerprint(nil, "HighP95Latency", "nudgebee", "svc", "a title", "key-a", "uid-a")
-		d := zendutyFingerprint(nil, "HighP95Latency", "nudgebee", "svc", "a title", "key-b", "uid-b")
+		c := zendutyFingerprint(nil, "HighP95Latency", "nudgebee", "svc", "a title", "svc-1", "key-a", "uid-a")
+		d := zendutyFingerprint(nil, "HighP95Latency", "nudgebee", "svc", "a title", "svc-1", "key-b", "uid-b")
 		assert.Equal(t, c, d)
 	})
 
-	// A title with no subject to anchor it to is not an identity — the caller's
-	// own incident_key still wins for the Events-API shape.
-	t.Run("incident_key only without any alert identity", func(t *testing.T) {
-		assert.Equal(t, "zd-key", zendutyFingerprint(nil, "", "", "", "a title", "zd-key", "zd-uid"))
+	t.Run("incident_key only when the title names nothing", func(t *testing.T) {
+		assert.Equal(t, "zd-key", zendutyFingerprint(nil, "", "", "", "", "svc-1", "zd-key", "zd-uid"))
 	})
 
 	t.Run("unique_id is the last resort", func(t *testing.T) {
-		assert.Equal(t, "zd-uid", zendutyFingerprint(nil, "", "", "", "a title", "", "zd-uid"))
+		assert.Equal(t, "zd-uid", zendutyFingerprint(nil, "", "", "", "", "svc-1", "", "zd-uid"))
 	})
 }
 
-// Regression: a payload with no recoverable alert identity must flag its
-// aggregation_key as unstable. The fallback RuleId is incident.UniqueID, which
+// Regression: a title that names nothing leaves only incident.UniqueID, which
 // Zenduty generates fresh per incident — registering it as an event type mints
 // one event_rules row per firing (397 junk rows on dev before this guard).
 // See event.LabelUnstableAggregationKey.
-func TestZenduty_NoAlertIdentity_FlagsUnstableAggregationKey(t *testing.T) {
+func TestZenduty_NoAlertName_FlagsUnstableAggregationKey(t *testing.T) {
 	zd := newZendutyIntegration(t)
 
-	out, err := zd.ProcessEventWebook(newTestCtx(), []core.IntegrationConfigValue{}, os.Getenv("TEST_ACCOUNT"), zendutyCustomPayload)
+	payload := strings.Replace(zendutyCustomPayload,
+		`"title": "Disk full on prod-db-1",`, `"title": "4da76ebecc31ea5b21aa5853e0b9c2b8",`, 1)
+
+	out, err := zd.ProcessEventWebook(newTestCtx(), []core.IntegrationConfigValue{}, os.Getenv("TEST_ACCOUNT"), payload)
 	assert.NoError(t, err)
 	assert.Len(t, out, 1)
 
@@ -489,12 +495,11 @@ const zendutyPrometheusNoLabelsPayload = `{
   }
 }`
 
-// Reproduces the dev failure exactly: Zenduty's Prometheus integration sends no
-// labels, the API enrichment that would recover them is unavailable (rate
-// limited in dev, absent in this unit test), so the rule identity degrades to
-// the per-incident id. That id must be flagged, or every firing registers a new
-// event type — 397 junk event_rules rows before this guard.
-func TestZenduty_RealPrometheusShape_NoLabels_FlagsUnstableKey(t *testing.T) {
+// Reproduces the dev failure: Zenduty's Prometheus integration sends no labels and
+// the API enrichment that would recover them is unavailable (rate limited in dev,
+// absent in this unit test). The title names the alert, so the firing lands on the
+// same rule the API path produces, and the title text stays for subject resolution.
+func TestZenduty_RealPrometheusShape_NoLabels_RuleFromTitle(t *testing.T) {
 	zd := newZendutyIntegration(t)
 
 	out, err := zd.ProcessEventWebook(newTestCtx(), []core.IntegrationConfigValue{}, os.Getenv("TEST_ACCOUNT"), zendutyPrometheusNoLabelsPayload)
@@ -503,8 +508,9 @@ func TestZenduty_RealPrometheusShape_NoLabels_FlagsUnstableKey(t *testing.T) {
 
 	inv := out[0].Investigation
 	assert.Empty(t, inv.Labels["alertname"], "guard: this shape carries no Alertmanager labels")
-	assert.Equal(t, "ZDFAKEINCIDENT00000002", inv.RuleId, "degrades to the per-incident id")
-	assert.Equal(t, "true", inv.Labels[event.LabelUnstableAggregationKey])
+	assert.Equal(t, "ApplicationAPIFailures", inv.RuleId)
+	assert.Empty(t, inv.Labels[event.LabelUnstableAggregationKey])
+	assert.Contains(t, out[0].EventTitle, "High error rate", "the title text is what names the workload")
 }
 
 // A run that could not reach Zenduty's API must say so on the alert. The
@@ -525,4 +531,96 @@ func TestZenduty_EnrichmentUnavailable_IsFlaggedForTheLearnGuard(t *testing.T) {
 	assert.Empty(t, inv.Labels["alertname"], "guard: this shape carries no Alertmanager labels")
 	assert.Equal(t, "true", inv.Labels[LabelZendutyEnrichUnavailable],
 		"no API enrichment ran, so a guessed subject must not be learned")
+}
+
+// An alert from a source with no Alertmanager labels. The shape follows an in-house
+// alerting system that posts plain text to Zenduty; all names are synthetic.
+const zendutyPlainTextPayload = `{
+  "payload": {
+    "event_type": "triggered",
+    "incident": {
+      "summary": "BreachTime: Sat Nov 22 03:33:04 IST 2025\nBreachedChecks:\nOK: Conversion percentage :37.3 for init count :151.2\nVariables:\nsuccess_count_10m: 56.4\n\nDashboard",
+      "incident_number": 7001,
+      "creation_date": "2025-11-21T22:03:04Z",
+      "status": 1,
+      "unique_id": "ZDFAKEPLAINTEXT0000001",
+      "incident_key": "aBcDeFgHiJkLmNoPqRsTuV",
+      "title": "[OK] Card_Conversion_east",
+      "service": {
+        "name": "Payments Team",
+        "unique_id": "svc-payments"
+      },
+      "urgency": 1
+    }
+  }
+}`
+
+// The acceptance shape: firings of one rule, each with fresh Zenduty ids and with a
+// different state marker, land on one readable rule and one occurrence chain.
+func TestZenduty_PlainTextSource_RepeatFiringsShareOneRule(t *testing.T) {
+	zd := newZendutyIntegration(t)
+	ctx := newTestCtx()
+	acct := os.Getenv("TEST_ACCOUNT")
+
+	first, err := zd.ProcessEventWebook(ctx, []core.IntegrationConfigValue{}, acct, zendutyPlainTextPayload)
+	assert.NoError(t, err)
+	assert.Len(t, first, 1)
+
+	second, err := zd.ProcessEventWebook(ctx, []core.IntegrationConfigValue{}, acct, strings.NewReplacer(
+		`"unique_id": "ZDFAKEPLAINTEXT0000001"`, `"unique_id": "ZDFAKEPLAINTEXT0000002"`,
+		`"incident_key": "aBcDeFgHiJkLmNoPqRsTuV"`, `"incident_key": "zYxWvUtSrQpOnMlKjIhGfE"`,
+		`"title": "[OK] Card_Conversion_east"`, `"title": "[WARNING] Card_Conversion_east"`,
+	).Replace(zendutyPlainTextPayload))
+	assert.NoError(t, err)
+	assert.Len(t, second, 1)
+
+	assert.Equal(t, "Card_Conversion_east", first[0].Investigation.RuleId)
+	assert.Equal(t, "Card_Conversion_east", first[0].Investigation.RuleName)
+	assert.Equal(t, first[0].Investigation.RuleId, second[0].Investigation.RuleId)
+	assert.Equal(t, first[0].Investigation.Fingerprint, second[0].Investigation.Fingerprint)
+	assert.Empty(t, first[0].Investigation.Labels[event.LabelUnstableAggregationKey],
+		"a stable rule must register as an event type")
+}
+
+// [OK] on an open incident is a state marker, not a recovery: status comes from the
+// incident, and the marker must not reach the title the LLM and the UI read.
+func TestZenduty_OKMarkerIsNotARecovery(t *testing.T) {
+	zd := newZendutyIntegration(t)
+
+	out, err := zd.ProcessEventWebook(newTestCtx(), []core.IntegrationConfigValue{}, os.Getenv("TEST_ACCOUNT"), zendutyPlainTextPayload)
+	assert.NoError(t, err)
+	assert.Len(t, out, 1)
+
+	assert.Equal(t, event.EventStatusFiring, out[0].Investigation.Status)
+	assert.Equal(t, "Card_Conversion_east", out[0].EventTitle)
+}
+
+func TestZendutyTitleIdentity(t *testing.T) {
+	cases := []struct {
+		name, title, display, key string
+	}{
+		{"state marker", "[OK] Card_Conversion_east", "Card_Conversion_east", "Card_Conversion_east"},
+		{"severity marker", "[SEV0] consumer_lag__east", "consumer_lag__east", "consumer_lag__east"},
+		{"stacked markers", "[P1] [Triggered] Disk full", "Disk full", "Disk full"},
+		{"alertmanager marker", "[FIRING:3] Disk full", "Disk full", "Disk full"},
+		{"lower case marker", "[warning] Disk full", "Disk full", "Disk full"},
+		{"name bracket stays", "[P0-Android] page fetch failures", "[P0-Android] page fetch failures", "[P0-Android] page fetch failures"},
+		{"embedded bracket stays", "query deviated on '[P0-Android] page fetch", "query deviated on '[P0-Android] page fetch", "query deviated on '[P0-Android] page fetch"},
+		{"decimal and percent masked", "CPU at 97.3% on web-1", "CPU at 97.3% on web-1", "CPU at # on web-1"},
+		{"whole percent masked", "Disk 91% full", "Disk 91% full", "Disk # full"},
+		{"uuid masked", "Job 123e4567-e89b-12d3-a456-426614174000 failed", "Job 123e4567-e89b-12d3-a456-426614174000 failed", "Job # failed"},
+		{"long hex masked", "Trace abcdef0123456789ab slow", "Trace abcdef0123456789ab slow", "Trace # slow"},
+		{"host and ip kept", "Name|host-20077386|192.0.2.10", "Name|host-20077386|192.0.2.10", "Name|host-20077386|192.0.2.10"},
+		{"name digits kept", "Dip_Day_CH2", "Dip_Day_CH2", "Dip_Day_CH2"},
+		{"only an id", "4da76ebecc31ea5b21aa5853e0b9c2b8", "4da76ebecc31ea5b21aa5853e0b9c2b8", ""},
+		{"only a marker", "[OK]", "", ""},
+		{"empty", "", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			display, key := zendutyTitleIdentity(tc.title)
+			assert.Equal(t, tc.display, display)
+			assert.Equal(t, tc.key, key)
+		})
+	}
 }
