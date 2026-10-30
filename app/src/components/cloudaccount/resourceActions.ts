@@ -5,6 +5,19 @@ import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import TuneIcon from '@mui/icons-material/Tune';
 import TerminalIcon from '@mui/icons-material/Terminal';
+import { hasPermission, hasWriteAccess, missingPermissionMessage } from '@lib/auth';
+
+export const CLOUD_ACTION_PERMISSION = 'cloud:Execute';
+
+// Advisory mirror of the backend gate for these menus' RPC actions
+// (cloud_apply_command / cloud_execute_command → security.CanAccessAccount):
+// a built-in write role on the account OR a tenant-wide cloud:Execute custom
+// grant. Account-BOUND grants are deliberately not consulted — `cloud` is not
+// in @lib/auth's ACCOUNT_BOUND_MODULES until every cloud_* action the UI calls
+// is verified account_enforced. The gateway and handler re-check either way.
+export function hasCloudActionAccess(accountId?: string): boolean {
+  return hasWriteAccess(accountId) || hasPermission('cloud', 'Execute');
+}
 
 export type ConfirmationType = 'standard' | 'strict';
 
@@ -265,11 +278,16 @@ export function buildMenuItems(
   actions: ResourceAction[],
   resourceState: string,
   hasWrite: boolean
-): { id: string; label: string; reactIcon: React.ReactElement; disabled: boolean }[] {
+): { id: string; label: string; reactIcon: React.ReactElement; disabled: boolean; disabledTooltip?: string }[] {
   return actions.map((action) => ({
     id: action.id,
     label: action.label,
     reactIcon: action.reactIcon,
     disabled: !hasWrite || !action.isAvailable(resourceState),
+    // Only the role-disabled case gets a reason: a state-disabled action
+    // (Start on a running instance) is self-explanatory, and showing the
+    // permission message there would tell an admin to ask for a grant they
+    // already hold.
+    disabledTooltip: !hasWrite ? missingPermissionMessage(CLOUD_ACTION_PERMISSION) : undefined,
   }));
 }

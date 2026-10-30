@@ -196,6 +196,7 @@ export interface OverlayItemProps {
   /** Selected state — value-pickers only (Select / MultiSelect / FilterDropdown). */
   selected?: boolean;
   disabled?: boolean;
+  disabledTooltip?: React.ReactNode;
   /** Leading icon slot. */
   icon?: React.ReactNode;
   /** Trailing keyboard shortcut hint (e.g. '⌘D'). */
@@ -264,6 +265,7 @@ export function OverlayItem({
   tone = 'default',
   selected = false,
   disabled,
+  disabledTooltip,
   icon,
   kbd,
   badge,
@@ -278,8 +280,14 @@ export function OverlayItem({
       ? 'var(--ds-overlay-item-selected-bg)'
       : 'var(--ds-overlay-item-hover-bg)';
   const itemRole = React.useContext(OverlayItemRoleContext);
+  // `.Mui-disabled` sets pointer-events:none, so a disabled row never sees
+  // hover. A row that carries an explanation re-enables pointer events on
+  // itself (clicks stay inert via the onClick guard) instead of gaining a
+  // wrapper element — the row must stay a direct sibling of the other items
+  // so MenuList keyboard navigation keeps walking real rows.
+  const tooltipAnchored = Boolean(disabled && disabledTooltip);
 
-  return (
+  const row = (
     <MenuItem
       id={id}
       // component='div' to match MenuList (also div). Role + aria-selected set
@@ -288,7 +296,7 @@ export function OverlayItem({
       role={itemRole}
       aria-selected={itemRole === 'option' ? selected : undefined}
       disabled={disabled}
-      onClick={onClick}
+      onClick={disabled ? undefined : onClick}
       sx={{
         padding: ITEM_PADDING[size],
         margin: '0 var(--ds-overlay-item-margin-x)',
@@ -303,6 +311,10 @@ export function OverlayItem({
         alignItems: 'center',
         transition: 'background var(--ds-motion-micro) var(--ds-motion-ease)',
         '&:hover': { backgroundColor: hoverBg },
+        ...(tooltipAnchored && {
+          '&.Mui-disabled': { pointerEvents: 'auto', cursor: 'not-allowed' },
+          '&.Mui-disabled:hover': { backgroundColor: 'transparent' },
+        }),
       }}
     >
       {icon && (
@@ -396,6 +408,16 @@ export function OverlayItem({
       )}
     </MenuItem>
   );
+
+  if (tooltipAnchored) {
+    return (
+      <Tooltip title={disabledTooltip} placement='top'>
+        {row}
+      </Tooltip>
+    );
+  }
+
+  return row;
 }
 
 /* ════════════════════════════════════════════════════════════════════════

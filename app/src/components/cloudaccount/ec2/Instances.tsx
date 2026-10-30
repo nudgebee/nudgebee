@@ -18,8 +18,7 @@ import { useCurrencySymbol } from '@hooks/useCurrencySymbol';
 import { formatValueWithUnit, safeJSONParse } from 'src/utils/common';
 import TagsCell from '@components/cloudaccount/TagsCell';
 import { buildStateApiParams, getInstanceState, getStateColor, getStateDropdownOptions } from '@components/cloudaccount/stateFilter';
-import { hasWriteAccess } from '@lib/auth';
-import { getActionsForService, buildMenuItems } from '@components/cloudaccount/resourceActions';
+import { getActionsForService, buildMenuItems, hasCloudActionAccess } from '@components/cloudaccount/resourceActions';
 import { useCloudResourceAction } from '@hooks/useCloudResourceAction';
 import ConfirmActionDialog from '@components/cloudaccount/ConfirmActionDialog';
 import RunSsmCommandDialog from '@components/cloudaccount/RunSsmCommandDialog';
@@ -486,7 +485,7 @@ const InstancesView = (props: {
   };
 
   const ec2Actions = getActionsForService(props.serviceName);
-  const writeAccess = hasWriteAccess(props?.accountId);
+  const writeAccess = hasCloudActionAccess(props?.accountId);
 
   const actionHook = useCloudResourceAction({
     accountId: props.accountId ?? '',
@@ -648,6 +647,7 @@ const InstancesView = (props: {
                     id: `ec2-action-${item.resourse_id}-${m.id}`,
                     label: m.label,
                     disabled: m.disabled,
+                    disabledTooltip: m.disabledTooltip,
                     onSelect: () => onMenuClick({ id: m.id }, item),
                   }))}
                   trigger={

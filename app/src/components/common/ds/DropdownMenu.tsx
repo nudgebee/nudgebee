@@ -6,7 +6,9 @@
  *              size  = 'sm' | 'md'
  *              item.tone = 'default' | 'danger'
  *              composition: items | sections | +kbd | +icons | +description
- *                (auto from item shape; `description` renders a two-line item)
+ *                (auto from item shape; `description` renders a two-line item;
+ *                `disabledTooltip` explains WHY a disabled row is inert — e.g.
+ *                a missing permission in `missingPermissionMessage()` wording)
  *              searchable = boolean (optional sticky search header — geometry/styling
  *                lifted verbatim from `ds/FilterDropdown` so the two
  *                primitives stay visually identical)
@@ -67,6 +69,12 @@ export interface DropdownMenuItemAction {
   kbd?: string;
   tone?: DropdownMenuItemTone;
   disabled?: boolean;
+  /**
+   * Tooltip explaining WHY the item is disabled (e.g. a role-missing
+   * permission, in `missingPermissionMessage()` wording). Shows on hover even
+   * though the row itself is inert. Ignored unless `disabled` is true.
+   */
+  disabledTooltip?: React.ReactNode;
   /** Mark this item as the currently active/selected value. */
   active?: boolean;
   /** Omit when `items` is set — a submenu parent toggles expand instead of selecting. */
@@ -378,6 +386,7 @@ export function DropdownMenu({
                     <OverlayItem
                       size={size}
                       disabled={item.disabled}
+                      disabledTooltip={item.disabledTooltip}
                       icon={item.icon}
                       trailingIcon={<SubmenuChevron expanded={groupOpen} />}
                       id={item.id}
@@ -395,6 +404,7 @@ export function DropdownMenu({
                           size={size}
                           tone={subItem.tone}
                           disabled={subItem.disabled}
+                          disabledTooltip={subItem.disabledTooltip}
                           selected={subItem.active}
                           icon={subItem.icon}
                           description={subItem.description}
@@ -415,6 +425,7 @@ export function DropdownMenu({
                   size={size}
                   tone={item.tone}
                   disabled={item.disabled}
+                  disabledTooltip={item.disabledTooltip}
                   selected={item.active}
                   icon={item.icon}
                   description={item.description}

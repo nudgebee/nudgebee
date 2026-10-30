@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="ds-last-changed-on" content="2026-09-06" />
+    <meta name="ds-last-changed-on" content="2026-10-30" />
     <title>DropdownMenu — staged selection</title>
   </head>
   <body>
@@ -18,6 +18,14 @@
     <p>
       The trigger exposes expanded state. Items retain keyboard navigation and disabled states. Keep Save disabled while saving or when unchanged;
       show errors within the open menu. Existing menu behavior is unchanged when these optional props are omitted.
+    </p>
+    <h2>Disabled-item tooltip</h2>
+    <p>
+      Set <code>disabledTooltip</code> on an item to say <em>why</em> the row is inert — a role-disabled action names the missing permission in
+      <code>missingPermissionMessage()</code> wording. A disabled row normally carries <code>pointer-events: none</code>; a row with a tooltip
+      re-enables pointer events on itself (<code>cursor: not-allowed</code>, hover wash suppressed, clicks stay inert) so hover reaches it without a
+      wrapper element — the row stays a direct sibling of the other items, preserving keyboard navigation. The prop is ignored while the item is
+      enabled; never use it to carry a description for an active row.
     </p>
   </body>
 </html>
