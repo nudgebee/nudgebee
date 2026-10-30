@@ -62,7 +62,7 @@ dependencies = [
     "beautifulsoup4==4.15.0",
     "lxml==6.1.1",
     "markdownify==1.2.3",
-    "pymupdf==1.28.2",
+    "pymupdf==2.0",
     "jq==1.12.0",
 
     # --- Security-forced transitive bumps (CVE fixes; none imported directly) ---
