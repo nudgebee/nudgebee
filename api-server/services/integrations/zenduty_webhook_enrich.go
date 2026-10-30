@@ -779,10 +779,11 @@ func alertmanagerPayloadToLabels(p alertmanagerPayload) map[string]string {
 		if first.GeneratorURL != "" {
 			labels["source_url"] = first.GeneratorURL
 		}
-		// Alertmanager's own fingerprint — a stable per-series dedup key. The
-		// PagerDuty path has no equivalent.
+		// Alertmanager's own fingerprint — a per-series dedup key hashed from the
+		// alert's labels. A short-lived label value (a RabbitMQ channel pid, a
+		// rescheduled pod) changes it on every firing, so normalize those first.
 		if first.Fingerprint != "" {
-			labels["nb_alert_fingerprint"] = first.Fingerprint
+			labels["nb_alert_fingerprint"] = core.StableAlertmanagerFingerprint("zenduty", first.Fingerprint, first.Labels)
 		}
 		labels["nb_alert_firing_count"] = strconv.Itoa(len(p.Alerts))
 	}

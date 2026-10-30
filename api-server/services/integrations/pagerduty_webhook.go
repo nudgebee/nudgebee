@@ -1005,9 +1005,16 @@ func applyPagerDutyIncident(sc *security.RequestContext, parsedPayload *core.Eve
 	alertData := extractAlertData(incident)
 	parsedPayload.EventDescription = createDynamicDescriptionFromAlertData(alertData, incident)
 
-	// Set fingerprint using dedup key for better alert correlation
+	// Set fingerprint using dedup key for better alert correlation. Alertmanager
+	// derives that key from the alert's labels, so a short-lived label value (a
+	// RabbitMQ channel pid, a rescheduled pod) gives every firing a new key;
+	// StableAlertmanagerFingerprint keeps the key unless such a value is present.
 	if alertData.Common.DedupKey != "" {
-		parsedPayload.Investigation.Fingerprint = alertData.Common.DedupKey
+		fingerprint := alertData.Common.DedupKey
+		if alertData.Grafana != nil {
+			fingerprint = core.StableAlertmanagerFingerprint("pagerduty", fingerprint, alertData.Grafana.AlertLabels)
+		}
+		parsedPayload.Investigation.Fingerprint = fingerprint
 	}
 
 	parsedPayload.Investigation.Severity = mapSeverityToEventPriority(alertData.Common.Severity)
@@ -1141,6 +1148,10 @@ type AWSAlertFields struct {
 
 // GrafanaAlertFields contains Grafana specific fields
 type GrafanaAlertFields struct {
+	// AlertLabels holds only the alert's own labels (the firing text's Labels:
+	// section), without annotations, value or source URL. Nil unless the firing
+	// text carries exactly one alert.
+	AlertLabels    map[string]string
 	AlertName      string
 	GrafanaFolder  string
 	Instance       string
@@ -2710,6 +2721,8 @@ func extractGrafanaAlertFields(incident *Incident, bodyDetails *BodyDetails) *Gr
 			}
 		}
 
+		grafanaFields.AlertLabels = parseSingleAlertLabels(firingText)
+
 		// Extract specific Grafana fields
 		grafanaFields.AlertName = grafanaFields.Labels["alertname"]
 		grafanaFields.GrafanaFolder = grafanaFields.Labels["grafana_folder"]
@@ -2923,6 +2936,39 @@ func findFiringText(incident *Incident, bodyDetails *BodyDetails) string {
 	}
 
 	return ""
+}
+
+// parseSingleAlertLabels returns the Labels: section of an Alertmanager firing
+// text. Unlike parseFiringLabels it leaves out annotations, the alert value and
+// the source URL, which change between deliveries of the same alert. It returns
+// nil when the text has no Labels: section or more than one (a grouped
+// notification), since one label set cannot stand for several alerts.
+func parseSingleAlertLabels(firingText string) map[string]string {
+	var labels map[string]string
+	inLabels := false
+	for _, line := range strings.Split(firingText, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "Labels:" {
+			if labels != nil {
+				return nil
+			}
+			labels = map[string]string{}
+			inLabels = true
+			continue
+		}
+		if !inLabels {
+			continue
+		}
+		labelLine, ok := strings.CutPrefix(line, "- ")
+		if !ok {
+			inLabels = false
+			continue
+		}
+		if key, value, found := strings.Cut(labelLine, " = "); found {
+			labels[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	return labels
 }
 
 // parseFiringLabels parses labels from the firing field text

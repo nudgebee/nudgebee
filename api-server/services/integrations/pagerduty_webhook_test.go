@@ -9,6 +9,7 @@ import (
 	"nudgebee/services/internal/testenv"
 	"nudgebee/services/security"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1151,4 +1152,52 @@ func TestPagerDutyIntegrationKeyKeptOutOfLabelsAndEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPagerDutyAlertmanagerFingerprintIgnoresShortLivedLabels(t *testing.T) {
+	// Firing text as Alertmanager renders it into the PagerDuty CEF details.
+	unroutable := func(channel, value string) string {
+		return `Labels:\n - alertname = RabbitmqUnroutableMessages\n - channel = ` + channel +
+			`\n - exchange = relay\n - instance = 192.0.2.10:9419\n - namespace = rabbit\n - pod = rabbitmq-0\n - severity = warning\n` +
+			`Annotations:\n - summary = Unroutable messages on exchange relay\nSource: http://alerts.example.com/alert?id=` + value + `\n`
+	}
+	fingerprint := func(t *testing.T, dedupKey, firing string) string {
+		t.Helper()
+		incident := &Incident{ID: "PEXAMPLE1"}
+		body := `{"type":"incident_body","details":{"client":"Alertmanager","details":{"firing":"` + firing +
+			`"},"__pd_cef_payload":{"client":"Alertmanager","dedup_key":"` + dedupKey + `","details":{"firing":"` + firing + `","num_firing":"1"}}}}`
+		assert.NoError(t, json.Unmarshal([]byte(body), &incident.Body))
+		parsed := core.EventIncomingWebhook{EventId: incident.ID}
+		applyPagerDutyIncident(security.NewRequestContextForTenantAdmin(testenv.FakeTenantID, nil, nil, nil), &parsed, incident)
+		return parsed.Investigation.Fingerprint
+	}
+
+	t.Run("new channel pid on the next firing keeps the fingerprint", func(t *testing.T) {
+		first := fingerprint(t, "dedup-a", unroutable("<0.2048.0>", "1"))
+		second := fingerprint(t, "dedup-b", unroutable("<0.103304.0>", "2"))
+		assert.Equal(t, first, second)
+		assert.NotEqual(t, "dedup-a", first)
+	})
+
+	t.Run("a different exchange is a different alert", func(t *testing.T) {
+		other := strings.Replace(unroutable("<0.2048.0>", "1"), "exchange = relay", "exchange = events", 1)
+		assert.NotEqual(t, fingerprint(t, "dedup-a", unroutable("<0.2048.0>", "1")), fingerprint(t, "dedup-c", other))
+	})
+
+	t.Run("labels without a short-lived value keep the dedup key", func(t *testing.T) {
+		firing := `Labels:\n - alertname = NodeDiskIOSaturation\n - instance = 192.0.2.11:9100\n - pod = node-exporter-q7x2m\nAnnotations:\n - summary = Disk busy\nSource: http://alerts.example.com/alert\n`
+		assert.Equal(t, "dedup-d", fingerprint(t, "dedup-d", firing))
+	})
+
+	t.Run("a grouped notification keeps the dedup key", func(t *testing.T) {
+		grouped := unroutable("<0.2048.0>", "1") + unroutable("<0.2049.0>", "2")
+		assert.Equal(t, "dedup-e", fingerprint(t, "dedup-e", grouped))
+	})
+}
+
+func TestParseSingleAlertLabels(t *testing.T) {
+	firing := "Labels:\n - alertname = KubePodCrashLooping\n - pod = checkout-7c9d8f6b5d-x2kqz\nAnnotations:\n - summary = Crash looping\nSource: http://alerts.example.com/alert\nValue: 1\n"
+	assert.Equal(t, map[string]string{"alertname": "KubePodCrashLooping", "pod": "checkout-7c9d8f6b5d-x2kqz"}, parseSingleAlertLabels(firing))
+	assert.Nil(t, parseSingleAlertLabels("no labels here"))
+	assert.Nil(t, parseSingleAlertLabels(firing+firing))
 }

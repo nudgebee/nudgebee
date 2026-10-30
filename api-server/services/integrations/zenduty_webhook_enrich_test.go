@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,6 +285,22 @@ func TestAlertmanagerPayloadToLabels_FallsBackToFirstAlertWhenNoCommon(t *testin
 	assert.Equal(t, "cloud-collector-server", labels["k8s_deployment_name"])
 	assert.Equal(t, "nudgebee", labels["namespace"])
 	assert.Equal(t, "Collector High Latency", labels["description"])
+}
+
+func TestAlertmanagerPayloadToLabels_FingerprintIgnoresChannelPid(t *testing.T) {
+	payload := func(channel, fingerprint string) alertmanagerPayload {
+		var p alertmanagerPayload
+		assert.NoError(t, json.Unmarshal([]byte(`{"alerts": [{
+			"labels": {"alertname": "RabbitmqUnroutableMessages", "channel": "`+channel+`", "exchange": "relay", "namespace": "rabbit", "pod": "rabbitmq-0"},
+			"fingerprint": "`+fingerprint+`"
+		}]}`), &p))
+		return p
+	}
+
+	first := alertmanagerPayloadToLabels(payload("<0.2048.0>", "aaaa000000000001"))["nb_alert_fingerprint"]
+	second := alertmanagerPayloadToLabels(payload("<0.103304.0>", "aaaa000000000002"))["nb_alert_fingerprint"]
+	assert.Equal(t, first, second)
+	assert.True(t, strings.HasPrefix(first, "nbfp:"))
 }
 
 func TestAlertmanagerPayloadToLabels_EmptyPayload(t *testing.T) {
