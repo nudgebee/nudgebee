@@ -130,6 +130,8 @@ export interface PreferenceRow {
   source_session_id?: string;
   source_account_id?: string;
   description?: string;
+  status?: 'active' | 'retired';
+  last_used_at?: string;
 }
 
 /** A preference the user accepted, as opposed to one still awaiting review. */
