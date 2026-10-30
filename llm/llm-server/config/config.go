@@ -41,15 +41,8 @@ func (c *appConfig) GetFloat64(key string, defaultValue float64) float64 {
 
 var Config appConfig
 
-// SERVICE_NAME is the worker_type used in the leader-election table (nb_workers).
-// Defaults to "llm-server" so production behavior is unchanged.
-//
-// To run leader jobs locally, a developer needs BOTH knobs:
-// LLM_SERVER_SCHEDULER_LEADER_ELIGIBLE=true to be electable at all (see
-// IsSchedulerLeaderEligible), and LLM_SERVER_SERVICE_NAME=llm-server-<dev> to be
-// elected in a private pool. The second without the first is silent — the process
-// heartbeats and never wins. The first without the second used to make the
-// laptop leader of the shared fleet; IsSchedulerLeaderEligible now refuses it.
+// SERVICE_NAME is the nb_workers worker_type. Local leader jobs need BOTH LLM_SERVER_SCHEDULER_LEADER_ELIGIBLE=true
+// and LLM_SERVER_SERVICE_NAME=llm-server-<dev> (private pool); eligible alone is refused, name alone never wins.
 var SERVICE_NAME = func() string {
 	if v := os.Getenv("LLM_SERVER_SERVICE_NAME"); v != "" {
 		return v
@@ -60,18 +53,11 @@ var SERVICE_NAME = func() string {
 // DefaultServiceName is the shared worker pool every cluster replica joins.
 const DefaultServiceName = "llm-server"
 
-// WorkspaceHTTPClientTimeout is the HTTP client timeout every tool uses when
-// calling into a workspace pod (workspace.NewWorkspaceManager). Defined here
-// rather than in the workspace package so both that client timeout and the
-// LlmServerWorkspaceCommandTimeout default below derive from one number,
-// instead of two independently-hardcoded values that would otherwise have to
-// be kept in sync by hand.
+// WorkspaceHTTPClientTimeout is every tool's HTTP timeout into a workspace pod; LlmServerWorkspaceCommandTimeout
+// derives from it, so the two can't drift.
 const WorkspaceHTTPClientTimeout = 60 * time.Second
 
-// workspaceCommandTimeoutBuffer is the safety margin left under
-// WorkspaceHTTPClientTimeout for LlmServerWorkspaceCommandTimeout's default,
-// so the workspace pod's failure response has time to travel back before the
-// caller's own HTTP timeout also fires.
+// workspaceCommandTimeoutBuffer leaves room under the HTTP timeout for the pod's failure reply to arrive.
 const workspaceCommandTimeoutBuffer = 2 * time.Second
 
 type appConfig struct {
@@ -129,54 +115,17 @@ type appConfig struct {
 	RAGServerUrl      string `mapstructure:"rag_server_url"`
 	RAGServerToken    string `mapstructure:"rag_server_token"`
 
-	// PII detector within the egressfilter family. When the master
-	// LlmServerEgressFilterEnabled is on, the wrapper is installed for every
-	// LLM call — but PII scrubbing itself is a per-tenant opt-in (see the
-	// tenant_config `pii_enabled` column and EffectivePIIEnabled). Env-level
-	// PII enable/disable was removed 2026-07-30 in favor of tenant control;
-	// operators toggle the whole subsystem via the master switch.
-	//
-	// NER default and timeout below are the platform-wide baseline shown to
-	// tenants as "Use platform default (X)" — a tenant admin can override on
-	// their own config row. Secrets stay owned by the egressfilter secrets
-	// detector, so the PII scrub request never sets scrub_secrets.
+	// PII detector: wrapper installs under LlmServerEgressFilterEnabled, but scrubbing is per-tenant opt-in
+	// (tenant_config.pii_enabled, EffectivePIIEnabled). NER & timeout are the platform default tenants can override;
+	// secrets stay with the secrets detector, so the PII scrub never sets scrub_secrets.
 	LlmServerEgressFilterPIINerEnabled     bool `mapstructure:"llm_server_egressfilter_pii_ner_enabled"`
 	LlmServerEgressFilterPIITimeoutSeconds int  `mapstructure:"llm_server_egressfilter_pii_timeout_seconds"`
-	// Outage policy for the PII scrubber. Same vocabulary as the secrets
-	// detector's mode (which owns "detect" / "enforce" / future "redact"),
-	// so ops reason about one word across the family:
-	//   - "detect"  (default) — scrubber up: scrub-and-forward; scrubber down:
-	//                forward RAW to the LLM (fail-OPEN, availability wins).
-	//   - "enforce" — scrubber up: scrub-and-forward; scrubber down:
-	//                return an error (fail-CLOSED, no raw PII to the LLM
-	//                under any circumstance). For regulated tenants
-	//                (HIPAA / GDPR) where a bypass is unacceptable.
-	// Any unrecognized value is treated as "detect" so a typo can never
-	// silently escalate a tenant to fail-closed and break traffic.
+	// PII scrubber outage policy: "detect" (default) -> scrubber down forwards RAW (fail-open); "enforce" -> error
+	// (fail-closed, HIPAA/GDPR tenants). Unknown -> "detect", so a typo can't escalate a tenant to fail-closed.
 	LlmServerEgressFilterPIIMode string `mapstructure:"llm_server_egressfilter_pii_mode"`
-	// Detection backend for the PII scrub wrapper:
-	//   - "inprocess" (default, 2026-08-04) — Go in-process regex only
-	//                  (EMAIL, PHONE). No HTTP hop, sub-ms per call, no
-	//                  remote dependency. Loses NER coverage — PERSON /
-	//                  LOCATION not detected. Right choice for the SRE
-	//                  workloads this platform runs, where spaCy NER on
-	//                  ops content produced ~0% precision (see 3-round
-	//                  allowlist arc: #35439/#35440/#35446) and free-
-	//                  text names/places are rare. Secrets are always
-	//                  handled in-process by the egressfilter secret
-	//                  rules; this knob only affects PII detection.
-	//   - "http"      — batch POST to ml-k8s-server /scrub. Runs Python
-	//                  Tier-1 regex + Tier-2 NER + infra allowlist.
-	//                  Higher recall (catches PERSON/LOCATION), higher
-	//                  latency (~50-200ms round-trip), depends on Python
-	//                  service availability. Set this if you have a
-	//                  regulated tenant that needs NER; a better NER
-	//                  backend is on the roadmap so both modes should
-	//                  eventually converge.
-	// Case-insensitive; leading/trailing whitespace trimmed. Any
-	// unrecognized value falls through to the old default "http" so a
-	// typo cannot silently disable coverage (asserted by
-	// TestScrubbedLLM_InProcessBackend_ConfigValueTolerance).
+	// PII backend: "inprocess" (default) -> Go regex for EMAIL/PHONE, sub-ms, no NER (spaCy NER was ~0% precision on
+	// ops text, #35439/#35440/#35446); "http" -> ml-k8s-server /scrub, adds PERSON/LOCATION at ~50-200ms.
+	// Case-insensitive; unknown -> "http" so a typo can't drop coverage (TestScrubbedLLM_InProcessBackend_ConfigValueTolerance).
 	LlmServerEgressFilterPIIBackend string `mapstructure:"llm_server_egressfilter_pii_backend"`
 	MLK8sServerURL                  string `mapstructure:"ml_k8s_server_url"`
 
@@ -196,18 +145,9 @@ type appConfig struct {
 	LlmProviderMaxRetries     int    `mapstructure:"llm_provider_max_retries"`
 	LlmProviderThinkingLevel  string `mapstructure:"llm_provider_thinking_level"` // empty (default): use per-model default; "minimal"/"low"/"medium"/"high": explicit level
 
-	// ENV counterparts of the LLM-integration keys that, until now, only a DB
-	// integration could supply. Every other credential/endpoint key already has
-	// one; these did not, so an env-configured deployment (on-prem, test, local)
-	// had no way to set them at all — see resolveLLMAuthSettings and
-	// getLLMDisableThinking. Each sits BELOW its DB counterpart, matching the
-	// package rule that DB always beats ENV, so leaving them unset reproduces
-	// the previous behaviour exactly.
-	//
-	// LlmDisableThinking opts an OpenAI-compatible server out of chat-template
-	// thinking (chat_template_kwargs {"enable_thinking": false}) — the vLLM/Qwen3
-	// switch. Distinct from LlmProviderThinkingBudget, which only the Gemini and
-	// Bedrock-Anthropic clients translate.
+	// ENV counterparts of keys only a DB integration could set (resolveLLMAuthSettings, getLLMDisableThinking); DB still
+	// beats ENV, so unset = old behaviour. LlmDisableThinking -> chat_template_kwargs enable_thinking=false (vLLM/Qwen3);
+	// LlmProviderThinkingBudget is Gemini/Bedrock-Anthropic only.
 	LlmDisableThinking        bool   `mapstructure:"llm_disable_thinking"`
 	LlmAuthType               string `mapstructure:"llm_auth_type"` // "api_key" (default) or "oauth_client_credentials"
 	LlmOAuthTokenURL          string `mapstructure:"llm_oauth_token_url"`
@@ -217,33 +157,13 @@ type appConfig struct {
 	LlmExtraHeaders           string `mapstructure:"llm_extra_headers"`
 	LlmProviderDeploymentName string `mapstructure:"llm_provider_deployment_name"` // Azure deployment when it differs from the model name
 	LlmProviderApiStyle       string `mapstructure:"llm_provider_api_style"`       // Azure OpenAI wire style: v1 (default) or classic
-	// Configured fallback, reference form only: name a slot ENV or DB already
-	// defines (e.g. "env:tier:summary") rather than restating a whole provider
-	// config in environment variables. The owned-slot form stays DB-only.
+	// Configured fallback, reference form only (e.g. "env:tier:summary"); the owned-slot form stays DB-only.
 	LlmFallbackRefSource string `mapstructure:"llm_fallback_ref_source"`
 	LlmFallbackRefModel  string `mapstructure:"llm_fallback_ref_model"`
 
-	// LlmThinkingLevelNativeEnabled sends a model's NATIVE thinking control instead of
-	// the legacy numeric budget, for models whose documented control is a level.
-	//
-	// Gemini 3 documents thinking_level as the current parameter and thinking_budget as
-	// back-compat only, and treats both as "relative allowances for thinking rather than
-	// strict token guarantees". Because googleai suppresses the level whenever a budget
-	// is also present (Gemini rejects both on the wire), attaching a budget is what has
-	// kept every Gemini 3 call on the legacy parameter. When true, no budget is attached
-	// for level-native models so the level actually reaches the API.
-	//
-	// Flag-gated because it changes the parameter sent on the majority of production
-	// calls; rollback is a config flip, not a revert.
-	//
-	// Defaults ON. The budget it replaces provably does not bind: auto-path agents
-	// (logs, recommendations, prometheus, events, cost_optimizer, gcp) always attached
-	// a tier budget, and still produced 62,915 thinking tokens against an 8,000 budget
-	// — including twice on 2026-08-13, the day after #36172 shipped. That matches
-	// Google's own wording: "relative allowances for thinking rather than strict token
-	// guarantees". The level is at least the parameter Google recommends and documents
-	// as more predictable, and it measurably moves thinking (791 -> 505 at "low";
-	// minimal -> 0 on flash-lite). Flip to false to restore the legacy budget.
+	// LlmThinkingLevelNativeEnabled sends the native thinking level, not a budget, for level-native models (Gemini 3):
+	// googleai drops the level when a budget is set. Default ON: the budget doesn't bind (62.9k thinking vs 8k budget,
+	// after #36172). false -> legacy budget.
 	LlmThinkingLevelNativeEnabled bool `mapstructure:"llm_thinking_level_native_enabled"`
 	LlmAnthropicThinkingEnabled   bool `mapstructure:"llm_anthropic_thinking_enabled"`
 	LlmProviderThinkingBudget     int  `mapstructure:"llm_provider_thinking_budget"` // -1 (default): use per-model default; 0: disable thinking; >0: explicit token budget — global override, wins over the per-tier budgets below
@@ -260,144 +180,74 @@ type appConfig struct {
 	LlmServerCacheFlashTTLMinutes int `mapstructure:"llm_server_cache_flash_ttl_minutes"`
 	// LlmServerCacheProTTLMinutes defines TTL for Pro models under Conversation scope (default 10m).
 	LlmServerCacheProTTLMinutes int `mapstructure:"llm_server_cache_pro_ttl_minutes"`
-	// LlmServerGeminiCacheStrategy selects how Global/Account-scope Gemini caches are used (#39633):
-	//   "explicit"           - reference the CachedContent whenever it applies (rollback value).
-	//   "hybrid" (default)   - in a tool loop, reference it only while it covers at least
-	//                          LlmServerGeminiCacheHybridMinCoverage of the prompt (first calls, short
-	//                          loops); otherwise send the full prompt so Gemini's implicit prefix caching
-	//                          can cover the growing tool history. A request that references a
-	//                          CachedContent gets no implicit caching on the rest of the prompt.
+	// LlmServerGeminiCacheStrategy for Global/Account-scope Gemini caches (#39633): "explicit" (rollback) always references
+	// the CachedContent; "hybrid" (default) only while it covers >= LlmServerGeminiCacheHybridMinCoverage of the prompt,
+	// else sends the full prompt so implicit prefix caching covers tool history.
 	LlmServerGeminiCacheStrategy string `mapstructure:"llm_server_gemini_cache_strategy"`
-	// LlmServerAnthropicSystemCacheTTL is the TTL of the Anthropic system-prompt cache
-	// marker for Global/Account-scope agents (#39633): "1h" (default) keeps the shared
-	// system prompt + tools cached across runs up to an hour apart, at 2x write cost;
-	// "5m" is the rollback value. Conversation scope and tool-loop markers stay at 5m.
+	// LlmServerAnthropicSystemCacheTTL for Global/Account-scope system-prompt markers (#39633): "1h" (default, 2x write
+	// cost) or "5m" (rollback). Conversation scope & tool-loop markers stay 5m.
 	LlmServerAnthropicSystemCacheTTL string `mapstructure:"llm_server_anthropic_system_cache_ttl"`
-	// LlmServerGeminiCacheHybridMinCoverage is the share of the prompt's tokens the CachedContent must
-	// cover for "hybrid" to reference it. Default 0.65.
+	// LlmServerGeminiCacheHybridMinCoverage: min prompt-token share the CachedContent must cover under "hybrid". Default 0.65.
 	LlmServerGeminiCacheHybridMinCoverage float64 `mapstructure:"llm_server_gemini_cache_hybrid_min_coverage"`
 
 	// Observability log provider override escape hatch
 	LLMServerLogProviderOverride string `mapstructure:"llm_server_log_provider_override"`
 
-	// LlmServerLogValidateRequestEnabled opts the canonical (where-clause) log fetch
-	// into services-server's label validation: an empty or failed query returns a
-	// message naming the mistyped label instead of a silent empty result. Default
-	// true; false restores the plain behavior.
+	// LlmServerLogValidateRequestEnabled: canonical log fetch names the mistyped label instead of returning empty. Default true.
 	LlmServerLogValidateRequestEnabled bool `mapstructure:"llm_server_log_validate_request_enabled"`
 
-	// LlmServerTraceValidateRequestEnabled opts the canonical (where-clause) trace fetch into
-	// services-server's field/value validation: an empty or failed query returns a message naming
-	// the mistyped field or value instead of a silent empty result. Default true; false restores
-	// the plain behavior. Mirrors LlmServerLogValidateRequestEnabled.
+	// LlmServerTraceValidateRequestEnabled: trace counterpart of LlmServerLogValidateRequestEnabled. Default true.
 	LlmServerTraceValidateRequestEnabled bool `mapstructure:"llm_server_trace_validate_request_enabled"`
 
-	// Outbound egressfilter master switch. When false, the LLM factory does NOT
-	// install the egressfilter decorator at all — GetLLMModel returns the raw
-	// provider unchanged, no payload serialization, no metric emission. Per-
-	// detector flags below only take effect when this is true.
-	//
-	// This umbrella flag exists so the entire egressfilter subsystem can be
-	// disabled with a single env, independent of which detectors are wired in.
-	// Default false (off).
+	// Egressfilter master switch: false -> GetLLMModel returns the raw provider (no decorator, no metrics) and every
+	// per-detector flag below is ignored.
 	LlmServerEgressFilterEnabled bool `mapstructure:"llm_server_egressfilter_enabled"`
-	// LlmServerTargetWriteAccess: a write that lands on another cluster or
-	// account needs write access there instead of on the conversation's
-	// account. Off restores requiring write on the conversation's account too.
+	// LlmServerTargetWriteAccess: a cross-account write needs write access on the target, not the conversation's account.
+	// Off -> the conversation's account needs it too.
 	LlmServerTargetWriteAccess bool `mapstructure:"llm_server_target_write_access"`
 
-	// Per-detector knobs. These only apply when LlmServerEgressFilterEnabled is true.
-	//
-	// Secrets detector — scans every outbound LLM payload for high-confidence
-	// credential patterns. Mode controls action on a hit:
-	//   "audit"   — detect + emit metrics/logs, do NOT block (safe rollout)
-	//   "enforce" — block the call and return a EgressFilterError to the caller
-	// Any other value is treated as "audit".
+	// Secrets detector (needs LlmServerEgressFilterEnabled): mode "audit" logs & counts hits; "enforce" returns
+	// EgressFilterError. Unknown -> "audit".
 	LlmServerEgressFilterSecretsEnabled bool   `mapstructure:"llm_server_egressfilter_secrets_enabled"`
 	LlmServerEgressFilterSecretsMode    string `mapstructure:"llm_server_egressfilter_secrets_mode"`
 
-	// LlmServerEgressFilterToolOutputRedactEnabled redacts credential values
-	// in tool output before it is stored or shown to the model, whenever the
-	// secrets detector is on (the mode above governs the outbound request
-	// only). See egressfilter.RedactToolOutput.
+	// LlmServerEgressFilterToolOutputRedactEnabled redacts credentials in tool output while the secrets detector is on,
+	// regardless of mode. See egressfilter.RedactToolOutput.
 	LlmServerEgressFilterToolOutputRedactEnabled bool `mapstructure:"llm_server_egressfilter_tool_output_redact_enabled"`
 
-	// LlmServerToolApprovalPolicyEnabled enables tenant-admin managed rules
-	// that waive interactive confirmation for matching invocations. Existing
-	// authorization, validation and execution safeguards remain in force.
-	// Default false for staged rollout.
+	// LlmServerToolApprovalPolicyEnabled: tenant-admin rules can waive interactive confirmation; other safeguards stay.
 	LlmServerToolApprovalPolicyEnabled bool `mapstructure:"llm_server_tool_approval_policy_enabled"`
 
-	// LlmServerEgressFilterAllowlist is a comma-separated list of values that
-	// will be excluded from detection even when they match a rule. Typical
-	// use is canonical docs samples (AWS's AKIAIOSFODNN7EXAMPLE, a GCP
-	// "AIzaSyExampleKey…" snippet, etc.) that legitimately appear in prompts.
-	// Without entries here, enforce mode would block any prompt quoting
-	// vendor docs.
-	//
-	// Loaded once at startup; runtime changes require a process restart.
-	// Whitespace around each value is trimmed; empty entries are skipped.
+	// LlmServerEgressFilterAllowlist: comma-separated values never flagged (vendor doc samples like AKIAIOSFODNN7EXAMPLE),
+	// else enforce blocks prompts quoting docs. Read once at startup.
 	LlmServerEgressFilterAllowlist string `mapstructure:"llm_server_egressfilter_allowlist"`
 
-	// LlmServerEgressFilterEntropyEnabled sets the platform fallback for statistical
-	// high-entropy secret detection. Defaults to false (disabled) so entropy detection is opt-in.
+	// LlmServerEgressFilterEntropyEnabled: platform fallback for high-entropy secret detection. Opt-in.
 	LlmServerEgressFilterEntropyEnabled bool `mapstructure:"llm_server_egress_filter_entropy_enabled"`
 
-	// LlmServerMaxIndividualCallTimeoutMinutes caps the duration of a single LLM request.
-	// Prevents the system from hanging indefinitely if a provider (like Google AI) stalls.
+	// LlmServerMaxIndividualCallTimeoutMinutes caps one LLM request so a stalled provider can't hang it.
 	LlmServerMaxIndividualCallTimeoutMinutes int `mapstructure:"llm_server_max_individual_call_timeout_minutes"`
 
-	// Global default TTFT (time-to-first-token) timeout in seconds. Applies only
-	// when a provider is explicitly enabled via LLM_PROVIDER_TTFT_TIMEOUT_ENABLED_<PROVIDER>=true
-	// and does NOT have its own LLM_PROVIDER_TTFT_TIMEOUT_SECONDS_<PROVIDER> override.
-	// See getLLMTTFTTimeout in llms/runtime/llm_config.go. The watchdog cancels and
-	// retries the same model if no first streamed token arrives within this deadline.
+	// Default TTFT timeout, only for providers with LLM_PROVIDER_TTFT_TIMEOUT_ENABLED_<PROVIDER>=true and no per-provider
+	// override (getLLMTTFTTimeout). No first token in time -> cancel & retry the same model.
 	LlmProviderTTFTTimeoutSeconds int `mapstructure:"llm_provider_ttft_timeout_seconds"`
 
-	// A thinking model emits nothing on the wire while it reasons, so time-to-first-token
-	// scales with the thinking budget: measured p95 TTFT is ~6s under 1k thinking tokens
-	// but ~264s at 8k+. A flat TTFT deadline would therefore abandon deep-reasoning calls
-	// that were working normally. The watchdog adds budget/LlmProviderTTFTThinkingTokensPerSec
-	// seconds on top of the flat deadline, clamped to LlmProviderTTFTTimeoutMaxSeconds.
-	//
-	// Observed thinking throughput is 250-400 tok/s; the default of 100 is deliberately
-	// conservative, leaving >2.4x headroom over measured p95 at every tier. Set to 0 to
-	// disable the adjustment entirely and use the flat deadline for every call.
+	// Thinking delays the first token (p95 ~6s at <1k thinking tokens, ~264s at 8k+), so the TTFT deadline adds
+	// budget/this many seconds, capped at LlmProviderTTFTTimeoutMaxSeconds. 100 is >2.4x under the observed 250-400 tok/s;
+	// 0 -> flat deadline.
 	LlmProviderTTFTThinkingTokensPerSec int `mapstructure:"llm_provider_ttft_thinking_tokens_per_sec"`
 
-	// Upper bound on the thinking-adjusted TTFT deadline. Also used when a call requests
-	// uncapped thinking (budget -1), where there is no budget to derive a deadline from.
+	// Cap on the thinking-adjusted TTFT deadline; also used for uncapped thinking (budget -1).
 	LlmProviderTTFTTimeoutMaxSeconds int `mapstructure:"llm_provider_ttft_timeout_max_seconds"`
 
-	// Global default sustained-generation timeout in seconds. Applies only when a
-	// provider is explicitly enabled via
-	// LLM_PROVIDER_SUSTAINED_GEN_TIMEOUT_ENABLED_<PROVIDER>=true and does NOT have
-	// its own LLM_PROVIDER_SUSTAINED_GEN_TIMEOUT_SECONDS_<PROVIDER> override. See
-	// getLLMSustainedGenTimeout in llms/runtime/llm_config.go. Unlike the TTFT
-	// watchdog above (which only guards the gap before the first streamed token),
-	// this watchdog cancels and retries the same model if TOTAL call duration
-	// exceeds this deadline regardless of whether streaming already started —
-	// guards against a call that starts streaming normally and then keeps
-	// generating far longer than a ReAct decision step ever should.
-	//
-	// This is a FLOOR, not the literal deadline used at runtime: a thinking-aware
-	// TTFT deadline can exceed this flat value on higher thinking levels, which
-	// would silently make TTFT unreachable for those calls. sustainedGenDeadlineSeconds
-	// (llms/runtime/llm_common.go) layers the actual deadline on top of both this
-	// floor and the TTFT deadline — see LlmProviderSustainedGenHeadroomSeconds below.
+	// Sustained-gen floor: cancels & retries a call whose TOTAL duration exceeds it, even mid-stream. Gated like TTFT
+	// (LLM_PROVIDER_SUSTAINED_GEN_TIMEOUT_ENABLED_<PROVIDER>). Real deadline = sustainedGenDeadlineSeconds, layered over TTFT.
 	LlmProviderSustainedGenTimeoutSeconds int `mapstructure:"llm_provider_sustained_gen_timeout_seconds"`
 
-	// Fixed safety margin added on top of max(TTFT deadline, LlmProviderSustainedGenTimeoutSeconds)
-	// when computing the actual sustained-gen deadline for a call (see
-	// sustainedGenDeadlineSeconds in llms/runtime/llm_common.go). Guarantees the TTFT
-	// watchdog always gets its full configured chance to fire before sustained-gen
-	// can, so the two watchdogs are explicitly layered rather than racing on two
-	// independently-configured values (PR #36332 review).
+	// Headroom over max(TTFT deadline, sustained-gen floor) so TTFT always fires first (PR #36332).
 	LlmProviderSustainedGenHeadroomSeconds int `mapstructure:"llm_provider_sustained_gen_headroom_seconds"`
 
-	// LlmServerGlobalRetryBudgetMinutes caps the total time spent on a single agent step,
-	// including the initial call and all subsequent retries/continuations.
-	// This ensures a single step doesn't consume the entire request budget.
+	// LlmServerGlobalRetryBudgetMinutes caps one agent step incl. retries, so a step can't eat the request budget.
 	LlmServerGlobalRetryBudgetMinutes int `mapstructure:"llm_server_global_retry_budget_minutes"`
 
 	// Lite model for summarization/fast tasks
@@ -408,64 +258,38 @@ type appConfig struct {
 	LLMServerAgentReActMaxIterations         int `mapstructure:"llm_server_agent_react_max_iterations"`
 	LLMServerAgentReActSubAgentMaxIterations int `mapstructure:"llm_server_agent_react_sub_agent_max_iterations"`
 
-	// LlmServerToolReportedFailureMode is "log" or "off". "log" judges an OK reply
-	// from an opted-in tool by its fields and only logs and counts a "would fail";
-	// it never changes the recorded status. "off" also stops the per-reply shape
-	// log in the api-server RPC helper. That log is a temporary baseline for the
-	// enforce-list rollout (#40545); drop it, with this coupling, once the first
-	// tools are enforced.
+	// LlmServerToolReportedFailureMode: "log" only logs/counts an opted-in tool's "would fail" (status unchanged); "off"
+	// also stops the api-server RPC shape log. That log is a temporary baseline for #40545; drop both once tools enforce.
 	LlmServerToolReportedFailureMode string `mapstructure:"llm_server_tool_reported_failure_mode"`
-	// LlmServerToolReportedFailureEnforceTools is a comma-separated list of tool
-	// names whose reply that says it failed is recorded as failed. Rollback for
-	// one tool is removing it from the list. Before listing a tool that WRITES
-	// (recommendation_apply), check what the planner does after the failure: a
-	// recorded approval for the same input is honoured again, so it may retry.
+	// LlmServerToolReportedFailureEnforceTools: tools whose self-reported failure is recorded as failed (remove to roll back).
+	// Before listing a WRITE tool: a recorded approval for the same input is honoured again -> the planner may retry it.
 	LlmServerToolReportedFailureEnforceTools string `mapstructure:"llm_server_tool_reported_failure_enforce_tools"`
 
-	// LlmServerCliPipelineStatusEnabled makes a gh/glab pipeline whose first stage
-	// failed exit non-zero (a shell reports only the last stage, so a failed gh
-	// piped into grep or head looked like success). Turn off to send commands as
-	// the model wrote them.
+	// LlmServerCliPipelineStatusEnabled: a gh/glab pipeline exits non-zero if its first stage failed (a shell reports only
+	// the last, so `gh … | grep` looked successful). Off -> commands sent as written.
 	LlmServerCliPipelineStatusEnabled bool `mapstructure:"llm_server_cli_pipeline_status_enabled"`
 
-	// LlmServerNoProgressBrakeEnabled gates the stats-based no-progress convergence
-	// brake: when N consecutive planner iterations produce only no-progress steps
-	// (empty/no-match results, failures, or duplicate cache-hits — i.e. no new
-	// information), break the loop and synthesize with what's gathered instead of
-	// continuing to fish. Command-agnostic (keys on outcomes, not command sameness).
-	// Default false — feature-flagged for A/B. See INVESTIGATION_WASTE_ANALYSIS.md.
+	// LlmServerNoProgressBrakeEnabled: after N iterations with no new information (empty, failed, duplicate), stop and
+	// answer with what's gathered. Off by default (A/B). See INVESTIGATION_WASTE_ANALYSIS.md.
 	LlmServerNoProgressBrakeEnabled           bool `mapstructure:"llm_server_no_progress_brake_enabled"`
 	LlmServerNoProgressBrakeThreshold         int  `mapstructure:"llm_server_no_progress_brake_threshold"`
 	LLMServerAgentPromqlMaxIterations         int  `mapstructure:"llm_server_agent_promql_max_iterations"`
 	LLMServerAgentObservabilityMaxIterations  int  `mapstructure:"llm_server_agent_observability_max_iterations"`
 	LLMServerAgentObservabilityTimeoutSeconds int  `mapstructure:"llm_server_agent_observability_timeout_seconds"`
-	// LlmServerFetchLogsWallClockTimeoutSeconds caps the entire FetchLogsAgent.Execute
-	// pipeline (services-server RPC + kubectl_execute + datadog + workspace pod) at
-	// this wall-clock budget. Any stall (see conv 8832d8f4 — 6520s hang on a single
-	// fetch_logs call, 2026-08-05) surfaces to the planner as a clean error envelope
-	// instead of stalling the whole conversation until TTL reap. 0 or unset falls
-	// back to the 300s default in agents/agent_logs_fetch.go. Observed post-deploy p100
-	// for legitimate calls is ~116s, so 300s is ~2.5× headroom.
+	// LlmServerFetchLogsWallClockTimeoutSeconds caps FetchLogsAgent.Execute end to end, so a stall (one hung 6520s,
+	// 2026-08-05) returns an error. 0 -> 300s (~2.5x the ~116s p100).
 	LlmServerFetchLogsWallClockTimeoutSeconds int `mapstructure:"llm_server_fetch_logs_wall_clock_timeout_seconds"`
-	// LlmServerAgentPromqlCacheTTLMinutes defines the lifespan of PromQL query results in the cache.
+	// LlmServerAgentPromqlCacheTTLMinutes: PromQL result cache TTL.
 	LlmServerAgentPromqlCacheTTLMinutes int `mapstructure:"llm_server_agent_promql_metrics_cache_ttl_minutes"`
-	// LlmServerLlmConfigCacheTTLMinutes defines the lifespan of the cached LLM
-	// integration configs (per-account, per-tenant, and the per-integration
-	// list). Saving a config through the API publishes an invalidation, so this
-	// TTL only bounds staleness when rows change underneath the server — which
-	// is exactly what editing the DB directly does. Set to 0 to disable the
-	// caches and read through on every call.
+	// LlmServerLlmConfigCacheTTLMinutes: LLM integration config cache TTL. API saves invalidate it, so this only bounds
+	// staleness from direct DB edits. 0 disables the caches.
 	LlmServerLlmConfigCacheTTLMinutes int `mapstructure:"llm_server_llm_config_cache_ttl_minutes"`
-	// LlmServerAgentSeriesMatchCacheTTLMinutes defines the lifespan of metrics_series_match
-	// (workload family discovery) results in the cache. Defaults to 30m — series for a workload
-	// change far slower than metric values, so a long TTL is cheap and cuts repeat lookups.
+	// LlmServerAgentSeriesMatchCacheTTLMinutes: metrics_series_match cache TTL (30m; series change far slower than values).
 	LlmServerAgentSeriesMatchCacheTTLMinutes    int `mapstructure:"llm_server_agent_series_match_cache_ttl_minutes"`
 	LlmServerAgentPromqlMaxToolRespChars        int `mapstructure:"llm_server_agent_promql_max_tool_response_chars"`
 	LlmServerAgentPrometheusMaxInlineDataPoints int `mapstructure:"llm_server_agent_prometheus_max_inline_data_points"`
 	LLMServerAgentMaxLogLines                   int `mapstructure:"llm_server_agent_max_loglines"`
-	// Dev-only. Set to "jaeger" / "chronosphere" / etc. to bypass per-account trace
-	// provider routing on the canonical (v2) path. Empty (default) lets services-server
-	// resolve the account's default trace provider.
+	// Dev-only: "jaeger", "chronosphere", … bypasses per-account trace provider routing on v2. Empty -> account default.
 	LLMServerTraceProviderOverride   string `mapstructure:"llm_server_trace_provider_override"`
 	LlmServerAgentMaxSqlRows         int    `mapstructure:"llm_server_agent_max_sqlrows"`
 	LlmServerAgentSqlTimeoutSec      int    `mapstructure:"llm_server_agent_sql_timeout_sec"`
@@ -477,82 +301,35 @@ type appConfig struct {
 	// nb_llm_sql_tools over the account-scoped nb_llm_tools views (V1112). On
 	// with the role missing, they refuse; only off runs them as llm-server's own user.
 	LlmServerAgentSqlScopedRole bool `mapstructure:"llm_server_agent_sql_scoped_role"`
-	// LlmServerAgentAccountPromptMaxBytes caps the account GlobalContext
-	// fragment attached to custom-planner agent LLM calls (log/trace/kubectl
-	// intent generators, resource search). Distinct from
-	// llm_server_max_gc_bytes, which limits the stored GC size at upload.
+	// LlmServerAgentAccountPromptMaxBytes caps the account GlobalContext sent to custom-planner LLM calls;
+	// llm_server_max_gc_bytes caps what's stored at upload.
 	LlmServerAgentAccountPromptMaxBytes int `mapstructure:"llm_server_agent_account_prompt_max_bytes"`
 	LlmServerMaxSkillContentLength      int `mapstructure:"llm_server_max_skill_content_length"`
-	// LlmServerKBPrestepTimeoutSeconds bounds the pre-step's RAG call. The
-	// automatic discovery budget is deliberately short; completed results survive
-	// timeout and ReAct agents retain search/load tools. Custom planners have no
-	// dynamic fallback. Values <= 0 fall back to the default.
+	// LlmServerKBPrestepTimeoutSeconds bounds the pre-step RAG call (short on purpose: ReAct agents can still search;
+	// custom planners can't). <= 0 -> default.
 	LlmServerKBPrestepTimeoutSeconds int `mapstructure:"llm_server_kb_prestep_timeout_seconds"`
-	// LlmServerToolSchemaValidationTools is a comma-separated allowlist of tool
-	// names for which the framework treats the InputSchema as authoritative.
-	// A tool on this list has BOTH of the following applied by the framework:
-	//
-	//   1. Its InputSchema is rendered into the AVAILABLE TOOLS block for the
-	//      LLM as a compact "Input: object with fields:" line-list (via
-	//      agents/core/utils.go:renderInputSchema) — the LLM sees required
-	//      fields, types, and enum values at plan-time instead of having to
-	//      infer them from prose.
-	//   2. Its input is validated pre-execution against the schema (types,
-	//      required, enums, RequiredOneOf) — handled by the coordinated
-	//      schema-validation PR (piyushbhavsarr/nudgebee-enterprise#31271).
-	//
-	// The same allowlist gates BOTH intentionally. A tool whose schema is
-	// authoritative enough to render is also authoritative enough to enforce.
-	// Splitting the two would create tools where the LLM sees a schema the
-	// framework won't hold it to — confusing feedback loop.
-	//
-	// Empty (default) = both features OFF for every tool. Special value "*"
-	// = both ON for every registered tool.
-	//
-	// Per-tool gating is used here rather than a global on/off because most
-	// existing tools have InputSchema declarations that don't match how their
-	// Call() actually accepts input (schema says one required "command",
-	// Call() unpacks a bunch of top-level fields — legacy pattern documented
-	// in tool_postgres.go's Call() and elsewhere). Making those schemas
-	// visible + enforced would push the LLM toward a different tool_input
-	// shape than the agent prompt teaches, drifting the DB `parameters`
-	// column and downstream consumers. The right sequence is: reconcile each
-	// tool's schema with its Call() reality, then add the tool to this list,
-	// then watch `parameters` shape stability, then flip the next tool.
-	// Bootstrap default: "think", which is the tool that motivated the whole
-	// feature (88% error rate in PR #33748 investigation) and has a schema
-	// that already matches its Call() behaviour.
+	// LlmServerToolSchemaValidationTools: tools whose InputSchema is authoritative -> rendered into AVAILABLE TOOLS
+	// (renderInputSchema) AND enforced pre-execution (#31271). One list for both: a shown schema must be enforced.
+	// Per-tool because most schemas don't match their Call() yet; reconcile first, then add. Empty = none, "*" = all.
 	LlmServerToolSchemaValidationTools string `mapstructure:"llm_server_tool_schema_validation_tools"`
-	// LlmServerMaxToolOutputLen caps a successful tool response at the source,
-	// before it enters cache, DB, or scratchpad. 0 disables truncation.
+	// LlmServerMaxToolOutputLen caps a successful tool response before cache/DB/scratchpad. 0 disables.
 	LlmServerMaxToolOutputLen int `mapstructure:"llm_server_max_tool_output_len"`
-	// LlmServerMaxToolErrorOutputLen caps a failed tool response at the source.
-	// Errors use a lower cap since stack traces tend to be repetitive. 0 disables.
+	// LlmServerMaxToolErrorOutputLen: lower cap for failed responses (repetitive stack traces). 0 disables.
 	LlmServerMaxToolErrorOutputLen int `mapstructure:"llm_server_max_tool_error_output_len"`
-	// LlmServerSaveTruncatedToolOutput saves a successful tool response that
-	// LlmServerMaxToolOutputLen cuts to a file in the conversation's workspace,
-	// and names that file in the response, so the cut-out data can still be
-	// read. Default true; false restores the plain cut.
+	// LlmServerSaveTruncatedToolOutput saves the full cut response to a workspace file & names it in the reply.
+	// Default true.
 	LlmServerSaveTruncatedToolOutput bool `mapstructure:"llm_server_save_truncated_tool_output"`
-	// LlmServerWorkspaceNbctlEnabled lets nbctl in Nubi's workspace fetch raw
-	// metrics and logs through llm-server (#40463): it enables
-	// the proxy route, the per-command nbctl env and the prompt hints. Off by
-	// default (experimental).
+	// LlmServerWorkspaceNbctlEnabled: nbctl in the workspace fetches metrics & logs via llm-server (#40463): proxy route,
+	// per-command env & prompt hints. Off (experimental).
 	LlmServerWorkspaceNbctlEnabled bool `mapstructure:"llm_server_workspace_nbctl_enabled"`
-	// LlmServerWorkspaceScmEnabled keeps GitHub/GitLab tokens out of the
-	// workspace (#41852): gh and glab commands get a per-command token for the
-	// workspace proxy's TLS port instead of the integration's token, and the
-	// proxy adds the real one. It also starts that TLS listener. Off by default
-	// until verified on dev.
+	// LlmServerWorkspaceScmEnabled keeps GitHub/GitLab tokens out of the workspace (#41852): gh/glab get a per-command
+	// token for the proxy's TLS port, which adds the real one. Also starts that listener. Off until verified on dev.
 	LlmServerWorkspaceScmEnabled bool `mapstructure:"llm_server_workspace_scm_enabled"`
-	// LlmServerWorkspaceProxyTLSPort is the workspace proxy's TLS port, for clients
-	// (gh, glab) that need an https host of their own.
+	// LlmServerWorkspaceProxyTLSPort: workspace proxy TLS port for gh/glab, which need their own https host.
 	LlmServerWorkspaceProxyTLSPort int `mapstructure:"llm_server_workspace_proxy_tls_port"`
-	// LlmServerWorkspaceProxyTLSHost is the host[:port] gh and glab are pointed at. Empty
-	// means LlmServerUrl's host with LlmServerWorkspaceProxyTLSPort.
+	// LlmServerWorkspaceProxyTLSHost: host[:port] for gh/glab. Empty -> LlmServerUrl's host + the TLS port.
 	LlmServerWorkspaceProxyTLSHost string `mapstructure:"llm_server_workspace_proxy_tls_host"`
-	// LlmServerWorkspaceNbctlMaxRequests caps proxied nbctl requests per shell
-	// command (per execution token, per replica).
+	// LlmServerWorkspaceNbctlMaxRequests caps proxied nbctl requests per shell command (per token, per replica).
 	LlmServerWorkspaceNbctlMaxRequests int `mapstructure:"llm_server_workspace_nbctl_max_requests"`
 
 	// Image attachment support
@@ -560,16 +337,12 @@ type appConfig struct {
 	LlmServerImageMaxSizeMB     float64 `mapstructure:"llm_server_image_max_size_mb"`
 
 	ServerName string `mapstructure:"llm_server_name"`
-	// SchedulerLeaderEligible controls whether this process may win the scheduler
-	// leader election. "auto" (default) grants eligibility to in-cluster replicas
-	// only; "true"/"false" force it. Developer machines run against the shared
-	// metastore, and the election is first-come with no preemption — an unguarded
-	// laptop wins it and silently disables every leader job in the cluster for as
-	// long as it keeps heartbeating.
+	// SchedulerLeaderEligible: "auto" (default) = in-cluster only; "true"/"false" force it. The election has no
+	// preemption, so a laptop that wins it silently stops every leader job in the cluster.
 	SchedulerLeaderEligible string `mapstructure:"llm_server_scheduler_leader_eligible"`
-	// ServerHeartBeatFrequncySecond defines how often the server sends a heartbeat to indicate it is alive.
+	// ServerHeartBeatFrequncySecond: heartbeat interval.
 	ServerHeartBeatFrequncySecond int `mapstructure:"server_heartbeat_frequency_second"`
-	// ServerHeartBeatTimeoutSecond defines the time after which a server is considered dead if no heartbeat is received.
+	// ServerHeartBeatTimeoutSecond: no heartbeat for this long -> worker is dead.
 	ServerHeartBeatTimeoutSecond int `mapstructure:"server_heartbeat_timeout_second"`
 
 	CloudCollectorServerUrl   string `mapstructure:"cloud_collector_server_url"`
@@ -585,21 +358,15 @@ type appConfig struct {
 	LlmServerMqTroubleshootExchange string `mapstructure:"llm_server_mq_troubleshoot_exchange"`
 	LlmServerMqTroubleshootQueue    string `mapstructure:"llm_server_mq_troubleshoot_queue"`
 
-	// Investigation completion fan-out — published when a troubleshoot
-	// request carries a task_token (i.e. originated from a runbook-server
-	// workflow activity that is suspended waiting for the result).
+	// Investigation completion, published when a troubleshoot request carries a task_token (suspended runbook activity).
 	RabbitMqEventInvestigateCompletedExchange   string `mapstructure:"rabbit_mq_event_investigate_completed_exchange"`
 	RabbitMqEventInvestigateCompletedRoutingKey string `mapstructure:"rabbit_mq_event_investigate_completed_routing_key"`
-	// llm-server's task queue: work other services ask one llm-server replica
-	// to do once ({type, keys, sender}). Values must match services-server's
-	// defaults for the same keys.
+	// Task queue for one-replica work from other services ({type, keys, sender}). Must match services-server's defaults.
 	RabbitMqLlmServerTasksExchange string `mapstructure:"rabbit_mq_llm_server_tasks_exchange"`
 	RabbitMqLlmServerTasksQueue    string `mapstructure:"rabbit_mq_llm_server_tasks_queue"`
 
-	// notifications-server's inbound exchange, shared with api-server and
-	// cloud-collector. Values must match api-server's defaults for the same keys
-	// — the three services publish to one exchange, and a divergent default here
-	// would silently route the weekly digest nowhere.
+	// notifications-server's exchange, shared with api-server & cloud-collector. Must match api-server's defaults, else
+	// the weekly digest silently goes nowhere.
 	RabbitMqNotificationsExchange string `mapstructure:"rabbit_mq_notifications_exchange"`
 	RabbitMqNotificationsQueue    string `mapstructure:"rabbit_mq_notifications_queue"`
 
@@ -613,41 +380,18 @@ type appConfig struct {
 	EventAnalysisQueueSize         int `mapstructure:"llm_server_event_analysis_queue_size"`
 	EventAnalysisRecoveryBatchSize int `mapstructure:"llm_server_event_analysis_recovery_batch_size"`
 	EventMqConcurrency             int `mapstructure:"llm_server_event_mq_concurrency"` // queued (automatic) analyses one pod runs at once; clicks use EventAnalysisWorkerCount
-	// EventAnalysisFreshnessHours bounds how long a COMPLETED analysis may be
-	// reused for a *different* event that shares its fingerprint. Past this age
-	// every reuse gate treats the stage as needing regeneration, so the new event
-	// gets its own run against current telemetry instead of being handed findings
-	// from days ago.
-	//
-	// 0 disables the bound and restores the previous behaviour: a completed
-	// analysis is reused forever regardless of age.
-	//
-	// The default is 24h. It shipped as 0 in #35786 because the bound then lived
-	// only inside ClaimEventAnalysis, which is reached only when log_analysis is
-	// not already COMPLETED — so it never saw the case it was written for, and
-	// enabling it would have changed nothing on the mainline. With the bound now
-	// applied at the reuse gates themselves, the setting does what its name says,
-	// and a day-old analysis is the longest anyone should be shown as current.
-	//
-	// Enabling it moves a fingerprint from one analysis ever to one per window.
-	// That is LLM spend (charged to the investigation budget) plus growth in
-	// event_log_analysis and the llm_conversation_* tree. Measured against a live
-	// database: ~97 analysed event identities active in a 7-day window, each
-	// fanning out to ~4 stages, so the ceiling is a few hundred additional runs
-	// per day rather than the tens-of-thousands a naive reading of event volume
-	// suggests. Set to 0 to opt an environment back out.
+	// EventAnalysisFreshnessHours: max age at which a COMPLETED analysis is reused for another event with its fingerprint;
+	// older -> fresh run on current telemetry. Default 24h (was 0 in #35786, where the check never ran); 0 = reuse forever.
+	// Cost: one run per fingerprint per window, ~a few hundred extra runs/day measured.
 	EventAnalysisFreshnessHours int `mapstructure:"llm_server_event_analysis_freshness_hours"`
 	SyncDeadWorkerCount         int `mapstructure:"llm_server_sync_dead_worker_count"`
 	SyncDeadQueueSize           int `mapstructure:"llm_server_sync_dead_queue_size"`
-	// AsyncApiTimeoutSeconds caps the time allowed for asynchronous API requests.
+	// AsyncApiTimeoutSeconds caps an async API request.
 	AsyncApiTimeoutSeconds int `mapstructure:"llm_server_async_api_timeout_seconds"`
-	// AsyncOperationTimeoutSeconds caps the time allowed for individual asynchronous background operations.
+	// AsyncOperationTimeoutSeconds caps one async background operation.
 	AsyncOperationTimeoutSeconds int `mapstructure:"llm_server_async_operation_timeout_seconds"`
-	// AnswerConfidenceTaskTimeoutSeconds bounds the answer-confidence grading
-	// task body (manifest read, grading LLM call, metadata write). Separate from
-	// AsyncOperationTimeoutSeconds, which stays the worker-pool admission budget
-	// and is far too short for a task containing an LLM call. Values <= 0 fall
-	// back to the default.
+	// AnswerConfidenceTaskTimeoutSeconds bounds the grading task (incl. its LLM call); AsyncOperationTimeoutSeconds is
+	// only pool admission and too short. <= 0 -> default.
 	AnswerConfidenceTaskTimeoutSeconds int  `mapstructure:"llm_server_answer_confidence_task_timeout_seconds"`
 	AsyncPlanExecutionWorkerCount      int  `mapstructure:"llm_server_async_plan_execution_worker_count"`
 	AsyncRefWorkerCount                int  `mapstructure:"llm_server_async_ref_worker_count"`
@@ -656,31 +400,24 @@ type appConfig struct {
 	// waits to be accepted onto ExecutePlannerWorkerPool's queue (#36378).
 	PlannerWorkerPoolSubmitTimeoutSeconds int `mapstructure:"llm_server_planner_worker_pool_submit_timeout_seconds"`
 
-	// DropExtraAgentMentions controls what happens to a repeated leading mention
-	// run ("@a @b q") in the query handed to the agent. false (default) keeps the
-	// extras -> "@b q"; true drops them -> "q". Routing always uses the first mention.
+	// DropExtraAgentMentions: "@a @b q" -> "@b q" (false, default) or "q" (true). Routing always uses the first mention.
 	DropExtraAgentMentions bool `mapstructure:"llm_server_drop_extra_agent_mentions"`
 
 	LlmServerCodeAgentImage           string `mapstructure:"llm_server_agent_codeagent_image"`
 	LlmServerCodeAgentNamespace       string `mapstructure:"llm_server_agent_codeagent_namespace"`
 	LlmServerCodeAgentSecret          string `mapstructure:"llm_server_agent_codeagent_secret"`
 	LlmServerCodeAgentImagePullSecret string `mapstructure:"llm_server_agent_codeagent_image_pull_secret"`
-	// LlmServerCodeAgentExtraEnv is a comma-separated KEY=VALUE list appended to
-	// workspace pod env — the operator-facing knob for code-analysis flags (e.g.
-	// "AGENT_HARNESS_VERIFY=true,AGENT_INLOOP_VERIFY=true") without an image or
-	// code change. Workspace pods only pick it up when (re)created.
+	// LlmServerCodeAgentExtraEnv: comma-separated KEY=VALUE added to workspace pod env (code-analysis flags, e.g.
+	// AGENT_HARNESS_VERIFY=true) without a rebuild. Applies when a pod is (re)created.
 	LlmServerCodeAgentExtraEnv   string `mapstructure:"llm_server_agent_codeagent_extra_env"`
 	LlmServerSearchAgentProvider string `mapstructure:"llm_server_agent_search_provider"`
 	LlmServerSerperApiKey        string `mapstructure:"serper_api_key"`
 	LlmServerJinaApiKey          string `mapstructure:"jina_api_key"`
 
-	// LlmServerWorkspaceKubeconfigPath optionally overrides the kubeconfig file used
-	// when llm-server creates/manages the workspace pod. If empty, falls back to
-	// in-cluster config, then $KUBECONFIG, then ~/.kube/config. Useful for local dev
-	// where llm-server runs locally but the workspace pod should be on a remote cluster.
+	// LlmServerWorkspaceKubeconfigPath: kubeconfig for the workspace pod (local dev, remote cluster). Empty -> in-cluster,
+	// $KUBECONFIG, ~/.kube/config.
 	LlmServerWorkspaceKubeconfigPath string `mapstructure:"llm_server_workspace_kubeconfig_path"`
-	// LlmServerWorkspaceKubeContext optionally selects a specific context within the
-	// kubeconfig (only applied when a kubeconfig file is loaded, not in-cluster).
+	// LlmServerWorkspaceKubeContext: context in that kubeconfig (ignored in-cluster).
 	LlmServerWorkspaceKubeContext string `mapstructure:"llm_server_workspace_kube_context"`
 	// LlmServerWorkspaceRuntime selects the workspace lifecycle backend. Supported
 	// values are "kubernetes" (the default) and "docker" (for Compose installs).
@@ -695,14 +432,8 @@ type appConfig struct {
 	LlmServerWorkspaceResourceLimitStorage  string `mapstructure:"llm_server_workspace_resource_limit_storage"`
 	LlmServerWorkspaceResourceRequestCpu    string `mapstructure:"llm_server_workspace_resource_request_cpu"`
 	LlmServerWorkspaceResourceRequestMemory string `mapstructure:"llm_server_workspace_resource_request_memory"`
-	// LlmServerWorkspaceCommandTimeout sets SERVER_WRITE_TIMEOUT on the workspace
-	// pod, which the in-pod execution handler uses (minus its own 2s safety
-	// margin) as the per-command exec.CommandContext deadline. Default is
-	// derived from WorkspaceHTTPClientTimeout minus workspaceCommandTimeoutBuffer
-	// (60s - 2s = 58s) — must stay under that ~60s HTTP client timeout every
-	// tool uses to call into the pod (workspace.NewWorkspaceManager); raising
-	// this past that ceiling buys nothing, since the caller would already have
-	// given up and the result would never reach the LLM.
+	// LlmServerWorkspaceCommandTimeout -> pod SERVER_WRITE_TIMEOUT, the per-command deadline (minus 2s). Default 58s =
+	// WorkspaceHTTPClientTimeout - workspaceCommandTimeoutBuffer; above ~60s the caller has already given up.
 	LlmServerWorkspaceCommandTimeout string `mapstructure:"llm_server_workspace_command_timeout"`
 
 	// LlmServerKnowledgeWorkspaceEnabled enables exact document materialization and selective reads.
@@ -714,78 +445,37 @@ type appConfig struct {
 	LlmServerMaxKBSizeBytes int `mapstructure:"llm_server_max_kb_size_bytes"`
 	// LlmServerMaxSkillSizeBytes caps a saved text, JSON, CSV or XML knowledge base; the UI reads it through ai_get_kb_limits.
 	LlmServerMaxSkillSizeBytes int `mapstructure:"llm_server_max_skill_size_bytes"`
-	// LlmServerFsEvidenceRecallEnabled gates the FS evidence-recall layer: when a
-	// large observation is compressed in the scratchpad, replace the dead-end
-	// truncation marker with a live handle to the workspace file the tool already
-	// saved (its Type:"file" reference), so the model can grep it back instead of
-	// re-running the tool; the same file refs are also surfaced cross-message via
-	// the evidence index. Default true — graduated from A/B after prod validation
-	// (the model reliably greps offloaded files, ~95% bounded); set false to
-	// disable. Both consumers are render-only and bounded; the write side (tools
-	// persisting Type:"file" refs) is always-on, so flipping this needs no backfill.
-	// See llm/llm-server/WORKSPACE_FS_EVIDENCE_RECALL_SPEC.md.
+	// LlmServerFsEvidenceRecallEnabled: a compressed observation points at the workspace file the tool saved, so the model
+	// greps it instead of re-running the tool; also feeds the evidence index. Default true (~95% bounded). Render-only, no
+	// backfill to flip. See WORKSPACE_FS_EVIDENCE_RECALL_SPEC.md.
 	LlmServerFsEvidenceRecallEnabled bool `mapstructure:"llm_server_fs_evidence_recall_enabled"`
-	// LlmServerEventEvidenceOverflowThreshold is the byte threshold above which
-	// get_event_evidence (tools/tool_event_evidence.go) offloads a response to
-	// a workspace file instead of returning it inline, mirroring the
-	// overflow-trigger convention agent_traces.go uses. Configurable rather
-	// than a literal so the extra workspace round-trip it adds can be tuned or
-	// effectively disabled in prod without a revert — unlike the FS
-	// evidence-recall layer it feeds into (LlmServerFsEvidenceRecallEnabled),
-	// this save path had no independent on/off switch. Default 2000.
+	// LlmServerEventEvidenceOverflowThreshold: get_event_evidence offloads responses above this many bytes to a workspace
+	// file. Configurable so prod can tune or disable the extra round-trip without a revert. Default 2000.
 	LlmServerEventEvidenceOverflowThreshold int `mapstructure:"llm_server_event_evidence_overflow_threshold"`
-	// K8sOrchestratorMode selects which K8s orchestrator implementation the
-	// router-selected k8s_orchestrator runs. Boot-time, per-deploy (rollback =
-	// change + redeploy). Post-#32503 Phase 1 only two modes remain:
-	//   "lean" (default) — reduced tool core + minimal principle-level prompt
-	//   "native"         — K8s-native: kubectl-first, no cloud/NL-wrapper sub-agents
-	// Unknown/empty falls back to "lean". The AWS/GCP/Azure orchestrators are
-	// lean-only after the collapse and no longer read a per-cloud mode setting.
+	// K8sOrchestratorMode: "lean" (default) | "native" (kubectl-first, no cloud sub-agents); unknown -> lean.
+	// Boot-time. Cloud orchestrators are lean-only since #32503.
 	K8sOrchestratorMode string `mapstructure:"llm_server_k8s_orchestrator_mode"`
-	// OrchestratorGroundingEnabled adds a soft grounding discipline to top-level
-	// orchestrators: establish the subject/scope/symptom from existing context,
-	// clarify genuinely ambiguous requests, prefer bounded discovery, and treat an
-	// asserted symptom as a claim rather than a fact. Each orchestrator keeps its
-	// own provider-specific evidence recipe. Enabled by default; deployments may opt out.
+	// OrchestratorGroundingEnabled: top-level orchestrators establish scope from context, clarify real ambiguity, and treat
+	// an asserted symptom as a claim. Default on.
 	OrchestratorGroundingEnabled bool `mapstructure:"llm_orchestrator_grounding_enabled"`
 	// ClaimCritiqueFeedbackEnabled lets captured claim gaps use the existing refinement budget.
 	// Derived from CritiqueMode (not off); not set directly.
 	ClaimCritiqueFeedbackEnabled bool `mapstructure:"-"`
-	// ClaimCritiqueActionableFeedbackEnabled adds a second step to the claim critique: when the
-	// audit rejects an answer, a guidance call writes why each flagged claim is weak, a competing
-	// explanation and one discriminating check, replacing the "label hypotheses" template. The
-	// audit and its accept/refine verdict are unchanged (#39803). Derived from CritiqueMode
-	// (guided or continuation); not set directly.
+	// ClaimCritiqueActionableFeedbackEnabled: on rejection, a guidance call explains each weak claim, an alternative & one
+	// check (#39803). Derived from CritiqueMode (guided|continuation).
 	ClaimCritiqueActionableFeedbackEnabled bool `mapstructure:"-"`
-	// CritiqueMode selects how answers are critiqued (llm_critique_mode):
-	//   off          — answer critique only, no claim audit
-	//   audit        — plus the claim audit, with its plain feedback
-	//   guided       — plus the guidance step (why each claim is weak, an alternative, a check)
-	//   continuation — guided, with the answer critique, audit and guidance sent as
-	//                  continuations of the ReAct4 planner's own request, so they reuse its
-	//                  prompt cache and see earlier refinement rounds. Any failure falls back to
-	//                  the standalone critique; ReAct3 always uses the standalone path.
-	// Default continuation.
-	// ClaimCritiqueFeedbackEnabled, ClaimCritiqueActionableFeedbackEnabled and
-	// CritiqueContinuationEnabled are set from it at load time; the code reads those.
+	// CritiqueMode (llm_critique_mode): off | audit (+claim audit) | guided (+guidance) | continuation (default; guided, sent
+	// as continuations of the ReAct4 request for cache reuse, standalone on failure & ReAct3). Sets the three derived flags.
 	CritiqueMode string `mapstructure:"llm_critique_mode"`
-	// ClaimCritiqueTimeoutSeconds is the budget for each claim-review model call
-	// (audit and guidance). 0 means the default, 60s; values are kept within
-	// 10–120s so a slow model cannot hold an answer back indefinitely.
+	// ClaimCritiqueTimeoutSeconds: per claim-review call. 0 -> 60s; clamped to 10-120s.
 	ClaimCritiqueTimeoutSeconds int `mapstructure:"llm_claim_critique_timeout_seconds"`
 	// CritiqueContinuationEnabled is derived from CritiqueMode (continuation); not set directly.
 	CritiqueContinuationEnabled bool `mapstructure:"-"`
-	// PremiseVerificationEnabled gates the "confirm the symptom before diagnosing it"
-	// discipline in the answer critiquer. When on, the top-level investigation must
-	// treat a user-asserted symptom ("X is down",
-	// "there's a surge") as a claim to VERIFY; if behavioural evidence disproves it, the
-	// honest "not occurring" answer is accepted (not forced into a root cause), and if the
-	// confirming tool FAILS/returns nothing the agent must say "cannot confirm" rather than
-	// fabricate an RCA on an unconfirmed symptom. Enabled by default; deployments may opt out.
+	// PremiseVerificationEnabled: the critiquer makes the agent verify a user-asserted symptom; disproved -> "not
+	// occurring" is accepted, unconfirmable -> "cannot confirm", never an RCA on it. Default on.
 
 	PremiseVerificationEnabled bool `mapstructure:"llm_premise_verification_enabled"`
-	// TraceAgentV2Enabled gates the canonical, provider-independent traces agent
-	// (TracesDefaultAgentV2). Global per-deploy toggle; default false.
+	// TraceAgentV2Enabled: provider-independent traces agent (TracesDefaultAgentV2). Default false.
 	TraceAgentV2Enabled                    bool   `mapstructure:"llm_server_trace_agent_v2_enabled"`
 	LlmServerWorkspacePort                 int    `mapstructure:"llm_server_workspace_port"`
 	LlmServerWorkspaceLocalUrl             string `mapstructure:"llm_server_workspace_local_url"`
@@ -798,64 +488,49 @@ type appConfig struct {
 
 	LlmServerSecurityMode string `mapstructure:"llm_server_security_mode"`
 
-	// LlmServerRelayCommandExecutionTimeoutSeconds caps the time allowed for a single command to execute on a relay.
+	// LlmServerRelayCommandExecutionTimeoutSeconds caps one relay command.
 	LlmServerRelayCommandExecutionTimeoutSeconds int `mapstructure:"llm_server_relay_command_execution_timeout_seconds"`
-	// LlmServerRelayPodExecutionTimeoutSeconds caps the time allowed for a pod-based operation to complete on a relay.
+	// LlmServerRelayPodExecutionTimeoutSeconds caps one relay pod operation.
 	LlmServerRelayPodExecutionTimeoutSeconds int `mapstructure:"llm_server_relay_pod_execution_timeout_seconds"`
-	// LlmServerRelayMaxOutputBytes caps a relayed command's uncompressed output.
-	// A larger reply is discarded with an error that tells the model to narrow
-	// the command (#42521). 0 disables the cap.
+	// LlmServerRelayMaxOutputBytes caps relayed output; larger -> error telling the model to narrow (#42521). 0 disables.
 	LlmServerRelayMaxOutputBytes int64 `mapstructure:"llm_server_relay_max_output_bytes"`
-	// LlmServerMCPDiscoveryTimeoutSeconds caps the time allowed for MCP tools/list discovery calls.
+	// LlmServerMCPDiscoveryTimeoutSeconds caps MCP tools/list.
 	LlmServerMCPDiscoveryTimeoutSeconds int `mapstructure:"llm_server_mcp_discovery_timeout_seconds"`
-	// LlmServerMCPExecutionTimeoutSeconds caps the time allowed for MCP tools/call execution.
+	// LlmServerMCPExecutionTimeoutSeconds caps MCP tools/call.
 	LlmServerMCPExecutionTimeoutSeconds int `mapstructure:"llm_server_mcp_execution_timeout_seconds"`
-	// LlmServerToolCircuitBreakerEnabled controls whether the per-tool
-	// circuit breaker is active. When false, IsHealthy always returns
-	// true and RecordFailure/RecordSuccess are no-ops. Default false
-	// (ship dark; enable per-env after validating metrics).
+	// LlmServerToolCircuitBreakerEnabled: per-tool circuit breaker; off -> IsHealthy always true. Default off.
 	LlmServerToolCircuitBreakerEnabled bool `mapstructure:"llm_server_tool_circuit_breaker_enabled"`
-	// LlmServerToolCircuitBreakerFailureThreshold is the consecutive
-	// infrastructure-failure count after which a participating tool's
-	// circuit opens and Calls fast-fail until the cooldown elapses. 0 or
-	// negative values fall back to the hardcoded default (3). Applies to
-	// every tool that opts in via CircuitBreakerKeyer — currently MCP
-	// integrations and custom container tools.
+	// LlmServerToolCircuitBreakerFailureThreshold: consecutive infra failures before the circuit opens for tools with
+	// CircuitBreakerKeyer (MCP, custom containers). <= 0 -> 3.
 	LlmServerToolCircuitBreakerFailureThreshold int `mapstructure:"llm_server_tool_circuit_breaker_failure_threshold"`
-	// LlmServerToolCircuitBreakerCooldownSeconds is the duration the
-	// circuit stays open before a probe call is allowed again. 0 falls
-	// back to the hardcoded default (60s).
+	// LlmServerToolCircuitBreakerCooldownSeconds: open time before a probe. 0 -> 60s.
 	LlmServerToolCircuitBreakerCooldownSeconds int `mapstructure:"llm_server_tool_circuit_breaker_cooldown_seconds"`
 
 	LlmServerLlmRetryAttempts int `mapstructure:"llm_server_llm_retry_attempts"`
-	// LlmServerLlmInitialBackoffSeconds defines the starting delay for exponential backoff during LLM retries.
+	// LlmServerLlmInitialBackoffSeconds: first LLM retry backoff.
 	LlmServerLlmInitialBackoffSeconds int `mapstructure:"llm_server_llm_initial_backoff_seconds"`
 
-	// LlmHFEnableThinking controls whether HF/vLLM OpenAI-compat requests opt out of chat-template
-	// thinking mode. Default false (we send chat_template_kwargs.enable_thinking=false). Set true
-	// only when a vLLM-served thinking model is intentionally used for reasoning-tier work.
+	// LlmHFEnableThinking: false (default) sends chat_template_kwargs.enable_thinking=false to HF/vLLM; true only for a
+	// vLLM thinking model used on reasoning-tier work.
 	LlmHFEnableThinking bool `mapstructure:"llm_hf_enable_thinking"`
 
 	LlmServerMaxConcurrentLlmCalls int `mapstructure:"llm_server_max_concurrent_llm_calls"`
 
 	SecurityContextRetryAttempts int `mapstructure:"security_context_retry_attempts"`
-	// SecurityContextInitialBackoffSeconds defines the starting delay for exponential backoff during security context retries.
+	// SecurityContextInitialBackoffSeconds: first security-context retry backoff.
 	SecurityContextInitialBackoffSeconds int `mapstructure:"security_context_initial_backoff_seconds"`
 
 	SummarizationWorkers   int `mapstructure:"llm_server_summarization_workers"`
 	SummarizationQueueSize int `mapstructure:"llm_server_summarization_queue_size"`
-	// KBSyncIntervalMinutes defines how often the knowledge base is synchronized.
+	// KBSyncIntervalMinutes: knowledge base sync interval.
 	KBSyncIntervalMinutes int `mapstructure:"kb_sync_interval_minutes"`
-	// KBProcessingStaleMinutes is how long an integration KB may sit in
-	// 'processing' before the reconcile treats it as a failed load and resets
-	// it to 'error'. Must be well above the longest real scrape to avoid
-	// flipping a healthy in-progress scrape.
+	// KBProcessingStaleMinutes: an integration KB 'processing' longer than this -> 'error'. Keep well above the longest scrape.
 	KBProcessingStaleMinutes int `mapstructure:"kb_processing_stale_minutes"`
 
 	CacheProvider string `mapstructure:"cache_provider"`
-	// CacheExpirationMinutes defines the default lifespan of items in the general purpose cache.
+	// CacheExpirationMinutes: general cache TTL.
 	CacheExpirationMinutes int `mapstructure:"cache_expiration_minutes"`
-	// CacheToolConfigExpirationMin defines the lifespan of tool configurations in the cache.
+	// CacheToolConfigExpirationMin: tool config cache TTL.
 	CacheToolConfigExpirationMin int    `mapstructure:"cache_tool_config_expiration_minutes"`
 	CacheInMemorySizeMb          int    `mapstructure:"cache_inmemory_size_mb"`
 	CacheInMemoryMaxEntries      int    `mapstructure:"cache_inmemory_max_entries"`
@@ -866,15 +541,11 @@ type appConfig struct {
 
 	// Feature flags
 	RemediationAgentEnabled bool `mapstructure:"remediation_agent_enabled"`
-	// RemediationFollowupMaxRuns caps the plans of one alert in 24 hours whose runs get a follow-up and a new
-	// proposal (api/remediation_followup.go); every step of a counted plan is checked. Past it the follow-up
-	// only reports that a person must decide.
-	// 0 or less is no cap.
+	// RemediationFollowupMaxRuns: plans per alert per 24h whose runs get a follow-up & new proposal
+	// (api/remediation_followup.go); past it the follow-up only says a person must decide. <= 0 = no cap.
 	RemediationFollowupMaxRuns      int  `mapstructure:"llm_server_remediation_followup_max_runs"`
 	LlmSummarizationParallelEnabled bool `mapstructure:"llm_server_summarization_parallel_enabled"`
-	// LlmServerPreflightMaxMessageBytes is the per-message byte cap applied before every LLM call.
-	// Messages exceeding this are hard-truncated to prevent token-limit errors from large payloads.
-	// Default 0 means use the built-in default (1.5 MB). Set to -1 to disable.
+	// LlmServerPreflightMaxMessageBytes: per-message hard truncation before every LLM call. 0 -> 1.5 MB; -1 disables.
 	LlmServerPreflightMaxMessageBytes       int  `mapstructure:"llm_server_preflight_max_message_bytes"`
 	ConversationContextEnabled              bool `mapstructure:"conversation_context_enabled"`
 	EnableLLMReferenceTitleGeneration       bool `mapstructure:"enable_llm_reference_title_generation"`
@@ -884,138 +555,57 @@ type appConfig struct {
 	LlmConfigAutoSelectionMaxObservationLen int  `mapstructure:"llm_config_auto_selection_max_observation_length"`
 	ConversationHistoryWindowSize           int  `mapstructure:"conversation_history_window_size"`
 	EnableLLMMetricsFiltering               bool `mapstructure:"enable_llm_metrics_filtering"`
-	// DistillationRedistillInterval defines how many conversation turns occur between redistillation of context.
+	// DistillationRedistillInterval: turns between context redistillations.
 	DistillationRedistillInterval int `mapstructure:"distillation_redistill_interval"`
-	// LlmServerSDGGroundingContractEnabled gates the critiquer's Rule 8
-	// dependency-claim grounding contract. When on, the critiquer rejects
-	// inter-service relationship claims ("X calls Y", "Y depends on Z") that
-	// cite no evidence of any kind (SDG, ConfigMap value, log line, or kubectl
-	// endpoint). Non-SDG evidence is accepted with a soft advisory — the rule
-	// enforces grounding, not tool choice. Default off; enable per env after
-	// monitoring `SDG_no_data_rate` on dev to confirm no over-firing.
+	// LlmServerSDGGroundingContractEnabled: critiquer Rule 8 rejects service-dependency claims with no evidence of any
+	// kind (SDG, ConfigMap, log, endpoint). Off; enable per env after watching SDG_no_data_rate.
 	LlmServerSDGGroundingContractEnabled bool `mapstructure:"llm_server_sdg_grounding_contract_enabled"`
-	// LlmServerPlannerEngine selects the planner engine: "auto" (default: uses
-	// ReAct4 native tool calling if supported by the provider/model, else falls back
-	// to ReAct3 prompt-based tool calling), "react3" (forces ReAct3 XML tool calling),
-	// or "react4" (forces ReAct4 native tool calling).
+	// LlmServerPlannerEngine: "auto" (default; ReAct4 if native tool calling is supported, else ReAct3) | react3 | react4.
 	LlmServerPlannerEngine string `mapstructure:"llm_server_planner_engine"`
-	// NotebookV2Enabled swaps ReAct4's free-text update_notebook for the
-	// structured update_notebook_v2 plan (steps + hypotheses with status) on
-	// top-level runs of built-in agents, with a finish check that sends an
-	// answer back while plan steps are still open. Off: unchanged. Spec: #41443.
+	// NotebookV2Enabled: ReAct4 top-level built-in agents use the structured update_notebook_v2 plan, and finishing with
+	// open steps sends the answer back. Spec: #41443.
 	NotebookV2Enabled bool `mapstructure:"llm_server_notebook_v2_enabled"`
-	// LlmServerThinkToolEnabled gates injection of the `think` tool into the
-	// six orchestrator agents (k8s / aws / azure / gcp / datadog / finops).
-	// Default flipped to false 2026-07-12 after 30d prod data showed the
-	// tool has never produced actionable reasoning:
-	//   - 88% of think calls were rejected by the in-Call narration guard
-	//     (#33080) as "not reasoning, just narration"
-	//   - Of the ~12% that passed, every sampled case was still narration
-	//     that the guard's regex happened to miss ("I have enough info,
-	//     will now provide final answer" x N)
-	//   - Zero observed cases where think meaningfully changed the model's
-	//     next action; the ReAct3 <thought> block already carries any
-	//     genuine reasoning inline
-	// Kept as a flag (not deleted) so ops can re-enable per-env for a
-	// week-long observation window; if signal remains flat, follow-up
-	// PR deletes the tool + all injection sites entirely.
-	// Rollback: set LLM_SERVER_THINK_TOOL_ENABLED=true in the env.
+	// LlmServerThinkToolEnabled: `think` tool for the six orchestrators. Off since 2026-07-12: 88% of calls were
+	// narration (#33080) and none changed the next action. Delete the tool if signal stays flat.
 	LlmServerThinkToolEnabled bool `mapstructure:"llm_server_think_tool_enabled"`
-	// LlmServerMCPToolsOnDemandEnabled stops the k8s/aws/gcp/azure and datadog
-	// orchestrators declaring every MCP tool on every round (#41585): their
-	// prompt names the integrations and the model finds tools with search_tools.
-	// On in dev, off elsewhere. Rollback: LLM_SERVER_MCP_TOOLS_ON_DEMAND_ENABLED=false.
+	// LlmServerMCPToolsOnDemandEnabled: orchestrators list MCP integrations and find tools via search_tools instead of
+	// declaring all every round (#41585). On in dev only; rollback LLM_SERVER_MCP_TOOLS_ON_DEMAND_ENABLED=false.
 	LlmServerMCPToolsOnDemandEnabled bool `mapstructure:"llm_server_mcp_tools_on_demand_enabled"`
-	// LlmServerOrchestratorQueryModelDownshiftEnabled applies in the shared executor before
-	// ReAct3/ReAct4 engine selection. It downshifts the MODEL TIER for a TOP-LEVEL
-	// plain-retrieval turn ("list pods") on a Reasoning-tier orchestrator from
-	// Reasoning (pro) to Summary (a cheaper/faster model): a query doesn't need
-	// deep causal reasoning, only tool orchestration + formatting. It keys off the
-	// SAME signal as the lean-prompt variant (promptVariantForRequest → non-investigation
-	// top-level), so tier, prompt variant, and cache slot stay consistent — and the
-	// LLM cache already keys on model, so it is cache-correct. Investigations and
-	// sub-agents are unaffected. Off (default) = no-op, tier byte-identical to today.
-	// Ship dark; enable after cheap-vs-pro validation on query answers.
+	// LlmServerOrchestratorQueryModelDownshiftEnabled: top-level plain-retrieval turns on Reasoning-tier orchestrators run
+	// on Summary tier. Same signal as the lean prompt (promptVariantForRequest), so tier, prompt & cache slot agree;
+	// investigations & sub-agents unaffected. Off (dark) until validated.
 	LlmServerOrchestratorQueryModelDownshiftEnabled bool `mapstructure:"llm_server_orchestrator_query_model_downshift_enabled"`
-	// LlmServerOrchestratorThinkingLevel is the thinking level applied to ReAct3
-	// and ReAct4 direction-setting calls (first plan call of a turn and
-	// post-critique refinement passes). Elevate-only: thinking level is
-	// otherwise resolved dynamically per model/tier, and this override applies
-	// only when it is above that baseline — it never lowers thinking. Executor
-	// sub-agents and mid-loop iterations keep the dynamic resolution.
-	// Empty disables the override.
+	// LlmServerOrchestratorThinkingLevel: thinking level for ReAct3/4 direction-setting calls (first plan, post-critique).
+	// Elevate-only, never lowers the dynamic level. Empty disables.
 	LlmServerOrchestratorThinkingLevel string `mapstructure:"llm_server_orchestrator_thinking_level"`
-	// KGGetNodeEnabled gates the kg_get_node drill-down tool on the
-	// service_dependency_graph agent. Defaults to false.
+	// KGGetNodeEnabled: kg_get_node tool on service_dependency_graph. Default off.
 	KGGetNodeEnabled bool `mapstructure:"llm_server_kg_get_node_enabled"`
-	// LlmServerSkillSelectionTopK, when > 0, enables question-aware skill selection.
-	// At top-level entry the executor scores every active KB mapped to the agent
-	// (or any inherited ancestor) against the user's question and keeps only the top
-	// K. Both the eager-inline path used by custom-planner agents and the lazy
-	// <skill-lists> + load_skills path used by ReAct planners are narrowed to
-	// the same selection, which propagates unchanged through delegated sub-agents.
-	// 0 (default) preserves the legacy "show every mapped skill" behaviour.
+	// LlmServerSkillSelectionTopK > 0: at top level keep only the K KBs (incl. inherited) that best match the question,
+	// for both eager-inline and <skill-lists>/load_skills; carried to sub-agents. 0 = show all.
 	LlmServerSkillSelectionTopK int `mapstructure:"llm_server_skill_selection_top_k"`
 
-	// Scratchpad summarization: when enabled, older observations are summarized by an LLM
-	// instead of blindly truncated to 100 bytes. This preserves analytical value (error
-	// patterns, metric values, causal relationships) across long multi-step investigations.
+	// Scratchpad summarization: LLM-summarize older observations instead of cutting them to 100 bytes.
 	LlmServerScratchpadSummarizationEnabled bool `mapstructure:"llm_server_scratchpad_summarization_enabled"`
-	// LlmServerScratchpadSummaryMaxLen is the target character budget for each LLM-generated
-	// observation summary. The resulting summary is capped to this length.
+	// LlmServerScratchpadSummaryMaxLen: char cap per observation summary.
 	LlmServerScratchpadSummaryMaxLen int `mapstructure:"llm_server_scratchpad_summary_max_len"`
-	// LlmServerScratchpadSummaryMinBytes is the minimum observation size that triggers
-	// LLM summarization. Smaller observations fall through to byte truncation — LLM
-	// summarization is not worth the latency and cost for small payloads.
+	// LlmServerScratchpadSummaryMinBytes: smaller observations are truncated, not summarized (not worth the call).
 	LlmServerScratchpadSummaryMinBytes int `mapstructure:"llm_server_scratchpad_summary_min_bytes"`
-	// LlmServerScratchpadSummaryTimeoutMs caps the time allowed for a single observation
-	// summarization call. On timeout, falls back to byte truncation.
+	// LlmServerScratchpadSummaryTimeoutMs: per-summary timeout; on timeout -> truncation.
 	LlmServerScratchpadSummaryTimeoutMs int `mapstructure:"llm_server_scratchpad_summary_timeout_ms"`
-	// LlmServerScratchpadMaxObservationChars is the per-observation byte cap applied in the
-	// scratchpad as a hard safety net (single huge tool outputs are middle-truncated to this).
-	// This is intentionally separate from llm_config_auto_selection_max_observation_length,
-	// which governs the lightweight config auto-selection heuristic (default 500) and must not
-	// double as the scratchpad cap. Default 65536; clamped to a 4096 minimum.
+	// LlmServerScratchpadMaxObservationChars: hard per-observation cap (middle-truncated). Separate from
+	// llm_config_auto_selection_max_observation_length (500, auto-selection only). Default 65536, min 4096.
 	LlmServerScratchpadMaxObservationChars int `mapstructure:"llm_server_scratchpad_max_observation_chars"`
-	// LlmServerToolCallResponsePersistMaxChars caps how much of a tool's response
-	// core.CallTool writes to llm_conversation_tool_calls.response, so oversized
-	// outputs (e.g. logs_execute_v2's full log payload) don't need persisting at
-	// full size. 0 disables it. Default 65536.
-	//
-	// NOT telemetry-only: the answer-confidence grader reads this column back as
-	// the evidence it grades an answer against (agents/core/answer_confidence.go).
-	// This setting governs the CallTool path only (custom_agent_tool_tracking.go
-	// is its single reader); the planner's own tool calls persist their response
-	// uncapped via AfterToolCallResponse. So lowering it to save DB space narrows
-	// what a grade can rest on for custom-agent tools — below the grader's
-	// per-call slice (1600 chars) it starts costing confidence levels there, with
-	// no signal that it did.
+	// LlmServerToolCallResponsePersistMaxChars caps what core.CallTool persists to llm_conversation_tool_calls.response
+	// (planner calls persist uncapped). 0 disables, default 65536. Not telemetry-only: answer_confidence grades from it,
+	// so below its 1600-char slice it silently costs custom-agent confidence.
 	LlmServerToolCallResponsePersistMaxChars int `mapstructure:"llm_server_tool_call_response_persist_max_chars"`
-	// LlmServerScratchpadCompressionActivationFraction is the fraction of the resolved model
-	// context window at which scratchpad compression activates. Below this the scratchpad is
-	// left uncompressed (subject only to the per-observation hard cap); compression of older
-	// observations only kicks in as the scratchpad approaches the window. Gating on the real
-	// window — instead of a flat step count — stops compression from firing on small
-	// conversations. Default 0.75; values <=0 or >=1 fall back to the default.
-	//
-	// Same gate governs the refinement-focus compression path (#33897): when the critiquer
-	// rejects an answer, pre-refinement observations are prioritized (compressed FIRST
-	// under pressure) but no compression fires unless this activation threshold is crossed.
+	// LlmServerScratchpadCompressionActivationFraction: compress older observations only past this share of the model's
+	// context window (not a step count). Also gates refinement-focus compression (#33897). Default 0.75; <=0 or >=1 -> default.
 	LlmServerScratchpadCompressionActivationFraction float64 `mapstructure:"llm_server_scratchpad_compression_activation_fraction"`
-	// LlmServerSubAgentEvidenceEnabled attaches a small, budget-bounded manifest of the
-	// concrete tool calls a sub-agent actually ran (tool + input + short output digest) to
-	// the observation the parent orchestrator ingests — carried as a SEPARATE field, not
-	// concatenated into the observation text, so it is exempt from scratchpad compression
-	// (the raw observation may be summarized as it ages; this distilled manifest survives
-	// verbatim). Without it the parent sees only the sub-agent's prose conclusion and cannot
-	// verify or reconcile the real artifacts (the query EXPLAIN'd, the grep that produced a
-	// count, etc.). Default false (opt-in).
+	// LlmServerSubAgentEvidenceEnabled: attach a manifest of a sub-agent's tool calls (tool, input, short digest) as a
+	// separate field the parent sees uncompressed, so it can verify the artifacts, not just the prose. Opt-in.
 	LlmServerSubAgentEvidenceEnabled bool `mapstructure:"llm_server_sub_agent_evidence_enabled"`
-	// LlmServerSubAgentEvidenceMaxChars is the HARD total byte budget for that manifest. The
-	// whole block is capped here regardless of how many steps a sub-agent ran or how large
-	// their raw outputs were — a multi-MB fetch_logs step cannot inflate the parent context
-	// because the manifest is assembled newest-first (most-distilled steps win) and truncated
-	// to this budget. Default 2048; clamped to a 256 minimum.
+	// LlmServerSubAgentEvidenceMaxChars: hard manifest budget, filled newest-first. Default 2048, min 256.
 	LlmServerSubAgentEvidenceMaxChars int  `mapstructure:"llm_server_sub_agent_evidence_max_chars"`
 	EvaluationEnabled                 bool `mapstructure:"llm_server_evaluation_enabled"`
 
@@ -1051,42 +641,30 @@ type appConfig struct {
 	QueuedMessagesEnabled            bool    `mapstructure:"llm_server_queued_messages_enabled"`
 	MaxQueuedMessagesPerConversation int     `mapstructure:"llm_server_max_queued_messages_per_conversation"`
 	ProductivityMetricsEnabled       bool    `mapstructure:"llm_server_productivity_metrics_enabled"`
-	// FollowupResumeV2Enabled routes followup submissions through the clean
-	// single-entry resume path (#28141) that uses conv-level locking and
-	// looks up the agent's correct message_id from DB instead of trusting
-	// the request's message_id. Falls back to legacy path when disabled.
+	// FollowupResumeV2Enabled: followups use the single-entry resume (#28141) with conv-level locking & the agent's
+	// message_id from DB, not the request. Off -> legacy path.
 	FollowupResumeV2Enabled bool `mapstructure:"llm_server_followup_resume_v2_enabled"`
-	// BudgetUsageRollupEnabled makes budget checks read token spend from the
-	// llm_usage_daily rollup (V990), kept current by a leader-elected job, and
-	// runs that job. Off, budgets read llm_conversation_token_usage directly.
+	// BudgetUsageRollupEnabled: budgets read llm_usage_daily (V990), kept by a leader job it also runs. Off ->
+	// llm_conversation_token_usage directly.
 	BudgetUsageRollupEnabled bool `mapstructure:"llm_server_budget_usage_rollup_enabled"`
 
-	// AgentIntegrationPrecheckEnabled gates a fail-fast check that runs only
-	// when a user invokes an agent via @<name>. If every tool the agent
-	// declares requires an integration config and zero configs exist for the
-	// account, the API short-circuits with a structured "missing integration"
-	// response instead of letting the planner pick a tool that will fail.
+	// AgentIntegrationPrecheckEnabled: on @<name>, if every tool needs an integration and the account has none, return
+	// "missing integration" instead of letting the planner fail.
 	AgentIntegrationPrecheckEnabled bool `mapstructure:"llm_server_agent_integration_precheck_enabled"`
 
-	// Long-term memory TTL settings.
-	// MemoryTTLNeverUsedDays: delete memories that have never been retrieved after this many days.
-	// MemoryTTLStaleDays: delete memories not retrieved in this many days (use_count > 0 but stale).
-	// MemoryTTLCleanupIntervalHours: how often the cleanup job runs (0 = disabled).
+	// Long-term memory TTL: delete never-retrieved after NeverUsedDays, unretrieved after StaleDays; cleanup every
+	// CleanupIntervalHours (0 = off).
 	MemoryTTLNeverUsedDays        int `mapstructure:"llm_memory_ttl_never_used_days"`
 	MemoryTTLStaleDays            int `mapstructure:"llm_memory_ttl_stale_days"`
 	MemoryTTLCleanupIntervalHours int `mapstructure:"llm_memory_ttl_cleanup_interval_hours"`
 
-	// WaitingExpireDays: WAITING conversations idle longer than this are marked
-	// TERMINATED so the Waiting list stays an inbox instead of accumulating dead
-	// approvals forever (0 = disabled).
+	// WaitingExpireDays: idle WAITING conversations -> TERMINATED so Waiting stays an inbox (0 = off).
 	WaitingExpireDays int `mapstructure:"llm_server_waiting_expire_days"`
-	// WaitingExpireUnattendedHours: alert and automation conversations
-	// (Investigation, InstantNotification, Automation sources) expire after this
-	// many hours instead, since nobody answers their approvals and a WAITING one
-	// blocks re-analysis of the alert (0 = use WaitingExpireDays only).
+	// WaitingExpireUnattendedHours: alert & automation conversations expire after this instead, since nobody answers and
+	// a WAITING one blocks re-analysis (0 = WaitingExpireDays only).
 	WaitingExpireUnattendedHours int `mapstructure:"llm_server_waiting_expire_unattended_hours"`
 
-	// LlmCircuitBreakerCooldownSeconds defines how long a model is placed in cooldown after hitting rate limits.
+	// LlmCircuitBreakerCooldownSeconds: model cooldown after rate limits.
 	LlmCircuitBreakerCooldownSeconds int `mapstructure:"llm_server_circuit_breaker_cooldown_seconds"`
 
 	SyncDeadWorkerMessages bool `mapstructure:"llm_server_sync_dead_worker_messages"`
@@ -1105,32 +683,16 @@ type appConfig struct {
 	MemoryCacheTTLSeconds   int    `mapstructure:"llm_memory_cache_ttl_seconds"`
 	MemoryProjectionWorkers int    `mapstructure:"llm_memory_projection_workers"`
 
-	// RAG projection for memory. When enabled, the memory module writes each
-	// row into rag-server (in addition to Postgres) via an async outbox
-	// worker, and Compose queries rag-server for query-relevance ranking
-	// before falling back to the static ranker. Default off — flag OFF means
-	// pre-flag behaviour is preserved everywhere. See docs/memory-rag-integration.md.
+	// Memory RAG projection: rows also go to rag-server via an outbox, and Compose ranks by query relevance before the
+	// static ranker. Off = pre-flag behaviour. See docs/memory-rag-integration.md.
 	MemoryRagEnabled             bool `mapstructure:"llm_memory_rag_enabled"`
 	MemoryRagTimeoutMs           int  `mapstructure:"llm_memory_rag_timeout_ms"`
 	MemoryRagOverfetchMultiplier int  `mapstructure:"llm_memory_rag_overfetch_multiplier"`
-	// MemoryRerankEnabled turns on the llm-server-side LLM rerank of memory RAG
-	// candidates. When on, each hybrid layer's cosine candidates are reordered/
-	// filtered by a fast, non-thinking retrieval-tier LLM call (cacheable static
-	// prompt) before hydration — collapsing topically-similar-but-irrelevant hits
-	// that cosine alone can't separate. Default off (pre-flag behaviour: cosine
-	// order only). Fail-open: any rerank miss keeps the cosine order.
+	// MemoryRerankEnabled: a fast retrieval-tier LLM reorders/filters cosine candidates before hydration (cosine can't
+	// separate similar-but-irrelevant). Default on; fail-open to cosine order.
 	MemoryRerankEnabled bool `mapstructure:"llm_memory_rerank_enabled"`
-	// KBRerankEnabled turns on the llm-server-side LLM rerank of knowledge-base
-	// candidates. It pairs with rag-server's RAG_RANKED_MODE: that side stops
-	// filtering and returns its best ten documents ranked, and this side decides
-	// which — if any — is worth putting in the prompt.
-	//
-	// Both are needed together. With rag-server ranking but this off, unfiltered
-	// candidates reach the prompt; with this on but rag-server still filtering at
-	// its threshold, there is little left to judge. Default off.
-	//
-	// Fail-open: any rerank miss keeps the order rag-server gave. A deliberate
-	// empty verdict is distinct from a miss and does suppress the results.
+	// KBRerankEnabled: LLM picks which (if any) of rag-server's top 10 goes in the prompt. Pair with rag-server's
+	// RAG_RANKED_MODE; either alone is useless. Off; a miss keeps rag order, a deliberate empty verdict suppresses.
 	KBRerankEnabled bool `mapstructure:"llm_kb_rerank_enabled"`
 	// KBTitleSOPRuleEnabled lets a Confluence or ServiceNow page whose title names it a
 	// runbook count as a must-follow procedure when nobody has marked or classified it.
@@ -1140,42 +702,19 @@ type appConfig struct {
 	// contains one of the words as a whole word and none of the exclusion phrases.
 	KBTitleSOPWords      string `mapstructure:"llm_kb_title_sop_words"`
 	KBTitleSOPExclusions string `mapstructure:"llm_kb_title_sop_exclusions"`
-	// KBRerankMinScore is the cutoff on the LLM's own 0-1 score for the best
-	// candidate. Below it nothing is inserted and the search is treated as having
-	// found nothing, which on real traffic is the correct answer more often than
-	// not: of 300 production questions, 177 had no answer anywhere in the corpus.
-	//
-	// Deliberately not yet tuned — it is set from measurement against traced
-	// traffic, not guessed. 0 inserts the best candidate whenever the reranker
-	// returns one at all.
+	// KBRerankMinScore: below this best-candidate score insert nothing (177/300 prod questions had no answer in the
+	// corpus). Not tuned yet, set from traced traffic. 0 = insert any candidate.
 	KBRerankMinScore float64 `mapstructure:"llm_kb_rerank_min_score"`
-	// MemoryRerankMinScore is an optional COARSE cosine pre-filter applied before
-	// the LLM rerank: candidates whose normalized similarity (0..1) is below it
-	// are dropped cheaply, shrinking the LLM rerank's input and cutting obvious
-	// low-cosine tail without an LLM call. Default 0.8. It is blunt — cosine can't
-	// separate same-domain candidates (which cluster high, ~0.85; that's the
-	// reranker's job), so this removes only clearly-lower-scoring hits; the LLM
-	// rerank still does the fine relevance filtering on the survivors. 0 disables
-	// it. Fail-open: if the floor would leave fewer than 2 candidates it is skipped
-	// and the full set reranked, so it can't starve the reranker. Composes ahead
-	// of a future rag-side cross-encoder stage.
+	// MemoryRerankMinScore: coarse cosine floor (0..1) before the LLM rerank; only cuts the obvious tail since same-domain
+	// hits cluster ~0.85. Default 0.8, 0 disables; skipped if it would leave < 2 candidates.
 	MemoryRerankMinScore float64 `mapstructure:"llm_memory_rerank_min_score"`
-	// MemoryRerank{WSimilarity,WRelevancy,WDecay} weight the three signals blended
-	// into a pattern's final combined score after the LLM rerank: RAG cosine
-	// similarity, the LLM-emitted relevancy (0..1), and the decayed pattern score.
-	// Only the signals present for a row are used and their weights are
-	// renormalized to sum to 1 (e.g. the static path has no similarity), so the
-	// combined score stays on a 0..1 scale regardless of which signals exist.
+	// MemoryRerank{WSimilarity,WRelevancy,WDecay}: weights for cosine, LLM relevancy & decayed score, renormalized over
+	// the signals a row has, so the combined score stays 0..1.
 	MemoryRerankWSimilarity float64 `mapstructure:"llm_memory_rerank_w_similarity"`
 	MemoryRerankWRelevancy  float64 `mapstructure:"llm_memory_rerank_w_relevancy"`
 	MemoryRerankWDecay      float64 `mapstructure:"llm_memory_rerank_w_decay"`
-	// MemoryRerankThreshold drops patterns whose final combined score is below it,
-	// after the rerank and before the top-N cap. Only applied when
-	// MemoryRerankEnabled is on (it's part of the rerank feature; with rerank off
-	// the combined score has no relevancy term, so filtering is skipped). Default
-	// 0.6 — trims the low-relevance tail while keeping decay/similarity-strong
-	// rows. 0 disables it even when rerank is on. Fail-open: never blanks a layer
-	// that had candidates (keeps the single best row if all would be filtered).
+	// MemoryRerankThreshold: drop rows below this combined score before the top-N cap; rerank-only (no relevancy term
+	// otherwise). Default 0.6, 0 disables; never empties a layer that had candidates.
 	MemoryRerankThreshold float64 `mapstructure:"llm_memory_rerank_threshold"`
 	// MemoryInjectEnabled is path A: when on, the query-dependent layers
 	// (patterns/decisions/collective/inferred-prefs) are fetched (RAG-hybrid) +
@@ -1184,26 +723,15 @@ type appConfig struct {
 	// explicit prefs, session) is injected. Default false — the ambient core is
 	// the baseline; the heavier query-dependent layers are opt-in per env.
 	MemoryInjectEnabled bool `mapstructure:"llm_memory_inject_enabled"`
-	// MemoryToolsEnabled turns on the filter-based memory_read and typed
-	// memory_write NBTools. When on, orchestrators expose them via
-	// appendMemoryToolName. On a turn where memory_write saved something, the
-	// post-turn extractor skips that turn so the row is not saved twice.
-	// It also turns on the saver: after each chat answer it keeps preferences
-	// and team knowledge, which the extractor then leaves to it.
-	// See llm/llm-server/ee/memory/docs/memory-tools-plan.md.
+	// MemoryToolsEnabled: memory_read & memory_write tools (appendMemoryToolName) plus the post-answer saver; the
+	// extractor skips turns those already saved. See ee/memory/docs/memory-tools-plan.md.
 	MemoryToolsEnabled bool `mapstructure:"llm_memory_tools_enabled"`
-	// MemoryRefsInAnswer moves memory attribution out of the tool definitions:
-	// the final answer ends with one <memory_used> line instead of every tool
-	// carrying a required _memory_refs argument. Off: the per-call argument, as before.
+	// MemoryRefsInAnswer: one <memory_used> line ends the answer instead of a required _memory_refs arg on every tool.
 	MemoryRefsInAnswer bool `mapstructure:"llm_memory_refs_in_answer"`
-	// MemorySaverSources is a comma-separated list of conversation sources the
-	// saver runs for. A run with no person in it (an alert, an automation)
-	// saves only team knowledge Nubi found.
+	// MemorySaverSources: conversation sources the saver runs for; unattended runs save team knowledge only.
 	MemorySaverSources string `mapstructure:"llm_memory_saver_sources"`
-	// MemoryPrestepEnabled makes the chat path inject memory only when a small
-	// pre-step model says the question needs it (style and session notes stay
-	// always-on). Off: every consented layer is injected on every turn, as
-	// before. Spec: issue #41234.
+	// MemoryPrestepEnabled: chat injects memory only when a small pre-step model says it's needed (style & session
+	// notes always). Off -> every consented layer every turn. Spec: #41234.
 	MemoryPrestepEnabled         bool `mapstructure:"llm_memory_prestep_enabled"`
 	MemoryPrestepTimeoutSeconds  int  `mapstructure:"llm_memory_prestep_timeout_seconds"`
 	MemoryRagProjectorBatchSize  int  `mapstructure:"llm_memory_rag_projector_batch_size"`
@@ -1215,13 +743,8 @@ type appConfig struct {
 	MemoryLayerDecisionsEnabled  bool `mapstructure:"llm_memory_layer_decisions_enabled"`
 	MemoryLayerCollectiveEnabled bool `mapstructure:"llm_memory_layer_collective_enabled"`
 	MemoryPatternsMaxTokens      int  `mapstructure:"llm_memory_patterns_max_tokens"`
-	// MemoryPatternsPerKindLimit caps how many rows of a single pattern_kind
-	// reach Compose. Without it one chatty kind (e.g. lots of
-	// frequent_service rows) can crowd out frequent_namespace /
-	// diagnostic_playbook / etc. Within each kind the rows are
-	// ordered by last_seen_at DESC (most recent first); pinned rows still
-	// bypass this cap because pinning is an explicit "always show me this"
-	// signal. Set to 0 to disable.
+	// MemoryPatternsPerKindLimit: max rows per pattern_kind reaching Compose (newest first) so one kind can't crowd out
+	// the rest; pinned rows bypass. 0 disables.
 	MemoryPatternsPerKindLimit int `mapstructure:"llm_memory_patterns_per_kind_limit"`
 	MemoryDecisionsMaxTokens   int `mapstructure:"llm_memory_decisions_max_tokens"`
 	MemoryCollectiveMaxTokens  int `mapstructure:"llm_memory_collective_max_tokens"`
@@ -1231,60 +754,40 @@ type appConfig struct {
 	MemorySessionMaxTokens    int  `mapstructure:"llm_memory_session_max_tokens"`
 	MemorySessionIdleMinutes  int  `mapstructure:"llm_memory_session_idle_minutes"`
 
-	// Phase 8 — scheduled maintenance jobs (per-layer distill / consolidate /
-	// summarise). Each schedule is a standard 5-field cron string. The master
-	// switch must be on for any of the per-job schedules to register.
+	// Phase 8 maintenance jobs: 5-field cron each; the master switch must be on for them to register.
 	MemoryMaintenanceEnabled               bool   `mapstructure:"llm_memory_maintenance_enabled"`
 	MemoryMaintenanceSessionExpireSchedule string `mapstructure:"llm_memory_maintenance_session_expire_schedule"`
 	MemoryMaintenancePreferencesSchedule   string `mapstructure:"llm_memory_maintenance_preferences_schedule"`
 	MemoryMaintenancePatternsSchedule      string `mapstructure:"llm_memory_maintenance_patterns_schedule"`
 	MemoryMaintenanceEventsRotateSchedule  string `mapstructure:"llm_memory_maintenance_events_rotate_schedule"`
-	// MemoryMaintenancePartitionSchedule drives memory_partition_maint, which
-	// creates llm_memory_events partitions ahead of month rollover. Runs
-	// regardless of MemoryMaintenanceEnabled — see maintenance.Register.
+	// MemoryMaintenancePartitionSchedule: memory_partition_maint pre-creates llm_memory_events partitions; runs even with
+	// the module off (maintenance.Register).
 	MemoryMaintenancePartitionSchedule string `mapstructure:"llm_memory_maintenance_partition_schedule"`
-	// MemoryEventsPartitionMonthsAhead is how many months beyond the current
-	// one memory_partition_maint provisions. Doubles as the outage budget:
-	// the job can fail for this many months before a write is rejected.
+	// MemoryEventsPartitionMonthsAhead: months provisioned ahead = how long the job may fail before writes are rejected.
 	MemoryEventsPartitionMonthsAhead   int    `mapstructure:"llm_memory_events_partition_months_ahead"`
 	MemoryMaintenanceSoulSchedule      string `mapstructure:"llm_memory_maintenance_soul_schedule"`
 	MemoryMaintenanceDecisionsSchedule string `mapstructure:"llm_memory_maintenance_decisions_schedule"`
-	// MemoryMaintenancePatternsExtractSchedule drives the cross-conversation
-	// pattern-extract job. Daily cadence
-	// keeps the LLM bill bounded while still catching new recurrences within
-	// a day of the second observation.
+	// MemoryMaintenancePatternsExtractSchedule: cross-conversation pattern extract; daily bounds LLM cost.
 	MemoryMaintenancePatternsExtractSchedule string `mapstructure:"llm_memory_maintenance_patterns_extract_schedule"`
-	// MemoryMaintenanceRagSweepSchedule drives the memory-v2 RAG
-	// tombstone sweeper — hourly by default. See
-	// memory/maintenance/patterns_rag_ttl_sweeper.go.
+	// MemoryMaintenanceRagSweepSchedule: memory-v2 RAG tombstone sweep (patterns_rag_ttl_sweeper.go), hourly.
 	MemoryMaintenanceRagSweepSchedule string `mapstructure:"llm_memory_maintenance_rag_sweep_schedule"`
 	MemoryMaintenanceRagSweepBatch    int    `mapstructure:"llm_memory_maintenance_rag_sweep_batch"`
-	// MemoryMaintenancePreferencesDecayDays retires a guessed preference no
-	// answer has used for this many days; each use resets the clock.
+	// MemoryMaintenancePreferencesDecayDays: retire a guessed preference unused this long; each use resets it.
 	MemoryMaintenancePreferencesDecayDays int `mapstructure:"llm_memory_maintenance_preferences_decay_days"`
 	MemoryMaintenancePatternsRetireDays   int `mapstructure:"llm_memory_maintenance_patterns_retire_days"`
-	// MemoryMaintenancePatternsFadingDays / StaleDays drive the
-	// active → fading → stale lifecycle that RunPatternsConsolidate writes
-	// onto llm_memory_patterns.decay_state. The UI's filter chips read this
-	// column; without the consolidator update they stay 'active' forever.
-	// Defaults: 14 / 60.
+	// MemoryMaintenancePatternsFadingDays / StaleDays: active -> fading -> stale on llm_memory_patterns.decay_state
+	// (RunPatternsConsolidate), read by the UI chips. Defaults 14 / 30 (retire 60).
 	MemoryMaintenancePatternsFadingDays  int `mapstructure:"llm_memory_maintenance_patterns_fading_days"`
 	MemoryMaintenancePatternsStaleDays   int `mapstructure:"llm_memory_maintenance_patterns_stale_days"`
 	MemoryMaintenanceEventsRetentionDays int `mapstructure:"llm_memory_maintenance_events_retention_days"`
 
-	// Productivity dashboard tunables. The "Time Saved" widget compares each
-	// completed investigation's AI runtime against a flat per-task manual
-	// baseline; the "Savings" widget multiplies the resulting hours by an
-	// engineer hourly rate. Both values are crude single-tier approximations
-	// kept here so they can be tuned without a frontend redeploy. A per-task
-	// complexity tier replaces the flat baseline in a later phase.
+	// Productivity dashboard: "Time Saved" = flat manual baseline minus AI runtime; "Savings" = hours x hourly rate.
+	// Crude, here so they're tunable without a frontend redeploy.
 	ProductivityManualBaselineMinutes int     `mapstructure:"llm_productivity_manual_baseline_minutes"`
 	ProductivityEngineerHourlyRateUsd float64 `mapstructure:"llm_productivity_engineer_hourly_rate_usd"`
 
-	// Watch (background-poll-and-notify) feature.
-	// When enabled, agents can register a "watch" via the watch_resource tool;
-	// a leader-elected dispatcher polls each watch's source on a fixed cadence,
-	// evaluates a predicate, and notifies the user's conversation on termination.
+	// Watch: agents register via watch_resource; a leader-elected dispatcher polls, checks a predicate and notifies the
+	// conversation on termination.
 	WatchEnabled               bool `mapstructure:"llm_server_watch_enabled"`
 	WatchDispatcherIntervalSec int  `mapstructure:"llm_server_watch_dispatcher_interval_sec"`
 	WatchWorkerCount           int  `mapstructure:"llm_server_watch_worker_count"`
@@ -1300,29 +803,15 @@ type appConfig struct {
 	WatchPollTimeoutSec        int  `mapstructure:"llm_server_watch_poll_timeout_sec"`
 	WatchSummarizerTimeoutSec  int  `mapstructure:"llm_server_watch_summarizer_timeout_sec"`
 	WatchDispatchBatchSize     int  `mapstructure:"llm_server_watch_dispatch_batch_size"`
-	// WatchSqlSourceEnabled gates the sql watch source kind separately from
-	// the overall feature flag. The sql source executes agent-authored
-	// SELECTs against the metastore in a READ ONLY tx — the predicate stays
-	// safe but the query has no per-tenant row filter (a SELECT on a
-	// shared table will see all tenants). Default false until that path
+	// WatchSqlSourceEnabled: sql watch source runs agent SELECTs READ ONLY but with no tenant row filter. Off until it
 	// runs under a tenant-scoped role / RLS.
 	WatchSqlSourceEnabled bool `mapstructure:"llm_server_watch_sql_source_enabled"`
-	// WatchBypassLeaderElection skips the leader-elected scheduler and runs
-	// the dispatcher tick in a plain goroutine on every replica. Intended
-	// for local demos where a shared dev DB has cluster pods holding the
-	// lease. Never set this in a multi-replica production deployment.
+	// WatchBypassLeaderElection: run the dispatcher on every replica, for local demos where cluster pods hold the lease.
+	// Never in multi-replica prod.
 	WatchBypassLeaderElection bool `mapstructure:"llm_server_watch_bypass_leader_election"`
 
-	// PromptsVersion forces the prompt loader (prompts/loader.go resolveConfig)
-	// to resolve every prompt to this exact version (e.g. "v3") when no DB
-	// experiment/config applies, for iterating on a new prompt version
-	// locally without a DB round-trip. Overridable per-prompt via
-	// PROMPTS_VERSION_<PROMPT_NAME> (e.g. PROMPTS_VERSION_K8S_LEAN=v1),
-	// read dynamically since prompt names aren't enumerable here -- see
-	// prompts/loader.go's forcedVersionFor. Mirrors the LLM_PROVIDER_<AGENT>
-	// per-agent-then-global env convention (llms/runtime/llm_config.go).
-	// Never set in a deployed environment; production rollout stays
-	// DB-experiment/DB-config gated.
+	// PromptsVersion: local-only; forces every prompt to this version (e.g. "v3") when no DB experiment applies.
+	// Per prompt: PROMPTS_VERSION_<PROMPT_NAME> (forcedVersionFor). Never set when deployed.
 	PromptsVersion string `mapstructure:"prompts_version"`
 }
 
@@ -1372,19 +861,13 @@ func init() {
 	viper.SetDefault("llm_server_egressfilter_pii_ner_enabled", false)
 	viper.SetDefault("llm_server_egressfilter_pii_timeout_seconds", 10)
 	viper.SetDefault("llm_server_egressfilter_pii_mode", "detect")
-	// PII scrub backend defaults to "inprocess" (Go regex, no HTTP hop) as
-	// of 2026-08-04. Dev verification (session 2956e870, 5 real secrets +
-	// 7 real PII, zero false-fires) proved parity for the categories we
-	// actually use. Tenants that need NER (PERSON/LOCATION) set
-	// LLM_SERVER_EGRESSFILTER_PII_BACKEND=http to route through
-	// ml-k8s-server /scrub. See LlmServerEgressFilterPIIBackend field doc.
+	// inprocess since 2026-08-04 (parity on dev: 5 secrets + 7 PII, zero false-fires). NER tenants: set it to http.
 	viper.SetDefault("llm_server_egressfilter_pii_backend", "inprocess")
 	viper.SetDefault("ml_k8s_server_url", "http://ml-k8s-server:9999")
 	viper.SetDefault("llm_server_db_max_connection", 150)
 	viper.SetDefault("llm_server_db_min_connection", 1)
 	viper.SetDefault("llm_server_db_idle_minutes", 10)
-	// 50 (up from 10) is the value the deleted ReWoo→ReAct3 upgrade used to set;
-	// baking it in preserves that behavior now that orchestrating agents always run as ReAct3.
+	// 50: what the deleted ReWoo->ReAct3 upgrade set; orchestrating agents always run ReAct3 now.
 	viper.SetDefault("llm_server_agent_react_max_iterations", 50)
 	viper.SetDefault("llm_server_no_progress_brake_enabled", false)
 	viper.SetDefault("llm_server_tool_reported_failure_mode", "log")
@@ -1412,10 +895,7 @@ func init() {
 	viper.SetDefault("llm_server_agent_max_scratchpad_chars", 200000)
 	viper.SetDefault("llm_server_max_skill_content_length", 5000)
 	viper.SetDefault("llm_server_kb_prestep_timeout_seconds", 5)
-	// Bootstrap: only `think` gets schema-authoritative treatment (renderer +
-	// validator). Other tools stay text-description-only until their schema
-	// is reconciled with their Call() acceptance shape. See
-	// LlmServerToolSchemaValidationTools docstring.
+	// Only `think` until other tools' schemas match their Call(). See LlmServerToolSchemaValidationTools.
 	viper.SetDefault("llm_server_tool_schema_validation_tools", "think")
 	viper.SetDefault("llm_server_max_tool_output_len", 65536)
 	viper.SetDefault("llm_server_max_tool_error_output_len", 16384)
@@ -1427,20 +907,12 @@ func init() {
 	viper.SetDefault("llm_server_workspace_nbctl_max_requests", 30)
 
 	viper.SetDefault("llm_provider", "bedrock")
-	// openai | aws_bedrock | sagemaker | azure | ollama | huggingface
-	// Examples:
-	//   bedrock:        "arn:aws:bedrock:<region>:<aws-account-id>:inference-profile/<profile-id>"
-	//   bedrock import: "arn:aws:bedrock:<region>:<aws-account-id>:imported-model/<model-id>"
-	//   openai:         "gpt-4o", "gpt-4-turbo"
-	//   azure:          deployment name configured in the Azure resource
-	//   googleai:       "gemini-2.0-flash", "gemini-1.5-pro"
-	//   huggingface:    "meta-llama/Llama-3.3-70B-Instruct"
+	// openai | aws_bedrock | sagemaker | azure | ollama | huggingface. Model examples:
+	//   bedrock: arn:aws:bedrock:<region>:<acct>:inference-profile/<id> (or imported-model/<id>); openai: gpt-4o;
+	//   azure: deployment name; googleai: gemini-2.0-flash; huggingface: meta-llama/Llama-3.3-70B-Instruct
 	viper.SetDefault("llm_model_name", "")
 	viper.SetDefault("llm_model_fallbacks", "")
-	// These must be registered, not merely tagged. viper.AutomaticEnv only
-	// exposes a key to Unmarshal once viper knows it exists, so a mapstructure
-	// tag alone leaves the field at its zero value however the environment is
-	// set — the variable is read by Get* but never reaches the struct.
+	// Registered, not just tagged: viper.AutomaticEnv only feeds Unmarshal keys it knows.
 	viper.SetDefault("llm_disable_thinking", false)
 	viper.SetDefault("llm_auth_type", "")
 	viper.SetDefault("llm_oauth_token_url", "")
@@ -1477,24 +949,14 @@ func init() {
 	viper.SetDefault("llm_server_cache_flash_ttl_minutes", 30)
 	viper.SetDefault("llm_server_cache_pro_ttl_minutes", 10)
 
-	// Outbound egressfilter — wrapper installed and secrets detector on by
-	// default, so `metadata.egressfilter` is populated, the UI chip appears,
-	// and metrics fire out of the box. Mode defaults to "detect" so nothing
-	// is ever blocked; operators flip mode to "enforce" once their audit
-	// metrics show a clean FP baseline. When no ActionGate is registered,
-	// "enforce" silently degrades to "detect" (see
-	// security/egressfilter/action_gate.go). Master switch can still be
-	// flipped off explicitly if an operator doesn't want the wrapper
-	// installed at all.
+	// Egressfilter on by default in "detect" so metadata, UI chip & metrics work; flip to "enforce" after a clean FP
+	// baseline. No ActionGate -> "enforce" degrades to "detect" (action_gate.go).
 	viper.SetDefault("llm_server_egressfilter_enabled", true)
 	viper.SetDefault("llm_server_target_write_access", true)
 	viper.SetDefault("llm_server_egressfilter_secrets_enabled", true)
 	viper.SetDefault("llm_server_egressfilter_secrets_mode", "detect")
 	viper.SetDefault("llm_server_egressfilter_tool_output_redact_enabled", true)
-	// Required even though "" is the natural zero — viper.Unmarshal skips
-	// fields with no default set, so without this line the env var
-	// LLM_SERVER_EGRESSFILTER_ALLOWLIST is silently ignored in any
-	// deployment that doesn't read a `.env` file (i.e. prod k8s).
+	// Required: Unmarshal skips keys with no default, so the env var is ignored without a .env (prod k8s).
 	viper.SetDefault("llm_server_egressfilter_allowlist", "")
 	viper.SetDefault("llm_server_egress_filter_entropy_enabled", false)
 	viper.SetDefault("llm_server_max_individual_call_timeout_minutes", 5)
@@ -1549,8 +1011,7 @@ func init() {
 	viper.SetDefault("llm_server_event_analysis_queue_size", 100)
 	viper.SetDefault("llm_server_event_mq_concurrency", 2)
 	viper.SetDefault("llm_server_event_analysis_recovery_batch_size", 5)
-	// 0 = disabled; see EventAnalysisFreshnessHours for what this bounds and what
-	// enabling it costs.
+	// 0 = disabled; see EventAnalysisFreshnessHours.
 	viper.SetDefault("llm_server_event_analysis_freshness_hours", 24)
 	viper.SetDefault("llm_server_sync_dead_worker_count", 3)
 	viper.SetDefault("llm_server_sync_dead_queue_size", 50)
@@ -1598,49 +1059,18 @@ func init() {
 	viper.SetDefault("serper_api_key", "")
 	viper.SetDefault("jina_api_key", "")
 
-	// Workspace pods are per-tenant AI sandboxes: they run agent-issued CLI work
-	// (kubectl, cloud CLIs, repo clones, scans) and their footprint depends
-	// entirely on what the agent is doing, not on the size of the estate.
-	// Measured on production: most sandboxes sit at 10-40Mi, but individual pods
-	// reached 6.9Gi and 10.4Gi while doing real work.
-	//
-	// The memory limit was previously empty, which meant NO limit: a single
-	// tenant's agent session could grow until it evicted its neighbours or took
-	// the node down. That is the wrong failure mode — a workspace that exceeds
-	// its budget should lose its own session, not the control plane. 4Gi covers
-	// every sandbox measured except the extreme outliers above, which are the
-	// cases we deliberately want terminated.
-	//
-	// A re-measurement over 15 days (dev) and 8 days (prod) put a number on how
-	// often that termination fires: 3 of 25 dev sandboxes and 1 of 19 prod
-	// sandboxes peaked above 4Gi (7615Mi, 5079Mi, 4358Mi and 6951Mi). So roughly
-	// one session in ten on a busy install will be OOM-killed by this ceiling.
-	// That is the accepted trade — a runaway sandbox must not be able to take the
-	// node — but it is a real behaviour change from "no limit", so expect agent
-	// sessions doing heavy repo/scan work to start failing and alert on it rather
-	// than reading the kill as normal. Raise
-	// llm_server_workspace_resource_limit_memory per install if that rate hurts.
-	//
-	// Note this value is tier-blind: it is not scaled by the Small/Medium/Large
-	// profiles, because sandbox footprint tracks agent activity, not estate size.
-	//
-	// CPU is deliberately left unlimited. Agent work is bursty (measured to 4.2
-	// cores) and short; a CPU limit only stretches the command out past the ~60s
-	// HTTP client timeout every tool uses to call into the pod, turning a slow
-	// command into a failed one. Operators who must cap CPU can still set
-	// llm_server_workspace_resource_limit_cpu.
+	// Workspace memory limit 4Gi (was unlimited): a runaway sandbox must lose its own session, not the node. ~1 in 10
+	// busy sessions peaked above it (dev 3/25, prod 1/19) and will be OOM-killed; raise per install if that hurts.
+	// Tier-blind. CPU unlimited on purpose: a limit stretches bursty commands past the ~60s HTTP timeout.
 	viper.SetDefault("llm_server_workspace_resource_limit_cpu", "")
 	viper.SetDefault("llm_server_workspace_resource_limit_memory", "4Gi")
 	viper.SetDefault("llm_server_workspace_resource_limit_storage", "5Gi")
 	viper.SetDefault("llm_server_workspace_resource_request_cpu", "250m")
 	viper.SetDefault("llm_server_workspace_resource_request_memory", "256Mi")
-	// Empty means in-cluster config, then $KUBECONFIG / ~/.kube/config with its
-	// current context. Registered so local runs can pin the workspace cluster.
+	// Empty -> in-cluster, then $KUBECONFIG / ~/.kube/config current context. Registered so local runs can pin it.
 	viper.SetDefault("llm_server_workspace_kubeconfig_path", "")
 	viper.SetDefault("llm_server_workspace_kube_context", "")
-	// 58s: see WorkspaceHTTPClientTimeout / workspaceCommandTimeoutBuffer doc
-	// comments above — this default is computed, not hand-picked, so it can't
-	// silently drift out of sync with the HTTP client timeout it must stay under.
+	// 58s, computed from WorkspaceHTTPClientTimeout so it can't drift.
 	viper.SetDefault("llm_server_workspace_command_timeout", (WorkspaceHTTPClientTimeout - workspaceCommandTimeoutBuffer).String())
 	viper.SetDefault("llm_server_knowledge_workspace_enabled", true)
 	viper.SetDefault("llm_server_knowledge_read_bytes", 16384)
@@ -1652,8 +1082,7 @@ func init() {
 	viper.SetDefault("llm_server_trace_validate_request_enabled", true)
 	viper.SetDefault("llm_server_drop_extra_agent_mentions", false)
 	viper.SetDefault("llm_server_trace_agent_v2_enabled", false)
-	// k8s_orchestrator mode: lean (default) | native. Cloud orchestrators are
-	// lean-only after the #32503 Phase 1 collapse — no per-cloud mode setting.
+	// lean (default) | native. Cloud orchestrators are lean-only since #32503.
 	viper.SetDefault("llm_server_k8s_orchestrator_mode", "lean")
 	viper.SetDefault("llm_orchestrator_grounding_enabled", true)
 	viper.SetDefault("llm_premise_verification_enabled", true)
@@ -1714,14 +1143,11 @@ func init() {
 	viper.SetDefault("enable_llm_reference_title_generation", false)
 	viper.SetDefault("llm_server_slack_compact_response", false)
 	viper.SetDefault("llm_server_sdg_grounding_contract_enabled", false)
-	// Planner engine: "auto" (default) routes native-capable providers to ReAct4, others to ReAct3.
-	// Can be set to "react3" or "react4" to force an engine.
+	// auto: native-capable -> ReAct4, else ReAct3. react3 / react4 force one.
 	viper.SetDefault("llm_server_planner_engine", "auto")
 	viper.SetDefault("llm_server_orchestrator_query_model_downshift_enabled", false)
 	viper.SetDefault("llm_server_orchestrator_thinking_level", "")
-	// Flipped false 2026-07-12 — see LlmServerThinkToolEnabled docstring.
-	// Any env that wants the tool back sets LLM_SERVER_THINK_TOOL_ENABLED=true
-	// (env override still wins over SetDefault).
+	// Off since 2026-07-12, see LlmServerThinkToolEnabled. LLM_SERVER_THINK_TOOL_ENABLED=true restores it.
 	viper.SetDefault("llm_server_think_tool_enabled", false)
 	viper.SetDefault("llm_server_mcp_tools_on_demand_enabled", false)
 	viper.SetDefault("llm_server_kg_get_node_enabled", false)
@@ -1780,26 +1206,13 @@ func init() {
 
 	viper.SetDefault("llm_trace_enabled", false)
 
-	// Memory Module defaults. LLM_MEMORY_MODULE_ENABLED is the single master
-	// switch — when false the entire subsystem (writes, reads, event log) is
-	// off, so an unchanged deployment sees zero memory behaviour. The
-	// LLM_MEMORY_COMPOSE_ENABLED flag stays as a sub-master under the master
-	// (only checked when MODULE is on) and defaults to true so flipping the
-	// master alone is enough to turn the whole feature on; set it to false
-	// to run shadow mode (write but don't inject). The per-layer flags
-	// default to true and act as emergency kill-switches: once the master
-	// is flipped on, every layer is active unless explicitly opted out.
-	// Avoids the prior trap where turning the module on yielded no
-	// observable effect because each per-layer write/read gate still
-	// required its own opt-in.
+	// Memory module: legacy notebook is the floor. MODULE_ENABLED=false -> legacy for all; true -> per tenant by the
+	// MEMORY_MODULE flag. Default true (OSS never ships ee/). Layers come from consent rows; RAG_ENABLED picks
+	// RAG vs Postgres reads; RERANK_ENABLED applies on RAG only.
 	viper.SetDefault("llm_memory_module_enabled", true)
 	viper.SetDefault("llm_memory_compose_enabled", true)
-	// RAG projection defaults — flag OFF preserves pre-flag behaviour. The
-	// timeout is per Compose read (Slice 2); the overfetch multiplier is how
-	// many candidates the RAG query asks for relative to the target per-kind
-	// cap (Slice 2). The projector-worker knobs govern the outbox drain loop
-	// added in Slice 1: batch size = SKIP LOCKED LIMIT, interval = idle-tick
-	// between drains, worker count = hash-shard fanout for per-row ordering.
+	// RAG projection on by default (off = pre-flag behaviour). Timeout: per Compose read; overfetch: candidates per per-kind cap; projector:
+	// batch = SKIP LOCKED LIMIT, interval = idle tick, workers = hash shards for per-row ordering.
 	viper.SetDefault("llm_memory_rag_enabled", true)
 	viper.SetDefault("llm_memory_rerank_enabled", false)
 	viper.SetDefault("llm_memory_rerank_min_score", 0.8)
@@ -1808,10 +1221,7 @@ func init() {
 	viper.SetDefault("llm_kb_title_sop_words", DefaultKBTitleSOPWords)
 	viper.SetDefault("llm_kb_title_sop_exclusions", DefaultKBTitleSOPExclusions)
 	viper.SetDefault("llm_kb_rerank_min_score", 0.0)
-	// Combined-score weights (similarity / relevancy / decay) and the post-rerank
-	// filter threshold. Threshold defaults to 0 (off) so an unchanged deployment
-	// filters nothing; weights emphasise query-match (similarity+relevancy) over
-	// freshness (decay) and are renormalized per-row over whichever signals exist.
+	// Weights favour query match (similarity+relevancy) over decay, renormalized per row.
 	viper.SetDefault("llm_memory_rerank_w_similarity", 0.35)
 	viper.SetDefault("llm_memory_rerank_w_relevancy", 0.45)
 	viper.SetDefault("llm_memory_rerank_w_decay", 0.20)
@@ -1853,21 +1263,17 @@ func init() {
 	viper.SetDefault("llm_memory_maintenance_preferences_schedule", "0 3 * * *")
 	viper.SetDefault("llm_memory_maintenance_patterns_schedule", "0 4 * * *")
 	viper.SetDefault("llm_memory_maintenance_events_rotate_schedule", "0 2 * * *")
-	// 01:00 — ahead of the 02:00 rotate, so a partition is never created and
-	// dropped within the same cycle.
+	// 01:00, before the 02:00 rotate, so a partition is never created & dropped in one cycle.
 	viper.SetDefault("llm_memory_maintenance_partition_schedule", "0 1 * * *")
 	viper.SetDefault("llm_memory_events_partition_months_ahead", 3)
 	viper.SetDefault("llm_memory_maintenance_soul_schedule", "0 6 * * 0")
 	viper.SetDefault("llm_memory_maintenance_decisions_schedule", "0 7 * * 0")
 	viper.SetDefault("llm_memory_maintenance_patterns_extract_schedule", "0 5 * * *")
-	// RAG tombstone sweep — hourly on the hour. Small batches so a single
-	// pass never floods rag-server; the partial index keeps the scan cheap.
+	// Hourly, small batches so rag-server is never flooded.
 	viper.SetDefault("llm_memory_maintenance_rag_sweep_schedule", "0 * * * *")
 	viper.SetDefault("llm_memory_maintenance_rag_sweep_batch", 100)
 	viper.SetDefault("llm_memory_maintenance_preferences_decay_days", 30)
-	// Decay ladder: active -> fading (14d) -> stale (30d) -> retired (60d).
-	// Must be strictly increasing; a shorter retire than stale would retire a
-	// pattern before it can go stale.
+	// active -> fading (14d) -> stale (30d) -> retired (60d); must strictly increase.
 	viper.SetDefault("llm_memory_maintenance_patterns_fading_days", 14)
 	viper.SetDefault("llm_memory_maintenance_patterns_stale_days", 30)
 	viper.SetDefault("llm_memory_maintenance_patterns_retire_days", 60)
@@ -1883,14 +1289,8 @@ func init() {
 	viper.SetDefault("llm_server_watch_worker_count", 10)
 	viper.SetDefault("llm_server_watch_worker_queue_size", 50)
 	viper.SetDefault("llm_server_watch_min_interval_sec", 30)
-	// Default cap is 1h, lowered from 86400 (24h) to shrink the blast
-	// radius of the static-admin context the watch poll runs under: an
-	// off-boarded user / disabled account would otherwise keep driving
-	// admin-scoped tool calls for a full day before the watch expires.
-	// Ops can raise per-environment via LLM_SERVER_WATCH_MAX_DURATION_SEC
-	// once the per-poll re-validation hook lands. Real watches today cap
-	// at 600s (rollouts) / 1800s (jobs) / 3600s (stack ops) per the
-	// shared async-completion prompt, so this is a generous ceiling.
+	// 1h (was 24h): limits how long an off-boarded user's watch keeps running admin-scoped polls. Real watches cap at
+	// 600s / 1800s / 3600s.
 	viper.SetDefault("llm_server_watch_max_duration_sec", 3600)
 	viper.SetDefault("llm_server_watch_max_per_tenant", 20)
 	// NudgeBee's own live watches per tenant (remediation waits), capped apart from a person's: about one per open
@@ -1900,35 +1300,19 @@ func init() {
 	// a settling window, at most 2 hours.
 	viper.SetDefault("llm_server_watch_max_origin_duration_sec", 7800)
 	viper.SetDefault("llm_server_watch_max_failures", 3)
-	// Matches WatchPollTimeoutSec deliberately: priming runs the SAME command a
-	// real poll runs, so a budget below the poll budget means a command the
-	// dispatcher considers healthy is classified "too slow to judge" at
-	// registration. At the old 5s default that is what happened to
-	// github_execute — a `gh` call against a bad repo blew the deadline, was
-	// read as slow rather than broken, and the watch was registered anyway with
-	// the agent telling the user it would report back. Verified live on
-	// gke_nudgebee-dev before this was raised.
+	// = WatchPollTimeoutSec: priming runs the same command, and at 5s a broken `gh` call read as "slow" and was
+	// registered anyway (verified on gke_nudgebee-dev).
 	viper.SetDefault("llm_server_watch_priming_poll_timeout_sec", 15)
 	viper.SetDefault("llm_server_watch_submit_timeout_sec", 5)
-	// Lowered from 60s — 60 was the LLM-judge worst case, not the typical
-	// case. A bounded worker pool of 10 was being pinned for the full 60s
-	// by a handful of slow kubectl / github / llm_judge polls, so other
-	// tenants' watches got cascade-starved. Slow predicates needing more
-	// budget should raise this per-tenant via env override rather than
-	// inflict the worst case on everyone.
+	// 15s (was 60s, the LLM-judge worst case): slow polls pinned the 10-worker pool and starved other tenants.
 	viper.SetDefault("llm_server_watch_poll_timeout_sec", 15)
-	// Bounds the terminal-state LLM summarizer. The summarize call runs
-	// after MarkTerminal commits, so it is OK for it to fail (responder
-	// falls back to the raw predicate summary); the timeout is here only
-	// to prevent a stuck Gemini/Bedrock call from pinning a watch worker.
+	// Only stops a stuck summarizer pinning a worker; failure falls back to the raw predicate summary.
 	viper.SetDefault("llm_server_watch_summarizer_timeout_sec", 30)
 	viper.SetDefault("llm_server_watch_dispatch_batch_size", 100)
 	viper.SetDefault("llm_server_watch_sql_source_enabled", false)
 	viper.SetDefault("llm_server_watch_bypass_leader_election", false)
 
-	// Local-dev prompt iteration. Unset by default — opt in via env.
-	// PROMPTS_VERSION_<PROMPT_NAME> has no static default: it's read
-	// dynamically per prompt name (see prompts/loader.go's forcedVersionFor).
+	// Local-dev only; PROMPTS_VERSION_<PROMPT_NAME> is read dynamically (forcedVersionFor).
 	viper.SetDefault("prompts_version", "")
 
 	viper.SetDefault("llm_server_scratchpad_summarization_enabled", true)
@@ -2002,10 +1386,8 @@ func init() {
 		Config.OtelMetricsExporter = Config.OtelExporter
 	}
 
-	// Tag workers running outside the cluster. Locality has to be part of the name:
-	// a worker's nb_workers row is deleted once it stops, so by the time its
-	// conversation messages look orphaned there is nothing left to join against —
-	// this prefix is the only durable record of who owned them.
+	// Local workers carry the prefix in their name: their nb_workers row is gone once they stop, so it's the only
+	// durable record of who owned orphaned messages.
 	if !IsInCluster() && !strings.HasPrefix(Config.ServerName, LocalWorkerNamePrefix) {
 		Config.ServerName = LocalWorkerNamePrefix + Config.ServerName
 	}
@@ -2081,33 +1463,22 @@ func resolvePlannerEngineConfig(rawEngine string, explicitlySet bool) (string, e
 	}
 }
 
-// OrphanRecoveryHorizon bounds how stale an abandoned conversation may be and still
-// be restarted. Shared by both recovery paths — the cluster's dead-worker query and
-// the boot-time own-orphan sweep — so they cannot drift into disagreeing about what
-// counts as abandoned. Past this point nobody is waiting for the answer, and
-// resuming only spends LLM budget.
+// OrphanRecoveryHorizon: max age of an abandoned conversation that's still restarted, shared by both recovery paths.
+// Past it nobody is waiting and resuming only spends budget.
 const OrphanRecoveryHorizon = 48 * time.Hour
 
-// LocalWorkerNamePrefix marks a worker — and every conversation message it owns —
-// as running outside the cluster. ':' is not legal in a hostname or a pod name, so
-// the prefix can never collide with a real in-cluster worker.
+// LocalWorkerNamePrefix marks out-of-cluster workers; ':' can't appear in a hostname or pod name.
 const LocalWorkerNamePrefix = "local:"
 
-// IsInCluster reports whether this process runs as a Kubernetes pod. The kubelet
-// injects KUBERNETES_SERVICE_HOST into every container and it is never set on a
-// developer machine.
+// IsInCluster: KUBERNETES_SERVICE_HOST is set in every pod and never on a dev machine.
 func IsInCluster() bool {
 	return os.Getenv("KUBERNETES_SERVICE_HOST") != ""
 }
 
-// IsSchedulerLeaderEligible reports whether this process may claim scheduler
-// leadership. Physical locality (IsInCluster) and this policy are deliberately
-// separate: forcing eligibility on a laptop lets a developer exercise leader jobs
-// without also making the cluster treat that laptop's conversations as its own.
+// IsSchedulerLeaderEligible is policy, separate from IsInCluster: a forced laptop can run leader jobs without the
+// cluster treating its conversations as in-cluster.
 func IsSchedulerLeaderEligible() bool {
-	// A local worker never leads the shared pool, whatever the override: it would
-	// stop every leader job in the cluster for as long as it heartbeats. Testing
-	// leader jobs on a laptop needs a private pool (LLM_SERVER_SERVICE_NAME).
+	// Never lead the shared pool locally: that stops every cluster leader job. Use a private LLM_SERVER_SERVICE_NAME.
 	if IsLocalWorkerName(Config.ServerName) && SERVICE_NAME == DefaultServiceName {
 		return false
 	}
@@ -2121,9 +1492,7 @@ func IsSchedulerLeaderEligible() bool {
 	}
 }
 
-// IsLocalWorkerName reports whether a worker name belongs to a process running
-// outside the cluster. The trailing checks cover rows written before
-// LocalWorkerNamePrefix existed, which carry a bare hostname or loopback address.
+// IsLocalWorkerName; the trailing checks cover pre-prefix rows (bare hostname / loopback).
 func IsLocalWorkerName(name string) bool {
 	return strings.HasPrefix(name, LocalWorkerNamePrefix) ||
 		name == "localhost" || name == "127.0.0.1" || name == "0.0.0.0" || name == "::" ||
@@ -2159,9 +1528,7 @@ func CheckSecuritySecrets() error {
 	return fmt.Errorf("config: %s; set them to strong random values (or LLM_SERVER_SECURITY_MODE=local for local dev)", msg)
 }
 
-// EffectivePIIBackend is shared by runtime routing and settings capabilities.
-// Unknown values preserve the historical HTTP fallback; the configured default
-// remains inprocess.
+// EffectivePIIBackend: shared by routing & settings; unknown -> http (historical), default stays inprocess.
 func EffectivePIIBackend() string {
 	if strings.EqualFold(strings.TrimSpace(Config.LlmServerEgressFilterPIIBackend), "inprocess") {
 		return "inprocess"
@@ -2169,10 +1536,8 @@ func EffectivePIIBackend() string {
 	return "http"
 }
 
-// Defaults for the runbook title rule (llm_kb_title_sop_words, llm_kb_title_sop_exclusions). A
-// title matches when it holds a word as a whole word and no exclusion phrase. The exclusions
-// are phrases, not single words, so that "Helm Template Rendering Runbook" and "Elasticsearch
-// Reindex Runbook" stay runbooks while "Runbook template" and "Runbook index" do not.
+// Defaults for the runbook title rule. Exclusions are phrases, not words, so "Helm Template Rendering Runbook"
+// stays a runbook while "Runbook template" doesn't.
 const (
 	DefaultKBTitleSOPWords      = "runbook,run book,sop,playbook,standard operating procedure"
 	DefaultKBTitleSOPExclusions = "runbook template,runbook templates,sop template,sop templates,playbook template,playbook templates," +
