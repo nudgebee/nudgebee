@@ -114,10 +114,21 @@ func (s *Service) assertAIInvocationAllowed(ctx *security.RequestContext, accoun
 // automation runs only when its agent starts it, and a dry run skips the run
 // gate that enforces that, so it is refused outright.
 //
-// A dry run that names no workflow carries a composed definition with nothing
-// to opt in, and is not gated here (see SCOPE above).
+// Every AI-originated dry run, with or without a workflow, first needs the
+// tenant's FeatureAIWorkflowDryRun (#42752). A dry run that names no workflow
+// carries a composed definition with nothing to opt in, so that is all it needs.
 func (s *Service) assertAIDryRunAllowed(ctx *security.RequestContext, accountID, workflowID string) error {
-	if !ctx.IsAITriggered() || workflowID == "" {
+	if !ctx.IsAITriggered() {
+		return nil
+	}
+	tenantID := ctx.GetSecurityContext().GetTenantId()
+	// Tenant-wide row only (no account), as llm-server reads it. Fails closed.
+	if on, err := featureEnabledForAccount(common.FeatureAIWorkflowDryRun, tenantID, ""); err != nil || !on {
+		ctx.GetLogger().Warn("refused AI-originated dry run: dry run is off for the AI assistant",
+			"workflow_id", workflowID, "account_id", accountID, "tenant_id", tenantID, "error", err)
+		return common.ErrorUnauthorized("workflow is not available to the AI assistant (dry_run_off)")
+	}
+	if workflowID == "" {
 		return nil
 	}
 	wf, err := s.store.Find(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountID, workflowID)

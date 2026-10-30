@@ -155,6 +155,27 @@ const (
 // exceeds this is reported as "still running" rather than blocking indefinitely.
 const dryRunTimeout = 3 * time.Minute
 
+// AIWorkflowDryRunFeature is the tenant flag that lets the AI assistant dry-run an
+// automation (#42752). runbook-server enforces it; llm-server only uses it to
+// stop offering the dry-run tools where they would be refused.
+const AIWorkflowDryRunFeature = "AI_WORKFLOW_DRY_RUN"
+
+// AIDryRunEnabled reports whether the request's tenant lets the AI assistant dry-run.
+// Fails closed. A var so tests can stub it.
+var AIDryRunEnabled = func(ctx *security.RequestContext) bool {
+	tenantId := ctx.GetSecurityContext().GetTenantId()
+	if tenantId == "" {
+		return false
+	}
+	on, err := common.IsFeatureEnabled(AIWorkflowDryRunFeature, tenantId)
+	if err != nil {
+		ctx.GetLogger().Warn("workflow: unable to read the AI dry-run feature flag, treating as off",
+			"feature", AIWorkflowDryRunFeature, "tenant_id", tenantId, "error", err)
+		return false
+	}
+	return on
+}
+
 func getRunbookServerURL(path string) string {
 	url := strings.TrimSpace(config.Config.WorkflowServerEndpoint)
 	if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
@@ -1906,10 +1927,12 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 				Type: core.NBToolResponseTypeText,
 			}, nil
 		}
+		name := "the composed automation"
 		if id != "" {
-			if refused, ok := runNotStartedResponse(refusedAutomationName(ctx, ToolWorkflowDryRun, id), err); ok {
-				return refused, nil
-			}
+			name = refusedAutomationName(ctx, ToolWorkflowDryRun, id)
+		}
+		if refused, ok := runNotStartedResponse(name, err); ok {
+			return refused, nil
 		}
 		return core.NBToolResponse{}, err
 	}

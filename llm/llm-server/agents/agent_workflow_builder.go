@@ -939,6 +939,28 @@ INSTRUCTIONS:
 - When you have the answer, give it as your final answer, written as prose in Markdown. Do NOT output a workflow JSON definition. Do NOT call finalize.`, userQuery, defSection)
 }
 
+// builderDryRunOff replaces the builder prompts' dry-run wording for a tenant
+// with tools.AIWorkflowDryRunFeature off, where runbook-server refuses the
+// assistant's dry runs: the builder must not offer one it cannot run.
+var builderDryRunOff = strings.NewReplacer(
+	"answering a QUESTION about an automation, or running a non-destructive dry-run when asked.",
+	"answering a QUESTION about an automation.",
+	"- dry_run — execute the automation via the engine's dry-run, returning per-task status and errors. It never modifies the saved definition, but CAUTION: most task types execute for REAL (notifications send, mutating CLI commands apply, scripts run).\n",
+	"",
+	`- Dry-run / test requests ("dry run this", "test it", "does this work", "run it safely"): if the automation contains only side-effect-free tasks (e.g. core.print, read-only queries), call dry_run, then report the overall result and, for any failing task, its id + error. If it contains tasks with external side effects (notifications, mutating CLI commands, scripts, tickets), do NOT run it — explain that a dry-run executes those effects for real and ask the user to confirm. Do NOT claim the automation "has no dry-run mode". Dry-run never modifies the saved automation definition.`,
+	builderNoDryRunRule,
+	"; or dry_run to reproduce", "",
+	"build, modify, explain, diagnose, and dry-run automations", "build, modify, explain, and diagnose automations",
+	"(e.g. dry-run to verify it works, fix a failing task, publish a version)", "(e.g. fix a failing task, publish a version)",
+	`- VERIFY signals: the user asks to run, test, try, or dry-run the automation without changing it. If the automation contains only side-effect-free tasks (e.g. core.print, read-only queries), call dry_run — passing any input values the user gave in "inputs" — and report the overall result and any failing task's id + error in your final answer. If it contains tasks with external side effects (notifications, mutating CLI commands, scripts, tickets), do NOT run it — answer that a dry-run executes those effects for real and ask the user to confirm. Either way make NO modifications, and do NOT claim the automation "has no dry-run mode".`,
+	"- VERIFY signals: the user asks to run, test or try the automation without changing it. "+builderNoDryRunRule+" Make NO modifications.",
+)
+
+// builderNoDryRunRule is what a test request gets when the assistant cannot dry-run.
+const builderNoDryRunRule = "- Test requests (\"test it\", \"does this work\", \"run it safely\"): dry runs are turned off for the assistant in this tenant. Say so, and that the user can test it with the Dry run button in the automation editor; after a build or edit, offer to publish a version instead."
+
+func withoutBuilderDryRun(prompt string) string { return builderDryRunOff.Replace(prompt) }
+
 // parseDelegationCommand interprets a builder delegation command. The WorkflowAgent is instructed to
 // delegate as a JSON object — {"mode":"create"|"fix","workflow_id":"<id>","query":"<instructions>"} —
 // so create-vs-fix routing is read from explicit fields instead of inferred from prose. Returns the
@@ -3376,7 +3398,7 @@ type workflowToolDef struct {
 }
 
 // getWorkflowToolDescriptions returns the tool descriptions formatted for the system prompt.
-func getWorkflowToolDescriptions() string {
+func getWorkflowToolDescriptions(dryRunOn bool) string {
 	tools := []workflowToolDef{
 		{
 			Name:        "init_workflow",
@@ -3457,6 +3479,9 @@ func getWorkflowToolDescriptions() string {
 
 	var sb strings.Builder
 	for _, t := range tools {
+		if t.Name == "dry_run" && !dryRunOn {
+			continue
+		}
 		fmt.Fprintf(&sb, "- **%s**: %s\n  Params: %s\n\n", t.Name, t.Description, t.Params)
 	}
 	return sb.String()
@@ -4913,6 +4938,10 @@ const dryRunBuilderTimeout = 3 * time.Minute
 // execution evidence (the engine supports dry-run even though there is no "dry-run
 // mode" baked into the definition). The dry-run endpoint takes the inner definition.
 func (a *WorkflowBuilderAgent) toolDryRun(ctx *security.RequestContext, args map[string]interface{}) string {
+	// runbook-server refuses it too; this saves the call and tells the model not to retry.
+	if !tools.AIDryRunEnabled(ctx) {
+		return "Dry-run NOT started: dry runs from the AI assistant are turned off in this tenant (most steps would run for real). Tell the user they can use the Dry run button in the automation editor; do not retry."
+	}
 	if a.state.WorkingWorkflow == nil {
 		return "Error: automation not initialized."
 	}
@@ -5442,7 +5471,11 @@ func (a *WorkflowBuilderAgent) runToolLoop(ctx *security.RequestContext, request
 	// with the intent/planning phases through the per-turn memo.
 	cachedTaskTypes := a.fetchTaskRegistry(ctx)
 
-	toolDescriptions := getWorkflowToolDescriptions()
+	dryRunOn := tools.AIDryRunEnabled(ctx)
+	toolDescriptions := getWorkflowToolDescriptions(dryRunOn)
+	if !dryRunOn {
+		systemPrompt = withoutBuilderDryRun(systemPrompt)
+	}
 
 	fullSystemPrompt := fmt.Sprintf(`%s
 
@@ -5461,7 +5494,7 @@ When you need to use a tool, respond with:
 
 When you are done, respond with:
 <final_answer>
-<content>The complete workflow JSON here (after building or changing the automation) — or your prose answer when the request needed no change (a question, a dry-run report, etc.)</content>
+<content>The complete workflow JSON here (after building or changing the automation) — or your prose answer when the request needed no change (a question, a test report, etc.)</content>
 </final_answer>
 
 RULES:

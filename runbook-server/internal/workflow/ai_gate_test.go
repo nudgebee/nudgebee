@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"nudgebee/runbook/common"
 	"nudgebee/runbook/internal/model"
 	"nudgebee/runbook/services/security"
 
@@ -11,6 +12,16 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
+
+// stubDryRunFlag sets the tenant's AI_WORKFLOW_DRY_RUN; every other feature is on.
+func stubDryRunFlag(t *testing.T, on bool) {
+	t.Helper()
+	original := featureEnabledForAccount
+	featureEnabledForAccount = func(feature, _, _ string) (bool, error) {
+		return feature != common.FeatureAIWorkflowDryRun || on, nil
+	}
+	t.Cleanup(func() { featureEnabledForAccount = original })
+}
 
 // stubFeatureFlag swaps the gate's feature-flag lookup for the duration of a
 // test and restores it afterwards.
@@ -196,14 +207,40 @@ func TestAssertAIDryRunAllowed(t *testing.T) {
 		assert.Error(t, s.assertAIDryRunAllowed(aiRequestContext(true), "test-account", "wf-1"))
 	})
 
-	t.Run("does not gate a person's dry run or a composed definition", func(t *testing.T) {
+	t.Run("does not gate a person's dry run", func(t *testing.T) {
 		stubFeatureFlag(t, false, nil)
 		wf := invocableWorkflow()
 		wf.AIInvocable = false
 		s, store := dryRunGateService(t, wf, wf.Definition)
 		assert.NoError(t, s.assertAIDryRunAllowed(aiRequestContext(false), "test-account", "wf-1"))
+		store.AssertNotCalled(t, "Find", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("an AI dry run of a composed definition needs only the dry-run flag", func(t *testing.T) {
+		stubDryRunFlag(t, true)
+		s, store := dryRunGateService(t, invocableWorkflow(), invocableWorkflow().Definition)
 		assert.NoError(t, s.assertAIDryRunAllowed(aiRequestContext(true), "test-account", ""))
 		store.AssertNotCalled(t, "Find", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	// #42752: with the tenant's AI_WORKFLOW_DRY_RUN off, no AI dry run passes,
+	// whether it names a workflow or carries a composed definition.
+	t.Run("denies every AI dry run when the tenant's dry-run flag is off", func(t *testing.T) {
+		for name, flag := range map[string]func(*testing.T){
+			"off":          func(t *testing.T) { stubDryRunFlag(t, false) },
+			"lookup fails": func(t *testing.T) { stubFeatureFlag(t, false, errors.New("db down")) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				flag(t)
+				s, store := dryRunGateService(t, invocableWorkflow(), invocableWorkflow().Definition)
+				for _, id := range []string{"wf-1", ""} {
+					err := s.assertAIDryRunAllowed(aiRequestContext(true), "test-account", id)
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), "(dry_run_off)")
+				}
+				store.AssertNotCalled(t, "Find", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			})
+		}
 	})
 
 	t.Run("refused dry runs start nothing", func(t *testing.T) {

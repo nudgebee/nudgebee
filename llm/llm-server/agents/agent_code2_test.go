@@ -40,6 +40,8 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// Unit tests never read the dry-run flag from a database; tests that need it on set it.
+	tools.AIDryRunEnabled = func(*security.RequestContext) bool { return false }
 	os.Exit(m.Run())
 }
 

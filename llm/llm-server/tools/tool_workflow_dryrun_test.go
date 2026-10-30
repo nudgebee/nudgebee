@@ -176,3 +176,23 @@ func TestSummarizeDryRunResponse_TrimsToDiagnostics(t *testing.T) {
 	_, hasErr := a["error"]
 	assert.False(t, hasErr, "completed task should not carry an error field")
 }
+
+// #42752: runbook-server refuses an AI dry run when the tenant has AI_WORKFLOW_DRY_RUN
+// off; the assistant is told it did not run and why, not to retry.
+func TestWorkflowDryRunTool_DryRunOffIsNoRunStarted(t *testing.T) {
+	withRunbookServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"workflow is not available to the AI assistant (dry_run_off)"}`))
+	})
+
+	resp, err := WorkflowDryRunTool{}.Call(dryRunToolContext(), core.NBToolCallRequest{
+		Arguments: map[string]any{"definition": map[string]any{"tasks": []any{}}},
+	})
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(resp.Data, runNotStartedPrefix))
+	assert.Contains(t, resp.Data, "dry runs from the AI assistant are turned off in this tenant")
+}
+
+func TestAIDryRunEnabledFailsClosedWithoutTenant(t *testing.T) {
+	assert.False(t, AIDryRunEnabled(security.NewRequestContextForTenantAccountAdmin("", "user-1", []string{"acct-1"})))
+}

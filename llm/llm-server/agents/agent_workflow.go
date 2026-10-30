@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"nudgebee/llm/agents/core"
 	llmruntime "nudgebee/llm/llms/runtime"
@@ -67,6 +68,8 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 		}
 	}
 
+	// The automation context above is the user's; only the lines below are filtered by the dry-run flag.
+	contextLines := len(instructions)
 	instructions = append(instructions,
 		"**Safety:** Never modify an automation (via `workflow_update`) without explicit user approval. Always present proposed changes first and wait for the user to confirm before applying.",
 		"",
@@ -271,11 +274,37 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 		},
 	}
 
+	if !tools.AIDryRunEnabled(ctx) {
+		// The executor removes the tool for every agent (core.applyAIDryRunPolicy). This agent holds
+		// the real-run tools, so it also gets the rule in its own prompt: as an add-on block alone, the
+		// live test showed it still answering "test it" with workflow_trigger.
+		instructions = append(append(instructions[:contextLines:contextLines], withoutDryRun(instructions[contextLines:])...), "",
+			"**Dry runs are turned off for you in this tenant.** If the user asks to dry run, test, try or check whether an automation works, do NOT run it: say dry runs are off for the assistant and that they can use the Dry run button in the automation editor. `workflow_trigger` and `workflow_execution_retrigger` are real runs; use them only when the user explicitly asks for a real run.",
+			"- After an automation is built/saved or an edit/fix is saved → offer to publish a version (and make it live when the user is ready).")
+		delete(toolUsage, tools.ToolWorkflowDryRun)
+	}
+
 	return core.NBAgentPrompt{
 		Role:         "You are an Automation Manager. You handle the lifecycle of automations.",
 		Instructions: instructions,
 		ToolUsage:    toolUsage,
 	}
+}
+
+// mentionsDryRun matches "dry-run", "dry_run" and "dry run", any case.
+var mentionsDryRun = regexp.MustCompile(`(?i)dry[-_ ]?run`)
+
+// withoutDryRun drops the prompt lines that offer or describe a dry run, for a
+// tenant with tools.AIWorkflowDryRunFeature off: the tool is not offered there.
+func withoutDryRun(instructions []string) []string {
+	kept := make([]string, 0, len(instructions))
+	for _, line := range instructions {
+		if mentionsDryRun.MatchString(line) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return kept
 }
 
 func (a WorkflowAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore.NBTool {
@@ -309,8 +338,12 @@ func (a WorkflowAgent) GetSupportedTools(ctx *security.RequestContext) []toolcor
 		tools.ToolWorkflowConfigDelete,
 	}
 
+	dryRunOn := tools.AIDryRunEnabled(ctx)
 	toolsList := []toolcore.NBTool{}
 	for _, toolName := range supportedTools {
+		if toolName == tools.ToolWorkflowDryRun && !dryRunOn {
+			continue
+		}
 		if t, ok := toolcore.GetNBTool(a.accountId, toolName); ok {
 			toolsList = append(toolsList, t)
 		}

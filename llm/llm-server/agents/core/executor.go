@@ -669,6 +669,7 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	// forwarded: a delegated provider resolves its own, with the delegator's
 	// name in InheritSkillsFromAgents (#40899).
 	request.AgentInstructions, request.AlwaysLoadedKBIDs = resolveAgentInstructions(ctx, request.AccountId, ownSkillNames, request.InheritSkillsFromAgents)
+	applyAIDryRunPolicy(ctx, &request)
 
 	knowledgeMode := AgentKnowledgeDisabled
 	switch agent.GetPlannerType() {
