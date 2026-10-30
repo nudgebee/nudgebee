@@ -3,7 +3,7 @@
  * places into distant DOM regions of ListingLayout (toolbar filters, body
  * textarea, optional region hint).
  */
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Box } from '@mui/material';
 import FilterDropdown from '@ui/FilterDropdown';
 import { Input as DsInput } from '@ui/Input';
@@ -73,6 +73,22 @@ export function useCloudLogsQueryPanel({ provider, accountId, onChange, initialR
   const [selectedLogGroup, setSelectedLogGroup] = useState<any>(null);
   const [logGroupsLoading, setLogGroupsLoading] = useState(false);
   const [query, setQuery] = useState(getDefaultQuery(provider));
+
+  // `provider` can resolve after mount: on a cold deep-link load the caller
+  // (CloudAccountDetails) renders this hook before selectedCluster.cloud_provider
+  // is known and falls back to 'AWS', so `query` gets seeded with the AWS
+  // default. Once the real provider arrives, reseed the default for it too —
+  // but only while the query still matches the stale default, so a query the
+  // user already typed is never overwritten.
+  const lastDefaultedProviderRef = useRef(provider);
+  useEffect(() => {
+    const prevProvider = lastDefaultedProviderRef.current;
+    if (provider === prevProvider) {
+      return;
+    }
+    setQuery((current) => (current === getDefaultQuery(prevProvider) ? getDefaultQuery(provider) : current));
+    lastDefaultedProviderRef.current = provider;
+  }, [provider]);
 
   const [azureWorkspaces, setAzureWorkspaces] = useState<any[]>([]);
   const [selectedWorkspace, setSelectedWorkspace] = useState<any>(null);
