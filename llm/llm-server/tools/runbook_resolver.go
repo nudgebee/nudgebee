@@ -40,6 +40,12 @@ var (
 	// (…/wiki/spaces/SPACE/pages/12345/Title) or as a ?pageId= query param.
 	confluencePageIDRe = regexp.MustCompile(`/pages/(\d+)`)
 	confluencePageQPRe = regexp.MustCompile(`[?&]pageId=(\d+)`)
+	// Data Center / Server "pretty" links name the page by space key and title
+	// (…/display/SPACE/Page+Title) and carry no numeric id.
+	confluenceDisplayRe = regexp.MustCompile(`/display/([^/?#]+)/([^/?#]+)`)
+	// runbookTextURLRe finds links written into free text such as an alert
+	// description.
+	runbookTextURLRe = regexp.MustCompile(`https?://[^\s<>"'\x60)\]]+`)
 	// ServiceNow KB deep links carry the article number (KB0010001) or the
 	// record sys_id in a query param.
 	serviceNowNumberRe = regexp.MustCompile(`(?i)(?:sysparm_article|number)=(KB\d+)`)
@@ -59,6 +65,107 @@ type RunbookRef struct {
 	Title  string
 	URL    string
 	Source string
+	// Err is set instead of Text when a link the alert names could not be read,
+	// so the RCA can say so rather than silently skipping it.
+	Err string
+}
+
+// maxDescriptionRunbookLinks bounds how many links from an alert description are
+// tried, so a description full of links can't fan out into many fetches.
+const maxDescriptionRunbookLinks = 3
+
+// runbookMarkerRe matches the word that introduces a runbook link ("runbook:
+// https://…"), looked for in the text just before a URL.
+var runbookMarkerRe = regexp.MustCompile(`(?i)runbook`)
+
+// runbookCandidates returns the distinct links in text that name a Confluence
+// page or a ServiceNow article, those written after a "runbook" marker first,
+// capped at maxDescriptionRunbookLinks. Dashboard links and bare Jira links carry
+// no page reference and are not candidates.
+func runbookCandidates(text string) []string {
+	var marked, other []string
+	seen := map[string]bool{}
+	for _, loc := range runbookTextURLRe.FindAllStringIndex(text, -1) {
+		raw := strings.TrimRight(text[loc[0]:loc[1]], ".,;:!?")
+		if seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		hasServiceNowRef := serviceNowNumberRe.MatchString(raw) || serviceNowSysIDRe.MatchString(raw)
+		if !confluenceHasPageRef(raw) && !hasServiceNowRef {
+			continue
+		}
+		before := text[:loc[0]]
+		if len(before) > 30 {
+			before = before[len(before)-30:]
+		}
+		if runbookMarkerRe.MatchString(before) {
+			marked = append(marked, raw)
+		} else {
+			other = append(other, raw)
+		}
+	}
+	all := append(marked, other...)
+	if len(all) > maxDescriptionRunbookLinks {
+		all = all[:maxDescriptionRunbookLinks]
+	}
+	return all
+}
+
+// ResolveRunbookFromText resolves a runbook link written into free text (the
+// alert description). It returns the first candidate link that resolves. If
+// there are candidates and none resolves it returns a ref carrying Err for the
+// first one, including when the account has no integration that could read it,
+// so the RCA reports the link rather than skipping it. It returns nil when the
+// text has no candidate link.
+func ResolveRunbookFromText(accountId, text string) *RunbookRef {
+	var firstFailure *RunbookRef
+	for _, raw := range runbookCandidates(text) {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		var failure string
+		if resolveRunbookSource(accountId, strings.ToLower(u.Hostname()), u.Path, raw) == "public" {
+			failure = "no Confluence or ServiceNow integration is configured for " + u.Hostname()
+		} else if ref, err := ResolveRunbook(accountId, raw); err == nil {
+			return &ref
+		} else {
+			failure = runbookErrReason(err)
+		}
+		if firstFailure == nil {
+			firstFailure = &RunbookRef{URL: raw, Err: failure}
+		}
+	}
+	return firstFailure
+}
+
+// RunbookFailure builds the ref that reports a runbook link that could not be
+// read.
+func RunbookFailure(rawURL string, err error) *RunbookRef {
+	return &RunbookRef{URL: rawURL, Err: runbookErrReason(err)}
+}
+
+// runbookErrReason is the short, user-facing reason a runbook could not be
+// read. It is shown in the RCA, so it is sanitized and capped.
+func runbookErrReason(err error) string {
+	return truncateForError(common.SanitizeErrorMessage(err.Error()), 200)
+}
+
+// runbookStatusReason names an HTTP failure from an integration API in words,
+// without echoing the response body (which can be a login page or a stack
+// trace) into the RCA.
+func runbookStatusReason(code int) string {
+	switch code {
+	case http.StatusUnauthorized:
+		return "the integration credentials were rejected (401)"
+	case http.StatusForbidden:
+		return "the integration is not allowed to read the page (403)"
+	case http.StatusNotFound:
+		return "the page was not found (404)"
+	default:
+		return fmt.Sprintf("the server answered %d", code)
+	}
 }
 
 // ResolveRunbook fetches runbook content for rawURL, authenticating against the
@@ -100,7 +207,7 @@ func ResolveRunbook(accountId, rawURL string) (RunbookRef, error) {
 // URL stay on the public path instead of failing against an integration that
 // can't resolve them.
 func classifyRunbookSource(host, path, rawURL string) string {
-	if strings.Contains(host, "atlassian.net") || (strings.Contains(path, "/wiki/") && confluenceHasPageID(rawURL)) {
+	if strings.Contains(host, "atlassian.net") || (strings.Contains(path, "/wiki/") && confluenceHasPageRef(rawURL)) {
 		return "confluence"
 	}
 	hasServiceNowRef := serviceNowNumberRe.MatchString(rawURL) || serviceNowSysIDRe.MatchString(rawURL)
@@ -110,8 +217,8 @@ func classifyRunbookSource(host, path, rawURL string) string {
 	return "public"
 }
 
-func confluenceHasPageID(rawURL string) bool {
-	return confluencePageIDRe.MatchString(rawURL) || confluencePageQPRe.MatchString(rawURL)
+func confluenceHasPageRef(rawURL string) bool {
+	return confluencePageIDRe.MatchString(rawURL) || confluencePageQPRe.MatchString(rawURL) || confluenceDisplayRe.MatchString(rawURL)
 }
 
 // resolveRunbookSource classifies rawURL, falling back to the account's
@@ -119,14 +226,14 @@ func confluenceHasPageID(rawURL string) bool {
 // Center instances are served from arbitrary internal hostnames under arbitrary
 // context paths, so the shape heuristics above can only ever recognise Cloud.
 //
-// The integration lookup is deliberately gated behind a page-id check: without
+// The integration lookup is deliberately gated behind a page-reference check: without
 // one there is nothing for fetchConfluenceRunbook to resolve, so a public
 // runbook never pays for the query.
 func resolveRunbookSource(accountId, host, path, rawURL string) string {
 	if source := classifyRunbookSource(host, path, rawURL); source != "public" {
 		return source
 	}
-	if !confluenceHasPageID(rawURL) {
+	if !confluenceHasPageRef(rawURL) {
 		return "public"
 	}
 	configs, err := getConfluenceIntegrationConfig(accountId)
@@ -177,8 +284,18 @@ func fetchConfluenceRunbook(accountId, rawURL string) (RunbookRef, error) {
 	} else if m := confluencePageQPRe.FindStringSubmatch(rawURL); m != nil {
 		pageID = m[1]
 	}
+	space, title := "", ""
 	if pageID == "" {
-		return RunbookRef{}, fmt.Errorf("runbook: no confluence page id in %q", rawURL)
+		m := confluenceDisplayRe.FindStringSubmatch(rawURL)
+		if m == nil {
+			return RunbookRef{}, fmt.Errorf("runbook: no confluence page id in %q", rawURL)
+		}
+		var errS, errT error
+		space, errS = url.QueryUnescape(m[1])
+		title, errT = url.QueryUnescape(m[2])
+		if errS != nil || errT != nil {
+			return RunbookRef{}, fmt.Errorf("runbook: malformed confluence display url %q", rawURL)
+		}
 	}
 
 	configs, err := getConfluenceIntegrationConfig(accountId)
@@ -187,28 +304,37 @@ func fetchConfluenceRunbook(accountId, rawURL string) (RunbookRef, error) {
 	}
 	host := strings.TrimSuffix(configs["host"], "/")
 	mode := confluenceAuthType(configs["auth_type"])
-	apiURL := fmt.Sprintf("%s/content/%s?expand=body.view", confluenceAPIBase(host, mode), pageID)
+	apiBase := confluenceAPIBase(host, mode)
+	apiURL := fmt.Sprintf("%s/content/%s?expand=body.view", apiBase, pageID)
+	var queryParams []common.HttpOption
+	if pageID == "" {
+		// A display link names the page by space and title; the content search
+		// returns it as a one-element results list.
+		apiURL = apiBase + "/content"
+		queryParams = append(queryParams, common.HttpWithQueryParams(map[string]string{
+			"spaceKey": space, "title": title, "expand": "body.view", "limit": "1",
+		}))
+	}
 
-	resp, err := common.HttpGet(apiURL,
+	resp, err := common.HttpGet(apiURL, append(queryParams,
 		common.HttpWithTimeout(runbookFetchTimeout),
 		common.HttpWithHeaders(map[string]string{
 			"Authorization": confluenceAuthHeader(mode, configs["username"], configs["token"]),
 			"Content-Type":  "application/json",
-		}),
+		}))...,
 	)
 	if err != nil {
 		return RunbookRef{}, fmt.Errorf("runbook: confluence GET: %w", err)
 	}
 	defer closeBody(resp)
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, runbookMaxReadBytes))
-		return RunbookRef{}, fmt.Errorf("runbook: confluence API %d: %s", resp.StatusCode, common.SanitizeErrorMessage(string(body)))
+		return RunbookRef{}, fmt.Errorf("runbook: confluence: %s", runbookStatusReason(resp.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, runbookMaxReadBytes))
 	if err != nil {
 		return RunbookRef{}, fmt.Errorf("runbook: confluence read: %w", err)
 	}
-	var content struct {
+	type confluenceContent struct {
 		Title string `json:"title"`
 		Body  struct {
 			View struct {
@@ -216,7 +342,19 @@ func fetchConfluenceRunbook(accountId, rawURL string) (RunbookRef, error) {
 			} `json:"view"`
 		} `json:"body"`
 	}
-	if err := common.UnmarshalJson(body, &content); err != nil {
+	var content confluenceContent
+	if pageID == "" {
+		var search struct {
+			Results []confluenceContent `json:"results"`
+		}
+		if err := common.UnmarshalJson(body, &search); err != nil {
+			return RunbookRef{}, fmt.Errorf("runbook: confluence unmarshal: %w", err)
+		}
+		if len(search.Results) == 0 {
+			return RunbookRef{}, fmt.Errorf("runbook: confluence page %q not found in space %q", title, space)
+		}
+		content = search.Results[0]
+	} else if err := common.UnmarshalJson(body, &content); err != nil {
 		return RunbookRef{}, fmt.Errorf("runbook: confluence unmarshal: %w", err)
 	}
 	text := htmlToRunbookText(content.Body.View.Value)
@@ -224,7 +362,7 @@ func fetchConfluenceRunbook(accountId, rawURL string) (RunbookRef, error) {
 		text = content.Title + "\n\n" + text
 	}
 	if strings.TrimSpace(text) == "" {
-		return RunbookRef{}, fmt.Errorf("runbook: confluence page %s empty", pageID)
+		return RunbookRef{}, fmt.Errorf("runbook: confluence page %s empty", rawURL)
 	}
 	return RunbookRef{Text: text, Title: content.Title, URL: rawURL, Source: "confluence"}, nil
 }
@@ -270,8 +408,7 @@ func fetchServiceNowRunbook(accountId, rawURL string) (RunbookRef, error) {
 	}
 	defer closeBody(resp)
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, runbookMaxReadBytes))
-		return RunbookRef{}, fmt.Errorf("runbook: servicenow API %d: %s", resp.StatusCode, common.SanitizeErrorMessage(string(body)))
+		return RunbookRef{}, fmt.Errorf("runbook: servicenow: %s", runbookStatusReason(resp.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, runbookMaxReadBytes))
 	if err != nil {

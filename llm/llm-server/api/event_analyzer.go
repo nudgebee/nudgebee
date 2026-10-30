@@ -2700,13 +2700,33 @@ func generateEventAnalysisPrompt(ctx *security.RequestContext, event events.Even
 		// curated steps never reaching the LLM. Fetch is bounded and fails
 		// open: on any error we fall through to the runbook annotation / DB
 		// knowledge_base below.
+		var labelFailure *tools.RunbookRef
 		if rbURL, ok := parsedLabels["runbook_url"].(string); ok && strings.TrimSpace(rbURL) != "" {
 			if ref, rbErr := tools.ResolveRunbook(request.AccountId, rbURL); rbErr != nil {
 				ctx.GetLogger().Debug("analyzer: unable to resolve runbook_url", "error", rbErr, "runbook_url", rbURL)
+				labelFailure = tools.RunbookFailure(rbURL, rbErr)
 			} else {
 				runbookRef = &ref
 				userPrompt = "Refer to the following runbook while analyzing the event:\n" + ref.Text
 			}
+		}
+		// Some teams write the runbook link into the alert description
+		// ("runbook: https://confluence…/display/OPS/Page") instead of setting
+		// the label. The label wins when it resolved.
+		if runbookRef == nil {
+			if ref := tools.ResolveRunbookFromText(request.AccountId, event.Description); ref != nil {
+				runbookRef = ref
+				if ref.Err != "" {
+					ctx.GetLogger().Warn("analyzer: unable to resolve runbook link in description", "error", ref.Err, "runbook_url", ref.URL)
+				} else {
+					userPrompt = "Refer to the following runbook while analyzing the event:\n" + ref.Text
+				}
+			}
+		}
+		// A label that failed to read is reported in the RCA unless the
+		// description supplied a runbook that did.
+		if labelFailure != nil && (runbookRef == nil || runbookRef.Err != "") {
+			runbookRef = labelFailure
 		}
 		if userPrompt == "" && annotations != nil && annotations["runbook"] != nil {
 			if r, ok := annotations["runbook"].(string); ok {
@@ -2737,7 +2757,7 @@ func generateEventAnalysisPrompt(ctx *security.RequestContext, event events.Even
 // regenerate writes its own row and a re-served analysis writes none.
 // Best-effort: a failed insert must not fail the analysis.
 func saveEventRunbookReference(ctx *security.RequestContext, accountId string, resp core.NBAgentResponse, ref *tools.RunbookRef) {
-	if ref == nil || resp.ConversationId == "" {
+	if ref == nil || ref.Err != "" || resp.ConversationId == "" {
 		return
 	}
 	url := strings.TrimSpace(ref.URL)
@@ -2780,6 +2800,9 @@ func saveEventRunbookReference(ctx *security.RequestContext, accountId string, r
 func appendRunbookReference(detailed string, ref *tools.RunbookRef) string {
 	if ref == nil || strings.TrimSpace(ref.URL) == "" {
 		return detailed
+	}
+	if ref.Err != "" {
+		return strings.TrimRight(detailed, "\n") + "\n\n---\n\n**📖 Runbook not read:** the alert links to " + ref.URL + " but it could not be read (" + ref.Err + "). This analysis did not follow that runbook.\n"
 	}
 	label := strings.TrimSpace(ref.Title)
 	if label == "" {
