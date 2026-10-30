@@ -1223,14 +1223,15 @@ func VulnerabilityRecommendationSQL(recAlias, vulnAccessor string) string {
 				'description', ` + v + `description)
 		WHEN ` + v + `source = 'image_scan' THEN
 			` + r + `.recommendation || jsonb_build_object(
-				'VulnerabilityID', ` + v + `vuln_id, 'PkgID', ` + v + `details->'pkg_id', 'PkgName', ` + v + `package_name,
+				'VulnerabilityID', ` + v + `vuln_id, 'PkgID', COALESCE(` + r + `.recommendation->'PkgID', ` + v + `details->'pkg_id'), 'PkgName', ` + v + `package_name,
 				'Severity', ` + v + `severity, 'CVSS', ` + v + `details->'cvss', 'Title', ` + v + `details->'title',
 				'Description', ` + v + `description, 'CweIDs', ` + v + `details->'cwe_ids', 'VendorIDs', ` + v + `details->'vendor_ids',
 				'References', ` + v + `details->'references', 'PrimaryURL', ` + v + `details->'primary_url',
 				'DataSource', ` + v + `details->'data_source', 'PublishedDate', ` + v + `details->'published_date',
 				'LastModifiedDate', ` + v + `details->'last_modified_date', 'Status', ` + v + `details->'status',
 				'SeveritySource', ` + v + `details->'severity_source', 'VendorSeverity', ` + v + `details->'vendor_severity',
-				'PkgIdentifier', ` + v + `details->'pkg_identifier', 'Layer', ` + v + `details->'layer')
+				'PkgIdentifier', COALESCE(` + r + `.recommendation->'PkgIdentifier', ` + v + `details->'pkg_identifier'),
+					'Layer', COALESCE(` + r + `.recommendation->'Layer', ` + v + `details->'layer'))
 		ELSE ` + r + `.recommendation
 		END`
 }
@@ -4347,7 +4348,7 @@ var table_metadata = map[string]TableDefinition{
 				rec.status,
 				rec.recommendation->>'image_name'       AS image,
 				COALESCE(v.vuln_id, rec.recommendation->>'VulnerabilityID')       AS vulnerability_id,
-				COALESCE(v.details->>'pkg_id', rec.recommendation->>'PkgID')     AS package_id,
+				COALESCE(rec.recommendation->>'PkgID', v.details->>'pkg_id')     AS package_id,
 				rec.created_at,
 				rec.updated_at,
 				cr.workload_name,
@@ -4554,7 +4555,7 @@ var table_metadata = map[string]TableDefinition{
 			lateralPkgCol, outerPkgCol := "", ""
 			if needsPackageId {
 				lateralVulnJoin = "\n\t\t\t\tLEFT JOIN vulnerabilities v2 ON v2.id = rec2.vulnerability_id"
-				lateralPkgCol = ",\n\t\t\t\t\tCOALESCE(v2.details->>'pkg_id', rec2.recommendation->>'PkgID') as package_id"
+				lateralPkgCol = ",\n\t\t\t\t\tCOALESCE(rec2.recommendation->>'PkgID', v2.details->>'pkg_id') as package_id"
 				outerPkgCol = ",\n\t\t\t\t\tr.package_id as package_id"
 			}
 			lateralRecCol, outerRecCol := "", ""

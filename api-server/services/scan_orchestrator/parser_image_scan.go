@@ -106,21 +106,30 @@ func parseImageScanImpl(stdout string, account ScanAccount) ([]Recommendation, e
 			}
 			vuln := buildImageScanVulnerabilityRow(v, result.Type, vulnID, sev)
 
-			// recommendation.recommendation carries only image_name (the ONE
-			// row-level field — which image this finding is about, not
-			// CVE+package-level), FixedVersion, and InstalledVersion (the
-			// version on THIS image — not a property of the vulnerability, so
-			// it's kept here rather than on the shared vulnerabilities row).
+			// recommendation.recommendation carries the per-image fields:
+			// image_name (which image this finding is about), FixedVersion,
+			// InstalledVersion (the version on THIS image — not a property of
+			// the vulnerability, so it's kept here rather than on the shared
+			// vulnerabilities row), and PkgID / PkgIdentifier / Layer (the
+			// package build and image layer of THIS image; the shared row is
+			// keyed without the image, so storing them there would let the
+			// last-scanned image overwrite them).
 			// Everything else Trivy reported now lives on the linked
 			// vulnerabilities row (columns + Details), reachable via
 			// VulnerabilityId; readers get the full legacy shape back via the
 			// vulnerabilities join at query time (see metadata.go's
 			// recommendations_v2/recommendation_security_v2).
-			body, err := json.Marshal(map[string]string{
+			bodyFields := map[string]any{
 				"image_name":       image,
 				"FixedVersion":     stringField(v, "FixedVersion"),
 				"InstalledVersion": stringField(v, "InstalledVersion"),
-			})
+			}
+			for _, k := range []string{"PkgID", "PkgIdentifier", "Layer"} {
+				if val, ok := v[k]; ok && val != nil {
+					bodyFields[k] = val
+				}
+			}
+			body, err := json.Marshal(bodyFields)
 			if err != nil {
 				return nil, fmt.Errorf("image_scan: encode recommendation: %w", err)
 			}
@@ -261,7 +270,8 @@ func imageScanNonEmptyPtr(s string) *string {
 }
 
 // imageScanVulnerabilityDetails mirrors the migration backfill's jsonb_build_object
-// for image_scan rows — everything not promoted to its own column.
+// for image_scan rows — everything not promoted to its own column, except the
+// per-image PkgID / PkgIdentifier / Layer, which live on the recommendation row.
 func imageScanVulnerabilityDetails(v map[string]any) map[string]any {
 	return map[string]any{
 		"title":              v["Title"],
@@ -276,8 +286,5 @@ func imageScanVulnerabilityDetails(v map[string]any) map[string]any {
 		"status":             v["Status"],
 		"severity_source":    v["SeveritySource"],
 		"vendor_severity":    v["VendorSeverity"],
-		"pkg_identifier":     v["PkgIdentifier"],
-		"pkg_id":             v["PkgID"],
-		"layer":              v["Layer"],
 	}
 }

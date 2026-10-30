@@ -68,10 +68,11 @@ func TestParseImageScan_ProducesRowPerVulnerability(t *testing.T) {
 		sev              string
 		fixedVersion     string
 		installedVersion string
+		pkgID            string
 	}{
-		"registry.dev.example.com/foo:v1-openssl@3.1.4-r0-CVE-2024-9999":      {sev: "High", fixedVersion: "3.1.4-r1", installedVersion: "3.1.4-r0"},
-		"registry.dev.example.com/foo:v1-musl@1.2.4-r2-CVE-2024-7777":         {sev: "Medium"},
-		"registry.dev.example.com/foo:v1-log4j-core-2.17.0.jar-CVE-2024-0001": {sev: "Critical"},
+		"registry.dev.example.com/foo:v1-openssl@3.1.4-r0-CVE-2024-9999":      {sev: "High", fixedVersion: "3.1.4-r1", installedVersion: "3.1.4-r0", pkgID: "openssl@3.1.4-r0"},
+		"registry.dev.example.com/foo:v1-musl@1.2.4-r2-CVE-2024-7777":         {sev: "Medium", pkgID: "musl@1.2.4-r2"},
+		"registry.dev.example.com/foo:v1-log4j-core-2.17.0.jar-CVE-2024-0001": {sev: "Critical", pkgID: "log4j-core-2.17.0.jar"},
 	}
 
 	for _, r := range recs {
@@ -89,9 +90,9 @@ func TestParseImageScan_ProducesRowPerVulnerability(t *testing.T) {
 		if r.Severity != want.sev {
 			t.Errorf("[%s] severity = %q; want %q", r.AccountObjectID, r.Severity, want.sev)
 		}
-		// recommendation.recommendation now carries only image_name,
-		// FixedVersion, and InstalledVersion — every other field
-		// (VulnerabilityID, PkgID, Severity, ...) moved to the linked
+		// recommendation.recommendation carries the per-image fields
+		// (image_name, FixedVersion, InstalledVersion, PkgID) — every other
+		// field (VulnerabilityID, Severity, ...) moved to the linked
 		// vulnerabilities row, asserted by
 		// TestParseImageScan_BuildsVulnerabilityRow below.
 		var body map[string]any
@@ -103,6 +104,7 @@ func TestParseImageScan_ProducesRowPerVulnerability(t *testing.T) {
 			"image_name":       "registry.dev.example.com/foo:v1",
 			"FixedVersion":     want.fixedVersion,
 			"InstalledVersion": want.installedVersion,
+			"PkgID":            want.pkgID,
 		}
 		if !reflect.DeepEqual(wantBody, body) {
 			t.Errorf("[%s] body = %v; want %v", r.AccountObjectID, body, wantBody)
