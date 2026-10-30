@@ -143,8 +143,9 @@ postgresql:
     # Medium as the only tier with a *lower* database ceiling than Small — the one
     # inversion we cannot afford, since Postgres does not degrade at a cgroup
     # ceiling, it gets OOM-killed mid-transaction.
-    limits: { cpu: 3000m, memory: 8Gi }
-    requests: { cpu: 500m, memory: 2Gi }
+    resources:
+      limits: { cpu: 3000m, memory: 8Gi }
+      requests: { cpu: 500m, memory: 2Gi }
 
 rabbitmq:
   # Flat regardless of estate size — queue depth stays near zero.
