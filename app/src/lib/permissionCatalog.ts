@@ -381,14 +381,17 @@ const NON_GRANTABLE_ACTIONS = new Set<string>([
   // sign-in path; the app reads resolver names from the resolution rows instead
   'users_get_details',
   'bees_create_principal',
+  'bees_update_principal',
   'bees_delete_principal',
   'users_create_bee',
   // A bee's packaged dashboards: created and removed by the install, read-only otherwise.
   'bees_create_dashboard',
   'bees_delete_dashboards',
-  // Changing how far an installed bee goes, and previewing an install, are
-  // tenant-admin only in runbook-server (bee/modes.go, install.go checkInstaller).
+  // Changing how far an installed bee goes, or its accounts, and previewing an
+  // install, are tenant-admin only in runbook-server (bee/modes.go, install.go
+  // checkInstaller).
   'bees_update_modes',
+  'bees_update_install',
   'bees_check_install',
   // Connecting the tenant's own bee repository decides which bees its admins
   // can install: tenant-admin only in runbook-server (bee/sources.go).
