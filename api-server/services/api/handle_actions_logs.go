@@ -18,7 +18,7 @@ import (
 func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -50,7 +50,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	// Field conditions written without their _binary wrapper would be dropped by the
 	// decoder and the query would run unfiltered; move them under _binary instead.
 	if err := query.NormalizeQueryRequestWhere(reqInput); err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -60,7 +60,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			return observability.CheckVMLogsStatus(ctx, accountId)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -72,12 +72,12 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("logs_list: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -95,7 +95,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			}
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -107,7 +107,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("logs_list: failed to decode request", "error", err) // Original message was "logs_list", kept for consistency
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -122,7 +122,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		}
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -130,7 +130,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			return observability.GetLogsQuery(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -143,12 +143,12 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 
 		if err != nil {
 			slog.Error("logs_list_labels: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -179,7 +179,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			return observability.FetchLogLabelsOrIndexFields(labelCtx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -191,14 +191,14 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("logs_list_label_values: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -206,7 +206,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			return observability.FetchLogLabelValues(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -218,14 +218,14 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("log_group: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -233,7 +233,7 @@ func handleLogsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			return observability.FetchLogGroup(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 

@@ -13,7 +13,7 @@ import (
 func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	input := actionPayload.Input
@@ -22,7 +22,7 @@ func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "ownership_get":
 		var req ownership.GetOwnerRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ownership.GetOwner(ctx, req)
@@ -31,7 +31,7 @@ func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "ownership_resolve":
 		var req ownership.ResolveRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ownership.Resolve(ctx, req)
@@ -40,7 +40,7 @@ func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "ownership_list":
 		var req ownership.ListOwnersRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ownership.ListOwners(ctx, req)
@@ -49,7 +49,7 @@ func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "ownership_assign":
 		var req ownership.AssignOwnerRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ownership.AssignOwner(ctx, req)
@@ -58,7 +58,7 @@ func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "ownership_delete":
 		var req ownership.DeleteOwnerRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ownership.RemoveOwner(ctx, req)
@@ -75,7 +75,7 @@ func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "ownership_upsert_rule":
 		var req ownership.UpsertRuleRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ownership.UpsertRule(ctx, req)
@@ -84,7 +84,7 @@ func handleOwnershipAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "ownership_delete_rule":
 		var req ownership.DeleteRuleRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ownership.DeleteRule(ctx, req)
@@ -100,7 +100,7 @@ func respondOwnership(c *gin.Context, resp any, err error) {
 		if respondIfInternal(c, err, "ownership request failed") {
 			return
 		}
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	c.JSON(200, resp)

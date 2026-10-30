@@ -72,7 +72,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 		err := c.ShouldBindJSON(&actionPayload)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "rpc_cron", "invalid_json")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx := buildContextFromCronPayload(c, &actionPayload, tracer, meter, logger)
@@ -138,7 +138,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 			err := common.UnmarshalMapToStruct(actionPayload.Payload, &reportRequest)
 			if err != nil {
 				common.MetricsApiRequestsFailedTotal(c.Request.Context(), "rpc_cron", "unmarshal_payload_failed")
-				c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+				RespondError(c, err)
 				return
 			}
 

@@ -18,13 +18,13 @@ func handleProductUpdates(actionPayload *ActionRequest, c *gin.Context, tracer *
 
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
 	resp, err := productupdates.ListProductUpdates(ctx)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	c.JSON(200, map[string]any{"data": resp})

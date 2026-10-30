@@ -75,7 +75,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -200,7 +200,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -331,7 +331,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -409,7 +409,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -519,7 +519,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		dbManager, err := database.GetDatabaseManager(database.Metastore)
@@ -567,7 +567,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		dbManager, err := database.GetDatabaseManager(database.Metastore)
@@ -603,7 +603,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -645,7 +645,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -682,7 +682,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		tenantID := ctx.GetSecurityContext().GetTenantId()
@@ -740,7 +740,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "context_error")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		tenantID := ctx.GetSecurityContext().GetTenantId()

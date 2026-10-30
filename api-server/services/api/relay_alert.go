@@ -24,7 +24,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	auditEvent := audit.Audit{
@@ -46,12 +46,12 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 
 		err := common.UnmarshalMapToStruct(relayRequest, &relayAPIRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		stampMetricProvider(ctx, &relayAPIRequest)
@@ -83,12 +83,12 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 
 		err := common.UnmarshalMapToStruct(relayRequest, &relayAPIRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		response, err1 := eventrule.UpdateEventRule(ctx, relayAPIRequest)
@@ -119,12 +119,12 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 
 		err := common.UnmarshalMapToStruct(relayRequest, &relayAPIRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		response, err1 := eventrule.DisableEventRule(ctx, relayAPIRequest)
@@ -154,12 +154,12 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 		}
 		err := common.UnmarshalMapToStruct(relayRequest, &relayAPIRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// The PromQL probe runs against this account's Prometheus. The action is
@@ -170,7 +170,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 		}
 		actions, err := eventrule.ListAction(ctx, relayAPIRequest, promQLLabelNames)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -187,17 +187,17 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 		}
 		err := common.UnmarshalMapToStruct(relayRequest, &agentPlaybookRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		actions, err := eventrule.ListAlertAgentPlaybook(ctx, agentPlaybookRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -210,7 +210,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			relayRequest = relayRequest["request"].(map[string]interface{})
 		}
 		if err := common.UnmarshalMapToStruct(relayRequest, &syncRequest); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// Provider credentials are resolved from the account id alone.
@@ -230,7 +230,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -245,7 +245,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			relayRequest = relayRequest["request"].(map[string]interface{})
 		}
 		if err := common.UnmarshalMapToStruct(relayRequest, &capRequest); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if len(capRequest.RuleIDs) > maxCapabilityRuleIDs {
@@ -254,7 +254,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 		}
 		capabilities, err := eventrule.GetRuleCapabilities(ctx, capRequest.RuleIDs)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"capabilities": capabilities})
@@ -266,7 +266,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			relayRequest = relayRequest["request"].(map[string]interface{})
 		}
 		if err := common.UnmarshalMapToStruct(relayRequest, &muteRequest); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		capabilities, err := triage.UpdateRuleMute(ctx, muteRequest)
@@ -285,7 +285,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -298,7 +298,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			relayRequest = req
 		}
 		if err := common.UnmarshalMapToStruct(relayRequest, &changeRequest); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		result, err := eventrule.ApplyRuleChange(ctx, changeRequest)
@@ -316,7 +316,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -329,12 +329,12 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			relayRequest = relayRequest["request"].(map[string]interface{})
 		}
 		if err := common.UnmarshalMapToStruct(relayRequest, &controlsRequest); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		controls, err := triage.GetEventAlertControls(ctx, controlsRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, controls)
@@ -346,7 +346,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			relayRequest = relayRequest["request"].(map[string]interface{})
 		}
 		if err := common.UnmarshalMapToStruct(relayRequest, &muteRequest); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		controls, err := triage.UpdateEventMute(ctx, muteRequest)
@@ -365,7 +365,7 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}

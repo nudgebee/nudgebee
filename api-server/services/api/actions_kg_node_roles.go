@@ -91,7 +91,7 @@ func handleKgWriteNodeRole(actionPayload *ActionRequest, c *gin.Context, tracer 
 
 	ctx, _, kg, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	write := core.NodeRoleWrite{

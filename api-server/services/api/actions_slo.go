@@ -25,17 +25,17 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 		}
 		err := common.UnmarshalMapToStruct(sloRequest, &sloConfigListRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := slo.GetSLOConfig(ctx, sloConfigListRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})
@@ -47,13 +47,13 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 		}
 		err := common.UnmarshalMapToStruct(sloRequest, &sloConfigRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -79,7 +79,7 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 		}()
 		resp, err := slo.CreateOrUpdateSLOConfig(ctx, sloConfigRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})
@@ -91,12 +91,12 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 		}
 		err := common.UnmarshalMapToStruct(sloRequest, &sloConfigRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -124,7 +124,7 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 
 		resp, err := slo.CreateOrUpdateSLOConfig(ctx, sloConfigRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})
@@ -139,12 +139,12 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 		}
 		err := common.UnmarshalMapToStruct(sloRequest, &sloDeleteRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -173,7 +173,7 @@ func handleSloAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace
 		resp, err := slo.DeleteSLOConfig(ctx, sloDeleteRequest)
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})

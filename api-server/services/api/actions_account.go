@@ -37,7 +37,7 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -46,13 +46,13 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		var request account.AccountDeleteRequest
 		err := common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.DeleteAccount(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -77,13 +77,13 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -94,7 +94,7 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		resp, err := account.CreateAccount(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -119,13 +119,13 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -136,7 +136,7 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		resp, err := account.AwsOnBoardUrl(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -148,19 +148,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.CloudUpdateCloudformationPermissions(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -172,20 +172,20 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// Audit for token (re)generation is persisted by account.RegenerateAgentKeys
 		// (single K8S_AGENT row, success-path only) — no audit emitted here.
 		resp, err := account.RegenerateAgentKeys(ctx, request.AccountId, request.AgentType)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -196,13 +196,13 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -213,7 +213,7 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		resp, err := account.AwsOrgOnboard(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -237,7 +237,7 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 	case "aws_org_status":
 		resp, err := account.AwsOrgStatus(ctx)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -247,7 +247,7 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 	case "aws_org_refresh_token":
 		resp, err := account.AwsOrgRefreshToken(ctx)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -259,19 +259,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.AwsOnboardStatus(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -283,19 +283,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.AzureEventGridOnboardUrl(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -321,19 +321,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.AwsEventBridgeOnboardUrl(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -359,19 +359,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.ValidateCloudCredentials(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -383,19 +383,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.ListAzureSubscriptions(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -407,13 +407,13 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -424,7 +424,7 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		resp, err := account.AzureBulkOnboard(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -436,19 +436,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.ListGCPProjects(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -460,19 +460,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.CheckGCPMonitoringPermission(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -484,19 +484,19 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := account.SetupGCPMonitoringWebhook(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -508,13 +508,13 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -525,7 +525,7 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		resp, err := account.GcpBulkOnboard(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -536,17 +536,17 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		var request account.MessagingPlatformListRequest
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := account.ListMessagingPlatforms(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -556,17 +556,17 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		var request account.MessagingPlatformUpdateRequest
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := account.UpdateMessagingPlatform(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -578,17 +578,17 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		var request account.MessagingPlatformDeleteRequest
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := account.DeleteMessagingPlatform(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -600,17 +600,17 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		var request account.AccountAttrUpsertRequest
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := account.UpsertAccountAttrs(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -645,17 +645,17 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		var request account.AccountUpdateRequest
 		accountRequest, err = extractNestedObject(accountRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		err = common.UnmarshalMapToStruct(accountRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := account.UpdateAccountByAction(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)

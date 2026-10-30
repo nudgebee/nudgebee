@@ -39,7 +39,7 @@ func handleAuditApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "audit", "invalid_json")
 			logger.Error("audit: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if len(actionPayload.Audits) == 0 {

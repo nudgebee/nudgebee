@@ -19,13 +19,13 @@ func handleInsights(actionPayload *ActionRequest, c *gin.Context, tracer *trace.
 		}
 		err := common.UnmarshalMapToStruct(actionRequest, &insightRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// Open to usage roles, so check the tenant only, as relay_alert.go does.
@@ -35,7 +35,7 @@ func handleInsights(actionPayload *ActionRequest, c *gin.Context, tracer *trace.
 		}
 		resp, err := insight.GetInsights(ctx, insightRequest.AccountId)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})

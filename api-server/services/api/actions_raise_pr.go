@@ -25,13 +25,13 @@ func handlePRRaiseAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		tenantID := ctx.GetSecurityContext().GetTenantId()
@@ -66,7 +66,7 @@ func handlePRRaiseAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 
 			return

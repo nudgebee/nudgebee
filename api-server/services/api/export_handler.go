@@ -36,7 +36,7 @@ func handleExportRecommendations(c *gin.Context, tracer *trace.Tracer, meter *me
 
 	err := c.ShouldBindJSON(&actionPayload)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -57,7 +57,7 @@ func handleExportRecommendations(c *gin.Context, tracer *trace.Tracer, meter *me
 	}
 
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -70,7 +70,7 @@ func handleExportRecommendations(c *gin.Context, tracer *trace.Tracer, meter *me
 	// Build context from RPC payload (includes user/tenant info)
 	ctx, err := buildContextFromPayload(c, &actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	// The exporters select by account id alone, with no tenant filter.
@@ -94,7 +94,7 @@ func handleExportRecommendations(c *gin.Context, tracer *trace.Tracer, meter *me
 	result, err := recommendation.GenerateRecommendationExport(ctx, filters, request.Format)
 	if err != nil {
 		logger.Error("Failed to generate export", "error", err, "filters", filters)
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 

@@ -18,18 +18,18 @@ func handleMlAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.
 		var metricsRequest ml.MetricsRequest
 		err := common.UnmarshalMapToStruct(mlRequest, &metricsRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ml.GetMetrics(metricsRequest, ctx)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -39,18 +39,18 @@ func handleMlAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.
 		var recommendationRequest ml.RecommendationRequest
 		err := common.UnmarshalMapToStruct(mlRequest, &recommendationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ml.GetRecommendation(ctx, recommendationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -60,18 +60,18 @@ func handleMlAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.
 		var recommendationRequest ml.NodeRecommendationRequest
 		err := common.UnmarshalMapToStruct(mlRequest, &recommendationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := ml.GetNodeRecommendation(ctx, recommendationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 

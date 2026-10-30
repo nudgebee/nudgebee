@@ -19,14 +19,14 @@ func handleAuthzApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "authz_validate_access", "invalid_json")
 			logger.Error("authz: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := tenant.ValidateAccess(actionPayload)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "authz_validate_access", "validate_access_failed")
 			logger.Error("authz: error creating access", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -40,14 +40,14 @@ func handleAuthzApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "authz_get_security_context", "invalid_json")
 			logger.Error("authz: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := tenant.GetSecurityContext(actionPayload)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "authz_get_security_context", "get_security_context_failed")
 			logger.Error("authz: error creating access", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -61,14 +61,14 @@ func handleAuthzApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "authz_get_k8s_roles", "invalid_json")
 			logger.Error("authz: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := tenant.GetK8sRoles(actionPayload)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "authz_get_k8s_roles", "get_k8s_roles_failed")
 			logger.Error("authz: error creating access", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -82,14 +82,14 @@ func handleAuthzApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "authz_get_k8s_object_names", "invalid_json")
 			logger.Error("authz: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := tenant.GetK8sObjectNames(actionPayload)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "authz_get_k8s_object_names", "get_k8s_object_names_failed")
 			logger.Error("authz: error creating access", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 

@@ -28,7 +28,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -39,7 +39,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -62,7 +62,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 		resp, err := event.ApplyEventResolution(ctx, request)
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 		} else {
 			c.JSON(200, resp)
 		}
@@ -75,7 +75,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	case "events_check_rollback":
 		var request event.EventRollbackCheckRequest
 		if err := common.UnmarshalMapToStruct(actionRequest, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if request.AccountId == "" || request.EventId == "" {
@@ -85,14 +85,14 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		// A read: nothing is attempted, so unlike the apply above it leaves no audit record.
 		resp, err := event.CheckEventRollback(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -130,13 +130,13 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = event.RefreshInvestigation(ctx, eventId)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -186,7 +186,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -213,7 +213,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 			err := common.UnmarshalMapToStruct(eventInput, &eventDto)
 			if err != nil {
 				tiLogger.Error("integrations: failed to decode request", "error", err, "input", slog.AnyValue(eventInput))
-				c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+				RespondError(c, err)
 				return
 			}
 
@@ -315,24 +315,24 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("event_update: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := event.UpdateEvent(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -370,7 +370,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -382,7 +382,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 			EvidenceUrl: evidenceUrl,
 		}, ctx.GetSecurityContext().GetUserId())
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -420,13 +420,13 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := event.GetEventManualStatusChanges(ctx, eventIDs)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -461,12 +461,12 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 		if hasAuthored {
 			var authored event.AuthoredEvidence
 			if err := common.UnmarshalMapToStruct(rawEvidence, &authored); err != nil {
-				c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+				RespondError(c, err)
 				return
 			}
 			built, err := event.BuildAuthoredEvidence(authored)
 			if err != nil {
-				c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+				RespondError(c, err)
 				return
 			}
 			rawEvidences = []any{built}
@@ -474,7 +474,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -498,7 +498,7 @@ func handleEventAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 
 		if err := event.AddEvidence(ctx, eventId, rawEvidences, source); err != nil {
 			slog.Error("add_event_evidence: failed", "event_id", eventId, "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 

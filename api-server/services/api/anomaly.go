@@ -23,18 +23,18 @@ func handleAnomaly(actionPayload *ActionRequest, c *gin.Context, tracer *trace.T
 		}
 		err := common.UnmarshalMapToStruct(actionRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := anomoly.ListAnomalyTemplate(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})
@@ -47,18 +47,18 @@ func handleAnomaly(actionPayload *ActionRequest, c *gin.Context, tracer *trace.T
 			actionRequest = actionRequest["request"].(map[string]interface{})
 		}
 		if err := common.UnmarshalMapToStruct(actionRequest, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := anomoly.UpdateSpendAnomalyStatus(ctx, request)
 		switch {
 		case errors.Is(err, anomoly.ErrInvalidSpendAnomalyRequest):
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 		case errors.Is(err, anomoly.ErrSpendAnomalyForbidden):
 			c.JSON(403, common.ErrorActionForbidden(err.Error()))
 		case errors.Is(err, anomoly.ErrSpendAnomalyNotFound):

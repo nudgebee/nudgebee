@@ -29,18 +29,18 @@ func handleAiFeedbackAction(actionPayload *ActionRequest, c *gin.Context, tracer
 		}
 		err := common.UnmarshalMapToStruct(actionRequest, &aiFeedbackRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := feedback.CreateConversationAiFeedback(ctx, aiFeedbackRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})
@@ -52,18 +52,18 @@ func handleAiFeedbackAction(actionPayload *ActionRequest, c *gin.Context, tracer
 		}
 		err := common.UnmarshalMapToStruct(actionRequest, &listOwnFeedbackRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		rows, err := feedback.ListOwnConversationFeedback(ctx, listOwnFeedbackRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"rows": rows})
@@ -75,18 +75,18 @@ func handleAiFeedbackAction(actionPayload *ActionRequest, c *gin.Context, tracer
 		}
 		err := common.UnmarshalMapToStruct(actionRequest, &saveConversationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := feedback.SaveConversation(ctx, saveConversationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})
@@ -98,18 +98,18 @@ func handleAiFeedbackAction(actionPayload *ActionRequest, c *gin.Context, tracer
 		}
 		err := common.UnmarshalMapToStruct(actionRequest, &deleteConversationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := feedback.DeleteSavedConversation(ctx, deleteConversationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]any{"data": resp})
@@ -121,13 +121,13 @@ func handleAiFeedbackAction(actionPayload *ActionRequest, c *gin.Context, tracer
 		}
 		err := common.UnmarshalMapToStruct(actionRequest, &deleteConversationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// Resolve the owning account before deletion (the row is gone afterwards) so the audit is account-tagged; tolerate lookup failure (best-effort audit).
@@ -137,7 +137,7 @@ func handleAiFeedbackAction(actionPayload *ActionRequest, c *gin.Context, tracer
 		}
 		resp, err := feedback.DeleteConversationByConversationId(ctx, deleteConversationRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// Record the delete under CHAT_ACTIONS via the standard audit path (same
@@ -172,18 +172,18 @@ func handleAiFeedbackAction(actionPayload *ActionRequest, c *gin.Context, tracer
 		}
 		err := common.UnmarshalMapToStruct(actionRequest, &deltaRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := conversation.GetConversationDelta(ctx, deltaRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// AiGetConversationV3Response's SDL has the conversation/messages/agents/

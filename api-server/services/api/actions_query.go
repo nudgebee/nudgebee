@@ -226,7 +226,7 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	var queryRequest query.QueryRequest
 	err := common.UnmarshalMapToStruct(queryMap, &queryRequest)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -238,7 +238,7 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	parseTime := time.Since(t0)
@@ -267,7 +267,7 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	}
 
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
