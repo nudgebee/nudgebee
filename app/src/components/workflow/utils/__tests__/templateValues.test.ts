@@ -1,4 +1,4 @@
-import { applyTemplateValues, buildTemplateFields, initialTemplateValues, missingRequired } from '../templateValues';
+import { accountChoicesFor, applyTemplateValues, buildTemplateFields, initialTemplateValues, missingRequired } from '../templateValues';
 
 const rightSizing = {
   id: 'tpl-1',
@@ -46,6 +46,38 @@ describe('initialTemplateValues', () => {
     const fields = buildTemplateFields(rightSizing);
     const values = initialTemplateValues(rightSizing, fields, { accountId: 'acct-1', eventContext: { namespace: 'shop' } });
     expect(values).toEqual({ namespace: 'shop', workload_kind: 'Deployment', approval_channel: '', account_id: 'acct-1', 'trigger:1': '' });
+  });
+
+  describe('on a template whose category names a cloud provider', () => {
+    const ec2 = {
+      category: 'aws',
+      definition: { inputs: [{ id: 'account_id', type: 'account', required: true }], triggers: [], tasks: [] },
+      template_variables: [{ id: 'account_id', input_ref: 'account_id', display_name: 'Cloud account', required: true }],
+    };
+    const accounts = [
+      { value: 'k8s-1', label: 'iteration-test', cloud_provider: 'K8s', group: 'K8s' },
+      { value: 'aws-1', label: 'aws-qa-test', cloud_provider: 'AWS', group: 'AWS' },
+    ];
+    const fields = buildTemplateFields(ec2);
+
+    it('does not pre-fill the account picker with a page account of another provider', () => {
+      expect(initialTemplateValues(ec2, fields, { accountId: 'k8s-1' })).toEqual({ account_id: '' });
+      expect(initialTemplateValues(ec2, fields, { accountId: 'k8s-1', accountChoices: accountChoicesFor(ec2, accounts) })).toEqual({
+        account_id: '',
+      });
+    });
+
+    it('pre-fills the page account once it is known to be of that provider', () => {
+      expect(initialTemplateValues(ec2, fields, { accountId: 'aws-1', accountChoices: accountChoicesFor(ec2, accounts) })).toEqual({
+        account_id: 'aws-1',
+      });
+    });
+
+    it('lists only that provider in the picker, and every account otherwise', () => {
+      expect(accountChoicesFor(ec2, accounts).map((a) => a.value)).toEqual(['aws-1']);
+      expect(accountChoicesFor({ ...ec2, category: 'kubernetes' }, accounts).map((a) => a.value)).toEqual(['k8s-1']);
+      expect(accountChoicesFor({ ...ec2, category: 'general' }, accounts)).toBe(accounts);
+    });
   });
 });
 

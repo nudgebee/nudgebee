@@ -9,7 +9,15 @@ import Text from '@shared/format/Text';
 import apiIntegrations from '@api1/integrations';
 import { ds } from 'src/utils/colors';
 import { useAccountOptions } from '../hooks/useAccountOptions';
-import { applyTemplateValues, buildTemplateFields, initialTemplateValues, missingRequired, TemplateField } from '../utils/templateValues';
+import {
+  accountChoicesFor,
+  applyTemplateValues,
+  buildTemplateFields,
+  initialTemplateValues,
+  missingRequired,
+  TemplateField,
+  templateAccountProvider,
+} from '../utils/templateValues';
 
 interface TemplateValuesFormProps {
   template: any;
@@ -31,6 +39,7 @@ const TemplateValuesForm: React.FC<TemplateValuesFormProps> = ({ template, accou
   const [values, setValues] = useState<Record<string, string>>(() => initialTemplateValues(template, templateFields, { accountId, eventContext }));
   const needs = (kind: TemplateField['kind']) => templateFields.some((f) => f.kind === kind);
   const { options: accountOptions, isLoading: accountsLoading } = useAccountOptions(needs('account'));
+  const accountChoices = useMemo(() => accountChoicesFor(template, accountOptions), [template, accountOptions]);
   const [integrationOptions, setIntegrationOptions] = useState<Option[]>([]);
   // null while loading; an empty list means the account has no webhook integration yet.
   const [webhookOptions, setWebhookOptions] = useState<Option[] | null>(null);
@@ -40,6 +49,16 @@ const TemplateValuesForm: React.FC<TemplateValuesFormProps> = ({ template, accou
     () => (noWebhooks ? templateFields.map((f) => (f.kind === 'webhook' ? { ...f, required: false } : f)) : templateFields),
     [templateFields, noWebhooks]
   );
+
+  // A provider template can pre-fill the page account only once the accounts load and show it fits.
+  useEffect(() => {
+    if (!templateAccountProvider(template)) return;
+    const loaded = initialTemplateValues(template, templateFields, { accountId, accountChoices });
+    setValues((prev) => {
+      const blank = templateFields.filter((f) => f.kind === 'account' && loaded[f.key] && !prev[f.key]);
+      return blank.length ? { ...prev, ...Object.fromEntries(blank.map((f) => [f.key, loaded[f.key]])) } : prev;
+    });
+  }, [template, templateFields, accountId, accountChoices]);
 
   useEffect(() => {
     if (!needs('integration')) return;
@@ -96,7 +115,7 @@ const TemplateValuesForm: React.FC<TemplateValuesFormProps> = ({ template, accou
       field.kind === 'select'
         ? field.options || []
         : field.kind === 'account'
-        ? accountOptions
+        ? accountChoices
         : field.kind === 'integration'
         ? integrationOptions
         : webhookOptions || [];

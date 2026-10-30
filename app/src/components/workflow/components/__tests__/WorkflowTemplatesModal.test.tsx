@@ -18,7 +18,7 @@ jest.mock('@api1/integrations', () => ({
 }));
 
 jest.mock('../../hooks/useAccountOptions', () => ({
-  useAccountOptions: () => ({ options: [{ label: 'prod-cluster', value: 'acct-1', group: 'k8s' }], isLoading: false }),
+  useAccountOptions: () => ({ options: [{ label: 'prod-cluster', value: 'acct-1', group: 'K8s', cloud_provider: 'K8s' }], isLoading: false }),
 }));
 
 import apiWorkflow from '@api1/workflow';
@@ -311,6 +311,24 @@ describe('WorkflowTemplatesModal template values', () => {
     const stored = JSON.parse(sessionStorage.getItem('templateWorkflow') || '{}');
     expect(stored.definition.triggers).toEqual([{ type: 'webhook', params: { filter: '{{ true }}' } }]);
     expect(mockPush).toHaveBeenCalledWith('/automation/new?accountId=acct-1&loadFromTemplate=true');
+  });
+
+  it('does not pre-fill an AWS template account with the Kubernetes page account', async () => {
+    const EC2_HOST = {
+      ...RIGHT_SIZING,
+      id: '11',
+      name: 'EC2 Host Diagnostics',
+      category: 'aws',
+      definition: { version: 'v1', inputs: [{ id: 'account_id', type: 'account', required: true }], triggers: [{ type: 'manual' }], tasks: [] },
+      template_variables: [{ id: 'account_id', input_ref: 'account_id', display_name: 'Cloud account', required: true }],
+    };
+    mockList.mockResolvedValue(respond([EC2_HOST]));
+    renderModal();
+    fireEvent.click(await screen.findByRole('button', { name: 'Use Template' }));
+
+    expect(await screen.findByText('Cloud account')).toBeInTheDocument();
+    expect(screen.queryByText('prod-cluster')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use template' })).toBeDisabled();
   });
 
   it('goes straight to the builder when the template needs no values', async () => {
