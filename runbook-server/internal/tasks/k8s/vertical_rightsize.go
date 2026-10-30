@@ -11,6 +11,7 @@ import (
 	"strings" // Added strings
 	"time"
 
+	"go.temporal.io/sdk/temporal"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -61,6 +62,9 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 	requestContext := taskCtx.GetNewRequestContext()
 	resp, err := relay.ExecuteRelayJob(requestContext, accountId, relay.RelayJobKubectl, "", cmd, nil)
 	if err != nil {
+		if strings.Contains(err.Error(), "agent not connected") {
+			return nil, temporal.NewNonRetryableApplicationError("failed to fetch resource: agent not connected", "AgentNotConnected", err)
+		}
 		return nil, fmt.Errorf("failed to fetch resource: %w", err)
 	}
 
