@@ -33,6 +33,7 @@ import { TicketsIcon, infoIcon } from '@assets';
 import ticketsApi from '@api1/tickets';
 import TicketCreatePopupForm from '@components/tickets/TicketCreatePopupForm';
 import EventClassifyModal, { type ClassifyUpdate } from '@components/events/EventClassifyModal';
+import RecordOnlyChip from '@components/events/RecordOnlyChip';
 import { toast as snackbar } from '@ui/Toast';
 import TriageScore from '@shared/widgets/TriageScore';
 import WorkflowIcon from '@assets/WorkflowIcon';
@@ -428,7 +429,10 @@ const CloudAccountEvents = (props: {
     rowData.push({
       component: (
         <Box sx={{ minWidth: ds.space.mul(0, 60) }}>
-          <Text showAutoEllipsis value={subjectName} />
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
+            <Text showAutoEllipsis value={subjectName} />
+            <RecordOnlyChip event={item} />
+          </Box>
           {item.subject_namespace && <Text value={`service: ${item.subject_namespace}`} secondaryText />}
         </Box>
       ),

@@ -600,20 +600,21 @@ func storeMultipleEventsInDB(ctx *security.RequestContext, dbms *common.Database
 	}
 
 	// Process insertable (non-RESOLVED) events first using the normal dedup + insert flow.
+	var insertErr error
 	if len(insertableEvents) > 0 {
-		if err := insertNewEvents(ctx, dbms, originatingAccount, internalDBAccountID, insertableEvents); err != nil {
-			return err
-		}
+		insertErr = insertNewEvents(ctx, dbms, originatingAccount, internalDBAccountID, insertableEvents)
 	}
 
-	// Resolve existing FIRING events by fingerprint and record history.
+	// Resolve existing FIRING events by fingerprint and record history. A failed
+	// insert must not stop this: the poll window has already moved on, so a
+	// resolve skipped here is not read again.
 	if len(resolvedEvents) > 0 {
 		if err := resolveExistingEvents(ctx, dbms, internalDBAccountID, resolvedEvents); err != nil {
-			return err
+			return errors.Join(insertErr, err)
 		}
 	}
 
-	return nil
+	return insertErr
 }
 
 // insertNewEvents handles the dedup and insertion of non-RESOLVED events.

@@ -4949,7 +4949,7 @@ func pagerdutyCommentIfNotInvestigated(ctx *security.RequestContext, newEvent ma
 }
 
 // recordOnlyLabel marks an event the producer wants stored and counted but not
-// acted on. The cloud collector sets it (providers/aws RecordOnlyLabel).
+// acted on. The cloud collector sets it (providers.RecordOnlyLabel).
 const recordOnlyLabel = "nb_record_only"
 
 // recordOnlySources are the sources whose labels are written by our own cloud

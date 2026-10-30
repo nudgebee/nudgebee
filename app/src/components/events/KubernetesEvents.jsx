@@ -25,6 +25,7 @@ import AlertStatusBadge from '@shared/widgets/AlertStatusBadge';
 import { toast as snackbar } from '@ui/Toast';
 import TriageScore from '@shared/widgets/TriageScore';
 import Chip from '@ui/Chip';
+import RecordOnlyChip from '@components/events/RecordOnlyChip';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
 import { isRollingShortcut } from '@shared/widgets/dateRangeShortcuts';
 
@@ -1321,6 +1322,7 @@ const KubernetesEventsTable = ({
                       </span>
                     </Tooltip>
                   )}
+                  <RecordOnlyChip event={item} />
                   {item.incident_member_count > 0 && (
                     <Tooltip
                       title={`${item.incident_member_count} related alert${

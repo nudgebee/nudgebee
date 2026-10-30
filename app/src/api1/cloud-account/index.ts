@@ -159,6 +159,7 @@ export const LIST_CLOUD_ISSUES = `
       finding_type
       cluster
       evidences
+      labels
       status
       aggregation_key
       priority

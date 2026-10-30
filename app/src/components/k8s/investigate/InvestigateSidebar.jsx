@@ -10,7 +10,7 @@ import useResourceOwner, { sourceText } from '@hooks/useResourceOwner';
 import PropTypes from 'prop-types';
 import { ds } from 'src/utils/colors';
 import Datetime, { formatClock, formatClockCompact } from '@shared/format/Datetime';
-import { splitInternalLabels, splitResourceTags } from './sidebarLabels';
+import { RECORD_ONLY_TEXT, isRecordOnlyEvent, splitInternalLabels, splitResourceTags } from './sidebarLabels';
 import Text from '@shared/format/Text';
 import MarkDowns from '@shared/viewers/MarkDowns';
 import SafeIcon from '@shared/icons/SafeIcon';
@@ -586,6 +586,11 @@ function InvestigateSidebar({
               </Box>
             ) : null}
           </Row>
+          {isRecordOnlyEvent(row) && (
+            <Row label='Notified' testId='sidebar-record-only'>
+              <Text value={RECORD_ONLY_TEXT} secondaryText sx={valueTextSx} />
+            </Row>
+          )}
         </Box>
 
         {showHowOften && (

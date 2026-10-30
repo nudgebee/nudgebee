@@ -471,6 +471,37 @@ func (e Event) StoredFindingIDs() []string {
 	return ids
 }
 
+// RecordOnlyLabel marks an event that is stored and counted but not acted on:
+// the event service runs triage on it (repeat counts, grouping, alert tuning
+// see it) and sends no notification, starts no investigation and runs no
+// workflow. The event service reads the same label name.
+const RecordOnlyLabel = "nb_record_only"
+
+// ClearedFiring turns the resolve a poll read for a firing into the record of
+// that firing, for when no earlier read stored it. A resolve only ends a stored
+// row, so a firing that started and ended between two polls would otherwise
+// leave nothing. The poll sends both: the store drops the record if the firing
+// is already stored, and the resolve finds nothing to end if it is not.
+//
+// start is when the firing began; the resolve's Date is when it ended. It
+// returns false when the source gave no end after the start.
+func (e Event) ClearedFiring(start time.Time) (Event, bool) {
+	end := e.Date
+	if e.EventStatus != EventStatusResolved || !end.After(start) {
+		return Event{}, false
+	}
+	record := e
+	record.Date = start
+	record.EndsAt = &end
+	record.EventStatus = EventStatusClosed
+	record.Labels = make(map[string]string, len(e.Labels)+1)
+	for k, v := range e.Labels {
+		record.Labels[k] = v
+	}
+	record.Labels[RecordOnlyLabel] = "true"
+	return record, true
+}
+
 type ListResourcesResponse struct {
 	Items []Resource `json:"items"`
 	// SkippedRegions lists regions that were requested but not actually
