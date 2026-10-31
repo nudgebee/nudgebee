@@ -572,6 +572,8 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		c.JSON(200, resp)
 		// Audit is persisted by account.UpdateMessagingPlatform (LogChange, DB) —
 		// no MQ publish here to avoid a duplicate write.
+		// Legacy installs feed notifications-server's cached messaging installs.
+		notifyMessagingCacheInvalidate(ctx.GetSecurityContext().GetTenantId())
 		return
 
 	case "messaging_platform_delete", "messagingplatforms_delete":
@@ -594,6 +596,8 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		c.JSON(200, resp)
 		// Audit is persisted by account.DeleteMessagingPlatform (LogChange, DB) —
 		// no MQ publish here to avoid a duplicate write.
+		// Legacy installs feed notifications-server's cached messaging installs.
+		notifyMessagingCacheInvalidate(ctx.GetSecurityContext().GetTenantId())
 		return
 
 	case "cloud_account_attrs_upsert":

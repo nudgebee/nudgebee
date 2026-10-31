@@ -628,10 +628,11 @@ async def disconnect_ms_teams_team(request: Request, body: Dict[Any, Any]):
 
 @router.post("/integrations/messaging/invalidate-cache", dependencies=[Depends(verify_action_token)])
 async def invalidate_messaging_cache(body: Dict[Any, Any]):
-    """Drop a tenant's cached messaging installs. Called by api-server on
-    webhook messaging integration (ms_teams_webhook, slack_webhook)
-    create/update/delete, and on Slack/Discord config saves, so the change
-    applies without the cache TTL."""
+    """Drop a tenant's cached messaging installs. Called by api-server when a
+    messaging integration (Slack, MS Teams, Discord, Google Chat space or a
+    webhook target) is created, saved, deleted, enabled or disabled, or a legacy
+    messaging install is updated or deleted, so the change applies without the
+    cache TTL."""
     tenant = body.get("tenant_id")
     if not tenant:
         raise HTTPException(status_code=400, detail="tenant_id is required")
