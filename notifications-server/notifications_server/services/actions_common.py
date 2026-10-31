@@ -258,6 +258,7 @@ class SlackInteractiveActionsService(SlackActionsBaseService):
     def handle_event_analysis_call(
         self, channel_id, team_id, slack_user_id, user_email, data, action_params, background_tasks=None
     ):
+        reserved = False
         try:
             message = data.get("message", {})
             thread_ts = message.get("thread_ts") or message.get("ts")
@@ -290,6 +291,15 @@ class SlackInteractiveActionsService(SlackActionsBaseService):
 
             event_id = action_params.get("event_id")
             cluster_id = action_params.get("cluster_id")
+
+            # The analysis runs in a thread of its own rather than the shared
+            # request threadpool, so how many run at once is capped here,
+            # before the card says anything is happening.
+            if background_tasks is not None:
+                reserved = _reserve_event_analysis()
+                if not reserved:
+                    LOG.warning("event analysis: cap reached, refusing a click on %s", event_id)
+                    return self.reply_with_error(channel_id, team_id, thread_ts, _event_analysis_busy())
 
             # Pin the card to "Analyzing..." before anything else — no user_id
             # lookup, cache write, or reaction first. Those are all real
@@ -334,14 +344,17 @@ class SlackInteractiveActionsService(SlackActionsBaseService):
                 app_id=self.common_service.app_id,
             )
             run_analysis = partial(_run_event_analysis_background, self.engine, self.slack_app, self.teams_app, context)
-            if background_tasks is not None:
-                background_tasks.add_task(run_analysis)
+            if reserved:
+                _start_event_analysis(run_analysis)
+                reserved = False  # the analysis thread releases it
             else:
                 run_analysis()
 
             return json.dumps({"status": "investigation_started"})
 
         except Exception as e:
+            if reserved:
+                _release_event_analysis()
             LOG.exception(f"Error processing event analysis action: {e}")
             fallback_ts = data.get("message", {}).get("ts")
             return self.reply_with_error(channel_id, team_id, fallback_ts, UNABLE_TO_PROCESS_REQUEST)
@@ -952,11 +965,45 @@ _EVENT_ANALYSIS_PROGRESS_SECTIONS = (
 # Advances the panel only -- no content to post for this one.
 _EVENT_ANALYSIS_SILENT_SECTIONS = ("log_analysis",)
 _EVENT_ANALYSIS_MAX_POLL_FAILURES = 3
-# Starting a fresh analysis can take much of a minute.
-_EVENT_ANALYSIS_RERUN_TIMEOUT_SECONDS = 90
+# Starting or re-running an analysis can take much of a minute; past this,
+# the click is reported as failed rather than holding its thread.
+_EVENT_ANALYSIS_KICKOFF_TIMEOUT_SECONDS = 90
 
 _active_event_analysis_pollers = 0
 _event_analysis_pollers_lock = threading.Lock()
+_active_event_analyses = 0
+_event_analyses_lock = threading.Lock()
+
+
+def _event_analysis_busy() -> str:
+    return f"{settings.urls.assistant_name} is analyzing a lot of alerts right now. Try again in a minute."
+
+
+def _reserve_event_analysis() -> bool:
+    global _active_event_analyses
+    with _event_analyses_lock:
+        if _active_event_analyses >= settings.slack.event_analysis_max_pollers:
+            return False
+        _active_event_analyses += 1
+        return True
+
+
+def _release_event_analysis() -> None:
+    global _active_event_analyses
+    with _event_analyses_lock:
+        _active_event_analyses -= 1
+
+
+def _start_event_analysis(run_analysis) -> None:
+    threading.Thread(target=_run_reserved_event_analysis, args=(run_analysis,), daemon=True).start()
+
+
+def _run_reserved_event_analysis(run_analysis) -> None:
+    try:
+        run_analysis()
+    finally:
+        _release_event_analysis()
+
 
 # Streaming "Thinking"-style panel (same chat.startStream/appendStream/
 # stopStream mechanism as slack_progress.py). Opened with a single
@@ -1449,12 +1496,18 @@ def _run_event_analysis_background(engine, slack_app, teams_app, context: EventA
             except Exception as e:
                 LOG.debug("Failed to add magnifying glass reaction: %s", e)
 
-            result = Events.call_event_analysis_api(
-                event_id=context.event_id,
-                account_id=context.account_id,
-                user_id=user_id,
-                tenant_id=context.tenant_id,
-            )
+            try:
+                result = Events.call_event_analysis_api(
+                    event_id=context.event_id,
+                    account_id=context.account_id,
+                    user_id=user_id,
+                    tenant_id=context.tenant_id,
+                    timeout=_EVENT_ANALYSIS_KICKOFF_TIMEOUT_SECONDS,
+                )
+            except requests.Timeout:
+                # A slow start isn't a failure: the poller finds the analysis running.
+                LOG.info("event analysis: kickoff for %s is slow, handing it to the poller", context.event_id)
+                result = {"status": "IN_PROGRESS"}
             # llm-server's response shape isn't guaranteed on our end -- guard
             # against a malformed (non-dict) `data` payload before any .get().
             if not isinstance(result, dict):
@@ -1474,7 +1527,7 @@ def _run_event_analysis_background(engine, slack_app, teams_app, context: EventA
                     context.account_id,
                     user_id,
                     context.tenant_id,
-                    _EVENT_ANALYSIS_RERUN_TIMEOUT_SECONDS,
+                    _EVENT_ANALYSIS_KICKOFF_TIMEOUT_SECONDS,
                 )
                 if reason is None:
                     status = "IN_PROGRESS"
