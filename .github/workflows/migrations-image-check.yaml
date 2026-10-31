@@ -1,0 +1,87 @@
+name: Migrations image check
+
+# Builds the migrations image on PRs that change it, runs run-migrations.sh from
+# inside the image against an empty database (twice, to prove the rerun is a
+# no-op), and prints a Trivy report. Nothing is pushed. The published image comes
+# from the release pipeline, so without this a Dockerfile change is first built
+# at release time. Tracks nudgebee-enterprise#40418.
+
+on:
+  pull_request:
+    branches: ["main", "test", "prod"]
+    paths:
+      - "api-server/migrations/Dockerfile"
+      - ".github/workflows/migrations-image-check.yaml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-run:
+    runs-on: [self-hosted, X64]
+    services:
+      postgres:
+        image: ghcr.io/nudgebee/postgres:16.10-alpine-nb2
+        env:
+          POSTGRES_USER: nudgebee
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: appdb
+        ports:
+          - 5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      IMAGE: migrations-check:${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        run: docker buildx build --load -t "$IMAGE" api-server/migrations
+
+      - name: Show tool versions
+        run: docker run --rm "$IMAGE" bash -c 'atlas version; psql --version; curl --version | head -1; python3 --version'
+
+      - name: Run migrations on an empty database
+        env:
+          PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          docker run --rm --network host \
+            -e APP_DATABASE_URL="postgres://nudgebee:postgres@127.0.0.1:${PG_PORT}/appdb?sslmode=disable" \
+            -e MIGRATE_SKIP_PLAYBOOK=1 \
+            -e MIGRATE_SKIP_RABBITMQ=1 \
+            "$IMAGE"
+
+      - name: Rerun migrations
+        env:
+          PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          docker run --rm --network host \
+            -e APP_DATABASE_URL="postgres://nudgebee:postgres@127.0.0.1:${PG_PORT}/appdb?sslmode=disable" \
+            -e MIGRATE_SKIP_PLAYBOOK=1 \
+            -e MIGRATE_SKIP_RABBITMQ=1 \
+            "$IMAGE"
+
+      - name: Trivy report
+        # aquasecurity/trivy-action v0.36.0, pinned by commit SHA.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+        with:
+          image-ref: ${{ env.IMAGE }}
+          severity: HIGH,CRITICAL
+          format: table
+          exit-code: "0"
+
+      - name: Remove image
+        if: always()
+        run: docker image rm -f "$IMAGE" || true
