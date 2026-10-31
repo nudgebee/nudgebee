@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 	"golang.org/x/sync/errgroup"
 
+	"nudgebee/services/config"
 	"nudgebee/services/internal/database"
+	"nudgebee/services/query"
 	"nudgebee/services/security"
 )
 
@@ -71,7 +75,11 @@ func GetConversationDelta(rc *security.RequestContext, req GetConversationDeltaR
 
 	// 1. Resolve the shell first (gives us conversation_id and acts as the
 	//    tenant+account access guard).
-	shell, err := fetchShell(ctx, dbms.Db, tenantId, req)
+	var vis *shellVisibility
+	if sc := rc.GetSecurityContext(); config.Config.FeatureConversationTargetVisibilityEnabled && !sc.IsTenantWideReader("ai_conversations") {
+		vis = &shellVisibility{accountIds: sc.ReadableAccountIds("ai_conversations"), userId: sc.GetUserId()}
+	}
+	shell, err := fetchShell(ctx, dbms.Db, tenantId, req, vis)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch shell: %w", err)
 	}
@@ -160,11 +168,29 @@ WHERE c.tenant_id = $1::uuid
   AND c.account_id = $2
   AND ($3::uuid IS NULL OR c.id = $3::uuid)
   AND ($4::text IS NULL OR c.session_id = $4::text)
-ORDER BY c.updated_at DESC
+` + shellQueryTail
+
+const shellQueryTail = `ORDER BY c.updated_at DESC
 LIMIT 1
 `
 
-func fetchShell(ctx context.Context, db *sqlx.DB, tenantId string, req GetConversationDeltaRequest) (*ConversationShell, error) {
+// shellVisibility restricts the shell to conversations the caller may see when
+// they are not a tenant-wide reader: their own, or ones that touched no
+// account or integration outside their readable accounts.
+type shellVisibility struct {
+	accountIds []string
+	userId     string
+}
+
+// shellQueryVisible is shellQuery plus the shellVisibility predicate: $5 is
+// the caller's readable account ids, $6 their user id (empty when unknown).
+var shellQueryVisible = strings.TrimSuffix(shellQuery, shellQueryTail) +
+	"  AND (($6::text <> '' AND c.user_id::text = $6::text) OR NOT " +
+	query.ConversationUnreadableTargetSQL("c.id", func(col string) string {
+		return col + "::text = ANY($5::text[])"
+	}) + ")\n" + shellQueryTail
+
+func fetchShell(ctx context.Context, db *sqlx.DB, tenantId string, req GetConversationDeltaRequest, vis *shellVisibility) (*ConversationShell, error) {
 	var convId, sessionId interface{}
 	if req.ConversationId != "" {
 		convId = req.ConversationId
@@ -174,7 +200,18 @@ func fetchShell(ctx context.Context, db *sqlx.DB, tenantId string, req GetConver
 	}
 
 	var shell ConversationShell
-	err := db.GetContext(ctx, &shell, shellQuery, tenantId, req.AccountId, convId, sessionId)
+	var err error
+	if vis != nil {
+		// A nil slice binds as NULL, and ANY(NULL) matches nothing, which would
+		// hide no target at all; an empty array keeps every target unreadable.
+		accountIds := vis.accountIds
+		if accountIds == nil {
+			accountIds = []string{}
+		}
+		err = db.GetContext(ctx, &shell, shellQueryVisible, tenantId, req.AccountId, convId, sessionId, pq.Array(accountIds), vis.userId)
+	} else {
+		err = db.GetContext(ctx, &shell, shellQuery, tenantId, req.AccountId, convId, sessionId)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

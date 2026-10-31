@@ -320,6 +320,12 @@ type appConfig struct {
 	FeatureAnomalyStableCloseEnabled bool `mapstructure:"feature_anomaly_stable_close_enabled"`
 	NBAnomalyCloseStableHours        int  `mapstructure:"nb_anomaly_close_stable_hours"`
 
+	// FeatureConversationTargetVisibilityEnabled hides a Nubi conversation from
+	// an account-scoped reader (not its owner) when it touched an account or
+	// integration that reader cannot read (llm_conversation_targets). Tenant-wide
+	// readers are unaffected. Default off: visibility is by home account only.
+	FeatureConversationTargetVisibilityEnabled bool `mapstructure:"feature_conversation_target_visibility_enabled"`
+
 	// CPU SLO breach forecasting (docs/cpu-throttling-forecast-spec.md). Providers is
 	// the comma-separated list of metrics providers whose utilisation keys meet the
 	// contract the forecast relies on (summed, honouring step, with pod_count); a
@@ -725,6 +731,7 @@ func init() {
 	viper.SetDefault("nb_anomaly_evaluation_hours", 1)
 	viper.SetDefault("feature_anomaly_stable_close_enabled", false)
 	viper.SetDefault("nb_anomaly_close_stable_hours", 3)
+	viper.SetDefault("feature_conversation_target_visibility_enabled", false)
 	viper.SetDefault("nb_forecast_providers", "prometheus")
 	viper.SetDefault("nb_forecast_min_hours", 48)
 	viper.SetDefault("nb_forecast_min_rise_throttling_pct", 5)

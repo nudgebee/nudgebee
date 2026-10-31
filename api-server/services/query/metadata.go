@@ -141,6 +141,12 @@ type TableDefinition struct {
 	// builder as a separate argument and never through QueryRequest, which
 	// callers control.
 	AccountScope func(accountIds []string, quote func(any) string) string
+	// ExtraAccountScope, when set, is ANDed with the normal account restriction
+	// for account-scoped readers (it never replaces it, unlike AccountScope).
+	// Applied only while feature_conversation_target_visibility_enabled is on.
+	// userId is the caller's user id ("" when unknown). Like AccountScope it
+	// must build SQL only from the quoted values it is given.
+	ExtraAccountScope func(accountIds []string, userId string, quote func(any) string) string
 	// LateProjectionAlias, when set, lets a plain list query pick its page of
 	// rows before the select list is applied:
 	//
@@ -4814,6 +4820,8 @@ var table_metadata = map[string]TableDefinition{
 		Name:                "llm_conversation_feedback_v2",
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "cloud_account_id",
+		// conversation_id is free text here; only a uuid can name a conversation.
+		ExtraAccountScope: conversationTargetScope(feedbackConversationId, conversationOwnerOf(feedbackConversationId)),
 		Columns: map[string]ColumnDefinition{
 			"id": {
 				Type: ColumnDefinitionTypeString,
@@ -4882,6 +4890,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_agent_critiques_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_conversation_agent_critiques_v2.conversation_id::uuid", conversationOwnerOf("llm_conversation_agent_critiques_v2.conversation_id::uuid")),
 		PermissionModule:    "critiques",
 		Def: `(
 			SELECT
@@ -10343,6 +10352,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_list_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_list_conversations.id::uuid", "llm_list_conversations.user_id"),
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
 			userId := ctx.GetSecurityContext().GetUserId()
 			dialect := &postgresDialect{}
@@ -10565,6 +10575,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_detail_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_conversation_detail_v2.id::uuid", "llm_conversation_detail_v2.user_id"),
 		Def: `(
 			SELECT
 				c.id::text as id,
@@ -10708,6 +10719,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_detail_polling_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_conversation_detail_polling_v2.id::uuid", "llm_conversation_detail_polling_v2.user_id"),
 		Def: `(
 			SELECT
 				c.id::text as id,
@@ -10853,6 +10865,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_groupings_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_conversation_groupings_v2.id::uuid", conversationOwnerOf("llm_conversation_groupings_v2.id::uuid")),
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
 			// splitWhereClause recursively separates filters into matched and remaining
 			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
