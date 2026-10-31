@@ -643,6 +643,7 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 			}
 
 			configs = append(configs, ToolConfig{
+				Id:   safeConfigId,
 				Name: safeConfigName,
 				Values: append([]ToolConfigValue{
 					{Name: "id", Value: safeConfigId},
@@ -737,6 +738,7 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 
 			labels := map[string]string{}
 			configs = append(configs, ToolConfig{
+				Id:   safeConfigId,
 				Name: safeConfigName,
 				Values: append([]ToolConfigValue{
 					{
