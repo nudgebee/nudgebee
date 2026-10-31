@@ -1,8 +1,17 @@
 package core
 
 import (
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"nudgebee/services/internal/database"
 )
 
 // TestExcludeFilterKey verifies that the key currently being edited is stripped
@@ -163,4 +172,32 @@ func TestNodeTypeFilter_UnionOfGroups(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GCP's us-east1 and AWS's us-east-1 are different regions that read almost the
+// same, so each value comes back with the providers of the nodes holding it.
+func TestGetFilterValues_ReturnsProvidersPerValue(t *testing.T) {
+	rawDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rawDB.Close() })
+	dbm := &database.DatabaseManager{Db: sqlx.NewDb(rawDB, "postgresql")}
+	service := NewService(nil, slog.New(slog.NewTextHandler(io.Discard, nil)), dbm)
+
+	mock.ExpectQuery(`split_part\(unique_key, ':', 1\).*GROUP BY 1\s+ORDER BY 1`).
+		WithArgs("tenant-1", "region").
+		WillReturnRows(sqlmock.NewRows([]string{"value", "providers"}).
+			AddRow("global", "{aws,gcp}").
+			AddRow("us-east1", "{gcp}").
+			AddRow("us-east-1", "{aws,selfhosted}").
+			AddRow("unkeyed", nil))
+
+	resp, err := service.GetFilterValues("tenant-1", "attribute", "region", nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"global", "us-east1", "us-east-1", "unkeyed"}, resp.Values)
+	assert.Equal(t, map[string][]string{
+		"global":    {"aws", "gcp"},
+		"us-east1":  {"gcp"},
+		"us-east-1": {"aws", "selfhosted"},
+	}, resp.ValueProviders)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -117,6 +117,36 @@ export const formatTypeBadge = (type, provider, hasIcon) => {
   return label.replace(/([a-z])([A-Z])/g, '$1 $2');
 };
 
+// Display name of each cloud's unique_key provider segment, for tagging filter values.
+const CLOUD_DISPLAY_NAME = {
+  aws: 'AWS',
+  gcp: 'GCP',
+  azure: 'Azure',
+  selfhosted: 'Self-hosted',
+};
+
+// Dropdown labels for a key's values (kg_get_filter_values), as { value: label } for
+// the values that get a tag. A value is tagged with the clouds of the nodes holding it
+// (`us-east1 · GCP`, `us-east-1 · AWS`) when the key's values come from more than one
+// cloud: GCP's us-east1 and AWS's us-east-1 are different regions that read almost the
+// same. Other providers (Kubernetes, declared nodes, GitHub, ...) neither count nor show,
+// so a namespace list stays plain. Only the label changes; the filter still matches the
+// raw value.
+export function filterValueLabels(values, valueProviders) {
+  const cloudsOf = (value) => (valueProviders?.[value] ?? []).filter((p) => Object.hasOwn(CLOUD_DISPLAY_NAME, p));
+  if (new Set((values ?? []).flatMap(cloudsOf)).size < 2) {
+    return {};
+  }
+  const labels = {};
+  for (const value of values) {
+    const clouds = cloudsOf(value);
+    if (clouds.length > 0) {
+      labels[value] = `${value} · ${clouds.map((p) => CLOUD_DISPLAY_NAME[p]).join(', ')}`;
+    }
+  }
+  return labels;
+}
+
 // Decode the columnar v2 payload (kg_get_filter_options.data) into the shapes the UI
 // consumes. The columns are index-aligned; -1 indices mean "none". node_bucket_idx is
 // shipped per node so the client never recomputes bucket ids (no sort-order coupling).

@@ -4420,6 +4420,11 @@ type FilterValuesResponse struct {
 	FilterType string   `json:"filter_type"` // "label" or "attribute"
 	FilterKey  string   `json:"filter_key"`  // The key
 	Values     []string `json:"values"`      // Available values for this key
+	// ValueProviders maps each value to the providers (the unique_key's first
+	// segment: aws, gcp, azure, k8s, ...) of the nodes holding it, so the UI can
+	// tell apart values that differ by a character but not by meaning, e.g. GCP
+	// us-east1 and AWS us-east-1.
+	ValueProviders map[string][]string `json:"value_providers"`
 }
 
 // excludeFilterKey returns a shallow copy of filters with the given key removed
@@ -5291,7 +5296,8 @@ func (s *Service) GetFilterValues(tenantID, filterType, filterKey string, filter
 	}
 
 	query := fmt.Sprintf(`
-		SELECT DISTINCT %[1]s->>$2 as value
+		SELECT %[1]s->>$2 as value,
+		       array_agg(DISTINCT split_part(unique_key, ':', 1)) FILTER (WHERE unique_key <> '') AS providers
 		FROM knowledge_graph_node
 		WHERE tenant_id = $1
 		  AND level = 'Tenant'
@@ -5299,7 +5305,8 @@ func (s *Service) GetFilterValues(tenantID, filterType, filterKey string, filter
 		  AND jsonb_exists(%[1]s, $2)
 		  AND %[1]s->>$2 IS NOT NULL
 		  AND %[1]s->>$2 != ''%[2]s
-		ORDER BY value
+		GROUP BY 1
+		ORDER BY 1
 		LIMIT 1000
 	`, jsonbColumn, filterSQL)
 
@@ -5316,12 +5323,17 @@ func (s *Service) GetFilterValues(tenantID, filterType, filterKey string, filter
 
 	// Initialize as empty array to return [] instead of null in JSON
 	values := make([]string, 0)
+	valueProviders := make(map[string][]string)
 	for rows.Next() {
 		var value string
-		if err := rows.Scan(&value); err != nil {
+		var providers pq.StringArray
+		if err := rows.Scan(&value, &providers); err != nil {
 			return nil, fmt.Errorf("failed to scan filter value: %w", err)
 		}
 		values = append(values, value)
+		if len(providers) > 0 {
+			valueProviders[value] = providers
+		}
 	}
 
 	s.logger.Info("successfully retrieved filter values",
@@ -5331,9 +5343,10 @@ func (s *Service) GetFilterValues(tenantID, filterType, filterKey string, filter
 		"values_count", len(values))
 
 	return &FilterValuesResponse{
-		FilterType: filterType,
-		FilterKey:  filterKey,
-		Values:     values,
+		FilterType:     filterType,
+		FilterKey:      filterKey,
+		Values:         values,
+		ValueProviders: valueProviders,
 	}, nil
 }
 

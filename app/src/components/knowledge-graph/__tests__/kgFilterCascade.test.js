@@ -4,6 +4,7 @@ import {
   decodeFilterOptions,
   computeFilterOptionsClientSide,
   buildAccountOptions,
+  filterValueLabels,
   TENANT_ACCOUNT_LABEL,
 } from '../kgFilterCascade';
 
@@ -223,5 +224,41 @@ describe('buildAccountOptions', () => {
 
   it('returns nothing before filter options load', () => {
     expect(buildAccountOptions(accounts, undefined, undefined, TENANT)).toEqual([]);
+  });
+});
+
+describe('filterValueLabels', () => {
+  // GCP's us-east1 (South Carolina) and AWS's us-east-1 (N. Virginia) differ by one dash.
+  const values = ['global', 'us-east1', 'us-east-1', 'untagged'];
+  const valueProviders = { global: ['aws', 'gcp'], 'us-east1': ['gcp'], 'us-east-1': ['aws', 'selfhosted'] };
+
+  it('tags each value with its clouds when the values span more than one cloud', () => {
+    expect(filterValueLabels(values, valueProviders)).toEqual({
+      global: 'global · AWS, GCP',
+      'us-east1': 'us-east1 · GCP',
+      'us-east-1': 'us-east-1 · AWS, Self-hosted',
+    });
+  });
+
+  it('tags nothing when every value comes from one cloud', () => {
+    expect(filterValueLabels(['us-east-1', 'us-west-2'], { 'us-east-1': ['aws'], 'us-west-2': ['aws'] })).toEqual({});
+  });
+
+  it('ignores providers that are not clouds, so a namespace list stays plain', () => {
+    // Namespaces come from Kubernetes and from nodes declared outside any account.
+    expect(filterValueLabels(['default', 'payments'], { default: ['k8s'], payments: ['external', 'k8s'] })).toEqual({});
+    // A mixed list tags only the values a cloud holds, and only with the cloud.
+    expect(filterValueLabels(['web-1', 'checkout', 'bucket'], { 'web-1': ['aws', 'k8s'], checkout: ['k8s'], bucket: ['gcp'] })).toEqual({
+      'web-1': 'web-1 · AWS',
+      bucket: 'bucket · GCP',
+    });
+  });
+
+  it('tags nothing when the response has no providers (an older backend)', () => {
+    expect(filterValueLabels(values, undefined)).toEqual({});
+  });
+
+  it('does not take an inherited property name for a cloud', () => {
+    expect(filterValueLabels(['a', 'b'], { a: ['aws'], b: ['constructor'] })).toEqual({});
   });
 });

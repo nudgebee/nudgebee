@@ -2224,6 +2224,7 @@ const apiKubernetes1 = {
           filter_key
           filter_type
           values
+          value_providers
         }
       }
     }

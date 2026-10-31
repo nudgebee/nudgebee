@@ -10528,6 +10528,7 @@ type kg_filter_values {
   filter_type: String!
   filter_key: String!
   values: [String]
+  value_providers: Json
 }
 
 type kg_get_tenant_filter_output {

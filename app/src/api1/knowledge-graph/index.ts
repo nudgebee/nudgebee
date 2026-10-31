@@ -288,6 +288,7 @@ query KgFilterOptionLabelValues($request: kg_get_filter_values_input!) {
       filter_key
       filter_type
       values
+      value_providers
     }
   }
 }`;

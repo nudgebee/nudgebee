@@ -68,6 +68,7 @@ const CHIP_CHAR_LIMIT = 40;
 import cache from '@lib/cache';
 import { v4 as uuidv4 } from 'uuid';
 import apiKubernetes1 from '@api1/kubernetes1';
+import { filterValueLabels } from '@components/knowledge-graph/kgFilterCascade';
 import { ds } from '@utils/colors';
 
 // Normalize legacy UI operator values (CONTAINS, NOT ILIKE, =, ...) on chips
@@ -577,6 +578,10 @@ const LogQueryBuilderAutocomplete = ({
   const [pendingChip, setPendingChip] = useState({ label: '', operator: '', value: '' });
   const [labels, setLabels] = useState([]);
   const [values, setValues] = useState({});
+  // Knowledge graph only: per label, the dropdown label of each value that carries its
+  // providers (`us-east1 · GCP`). A ref, because the value suggestions are built right
+  // after fetchValuesForLabel resolves, before a state update would be visible.
+  const valueLabelsRef = useRef({});
   const [loadingValues, setLoadingValues] = useState(false);
   const [loadingLabels, setLoadingLabels] = useState(false);
 
@@ -1043,7 +1048,9 @@ const LogQueryBuilderAutocomplete = ({
             // Scope candidate values to the user's currently-composed (draft) filters.
             ...(kgFilters || {}),
           });
-          const labelValues = res?.data?.data?.kg_get_filter_values?.data?.values || [];
+          const data = res?.data?.data?.kg_get_filter_values?.data;
+          const labelValues = data?.values || [];
+          valueLabelsRef.current[findLabel.label] = filterValueLabels(labelValues, data?.value_providers);
           setValues((prev) => ({
             ...prev,
             [findLabel.label]: labelValues,
@@ -1282,7 +1289,7 @@ const LogQueryBuilderAutocomplete = ({
           const allValueSuggestions = labelValues.map((val) => ({
             type: 'value',
             value: val,
-            label: val,
+            label: valueLabelsRef.current[label]?.[val] ?? val,
           }));
           setIsSuggestionsCapped(allValueSuggestions.length > MAX_SUGGESTIONS);
           setSuggestions(allValueSuggestions.slice(0, MAX_SUGGESTIONS));
@@ -1324,7 +1331,7 @@ const LogQueryBuilderAutocomplete = ({
         const valueSuggestions = values[label].map((val) => ({
           type: 'value',
           value: val,
-          label: val,
+          label: valueLabelsRef.current[label]?.[val] ?? val,
         }));
         const allFiltered = filterSuggestions(valueSuggestions, valueStr);
         setIsSuggestionsCapped(allFiltered.length > MAX_SUGGESTIONS);
@@ -1638,7 +1645,7 @@ const LogQueryBuilderAutocomplete = ({
         const allValueSuggestions = labelValues.map((val) => ({
           type: 'value',
           value: val,
-          label: val,
+          label: valueLabelsRef.current[pendingChip.label]?.[val] ?? val,
         }));
         setIsSuggestionsCapped(allValueSuggestions.length > MAX_SUGGESTIONS);
         setSuggestions(allValueSuggestions.slice(0, MAX_SUGGESTIONS));
