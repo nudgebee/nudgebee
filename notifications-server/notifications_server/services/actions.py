@@ -109,7 +109,7 @@ class Actions:
         LOG.info("Skipping auto optimize for id: %s", auto_optimize_id)
         result = {}
         try:
-            result = requests.post(url, json=payload)
+            result = requests.post(url, json=payload, timeout=(10, 30))
             result.raise_for_status()
             status_message = _get_message(result, True, "Scheduled event skipped successfully", "")
         except requests.RequestException as e:

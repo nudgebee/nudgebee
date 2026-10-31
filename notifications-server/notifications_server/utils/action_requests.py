@@ -75,6 +75,8 @@ class OutgoingActionRequest:
             body=body,
         )
 
-        resp = requests.post(f"{settings.urls.base_url}/api/trigger", json=action_request.model_dump())
+        resp = requests.post(
+            f"{settings.urls.base_url}/api/trigger", json=action_request.model_dump(), timeout=(10, 30)
+        )
         if resp.status_code != 200:
             logging.error(f"Failed to send external action request {resp.status_code} {resp.reason}")

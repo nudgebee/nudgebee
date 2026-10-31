@@ -112,6 +112,11 @@ _DELIMITER_PATTERN = re.compile(r"([,;:])\s+")
 # that same conversation instead of starting an unrelated one.
 EVENT_CONVERSATION_SESSION_PREFIX = "event-"
 NO_ALERT_ACCOUNT_ACCESS = "You don't have access to this alert's account, so I can't discuss it."
+# llm-server answers an async chat with 202 once it has routed the question,
+# which can include an LLM call, so the read gets more room than the connect.
+LLM_CHAT_TIMEOUT = (10, 60)
+LLM_CHAT_CLIENT_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=60)
+ACCOUNT_CONTEXT_CLIENT_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=30)
 
 
 def _parse_iso(iso_str):
@@ -859,7 +864,7 @@ class Events:
                 payload = {"user_id": user_id, "tenant_id": tenant}
                 headers = {"X-ACTION-TOKEN": settings.action_api_server_token}
 
-                async with aiohttp.ClientSession() as session:
+                async with aiohttp.ClientSession(timeout=ACCOUNT_CONTEXT_CLIENT_TIMEOUT) as session:
                     async with session.post(url, json=payload, headers=headers) as response:
                         response.raise_for_status()
                         data = await response.json()
@@ -1412,7 +1417,7 @@ class Events:
         try:
             LOG.info("Sending request to LLM Server: %s", Events._llm_payload_summary(payload))
             url = settings.services.llm_server + LLM_CHAT_ENDPOINT
-            result = requests.post(url, headers=Events._with_llm_auth(headers), json=payload)
+            result = requests.post(url, headers=Events._with_llm_auth(headers), json=payload, timeout=LLM_CHAT_TIMEOUT)
             result.raise_for_status()
         except requests.RequestException as e:
             LOG.error(
@@ -1429,7 +1434,7 @@ class Events:
         try:
             LOG.info("Sending async request to LLM Server: %s", Events._llm_payload_summary(payload))
             url = settings.services.llm_server + LLM_CHAT_ENDPOINT
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(timeout=LLM_CHAT_CLIENT_TIMEOUT) as session:
                 async with session.post(url, headers=Events._with_llm_auth(headers), json=payload) as response:
                     if response.status >= 400:
                         error_response = None
