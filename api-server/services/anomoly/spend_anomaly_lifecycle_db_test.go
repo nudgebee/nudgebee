@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"nudgebee/services/internal/database"
+	"nudgebee/services/ownership"
 	"nudgebee/services/security"
 
 	"github.com/google/uuid"
@@ -18,8 +19,8 @@ import (
 )
 
 // spendLifecycleDB is a throwaway schema with the columns spend anomaly
-// detection reads and writes. events is cut down to what the quiet close
-// touches, so InsertEvent fails there and nothing is published.
+// detection reads and writes. events is cut down to what the quiet close and
+// the context facts touch, so InsertEvent fails there and nothing is published.
 func spendLifecycleDB(t *testing.T) *sqlx.DB {
 	t.Helper()
 	dsn := os.Getenv("APP_DATABASE_URL")
@@ -42,14 +43,20 @@ func spendLifecycleDB(t *testing.T) *sqlx.DB {
 			tenant uuid NOT NULL, name text NOT NULL, namespace text, reference_value jsonb NOT NULL,
 			current_value numeric NOT NULL, anomaly_type text NOT NULL, is_anomaly boolean NOT NULL,
 			evaluated_at timestamp NOT NULL, pod_name text, training_end_time timestamp, anomaly_status text);
-		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid, account_name text, cloud_provider text, status text);
-		CREATE TABLE cloud_resourses (id uuid PRIMARY KEY, service_name text, name text, resourse_id text, region text, first_seen timestamp, account uuid);
+		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid, account_name text, cloud_provider text, status text, account_number text);
+		CREATE TABLE cloud_resourses (id uuid PRIMARY KEY, service_name text, name text, resourse_id text, region text, first_seen timestamp, account uuid, tags jsonb);
+		CREATE TABLE cloud_account_attrs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name varchar(255) NOT NULL, value text, cloud_account_id uuid NOT NULL);
+		CREATE TABLE recommendation (id uuid PRIMARY KEY, cloud_account_id uuid, resource_id uuid, estimated_savings double precision, rule_name text);
+		CREATE TABLE recommendation_resolution (
+			id uuid PRIMARY KEY DEFAULT gen_random_uuid(), recommendation_id uuid NOT NULL, status text NOT NULL,
+			created_at timestamp without time zone);
 		CREATE TABLE spends (
 			id serial PRIMARY KEY, date timestamp, amount double precision, unit text, tenant uuid,
 			cloud_account uuid, cloud_resource_id uuid, exclude_aggregate boolean NOT NULL DEFAULT false);
 		CREATE TABLE events (
 			id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant uuid, cloud_account_id uuid, finding_id text,
-			status text, starts_at timestamp, ends_at timestamp)`, schema, schema))
+			status text, starts_at timestamp, ends_at timestamp, aggregation_key text, subject_type text,
+			subject_name text, subject_namespace text, created_at timestamp without time zone DEFAULT now(), evidences jsonb)`, schema, schema))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = db.Exec(fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, schema))
@@ -60,6 +67,10 @@ func spendLifecycleDB(t *testing.T) *sqlx.DB {
 	})
 	t.Cleanup(func() { database.RegisterDatabaseManagerHook(database.Metastore, nil) })
 	t.Cleanup(func() { SpendAnomalyTargetDate = nil })
+	// The ownership tables are not in this schema; tests that need an owner set one.
+	prevResolve := resolveOwner
+	resolveOwner = func(string, string, string) (ownership.OwnerResult, error) { return ownership.OwnerResult{}, nil }
+	t.Cleanup(func() { resolveOwner = prevResolve })
 	return db
 }
 

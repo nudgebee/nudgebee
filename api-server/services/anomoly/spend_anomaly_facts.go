@@ -10,8 +10,8 @@ import (
 
 // The facts of a spend anomaly: what changed, where, and what the data rules in
 // or out. Computed once here and carried on the event as a spend_anomaly_facts
-// evidence, so the event page, and later the notification and the triage bee,
-// all quote the same numbers rather than deriving their own.
+// evidence, so the event page and the notification quote the same numbers
+// rather than deriving their own.
 
 const (
 	spendKindSpike       = "spike"
@@ -34,7 +34,9 @@ const (
 )
 
 type spendContributor struct {
-	Name        string   `json:"name"`
+	Name string `json:"name"`
+	// The cloud resource's id, for a resource contributor.
+	ResourceID  string   `json:"resource_id,omitempty"`
 	Region      string   `json:"region,omitempty"`
 	FirstSeen   string   `json:"first_seen,omitempty"`
 	BeforeDaily float64  `json:"before_daily"`
@@ -79,6 +81,7 @@ type spendFacts struct {
 	OtherCount      int                `json:"other_count"`
 	Others          *spendContributor  `json:"others,omitempty"`
 	Checks          []spendCheck       `json:"checks"`
+	Context         *spendContext      `json:"context,omitempty"`
 }
 
 type spendDay struct {
@@ -207,11 +210,12 @@ func buildSpendFacts(dbms *database.DatabaseManager, anomaly *Anomaly, accountId
 	if burst := newResourceBurst(dbms, accountId, start); burst != nil {
 		facts.Checks = append(facts.Checks, *burst)
 	}
+	facts.Context = buildSpendContext(dbms, anomaly, accountId, facts, start)
 	return facts
 }
 
-// spendKind applies the rule-based labels: the person or bee explaining the
-// anomaly may say why a label fits, never choose it.
+// spendKind applies the rule-based labels: a person explaining the anomaly may
+// say why a label fits, never choose it.
 func spendKind(anomaly *Anomaly, since []float64, days int, billingGaps []string) string {
 	_, resolved := anomaly.OldValue["end_date"]
 	switch {
@@ -270,6 +274,7 @@ func spendContributors(dbms *database.DatabaseManager, accountId, service string
 	}
 	type row struct {
 		Name        string  `db:"name"`
+		ResourceID  *string `db:"resource_id"`
 		Region      *string `db:"region"`
 		FirstSeen   *string `db:"first_seen"`
 		BeforeTotal float64 `db:"before_total"`
@@ -281,12 +286,12 @@ func spendContributors(dbms *database.DatabaseManager, accountId, service string
 	// Grouped per resource (a service anomaly) or per service (an account
 	// anomaly); only the top rows leave the database, with the totals over all
 	// of them taken before the limit so shares and "others" stay whole.
-	group := `cr.service_name AS name, NULL::text AS region, NULL::text AS first_seen`
+	group := `cr.service_name AS name, NULL::text AS resource_id, NULL::text AS region, NULL::text AS first_seen`
 	groupBy := `cr.service_name`
 	filter := `AND cr.service_name IS NOT NULL AND cr.service_name != ''`
 	args := []any{accountId, start.Format("2006-01-02"), through.Format("2006-01-02"), baselineDays, sinceDays, beforeDays, spendBreakdownRows}
 	if service != "" {
-		group = `COALESCE(NULLIF(cr.name, ''), cr.resourse_id) AS name, cr.region, cr.first_seen::date::text AS first_seen`
+		group = `COALESCE(NULLIF(cr.name, ''), cr.resourse_id) AS name, cr.id::text AS resource_id, cr.region, cr.first_seen::date::text AS first_seen`
 		groupBy = `cr.id, cr.name, cr.resourse_id, cr.region, cr.first_seen`
 		filter = `AND cr.service_name = $8`
 		args = append(args, service)
@@ -330,6 +335,9 @@ func spendContributors(dbms *database.DatabaseManager, accountId, service string
 	var topBefore, topSince float64
 	for _, r := range rows {
 		c := spendContributor{Name: r.Name, BeforeDaily: r.BeforeTotal / float64(beforeDays), SinceDaily: r.SinceTotal / float64(sinceDays)}
+		if r.ResourceID != nil {
+			c.ResourceID = *r.ResourceID
+		}
 		if r.Region != nil {
 			c.Region = *r.Region
 		}

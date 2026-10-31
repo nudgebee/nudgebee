@@ -2,7 +2,7 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { toast } from '@ui/Toast';
 import { markSpendAnomalyExpected } from '@api1/spend-anomaly';
-import SpendAnomalyFacts, { checkSentence, spendHeadline, type SpendFacts } from '../SpendAnomalyFacts';
+import SpendAnomalyFacts, { checkSentence, clusterChangeWhat, spendHeadline, type SpendContext, type SpendFacts } from '../SpendAnomalyFacts';
 
 jest.mock('@api1/spend-anomaly', () => ({ markSpendAnomalyExpected: jest.fn() }));
 jest.mock('@api1/user', () => ({ __esModule: true, default: { getUserPreferencesTablePageSize: () => 25 } }));
@@ -98,5 +98,101 @@ describe('SpendAnomalyFacts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mark expected' }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('only an open spend anomaly can be marked expected'));
     expect(screen.getByTestId('spend-anomaly-mark-expected-btn')).toBeInTheDocument();
+  });
+  describe('around the start', () => {
+    const context: SpendContext = {
+      from: '2026-09-11',
+      to: '2026-09-15',
+      linked_clusters: [{ id: 'k1', name: 'shop-prod' }],
+      linked: { status: 'found' },
+      our_changes: [{ date: '2026-09-13', rule: 'pod_right_sizing', resource: 'api', account: 'shop-prod' }],
+      ours: { status: 'found' },
+      cluster_changes: [
+        {
+          cluster: 'shop-prod',
+          namespace: 'shop',
+          workload: 'checkout',
+          kind: 'deployment',
+          date: '2026-09-13',
+          replicas_from: 2,
+          replicas_to: 6,
+          added_cpu_millis: 1000,
+          added_memory_bytes: 0,
+        },
+      ],
+      more_cluster_changes: 2,
+      cluster: { status: 'found' },
+      owner: { name: 'payments', source: 'tag', tag_key: 'Team' },
+      owner_status: { status: 'found' },
+    };
+
+    it('lists our changes and the cluster changes in the window, and a possible owner', () => {
+      render(<SpendAnomalyFacts facts={{ ...networking, context }} canMarkExpected={false} />);
+      expect(screen.getByTestId('spend-anomaly-our-changes')).toHaveTextContent('Rightsizing raised api’s requests in shop-prod, 13 Sep 2026');
+      expect(screen.getByTestId('spend-anomaly-cluster-changes')).toHaveTextContent('checkout in shop-prod: replicas 2 → 6, 13 Sep 2026');
+      expect(screen.getByTestId('spend-anomaly-cluster-changes')).toHaveTextContent('and 2 more');
+      expect(screen.getByTestId('spend-anomaly-owner')).toHaveTextContent('Possible owner: payments (from its Team tag)');
+    });
+
+    it('says what could not be checked, and leaves out an unknown owner', () => {
+      const bare: SpendContext = {
+        ...context,
+        linked_clusters: [],
+        linked: { status: 'none' },
+        our_changes: [],
+        ours: { status: 'none' },
+        cluster_changes: [],
+        more_cluster_changes: 0,
+        cluster: { status: 'could_not_check', reason: 'no cluster is linked to this account' },
+        owner: undefined,
+        owner_status: { status: 'none' },
+      };
+      render(<SpendAnomalyFacts facts={{ ...networking, context: bare }} canMarkExpected={false} />);
+      expect(screen.getByTestId('spend-anomaly-our-changes')).toHaveTextContent('None of our changes in the window raise spend.');
+      expect(screen.getByTestId('spend-anomaly-cluster-changes')).toHaveTextContent(
+        'Cluster changes could not be checked: no cluster is linked to this account.'
+      );
+      expect(screen.getByRole('img', { name: 'Could not check' })).toBeInTheDocument();
+      expect(screen.queryByTestId('spend-anomaly-owner')).not.toBeInTheDocument();
+    });
+
+    it('says none only for the clusters that record changes', () => {
+      const partial: SpendContext = {
+        ...context,
+        linked_clusters: [
+          { id: 'k1', name: 'shop-prod' },
+          { id: 'k2', name: 'shop-dev' },
+        ],
+        cluster_changes: [],
+        more_cluster_changes: 0,
+        untracked_clusters: ['shop-dev'],
+        cluster: { status: 'none', reason: 'shop-dev records no changes' },
+      };
+      render(<SpendAnomalyFacts facts={{ ...networking, context: partial }} canMarkExpected={false} />);
+      expect(screen.getByTestId('spend-anomaly-cluster-changes')).toHaveTextContent(
+        'No workload on shop-prod raised its requests or replicas. (shop-dev records no changes)'
+      );
+    });
+
+    it('is left out for facts written before it existed', () => {
+      render(<SpendAnomalyFacts facts={networking} canMarkExpected={false} />);
+      expect(screen.queryByTestId('spend-anomaly-context')).not.toBeInTheDocument();
+    });
+
+    it('words what rose on a workload', () => {
+      const base = context.cluster_changes[0];
+      expect(
+        clusterChangeWhat({
+          ...base,
+          replicas_from: undefined,
+          replicas_to: undefined,
+          cpu_from: '500m',
+          cpu_to: '2',
+          memory_from: '1Gi',
+          memory_to: '4Gi',
+        })
+      ).toBe('CPU request 500m → 2, memory request 1Gi → 4Gi');
+      expect(clusterChangeWhat({ ...base, created: true })).toBe('created');
+    });
   });
 });

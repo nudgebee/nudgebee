@@ -99,6 +99,10 @@ LABEL_TOP_SHARE = "anomaly_top_share"
 LABEL_TOP_FIRST_SEEN = "anomaly_top_first_seen"
 LABEL_TOP_NEW = "anomaly_top_new"
 LABEL_BILLING_GAP = "anomaly_billing_gap"
+LABEL_OUR_CHANGE = "anomaly_our_change"
+LABEL_OUR_CHANGE_DATE = "anomaly_our_change_date"
+LABEL_CLUSTER_CHANGE = "anomaly_cluster_change"
+LABEL_CLUSTER_CHANGE_DATE = "anomaly_cluster_change_date"
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -151,25 +155,33 @@ def _day(iso: str) -> str:
 
 
 def _spend_facts_lines(alert: AnomalyAlertParams) -> List[str]:
-    """A spend anomaly's first-day facts: where the rise was, whether that
-    contributor is new, and a billing gap just before the jump. The labels are
-    written when the anomaly first fires and never change, so the line says
-    they are the first day's; the event page has the live view."""
+    """A spend anomaly's first-day facts: where the rise was and whether that
+    contributor is new, then at most one more line, first match wins: a billing
+    gap just before the jump, a change of ours on the top contributor, or (when
+    the top contributor is not new) the largest cluster change around the start.
+    The labels are written when the anomaly first fires and never change, so the
+    line says they are the first day's; the event page has the live view."""
     lines = []
     top, share = _label(alert, LABEL_TOP), _label(alert, LABEL_TOP_SHARE)
+    top_new = False
     if top and share:
         # ">99%" in Slack mrkdwn opens a quote, even escaped: say it in words.
         share = share.replace(">", "over ").replace("<", "under ")
         where = f"On its first day, *{_escape(top)}* carried *{_escape(share)}* of the rise."
         first_seen = _label(alert, LABEL_TOP_FIRST_SEEN)
         if first_seen:
-            new = _label(alert, LABEL_TOP_NEW) == "true"
-            where += f" {'New' if new else 'Not new'}: first seen {_day(first_seen)}."
+            top_new = _label(alert, LABEL_TOP_NEW) == "true"
+            where += f" {'New' if top_new else 'Not new'}: first seen {_day(first_seen)}."
         lines.append(where)
     gap = _label(alert, LABEL_BILLING_GAP)
+    ours, cluster = _label(alert, LABEL_OUR_CHANGE), _label(alert, LABEL_CLUSTER_CHANGE)
     if gap:
         days = ", ".join(_day(d) for d in gap.split(",") if d)
         lines.append(f"Billing data is missing for {days}, so this may be late data.")
+    elif ours:
+        lines.append(f"One of our changes touched it: {_escape(ours)} on {_day(_label(alert, LABEL_OUR_CHANGE_DATE))}.")
+    elif cluster and not top_new:
+        lines.append(f"Around the start: {_escape(cluster)} on {_day(_label(alert, LABEL_CLUSTER_CHANGE_DATE))}.")
     return lines
 
 

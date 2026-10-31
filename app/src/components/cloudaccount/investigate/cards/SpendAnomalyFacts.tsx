@@ -35,6 +35,54 @@ export interface SpendCheck {
   dates?: string[];
 }
 
+export interface ContextStatus {
+  status: 'found' | 'none' | 'could_not_check';
+  reason?: string;
+}
+
+export interface OurChange {
+  date: string;
+  rule: string;
+  resource: string;
+  account: string;
+  account_id?: string;
+  on_top_contributor?: boolean;
+}
+
+export interface ClusterChange {
+  cluster: string;
+  namespace: string;
+  workload: string;
+  kind: string;
+  date: string;
+  created?: boolean;
+  replicas_from?: number;
+  replicas_to?: number;
+  cpu_from?: string;
+  cpu_to?: string;
+  memory_from?: string;
+  memory_to?: string;
+  added_cpu_millis: number;
+  added_memory_bytes: number;
+}
+
+/** What we and the linked clusters changed around the start, and a possible owner. */
+export interface SpendContext {
+  from: string;
+  to: string;
+  linked_clusters: { id: string; name: string }[];
+  linked: ContextStatus;
+  our_changes: OurChange[];
+  ours: ContextStatus;
+  cluster_changes: ClusterChange[];
+  more_cluster_changes?: number;
+  /** Linked clusters that record no changes, when others do. */
+  untracked_clusters?: string[];
+  cluster: ContextStatus;
+  owner?: { name: string; source: 'assigned' | 'rule' | 'account' | 'tag'; tag_key?: string };
+  owner_status: ContextStatus;
+}
+
 export interface SpendFacts {
   anomaly_id: string;
   anomaly_type: 'CloudSpendAccount' | 'CloudSpendService';
@@ -54,6 +102,7 @@ export interface SpendFacts {
   other_count: number;
   others?: SpendContributor;
   checks: SpendCheck[];
+  context?: SpendContext;
 }
 
 const KIND: Record<SpendFacts['kind'], { label: string; tone: ChipTone }> = {
@@ -159,6 +208,28 @@ export function checkSentence(c: SpendCheck, symbol: string): { title: string; d
   }
 }
 
+/** A change of ours as a sentence. */
+export function ourChangeText(c: OurChange): string {
+  return c.rule === 'pod_right_sizing' ? `Rightsizing raised ${c.resource}’s requests` : `${c.rule} applied to ${c.resource}`;
+}
+
+/** What rose on a workload: "replicas 2 → 6, CPU request 500m → 2". */
+export function clusterChangeWhat(c: ClusterChange): string {
+  if (c.created) return 'created';
+  const parts = [];
+  if (c.replicas_from !== undefined && c.replicas_to !== undefined) parts.push(`replicas ${c.replicas_from} → ${c.replicas_to}`);
+  if (c.cpu_to) parts.push(`CPU request ${c.cpu_from} → ${c.cpu_to}`);
+  if (c.memory_to) parts.push(`memory request ${c.memory_from} → ${c.memory_to}`);
+  return parts.join(', ') || 'requests raised';
+}
+
+const OWNER_SOURCE: Record<NonNullable<SpendContext['owner']>['source'], (key?: string) => string> = {
+  assigned: () => 'assigned as its owner',
+  rule: () => 'from an ownership rule',
+  account: () => 'owner of the account',
+  tag: (key) => `from its ${key} tag`,
+};
+
 const sectionLabel = {
   fontFamily: 'var(--ds-font-display)',
   fontSize: ds.text.bodyLg,
@@ -168,10 +239,13 @@ const sectionLabel = {
 
 const num = { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } as const;
 
-const CheckMark = ({ status }: { status: SpendCheck['status'] }) => (
+const MARK_LABEL = { found: 'Found', ruled_out: 'Ruled out', none: 'None', could_not_check: 'Could not check' } as const;
+
+/** Found is filled blue, ruled out or none filled gray, could not check a gray ring. */
+const CheckMark = ({ status }: { status: keyof typeof MARK_LABEL }) => (
   <Box
     component='span'
-    aria-label={status === 'found' ? 'Found' : 'Ruled out'}
+    aria-label={MARK_LABEL[status]}
     role='img'
     sx={{
       flex: '0 0 auto',
@@ -179,10 +253,136 @@ const CheckMark = ({ status }: { status: SpendCheck['status'] }) => (
       height: ds.space[2],
       mt: ds.space[2],
       borderRadius: ds.radius.pill,
-      background: status === 'found' ? ds.blue[600] : ds.gray[400],
+      boxSizing: 'border-box',
+      background: status === 'found' ? ds.blue[600] : status === 'could_not_check' ? 'transparent' : ds.gray[400],
+      border: status === 'could_not_check' ? `1.5px solid ${ds.gray[500]}` : 'none',
     }}
   />
 );
+
+const Fact = ({
+  status,
+  title,
+  detail,
+  children,
+  testId,
+}: {
+  status: ContextStatus['status'];
+  title: string;
+  detail?: string;
+  children?: React.ReactNode;
+  testId: string;
+}) => (
+  <Box component='li' data-testid={testId} sx={{ display: 'flex', gap: ds.space[3] }}>
+    <CheckMark status={status} />
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[1], fontSize: ds.text.body, color: ds.gray[700] }}>
+      <Box component='span'>
+        <Box component='span' sx={{ fontWeight: ds.weight.medium }}>
+          {title}
+        </Box>
+        {detail && (
+          <Box component='span' sx={{ color: ds.gray[600] }}>
+            {' '}
+            {detail}
+          </Box>
+        )}
+      </Box>
+      {children}
+    </Box>
+  </Box>
+);
+
+const changeList = { m: 0, pl: ds.space[5], display: 'flex', flexDirection: 'column', gap: ds.space[1], color: ds.gray[700] } as const;
+
+/** Changes around the start, from our applied recommendations and the linked clusters' recorded changes, and a possible owner. */
+const AroundTheStart = ({ c }: { c: SpendContext }) => {
+  // "None" covers only the clusters that record changes; the rest are named in the reason.
+  const untracked = new Set(c.untracked_clusters ?? []);
+  const clusters = c.linked_clusters
+    .map((l) => l.name)
+    .filter((n) => !untracked.has(n))
+    .join(', ');
+  const window = `${shortDay(c.from)} to ${shortDay(c.to)}`;
+  return (
+    <Box data-testid='spend-anomaly-context' sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
+      <Box sx={sectionLabel}>Around the start</Box>
+      <Box component='p' sx={{ m: 0, fontSize: ds.text.small, color: ds.gray[600] }}>
+        Changes from {window} that can raise spend. They are listed, not blamed: a change in the window is often a coincidence.
+      </Box>
+      <Box component='ul' sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
+        {c.ours.status === 'found' ? (
+          <Fact status='found' title='Our changes in the window' testId='spend-anomaly-our-changes'>
+            <Box component='ul' sx={changeList}>
+              {c.our_changes.map((o, i) => (
+                <li key={`${o.date}-${o.resource}-${i}`}>
+                  {ourChangeText(o)}
+                  {o.account ? ` in ${o.account}` : ''}, {shortDay(o.date)}
+                  {o.on_top_contributor && (
+                    <Box component='span' sx={{ color: ds.gray[600] }}>
+                      {' '}
+                      · on the top contributor
+                    </Box>
+                  )}
+                </li>
+              ))}
+            </Box>
+          </Fact>
+        ) : c.ours.status === 'none' ? (
+          <Fact status='none' title='None of our changes in the window raise spend.' testId='spend-anomaly-our-changes' />
+        ) : (
+          <Fact status='could_not_check' title='Our changes could not be checked.' detail={c.ours.reason} testId='spend-anomaly-our-changes' />
+        )}
+
+        {c.cluster.status === 'found' ? (
+          <Fact
+            status='found'
+            title='Cluster changes in the window'
+            detail={c.cluster.reason ? `(${c.cluster.reason})` : undefined}
+            testId='spend-anomaly-cluster-changes'
+          >
+            <Box component='ul' sx={changeList}>
+              {c.cluster_changes.map((ch) => (
+                <li key={`${ch.cluster}/${ch.namespace}/${ch.kind}/${ch.workload}`}>
+                  {ch.workload} in {ch.cluster}: {clusterChangeWhat(ch)}, {shortDay(ch.date)}
+                </li>
+              ))}
+              {(c.more_cluster_changes ?? 0) > 0 && (
+                <Box component='li' sx={{ color: ds.gray[600] }}>
+                  and {c.more_cluster_changes} more
+                </Box>
+              )}
+            </Box>
+          </Fact>
+        ) : c.cluster.status === 'none' ? (
+          <Fact
+            status='none'
+            title={`No workload on ${clusters} raised its requests or replicas.`}
+            detail={c.cluster.reason ? `(${c.cluster.reason})` : undefined}
+            testId='spend-anomaly-cluster-changes'
+          />
+        ) : (
+          <Fact
+            status='could_not_check'
+            title='Cluster changes could not be checked:'
+            detail={`${c.cluster.reason}.`}
+            testId='spend-anomaly-cluster-changes'
+          />
+        )}
+      </Box>
+      {c.owner && (
+        <Box data-testid='spend-anomaly-owner' sx={{ fontSize: ds.text.body, color: ds.gray[700] }}>
+          Possible owner:{' '}
+          <Box component='span' sx={{ fontWeight: ds.weight.medium }}>
+            {c.owner.name}
+          </Box>{' '}
+          <Box component='span' sx={{ color: ds.gray[600] }}>
+            ({OWNER_SOURCE[c.owner.source]?.(c.owner.tag_key) ?? c.owner.source})
+          </Box>
+        </Box>
+      )}
+    </Box>
+  );
+};
 
 export const SpendAnomalyFacts = ({ facts, canMarkExpected }: { facts: SpendFacts; canMarkExpected: boolean }) => {
   const [open, setOpen] = useState(false);
@@ -318,6 +518,8 @@ export const SpendAnomalyFacts = ({ facts, canMarkExpected }: { facts: SpendFact
           </Box>
         </Box>
       )}
+
+      {facts.context && <AroundTheStart c={facts.context} />}
 
       {canMarkExpected && !done && (
         <Box

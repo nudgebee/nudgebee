@@ -29,6 +29,12 @@ const (
 	LabelAnomalyTopFirstSeen = "anomaly_top_first_seen"
 	LabelAnomalyTopNew       = "anomaly_top_new"
 	LabelAnomalyBillingGap   = "anomaly_billing_gap"
+	// A change of ours on the top contributor, and the largest cluster change,
+	// around the start: each a sentence and its date.
+	LabelAnomalyOurChange         = "anomaly_our_change"
+	LabelAnomalyOurChangeDate     = "anomaly_our_change_date"
+	LabelAnomalyClusterChange     = "anomaly_cluster_change"
+	LabelAnomalyClusterChangeDate = "anomaly_cluster_change_date"
 )
 
 // metricStatLabels renders the observed value and, when the reference data
@@ -103,6 +109,18 @@ func spendFactsLabels(anomalyID string, facts *spendFacts) map[string]string {
 	for _, c := range facts.Checks {
 		if c.Check == "billing_gap" && len(c.Dates) > 0 {
 			labels[LabelAnomalyBillingGap] = strings.Join(c.Dates, ",")
+		}
+	}
+	if ctx := facts.Context; ctx != nil {
+		// Our changes are sorted with the one on the top contributor first; one
+		// elsewhere in the window is often a coincidence, so it stays off.
+		if len(ctx.OurChanges) > 0 && ctx.OurChanges[0].OnTopContributor {
+			labels[LabelAnomalyOurChange] = ourChangeText(ctx.OurChanges[0])
+			labels[LabelAnomalyOurChangeDate] = ctx.OurChanges[0].Date
+		}
+		if len(ctx.ClusterChanges) > 0 {
+			labels[LabelAnomalyClusterChange] = clusterChangeText(ctx.ClusterChanges[0])
+			labels[LabelAnomalyClusterChangeDate] = ctx.ClusterChanges[0].Date
 		}
 	}
 	return labels

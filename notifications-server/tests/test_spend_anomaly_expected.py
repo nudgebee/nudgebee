@@ -105,6 +105,44 @@ class TestDigestItem:
         )
         assert "*edge-egress* carried *92%* of the rise. New: first seen 14 Sep." in out["attachments"][0]["text"]
 
+    def test_our_change_on_the_top_contributor_follows_where(self):
+        text = _render(
+            _spend_event(
+                anomaly_top="pool-node-a",
+                anomaly_top_share="92%",
+                anomaly_our_change="vm_right_sizing applied to pool-node-a",
+                anomaly_our_change_date="2026-09-13",
+                anomaly_cluster_change="checkout in shop-prod: replicas 2 → 6",
+                anomaly_cluster_change_date="2026-09-13",
+            )
+        )["attachments"][0]["text"]
+        assert "One of our changes touched it: vm_right_sizing applied to pool-node-a on 13 Sep." in text
+        assert "Around the start" not in text, "one more line at most"
+
+    def test_a_billing_gap_comes_before_our_change(self):
+        text = _render(
+            _spend_event(
+                anomaly_billing_gap="2026-09-12",
+                anomaly_our_change="vm_right_sizing applied to pool-node-a",
+                anomaly_our_change_date="2026-09-13",
+            )
+        )["attachments"][0]["text"]
+        assert "Billing data is missing for 12 Sep" in text
+        assert "One of our changes" not in text
+
+    def test_a_cluster_change_only_when_the_top_contributor_is_not_new(self):
+        labels = dict(
+            anomaly_top="pool-node-a",
+            anomaly_top_share="92%",
+            anomaly_top_first_seen="2026-03-01",
+            anomaly_cluster_change="checkout in shop-prod: replicas 2 → 6",
+            anomaly_cluster_change_date="2026-09-13",
+        )
+        text = _render(_spend_event(**labels))["attachments"][0]["text"]
+        assert "Around the start: checkout in shop-prod: replicas 2 → 6 on 13 Sep." in text
+        labels.update(anomaly_top_first_seen="2026-09-14", anomaly_top_new="true")
+        assert "Around the start" not in _render(_spend_event(**labels))["attachments"][0]["text"]
+
     def test_amounts_in_any_currency_are_bold(self):
         text = _render(_spend_event())["attachments"][0]["text"]
         assert "Daily spend of *₹2061.86* for Networking" in text

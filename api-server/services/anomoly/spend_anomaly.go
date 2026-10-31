@@ -1149,6 +1149,7 @@ func buildSpendEvidences(dbms *database.DatabaseManager, anomaly *Anomaly, cloud
 
 	if facts != nil {
 		evidences = append(evidences, spendFactsEvidence(facts))
+		saveContextStatuses(dbms, anomaly.Id, facts.Context)
 	}
 
 	return evidences
