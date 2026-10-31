@@ -148,6 +148,9 @@ const getInstanceState = (resource: any) => {
     const powerState = instanceViewStatuses.find((s: any) => s.code?.startsWith('PowerState/'));
     if (powerState?.displayStatus) return powerState.displayStatus.toLowerCase();
   }
+  // GCP's native state; must be checked before the resource.status fallback below,
+  // which is the generic Active/Inactive DB column and was masking it.
+  if (typeof resource.meta?.status === 'string') return resource.meta.status.toLowerCase();
   if (resource.status) return resource.status.toLowerCase();
   return '';
 };
