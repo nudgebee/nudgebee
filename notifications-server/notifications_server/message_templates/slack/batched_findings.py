@@ -46,7 +46,8 @@ class BatchedFindingsPayload(BaseModel):
     organization_id: str
     organization_name: str
     accounts: AccountsDataD
-    critical_findings: List[BatchedFinding]
+    # Absent in an hour with no High findings: the producer sends null and the send path drops nulls.
+    critical_findings: List[BatchedFinding] = []
     critical_count: int = 0  # true distinct-critical count; critical_findings is capped
     aggregated_findings: Dict[str, Dict[str, int]]  # account_id -> {aggregation_key -> count}
     total_findings_count: int

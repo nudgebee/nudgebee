@@ -5,6 +5,7 @@ import logging
 import time
 import uuid
 import redis
+from pydantic import ValidationError
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
@@ -2380,7 +2381,14 @@ class MessageService:
         try:
             common_params_func = template_mapping[notification_type]["common_params"]
             raw_params = kwargs.get("parameters", {})
-            param_value = common_params_func(**raw_params)
+            try:
+                param_value = common_params_func(**raw_params)
+            except ValidationError as e:
+                # The payload itself is wrong, so sending it again cannot help. The
+                # rejected values stay out of the log: they carry customer content.
+                problems = [(".".join(map(str, err["loc"])), err["type"]) for err in e.errors()]
+                LOG.warning("Invalid %s payload, not sending: %s", notification_type, problems)
+                return [failure("system", INVALID_REQUEST)]
 
             if param_value is None:
                 LOG.info("Skipping %s notification — no actionable items after filtering", notification_type)
