@@ -82,7 +82,7 @@ func parseImageScanImpl(stdout string, account ScanAccount) ([]Recommendation, e
 		return nil, fmt.Errorf("image_scan: parse json: %w", err)
 	}
 	out := make([]Recommendation, 0)
-	// The fs-scan path runs `trivy fs /`, so report.ArtifactName is "/" rather than
+	// The rootfs-scan path runs `trivy rootfs /`, so report.ArtifactName is "/" rather than
 	// the image ref. The orchestrator carries the real image on account.TargetImage;
 	// prefer it. (Falls back to ArtifactName for the legacy `trivy image` shape and
 	// for fixtures that embed the image in ArtifactName.)

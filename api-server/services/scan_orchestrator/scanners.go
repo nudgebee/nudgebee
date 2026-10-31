@@ -203,7 +203,7 @@ const imageScanVolumePath = "/var/trivy-operator"
 //     ErrImagePull as terminal and RunScan deletes the Job and records the image
 //     unscannable;
 //   - an init container copies the trivy binary into a shared emptyDir, and the
-//     main container overrides its entrypoint to run `trivy fs /` against its own
+//     main container overrides its entrypoint to run `trivy rootfs /` against its own
 //     root filesystem. The target image's real entrypoint never executes.
 //
 // This needs zero registry credentials and works for any private registry, which
@@ -238,7 +238,10 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 		// ghcr) went from backoff-limit failures to ~5s exit-0 scans (154 / 357
 		// CVEs) under a 2Gi ceiling with this scoping.
 		Args: []string{
-			"fs",
+			// `rootfs`, not `fs`: `fs` reads package databases and lockfiles but
+			// never analyses compiled binaries, so Go (gobinary), Rust and similar
+			// findings were silently missing. `rootfs` analyses them too.
+			"rootfs",
 			"--scanners", "vuln",
 			// trivy >= 0.6x lists every installed package in the JSON by
 			// default; the parser only reads vulnerabilities, so keep the
@@ -252,6 +255,14 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 			"--skip-dirs", "/sys",
 			"--skip-dirs", "/dev",
 			"--skip-dirs", "/run",
+			// `rootfs` (unlike `fs`) analyses JAR/WAR/EAR files and then needs the
+			// Java DB, but the Job starts with an empty cache and passes
+			// --skip-java-db-update, so trivy exits 1 on any image containing a
+			// JAR ("Unable to initialize the Java DB"). `fs` never read these
+			// files, so skipping them keeps the previous coverage.
+			"--skip-files", "**/*.jar",
+			"--skip-files", "**/*.war",
+			"--skip-files", "**/*.ear",
 			"/",
 		},
 		// Root so trivy can read every file in the scanned rootfs. Pointer literal

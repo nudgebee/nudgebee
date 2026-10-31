@@ -828,7 +828,7 @@ func ScanImage(ctx *security.RequestContext, query RecommendationScanImageReques
 		return RecommendationApplyResponse{}, common.ErrorBadRequest("no images to scan")
 	}
 
-	// Server-orchestrated: a trivy fs Job per image, polled, parsed and UPSERTed.
+	// Server-orchestrated: a trivy rootfs Job per image, polled, parsed and UPSERTed.
 	// The response goes back now; results land in the recommendation table for
 	// the Image Scan tab. The scans themselves run on the worker deployment (see
 	// image_scan_queue.go), or on this pod if they can't be queued.
@@ -863,7 +863,7 @@ var recommendationJobProviderMap = map[string]string{
 	// services/ml/service.go:TriggerVolumeRightsizing. Routed via "nb".
 	"volume_analyzer": "nb",
 	// image_scanner is server-orchestrated (per-image): the "nb" branch runs
-	// runImageScannerServerOrchestrated (schedule trivy fs Job per pending image,
+	// runImageScannerServerOrchestrated (schedule trivy rootfs Job per pending image,
 	// poll, parse, UPSERT). The legacy "agent" path dispatched an image_scanner
 	// agent_task the current agent doesn't implement ("action not registered").
 	"image_scanner": "nb",
