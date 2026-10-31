@@ -8,7 +8,6 @@ from typing import Any, List, Optional, Set
 
 import aiohttp
 import requests
-from datetime import datetime
 
 from botbuilder.core import TurnContext
 from botbuilder.schema import Activity, ActivityTypes
@@ -118,12 +117,6 @@ NO_ALERT_ACCOUNT_ACCESS = "You don't have access to this alert's account, so I c
 LLM_CHAT_TIMEOUT = (10, 60)
 LLM_CHAT_CLIENT_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=60)
 ACCOUNT_CONTEXT_CLIENT_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=30)
-
-
-def _parse_iso(iso_str):
-    if isinstance(iso_str, str):
-        return datetime.fromisoformat(iso_str)
-    return iso_str  # already datetime
 
 
 class LLMServerError(aiohttp.ClientError):
@@ -1565,37 +1558,6 @@ class Events:
             self.common_service.slack_reply_in_thread(channel_id, team_id, thread_ts, get_feedback_thanks_message())
         except Exception as e:
             LOG.error("Failed to update LLM chat feedback: %s", e)
-
-    def cache_and_query_llm(self, payload, tenant_id, channel_id, team_id, thread_ts, slack_user_id):
-        self.safe_add_reaction(channel_id, team_id, thread_ts, "mag")
-
-        event_entry = {
-            "event_id": payload.get("event_id"),
-            "text": payload.get("query"),
-            "user_id": payload.get("user_id"),
-            "account_id": payload.get("account_id"),
-            "tenant_id": tenant_id,
-            "slack_user_id": slack_user_id,
-            "channel_id": channel_id,
-            "team_id": team_id,
-            "session_id": self._session_id(channel_id, thread_ts),
-            "platform": "slack",
-        }
-
-        try:
-            self.cache.cache_event_entry(thread_ts=thread_ts, event_entry=event_entry)
-            headers = {"x-tenant-id": tenant_id, "x-user-id": payload.get("user_id")}
-            self.query_llm_server(payload, headers)
-        except requests.RequestException as e:
-            LOG.debug(f"Query to llm failed with {e}")
-            status = getattr(getattr(e, "response", None), "status_code", None)
-            error_response = self._safe_error_response(e)
-            self.common_service.slack_reply_in_thread(
-                channel_id, team_id, thread_ts, self._llm_error_reply(status, error_response)
-            )
-        except Exception as e:
-            LOG.debug(f"Query to llm failed with {e}")
-            self.common_service.slack_reply_in_thread(channel_id, team_id, thread_ts, get_llm_offline_message())
 
     @staticmethod
     def call_event_analysis_api(event_id, account_id, user_id, tenant_id, timeout=1200, regenerate=False):

@@ -720,21 +720,6 @@ class Cache:
             LOG.exception(f"Error retrieving channel session mapping for {channel_id}: {e}")
         return None
 
-    def remove_channel_session_mapping(self, channel_id, team_id):
-        """Remove the channel-to-session_id mapping"""
-        if not self._ensure_connection():
-            return False
-        key = f"channel_session:{team_id}:{channel_id}"
-        with self.redis_client.pipeline() as pipe:
-            try:
-                pipe.delete(key)
-                pipe.execute()
-                LOG.info(f"Removed channel session mapping for {channel_id}")
-                return True
-            except redis.RedisError as e:
-                LOG.exception(f"Error removing channel session mapping for {channel_id}: {e}")
-                return False
-
     # --- Channel-awareness watched-set mirror -------------------------------
     # Mirror of the enabled rows in messaging_channel_watch, one Redis set per
     # workspace, maintained on every toggle. No TTL: the DB is authoritative and

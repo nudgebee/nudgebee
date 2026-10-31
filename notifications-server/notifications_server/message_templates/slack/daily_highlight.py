@@ -238,23 +238,6 @@ def add_highlights_blocks(
         blocks.append(create_section_block("• " + ", ".join(event_texts)))
 
 
-def create_blocks_for_account(
-    account_name: str,
-    current_events: Dict[str, int],
-    previous_events: Dict[str, int],
-    recommendations: List[Recommendation],
-    insights: List[Insight],
-) -> List[Dict[str, Any]]:
-    blocks = [create_section_block(f"*Cluster: {account_name}*")]
-
-    add_insights_blocks(blocks, insights)
-    add_recommendations_blocks(blocks, recommendations)
-    add_highlights_blocks(blocks, current_events, previous_events)
-
-    blocks.append(create_divider_block())
-    return blocks
-
-
 def calculate_total_savings(recommendations: List[Recommendation]) -> float:
     """Calculate total potential savings from recommendations"""
     return sum(rec.sum_estimated_savings for rec in recommendations if rec.sum_estimated_savings > 0)
@@ -279,63 +262,6 @@ def create_header_blocks(
         )
     )
     blocks.append(create_divider_block())
-
-    return blocks
-
-
-def process_account_data(params: DailyRecapParams) -> List[Dict[str, Any]]:
-    """Process account data and create blocks"""
-    if not (params.highlight1 and params.insights):
-        return []
-
-    current_data = params.highlight1.data
-    previous_data = params.highlight2.data if params.highlight2 else None
-    all_insights = params.insights.data.insight or []
-    account_name_map = {account.id: account.account_name for account in params.insights.data.cloud_accounts}
-
-    # Group data by account for O(1) lookups
-    current_app_events = group_events_by_account(current_data.app_events.rows)
-    current_node_events = group_events_by_account(current_data.node_events.rows)
-    current_pod_events = group_events_by_account(current_data.pod_events.rows)
-
-    previous_app_events = group_events_by_account(previous_data.app_events.rows) if previous_data else {}
-    previous_node_events = group_events_by_account(previous_data.node_events.rows) if previous_data else {}
-    previous_pod_events = group_events_by_account(previous_data.pod_events.rows) if previous_data else {}
-
-    recommendations_by_account = group_recommendations_by_account(current_data.recommendation_groupings.rows)
-    insights_by_account = group_insights_by_account(all_insights)
-
-    # Get unique account IDs
-    unique_account_ids = set(insights_by_account.keys()) | set(recommendations_by_account.keys())
-
-    blocks = []
-    for account_id in unique_account_ids:
-        account_name = account_name_map.get(account_id, "")
-        if not account_name:
-            continue
-
-        current_events = {
-            "app": current_app_events.get(account_id, 0),
-            "node": current_node_events.get(account_id, 0),
-            "pod": current_pod_events.get(account_id, 0),
-        }
-
-        previous_events = {
-            "app": previous_app_events.get(account_id, 0),
-            "node": previous_node_events.get(account_id, 0),
-            "pod": previous_pod_events.get(account_id, 0),
-        }
-
-        account_recommendations = recommendations_by_account.get(account_id, [])
-        account_insights = insights_by_account.get(account_id, [])
-
-        # Check if this account has any data to show
-        if sum(current_events.values()) > 0 or account_recommendations or account_insights:
-            blocks.extend(
-                create_blocks_for_account(
-                    account_name, current_events, previous_events, account_recommendations, account_insights
-                )
-            )
 
     return blocks
 

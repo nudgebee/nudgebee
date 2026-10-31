@@ -1,4 +1,3 @@
-import requests
 from fastapi import HTTPException
 
 
@@ -89,16 +88,3 @@ class BeeHTTPError(HTTPException):
         :rtype: BeeHTTPError
         """
         return cls(status_code, opt_exception.err_code, opt_exception.params)
-
-
-def handle503(f):
-    def wrapped(*args, **kwargs):
-        try:
-            result = f(*args, **kwargs)
-        except requests.exceptions.HTTPError as exc:
-            if exc.response.status_code == 503:
-                raise HTTPException(503, detail="Service Unavailable")
-            raise
-        return result
-
-    return wrapped

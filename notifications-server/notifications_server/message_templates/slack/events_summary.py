@@ -129,68 +129,6 @@ def create_divider_block() -> Dict[str, Any]:
     return {"type": "divider"}
 
 
-def create_blocks_for_account(
-    account_name: str, account_id: str, event_counts: List[EventCountRow], events_summarised: List[EventSummarisedRow]
-) -> List[Dict[str, Any]]:
-    blocks = [create_section_block(f"*Account Name:* {account_name}")]
-
-    # Header for Account Name
-
-    # Event Counts
-    account_event_counts = next((row for row in event_counts if row.account_id == account_id), None)
-    if account_event_counts:
-        blocks.append(create_section_block(f"*Total Events:* {account_event_counts.event_count}"))
-
-        blocks.append(create_section_block("*By Severity:*"))
-        blocks.append(
-            create_attachment_block(
-                [
-                    f" *High Priority:* {account_event_counts.count_priority_high}",
-                    f" *Medium Priority:* {account_event_counts.count_priority_medium}",
-                    f" *Low Priority:* {account_event_counts.count_priority_low}",
-                ]
-            )
-        )
-
-        blocks.append(create_section_block("*By Type:*"))
-        blocks.append(
-            create_attachment_block(
-                [
-                    f"*Application Issues:* {account_event_counts.count_application_issues}\n",
-                    f"*Node Issues:* {account_event_counts.count_node_issues}\n",
-                    f"*Pod Issues:* {account_event_counts.count_pod_issues}\n",
-                ]
-            )
-        )
-
-    # Top Events (deduplicate by aggregation_key within account, top 5)
-    summarised_events = [event for event in events_summarised if event.account_id == account_id]
-    if summarised_events:
-        # Deduplicate by aggregation_key and sum event counts
-        dedup: Dict[str, int] = {}
-        for event in summarised_events:
-            dedup[event.aggregation_key] = dedup.get(event.aggregation_key, 0) + event.event_count
-
-        blocks.append(create_section_block("*Top Events:*"))
-
-        # Sort by count and take top 5
-        sorted_events = sorted(dedup.items(), key=lambda x: x[1], reverse=True)[:5]
-
-        fields = []
-        for aggregation_key, count in sorted_events:
-            fields.append(f"*{copy_library.display_name(aggregation_key)}:* {count} events")
-
-        # Slack has a limit of 10 items per fields array, so split into chunks
-        for i in range(0, len(fields), 10):
-            chunk = fields[i : i + 10]
-            blocks.append(create_fields_block(chunk))
-
-    # Divider
-    blocks.append(create_divider_block())
-
-    return blocks
-
-
 def create_account_attachment(
     account_name: str, account_id: str, event_counts: List[EventCountRow], events_summarised: List[EventSummarisedRow]
 ) -> Dict[str, Any]:

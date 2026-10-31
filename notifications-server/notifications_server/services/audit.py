@@ -3,7 +3,7 @@ from typing import List, Optional, Any, Dict
 import uuid
 import requests
 import logging
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from notifications_server.configs import settings
 from notifications_server.configs.settings import AUDIT_URL
@@ -41,35 +41,6 @@ class Audit(BaseModel):
 
 class AuditRequest(BaseModel):
     audits: List[Audit]
-
-
-class RequestContext:
-    def __init__(self, trace_id: Optional[str] = None):
-        self.trace_id = trace_id
-
-    def get_trace_id(self):
-        return self.trace_id or str(uuid.uuid4())
-
-    def get_logger(self):
-        return logger
-
-
-def validate_audit_request(audit_request: AuditRequest) -> None:
-    if not audit_request:
-        raise ValueError("audit: auditRequest is required")
-    if not audit_request.audits:
-        raise ValueError("audit: audits is required")
-    for audit in audit_request.audits:
-        try:
-            audit.validate()
-        except ValidationError as e:
-            raise ValueError(f"Validation error: {e}")
-
-
-def value_or_nil(value: Any) -> Any:
-    if isinstance(value, str) and value == "":
-        return None
-    return value
 
 
 def create_audit_request(

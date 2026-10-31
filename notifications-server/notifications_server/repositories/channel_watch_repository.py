@@ -144,24 +144,6 @@ def get_display_names(session: Session, user_ids: Iterable[Optional[str]]) -> Di
         return {}
 
 
-def list_enabled_channel_ids(session: Session, *, platform: str, team_id: str) -> List[str]:
-    """Enabled channel ids for one workspace — used to (re)seed the Redis mirror."""
-    try:
-        rows = (
-            session.query(MessagingChannelWatch.channel_id)
-            .filter(
-                MessagingChannelWatch.platform == platform,
-                MessagingChannelWatch.team_id == team_id,
-                MessagingChannelWatch.enabled.is_(True),
-            )
-            .all()
-        )
-        return [row[0] for row in rows]
-    except Exception as e:
-        LOG.error("Failed to list enabled channel watches for team %s: %s", team_id, e)
-        return []
-
-
 def get_channel_settings(
     session: Session, *, tenant_id, platform: str, team_id: str, channel_id: str
 ) -> Optional[dict]:

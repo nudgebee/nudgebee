@@ -55,19 +55,6 @@ ACCOUNT_ALREADY_SELECTED: List[str] = [
 # THINKING / PROCESSING INDICATORS
 # ==============================================================================
 
-THINKING_INDICATORS: List[str] = [
-    "Thinking...",
-    "Looking into it...",
-    "Evaluating...",
-    "Analyzing...",
-    "Processing...",
-    "Digging in...",
-    "Investigating...",
-    "Checking things out...",
-    "Working on it...",
-    "Let me see...",
-]
-
 
 # ==============================================================================
 # ERROR MESSAGES
@@ -278,11 +265,6 @@ def get_account_pick_not_yours(asker_name: Optional[str] = None) -> str:
 def get_thread_account_not_accessible() -> str:
     """Told to someone who writes in, or answers in, a thread on an account they can't access."""
     return "You don't have access to this thread's account, so I can't answer you here."
-
-
-def get_thinking_indicator() -> str:
-    """Get a random thinking/processing indicator."""
-    return get_random_message(THINKING_INDICATORS)
 
 
 def get_llm_busy_message(other_asker_name: Optional[str] = None) -> str:

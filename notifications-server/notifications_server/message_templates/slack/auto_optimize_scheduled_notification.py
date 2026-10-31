@@ -10,12 +10,6 @@ from pydantic import BaseModel
 LOG = logging.getLogger(__name__)
 
 
-class AutopilotPropertyChanges(BaseModel):
-    property_name: str
-    current_value: str
-    new_value: str
-
-
 class AutoOptimizeResourceFilter(BaseModel):
     name: str | None = None
     namespace: str | None = None

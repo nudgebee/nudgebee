@@ -524,32 +524,6 @@ def _write_config_values(session, integration_id, config: Dict[str, Any]) -> Non
             )
 
 
-async def _write_config_values_async(session, integration_id, config: Dict[str, Any]) -> None:
-    cfg_result = await session.execute(
-        select(IntegrationConfigValue).where(IntegrationConfigValue.integration_id == integration_id)
-    )
-    existing = {row.name: row for row in cfg_result.scalars().all()}
-    for field, raw in config.items():
-        if raw is None:
-            continue
-        value = _to_str(raw)
-        encrypted = field in _SECRET_FIELDS and bool(value)
-        stored = encrypt(value) if encrypted else value
-        if field in existing:
-            existing[field].value = stored
-            existing[field].is_encrypted = encrypted
-        else:
-            session.add(
-                IntegrationConfigValue(
-                    id=uuid.uuid4(),
-                    integration_id=integration_id,
-                    name=field,
-                    value=stored,
-                    is_encrypted=encrypted,
-                )
-            )
-
-
 def upsert_messaging_integration(session, tenant_id, platform: str, name: str, config: Dict[str, Any], created_by=None):
     """Create or update the single (tenant, platform) integration and its config
     values, encrypting bot_token/access_token/refresh_token. One-per-tenant: an
@@ -616,24 +590,3 @@ def persist_messaging_token(
     else:
         session.add(installation)
     session.commit()
-
-
-async def persist_messaging_token_async(
-    session,
-    installation,
-    token: str,
-    refresh_token: Optional[str] = None,
-    token_expires_at: Optional[datetime] = None,
-    refresh_token_expires_at: Optional[datetime] = None,
-) -> None:
-    """Async counterpart of persist_messaging_token for the send hot path."""
-    _apply_token_to_instance(installation, token, refresh_token, token_expires_at, refresh_token_expires_at)
-    if getattr(installation, "_origin", ORIGIN_LEGACY) == ORIGIN_INTEGRATION:
-        await _write_config_values_async(
-            session,
-            installation._integration_id,
-            _token_config(installation, token, refresh_token, token_expires_at, refresh_token_expires_at),
-        )
-    else:
-        session.add(installation)
-    await session.commit()

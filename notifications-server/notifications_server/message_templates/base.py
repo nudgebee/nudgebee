@@ -83,29 +83,11 @@ class FindingStatus(Enum):
     FIRING = 0
     RESOLVED = 1
 
-    def to_color_hex(self) -> str:
-        if self == FindingStatus.RESOLVED:
-            return "#00B302"
-
-        return "#EF311F"
-
-    def to_color_decimal(self) -> str:
-        if self == FindingStatus.RESOLVED:
-            return "45826"
-
-        return "15675679"
-
     def to_emoji(self) -> str:
         if self == FindingStatus.RESOLVED:
             return "✅"
 
         return "🔥"
-
-    def to_string(self) -> str:
-        if self == FindingStatus.RESOLVED:
-            return "Resolved"
-
-        return "Open"
 
 
 def format_burn_rate_window(seconds) -> Optional[str]:
@@ -152,31 +134,3 @@ def render_success_page(tool: str, url: str) -> str:
 </body>
 </html>
 """
-
-
-def feedback_message():
-    return [
-        {"type": "section", "text": {"type": "mrkdwn", "text": "*Was this response helpful?*"}},
-        {
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "emoji": True, "text": "👍 Yes"},
-                    "value": (
-                        '{"body":{"action_name": "ai_chat_feedback", "action_params": {"feedback": "positive","useful":'
-                        " true}}}"
-                    ),
-                    "action_id": "ai_chat_feedback_useful",
-                },
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "emoji": True, "text": "👎 No"},
-                    "value": (
-                        '{"body":{"action_name": "ai_chat_feedback","action_params": {"feedback": "negative","useful":'
-                        " false}}}"
-                    ),
-                },
-            ],
-        },
-    ]

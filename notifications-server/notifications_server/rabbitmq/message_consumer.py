@@ -40,7 +40,6 @@ class Consumer:
 
         self._connection = None
         self._channel = None
-        self._consuming_task = None
         self._processing_tasks = set()  # Track concurrent processing tasks
 
     @property

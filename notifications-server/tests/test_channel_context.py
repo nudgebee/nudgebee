@@ -38,7 +38,7 @@ def _row(text, minute=0, author="Dana", author_id="U1", thread_id=None, mid=None
     }
 
 
-def _stub(monkeypatch, recent=None, thread=None, matched=None, by_id=None, by_author=None):
+def _stub(monkeypatch, recent=None, matched=None, by_id=None, by_author=None):
     calls = {}
 
     def record(name, value):
@@ -49,7 +49,6 @@ def _stub(monkeypatch, recent=None, thread=None, matched=None, by_id=None, by_au
         return fake
 
     monkeypatch.setattr(cc.channel_message_repository, "list_recent_messages", record("recent", recent))
-    monkeypatch.setattr(cc.channel_message_repository, "list_thread_messages", record("thread", thread))
     monkeypatch.setattr(cc.channel_message_repository, "search_messages", record("search", matched))
     monkeypatch.setattr(cc.channel_message_repository, "list_by_ids", record("by_id", by_id))
     monkeypatch.setattr(cc.channel_message_repository, "list_by_author", record("by_author", by_author))
@@ -112,12 +111,10 @@ class TestScopeSelection:
         retained copy would send the same conversation twice."""
         calls = _stub(
             monkeypatch,
-            thread=[_row("inside the thread", 5)],
             recent=[_row("unrelated channel chatter", 1)],
         )
         block, used, _ = svc.build("t1", "T1", "C1", query_text="what about it?", thread_id="1750.1")
 
-        assert "thread" not in calls, "the thread must not be re-read; it is already the question"
         assert "recent" not in calls, "a threaded mention must not dump the channel window either"
         assert (block, used) == (None, []), "with no carry and nothing named, a thread adds no context"
 
@@ -143,7 +140,6 @@ class TestScopeSelection:
         calls = _stub(monkeypatch, recent=[_row("channel chatter", 2)])
         svc.build("t1", "T1", "C1", query_text="what happened with it?")
 
-        assert "thread" not in calls
         assert calls["recent"]["since"] == NOW - timedelta(
             minutes=settings.notifications.channel_lookback_minutes
         ), "channel recall must be bounded by age, not just by row count"

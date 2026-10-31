@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 import json
 import logging
 import time
@@ -7,7 +6,7 @@ import uuid
 import redis
 from pydantic import ValidationError
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Dict, Any, List, Optional
 
 from notifications_server.utils.datetime_utils import utc_now
@@ -103,14 +102,12 @@ from notifications_server.models.models import (
 )
 from notifications_server.services.messaging_installations import (
     MESSAGING_PLATFORMS,
-    ORIGIN_INTEGRATION,
     ORIGIN_LEGACY,
     WEBHOOK_PLATFORM_TYPES,
     load_google_chat_webhook_installations_async,
     load_integration_installations_async,
     load_ms_teams_webhook_installations_async,
     load_slack_webhook_installations_async,
-    persist_messaging_token_async,
 )
 
 LOG = logging.getLogger(__name__)
@@ -596,33 +593,6 @@ class BaseSender:
             channels.append(installation.to_channel)
         return [channel for channel in channels if channel]
 
-    @staticmethod
-    async def _refresh_token_if_expired(session, installation, platform_value, refresh_fn):
-        """Common token refresh flow shared by Teams and Google Chat senders.
-
-        refresh_fn(session, ip) is a sync or async callable that should:
-          - Call the platform-specific token refresh API
-          - On success: update ip.token, ip.token_expires_at (and ip.refresh_token if applicable)
-          - Return the new token on success, None on failure
-          - Handle platform-specific error logging/side-effects internally
-        """
-        if not (installation.token_expires_at and installation.token_expires_at < utc_now()):
-            return installation.token
-
-        ips = await MessageService.get_installed_platforms(
-            session, tenant_id=installation.tenant_id, platform=platform_value
-        )
-        if not ips:
-            LOG.warning("Unable to find %s installation for tenant %s", platform_value, installation.tenant_id)
-            return None
-
-        ip = ips[0]
-        result = refresh_fn(session, ip)
-        token = await result if inspect.isawaitable(result) else result
-        if token is not None:
-            await MessageService.commit_session_and_clear_cache_static(ip, session)
-        return token
-
 
 class SlackSender(BaseSender):
     def __init__(self, slack_app, cache: Cache):
@@ -797,29 +767,6 @@ class SlackSender(BaseSender):
             ),
         )
         return notification
-
-
-class GoogleChatSender(BaseSender):
-    def __init__(self, cache: Cache):
-        super().__init__(cache=cache)
-
-    async def acquire_google_chat_access_token(self, session, g_chat_installation):
-        def _refresh(sess, ip):
-            response = GoogleChatClient.refresh_access_token(ip.refresh_token)
-            if not response:
-                LOG.warning("Unable to refresh google chat token for installation id %s", g_chat_installation.id)
-                return None
-            if "error" in response and response["error"]:
-                LOG.exception("Unable to get access token for google chat due to %s", response.get("error_description"))
-                return None
-            ip.token = response.get("access_token")
-            expires_in = response.get("expires_in")
-            ip.token_expires_at = utc_now() + timedelta(seconds=expires_in - 60) if expires_in else None
-            return ip.token
-
-        return await self._refresh_token_if_expired(
-            session, g_chat_installation, PlatformTypes.GOOGLE_CHAT.value, _refresh
-        )
 
 
 class DiscordSender(BaseSender):
@@ -1337,7 +1284,6 @@ class MessageService:
 
         # Senders
         self.slack_sender = SlackSender(slack_app, cache)
-        self.gchat_sender = GoogleChatSender(cache)
         self.discord_sender = DiscordSender(cache)
 
         # grouped handler
@@ -2650,35 +2596,6 @@ class MessageService:
             return success_response("discord", channel_id=channel_id, message_ts=result.get("ts"))
 
         return discord_failure(result or {}, **destination_fields(ip))
-
-    # ----------------------------- Token + cache helpers -----------------------------
-    async def commit_session_and_clear_cache(self, ip, session):
-        await MessageService._persist_installation(ip, session)
-        if self.cache and self.cache.redis_client:
-            await self.cache.aio.delete_cached_installations(ip.tenant_id)
-
-    @staticmethod
-    async def commit_session_and_clear_cache_static(ip, session):
-        await MessageService._persist_installation(ip, session)
-        if cache and cache.redis_client:
-            await cache.aio.delete_cached_installations(ip.tenant_id)
-
-    @staticmethod
-    async def _persist_installation(ip, session):
-        # Integration-origin installs re-encrypt the refreshed token into
-        # integration_config_values; legacy installs write messaging_platforms.
-        if getattr(ip, "_origin", None) == ORIGIN_INTEGRATION:
-            await persist_messaging_token_async(
-                session,
-                ip,
-                ip.token,
-                refresh_token=ip.refresh_token,
-                token_expires_at=ip.token_expires_at,
-                refresh_token_expires_at=ip.refresh_token_expires_at,
-            )
-        else:
-            session.add(ip)
-            await session.commit()
 
     # ----------------------------- Threaded Reply Methods (always generic) -----------------------------
     async def send_threaded_reply(self, tenant_id, thread, parameters, dispatch=None):

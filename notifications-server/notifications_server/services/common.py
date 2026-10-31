@@ -22,7 +22,6 @@ from notifications_server.message_templates.blocks import MarkdownBlock, Context
 from notifications_server.models.db_base import BaseDB
 from notifications_server.models.models import (
     ChannelAccountMapping,
-    MessagingPlatform,
     SentNotifications,
     ConfigurationStore,
     Integration,
@@ -956,29 +955,6 @@ class CommonService:
         self.session.add(messaging_platform)
         self.session.commit()
         return None
-
-    @staticmethod
-    def _generate_welcome_message(custom_text=None):
-        if custom_text:
-            return f"Hey there! {custom_text}\n\nI'm here and ready to help you. Feel free to mention me anytime!"
-        else:
-            return (
-                "Hey there!\n\nI'm here to keep you updated with important updates. Feel free to mention me anytime"
-                " if you need help!"
-            )
-
-    def send_welcome_message(self, channel_id, token, custom_text=None):
-        try:
-            welcome_message = self._generate_welcome_message(custom_text)
-            self.slack_app.client.chat_post(
-                token=token,
-                channel_id=channel_id,
-                text=welcome_message,
-                blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": welcome_message}}],
-            )
-            LOG.info(f"Successfully sent welcome message to channel {channel_id}")
-        except Exception as e:
-            LOG.warning(f"Failed to send welcome message to channel {channel_id}: {e}")
 
     def _record_automation_post(self, tenant_id, platform, destination, text, account_id=None, **columns):
         """Record an automation post's delivery row: sent with its message id, or
@@ -2920,20 +2896,6 @@ class CommonService:
         }
 
     # ==================== Google Chat Bot Messaging Methods ====================
-
-    def get_google_chat_installation(self, tenant_id):
-        """Look up MessagingPlatform for google_chat and refresh token if needed."""
-        messaging_platform = (
-            self.session.query(MessagingPlatform)
-            .filter(MessagingPlatform.tenant_id == tenant_id, MessagingPlatform.platform == "google_chat")
-            .one_or_none()
-        )
-        if not messaging_platform:
-            return None
-        error = self._refresh_google_chat_token(messaging_platform)
-        if error:
-            return None
-        return messaging_platform
 
     def gchat_reply_in_thread(self, space_name, thread_name, message, tenant_id):
         """Post a text reply in a Google Chat thread as the Nudgebee bot (service account)."""
