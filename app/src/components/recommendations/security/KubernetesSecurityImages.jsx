@@ -242,6 +242,7 @@ const KubernetesSecurityImages = (props) => {
                       status: props?.query.status,
                     }}
                     disableInfographic
+                    embeddedInAggregateView
                   />
                 );
               },

@@ -204,6 +204,7 @@ query list_k8_recommendation($limit:Int, $offset:Int) {
       workload_name
       workload_type
       package_id
+      status
     }
   }
   recommendation_aggregate: recommendation_security_groupings_v2(where: __WHERE__){

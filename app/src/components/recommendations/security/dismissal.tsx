@@ -62,7 +62,7 @@ const toTarget = (recOrTarget: any): DismissTarget => {
   return { recs: recOrTarget ? [recOrTarget] : [] };
 };
 
-export function useRecommendationDismissal(onChanged: () => void) {
+export function useRecommendationDismissal(onChanged: () => void, foundAtHint?: string) {
   const [target, setTarget] = useState<DismissTarget | null>(null);
   // Read through refs so the returned callbacks stay stable across renders
   // (callers put them in memo dependencies) and a reactivate in flight is not
@@ -120,6 +120,7 @@ export function useRecommendationDismissal(onChanged: () => void) {
       rec={target.recs[0]}
       recs={target.recs}
       subject={target.subject}
+      foundAtHint={foundAtHint}
       onClose={() => setTarget(null)}
       onSuccess={() => {
         setTarget(null);

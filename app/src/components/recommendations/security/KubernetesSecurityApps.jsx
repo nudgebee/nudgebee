@@ -205,6 +205,7 @@ const KubernetesSecurityApps = (props) => {
                 return (
                   <KubernetesSecurityDetails
                     disableInfographic
+                    embeddedInAggregateView
                     kubernetes={drilldownQuery?.account_id ? { id: drilldownQuery.account_id } : props?.kubernetes}
                     query={{
                       workload_name: drilldownQuery?.workload_name,
