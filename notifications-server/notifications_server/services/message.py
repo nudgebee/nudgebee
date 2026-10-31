@@ -2533,6 +2533,9 @@ class MessageService:
 
     async def send_teams_template_notification(self, ip, template_func, param_value, session, tenant):
         card = card_actions.with_approval_buttons(template_func(param_value), param_value, ip.tenant_id)
+        # Only the bot can receive a click, so Mark expected is added here and not
+        # in the template the webhook send shares.
+        card = card_actions.with_mark_expected(card, param_value, ip.tenant_id)
         response = await self._send_teams_template_as_bot(session, ip, card)
         # A card with buttons is stored, so a click can update it. It's committed
         # by the caller with the rest of the notification (trigger_notification).

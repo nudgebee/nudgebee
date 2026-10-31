@@ -1,8 +1,9 @@
-"""Mark a spend anomaly expected from its item in the Slack anomaly digest.
+"""Mark a spend anomaly expected from its item in the anomaly digest.
 
-The digest item's button opens a dialog asking why; submitting closes the
-anomaly through api-server's anomaly_update_spend_status, acting as the person
-who clicked, and marks the item in the digest.
+In Slack the digest item's button opens a dialog asking why; in Teams the
+item's card asks inline (services/ms_teams/card_actions.py). Either way the
+anomaly is closed through api-server's anomaly_update_spend_status
+(close_expected), acting as the person who clicked, and the item is marked.
 
 The clicker's identity fails closed. api-server builds a tenant-admin context
 for a request that names a tenant but no user, so a click whose Slack user does
@@ -34,7 +35,7 @@ RPC_PATH = "/rpc/anomaly"
 HTTP_TIMEOUT = 30
 
 NOT_A_USER = (
-    "Your Slack email does not match exactly one {brand} user of this workspace's tenant, "
+    "Your {platform} email does not match exactly one {brand} user of this workspace's tenant, "
     "so nothing was changed. Mark it expected from the event page instead."
 )
 REFUSED = "Not marked expected: you can't close anomalies on this account."
@@ -210,7 +211,10 @@ def handle_view_submission(service, data, background_tasks=None) -> Optional[Dic
         LOG.warning("spend anomaly: the submitter was not identified", exc_info=True)
         user_id, tenant_id = None, ""
     if not user_id:
-        return {"response_action": "errors", "errors": {REASON_BLOCK: NOT_A_USER.format(brand=_brand())}}
+        return {
+            "response_action": "errors",
+            "errors": {REASON_BLOCK: NOT_A_USER.format(platform="Slack", brand=_brand())},
+        }
 
     if background_tasks is not None:
         background_tasks.add_task(
@@ -254,17 +258,17 @@ def _installation(service, tenant_id: str, team_id: Optional[str]):
     return installation
 
 
-def mark_expected(service, private, slack_user, tenant_id: str, user_id: str, reason: str) -> None:
-    """Closes the anomaly as the submitter, then marks its digest item."""
-    if not (tenant_id and user_id):
-        # Never sent without a user: api-server would act as tenant admin.
-        return _tell(service, private, slack_user, NOT_A_USER.format(brand=_brand()))
+def close_expected(anomaly_id: str, tenant_id: str, user_id: str, reason: str) -> Optional[str]:
+    """Closes the anomaly expected as this user. None when it was closed;
+    otherwise the sentence to tell them. The caller has already matched the
+    user to the tenant: never call it without one, since api-server acts as
+    tenant admin for a request with no user."""
     try:
         response = requests.post(
             f"{settings.services.api_server.rstrip('/')}{RPC_PATH}",
             json={
                 "action": {"name": "anomaly_update_spend_status"},
-                "input": {"request": {"anomaly_id": private.get("a"), "status": "accepted", "reason": reason}},
+                "input": {"request": {"anomaly_id": anomaly_id, "status": "accepted", "reason": reason}},
                 "session_variables": {"tenant_id": tenant_id, "user_id": user_id},
             },
             headers={"X-ACTION-TOKEN": settings.action_api_server_token},
@@ -272,16 +276,27 @@ def mark_expected(service, private, slack_user, tenant_id: str, user_id: str, re
         )
     except requests.RequestException as e:
         LOG.warning("spend anomaly: api-server unreachable: %s", e)
-        return _tell(service, private, slack_user, FAILED)
+        return FAILED
     if response.status_code == 403:
-        return _tell(service, private, slack_user, REFUSED)
+        return REFUSED
     if response.status_code == 409:
-        return _tell(service, private, slack_user, ALREADY_CLOSED)
+        return ALREADY_CLOSED
     if response.status_code == 404:
-        return _tell(service, private, slack_user, NOT_FOUND)
+        return NOT_FOUND
     if response.status_code != 200:
         LOG.warning("spend anomaly: Mark expected refused (%s): %s", response.status_code, response.text[:300])
-        return _tell(service, private, slack_user, FAILED)
+        return FAILED
+    return None
+
+
+def mark_expected(service, private, slack_user, tenant_id: str, user_id: str, reason: str) -> None:
+    """Closes the anomaly as the submitter, then marks its digest item."""
+    if not (tenant_id and user_id):
+        # Never sent without a user: api-server would act as tenant admin.
+        return _tell(service, private, slack_user, NOT_A_USER.format(platform="Slack", brand=_brand()))
+    refusal = close_expected(private.get("a"), tenant_id, user_id, reason)
+    if refusal:
+        return _tell(service, private, slack_user, refusal)
     if not mark_item(service, private, slack_user, reason):
         _tell(service, private, slack_user, DONE)
 

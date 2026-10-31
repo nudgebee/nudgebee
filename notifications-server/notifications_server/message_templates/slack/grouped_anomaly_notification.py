@@ -1,5 +1,5 @@
 import re
-from typing import List, Dict, Any, Optional, Tuple, TypeVar
+from typing import Callable, List, Dict, Any, Optional, Tuple, TypeVar
 from datetime import datetime, timedelta, timezone
 from pydantic import BaseModel
 
@@ -77,15 +77,16 @@ class AnomalyAlertParams(BaseModel):
 _STAT_PATTERN = re.compile(r"[$₹€£¥][\d,]+(?:\.\d+)?|\b\d+(?:\.\d+)?(?:%|x|×)")
 
 
-def _anomaly_value_line(alert: AnomalyAlertParams) -> str:
+def anomaly_value_line(alert: AnomalyAlertParams, bold: str = "*") -> str:
     """The evidence line under the title. Only spend anomalies carry a
     baseline-vs-observed description distinct from the title; the trailing
-    z-score is producer jargon, dropped for the channel."""
+    z-score is producer jargon, dropped for the channel. `bold` is the
+    platform's marker."""
     desc = (alert.description or "").strip()
     if not desc or desc == (alert.title or "").strip():
         return ""
     value_line = desc.split(" (z-score:")[0].strip()
-    return _STAT_PATTERN.sub(lambda m: f"*{m.group(0)}*", value_line)
+    return _STAT_PATTERN.sub(lambda m: f"{bold}{m.group(0)}{bold}", value_line)
 
 
 LABEL_CURRENT = "anomaly_current"
@@ -113,7 +114,7 @@ def _label(alert: AnomalyAlertParams, key: str) -> str:
     return str(value).strip() if value not in (None, "") else ""
 
 
-def _anomaly_stats_line(alert: AnomalyAlertParams) -> str:
+def anomaly_stats_line(alert: AnomalyAlertParams, bold: str = "*") -> str:
     """The numbers under the title, read from the producer's stat labels.
     Spend anomalies lead with z-score and the change (their observed-vs-baseline
     already rides the description); metric anomalies — whose description equals
@@ -123,12 +124,12 @@ def _anomaly_stats_line(alert: AnomalyAlertParams) -> str:
     if zscore or change:
         parts = []
         if zscore:
-            parts.append(f"Z-score *{zscore}*")
+            parts.append(f"Z-score {bold}{zscore}{bold}")
         if change:
-            parts.append(f"*{change}*")
+            parts.append(f"{bold}{change}{bold}")
         baseline = _label(alert, LABEL_BASELINE)
         if baseline:
-            parts.append(f"expected *{baseline}*")
+            parts.append(f"expected {bold}{baseline}{bold}")
         return " · ".join(parts)
 
     current = _label(alert, LABEL_CURRENT)
@@ -136,8 +137,8 @@ def _anomaly_stats_line(alert: AnomalyAlertParams) -> str:
         return ""
     baseline = _label(alert, LABEL_BASELINE)
     if baseline:
-        return f"Current *{current}* vs baseline *{baseline}*"
-    return f"Current value *{current}*"
+        return f"Current {bold}{current}{bold} vs baseline {bold}{baseline}{bold}"
+    return f"Current value {bold}{current}{bold}"
 
 
 def _escape(text: str) -> str:
@@ -154,20 +155,24 @@ def _day(iso: str) -> str:
     return f"{parsed.day} {_MONTHS[parsed.month - 1]}"
 
 
-def _spend_facts_lines(alert: AnomalyAlertParams) -> List[str]:
+def spend_facts_lines(
+    alert: AnomalyAlertParams, bold: str = "*", escape: Optional[Callable[[str], str]] = None
+) -> List[str]:
     """A spend anomaly's first-day facts: where the rise was and whether that
     contributor is new, then at most one more line, first match wins: a billing
     gap just before the jump, a change of ours on the top contributor, or (when
     the top contributor is not new) the largest cluster change around the start.
     The labels are written when the anomaly first fires and never change, so the
-    line says they are the first day's; the event page has the live view."""
+    line says they are the first day's; the event page has the live view.
+    `bold` and `escape` are the platform's; Slack's by default."""
+    escape = escape or _escape
     lines = []
     top, share = _label(alert, LABEL_TOP), _label(alert, LABEL_TOP_SHARE)
     top_new = False
     if top and share:
         # ">99%" in Slack mrkdwn opens a quote, even escaped: say it in words.
         share = share.replace(">", "over ").replace("<", "under ")
-        where = f"On its first day, *{_escape(top)}* carried *{_escape(share)}* of the rise."
+        where = f"On its first day, {bold}{escape(top)}{bold} carried {bold}{escape(share)}{bold} of the rise."
         first_seen = _label(alert, LABEL_TOP_FIRST_SEEN)
         if first_seen:
             top_new = _label(alert, LABEL_TOP_NEW) == "true"
@@ -179,9 +184,9 @@ def _spend_facts_lines(alert: AnomalyAlertParams) -> List[str]:
         days = ", ".join(_day(d) for d in gap.split(",") if d)
         lines.append(f"Billing data is missing for {days}, so this may be late data.")
     elif ours:
-        lines.append(f"One of our changes touched it: {_escape(ours)} on {_day(_label(alert, LABEL_OUR_CHANGE_DATE))}.")
+        lines.append(f"One of our changes touched it: {escape(ours)} on {_day(_label(alert, LABEL_OUR_CHANGE_DATE))}.")
     elif cluster and not top_new:
-        lines.append(f"Around the start: {_escape(cluster)} on {_day(_label(alert, LABEL_CLUSTER_CHANGE_DATE))}.")
+        lines.append(f"Around the start: {escape(cluster)} on {_day(_label(alert, LABEL_CLUSTER_CHANGE_DATE))}.")
     return lines
 
 
@@ -310,13 +315,13 @@ def get_grouped_anomaly_alerts_template(input_data: List[AnomalyAlertParams]) ->
     for alert in firing[:MAX_ANOMALY_ITEMS]:
         title = alert.title or f"{alert.subject_name} anomaly"
         lines = [f"*{title}*{returned_label(alert, '*')}"]
-        value_line = _anomaly_value_line(alert)
+        value_line = anomaly_value_line(alert)
         if value_line:
             lines.append(value_line)
-        stats_line = _anomaly_stats_line(alert)
+        stats_line = anomaly_stats_line(alert)
         if stats_line:
             lines.append(stats_line)
-        lines.extend(_spend_facts_lines(alert))
+        lines.extend(spend_facts_lines(alert))
 
         subject = f"{alert.subject_name} ({alert.subject_namespace})" if alert.subject_namespace else alert.subject_name
         facts_bits = [

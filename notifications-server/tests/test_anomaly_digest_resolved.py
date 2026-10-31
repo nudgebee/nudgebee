@@ -160,7 +160,8 @@ def _slack_text(msg):
 
 
 def _teams_texts(card):
-    return [block["text"] for block in card["body"]]
+    # Items also carry an action set (their Details link), which has no text.
+    return [block["text"] for block in card["body"] if block.get("type") == "TextBlock"]
 
 
 # ----------------------------- router -----------------------------
