@@ -20,6 +20,7 @@ from rag.core.documents import collection as document_collection
 from rag.core.documents.processing import process_documents, update_kb_load_result
 from rag.core.embeddings.generator import get_embeddings
 from rag.core.llm.rag import get_matching_documents
+from rag.core.log_fields import describe_query
 from rag.core.types import Document
 from rag.core.documents.knowledge_tags import add_knowledge_context_tags
 from rag.core.utils.db_query import get_first_active_account_for_tenant
@@ -388,7 +389,10 @@ async def search_kb(request: KBSearchRequest):
     Retrieves top-k most relevant documents using vector similarity.
     """
     try:
-        logger.info(f"Searching KB for account_id={request.account_id}, kb_id={request.kb_id}, query='{request.query}'")
+        logger.info(
+            f"Searching KB for account_id={request.account_id}, kb_id={request.kb_id}, "
+            f"query {describe_query(request.query)}"
+        )
 
         collection_name = f"kb_{request.kb_id}"
 
@@ -405,7 +409,7 @@ async def search_kb(request: KBSearchRequest):
             collection_name=collection_name,
         )
 
-        logger.info(f"KB search returned {len(results)} results for query: {request.query[:50]}")
+        logger.info(f"KB search returned {len(results)} results for query {describe_query(request.query)}")
 
         return {
             "status": "success",

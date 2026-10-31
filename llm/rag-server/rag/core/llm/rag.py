@@ -2,6 +2,7 @@ import logging
 import time
 from typing import Dict, Optional
 
+from rag.core.log_fields import describe_query
 from rag.core.types import Document
 
 from rag.core.utils.db_query import get_live_kb_collection_names, get_tenant_id_for_account
@@ -386,8 +387,9 @@ def get_matching_documents(
 
     logger.info(
         f"Getting matching documents for module {module}, account {account_id}, tenant {tenant_id} "
-        f"with query: {query} and k: {no_of_results}"
+        f"with query {describe_query(query)} and k: {no_of_results}"
     )
+    logger.debug(f"Query text: {query}")
 
     token_usage: dict = {}
 

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from controllers.knowledge_document import discovery_document, router as knowledge_router
 
 from rag.core.llm.rag import get_matching_documents
+from rag.core.log_fields import describe_query
 from rag.core.monitoring.audit import RetrievalTrace, save_trace_async
 from rag.core.monitoring.token_tracker import persist_llm_token_usage
 from utils.config import Config
@@ -212,7 +213,7 @@ def get_matching_doc(request: GetMatchingDocRequest):
     try:
         logger.info(
             f"Getting matching document for account_id: {request.account_id}, "
-            f"module: {request.module}, query: {request.query}, "
+            f"module: {request.module}, query: {describe_query(request.query)}, "
             f"metadata_filter: {request.metadata_filter}"
         )
 
