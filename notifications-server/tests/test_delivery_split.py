@@ -49,13 +49,30 @@ class _Matcher:
     def __init__(self, by_account):
         self.by_account = by_account
         self.seen = []
-        self.rules_service = SimpleNamespace(get_default_policy=self._no_policy)
+        self.rules_service = SimpleNamespace(
+            get_default_policy=self._no_policy,
+            get_notification_rules=self._no_rules,
+            get_default_policies=self._no_policies,
+            policy_for=lambda _policies, _source: None,
+        )
 
     @staticmethod
     async def _no_policy(_tenant_id, _source):
         return None
 
-    async def match_notification_rules(self, _session, _tenant_id, type_, payload):
+    @staticmethod
+    async def _no_rules(_tenant_id):
+        return []
+
+    @staticmethod
+    async def _no_policies(_tenant_id):
+        return {}
+
+    @staticmethod
+    async def load_mappings(_session, _rule_ids):
+        return {}
+
+    async def match_notification_rules(self, _session, _tenant_id, type_, payload, rules=None, mappings=None):
         source, account_id, *_ = NotificationRuleMatcher.get_filters_from_notification_payload(type_, payload)
         self.seen.append((type_, source, account_id))
         return list(self.by_account.get(account_id, [])), source
@@ -79,7 +96,7 @@ def _service(by_account, monkeypatch):
     async def installs(_session, _tenant_id):
         return service.installs
 
-    async def no_gchat(*_args):
+    async def no_gchat(*_args, **_kwargs):
         return None
 
     async def send(_session, _tenant, kwargs, notification_type, platforms):

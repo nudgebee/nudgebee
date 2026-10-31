@@ -464,7 +464,24 @@ class NotificationRuleMatcher:
 
         return source, None, None, None, None
 
-    async def match_notification_rules(self, session, tenant_id, type_, kwargs):
+    @staticmethod
+    async def load_mappings(session, rule_ids):
+        """{rule id as a string: its mappings}. Keys are strings: rule.id may be a
+        UUID (from DB) or string (from cache deserialization), while mapping.rule_id
+        is always a UUID from the DB."""
+        if not rule_ids:
+            return {}
+        result = await session.execute(
+            select(NotificationRuleMappings).filter(NotificationRuleMappings.rule_id.in_(rule_ids))
+        )
+        mappings_by_rule_id = {}
+        for mapping in result.scalars().all():
+            mappings_by_rule_id.setdefault(str(mapping.rule_id), []).append(mapping)
+        return mappings_by_rule_id
+
+    async def match_notification_rules(self, session, tenant_id, type_, kwargs, rules=None, mappings=None):
+        """rules and mappings, when given, are the tenant's already-loaded rules and
+        load_mappings() of them, so a caller matching many items reads them once."""
         source, account_id, namespace, workload, aggregation_key = self.get_filters_from_notification_payload(
             type_, kwargs
         )
@@ -476,7 +493,7 @@ class NotificationRuleMatcher:
         if source == OPTIMIZE_SOURCE:
             event_type = OPTIMIZE_EVENT_BY_MESSAGE_TYPE.get(type_)
 
-        all_rules = await self.rules_service.get_notification_rules(tenant_id)
+        all_rules = rules if rules is not None else await self.rules_service.get_notification_rules(tenant_id)
         if not all_rules:
             LOG.debug("No rules found for tenant %s (source=%s), using defaults", tenant_id, source)
             return [], source
@@ -509,19 +526,9 @@ class NotificationRuleMatcher:
             )
             return [], source
 
-        matched_rule_ids = [rule.id for rule in truly_matched_rules]
-        result = await session.execute(
-            select(NotificationRuleMappings).filter(NotificationRuleMappings.rule_id.in_(matched_rule_ids))
-        )
-        all_mappings = result.scalars().all()
-
-        # Normalize keys to strings: rule.id may be a UUID (from DB) or string
-        # (from cache deserialization), while mapping.rule_id is always a UUID
-        # from the DB. Without normalization, the dict lookup silently fails and
-        # notifications fall back to the default channel.
-        mappings_by_rule_id = {}
-        for mapping in all_mappings:
-            mappings_by_rule_id.setdefault(str(mapping.rule_id), []).append(mapping)
+        if mappings is None:
+            mappings = await self.load_mappings(session, [rule.id for rule in truly_matched_rules])
+        mappings_by_rule_id = mappings
 
         matched_rules = []
         for rule in truly_matched_rules:
@@ -1695,10 +1702,19 @@ class MessageService:
         collects the rules that routed or stopped any unit. honour_batch=False
         is for the batch digest's own flush: a unit already held for batch
         delivery must route to its rule's channels here, not be held again."""
+        # The tenant's rules, mappings and defaults are the same for every unit: read them
+        # once. Rules and defaults first: on a cache miss each opens its own session, which
+        # must not overlap this one holding a connection for the mappings query.
+        rules = await self.rule_matcher.rules_service.get_notification_rules(tenant_id)
+        policies = await self.rule_matcher.rules_service.get_default_policies(tenant_id)
+        mappings = await self.rule_matcher.load_mappings(session, [rule.id for rule in rules])
+        gchat_default = {}
         channels = {}
         for key, type_, payload in units:
-            matched_rules, source = await self.rule_matcher.match_notification_rules(session, tenant_id, type_, payload)
-            default_policy = await self.rule_matcher.rules_service.get_default_policy(tenant_id, source)
+            matched_rules, source = await self.rule_matcher.match_notification_rules(
+                session, tenant_id, type_, payload, rules=rules, mappings=mappings
+            )
+            default_policy = self.rule_matcher.rules_service.policy_for(policies, source)
             outcome = resolve_outcome(
                 matched_rules,
                 source=source,
@@ -1715,7 +1731,9 @@ class MessageService:
             self.get_channels_from_request_or_defaults(
                 installed_platforms, outcome.targets, source, payload, use_defaults=outcome.use_defaults
             )
-            await self._apply_gchat_default_fallback(session, tenant_id, installed_platforms, payload)
+            await self._apply_gchat_default_fallback(
+                session, tenant_id, installed_platforms, payload, resolved=gchat_default
+            )
             for ip in installed_platforms:
                 for channel in [ip.to_channel] + list(getattr(ip, "additional_channels", None) or []):
                     if not channel:
@@ -2206,16 +2224,22 @@ class MessageService:
         row = cfg.scalars().first()
         return by_id.get(row.integration_id) if row else None
 
-    async def _apply_gchat_default_fallback(self, session, tenant_id, installed_platforms, payload):
+    async def _apply_gchat_default_fallback(self, session, tenant_id, installed_platforms, payload, resolved=None):
         """Route to the tenant's default Google Chat space when a notification names no
         destination: no matched rule and no channel in the request payload. Skips when
-        the payload explicitly scopes channels (a targeted send that excludes gchat)."""
+        the payload explicitly scopes channels (a targeted send that excludes gchat).
+        resolved, when given, holds the space across calls, so it is looked up once."""
         if (payload or {}).get("channels"):
             return
         pending = [ip for ip in installed_platforms if ip.platform == "google_chat" and not ip.to_channel]
         if not pending:
             return
-        default_space = await self._resolve_default_gchat_space(session, tenant_id)
+        if resolved is not None and "space" in resolved:
+            default_space = resolved["space"]
+        else:
+            default_space = await self._resolve_default_gchat_space(session, tenant_id)
+            if resolved is not None:
+                resolved["space"] = default_space
         if not default_space:
             return
         for ip in pending:
