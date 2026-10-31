@@ -13,11 +13,9 @@ import (
 	"nudgebee/llm/config"
 	"nudgebee/llm/tools/core"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/mxschmitt/playwright-go"
 )
 
 // validateURL checks if the URL is safe to crawl (prevents SSRF)
@@ -102,7 +100,13 @@ func isBotBlockPage(content string) bool {
 	return false
 }
 
-var viewports = []playwright.Size{
+// crawlViewport is a browser window size in pixels.
+type crawlViewport struct {
+	Width  int64
+	Height int64
+}
+
+var viewports = []crawlViewport{
 	{Width: 1920, Height: 1080},
 	{Width: 1366, Height: 768},
 	{Width: 1536, Height: 864},
@@ -114,7 +118,7 @@ func getRandomElement(slice []string) string {
 }
 
 // getRandomViewport returns a random viewport from the viewports slice
-func getRandomViewport() playwright.Size {
+func getRandomViewport() crawlViewport {
 	return viewports[rand.Intn(len(viewports))]
 }
 
@@ -536,7 +540,7 @@ func (m CrawlExecuteTool) InputSchema() core.ToolSchema {
 	}
 }
 
-// Call executes the web crawling functionality using Playwright to fetch content from a specified URL
+// Call executes the web crawling functionality using a headless browser to fetch content from a specified URL
 func (m CrawlExecuteTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
 	nbRequestContext.Ctx.GetLogger().Info("crawl: executing tool call", "query", input.Command)
 	command := strings.TrimSpace(input.Command)
@@ -545,177 +549,37 @@ func (m CrawlExecuteTool) Call(nbRequestContext core.NbToolContext, input core.N
 		return core.NBToolResponse{}, fmt.Errorf("crawl: security validation failed: %w", err)
 	}
 
-	// Initialize Playwright automation framework
-	pw, err := playwright.Run()
+	logger := nbRequestContext.Ctx.GetLogger()
+	page, closeBrowser, err := openCrawlPage(getRandomElement(userAgents), getRandomViewport(), validateURL, func(reqURL string, blockErr error) {
+		logger.Warn("crawl: blocked subresource", "url", reqURL, "error", blockErr.Error())
+	})
 	if err != nil {
-		// Playwright driver missing or version mismatch — try Jina Reader before giving up.
-		// This commonly happens when the base image has a different driver version than go.mod.
-		nbRequestContext.Ctx.GetLogger().Warn("crawl: playwright failed to launch, trying Jina Reader fallback", "url", command, "error", err.Error())
+		// Browser missing or unable to start — try Jina Reader before giving up.
+		logger.Warn("crawl: browser failed to launch, trying Jina Reader fallback", "url", command, "error", err.Error())
 		return crawlViaJina(nbRequestContext, command)
 	}
-	// Ensure Playwright stops after execution completes
-	defer func() {
-		err := pw.Stop()
-		if err != nil {
-			nbRequestContext.Ctx.GetLogger().Error("crawl: unable to stop playwright", "error", err.Error())
-		}
-	}()
+	defer closeBrowser()
 
-	// Launch headless Chromium browser with arguments to avoid bot detection
-	browser, err := pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{
-		Headless: playwright.Bool(true),
-		Args: []string{
-			"--disable-blink-features=AutomationControlled",
-			"--disable-infobars",
-			"--disable-popup-blocking",
-			"--disable-notifications",
-		},
-	})
+	status, err := page.navigate(command)
 	if err != nil {
-		nbRequestContext.Ctx.GetLogger().Error("crawl: unable to launch chromium", "error", err.Error())
-		return core.NBToolResponse{}, err
-	}
-	defer func() {
-		if err := browser.Close(); err != nil {
-			nbRequestContext.Ctx.GetLogger().Error("crawl: unable to close browser", "error", err.Error())
-		}
-	}()
-
-	// Create a new browser context for the operation
-	randomUserAgent := getRandomElement(userAgents)
-	randomViewport := getRandomViewport()
-	context, err := browser.NewContext(playwright.BrowserNewContextOptions{
-		UserAgent:         playwright.String(randomUserAgent),
-		Viewport:          &randomViewport,
-		Locale:            playwright.String("en-US"),
-		TimezoneId:        playwright.String("America/New_York"),
-		JavaScriptEnabled: playwright.Bool(true),
-		BypassCSP:         playwright.Bool(true),
-	})
-
-	if err != nil {
-		nbRequestContext.Ctx.GetLogger().Error("crawl: unable to create browser context", "error", err.Error())
+		logger.Error("crawl: unable to navigate to url", "error", err.Error(), "url", command)
 		return core.NBToolResponse{}, err
 	}
 
-	// Create a new page in the browser
-	page, err := context.NewPage()
-	if err != nil {
-		nbRequestContext.Ctx.GetLogger().Error("crawl: unable to create browser page", "error", err.Error())
-		return core.NBToolResponse{}, err
-	}
-
-	// Add an init script to hide the webdriver flag
-	err = page.AddInitScript(playwright.Script{
-		Content: playwright.String(`
-			Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-			
-			// Spoof navigator.plugins
-			Object.defineProperty(navigator, 'plugins', {
-				get: () => [
-					{ name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-					{ name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' },
-					{ name: 'Native Client', filename: 'internal-nacl-plugin', description: '' },
-				],
-			});
-
-			// Spoof navigator.permissions
-			const originalQuery = window.navigator.permissions.query;
-			window.navigator.permissions.query = (parameters) => (
-				parameters.name === 'notifications'
-					? Promise.resolve({ state: Notification.permission })
-					: originalQuery(parameters)
-			);
-
-			// Spoof WebGL renderer
-			try {
-				const getParameter = WebGLRenderingContext.prototype.getParameter;
-				WebGLRenderingContext.prototype.getParameter = function(parameter) {
-					if (parameter === 37445) { // VENDOR
-						return 'Intel Open Source Technology Center';
-					}
-					if (parameter === 37446) { // RENDERER
-						return 'Mesa DRI Intel(R) Ivybridge Mobile';
-					}
-					return getParameter.apply(this, arguments);
-				};
-			} catch (e) {}
-		`),
-	})
-	if err != nil {
-		nbRequestContext.Ctx.GetLogger().Error("crawl: unable to add init script", "error", err.Error())
-		return core.NBToolResponse{}, err
-	}
-
-	// SSRF defense-in-depth: validateURL above only checks the entry URL. Playwright follows
-	// redirects and loads subresources (iframes, images, fetch/XHR) — any of which could
-	// resolve to an internal IP. Intercept every request and validate it before letting the
-	// browser fetch it. Cache validation results per host (within this crawl) so we don't
-	// hammer the DNS resolver on pages with hundreds of subresources. Playwright fires
-	// Route callbacks concurrently for parallel subresource loads, so the cache map must
-	// be guarded against concurrent read/write panics.
-	var hostCheckMu sync.Mutex
-	hostCheckCache := make(map[string]bool)
-	if routeErr := page.Route("**", func(route playwright.Route) {
-		reqURL := route.Request().URL()
-		u, parseErr := url.Parse(reqURL)
-		if parseErr != nil {
-			_ = route.Abort("failed")
-			return
-		}
-		host := u.Hostname()
-		hostCheckMu.Lock()
-		cached, seen := hostCheckCache[host]
-		hostCheckMu.Unlock()
-		if seen {
-			if cached {
-				_ = route.Continue()
-			} else {
-				nbRequestContext.Ctx.GetLogger().Warn("crawl: blocked subresource to restricted IP", "url", reqURL)
-				_ = route.Abort("addressunreachable")
-			}
-			return
-		}
-		if err := validateURL(reqURL); err != nil {
-			hostCheckMu.Lock()
-			hostCheckCache[host] = false
-			hostCheckMu.Unlock()
-			nbRequestContext.Ctx.GetLogger().Warn("crawl: blocked subresource", "url", reqURL, "error", err.Error())
-			_ = route.Abort("addressunreachable")
-			return
-		}
-		hostCheckMu.Lock()
-		hostCheckCache[host] = true
-		hostCheckMu.Unlock()
-		_ = route.Continue()
-	}); routeErr != nil {
-		nbRequestContext.Ctx.GetLogger().Error("crawl: unable to install SSRF route handler", "error", routeErr.Error())
-		return core.NBToolResponse{}, fmt.Errorf("crawl: unable to install SSRF route handler: %w", routeErr)
-	}
-
-	resp, err := page.Goto(command)
-	if err != nil {
-		nbRequestContext.Ctx.GetLogger().Error("crawl: unable to navigate to url", "error", err.Error(), "url", command)
-		return core.NBToolResponse{}, err
-	}
-
-	// Check HTTP response status — Playwright treats 4xx/5xx as successful navigations,
+	// Check HTTP response status — the browser treats 4xx/5xx as successful navigations,
 	// so we must explicitly reject them to avoid returning error page content as results.
-	if resp != nil {
-		status := resp.Status()
-		if status >= 400 {
-			nbRequestContext.Ctx.GetLogger().Warn("crawl: HTTP error response from url", "status", status, "url", command)
+	if status >= 400 {
+		nbRequestContext.Ctx.GetLogger().Warn("crawl: HTTP error response from url", "status", status, "url", command)
 
-			// Try Jina Reader as fallback for HTTP error responses
-			nbRequestContext.Ctx.GetLogger().Info("crawl: attempting Jina Reader fallback after HTTP error", "url", command)
-			jinaResp, jinaErr := crawlViaJina(nbRequestContext, command)
-			if jinaErr == nil {
-				return jinaResp, nil
-			}
-			nbRequestContext.Ctx.GetLogger().Warn("crawl: Jina Reader fallback also failed", "url", command, "error", jinaErr)
-
-			return core.NBToolResponse{}, fmt.Errorf("crawl: HTTP %d error from %s — site blocked access or page not found", status, command)
+		// Try Jina Reader as fallback for HTTP error responses
+		nbRequestContext.Ctx.GetLogger().Info("crawl: attempting Jina Reader fallback after HTTP error", "url", command)
+		jinaResp, jinaErr := crawlViaJina(nbRequestContext, command)
+		if jinaErr == nil {
+			return jinaResp, nil
 		}
+		nbRequestContext.Ctx.GetLogger().Warn("crawl: Jina Reader fallback also failed", "url", command, "error", jinaErr)
+
+		return core.NBToolResponse{}, fmt.Errorf("crawl: HTTP %d error from %s — site blocked access or page not found", status, command)
 	}
 
 	// Extract content based on the requested response type (HTML or text)
@@ -727,7 +591,7 @@ func (m CrawlExecuteTool) Call(nbRequestContext core.NbToolContext, input core.N
 	var body string
 	outputResponseType := core.NBToolResponseTypeText
 	if responseType == "html" {
-		body, err = page.Content()
+		body, err = page.html()
 		if err != nil {
 			nbRequestContext.Ctx.GetLogger().Error("crawl: unable to get page content", "error", err.Error(), "url", command)
 			return core.NBToolResponse{}, fmt.Errorf("crawl: unable to get page content: %w", err)
@@ -737,19 +601,19 @@ func (m CrawlExecuteTool) Call(nbRequestContext core.NbToolContext, input core.N
 		var innerText string
 		contentLocators := []string{"article", "main", ".content", ".post", "#content"}
 		for _, selector := range contentLocators {
-			loc := page.Locator(selector)
-			count, _ := loc.Count()
-			if count > 0 {
-				innerText, err = loc.First().InnerText(playwright.LocatorInnerTextOptions{Timeout: playwright.Float(5000)})
-				if err == nil && len(strings.TrimSpace(innerText)) > 500 {
-					nbRequestContext.Ctx.GetLogger().Info("crawl: extracted content using selector", "selector", selector)
-					break
-				}
+			text, selectorErr := page.selectorText(selector)
+			if selectorErr != nil || text == "" {
+				continue
+			}
+			innerText = text
+			if len(strings.TrimSpace(innerText)) > 500 {
+				nbRequestContext.Ctx.GetLogger().Info("crawl: extracted content using selector", "selector", selector)
+				break
 			}
 		}
 
 		if innerText == "" {
-			innerText, err = page.Locator("body").InnerText(playwright.LocatorInnerTextOptions{Timeout: playwright.Float(30000)})
+			innerText, err = page.bodyText()
 			if err != nil {
 				return core.NBToolResponse{}, fmt.Errorf("crawl: could not get text content: %w", err)
 			}
@@ -808,7 +672,7 @@ const jinaReaderBaseURL = "https://r.jina.ai/"
 const jinaSearchBaseURL = "https://s.jina.ai/"
 
 // crawlViaJina uses Jina Reader (r.jina.ai) to fetch and convert a page to clean
-// markdown. It is used as a fallback when Playwright is blocked by bot-detection.
+// markdown. It is used as a fallback when the browser is blocked by bot-detection.
 // An optional API key (jina_api_key) unlocks higher rate limits but is not required.
 func crawlViaJina(nbRequestContext core.NbToolContext, targetUrl string) (core.NBToolResponse, error) {
 	headers := map[string]string{
