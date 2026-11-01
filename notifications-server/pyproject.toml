@@ -46,7 +46,7 @@ dependencies = [
     "opentelemetry-instrumentation-aiohttp-client>=0.66b1,<0.67",
     "reportlab>=5.0.0,<6",
     # mermaid_graph.py's flowchart Image tier: a thin binding over the local
-    # `dot` CLI (installed via the Dockerfile's `apk add graphviz`) - no
+    # `dot` CLI (installed via the Dockerfile's `dnf install graphviz`) - no
     # browser, no network call. See notifications_server/utils/mermaid_graph.py.
     "graphviz>=0.21,<0.22",
 ]

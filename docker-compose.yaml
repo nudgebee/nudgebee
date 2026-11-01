@@ -362,6 +362,8 @@ services:
     image: ghcr.io/nudgebee/k8s-collector:edge
     build:
       context: ./collector-server/k8s-collector/app
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
@@ -437,6 +439,8 @@ services:
     image: ghcr.io/nudgebee/notifications:edge
     build:
       context: ./notifications-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
