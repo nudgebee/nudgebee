@@ -140,9 +140,8 @@ func TestEbpfDoesNotMaterialiseWorkloadAbsentFromInventory(t *testing.T) {
 	source.InitializeNodeMatcher([]*core.DbNode{running})
 	account := core.K8sAccount{CloudAccountID: acctID, Name: "iteration-test"}
 
-	// Workload kinds only. Job and CronJob deliberately still materialise —
-	// k8s_source emits neither node type, so refusing them would delete every
-	// Job and CronJob in the graph rather than the stale ones.
+	// Long-running workload kinds; Job and CronJob are covered by
+	// TestEbpfJobKindsResolveToInventoryWorkload.
 	deleted := []struct {
 		name, kind string
 	}{
@@ -184,6 +183,95 @@ func TestEbpfDoesNotMaterialiseWorkloadAbsentFromInventory(t *testing.T) {
 	}
 	if node.ID != running.ID {
 		t.Errorf("expected match on %s, got %s", running.ID, node.ID)
+	}
+}
+
+// TestEbpfJobKindsResolveToInventoryWorkload is the behavioural test for
+// #42923. k8s_source files Job and CronJob inventory rows as Workload nodes,
+// while eBPF typed its job/cronjob observations Job/CronJob and probed only
+// that type — so a running CronJob got a parallel eBPF node beside the
+// collector's, and a Job name no inventory row carries (the agent's
+// `<namespace>-ephemeral` grouping) was minted and re-stamped every build.
+func TestEbpfJobKindsResolveToInventoryWorkload(t *testing.T) {
+	source := NewEbpfFlowSource(slog.Default())
+	const acctID = "acct-1"
+
+	// What k8s_source leaves in the pool for a running CronJob and Job.
+	cronTwin := &core.DbNode{
+		ID:             "node-cron",
+		NodeType:       core.NodeTypeWorkload,
+		SpecificType:   "KubernetesCronJob",
+		UniqueKey:      "k8s:acct-1::Workload:batch:nightly-report",
+		CloudAccountID: acctID,
+		Properties:     map[string]interface{}{"name": "nightly-report", "namespace": "batch", "kind": "CronJob"},
+	}
+	jobTwin := &core.DbNode{
+		ID:             "node-job",
+		NodeType:       core.NodeTypeWorkload,
+		SpecificType:   "KubernetesJob",
+		UniqueKey:      "k8s:acct-1::Workload:batch:db-migrate",
+		CloudAccountID: acctID,
+		Properties:     map[string]interface{}{"name": "db-migrate", "namespace": "batch", "kind": "Job"},
+	}
+	source.InitializeNodeMatcher([]*core.DbNode{cronTwin, jobTwin})
+	account := core.K8sAccount{CloudAccountID: acctID, Name: "iteration-test"}
+
+	running := []struct {
+		name, kind string
+		want       *core.DbNode
+	}{
+		{"nightly-report", "CronJob", cronTwin},
+		{"db-migrate", "Job", jobTwin},
+	}
+	for _, r := range running {
+		t.Run("running/"+r.kind, func(t *testing.T) {
+			app := &core.ServiceApplication{
+				Id: core.ServiceApplicationId{Name: r.name, Kind: r.kind, Namespace: "batch"},
+			}
+			node, err := source.matchApplicationToNode(app, acctID)
+			if err != nil {
+				t.Fatalf("running %s %q did not resolve to its inventory Workload: %v", r.kind, r.name, err)
+			}
+			if node.ID != r.want.ID {
+				t.Errorf("matched %s, want the collector's node %s", node.ID, r.want.ID)
+			}
+			// The ID-only path (upstream/downstream absent from the service map).
+			byID, err := source.matchByApplicationID(app.Id, acctID)
+			if err != nil || byID.ID != r.want.ID {
+				t.Errorf("matchByApplicationID did not resolve %q to %s (got %v, err %v)", r.name, r.want.ID, byID, err)
+			}
+		})
+	}
+
+	// The issue's own example: a name the inventory has never carried.
+	ghost := &core.ServiceApplication{
+		Id: core.ServiceApplicationId{Name: "nudgebee-oss-ephemeral", Kind: "Job", Namespace: "nudgebee-oss"},
+	}
+	if _, err := source.matchApplicationToNode(ghost, acctID); err == nil {
+		t.Fatal("precondition broken: the ephemeral Job matched a node")
+	}
+	if node := source.createNodeForApplication(ghost, "tenant-1", account, testCreationContext(true)); node != nil {
+		t.Errorf("created %s %q for a Job the inventory does not have; it would be re-stamped every build (#42923)",
+			node.NodeType, node.UniqueKey)
+	}
+	if node := source.createNodeForApplicationID(ghost.Id, "tenant-1", account, testCreationContext(true)); node != nil {
+		t.Errorf("createNodeForApplicationID created %s %q for the same Job", node.NodeType, node.UniqueKey)
+	}
+
+	// An eBPF-only account keeps its Jobs, and they stay sweepable: a Job that
+	// falls silent has most likely finished, unlike a quiet Deployment.
+	for _, kind := range []string{"Job", "CronJob"} {
+		app := &core.ServiceApplication{
+			Id: core.ServiceApplicationId{Name: "report", Kind: kind, Namespace: "batch"},
+		}
+		node := source.createNodeForApplication(app, "tenant-1", account, testCreationContext(false))
+		if node == nil {
+			t.Fatalf("eBPF-only account got no %s node", kind)
+		}
+		if _, marked := node.Properties[core.FlowAuthoritativeProperty]; marked {
+			t.Errorf("%s node carries %s; finished Jobs in eBPF-only accounts would never be retired",
+				kind, core.FlowAuthoritativeProperty)
+		}
 	}
 }
 
@@ -283,13 +371,13 @@ func TestFlowMayCreate_PolicyMatrix(t *testing.T) {
 	}{
 		{core.NodeTypeWorkload, true, false, "inventory owns which workloads exist"},
 		{core.NodeTypeWorkload, false, true, "nothing else can describe this cluster"},
-		// Job and CronJob are NOT gated: k8s_source maps both inventory kinds
-		// to NodeTypeWorkload, so nothing static emits these two types and a
-		// flow source is their only producer (same position as CRD).
-		{core.NodeTypeJob, true, true, "no static source emits NodeTypeJob"},
-		{core.NodeTypeJob, false, true, "no static source emits NodeTypeJob"},
-		{core.NodeTypeCronJob, true, true, "no static source emits NodeTypeCronJob"},
-		{core.NodeTypeCronJob, false, true, "no static source emits NodeTypeCronJob"},
+		// Job and CronJob are gated like Workload: k8s_source files both
+		// inventory kinds as Workload nodes, and nodeTypesToTryFor probes
+		// Workload first, so a miss means the inventory has no such object.
+		{core.NodeTypeJob, true, false, "a running Job resolves to its Workload twin (#42923)"},
+		{core.NodeTypeJob, false, true, "nothing else can describe this cluster"},
+		{core.NodeTypeCronJob, true, false, "a running CronJob resolves to its Workload twin (#42923)"},
+		{core.NodeTypeCronJob, false, true, "nothing else can describe this cluster"},
 
 		// Unconditional: these are refused whatever the inventory looks like,
 		// because what reaches this path is a mislabelled pod name rather

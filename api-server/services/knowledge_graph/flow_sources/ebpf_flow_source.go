@@ -119,15 +119,6 @@ func isK8sAuthoritativeType(t core.NodeType) bool {
 // created and may never be retired".
 var flowProducedInfraTypes = map[core.NodeType]bool{
 	core.NodeTypeCRD: true,
-	// Job and CronJob for the same reason, found by running the policy against
-	// real data before merging: sources/k8s/workload.go registers both kinds
-	// with NodeType: core.NodeTypeWorkload ("Jobs and CronJobs build Workload
-	// nodes today even though their schemas declare Job and CronJob node
-	// types"), so a Job inventory row becomes a Workload node and no static
-	// source ever emits these two types. Every Job and CronJob node in the
-	// test database is flow-sourced. See inventoryOwnedWorkloadTypes.
-	core.NodeTypeJob:     true,
-	core.NodeTypeCronJob: true,
 }
 
 // recordK8sInventoryMiss records an observation of a workload-shaped
@@ -1221,7 +1212,7 @@ func (s *EbpfFlowSource) createNodeForApplication(
 	// Created because this account has no K8s inventory: a flow source is the
 	// only thing that can say this workload exists, so the sweep must not
 	// retire it on silence (see flowAuthoritativeProperty).
-	if inventoryOwnedWorkloadTypes[nodeType] && !cc.inventoryAuthoritative {
+	if flowAuthoritativeOnCreate(nodeType, cc.inventoryAuthoritative) {
 		properties[flowAuthoritativeProperty] = true
 	}
 
@@ -1483,7 +1474,7 @@ func (s *EbpfFlowSource) createNodeForApplicationID(
 	// Created because this account has no K8s inventory: a flow source is the
 	// only thing that can say this workload exists, so the sweep must not
 	// retire it on silence (see flowAuthoritativeProperty).
-	if inventoryOwnedWorkloadTypes[nodeType] && !cc.inventoryAuthoritative {
+	if flowAuthoritativeOnCreate(nodeType, cc.inventoryAuthoritative) {
 		properties[flowAuthoritativeProperty] = true
 	}
 
@@ -1611,6 +1602,12 @@ func isMaterialisableKind(kind string) bool {
 //     pod-direct traffic that the agent happened to label as service),
 //     then Service (covers prior eBPF observations of the same logical
 //     entity).
+//   - "job" / "cronjob" — probe Workload first: k8s_source files both
+//     inventory kinds as NodeTypeWorkload (specific_type KubernetesJob /
+//     KubernetesCronJob), so that is where a running one lives. Probing only
+//     Job/CronJob found nothing static and minted a parallel node beside the
+//     collector's (#42923). This probe is what makes it safe for
+//     inventoryOwnedWorkloadTypes to gate the two types.
 //   - Anything else — probe only the inferred type.
 //
 // If no probe matches, the caller falls back to createNodeForApplication
@@ -1620,12 +1617,15 @@ func isMaterialisableKind(kind string) bool {
 // known K8s entity.
 func (s *EbpfFlowSource) nodeTypesToTryFor(kind string) []core.NodeType {
 	inferred := s.inferNodeType(kind)
-	if inferred == core.NodeTypeService {
+	switch inferred {
+	case core.NodeTypeService:
 		return []core.NodeType{
 			core.NodeTypeK8sService,
 			core.NodeTypeWorkload,
 			core.NodeTypeService,
 		}
+	case core.NodeTypeJob, core.NodeTypeCronJob:
+		return []core.NodeType{core.NodeTypeWorkload, inferred}
 	}
 	return []core.NodeType{inferred}
 }

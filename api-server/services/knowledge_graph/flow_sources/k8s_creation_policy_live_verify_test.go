@@ -76,30 +76,42 @@ func TestVerifyK8sCreationPolicy_AgainstLiveDB(t *testing.T) {
 		t.Fatalf("tenant %s has no active nodes; wrong tenant or wrong database", tenantID)
 	}
 
-	// The check that caught the Job/CronJob mistake before it shipped, and the
-	// reason this harness exists. A type is only safe to gate if a static
-	// source actually EMITS it — otherwise gating deletes the whole population
-	// instead of the stale part of it. k8s_source registers Job and CronJob
-	// with NodeType: core.NodeTypeWorkload, so NodeTypeJob/NodeTypeCronJob
-	// have no static producer and gating them emptied every graph of Jobs and
-	// CronJobs. Asserted against real data rather than against an assumption,
-	// because the type registry is in a package flow_sources cannot import
-	// (sources imports flow_sources, so the dependency only goes one way).
+	// The check that caught the Job/CronJob mistake before #41619 shipped, and
+	// the reason this harness exists. A type is only safe to gate if a static
+	// source actually EMITS what a running object resolves to — otherwise
+	// gating deletes the whole population instead of the stale part of it.
+	// k8s_source registers Job and CronJob with NodeType: core.NodeTypeWorkload,
+	// so for those two the static producer is a Workload node of the matching
+	// specific_type, which nodeTypesToTryFor probes first (#42923). Asserted
+	// against real data rather than against an assumption, because the type
+	// registry is in a package flow_sources cannot import (sources imports
+	// flow_sources, so the dependency only goes one way).
+	staticTwin := map[core.NodeType]string{
+		core.NodeTypeJob:     "KubernetesJob",
+		core.NodeTypeCronJob: "KubernetesCronJob",
+	}
 	for nodeType := range inventoryOwnedWorkloadTypes {
+		emittedAs, specificType := nodeType, ""
+		if st, ok := staticTwin[nodeType]; ok {
+			emittedAs, specificType = core.NodeTypeWorkload, st
+		}
 		var staticNodes int
 		if err := dbm.Db.QueryRow(`
 			SELECT count(*) FROM public.knowledge_graph_node
-			WHERE node_type = $1 AND (properties->>'source') NOT IN ('ebpf','traces','manual',
+			WHERE node_type = $1 AND ($2 = '' OR specific_type = $2)
+			  AND (properties->>'source') NOT IN ('ebpf','traces','manual',
 				'datadog-apm','newrelic-apm','elastic-apm','aws-vpc-flow','vm-service-map')`,
-			string(nodeType)).Scan(&staticNodes); err != nil {
+			string(emittedAs), specificType).Scan(&staticNodes); err != nil {
 			t.Fatalf("count static %s nodes: %v", nodeType, err)
 		}
 		if staticNodes == 0 {
-			t.Errorf("%s is treated as inventory-owned, but NO static source has ever emitted one "+
-				"in this database — gating it deletes the entire population instead of the stale "+
-				"part of it. Move it to flowProducedInfraTypes.", nodeType)
+			t.Errorf("%s is treated as inventory-owned, but NO static source has ever emitted what a "+
+				"running one resolves to (%s %s) in this database — gating it deletes the entire "+
+				"population instead of the stale part of it. Move it to flowProducedInfraTypes.",
+				nodeType, emittedAs, specificType)
 		} else {
-			t.Logf("inventory-owned %s: %d statically-sourced nodes exist, safe to gate", nodeType, staticNodes)
+			t.Logf("inventory-owned %s: %d statically-sourced %s %s nodes exist, safe to gate",
+				nodeType, staticNodes, emittedAs, specificType)
 		}
 	}
 
@@ -164,11 +176,10 @@ func TestVerifyK8sCreationPolicy_AgainstLiveDB(t *testing.T) {
 			continue
 		}
 
-		// Partitioned by whether the type is gate-relevant at all. Only
-		// inventoryOwnedWorkloadTypes (Workload) is subject to the per-account
-		// decision; Job / CronJob / CRD are flow-produced types whose
-		// lifecycle this change does not touch, so they are expected to keep
-		// being created and carry no flow_authoritative marker.
+		// Partitioned by whether the type is gate-relevant at all.
+		// inventoryOwnedWorkloadTypes (Workload, Job, CronJob) are subject to
+		// the per-account decision; CRD is flow-produced and is expected to
+		// keep being created with no flow_authoritative marker.
 		gatedKept, gatedRefused := 0, 0
 		flowKept, flowRefused := 0, 0
 		var gatedKeptNames, flowKeptNames []string
@@ -200,11 +211,11 @@ func TestVerifyK8sCreationPolicy_AgainstLiveDB(t *testing.T) {
 			if gateRelevant {
 				gatedKept++
 				gatedKeptNames = append(gatedKeptNames, label)
-				// Only a gate-relevant type created in an inventory-less
-				// account needs the sweep exemption.
-				if !cc.inventoryAuthoritative && !marked {
-					t.Errorf("account %s (%s): created %s WITHOUT %s — the sweep would retire it on silence",
-						a.id, a.name, label, core.FlowAuthoritativeProperty)
+				// Only a Workload created in an inventory-less account needs
+				// the sweep exemption; a Job stays sweepable on silence.
+				if wantMarked := flowAuthoritativeOnCreate(core.NodeType(st.nodeType), cc.inventoryAuthoritative); marked != wantMarked {
+					t.Errorf("account %s (%s): created %s with %s=%v, want %v",
+						a.id, a.name, label, core.FlowAuthoritativeProperty, marked, wantMarked)
 				}
 			} else {
 				flowKept++
@@ -219,7 +230,7 @@ func TestVerifyK8sCreationPolicy_AgainstLiveDB(t *testing.T) {
 		sort.Strings(gatedKeptNames)
 		sort.Strings(flowKeptNames)
 
-		t.Logf("    gate-relevant (Workload): refused %d, created %d | flow-produced (Job/CronJob/CRD): created %d, refused %d",
+		t.Logf("    gate-relevant (Workload/Job/CronJob): refused %d, created %d | flow-produced (CRD): created %d, refused %d",
 			gatedRefused, gatedKept, flowKept, flowRefused)
 
 		if cc.inventoryAuthoritative {
@@ -241,7 +252,7 @@ func TestVerifyK8sCreationPolicy_AgainstLiveDB(t *testing.T) {
 		FROM k8s_workloads w
 		JOIN cloud_accounts ca ON ca.id = w.cloud_account_id
 		WHERE ca.tenant = $1 AND w.is_active
-		  AND w.kind IN ('Deployment','StatefulSet','DaemonSet')
+		  AND w.kind IN ('Deployment','StatefulSet','DaemonSet','CronJob')
 		LIMIT 40`, tenantID)
 	if err != nil {
 		t.Fatalf("load live workloads: %v", err)
