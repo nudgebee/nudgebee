@@ -406,6 +406,7 @@ type additionalConversationSessionRequestConfig struct {
 	askerRef              string
 	skipHistory           bool
 	title                 string
+	platform              string
 	// callerSource is the source the caller sent, before any fallback to the
 	// conversation's stored source.
 	callerSource ConversationSource
@@ -730,6 +731,22 @@ func ConversationSessionRequestWithChannelContextRefs(refs map[string]any) Conve
 	}
 }
 
+type sessionRequestWithPlatform struct {
+	platform string
+}
+
+func (h sessionRequestWithPlatform) apply(c *additionalConversationSessionRequestConfig) {
+	c.platform = h.platform
+}
+
+// ConversationSessionRequestWithPlatform carries the destination app the
+// caller knows it is answering in — see NBAgentRequest.Platform.
+func ConversationSessionRequestWithPlatform(platform string) ConversationSessionRequestConfig {
+	return sessionRequestWithPlatform{
+		platform: platform,
+	}
+}
+
 type sessionRequestWithReplyRef struct {
 	replyRef string
 }
@@ -906,6 +923,7 @@ func HandleConversationSessionRequest(ctx *security.RequestContext, agent NBAgen
 		AskerRef:              defaultConfig.askerRef,
 		Title:                 defaultConfig.title,
 		CallerSource:          defaultConfig.callerSource,
+		Platform:              defaultConfig.platform,
 	}
 
 	response, err := handleConversationRequest(ctx, agentRequest, agent, sessionId, defaultConfig.source)

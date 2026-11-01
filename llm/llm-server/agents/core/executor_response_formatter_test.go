@@ -66,6 +66,36 @@ func TestIsSlackReqest(t *testing.T) {
 	}
 }
 
+func TestResolvePlatform(t *testing.T) {
+	testCases := []struct {
+		name      string
+		platform  string
+		sessionID string
+		expected  string
+	}{
+		{name: "explicit slack wins over a non-slack-shaped session id", platform: "slack", sessionID: "some-uuid-session", expected: PlatformSlack},
+		{name: "explicit ms_teams wins over a slack-shaped session id", platform: "ms_teams", sessionID: "C064YLRJAHG-1757766276.809109", expected: PlatformMSTeams},
+		{name: "explicit google_chat", platform: "google_chat", sessionID: "", expected: PlatformGoogleChat},
+		{name: "explicit web", platform: "web", sessionID: "C064YLRJAHG", expected: PlatformWeb},
+		{name: "unrecognized explicit value falls back to the session id guess", platform: "discord", sessionID: "C064YLRJAHG", expected: PlatformSlack},
+		{name: "explicit value is normalized for case and whitespace", platform: "  Slack  ", sessionID: "some-uuid-session", expected: PlatformSlack},
+		{name: "normalized value returned, not the original casing", platform: "MS_TEAMS", sessionID: "", expected: PlatformMSTeams},
+		{name: "no explicit platform, slack-shaped session id", platform: "", sessionID: "C064YLRJAHG-1757766276.809109", expected: PlatformSlack},
+		{name: "no explicit platform, teams 19: session id", platform: "", sessionID: "19:abcdef@thread.tacv2", expected: PlatformMSTeams},
+		{name: "no explicit platform, teams a: session id", platform: "", sessionID: "a:abcdef", expected: PlatformMSTeams},
+		{name: "no explicit platform, google chat session id", platform: "", sessionID: "spaces/AAAA/threads/BBBB", expected: PlatformGoogleChat},
+		{name: "no explicit platform, unrecognized session id shape defaults to web", platform: "", sessionID: "not-a-known-shape", expected: PlatformWeb},
+		{name: "no explicit platform, empty session id defaults to web", platform: "", sessionID: "", expected: PlatformWeb},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			request := NBAgentRequest{SessionId: tc.sessionID, Platform: tc.platform}
+			assert.Equal(t, tc.expected, resolvePlatform(request))
+		})
+	}
+}
+
 func TestConvertMarkdownToSlackMarkdown(t *testing.T) {
 	testCases := []struct {
 		name     string

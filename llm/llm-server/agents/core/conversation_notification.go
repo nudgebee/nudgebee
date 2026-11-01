@@ -27,6 +27,15 @@ func resolveNotificationSessionId(response NBAgentResponse, agentRequest NBAgent
 
 // renderFollowupQuestion converts the followup question to Slack mrkdwn. Only
 // Slack needs this; Teams/Google-Chat render GitHub markdown natively.
+//
+// Deliberately keyed on sessionId alone, not the turn's Platform: this
+// formats a reply for sendReplyToNotificationServer's webhook delivery,
+// which notifications-server always routes by the conversation's session id
+// shape, regardless of which app the triggering turn came from (e.g. a web
+// follow-up on a Slack-born conversation still delivers into the Slack
+// thread). Platform answers "where did this turn originate", a different
+// question from "where will this reply land" — using it here would skip
+// Slack's mrkdwn conversion for a reply that still goes to Slack.
 func renderFollowupQuestion(question string, sessionId string, accountId string) string {
 	if isSlackRequest(NBAgentRequest{SessionId: sessionId}) {
 		return convertMarkdownToSlackMarkdown(question, chatCitationPageURL(accountId, sessionId))

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"nudgebee/llm/config"
+
 	"github.com/stretchr/testify/assert"
 )
 
@@ -25,6 +27,72 @@ func TestRenderChannelContextBlock_FencesAndFramesTheTranscript(t *testing.T) {
 	// And it must tell the model to USE the conversation to scope a vague
 	// question — not merely to hold it as passive background.
 	assert.Contains(t, block, "scope the question")
+}
+
+func TestRenderPlatformContextBlock_EmptyForWebAndUnknown(t *testing.T) {
+	// Web and an unrecognized/unset platform need no destination-specific
+	// guidance - the full-featured surface has no limits to write around.
+	assert.Equal(t, "", renderPlatformContextBlock(PlatformWeb))
+	assert.Equal(t, "", renderPlatformContextBlock(""))
+	assert.Equal(t, "", renderPlatformContextBlock("discord"))
+}
+
+func TestRenderPlatformContextBlock_NamesEachPlatformsRealLimits(t *testing.T) {
+	slack := renderPlatformContextBlock(PlatformSlack)
+	assert.True(t, strings.HasPrefix(slack, "<destination_platform>"))
+	assert.True(t, strings.HasSuffix(slack, "</destination_platform>"))
+	assert.Contains(t, slack, "Slack")
+	assert.Contains(t, slack, "20 columns")
+	assert.Contains(t, slack, "100 rows")
+	assert.Contains(t, slack, "10000 per table")
+	assert.Contains(t, slack, "20 data points")
+	assert.Contains(t, slack, "12 series")
+	// A flowchart/architecture diagram has no such cap, but Mermaid's OWN
+	// pie/line/bar chart type renders through the same Slack caps as
+	// nb-chart (mermaid_chart.py reuses the identical _SLACK_MAX_* constants)
+	// - the note must not claim it is exempt too.
+	assert.Contains(t, slack, "A Mermaid pie/line/bar chart renders the same way, so the same limit applies to it too")
+	assert.Contains(t, slack, "A Mermaid flowchart, architecture, or timeline diagram is not a data chart and is unaffected by this limit")
+
+	teams := renderPlatformContextBlock(PlatformMSTeams)
+	assert.Contains(t, teams, "Microsoft Teams")
+	assert.Contains(t, teams, "shows only as its title here")
+	// An explicit chart/graph request must not be dropped just because the
+	// note says not to rely on the chart element alone.
+	assert.Contains(t, teams, "still include the nb-chart block")
+	// Teams dumps any mermaid fence as raw monospace text regardless of type,
+	// so "unaffected" is accurate here without the pie/line/bar distinction
+	// Slack needs.
+	assert.Contains(t, teams, "a Mermaid diagram is unaffected")
+
+	gchat := renderPlatformContextBlock(PlatformGoogleChat)
+	assert.Contains(t, gchat, "Google Chat")
+	// Unlike Teams, Google Chat has no fallback for an nb-chart block at all
+	// (it would show as a raw, broken block) - so here the chart must never
+	// be included, even when the user explicitly asked for one.
+	assert.Contains(t, gchat, "Never put a data chart")
+	assert.Contains(t, gchat, "even if asked for one")
+	assert.Contains(t, gchat, "a Mermaid diagram is unaffected")
+}
+
+// TestPlatformContextBlock_GatedByFeatureFlag: Platform threading/resolvePlatform
+// stay on unconditionally (pure plumbing, no behavior change on their own) - only
+// injecting the block into the prompt is gated, so it can be tried on specific
+// environments before a wider rollout.
+func TestPlatformContextBlock_GatedByFeatureFlag(t *testing.T) {
+	previous := config.Config.LlmServerPlatformAwareAnswersEnabled
+	t.Cleanup(func() { config.Config.LlmServerPlatformAwareAnswersEnabled = previous })
+
+	request := NBAgentRequest{AgentId: "a", AccountId: "acc-1", SessionId: "C064YLRJAHG-1757766276.809109"}
+
+	config.Config.LlmServerPlatformAwareAnswersEnabled = false
+	off := (&NBReActPlanner4{request: request}).humanText("q")
+	assert.NotContains(t, off, "destination_platform")
+
+	config.Config.LlmServerPlatformAwareAnswersEnabled = true
+	on := (&NBReActPlanner4{request: request}).humanText("q")
+	assert.Contains(t, on, "destination_platform")
+	assert.Contains(t, on, "Slack")
 }
 
 func TestRenderChannelContextBlock_KeepsHostileTextInsideTheFence(t *testing.T) {

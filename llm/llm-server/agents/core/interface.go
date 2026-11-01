@@ -207,6 +207,11 @@ type NBAgentRequest struct {
 	// Title, when set, names a new conversation instead of the query-derived or
 	// LLM-generated title. For automated runs whose title other code reads.
 	Title string `json:"title,omitempty"`
+	// Platform names the app this conversation is answered in (see
+	// PlatformSlack/PlatformMSTeams/PlatformGoogleChat/PlatformWeb). Empty means
+	// unknown — resolvePlatform() then falls back to guessing from SessionId's
+	// shape, same as before this field existed.
+	Platform string `json:"platform,omitempty"`
 }
 
 // DO not use for API calls

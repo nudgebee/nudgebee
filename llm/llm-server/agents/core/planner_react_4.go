@@ -1702,6 +1702,8 @@ const react4HumanPromptTemplate = `The current date and time is {{.today}}.
 {{.memory_context_block}}
 {{end}}{{if .channel_context_block}}
 {{.channel_context_block}}
+{{end}}{{if .platform_context_block}}
+{{.platform_context_block}}
 {{end}}{{if .user_style_block}}
 {{.user_style_block}}
 {{end}}{{end}}{{if .notebook}}
@@ -1717,7 +1719,7 @@ func newReact4HumanPromptTemplate() prompts.PromptTemplate {
 	vars := []string{
 		"today", "kb_prestep_content", "rag_examples", "skill_lists_menu", "global_preferences_block",
 		"user_context_block", "execution_targets_block", "is_top_level", "orchestrator_mode", "conversation_context", "history",
-		"evidence_index", "memory_context_block", "channel_context_block", "user_style_block", "notebook", "input",
+		"evidence_index", "memory_context_block", "channel_context_block", "platform_context_block", "user_style_block", "notebook", "input",
 	}
 	return prompts.NewPromptTemplate(react4HumanPromptTemplate, vars)
 }
@@ -1731,10 +1733,13 @@ func (o *NBReActPlanner4) humanText(input string) string {
 	}
 
 	isTopLevel := o.isTopLevel()
-	var memoryContextBlock, channelContextBlock, userStyleBlock string
+	var memoryContextBlock, channelContextBlock, platformContextBlock, userStyleBlock string
 	if isTopLevel {
 		memoryContextBlock = strings.TrimSpace(renderMemoryContextBlock(react4MemoryContext(o.request.MemoryContext)))
 		channelContextBlock = strings.TrimSpace(renderChannelContextBlock(o.request.ChannelContext))
+		if config.Config.LlmServerPlatformAwareAnswersEnabled {
+			platformContextBlock = strings.TrimSpace(renderPlatformContextBlock(resolvePlatform(o.request)))
+		}
 		userStyleBlock = strings.TrimSpace(renderUserStyleBlock(o.request.UserStyle))
 	}
 
@@ -1753,6 +1758,7 @@ func (o *NBReActPlanner4) humanText(input string) string {
 		"evidence_index":           strings.TrimSpace(o.evidenceIndex),
 		"memory_context_block":     memoryContextBlock,
 		"channel_context_block":    channelContextBlock,
+		"platform_context_block":   platformContextBlock,
 		"user_style_block":         userStyleBlock,
 		"notebook":                 strings.TrimSpace(o.turnStartNotebookText()),
 		"input":                    input,

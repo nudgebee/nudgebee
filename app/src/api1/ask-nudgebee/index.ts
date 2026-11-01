@@ -603,6 +603,12 @@ const api = {
     if (data.remediation_pick) {
       query.remediation_pick = data.remediation_pick;
     }
+    // Always send explicitly: a conversation can be continued here after
+    // starting in Slack/Teams/Google Chat, where session_id keeps that
+    // platform's shape — so the backend's own guess from session_id would
+    // keep reporting the old platform. Sending "web" here wins over that
+    // guess (see NBAgentRequest.Platform).
+    query.platform = 'web';
     query.async = true;
     const response = await queryGraphQL(
       AI_TRIGGER_INVESTIGATE_RESPONSE.replace('__REQUEST__', gqlStringify(query)),
@@ -630,6 +636,9 @@ const api = {
     query.conversation_id = data.conversation_id;
     query.agent_id = data.agent_id;
     query.message_id = data.message_id;
+    // See the matching comment in aiGenerateInvestigate — a follow-up here can
+    // belong to a conversation that started on Slack/Teams/Google Chat.
+    query.platform = 'web';
     query.async = true;
     if (data.resolution) {
       query.resolution = data.resolution;

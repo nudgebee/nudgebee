@@ -211,6 +211,7 @@ class Events:
             "user_id": cached_entry["user_id"],
             "session_id": cached_entry["session_id"],
             "source": "InstantNotification",
+            "platform": "slack",
             "async": True,
         }
         # Per-question correlator, always this exact physical thread — unlike
@@ -2759,6 +2760,7 @@ class Events:
                 "user_id": cached_entry["user_id"],
                 "session_id": cached_entry["session_id"],
                 "source": "InstantNotification",
+                "platform": "ms_teams",
                 "async": True,
             }
             if alert_context:
@@ -3247,6 +3249,7 @@ class Events:
                 "user_id": cached_entry["user_id"],
                 "session_id": cached_entry.get("session_id", thread_name),
                 "source": "InstantNotification",
+                "platform": "google_chat",
                 "async": True,
             }
             headers = {
