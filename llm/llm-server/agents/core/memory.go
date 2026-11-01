@@ -256,6 +256,24 @@ func IsAcceptableMemoryContent(content, memType, subject string) (bool, string) 
 	return isAcceptableMemoryFact(MemoryFact{Content: content, Type: memType, Subject: subject})
 }
 
+// recurrenceTypesInstruction tells the extractor, for tenants with the memory
+// module, to leave recurrence types to the patterns job.
+const recurrenceTypesInstruction = "\n\nDo NOT emit pattern, workflow or troubleshooting_guide facts: one investigation " +
+	"cannot show that something recurs, and a separate job finds those across conversations. " +
+	"Emit only investigation_result, architectural_fact, dependency_mapping, configuration_insight or user_preference."
+
+// isRecurrenceMemoryType reports whether a memory type is defined by
+// recurrence. One investigation can't show that, so with the memory module on
+// the per-turn extractor doesn't save these; the patterns job finds them
+// across conversations. Without the module there is no such job, so they stay.
+func isRecurrenceMemoryType(t memory.MemoryType) bool {
+	switch memory.MemoryType(strings.ToLower(strings.TrimSpace(string(t)))) {
+	case memory.MemoryTypePattern, memory.MemoryTypeWorkflow, memory.MemoryTypeTroubleshooting, "troubleshooting":
+		return true
+	}
+	return false
+}
+
 // isAcceptableMemoryFact decides whether an extracted fact is worth saving
 // to the long-term memory store. The second return value is a short reason
 // for observability and unit-test readability.
@@ -418,6 +436,11 @@ func extractLongTermMemory(ctx *security.RequestContext, agent NBAgent, request 
 	// Create the dynamic human message
 	humanPrompt := fmt.Sprintf("Original Question: %s\nFinal Resolution: %s\nInvestigation Notes (Notebook): %s\n\nExisting Knowledge (Facts already learned):\n%s",
 		request.Query, response, notebook, existingMemoriesStr)
+	if memoryModuleActive {
+		// Appended to the user message, not the system prompt, so the shared
+		// prompt cache and tenants without the memory module are unaffected.
+		humanPrompt += recurrenceTypesInstruction
+	}
 
 	messages := []llms.MessageContent{
 		{
@@ -476,6 +499,14 @@ func extractLongTermMemory(ctx *security.RequestContext, agent NBAgent, request 
 					memType = memory.MemoryTypePattern
 				} else if fact.IsWorkflow {
 					memType = memory.MemoryTypeWorkflow
+				}
+
+				// The raw type is checked too: Validate maps unknown spellings such
+				// as "troubleshooting" to investigation_result.
+				if memoryModuleActive && (isRecurrenceMemoryType(memType) || isRecurrenceMemoryType(memory.MemoryType(fact.Type))) {
+					ctx.GetLogger().Debug("agentexecutor: skipping recurrence-type fact from a single investigation", "type", memType, "raw_type", fact.Type)
+					stats.Skipped++
+					continue
 				}
 
 				if preferenceOnly && memType != memory.MemoryTypeUserPreference {

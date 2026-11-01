@@ -3,6 +3,7 @@ package core
 import (
 	"testing"
 
+	"nudgebee/llm/memory"
 	toolcore "nudgebee/llm/tools/core"
 
 	"github.com/stretchr/testify/assert"
@@ -138,4 +139,18 @@ func TestMemoryWriteSucceeded(t *testing.T) {
 		toolcore.MemoryWriteNotSaved+" These existing memories may be the same thing:")}), "a write that returned related memories saved nothing")
 	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("memory_write", false,
 		"Memory writes are not allowed in automated runs (event / autopilot / cron / workflow).")}), "a refusal saved nothing")
+}
+
+// One investigation can't show that something recurs, so the per-turn
+// extractor keeps only the single-conversation types.
+func TestIsRecurrenceMemoryType_KeepsOnlySingleConversationTypes(t *testing.T) {
+	for _, mt := range []memory.MemoryType{memory.MemoryTypePattern, memory.MemoryTypeWorkflow, memory.MemoryTypeTroubleshooting, "troubleshooting", " Pattern "} {
+		assert.True(t, isRecurrenceMemoryType(mt), mt)
+	}
+	for _, mt := range []memory.MemoryType{
+		memory.MemoryTypeUserPreference, memory.MemoryTypeArchitecturalFact, memory.MemoryTypeDependencyMapping,
+		memory.MemoryTypeConfigInsight, memory.MemoryTypeInvestigationResult,
+	} {
+		assert.False(t, isRecurrenceMemoryType(mt), mt)
+	}
 }
