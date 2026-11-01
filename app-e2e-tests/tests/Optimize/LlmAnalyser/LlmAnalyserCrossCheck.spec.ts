@@ -7,13 +7,13 @@ import {
   openScreen,
   pagerTotal,
   rowTexts,
-  selectLastMonth,
+  selectFirstWeekOfLastMonth,
 } from "./llmAnalyserHelper";
 import { LlmAnalyserLocators } from "./llmAnalyserLocators";
 import { parseCount, parseDuration, parseMoney } from "./llmAnalyserParse";
 
 const SPEC_TIMEOUT_MS = 300000;
-// Tests that pick Last Month carry no @test: the test env makes a new tenant per iteration, so last month is always empty there and they would only ever skip.
+// Tests that pick a window in last month carry no @test: the test env makes a new tenant per iteration, so last month is always empty there and they would only ever skip.
 
 // Column positions in the Models, Conversations and Tools tables, from the header lists in ModelsView.tsx, ConversationsTable.tsx and ToolsView.tsx.
 const MODEL_COST = 1;
@@ -53,11 +53,11 @@ test.describe("LLM Analyser cross-checks", () => {
   });
 
   test(
-    "LLM Analyser - set last month on Overview, read Total AI cost and Cache storage, verify their difference equals the conversations cost total",
+    "LLM Analyser - set the first week of last month on Overview, read Total AI cost and Cache storage, verify their difference equals the conversations cost total",
     { tag: ["@dev", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "overview");
-      const listed = await selectLastMonth(page, locators);
+      const listed = await selectFirstWeekOfLastMonth(page, locators);
 
       await expect
         .poll(
@@ -73,11 +73,11 @@ test.describe("LLM Analyser cross-checks", () => {
   );
 
   test(
-    "LLM Analyser - set last month on Overview, read Runs, open Conversations, verify the pager total is the same number",
+    "LLM Analyser - set the first week of last month on Overview, read Runs, open Conversations, verify the pager total is the same number",
     { tag: ["@dev", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "overview");
-      const listed = await selectLastMonth(page, locators);
+      const listed = await selectFirstWeekOfLastMonth(page, locators);
       await expect.poll(() => kpiRuns(locators), { message: "Overview Runs should equal the conversations total", timeout: 90000 }).toBe(listed.totals.total_tasks);
 
       await openScreen(locators, "conversations");
@@ -87,11 +87,11 @@ test.describe("LLM Analyser cross-checks", () => {
   );
 
   test(
-    "LLM Analyser - set last month on Overview, read Total AI cost, Cache storage, Runs and Avg cost per run, verify the average is token cost divided by Runs",
+    "LLM Analyser - set the first week of last month on Overview, read Total AI cost, Cache storage, Runs and Avg cost per run, verify the average is token cost divided by Runs",
     { tag: ["@dev", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "overview");
-      await selectLastMonth(page, locators);
+      await selectFirstWeekOfLastMonth(page, locators);
 
       // Avg cost / run is token cost over Runs, so Cache storage has to come out of Total AI cost first.
       await expect
@@ -110,11 +110,11 @@ test.describe("LLM Analyser cross-checks", () => {
   );
 
   test(
-    "LLM Analyser - set last month on Overview, open Models and page through every model, verify the model costs add up to the conversations cost total",
+    "LLM Analyser - set the first week of last month on Overview, open Models and page through every model, verify the model costs add up to the conversations cost total",
     { tag: ["@dev", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "overview");
-      const listed = await selectLastMonth(page, locators);
+      const listed = await selectFirstWeekOfLastMonth(page, locators);
       await openScreen(locators, "models");
       await expect(locators.tableRows("models-table").first()).toBeVisible({ timeout: 120000 });
 
@@ -139,11 +139,11 @@ test.describe("LLM Analyser cross-checks", () => {
   );
 
   test(
-    "LLM Analyser - set last month on Overview, open Conversations and Models, verify the date range label stays the same",
+    "LLM Analyser - set the first week of last month on Overview, open Conversations and Models, verify the date range label stays the same",
     { tag: ["@dev", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "overview");
-      await selectLastMonth(page, locators);
+      await selectFirstWeekOfLastMonth(page, locators);
       const label = (await locators.dateRange.innerText()).trim();
 
       for (const screen of ["conversations", "models"] as const) {
@@ -154,15 +154,15 @@ test.describe("LLM Analyser cross-checks", () => {
   );
 
   test(
-    "LLM Analyser - set last month on Conversations, open a conversation shorter than a day, verify the detail shows the same cost and tokens as the row",
+    "LLM Analyser - set the first week of last month on Conversations, open a conversation shorter than a day, verify the detail shows the same cost and tokens as the row",
     { tag: ["@dev", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "conversations");
-      await selectLastMonth(page, locators);
+      await selectFirstWeekOfLastMonth(page, locators);
       await expect(locators.conversationsRows.first()).toBeVisible({ timeout: 120000 });
 
       const picked = await pickShortConversation(locators);
-      test.skip(!picked, "No conversation under a day on the first page of last month");
+      test.skip(!picked, "No conversation under a day on the first page of the first week of last month");
       const { row, cells } = picked!;
 
       const cost = cells[CONV_COST].trim();
@@ -223,15 +223,15 @@ test.describe("LLM Analyser cross-checks", () => {
   );
 
   test(
-    "LLM Analyser - set last month on Conversations, open a conversation shorter than a day, verify the detail Wall clock equals the row Duration and splits into model latency, tool time and overhead",
+    "LLM Analyser - set the first week of last month on Conversations, open a conversation shorter than a day, verify the detail Wall clock equals the row Duration and splits into model latency, tool time and overhead",
     // Left out of OSS: on the OSS build the detail Wall clock differed from the row Duration by 15s (see #39229), so it fails there until that is explained.
     { tag: ["@dev", "@regression", "@functional"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "conversations");
-      await selectLastMonth(page, locators);
+      await selectFirstWeekOfLastMonth(page, locators);
       await expect(locators.conversationsRows.first()).toBeVisible({ timeout: 120000 });
       const picked = await pickShortConversation(locators);
-      test.skip(!picked, "No conversation under a day on the first page of last month");
+      test.skip(!picked, "No conversation under a day on the first page of the first week of last month");
       const { row, cells } = picked!;
       const duration = cells[CONV_DURATION].trim();
 
@@ -256,11 +256,11 @@ test.describe("LLM Analyser cross-checks", () => {
   );
 
   test(
-    "LLM Analyser - set last month on Overview, open Agents and the top agent's conversation, verify the detail lists as many model calls as the Calls column",
+    "LLM Analyser - set the first week of last month on Overview, open Agents and the top agent's conversation, verify the detail lists as many model calls as the Calls column",
     { tag: ["@dev", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "overview");
-      await selectLastMonth(page, locators);
+      await selectFirstWeekOfLastMonth(page, locators);
       await openScreen(locators, "agents");
       const first = locators.tableRows("agents-leaderboard").first();
       await expect(first).toBeVisible({ timeout: 120000 });
@@ -274,11 +274,11 @@ test.describe("LLM Analyser cross-checks", () => {
   );
 
   test(
-    "LLM Analyser - set last month on Overview, open Users and drill into a named user, verify the conversation count and the Total AI cost match the Users row",
+    "LLM Analyser - set the first week of last month on Overview, open Users and drill into a named user, verify the conversation count and the Total AI cost match the Users row",
     { tag: ["@dev", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       const locators = await openAnalyser(page, "overview");
-      await selectLastMonth(page, locators);
+      await selectFirstWeekOfLastMonth(page, locators);
       await openScreen(locators, "users");
       await expect(locators.tableRows("users-leaderboard").first()).toBeVisible({ timeout: 120000 });
 
@@ -291,7 +291,7 @@ test.describe("LLM Analyser cross-checks", () => {
           break;
         }
       }
-      test.skip(!picked, "No named user on the first page of last month");
+      test.skip(!picked, "No named user on the first page of the first week of last month");
       const { row, cells } = picked!;
       const convs = parseCount(cells[USER_CONVS]);
       const cost = parseMoney(cells[USER_COST]);

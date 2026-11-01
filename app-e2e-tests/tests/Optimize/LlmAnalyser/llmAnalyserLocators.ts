@@ -63,6 +63,9 @@ export class LlmAnalyserLocators extends OptimizeLocators {
   readonly costReportEmpty: Locator;
   readonly costReportDisabled: Locator;
   readonly dateRange: Locator;
+  readonly rangeFrom: Locator;
+  readonly rangeTo: Locator;
+  readonly applyRange: Locator;
   readonly pagerSummary: Locator;
   readonly nextPage: Locator;
 
@@ -151,6 +154,11 @@ export class LlmAnalyserLocators extends OptimizeLocators {
       // Older builds (OSS) show the preset name instead of the dates once a preset is picked.
       .or(this.filterBar.locator("button").filter({ hasText: "Last Month" }))
       .first();
+
+    // The absolute-range fields are MUI date inputs with only their label to go on; the name must be exact because "From" alone also matches a column tooltip.
+    this.rangeFrom = page.getByRole("textbox", { name: "From", exact: true });
+    this.rangeTo = page.getByRole("textbox", { name: "To", exact: true });
+    this.applyRange = page.getByRole("button", { name: "Apply Time Range" });
 
     // The "1-10 of 5,145" text of the table footer. One table is mounted per screen, so the first match is the screen's own.
     this.pagerSummary = this.root.getByText(/\d+\s*[-–]\s*\d+\s*of\s*[\d,]+/).first();

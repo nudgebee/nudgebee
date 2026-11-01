@@ -254,24 +254,45 @@ export interface ConversationCosts {
   page: { total: number };
 }
 
-// Sets the window to last calendar month. The default window includes today, and a live tenant keeps adding runs to it between two reads.
-// Returns the filter-wide totals for that window, which the same response carries whichever screen asked.
-export async function selectLastMonth(page: Page, locators: LlmAnalyserLocators): Promise<ConversationCosts> {
-  // The picker works out the month from the browser's local date and sends it as e.g. "startDate":"2026-09-01T00:00:00Z"; UTC would pick the wrong month near a month end.
-  // The page-load request for the default window is still in flight and must not be taken for it.
-  const now = new Date();
-  const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const monthStart = `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, "0")}-01`;
-  const listed = waitForAction(page, "ai_list_conversation_costs", `"startDate":"${monthStart}T00:00:00Z"`);
-  await locators.dateRange.click();
-  await page.getByText("Last Month", { exact: true }).click();
+// Runs one way of choosing a window (windowStart is that window's first day) and returns the filter-wide totals the list call carries for it, whichever screen asked.
+// The picker works out its dates from the browser's local date and sends them as e.g. "startDate":"2026-09-01T00:00:00Z"; UTC would pick the wrong month near a month end.
+// The page-load request for the default window is still in flight and must not be taken for it, so the wait is on this window's start date.
+async function pickWindow(page: Page, windowStart: Date, what: string, choose: () => Promise<void>): Promise<ConversationCosts> {
+  const start = `${windowStart.getFullYear()}-${pad(windowStart.getMonth() + 1)}-${pad(windowStart.getDate())}`;
+  const listed = waitForAction(page, "ai_list_conversation_costs", `"startDate":"${start}T00:00:00Z"`);
+  await choose();
   const body = await (await listed).json();
   // The picker leaves a backdrop over the page that swallows the next click.
   await page.keyboard.press("Escape");
   const costs: ConversationCosts = body.data.ai_list_conversation_costs.data;
-  // A tenant created after last month has no usage in it (test env makes a new tenant per iteration), so there is nothing to cross-check.
-  test.skip(costs.totals.total_tasks === 0, "No usage in last month for this tenant");
+  // A tenant created after the window has no usage in it (test env makes a new tenant per iteration), so there is nothing to cross-check.
+  test.skip(costs.totals.total_tasks === 0, `No usage in ${what} for this tenant`);
   return costs;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+// Picks the Last Month preset. The default window includes today, and a live tenant keeps adding runs to it between two reads.
+export async function selectLastMonth(page: Page, locators: LlmAnalyserLocators): Promise<ConversationCosts> {
+  const now = new Date();
+  return pickWindow(page, new Date(now.getFullYear(), now.getMonth() - 1, 1), "last month", async () => {
+    await locators.dateRange.click();
+    await page.getByText("Last Month", { exact: true }).click();
+  });
+}
+
+// Types the first week of last month into the absolute range. It is closed like the whole month, so it cannot drift,
+// but on dev it loads in about 6 s where the month takes about a minute.
+export async function selectFirstWeekOfLastMonth(page: Page, locators: LlmAnalyserLocators): Promise<ConversationCosts> {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const day = (d: number, time: string) => `${pad(first.getMonth() + 1)}/${pad(d)}/${first.getFullYear()} ${time}`;
+  return pickWindow(page, first, "the first week of last month", async () => {
+    await locators.dateRange.click();
+    await locators.rangeFrom.fill(day(1, "12:00 AM"));
+    await locators.rangeTo.fill(day(7, "11:59 PM"));
+    await locators.applyRange.click();
+  });
 }
 
 // A money card on the Overview KPI row, e.g. "Total AI cost\n$1.35K" or "Cache storage\nAccount-Wide\n$346.68".
