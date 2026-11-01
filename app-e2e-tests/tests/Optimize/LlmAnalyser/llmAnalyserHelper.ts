@@ -1,7 +1,7 @@
-// Not for OSS
-import { Page, Locator, Browser, expect } from "@playwright/test";
+import { Page, Locator, Browser, expect, test } from "@playwright/test";
 import { LoginPage } from "../../../pages/LoginPage";
 import { LlmAnalyserLocators, AnalyserScreen } from "./llmAnalyserLocators";
+import { Reading, parseMoney, parseCount } from "./llmAnalyserParse";
 import {
   discardUnsavedEdits,
   openTenantSettings,
@@ -240,4 +240,60 @@ export async function expectToggleChecked(
 // with an invisible backdrop that swallows clicks page-wide. Mid-viewport is neither.
 export async function parkCursor(page: Page): Promise<void> {
   await page.mouse.move(640, 500);
+}
+
+// Every module call goes to the same /api/graphql URL, so the action name inside the request body is the only way to tell them apart.
+// A month of usage is a slow query: on dev the list call took ~35 s and the KPI call ~58 s on a quiet machine, so CI under load needs well over a minute.
+// bodyHas narrows the match to one request, e.g. one date window, so a late response from the page load cannot satisfy it.
+export function waitForAction(page: Page, action: string, bodyHas = "") {
+  return page.waitForResponse((res) => res.url().includes("/api/graphql") && (res.request().postData() ?? "").includes(`${action}(`) && (res.request().postData() ?? "").includes(bodyHas), { timeout: 120000 });
+}
+
+export interface ConversationCosts {
+  totals: { total_cost_usd: number; total_tasks: number };
+  page: { total: number };
+}
+
+// Sets the window to last calendar month. The default window includes today, and a live tenant keeps adding runs to it between two reads.
+// Returns the filter-wide totals for that window, which the same response carries whichever screen asked.
+export async function selectLastMonth(page: Page, locators: LlmAnalyserLocators): Promise<ConversationCosts> {
+  // The picker works out the month from the browser's local date and sends it as e.g. "startDate":"2026-09-01T00:00:00Z"; UTC would pick the wrong month near a month end.
+  // The page-load request for the default window is still in flight and must not be taken for it.
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const monthStart = `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, "0")}-01`;
+  const listed = waitForAction(page, "ai_list_conversation_costs", `"startDate":"${monthStart}T00:00:00Z"`);
+  await locators.dateRange.click();
+  await page.getByText("Last Month", { exact: true }).click();
+  const body = await (await listed).json();
+  // The picker leaves a backdrop over the page that swallows the next click.
+  await page.keyboard.press("Escape");
+  const costs: ConversationCosts = body.data.ai_list_conversation_costs.data;
+  // A tenant created after last month has no usage in it (test env makes a new tenant per iteration), so there is nothing to cross-check.
+  test.skip(costs.totals.total_tasks === 0, "No usage in last month for this tenant");
+  return costs;
+}
+
+// A money card on the Overview KPI row, e.g. "Total AI cost\n$1.35K" or "Cache storage\nAccount-Wide\n$346.68".
+export async function kpiMoney(locators: LlmAnalyserLocators, label: string): Promise<Reading> {
+  // The row is not rendered while a long window is still loading, and dev's 10s action timeout is shorter than that.
+  const text = await locators.kpiRow.innerText({ timeout: 60000 });
+  const match = text.match(new RegExp(`${label}[^$]*(\\$[\\d,.]+[KMB]?)`));
+  if (!match) throw new Error(`KPI "${label}" not found in: ${text}`);
+  return parseMoney(match[1]);
+}
+
+export async function kpiRuns(locators: LlmAnalyserLocators): Promise<number> {
+  const text = await locators.kpiRow.innerText({ timeout: 60000 });
+  const match = text.match(/Runs\s+([\d,]+)/);
+  if (!match) throw new Error(`KPI "Runs" not found in: ${text}`);
+  return parseCount(match[1]);
+}
+
+export async function rowTexts(row: Locator): Promise<string[]> {
+  return row.locator("td").allInnerTexts();
+}
+
+export async function pagerTotal(locators: LlmAnalyserLocators): Promise<number> {
+  return parseCount(await locators.pagerSummary.innerText());
 }
