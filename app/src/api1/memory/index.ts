@@ -163,6 +163,16 @@ export const prefsSet = (opts: { userId?: string; key: string; value: unknown; a
     agent_module: opts.agentModule ?? '',
   });
 
+// Edit: saves the preference as this sentence, replacing the row with this id.
+export const prefsRewrite = (opts: { id: string; key: string; description: string }) =>
+  call('ai_memory_upsert', {
+    layer: 'prefs',
+    scope: 'user',
+    id: opts.id,
+    key: opts.key,
+    description: opts.description,
+  });
+
 export const prefsClear = (opts: { userId?: string; key: string; agentModule?: string; scope?: Scope }) =>
   call('ai_memory_delete', {
     layer: 'prefs',
@@ -345,6 +355,20 @@ export interface UsedMemoryRow {
 
 export const activityList = (opts: { limit?: number } = {}) =>
   call<MemoryLayerResponse<UsedMemoryRow>>('ai_memory_list', { layer: 'activity', limit: opts.limit ?? 50 });
+
+export interface MemoryChangeRow {
+  kind: 'learned' | 'forgot';
+  layer: 'preferences' | 'patterns' | 'collective' | 'decisions';
+  text: string;
+  conversation_id: string;
+  session_id: string;
+  account_id: string;
+  chat_title: string;
+  at: string;
+}
+
+export const changesList = (opts: { limit?: number } = {}) =>
+  call<MemoryLayerResponse<MemoryChangeRow>>('ai_memory_list', { layer: 'changes', limit: opts.limit ?? 50 });
 
 export const sessionDelete = (opts: { userId?: string; sessionId: string }) =>
   call('ai_memory_delete', {
