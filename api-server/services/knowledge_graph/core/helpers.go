@@ -140,6 +140,9 @@ func NewNode(nodeType NodeType, uniqueKey string, properties map[string]interfac
 	}
 	delete(properties, "specific_type")
 
+	// Canonical spellings first, so the maps derived below carry them too.
+	normalizeAttributes(properties)
+
 	// Extract queryable properties (per-specific_type schema, falling back to the
 	// per-NodeType allowlist) to populate QueryAttributes field.
 	queryAttributes := ExtractQueryAttributes(nodeType, specificType, properties)

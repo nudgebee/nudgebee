@@ -139,7 +139,7 @@ func (s *AzureSource) GenerateUniqueKey(node *core.DbNode) string {
 	keyComponents.Name = keyName
 	keyComponents.Account = node.CloudAccountID
 	region, _ := core.GetNodePropertyString(node, "region")
-	keyComponents.Location = normalizeAzureRegion(region)
+	keyComponents.Location = core.NormalizeRegion(region)
 	keyComponents.Hierarchy = resourceGroup
 
 	if err := keyComponents.Validate(); err != nil {

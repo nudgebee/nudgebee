@@ -1924,6 +1924,10 @@ func (s *Service) SaveNodes(nodes []*DbNode, syncVersion int64) error {
 			node.CreatedAt = node.CreatedAt.UTC()
 		}
 		node.UpdatedAt = now
+
+		// NewNode already did this; flow sources build some nodes without it,
+		// and every node is saved here.
+		normalizeNodeAttributes(node)
 	}
 
 	// User-set node roles (kg_node_roles) are layered on here because this is
@@ -3098,7 +3102,7 @@ func (s *Service) matchesFilters(node *DbNode, filters *GraphFilters) bool {
 			// Try to convert to string if not already a string
 			actualValueStr = fmt.Sprintf("%v", actualValue)
 		}
-		if actualValueStr != expectedValue {
+		if !filterValueMatches(key, actualValueStr, expectedValue) {
 			return false
 		}
 	}
@@ -3121,7 +3125,7 @@ func (s *Service) matchesFilters(node *DbNode, filters *GraphFilters) bool {
 	}
 	for key, expectedValue := range filters.OntologyAttributes {
 		actualValue, exists := ontologyAttributes[key]
-		if !exists || fmt.Sprintf("%v", actualValue) != expectedValue {
+		if !exists || !filterValueMatches(key, fmt.Sprintf("%v", actualValue), expectedValue) {
 			return false
 		}
 	}
@@ -4614,13 +4618,13 @@ func buildNodeFilterSQL(filters *GraphFilters, nodeIDs []string, startArgCounter
 			argCounter++
 		}
 		for key, value := range filters.Attributes {
-			filterJSON, err := marshalSingleKeyValue(key, value)
+			part, partArgs, err := jsonbContainsVariants("query_attributes", key, value, argCounter)
 			if err != nil {
 				return "", nil, fmt.Errorf("failed to marshal attribute filter %q: %w", key, err)
 			}
-			sqlParts = append(sqlParts, fmt.Sprintf("query_attributes @> $%d::jsonb", argCounter))
-			args = append(args, filterJSON)
-			argCounter++
+			sqlParts = append(sqlParts, part)
+			args = append(args, partArgs...)
+			argCounter += len(partArgs)
 		}
 		for _, key := range filters.AttributeKeys {
 			sqlParts = append(sqlParts, fmt.Sprintf("jsonb_exists(query_attributes, $%d)", argCounter))
@@ -4628,13 +4632,13 @@ func buildNodeFilterSQL(filters *GraphFilters, nodeIDs []string, startArgCounter
 			argCounter++
 		}
 		for key, value := range filters.OntologyAttributes {
-			filterJSON, err := marshalSingleKeyValue(key, value)
+			part, partArgs, err := jsonbContainsVariants("ontology_attributes", key, value, argCounter)
 			if err != nil {
 				return "", nil, fmt.Errorf("failed to marshal ontology attribute filter %q: %w", key, err)
 			}
-			sqlParts = append(sqlParts, fmt.Sprintf("ontology_attributes @> $%d::jsonb", argCounter))
-			args = append(args, filterJSON)
-			argCounter++
+			sqlParts = append(sqlParts, part)
+			args = append(args, partArgs...)
+			argCounter += len(partArgs)
 		}
 		for _, key := range filters.OntologyAttributeKeys {
 			sqlParts = append(sqlParts, fmt.Sprintf("jsonb_exists(ontology_attributes, $%d)", argCounter))

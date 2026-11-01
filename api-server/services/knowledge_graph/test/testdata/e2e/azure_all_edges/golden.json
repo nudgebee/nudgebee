@@ -973,10 +973,10 @@
       "labels": {},
       "query_attributes": {
         "name": "region-app",
-        "region": "South Central US"
+        "region": "southcentralus"
       },
       "ontology_attributes": {
-        "location": "South Central US",
+        "location": "southcentralus",
         "name": "region-app"
       }
     }
