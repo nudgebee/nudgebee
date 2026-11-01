@@ -417,9 +417,14 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 							-- instead of throwing a cast error and 500-ing the
 							-- whole list. writer stores position as a JSON
 							-- number, so both sides are jsonb numbers.
+							-- Scoped to this reference's own agent, like the
+							-- <memory_used> branch below: [mN] restarts at 1 for
+							-- every agent on the message, so an unscoped match
+							-- lets one agent's [m2] tick another agent's row.
 							SELECT 1 FROM llm_conversation_tool_calls tc
 							WHERE tc.conversation_id = r.conversation_uuid
 							  AND tc.message_id = r.message_uuid
+							  AND tc.agent_id = r.agent_id
 							  AND tc.memory_refs @> jsonb_build_array(jsonb_build_object('position', r.metadata->'position'))
 						) OR EXISTS (
 							-- The answer's own <memory_used> line, kept per agent

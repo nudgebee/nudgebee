@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -49,4 +50,34 @@ func TestListAgentReferences_MergedMemoryRowKeepsUsed(t *testing.T) {
 	require.Len(t, refs, 1)
 	assert.True(t, refs[0].Used)
 	assert.Equal(t, "k8s_orchestrator", refs[0].UsedByAgent)
+}
+
+// [mN] restarts at 1 for every agent on a message, so the tool-call branch of
+// the "used" check has to be scoped to the reference's own agent — otherwise
+// one agent's [m2] ticks another agent's row (#41574).
+func TestListAgentReferences_ToolCallMatchIsScopedToItsAgent(t *testing.T) {
+	var query string
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		query = actual
+		return nil
+	})))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	mock.ExpectQuery("").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	dao := &ConversationDao{dbManager: &common.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}}
+
+	_, err = dao.ListAgentReferences("account-1", "", nil, "", 10)
+
+	require.NoError(t, err)
+	// Cut rather than Index: a missing marker fails the assertion with a
+	// readable message instead of panicking on a -1 slice.
+	_, afterFrom, found := strings.Cut(query, "FROM llm_conversation_tool_calls tc")
+	require.True(t, found, "references query no longer reads llm_conversation_tool_calls")
+	// Bounded by the next branch of the CASE rather than by a bracket: the
+	// tool-call EXISTS already contains nested calls, so counting parentheses
+	// would break the moment another one is added.
+	toolCallExists, _, found := strings.Cut(afterFrom, "OR EXISTS")
+	require.True(t, found, "tool-call branch is no longer followed by the <memory_used> branch")
+	assert.Contains(t, toolCallExists, "tc.agent_id = r.agent_id",
+		"the tool-call branch must only match tool calls belonging to this reference's agent")
 }
