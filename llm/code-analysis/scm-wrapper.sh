@@ -22,6 +22,14 @@ glab) real=/usr/local/libexec/glab ;;
 	;;
 esac
 
+# gh 2.103+ refuses to print an API response containing terminal escape
+# sequences, which most Actions job logs do. The output goes to the model, not
+# a terminal, so let it through as older gh did.
+if [ "$(basename "$0")" = gh ] && [ "$1" = api ]; then
+	shift
+	set -- api --allow-escape-sequences "$@"
+fi
+
 case "$(basename "$0")" in
 gh) mine=github.com ;;
 glab) mine=gitlab.com ;;
