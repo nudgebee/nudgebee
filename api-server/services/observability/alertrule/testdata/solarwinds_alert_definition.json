@@ -1,0 +1,157 @@
+{
+  "actions": [
+    {
+      "configurationIds": [
+        "900001"
+      ],
+      "type": "email",
+      "receivingType": "NOT_SPECIFIED",
+      "includeDetails": true,
+      "resendIntervalSeconds": 3600
+    },
+    {
+      "configurationIds": [
+        "900002"
+      ],
+      "type": "webhook",
+      "receivingType": "NOT_SPECIFIED",
+      "includeDetails": true,
+      "resendIntervalSeconds": 3600
+    }
+  ],
+  "conditionType": "ENTITY_METRIC",
+  "createdAt": "2026-10-12T18:22:33Z",
+  "description": "Node CPU above 5% for 5 minutes.",
+  "enabled": true,
+  "flatCondition": [
+    {
+      "id": "bbbbbbbb-0000-0000-0000-000000000001",
+      "links": [
+        {
+          "name": "operands",
+          "values": [
+            "bbbbbbbb-0000-0000-0000-000000000002",
+            "bbbbbbbb-0000-0000-0000-000000000003"
+          ]
+        }
+      ],
+      "value": {
+        "dataType": null,
+        "entityFilter": null,
+        "groupByMetricTag": [],
+        "values": null,
+        "fieldName": null,
+        "metricFilter": null,
+        "operator": ">",
+        "type": "binaryOperator",
+        "value": null,
+        "namespace": null,
+        "query": null
+      }
+    },
+    {
+      "id": "bbbbbbbb-0000-0000-0000-000000000002",
+      "links": [
+        {
+          "name": "operands",
+          "values": [
+            "bbbbbbbb-0000-0000-0000-000000000004",
+            "bbbbbbbb-0000-0000-0000-000000000005"
+          ]
+        }
+      ],
+      "value": {
+        "dataType": null,
+        "entityFilter": null,
+        "groupByMetricTag": [],
+        "values": null,
+        "fieldName": null,
+        "metricFilter": null,
+        "operator": "AVG",
+        "type": "aggregationOperator",
+        "value": null,
+        "namespace": null,
+        "query": null
+      }
+    },
+    {
+      "id": "bbbbbbbb-0000-0000-0000-000000000003",
+      "links": [],
+      "value": {
+        "dataType": "number",
+        "entityFilter": null,
+        "groupByMetricTag": [],
+        "values": null,
+        "fieldName": null,
+        "metricFilter": null,
+        "operator": null,
+        "type": "constantValue",
+        "value": "5",
+        "namespace": null,
+        "query": null
+      }
+    },
+    {
+      "id": "bbbbbbbb-0000-0000-0000-000000000004",
+      "links": [],
+      "value": {
+        "dataType": null,
+        "entityFilter": {
+          "fields": null,
+          "ids": null,
+          "types": [
+            "KubernetesNode"
+          ],
+          "query": "clusterUid:nudgebee"
+        },
+        "groupByMetricTag": [],
+        "values": null,
+        "fieldName": "k8s.node.cpu.utilization",
+        "metricFilter": null,
+        "operator": null,
+        "type": "metricField",
+        "value": null,
+        "namespace": null,
+        "query": null
+      }
+    },
+    {
+      "id": "bbbbbbbb-0000-0000-0000-000000000005",
+      "links": [],
+      "value": {
+        "dataType": "string",
+        "entityFilter": null,
+        "groupByMetricTag": [],
+        "values": null,
+        "fieldName": null,
+        "metricFilter": null,
+        "operator": null,
+        "type": "constantValue",
+        "value": "5m",
+        "namespace": null,
+        "query": null
+      }
+    }
+  ],
+  "id": "aaaaaaaa-0000-0000-0000-000000000002",
+  "muteInfo": {
+    "muted": false,
+    "until": null
+  },
+  "name": "K8s node CPU high",
+  "noDataResetSeconds": 86400,
+  "organizationId": "100000000000000000",
+  "runbookLink": null,
+  "severity": "INFO",
+  "targetEntityTypes": [
+    "KubernetesNode"
+  ],
+  "templateId": null,
+  "triggerDelaySeconds": 0,
+  "triggerResetActions": true,
+  "triggered": false,
+  "triggeredTime": null,
+  "user": {
+    "id": "100000000000000001"
+  }
+}

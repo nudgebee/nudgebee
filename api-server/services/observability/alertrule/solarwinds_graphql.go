@@ -130,14 +130,72 @@ const swoGetAlertDefinitionByIDBody = `query getAlertDefinitionById ($id: ID!) {
 	}
 }`
 
+// swoOpUpdateAlertDefinition replaces one alert's definition. It is a FULL
+// replace: AlertDefinitionInput has no partial form, so every field it is not
+// sent is cleared. Its input also carries fields the read above cannot return
+// (fallbackValue and logGroupIds on a condition node, entityGroupIds and
+// timeRangeSeconds on an entity filter), which is why a write is refused for
+// any alert whose condition is not of a shape proven to round-trip.
+const swoOpUpdateAlertDefinition = "updateAlertDefinitionMutation"
+
+const swoUpdateAlertDefinitionBody = `mutation updateAlertDefinitionMutation ($definition: AlertDefinitionInput!, $updateAlertDefinitionId: ID!) {
+	alertMutations {
+		updateAlertDefinition(definition: $definition, id: $updateAlertDefinitionId) {
+			actions {
+				configurationIds
+				type
+				receivingType
+				includeDetails
+				resendIntervalSeconds
+			}
+			triggerResetActions
+			conditionType
+			flatCondition {
+				id
+				links {
+					name
+					values
+				}
+				value {
+					fieldName
+					operator
+					type
+					query
+				}
+			}
+			description
+			enabled
+			id
+			name
+			organizationId
+			severity
+			triggered
+			triggeredTime
+			triggerDelaySeconds
+			noDataResetSeconds
+			templateId
+			targetEntityTypes
+			muteInfo {
+				muted
+				until
+			}
+			userId
+			runbookLink
+		}
+	}
+}`
+
 // swoAlertDocuments maps each operation name to the framed document to send.
 var swoAlertDocuments = map[string]string{
 	swoOpGetAlertDefinitionByID: swoFrame(swoGetAlertDefinitionByIDBody),
+	swoOpUpdateAlertDefinition:  swoFrame(swoUpdateAlertDefinitionBody),
 }
 
-// swoDocumentDigests pins the bytes the allowlist accepted on 2026-10-13.
+// swoDocumentDigests pins the bytes the allowlist accepted: the read on
+// 2026-10-13, the update on 2026-11-01 (same provider build).
 var swoDocumentDigests = map[string]string{
 	swoOpGetAlertDefinitionByID: "41588f7813a31578c7ce058981deb4139824c4924dcdaff5a5a20e1cc04db2e0",
+	swoOpUpdateAlertDefinition:  "4454804a55ef6148fc8f8b5bccf99eb1a45efcf709dca8c49e7282dc68a3cce5",
 }
 
 // swoDocumentDigest is the digest of the framed document actually held for an

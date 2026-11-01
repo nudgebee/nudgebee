@@ -203,24 +203,6 @@ func TestGetSolarWindsConfigsRequiresAccountID(t *testing.T) {
 	assert.Contains(t, err.Error(), "account_id is required")
 }
 
-// Writes must fail loudly and say why, not half-succeed. A naive update would
-// replace the whole definition and wipe the notification settings above.
-func TestSolarWindsWritesAreRefusedWithAReason(t *testing.T) {
-	source := &SolarWindsAlertRuleSource{}
-
-	_, createErr := source.CreateAlertRule(nil, AlertRuleConfig{Name: "x"})
-	_, updateErr := source.UpdateAlertRule(nil, "id", AlertRuleConfig{Name: "x"})
-	deleteErr := source.DeleteAlertRule(nil, "acct-1", "id")
-
-	for name, err := range map[string]error{"create": createErr, "update": updateErr, "delete": deleteErr} {
-		t.Run(name, func(t *testing.T) {
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "not supported yet")
-			assert.Contains(t, err.Error(), "notification settings")
-		})
-	}
-}
-
 // Capability contract. The negative assertions are the load-bearing ones:
 // SolarWinds can never be enumerated, because its API ships no list operation,
 // and a half-working list would silently present a partial inventory as whole.

@@ -2,11 +2,14 @@ package eventrule
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"regexp"
 	"testing"
 
 	"nudgebee/services/common"
+	"nudgebee/services/internal/database"
+	"nudgebee/services/observability/alertrule"
 	"nudgebee/services/relay"
 	"nudgebee/services/security"
 
@@ -304,8 +307,30 @@ func TestBuildLocator_Ambiguous(t *testing.T) {
 	provider, ref := (&RuleTarget{Kind: TargetAzure, Locator: RuleLocator{AzureName: "HighCPU"}}).CloudWriteRef()
 	assert.Equal(t, "azure_app_insights", provider)
 	assert.Equal(t, "HighCPU", ref)
+	provider, ref = resolved("solarwinds_webhook", func(r *RuleTarget) { r.Rule.ExternalRuleID = nilIfEmpty("70a99f2f") }).CloudWriteRef()
+	assert.Equal(t, "solarwinds", provider)
+	assert.Equal(t, "70a99f2f", ref)
 	provider, _ = (&RuleTarget{Kind: TargetPromCR}).CloudWriteRef()
 	assert.Empty(t, provider)
+}
+
+// A SolarWinds alert is switched on and off where it lives, once a firing has
+// told Nudgebee its id. Nothing else is offered: its condition is a node graph
+// Nudgebee holds only a flattened copy of, and the update replaces it whole.
+func TestComputeOperations_SolarWinds(t *testing.T) {
+	withID := computeOperations(resolved("solarwinds_webhook", func(r *RuleTarget) {
+		r.Rule.ExternalRuleID = nilIfEmpty("70a99f2f")
+	}), testEnv(false, false, true))
+	assert.True(t, withID.DisableAtSource.Available, withID.DisableAtSource.Reason)
+	assert.Contains(t, withID.DisableAtSource.Warning, "Terraform")
+	for _, c := range []Capability{withID.EditDefinition, withID.UpdateThreshold, withID.UpdateDuration, withID.PR} {
+		assert.False(t, c.Available)
+		assert.Contains(t, c.Reason, "changed in SolarWinds")
+	}
+
+	withoutID := computeOperations(resolved("solarwinds_webhook", nil), testEnv(false, false, true))
+	assert.False(t, withoutID.DisableAtSource.Available)
+	assert.Contains(t, withoutID.DisableAtSource.Reason, "first time it fires")
 }
 
 func TestTargetKindForSource(t *testing.T) {
@@ -315,6 +340,7 @@ func TestTargetKindForSource(t *testing.T) {
 	assert.Equal(t, TargetPromRuler, targetKindForSource("prometheus_user", "metric"))
 	assert.Equal(t, TargetAzure, targetKindForSource("azure_monitor_webhook", "metric"))
 	assert.Equal(t, TargetExternal, targetKindForSource("newrelic", "metric"))
+	assert.Equal(t, TargetSolarWinds, targetKindForSource("solarwinds_webhook", "metric"))
 	for _, s := range []string{"chronosphere", "zenduty_webhook", "pagerduty_webhook", "AWS_EventBridge", "kubernetes_api_server"} {
 		assert.Equal(t, TargetUnsupported, targetKindForSource(s, "metric"), s)
 	}
@@ -537,4 +563,53 @@ func TestPromRuleWriteUnknownLocation(t *testing.T) {
 	withRef := rule(agentEventSourceName)
 	withRef.PromRule = PromRuleRef{Namespace: "monitoring", Name: "payments", Group: "g", ManagedBy: "unmanaged"}
 	assert.True(t, promRuleWrite(withRef, synced).Available)
+}
+
+// A SolarWinds switch that landed but failed its re-read check still updates
+// the row, so Nudgebee does not keep showing an alert that is now off as on.
+func TestDisableEventRule_RecordsASolarWindsSwitchThatLanded(t *testing.T) {
+	var sc security.SecurityContext
+	require.NoError(t, common.UnmarshalJson([]byte(`{"TenantId":"tenant-1","UserId":"user-1","AccountIds":["`+grantRuleAccount+`"],
+		"Roles":["account_admin"],"ScopedEntityIds":{"account_admin":["`+grantRuleAccount+`"]}}`), &sc))
+	ctx := security.NewRequestContext(context.Background(), &sc, slog.Default(), nil, nil)
+
+	for _, tc := range []struct {
+		name      string
+		result    *alertrule.AlertRuleResult
+		recorded  bool
+		errSubstr string
+	}{
+		{"landed with a difference", &alertrule.AlertRuleResult{Previous: map[string]any{"enabled": true}}, true, "was disabled in solarwinds, but"},
+		{"did not land", nil, false, "failed to disable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbms, mock := mockDB(t)
+			database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) { return dbms, nil })
+			t.Cleanup(func() { database.RegisterDatabaseManagerHook(database.Metastore, nil) })
+
+			mock.ExpectQuery(regexp.QuoteMeta(`FROM event_rules WHERE tenant_id = $1 AND id = ANY($2::uuid[])`)).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "account_id", "alert", "source", "external_rule_id"}).
+					AddRow(grantRuleID, grantRuleAccount, "Cert expiring", "solarwinds_webhook", "alert-1"))
+			mock.ExpectQuery(regexp.QuoteMeta(`FROM event_triage_rules`)).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			if tc.recorded {
+				mock.ExpectQuery(regexp.QuoteMeta(`UPDATE event_rules SET enabled =`)).
+					WithArgs(false, sqlmock.AnyArg(), "tenant-1", grantRuleID, grantRuleAccount).
+					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(grantRuleID))
+			}
+
+			var gotProvider, gotRef string
+			previous := updateAlertRuleAtSource
+			updateAlertRuleAtSource = func(_ *security.RequestContext, provider, _, ref string, _ alertrule.AlertRuleConfig) (*alertrule.AlertRuleResult, error) {
+				gotProvider, gotRef = provider, ref
+				return tc.result, errors.New("SolarWinds now reports a different actions than before")
+			}
+			t.Cleanup(func() { updateAlertRuleAtSource = previous })
+
+			_, err := DisableEventRule(ctx, DisableEventConfig{AccountID: grantRuleAccount, Id: grantRuleID})
+			assert.ErrorContains(t, err, tc.errSubstr)
+			assert.Equal(t, "solarwinds", gotProvider)
+			assert.Equal(t, "alert-1", gotRef)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
