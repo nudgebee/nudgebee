@@ -2278,6 +2278,10 @@ type Mutation {
   security_scan_image(
     object: security_scan_image_input!
   ): security_scan_image_output
+
+  security_execute_image_candidate_scan(
+    object: security_execute_image_candidate_scan_input!
+  ): security_execute_image_candidate_scan_output
 }
 
 type Mutation {
@@ -3976,6 +3980,14 @@ input security_scan_image_input {
   account_id: String!
   workload: String!
   namespace: String!
+}
+
+input security_execute_image_candidate_scan_input {
+  account_id: String!
+  namespace: String!
+  workload: String!
+  image: String!
+  baseline_image: String
 }
 
 input security_scan_vm_input {
@@ -7869,6 +7881,18 @@ type auto_optimize_recommendation_output {
 
 type security_scan_image_output {
   data: [jsonb]!
+}
+
+type security_execute_image_candidate_scan_output {
+  outcome: String!
+  verdict: String
+  fixed: [jsonb]!
+  left: [jsonb]!
+  new: [jsonb]!
+  counts: jsonb!
+  scanned_at: String
+  analysers: [String]!
+  notes: [String]!
 }
 
 type security_scan_vm_output {

@@ -194,7 +194,9 @@ var stepRequirements = map[string]StepRequirement{
 	"k8s.pod_delete":             execute("k8s").at(TierChange),
 	"k8s.profile":                execute("k8s").at(TierChange),
 	"k8s.workload_restart":       execute("k8s").at(TierChange),
-	"cloud.k8s.cli":              execute("k8s").at(TierUnrestricted),
+	// Pulls an image onto a node of the account, and never runs its entrypoint.
+	"security.scan_image_candidate": execute("security").at(TierChange),
+	"cloud.k8s.cli":                 execute("k8s").at(TierUnrestricted),
 	// With GitOps (or a ticket) on, the change becomes a pull request (or a
 	// ticket) and the cluster is only read: see rightsizeNeeds.
 	"k8s.horizontal_rightsize": dynamic(rightsizeNeeds(true), gitOpsFields...).at(TierChange),

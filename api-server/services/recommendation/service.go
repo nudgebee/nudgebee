@@ -736,42 +736,52 @@ func RetryRecommendationResolution(ctx *security.RequestContext, query RetryReco
 	}, nil
 }
 
-func ScanImage(ctx *security.RequestContext, query RecommendationScanImageRequest) (RecommendationApplyResponse, error) {
-
+// checkImageScanAccess refuses an image scan the caller may not run, on an account
+// that is not theirs, or that the account's settings switch off.
+func checkImageScanAccess(ctx *security.RequestContext, accountId, namespace string) (models.Account, *database.DatabaseManager, error) {
 	// Grant-aware: a custom role holding the action's grant on this account
 	// (automation accounts hold one) may scan, not only the built-in roles.
-	if !ctx.GetSecurityContext().CanAccessAccount(query.AccountId, security.SecurityAccessTypeCreate) {
-		return RecommendationApplyResponse{}, common.ErrorUnauthorized("unauthorized")
+	if !ctx.GetSecurityContext().CanAccessAccount(accountId, security.SecurityAccessTypeCreate) {
+		return models.Account{}, nil, common.ErrorUnauthorized("unauthorized")
 	}
 
-	a, err := account.GetAccount(ctx, query.AccountId)
+	a, err := account.GetAccount(ctx, accountId)
 	if err != nil {
 		ctx.GetLogger().Error("error getting account", "error", err)
-		return RecommendationApplyResponse{}, err
+		return models.Account{}, nil, err
 	}
 	if a.Id == "" {
-		return RecommendationApplyResponse{}, fmt.Errorf("recommendation: account not found - %s", query.AccountId)
+		return models.Account{}, nil, fmt.Errorf("recommendation: account not found - %s", accountId)
 	}
 
 	if a.Tenant != ctx.GetSecurityContext().GetTenantId() {
-		return RecommendationApplyResponse{}, fmt.Errorf("recommendation: account not found in tenant - %s", query.AccountId)
+		return models.Account{}, nil, fmt.Errorf("recommendation: account not found in tenant - %s", accountId)
 	}
 
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
-		return RecommendationApplyResponse{}, err
+		return models.Account{}, nil, err
 	}
 
 	// Same per-account configuration the scheduled scan honours (Kubernetes
 	// account → Settings). A manual scan is still a scan: if the account or this
 	// namespace is excluded, say so rather than scheduling a Job the operator
 	// asked the product not to run.
-	settings := getImageScanSettings(ctx, dbms, query.AccountId)
+	settings := getImageScanSettings(ctx, dbms, accountId)
 	if !settings.IsEnabled() {
-		return RecommendationApplyResponse{}, common.ErrorBadRequest("image scanning is disabled for this account")
+		return models.Account{}, nil, common.ErrorBadRequest("image scanning is disabled for this account")
 	}
-	if settings.isNamespaceExcluded(query.Namespace) {
-		return RecommendationApplyResponse{}, common.ErrorBadRequest("image scanning is disabled for namespace " + query.Namespace)
+	if settings.isNamespaceExcluded(namespace) {
+		return models.Account{}, nil, common.ErrorBadRequest("image scanning is disabled for namespace " + namespace)
+	}
+	return a, dbms, nil
+}
+
+func ScanImage(ctx *security.RequestContext, query RecommendationScanImageRequest) (RecommendationApplyResponse, error) {
+
+	a, dbms, err := checkImageScanAccess(ctx, query.AccountId, query.Namespace)
+	if err != nil {
+		return RecommendationApplyResponse{}, err
 	}
 
 	// Distinct running images of the workload, plus the node each runs on and a

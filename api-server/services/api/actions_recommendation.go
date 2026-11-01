@@ -125,6 +125,54 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 
 		c.JSON(200, resp)
 		return
+	case "security_execute_image_candidate_scan":
+		var request recommendation.ImageCandidateScanRequest
+		input := mlRequest
+		if obj, ok := mlRequest["object"].(map[string]interface{}); ok {
+			input = obj
+		}
+		if err := common.UnmarshalMapToStruct(input, &request); err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		auditEvent := audit.Audit{
+			UserId:         ctx.GetSecurityContext().GetUserId(),
+			TenantId:       ctx.GetSecurityContext().GetTenantId(),
+			AccountId:      request.AccountId,
+			EventTime:      time.Now().UTC(),
+			EventCategory:  audit.EventCategoryRecommendation,
+			EventTarget:    request.Workload,
+			EventType:      audit.EventTypeRecommendationApply,
+			EventState:     request,
+			EventPrevState: nil,
+			EventActor:     audit.EventActorUiService,
+			EventAction:    audit.EventActionCreate,
+			EventStatus:    audit.EventStatusSuccess,
+			EventAttr:      map[string]any{},
+		}
+
+		resp, err := recommendation.ScanImageCandidate(ctx, request)
+		defer func() {
+			err := audit.CreateAudit(ctx, &audit.AuditRequest{Audits: []audit.Audit{auditEvent}})
+			if err != nil {
+				ctx.GetLogger().Error("failed to create audit event", "error", err)
+			}
+		}()
+		if err != nil {
+			RespondError(c, err)
+			auditEvent.EventStatus = audit.EventStatusFailure
+			return
+		}
+
+		c.JSON(200, resp)
+		return
 	case "security_scan_vm":
 		var request vmpackage.ScanRequest
 		var err error

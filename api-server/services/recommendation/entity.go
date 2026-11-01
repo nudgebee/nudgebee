@@ -77,6 +77,14 @@ type RecommendationScanImageRequest struct {
 	Workload  string `json:"workload" mapstructure:"workload" validate:"required"`
 }
 
+type ImageCandidateScanRequest struct {
+	AccountId     string `json:"account_id" mapstructure:"account_id" validate:"required"`
+	Namespace     string `json:"namespace" mapstructure:"namespace" validate:"required"`
+	Workload      string `json:"workload" mapstructure:"workload" validate:"required"`
+	Image         string `json:"image" mapstructure:"image" validate:"required"`
+	BaselineImage string `json:"baseline_image" mapstructure:"baseline_image"`
+}
+
 type RecommendationJobCreateRequest struct {
 	AccountId string `json:"account_id" mapstructure:"account_id" validate:"required"`
 	JobName   string `json:"job_name" mapstructure:"job_name" validate:"required"`

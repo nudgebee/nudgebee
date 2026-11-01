@@ -61,7 +61,20 @@ type JobSpec struct {
 	// otherwise it's ignored, so sending it is always safe.
 	ImagePullSecretsFrom *PodRef `json:"image_pull_secrets_from,omitempty"`
 
+	// Resources sets the main container's requests and limits. NodeSelector
+	// constrains the scheduler for a Job with no NodeName. An agent older than
+	// protocol version 2 ignores both.
+	Resources    *JobResources     `json:"resources,omitempty"`
+	NodeSelector map[string]string `json:"node_selector,omitempty"`
+
 	TimeoutHintSeconds int `json:"timeout_hint_seconds,omitempty"`
+}
+
+// JobResources mirrors corev1.ResourceRequirements on the wire: quantities as
+// strings, keyed by resource name.
+type JobResources struct {
+	Requests map[string]string `json:"requests,omitempty"`
+	Limits   map[string]string `json:"limits,omitempty"`
 }
 
 // PodRef identifies a pod by namespace+name. Mirrors the agent's scanners.PodRef.
