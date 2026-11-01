@@ -396,6 +396,22 @@ func RequestedShellTargetFromCall(req core.NBToolCallRequest) (string, string, e
 // database.
 var TenantAccountLister = core.ListTenantAccountToolConfigs
 
+// ShellTargetHint returns what a tool's target is called and how a shell
+// command names it, for messages that ask the model to pick one.
+func ShellTargetHint(toolName string) (noun, howTo string) {
+	switch toolName {
+	case ToolExecuteKubectlCommand:
+		return "cluster", "add `--context <cluster>` to each kubectl command"
+	case ToolExecuteHelmCommand:
+		return "cluster", "add `--kube-context <cluster>` to each helm command"
+	case ToolExecuteAwsCliCommand:
+		return "account", "add `--profile <account>` to each aws command"
+	case ToolExecuteGcpCliCommand, ToolExecuteAzureCliCommand:
+		return "account", "pass the account in shell_execute's `account` field"
+	}
+	return targetNoun(toolName), "name the " + targetNoun(toolName) + " to use"
+}
+
 // targetNoun names what a tool targets, for error messages.
 func targetNoun(toolName string) string {
 	if toolName == ToolExecuteKubectlCommand || toolName == ToolExecuteHelmCommand {

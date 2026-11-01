@@ -3777,7 +3777,13 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 					targetNames = append(targetNames, t.Name)
 				}
 				slices.Sort(targetNames)
-				errMsg := fmt.Sprintf("Tool %s is not reachable from this conversation's account. Specify an account to target; available accounts: %s.", tool.Name(), strings.Join(targetNames, ", "))
+				noun, howTo := tools.ShellTargetHint(tool.Name())
+				errMsg := fmt.Sprintf("No %s is set for this conversation, so name one: %s. Available %ss: %s.", noun, howTo, noun, strings.Join(targetNames, ", "))
+				if _, _, err := tools.RequestedShellTargetFromInput(action.ToolInput); errors.Is(err, tools.ErrAmbiguousShellTarget) {
+					// The script did name targets, but not in a form one approval
+					// can cover (several values, a shell variable, inside $(...)).
+					errMsg = fmt.Sprintf("No %s is set for this conversation, and this script names its %ss in a way that can't be tied to one (several values, a shell variable, or inside another command). Run each of those commands as its own call and %s. Available %ss: %s.", noun, noun, howTo, noun, strings.Join(targetNames, ", "))
+				}
 				return []NBAgentPlannerToolActionStep{
 					{
 						Action:      action,

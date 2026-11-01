@@ -85,6 +85,7 @@ func readOnlyRefusal(requestType toolcore.ToolRequestType, refusals int) string 
 	return fmt.Sprintf("Not run: this is an automatic, read-only investigation (no person is available to approve changes), so this %s action was refused. "+
 		"Get the same evidence a read-only way, for example: `redis-cli INFO` or `GET` instead of `SET`; "+
 		"`kubectl exec <existing pod> -- curl -s <url>` instead of starting a debug pod; "+
+		"`gh api --method GET` when passing `-f`/`-F` fields (without it gh sends a POST); "+
 		"the logs and metrics tools instead of commands on the host. "+
 		"If there is no read-only way, do not retry: list it under \"Not checked (needs write access)\" in your answer with what it would have shown, and continue.", requestType)
 }

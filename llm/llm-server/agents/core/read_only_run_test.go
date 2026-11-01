@@ -53,6 +53,7 @@ func TestReadOnlyRunRefusesWriteWithoutPrompt(t *testing.T) {
 	assert.Equal(t, ToolStatusFailure, step.Status)
 	assert.Contains(t, step.Observation, "read-only investigation")
 	assert.Contains(t, step.Observation, "redis-cli INFO")
+	assert.Contains(t, step.Observation, "`gh api --method GET` when passing `-f`/`-F` fields")
 	assert.Contains(t, step.Observation, "Not checked (needs write access)")
 }
 
