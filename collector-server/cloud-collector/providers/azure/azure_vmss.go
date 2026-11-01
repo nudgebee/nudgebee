@@ -762,7 +762,7 @@ func (s *virtualMachineScaleSetService) ApplyCommand(ctx providers.CloudProvider
 			Message: fmt.Sprintf("successfully enabled overprovision for VMSS '%s'", vmssName),
 		}, nil
 
-	case "azure_vmss_upgrade_policy_not_automatic":
+	case "azure_vmss_upgrade_policy_not_automatic", "azure_vmss_manual_upgrade_policy": // the second is the rule name the scan emits
 		// Set upgrade policy to automatic (with caution warning)
 		logger.Info("applying command: setting upgrade policy to automatic", "vmssName", vmssName)
 

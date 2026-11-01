@@ -177,7 +177,7 @@ func (s *redisService) ApplyCommand(ctx providers.CloudProviderContext, account 
 			Message: fmt.Sprintf("successfully disabled non-SSL port for redis cache '%s'", redisCacheName),
 		}, nil
 
-	case "azure_redis_set_minimum_tls_version":
+	case "azure_redis_set_minimum_tls_version", "azure_redis_old_tls_version": // the second is the rule name the scan emits
 		// Set minimum TLS version to 1.2
 		logger.Info("applying command: setting minimum TLS version to 1.2", "redisCache", redisCacheName)
 

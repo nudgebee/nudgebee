@@ -1126,7 +1126,7 @@ func (s *sqlDatabaseService) ApplyCommand(ctx providers.CloudProviderContext, ac
 			Message: fmt.Sprintf("successfully enabled TDE for database '%s'", databaseName),
 		}, nil
 
-	case "azure_sql_advanced_threat_protection_disabled":
+	case "azure_sql_advanced_threat_protection_disabled", "azure_sql_advanced_data_security_disabled": // the second is the rule name the scan emits
 		// Cannot auto-fix - requires configuration
 		return providers.ApplyCommandResponse{
 			Success: false,
