@@ -39,7 +39,7 @@ func TestOOMCause(t *testing.T) {
 		{
 			name: "below its own limit on a full node",
 			data: noisyNeighbourData{
-				NodeUsed: 11 * gib, NodeAllocatable: 12 * gib, SubjectMeasured: true,
+				NodeUsed: 11 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, SubjectMeasured: true,
 				Neighbours: []map[string]any{neighbour, subjectRow("agent", 0.4*gib, 1*gib)},
 			},
 			want: oomCauseNodeMemory,
@@ -47,7 +47,7 @@ func TestOOMCause(t *testing.T) {
 		{
 			name: "no limit at all on a full node",
 			data: noisyNeighbourData{
-				NodeUsed: 11 * gib, NodeAllocatable: 12 * gib, SubjectMeasured: true,
+				NodeUsed: 11 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, SubjectMeasured: true,
 				Neighbours: []map[string]any{subjectRow("app", 2*gib, 0)},
 			},
 			want: oomCauseNodeMemory,
@@ -56,7 +56,7 @@ func TestOOMCause(t *testing.T) {
 			// A neighbour at its own limit says nothing about the subject.
 			name: "at its own limit, even on a full node",
 			data: noisyNeighbourData{
-				NodeUsed: 11 * gib, NodeAllocatable: 12 * gib, SubjectMeasured: true,
+				NodeUsed: 11 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, SubjectMeasured: true,
 				Neighbours: []map[string]any{subjectRow("app", 0.95*gib, 1*gib)},
 			},
 			want: oomCauseOwnLimit,
@@ -66,7 +66,7 @@ func TestOOMCause(t *testing.T) {
 			// limit is enough to keep the node out of it.
 			name: "one container of several at its limit",
 			data: noisyNeighbourData{
-				NodeUsed: 11 * gib, NodeAllocatable: 12 * gib, SubjectMeasured: true,
+				NodeUsed: 11 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, SubjectMeasured: true,
 				Neighbours: []map[string]any{subjectRow("sidecar", 0.1*gib, 1*gib), subjectRow("app", 0.99*gib, 1*gib)},
 			},
 			want: oomCauseOwnLimit,
@@ -75,7 +75,7 @@ func TestOOMCause(t *testing.T) {
 			// A NaN reading on one container must not hide another at its limit.
 			name: "one container unreadable, another at its limit",
 			data: noisyNeighbourData{
-				NodeUsed: 11 * gib, NodeAllocatable: 12 * gib, SubjectMeasured: true,
+				NodeUsed: 11 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, SubjectMeasured: true,
 				Neighbours: []map[string]any{subjectRow("sidecar", math.NaN(), 1*gib), subjectRow("app", 0.99*gib, 1*gib)},
 			},
 			want: oomCauseOwnLimit,
@@ -83,7 +83,7 @@ func TestOOMCause(t *testing.T) {
 		{
 			name: "below its limit on a node with memory to spare",
 			data: noisyNeighbourData{
-				NodeUsed: 6 * gib, NodeAllocatable: 12 * gib, SubjectMeasured: true,
+				NodeUsed: 6 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, SubjectMeasured: true,
 				Neighbours: []map[string]any{subjectRow("app", 0.4*gib, 1*gib)},
 			},
 			want: oomCauseUndetermined,
@@ -93,7 +93,7 @@ func TestOOMCause(t *testing.T) {
 			// nothing says whether it was at its limit.
 			name: "subject never measured",
 			data: noisyNeighbourData{
-				NodeUsed: 11 * gib, NodeAllocatable: 12 * gib, SubjectMeasured: false,
+				NodeUsed: 11 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, SubjectMeasured: false,
 				Neighbours: []map[string]any{neighbour},
 			},
 			want: oomCauseUndetermined,
@@ -101,7 +101,7 @@ func TestOOMCause(t *testing.T) {
 		{
 			name: "node allocatable unknown",
 			data: noisyNeighbourData{
-				NodeUsed: 11 * gib, SubjectMeasured: true,
+				NodeUsed: 11 * gib, MemoryMeasured: true, SubjectMeasured: true,
 				Neighbours: []map[string]any{subjectRow("app", 0.4*gib, 1*gib)},
 			},
 			want: oomCauseUndetermined,
@@ -142,7 +142,7 @@ const mib = 1024 * 1024
 // own 128Mi limit on a node at 96% of allocatable with limits at 241% of it.
 func ownLimitOnFullNode() *noisyNeighbourData {
 	d := &noisyNeighbourData{
-		NodeName: "n1", NodeUsed: 11.6 * gib, NodeAllocatable: 12.06 * gib,
+		NodeName: "n1", NodeUsed: 11.6 * gib, MemoryMeasured: true, NodeAllocatable: 12.06 * gib,
 		TotalRequested: 8.9 * gib, TotalLimits: 29.11 * gib, SubjectMeasured: true,
 		Neighbours: []map[string]any{subjectRow("app", 115.7*mib, 128*mib)},
 	}

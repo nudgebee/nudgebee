@@ -60,6 +60,7 @@ func TestNoisyNeighboursSaysTheNodeWasFineWhenItWas(t *testing.T) {
 	resp, err := noisyNeighboursResponse("api-1", "shop", nil, &noisyNeighbourData{
 		NodeName:        "node-a",
 		NodeUsed:        6 * 1024 * 1024 * 1024,
+		MemoryMeasured:  true,
 		NodeAllocatable: 12 * 1024 * 1024 * 1024,
 		TotalRequested:  4 * 1024 * 1024 * 1024,
 		Neighbours:      []map[string]any{},
@@ -81,6 +82,7 @@ func TestNoisyNeighboursReportsACommittedNode(t *testing.T) {
 	resp, err := noisyNeighboursResponse("api-1", "shop", nil, &noisyNeighbourData{
 		NodeName:        "node-a",
 		NodeUsed:        11 * 1024 * 1024 * 1024,
+		MemoryMeasured:  true,
 		NodeAllocatable: 12 * 1024 * 1024 * 1024,
 		TotalRequested:  11.9 * 1024 * 1024 * 1024,
 		Neighbours:      []map[string]any{},
@@ -101,6 +103,7 @@ func TestNoisyNeighboursCommittedButIdleNodeWasNotShort(t *testing.T) {
 	resp, err := noisyNeighboursResponse("api-1", "shop", nil, &noisyNeighbourData{
 		NodeName:        "node-a",
 		NodeUsed:        6 * 1024 * 1024 * 1024,
+		MemoryMeasured:  true,
 		NodeAllocatable: 12 * 1024 * 1024 * 1024,
 		TotalRequested:  11.9 * 1024 * 1024 * 1024,
 		Neighbours:      []map[string]any{},
@@ -126,6 +129,7 @@ func TestNoisyNeighboursOversubscriptionOnAnIdleNodeIsNotTheCause(t *testing.T) 
 	resp, err := noisyNeighboursResponse("api-1", "shop", nil, &noisyNeighbourData{
 		NodeName:        "node-a",
 		NodeUsed:        1.28 * gib,
+		MemoryMeasured:  true,
 		NodeAllocatable: 16 * gib,
 		TotalRequested:  11.6 * gib,
 		TotalLimits:     33.44 * gib,
@@ -150,6 +154,7 @@ func TestNoisyNeighboursIdleNodeExplainsBothReservationFigures(t *testing.T) {
 	resp, err := noisyNeighboursResponse("api-1", "shop", nil, &noisyNeighbourData{
 		NodeName:        "node-a",
 		NodeUsed:        4 * gib,
+		MemoryMeasured:  true,
 		NodeAllocatable: 16 * gib,
 		TotalRequested:  15.5 * gib,
 		TotalLimits:     24 * gib,
@@ -172,10 +177,10 @@ func TestNoisyNeighboursReportsOversubscriptionWhenTheNodeRanOut(t *testing.T) {
 	gib := float64(1024 * 1024 * 1024)
 	cases := map[string]*noisyNeighbourData{
 		"usage near allocatable": {
-			NodeUsed: 11 * gib, NodeAllocatable: 12 * gib, TotalRequested: 6 * gib, TotalLimits: 17.4 * gib,
+			NodeUsed: 11 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, TotalRequested: 6 * gib, TotalLimits: 17.4 * gib,
 		},
 		"another pod killed on the node": {
-			NodeUsed: 6 * gib, NodeAllocatable: 12 * gib, TotalRequested: 6 * gib, TotalLimits: 17.4 * gib,
+			NodeUsed: 6 * gib, MemoryMeasured: true, NodeAllocatable: 12 * gib, TotalRequested: 6 * gib, TotalLimits: 17.4 * gib,
 			CoKilled: []coKilledPod{{PodName: "cache-0", Namespace: "shop", OffsetSeconds: -30}},
 		},
 	}
@@ -204,7 +209,7 @@ func TestNoisyNeighboursReportsOversubscriptionWhenTheNodeRanOut(t *testing.T) {
 // measured, the card says so instead of leaving a silent hole.
 func TestNoisyNeighboursDeclaresAnUnmeasuredSubject(t *testing.T) {
 	resp, err := noisyNeighboursResponse("api-1", "shop", nil, &noisyNeighbourData{
-		NodeName: "node-a", Neighbours: []map[string]any{}, SubjectMeasured: false,
+		NodeName: "node-a", Neighbours: []map[string]any{}, SubjectMeasured: false, MemoryMeasured: true,
 	})
 	require.NoError(t, err)
 
@@ -356,4 +361,48 @@ func TestCoLocatedLookupOnlyRunsForOOMEvents(t *testing.T) {
 	for _, key := range []string{"CPUThrottlingHigh", "KubePodNotReady", "KubeContainerWaiting", "report_crash_loop", ""} {
 		assert.False(t, isCoLocatedOOMKey(key), "%s is not an OOM kill", key)
 	}
+}
+
+// With no usage series for any pod on the node, NodeUsed is a sum over nothing. It
+// read as 0% and the card ruled out a node that was at 87% (#40163).
+func TestNoisyNeighboursUnmeasuredMemoryDrawsNoConclusion(t *testing.T) {
+	const gib = 1024 * 1024 * 1024
+	resp, err := noisyNeighboursResponse("api-1", "shop", nil, &noisyNeighbourData{
+		NodeName: "node-a", NodeAllocatable: 12 * gib, TotalRequested: 6 * gib, TotalLimits: 17.4 * gib,
+		Neighbours: []map[string]any{},
+	})
+	require.NoError(t, err)
+
+	data := payloadData(t, resp)
+	assert.NotContains(t, data, "memory_used", "absent says not reported; zero says idle")
+	assert.Contains(t, data, "memory_allocatable")
+
+	var messages string
+	for _, insight := range resp.GetInsights() {
+		messages += insight.Message
+	}
+	assert.Contains(t, messages, "cannot say whether the node ran short of memory")
+	assert.NotContains(t, messages, "not short of memory")
+	assert.NotContains(t, messages, "0%")
+	// No pod on the node had a reading, so the subject's absence says nothing about it.
+	assert.NotContains(t, messages, "reported no memory sample on this node before it was killed")
+}
+
+// The co-kills are evidence the node ran short whether or not usage was measured.
+func TestNoisyNeighboursUnmeasuredMemoryStillReportsCoKills(t *testing.T) {
+	const gib = 1024 * 1024 * 1024
+	resp, err := noisyNeighboursResponse("api-1", "shop", nil, &noisyNeighbourData{
+		NodeName: "node-a", NodeAllocatable: 12 * gib, TotalLimits: 17.4 * gib,
+		Neighbours: []map[string]any{},
+		CoKilled:   []coKilledPod{{PodName: "cart-1", Namespace: "shop", OffsetSeconds: -30}},
+	})
+	require.NoError(t, err)
+
+	var messages string
+	for _, insight := range resp.GetInsights() {
+		messages += insight.Message
+	}
+	assert.Contains(t, messages, "One full machine")
+	assert.Contains(t, messages, "oversubscribed")
+	assert.NotContains(t, messages, "No other pod was killed")
 }

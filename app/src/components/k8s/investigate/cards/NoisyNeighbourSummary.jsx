@@ -41,7 +41,10 @@ const NoisyNeighbourSummary = ({ row }) => {
 
   const { allocatable, requested, used, limits } = card.memory;
   const committedPct = allocatable > 0 ? (requested / allocatable) * 100 : null;
-  const usedPct = allocatable > 0 ? (used / allocatable) * 100 : null;
+  // `memory_used` is absent when no pod on the node reported usage. That is "not
+  // reported", not 0% — a node at 87% read as idle when it was zeroed (#40163).
+  const usedReported = used !== undefined && used !== null;
+  const usedPct = allocatable > 0 && usedReported ? (used / allocatable) * 100 : null;
   const limitsPct = allocatable > 0 && limits > 0 ? (limits / allocatable) * 100 : null;
 
   return (
@@ -73,6 +76,7 @@ const NoisyNeighbourSummary = ({ row }) => {
               Measured on the node from #39083 — requests 50%, limits 145%. */}
           {limitsPct !== null ? <Stat label='Limits' value={`${formatGiB(limits)} (${limitsPct.toFixed(0)}%)`} emphasis={limitsPct > 100} /> : null}
           {usedPct !== null ? <Stat label='In use' value={`${formatGiB(used)} (${usedPct.toFixed(0)}%)`} /> : null}
+          {allocatable > 0 && !usedReported ? <Stat label='In use' value='not reported' /> : null}
         </Stack>
       </Stack>
     </Box>

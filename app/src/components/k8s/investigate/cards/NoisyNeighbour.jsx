@@ -219,7 +219,7 @@ MetricTable.propTypes = { rows: PropTypes.array, metric: PropTypes.string, accou
 const SecondaryMetric = ({ rows, metric, used, allocatable, accountId }) => {
   const [open, setOpen] = useState(false);
   const spec = METRICS[metric];
-  const pct = allocatable > 0 ? (used / allocatable) * 100 : null;
+  const pct = allocatable > 0 && used !== undefined && used !== null ? (used / allocatable) * 100 : null;
   const verdict = verdictFor(pct, spec.thresholds);
 
   return (
@@ -291,7 +291,8 @@ const NoisyNeighbour = ({ row }) => {
 
   return (
     <Box mt='var(--ds-space-4)'>
-      {lead.allocatable > 0 ? (
+      {/* No bar without a reading: an empty bar says the node is idle. */}
+      {lead.allocatable > 0 && lead.used !== undefined && lead.used !== null ? (
         <Box mb='var(--ds-space-3)'>
           <ProgressBar
             value={lead.used}

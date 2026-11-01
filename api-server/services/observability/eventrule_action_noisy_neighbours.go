@@ -190,7 +190,7 @@ func oomCause(d *noisyNeighbourData) string {
 	if _, pct, ok := subjectNearestItsLimit(d); ok && pct >= subjectAtOwnLimitPct {
 		return oomCauseOwnLimit
 	}
-	if !d.SubjectMeasured || d.NodeAllocatable <= 0 {
+	if !d.SubjectMeasured || !d.MemoryMeasured || d.NodeAllocatable <= 0 {
 		return oomCauseUndetermined
 	}
 	if d.NodeUsed/d.NodeAllocatable*100 >= nodeMemoryShortPct {
@@ -251,6 +251,13 @@ type noisyNeighbourData struct {
 	// before the list is trimmed. Zero means it could not be counted, and the card
 	// omits the figure rather than claiming a node with no pods on it.
 	PodsOnNode int
+
+	// MemoryMeasured is set only when at least one container on the node reported
+	// memory usage. Left false, NodeUsed is a sum over nothing, not a reading: the
+	// card omits it and draws no conclusion from it, the same contract as
+	// CPUMeasured. Rendered as 0%, it told readers a node at 87% was not short of
+	// memory (#40163).
+	MemoryMeasured bool
 
 	// SubjectMeasured records whether the pod the card is about reported anything
 	// at all. False is a finding, not a gap: no sample for it on this node in the
@@ -485,7 +492,8 @@ func buildNoisyNeighbourData(nodeName, podName, namespace string, results map[st
 		CPUNeighbours:   cpuNeighbours,
 		// Counted from every container the layer returned, not from the trimmed
 		// rows — the same full set the node totals above are summed from.
-		PodsOnNode: distinctPods(results["top_pods"]),
+		PodsOnNode:     distinctPods(results["top_pods"]),
+		MemoryMeasured: len(results["top_pods"]) > 0,
 	}
 	// Which rows are the reader's own pod. The ranking answers "who is biggest",
 	// which is a different question from "where does the pod I am looking at sit".
@@ -588,7 +596,6 @@ func distinctPods(samples []latestSample) int {
 func noisyNeighboursResponse(podName, namespace string, rawParams map[string]any, d *noisyNeighbourData) (playbooks.PlaybookActionResponse, error) {
 	data := map[string]any{
 		"node_name":          d.NodeName,
-		"memory_used":        d.NodeUsed,
 		"memory_allocatable": d.NodeAllocatable,
 		"memory_requested":   d.TotalRequested,
 		"memory_limits":      d.TotalLimits,
@@ -606,6 +613,10 @@ func noisyNeighboursResponse(podName, namespace string, rawParams map[string]any
 	// "this node has no pods" must not look the same.
 	if d.PodsOnNode > 0 {
 		data["pods_on_node"] = d.PodsOnNode
+	}
+	// Same for usage: absent says "not reported", a zero says "the node is idle".
+	if d.MemoryMeasured {
+		data["memory_used"] = d.NodeUsed
 	}
 	if len(d.CoKilled) > 0 {
 		data["co_killed"] = coKilledPayload(d.CoKilled)
@@ -686,6 +697,9 @@ func noisyNeighboursInsights(d *noisyNeighbourData) []playbooks.PlaybookActionRe
 		requestedPct := d.TotalRequested / d.NodeAllocatable * 100
 		usedPct := d.NodeUsed / d.NodeAllocatable * 100
 		limitsPct := d.TotalLimits / d.NodeAllocatable * 100
+		// Unmeasured usage is not low usage: with no reading, only the co-kills can
+		// show the node ran short, and nothing can show it did not.
+		usedShort := d.MemoryMeasured && usedPct >= nodeMemoryShortPct
 		// Only usage, or another pod dying here, shows the machine actually ran out.
 		// Requests and limits are what the pods reserved and are allowed to take, not
 		// what they took, and the kernel kills on physical shortage: a node can carry
@@ -693,12 +707,12 @@ func noisyNeighboursInsights(d *noisyNeighbourData) []playbooks.PlaybookActionRe
 		// on almost every node, so keying the claim on them alone put it on nearly every
 		// card — including nodes with memory to spare, where it told the reader, and the
 		// investigation agent, that oversubscription killed the pod.
-		nodeShort := usedPct >= nodeMemoryShortPct || len(d.CoKilled) > 0
+		nodeShort := usedShort || len(d.CoKilled) > 0
 		switch {
 		// The pod was stopped by its own limit, which the first line says. A full node
 		// is still worth knowing, but as context: the oversubscription and headroom
 		// lines below name the node as the cause.
-		case ownLimit && usedPct >= nodeMemoryShortPct:
+		case ownLimit && usedShort:
 			insights = append(insights, playbooks.PlaybookActionResponseInsight{
 				Message: fmt.Sprintf("Node memory also peaked at %.0f%% of allocatable (%s of %s) in the window before the kill.",
 					usedPct, formatBytesGiB(d.NodeUsed), formatBytesGiB(d.NodeAllocatable)),
@@ -722,11 +736,16 @@ func noisyNeighboursInsights(d *noisyNeighbourData) []playbooks.PlaybookActionRe
 					requestedPct, formatBytesGiB(d.TotalRequested), formatBytesGiB(d.NodeAllocatable)),
 				Severity: "HIGH",
 			})
-		case usedPct >= nodeMemoryShortPct:
+		case usedShort:
 			insights = append(insights, playbooks.PlaybookActionResponseInsight{
 				Message: fmt.Sprintf("Node memory peaked at %.0f%% of allocatable (%s of %s) in the window before the kill.",
 					usedPct, formatBytesGiB(d.NodeUsed), formatBytesGiB(d.NodeAllocatable)),
 				Severity: "MEDIUM",
+			})
+		case !d.MemoryMeasured && !nodeShort:
+			insights = append(insights, playbooks.PlaybookActionResponseInsight{
+				Message:  "The metrics provider reported no memory usage for any pod on this node, so this card cannot say whether the node ran short of memory. No other pod was killed here in the same window.",
+				Severity: "INFO",
 			})
 		case !nodeShort:
 			message := fmt.Sprintf("The node was not short of memory — it peaked at %.0f%% of allocatable (%s of %s) and no other pod was killed here in the same window. Look at this pod's own limit before its neighbours.",
@@ -751,7 +770,9 @@ func noisyNeighboursInsights(d *noisyNeighbourData) []playbooks.PlaybookActionRe
 
 	// Stated plainly, because the alternative is a card that silently omits the
 	// one pod the reader came to look at.
-	if !d.SubjectMeasured {
+	// Skipped when nothing on the node was measured: the subject's absence then says
+	// nothing about the subject.
+	if !d.SubjectMeasured && d.MemoryMeasured {
 		insights = append(insights, playbooks.PlaybookActionResponseInsight{
 			Message:  "This pod reported no memory sample on this node before it was killed, so it is absent from the usage list below — the usual sign of a pod that died between two scrapes, or was scheduled here moments before.",
 			Severity: "INFO",

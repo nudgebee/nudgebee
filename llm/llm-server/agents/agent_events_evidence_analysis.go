@@ -137,7 +137,7 @@ Focus your analysis on findings relevant to this event.
 - JSON-formatted time-series data for node memory in MB.
 - limits: limits set for the resource if set in MB.
 - node_memory_requested: requested node memory in MB.
-- node_memory_used: used node memory in MB.
+- node_memory_used: used node memory in MB, or "Not specified" when it was not measured — never read that as zero.
 
 ## Output Format
 - Use the following format with no extra information:
@@ -277,7 +277,8 @@ Noisy Neighbors
 6. If 'co_killed' is present, the same node killed other pods within minutes of this one. Say so plainly and name them: that is one machine running out of memory, not several unrelated faults, and it is the finding — not a footnote to the per-pod numbers.
 7. Anchor the analysis on the entry whose 'is_subject' is true. It is the pod the event is about, and it is usually NOT the largest consumer on the node.
 8. If 'subject_measured' is false, the subject reported no sample before it was killed and is absent from 'neighbours'. Say that it could not be measured; do not read its absence as low usage.
-9. always provide the output in the specified format.
+9. If 'node_memory_used' is "Not specified", no pod on the node reported memory usage. Say that node usage was not measured; do not conclude the node had memory to spare.
+10. always provide the output in the specified format.
 
 **Evidence Data Structure Description:**
 The 'neighbours' array includes metadata and resource information for each pod in the node. Each entry contains the following fields:

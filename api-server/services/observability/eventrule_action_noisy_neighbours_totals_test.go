@@ -33,6 +33,7 @@ func TestNoisyNeighbours_NodeTotalsAreTheSumOfItsContainers(t *testing.T) {
 
 	assert.InDelta(t, 350, data.NodeUsed, 1e-9, "100 + 250, the containers the card lists")
 	assert.InDelta(t, 1.0, data.NodeCPUUsed, 1e-9, "0.25 + 0.75")
+	assert.True(t, data.MemoryMeasured)
 
 }
 
@@ -76,4 +77,18 @@ func TestNoisyNeighbours_NodeTotalStaysWithinItsOwnNode(t *testing.T) {
 	require.NoError(t, err)
 	assert.Less(t, data.NodeUsed, data.NodeAllocatable,
 		"one node's containers cannot outweigh its own allocatable")
+}
+
+// Allocatable, requests and limits come from kube-state-metrics and can come back
+// when the provider has no usage series for the node — the CubeAPM shape in #40163.
+// That is a card with a denominator and nothing measured over it.
+func TestNoisyNeighbours_NoUsageSeriesIsUnmeasuredNotZero(t *testing.T) {
+	results := map[string][]latestSample{
+		"mem_requests": {{Metric: map[string]string{"namespace": "a", "pod": "p1", "container": "c"}, Value: 1e9}},
+		"node_alloc":   {{Value: 12.9e9}},
+	}
+	data, err := buildNoisyNeighbourData("node-1", "subject-pod", "subject-ns", results, false)
+	require.NoError(t, err)
+	assert.False(t, data.MemoryMeasured)
+	assert.Equal(t, oomCauseUndetermined, oomCause(data))
 }

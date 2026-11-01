@@ -81,7 +81,7 @@ func TestNoisyNeighboursRanksAndCutsToTopN(t *testing.T) {
 func TestNoisyNeighboursPayloadShapeIsProviderIndependent(t *testing.T) {
 	resp, err := noisyNeighboursResponse("p1", "ns", map[string]any{"node_name": "n1"},
 		&noisyNeighbourData{
-			NodeName: "n1", NodeUsed: 100, NodeAllocatable: 200, TotalRequested: 150,
+			NodeName: "n1", NodeUsed: 100, MemoryMeasured: true, NodeAllocatable: 200, TotalRequested: 150,
 			Neighbours: []map[string]any{{"name": "c1", "pod_name": "p1", "memory_used": 100.0}},
 		})
 	require.NoError(t, err)
@@ -186,8 +186,9 @@ func TestNoisyNeighboursPayloadCarriesCPUWhenMeasured(t *testing.T) {
 // "nothing is using CPU", which is a stronger and wronger claim than silence.
 func TestNoisyNeighboursOmitsCPUWhenNotMeasured(t *testing.T) {
 	resp, err := noisyNeighboursResponse("p1", "ns", nil, &noisyNeighbourData{
-		NodeName:   "node-1",
-		Neighbours: []map[string]any{},
+		NodeName:       "node-1",
+		Neighbours:     []map[string]any{},
+		MemoryMeasured: true,
 	})
 	require.NoError(t, err)
 
