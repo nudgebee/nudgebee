@@ -1,4 +1,4 @@
-import { Box, Typography, Tabs, Tab, Avatar, CircularProgress } from '@mui/material';
+import { Box, Typography, Tabs, Tab, CircularProgress } from '@mui/material';
 import { useRouter } from 'next/router';
 import { withAccountGuard } from '@shared/AccountGuard';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,7 +18,7 @@ import RunAutomationMenu from '@components/workflow/components/RunAutomationMenu
 import { finishEventPageBuild, findWorkflowSavedBySession, parseConversationPollResult } from '@components/workflow/aiBuildSession';
 import EventAutomationRunsList from '@components/workflow/components/EventAutomationRunsList';
 import apiWorkflow from '@api1/workflow';
-import { EditIcon, SparklesIconBG } from '@assets';
+import { EditIcon } from '@assets';
 import { getNubiIconUrl, useTenantBranding, getBrandTitle, toAssistantLabel, DEFAULT_TITLE } from '@hooks/useTenantBranding';
 import { useNubiGlobalChat } from '@context/NubiGlobalChatContext';
 import { Label } from '@ui/Label';
@@ -92,7 +92,6 @@ import apiAskNudgebee from '@api1/ask-nudgebee';
 import SignozDatadogLogCard from '@components/k8s/investigate/cards/SignozDatadogLogCard';
 import apiKubernetes1 from '@api1/kubernetes1';
 import { SUBJECT_STATUS, SUBJECT_TYPE, RESOLVABLE_ALERT_KEYS, RCA_STATUS } from '@data/investigateConstants';
-import { List } from '@ui/List';
 import ExecutePrometheus from '@components/k8s/investigate/cards/ExecutePrometheus';
 import GithubReview from '@components/k8s/investigate/cards/GithubReview';
 import GithubPRHistoryCard from '@components/k8s/investigate/cards/GithubPRHistoryCard';
@@ -123,7 +122,6 @@ import { describeAnalysisStage } from '@components/k8s/investigate/analysisStage
 import useRemediationRead, { remediationPanelsFor, remediationReadKeyFor, useStickyLoop } from '@components/k8s/investigate/useRemediationRead';
 import { useFeatureAccess } from '@hooks/useFeatureAccess';
 import { podDetailsFromEvidence } from '@components/k8s/investigate/podFacts';
-import { uniqueInsightLines } from '@components/k8s/investigate/insightLines';
 import { placeByFinding } from '@components/k8s/investigate/cardOrder';
 import { showsStoredRuleGraph } from '@components/k8s/investigate/storedRuleGraph';
 import EventAlertControlsSection from '@components/k8s/investigate/EventAlertControlsSection';
@@ -350,7 +348,6 @@ const Investigate = () => {
   const { id, autoInvestigate: k8sAutoInvestigate = 'false' } = router.query;
   const { startGeneration, cancelGeneration } = useCardGeneration();
   const isMountedRef = useRef(true);
-  const pendingTimeoutsRef = useRef([]);
   // Latest-ref so card callbacks wired once (at card generation) always invoke
   // the current handleGenerateRCA closure instead of a stale render's row/state.
   // Assigned below, right after handleGenerateRCA is defined.
@@ -359,20 +356,11 @@ const Investigate = () => {
   const { assistantName, baseTitle } = useTenantBranding();
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
 
-  // Track timeouts for cleanup
-  const trackTimeout = useCallback((fn, delay) => {
-    const id = setTimeout(fn, delay);
-    pendingTimeoutsRef.current.push(id);
-    return id;
-  }, []);
-
-  // Cleanup all tracked timeouts and mark unmounted
+  // Mark unmounted
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      pendingTimeoutsRef.current.forEach((id) => clearTimeout(id));
-      pendingTimeoutsRef.current = [];
     };
   }, []);
 
@@ -492,7 +480,6 @@ const Investigate = () => {
     start_at: '',
   });
   const [othersData, setOthersData] = useState([]);
-  const [insightData, setInsightData] = useState([]);
   const [podDetails, setPodDetails] = useState({});
   const [isTicketCreateFormOpen, setIsTicketCreateFormOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -908,21 +895,12 @@ const Investigate = () => {
     };
 
     // Process all evidences
-    const processedInsights = [];
     for (const e of data.evidences ?? []) {
       if (isCloud && data.labels) {
         // Cloud: skip processAlertLabels if data.labels already set
       } else {
         processAlertLabels(e);
       }
-      // Cloud: extract insights during load
-      if (isCloud && e.insight && e.insight.length > 0) {
-        processedInsights.push(...e.insight);
-      }
-    }
-
-    if (isCloud && processedInsights.length > 0) {
-      setInsightData(processedInsights);
     }
 
     setRow(data);
@@ -1603,14 +1581,6 @@ const Investigate = () => {
         setOthersData(othersData);
         const details = podDetailsFromEvidence(row?.evidences);
         if (details) setPodDetails(details);
-        const insights = (row?.evidences || [])?.reduce((allInsights, evidence) => {
-          const messages = evidence.insight?.filter((insight) => insight.severity === 'Critical').map((insight) => insight.message);
-          if (messages) {
-            allInsights.push(messages);
-          }
-          return allInsights;
-        }, []);
-        setInsightData(uniqueInsightLines(insights.flat()));
       } catch (error) {
         if (!abortController?.signal?.aborted) console.error(error);
       }
@@ -1656,25 +1626,6 @@ const Investigate = () => {
     setOpenResolveComponentId(null);
     refetchEventResolutions();
   }, [refetchEventResolutions]);
-
-  const handleInsightClick = (text) => {
-    const tasksCards = matchedOptions.filter((option) => option?.id !== 'AskAiCard' && option?.id !== 'RCACard');
-    const filteredIndex = tasksCards.findIndex((item) => {
-      const criticalMessage = (item?.highlightsData || item?.insightData || []).find((entry) => entry.message === text);
-      return criticalMessage !== undefined;
-    });
-
-    if (filteredIndex !== -1) {
-      setTabValue(1);
-      handleCardClick(getCardKey(tasksCards[filteredIndex]));
-      trackTimeout(() => {
-        const cardElement = document.querySelector(`[data-card-index="${filteredIndex}"]`);
-        if (cardElement) {
-          cardElement.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
-        }
-      }, 200);
-    }
-  };
 
   const handlePodClick = async () => {
     const accountId = row?.cloud_account_id || router.query.accountId;
@@ -1738,7 +1689,6 @@ const Investigate = () => {
     stopRcaPolling();
     setRow({});
     setIsRenderInvestigationCard(!showDemoMessage);
-    setInsightData([]);
     setPodDetails({});
     setOthersData([]);
     setLoading(false);
@@ -2863,50 +2813,7 @@ const Investigate = () => {
                                 </Box>
                               );
                             })()}
-                          {loading ? (
-                            <ConversationLoader label='Loading the alert' />
-                          ) : (
-                            insightData.length > 0 && (
-                              <Box>
-                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-1)', mb: 'var(--ds-space-1)' }}>
-                                  <Avatar
-                                    sx={{
-                                      width: ds.space.mul(1, 5),
-                                      borderRadius: 0,
-                                      height: ds.space.mul(1, 5),
-                                      flexShrink: 0,
-                                      bgcolor: 'transparent',
-                                    }}
-                                  >
-                                    <SafeIcon src={SparklesIconBG} alt='start-icon' width={20} height={20} priority={true} />
-                                  </Avatar>
-                                  <Typography
-                                    sx={{
-                                      color: ds.gray[700],
-                                      fontSize: 'var(--ds-text-title)',
-                                      fontWeight: 'var(--ds-font-weight-semibold)',
-                                      lineHeight: 'normal',
-                                    }}
-                                  >
-                                    Insights
-                                  </Typography>
-                                </Box>
-                                <List
-                                  items={
-                                    isCloud
-                                      ? insightData.map((item) => (typeof item === 'string' ? item : item?.message)).filter(Boolean)
-                                      : insightData
-                                  }
-                                  bordered={false}
-                                  divider='none'
-                                  bullet
-                                  lineClamp={1}
-                                  truncate={{ show: 3, label: 'Show more ({n})', collapseLabel: 'Show less' }}
-                                  onItemClick={handleInsightClick}
-                                />
-                              </Box>
-                            )
-                          )}
+                          {loading && <ConversationLoader label='Loading the alert' />}
                           {matchedOptions
                             .filter((option) => option?.id === 'AskAiCard')
                             .map((option) => (
