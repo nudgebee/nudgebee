@@ -733,6 +733,14 @@ func helpOnly(words []string) bool {
 	return true
 }
 
+// strictKubectlRule tells the model how to get the same evidence within the follow-up check's rule, so a refused
+// call is rewritten rather than retried.
+const strictKubectlRule = "This check runs one kubectl read of the alert's own cluster per call (get, describe, logs, events, top, " +
+	"rollout status or history), with no pipes, chains or redirection. Filter with kubectl itself: -l or --field-selector to " +
+	"choose objects, -o jsonpath='{.items[0:10].metadata.name}' or -o custom-columns=... to shape and limit the output, " +
+	"--sort-by, --no-headers, and --tail for logs. Make several reads as separate calls in the same turn. kubectl exec and " +
+	"writes are not run here"
+
 // readOnlyCheckRefusal is why kubectl_execute or a cloud CLI tool refuses a call in the follow-up check
 // (NBQueryConfig.StrictReadOnly), or nil: nobody can approve there, so only strict kubectl reads of the
 // account's own cluster and strict cloud reads of its own cloud account (ValidateCloudReadOnly) run.
@@ -745,7 +753,7 @@ func readOnlyCheckRefusal(ctx core.NbToolContext, tool string, input core.NBTool
 			return errors.New(`read-only check: omit "cluster"; this check reads only the alert's own cluster`)
 		}
 		if err := ValidateKubectlReadOnly(strings.TrimSpace(input.Command)); err != nil {
-			return fmt.Errorf("read-only check: %w", err)
+			return fmt.Errorf("read-only check: %w. %s", err, strictKubectlRule)
 		}
 		return nil
 	}

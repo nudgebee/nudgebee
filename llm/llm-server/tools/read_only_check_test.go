@@ -40,18 +40,20 @@ func TestValidateKubectlReadOnly(t *testing.T) {
 		"kubectl scale deployment api --replicas=2 -n shop",
 		"kubectl delete pod api-1 -n shop",
 		"kubectl exec api-1 -n shop -- cat /etc/hosts",
-		"kubectl -n shop get pods",                              // verb not first
-		"kubectl get pods -n shop -w",                           // never ends
-		"kubectl logs deploy/api -n shop -f",                    // never ends
-		"kubectl get --raw /api/v1/namespaces/shop/secrets",     // any API path
-		"kubectl get pods -n shop --context=prod",               // another cluster
-		"kubectl get pods -n shop --server https://10.0.0.1",    // another API server
-		"kubectl get pods -n shop --as=system:admin",            // another identity
-		"kubectl get secrets -n shop",                           // secret-bearing kind
-		"kubectl get pods -n shop; kubectl delete ns shop",      // two commands
-		"aws cloudwatch describe-alarms --alarm-names cpu-high", // not kubectl
-		"helm status api -n shop",                               // not kubectl
-		"kubectl rollout",                                       // incomplete
+		"kubectl -n shop get pods",                                // verb not first
+		"kubectl get pods -n shop -w",                             // never ends
+		"kubectl logs deploy/api -n shop -f",                      // never ends
+		"kubectl get --raw /api/v1/namespaces/shop/secrets",       // any API path
+		"kubectl get pods -n shop --context=prod",                 // another cluster
+		"kubectl get pods -n shop --server https://10.0.0.1",      // another API server
+		"kubectl get pods -n shop --as=system:admin",              // another identity
+		"kubectl get secrets -n shop",                             // secret-bearing kind
+		"kubectl get pods -n shop; kubectl delete ns shop",        // two commands
+		"kubectl get pods -n shop #'\nkubectl delete ns shop\n#'", // a comment hides the quote from the parser, not from sh
+		"kubectl get pods -n shop #\\\nkubectl delete ns shop",    // backslash does not continue a comment
+		"aws cloudwatch describe-alarms --alarm-names cpu-high",   // not kubectl
+		"helm status api -n shop",                                 // not kubectl
+		"kubectl rollout",                                         // incomplete
 		// One-letter flags bundled the way kubectl's parser accepts them.
 		"kubectl get pods -Aw",                               // -A -w
 		"kubectl get pods -wA",                               // -w -A
@@ -224,6 +226,13 @@ var unsafeKubectlReads = []string{
 	"kubectl exec api-1 -- cat /etc/hostname",
 	"kubectl port-forward svc/api 8080:80",
 	"kubectl scale deploy/api --replicas=0",
+	"kubectl get pods | sh",
+	"kubectl get pods | sort -o pods.txt",
+	"kubectl logs deploy/api | tail -f",
+	"kubectl get pods > pods.txt",
+	"kubectl get pods &",
+	"kubectl get pods | grep \"$(id)\"",
+	"kubectl get pods #'\nid\n#'",
 	"kubectl get pods -w",
 	"kubectl logs api-1 -f",
 	"kubectl get secrets -n shop",
@@ -254,6 +263,7 @@ func TestKubectlExecuteInTheFollowupCheck(t *testing.T) {
 		require.Error(t, err, command)
 		assert.Equal(t, core.NBToolResponseStatusError, resp.Status, command)
 		assert.Contains(t, resp.Data, "read-only check", "the model is told why: %q", command)
+		assert.Contains(t, resp.Data, "Filter with kubectl itself", "and how to get the same evidence: %q", command)
 	}
 	_, err := tool.Call(ctx, core.NBToolCallRequest{Command: "kubectl get pods -n shop", Arguments: map[string]any{"cluster": "k8s-dev"}})
 	require.ErrorContains(t, err, `omit "cluster"`)

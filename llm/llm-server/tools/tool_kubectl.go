@@ -1728,6 +1728,12 @@ var strictKubectlFileOutputs = []string{"go-template-file", "jsonpath-file", "te
 // a read verb first and only reading flags, on the agent's own cluster and identity. NudgeBee runs a
 // command without a person's confirmation (a verify, the outcome check) only when this returns nil.
 func ValidateKubectlReadOnly(command string) error {
+	// kubectl_execute runs the check in a shell, where `#` starts a comment the quote tracking here does not see:
+	// `kubectl get pods #'<newline>id<newline>#'` reads as one quoted argument here but runs id there. A check is one
+	// line, so a line break is refused wherever it appears.
+	if strings.ContainsAny(command, "\n\r") {
+		return errors.New("kubectl: a check is one command on one line")
+	}
 	if err := ValidateKubectlRelayCommand(command); err != nil {
 		return err
 	}
