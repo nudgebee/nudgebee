@@ -68,7 +68,7 @@ const ToolMetricsLabelValues = "metrics_label_values"
 const ToolQueryPrometheus = "prometheus_execute"
 const ToolSearchMetrics = "search_metrics"
 
-// maxPrometheusMetricsInResponse caps the number of metrics returned by metrics_list when LLM filtering is active.
+// maxPrometheusMetricsInResponse caps the metrics the LLM filter keeps and the metric families metrics_list returns.
 const maxPrometheusMetricsInResponse = 100
 
 // maxPrometheusLabelValuesInResponse caps metrics_label_values output. Labels like
@@ -1427,29 +1427,7 @@ func (m MetricsListTool) Call(nbRequestContext core.NbToolContext, input core.NB
 		}
 	}
 
-	// Deduplicate histogram families (_bucket, _count, _sum, _total, _created)
-	// and cap results to prevent overwhelming LLM context
-	familySuffixes := []string{"_bucket", "_count", "_sum", "_total", "_created"}
-	seen := map[string]bool{}
-	deduped := []core.ObservabilityMetricsSeries{}
-	for _, m := range metricsResponse.Series {
-		base := m.Metric
-		for _, suffix := range familySuffixes {
-			if strings.HasSuffix(base, suffix) {
-				base = strings.TrimSuffix(base, suffix)
-				break
-			}
-		}
-		if !seen[base] {
-			seen[base] = true
-			deduped = append(deduped, m)
-		}
-	}
-	totalFamilies := len(seen)
-	const maxMetricsResults = 30
-	if len(deduped) > maxMetricsResults {
-		deduped = deduped[:maxMetricsResults]
-	}
+	deduped, totalFamilies := capMetricFamilies(metricsResponse.Series)
 	metricsResponse.Series = deduped
 
 	dataResponse, err := common.MarshalJson(metricsResponse)
@@ -1478,8 +1456,8 @@ func (m MetricsListTool) Call(nbRequestContext core.NbToolContext, input core.NB
 				"retry with a broader keyword, or pass the index pattern (with a wildcard) to list all metric names.",
 			query)
 	}
-	if totalFamilies > maxMetricsResults {
-		responseData = fmt.Sprintf("Note: Showing %d of %d metric families. Use a more specific keyword to narrow results.\n\n%s", maxMetricsResults, totalFamilies, responseData)
+	if totalFamilies > maxPrometheusMetricsInResponse {
+		responseData = fmt.Sprintf("Note: Showing %d of %d metric families. Use a more specific keyword to narrow results.\n\n%s", maxPrometheusMetricsInResponse, totalFamilies, responseData)
 	}
 
 	// Only add a reference if there are results to show
@@ -1612,6 +1590,35 @@ func filterMetricsWithLLM(nbRequestContext core.NbToolContext, userQuery string,
 	}
 
 	return filteredMetrics, nil
+}
+
+// capMetricFamilies deduplicates histogram families (_bucket, _count, _sum, _total,
+// _created) and keeps at most maxPrometheusMetricsInResponse of them, returning the
+// family count before the cap. The series arrive in the backend's alphabetical order,
+// so a cap of 30 hid every family past the first letters: "connect" matched 87
+// families and nudgebee_agent_relay_* never showed (#42990). Names only, so 100 is
+// about 1k tokens.
+func capMetricFamilies(series []core.ObservabilityMetricsSeries) ([]core.ObservabilityMetricsSeries, int) {
+	familySuffixes := []string{"_bucket", "_count", "_sum", "_total", "_created"}
+	seen := map[string]bool{}
+	deduped := []core.ObservabilityMetricsSeries{}
+	for _, m := range series {
+		base := m.Metric
+		for _, suffix := range familySuffixes {
+			if strings.HasSuffix(base, suffix) {
+				base = strings.TrimSuffix(base, suffix)
+				break
+			}
+		}
+		if !seen[base] {
+			seen[base] = true
+			deduped = append(deduped, m)
+		}
+	}
+	if len(deduped) > maxPrometheusMetricsInResponse {
+		deduped = deduped[:maxPrometheusMetricsInResponse]
+	}
+	return deduped, len(seen)
 }
 
 // filterMetricsWithFuzzyMatch uses traditional fuzzy matching to filter metrics

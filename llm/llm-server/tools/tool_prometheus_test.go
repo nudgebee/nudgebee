@@ -1264,3 +1264,29 @@ func TestMetricsQueryReferences(t *testing.T) {
 		assert.Empty(t, metricsQueryReferences(ctx, p, "cpu"), p)
 	}
 }
+
+// #42990: "connect" matched 87 families in alphabetical order and the old cap of 30
+// dropped nudgebee_agent_relay_* before the agent saw it.
+func TestCapMetricFamiliesKeepsLateAlphabeticalFamilies(t *testing.T) {
+	var series []core.ObservabilityMetricsSeries
+	for i := 0; i < 86; i++ {
+		series = append(series, core.ObservabilityMetricsSeries{Metric: fmt.Sprintf("db_connection_%02d_total", i)})
+	}
+	series = append(series,
+		core.ObservabilityMetricsSeries{Metric: "nudgebee_agent_relay_connected"},
+		core.ObservabilityMetricsSeries{Metric: "nudgebee_agent_relay_connected_total"}, // same family
+	)
+
+	kept, total := capMetricFamilies(series)
+
+	assert.Equal(t, 87, total)
+	assert.Len(t, kept, 87)
+	assert.Equal(t, "nudgebee_agent_relay_connected", kept[len(kept)-1].Metric)
+
+	for i := 0; i < 50; i++ {
+		series = append(series, core.ObservabilityMetricsSeries{Metric: fmt.Sprintf("zz_%02d", i)})
+	}
+	kept, total = capMetricFamilies(series)
+	assert.Equal(t, 137, total)
+	assert.Len(t, kept, maxPrometheusMetricsInResponse)
+}
