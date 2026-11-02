@@ -11,6 +11,7 @@ import { Box, Typography } from '@mui/material';
 import TourOutlinedIcon from '@mui/icons-material/TourOutlined';
 import Card from '@ui/Card';
 import Chip from '@ui/Chip';
+import { CollapsableCard } from '@ui/CollapsableCard';
 import Skeleton from '@ui/Skeleton';
 import EmptyState from '@ui/EmptyState';
 import { Button } from '@ui/Button';
@@ -42,6 +43,13 @@ const CATEGORY_TONE: Record<string, CategoryTone> = {
   improvement: 'agent',
   announcement: 'neutral',
 };
+
+/**
+ * Width of the "Recent" window, anchored to the newest update's `published_at`
+ * (not wall-clock time) — so the window always contains at least the newest
+ * entry, even after a long gap between releases.
+ */
+const RECENT_WINDOW_DAYS = 7;
 
 const formatDate = (iso?: string | null): string => {
   if (!iso) {
@@ -124,6 +132,29 @@ function UpdateCard({ update, isNew, onLaunchTour }: { update: ProductUpdate; is
   );
 }
 
+function EarlierUpdateRow({ update }: { update: ProductUpdate }) {
+  return (
+    <Box
+      sx={{
+        display: 'flex',
+        alignItems: 'baseline',
+        justifyContent: 'space-between',
+        gap: 'var(--ds-space-3)',
+      }}
+    >
+      <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-800)' }}>{update.title}</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-3)', flexShrink: 0 }}>
+        <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)' }}>{formatDate(update.published_at)}</Typography>
+        {update.url && (
+          <Link href={update.url} openInNew secondaryText>
+            Learn more
+          </Link>
+        )}
+      </Box>
+    </Box>
+  );
+}
+
 function LoadingState() {
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-4)' }}>
@@ -178,9 +209,18 @@ export default function ProductUpdatesDrawerContent({ updates, loading, error, s
     return <EmptyState size='section' illustration='clear-skies' title='You’re all caught up' description='New product updates will show up here.' />;
   }
 
+  // `updates` arrives newest-first. The "Recent" window is anchored to the
+  // newest entry's published_at rather than wall-clock time, so it always
+  // includes at least that entry (and any sibling entries from the same
+  // release that share a nearby timestamp) regardless of how long ago it
+  // shipped relative to today.
+  const cutoff = dayjs(updates[0].published_at).subtract(RECENT_WINDOW_DAYS, 'day').toISOString();
+  const recent = updates.filter((u) => u.published_at >= cutoff);
+  const earlier = updates.filter((u) => u.published_at < cutoff);
+
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
-      {updates.map((update) => (
+      {recent.map((update) => (
         <UpdateCard
           key={update.id}
           update={update}
@@ -188,6 +228,15 @@ export default function ProductUpdatesDrawerContent({ updates, loading, error, s
           onLaunchTour={handleLaunchTour}
         />
       ))}
+      {earlier.length > 0 && (
+        <CollapsableCard header={`Earlier releases (${earlier.length})`} defaultOpen={false}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
+            {earlier.map((update) => (
+              <EarlierUpdateRow key={update.id} update={update} />
+            ))}
+          </Box>
+        </CollapsableCard>
+      )}
     </Box>
   );
 }
