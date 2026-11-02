@@ -54,11 +54,8 @@ var queryAccountKnowledgeFn = knowledge.QueryRAGRerankedContext
 // still offers them.
 var queryEventKindKnowledgeFn = func(ctx context.Context, userId, accountId, query, module string, numberOfResults int, conversationID, messageId, agentId string, trackTokenUsage bool) knowledge.RAGSearchResults {
 	return knowledge.QueryRAGRerankedFilteredContext(ctx, userId, accountId, query, module, numberOfResults, conversationID, messageId, agentId, trackTokenUsage,
-		map[string]any{"must_not": []any{map[string]any{"field": "source", "value": productDocsSource}}})
+		knowledge.ExcludeProductDocsFilter())
 }
-
-// productDocsSource is the metadata source of NudgeBee's own product documentation.
-const productDocsSource = "nudgebee_docs"
 
 var queryCollectionKnowledgeFn = knowledge.QueryRAGCollectionReranked
 var judgeKBResultsFn = knowledge.JudgeKBResults

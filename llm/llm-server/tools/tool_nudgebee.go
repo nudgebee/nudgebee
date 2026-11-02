@@ -22,7 +22,7 @@ import (
 
 const (
 	nudgebeeDocsModule          = "knowledge_base"
-	nudgebeeDocsSource          = "nudgebee_docs"
+	nudgebeeDocsSource          = knowledge.ProductDocsSource
 	nudgebeeDocsResultLimit     = 5
 	nudgebeeDocsExcerptMaxRunes = 1600
 	nudgebeeDocsOutputMaxRunes  = 6000

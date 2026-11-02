@@ -750,8 +750,10 @@ func (s SearchSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallRequ
 	go func() {
 		var out searchOutput
 		searchCtx, traceID := knowledge.WithRetrievalTraceID(ctx.Ctx.GetContext())
+		// Product docs are left out: they matched alerts generically and filled
+		// the slots that belong to the account's own runbooks.
 		docs := knowledge.QueryRAGCollection(searchCtx, ctx.UserId, ctx.AccountId, "", query, ragKBModule, "",
-			ragSkillFetchSize(), ctx.ConversationId, ctx.MessageId, "", false)
+			ragSkillFetchSize(), ctx.ConversationId, ctx.MessageId, "", false, knowledge.ExcludeProductDocsFilter())
 		out.docs = knowledge.JudgeKBResults(ctx.Ctx, ctx.AccountId, ctx.UserId, ctx.ConversationId, ctx.MessageId, query, docs, traceID)
 		ragCh <- out
 	}()
