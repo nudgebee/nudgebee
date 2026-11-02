@@ -33,3 +33,31 @@ func TestHasAccountAccess_SuperAdminStaysInTenant(t *testing.T) {
 		t.Error("server-internal context has no tenant and must keep its bypass")
 	}
 }
+
+// A read-only tenant admin who is also Account Admin of one account (directly or
+// through a group) writes that account only; roles add up (#41073).
+func TestHasAccountAccess_ReadOnlyTenantAdminWithAccountAdmin(t *testing.T) {
+	const own = "11111111-1111-1111-1111-111111111111"
+	const other = "33333333-3333-3333-3333-333333333333"
+
+	both := &SecurityContext{
+		tenantId:        "t1",
+		accountIds:      []string{own, other},
+		roles:           []string{AUTH_TENANT_READ_ADMIN_ROLE, AUTH_ACCOUNT_ADMIN_ROLE},
+		scopedEntityIds: map[string][]string{AUTH_ACCOUNT_ADMIN_ROLE: {own}},
+	}
+	if !both.HasAccountAccess(own, SecurityAccessTypeUpdate) {
+		t.Error("account admin of this account should write it despite the read-only tenant role")
+	}
+	if both.HasAccountAccess(other, SecurityAccessTypeUpdate) {
+		t.Error("read-only tenant admin must not write an account they don't administer")
+	}
+	if !both.HasAccountAccess(other, SecurityAccessTypeRead) {
+		t.Error("read-only tenant admin should still read every account")
+	}
+
+	readOnly := &SecurityContext{tenantId: "t1", accountIds: []string{own}, roles: []string{AUTH_TENANT_READ_ADMIN_ROLE}}
+	if readOnly.HasAccountAccess(own, SecurityAccessTypeUpdate) {
+		t.Error("read-only tenant admin with no account role must not write")
+	}
+}
