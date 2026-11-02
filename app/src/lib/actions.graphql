@@ -3771,6 +3771,9 @@ input SpendTagWhereRequest {
   tag_key: QueryWhereStringRequest
   resource_service_name: QueryWhereStringRequest
   month: QueryWhereStringRequest
+  tag_value: QueryWhereStringRequest
+  tag_filter_key: QueryWhereStringRequest
+  tag_filter_value: QueryWhereStringRequest
 }
 
 input SpendCurrencyWhereRequest {

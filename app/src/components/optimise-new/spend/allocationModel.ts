@@ -59,7 +59,11 @@ export interface KeyCoverage {
 }
 
 /** Each key's reach per currency, best-covered first; keys set by people before the provider's. */
-export function buildKeyCoverage(rows: TagKeyRow[], totals: CurrencyTotal[]): KeyCoverage[] {
+export function buildKeyCoverage(
+  rows: TagKeyRow[],
+  totals: CurrencyTotal[],
+  totalFor?: (key: string, currency: string) => number | undefined
+): KeyCoverage[] {
   const totalOf = Object.fromEntries(totals.map((t) => [t.currency, t.mtd]));
   const byKey = new Map<string, KeyCoverage>();
   rows.forEach((r) => {
@@ -81,7 +85,9 @@ export function buildKeyCoverage(rows: TagKeyRow[], totals: CurrencyTotal[]): Ke
   const keys = [...byKey.values()];
   keys.forEach((k) => {
     Object.entries(k.byCurrency).forEach(([currency, c]) => {
-      const total = totalOf[currency];
+      // A key is measured against the bill of the clouds that use it: an AWS
+      // tag never sits on a GCP line, so GCP spend is not spend it could cover.
+      const total = totalFor?.(k.key, currency) ?? totalOf[currency];
       c.pct = total > 0 ? Math.max(0, Math.min(100, (c.covered / total) * 100)) : 0;
     });
     k.bestPct = Math.max(0, ...Object.values(k.byCurrency).map((c) => c.pct));
@@ -103,6 +109,8 @@ export interface SplitRow {
   /** Share of the currency's bill, 0–100. */
   share: number;
   accounts: number;
+  /** Each account's spend on this row this month, largest first. */
+  byAccount: { accountId: string; mtd: number }[];
   resources: number;
 }
 
@@ -114,6 +122,8 @@ export interface MissingService {
   /** Share of the spend without the key, 0–100. */
   share: number;
   resources: number;
+  /** Each account's spend on this service without the key, largest first. */
+  byAccount: { accountId: string; mtd: number }[];
 }
 
 export interface SplitBlock {
@@ -125,21 +135,25 @@ export interface SplitBlock {
   rows: SplitRow[];
   coveredPct: number;
   missing: MissingService[];
+  /** Spend without the key on lines with no resource (fees, Savings Plans, tax): no tag can sit on it. */
+  noResource: number;
 }
 
 interface Accumulator {
   mtd: number;
   lm: number;
   accounts: Set<string>;
+  byAccount: Map<string, number>;
   resources: number;
 }
 
-const emptyAcc = (): Accumulator => ({ mtd: 0, lm: 0, accounts: new Set(), resources: 0 });
+const emptyAcc = (): Accumulator => ({ mtd: 0, lm: 0, accounts: new Set(), byAccount: new Map(), resources: 0 });
 
 const addTo = (acc: Accumulator, r: TagValueRow) => {
   acc.mtd += r.mtdSpend;
   acc.lm += r.lmSamePeriodSpend;
   if (r.mtdSpend !== 0 || r.lmSamePeriodSpend !== 0) acc.accounts.add(r.accountId);
+  if (r.mtdSpend !== 0) acc.byAccount.set(r.accountId, (acc.byAccount.get(r.accountId) || 0) + r.mtdSpend);
   acc.resources += r.resourceCount;
 };
 
@@ -152,6 +166,7 @@ const toSplitRow = (label: string, kind: SplitRow['kind'], acc: Accumulator, tot
   changePct: acc.lm !== 0 ? ((acc.mtd - acc.lm) / Math.abs(acc.lm)) * 100 : null,
   share: total !== 0 ? (acc.mtd / total) * 100 : 0,
   accounts: acc.accounts.size,
+  byAccount: [...acc.byAccount.entries()].map(([accountId, mtd]) => ({ accountId, mtd })).sort((a, b) => b.mtd - a.mtd),
   resources: acc.resources,
 });
 
@@ -168,6 +183,7 @@ export function buildSplit(rows: TagValueRow[], totals: CurrencyTotal[], keyLabe
     const none = emptyAcc();
     const services = new Map<string, Accumulator>();
     const otherServices = emptyAcc();
+    const noResource = emptyAcc();
     mine.forEach((r) => {
       if (r.kind === 'value' && r.value !== null) {
         const acc = values.get(r.value) || emptyAcc();
@@ -175,6 +191,9 @@ export function buildSplit(rows: TagValueRow[], totals: CurrencyTotal[], keyLabe
         values.set(r.value, acc);
       } else if (r.kind === 'other_values') {
         addTo(other, r);
+      } else if (r.kind === 'untagged_no_resource') {
+        addTo(none, r);
+        addTo(noResource, r);
       } else {
         addTo(none, r);
         if (r.kind === 'untagged' && r.service !== null) {
@@ -199,6 +218,7 @@ export function buildSplit(rows: TagValueRow[], totals: CurrencyTotal[], keyLabe
         mtd: acc.mtd,
         share: none.mtd !== 0 ? (acc.mtd / none.mtd) * 100 : 0,
         resources: acc.resources,
+        byAccount: [...acc.byAccount.entries()].map(([accountId, mtd]) => ({ accountId, mtd })).sort((a, b) => b.mtd - a.mtd),
       }))
       .sort((a, b) => b.mtd - a.mtd || a.service.localeCompare(b.service));
     if (otherServices.accounts.size > 0) {
@@ -208,6 +228,7 @@ export function buildSplit(rows: TagValueRow[], totals: CurrencyTotal[], keyLabe
         mtd: otherServices.mtd,
         share: none.mtd !== 0 ? (otherServices.mtd / none.mtd) * 100 : 0,
         resources: otherServices.resources,
+        byAccount: [...otherServices.byAccount.entries()].map(([accountId, mtd]) => ({ accountId, mtd })).sort((a, b) => b.mtd - a.mtd),
       });
     }
     const covered = valueRows.reduce((s, r) => s + r.mtd, 0) + other.mtd;
@@ -219,6 +240,7 @@ export function buildSplit(rows: TagValueRow[], totals: CurrencyTotal[], keyLabe
       rows: splitRows,
       coveredPct: t.mtd > 0 ? Math.max(0, Math.min(100, (covered / t.mtd) * 100)) : 0,
       missing,
+      noResource: noResource.mtd,
     };
   });
 }

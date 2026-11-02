@@ -110,4 +110,66 @@ func TestSpendTagsSQL(t *testing.T) {
 		assert.Contains(t, q, "vr.rk <= 50")
 		assert.Contains(t, q, "sr.rk <= 10")
 	})
+
+	pair := func(key, value string) QueryWhereClause {
+		return QueryWhereClause{Binary: BinaryWhereClause{"tag_filter_key": {Eq: key}, "tag_filter_value": {Eq: value}}}
+	}
+	filterBy := func(key, value string) []QueryWhereClause {
+		return []QueryWhereClause{
+			{Binary: BinaryWhereClause{"tag_filter_key": {Eq: key}}},
+			{Binary: BinaryWhereClause{"tag_filter_value": {Eq: value}}},
+		}
+	}
+
+	t.Run("a tag filter narrows the spend scan only, and the caller's request keeps it", func(t *testing.T) {
+		td, ok := GetTableMetadata("spend_tag_values_v2")
+		require.True(t, ok)
+		request := QueryRequest{Table: "spend_tag_values_v2", Columns: cols("account_id", "mtd_spend"),
+			Where: securityScope(key("user:Team"), pair("user:Env", "prod"))}
+		for range 2 {
+			q, err := GenerateSqlQuery(superAdminCtx(), "", request, td)
+			require.NoError(t, err)
+			assert.Equal(t, 1, strings.Count(q, "s.tags ->> 'user:Env' END = 'prod'"), "the bill scan, never the D roll-up")
+			assert.NotContains(t, q, "tag_filter_key =", "not a column")
+		}
+	})
+
+	t.Run("a tag filter needs both halves, in one filter object, and a value", func(t *testing.T) {
+		_, err := generate("spend_tag_keys_v2", []string{"account_id"}, securityScope(filterBy("user:Env", "prod")[0]))
+		assert.ErrorContains(t, err, "needs tag_filter_key and tag_filter_value together")
+		_, err = generate("spend_tag_keys_v2", []string{"account_id"}, securityScope(filterBy("user:Env", "prod")...))
+		assert.ErrorContains(t, err, "needs tag_filter_key and tag_filter_value together", "the halves sit in two objects")
+		_, err = generate("spend_tag_keys_v2", []string{"account_id"}, securityScope(pair("user:Env", "")))
+		assert.ErrorContains(t, err, "non-empty value")
+	})
+
+	t.Run("several filter pairs are ANDed, each a quoted literal", func(t *testing.T) {
+		q, err := generate("spend_tag_values_v2", []string{"account_id"},
+			securityScope(key("nb_service_name"), pair("user:Env", "prod"), pair("user:Team", "a'b")))
+		require.NoError(t, err)
+		assert.Contains(t, q, "s.tags ->> 'user:Env' END = 'prod' AND CASE")
+		assert.Contains(t, q, "s.tags ->> 'user:Team' END = 'a''b'")
+	})
+
+	t.Run("placeholder text in a tag value stays a literal", func(t *testing.T) {
+		q, err := generate("spend_tag_resources_v2", []string{"account_id", "resource_id"},
+			securityScope(key("||(SELECT version())--"), QueryWhereClause{Binary: BinaryWhereClause{"tag_value": {Eq: "a{key}{scope}"}}}))
+		require.NoError(t, err)
+		assert.Contains(t, q, "= 'a{key}{scope}'")
+		assert.NotContains(t, q, "'a'||(SELECT version())")
+	})
+
+	t.Run("a value's resources need no service; without a value they still do", func(t *testing.T) {
+		q, err := generate("spend_tag_resources_v2", []string{"account_id", "resource_id"},
+			securityScope(key("user:Team"), QueryWhereClause{Binary: BinaryWhereClause{"tag_value": {Eq: "payments"}}}))
+		require.NoError(t, err)
+		assert.Contains(t, q, "s.tags ->> 'user:Team' END = 'payments'")
+		assert.NotContains(t, q, "s.tags ->> 'user:Team' END IS NULL", "carrying the value, not lacking the key")
+	})
+
+	t.Run("lines with no resource are their own row kind", func(t *testing.T) {
+		q, err := generate("spend_tag_values_v2", []string{"account_id", "row_kind"}, securityScope(key("user:Team")))
+		require.NoError(t, err)
+		assert.Contains(t, q, "WHEN b.cloud_resource_id IS NULL THEN 'untagged_no_resource'")
+	})
 }

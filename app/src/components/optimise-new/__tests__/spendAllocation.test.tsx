@@ -5,8 +5,28 @@ import { buildKeyCoverage, buildSplit, cloudTotals, defaultTagKey, tagKeyLabel }
 import type { SpendWindow } from '@api1/spend-windows';
 import type { TagKeyRow, TagValueRow } from '@api1/spend-tags';
 
-const replace = jest.fn(() => Promise.resolve(true));
-jest.mock('next/router', () => ({ useRouter: () => ({ push: jest.fn(), replace, query: {}, pathname: '/optimise' }) }));
+// A router whose query follows replace(), so state kept in the URL round-trips.
+const mockRouter = { query: {} as Record<string, unknown>, listeners: new Set<() => void>() };
+const replace = jest.fn((url: { query: Record<string, unknown> }) => {
+  mockRouter.query = url.query;
+  mockRouter.listeners.forEach((l) => l());
+  return Promise.resolve(true);
+});
+jest.mock('next/router', () => {
+  const { useSyncExternalStore } = jest.requireActual('react');
+  return {
+    useRouter: () => {
+      const query = useSyncExternalStore(
+        (l: () => void) => {
+          mockRouter.listeners.add(l);
+          return () => mockRouter.listeners.delete(l);
+        },
+        () => mockRouter.query
+      );
+      return { push: jest.fn(), replace: (url: { query: Record<string, unknown> }) => replace(url), query, pathname: '/optimise' };
+    },
+  };
+});
 jest.mock('@ui/Chart', () => ({ __esModule: true, default: { TimeSeries: () => <div data-testid='trend-chart' /> } }));
 
 const windows = jest.fn();
@@ -100,7 +120,7 @@ const VALUES = [
   v({ value: 'production', mtdSpend: 1479, lmSamePeriodSpend: 1465, resourceCount: 53 }),
   v({ value: 'dev', mtdSpend: 52, lmSamePeriodSpend: 38, resourceCount: 5 }),
   v({ kind: 'untagged', service: 'AmazonRDS', mtdSpend: 1444, lmSamePeriodSpend: 1494, resourceCount: 47 }),
-  v({ kind: 'untagged', service: 'ComputeSavingsPlans', mtdSpend: 468, lmSamePeriodSpend: 468, resourceCount: 0 }),
+  v({ kind: 'untagged_no_resource', mtdSpend: 468, lmSamePeriodSpend: 468 }),
   v({ kind: 'untagged_other_services', mtdSpend: 6864.99 - 1479 - 52 - 1444 - 468, lmSamePeriodSpend: 7593.87 - 1465 - 38 - 1494 - 468 }),
   v({ accountId: 'gcp-c', currency: 'INR', kind: 'untagged', service: 'Vertex AI', mtdSpend: 4227424.77, lmSamePeriodSpend: 5047821.73 }),
 ];
@@ -108,6 +128,7 @@ const VALUES = [
 afterEach(cleanup);
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRouter.query = {};
   windows.mockResolvedValue(WINDOWS);
   tagKeys.mockResolvedValue([
     k({ covered: 1531, valueCount: 2 }),
@@ -155,9 +176,9 @@ describe('Allocation model', () => {
     expect(usd.coveredPct).toBeCloseTo(((1479 + 52) / 6864.99) * 100);
     expect(usd.missing.map((m) => [m.service, m.named])).toEqual([
       ['AmazonRDS', true],
-      ['ComputeSavingsPlans', true],
       ['Other services', false],
     ]);
+    expect(usd.noResource).toBe(468);
     expect(inr.coveredPct).toBe(0);
     expect(inr.rows.map((r) => r.label)).toEqual(['No Environment tag']);
   });
@@ -168,39 +189,146 @@ describe('Allocation view', () => {
     render(<SpendView />);
     fireEvent.click(await screen.findByText('Tags'));
   };
+  const chip = (name: RegExp) => screen.getByRole('button', { name });
 
-  it('opens on the best-covered key and reads cloud accounts only', async () => {
+  it('opens on the best-covered key and splits only the clouds that use it', async () => {
     await openAllocation();
-    expect(await screen.findByText('Spend by Environment')).toBeInTheDocument();
-    expect(tagKeys).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], month: null });
-    expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'user:Environment', month: null });
-    expect(replace).toHaveBeenCalledWith(expect.objectContaining({ query: { view: 'tags' }, hash: 'spend' }), undefined, { shallow: true });
-
-    const split = document.getElementById('spend-tag-split') as HTMLElement;
-    expect(within(split).getByText('production')).toBeInTheDocument();
-    expect(within(split).getAllByText('No Environment tag')).toHaveLength(2);
-    expect(within(split).getByText(/No INR account carries Environment/)).toBeInTheDocument();
-    expect(screen.getByText('Provider')).toBeInTheDocument();
+    expect(await screen.findByText(/Environment covers/)).toBeInTheDocument();
+    expect(tagKeys).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], month: null, tagFilters: [] });
+    // Environment is an AWS tag: the GCP account is left out, not counted as untagged.
+    expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a'], tagKey: 'user:Environment', month: null, tagFilters: [] });
+    expect(screen.getByText(/AWS accounts only · GCP has no line with this key/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'production' })).toBeInTheDocument();
+    expect(screen.queryByText('INR')).not.toBeInTheDocument();
   });
 
-  it('splits by another key when asked', async () => {
+  it('splits a GCP key over the GCP account only', async () => {
     await openAllocation();
-    await screen.findByText('Spend by Environment');
-    fireEvent.click(document.getElementById('spend-tag-split-aws:eks:cluster-name') as HTMLElement);
-    await waitFor(() => expect(tagValues).toHaveBeenLastCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'aws:eks:cluster-name', month: null }));
+    await screen.findByText(/Environment covers/);
+    fireEvent.click(chip(/k8s-namespace/));
+    await waitFor(() => expect(tagValues).toHaveBeenLastCalledWith({ accountIds: ['gcp-c'], tagKey: 'k8s-namespace', month: null, tagFilters: [] }));
+    expect(mockRouter.query).toMatchObject({ view: 'tags', tagKey: 'k8s-namespace' });
   });
 
-  it('opens the resources of a service without the key', async () => {
+  it("tells taggable spend from spend no tag can sit on, and opens a service's resources", async () => {
     await openAllocation();
-    // AmazonRDS: the USD block comes first.
-    fireEvent.click((await screen.findAllByRole('button', { name: /See resources/ }))[0]);
+    expect(await screen.findByText(/Can't be tagged: \$468/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /See resources to tag/ }));
     expect(await screen.findByText('orders-db')).toBeInTheDocument();
-    expect(screen.getByText('db-2')).toBeInTheDocument();
     const drawerRows = screen.getAllByRole('row').map((r) => r.textContent || '');
     expect(drawerRows.findIndex((t) => t.includes('orders-db'))).toBeLessThan(drawerRows.findIndex((t) => t.includes('db-2')));
-    expect(tagResources).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'user:Environment', service: 'AmazonRDS', month: null });
-    // ComputeSavingsPlans and Vertex AI have no resources to list.
-    expect(screen.getAllByText(/billing lines with no resource/)).toHaveLength(2);
+    expect(tagResources).toHaveBeenCalledWith({
+      accountIds: ['aws-a'],
+      tagKey: 'user:Environment',
+      service: 'AmazonRDS',
+      month: null,
+      tagFilters: [],
+    });
+  });
+
+  it('ranks the untagged spend by account, as a share of each bill', async () => {
+    await openAllocation();
+    fireEvent.click(await screen.findByRole('tab', { name: 'By account' }));
+    const table = document.getElementById('spend-tag-missing-accounts-USD') as HTMLElement;
+    expect(within(table).getByText('aws-a')).toBeInTheDocument();
+    expect(within(table).getByRole('button', { name: /Focus on this account/ })).toBeInTheDocument();
+  });
+
+  it('clears the split to every key, and splits again from there', async () => {
+    await openAllocation();
+    await screen.findByText(/Environment covers/);
+    fireEvent.click(chip(/Environment · /));
+    const overview = await waitFor(() => document.getElementById('spend-tag-overview') as HTMLElement);
+    expect(within(overview).getByText('aws:eks:cluster-name')).toBeInTheDocument();
+    expect(mockRouter.query).toMatchObject({ tagKey: 'none' });
+    fireEvent.click(within(overview).getAllByRole('button', { name: /Split by this/ })[0]);
+    expect(await screen.findByText(/Environment covers/)).toBeInTheDocument();
+  });
+
+  it("opens a value's accounts, services and resources, and narrows the view to it", async () => {
+    await openAllocation();
+    fireEvent.click(await screen.findByRole('button', { name: 'production' }));
+    expect(await screen.findByText('Environment = production')).toBeInTheDocument();
+    expect(tagResources).toHaveBeenCalledWith({
+      accountIds: ['aws-a'],
+      tagKey: 'user:Environment',
+      tagValue: 'production',
+      month: null,
+      tagFilters: [],
+    });
+    expect(tagValues).toHaveBeenCalledWith({
+      accountIds: ['aws-a'],
+      tagKey: 'nb_service_name',
+      month: null,
+      tagFilters: [{ key: 'user:Environment', value: 'production' }],
+    });
+    expect(document.getElementById('spend-tag-value-accounts')).toHaveTextContent('aws-a');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by production' }));
+    expect(await screen.findByRole('button', { name: /Tag: Environment = production/ })).toBeInTheDocument();
+    expect(mockRouter.query).toMatchObject({ filterKey: 'user:Environment', filterValue: 'production' });
+    await waitFor(() =>
+      expect(tagKeys).toHaveBeenLastCalledWith({
+        accountIds: ['aws-a', 'gcp-c'],
+        month: null,
+        tagFilters: [{ key: 'user:Environment', value: 'production' }],
+      })
+    );
+  });
+
+  it('keeps the tag filter to the Tags view and says so on Cards', async () => {
+    mockRouter.query = { view: 'tags', filterKey: 'user:Environment', filterValue: 'production' };
+    render(<SpendView />);
+    expect(await screen.findByRole('button', { name: /Tag: Environment = production/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Cards'));
+    expect(await screen.findByRole('button', { name: 'Tag filter: Tags view only' })).toBeInTheDocument();
+    expect(windows).not.toHaveBeenCalledWith(expect.objectContaining({ tagFilter: expect.anything() }));
+  });
+
+  it("under a tag filter, scopes the split to the key's clouds and keeps the filter in the drawer", async () => {
+    mockRouter.query = { view: 'tags', filterKey: 'user:Environment', filterValue: 'production' };
+    // Under the filter the server reads only lines carrying it: the AWS keys.
+    tagKeys.mockResolvedValue([k({ covered: 1479, valueCount: 1 }), k({ key: 'aws:eks:cluster-name', covered: 1100, valueCount: 2 })]);
+    render(<SpendView />);
+    // The filter key is never split by itself: the view opens on the next AWS key.
+    await waitFor(() =>
+      expect(tagValues).toHaveBeenCalledWith({
+        accountIds: ['aws-a'],
+        tagKey: 'aws:eks:cluster-name',
+        month: null,
+        tagFilters: [{ key: 'user:Environment', value: 'production' }],
+      })
+    );
+    expect(await screen.findByText(/filtered spend across 1 account/)).toBeInTheDocument();
+    expect(screen.queryByText('INR')).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'production' }));
+    await waitFor(() =>
+      expect(tagValues).toHaveBeenCalledWith({
+        accountIds: ['aws-a'],
+        tagKey: 'nb_service_name',
+        month: null,
+        tagFilters: [
+          { key: 'aws:eks:cluster-name', value: 'production' },
+          { key: 'user:Environment', value: 'production' },
+        ],
+      })
+    );
+    expect(tagResources).toHaveBeenCalledWith({
+      accountIds: ['aws-a'],
+      tagKey: 'aws:eks:cluster-name',
+      tagValue: 'production',
+      month: null,
+      tagFilters: [{ key: 'user:Environment', value: 'production' }],
+    });
+  });
+
+  it('opens a shared link on its split key', async () => {
+    mockRouter.query = { view: 'tags', tagKey: 'aws:eks:cluster-name' };
+    render(<SpendView />);
+    await waitFor(() =>
+      expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a'], tagKey: 'aws:eks:cluster-name', month: null, tagFilters: [] })
+    );
   });
 
   it('waits for the totals before picking a key, then reads its split once', async () => {
@@ -210,26 +338,26 @@ describe('Allocation view', () => {
     await waitFor(() => expect(tagKeys).toHaveBeenCalled());
     expect(tagValues).not.toHaveBeenCalled();
     resolveWindows(WINDOWS);
-    expect(await screen.findByText('Spend by Environment')).toBeInTheDocument();
+    expect(await screen.findByText(/Environment covers/)).toBeInTheDocument();
     expect(tagValues).toHaveBeenCalledTimes(1);
   });
 
   it("reads the split once for a new scope, never with the old scope's key", async () => {
     await openAllocation();
-    expect(await screen.findByText('Spend by Environment')).toBeInTheDocument();
+    expect(await screen.findByText(/Environment covers/)).toBeInTheDocument();
     tagValues.mockClear();
     fireEvent.click(screen.getByText('Production'));
-    await waitFor(() => expect(tagKeys).toHaveBeenLastCalledWith({ accountIds: ['aws-a'], month: null }));
-    await screen.findByText('Spend by Environment');
+    await waitFor(() => expect(tagKeys).toHaveBeenLastCalledWith({ accountIds: ['aws-a'], month: null, tagFilters: [] }));
+    await screen.findByText(/Environment covers/);
     await waitFor(() => expect(tagValues).toHaveBeenCalledTimes(1));
-    expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a'], tagKey: 'user:Environment', month: null });
+    expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a'], tagKey: 'user:Environment', month: null, tagFilters: [] });
   });
 
   it('says so when coverage fails, and retries', async () => {
     tagKeys.mockRejectedValueOnce(new Error('boom'));
     await openAllocation();
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Spend by Environment')).toBeInTheDocument();
+    expect(await screen.findByText(/Environment covers/)).toBeInTheDocument();
     expect(tagKeys).toHaveBeenCalledTimes(2);
   });
 });

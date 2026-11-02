@@ -125,8 +125,62 @@ const spendTagsJoinAcct = `JOIN acct a ON a.tenant = s.tenant AND a.cloud_accoun
 
 // spendTagsReplace fills the template's placeholders in one pass, so text from
 // the request (the quoted key and service) is never read as a placeholder.
-func spendTagsReplace(sql, month, scope, key, service string) string {
-	return spendWindowsReplacer(month, "{scope}", scope, "{key}", key, "{service}", service).Replace(sql)
+func spendTagsReplace(sql, month, scope, tagFilter, key, service, value string) string {
+	return spendWindowsReplacer(month, "{scope}", scope, "{tagfilter}", tagFilter, "{key}", key, "{service}", service, "{value}", value).Replace(sql)
+}
+
+// spendTagsOptionalEq returns the quoted value of an optional single-_eq
+// filter that is not a column, removing it from a copy of the request's
+// filters, or "" when the request has none.
+func spendTagsOptionalEq(request *QueryRequest, table, filter string) (string, error) {
+	f, holder := locateBinaryFilter(&request.Where, filter)
+	if holder == nil {
+		return "", nil
+	}
+	request.Where = cloneWhereClause(request.Where)
+	_, holder = locateBinaryFilter(&request.Where, filter)
+	delete(holder, filter)
+	v, ok := f[Eq].(string)
+	if !ok || v == "" || len(f) != 1 {
+		return "", fmt.Errorf("%s needs %s as a single _eq with a non-empty value", table, filter)
+	}
+	return (&postgresDialect{}).QuoteLiteral(v), nil
+}
+
+// spendTagsFilter narrows the bill rows a table reads to those carrying every
+// tag_filter_key = tag_filter_value pair in the request. Each pair sits in one
+// filter object, so several pairs can be ANDed (a view's filter and a drawer's
+// value). It applies to the scans that sum spend, never to the window, so each
+// account's final day D stays the day of its whole bill. The pairs are not
+// columns; they are removed from a copy of the request's filters.
+func spendTagsFilter(request *QueryRequest, table string) (string, error) {
+	if _, holder := locateBinaryFilter(&request.Where, "tag_filter_value"); holder == nil {
+		if _, holder := locateBinaryFilter(&request.Where, "tag_filter_key"); holder == nil {
+			return "", nil
+		}
+	}
+	request.Where = cloneWhereClause(request.Where)
+	dialect := &postgresDialect{}
+	var sql string
+	for {
+		keyFilter, holder := locateBinaryFilter(&request.Where, "tag_filter_key")
+		if holder == nil {
+			break
+		}
+		valueFilter, paired := holder["tag_filter_value"]
+		key, keyOK := keyFilter[Eq].(string)
+		value, valueOK := valueFilter[Eq].(string)
+		if !paired || !keyOK || !valueOK || key == "" || value == "" || len(keyFilter) != 1 || len(valueFilter) != 1 {
+			return "", fmt.Errorf("%s needs tag_filter_key and tag_filter_value together, each a single _eq with a non-empty value", table)
+		}
+		delete(holder, "tag_filter_key")
+		delete(holder, "tag_filter_value")
+		sql += " AND " + spendTagsValueExpr(dialect.QuoteLiteral(key)) + " = " + dialect.QuoteLiteral(value)
+	}
+	if _, holder := locateBinaryFilter(&request.Where, "tag_filter_value"); holder != nil {
+		return "", fmt.Errorf("%s needs tag_filter_key and tag_filter_value together, each a single _eq with a non-empty value", table)
+	}
+	return sql, nil
 }
 
 // spendTagKeysDef builds spend_tag_keys_v2: per (account, currency, key), the
@@ -134,6 +188,10 @@ func spendTagsReplace(sql, month, scope, key, service string) string {
 // every account in scope. Keys starting nb_ are ours and never listed.
 func spendTagKeysDef(request QueryRequest) (string, QueryRequest, error) {
 	month, err := spendWindowsMonth(&request)
+	if err != nil {
+		return "", request, err
+	}
+	tagFilter, err := spendTagsFilter(&request, "spend_tag_keys_v2")
 	if err != nil {
 		return "", request, err
 	}
@@ -145,7 +203,7 @@ kv AS (
 	FROM spends s ` + spendTagsJoinAcct + `
 	CROSS JOIN p
 	CROSS JOIN LATERAL jsonb_object_keys(CASE WHEN jsonb_typeof(s.tags) = 'object' THEN s.tags END) AS k(key)
-	WHERE s.exclude_aggregate = false AND s.date >= p.m_start AND s.date < a.d + 1{scope}
+	WHERE s.exclude_aggregate = false AND s.date >= p.m_start AND s.date < a.d + 1{scope}{tagfilter}
 		AND k.key NOT LIKE 'nb\_%'
 		AND ` + spendTagsValueExpr("k.key") + ` IS NOT NULL
 ),
@@ -161,13 +219,14 @@ SELECT cast(kv.tenant AS text) AS tenant_id, cast(kv.cloud_account AS text) AS a
 	JOIN vc ON vc.tenant = kv.tenant AND vc.unit = kv.unit AND vc.key = kv.key
 	JOIN acct a ON a.tenant = kv.tenant AND a.cloud_account = kv.cloud_account AND a.unit = kv.unit
 	GROUP BY kv.tenant, kv.cloud_account, kv.unit, kv.key`
-	return "(" + spendTagsReplace(sql, month, scope, "", "") + ") AS spend_tag_keys_v2", request, nil
+	return "(" + spendTagsReplace(sql, month, scope, tagFilter, "", "", "") + ") AS spend_tag_keys_v2", request, nil
 }
 
 // spendTagValuesDef builds spend_tag_values_v2 for one key: per account and
 // currency, the spend of each of the currency's top values (row_kind value), of
 // the rest (other_values), and of the bill without the key, broken into the
-// currency's top services (untagged) and the rest (untagged_other_services).
+// currency's top services (untagged), the rest (untagged_other_services) and
+// the lines with no resource, which no tag can sit on (untagged_no_resource).
 // The rows of a currency add up to its bill.
 func spendTagValuesDef(request QueryRequest) (string, QueryRequest, error) {
 	key, err := spendTagsRequiredEq(request, "spend_tag_values_v2", "tag_key")
@@ -175,6 +234,10 @@ func spendTagValuesDef(request QueryRequest) (string, QueryRequest, error) {
 		return "", request, err
 	}
 	month, err := spendWindowsMonth(&request)
+	if err != nil {
+		return "", request, err
+	}
+	tagFilter, err := spendTagsFilter(&request, "spend_tag_values_v2")
 	if err != nil {
 		return "", request, err
 	}
@@ -189,7 +252,7 @@ bill AS (
 		s.date >= p.m_start AS this_month
 	FROM spends s ` + spendTagsJoinAcct + `
 	CROSS JOIN p
-	WHERE s.exclude_aggregate = false AND s.date >= p.lm_start AND s.date <= p.today{scope}
+	WHERE s.exclude_aggregate = false AND s.date >= p.lm_start AND s.date <= p.today{scope}{tagfilter}
 		AND ((s.date >= p.m_start AND s.date < a.d + 1)
 			OR (s.date < p.m_start AND s.date < ` + spendWindowsSamePeriodEnd + ` + 1))
 ),
@@ -199,18 +262,19 @@ vr AS (
 ),
 sr AS (
 	SELECT tenant, unit, service, row_number() OVER (PARTITION BY tenant, unit ORDER BY sum(mtd) DESC, service) AS rk
-	FROM bill WHERE value IS NULL GROUP BY tenant, unit, service
+	FROM bill WHERE value IS NULL AND cloud_resource_id IS NOT NULL GROUP BY tenant, unit, service
 ),
 labeled AS (
 	SELECT b.tenant, b.cloud_account, b.unit, b.cloud_resource_id, b.mtd, b.lm, b.this_month,
 		CASE
 			WHEN b.value IS NOT NULL AND vr.rk <= ` + fmt.Sprint(spendTagsTopValues) + ` THEN 'value'
 			WHEN b.value IS NOT NULL THEN 'other_values'
+			WHEN b.cloud_resource_id IS NULL THEN 'untagged_no_resource'
 			WHEN sr.rk <= ` + fmt.Sprint(spendTagsTopServices) + ` THEN 'untagged'
 			ELSE 'untagged_other_services'
 		END AS row_kind,
 		CASE WHEN b.value IS NOT NULL AND vr.rk <= ` + fmt.Sprint(spendTagsTopValues) + ` THEN b.value END AS tag_value,
-		CASE WHEN b.value IS NULL AND sr.rk <= ` + fmt.Sprint(spendTagsTopServices) + ` THEN b.service END AS service
+		CASE WHEN b.value IS NULL AND b.cloud_resource_id IS NOT NULL AND sr.rk <= ` + fmt.Sprint(spendTagsTopServices) + ` THEN b.service END AS service
 	FROM bill b
 	LEFT JOIN vr ON b.value IS NOT NULL AND vr.tenant = b.tenant AND vr.unit = b.unit AND vr.value = b.value
 	LEFT JOIN sr ON b.value IS NULL AND sr.tenant = b.tenant AND sr.unit = b.unit AND sr.service = b.service
@@ -227,7 +291,7 @@ SELECT cast(l.tenant AS text) AS tenant_id, cast(l.cloud_account AS text) AS acc
 	FROM labeled l
 	JOIN acct a ON a.tenant = l.tenant AND a.cloud_account = l.cloud_account AND a.unit = l.unit
 	GROUP BY l.tenant, l.cloud_account, l.unit, l.row_kind, l.tag_value, l.service, a.d`
-	return "(" + spendTagsReplace(sql, month, scope, key, "") + ") AS spend_tag_values_v2", request, nil
+	return "(" + spendTagsReplace(sql, month, scope, tagFilter, key, "", "") + ") AS spend_tag_values_v2", request, nil
 }
 
 // spendTagResourcesDef builds spend_tag_resources_v2: the top resources of one
@@ -238,35 +302,57 @@ func spendTagResourcesDef(request QueryRequest) (string, QueryRequest, error) {
 	if err != nil {
 		return "", request, err
 	}
-	service, err := spendTagsRequiredEq(request, "spend_tag_resources_v2", "resource_service_name")
+	// With tag_value the resources are those carrying key = value, across
+	// every service unless one is named; without it, those of one service
+	// whose bill carries no key.
+	value, err := spendTagsOptionalEq(&request, "spend_tag_resources_v2", "tag_value")
 	if err != nil {
 		return "", request, err
+	}
+	service := ""
+	if _, holder := locateBinaryFilter(&request.Where, "resource_service_name"); value == "" || holder != nil {
+		service, err = spendTagsRequiredEq(request, "spend_tag_resources_v2", "resource_service_name")
+		if err != nil {
+			return "", request, err
+		}
 	}
 	month, err := spendWindowsMonth(&request)
 	if err != nil {
 		return "", request, err
 	}
+	tagFilter, err := spendTagsFilter(&request, "spend_tag_resources_v2")
+	if err != nil {
+		return "", request, err
+	}
 	scope := spendTagsScope(request)
+	match := spendTagsValueExpr("{key}") + ` IS NULL`
+	if value != "" {
+		match = spendTagsValueExpr("{key}") + ` = {value}`
+	}
+	serviceMatch := ""
+	if service != "" {
+		serviceMatch = `
+		AND ` + spendWindowsServiceExpr + ` = {service}`
+	}
 	sql := spendTagsWindow() + `,
 top AS (
-	SELECT s.tenant, s.cloud_account, ` + spendWindowsUnitExpr + ` AS unit, s.cloud_resource_id, sum(s.amount) AS mtd,
+	SELECT s.tenant, s.cloud_account, ` + spendWindowsUnitExpr + ` AS unit, s.cloud_resource_id, ` + spendWindowsServiceExpr + ` AS service, sum(s.amount) AS mtd,
 		row_number() OVER (PARTITION BY s.tenant, ` + spendWindowsUnitExpr + ` ORDER BY sum(s.amount) DESC, s.cloud_resource_id) AS rk
 	FROM spends s ` + spendTagsJoinAcct + `
 	CROSS JOIN p
-	WHERE s.exclude_aggregate = false AND s.date >= p.m_start AND s.date < a.d + 1{scope}
+	WHERE s.exclude_aggregate = false AND s.date >= p.m_start AND s.date < a.d + 1{scope}{tagfilter}
 		AND s.cloud_resource_id IS NOT NULL
-		AND ` + spendTagsValueExpr("{key}") + ` IS NULL
-		AND ` + spendWindowsServiceExpr + ` = {service}
-	GROUP BY s.tenant, s.cloud_account, ` + spendWindowsUnitExpr + `, s.cloud_resource_id
+		AND ` + match + serviceMatch + `
+	GROUP BY s.tenant, s.cloud_account, ` + spendWindowsUnitExpr + `, s.cloud_resource_id, ` + spendWindowsServiceExpr + `
 )
 SELECT cast(t.tenant AS text) AS tenant_id, cast(t.cloud_account AS text) AS account_id, NULLIF(t.unit, '') AS currency_type,
 		{key}::text AS tag_key,
-		{service}::text AS resource_service_name,
+		t.service AS resource_service_name,
 		cast(t.cloud_resource_id AS text) AS resource_id,
 		cr.name AS resource_name,
 		t.mtd::float AS mtd_spend
 	FROM top t
 	LEFT JOIN cloud_resourses cr ON cr.id = t.cloud_resource_id
 	WHERE t.rk <= ` + fmt.Sprint(spendTagsTopResources)
-	return "(" + spendTagsReplace(sql, month, scope, key, service) + ") AS spend_tag_resources_v2", request, nil
+	return "(" + spendTagsReplace(sql, month, scope, tagFilter, key, service, value) + ") AS spend_tag_resources_v2", request, nil
 }

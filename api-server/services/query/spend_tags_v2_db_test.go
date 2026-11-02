@@ -127,6 +127,7 @@ func TestSpendTags_DB(t *testing.T) {
 	}
 	type resourceRow struct {
 		AccountID string         `db:"account_id"`
+		Service   sql.NullString `db:"resource_service_name"`
 		ID        string         `db:"resource_id"`
 		Name      sql.NullString `db:"resource_name"`
 		MTD       float64        `db:"mtd_spend"`
@@ -205,9 +206,11 @@ func TestSpendTags_DB(t *testing.T) {
 		assert.InDelta(t, 240, byLabel["value:payments"].LM, 1e-9, "1–24 Sep")
 		assert.InDelta(t, 96, byLabel["value:search"].MTD, 1e-9, "a plain-string tag value")
 		assert.InDelta(t, 120, byLabel["untagged:AmazonEC2"].MTD, 1e-9, "the credit on 5 Oct is not bill spend")
-		assert.InDelta(t, 48, byLabel["untagged:AmazonRDS"].MTD, 1e-9)
-		assert.InDelta(t, -1, byLabel["untagged:Untagged"].MTD, 1e-9, "an adjustment with no service")
-		assert.InDelta(t, 16, byLabel["untagged:AmazonS3"].MTD, 1e-9, "an empty array and a JSON null are no value")
+		// The RDS line, the adjustment and the S3 lines (an empty array and a
+		// JSON null are no value) have no resource, so no tag can sit on them.
+		assert.InDelta(t, 48-1+16, byLabel["untagged_no_resource:"].MTD, 1e-9)
+		_, rds := byLabel["untagged:AmazonRDS"]
+		assert.False(t, rds, "lines with no resource are never listed as taggable")
 		assert.Equal(t, "2026-10-24", byLabel["value:payments"].Through.String)
 	})
 
@@ -277,5 +280,57 @@ func TestSpendTags_DB(t *testing.T) {
 		assert.Equal(t, untaggedVM, rows[0].ID)
 		assert.Equal(t, "batch-vm", rows[0].Name.String)
 		assert.InDelta(t, 120, rows[0].MTD, 1e-9)
+	})
+
+	filterBy := func(key, value string) QueryWhereClause {
+		return QueryWhereClause{Binary: BinaryWhereClause{"tag_filter_key": {Eq: key}, "tag_filter_value": {Eq: value}}}
+	}
+
+	t.Run("a tag filter narrows the spend, never the window's final day", func(t *testing.T) {
+		var rows []valueRow
+		query(&rows, "spend_tag_values_v2", valueCols, scoped(append(tagKey("nb_service_name"), filterBy("user:Team", "payments")), aws1, aws2))
+		total, lm := 0.0, 0.0
+		for _, r := range rows {
+			total += r.MTD
+			lm += r.LM
+			assert.Equal(t, aws1, r.AccountID, "search, in the other account, is filtered out")
+			assert.Equal(t, "2026-10-24", r.Through.String, "D still comes from the whole bill, whose newest day is 25 Oct")
+		}
+		assert.InDelta(t, 240, total, 1e-9, "the filtered rows add up to the spend carrying payments")
+		assert.InDelta(t, 240, lm, 1e-9)
+
+		var keys []keyRow
+		query(&keys, "spend_tag_keys_v2", []string{"account_id", "currency_type", "tag_key", "covered_spend", "value_count"},
+			QueryWhereClause{And: append(scoped(nil, aws1, aws2).And, filterBy("user:Team", "payments"))})
+		for _, k := range keys {
+			if k.Key == "user:Team" {
+				assert.InDelta(t, 240, k.Covered, 1e-9)
+				assert.Equal(t, 1, k.ValueCount)
+			}
+		}
+	})
+
+	t.Run("a value's services under the view's filter: two pairs ANDed", func(t *testing.T) {
+		var rows []valueRow
+		query(&rows, "spend_tag_values_v2", valueCols,
+			scoped(append(tagKey("nb_service_name"), filterBy("user:Team", "payments"), filterBy("nb_service_name", "AmazonEC2")), aws1, aws2))
+		total := 0.0
+		for _, r := range rows {
+			total += r.MTD
+		}
+		assert.InDelta(t, 240, total, 1e-9)
+		query(&rows, "spend_tag_values_v2", valueCols,
+			scoped(append(tagKey("nb_service_name"), filterBy("user:Team", "payments"), filterBy("nb_service_name", "AmazonRDS")), aws1, aws2))
+		assert.Empty(t, rows, "no line carries both")
+	})
+
+	t.Run("a value's resources, across services, with their service", func(t *testing.T) {
+		var rows []resourceRow
+		query(&rows, "spend_tag_resources_v2", []string{"account_id", "resource_service_name", "resource_id", "resource_name", "mtd_spend"},
+			scoped(append(tagKey("user:Team"), QueryWhereClause{Binary: BinaryWhereClause{"tag_value": {Eq: "payments"}}}), aws1, aws2))
+		require.Len(t, rows, 1)
+		assert.Equal(t, payments, rows[0].ID)
+		assert.Equal(t, "AmazonEC2", rows[0].Service.String)
+		assert.InDelta(t, 240, rows[0].MTD, 1e-9)
 	})
 }

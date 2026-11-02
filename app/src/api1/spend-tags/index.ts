@@ -20,7 +20,7 @@ export interface TagKeyRow {
   dataThrough: string | null;
 }
 
-export type TagValueKind = 'value' | 'other_values' | 'untagged' | 'untagged_other_services';
+export type TagValueKind = 'value' | 'other_values' | 'untagged' | 'untagged_other_services' | 'untagged_no_resource';
 
 /**
  * One account's share of a split by one key: a value (one of the currency's
@@ -39,10 +39,11 @@ export interface TagValueRow {
   dataThrough: string | null;
 }
 
-/** A resource whose bill this month lacks the key. */
+/** A resource whose bill this month lacks the key, or carries one value of it. */
 export interface TagResourceRow {
   accountId: string;
   currency: string;
+  service: string | null;
   resourceId: string;
   resourceName: string | null;
   mtdSpend: number;
@@ -70,7 +71,7 @@ query SpendTagValues($where: SpendTagWhereRequest, $limit: Int) {
 const TAG_RESOURCES_QUERY = `
 query SpendTagResources($where: SpendTagWhereRequest, $limit: Int) {
   spend_tag_resources_v2(where: $where, limit: $limit) {
-    rows { account_id currency_type resource_id resource_name mtd_spend }
+    rows { account_id currency_type resource_service_name resource_id resource_name mtd_spend }
     has_more
   }
 }`;
@@ -78,6 +79,17 @@ query SpendTagResources($where: SpendTagWhereRequest, $limit: Int) {
 const toNumber = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 const accountFilter = (accountIds: string[]) => (accountIds.length === 1 ? { _eq: accountIds[0] } : { _in: accountIds });
+
+/** Narrows every figure to bill lines whose tag `key` has `value`. */
+export interface TagFilter {
+  key: string;
+  value: string;
+}
+
+// Each pair is its own filter object, so the server can AND several of them (a
+// view's filter and a drawer's value).
+const tagFilterWhere = (filters: TagFilter[] = []) =>
+  filters.length ? { _and: filters.map((f) => ({ tag_filter_key: { _eq: f.key }, tag_filter_value: { _eq: f.value } })) } : {};
 
 // A cut list would leave the rows short of the bill, so it is an error, not a partial answer.
 async function readRows(query: string, operation: string, table: string, where: Record<string, unknown>, what: string): Promise<any[]> {
@@ -90,13 +102,21 @@ async function readRows(query: string, operation: string, table: string, where: 
 }
 
 const apiSpendTags = {
-  async listTagKeys({ accountIds, month }: { accountIds: string[]; month?: string | null }): Promise<TagKeyRow[]> {
+  async listTagKeys({
+    accountIds,
+    month,
+    tagFilters,
+  }: {
+    accountIds: string[];
+    month?: string | null;
+    tagFilters?: TagFilter[];
+  }): Promise<TagKeyRow[]> {
     if (!accountIds?.length) return [];
     const rows = await readRows(
       TAG_KEYS_QUERY,
       'SpendTagKeys',
       'spend_tag_keys_v2',
-      { account_id: accountFilter(accountIds), ...monthFilter(month) },
+      { account_id: accountFilter(accountIds), ...monthFilter(month), ...tagFilterWhere(tagFilters) },
       'tag coverage'
     );
     return rows.map((r: any) => ({
@@ -109,13 +129,23 @@ const apiSpendTags = {
     }));
   },
 
-  async listTagValues({ accountIds, tagKey, month }: { accountIds: string[]; tagKey: string; month?: string | null }): Promise<TagValueRow[]> {
+  async listTagValues({
+    accountIds,
+    tagKey,
+    month,
+    tagFilters,
+  }: {
+    accountIds: string[];
+    tagKey: string;
+    month?: string | null;
+    tagFilters?: TagFilter[];
+  }): Promise<TagValueRow[]> {
     if (!accountIds?.length) return [];
     const rows = await readRows(
       TAG_VALUES_QUERY,
       'SpendTagValues',
       'spend_tag_values_v2',
-      { account_id: accountFilter(accountIds), tag_key: { _eq: tagKey }, ...monthFilter(month) },
+      { account_id: accountFilter(accountIds), tag_key: { _eq: tagKey }, ...monthFilter(month), ...tagFilterWhere(tagFilters) },
       'the split'
     );
     return rows.map((r: any) => ({
@@ -131,28 +161,45 @@ const apiSpendTags = {
     }));
   },
 
+  /**
+   * The top resources of one service whose bill lacks the key, or, with
+   * `tagValue`, the top resources carrying key = value (in one service when
+   * one is named).
+   */
   async listTagResources({
     accountIds,
     tagKey,
     service,
+    tagValue,
     month,
+    tagFilters,
   }: {
     accountIds: string[];
     tagKey: string;
-    service: string;
+    service?: string | null;
+    tagValue?: string | null;
     month?: string | null;
+    tagFilters?: TagFilter[];
   }): Promise<TagResourceRow[]> {
     if (!accountIds?.length) return [];
     const rows = await readRows(
       TAG_RESOURCES_QUERY,
       'SpendTagResources',
       'spend_tag_resources_v2',
-      { account_id: accountFilter(accountIds), tag_key: { _eq: tagKey }, resource_service_name: { _eq: service }, ...monthFilter(month) },
+      {
+        account_id: accountFilter(accountIds),
+        tag_key: { _eq: tagKey },
+        ...(service ? { resource_service_name: { _eq: service } } : {}),
+        ...(tagValue ? { tag_value: { _eq: tagValue } } : {}),
+        ...monthFilter(month),
+        ...tagFilterWhere(tagFilters),
+      },
       'resources'
     );
     return rows.map((r: any) => ({
       accountId: r.account_id || '',
       currency: r.currency_type || 'USD',
+      service: r.resource_service_name ?? null,
       resourceId: r.resource_id || '',
       resourceName: r.resource_name ?? null,
       mtdSpend: toNumber(r.mtd_spend),

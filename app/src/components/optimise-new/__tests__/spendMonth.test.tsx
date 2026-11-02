@@ -5,9 +5,28 @@ import { spendMonth } from '@components/optimise-new/spend/spendMonth';
 import { trendEnd } from '@components/optimise-new/spend/useSpendData';
 import { monthLabel, previousMonths, samePeriodCaption, type SpendWindow } from '@api1/spend-windows';
 
-jest.mock('next/router', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn(() => Promise.resolve(true)), query: {}, pathname: '/optimise' }),
-}));
+// A router whose query follows replace(), so the month kept in the URL round-trips.
+const mockRouter = { query: {} as Record<string, unknown>, listeners: new Set<() => void>() };
+jest.mock('next/router', () => {
+  const { useSyncExternalStore } = jest.requireActual('react');
+  return {
+    useRouter: () => {
+      const query = useSyncExternalStore(
+        (l: () => void) => {
+          mockRouter.listeners.add(l);
+          return () => mockRouter.listeners.delete(l);
+        },
+        () => mockRouter.query
+      );
+      const replace = (url: { query: Record<string, unknown> }) => {
+        mockRouter.query = url.query;
+        mockRouter.listeners.forEach((l) => l());
+        return Promise.resolve(true);
+      };
+      return { push: jest.fn(), replace, query, pathname: '/optimise' };
+    },
+  };
+});
 jest.mock('@ui/Chart', () => ({ __esModule: true, default: { TimeSeries: () => <div data-testid='trend-chart' /> } }));
 jest.mock('@ui/FilterDropdown', () => ({
   __esModule: true,
@@ -77,6 +96,7 @@ const w = (overrides: Partial<SpendWindow>): SpendWindow => ({
 afterEach(cleanup);
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRouter.query = {};
   daily.mockResolvedValue([]);
   services.mockResolvedValue([]);
   markers.mockResolvedValue([]);
