@@ -211,9 +211,15 @@ def test_stale_followup_button_click_is_ignored(monkeypatch):
 def test_followup_click_from_superseded_message_is_ignored(monkeypatch):
     svc = Events.__new__(Events)
     svc.cache = MagicMock()
-    svc.cache.get_event_entry.return_value = {"followup_msg_ts": "TS2", "agent_id": "A2", "message_id": "M2"}
+    svc.cache.get_event_entry.return_value = {
+        "followup_msg_ts": "TS2",
+        "agent_id": "A2",
+        "message_id": "M2",
+        "tenant_id": "t1",
+    }
     monkeypatch.setattr(svc, "_submit_followup", MagicMock())
     monkeypatch.setattr(svc, "_thread_sender", MagicMock(return_value="user-1"))
+    monkeypatch.setattr(svc, "_slack_workspaces_of", MagicMock(return_value={"t1"}))
 
     svc.update_followup_for_event({"action_id": "select_followup_option--nudgebee"}, "C1", "T1", "U1", "1786.1", "TS1")
     svc._submit_followup.assert_not_called()

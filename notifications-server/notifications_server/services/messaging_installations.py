@@ -394,6 +394,44 @@ def load_installation(session, tenant_id, platform: str) -> Optional[MessagingPl
     return installs[0] if installs else None
 
 
+def slack_team_owners(session, team_id, app_id: Optional[str] = None) -> set:
+    """The NudgeBee tenants that installed the Slack app in this Slack team: each
+    enabled integration named after the team, plus the legacy row of a tenant that
+    has no integration for it. One Slack team can be installed in several
+    workspaces, and every one that did let that team in, so all of them count.
+
+    `app_id` is the Slack app the event came from. When any install is of that
+    app only those count, the install load_installation_by_team answers with."""
+    if not team_id:
+        return set()
+    integrations = session.query(Integration).filter(Integration.type == "slack", Integration.name == team_id).all()
+    legacy = (
+        session.query(MessagingPlatform)
+        .filter(MessagingPlatform.platform == "slack", MessagingPlatform.team_id == team_id)
+        .all()
+    )
+    integrated = {str(integ.tenant_id) for integ in integrations}
+    enabled = [integ for integ in integrations if integ.status != "disabled"]
+    app_id_rows = {}
+    if enabled:
+        for row in (
+            session.query(IntegrationConfigValue)
+            .filter(
+                IntegrationConfigValue.integration_id.in_([integ.id for integ in enabled]),
+                IntegrationConfigValue.name == "app_id",
+            )
+            .all()
+        ):
+            app_id_rows.setdefault(row.integration_id, []).append(row)
+    installs = [
+        (str(integ.tenant_id), _decrypt_config(app_id_rows.get(integ.id, [])).get("app_id")) for integ in enabled
+    ]
+    installs += [(str(row.tenant_id), row.app_id) for row in legacy if str(row.tenant_id) not in integrated]
+    if app_id and any(installed_app == app_id for _, installed_app in installs):
+        installs = [(tenant, installed_app) for tenant, installed_app in installs if installed_app == app_id]
+    return {tenant for tenant, _ in installs}
+
+
 def load_installation_by_team(
     session, team_id, platform: str, contains: bool = False, app_id: Optional[str] = None
 ) -> Optional[MessagingPlatform]:

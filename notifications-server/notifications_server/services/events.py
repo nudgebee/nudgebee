@@ -26,6 +26,7 @@ from notifications_server.services.channel_context import ChannelContextService
 from notifications_server.services.common import THREAD_CONTEXT_MARKER, latest_slack_notification
 from notifications_server.services.messaging_installations import (
     load_installation_by_team,
+    slack_team_owners,
 )
 from notifications_server.services.ms_teams import card_actions, connect_link
 from notifications_server.services.ms_teams import thinking as teams_thinking
@@ -341,8 +342,11 @@ class Events:
                 # or the user never finished cluster selection). Re-trigger account
                 # resolution immediately instead of falling through to
                 # _process_event, which would just reply "session expired" and
-                # force the user to mention the bot a third time.
-                if not (cached_entry.get("account_id") and cached_entry.get("tenant_id")):
+                # force the user to mention the bot a third time. A thread on a
+                # workspace that didn't install this Slack team starts over too.
+                if not (cached_entry.get("account_id") and cached_entry.get("tenant_id")) or str(
+                    cached_entry["tenant_id"]
+                ) not in self._slack_workspaces_of(team_id):
                     self.cache.remove_event_entry(thread_ts)
                     self._handle_new_conversation(
                         channel_id,
@@ -588,7 +592,7 @@ class Events:
         session_id = self._session_id(channel_id, thread_ts)
         with Session(self.session.get_bind()) as session:
             conversation = get_llm_conversation_by_session(session, session_id)
-        if not conversation:
+        if not conversation or str(conversation["tenant_id"]) not in self._slack_workspaces_of(team_id):
             return False
 
         user_id = self._thread_sender(conversation, user_email)
@@ -702,7 +706,10 @@ class Events:
             # The channel's conversation runs on its bound account, as whoever writes. update_event_entry skips a
             # None user_id, so one with no user here would otherwise run as the channel's previous writer.
             bound = existing_entry.get("account_id") and existing_entry.get("tenant_id")
-            if bound and not self._thread_sender(existing_entry, user_email):
+            if bound and (
+                str(existing_entry["tenant_id"]) not in self._slack_workspaces_of(team_id)
+                or not self._thread_sender(existing_entry, user_email)
+            ):
                 self._refuse_thread_sender(channel_id, team_id, thread_ts)
                 return
 
@@ -764,6 +771,10 @@ class Events:
     def _request_cluster_confirmation(self, channel_id, team_id, thread_ts, user_email, slack_user_id=None):
         try:
             user_id, tenants = validate_and_get_user_tenants(user_email)
+            # A Slack chat only ever sees the workspaces that installed its Slack team, never the asker's
+            # other workspaces.
+            workspaces = self._slack_workspaces_of(team_id)
+            tenants = [t for t in tenants or [] if str(t) in workspaces]
             if not user_id or not tenants:
                 LOG.warning("No account found for user email: %s", user_email)
                 self._reply_error(
@@ -803,6 +814,11 @@ class Events:
 
         except Exception as e:
             LOG.error("Failed to request cluster confirmation: %s", e, exc_info=True)
+
+    def _slack_workspaces_of(self, team_id) -> set:
+        """The NudgeBee tenants that installed the Slack app in this Slack team, as strings."""
+        with Session(self.session.get_bind()) as session:
+            return slack_team_owners(session, team_id, app_id=self.common_service.app_id)
 
     @staticmethod
     def _bound_session_id(mapping):
@@ -1064,7 +1080,7 @@ class Events:
                 return
 
             account = self._get_offered_account(cached_entry, action_id.split("--")[1])
-            if not account:
+            if not account or str(account.get("tenant")) not in self._slack_workspaces_of(team_id):
                 self.common_service.slack_reply_in_thread(channel_id, team_id, thread_ts, CLUSTER_NOT_FOUND)
                 return
             account_name, account_id = account["account_name"], account["id"]
@@ -1129,6 +1145,9 @@ class Events:
             alert = self._alert_of_thread(team_id, channel_id, thread_ts)
             if alert and not self._alert_account_user(alert, user_email):
                 self._reply_error(channel_id, team_id, thread_ts, NO_ALERT_ACCOUNT_ACCESS)
+                return
+            if cached_entry and str(cached_entry.get("tenant_id")) not in self._slack_workspaces_of(team_id):
+                self.reply(channel_id, team_id, thread_ts, get_session_expired_message())
                 return
             # Answered as whoever picks, before the pick is taken, so one who can't access the thread's account
             # leaves the question waiting for someone who can.

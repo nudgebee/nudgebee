@@ -93,6 +93,7 @@ def _events(entries):
     events.common_service.teams_reply = mock.AsyncMock()
     events.session = mock.Mock()
     events._teams_workspaces = mock.AsyncMock(return_value={TENANT})
+    events._slack_workspaces_of = lambda team_id: {TENANT}
     events._validate_user_access_to_account = lambda user, tenant, account: user in CAN_ACCESS and account == ACCOUNT
 
     async def access(user, tenant, account):
