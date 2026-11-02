@@ -175,6 +175,8 @@ annotations: {}
 # Keep in sync with the defaults in
 # api-server/services/scan_orchestrator/images.go — scanner-images-verify.yaml
 # fails the build if a tag here doesn't resolve on its registry.
+# Bumping trivy or kube-bench requires re-validating the scan_orchestrator
+# parser_*.go against the new output schema.
 env:
   NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-11-01T06-52-28_672e9c0c399afd5b92709ce34a52434e6f05d603'
   TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
