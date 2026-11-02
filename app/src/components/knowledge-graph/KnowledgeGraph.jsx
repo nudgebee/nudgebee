@@ -897,8 +897,8 @@ export const buildNodeOption = (uniqueKey, id, clusterMap, specificTypeMap, disp
     // cluster/location/hierarchy are case-sensitive identifiers (k8s cluster,
     // namespace, region, vpc/resource-group id) — keep casing verbatim, don't title-case.
     typeTextTransform: 'none',
-    // humanizeType also splits acronyms ("EC2 Instance"), which the badge doesn't, so the
-    // spelling the Node Type dropdown shows finds the row too.
+    // The humanized full type keeps the brand prefix the badge may drop, so
+    // "kubernetes config map" finds the row as well as "config map".
     searchText: [uniqueKey, cluster, displayName, specificType, badge, humanizeType(specificType || nodeType)].filter(Boolean).join(' '),
   };
   if (hasIcon) {

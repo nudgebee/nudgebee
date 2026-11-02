@@ -89,15 +89,20 @@ describe('formatTypeBadge', () => {
     expect(formatTypeBadge('NudgebeeUser', 'external', false)).toBe('Nudgebee User');
     expect(formatTypeBadge('KubernetesConfigMap', 'k8s', false)).toBe('Kubernetes Config Map');
   });
-  it('leaves types with no brand prefix alone', () => {
-    // AWS specific_types carry no "AWS" prefix; humanization is unchanged for them.
-    expect(formatTypeBadge('EC2Instance', 'aws', true)).toBe('EC2Instance');
-    expect(formatTypeBadge('RDSInstance', 'aws', true)).toBe('RDSInstance');
+  it('spaces acronym types the way the Node Type filter does (#42122)', () => {
+    // AWS specific_types carry no "AWS" prefix, so only the spacing applies.
+    expect(formatTypeBadge('KMSKey', 'aws', true)).toBe('KMS Key');
+    expect(formatTypeBadge('IAMRole', 'aws', true)).toBe('IAM Role');
+    expect(formatTypeBadge('S3Bucket', 'aws', true)).toBe('S3 Bucket');
+    expect(formatTypeBadge('EC2Instance', 'aws', true)).toBe('EC2 Instance');
+    expect(formatTypeBadge('RDSInstance', 'aws', true)).toBe('RDS Instance');
+    expect(formatTypeBadge('DynamoDBTable', 'aws', true)).toBe('DynamoDB Table');
+    expect(formatTypeBadge('PagerDutyUser', 'pagerduty', false)).toBe('PagerDuty User');
     expect(formatTypeBadge('Workload', 'k8s', true)).toBe('Workload');
   });
   it('never strips down to an empty label, and only on a word boundary', () => {
     expect(formatTypeBadge('Kubernetes', 'k8s', true)).toBe('Kubernetes');
-    expect(formatTypeBadge('GCPlatformThing', 'gcp', true)).toBe('GCPlatform Thing');
+    expect(formatTypeBadge('GCPlatformThing', 'gcp', true)).toBe('GC Platform Thing');
     expect(formatTypeBadge('', 'k8s', true)).toBe('');
     expect(formatTypeBadge(undefined, 'k8s', true)).toBe('');
   });

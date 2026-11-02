@@ -101,8 +101,9 @@ const PROVIDER_TYPE_PREFIX = {
   selfhosted: 'SelfHosted',
 };
 
-// Type label for a node row's badge: the specific_type (or node_type) humanized from
-// PascalCase, with the provider's brand prefix dropped when the row renders that
+// Type label for a node row's badge: the specific_type (or node_type) spaced by
+// humanizeType ("KMS Key", "S3 Bucket"), the same spelling the Node Type filter shows,
+// with the provider's brand prefix dropped when the row renders that
 // provider's icon — the icon already says "Kubernetes", so repeating it in the badge
 // only crowds out the part that identifies the resource (Config Map, Service Account).
 // `hasIcon` false (unknown provider, or Nudgebee's own `external` identity nodes) keeps
@@ -114,7 +115,7 @@ export const formatTypeBadge = (type, provider, hasIcon) => {
   if (hasIcon && prefix && label.startsWith(prefix) && /^[A-Z]/.test(label.slice(prefix.length))) {
     label = label.slice(prefix.length);
   }
-  return label.replace(/([a-z])([A-Z])/g, '$1 $2');
+  return humanizeType(label);
 };
 
 // Display name of each cloud's unique_key provider segment, for tagging filter values.
