@@ -238,6 +238,8 @@ services:
     image: ghcr.io/nudgebee/ticket-server:edge
     build:
       context: ./ticket-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
@@ -279,6 +281,8 @@ services:
     image: ghcr.io/nudgebee/relay-server:edge
     build:
       context: ./collector-server/k8s-collector/relay-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee, workspace]
     ports:
@@ -340,6 +344,8 @@ services:
     image: ghcr.io/nudgebee/workflow-server:edge
     build:
       context: ./runbook-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:

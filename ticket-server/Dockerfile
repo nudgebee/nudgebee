@@ -28,7 +28,9 @@ EXPOSE 8000
 CMD ["/app/ticket-server"]
 
 
-FROM ghcr.io/nudgebee/alpine:3.22 AS release-stage
+# UBI minimal runtime (Red Hat BasedOnUbi). ca-certificates is already in the
+# image; the binary is static (CGO off), so only an OS refresh is needed.
+FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8 AS release-stage
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-ticket-server" \
@@ -40,14 +42,19 @@ LABEL name="nudgebee-ticket-server" \
       description="Integrates the Nudgebee platform with ticketing systems."
 ARG OS_PKG_EPOCH=2026-W44
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates \
-    && adduser -D -g '' appuser
+    && microdnf -y update --nodocs --setopt=install_weak_deps=0 \
+    && microdnf clean all
+
+# Red Hat certification (HasLicense): license text must be under /licenses.
+# `repo` is a named build context pointing at the repo root:
+#   docker buildx build --build-context repo=<path to repo root> .
+COPY --from=repo LICENSE /licenses/LICENSE
 WORKDIR /app
 COPY --from=build-stage /app/ticket-server /app/ticket-server
 # Binary stays root-owned, world-readable/executable — appuser can run but not
 # overwrite it (container immutability; avoids a chown layer-copy of the binary).
 RUN chmod +x /app/ticket-server
-USER appuser
+# Numeric uid so runAsNonRoot can be verified without an /etc/passwd entry.
+USER 1000
 EXPOSE 8000
 CMD ["/app/ticket-server"]
