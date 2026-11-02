@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"github.com/lib/pq"
 
 	llmruntime "nudgebee/llm/llms/runtime"
+	"nudgebee/llm/security"
 )
 
 type TokenMetrics struct {
@@ -300,25 +302,81 @@ type ToolCallAgent struct {
 	CreatedAt  time.Time
 }
 
-// ResolveSessionId normalizes a usage-metrics lookup key. The metrics queries all match on
-// session_id, but callers may pass a conversation id instead (e.g. workflow/autopilot
-// conversations are opened by conversation_id, which differs from their wf__… session_id).
-// If the value matches a conversation's id, that conversation's session_id is returned;
-// otherwise the value is assumed to already be a session_id and returned unchanged.
-func (chat *Store) ResolveSessionId(idOrSessionId string) string {
-	// Only a conversation id is a UUID; a non-UUID value (e.g. a wf__… workflow session id)
-	// can never match a conversation id, so skip the query entirely — saving a round-trip.
-	// Matching on the parsed uuid (not id::text) keeps the primary-key index in play.
-	id, err := uuid.Parse(idOrSessionId)
+// ErrConversationNotFound is returned when a conversation id has no conversation, and also
+// when the conversation exists but the caller cannot read its account. The two cases must
+// look the same, so the call cannot be used to probe for conversation ids across accounts.
+var ErrConversationNotFound = errors.New("conversation not found")
+
+// ErrConversationScopeRequired is returned when a request names neither a conversation_id
+// nor a session_id with an account_id.
+var ErrConversationScopeRequired = errors.New("conversation_id, or session_id and account_id, is required")
+
+// ErrForbiddenAccount is returned when the caller cannot read the account_id they sent.
+var ErrForbiddenAccount = errors.New("forbidden account_id")
+
+// ConversationScope returns the account and session of the conversation conversationId
+// (llm_conversations.id). A conversation id is unambiguous (a primary key), so the account
+// comes from the stored conversation instead of the client. The caller must authorize on
+// the returned account before using anything (see authorizeConversation).
+//
+// A session id is NOT a conversation id even though both are UUIDs and can hold the same
+// value: an investigation started from a conversation uses that conversation's id as its
+// session_id (api/event_analyzer.go, parentConversationId). A session sent here is read as
+// the parent conversation, with no error, so callers must send a session as session_id with
+// its account_id, never as conversation_id.
+func (chat *Store) ConversationScope(conversationId string) (accountId, sessionId string, err error) {
+	id, err := uuid.Parse(conversationId)
 	if err != nil {
-		return idOrSessionId
+		return "", "", ErrConversationNotFound
 	}
-	var sessionId string
-	if err := chat.dbManager.Db.Get(&sessionId,
-		`SELECT session_id FROM llm_conversations WHERE id = $1 LIMIT 1`, id); err != nil || sessionId == "" {
-		return idOrSessionId
+	var scope struct {
+		AccountId string `db:"account_id"`
+		SessionId string `db:"session_id"`
 	}
-	return sessionId
+	if err := chat.dbManager.Db.Get(&scope,
+		`SELECT COALESCE(account_id::text, '') AS account_id, COALESCE(session_id, '') AS session_id FROM llm_conversations WHERE id = $1`, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", ErrConversationNotFound
+		}
+		return "", "", fmt.Errorf("ConversationScope: %w", err)
+	}
+	if scope.AccountId == "" || scope.SessionId == "" {
+		return "", "", ErrConversationNotFound
+	}
+	return scope.AccountId, scope.SessionId, nil
+}
+
+// authorizeConversation resolves a conversation id to its account and session and then
+// authorizes the caller on that account for module. Nothing from the conversation is
+// returned to a caller that cannot read the account, and that case returns the same
+// ErrConversationNotFound as a missing conversation.
+func (chat *Store) authorizeConversation(ctx *security.RequestContext, conversationId, module string) (accountId, sessionId string, err error) {
+	accountId, sessionId, err = chat.ConversationScope(conversationId)
+	if err != nil {
+		return "", "", err
+	}
+	if !ctx.GetSecurityContext().CanReadAccountData(accountId, module) {
+		return "", "", ErrConversationNotFound
+	}
+	return accountId, sessionId, nil
+}
+
+// resolveConversationScope turns a request's identifiers into the account and session the
+// queries run on. conversation_id (the conversation's own id) wins when set: the account is
+// read from the stored conversation and the caller is authorized on it. Otherwise
+// session_id and account_id are both required, the caller is authorized on account_id, and
+// session_id is used as sent.
+func (chat *Store) resolveConversationScope(ctx *security.RequestContext, conversationId, sessionId, accountId, module string) (string, string, error) {
+	if conversationId != "" {
+		return chat.authorizeConversation(ctx, conversationId, module)
+	}
+	if sessionId == "" || accountId == "" {
+		return "", "", ErrConversationScopeRequired
+	}
+	if !ctx.GetSecurityContext().CanReadAccountData(accountId, module) {
+		return "", "", ErrForbiddenAccount
+	}
+	return accountId, sessionId, nil
 }
 
 // GetConversationToolCallAgents returns the tool_call_id, agent_id and created_at for

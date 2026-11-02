@@ -838,7 +838,7 @@ const ConversationList = ({
                   onClick={() => handleSelectConversation(item.data)}
                   onMouseEnter={() => setHoveredItemId(item.data.id)}
                   onMouseLeave={() => setHoveredItemId(null)}
-                  selected={selectedId === item.data.sessionId}
+                  selected={selectedId === item.data.sessionId || selectedId === item.data.id}
                   sx={{
                     p: `${ds.space[1]} ${ds.space[3]}`,
                     mx: ds.space[2],

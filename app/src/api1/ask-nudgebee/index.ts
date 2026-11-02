@@ -1181,18 +1181,21 @@ const api = {
     });
     return response;
   },
-  async getConversationUsageMetrics(accountId: string, conversationId: string) {
+  // Pass `conversationId` (the conversation's own id) when known: it is sent alone and the backend reads
+  // account + session from the conversation. Otherwise `sessionId` + `accountId` identify it.
+  async getConversationUsageMetrics(accountId: string, sessionId?: string | null, conversationId?: string | null) {
     if (accountId === 'demo') return null;
-    const query = `mutation GetConversationUsageMetrics($accountId:String!, $conversationId: String!) {
-      ai_get_conversation_usage_metrics(request: {account_id: $accountId, conversation_id: $conversationId}) {
+    const query = `mutation GetConversationUsageMetrics($conversationId: String, $sessionId: String, $accountId: String) {
+      ai_get_conversation_usage_metrics(request: {conversation_id: $conversationId, session_id: $sessionId, account_id: $accountId}) {
         data
       }
     }
     `;
-    const response = await queryGraphQL(query, 'GetConversationUsageMetrics', {
-      accountId: accountId,
-      conversationId: conversationId,
-    });
+    const response = await queryGraphQL(
+      query,
+      'GetConversationUsageMetrics',
+      conversationId ? { conversationId, sessionId: null, accountId: null } : { conversationId: null, sessionId: sessionId ?? null, accountId }
+    );
 
     return response?.data?.data?.ai_get_conversation_usage_metrics?.data;
   },

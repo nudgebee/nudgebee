@@ -87,7 +87,8 @@ export function toRunStatus(raw: string | undefined): RunStatus {
 
 export function rowToRun(row: ConversationCostRow): Run {
   return {
-    runId: row.session_id || row.conversation_id,
+    // The conversation id is the unique key (React keys, DOM ids, distinct counts); session ids repeat across users/accounts.
+    runId: row.conversation_id || row.session_id,
     title: cleanConversationTitle(row.title) || row.session_id || '(untitled conversation)',
     templateId: '',
     triggerType: 'user_chat',
@@ -110,6 +111,7 @@ export function rowToRun(row: ConversationCostRow): Run {
     anomalyFlag: false,
     // real-data extras
     sessionId: row.session_id,
+    conversationId: row.conversation_id,
     accountId: row.account_id,
     source: row.source,
     llmCallCount: row.llm_call_count,
@@ -196,7 +198,7 @@ function stepFromAgent(agent: TreeAgent, sequence: number, runId: string, calls:
 
 export function treeToRun(tree: ConversationTree): Run {
   const c = tree.conversation;
-  const runId = c.session_id || c.conversation_id;
+  const runId = c.conversation_id || c.session_id;
 
   const agentNameById = new Map<string, string>((tree.agents ?? []).map((a) => [a.id, a.agent_name || 'agent']));
 
@@ -305,6 +307,7 @@ export function treeToRun(tree: ConversationTree): Run {
     modelsUsed,
     anomalyFlag: false,
     sessionId: c.session_id,
+    conversationId: c.conversation_id,
     source: c.source,
     llmCallCount: c.model_call_count,
     agentCount: c.agent_count,

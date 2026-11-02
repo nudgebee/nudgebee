@@ -59,12 +59,14 @@ const agentCostFrom = `
 	LEFT JOIN llm_model_pricing p ON p.model_name = t.llm_model AND p.provider_name = t.llm_provider AND p.tenant_id IS NULL`
 
 // AgentCallRow is one agent invocation in one conversation, with its rolled-up
-// direct cost/latency/error stats. conversation_id is the session_id (for the
-// cross-link); agent_id deep-opens that invocation in the conversation detail.
+// direct cost/latency/error stats. conversation_id is the conversation's id
+// (llm_conversations.id) and session_id is its session; agent_id deep-opens that
+// invocation in the conversation detail.
 type AgentCallRow struct {
 	AgentID              string    `json:"agent_id"`
 	AgentName            string    `json:"agent_name"`
-	ConversationID       string    `json:"conversation_id"` // session_id — cross-link target
+	ConversationID       string    `json:"conversation_id"` // llm_conversations.id — cross-link target
+	SessionID            string    `json:"session_id"`      // llm_conversations.session_id
 	ConversationTitle    string    `json:"conversation_title"`
 	AccountID            string    `json:"account_id"`
 	Status               string    `json:"status"`
@@ -114,6 +116,7 @@ type agentCallScan struct {
 	AgentID              string         `db:"agent_id"`
 	AgentName            string         `db:"agent_name"`
 	ConversationID       string         `db:"conversation_id"`
+	SessionID            string         `db:"session_id"`
 	ConversationTitle    string         `db:"conversation_title"`
 	AccountID            string         `db:"account_id"`
 	Status               string         `db:"status"`
@@ -189,7 +192,8 @@ func (chat *Store) ListAgentCalls(filter UsageMetricsFilter, sortBy string, limi
 		SELECT
 			a.id::text                                       AS agent_id,
 			COALESCE(a.agent_name, '')                       AS agent_name,
-			COALESCE(c.session_id, '')                       AS conversation_id,
+			c.id::text                                       AS conversation_id,
+			COALESCE(c.session_id, '')                       AS session_id,
 			COALESCE(c.title, '')                            AS conversation_title,
 			COALESCE(c.account_id::text, '')                 AS account_id,
 			COALESCE(a.status, '')                           AS status,
@@ -228,6 +232,7 @@ func (chat *Store) ListAgentCalls(filter UsageMetricsFilter, sortBy string, limi
 			AgentID:              s.AgentID,
 			AgentName:            s.AgentName,
 			ConversationID:       s.ConversationID,
+			SessionID:            s.SessionID,
 			ConversationTitle:    s.ConversationTitle,
 			AccountID:            s.AccountID,
 			Status:               s.Status,

@@ -167,7 +167,9 @@ export interface ConversationModelStat {
 }
 
 export interface ConversationCostRow {
+  /** The conversation row's own id (llm_conversations.id) — unique. */
   conversation_id: string;
+  /** The conversation's session id — NOT unique across users/accounts. */
   session_id: string;
   source: string;
   status: string;
@@ -205,6 +207,7 @@ export interface ConversationCostList {
 }
 
 export interface ConversationTreeSummary {
+  /** The conversation row's own id (llm_conversations.id). */
   conversation_id: string;
   session_id: string;
   source: string;
@@ -407,7 +410,10 @@ export interface ConversationCacheSavings {
 }
 
 export interface ConversationUsageSummary {
+  /** The conversation row's own id (llm_conversations.id). */
   conversation_id: string;
+  /** The conversation's session id (absent from an older backend). */
+  session_id?: string;
   total_cost_usd: number;
   total_input_tokens: number;
   total_output_tokens: number;
@@ -464,10 +470,29 @@ export interface ListConversationCostsRequest extends UsageFilterRequest {
 }
 
 export interface ConversationDetailRequest {
-  conversationId: string; // the session_id
+  sessionId: string; // the session_id
   accountId: string;
   userId?: string;
 }
+
+/**
+ * Which conversation the tree, usage-metrics and agent-detail calls read. Prefer
+ * `conversationId` (the conversation's own id): the backend reads the account and session
+ * from the conversation and nothing is sent about them. `sessionId` with `accountId` is the
+ * legacy form, used only when there is no conversation id.
+ */
+export interface ConversationLookup {
+  conversationId?: string;
+  sessionId?: string;
+  accountId?: string;
+  userId?: string;
+}
+
+/** GraphQL variables for a ConversationLookup: the conversation id alone, or the legacy session + account. */
+const lookupVars = (req: ConversationLookup) =>
+  req.conversationId
+    ? { conversationId: req.conversationId, sessionId: null, accountId: null }
+    : { conversationId: null, sessionId: req.sessionId ?? null, accountId: req.accountId ?? null };
 
 // ─── Callers ────────────────────────────────────────────────────────────────────
 
@@ -634,7 +659,8 @@ export type AgentSortBy = 'cost' | 'latency' | 'errors';
 export interface AgentCallRow {
   agent_id: string;
   agent_name: string;
-  conversation_id: string; // session_id — cross-link target
+  conversation_id: string; // the conversation row's own id (llm_conversations.id)
+  session_id: string; // the session id (not unique across users/accounts)
   conversation_title: string;
   account_id: string;
   status: string;
@@ -830,7 +856,8 @@ export interface ToolCallRow {
   status: string;
   agent_id: string;
   agent_name: string;
-  conversation_id: string; // session_id — cross-link target
+  conversation_id: string; // the conversation row's own id (llm_conversations.id)
+  session_id: string; // the session id (not unique across users/accounts)
   conversation_title: string;
   account_id: string;
   duration_seconds: number;
@@ -891,9 +918,9 @@ export async function listToolCalls(req: ListToolCallsRequest, signal?: AbortSig
 }
 
 /** Full recursive drill-down of one conversation (flat arrays + per-node cost). */
-export async function getConversationTree(req: ConversationDetailRequest, signal?: AbortSignal): Promise<ConversationTree | null> {
-  const query = `mutation GetConversationTree($conversationId: String!, $accountId: String!, $userId: String) {
-    ai_get_conversation_tree(request: { conversation_id: $conversationId, account_id: $accountId, user_id: $userId }) {
+export async function getConversationTree(req: ConversationLookup, signal?: AbortSignal): Promise<ConversationTree | null> {
+  const query = `mutation GetConversationTree($conversationId: String, $sessionId: String, $accountId: String, $userId: String) {
+    ai_get_conversation_tree(request: { conversation_id: $conversationId, session_id: $sessionId, account_id: $accountId, user_id: $userId }) {
       data
     }
   }`;
@@ -901,8 +928,7 @@ export async function getConversationTree(req: ConversationDetailRequest, signal
     query,
     'GetConversationTree',
     {
-      conversationId: req.conversationId,
-      accountId: req.accountId,
+      ...lookupVars(req),
       userId: req.userId ?? null,
     },
     undefined,
@@ -911,7 +937,7 @@ export async function getConversationTree(req: ConversationDetailRequest, signal
   return response?.data?.data?.ai_get_conversation_tree?.data ?? null;
 }
 
-export interface ConversationAgentRequest extends ConversationDetailRequest {
+export interface ConversationAgentRequest extends ConversationLookup {
   agentId: string;
   /** When set, the response carries ONLY that model call, with its prompt/response
    * trace populated (the lazy "view prompt" fetch). Omit for the normal listing. */
@@ -922,8 +948,8 @@ export interface ConversationAgentRequest extends ConversationDetailRequest {
  * (params/response/thought), and the agent's query/thought/response. When
  * `modelCallId` is set, returns just that call with its prompt/response trace. */
 export async function getConversationAgent(req: ConversationAgentRequest, signal?: AbortSignal): Promise<ConversationAgentDetail | null> {
-  const query = `mutation GetConversationAgent($conversationId: String!, $accountId: String!, $agentId: String!, $userId: String, $modelCallId: String) {
-    ai_get_conversation_agent(request: { conversation_id: $conversationId, account_id: $accountId, agent_id: $agentId, user_id: $userId, model_call_id: $modelCallId }) {
+  const query = `mutation GetConversationAgent($conversationId: String, $sessionId: String, $accountId: String, $agentId: String!, $userId: String, $modelCallId: String) {
+    ai_get_conversation_agent(request: { conversation_id: $conversationId, session_id: $sessionId, account_id: $accountId, agent_id: $agentId, user_id: $userId, model_call_id: $modelCallId }) {
       data
     }
   }`;
@@ -931,8 +957,7 @@ export async function getConversationAgent(req: ConversationAgentRequest, signal
     query,
     'GetConversationAgent',
     {
-      conversationId: req.conversationId,
-      accountId: req.accountId,
+      ...lookupVars(req),
       agentId: req.agentId,
       userId: req.userId ?? null,
       modelCallId: req.modelCallId ?? null,
@@ -1024,6 +1049,7 @@ export interface OptimizationTotals {
 }
 
 export interface OptimizationProfile {
+  /** The conversation row's own id (llm_conversations.id). */
   conversation_id: string;
   session_id: string;
   title: string;
@@ -1034,6 +1060,7 @@ export interface OptimizationProfile {
 }
 
 export interface ConversationOptimization {
+  /** The conversation row's own id (llm_conversations.id). */
   conversation_id: string;
   current_cost_usd: number;
   total_potential_savings_usd: number;
@@ -1147,7 +1174,7 @@ export async function generateConversationOptimization(
   req: ConversationOptimizationRequest,
   signal?: AbortSignal
 ): Promise<ConversationOptimization | null> {
-  const target = req.conversationId; // the conversation's session id
+  const target = req.sessionId; // the conversation's session id
   const sessionId = `optimizer-${target}`;
 
   // Build the async trigger payload (fired below, after the baseline snapshot).
@@ -1218,7 +1245,7 @@ export async function getStoredConversationOptimization(
   req: ConversationOptimizationRequest,
   signal?: AbortSignal
 ): Promise<StoredOptimization | null> {
-  const sessionId = `optimizer-${req.conversationId}`;
+  const sessionId = `optimizer-${req.sessionId}`;
   const query = `query StoredOptimization($request: AiGetConversationV3Request!) {
     ai_get_conversation_v3(request: $request) {
       messages { response status created_at }
@@ -1237,22 +1264,13 @@ export async function getStoredConversationOptimization(
 }
 
 /** Existing per-conversation summary metrics (basic detail panel + per-model rollups). */
-export async function getConversationUsageMetrics(req: ConversationDetailRequest, signal?: AbortSignal): Promise<ConversationUsageSummary | null> {
-  const query = `mutation GetConversationUsageMetrics($conversationId: String!, $accountId: String!) {
-    ai_get_conversation_usage_metrics(request: { conversation_id: $conversationId, account_id: $accountId }) {
+export async function getConversationUsageMetrics(req: ConversationLookup, signal?: AbortSignal): Promise<ConversationUsageSummary | null> {
+  const query = `mutation GetConversationUsageMetrics($conversationId: String, $sessionId: String, $accountId: String) {
+    ai_get_conversation_usage_metrics(request: { conversation_id: $conversationId, session_id: $sessionId, account_id: $accountId }) {
       data
     }
   }`;
-  const response = await queryGraphQL(
-    query,
-    'GetConversationUsageMetrics',
-    {
-      conversationId: req.conversationId,
-      accountId: req.accountId,
-    },
-    undefined,
-    signal
-  );
+  const response = await queryGraphQL(query, 'GetConversationUsageMetrics', lookupVars(req), undefined, signal);
   // Response envelope is { data: { conversation: <summary> } }.
   return response?.data?.data?.ai_get_conversation_usage_metrics?.data?.conversation ?? null;
 }

@@ -149,7 +149,7 @@ func TestHandleListConversationCostsApi_InvalidStartDate(t *testing.T) {
 }
 
 // TestHandleConversationTreeApi_MissingFields rejects calls without the
-// required conversation_id / account_id before any DB access.
+// required conversation_id, or session_id and account_id, before any DB access.
 func TestHandleConversationTreeApi_MissingFields(t *testing.T) {
 	ctx := security.NewRequestContextForSuperAdmin()
 	_, err := HandleConversationTreeApi(ctx, ConversationTreeRequest{AccountId: "acc-1"})

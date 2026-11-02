@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ func TestListAgentCalls_PerInvocationGrain(t *testing.T) {
 	now := time.Now()
 
 	cols := []string{
-		"agent_id", "agent_name", "conversation_id", "conversation_title", "account_id",
+		"agent_id", "agent_name", "conversation_id", "session_id", "conversation_title", "account_id",
 		"status", "started_at", "cost_usd", "latency_sum_seconds", "latency_max_seconds",
 		"latency_median_seconds", "llm_call_count", "error_count", "input_tokens", "output_tokens", "models_used",
 	}
@@ -46,9 +47,9 @@ func TestListAgentCalls_PerInvocationGrain(t *testing.T) {
 	// 2) Two invocations of the SAME agent name "k8s_debug", in two different conversations.
 	mock.ExpectQuery("GROUP BY a.id, c.id").
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow("ag-1", "k8s_debug", "sess-A", "Investigate pods", "acc-1", "success",
+			AddRow("ag-1", "k8s_debug", "row-A", "sess-A", "Investigate pods", "acc-1", "success",
 				now, 2.50, 30.0, 12.0, 4.0, 40, 0, 500000, 1200, "{gemini-3.1-pro-preview}").
-			AddRow("ag-2", "k8s_debug", "sess-B", "Investigate nodes", "acc-1", "fail",
+			AddRow("ag-2", "k8s_debug", "row-B", "sess-B", "Investigate nodes", "acc-1", "fail",
 				now, 1.10, 18.0, 9.0, 3.0, 22, 3, 200000, 600, "{gemini-3.1-pro-preview,gemini-2.5-flash}"))
 
 	filter := UsageMetricsFilter{
@@ -66,6 +67,12 @@ func TestListAgentCalls_PerInvocationGrain(t *testing.T) {
 	assert.Equal(t, out.Rows[0].AgentName, out.Rows[1].AgentName)
 	assert.NotEqual(t, out.Rows[0].AgentID, out.Rows[1].AgentID)
 	assert.NotEqual(t, out.Rows[0].ConversationID, out.Rows[1].ConversationID)
+	// JSON shape: conversation_id is the conversation id, session_id the session
+	assert.Equal(t, "sess-A", out.Rows[0].SessionID)
+	raw, err := json.Marshal(out.Rows[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"conversation_id":"row-A"`)
+	assert.Contains(t, string(raw), `"session_id":"sess-A"`)
 
 	// latency baseline trio is carried through
 	assert.Equal(t, 30.0, out.Rows[0].LatencySumSeconds)

@@ -2326,10 +2326,10 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
-		if request.ConversationId == "" {
+		if request.ConversationId == "" && (request.SessionId == "" || request.AccountId == "") {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{
 				common.Error{
-					Message: "api: conversationId is required",
+					Message: "api: conversation_id, or session_id and account_id, is required",
 				},
 			}))
 			return
@@ -2723,9 +2723,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
-		if request.ConversationId == "" || request.AccountId == "" {
+		if request.ConversationId == "" && (request.SessionId == "" || request.AccountId == "") {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{
-				common.Error{Message: "api: conversation_id and account_id are required"},
+				common.Error{Message: "api: conversation_id, or session_id and account_id, is required"},
 			}))
 			return
 		}
@@ -2788,9 +2788,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
-		if request.ConversationId == "" || request.AccountId == "" || request.AgentId == "" {
+		if request.AgentId == "" || (request.ConversationId == "" && (request.SessionId == "" || request.AccountId == "")) {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{
-				common.Error{Message: "api: conversation_id, account_id and agent_id are required"},
+				common.Error{Message: "api: agent_id, and conversation_id or (session_id and account_id), are required"},
 			}))
 			return
 		}

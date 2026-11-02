@@ -1502,10 +1502,8 @@ const KubernetesLLMResponseGenerator = ({
   );
 
   const handleTokenUsageHover = useCallback(async () => {
-    // Usage metrics resolve by either key — session_id (normal chats) or conversation_id
-    // (workflow/autopilot conversations are opened by conversation_id and have no session_id
-    // in the URL). The backend normalizes whichever is passed. Mirror the same fallback the
-    // rest of this component uses (e.g. fetchConversation, share id).
+    // Usage metrics resolve by conversation_id (the conversation's own id) when known, else by
+    // session_id + account_id — never a conversation id passed off as a session id.
     const usageKey = selectedSessionId || selectedConversationId;
     // Re-read once the snapshot is older than the TTL. The first fetch fires the
     // moment the run settles, but post-response background calls (follow-up
@@ -1517,7 +1515,7 @@ const KubernetesLLMResponseGenerator = ({
     if ((!isTokenDataFetched || isStale) && !isFetchingTokenData && usageKey) {
       setIsFetchingTokenData(true);
       try {
-        await fetchTokenUsage(usageKey);
+        await fetchTokenUsage(selectedSessionId, selectedConversationId);
         tokenUsageFetchedAtRef.current = Date.now();
         setIsTokenDataFetched(true);
       } catch (error) {
@@ -1661,7 +1659,7 @@ const KubernetesLLMResponseGenerator = ({
             selectedId={selectedSessionId || selectedConversationId}
             isVisible={isConversationListVisible}
             onClose={() => setIsConversationListVisible(false)}
-            handleLike={(id, starred) => handleLike(id, starred, selectedSessionId || selectedConversationId)}
+            handleLike={(id, starred) => handleLike(id, starred, selectedConversationId)}
             likedConversations={likedConversations}
             setLikedConversations={setLikedConversations}
             triggerButtonRef={historyButtonRef}
@@ -1676,7 +1674,7 @@ const KubernetesLLMResponseGenerator = ({
             likedConversations={likedConversations}
             setLikedConversations={setLikedConversations}
             savingStates={savingStates}
-            handleLike={(id, starred) => handleLike(id, starred, selectedSessionId || selectedConversationId)}
+            handleLike={(id, starred) => handleLike(id, starred, selectedConversationId)}
             activeFilter={activeFilter}
             setSelectedConversation={setSelectedConversation}
             rawConversations={rawConversations}

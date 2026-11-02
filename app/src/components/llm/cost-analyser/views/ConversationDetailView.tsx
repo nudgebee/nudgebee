@@ -36,7 +36,7 @@ import ConversationUsagePanel from '../components/ConversationUsagePanel';
 import { MODEL_HUE } from '../components/palette';
 import HeaderLabel from '../components/HeaderLabel';
 import { makeSeverity, SeverityCell } from '../components/severity';
-import { costDigits, fmtCost, fmtDuration, fmtTokens, runModelBreakdown, triggerLabel } from '../format';
+import { conversationChatUrl, costDigits, fmtCost, fmtDuration, fmtTokens, runModelBreakdown, triggerLabel } from '../format';
 import { adaptAgentDetail, type AgentDetail } from '../adapt';
 import {
   getConversationAgent,
@@ -60,7 +60,9 @@ interface ConversationDetailViewProps {
   error: string | null;
   /** Legacy per-conversation summary for the "basic summary" panel (may be null). */
   usage?: ConversationUsageSummary | null;
-  /** session_id of the open conversation — needed to lazy-fetch per-agent detail. */
+  /** session_id of the open conversation (may be empty) — the legacy key for the per-agent detail fetches and the session-keyed optimizer. Never a conversation id. */
+  sessionId?: string;
+  /** The open conversation's own id (llm_conversations.id). When set, the per-agent detail fetches identify the conversation by it alone. */
   conversationId?: string;
   /** account scope for the per-agent detail fetch. */
   accountId?: string;
@@ -1055,29 +1057,36 @@ type TraceTab = 'conversation' | 'system' | 'tools' | 'response' | 'raw' | 'anal
  * same ai_get_conversation_agent action, scoped to model_call_id) only on open.
  * Renders a metadata header + purpose tabs (Conversation / System / Tools /
  * Response / Raw) over role-coded message cards. */
+/**
+ * The open conversation id. The per-agent detail fetches below read it from here
+ * and, when it is set, identify the conversation by it alone (no account or session sent).
+ */
+const ConversationIdContext = React.createContext<string | undefined>(undefined);
+
 function PromptTraceModal({
   call,
-  conversationId,
+  sessionId,
   accountId,
   agentId,
   onClose,
 }: {
   call: ModelCall | null;
-  conversationId?: string;
+  sessionId?: string;
   accountId?: string;
   agentId?: string;
   onClose: () => void;
 }) {
   const [state, setState] = React.useState<TraceFetchState>(traceFetchState);
+  const conversationId = React.useContext(ConversationIdContext);
   // Depend on the id (primitive), not the call object — a new object reference with
   // the same id must not trigger a redundant refetch.
   const callId = call?.callId;
 
   React.useEffect(() => {
-    if (!callId || !conversationId || !accountId || !agentId) return;
+    if (!callId || !agentId || !(conversationId || (sessionId && accountId))) return;
     const ac = new AbortController();
     setState({ loading: true, error: null, prompt: '', response: '' });
-    getConversationAgent({ conversationId, accountId, agentId, modelCallId: callId }, ac.signal)
+    getConversationAgent({ conversationId, sessionId, accountId, agentId, modelCallId: callId }, ac.signal)
       .then((d) => {
         if (ac.signal.aborted) return;
         const mc = d?.model_calls?.[0];
@@ -1088,7 +1097,7 @@ function PromptTraceModal({
           setState({ loading: false, error: e instanceof Error ? e.message : 'Failed to load trace', prompt: '', response: '' });
       });
     return () => ac.abort();
-  }, [callId, conversationId, accountId, agentId]);
+  }, [callId, conversationId, sessionId, accountId, agentId]);
 
   const messages = React.useMemo(() => parsePromptMessages(state.prompt), [state.prompt]);
   // Readable, copyable form of the whole prompt: each message as "[role]\n<text>".
@@ -1303,17 +1312,7 @@ function PromptTraceModal({
 }
 
 /** The model-call table (expanded-row content) — one row per LLM call for the agent. */
-function ModelCallsTable({
-  calls,
-  conversationId,
-  accountId,
-  agentId,
-}: {
-  calls: ModelCall[];
-  conversationId?: string;
-  accountId?: string;
-  agentId?: string;
-}) {
+function ModelCallsTable({ calls, sessionId, accountId, agentId }: { calls: ModelCall[]; sessionId?: string; accountId?: string; agentId?: string }) {
   const [traceCall, setTraceCall] = React.useState<ModelCall | null>(null);
   const [sort, setSort] = React.useState<{ name: string; order: 'asc' | 'desc' }>({ name: '', order: 'desc' });
   const rows = React.useMemo(() => {
@@ -1444,7 +1443,7 @@ function ModelCallsTable({
   return (
     <>
       <CustomTable2 headers={headers} tableData={tableData} sort={sort} onSortChange={(s: { name: string; order: 'asc' | 'desc' }) => setSort(s)} />
-      <PromptTraceModal call={traceCall} conversationId={conversationId} accountId={accountId} agentId={agentId} onClose={() => setTraceCall(null)} />
+      <PromptTraceModal call={traceCall} sessionId={sessionId} accountId={accountId} agentId={agentId} onClose={() => setTraceCall(null)} />
     </>
   );
 }
@@ -1534,20 +1533,21 @@ const EMPTY_DETAIL: AgentDetail = { query: '', thought: '', response: '', calls:
 // Sub-tasks tab — the deep-link target when you click an agent in the Agents tab.
 // It fetches by agent_id directly (the invocation may be nested, not a top-level
 // step), so it doesn't depend on CustomTable2 row expansion.
-function FocusedAgentPanel({ conversationId, accountId, agentId }: { conversationId?: string; accountId?: string; agentId: string }) {
+function FocusedAgentPanel({ sessionId, accountId, agentId }: { sessionId?: string; accountId?: string; agentId: string }) {
   const [state, setState] = React.useState<{ loading: boolean; error: string | null; data: AgentDetail | null }>({
     loading: false,
     error: null,
     data: null,
   });
+  const conversationId = React.useContext(ConversationIdContext);
 
   React.useEffect(() => {
-    if (!conversationId || !accountId || !agentId) return;
+    if (!agentId || !(conversationId || (sessionId && accountId))) return;
     let cancelled = false;
     setState({ loading: true, error: null, data: null });
-    getConversationAgent({ conversationId, accountId, agentId })
+    getConversationAgent({ conversationId, sessionId, accountId, agentId })
       .then((d) => {
-        if (!cancelled) setState({ loading: false, error: null, data: d ? adaptAgentDetail(d, conversationId) : EMPTY_DETAIL });
+        if (!cancelled) setState({ loading: false, error: null, data: d ? adaptAgentDetail(d, conversationId ?? sessionId ?? '') : EMPTY_DETAIL });
       })
       .catch((e) => {
         if (!cancelled) setState({ loading: false, error: e instanceof Error ? e.message : 'Failed to load agent', data: null });
@@ -1555,7 +1555,7 @@ function FocusedAgentPanel({ conversationId, accountId, agentId }: { conversatio
     return () => {
       cancelled = true;
     };
-  }, [conversationId, accountId, agentId]);
+  }, [conversationId, sessionId, accountId, agentId]);
 
   return (
     <Card>
@@ -1587,7 +1587,7 @@ function FocusedAgentPanel({ conversationId, accountId, agentId }: { conversatio
             >
               Model calls
             </Box>
-            <ModelCallsTable calls={state.data.calls} conversationId={conversationId} accountId={accountId} agentId={agentId} />
+            <ModelCallsTable calls={state.data.calls} sessionId={sessionId} accountId={accountId} agentId={agentId} />
           </Box>
           {state.data.tools && state.data.tools.length > 0 && (
             <Box>
@@ -1615,15 +1615,20 @@ function FocusedAgentPanel({ conversationId, accountId, agentId }: { conversatio
 const agentDetailCache = new Map<string, AgentDetail>();
 const agentDetailInflight = new Map<string, Promise<AgentDetail>>();
 
+/** Cache key, prefixed by id kind so a conversation id and a session id can never collide. */
+export const agentDetailKey = (conversationId: string | undefined, sessionId: string | undefined, accountId: string | undefined, agentId: string) =>
+  conversationId ? `conv:${conversationId}|${agentId}` : `sess:${sessionId}|${accountId}|${agentId}`;
+
 interface AgentDetailState {
   loading: boolean;
   error: string | null;
   data: AgentDetail;
 }
 
-function useAgentDetail(step: Step, conversationId?: string, accountId?: string): AgentDetailState {
-  const canFetch = !!conversationId && !!accountId;
-  const key = `${conversationId}|${accountId}|${step.stepId}`;
+function useAgentDetail(step: Step, sessionId?: string, accountId?: string): AgentDetailState {
+  const conversationId = React.useContext(ConversationIdContext);
+  const canFetch = !!conversationId || (!!sessionId && !!accountId);
+  const key = agentDetailKey(conversationId, sessionId, accountId, step.stepId);
   const [state, setState] = React.useState<AgentDetailState>(() => {
     if (canFetch && agentDetailCache.has(key)) return { loading: false, error: null, data: agentDetailCache.get(key)! };
     return { loading: canFetch, error: null, data: { ...EMPTY_DETAIL, calls: step.calls, tools: step.tools ?? [] } };
@@ -1639,7 +1644,7 @@ function useAgentDetail(step: Step, conversationId?: string, accountId?: string)
     setState((s) => ({ ...s, loading: true, error: null }));
     let p = agentDetailInflight.get(key);
     if (!p) {
-      p = getConversationAgent({ conversationId: conversationId!, accountId: accountId!, agentId: step.stepId })
+      p = getConversationAgent({ conversationId, sessionId, accountId, agentId: step.stepId })
         .then((d) => {
           const ad = d ? adaptAgentDetail(d, step.runId) : EMPTY_DETAIL;
           agentDetailCache.set(key, ad);
@@ -1679,13 +1684,18 @@ function modelBreakdown(calls: ModelCall[]): AgentModelStat[] {
 }
 
 /** Resolve one agent's detail through the shared cache (reused by the expand). */
-function fetchAgentDetailCached(conversationId: string, accountId: string, step: Step): Promise<AgentDetail> {
-  const key = `${conversationId}|${accountId}|${step.stepId}`;
+function fetchAgentDetailCached(
+  sessionId: string | undefined,
+  accountId: string | undefined,
+  step: Step,
+  conversationId?: string
+): Promise<AgentDetail> {
+  const key = agentDetailKey(conversationId, sessionId, accountId, step.stepId);
   const cached = agentDetailCache.get(key);
   if (cached) return Promise.resolve(cached);
   let p = agentDetailInflight.get(key);
   if (!p) {
-    p = getConversationAgent({ conversationId, accountId, agentId: step.stepId })
+    p = getConversationAgent({ conversationId, sessionId, accountId, agentId: step.stepId })
       .then((d) => {
         const ad = d ? adaptAgentDetail(d, step.runId) : EMPTY_DETAIL;
         agentDetailCache.set(key, ad);
@@ -1702,15 +1712,20 @@ function fetchAgentDetailCached(conversationId: string, accountId: string, step:
  * SAME module cache as the expand rows — their cache key uses step.stepId, which
  * IS the agent id — so opening a finding's backing call reuses an existing fetch.
  */
-function fetchAgentDetailById(conversationId: string, accountId: string, agentId: string): Promise<AgentDetail> {
-  const key = `${conversationId}|${accountId}|${agentId}`;
+function fetchAgentDetailById(
+  sessionId: string | undefined,
+  accountId: string | undefined,
+  agentId: string,
+  conversationId?: string
+): Promise<AgentDetail> {
+  const key = agentDetailKey(conversationId, sessionId, accountId, agentId);
   const cached = agentDetailCache.get(key);
   if (cached) return Promise.resolve(cached);
   let p = agentDetailInflight.get(key);
   if (!p) {
-    p = getConversationAgent({ conversationId, accountId, agentId })
+    p = getConversationAgent({ conversationId, sessionId, accountId, agentId })
       .then((d) => {
-        const ad = d ? adaptAgentDetail(d, conversationId) : EMPTY_DETAIL;
+        const ad = d ? adaptAgentDetail(d, conversationId ?? sessionId ?? '') : EMPTY_DETAIL;
         agentDetailCache.set(key, ad);
         return ad;
       })
@@ -1725,10 +1740,11 @@ function fetchAgentDetailById(conversationId: string, accountId: string, agentId
  * carries no per-agent model names, so we resolve each agent's detail (concurrency
  * limited, shared cache) and group its calls by model. Expanding a row is then instant.
  */
-function useAgentModels(steps: Step[], conversationId?: string, accountId?: string): Map<string, AgentModelStat[]> {
+function useAgentModels(steps: Step[], sessionId?: string, accountId?: string): Map<string, AgentModelStat[]> {
   const [map, setMap] = React.useState<Map<string, AgentModelStat[]>>(new Map());
+  const conversationId = React.useContext(ConversationIdContext);
   React.useEffect(() => {
-    if (!conversationId || !accountId) return;
+    if (!conversationId && (!sessionId || !accountId)) return;
     let cancelled = false;
     const targets = steps.filter((s) => (s.modelCallCount ?? 0) > 0);
     setMap(new Map());
@@ -1737,7 +1753,7 @@ function useAgentModels(steps: Step[], conversationId?: string, accountId?: stri
       while (i < targets.length && !cancelled) {
         const s = targets[i++];
         try {
-          const ad = await fetchAgentDetailCached(conversationId, accountId, s);
+          const ad = await fetchAgentDetailCached(sessionId, accountId, s, conversationId);
           if (cancelled) return;
           const bd = modelBreakdown(ad.calls);
           setMap((prev) => {
@@ -1756,7 +1772,7 @@ function useAgentModels(steps: Step[], conversationId?: string, accountId?: stri
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId, accountId, steps.length]);
+  }, [conversationId, sessionId, accountId, steps.length]);
   return map;
 }
 
@@ -1793,8 +1809,8 @@ function StepModels({ models, loading }: { models?: AgentModelStat[]; loading: b
 type AgentTabMode = 'detail' | 'models' | 'tools';
 
 /** One expand tab. All three share `useAgentDetail` (single fetch via the cache). */
-function AgentDetailTab({ mode, step, conversationId, accountId }: { mode: AgentTabMode; step: Step; conversationId?: string; accountId?: string }) {
-  const { loading, error, data } = useAgentDetail(step, conversationId, accountId);
+function AgentDetailTab({ mode, step, sessionId, accountId }: { mode: AgentTabMode; step: Step; sessionId?: string; accountId?: string }) {
+  const { loading, error, data } = useAgentDetail(step, sessionId, accountId);
   if (loading) {
     return (
       <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 120 }}>
@@ -1817,7 +1833,7 @@ function AgentDetailTab({ mode, step, conversationId, accountId }: { mode: Agent
   ) : null;
 
   let body: React.ReactNode;
-  if (mode === 'models') body = <ModelCallsTable calls={data.calls} conversationId={conversationId} accountId={accountId} agentId={step.stepId} />;
+  if (mode === 'models') body = <ModelCallsTable calls={data.calls} sessionId={sessionId} accountId={accountId} agentId={step.stepId} />;
   else if (mode === 'tools') body = <ToolCallsTable tools={data.tools} />;
   else {
     const hasExec = data.query || data.thought || data.response;
@@ -1845,8 +1861,8 @@ const AGENT_DETAIL_TABS = (['detail', 'models', 'tools'] as const).map((mode, i)
   text: { detail: 'Agent detail', models: 'Model calls', tools: 'Tool calls' }[mode],
   value: i,
   key: mode,
-  componentFn: (_o: unknown, q: { step?: Step; conversationId?: string; accountId?: string }) =>
-    q?.step ? <AgentDetailTab mode={mode} step={q.step} conversationId={q.conversationId} accountId={q.accountId} /> : <></>,
+  componentFn: (_o: unknown, q: { step?: Step; sessionId?: string; accountId?: string }) =>
+    q?.step ? <AgentDetailTab mode={mode} step={q.step} sessionId={q.sessionId} accountId={q.accountId} /> : <></>,
 }));
 
 /** Task (sub-task) cell: agent name, lineage subtext, gate flag, error. Lineage is
@@ -1906,11 +1922,11 @@ const TASK_SORT_VALUE: Record<string, (s: Step) => number | string> = {
 
 /** Step → expandable task table. Built from agent aggregates; the per-agent model
  * + tool calls and execution content load on expand via ai_get_conversation_agent. */
-function StepBreakdown({ run, conversationId, accountId }: { run: Run; conversationId?: string; accountId?: string }) {
+function StepBreakdown({ run, sessionId, accountId }: { run: Run; sessionId?: string; accountId?: string }) {
   const runCost = run.totalCost || 1;
   const [view, setView] = React.useState<TaskView>('all');
   const [sort, setSort] = React.useState<{ name: string; order: 'asc' | 'desc' }>({ name: '', order: 'desc' });
-  const agentModels = useAgentModels(run.steps, conversationId, accountId);
+  const agentModels = useAgentModels(run.steps, sessionId, accountId);
 
   // Same consistency rule as the conversation list: a "Top 5 by X" preset syncs
   // the column sort to that metric so the shown order matches the preset.
@@ -1922,7 +1938,8 @@ function StepBreakdown({ run, conversationId, accountId }: { run: Run; conversat
     else if (next === 'latency') setSort({ name: 'Latency', order: 'desc' });
     else setSort({ name: '', order: 'desc' });
   };
-  const modelsResolving = !!conversationId && !!accountId;
+  const conversationId = React.useContext(ConversationIdContext);
+  const modelsResolving = !!conversationId || (!!sessionId && !!accountId);
 
   // Top-5 presets narrow the set; column sort then orders whatever is shown.
   const displayed = React.useMemo(() => {
@@ -1978,7 +1995,7 @@ function StepBreakdown({ run, conversationId, accountId }: { run: Run; conversat
     const status = step.status ?? 'completed';
     return [
       {
-        drilldownQuery: { step, conversationId, accountId },
+        drilldownQuery: { step, sessionId, accountId },
         component: <TaskCell step={step} />,
       },
       { component: <StepModels models={models === 0 ? [] : agentModels.get(step.stepId)} loading={modelsResolving} /> },
@@ -2039,20 +2056,20 @@ interface OptimizationState {
 // On open, the runner does a CHEAP read (no LLM): if this conversation was already
 // analyzed, show the stored result immediately. The expensive LLM analysis only
 // fires on run() (the Analyze / Re-analyze button). run() aborts any in-flight call.
-function useOptimizationRunner(conversationId?: string, accountId?: string): OptimizationState & { run: () => void } {
+function useOptimizationRunner(sessionId?: string, accountId?: string): OptimizationState & { run: () => void } {
   const [state, setState] = React.useState<OptimizationState>({ phase: 'init', error: null, data: null, analyzedAt: null });
   const ctrlRef = React.useRef<AbortController | null>(null);
 
   // Cheap cached-result load on open / conversation change.
   React.useEffect(() => {
-    if (!conversationId || !accountId) {
+    if (!sessionId || !accountId) {
       setState({ phase: 'idle', error: null, data: null, analyzedAt: null });
       return;
     }
     const controller = new AbortController();
     let cancelled = false;
     setState({ phase: 'init', error: null, data: null, analyzedAt: null });
-    getStoredConversationOptimization({ conversationId, accountId }, controller.signal)
+    getStoredConversationOptimization({ sessionId, accountId }, controller.signal)
       .then((cached) => {
         if (cancelled) return;
         if (cached) setState({ phase: 'data', error: null, data: cached.optimization, analyzedAt: cached.analyzedAt });
@@ -2065,15 +2082,15 @@ function useOptimizationRunner(conversationId?: string, accountId?: string): Opt
       cancelled = true;
       controller.abort();
     };
-  }, [conversationId, accountId]);
+  }, [sessionId, accountId]);
 
   const run = React.useCallback(() => {
-    if (!conversationId || !accountId) return;
+    if (!sessionId || !accountId) return;
     ctrlRef.current?.abort();
     const controller = new AbortController();
     ctrlRef.current = controller;
     setState((s) => ({ ...s, phase: 'loading', error: null }));
-    generateConversationOptimization({ conversationId, accountId }, controller.signal)
+    generateConversationOptimization({ sessionId, accountId }, controller.signal)
       .then((d) => {
         if (controller.signal.aborted) return;
         if (d) setState({ phase: 'data', error: null, data: d, analyzedAt: new Date().toISOString() });
@@ -2083,7 +2100,7 @@ function useOptimizationRunner(conversationId?: string, accountId?: string): Opt
         if (controller.signal.aborted) return;
         setState({ phase: 'error', error: e instanceof Error ? e.message : 'Failed to analyze', data: null, analyzedAt: null });
       });
-  }, [conversationId, accountId]);
+  }, [sessionId, accountId]);
 
   React.useEffect(() => () => ctrlRef.current?.abort(), []);
 
@@ -2101,28 +2118,29 @@ interface BackingDrawerState {
 
 function BackingCallsDrawer({
   agentId,
-  conversationId,
+  sessionId,
   accountId,
   onClose,
 }: {
   agentId: string | null;
-  conversationId?: string;
+  sessionId?: string;
   accountId?: string;
   onClose: () => void;
 }) {
   const [state, setState] = React.useState<BackingDrawerState>({ loading: false, error: null, data: null });
+  const conversationId = React.useContext(ConversationIdContext);
 
   React.useEffect(() => {
-    if (!agentId || !conversationId || !accountId) return;
+    if (!agentId || !(conversationId || (sessionId && accountId))) return;
     let cancelled = false;
     setState({ loading: true, error: null, data: null });
-    fetchAgentDetailById(conversationId, accountId, agentId)
+    fetchAgentDetailById(sessionId, accountId, agentId, conversationId)
       .then((ad) => !cancelled && setState({ loading: false, error: null, data: ad }))
       .catch((e) => !cancelled && setState({ loading: false, error: e instanceof Error ? e.message : 'Failed to load calls', data: null }));
     return () => {
       cancelled = true;
     };
-  }, [agentId, conversationId, accountId]);
+  }, [agentId, conversationId, sessionId, accountId]);
 
   const data = state.data;
   return (
@@ -2175,7 +2193,7 @@ function BackingCallsDrawer({
               >
                 Model calls ({data.calls.length})
               </Box>
-              <ModelCallsTable calls={data.calls} conversationId={conversationId} accountId={accountId} agentId={agentId ?? undefined} />
+              <ModelCallsTable calls={data.calls} sessionId={sessionId} accountId={accountId} agentId={agentId ?? undefined} />
             </Box>
             {data.tools.length > 0 && (
               <Box>
@@ -2322,9 +2340,9 @@ function FindingRow({ f, onDrill }: { f: OptFinding; onDrill: (agentId: string) 
   );
 }
 
-function OptimizePanel({ conversationId, accountId, autoRun = false }: { conversationId?: string; accountId?: string; autoRun?: boolean }) {
-  const { phase, error, data, analyzedAt, run } = useOptimizationRunner(conversationId, accountId);
-  const canRun = !!conversationId && !!accountId;
+function OptimizePanel({ sessionId, accountId, autoRun = false }: { sessionId?: string; accountId?: string; autoRun?: boolean }) {
+  const { phase, error, data, analyzedAt, run } = useOptimizationRunner(sessionId, accountId);
+  const canRun = !!sessionId && !!accountId;
   const [drillAgentId, setDrillAgentId] = React.useState<string | null>(null);
 
   // Opened via "Analyse": once the cheap cached read finishes with no prior result,
@@ -2445,16 +2463,25 @@ function OptimizePanel({ conversationId, accountId, autoRun = false }: { convers
         </Box>
       </Card>
 
-      <BackingCallsDrawer agentId={drillAgentId} conversationId={conversationId} accountId={accountId} onClose={() => setDrillAgentId(null)} />
+      <BackingCallsDrawer agentId={drillAgentId} sessionId={sessionId} accountId={accountId} onClose={() => setDrillAgentId(null)} />
     </Box>
   );
 }
 
-export function ConversationDetailView({
+export function ConversationDetailView(props: ConversationDetailViewProps) {
+  return (
+    <ConversationIdContext.Provider value={props.conversationId}>
+      <ConversationDetailBody {...props} />
+    </ConversationIdContext.Provider>
+  );
+}
+
+function ConversationDetailBody({
   run,
   loading,
   error,
   usage,
+  sessionId,
   conversationId,
   accountId,
   onBack,
@@ -2555,8 +2582,8 @@ export function ConversationDetailView({
               tone='secondary'
               size='sm'
               icon={<OpenInNewOutlinedIcon sx={{ fontSize: 16 }} />}
-              onClick={() => window.open(`/ask-nudgebee?accountId=${accountId}&session_id=${conversationId}`, '_blank', 'noopener,noreferrer')}
-              disabled={!conversationId || !accountId}
+              onClick={() => window.open(conversationChatUrl(accountId, sessionId, conversationId), '_blank', 'noopener,noreferrer')}
+              disabled={(!sessionId && !conversationId) || !accountId}
               id='cost-goto-conversation'
             >
               Go to conversation
@@ -2568,7 +2595,7 @@ export function ConversationDetailView({
                 setOptimizeAutoRun(true);
                 setDetailTab('optimize');
               }}
-              disabled={!conversationId || !accountId}
+              disabled={!sessionId || !accountId}
               id='cost-analyze-header'
             >
               Analyze Cost
@@ -2621,9 +2648,9 @@ export function ConversationDetailView({
 
       {detailTab === 'subtasks' && (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
-          {initialAgentId && <FocusedAgentPanel conversationId={conversationId} accountId={accountId} agentId={initialAgentId} />}
+          {initialAgentId && <FocusedAgentPanel sessionId={sessionId} accountId={accountId} agentId={initialAgentId} />}
           <Card>
-            <StepBreakdown run={run} conversationId={conversationId} accountId={accountId} />
+            <StepBreakdown run={run} sessionId={sessionId} accountId={accountId} />
           </Card>
         </Box>
       )}
@@ -2655,7 +2682,7 @@ export function ConversationDetailView({
         </Box>
       )}
 
-      {detailTab === 'optimize' && <OptimizePanel conversationId={conversationId} accountId={accountId} autoRun={optimizeAutoRun} />}
+      {detailTab === 'optimize' && <OptimizePanel sessionId={sessionId} accountId={accountId} autoRun={optimizeAutoRun} />}
     </Box>
   );
 }

@@ -30,6 +30,7 @@ import Tooltip from '@ui/Tooltip';
 import HeaderLabel from './HeaderLabel';
 import {
   avgLatencyMs,
+  conversationChatUrl,
   costDigits,
   fmtCost,
   fmtDuration,
@@ -68,9 +69,9 @@ interface ConversationsTableProps {
   runs: Run[];
   /** account_id → display name, for the per-row account label beside the source. */
   accountNameById?: Record<string, string>;
-  onSelectRun: (runId: string, accountId?: string) => void;
+  onSelectRun: (sessionId: string, accountId?: string, conversationId?: string) => void;
   /** Open the detail modal straight on the Optimize tab and run/show the analysis. */
-  onAnalyse?: (runId: string, accountId?: string) => void;
+  onAnalyse?: (sessionId: string, accountId?: string, conversationId?: string) => void;
   /** Compact = fewer columns (Overview top-10). */
   compact?: boolean;
   /** Initial sort (default differs per report). */
@@ -507,7 +508,7 @@ export function ConversationsTable({
               icon={<VisibilityOutlinedIcon />}
               aria-label='View details'
               tooltip='View details'
-              onClick={() => onSelectRun(run.runId, run.accountId)}
+              onClick={() => onSelectRun(run.sessionId ?? run.runId, run.accountId, run.conversationId)}
               id={`view-run-${run.runId}`}
             />
             {/* Deep-link to the original conversation in the Ask-Nubi chat (new tab). */}
@@ -520,7 +521,7 @@ export function ConversationsTable({
               tooltip='Go to conversation'
               onClick={() =>
                 window.open(
-                  `/ask-nudgebee?accountId=${run.accountId ?? ''}&session_id=${run.sessionId ?? run.runId}`,
+                  conversationChatUrl(run.accountId, run.sessionId ?? (run.conversationId ? '' : run.runId), run.conversationId),
                   '_blank',
                   'noopener,noreferrer'
                 )
@@ -532,7 +533,7 @@ export function ConversationsTable({
                 tone='secondary'
                 size='xs'
                 trailingAccent={<ArrowForwardRoundedIcon />}
-                onClick={() => onAnalyse(run.runId, run.accountId)}
+                onClick={() => onAnalyse(run.sessionId ?? run.runId, run.accountId, run.conversationId)}
                 id={`analyse-run-${run.runId}`}
               >
                 Analyse
@@ -574,7 +575,7 @@ export function ConversationsTable({
         loading={loading}
         sort={sort}
         onSortChange={(s: { name: string; order: 'asc' | 'desc' }) => setSort(s)}
-        onRowClick={(q: { run?: Run }) => q?.run && onSelectRun(q.run.runId, q.run.accountId)}
+        onRowClick={(q: { run?: Run }) => q?.run && onSelectRun(q.run.sessionId ?? q.run.runId, q.run.accountId, q.run.conversationId)}
         {...(serverPage
           ? {
               pageNumber: serverPage.page,

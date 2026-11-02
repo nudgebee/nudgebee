@@ -52,9 +52,9 @@ interface ConversationsViewProps {
   listCap: number;
   /** account_id → display name, for the per-row account label (no extra fetch). */
   accountNameById?: Record<string, string>;
-  onSelectRun: (sessionId: string, accountId?: string) => void;
+  onSelectRun: (sessionId: string, accountId?: string, conversationId?: string) => void;
   /** Open the detail modal on the Optimize tab and analyze (cached or fresh). */
-  onAnalyse?: (sessionId: string, accountId?: string) => void;
+  onAnalyse?: (sessionId: string, accountId?: string, conversationId?: string) => void;
 }
 
 /**

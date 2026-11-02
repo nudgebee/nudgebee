@@ -340,18 +340,21 @@ export interface ConversationTreeData {
  * Fetch one conversation's detail for the drill-down: the full tree (adapted into
  * a rich `Run`) plus the legacy usage-metrics summary (basic panel), in parallel.
  */
-export function useConversationTree(accountId: string | undefined, sessionId: string | null): ConversationTreeData {
+export function useConversationTree(accountId: string | undefined, sessionId: string | null, conversationId?: string): ConversationTreeData {
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [run, setRun] = React.useState<Run | null>(null);
   const [usage, setUsage] = React.useState<ConversationUsageSummary | null>(null);
 
   React.useEffect(() => {
-    if (!sessionId || !accountId) {
+    if (!conversationId && (!sessionId || !accountId)) {
       setRun(null);
       setUsage(null);
       return;
     }
+    // The conversation id alone identifies the conversation (the backend reads its account and
+    // session from the row); the session + account pair is only the fallback.
+    const lookup = conversationId ? { conversationId } : { sessionId: sessionId!, accountId: accountId! };
     const controller = new AbortController();
     let cancelled = false;
 
@@ -362,8 +365,8 @@ export function useConversationTree(accountId: string | undefined, sessionId: st
         // Tree drives the view; usage-metrics is supplementary — don't fail the
         // whole view if the legacy action errors.
         const [tree, summary] = await Promise.all([
-          getConversationTree({ conversationId: sessionId, accountId }, controller.signal),
-          getConversationUsageMetrics({ conversationId: sessionId, accountId }, controller.signal).catch(() => null),
+          getConversationTree(lookup, controller.signal),
+          getConversationUsageMetrics(lookup, controller.signal).catch(() => null),
         ]);
         if (cancelled) return;
         setRun(tree ? treeToRun(tree) : null);
@@ -381,7 +384,7 @@ export function useConversationTree(accountId: string | undefined, sessionId: st
       cancelled = true;
       controller.abort();
     };
-  }, [accountId, sessionId]);
+  }, [accountId, sessionId, conversationId]);
 
   return { loading, error, run, usage };
 }

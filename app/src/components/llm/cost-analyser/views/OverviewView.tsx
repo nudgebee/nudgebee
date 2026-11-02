@@ -25,11 +25,11 @@ interface OverviewViewProps {
   /** Conversation rows (cost-desc) for the "top 10 most expensive" table. */
   runs: Run[];
   filters: CostFilters;
-  onSelectRun: (sessionId: string) => void;
+  onSelectRun: (sessionId: string, accountId?: string, conversationId?: string) => void;
   /** account_id → display name, for the per-row account label (matches the main list). */
   accountNameById?: Record<string, string>;
   /** Open the detail modal on the Optimize tab and analyze. */
-  onAnalyse?: (sessionId: string) => void;
+  onAnalyse?: (sessionId: string, accountId?: string, conversationId?: string) => void;
   /** Click a model in the breakdown to filter the report to it. */
   onSelectModel?: (model: string) => void;
   /** Click a source in the breakdown to filter the report to it. */

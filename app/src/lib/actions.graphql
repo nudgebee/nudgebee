@@ -5416,8 +5416,9 @@ input UserHistoryInput {
 }
 
 input AIGetConversationUsageMetricsRequest {
-  account_id: String!
-  conversation_id: String!
+  conversation_id: String
+  session_id: String
+  account_id: String
   user_id: String
 }
 

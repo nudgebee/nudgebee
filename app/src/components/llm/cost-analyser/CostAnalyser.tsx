@@ -91,6 +91,8 @@ export function CostAnalyser({ accountId }: CostAnalyserProps) {
   // needs a concrete account_id, which the "all accounts" list scope lacks).
   const [selected, setSelected] = React.useState<{
     sessionId: string;
+    /** The conversation's own id; when set it alone identifies the conversation. */
+    conversationId?: string;
     accountId?: string;
     agentId?: string;
     initialTab?: 'subtasks' | 'optimize';
@@ -216,23 +218,32 @@ export function CostAnalyser({ accountId }: CostAnalyserProps) {
 
   // Detail tree is scoped to the opened conversation's own account.
   const detailAccountId = selected?.accountId || effectiveAccountId;
-  const detail = useConversationTree(detailAccountId, selected?.sessionId ?? null);
+  const detail = useConversationTree(detailAccountId, selected?.sessionId ?? null, selected?.conversationId);
 
   // `acct` comes straight from the clicked row; the `runs` lookup is the fallback
   // for callers that don't carry it.
-  const openRun = (sessionId: string, acct?: string) => {
-    const row = runs.find((r) => r.runId === sessionId);
-    setSelected({ sessionId, accountId: acct ?? row?.accountId });
+  const findRun = (sessionId: string, conversationId?: string) =>
+    conversationId ? runs.find((r) => r.conversationId === conversationId) : runs.find((r) => (r.sessionId ?? r.runId) === sessionId);
+  const openRun = (sessionId: string, acct?: string, conversationId?: string) => {
+    const row = findRun(sessionId, conversationId);
+    setSelected({ sessionId, accountId: acct ?? row?.accountId, conversationId: conversationId ?? row?.conversationId });
   };
   // "Analyse" — open straight on the Optimize tab and analyze (cached or fresh).
-  const openAnalyse = (sessionId: string, acct?: string) => {
-    const row = runs.find((r) => r.runId === sessionId);
-    setSelected({ sessionId, accountId: acct ?? row?.accountId, initialTab: 'optimize', autoRunOptimize: true });
+  const openAnalyse = (sessionId: string, acct?: string, conversationId?: string) => {
+    const row = findRun(sessionId, conversationId);
+    setSelected({
+      sessionId,
+      accountId: acct ?? row?.accountId,
+      conversationId: conversationId ?? row?.conversationId,
+      initialTab: 'optimize',
+      autoRunOptimize: true,
+    });
   };
   // Cross-link from the Agents tab: the session + account come from the agent row
   // (the conversation isn't necessarily in the loaded list page). agentId, when
   // given, focuses the detail on that specific agent invocation.
-  const openRunDirect = (sessionId: string, acct?: string, agentId?: string) => setSelected({ sessionId, accountId: acct, agentId });
+  const openRunDirect = (sessionId: string, acct?: string, agentId?: string, conversationId?: string) =>
+    setSelected({ sessionId, accountId: acct, agentId, conversationId });
   const closeRun = () => setSelected(null);
   // Drill-in from the Users tab: scope the whole report to this user and jump to
   // their conversations. The active scope shows as the User pill in the filter bar.
@@ -400,7 +411,8 @@ export function CostAnalyser({ accountId }: CostAnalyserProps) {
           loading={detail.loading}
           error={detail.error}
           usage={detail.usage}
-          conversationId={selected?.sessionId}
+          sessionId={selected?.sessionId}
+          conversationId={selected?.conversationId}
           accountId={detailAccountId}
           initialAgentId={selected?.agentId}
           initialTab={selected?.initialTab}

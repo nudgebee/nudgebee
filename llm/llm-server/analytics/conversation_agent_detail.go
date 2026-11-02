@@ -348,13 +348,18 @@ func isAgentError(status string) bool {
 	}
 }
 
-// ConversationAgentDetailRequest selects one agent within a session/account.
-// conversation_id is the session_id (historical naming, matching the tree).
+// ConversationAgentDetailRequest selects one agent within a conversation, picked by its
+// own id (conversation_id) or by session_id with account_id. conversation_id wins when
+// both are sent.
 type ConversationAgentDetailRequest struct {
-	ConversationId string `json:"conversation_id" validate:"required"`
-	AccountId      string `json:"account_id" validate:"required"`
-	AgentId        string `json:"agent_id" validate:"required"`
-	UserId         string `json:"user_id"`
+	// ConversationId is the conversation's own id (llm_conversations.id); the account is
+	// read from the stored conversation.
+	ConversationId string `json:"conversation_id"`
+	// SessionId (llm_conversations.session_id) requires AccountId.
+	SessionId string `json:"session_id"`
+	AccountId string `json:"account_id"`
+	AgentId   string `json:"agent_id" validate:"required"`
+	UserId    string `json:"user_id"`
 	// ModelCallId, when set, switches to the lazy-trace mode: return only that one
 	// model call WITH its prompt_messages/response_content populated. Empty = the
 	// normal per-agent listing (trace text omitted, only has_trace flags).
@@ -364,11 +369,12 @@ type ConversationAgentDetailRequest struct {
 // HandleConversationAgentDetailApi backs ai_get_conversation_agent — the detail a
 // node in ai_get_conversation_tree opens into on click.
 func HandleConversationAgentDetailApi(ctx *security.RequestContext, request ConversationAgentDetailRequest) (AgentDetail, error) {
-	if request.ConversationId == "" || request.AccountId == "" || request.AgentId == "" {
-		return AgentDetail{}, fmt.Errorf("HandleConversationAgentDetailApi: conversation_id, account_id and agent_id are required")
+	if request.AgentId == "" {
+		return AgentDetail{}, fmt.Errorf("HandleConversationAgentDetailApi: agent_id is required")
 	}
-	if !ctx.GetSecurityContext().CanReadAccountData(request.AccountId, "ai_agents") {
-		return AgentDetail{}, fmt.Errorf("HandleConversationAgentDetailApi: forbidden account_id")
+	accountId, sessionId, err := GetStore().resolveConversationScope(ctx, request.ConversationId, request.SessionId, request.AccountId, "ai_agents")
+	if err != nil {
+		return AgentDetail{}, fmt.Errorf("HandleConversationAgentDetailApi: %w", err)
 	}
-	return GetStore().GetConversationAgentDetail(request.ConversationId, request.AccountId, request.AgentId, request.ModelCallId)
+	return GetStore().GetConversationAgentDetail(sessionId, accountId, request.AgentId, request.ModelCallId)
 }
