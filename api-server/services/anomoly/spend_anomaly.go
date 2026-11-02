@@ -616,6 +616,7 @@ func resolveAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly, ac
 			"frozen_stddev":    oa.FrozenStddev,
 			"start_date":       oa.StartDate,
 			"end_date":         endDate.Format("2006-01-02"),
+			"marked_expected":  acceptReason != "",
 			"total_impact":     oa.TotalImpact,
 			"max_daily_impact": oa.MaxDailyImpact,
 			"anomaly_days":     oa.AnomalyDays,
@@ -1062,53 +1063,13 @@ func buildSpendEvidences(dbms *database.DatabaseManager, anomaly *Anomaly, cloud
 
 	// Evidence 1: Anomaly summary
 	mean, _ := anomaly.OldValue["mean"].(float64)
-	stddev, _ := anomaly.OldValue["stddev"].(float64)
 	absChange := anomaly.CurrentValue - mean
-	// Worked out from today's spend against the frozen baseline: the daily
-	// update does not carry the pct_change and z_score of the first day, and
-	// read from there they showed as 0.
-	var zScore, pctChange float64
-	if stddev > 0 {
-		zScore = absChange / stddev
-	}
+	var pctChange float64
 	if mean > 0 {
 		pctChange = absChange / mean * 100
 	}
 
-	summaryRows := []any{
-		[]any{"Current Daily Spend", cfg.money(anomaly.CurrentValue)},
-		[]any{"Expected Daily Spend", cfg.money(mean)},
-		[]any{"Standard Deviation", cfg.money(stddev)},
-		[]any{"Change", signedChange(absChange, pctChange, cfg)},
-		[]any{"Z-Score", fmt.Sprintf("%.2f", zScore)},
-		[]any{"Cloud Provider", cloudProvider},
-	}
-
-	// Add cumulative fields for multi-day anomalies
-	if anomalyDays, ok := anomaly.OldValue["anomaly_days"]; ok {
-		days := 0
-		switch v := anomalyDays.(type) {
-		case float64:
-			days = int(v)
-		case int:
-			days = v
-		}
-		if days > 1 {
-			startDate, _ := anomaly.OldValue["start_date"].(string)
-			totalImpact, _ := anomaly.OldValue["total_impact"].(float64)
-			maxDailyImpact, _ := anomaly.OldValue["max_daily_impact"].(float64)
-
-			summaryRows = append(summaryRows,
-				[]any{"Duration", fmt.Sprintf("%d days (since %s)", days, startDate)},
-				[]any{"Total Excess Impact", cfg.money(totalImpact)},
-				[]any{"Max Daily Impact", cfg.money(maxDailyImpact)},
-			)
-
-			if endDate, ok := anomaly.OldValue["end_date"].(string); ok && endDate != "" {
-				summaryRows = append(summaryRows, []any{"Resolved On", endDate})
-			}
-		}
-	}
+	summaryRows := spendSummaryRows(anomaly, cloudProvider, cfg)
 
 	// A resolved anomaly's last tracked day is back at or under the baseline;
 	// saying it "exceeds" it by a negative percent would read as nonsense.
@@ -1125,7 +1086,7 @@ func buildSpendEvidences(dbms *database.DatabaseManager, anomaly *Anomaly, cloud
 		"type": "table",
 		"data": map[string]any{
 			"table_name": "Spend Anomaly Summary",
-			"headers":    []string{"Metric", "Value"},
+			"headers":    []string{"Metric", "Value", "What it means"},
 			"rows":       summaryRows,
 		},
 		"additional_info": map[string]any{
@@ -1162,6 +1123,116 @@ func signedChange(abs, pct float64, cfg spendAnomalyConfig) string {
 		return fmt.Sprintf("-%s (%.1f%%)", cfg.money(-abs), pct)
 	}
 	return fmt.Sprintf("+%s (+%.1f%%)", cfg.money(abs), pct)
+}
+
+// spendSummaryRows is the summary table: each figure in plain words, with a
+// line saying what it means in this anomaly's own numbers, so a reader needs
+// no statistics to follow it. All of it is measured against the baseline
+// frozen on the first day.
+func spendSummaryRows(anomaly *Anomaly, cloudProvider string, cfg spendAnomalyConfig) []any {
+	mean, _ := anomaly.OldValue["mean"].(float64)
+	stddev, _ := anomaly.OldValue["stddev"].(float64)
+	startDate, _ := anomaly.OldValue["start_date"].(string)
+	absChange := anomaly.CurrentValue - mean
+	// Worked out from the latest spend against the frozen baseline: the daily
+	// update does not carry the pct_change and z_score of the first day, and
+	// read from there they showed as 0.
+	var zScore, pctChange float64
+	if stddev > 0 {
+		zScore = absChange / stddev
+	}
+	if mean > 0 {
+		pctChange = absChange / mean * 100
+	}
+
+	normalMeaning := fmt.Sprintf("The average day in up to %d days before the anomaly began", cfg.BaselineDays)
+	if startDate != "" {
+		normalMeaning = fmt.Sprintf("The average day in up to %d days before %s", cfg.BaselineDays, startDate)
+	}
+
+	var changeMeaning string
+	switch {
+	case absChange <= 0:
+		changeMeaning = "Back at or under the normal day"
+	case mean > 0 && anomaly.CurrentValue >= 2*mean:
+		changeMeaning = fmt.Sprintf("About %s× the normal day", times(anomaly.CurrentValue/mean))
+	case mean > 0:
+		changeMeaning = fmt.Sprintf("%.0f%% more than the normal day", pctChange)
+	default:
+		changeMeaning = "Up from no spend before"
+	}
+
+	unusual := "Not measured"
+	unusualMeaning := "Spend did not vary before the anomaly, so there is no normal swing to compare with"
+	if stddev > 0 {
+		switch {
+		case zScore >= 1:
+			unusual = times(zScore) + "× the normal swing"
+		case zScore <= -1:
+			unusual = times(-zScore) + "× the normal swing, below normal"
+		default:
+			unusual = "Within the normal swing"
+		}
+		unusualMeaning = fmt.Sprintf("Z-score %.2f; a new anomaly needs %g or more", zScore, cfg.ZScoreThreshold)
+	}
+
+	rows := []any{
+		[]any{"Latest day's spend", cfg.money(anomaly.CurrentValue), "The most recent billed day checked"},
+		[]any{"Normal daily spend", cfg.money(mean), normalMeaning},
+		[]any{"Normal day-to-day swing", cfg.money(stddev),
+			fmt.Sprintf("Standard deviation: a normal day typically landed within %s of %s", cfg.money(stddev), cfg.money(mean))},
+		[]any{"Compared with normal", signedChange(absChange, pctChange, cfg), changeMeaning},
+		[]any{"How unusual", unusual, unusualMeaning},
+		[]any{"Cloud provider", cloudProvider, ""},
+	}
+
+	days := 0
+	switch v := anomaly.OldValue["anomaly_days"].(type) {
+	case float64:
+		days = int(v)
+	case int:
+		days = v
+	}
+	endDate, _ := anomaly.OldValue["end_date"].(string)
+	markedExpected, _ := anomaly.OldValue["marked_expected"].(bool)
+	// A day counts while its spend is over this line; once enough days in a
+	// row are at or under it, the anomaly closes.
+	closeLine := cfg.money(mean + cfg.ResolutionStddevMultiplier*stddev)
+
+	if days > 1 {
+		totalImpact, _ := anomaly.OldValue["total_impact"].(float64)
+		maxDailyImpact, _ := anomaly.OldValue["max_daily_impact"].(float64)
+		daysMeaning := fmt.Sprintf("Days with spend over %s; it closes after %d days in a row at or under that",
+			closeLine, cfg.ResolutionConsecutiveDays)
+		totalLabel := "Extra spent so far"
+		if endDate != "" {
+			daysMeaning = "Days with spend over " + closeLine
+			totalLabel = "Extra spent in total"
+		}
+		rows = append(rows,
+			[]any{"Days above normal", fmt.Sprintf("%d (since %s)", days, startDate), daysMeaning},
+			[]any{totalLabel, cfg.money(totalImpact), fmt.Sprintf("Spend above %s on those days, added up", cfg.money(mean))},
+			[]any{"Highest extra in one day", cfg.money(maxDailyImpact), "The largest single day's spend above normal"},
+		)
+	}
+	// A one-day anomaly can close too, by recovering or by being marked expected.
+	if endDate != "" {
+		closedMeaning := fmt.Sprintf("First of %d days in a row at or under %s", cfg.ResolutionConsecutiveDays, closeLine)
+		if markedExpected {
+			closedMeaning = "Marked expected"
+		}
+		rows = append(rows, []any{"Closed on", endDate, closedMeaning})
+	}
+	return rows
+}
+
+// times writes a multiple for a reader: whole above 10 ("90"), one decimal
+// below it ("2.5").
+func times(v float64) string {
+	if v >= 10 {
+		return fmt.Sprintf("%.0f", v)
+	}
+	return fmt.Sprintf("%.1f", v)
 }
 
 // spendBreakdownEvidence lists the contributors to the rise: each one's daily
