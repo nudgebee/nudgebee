@@ -153,6 +153,7 @@ func TestInheritableMessageConfig_NewMessageDropsApprovals(t *testing.T) {
 		ReadOnlyRun:             true,
 		StrictReadOnly:          true,
 		RemediationPlanTurn:     "auto",
+		InvestigationRunId:      "run-1",
 	}
 
 	var next toolcore.NBQueryConfig
@@ -164,6 +165,7 @@ func TestInheritableMessageConfig_NewMessageDropsApprovals(t *testing.T) {
 	assert.False(t, next.ReadOnlyRun)
 	assert.False(t, next.StrictReadOnly, "a person's next turn is not the follow-up check")
 	assert.Empty(t, next.RemediationPlanTurn, "a person's next turn is not the planning turn")
+	assert.Empty(t, next.InvestigationRunId, "a person's next turn is not a stage of the run")
 	assert.Equal(t, "yes", prev.ToolConfirmations["kubectl_execute"], "the stored message keeps its own approvals")
 }
 

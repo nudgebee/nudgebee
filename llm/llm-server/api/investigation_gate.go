@@ -2,11 +2,9 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -187,9 +185,9 @@ var pipelineHoldKey = func(db *sqlx.DB, accountId, alert string, logger *slog.Lo
 	return events.EventPipelineLockKey(accountId, alert), true
 }
 
-// messagesOfRun keeps the messages of the investigation run (their message_config names it,
-// toolcore.NBQueryConfig.InvestigationRunId) written since the run's row was created. With no run (loop off, an
-// RCA session) it keeps every message.
+// messagesOfRun keeps the messages of the investigation run (metadata.investigation_run_id, not message_config, which
+// a restarted turn rewrites) written since the run's row was created. With no run (loop off, an RCA session) it keeps
+// every message.
 func messagesOfRun(messages []core.ConversationMessage, run events.EventRun) []core.ConversationMessage {
 	if run.Id == "" {
 		return messages
@@ -199,24 +197,10 @@ func messagesOfRun(messages []core.ConversationMessage, run events.EventRun) []c
 		if m.CreatedAt != nil && !run.StartedAt.IsZero() && m.CreatedAt.Before(run.StartedAt) {
 			continue
 		}
-		if investigationRunIdOf(m.MessageConfig) != run.Id {
+		if m.InvestigationRunId == nil || *m.InvestigationRunId != run.Id {
 			continue
 		}
 		out = append(out, m)
 	}
 	return out
-}
-
-// investigationRunIdOf is the run a stored message_config names, or "".
-func investigationRunIdOf(messageConfig *string) string {
-	if messageConfig == nil || !strings.Contains(*messageConfig, "investigation_run_id") {
-		return ""
-	}
-	var cfg struct {
-		RunId string `json:"investigation_run_id"`
-	}
-	if json.Unmarshal([]byte(*messageConfig), &cfg) != nil {
-		return ""
-	}
-	return cfg.RunId
 }

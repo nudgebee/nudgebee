@@ -444,16 +444,29 @@ func TestStageRecovery_StaysInsideTheRun(t *testing.T) {
 	assert.Equal(t, "the current run's answer", got)
 }
 
+// A turn restarted after its pod died ends with a message_config rewritten at turn end, which may not name the run.
+// The run on the message's metadata still finds its answer, so recovery stores it instead of a second investigation.
+func TestStageRecovery_FindsARestartedTurnsAnswer(t *testing.T) {
+	f := newSessionsFixture(t)
+	chat := f.conversation("event-fp-1", core.ConversationStatusCompleted)
+	run := f.runRow(f.event, 10*time.Minute)
+	f.message(chat, "rootcause", "generation", "the restarted turn's answer", core.ConversationStatusCompleted, `{"event_id":"`+f.event+`"}`, run.Id, time.Minute)
+
+	got, ok := getAgentResponseFromConversation(f.ctx(), "event-fp-1", f.account, "rootcause", f.event, run)
+	require.True(t, ok)
+	assert.Equal(t, "the restarted turn's answer", got)
+}
+
 // AC5: the run's own messages, by run id first, then by time.
 func TestMessagesOfRun(t *testing.T) {
 	start := time.Now()
 	before, after := start.Add(-time.Minute), start.Add(time.Minute)
-	cfg := func(run string) *string { s := stageConfigJSON(run); return &s }
+	run := func(id string) *string { return &id }
 	msgs := []core.ConversationMessage{
-		{Response: "old run", CreatedAt: &after, MessageConfig: cfg("r1")},
-		{Response: "before start", CreatedAt: &before, MessageConfig: cfg("r2")},
+		{Response: "old run", CreatedAt: &after, InvestigationRunId: run("r1")},
+		{Response: "before start", CreatedAt: &before, InvestigationRunId: run("r2")},
 		{Response: "no run", CreatedAt: &after},
-		{Response: "this run", CreatedAt: &after, MessageConfig: cfg("r2")},
+		{Response: "this run", CreatedAt: &after, InvestigationRunId: run("r2")},
 	}
 	got := messagesOfRun(msgs, events.EventRun{Id: "r2", StartedAt: start})
 	require.Len(t, got, 1)

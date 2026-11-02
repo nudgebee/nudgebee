@@ -321,6 +321,9 @@ func (q *NBQueryConfig) MergeFrom(src NBQueryConfig) {
 	if q.RemediationPlanTurn == "" {
 		q.RemediationPlanTurn = src.RemediationPlanTurn
 	}
+	if q.InvestigationRunId == "" {
+		q.InvestigationRunId = src.InvestigationRunId
+	}
 	if src.ToolConfigs != nil {
 		q.ToolConfigs = lo.Assign(src.ToolConfigs, q.ToolConfigs)
 	}

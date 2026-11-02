@@ -95,6 +95,9 @@ type ConversationMessage struct {
 	SuccessfulTasks int                `json:"successful_tasks" db:"successful_tasks"`
 	LlmProvider     *string            `json:"llm_provider,omitempty" db:"llm_provider"`
 	LlmModel        *string            `json:"llm_model,omitempty" db:"llm_model"`
+	// InvestigationRunId is metadata.investigation_run_id, written with the message and never rewritten (message_config
+	// is, at the end of every turn). Only ListConversationMessages selects it.
+	InvestigationRunId *string `json:"-" db:"investigation_run_id"`
 }
 
 type ConversationAgent struct {
@@ -2541,7 +2544,8 @@ func (chat *ConversationDao) GetLatestMessageConfig(conversationId string) (stri
 func (chat *ConversationDao) ListConversationMessages(status ConversationStatus, workerName string, conversationId string, deadWorker bool) ([]ConversationMessage, error) {
 	query := `select id, conversation_id, message, created_at, response, role, account_id,
 				user_id, message_type, updated_at, responded_at, status, worker_name, agent_name,
-				message_config, message_context, suggestions, llm_provider, llm_model
+				message_config, message_context, suggestions, llm_provider, llm_model,
+				metadata->>'investigation_run_id' AS investigation_run_id
 			  from llm_conversation_messages WHERE true
 			`
 	args := []any{}
