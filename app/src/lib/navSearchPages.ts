@@ -421,6 +421,7 @@ export const k8sDetailsSearchFragments: K8sDetailsSearchFragment[] = [
   { label: 'PV', slug: 'k8s/apps-infra/pv', fragment: 'kubernetes/pv' },
   { label: 'Databases', slug: 'k8s/apps-infra/dbms', fragment: 'kubernetes/dbms' },
   { label: 'Queues', slug: 'k8s/apps-infra/queue', fragment: 'kubernetes/queue' },
+  { label: 'CRDs', slug: 'k8s/apps-infra/crds', fragment: 'kubernetes/crds' },
 
   { label: 'Query Log', slug: 'k8s/monitoring/query-log', fragment: 'monitoring/logs' },
   { label: 'Log Groups', slug: 'k8s/monitoring/log-groups', fragment: 'monitoring/groups' },

@@ -176,6 +176,10 @@ const KubernetesPVCTable = dynamic(() => import('@components/k8s/details/Kuberne
   ssr: false,
   loading: () => <Loader style={{ position: 'static', height: '60vh', width: '100%' }} />,
 });
+const KubernetesCRDs = dynamic(() => import('@components/k8s/details/KubernetesCRDs'), {
+  ssr: false,
+  loading: () => <Loader style={{ position: 'static', height: '60vh', width: '100%' }} />,
+});
 const KubernetesPVTable = dynamic(() => import('@components/k8s/details/KubernetesPV'), {
   ssr: false,
   loading: () => <Loader style={{ position: 'static', height: '60vh', width: '100%' }} />,
@@ -489,6 +493,7 @@ const KubernetesDetails = () => {
         { id: 'pv', text: 'PV', value: 6, fragment: 'pv', icon: PVIcon },
         { id: 'dbms', text: 'Databases', value: 7, fragment: 'dbms', icon: DataBaseBlueIcon, betaIcon: true },
         { id: 'queue', text: 'Queues', value: 8, fragment: 'queue', icon: QueueBlueIcon, betaIcon: true },
+        { id: 'crds', text: 'CRDs', value: 9, fragment: 'crds', icon: AppNodesPodsIcon, betaIcon: true },
       ],
     },
     {
@@ -1332,6 +1337,7 @@ const KubernetesDetails = () => {
               {selectedSubTab == 6 && <KubernetesPVTable accountId={kubeId} />}
               {selectedSubTab == 7 && <KubernetesDbmsTable accountId={kubeId} />}
               {selectedSubTab == 8 && <KubernetesQueueTable accountId={kubeId} />}
+              {selectedSubTab == 9 && <KubernetesCRDs accountId={kubeId} />}
             </>
           )}
           {[tabOptions[4].value].includes(selectedTab) && !blockedOption && (
