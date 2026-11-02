@@ -1,0 +1,174 @@
+name: OpenShift image compatibility
+
+# Builds each service image (no push) and checks it against what Red Hat
+# certification and an OpenShift restricted-v2 cluster require. Tracks the
+# Red Hat / OpenShift spike nudgebee-enterprise#40132 and the BasedOnUbi audit
+# in #40411.
+#
+# Two layers per image:
+#   1. `preflight check container` (Red Hat's own tool): HasLicense,
+#      HasNoProhibitedPackages, HasRequiredLabel, HasUniqueTag,
+#      LayerCountAcceptable, RunAsNonRoot, BasedOnUbi, HasModifiedFiles and the
+#      other policies of the container certification.
+#   2. .github/scripts/openshift-image-compat.sh: what preflight does not test,
+#      mainly that the container actually starts under an arbitrary UID in
+#      group 0 with a read-only root filesystem and no capabilities.
+#      Run it locally with the same arguments as the matrix below.
+#
+# `enforced: true` images fail the job. `enforced: false` images are not on UBI
+# yet: their results are reported as warnings so this check can land before the
+# last Dockerfile migrates. Flip the flag in the same PR that moves the
+# Dockerfile to UBI. Add a new image by adding one entry to
+# .github/scripts/openshift-image-compat-matrix.json.
+#
+# Only images whose build context changed in the PR run (the `plan` job). A
+# change to the shared pieces (deploy/containers/ubi, LICENSE, this workflow,
+# the script or the matrix file) runs all of them, as does a manual dispatch.
+
+on:
+  pull_request:
+    branches: ["main", "test", "prod"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  # Release asset checksum is from the GitHub release page of the same tag:
+  # https://github.com/redhat-openshift-ecosystem/openshift-preflight/releases
+  PREFLIGHT_VERSION: "1.22.0"
+  PREFLIGHT_SHA256: "1451ed8763f209f4d4a63848d9d62d1d40653a247db43d7606feb28eadbbd99b"
+
+jobs:
+  plan:
+    name: select images
+    runs-on: [self-hosted, X64]
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          matrix=.github/scripts/openshift-image-compat-matrix.json
+          if [ -z "$PR" ]; then
+            changed=ALL
+          else
+            changed=""
+            for page in $(seq 1 30); do # the files API lists at most 3000 files
+              chunk=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100&page=$page" \
+                | jq -r '.[] | .filename, (.previous_filename // empty)')
+              [ -n "$chunk" ] || break
+              changed+="$chunk"$'\n'
+            done
+            if grep -qE '^(deploy/containers/ubi/|LICENSE$|\.github/scripts/openshift-image-compat|\.github/workflows/openshift-image-compat)' <<<"$changed"; then
+              changed=ALL
+            fi
+          fi
+          jq -c --arg changed "$changed" '
+            [ .[] | select($changed == "ALL" or (.context as $c | $changed | split("\n") | any(startswith($c + "/")))) ]' "$matrix" > selected.json
+          echo "matrix=$(cat selected.json)" >> "$GITHUB_OUTPUT"
+          echo "Selected: $(jq -r 'map(.name) | join(", ") | if . == "" then "none" else . end' selected.json)"
+
+  compat:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    runs-on: [self-hosted, X64]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    services:
+      # preflight pulls the image from a registry; a throwaway local one avoids
+      # pushing unreleased images anywhere.
+      registry:
+        image: registry:2
+        ports:
+          - 5000
+    env:
+      ENFORCED: ${{ matrix.enforced }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        env:
+          IMAGE: 127.0.0.1:${{ job.services.registry.ports['5000'] }}/nudgebee/${{ matrix.name }}:ci
+          CONTEXT: ${{ matrix.context }}
+        run: |
+          # The UBI Dockerfiles copy the repo-root LICENSE through the `repo` named context.
+          docker buildx build --load --build-context repo=. -t "$IMAGE" "$CONTEXT"
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Install preflight
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/preflight" \
+            "https://github.com/redhat-openshift-ecosystem/openshift-preflight/releases/download/${PREFLIGHT_VERSION}/preflight-linux-amd64"
+          echo "${PREFLIGHT_SHA256}  $RUNNER_TEMP/preflight" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/preflight"
+
+      - name: Red Hat preflight
+        # Runs without --submit or a Pyxis token, so it needs no Red Hat account;
+        # all 11 policies still execute (verified locally on 1.22.0). Registry-side
+        # certification steps (project, publishing, signing) are not covered.
+        run: |
+          set +e
+          "$RUNNER_TEMP/preflight" check container "$IMAGE" --insecure --artifacts "$RUNNER_TEMP/preflight-artifacts" --logfile "$RUNNER_TEMP/preflight.log"
+          rc=$?
+          results=$(find "$RUNNER_TEMP/preflight-artifacts" -name results.json | head -1)
+          {
+            echo "### preflight: \`${{ matrix.name }}\`"
+            [ -n "$results" ] && jq -r '"- passed: \(.results.passed | map(.name) | join(", "))", "- failed: \(.results.failed | map(.name) | join(", ") | if . == "" then "none" else . end)", "- errors: \(.results.errors | map(.name) | join(", ") | if . == "" then "none" else . end)"' \
+              "$results"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -ne 0 ]; then
+            if [ "$ENFORCED" = true ]; then exit "$rc"; fi
+            echo "::warning::preflight failed for ${{ matrix.name }} (not enforced yet)"
+          fi
+
+      - name: Restricted-SCC checks
+        env:
+          SMOKE: ${{ matrix.smoke }}
+          WRITABLE: ${{ matrix.writable }}
+          IMMUTABLE_WORKDIR: ${{ matrix.immutable_workdir }}
+          CONTEXT: ${{ matrix.context }}
+        run: |
+          args=(--dockerfile "$CONTEXT/Dockerfile" --smoke "$SMOKE")
+          if [ -n "$WRITABLE" ]; then args+=(--writable "$WRITABLE"); fi
+          if [ "$IMMUTABLE_WORKDIR" = true ]; then args+=(--immutable-workdir); fi
+          if [ "$ENFORCED" != true ]; then args+=(--warn-only); fi
+          .github/scripts/openshift-image-compat.sh "${args[@]}" "$IMAGE"
+
+      - name: Trivy OS-package report (informational)
+        # Fixable HIGH/CRITICAL OS packages, the Red Hat "no important or critical
+        # vulnerabilities" bar. Reported only: image-cve-scan.yaml gates releases.
+        # aquasecurity/trivy-action v0.36.0, pinned by commit SHA.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+        with:
+          image-ref: ${{ env.IMAGE }}
+          pkg-types: os
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          format: table
+          exit-code: "0"
+
+      - name: Remove image
+        if: always()
+        run: docker image rm -f "$IMAGE" || true

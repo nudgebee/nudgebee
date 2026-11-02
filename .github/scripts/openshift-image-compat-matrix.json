@@ -1,0 +1,68 @@
+[
+  {
+    "name": "llm-server",
+    "context": "llm/llm-server",
+    "enforced": true,
+    "smoke": "ls /licenses"
+  },
+  {
+    "name": "code-analysis",
+    "context": "llm/code-analysis",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "writable": "/app/workspaces /tmp/code-analysis"
+  },
+  {
+    "name": "rag-server",
+    "context": "llm/rag-server",
+    "enforced": true,
+    "smoke": "python --version",
+    "writable": "/nudgebee/rag-server/db"
+  },
+  {
+    "name": "ml-k8s-server",
+    "context": "ml-k8s-server",
+    "enforced": true,
+    "smoke": "python --version"
+  },
+  {
+    "name": "notifications-server",
+    "context": "notifications-server",
+    "enforced": true,
+    "smoke": "python -c \"import fastapi, uvicorn\""
+  },
+  {
+    "name": "k8s-collector",
+    "context": "collector-server/k8s-collector/app",
+    "enforced": true,
+    "smoke": "python --version"
+  },
+  {
+    "name": "api-server",
+    "context": "api-server/services",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
+  },
+  {
+    "name": "api-server-sidecar",
+    "context": "api-server/services/sidecar",
+    "enforced": true,
+    "smoke": "ls /licenses"
+  },
+  {
+    "name": "migrations",
+    "context": "api-server/migrations",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
+  },
+  {
+    "name": "vulnerability-server",
+    "context": "vulnerability-server",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true,
+    "writable": "/var/lib/vulnerability/db"
+  }
+]
