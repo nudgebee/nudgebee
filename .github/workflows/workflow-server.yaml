@@ -25,7 +25,7 @@ jobs:
       pull-requests: read
     strategy:
       matrix:
-        go-version: ["1.26.x"]
+        go-version: ["1.27.3"]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -41,7 +41,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.11.3
+          version: v2.15.0
           working-directory: ./runbook-server
           args: --timeout 20m
 
@@ -108,7 +108,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.3"
           cache-dependency-path: ./runbook-server/go.sum
 
       # A test that silently does not run is how this class of bug survived two

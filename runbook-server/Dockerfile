@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # --- Build Stage ---
 # Use the official Go image to build the application
-FROM ghcr.io/nudgebee/golang:1.26.10-alpine AS builder
+FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS builder
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
 # Pins the compile to the base's Go and gives the build layer a distinct cache

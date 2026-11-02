@@ -982,13 +982,13 @@ func (s *Service) createOrUpdateSchedule(ctx context.Context, workflowID string,
 	}
 
 	_, err = scheduleClient.Create(ctx, client.ScheduleOptions{
-		ID:               scheduleID,
-		Spec:             spec,
-		Action:           action,
-		SearchAttributes: searchAttributes,
-		Overlap:          overlap,
-		CatchupWindow:    catchup,
-		Paused:           paused,
+		ID:                    scheduleID,
+		Spec:                  spec,
+		Action:                action,
+		TypedSearchAttributes: model.ToTypedSearchAttributes(searchAttributes),
+		Overlap:               overlap,
+		CatchupWindow:         catchup,
+		Paused:                paused,
 	})
 	return err
 }
@@ -1297,7 +1297,7 @@ func (s *Service) runWorkflow(ctx *security.RequestContext, accountId, id string
 	options := client.StartWorkflowOptions{
 		ID:                       runWorkflowID, // Use the generated unique ID for Temporal Workflow ID
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
-		SearchAttributes:         searchAttributes,
+		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		Memo:                     memo,
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
@@ -1609,7 +1609,7 @@ func (s *Service) RetriggerWorkflowExecution(ctx *security.RequestContext, accou
 	options := client.StartWorkflowOptions{
 		ID:                       runWorkflowID,
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
-		SearchAttributes:         searchAttributes,
+		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		Memo:                     memo,
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
@@ -1701,7 +1701,7 @@ func (s *Service) DryRunWorkflow(ctx *security.RequestContext, accountId string,
 	options := client.StartWorkflowOptions{
 		ID:                       runWorkflowID,
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
-		SearchAttributes:         searchAttributes,
+		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
 
@@ -1976,7 +1976,7 @@ func (s *Service) DryRunWorkflowAsync(ctx *security.RequestContext, accountId st
 	options := client.StartWorkflowOptions{
 		ID:                       runWorkflowID,
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
-		SearchAttributes:         searchAttributes,
+		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
 
