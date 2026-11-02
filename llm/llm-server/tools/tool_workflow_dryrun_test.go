@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -195,4 +196,51 @@ func TestWorkflowDryRunTool_DryRunOffIsNoRunStarted(t *testing.T) {
 
 func TestAIDryRunEnabledFailsClosedWithoutTenant(t *testing.T) {
 	assert.False(t, AIDryRunEnabled(security.NewRequestContextForTenantAccountAdmin("", "user-1", []string{"acct-1"})))
+}
+
+// #42751: the dry-run card names the automation, read as the person asked (on the account the call names),
+// and says its steps run for real; an unreadable name keeps the id, a raw definition keeps the generic card.
+func TestWorkflowDryRunConfirmationNamesTheAutomation(t *testing.T) {
+	var gotPath, gotAccount string
+	stubRunbookServer(t, "tenant-1", func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAccount = r.URL.Path, r.Header.Get("X-Account-ID")
+		if r.Header.Get("X-User-ID") != "" && strings.HasSuffix(r.URL.Path, "/wf-1") {
+			_, _ = w.Write([]byte(`{"id":"wf-1","name":"scale-down-staging"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	dryRun := WorkflowDryRunTool{}
+	const forReal = "A dry run is not a simulation: most of its steps run for real, as in a real run (Kubernetes and cloud commands apply, messages send, scripts and HTTP calls run)."
+
+	assert.Equal(t, `Dry-run the automation "scale-down-staging" (ID wf-1)? `+forReal,
+		dryRun.ConfirmationQuestionFor("acct", "user-1", `{"id":"wf-1"}`))
+	assert.True(t, strings.HasSuffix(gotPath, "/workflows/wf-1"), gotPath)
+
+	dryRun.ConfirmationQuestionFor("acct", "user-1", `{"id":"wf-1","account_id":"acct-2"}`)
+	assert.Equal(t, "acct-2", gotAccount, "named on the account the dry run is on")
+
+	assert.Equal(t, "Dry-run the automation with ID wf-2? "+forReal,
+		dryRun.ConfirmationQuestionFor("acct", "user-1", `{"id":"wf-2"}`), "a failed lookup keeps the id")
+	assert.Empty(t, dryRun.ConfirmationQuestionFor("acct", "user-1", `{"definition":{"tasks":[]}}`))
+}
+
+// A runbook-server that does not answer does not hold up the card: it shows the id.
+func TestWorkflowDryRunConfirmationDoesNotWaitOnAHungLookup(t *testing.T) {
+	release := make(chan struct{})
+	stubRunbookServer(t, "tenant-1", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	t.Cleanup(func() { close(release) })
+	stubbed := automationNameTimeout
+	automationNameTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { automationNameTimeout = stubbed })
+
+	start := time.Now()
+	q := WorkflowDryRunTool{}.ConfirmationQuestionFor("acct", "user-1", `{"id":"wf-1"}`)
+	assert.True(t, strings.HasPrefix(q, "Dry-run the automation with ID wf-1?"), q)
+	assert.Less(t, time.Since(start), 2*time.Second)
 }

@@ -1844,6 +1844,25 @@ func (t WorkflowDryRunTool) RequestedAccountID(toolInput string) string {
 	return requestedWorkflowAccount(confirmationArgs(toolInput), t.accountId)
 }
 
+// ConfirmationQuestionFor names the automation and says its steps run for real
+// (#42751: the generic card showed only an id, and the "dry run" scaled down a namespace).
+// A dry run of a raw definition keeps the generic card, which shows that definition.
+func (t WorkflowDryRunTool) ConfirmationQuestionFor(accountId, userId, toolInput string) string {
+	args := confirmationArgs(toolInput)
+	id, _ := args["id"].(string)
+	if id = strings.TrimSpace(id); id == "" {
+		return ""
+	}
+	if other := requestedWorkflowAccount(args, accountId); other != "" {
+		accountId = other
+	}
+	automation := "with ID " + id
+	if name := automationName(accountId, userId, id); name != "" {
+		automation = fmt.Sprintf("%q (ID %s)", name, id)
+	}
+	return fmt.Sprintf("Dry-run the automation %s? A dry run is not a simulation: most of its steps run for real, as in a real run (Kubernetes and cloud commands apply, messages send, scripts and HTTP calls run).", automation)
+}
+
 func (t WorkflowDryRunTool) Name() string             { return ToolWorkflowDryRun }
 func (t WorkflowDryRunTool) GetType() core.NBToolType { return core.NBToolTypeTool }
 func (t WorkflowDryRunTool) Description() string {
@@ -2336,6 +2355,9 @@ func (t WorkflowResumeTool) ConfirmationQuestionFor(accountId, userId, toolInput
 	return fmt.Sprintf("Turn the paused automation %s back on? Its schedule and event triggers will start running it again. This does not run it now.", automation)
 }
 
+// automationNameTimeout bounds the name read for an approval card; past it the card shows the id.
+var automationNameTimeout = 5 * time.Second
+
 // automationName reads the automation's name as userId, or "" when unreadable.
 // The AI-invocable list (automationForConfirmation) omits paused automations.
 func automationName(accountId, userId, id string) string {
@@ -2346,7 +2368,10 @@ func automationName(accountId, userId, id string) string {
 	if err != nil || tenantId == "" {
 		return ""
 	}
-	raw, err := DoRunbookRequest("GET", "workflows/"+url.PathEscape(id), nil, accountId, tenantId, userId)
+	// Bounded: the shared client has no timeout, and the card waits on this read.
+	reqCtx, cancel := context.WithTimeout(context.Background(), automationNameTimeout)
+	defer cancel()
+	raw, err := DoRunbookRequestWithContext(reqCtx, "GET", "workflows/"+url.PathEscape(id), nil, accountId, tenantId, userId)
 	if err != nil {
 		slog.Warn("workflow: automation name for the approval card not read, showing its id", "account_id", accountId, "workflow_id", id, "error", err)
 		return ""
