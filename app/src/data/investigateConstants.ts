@@ -7,6 +7,7 @@ export const SUBJECT_STATUS = {
 
 export const SUBJECT_TYPE = {
   POD: 'pod',
+  CLOUD_ACCOUNT: 'cloud_account',
 } as const;
 
 export const AGGREGATION_KEY = {

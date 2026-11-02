@@ -94,7 +94,13 @@ func renderAffectedComponents(eventData events.Event, investigation string) stri
 	if !namesResource(investigation, eventData.SubjectName) {
 		addBullet("Resource", resource)
 	}
-	addBullet("Namespace", eventData.SubjectNamespace)
+	// A spend anomaly's subject is a cloud account, and its namespace column
+	// holds the account's name rather than a Kubernetes namespace.
+	namespaceLabel := "Namespace"
+	if strings.TrimSpace(eventData.SubjectType) == "cloud_account" {
+		namespaceLabel = "Account"
+	}
+	addBullet(namespaceLabel, eventData.SubjectNamespace)
 	addBullet("Node", eventData.SubjectNode)
 	if owner := strings.TrimSpace(eventData.SubjectOwner); owner != "" {
 		if kind := strings.TrimSpace(eventData.SubjectOwnerKind); kind != "" {

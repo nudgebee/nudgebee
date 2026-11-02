@@ -1196,9 +1196,13 @@ const Investigate = () => {
 
       // The incident card leads: it answers "what is this and what caused it", which is
       // the question the page is opened to answer. The timeline is supporting evidence.
-      const impactCard = new ImpactCard(row);
-      if (await impactCard.canRenderContent()) {
-        dynamicCards.push(impactCard);
+      // A whole cloud account (a spend anomaly) is never on the service map, so there the
+      // card could only ever say the impact is unknown.
+      if (row.subject_type !== SUBJECT_TYPE.CLOUD_ACCOUNT) {
+        const impactCard = new ImpactCard(row);
+        if (await impactCard.canRenderContent()) {
+          dynamicCards.push(impactCard);
+        }
       }
 
       const card = new TimelineCard(row);
