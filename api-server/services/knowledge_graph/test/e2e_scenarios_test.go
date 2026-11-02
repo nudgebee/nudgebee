@@ -555,6 +555,47 @@ func TestE2E_TierA_AzureAllEdges(t *testing.T) {
 }
 
 // ============================================================================
+// Scenario: azure_arm_network — VNet, NSG, NICs, VMs and a public IP stored
+// the way the cloud collector stores them (full ARM objects as meta). The
+// VM/NIC network edges must come from those rows alone, with no cloud CLI.
+// ============================================================================
+
+func TestE2E_TierA_AzureARMNetwork(t *testing.T) {
+	req := &core.SourceBuildRequest{TenantID: e2eTenantID, CloudAccountID: e2eAzureAccount}
+	resources := loadCloudResourceRows(t, filepath.Join("testdata", "e2e", "azure_arm_network", "input", "azure.json"))
+
+	nodes, edges := buildAzureGraph(t, resources, req)
+	nodes, edges = mergeGraph(nodes, edges, mergeOpts{})
+
+	assertGoldenGraph(t, e2eGoldenPath("azure_arm_network"), nodes, edges)
+
+	names := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		name, _ := n.Properties["name"].(string)
+		names[n.ID] = name
+	}
+	got := map[string]bool{}
+	for _, e := range edges {
+		got[names[e.SourceNodeID]+" "+string(e.RelationshipType)+" "+names[e.DestinationNodeID]] = true
+	}
+	for _, want := range []string{
+		"vm-01-nic HOSTED_ON snet-app",
+		"vm-02-nic HOSTED_ON snet-app",
+		"vm-01 HOSTED_ON snet-app",
+		"vm-02 HOSTED_ON vnet-app",
+		"app-nsg PROTECTS vm-01",
+		"app-nsg PROTECTS vm-02-nic",
+		"vm-01 ASSOCIATED_WITH vm-01-nic",
+		"vm-01-ip ASSOCIATED_WITH vm-01-nic",
+		"snet-app BELONGS_TO vnet-app",
+	} {
+		if !got[want] {
+			t.Errorf("azure_arm_network: expected edge %q not produced", want)
+		}
+	}
+}
+
+// ============================================================================
 // Scenario: multi_account — AWS + K8s in separate accounts under one tenant,
 // with the default cross-account relationship rules applied
 // (BuildCrossAccountRelationships over default_relationships.json).

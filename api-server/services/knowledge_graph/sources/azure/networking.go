@@ -2,11 +2,8 @@ package azure
 
 import (
 	"encoding/json"
-	"fmt"
-	"nudgebee/services/cloud"
 	"nudgebee/services/knowledge_graph/core"
 	"nudgebee/services/knowledge_graph/sources"
-	"nudgebee/services/security"
 	"sort"
 	"strings"
 )
@@ -102,13 +99,8 @@ func (s *AzureSource) extractNSGMetadata(properties map[string]interface{}, meta
 // Concrete per-specific_type property schemas for the Azure networking
 // specific_types. Names are
 // the node.Properties keys written by the extractors in this file (extractVNet/
-// Subnet/NIC-Metadata, extractCommonNetworkIDs, ensureSubnetNodes/NICNodes/
-// NSGNodes) plus the base keys stamped by classify.go; universal base keys are
-// implicit. NOTE: for NIC, the subnet_id/vnet_id/nsg_id/public_ip_id/
-// attached_vm_id enrichments applied to pre-existing nodes happen AFTER
-// core.NewNode in ensureNICNodes, so they are declared but NOT indexed (their
-// query_attributes are not recomputed); subnet_id still populates via the
-// per-NodeType QueryablePropertiesMap fallback.
+// Subnet/NIC-Metadata, extractCommonNetworkIDs, ensureSubnetNodes) plus the base
+// keys stamped by classify.go; universal base keys are implicit.
 var azureVirtualNetworkSchema = core.SpecificTypeSchema{
 	SpecificType: "AzureVirtualNetwork",
 	NodeType:     core.NodeTypeVPC,
@@ -143,14 +135,12 @@ var azureNetworkInterfaceSchema = core.SpecificTypeSchema{
 	Properties: []core.PropertyDef{
 		{Name: "private_ip", Indexed: true},
 		{Name: "resource_group", Indexed: true},
-		// Set post-NewNode via CLI enrichment (ensureNICNodes) for existing nodes —
-		// declared only, not indexed.
+		// Read from the NIC's own ARM metadata by extractNICMetadata.
 		{Name: "subnet_id"},
 		{Name: "vnet_id"},
 		{Name: "nsg_id"},
 		{Name: "public_ip_id"},
 		{Name: "attached_vm_id"},
-		{Name: "inferred"},
 		// Additional provider fields (not yet emitted by our extractor):
 		// (private_ip_addresses is the full list; private_ip above is the primary)
 		{Name: "mac_address"},
@@ -164,7 +154,6 @@ var azureNetworkSecurityGroupSchema = core.SpecificTypeSchema{
 	Properties: []core.PropertyDef{
 		{Name: "vnet_id", Indexed: true},
 		{Name: "nsg_id"},
-		{Name: "inferred"},
 		{Name: "resource_group", Indexed: true},
 		// Internet-exposure signals from inbound securityRules (extractNSGMetadata,
 		// node-build time → Indexed, like the AWS SG-exposure).
@@ -349,13 +338,75 @@ func (s *AzureSource) extractSubnetMetadata(properties map[string]interface{}, m
 	}
 }
 
+// extractNICMetadata reads a NIC's network placement from its ARM properties
+// (metaMap is the `properties` sub-object): the primary ipConfiguration's private
+// IP, subnet (and from it the VNet) and public IP, plus the NSG and VM the NIC is
+// attached to. These feed NIC→Subnet edges and, via resolveVMNetworkRelationships,
+// the VM's subnet/VNet/NSG edges. IDs are lowercased to match the node lookups.
 func (s *AzureSource) extractNICMetadata(properties map[string]interface{}, metaMap map[string]interface{}) {
+	// Flat keys (used in simplified/mock data)
 	if privateIP, ok := metaMap["privateIpAddress"].(string); ok && privateIP != "" {
 		properties["private_ip"] = privateIP
 	}
 	if vmID, ok := metaMap["virtualMachineId"].(string); ok && vmID != "" {
 		properties["attached_vm_id"] = vmID
 	}
+
+	if ipConfig := primaryIPConfiguration(metaMap); ipConfig != nil {
+		if privateIP, ok := ipConfig["privateIPAddress"].(string); ok && privateIP != "" {
+			properties["private_ip"] = privateIP
+		}
+		if subnetID := nestedID(ipConfig, "subnet"); subnetID != "" {
+			properties["subnet_id"] = subnetID
+			if vnetID := extractVNetIDFromSubnetID(subnetID); vnetID != "" {
+				properties["vnet_id"] = vnetID
+			}
+		}
+		if publicIPID := nestedID(ipConfig, "publicIPAddress"); publicIPID != "" {
+			properties["public_ip_id"] = publicIPID
+		}
+	}
+	if nsgID := nestedID(metaMap, "networkSecurityGroup"); nsgID != "" {
+		properties["nsg_id"] = nsgID
+	}
+	if vmID := nestedID(metaMap, "virtualMachine"); vmID != "" {
+		properties["attached_vm_id"] = vmID
+	}
+}
+
+// primaryIPConfiguration returns the `properties` of the NIC's primary
+// ipConfiguration, or of the first one when none is marked primary.
+func primaryIPConfiguration(metaMap map[string]interface{}) map[string]interface{} {
+	configs, _ := metaMap["ipConfigurations"].([]interface{})
+	var first map[string]interface{}
+	for _, c := range configs {
+		cfg, ok := c.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		props, ok := cfg["properties"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if primary, _ := props["primary"].(bool); primary {
+			return props
+		}
+		if first == nil {
+			first = props
+		}
+	}
+	return first
+}
+
+// nestedID returns the lowercased `id` of a sub-resource reference such as
+// {"subnet": {"id": "..."}}, or "" when absent.
+func nestedID(m map[string]interface{}, key string) string {
+	ref, ok := m[key].(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	id, _ := ref["id"].(string)
+	return strings.ToLower(id)
 }
 
 // propagateVNetNamesToResources updates resources with VNet names for hierarchy
@@ -638,149 +689,6 @@ func (s *AzureSource) ensureSubnetNodes(nodes []*core.DbNode, lookup *sources.No
 	return nodes
 }
 
-// ensureNICNodes fetches network interfaces via Azure CLI and creates NIC nodes.
-// NICs are critical for resolving VM → Subnet → VNet relationships in Azure.
-func (s *AzureSource) ensureNICNodes(reqCtx *security.RequestContext, nodes []*core.DbNode, lookup *sources.NodeLookup, req *core.SourceBuildRequest) []*core.DbNode {
-	if reqCtx == nil || req.CloudAccountID == "" {
-		s.logger.Warn("skipping NIC fetch: missing reqCtx or cloud account ID")
-		return nodes
-	}
-
-	nics, err := s.fetchNICsFromAzure(reqCtx, req)
-	if err != nil {
-		s.logger.Warn("failed to fetch NICs from Azure CLI, edges may be incomplete",
-			"error", err)
-		return nodes
-	}
-
-	for _, nic := range nics {
-		nicIDLower := strings.ToLower(nic.ID)
-
-		// Build the network-relationship properties from the CLI response
-		netProps := map[string]interface{}{}
-		if len(nic.IPConfigurations) > 0 {
-			ipConfig := nic.IPConfigurations[0]
-			if ipConfig.PrivateIPAddress != "" {
-				netProps["private_ip"] = ipConfig.PrivateIPAddress
-			}
-			if ipConfig.Subnet.ID != "" {
-				subnetID := strings.ToLower(ipConfig.Subnet.ID)
-				netProps["subnet_id"] = subnetID
-				if vnetID := extractVNetIDFromSubnetID(subnetID); vnetID != "" {
-					netProps["vnet_id"] = vnetID
-				}
-			}
-			if ipConfig.PublicIPAddress != nil && ipConfig.PublicIPAddress.ID != "" {
-				netProps["public_ip_id"] = strings.ToLower(ipConfig.PublicIPAddress.ID)
-			}
-		}
-		if nic.NetworkSecurityGroup != nil && nic.NetworkSecurityGroup.ID != "" {
-			netProps["nsg_id"] = strings.ToLower(nic.NetworkSecurityGroup.ID)
-		}
-		if nic.VirtualMachine != nil && nic.VirtualMachine.ID != "" {
-			netProps["attached_vm_id"] = strings.ToLower(nic.VirtualMachine.ID)
-		}
-
-		// If a NIC with this resource_id is already in lookup (from cloud_resourses),
-		// enrich it with the CLI-derived properties so VM<->NIC<->Subnet edges can be created.
-		if existing, exists := lookup.ByResourceID[nicIDLower]; exists {
-			if existing.Properties == nil {
-				existing.Properties = make(map[string]interface{})
-			}
-			for k, v := range netProps {
-				if _, already := existing.Properties[k]; !already {
-					existing.Properties[k] = v
-				}
-			}
-			continue
-		}
-
-		properties := map[string]interface{}{
-			"name":           nic.Name,
-			"resource_id":    nicIDLower,
-			"region":         nic.Location,
-			"resource_group": nic.ResourceGroup,
-			"cloud_provider": "Azure",
-			"service_name":   "microsoft.network/networkinterfaces",
-			"type":           "networkinterfaces",
-			"subtype":        "networkinterfaces",
-			"inferred":       true,
-		}
-		for k, v := range netProps {
-			properties[k] = v
-		}
-
-		tempNode := &core.DbNode{
-			NodeType:       core.NodeTypeNetworkInterface,
-			Properties:     properties,
-			CloudAccountID: req.CloudAccountID,
-		}
-		uniqueKey := s.GenerateUniqueKey(tempNode)
-
-		nicNode := core.NewNode(core.NodeTypeNetworkInterface, uniqueKey, properties, req.TenantID, req.CloudAccountID, "azure")
-		nodes = append(nodes, nicNode)
-		lookup.ByResourceID[nicIDLower] = nicNode
-		lookup.ByNodeType[core.NodeTypeNetworkInterface] = append(lookup.ByNodeType[core.NodeTypeNetworkInterface], nicNode)
-	}
-
-	s.logger.Info("ensureNICNodes completed",
-		"nics_fetched", len(nics),
-		"total_nic_nodes", len(lookup.ByNodeType[core.NodeTypeNetworkInterface]))
-
-	return nodes
-}
-
-// ensureNSGNodes fetches network security groups via Azure CLI and creates NSG nodes.
-func (s *AzureSource) ensureNSGNodes(reqCtx *security.RequestContext, nodes []*core.DbNode, lookup *sources.NodeLookup, req *core.SourceBuildRequest) []*core.DbNode {
-	if reqCtx == nil || req.CloudAccountID == "" {
-		return nodes
-	}
-
-	nsgs, err := s.fetchNSGsFromAzure(reqCtx, req)
-	if err != nil {
-		s.logger.Warn("failed to fetch NSGs from Azure CLI",
-			"error", err)
-		return nodes
-	}
-
-	for _, nsg := range nsgs {
-		nsgIDLower := strings.ToLower(nsg.ID)
-		if _, exists := lookup.ByResourceID[nsgIDLower]; exists {
-			continue
-		}
-
-		properties := map[string]interface{}{
-			"name":           nsg.Name,
-			"resource_id":    nsgIDLower,
-			"region":         nsg.Location,
-			"resource_group": nsg.ResourceGroup,
-			"cloud_provider": "Azure",
-			"service_name":   "microsoft.network/networksecuritygroups",
-			"type":           "networksecuritygroups",
-			"subtype":        "networksecuritygroups",
-			"inferred":       true,
-		}
-
-		tempNode := &core.DbNode{
-			NodeType:       core.NodeTypeSecurityGroup,
-			Properties:     properties,
-			CloudAccountID: req.CloudAccountID,
-		}
-		uniqueKey := s.GenerateUniqueKey(tempNode)
-
-		nsgNode := core.NewNode(core.NodeTypeSecurityGroup, uniqueKey, properties, req.TenantID, req.CloudAccountID, "azure")
-		nodes = append(nodes, nsgNode)
-		lookup.ByResourceID[nsgIDLower] = nsgNode
-		lookup.ByNodeType[core.NodeTypeSecurityGroup] = append(lookup.ByNodeType[core.NodeTypeSecurityGroup], nsgNode)
-	}
-
-	s.logger.Info("ensureNSGNodes completed",
-		"nsgs_fetched", len(nsgs),
-		"total_nsg_nodes", len(lookup.ByNodeType[core.NodeTypeSecurityGroup]))
-
-	return nodes
-}
-
 // resolveVMNetworkRelationships uses NIC data to set vnet_id, subnet_id, nsg_id on VMs.
 // In Azure, the chain is: VM → NIC → IP Config → Subnet → VNet.
 // This method back-propagates network info from NICs to their attached VMs.
@@ -849,72 +757,6 @@ func (s *AzureSource) resolveVMNetworkRelationships(nodes []*core.DbNode, lookup
 
 	s.logger.Info("resolved VM network relationships via NICs",
 		"vms_resolved", resolved)
-}
-
-// fetchNICsFromAzure fetches all network interfaces via Azure CLI using the cloud collector
-func (s *AzureSource) fetchNICsFromAzure(reqCtx *security.RequestContext, req *core.SourceBuildRequest) ([]AzureNICData, error) {
-	cmd := "az network nic list --output json"
-
-	s.logger.Debug("fetching NICs from Azure",
-		"account_id", req.CloudAccountID,
-		"command", cmd)
-
-	resp, err := cloud.ExecuteCli(reqCtx, cloud.CloudExecuteCliCommandRequest{
-		AccountID: req.CloudAccountID,
-		Command:   cmd,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Azure CLI command: %w", err)
-	}
-
-	output := sources.ExtractCLIOutput(resp)
-	if output == "" {
-		return nil, fmt.Errorf("invalid response format from cloud CLI for NIC list")
-	}
-
-	var nics []AzureNICData
-	if err := json.Unmarshal([]byte(output), &nics); err != nil {
-		s.logger.Error("failed to parse NIC JSON", "error", err)
-		return nil, fmt.Errorf("failed to parse NIC response: %w", err)
-	}
-
-	s.logger.Info("successfully fetched NICs from Azure",
-		"count", len(nics))
-
-	return nics, nil
-}
-
-// fetchNSGsFromAzure fetches all network security groups via Azure CLI
-func (s *AzureSource) fetchNSGsFromAzure(reqCtx *security.RequestContext, req *core.SourceBuildRequest) ([]AzureNSGData, error) {
-	cmd := "az network nsg list --output json"
-
-	s.logger.Debug("fetching NSGs from Azure",
-		"account_id", req.CloudAccountID,
-		"command", cmd)
-
-	resp, err := cloud.ExecuteCli(reqCtx, cloud.CloudExecuteCliCommandRequest{
-		AccountID: req.CloudAccountID,
-		Command:   cmd,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Azure CLI command: %w", err)
-	}
-
-	output := sources.ExtractCLIOutput(resp)
-	if output == "" {
-		return nil, fmt.Errorf("invalid response format from cloud CLI for NSG list")
-	}
-
-	var nsgs []AzureNSGData
-	if err := json.Unmarshal([]byte(output), &nsgs); err != nil {
-		s.logger.Error("failed to parse NSG JSON", "error", err)
-		return nil, fmt.Errorf("failed to parse NSG response: %w", err)
-	}
-
-	s.logger.Info("successfully fetched NSGs from Azure",
-		"count", len(nsgs))
-
-	return nsgs, nil
 }
 
 // extractVNetIDFromSubnetID extracts the VNet resource ID from a subnet resource ID.
@@ -1012,8 +854,9 @@ func init() {
 }
 
 // Per-resource updates (see patch.go). VNets, subnets, network interfaces and
-// network security groups are created or reshaped by ensureSubnetNodes,
-// ensureNICNodes (live) and ensureNSGNodes (live).
+// network security groups are created or reshaped by account-wide passes:
+// ensureSubnetNodes, propagateVNetNamesToResources, and the reference-edge pass
+// that emits NSG PROTECTS edges from the NSG's own row.
 func init() {
 	registerPatchSpec(sources.PatchSpec{
 		SpecificTypes: []string{

@@ -21,7 +21,9 @@ import (
 
 // privateDNSVNetLinkQuery returns every private-DNS-zone↔VNet link visible to the
 // account in one call (zoneId, vnetId pairs), avoiding a per-zone fan-out.
-const privateDNSVNetLinkQuery = `az graph query -q "Resources | where type =~ 'microsoft.network/privatednszones/virtualnetworklinks' | project zoneId=tostring(split(id, '/virtualNetworkLinks/')[0]), vnetId=tostring(properties.virtualNetwork.id)" --output json`
+// --first 1000 is the most one Resource Graph page can hold; without it az
+// returns only the first 100 links.
+const privateDNSVNetLinkQuery = `az graph query -q "Resources | where type =~ 'microsoft.network/privatednszones/virtualnetworklinks' | project zoneId=tostring(split(id, '/virtualNetworkLinks/')[0]), vnetId=tostring(properties.virtualNetwork.id)" --first 1000 --output json`
 
 // dnsVNetLink is one private-DNS-zone → VNet association.
 type dnsVNetLink struct {

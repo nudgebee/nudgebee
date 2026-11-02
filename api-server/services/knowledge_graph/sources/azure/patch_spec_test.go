@@ -13,9 +13,10 @@ func TestPatchSpecsAreValid(t *testing.T) {
 	}
 }
 
-// Every node type ensureSubnetNodes, ensureNICNodes and ensureNSGNodes create must
-// be declared account-level, and no Azure type may be created on its own (see
-// patch.go for why).
+// Every network node type an account-wide pass creates or reshapes
+// (ensureSubnetNodes, resolveVMNetworkRelationships, propagateVNetNamesToResources,
+// the reference-edge pass) must be declared account-level, and no Azure type may
+// be created on its own (see patch.go for why).
 func TestAccountLevelAndNoCreates(t *testing.T) {
 	policy := newPatchPolicy(nil)
 	for _, nodeType := range []core.NodeType{core.NodeTypeVPC, core.NodeTypeSubnet, core.NodeTypeNetworkInterface, core.NodeTypeSecurityGroup} {

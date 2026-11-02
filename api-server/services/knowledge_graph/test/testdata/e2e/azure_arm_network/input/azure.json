@@ -1,0 +1,269 @@
+[
+  {
+    "id": "vnet-app",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/virtualnetworks/vnet-app",
+    "name": "vnet-app",
+    "type": "virtualnetworks",
+    "service_name": "microsoft.network/virtualnetworks",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/virtualnetworks/vnet-app",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/virtualnetworks/vnet-app",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/virtualNetworks/vnet-app",
+      "name": "vnet-app",
+      "type": "microsoft.network/virtualnetworks",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.0.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/virtualNetworks/vnet-app/subnets/snet-app",
+            "name": "snet-app",
+            "properties": {
+              "addressPrefix": "10.0.0.0/24"
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "app-nsg",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networksecuritygroups/app-nsg",
+    "name": "app-nsg",
+    "type": "networksecuritygroups",
+    "service_name": "microsoft.network/networksecuritygroups",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networksecuritygroups/app-nsg",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networksecuritygroups/app-nsg",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkSecurityGroups/app-nsg",
+      "name": "app-nsg",
+      "type": "microsoft.network/networksecuritygroups",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "networkInterfaces": [
+          {
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-01-nic"
+          },
+          {
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-02-nic"
+          }
+        ],
+        "securityRules": [
+          {
+            "name": "ssh",
+            "properties": {
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "10.0.0.0/8",
+              "destinationPortRange": "22"
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "vm-01-nic",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networkinterfaces/vm-01-nic",
+    "name": "vm-01-nic",
+    "type": "networkinterfaces",
+    "service_name": "microsoft.network/networkinterfaces",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networkinterfaces/vm-01-nic",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networkinterfaces/vm-01-nic",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-01-nic",
+      "name": "vm-01-nic",
+      "type": "microsoft.network/networkinterfaces",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-01-nic/ipConfigurations/ipconfig1",
+            "name": "ipconfig1",
+            "properties": {
+              "primary": true,
+              "privateIPAddress": "10.0.0.4",
+              "privateIPAllocationMethod": "Dynamic",
+              "subnet": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/virtualNetworks/vnet-app/subnets/snet-app"
+              },
+              "publicIPAddress": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/publicIPAddresses/vm-01-ip"
+              }
+            }
+          }
+        ],
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkSecurityGroups/app-nsg"
+        },
+        "virtualMachine": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-01"
+        },
+        "primary": true,
+        "provisioningState": "Succeeded"
+      }
+    }
+  },
+  {
+    "id": "vm-02-nic",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networkinterfaces/vm-02-nic",
+    "name": "vm-02-nic",
+    "type": "networkinterfaces",
+    "service_name": "microsoft.network/networkinterfaces",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networkinterfaces/vm-02-nic",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/networkinterfaces/vm-02-nic",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-02-nic",
+      "name": "vm-02-nic",
+      "type": "microsoft.network/networkinterfaces",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-02-nic/ipConfigurations/ipconfig1",
+            "name": "ipconfig1",
+            "properties": {
+              "primary": true,
+              "privateIPAddress": "10.0.0.5",
+              "privateIPAllocationMethod": "Dynamic",
+              "subnet": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/virtualNetworks/vnet-app/subnets/snet-app"
+              }
+            }
+          }
+        ],
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkSecurityGroups/app-nsg"
+        },
+        "virtualMachine": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-02"
+        },
+        "primary": true,
+        "provisioningState": "Succeeded"
+      }
+    }
+  },
+  {
+    "id": "vm-01",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.compute/virtualmachines/vm-01",
+    "name": "vm-01",
+    "type": "virtualmachines",
+    "service_name": "microsoft.compute/virtualmachines",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.compute/virtualmachines/vm-01",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.compute/virtualmachines/vm-01",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-01",
+      "name": "vm-01",
+      "type": "microsoft.compute/virtualmachines",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_B2s"
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-01-nic"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "vm-02",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.compute/virtualmachines/vm-02",
+    "name": "vm-02",
+    "type": "virtualmachines",
+    "service_name": "microsoft.compute/virtualmachines",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.compute/virtualmachines/vm-02",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.compute/virtualmachines/vm-02",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-02",
+      "name": "vm-02",
+      "type": "microsoft.compute/virtualmachines",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_B2s"
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-02-nic"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "vm-01-ip",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/publicipaddresses/vm-01-ip",
+    "name": "vm-01-ip",
+    "type": "publicipaddresses",
+    "service_name": "microsoft.network/publicipaddresses",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/publicipaddresses/vm-01-ip",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-app/providers/microsoft.network/publicipaddresses/vm-01-ip",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/publicIPAddresses/vm-01-ip",
+      "name": "vm-01-ip",
+      "type": "microsoft.network/publicipaddresses",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "ipAddress": "203.0.113.10",
+        "publicIPAllocationMethod": "Static",
+        "ipConfiguration": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/vm-01-nic/ipConfigurations/ipconfig1"
+        }
+      }
+    }
+  }
+]
