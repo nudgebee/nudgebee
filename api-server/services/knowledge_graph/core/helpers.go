@@ -1314,6 +1314,30 @@ func GetAWSAccountsForTenant(tenantID string) ([]string, error) {
 	return accountIDs, nil
 }
 
+// GetAzureAccountsForTenant retrieves all active Azure cloud account IDs for a tenant.
+func GetAzureAccountsForTenant(tenantID string) ([]string, error) {
+	dbManager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get database manager: %w", err)
+	}
+
+	query := `
+		SELECT id
+		FROM cloud_accounts
+		WHERE tenant = $1
+		  AND cloud_provider = 'Azure'
+		  AND status = 'active'
+	`
+
+	var accountIDs []string
+	err = dbManager.Db.Select(&accountIDs, query, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Azure accounts: %w", err)
+	}
+
+	return accountIDs, nil
+}
+
 // K8sAccount represents a Kubernetes cloud account
 type K8sAccount struct {
 	CloudAccountID string `db:"cloud_account_id"`
