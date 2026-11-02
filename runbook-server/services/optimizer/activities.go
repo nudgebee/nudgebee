@@ -268,6 +268,7 @@ func (c *SimpleTaskContext) GetUserID() string                              { re
 func (c *SimpleTaskContext) GetWorkflowID() string                          { return "" }
 func (c *SimpleTaskContext) GetWorkflowName() string                        { return "" }
 func (c *SimpleTaskContext) GetUserDisplayName() string                     { return "" }
+func (c *SimpleTaskContext) GetSourceWorkflowID() string                    { return "" }
 func (c *SimpleTaskContext) GetWorkflowRunID() string                       { return c.ExecID }
 func (c *SimpleTaskContext) GetEventID() string                             { return "" }
 func (c *SimpleTaskContext) GetTaskID() string                              { return c.ExecID }

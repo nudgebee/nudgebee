@@ -2627,9 +2627,11 @@ const WorkflowBuilderNoteBook: React.FC<WorkflowBuilderNotebookProps> = ({ mode 
         inputs: manualTriggerInputs,
         // so dry-run notifications show the automation name, not a placeholder
         name: currentWorkflowData?.name,
+        // links dry-run notifications to the saved automation; unset for a new one
+        workflow_id: isNewWorkflow ? undefined : currentWorkflowData?.id || workflowId,
       };
     },
-    [edges, workflowSettings, accountId]
+    [edges, workflowSettings, accountId, isNewWorkflow, workflowId]
   );
 
   // Execute a workflow run with user-provided inputs

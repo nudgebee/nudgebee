@@ -1705,18 +1705,25 @@ func (s *Service) DryRunWorkflow(ctx *security.RequestContext, accountId string,
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
 
+	sourceID, sourceName := s.dryRunSource(ctx, accountId, request.WorkflowID)
+	name := request.Name
+	if strings.TrimSpace(name) == "" {
+		name = sourceName
+	}
 	wf := model.Workflow{
 		ID:                       runWorkflowID,
 		TenantID:                 ctx.GetSecurityContext().GetTenantId(),
 		AccountID:                accountId,
 		Definition:               request.Definition,
 		DryRun:                   true,
-		Name:                     dryRunWorkflowName(request.Name),
+		Name:                     dryRunWorkflowName(name),
+		SourceWorkflowID:         sourceID,
 		CreatedBy:                ctx.GetSecurityContext().GetUserId(),
 		UpdatedBy:                ctx.GetSecurityContext().GetUserId(),
 		RestrictToAccountConfigs: !ctx.GetSecurityContext().HasTenantAccess(security.SecurityAccessTypeRead),
 		PrincipalUserID:          ctx.GetSecurityContext().GetUserId(),
 	}
+	setTriggeredByUser(&wf, ctx.GetSecurityContext().GetUserId())
 
 	run, err := s.temporalClient.ExecuteWorkflow(context.Background(), options, s.workflowExecutor.ExecuteWorkflowInternal, &wf, request.Inputs)
 	if err != nil {
@@ -1980,18 +1987,25 @@ func (s *Service) DryRunWorkflowAsync(ctx *security.RequestContext, accountId st
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
 
+	sourceID, sourceName := s.dryRunSource(ctx, accountId, request.WorkflowID)
+	name := request.Name
+	if strings.TrimSpace(name) == "" {
+		name = sourceName
+	}
 	wf := model.Workflow{
 		ID:                       runWorkflowID,
 		TenantID:                 ctx.GetSecurityContext().GetTenantId(),
 		AccountID:                accountId,
 		Definition:               request.Definition,
 		DryRun:                   true,
-		Name:                     dryRunWorkflowName(request.Name),
+		Name:                     dryRunWorkflowName(name),
+		SourceWorkflowID:         sourceID,
 		CreatedBy:                ctx.GetSecurityContext().GetUserId(),
 		UpdatedBy:                ctx.GetSecurityContext().GetUserId(),
 		RestrictToAccountConfigs: !ctx.GetSecurityContext().HasTenantAccess(security.SecurityAccessTypeRead),
 		PrincipalUserID:          ctx.GetSecurityContext().GetUserId(),
 	}
+	setTriggeredByUser(&wf, ctx.GetSecurityContext().GetUserId())
 
 	run, err := s.temporalClient.ExecuteWorkflow(context.Background(), options, s.workflowExecutor.ExecuteWorkflowInternal, &wf, request.Inputs)
 	if err != nil {
@@ -2001,13 +2015,27 @@ func (s *Service) DryRunWorkflowAsync(ctx *security.RequestContext, accountId st
 	return runWorkflowID, run.GetRunID(), nil
 }
 
+// dryRunSource returns the saved automation a dry run names, and its name, when
+// it exists in the account; "" otherwise, so a stale or foreign id is never linked.
+func (s *Service) dryRunSource(ctx *security.RequestContext, accountId, workflowID string) (string, string) {
+	if workflowID == "" {
+		return "", ""
+	}
+	wf, err := s.store.Find(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountId, workflowID)
+	if err != nil || wf == nil {
+		ctx.GetLogger().Warn("dry run names an automation that was not found; treating it as unsaved", "workflow_id", workflowID, "error", err)
+		return "", ""
+	}
+	return wf.ID, wf.Name
+}
+
 // dryRunWorkflowName uses the supplied automation name, falling back to a
-// synthetic timestamped placeholder when empty.
+// readable placeholder when empty.
 func dryRunWorkflowName(name string) string {
 	if strings.TrimSpace(name) != "" {
 		return name
 	}
-	return "dry-run-" + time.Now().Format(time.RFC3339)
+	return "Untitled automation"
 }
 
 // escapeTemporalString escapes a value for a single-quoted string literal in a

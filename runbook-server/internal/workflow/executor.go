@@ -2043,6 +2043,11 @@ func setInternalTaskParams(params map[string]any, wf *model.Workflow, eventID st
 	} else {
 		delete(params, tasks.ParamUserDisplayName)
 	}
+	// The link target comes from the run, never from a step's own params.
+	delete(params, tasks.ParamSourceWorkflowID)
+	if wf.SourceWorkflowID != "" {
+		params[tasks.ParamSourceWorkflowID] = wf.SourceWorkflowID
+	}
 }
 
 // executeSimpleActions runs hook actions. wf supplies the run's identity
@@ -2087,6 +2092,11 @@ func executeSimpleActions(ctx workflow.Context, actions []model.Action, tplCtx *
 			params = make(map[string]any)
 		}
 		setInternalTaskParams(params, wf, eventID)
+		// Only a person who started the run, never the last editor of a scheduled one.
+		delete(params, tasks.ParamUserDisplayName)
+		if wf.TriggeredByUser != nil && wf.TriggeredByUser.DisplayName != "" {
+			params[tasks.ParamUserDisplayName] = wf.TriggeredByUser.DisplayName
+		}
 		if wf.DryRun {
 			params[tasks.ParamDryRun] = true
 		}

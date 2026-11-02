@@ -52,6 +52,8 @@ type MockTaskContext struct {
 	WorkflowRunId string
 	EventID       string
 	DryRun        bool
+	DisplayName   string
+	SourceWfID    string
 }
 
 func (m *MockTaskContext) GetContext() context.Context               { return m.Ctx }
@@ -62,7 +64,8 @@ func (m *MockTaskContext) GetWorkflowID() string                     { return m.
 func (m *MockTaskContext) GetTaskID() string                         { return m.TskID }
 func (m *MockTaskContext) GetUserID() string                         { return m.User }
 func (m *MockTaskContext) GetWorkflowName() string                   { return m.WfName }
-func (m *MockTaskContext) GetUserDisplayName() string                { return "" }
+func (m *MockTaskContext) GetUserDisplayName() string                { return m.DisplayName }
+func (m *MockTaskContext) GetSourceWorkflowID() string               { return m.SourceWfID }
 func (m *MockTaskContext) GetDataConverter() converter.DataConverter { return m.DataConv }
 func (m *MockTaskContext) GetTemporalClient() client.Client          { return m.TempClient }
 func (m *MockTaskContext) GetStore() model.WorkflowStore             { return m.WfStore }

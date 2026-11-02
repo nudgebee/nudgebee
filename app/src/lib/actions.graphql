@@ -5742,6 +5742,7 @@ input WorkflowDryrunRequest {
   definition: WorkflowDefinitionRequest!
   inputs: jsonb
   name: String
+  workflow_id: String
 }
 
 input WorkflowCheckTriggerMatchRequest {

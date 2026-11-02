@@ -53,11 +53,12 @@ func (t *ImSendTask) Execute(taskCtx types.TaskContext, params map[string]any) (
 	}
 
 	// Attach workflow metadata for tracing in notification footers
-	if wfName := taskCtx.GetWorkflowName(); wfName != "" {
+	if taskCtx.GetWorkflowName() != "" {
+		wfID, wfName := footerAutomation(taskCtx)
 		metadata := map[string]any{
 			"workflow_name": wfName,
 		}
-		if wfID := taskCtx.GetWorkflowID(); wfID != "" {
+		if wfID != "" {
 			metadata["workflow_id"] = wfID
 		}
 		if accountID := taskCtx.GetAccountID(); accountID != "" {

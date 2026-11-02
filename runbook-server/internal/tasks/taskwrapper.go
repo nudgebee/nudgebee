@@ -48,6 +48,8 @@ const (
 	ParamDryRun          = "_dry_run"
 	ParamWorkflowName    = "_workflow_name"
 	ParamUserDisplayName = "_user_display_name"
+	// ParamSourceWorkflowID is the saved automation a dry run was started from.
+	ParamSourceWorkflowID = "_source_workflow_id"
 	// ParamMaxTier is the run's tier ceiling (the definition's max_tier): a
 	// step with a higher tier is refused. Absent or 0 means no ceiling.
 	ParamMaxTier = "_max_tier"
@@ -72,6 +74,7 @@ func (tw *TaskWrapper) Execute(ctx context.Context, params map[string]any) (any,
 	isDryRun, _ := params[ParamDryRun].(bool)
 	workflowName, _ := params[ParamWorkflowName].(string)
 	userDisplayName, _ := params[ParamUserDisplayName].(string)
+	sourceWorkflowID, _ := params[ParamSourceWorkflowID].(string)
 	// The run's principal. Runs started before principals existed carry only
 	// _user_id (the workflow's last editor), which is who they acted as then.
 	principal, _ := params[ParamRunAsUserID].(string)
@@ -86,7 +89,7 @@ func (tw *TaskWrapper) Execute(ctx context.Context, params map[string]any) (any,
 	// Its logger masks the account's secret values, as does every error below.
 	secrets := newStepSecrets(ctx, tw.Secrets, tenantID, accountID, activity.GetLogger(ctx))
 	logger := newScrubbingLogger(activity.GetLogger(ctx), secrets)
-	taskCtx := types.NewTemporalTaskContextFromActivity(ctx, tenantID, accountID, workflowID, eventID, principal, workflowName, userDisplayName, tw.TemporalClient, tw.Converter, tw.Store, logger, isDryRun)
+	taskCtx := types.NewTemporalTaskContextFromActivity(ctx, tenantID, accountID, workflowID, eventID, principal, workflowName, userDisplayName, sourceWorkflowID, tw.TemporalClient, tw.Converter, tw.Store, logger, isDryRun)
 
 	// Remove internal metadata keys from params before passing to real task
 	delete(params, ParamTenantID)
@@ -99,6 +102,7 @@ func (tw *TaskWrapper) Execute(ctx context.Context, params map[string]any) (any,
 	delete(params, ParamDryRun)
 	delete(params, ParamWorkflowName)
 	delete(params, ParamUserDisplayName)
+	delete(params, ParamSourceWorkflowID)
 	delete(params, ParamMaxTier)
 	delete(params, ParamApprovalGate)
 

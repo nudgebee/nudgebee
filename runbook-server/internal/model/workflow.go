@@ -251,6 +251,9 @@ type Workflow struct {
 	// Identifies the user who triggered this run (manual/retrigger). Empty for
 	// scheduled/webhook/event-rule triggers.
 	TriggeredByUser *WorkflowUser `json:"triggered_by_user,omitempty" yaml:"triggered_by_user,omitempty"`
+	// SourceWorkflowID is a transient field set on dry runs only: the saved
+	// automation the dry run was started from, checked to exist in the account.
+	SourceWorkflowID string `json:"source_workflow_id,omitempty" yaml:"source_workflow_id,omitempty"`
 	// RunAsUserID (workflows.run_as_user_id) is the owner unattended runs
 	// (schedule, event, webhook) act as, returned for display. Set server-side
 	// on create and make-live; never trusted from a request body — run starts

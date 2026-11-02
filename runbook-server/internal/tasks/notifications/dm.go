@@ -46,9 +46,10 @@ func (t *DmSendTask) Execute(taskCtx types.TaskContext, params map[string]any) (
 	messageBody := params["message"].(string)
 
 	// Append workflow tracing footer for DMs
-	if wfName := taskCtx.GetWorkflowName(); wfName != "" {
+	if taskCtx.GetWorkflowName() != "" {
+		linkID, wfName := footerAutomation(taskCtx)
 		label := fmt.Sprintf("*%s*", wfName)
-		if link := buildWorkflowDmLink(taskCtx, wfName); link != "" {
+		if link := buildWorkflowDmLink(linkID, taskCtx.GetAccountID(), wfName); link != "" {
 			label = link
 		}
 		footer := fmt.Sprintf("\n---\nAutomation: %s", label)
@@ -131,10 +132,8 @@ func (t *DmSendTask) OutputSchema() *types.Schema {
 }
 
 // buildWorkflowDmLink returns a Slack mrkdwn link to the automation page, or "" if any required piece is missing.
-func buildWorkflowDmLink(taskCtx types.TaskContext, wfName string) string {
+func buildWorkflowDmLink(wfID, accountID, wfName string) string {
 	baseURL := strings.TrimRight(config.Config.BaseUrl, "/")
-	wfID := taskCtx.GetWorkflowID()
-	accountID := taskCtx.GetAccountID()
 	if baseURL == "" || wfID == "" {
 		return ""
 	}

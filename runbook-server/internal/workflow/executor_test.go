@@ -571,13 +571,14 @@ func (s *ExecutorTestSuite) TestHookActionsReceiveTrustedWorkflowMetadata() {
 	}
 	hook := model.Action{Type: "test.capture-hook", Params: spoofedParams}
 	wf := &model.Workflow{
-		ID:            "trusted-workflow-id",
-		TenantID:      "trusted-tenant-id",
-		AccountID:     "trusted-account-id",
-		UpdatedBy:     "trusted-user-id",
-		UpdatedByUser: &model.WorkflowUser{DisplayName: "Trusted User"},
-		Name:          "Trusted Workflow",
-		DryRun:        true,
+		ID:        "trusted-workflow-id",
+		TenantID:  "trusted-tenant-id",
+		AccountID: "trusted-account-id",
+		UpdatedBy: "trusted-user-id",
+		// A hook names who started the run, never its last editor.
+		TriggeredByUser: &model.WorkflowUser{DisplayName: "Trusted User"},
+		Name:            "Trusted Workflow",
+		DryRun:          true,
 		Definition: model.WorkflowDefinition{
 			Tasks: []model.Task{{
 				ID:     "task",

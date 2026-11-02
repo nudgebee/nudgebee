@@ -42,3 +42,56 @@ func TestHookActionsCarryTheRunsIdentity(t *testing.T) {
 	assert.Equal(t, "owner", got[tasks.ParamRunAsUserID])
 	assert.Equal(t, "done", got["text"])
 }
+
+// A hook's message footer names who started the run and, for a dry run, the
+// saved automation it came from; a hook's own params can't set either.
+func TestHookActionsCarryTheTriggererAndDryRunSource(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+
+	var got map[string]any
+	env.RegisterActivityWithOptions(func(_ context.Context, params map[string]any) (any, error) {
+		got = params
+		return nil, nil
+	}, activity.RegisterOptions{Name: "notifications.im"})
+
+	wf := &model.Workflow{ID: "dry-run-1", TenantID: "t1", AccountID: "acct-a", Name: "nightly", DryRun: true,
+		SourceWorkflowID: "wf-1", TriggeredByUser: &model.WorkflowUser{ID: "u-1", DisplayName: "Asha"}}
+	action := model.Action{Type: "notifications.im", Params: map[string]any{"text": "done",
+		tasks.ParamSourceWorkflowID: "wf-other", tasks.ParamUserDisplayName: "Someone else"}}
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context) error {
+		return executeSimpleActions(ctx, []model.Action{action}, NewTemplateContext(nil, nil), wf)
+	}, workflow.RegisterOptions{Name: "hookHarness"})
+
+	env.ExecuteWorkflow("hookHarness")
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+
+	assert.Equal(t, "Asha", got[tasks.ParamUserDisplayName])
+	assert.Equal(t, "wf-1", got[tasks.ParamSourceWorkflowID])
+}
+
+// A scheduled run's hook does not name its last editor as who triggered it.
+func TestHookActionsDoNotNameTheLastEditorAsTriggerer(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+
+	var got map[string]any
+	env.RegisterActivityWithOptions(func(_ context.Context, params map[string]any) (any, error) {
+		got = params
+		return nil, nil
+	}, activity.RegisterOptions{Name: "notifications.im"})
+
+	wf := &model.Workflow{ID: "wf-1", TenantID: "t1", AccountID: "acct-a", Name: "nightly",
+		UpdatedByUser: &model.WorkflowUser{ID: "u-1", DisplayName: "Last Editor"}}
+	action := model.Action{Type: "notifications.im", Params: map[string]any{"text": "done", tasks.ParamUserDisplayName: "Spoofed"}}
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context) error {
+		return executeSimpleActions(ctx, []model.Action{action}, NewTemplateContext(nil, nil), wf)
+	}, workflow.RegisterOptions{Name: "hookHarness"})
+
+	env.ExecuteWorkflow("hookHarness")
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+
+	assert.NotContains(t, got, tasks.ParamUserDisplayName)
+}

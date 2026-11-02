@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 )
@@ -255,4 +257,50 @@ func TestDryRunWorkflow(t *testing.T) {
 		assert.NoError(t, err)
 		mockTemporalClient.AssertExpectations(t)
 	})
+}
+
+// A dry run carries who started it and, when it names one that exists, the saved
+// automation it came from, so its messages can say both.
+func TestDryRunCarriesTriggererAndSource(t *testing.T) {
+	def := model.WorkflowDefinition{Tasks: []model.Task{{ID: "task1", Type: "scripting.run_script", Params: map[string]any{"script": "echo hi"}}}}
+	sc := security.NewRequestContextForTenantAccountAdmin("test-tenant", "test-user", []string{"test-account"})
+
+	for _, tc := range []struct {
+		name       string
+		req        model.DryRunWorkflowRequest
+		found      *model.Workflow
+		findErr    error
+		wantSource string
+		wantName   string
+	}{
+		{"saved automation, name from the store", model.DryRunWorkflowRequest{Definition: def, WorkflowID: "wf-1"},
+			&model.Workflow{ID: "wf-1", Name: "scale down test"}, nil, "wf-1", "scale down test"},
+		{"saved automation, caller's name wins", model.DryRunWorkflowRequest{Definition: def, WorkflowID: "wf-1", Name: "edited name"},
+			&model.Workflow{ID: "wf-1", Name: "scale down test"}, nil, "wf-1", "edited name"},
+		{"unknown id is treated as unsaved", model.DryRunWorkflowRequest{Definition: def, WorkflowID: "wf-1", Name: "draft"},
+			nil, errors.New("not found"), "", "draft"},
+		{"no id is unsaved", model.DryRunWorkflowRequest{Definition: def, Name: "draft"}, nil, nil, "", "draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			temporalClient := &MockTemporalClient{}
+			store := new(MockWorkflowStore)
+			store.On("Find", mock.Anything, "test-tenant", "test-account", "wf-1").Return(tc.found, tc.findErr).Maybe()
+			registry := tasks.NewInitializedTaskRegistry()
+			registry.RegisterTask(&scripting.RunScriptTask{})
+			s := NewService(temporalClient, store, converter.GetDefaultDataConverter(), registry, &WorkflowExecutor{}, new(MockConfigServiceDryRun))
+
+			var ran *model.Workflow
+			temporalClient.On("ExecuteWorkflow", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				Run(func(args mock.Arguments) { ran = args.Get(3).(*model.Workflow) }).
+				Return(&MockWorkflowRun{}, nil).Once()
+
+			_, _, err := s.DryRunWorkflowAsync(sc, "test-account", tc.req)
+
+			require.NoError(t, err)
+			require.NotNil(t, ran.TriggeredByUser)
+			assert.Equal(t, "test-user", ran.TriggeredByUser.ID)
+			assert.Equal(t, tc.wantSource, ran.SourceWorkflowID)
+			assert.Equal(t, tc.wantName, ran.Name)
+		})
+	}
 }
