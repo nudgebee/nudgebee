@@ -874,8 +874,15 @@ class AskAiCard {
       // How this event's current run started, known from the moment it starts. Empty
       // when the live analysis is reused from another event.
       const liveTriggerLabel = triggerText(localAiData?.trigger, localAiData?.triggered_by_name);
+      // The new run's own root cause, written when its investigation step ends; the code fix and the
+      // report take minutes more. The status decides, not the text: a read as a run starts still
+      // carries the previous run's text.
+      const liveRootCauseReady = !!localAiData?.investigation && localAiData?.task_statuses?.investigation?.toUpperCase() === 'COMPLETED';
       const isShowingFallback =
-        selectedAnalysisVersion === 'live' && localAiData?.status?.toLowerCase() !== 'completed' && historicalVersions.length > 0;
+        selectedAnalysisVersion === 'live' &&
+        localAiData?.status?.toLowerCase() !== 'completed' &&
+        historicalVersions.length > 0 &&
+        !liveRootCauseReady;
       // While a new run is in progress, show this alert's own previous result before a related alert's.
       const fallbackVersion = historicalVersions.find((version) => version.event_id === event.id) || historicalVersions[0];
       const effectiveVersionId = isShowingFallback ? fallbackVersion.id : selectedAnalysisVersion;
@@ -890,7 +897,8 @@ class AskAiCard {
       // but a server on the older in-place behaviour returns the old text) so every
       // section renders the in-progress loader instead of a stale, completed result.
       // The previous run itself is shown through the version fallback above.
-      const isRegenerating = !isViewingHistory && cardInstance.isRefreshing && localAiData?.status?.toLowerCase() === 'in_progress';
+      const isRegenerating =
+        !isViewingHistory && !liveRootCauseReady && cardInstance.isRefreshing && localAiData?.status?.toLowerCase() === 'in_progress';
       if (isRegenerating) {
         analysis = '';
         summary = '';
@@ -905,9 +913,13 @@ class AskAiCard {
         analysis = parsedAnalysis.analysis || '';
       }
 
+      const isTerminal = ['completed', 'failed', 'killed'].includes(displayedAiData?.status?.toLowerCase());
+
       // detailed_response is the report assembled from the investigation + event facts + code
-      // findings. Fall back to initial summary while it is still being generated.
-      const summaryContent = detailed_response || summary;
+      // findings. Until it lands the finished investigation is the root cause, and before that the
+      // initial summary. A run that has ended keeps the two apart: older analyses have no report.
+      const rootCauseSoFar = !isTerminal && task_statuses?.investigation?.toUpperCase() === 'COMPLETED' ? investigation : '';
+      const summaryContent = detailed_response || rootCauseSoFar || summary;
 
       // Fold the Investigation section away once the report carries it. While the report is still
       // pending, and on older analyses where it was a separate rewrite, the two differ and both
@@ -915,7 +927,6 @@ class AskAiCard {
       const investigationIsInReport = reportContainsInvestigation(summaryContent, investigation);
 
       let sections = [];
-      const isTerminal = ['completed', 'failed', 'killed'].includes(displayedAiData?.status?.toLowerCase());
 
       // The step still running while the shown run is live. It is the wait line, and it also sits
       // above a first summary: the summary lands in about half a minute and the report that

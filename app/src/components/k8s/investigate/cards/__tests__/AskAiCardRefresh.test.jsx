@@ -204,6 +204,48 @@ describe('AskAiCard: the report’s next steps point to the Remediation tab', ()
     });
     expect(screen.getByTestId('investigation-remediation-link')).toHaveTextContent('Nubi is preparing a runnable fix → Remediation');
   });
+  describe('while the code fix and the report are still running', () => {
+    const investigated = {
+      ...base,
+      status: 'in_progress',
+      investigation: 'New root cause',
+      task_statuses: { summary: 'COMPLETED', investigation: 'COMPLETED', log_analysis: 'IN_PROGRESS', detailed_response: 'IN_PROGRESS' },
+    };
+    const renderWith = (aiData, isRefreshing = false) => {
+      const card = new AskAiCard();
+      card.event = { id: 'ev-1', cloud_account_id: 'acc-1', fingerprint: 'fp1' };
+      card.aiData = aiData;
+      card.isRefreshing = isRefreshing;
+      apiKubernetes.generateAiRecommendation.mockResolvedValue(aiData);
+      const Content = card.getContentComponents()[0];
+      render(<Content />);
+    };
+
+    it("shows the new run's root cause, with the running step, in place of the older version", () => {
+      renderWith(investigated);
+      expect(screen.getByText('New root cause')).toBeInTheDocument();
+      expect(screen.queryByText('Old summary')).toBeNull();
+      expect(screen.queryByText(/A new analysis is in progress/)).toBeNull();
+      expect(screen.getByText(/Step 3 of 4/)).toBeInTheDocument();
+    });
+
+    it('shows it during a Refresh too, instead of the regenerating loader', () => {
+      renderWith(investigated, true);
+      expect(screen.getByText('New root cause')).toBeInTheDocument();
+    });
+
+    it("keeps the older version while the investigation runs, even with the previous run's text on the read", () => {
+      renderWith({
+        ...investigated,
+        investigation: 'Previous root cause',
+        task_statuses: { summary: 'IN_PROGRESS', investigation: 'IN_PROGRESS', log_analysis: 'IN_PROGRESS', detailed_response: 'IN_PROGRESS' },
+      });
+      expect(screen.getByText(/A new analysis is in progress/)).toBeInTheDocument();
+      expect(screen.getByText('Old summary')).toBeInTheDocument();
+      expect(screen.queryByText('Previous root cause')).toBeNull();
+    });
+  });
+
   it('a run waiting on an approval says why and does not show a step as under way', async () => {
     const card = new AskAiCard();
     card.event = { id: 'ev-1', cloud_account_id: 'acc-1', fingerprint: 'fp1' };
