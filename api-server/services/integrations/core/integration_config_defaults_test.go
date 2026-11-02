@@ -1,0 +1,150 @@
+package core
+
+import (
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// defaultsStub registers under its own source so the atomic-save stub is not shadowed.
+type defaultsStub struct{ stubIntegration }
+
+func (defaultsStub) ConfigSchema() IntegrationSchema {
+	return IntegrationSchema{Type: ToolSchemaTypeObject, Properties: map[string]IntegrationSchemaProperty{
+		"llm_provider":     {Type: ToolSchemaTypeString},
+		"llm_model_name":   {Type: ToolSchemaTypeString},
+		"llm_auth_type":    {Type: ToolSchemaTypeString, Default: "api_key"},
+		DefaultLLMProvider: {Type: ToolSchemaTypeBoolean, Default: false},
+	}}
+}
+
+const defaultsTestSource = "defaults-test"
+
+func init() {
+	RegisterIntegrationWithSource("llm", defaultsTestSource, defaultsStub{stubIntegration{name: "llm"}})
+}
+
+func valueNames(values []IntegrationConfigValue) []string {
+	names := make([]string, 0, len(values))
+	for _, v := range values {
+		names = append(names, v.Name)
+	}
+	return names
+}
+
+func TestApplySchemaDefaults(t *testing.T) {
+	stub := defaultsStub{}
+	sent := []IntegrationConfigValue{{Name: "llm_provider", Value: "openai"}}
+
+	t.Run("create fills every absent default and leaves sent keys alone", func(t *testing.T) {
+		out := applySchemaDefaults(stub, sent, nil)
+		assert.ElementsMatch(t, []string{"llm_provider", "llm_auth_type", DefaultLLMProvider}, valueNames(out))
+		for _, v := range out {
+			switch v.Name {
+			case "llm_provider":
+				assert.Equal(t, "openai", v.Value)
+			case "llm_auth_type":
+				assert.Equal(t, "api_key", v.Value)
+			case DefaultLLMProvider:
+				assert.Equal(t, "false", v.Value)
+			}
+		}
+	})
+
+	t.Run("update never overrides a key the integration already stores", func(t *testing.T) {
+		stored := map[string]bool{"llm_auth_type": true, DefaultLLMProvider: true}
+		out := applySchemaDefaults(stub, sent, stored)
+		assert.Equal(t, []string{"llm_provider"}, valueNames(out))
+	})
+
+	t.Run("update still fills a key the integration never stored", func(t *testing.T) {
+		stored := map[string]bool{DefaultLLMProvider: true}
+		out := applySchemaDefaults(stub, sent, stored)
+		assert.ElementsMatch(t, []string{"llm_provider", "llm_auth_type"}, valueNames(out))
+	})
+
+	t.Run("a sent value wins over its default on create and update", func(t *testing.T) {
+		explicit := []IntegrationConfigValue{{Name: "llm_auth_type", Value: "oauth_client_credentials"}}
+		for _, stored := range []map[string]bool{nil, {"llm_auth_type": true}} {
+			out := applySchemaDefaults(stub, explicit, stored)
+			for _, v := range out {
+				if v.Name == "llm_auth_type" {
+					assert.Equal(t, "oauth_client_credentials", v.Value)
+				}
+			}
+		}
+	})
+}
+
+// Before the fix the injected defaults were upserted on a model-only save: llm_auth_type
+// went back to api_key and default_llm_provider=false un-marked the tenant default.
+func TestCreateIntegrationConfig_PartialUpdateKeepsStoredValuesOverSchemaDefaults(t *testing.T) {
+	const integrationId = "int-1"
+	payload := []IntegrationConfigValue{{Name: "llm_provider", Value: "openai"}}
+
+	storedRows := func(withAuthType bool) *sqlmock.Rows {
+		rows := sqlmock.NewRows([]string{"name", "value", "is_encrypted"}).
+			AddRow("llm_provider", "openai", false).
+			AddRow("llm_model_name", "gpt-4o", false).
+			AddRow(DefaultLLMProvider, "true", false)
+		if withAuthType {
+			rows.AddRow("llm_auth_type", "oauth_client_credentials", false)
+		}
+		return rows
+	}
+	expectUpdateUpTo := func(stored *sqlmock.Rows) {
+		pkgMock.ExpectQuery(`SELECT icv\.name::text`).WithArgs(integrationId, testTenant).WillReturnRows(stored)
+		pkgMock.ExpectBegin()
+		pkgMock.ExpectExec(`pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 0))
+		pkgMock.ExpectQuery(`FROM integrations i\s+LEFT JOIN integrations_cloud_accounts`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "status", "accounts", "account_defaults", "tenant_default"}))
+		pkgMock.ExpectQuery(`FROM cloud_accounts WHERE tenant`).WillReturnRows(sqlmock.NewRows([]string{"id", "name"}))
+		pkgMock.ExpectQuery(`SELECT id::text FROM integrations\s+WHERE name`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(integrationId))
+		pkgMock.ExpectQuery(`SELECT COUNT\(\*\) FROM integrations WHERE id`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		pkgMock.ExpectExec(`UPDATE integrations\s+SET name`).WillReturnResult(sqlmock.NewResult(0, 1))
+		pkgMock.ExpectExec(`DELETE FROM integrations_cloud_accounts WHERE integration_id = \$1`).WillReturnResult(sqlmock.NewResult(0, 0))
+		pkgMock.ExpectExec(`INSERT INTO integration_config_values\(`).
+			WithArgs(sqlmock.AnyArg(), integrationId, "llm_provider", "openai", false, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	expectTail := func() {
+		pkgMock.ExpectQuery(`EXISTS\(SELECT 1 FROM integration_config_values`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		pkgMock.ExpectQuery(`COALESCE\(MAX\(value\), ''\)`).WillReturnRows(sqlmock.NewRows([]string{"model"}).AddRow("gpt-4o"))
+		pkgMock.ExpectExec(`INSERT INTO integration_config_values \(integration_id, name, value, is_encrypted\)`).
+			WithArgs(integrationId, llmDefaultsMigratedKey).WillReturnResult(sqlmock.NewResult(0, 1))
+		pkgMock.ExpectCommit()
+	}
+
+	t.Run("stored auth type and tenant default survive a model-only save", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		expectUpdateUpTo(storedRows(true))
+		// nothing else is written: no llm_auth_type upsert, no un-marking UPDATE
+		expectTail()
+
+		dto, err := CreateIntegrationConfig(ctx, integrationId, "llm", "openai-main", payload, nil, nil, true, defaultsTestSource)
+		require.NoError(t, err)
+		assert.Equal(t, integrationId, dto.Id)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("a default still fills a key the config never stored", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		expectUpdateUpTo(storedRows(false))
+		pkgMock.ExpectExec(`INSERT INTO integration_config_values\(`).
+			WithArgs(sqlmock.AnyArg(), integrationId, "llm_auth_type", "api_key", false, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		expectTail()
+
+		_, err := CreateIntegrationConfig(ctx, integrationId, "llm", "openai-main", payload, nil, nil, true, defaultsTestSource)
+		require.NoError(t, err)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+}
+
+func TestStoredConfigValueNames_FailsClosedWithoutASecurityContext(t *testing.T) {
+	names, err := storedConfigValueNames(nil, "int-1")
+	require.ErrorContains(t, err, "missing security context")
+	assert.Nil(t, names)
+}

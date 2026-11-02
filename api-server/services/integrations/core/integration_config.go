@@ -249,7 +249,14 @@ func CreateIntegrationConfig(
 	// Inject schema defaults that the frontend doesn't send (e.g. hidden
 	// connection_mode=vm_agent).  Without this, proxy routing breaks for
 	// user-created integrations.
-	integrationConfigValues = applySchemaDefaults(integration, integrationConfigValues)
+	var storedNames map[string]bool
+	if isUpdate {
+		storedNames, err = storedConfigValueNames(ctx, integrationId)
+		if err != nil {
+			return IntegrationDto{}, err
+		}
+	}
+	integrationConfigValues = applySchemaDefaults(integration, integrationConfigValues, storedNames)
 
 	// validate config field names against schema
 	// (index-based loop so the TrimSpace persists to the slice — downstream code
@@ -2077,11 +2084,17 @@ func UpdateIntegrationConfigStatus(
 // Skips schema-metadata fields (integration_config_name) that are stored as columns on the
 // integrations row, not as integration_config_values rows. Injecting an empty string for
 // them would land a redundant duplicate of the integration name in the values table.
-func applySchemaDefaults(integration Integration, configValues []IntegrationConfigValue) []IntegrationConfigValue {
+//
+// storedNames (nil on create) are the keys the integration already stores; a default
+// never overrides one — on an update an omitted key means "leave it", not "reset it".
+func applySchemaDefaults(integration Integration, configValues []IntegrationConfigValue, storedNames map[string]bool) []IntegrationConfigValue {
 	schema := integration.ConfigSchema()
-	existing := make(map[string]bool, len(configValues))
+	existing := make(map[string]bool, len(configValues)+len(storedNames))
 	for _, cv := range configValues {
 		existing[cv.Name] = true
+	}
+	for name := range storedNames {
+		existing[name] = true
 	}
 	existing[IntegrationConfigName] = true // skip — it's the integrations.name column
 	for name, prop := range schema.Properties {
@@ -2094,6 +2107,22 @@ func applySchemaDefaults(integration Integration, configValues []IntegrationConf
 		})
 	}
 	return configValues
+}
+
+// storedConfigValueNames lists the config keys a saved integration holds (tenant-scoped).
+func storedConfigValueNames(ctx *security.RequestContext, integrationId string) (map[string]bool, error) {
+	if ctx == nil || ctx.GetSecurityContext() == nil {
+		return nil, errors.New("integrations: missing security context")
+	}
+	stored, err := loadStoredConfigValues(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), integrationId)
+	if err != nil {
+		return nil, fmt.Errorf("integrations: failed to load stored config keys: %w", err)
+	}
+	names := make(map[string]bool, len(stored))
+	for _, row := range stored {
+		names[row.Name] = true
+	}
+	return names, nil
 }
 
 // ConnectionNotesForIntegration returns advisory notes for a SAVED integration —
@@ -2222,7 +2251,7 @@ func TestIntegrationConnectionByConfig(
 	}
 
 	// Apply schema defaults so hidden fields like connection_mode are always present
-	configValues = applySchemaDefaults(integration, configValues)
+	configValues = applySchemaDefaults(integration, configValues, nil)
 
 	// For proxy integrations, test via relay proxy agent
 	if IsProxyIntegration(integrationType, configValues) {
@@ -2433,7 +2462,7 @@ func testIntegrationConnection(ctx *security.RequestContext, integrationID, requ
 	}
 
 	// Apply schema defaults so hidden fields like connection_mode are always present
-	configValues = applySchemaDefaults(integration, configValues)
+	configValues = applySchemaDefaults(integration, configValues, nil)
 
 	// For proxy integrations, test via relay proxy agent
 	if IsProxyIntegration(integrationType, configValues) {
