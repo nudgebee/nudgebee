@@ -268,8 +268,18 @@ func isAzure(account providers.Account) bool {
 // pair, paired with the reconcile step, but never rewrite the natural key: an
 // external_resource_id match can land on a row whose 5-column key differs, and
 // rewriting it could violate the 5-column unique index.
+//
+// On Azure a row the resource sync owns (meta nb_source = 'api') keeps its own
+// columns: billing only refreshes last_seen and tags. Billing names are
+// lowercased and its region and type spellings differ, so rewriting them
+// renamed the row on every cost run (and moved its knowledge-graph node, whose
+// key holds the name), and setting is_active revived rows the resource sync had
+// archived as deleted.
 func billingResourceConflictClause(account providers.Account) string {
 	if isAzure(account) {
+		keep := func(col string) string {
+			return col + ` = CASE WHEN cloud_resourses.meta->>'nb_source' = 'api' THEN cloud_resourses.` + col + ` ELSE EXCLUDED.` + col + ` END`
+		}
 		return `
 			ON CONFLICT (account, external_resource_id) DO UPDATE SET
 				last_seen = EXCLUDED.last_seen,
@@ -280,14 +290,14 @@ func billingResourceConflictClause(account providers.Account) string {
 					ELSE
 						COALESCE(cloud_resourses.meta, CAST('{}' AS jsonb)) || (EXCLUDED.meta - 'nb_source')
 				END,
-				arn = EXCLUDED.arn,
-				resourse_id = EXCLUDED.resourse_id,
-				name = EXCLUDED.name,
-				type = EXCLUDED.type,
-				region = EXCLUDED.region,
-				service_name = EXCLUDED.service_name,
-				is_active = EXCLUDED.is_active,
-				status = EXCLUDED.status`
+				` + keep("arn") + `,
+				` + keep("resourse_id") + `,
+				` + keep("name") + `,
+				` + keep("type") + `,
+				` + keep("region") + `,
+				` + keep("service_name") + `,
+				` + keep("is_active") + `,
+				` + keep("status")
 	}
 	return `
 			ON CONFLICT (account, external_resource_id) DO UPDATE SET
