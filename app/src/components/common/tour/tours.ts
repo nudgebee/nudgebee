@@ -451,7 +451,7 @@ const appOverviewTour: TourDef = {
       element: '[data-testid="nav-bcortex-btn"]',
       title: '{Assistant}',
       description:
-        '{Assistant} is the AI that runs alongside you — ask it anything from Home, or about any finding you’re looking at. b-Cortex is its memory: what it has learned about your estate and past incidents, so its answers get sharper over time.',
+        '{Assistant} is the AI that runs alongside you — ask it anything from Home, or about any finding you’re looking at. {bCortex} is its memory: what it has learned about your estate and past incidents, so its answers get sharper over time.',
       side: 'right',
       align: 'start',
       // Hidden in OSS deployments (NUDGEBEE_DEPLOYMENT_MODE=oss) — see

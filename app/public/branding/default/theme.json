@@ -1,6 +1,7 @@
 {
   "title": "Nudgebee",
   "assistantName": "nubi",
+  "bCortexName": "b-Cortex",
   "logoUrl": "/branding/default/logo.svg",
   "faviconUrl": "/favicon.ico",
   "nubiIconUrl": "/branding/default/nubi-icon.svg",

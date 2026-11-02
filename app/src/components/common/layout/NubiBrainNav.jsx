@@ -28,6 +28,7 @@ import { Box, ButtonBase, Typography } from '@mui/material';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import BCortexIcon from '@assets/ask-nudgebee/bcortex-icon.icon.svg';
 import { isOSSDeploymentMode } from '@hooks/useBCortexEnabled';
+import { useBrandingConfig } from '@hooks/useTenantBranding';
 import { hasAdminSurfaceAccess } from '@lib/auth';
 import { bCortexOpener } from '@lib/bCortexOpenService';
 
@@ -86,6 +87,7 @@ RailButton.propTypes = {
 };
 
 const NubiBrainNav = ({ surface = 'dark', accountId, showBCortex = true }) => {
+  const { bCortexName } = useBrandingConfig();
   const router = useRouter();
   const resolvedAccountId = accountId ?? router.query?.accountId ?? '';
 
@@ -193,7 +195,7 @@ const NubiBrainNav = ({ surface = 'dark', accountId, showBCortex = true }) => {
       >
         {showBCortex && !isOSSDeploymentMode() && (
           <RailButton
-            label='b-Cortex'
+            label={bCortexName}
             testId='nav-bcortex-btn'
             iconComponent={BCortexIcon}
             iconSx={{

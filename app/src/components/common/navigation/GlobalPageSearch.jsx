@@ -500,7 +500,7 @@ const navSearchBCortexItems = bCortexSearchFragments.map((entry) => {
     bcortexMemoryOnly: entry.memoryOnly,
     bcortexRequiresFeedbackScope: entry.requiresFeedbackScope,
     acronym: pathAcronym(entry.slug),
-    searchText: `b-Cortex ${entry.slug} ${pathAcronym(entry.slug)}`,
+    searchText: `${entry.slug} ${pathAcronym(entry.slug)}`,
   };
 });
 
@@ -890,7 +890,7 @@ function GlobalPageSearch({ hasClusterDropdown = true }) {
   const { data } = useSession();
   const router = useRouter();
   const { selectedCluster, allCluster, setSelectedCluster, setAllCluster } = useData();
-  const { assistantName, nubiIconUrl } = useTenantBranding();
+  const { assistantName, bCortexName, nubiIconUrl } = useTenantBranding();
 
   // allCluster is deliberately NOT a dependency (or read in the guard) here —
   // this effect itself calls setAllCluster, and transformClusters returns a
@@ -1361,8 +1361,11 @@ function GlobalPageSearch({ hasClusterDropdown = true }) {
   // folding into "Suggested Pages" — kept out of navSearchItems above for
   // that reason.
   const bcortexSearchOptions = useMemo(
-    () => navSearchBCortexItems.filter(isNavSearchItemVisible).map((opt) => ({ ...opt, sectionLabel: 'b-Cortex' })),
-    [isNavSearchItemVisible]
+    () =>
+      navSearchBCortexItems
+        .filter(isNavSearchItemVisible)
+        .map((opt) => ({ ...opt, sectionLabel: bCortexName, searchText: `${bCortexName} ${opt.searchText}` })),
+    [isNavSearchItemVisible, bCortexName]
   );
 
   // Kept out of navSearchItems/Suggested Pages so Integrations gets its own

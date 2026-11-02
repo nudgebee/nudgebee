@@ -7,6 +7,7 @@ export const DEFAULT_LOGO = '/branding/default/logo.svg';
 export const DEFAULT_FAVICON = '/favicon.ico';
 export const DEFAULT_TITLE = 'Nudgebee';
 export const DEFAULT_ASSISTANT_NAME = 'nubi';
+export const DEFAULT_BCORTEX_NAME = 'b-Cortex';
 export const DEFAULT_SIGNIN_IMAGE = '/branding/default/logo.svg';
 export const DEFAULT_RELAY_URL = '';
 export const DEFAULT_K8S_COLLECTOR_URL = '';
@@ -92,6 +93,7 @@ const BRANDING_DEFAULTS = {
   faviconUrl: DEFAULT_FAVICON,
   title: DEFAULT_TITLE,
   assistantName: DEFAULT_ASSISTANT_NAME,
+  bCortexName: DEFAULT_BCORTEX_NAME,
   nubiIconUrl: DEFAULT_NUBI_ICON,
   nubiIconLightUrl: DEFAULT_NUBI_ICON_LIGHT,
   loaderUrl: DEFAULT_LOADER_URL,
@@ -127,6 +129,7 @@ const BRANDING_UNRESOLVED = {
   faviconUrl: '',
   title: '',
   assistantName: '',
+  bCortexName: '',
   nubiIconUrl: '',
   nubiIconLightUrl: '',
   loaderUrl: '',
@@ -209,6 +212,7 @@ export const getNubiIconCircleUrl = () =>
   _configCache ? _configCache.nubiIconCircleUrl || _configCache.nubiIconUrl || DEFAULT_NUBI_ICON_CIRCLE : '';
 export const getLoaderUrl = () => (_configCache ? _configCache.loaderUrl || DEFAULT_LOADER_URL : '');
 export const getAssistantName = () => (_configCache ? _configCache.assistantName || DEFAULT_ASSISTANT_NAME : '');
+export const getBCortexName = () => (_configCache ? _configCache.bCortexName || DEFAULT_BCORTEX_NAME : '');
 export const getBrandTitle = () => (_configCache ? _configCache.title || DEFAULT_TITLE : '');
 
 // Sentence-cased assistant name, for copy that opens a sentence or names a UI
@@ -218,7 +222,7 @@ export const getBrandTitle = () => (_configCache ? _configCache.title || DEFAULT
 export const toAssistantLabel = (name) => (name ? name.charAt(0).toUpperCase() + name.slice(1) : name);
 export const getAssistantLabel = () => toAssistantLabel(getAssistantName());
 
-// Fill `{brand}` / `{assistant}` / `{Assistant}` placeholders in STATIC copy, at
+// Fill `{brand}` / `{assistant}` / `{Assistant}` / `{bCortex}` placeholders in STATIC copy, at
 // call time.
 //
 // Static string tables (agent catalogue copy, dashboard widget and entity-table
@@ -235,6 +239,7 @@ export const fillBrandTokens = (text) => {
   const assistant = getAssistantName();
   return text
     .replace(/\{brand\}/g, getBrandTitle())
+    .replace(/\{bCortex\}/g, getBCortexName())
     .replace(/\{Assistant\}/g, toAssistantLabel(assistant))
     .replace(/\{assistant\}/g, assistant);
 };
@@ -292,6 +297,7 @@ export const getBrandingAsset = (key) => {
  * Returns:
  *   - baseTitle: resolved page/app title
  *   - assistantName: AI chatbot display name (default "nubi")
+ *   - bCortexName: display name of the AI memory module (default "b-Cortex")
  *   - logoUrl: resolved logo URL
  *   - faviconUrl: resolved favicon URL
  *   - tenantKey: tenant name-derived key
@@ -308,6 +314,7 @@ export const useTenantBranding = () => {
   return {
     baseTitle: brandingConfig.title,
     assistantName: brandingConfig.assistantName,
+    bCortexName: brandingConfig.bCortexName,
     logoUrl: brandingConfig.logoUrl,
     faviconUrl: brandingConfig.faviconUrl,
     nubiIconUrl: brandingConfig.nubiIconUrl,

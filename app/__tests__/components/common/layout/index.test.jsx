@@ -103,6 +103,7 @@ jest.mock('@hooks/useTenantBranding', () => ({
   DEFAULT_LOGO: '/default-logo.svg',
   DEFAULT_FAVICON: '/favicon.ico',
   toAssistantLabel: jest.requireActual('@hooks/useTenantBranding').toAssistantLabel,
+  useBrandingConfig: () => ({ bCortexName: 'b-Cortex' }),
 }));
 
 // Mock @assets
