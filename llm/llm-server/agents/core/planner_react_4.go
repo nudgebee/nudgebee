@@ -1737,9 +1737,7 @@ func (o *NBReActPlanner4) humanText(input string) string {
 	if isTopLevel {
 		memoryContextBlock = strings.TrimSpace(renderMemoryContextBlock(react4MemoryContext(o.request.MemoryContext)))
 		channelContextBlock = strings.TrimSpace(renderChannelContextBlock(o.request.ChannelContext))
-		if config.Config.LlmServerPlatformAwareAnswersEnabled {
-			platformContextBlock = strings.TrimSpace(renderPlatformContextBlock(resolvePlatform(o.request)))
-		}
+		platformContextBlock = strings.TrimSpace(renderPlatformContextBlock(resolvePlatform(o.request)))
 		userStyleBlock = strings.TrimSpace(renderUserStyleBlock(o.request.UserStyle))
 	}
 

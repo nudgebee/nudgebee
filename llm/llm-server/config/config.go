@@ -120,11 +120,6 @@ type appConfig struct {
 	// secrets stay with the secrets detector, so the PII scrub never sets scrub_secrets.
 	LlmServerEgressFilterPIINerEnabled     bool `mapstructure:"llm_server_egressfilter_pii_ner_enabled"`
 	LlmServerEgressFilterPIITimeoutSeconds int  `mapstructure:"llm_server_egressfilter_pii_timeout_seconds"`
-	// PlatformAwareAnswersEnabled gates rendering platform_context_block into the
-	// ReAct4 human prompt (Platform threading/resolvePlatform itself is always
-	// on - purely additive, no behavior change until this also flips on).
-	// Default off: for testing on specific environments before a wider rollout.
-	LlmServerPlatformAwareAnswersEnabled bool `mapstructure:"llm_server_platform_aware_answers_enabled"`
 	// PII scrubber outage policy: "detect" (default) -> scrubber down forwards RAW (fail-open); "enforce" -> error
 	// (fail-closed, HIPAA/GDPR tenants). Unknown -> "detect", so a typo can't escalate a tenant to fail-closed.
 	LlmServerEgressFilterPIIMode string `mapstructure:"llm_server_egressfilter_pii_mode"`

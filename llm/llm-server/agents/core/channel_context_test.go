@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"nudgebee/llm/config"
-
 	"github.com/stretchr/testify/assert"
 )
 
@@ -75,24 +73,15 @@ func TestRenderPlatformContextBlock_NamesEachPlatformsRealLimits(t *testing.T) {
 	assert.Contains(t, gchat, "a Mermaid diagram is unaffected")
 }
 
-// TestPlatformContextBlock_GatedByFeatureFlag: Platform threading/resolvePlatform
-// stay on unconditionally (pure plumbing, no behavior change on their own) - only
-// injecting the block into the prompt is gated, so it can be tried on specific
-// environments before a wider rollout.
-func TestPlatformContextBlock_GatedByFeatureFlag(t *testing.T) {
-	previous := config.Config.LlmServerPlatformAwareAnswersEnabled
-	t.Cleanup(func() { config.Config.LlmServerPlatformAwareAnswersEnabled = previous })
-
+// TestPlatformContextBlock_AlwaysIncludedAtTopLevel: platform resolution and
+// prompt injection are both unconditional now - a Slack request's human
+// prompt must carry its destination_platform block on every top-level turn.
+func TestPlatformContextBlock_AlwaysIncludedAtTopLevel(t *testing.T) {
 	request := NBAgentRequest{AgentId: "a", AccountId: "acc-1", SessionId: "C064YLRJAHG-1757766276.809109"}
 
-	config.Config.LlmServerPlatformAwareAnswersEnabled = false
-	off := (&NBReActPlanner4{request: request}).humanText("q")
-	assert.NotContains(t, off, "destination_platform")
-
-	config.Config.LlmServerPlatformAwareAnswersEnabled = true
-	on := (&NBReActPlanner4{request: request}).humanText("q")
-	assert.Contains(t, on, "destination_platform")
-	assert.Contains(t, on, "Slack")
+	out := (&NBReActPlanner4{request: request}).humanText("q")
+	assert.Contains(t, out, "destination_platform")
+	assert.Contains(t, out, "Slack")
 }
 
 func TestRenderChannelContextBlock_KeepsHostileTextInsideTheFence(t *testing.T) {
