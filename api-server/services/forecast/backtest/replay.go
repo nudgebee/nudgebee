@@ -326,6 +326,14 @@ func (e *eventSim) apply(now time.Time, res forecast.Result) {
 		}
 		e.close(now, other, false, false)
 		e.raise(now, res.Level)
+	case forecast.StatusNotProjected:
+		if res.RiseHolding {
+			e.close(now, breached, true, true)
+			return
+		}
+		for _, l := range []forecast.Level{medium, high, breached} {
+			e.close(now, l, true, true)
+		}
 	case forecast.StatusInsufficientHistory:
 		for _, l := range []forecast.Level{medium, high, breached} {
 			e.close(now, l, false, true)
