@@ -116,6 +116,7 @@ import {
 import { getNubiIconUrl, useTenantBranding } from '@hooks/useTenantBranding';
 import { useUnsavedChangesTracking } from './hooks/useUnsavedChangesTracking';
 import { useJsonEditorSync } from './hooks/useJsonEditorSync';
+import { useSettingsFromWorkflow } from './hooks/useSettingsFromWorkflow';
 import { useWorkflowHistory } from './hooks/useWorkflowHistory';
 import { useWorkflowClipboard } from './hooks/useWorkflowClipboard';
 import { useWorkflowShortcuts } from './hooks/useWorkflowShortcuts';
@@ -431,26 +432,10 @@ const WorkflowBuilderNoteBook: React.FC<WorkflowBuilderNotebookProps> = ({ mode 
   // const [aiWorkflowInitialized, setAiWorkflowInitialized] = useState<boolean>(false);
 
   // Update workflow settings from loaded workflow data
+  useSettingsFromWorkflow(workflowData, setWorkflowSettings);
+
   useEffect(() => {
     if (workflowData?.definition) {
-      setWorkflowSettings((prev) => {
-        return {
-          timeout: workflowData.definition.timeout ?? prev.timeout,
-          maxInterval: workflowData.definition.retry_policy?.maximum_interval ?? prev.maxInterval,
-          retries: workflowData.definition.retry_policy?.maximum_attempts ?? prev.retries,
-          inputs: workflowData.definition.inputs ?? prev.inputs,
-          outputs: workflowData.definition.output ?? prev.outputs,
-          tags: Object.entries(workflowData.tags || {}).map(([key, value]) => (value ? `${key}:${value}` : key)),
-          status: workflowData.status ?? prev.status,
-          description: workflowData.description ?? prev.description,
-          // ai_invocable is a workflow field; the AI description/keywords live in
-          // the definition alongside the rest of the settings above.
-          aiInvocable: workflowData.ai_invocable ?? prev.aiInvocable,
-          aiAutoApprove: workflowData.ai_auto_approve ?? prev.aiAutoApprove,
-          llmDescription: workflowData.definition.llm_description ?? prev.llmDescription,
-        };
-      });
-
       // Session lineage of the loaded automation, so a workflow without one can't inherit the
       // previously opened workflow's chat. Skipped while a workflow is being created: it is
       // staged with id null / empty tags, and clearing there would drop the session that
