@@ -892,6 +892,39 @@ def rekey_kb_document_marks(pairs: list[tuple[str, str]]) -> int:
     return changed
 
 
+def get_db_now():
+    """The database's current time, in the same timezone-less form as ``updated_at`` (which
+    defaults to NOW()), so it compares with that column exactly. Raises on a database error."""
+    with engine.connect() as connection:
+        return connection.execute(text("SELECT NOW()::timestamp")).scalar()
+
+
+def delete_stale_sys_id_kb_documents(collection_name: str, live_keys: list[str], started_at) -> int:
+    """Drop ``kb_document`` label rows of one collection keyed ``<collection>|<ServiceNow sys_id>``
+    (32 hex characters) that are not among ``live_keys``, the keys the label seed just wrote, and
+    that were last written before ``started_at``, when the seed began. A row another writer
+    (the refresh after an ingest) wrote since then is newer and stays.
+
+    ServiceNow articles are keyed by KB number since the key change, and the seed wrote the new
+    row beside the old one. llm-server reads only the current key, so a sys_id row the seed did
+    not write is never read again and only doubles the counts. A row for a page that is still
+    live is in ``live_keys`` and stays. Idempotent. Returns the rows deleted. Raises on a
+    database error.
+    """
+    with engine.connect() as connection:
+        with connection.begin():
+            result = connection.execute(
+                text(
+                    "DELETE FROM llm_kb_capability_entries "
+                    "WHERE entry_type = 'kb_document' AND collection_name = :collection_name "
+                    "AND document_key ~ '[|][0-9a-f]{32}$' AND NOT (document_key = ANY(:live_keys)) "
+                    "AND updated_at < :started_at"
+                ),
+                {"collection_name": collection_name, "live_keys": live_keys, "started_at": started_at},
+            )
+            return result.rowcount or 0
+
+
 def get_kb_summary_collection_names() -> set[str]:
     """Every collection that has an entry_type = 'kb_collection' row. The backfill
     uses it to find collections whose chunks are labelled but whose row is missing.
