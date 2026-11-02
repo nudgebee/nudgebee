@@ -8,7 +8,8 @@ import (
 	"nudgebee/llm/security"
 )
 
-// JudgeKBResults keeps the single best knowledge-base result, or none.
+// JudgeKBResults keeps the knowledge-base results that answer the question, best
+// first, or none.
 //
 // It pairs with rag-server's ranked mode. That side stops filtering and returns
 // its best documents ranked, because the score it ranks on is normalised per
@@ -16,9 +17,11 @@ import (
 // scores highest whether or not anything relevant was found. This side makes
 // that decision, with the question in front of it.
 //
-// Returning one result rather than a filtered list is deliberate: on 300
-// production questions, 177 had no answer anywhere in the corpus, so the common
-// correct outcome is nothing at all, and the second-best of a bad set is noise.
+// It keeps few, and each on its own merit: on 300 production questions, 177 had
+// no answer anywhere in the corpus, so the common correct outcome is nothing at
+// all, and the second-best of a bad set is noise. More than one is kept only
+// when each answers the question by itself — two runbooks for the same alert —
+// because keeping only the best silently hid the other from the agent (#42824).
 //
 // Fail-open in every direction except a deliberate verdict: disabled, no
 // candidates, or a judge that could not run all return the input untouched. A
@@ -60,37 +63,54 @@ func JudgeKBResults(
 	elapsed := time.Since(started)
 	if !ok {
 		rc.GetLogger().Debug("kb judge: no verdict, keeping retrieval order", "candidates", len(results))
-		recordJudgeVerdict(rc, traceIDs, judgeVerdictUnavailable, "", 0, elapsed)
+		recordJudgeVerdict(rc, traceIDs, judgeVerdictUnavailable, nil, 0, elapsed)
 		return results
 	}
-	if verdict.Keep == KBRerankNone {
-		rc.GetLogger().Info("kb judge: nothing relevant, dropping all candidates", "candidates", len(results))
-		recordJudgeVerdict(rc, traceIDs, judgeVerdictNone, "", 0, elapsed)
-		return RAGSearchResults{}
+	// Each pick clears the cutoff on its own score. The extras are where a
+	// judge asked for a list is most likely to pad it with merely related text.
+	kept := make(RAGSearchResults, 0, len(verdict.Keep))
+	refs := make([]string, 0, len(verdict.Keep))
+	var bestScore float64
+	valid := 0
+	for _, pick := range verdict.Keep {
+		if pick.Index < 0 || pick.Index >= len(results) {
+			// Defended in the parser too; a bad index here would panic rather
+			// than degrade, so it is skipped instead.
+			continue
+		}
+		valid++
+		if pick.Score < config.Config.KBRerankMinScore {
+			continue
+		}
+		if len(kept) == 0 {
+			bestScore = pick.Score
+		}
+		kept = append(kept, results[pick.Index])
+		refs = append(refs, parentRef(results[pick.Index]))
 	}
-	if verdict.Keep < 0 || verdict.Keep >= len(results) {
-		// Defended in the parser too; a bad index here would panic rather than
-		// degrade, so it fails open instead.
+	if len(verdict.Keep) > 0 && valid == 0 {
+		// Every pick pointed outside the candidates: not a verdict about them,
+		// so fail open as for a judge that could not run.
 		return results
 	}
-	if verdict.Score < config.Config.KBRerankMinScore {
-		rc.GetLogger().Info("kb judge: best candidate below cutoff, dropping all",
-			"score", verdict.Score, "cutoff", config.Config.KBRerankMinScore, "candidates", len(results))
-		// Below the cutoff is still a rejection, not an outage.
-		recordJudgeVerdict(rc, traceIDs, judgeVerdictNone, "", 0, elapsed)
+	if len(kept) == 0 {
+		// A keep-none verdict, or picks that were all below the cutoff: both are
+		// a rejection, not an outage.
+		rc.GetLogger().Info("kb judge: nothing relevant, dropping all candidates",
+			"picks", len(verdict.Keep), "cutoff", config.Config.KBRerankMinScore, "candidates", len(results))
+		recordJudgeVerdict(rc, traceIDs, judgeVerdictNone, nil, 0, elapsed)
 		return RAGSearchResults{}
 	}
-	kept := results[verdict.Keep]
-	rc.GetLogger().Info("kb judge: kept one of the candidates",
-		"score", verdict.Score, "index", verdict.Keep, "candidates", len(results))
-	recordJudgeVerdict(rc, traceIDs, judgeVerdictKept, parentRef(kept), verdict.Score, elapsed)
-	return RAGSearchResults{kept}
+	rc.GetLogger().Info("kb judge: kept candidates",
+		"kept", len(kept), "best_score", bestScore, "candidates", len(results))
+	recordJudgeVerdict(rc, traceIDs, judgeVerdictKept, refs, bestScore, elapsed)
+	return kept
 }
 
 // parentRef is the identity rag-server records as a candidate's “ref“: the
 // parent document id written by ingest, falling back to a prefix of the chunk
 // for documents indexed before that existed. Kept in step with
-// rag/core/llm/ranking.py::parent_key, so judge_kept_ref matches exactly one
+// rag/core/llm/ranking.py::parent_key, so each of judge_kept_refs matches exactly one
 // candidate in the trace.
 func parentRef(r RAGSearchResult) string {
 	if id, ok := r.Metadata["parent_id"].(string); ok && id != "" {

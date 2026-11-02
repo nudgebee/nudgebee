@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
+	"slices"
 	"strings"
 
 	llmruntime "nudgebee/llm/llms/runtime"
@@ -22,7 +22,9 @@ func init() {
 }
 
 // kbJudgeSystemPrompt is the STATIC (cacheable) instruction prefix, so it must
-// stay byte-stable across calls for CacheScopeGlobal to serve it from cache.
+// stay byte-stable across calls for CacheScopeGlobal to serve it from cache. The
+// only variable part is the number of extras, which comes from config and so
+// does not change between calls.
 //
 // The reply is one number and one score, and candidates are numbered from 1 so
 // that 0 is free to mean "none of these". That shape was chosen over asking for
@@ -37,27 +39,51 @@ func init() {
 // retrieved runbook for "get me recent log errors in namespace X" scores highly,
 // since the passage genuinely is about log errors. What makes it unhelpful is
 // that the question wanted live data, which no document can supply.
-const kbJudgeSystemPrompt = `You decide which passage from an internal knowledge base answers the user's question.
+const kbJudgeSystemPromptTemplate = `You decide which passages from an internal knowledge base answer the user's question.
 You are given the question and a list of candidate passages, numbered from 1.
 
 Reply with one line of JSON and nothing else:
-{"best": <number>, "score": <number between 0 and 1>}
+%s
 
 "best" is the number of the single passage that best answers the question.
 "best" is 0 when no passage answers it. Answer 0 whenever you are unsure — most questions have no answer in the knowledge base, so 0 is the expected reply.
 Being about the same topic is NOT enough to pick a passage. A passage that is merely related is a 0.
 If the question asks for the current state of a running system (live pod counts, today's logs, current spend), no stored passage can answer it. Answer 0.
 "score" is how well the chosen passage answers the question: 1 means it contains the answer or the exact procedure needed, 0 means no help. With "best": 0, send "score": 0.
-
+%s
 Examples of valid replies:
 {"best": 3, "score": 0.9}
-{"best": 0, "score": 0}`
+%s{"best": 0, "score": 0}`
 
-// kbJudgeObjectRe matches innermost JSON objects, so the verdict can be found in
-// a fenced block or after prose without the pattern spanning unrelated braces.
-var kbJudgeObjectRe = regexp.MustCompile(`\{[^{}]*\}`)
+// kbJudgeDefaultMaxKept is used when llm_kb_rerank_max_kept is unset or not
+// positive.
+const kbJudgeDefaultMaxKept = 3
 
-// llmJudgeKBChunks picks at most one candidate with a fast retrieval-tier call.
+// kbJudgeMaxKept is how many candidates one verdict may keep: the best plus its
+// "also" entries. Enforced in the parser too, so a model that lists more cannot
+// split the prompt's knowledge budget into slivers. 1 is the single-document
+// judge this replaced.
+func kbJudgeMaxKept() int {
+	if n := config.Config.KBRerankMaxKept; n > 0 {
+		return n
+	}
+	return kbJudgeDefaultMaxKept
+}
+
+// kbJudgeSystemPrompt builds the judge's instructions for a verdict that keeps
+// at most maxKept candidates. With maxKept 1 the reply has no "also" at all.
+func kbJudgeSystemPrompt(maxKept int) string {
+	if maxKept <= 1 {
+		return fmt.Sprintf(kbJudgeSystemPromptTemplate, `{"best": <number>, "score": <number between 0 and 1>}`, "", "")
+	}
+	also := fmt.Sprintf(`"also" lists other passages that answer the question on their own just as directly, at most %d — for example a second runbook or SOP for the same alert, even when its steps differ from the best one. Omit "also" when there are none, which is the usual case. A passage that only adds related detail does not belong in "also".`+"\n", maxKept-1)
+	return fmt.Sprintf(kbJudgeSystemPromptTemplate,
+		`{"best": <number>, "score": <number between 0 and 1>, "also": [{"n": <number>, "score": <number between 0 and 1>}]}`,
+		also, `{"best": 2, "score": 0.9, "also": [{"n": 5, "score": 0.8}]}`+"\n")
+}
+
+// llmJudgeKBChunks picks the candidates that answer the question with a fast
+// retrieval-tier call.
 //
 // One call judges every candidate. Per-candidate calls measured better at
 // separating answers from noise (AUC 0.79 against 0.68 on the same 300 questions)
@@ -68,7 +94,7 @@ func llmJudgeKBChunks(
 	accountID, userID, conversationID, messageID, query string,
 	chunks []string,
 ) (KBRerankVerdict, bool) {
-	none := KBRerankVerdict{Keep: KBRerankNone}
+	none := KBRerankVerdict{}
 	if !config.Config.KBRerankEnabled || rc == nil || len(chunks) == 0 {
 		return none, false
 	}
@@ -86,7 +112,7 @@ func llmJudgeKBChunks(
 	}
 
 	messages := []llms.MessageContent{
-		{Role: llms.ChatMessageTypeSystem, Parts: []llms.ContentPart{llms.TextContent{Text: kbJudgeSystemPrompt}}},
+		{Role: llms.ChatMessageTypeSystem, Parts: []llms.ContentPart{llms.TextContent{Text: kbJudgeSystemPrompt(kbJudgeMaxKept())}}},
 		{Role: llms.ChatMessageTypeHuman, Parts: []llms.ContentPart{llms.TextContent{Text: human.String()}}},
 	}
 
@@ -115,7 +141,7 @@ func llmJudgeKBChunks(
 		rc.GetLogger().Warn("kb judge: scoring unavailable, keeping retrieval order", "error", err)
 		return none, false
 	}
-	return parseKBJudgeVerdict(result.Choices[0].Content, len(chunks))
+	return parseKBJudgeVerdict(result.Choices[0].Content, len(chunks), kbJudgeMaxKept())
 }
 
 // parseKBJudgeVerdict extracts the verdict from the model's reply.
@@ -125,18 +151,25 @@ func llmJudgeKBChunks(
 // here is relevant", the other is "I have no verdict, keep what you had". The
 // last usable object wins, so a model that reasons in JSON before concluding is
 // read by its conclusion.
-func parseKBJudgeVerdict(content string, n int) (KBRerankVerdict, bool) {
-	none := KBRerankVerdict{Keep: KBRerankNone}
-	matches := kbJudgeObjectRe.FindAllString(content, -1)
-	for i := len(matches) - 1; i >= 0; i-- {
+//
+// Objects are found by decoding from each "{" backwards rather than by pattern,
+// because the verdict nests "also" objects: an innermost-object match would only
+// ever see those, which carry no "best" and would be skipped.
+func parseKBJudgeVerdict(content string, n, maxKept int) (KBRerankVerdict, bool) {
+	none := KBRerankVerdict{}
+	for i := strings.LastIndexByte(content, '{'); i >= 0; i = strings.LastIndexByte(content[:i], '{') {
 		var raw struct {
 			// Pointer, so a missing "best" is detectable rather than defaulting
 			// to 0 — which is a meaningful value here, not a zero value.
 			// json.Number so a quoted number or "3.0" still parses.
 			Best  *json.Number `json:"best"`
 			Score *json.Number `json:"score"`
+			// Raw, so a malformed "also" costs only the extras: decoded as a
+			// typed list it would fail the whole object, and a valid "best"
+			// would be lost to a fail-open that passes every candidate.
+			Also json.RawMessage `json:"also"`
 		}
-		if err := json.Unmarshal([]byte(matches[i]), &raw); err != nil || raw.Best == nil {
+		if err := json.NewDecoder(strings.NewReader(content[i:])).Decode(&raw); err != nil || raw.Best == nil {
 			continue
 		}
 		best, ok := kbJudgeInt(*raw.Best)
@@ -151,15 +184,43 @@ func parseKBJudgeVerdict(content string, n int) (KBRerankVerdict, bool) {
 			// dropping every candidate on it would be the expensive mistake.
 			continue
 		}
-		var score float64
-		if raw.Score != nil {
-			if f, err := raw.Score.Float64(); err == nil {
-				score = math.Max(0, math.Min(1, f))
-			}
+		verdict := KBRerankVerdict{Keep: []KBRerankPick{{Index: best - 1, Score: kbJudgeScore(raw.Score)}}}
+		var extras []struct {
+			N     *json.Number `json:"n"`
+			Score *json.Number `json:"score"`
 		}
-		return KBRerankVerdict{Keep: best - 1, Score: score}, true
+		_ = json.Unmarshal(raw.Also, &extras)
+		for _, also := range extras {
+			if len(verdict.Keep) >= maxKept {
+				break
+			}
+			if also.N == nil {
+				continue
+			}
+			// An extra that is out of range or repeats a pick is dropped on its
+			// own; it does not cast doubt on the rest of the verdict.
+			idx, ok := kbJudgeInt(*also.N)
+			if !ok || idx < 1 || idx > n || slices.ContainsFunc(verdict.Keep, func(p KBRerankPick) bool { return p.Index == idx-1 }) {
+				continue
+			}
+			verdict.Keep = append(verdict.Keep, KBRerankPick{Index: idx - 1, Score: kbJudgeScore(also.Score)})
+		}
+		return verdict, true
 	}
 	return none, false
+}
+
+// kbJudgeScore reads a 0-1 score, clamping out-of-range values; a missing or
+// unreadable score is 0.
+func kbJudgeScore(num *json.Number) float64 {
+	if num == nil {
+		return 0
+	}
+	f, err := num.Float64()
+	if err != nil {
+		return 0
+	}
+	return math.Max(0, math.Min(1, f))
 }
 
 // kbJudgeInt reads a candidate number that may arrive as 3, "3" or 3.0.

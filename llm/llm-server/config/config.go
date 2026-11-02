@@ -710,6 +710,9 @@ type appConfig struct {
 	// KBRerankMinScore: below this best-candidate score insert nothing (177/300 prod questions had no answer in the
 	// corpus). Not tuned yet, set from traced traffic. 0 = insert any candidate.
 	KBRerankMinScore float64 `mapstructure:"llm_kb_rerank_min_score"`
+	// KBRerankMaxKept: most KB results the judge may keep for one question, best first — more than one when
+	// several each answer it, e.g. two runbooks for one alert (#42824). 1 = the single-document judge. Default 3.
+	KBRerankMaxKept int `mapstructure:"llm_kb_rerank_max_kept"`
 	// MemoryRerankMinScore: coarse cosine floor (0..1) before the LLM rerank; only cuts the obvious tail since same-domain
 	// hits cluster ~0.85. Default 0.8, 0 disables; skipped if it would leave < 2 candidates.
 	MemoryRerankMinScore float64 `mapstructure:"llm_memory_rerank_min_score"`
@@ -1228,6 +1231,7 @@ func init() {
 	viper.SetDefault("llm_kb_title_sop_words", DefaultKBTitleSOPWords)
 	viper.SetDefault("llm_kb_title_sop_exclusions", DefaultKBTitleSOPExclusions)
 	viper.SetDefault("llm_kb_rerank_min_score", 0.0)
+	viper.SetDefault("llm_kb_rerank_max_kept", 3)
 	// Weights favour query match (similarity+relevancy) over decay, renormalized per row.
 	viper.SetDefault("llm_memory_rerank_w_similarity", 0.35)
 	viper.SetDefault("llm_memory_rerank_w_relevancy", 0.45)

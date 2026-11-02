@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/lib/pq"
@@ -68,7 +69,7 @@ const (
 // asking "why didn't it load my runbook" needs the difference between "search
 // never returned it" and "it was returned and something else was picked".
 const (
-	whyPicked        = "Picked as the best match and given to the agent."
+	whyPicked        = "Picked as answering the question and given to the agent."
 	whyUnchecked     = "Given to the agent without a relevance check."
 	whyOtherPicked   = "Returned by search, but a different document was picked."
 	whyNotAnswer     = "Returned by search, but judged not to answer this question."
@@ -109,7 +110,8 @@ func GetKnowledgeActivity(rc *security.RequestContext, accountID, conversationID
 	}
 
 	const q = `SELECT message_id, query, coalesce(n_retrieved, 0), coalesce(judge_verdict, ''),
-		       coalesce(judge_kept_ref, ''), coalesce(fallback_reason, ''), coalesce(candidates, '[]'::jsonb)
+		       coalesce(judge_kept_refs, array_remove(ARRAY[judge_kept_ref], NULL)),
+		       coalesce(fallback_reason, ''), coalesce(candidates, '[]'::jsonb)
 		FROM llm_retrieval_trace
 		WHERE conversation_id = $1 AND message_id = ANY($2) AND cloud_account_id = $3
 		  AND module = 'knowledge_base'
@@ -121,10 +123,11 @@ func GetKnowledgeActivity(rc *security.RequestContext, accountID, conversationID
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
-		var messageID, query, verdict, keptRef, fallback string
+		var messageID, query, verdict, fallback string
+		var keptRefs pq.StringArray
 		var retrieved int
 		var candidatesJSON []byte
-		if err := rows.Scan(&messageID, &query, &retrieved, &verdict, &keptRef, &fallback, &candidatesJSON); err != nil {
+		if err := rows.Scan(&messageID, &query, &retrieved, &verdict, &keptRefs, &fallback, &candidatesJSON); err != nil {
 			return byMessage, err
 		}
 		var candidates []traceCandidate
@@ -138,7 +141,7 @@ func GetKnowledgeActivity(rc *security.RequestContext, accountID, conversationID
 		if activity.Searches == nil {
 			activity.Searches = []KnowledgeSearch{}
 		}
-		activity.Searches = append(activity.Searches, buildKnowledgeSearch(query, retrieved, verdict, keptRef, fallback, candidates))
+		activity.Searches = append(activity.Searches, buildKnowledgeSearch(query, retrieved, verdict, keptRefs, fallback, candidates))
 		byMessage[messageID] = activity
 	}
 	if err := rows.Err(); err != nil {
@@ -180,7 +183,7 @@ func withActivityTotals(activity KnowledgeActivity) KnowledgeActivity {
 	return activity
 }
 
-func buildKnowledgeSearch(query string, retrieved int, verdict, keptRef, fallback string, candidates []traceCandidate) KnowledgeSearch {
+func buildKnowledgeSearch(query string, retrieved int, verdict string, keptRefs []string, fallback string, candidates []traceCandidate) KnowledgeSearch {
 	search := KnowledgeSearch{Query: query, Scored: retrieved, Documents: []KnowledgeSearchDocument{}}
 
 	for _, c := range candidates {
@@ -193,7 +196,7 @@ func buildKnowledgeSearch(query string, retrieved int, verdict, keptRef, fallbac
 			doc.Stage, doc.Why = stageDroppedSibling, whySamePage
 		case c.Status == stageDroppedRank:
 			doc.Stage, doc.Why = stageDroppedRank, whyOutranked
-		case verdict == judgeVerdictKept && c.Ref != "" && c.Ref == keptRef:
+		case verdict == judgeVerdictKept && c.Ref != "" && slices.Contains(keptRefs, c.Ref):
 			doc.Stage, doc.Why = stageAdded, whyPicked
 		case verdict == judgeVerdictKept:
 			doc.Stage, doc.Why = stageReturned, whyOtherPicked
