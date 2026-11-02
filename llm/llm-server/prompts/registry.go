@@ -151,6 +151,24 @@ func resolve(module string) (PromptCategory, error) {
 // The previous versioning rollout kept "" + fall back to the legacy tree, which is why
 // it served stale prompts for months without anyone noticing.
 func GetPromptStrict(ctx context.Context, module string, accountID string, args ...any) (string, error) {
+	return renderPrompt(ctx, module, accountID, nil, args...)
+}
+
+// GetPromptWithRunbookSteps is GetPrompt with the runbook-steps text resolved (see
+// ApplyRunbookSteps) on the template before the arguments are filled in. Resolving it first
+// means text inside the arguments (an alert's title or labels, say) is never read as a marker:
+// with the feature off the prompt is the template without the section for any input.
+func GetPromptWithRunbookSteps(ctx context.Context, module string, accountID string, runbookSteps bool, args ...any) string {
+	data, err := renderPrompt(ctx, module, accountID, func(template string) string { return ApplyRunbookSteps(template, runbookSteps) }, args...)
+	if err != nil {
+		slog.Error("prompts: registered prompt failed to resolve at runtime", "module", module, "error", err)
+		return ""
+	}
+	return data
+}
+
+// renderPrompt loads a prompt template, applies transform to it when given, then fills in args.
+func renderPrompt(ctx context.Context, module string, accountID string, transform func(string) string, args ...any) (string, error) {
 	category, err := resolve(module)
 	if err != nil {
 		return "", err
@@ -172,6 +190,9 @@ func GetPromptStrict(ctx context.Context, module string, accountID string, args 
 	}
 
 	data := resp.Content
+	if transform != nil {
+		data = transform(data)
+	}
 	if len(args) > 0 {
 		data = fmt.Sprintf(data, args...)
 	}

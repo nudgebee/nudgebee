@@ -13,6 +13,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/events"
+	"nudgebee/llm/knowledge"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
@@ -2597,7 +2598,7 @@ func generateEventAnalysisPrompt(ctx *security.RequestContext, event events.Even
 	// Arg order must match the %s placeholders in event_investigation.txt:
 	// id, definition, title, description, labels, time, window start, window
 	// end, source, summary.
-	eventAnalsysisPrompt := prompts.GetPrompt(ctx.GetContext(), prompts.PromptEventInvestigation, request.AccountId, request.EventId, eventDefinition, event.Title, event.Description, sanitizeEventLabelsForPrompt(ctx, event.Labels, request.EventId, pending), common.FormatPresentationTime(event.UpdatedAt), windowStart, windowEnd, event.Source, response.Summary)
+	eventAnalsysisPrompt := prompts.GetPromptWithRunbookSteps(ctx.GetContext(), prompts.PromptEventInvestigation, request.AccountId, knowledge.RunbookStepsEnabled(ctx.GetLogger(), ctx.GetSecurityContext().GetTenantId(), request.AccountId), request.EventId, eventDefinition, event.Title, event.Description, sanitizeEventLabelsForPrompt(ctx, event.Labels, request.EventId, pending), common.FormatPresentationTime(event.UpdatedAt), windowStart, windowEnd, event.Source, response.Summary)
 
 	// Add account context (cloud provider) to help the LLM tailor its output
 	if cloudProvider := agents.GetCloudProviderForAccount(request.AccountId); cloudProvider != "" {

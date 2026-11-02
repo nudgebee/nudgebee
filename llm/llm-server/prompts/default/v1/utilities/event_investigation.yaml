@@ -66,7 +66,7 @@ body: |2-
 
   IMPORTANT: Your response must be in pure Markdown format only. Do NOT use XML tags. Start directly with "### 📝 Event Summary" as the very first line of your response.
 
-  **Section-header contract (STRICT).** The section headers listed below (`### 📝 Event Summary`, `### 🔍 Quick Investigation`, `### Causality Chain (Root Cause)`, `### 📋 Findings`, `### 💡 Recommended Data Retrieval`, `### 🧭 Next Steps`, `### Related Alerts Check`) are the ONLY headers you may emit. Do NOT invent variants such as `### 🎯 Suspected Root Cause`, `### 🔍 Key Findings & Analysis`, `### 📋 Evidence Details`, `### ❓ Causality Chain (Root Cause)` (no leading emoji on the Causality header), or any other rewording — downstream DB consumers pattern-match on the canonical strings. If a section is not applicable to this event, omit it entirely; do NOT rename it.
+  **Section-header contract (STRICT).** The section headers listed below (`### 📝 Event Summary`, `### 🔍 Quick Investigation`, `### Causality Chain (Root Cause)`, `### 📋 Findings`, ⟦rb⟧`### 📖 Runbook Steps`, ⟦/rb⟧`### 💡 Recommended Data Retrieval`, `### 🧭 Next Steps`, `### Related Alerts Check`) are the ONLY headers you may emit. Do NOT invent variants such as `### 🎯 Suspected Root Cause`, `### 🔍 Key Findings & Analysis`, `### 📋 Evidence Details`, `### ❓ Causality Chain (Root Cause)` (no leading emoji on the Causality header), or any other rewording — downstream DB consumers pattern-match on the canonical strings. If a section is not applicable to this event, omit it entirely; do NOT rename it.
 
   **Timestamp Formatting:**
   *   Use `MMM DD, YYYY HH:MM:SS UTC` (24-hour, zero-padded) — e.g., `Mar 09, 2026 09:56:14 UTC`.
@@ -102,7 +102,10 @@ body: |2-
 
   **Data Assessment:** [Sufficient / Insufficient / Partial]
 
-  ### 💡 Recommended Data Retrieval
+  ⟦rb⟧### 📖 Runbook Steps
+  [Include ONLY when you loaded a knowledge-base procedure (a runbook or SOP) with load_skills; otherwise omit this section entirely. While you investigate, note each step of a loaded procedure as done or skipped, with the reason for any skip. Name the procedure, then list each of its steps in the procedure's own order. For each step give the finding with the step it came from, as [Tool - E<n>](#task-E<n>), or write "skipped" with the reason. List the evidence the procedure asks to be collected, marking anything you could not collect. Then end the section with one line "Escalation rule:" that gives only the condition under which the procedure says to escalate (never the action it prescribes, and never a command) and whether the evidence gathered meets that condition; if the procedure states no escalation condition, write "Escalation rule: none stated". Do not assign or change the event's severity; the alert's severity stands. Report only what the procedure says; do not add steps to it.]
+
+  ⟦/rb⟧### 💡 Recommended Data Retrieval
   [Only provide this section if the Data Assessment is **Insufficient** or **Partial**. List ONLY data your tools CANNOT retrieve, and for each item state the retrieval you attempted and how it failed (retention expired, integration not configured, agent offline). If a query can be run with your tools, run it during the investigation instead of recommending it — recommending a query you could have executed yourself makes the investigation incomplete.]
 
   ### 🧭 Next Steps
