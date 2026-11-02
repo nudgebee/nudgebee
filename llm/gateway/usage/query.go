@@ -66,7 +66,10 @@ type TimeSeriesRow struct {
 	Key      string    `json:"key"` // "overall" for now
 	CostUsd  float64   `json:"cost_usd"`
 	Requests int64     `json:"requests"`
-	Tokens   int64     `json:"tokens"`
+	Tokens   int64     `json:"tokens"` // input + output
+	// Split of Tokens, so the over-time chart can stack input vs output (#40390).
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
 }
 
 // TimeSeries mirrors llm-server's shape (a map keyed by dimension).
@@ -989,6 +992,11 @@ func timeSeries(db *common.DatabaseManager, req Request) (*TimeSeries, error) {
 	if err := db.QueryAndScan(&rows, q, req.aggArgs()...); err != nil {
 		return nil, fmt.Errorf("usage: time-series aggregation: %w", err)
 	}
+	return &TimeSeries{Granularity: trunc, ByDimension: map[string][]TimeSeriesRow{"overall": foldTimeSeries(rows)}}, nil
+}
+
+// foldTimeSeries merges the aggregated rows into one point per bucket, in query order.
+func foldTimeSeries(rows []tsRow) []TimeSeriesRow {
 	byBucket := map[time.Time]*TimeSeriesRow{}
 	var order []time.Time
 	for _, r := range rows {
@@ -999,6 +1007,8 @@ func timeSeries(db *common.DatabaseManager, req Request) (*TimeSeries, error) {
 			order = append(order, r.Bucket)
 		}
 		b.Requests += r.Requests
+		b.InputTokens += r.Input
+		b.OutputTokens += r.Output
 		b.Tokens += r.Input + r.Output
 		b.CostUsd += r.Cost
 	}
@@ -1006,5 +1016,5 @@ func timeSeries(db *common.DatabaseManager, req Request) (*TimeSeries, error) {
 	for _, t := range order {
 		out = append(out, *byBucket[t])
 	}
-	return &TimeSeries{Granularity: trunc, ByDimension: map[string][]TimeSeriesRow{"overall": out}}, nil
+	return out
 }

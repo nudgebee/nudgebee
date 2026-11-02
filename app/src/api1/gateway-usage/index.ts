@@ -57,7 +57,11 @@ export interface GatewayTimeSeriesRow {
   key: string;
   cost_usd: number;
   requests: number;
+  /** input_tokens + output_tokens. */
   tokens: number;
+  /** Split of `tokens`; absent from a gateway older than #40390. */
+  input_tokens?: number;
+  output_tokens?: number;
 }
 
 export interface GatewayTimeSeries {

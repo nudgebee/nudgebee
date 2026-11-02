@@ -324,3 +324,18 @@ func TestRollUp_OneRowPerModel(t *testing.T) {
 	assert.Equal(t, map[string]int64{"vllm": 577, "openai": 73, "anthropic": 10}, providers)
 	assert.Equal(t, int64(660), m.Totals.TotalRequests)
 }
+
+// Each time-series point carries the input/output split, and the two add up to Tokens (#40390).
+func TestFoldTimeSeries_SplitsTokens(t *testing.T) {
+	d1 := time.Date(2026, 10, 7, 0, 0, 0, 0, time.UTC)
+	d2 := d1.AddDate(0, 0, 1)
+	out := foldTimeSeries([]tsRow{
+		{Bucket: d1, Requests: 40, Input: 352_200, Output: 29_127, Cost: 1.5},
+		{Bucket: d2, Requests: 3, Input: 900, Output: 100, Cost: 0.01},
+	})
+
+	assert.Equal(t, []TimeSeriesRow{
+		{Bucket: d1, Key: "overall", CostUsd: 1.5, Requests: 40, Tokens: 381_327, InputTokens: 352_200, OutputTokens: 29_127},
+		{Bucket: d2, Key: "overall", CostUsd: 0.01, Requests: 3, Tokens: 1_000, InputTokens: 900, OutputTokens: 100},
+	}, out)
+}
