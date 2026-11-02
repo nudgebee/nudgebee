@@ -355,7 +355,10 @@ func TestESUtilSearch_NoDataIsNotTooManyBuckets(t *testing.T) {
 	require.True(t, ok)
 	spec := esUtilSearchSpec{cfg: &ElasticsearchConfig{Url: srv.URL}, esURL: srv.URL + "/m/_search",
 		plan: plan, scope: esScopeCluster, startMs: testStartMs, endMs: testStartMs + rangeSec*1000}
-	require.True(t, spec.groupsByPodAtWideScope(false))
+	require.True(t, spec.groupsByPodAtWideScope(false), "the OTel-native source still sums per pod")
+	ecsOnly := spec
+	ecsOnly.plan.Sources = plan.Sources[:1]
+	require.False(t, ecsOnly.groupsByPodAtWideScope(false), "a per-cycle total has no pod groups to size")
 	out, sent, err := spec.search(72)
 	require.NoError(t, err)
 	assert.Zero(t, esUtilMatchedDocs(out))

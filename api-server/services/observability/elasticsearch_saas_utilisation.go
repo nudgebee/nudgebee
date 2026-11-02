@@ -148,6 +148,17 @@ type esMetricSource struct {
 	// cluster sum over pods behind the sum over nodes — so it is not computed, and
 	// does not count against search.max_buckets, on clusters that have the cheap one.
 	Fallback bool
+	// PerCycle answers the summed total as the average per collection: every document
+	// in a bucket summed, divided by how many collections the bucket holds. Summing one
+	// value per GroupBy series instead counts every series SEEN in the bucket, so a pod
+	// or spot node replaced inside a wide bucket is counted twice — a 24h memory limit
+	// read 5x high on the test cluster (#40363). Only for kube-state-metrics sources:
+	// metricbeat stamps every document of one fetch with the fetch's start time, so a
+	// collection is one distinct @timestamp per agent. Kubelet-sourced metrics come
+	// from one agent per node, each on its own clock, and do not have that property.
+	// GroupBy is kept: it still scopes the container filter, and the per-pod forms of
+	// the same field are built from the sources without this flag.
+	PerCycle bool
 }
 
 // esUtilScope is the granularity a utilisation request is asking about. The previous
@@ -323,6 +334,16 @@ func esSpecSources(ecsField, otelMetric string) []esMetricSource {
 	return []esMetricSource{esSpecSource(ecsField), native}
 }
 
+// esSpecTotalSources is esSpecSources for the summed request/limit keys, with the
+// ECS source read per collection — see esMetricSource.PerCycle. The OTel-native
+// source keeps the per-series sum: its timestamps have not been checked against a
+// live collector.
+func esSpecTotalSources(ecsField, otelMetric string) []esMetricSource {
+	sources := esSpecSources(ecsField, otelMetric)
+	sources[0].PerCycle = true
+	return sources
+}
+
 // esNodeCPUUsageSources / esNodeMemUsageSources answer cluster- and node-scope
 // usage. The kubelet `node` metricset is the direct source, but it is NOT always
 // enabled: the Elastic Agent Kubernetes integration lets each metricset be turned on
@@ -422,16 +443,17 @@ func esReplicaSources(deploymentField, replicasetField string) []esMetricSource 
 
 // esCapacitySource builds a node capacity source (state_node metricset). Allocatable
 // is preferred over capacity: it is what the scheduler can actually place work on,
-// which is the number the utilisation gauge divides by.
+// which is the number the utilisation gauge divides by. The ECS sources are read per
+// collection: spot nodes come and go inside a wide bucket.
 func esCapacitySource(allocatable, capacity, otelAllocatable string) []esMetricSource {
 	return []esMetricSource{
 		{
 			Field: allocatable, Scale: esNoScale, Agg: "max",
-			GroupBy: []string{esECSFields.Node}, Fields: esECSFields,
+			GroupBy: []string{esECSFields.Node}, Fields: esECSFields, PerCycle: true,
 		},
 		{
 			Field: capacity, Scale: esNoScale, Agg: "max",
-			GroupBy: []string{esECSFields.Node}, Fields: esECSFields,
+			GroupBy: []string{esECSFields.Node}, Fields: esECSFields, PerCycle: true,
 		},
 		esOTelNativeSource(otelAllocatable, esNoScale, "max", []string{esOTelNativeFields.Node}),
 	}
@@ -611,13 +633,13 @@ func esUtilisationMetric(key string, scope esUtilScope, containerNamed bool) (es
 		return esUtilMetric{Sources: memUsage, Series: esSeriesMax}, true
 
 	case KeyCPURequest, KeyCPURequestPod:
-		return esUtilMetric{Sources: esSpecSources("kubernetes.container.cpu.request.cores", "k8s.container.cpu_request")}, true
+		return esUtilMetric{Sources: esSpecTotalSources("kubernetes.container.cpu.request.cores", "k8s.container.cpu_request")}, true
 	case KeyCPULimit, KeyCPULimitPod:
-		return esUtilMetric{Sources: esSpecSources("kubernetes.container.cpu.limit.cores", "k8s.container.cpu_limit")}, true
+		return esUtilMetric{Sources: esSpecTotalSources("kubernetes.container.cpu.limit.cores", "k8s.container.cpu_limit")}, true
 	case KeyMemoryRequest:
-		return esUtilMetric{Sources: esSpecSources("kubernetes.container.memory.request.bytes", "k8s.container.memory_request")}, true
+		return esUtilMetric{Sources: esSpecTotalSources("kubernetes.container.memory.request.bytes", "k8s.container.memory_request")}, true
 	case KeyMemoryLimit:
-		return esUtilMetric{Sources: esSpecSources("kubernetes.container.memory.limit.bytes", "k8s.container.memory_limit")}, true
+		return esUtilMetric{Sources: esSpecTotalSources("kubernetes.container.memory.limit.bytes", "k8s.container.memory_limit")}, true
 
 	case KeyCPUTotal:
 		return esUtilMetric{Sources: esCapacitySource(
@@ -913,7 +935,7 @@ func (s esUtilSearchSpec) groupsByPodAtWideScope(primaryOnly bool) bool {
 		return false
 	}
 	for _, src := range s.plan.Sources {
-		if esSourceUnusableAtScope(src, s.meta, s.scope) || (primaryOnly && src.Fallback) {
+		if esSourceUnusableAtScope(src, s.meta, s.scope) || (primaryOnly && src.Fallback) || src.PerCycle {
 			continue
 		}
 		for _, g := range src.GroupBy {
@@ -1105,7 +1127,7 @@ func esUtilGroupsPerBucket(body []byte) (int64, error) {
 		}
 		var largest int64
 		for _, b := range sr.TS.Buckets {
-			n := int64(1 + len(b.G0.Buckets))
+			n := int64(1 + len(b.G0.Buckets) + len(b.Ag.Buckets))
 			for _, g := range b.G0.Buckets {
 				n += int64(len(g.G1.Buckets))
 			}
@@ -1353,16 +1375,22 @@ func esSourceAgg(src esMetricSource, meta RequestMetadata, scope esUtilScope, st
 	}
 
 	tsAggs := map[string]any{}
-	for k, v := range groupAgg {
-		tsAggs[k] = v
+	if src.PerCycle {
+		// No per-series groups, so no busiest-pod / pod-count stats: no key reads them
+		// off a kube-state-metrics total.
+		tsAggs = esPerCycleAggs(src.Field)
+	} else {
+		for k, v := range groupAgg {
+			tsAggs[k] = v
+		}
+		tsAggs["total"] = map[string]any{"sum_bucket": map[string]any{"buckets_path": totalPath}}
+		// One stats_bucket over the same path gives the busiest pod and the pod count for
+		// free. Emitted on every query rather than only when a key asks for it: the
+		// rendered body is the dedup key, so keeping it identical is what lets pod_count
+		// ride memory_usage's search and cpu_usage_max_pod ride cpu_usage's, instead of
+		// forking two more round trips per chart.
+		tsAggs["series"] = map[string]any{"stats_bucket": map[string]any{"buckets_path": totalPath}}
 	}
-	tsAggs["total"] = map[string]any{"sum_bucket": map[string]any{"buckets_path": totalPath}}
-	// One stats_bucket over the same path gives the busiest pod and the pod count for
-	// free. Emitted on every query rather than only when a key asks for it: the
-	// rendered body is the dedup key, so keeping it identical is what lets pod_count
-	// ride memory_usage's search and cpu_usage_max_pod ride cpu_usage's, instead of
-	// forking two more round trips per chart.
-	tsAggs["series"] = map[string]any{"stats_bucket": map[string]any{"buckets_path": totalPath}}
 	if src.Counter {
 		tsAggs["rate"] = map[string]any{"derivative": map[string]any{"buckets_path": "total", "unit": "1s"}}
 	}
@@ -1410,6 +1438,46 @@ func esSourceAgg(src esMetricSource, meta RequestMetadata, scope esUtilScope, st
 	return map[string]any{
 		"filter": map[string]any{"bool": map[string]any{"filter": filters}},
 		"aggs":   aggs,
+	}
+}
+
+// esPerCycleAgentField is the ECS field naming the agent that shipped a document.
+const esPerCycleAgentField = "agent.id"
+
+// esPerCycleAggs renders a PerCycle source's per-bucket aggregations:
+//
+//	s:     sum(field)                          # every document in the bucket
+//	ag:    terms(agent.id) -> n: cardinality(@timestamp)
+//	cycles: sum_bucket(ag>n)                   # collections, counted per agent
+//	total: bucket_script(s / cycles)
+//
+// Counting collections per agent is what keeps duplicate reporters from doubling the
+// total: two agents scraping the same kube-state-metrics double both the sum and the
+// count, and an agent restarted mid-bucket adds its collections to the count rather
+// than its documents to a second series. Documents without an agent id count as one
+// agent. cardinality is near-exact below precision_threshold, which a bucket only
+// reaches past 11h at one collection a second. A bucket always holds a document
+// (min_doc_count 1), so cycles is never zero.
+//
+// A collection cut short — seen on the test cluster when the agent restarted: 168 of
+// ~417 pods under one timestamp — counts as a whole one, so its bucket dips (19% at a
+// 288s step, under 2% at 24h's coarse step). Excluding it needs each collection's sum,
+// one bucket per collection: 60,480 over 7d at the agent's default 10s period, past
+// search.max_buckets. A rare dip was chosen over that.
+func esPerCycleAggs(field string) map[string]any {
+	return map[string]any{
+		"s": map[string]any{"sum": map[string]any{"field": field}},
+		"ag": map[string]any{
+			"terms": map[string]any{"field": esPerCycleAgentField, "size": esUtilTermsSize, "missing": "_none_"},
+			"aggs": map[string]any{
+				"n": map[string]any{"cardinality": map[string]any{"field": "@timestamp", "precision_threshold": 40000}},
+			},
+		},
+		"cycles": map[string]any{"sum_bucket": map[string]any{"buckets_path": "ag>n"}},
+		"total": map[string]any{"bucket_script": map[string]any{
+			"buckets_path": map[string]any{"s": "s", "cycles": "cycles"},
+			"script":       "params.s / params.cycles",
+		}},
 	}
 }
 
@@ -1489,6 +1557,10 @@ type esUtilBucket struct {
 		SumOtherDocCount int64            `json:"sum_other_doc_count"`
 		Buckets          []esUtilG0Bucket `json:"buckets"`
 	} `json:"g0"`
+	// A PerCycle source's per-agent groups. Only counted, for the bucket budget.
+	Ag struct {
+		Buckets []json.RawMessage `json:"buckets"`
+	} `json:"ag"`
 }
 
 // esUtilG0Bucket is one group (a pod, or a node) inside a histogram bucket. Read
