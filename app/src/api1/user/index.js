@@ -25,12 +25,10 @@ const RECENT_PAGE_SEARCHES_LIMIT = 3;
 // Replaces the old per-cluster `latest-<clusterValue>-K8sAgentSnackbar` keys so
 // we keep a single consolidated entry under `nudgebee.userPreferences`.
 export const PREFERENCE_K8S_AGENT_SNACKBAR = 'k8s_agent_snackbar';
-// Set once the first-login app-overview tour has been shown (per browser).
+// Set once the first-login app-overview welcome card has been answered, either
+// way (per browser): "Let's go" starts the tour, "Skip" declines it, and
+// both mean the card has had its one chance and shouldn't auto-open again.
 export const PREFERENCE_APP_TOUR_SEEN = 'app_tour_seen';
-// Epoch-ms until which the app-overview welcome card stays snoozed (24h per
-// Snooze click). Stale values are harmless — past timestamps just fail the
-// `Date.now() < value` check.
-export const PREFERENCE_APP_TOUR_SNOOZED_UNTIL = 'app_tour_snoozed_until';
 // Set once the corresponding first-visit Troubleshoot tour has been shown, one
 // flag per top-level view (All Events overview / Investigations / Knowledge
 // Graph). Per browser, like the app-overview flag above.
@@ -64,7 +62,6 @@ const availablePreferences = [
   PREFERENCE_TABLE_PAGE_SIZE,
   PREFERENCE_K8S_AGENT_SNACKBAR,
   PREFERENCE_APP_TOUR_SEEN,
-  PREFERENCE_APP_TOUR_SNOOZED_UNTIL,
   PREFERENCE_TROUBLESHOOT_TOUR_SEEN,
   PREFERENCE_TROUBLESHOOT_INVESTIGATIONS_TOUR_SEEN,
   PREFERENCE_TROUBLESHOOT_KG_TOUR_SEEN,
