@@ -20,6 +20,7 @@ import (
 	"nudgebee/services/bootstrap"
 	"nudgebee/services/common"
 	"nudgebee/services/config"
+	"nudgebee/services/integrationhealth"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/internal/database"
 
@@ -247,6 +248,17 @@ func main() {
 	firstRunCtx, stopFirstRun := context.WithCancel(context.Background())
 	bootstrap.RunFirstRun(firstRunCtx, logger)
 
+	// Integration health from agent state (#42309): drains the queue the V1084
+	// trigger fills. Background-jobs pods only; stopped before cleanup closes the DB.
+	healthCtx, stopHealth := context.WithCancel(context.Background())
+	if config.RunsBackgroundJobs() {
+		if dbms, err := database.GetDatabaseManager(database.Metastore); err != nil {
+			slog.Error("integration health: refresh loop not started", "error", err)
+		} else {
+			go integrationhealth.RunRefreshLoop(healthCtx, dbms.Db)
+		}
+	}
+
 	// Encrypt secret config values still stored in plaintext, or flagged wrong.
 	// Background-jobs pods only. Idempotent, so it simply runs on every boot; a
 	// failure (e.g. the schema is not migrated yet) is retried on the next.
@@ -278,6 +290,7 @@ func main() {
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 	if err := serve(srv, c, shutdownTimeout, func() {
 		stopFirstRun()
+		stopHealth()
 		stopBackfill()
 		cleanup()
 	}); err != nil {
