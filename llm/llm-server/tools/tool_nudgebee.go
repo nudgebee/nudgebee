@@ -81,7 +81,73 @@ var nudgebeeAccountColumns = []string{
 }
 
 var nudgebeeIntegrationColumns = []string{
-	"id", "name", "type", "source", "status", "updated_at",
+	"id", "name", "type", "source", "status", "updated_at", nudgebeeIntegrationHealthColumn,
+}
+
+// nudgebeeIntegrationHealthColumn is the list's derived health (#42309). The
+// tools return it as "health", next to "status" (the configured on/off state).
+const nudgebeeIntegrationHealthColumn = "integration_health"
+
+// nudgebeeIntegrationHealthDescription explains the two fields every integration
+// read tool returns, so the planner never reads "enabled" as "working".
+const nudgebeeIntegrationHealthDescription = "Each row has 'status', the configured on/off state (for example enabled or disabled; it says nothing about whether the integration works), and 'health', the last known working state from signals Nudgebee already stores: overall.status is healthy, unhealthy or unknown with a reason. nudgebee_integration_get_status also returns scopes, the same per account ('*' when not per account) with last_checked_at; nudgebee_integrations_list returns differing_scopes, the number of accounts whose verdict differs from overall. Unknown means no stored signal covers it; only nudgebee_integration_diagnose actively tests a connection."
+
+// nudgebeeExposeIntegrationHealth renames each row's integration_health to health.
+// The query column keeps its own name because "health" is the MCP verdict column.
+// With fullScopes false (the list) a row keeps only health.overall and
+// differing_scopes, the number of accounts whose verdict differs from it, so a
+// long list stays small; nudgebee_integration_get_status returns every scope.
+func nudgebeeExposeIntegrationHealth(data string, fullScopes bool) string {
+	var wrapped map[string]any
+	if json.Unmarshal([]byte(data), &wrapped) != nil {
+		return data
+	}
+	rows, ok := wrapped["rows"].([]any)
+	if !ok {
+		return data
+	}
+	for _, r := range rows {
+		row, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		if health, present := row[nudgebeeIntegrationHealthColumn]; present {
+			delete(row, nudgebeeIntegrationHealthColumn)
+			if text, isText := health.(string); isText {
+				var parsed any
+				if json.Unmarshal([]byte(text), &parsed) == nil {
+					health = parsed
+				}
+			}
+			if !fullScopes {
+				health = nudgebeeSummarizeIntegrationHealth(health)
+			}
+			row["health"] = health
+		}
+	}
+	b, err := json.Marshal(wrapped)
+	if err != nil {
+		return data
+	}
+	return string(b)
+}
+
+func nudgebeeSummarizeIntegrationHealth(health any) any {
+	h, ok := health.(map[string]any)
+	if !ok {
+		return health
+	}
+	overall, _ := h["overall"].(map[string]any)
+	overallStatus, _ := overall["status"].(string)
+	scopes, _ := h["scopes"].(map[string]any)
+	differing := 0
+	for _, scope := range scopes {
+		entry, _ := scope.(map[string]any)
+		if status, _ := entry["status"].(string); status != overallStatus {
+			differing++
+		}
+	}
+	return map[string]any{"overall": overall, "differing_scopes": differing}
 }
 
 func init() {
@@ -964,14 +1030,14 @@ func (NudgebeeIntegrationsListTool) InferToolRequestType(ctx *security.RequestCo
 	return nudgebeeReadRequestType(ctx, input, conversation)
 }
 func (NudgebeeIntegrationsListTool) Description() string {
-	return "List configured Nudgebee integrations visible to the requesting user. Supports filtering by category (e.g., 'database', 'messaging', 'ticketing', 'observability_platform'), exact type, multiple types, status, or name substring. Defaults to 20 results (100 for category queries, max 100). If the response indicates truncation, use limit or narrow your filter. Shows what this tenant has configured, not which integration types or cloud services Nudgebee supports. Read-only."
+	return "List configured Nudgebee integrations visible to the requesting user. Supports filtering by category (e.g., 'database', 'messaging', 'ticketing', 'observability_platform'), exact type, multiple types, status, or name substring. Defaults to 20 results (100 for category queries, max 100). If the response indicates truncation, use limit or narrow your filter. Shows what this tenant has configured, not which integration types or cloud services Nudgebee supports. " + nudgebeeIntegrationHealthDescription + " Read-only."
 }
 func (NudgebeeIntegrationsListTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{
 		"category": nudgebeeStringProperty("Optional integration category (e.g., 'database', 'messaging', 'ticketing', 'observability_platform', 'ci_cd', 'messaging_queue'). Filter matching integrations in the authoritative registry."),
 		"type":     nudgebeeStringProperty("Optional exact integration type (e.g., 'postgresql', 'github', 'ES')."),
 		"types":    nudgebeeStringArrayProperty("Optional list of integration types to filter by."),
-		"status":   nudgebeeStringProperty("Optional exact integration status."),
+		"status":   nudgebeeStringProperty("Optional exact configured status, for example enabled or disabled. This is the on/off state, not health."),
 		"name":     nudgebeeStringProperty("Optional case-insensitive integration-name substring."),
 		"limit":    nudgebeeLimitProperty(),
 	}, Required: []string{}}
@@ -1039,7 +1105,7 @@ func (t NudgebeeIntegrationsListTool) Call(nbCtx core.NbToolContext, input core.
 			}
 		}
 	}
-	return triageResponse(data), nil
+	return triageResponse(nudgebeeExposeIntegrationHealth(data, false)), nil
 }
 
 type NudgebeeIntegrationsCountTool struct{}
@@ -1092,7 +1158,7 @@ func (NudgebeeIntegrationGetStatusTool) InferToolRequestType(ctx *security.Reque
 	return nudgebeeReadRequestType(ctx, input, conversation)
 }
 func (NudgebeeIntegrationGetStatusTool) Description() string {
-	return "Get the current recorded status of a configured Nudgebee integration by exact id, or by a substring of its name or type. Read-only."
+	return "Get a configured Nudgebee integration by exact id, or by a substring of its name or type, with its configured status and its health. " + nudgebeeIntegrationHealthDescription + " Use this to answer whether an integration is working. Read-only."
 }
 func (NudgebeeIntegrationGetStatusTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{
@@ -1115,11 +1181,15 @@ func (t NudgebeeIntegrationGetStatusTool) Call(nbCtx core.NbToolContext, input c
 	if err := ownIntegrationsOnly(nbCtx, where); err != nil {
 		return triageErrorResponse(err), nil
 	}
-	return nudgebeeToolResponse(nbCtx, t.Name(), "integrations_list", map[string]any{
-		"columns": []string{"id", "name", "type", "status", "updated_at"},
+	resp, err := nudgebeeToolResponse(nbCtx, t.Name(), "integrations_list", map[string]any{
+		"columns": []string{"id", "name", "type", "status", "updated_at", nudgebeeIntegrationHealthColumn},
 		"where":   where,
 		"limit":   10,
 	})
+	if err == nil && resp.Status == core.NBToolResponseStatusSuccess {
+		resp.Data = nudgebeeExposeIntegrationHealth(resp.Data, true)
+	}
+	return resp, err
 }
 
 // NudgebeeIntegrationDiagnoseTool runs the api-server's bounded connection
@@ -1136,7 +1206,7 @@ func (NudgebeeIntegrationDiagnoseTool) InferToolRequestType(ctx *security.Reques
 	return nudgebeeReadRequestType(ctx, input, conversation)
 }
 func (NudgebeeIntegrationDiagnoseTool) Description() string {
-	return "Safely diagnose one configured Nudgebee integration by exact id. Use only when the user explicitly asks why an integration is not working or connected. First resolve a name to an id with nudgebee_integration_get_status. Returns whether an active test passed, failed, or is unsupported, plus normalized health, failure stage, reason code, and sanitized summary; it never returns credentials or raw provider errors."
+	return "Safely diagnose one configured Nudgebee integration by exact id. Use only when the user explicitly asks why an integration is not working or connected, or explicitly asks to test or check its connection. Unknown stored health is not a reason to run it: offer it instead. It calls the provider. First resolve a name to an id with nudgebee_integration_get_status. Returns whether an active test passed, failed, or is unsupported, plus normalized health, failure stage, reason code, and sanitized summary; it never returns credentials or raw provider errors."
 }
 func (NudgebeeIntegrationDiagnoseTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{

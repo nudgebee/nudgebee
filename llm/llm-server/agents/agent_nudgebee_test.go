@@ -106,6 +106,11 @@ func TestNudgebeeAgentPromptSeparatesDocsFromLiveState(t *testing.T) {
 	assert.Contains(t, text, "server-managed OpenCost")
 	assert.Contains(t, text, "updated_at only as the time the integration record was last updated")
 	assert.Contains(t, text, "Never invent or accept a tenant id")
+	assert.Contains(t, text, "answer from its health field")
+	assert.Contains(t, text, "Never equate enabled with healthy")
+	assert.Contains(t, text, "When health is unknown, say no stored signal covers it and offer to run a diagnosis")
+	assert.Contains(t, text, "Don't run one unless the user asks why it isn't working or connected")
+	assert.Contains(t, text, "When the user explicitly asks why an integration is not working or connected, or explicitly asks to test its connection")
 }
 
 func TestGetAgentRoutesNudgebeeNamesToCanonicalAgent(t *testing.T) {

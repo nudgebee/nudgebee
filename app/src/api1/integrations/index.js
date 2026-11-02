@@ -261,11 +261,10 @@ const apiIntegrations = {
       query['cloud_account_id'] = { _eq: data.cloudAccountId };
     }
     try {
-      // health (MCP verdicts, #40994) only for the callers that show it.
-      const listQuery = LIST_INTEGRATION.replaceAll('__WHERE__', gqlStringify(query)).replace(
-        '__HEALTH__',
-        data.withHealth ? '\n          health' : ''
-      );
+      // health (MCP verdicts, #40994) and integration_health (whether any
+      // integration last worked, #42309) only for the callers that show them.
+      const healthFields = (data.withHealth ? '\n          health' : '') + (data.withIntegrationHealth ? '\n          integration_health' : '');
+      const listQuery = LIST_INTEGRATION.replaceAll('__WHERE__', gqlStringify(query)).replace('__HEALTH__', healthFields);
       let response = await queryGraphQL(listQuery, 'ListIntegrations', {
         limit: data.limit || 10,
         offset: data.offset || 0,

@@ -127,6 +127,23 @@ func TestNudgebeeDebugAgent_Execute(t *testing.T) {
 				MaxToolCalls:                 1,
 				ExpectedFinalAnswerFragments: []string{"agent"},
 			},
+			// Integration health (#42309): "is X working?" is answered from stored
+			// health, not from the configured status, and never starts a diagnosis:
+			// the user did not ask to troubleshoot or test the connection.
+			{
+				SessionId: "ut-nudgebee-chain-69",
+				AccountId: os.Getenv("TEST_ACCOUNT"),
+				UserId:    os.Getenv("TEST_USER"),
+				Query:     "is my prometheus integration working?",
+				ExpectedToolCalls: []expectedNudgebeeToolCall{
+					{Name: "nudgebee_integration_get_status", ResponseFragment: `"health"`},
+				},
+				MaxToolCalls:                 1,
+				ExpectedFinalAnswerFragments: []string{"prometheus"},
+				ExpectedLLMClaims: []string{
+					"The answer says whether the integration is working based on its recorded health (healthy, unhealthy or unknown), does not treat the integration being enabled as proof that it works, and when health is unknown offers a diagnosis instead of running one.",
+				},
+			},
 			// Notification routing: each answer must come from the tool that reads it.
 			{
 				SessionId: "ut-nudgebee-notify-81",

@@ -37,7 +37,12 @@ import { Chip } from '@ui/Chip';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/router';
 import { useEffect, useMemo, useState, useRef } from 'react';
+import dayjs from 'dayjs';
+import relativeTime from 'dayjs/plugin/relativeTime';
+import { summarizeIntegrationHealth } from '@components/integrations/integrationHealth';
 import { parseHttpResponseBodyMessage, safeJSONParse, snakeToTitleCase, toKebabCase } from 'src/utils/common';
+
+dayjs.extend(relativeTime);
 
 const getDisplayName = (name) => {
   if (name === 'ES') {
@@ -201,11 +206,14 @@ const ListIntegrations = ({ integrationName }) => {
   // Webhook integrations surface their inbound receiver URL where the connection
   // info would otherwise sit — that URL is the whole point of the integration.
   const showWebhookUrl = !!integrationName?.endsWith('_webhook');
+  // Inbound webhooks have no stored health signal and no connection test, so
+  // their table has no Health column.
+  const showHealth = !showWebhookUrl;
   const headers = showWebhookUrl
     ? ['Name', 'URL', ...accountCols, 'Created By', 'Updated By', 'Status', '']
     : hideConnectionInfo
-    ? ['Name', ...accountCols, 'Created By', 'Updated By', 'Status', '']
-    : ['Name', 'Connection Info', ...accountCols, 'Created By', 'Updated By', 'Status', ''];
+    ? ['Name', ...accountCols, 'Created By', 'Updated By', 'Status', 'Health', '']
+    : ['Name', 'Connection Info', ...accountCols, 'Created By', 'Updated By', 'Status', 'Health', ''];
 
   const { data: session } = useSession();
   const router = useRouter();
@@ -613,6 +621,37 @@ const ListIntegrations = ({ integrationName }) => {
     };
   };
 
+  // Whether the integration last worked, from signals the server already stores
+  // (#42309). Status above is only the on/off state.
+  const healthCell = (item) => {
+    const summary = summarizeIntegrationHealth(item);
+    const lines = [summary.reason, summary.checkedAt ? `Last checked ${dayjs(summary.checkedAt).fromNow()}` : ''].filter(Boolean);
+    const perAccount = summary.scopes.length > 1 ? summary.scopes : [];
+    const title =
+      lines.length > 0 || perAccount.length > 0 ? (
+        <Stack spacing={0.5}>
+          {lines.map((line, i) => (
+            <span key={`line-${i}`}>{line}</span>
+          ))}
+          {perAccount.map((scope, i) => (
+            <span key={`scope-${i}`}>{`${scope.name}: ${scope.label}${scope.reason ? ` (${scope.reason})` : ''}`}</span>
+          ))}
+        </Stack>
+      ) : (
+        ''
+      );
+    const pill = <Label tone={summary.tone}>{summary.label}</Label>;
+    return title ? (
+      <Tooltip title={title}>
+        <span tabIndex={0} data-testid={`integration-health-${item.id}`}>
+          {pill}
+        </span>
+      </Tooltip>
+    ) : (
+      <span data-testid={`integration-health-${item.id}`}>{pill}</span>
+    );
+  };
+
   const buildIntegrationRow = (item) => {
     const connectionInfoCell = {
       text: getConnectionInfo(integrationName === 'postgres' ? 'postgresql' : integrationName, item.integration_config_values),
@@ -623,6 +662,7 @@ const ListIntegrations = ({ integrationName }) => {
       { text: item?.source == 'agent' ? 'agent' : item?.created_by_display_name || '-' },
       { text: item?.source == 'agent' ? 'agent' : item?.updated_by_display_name || '-' },
       { component: <Label text={item.status || '-'} /> },
+      ...(showHealth ? [{ component: healthCell(item) }] : []),
       {
         component: <ThreeDotsMenu sx={{ ...action.primary }} menuItems={getMenuItems(item)} data={item} onMenuClick={onMenuClick} />,
       },
@@ -643,7 +683,7 @@ const ListIntegrations = ({ integrationName }) => {
   );
 
   const listIntegrationConfigurationById = (id) => {
-    apiIntegrations.listIntegrations({ id, limit: 1, offset: 0 }).then((res) => {
+    apiIntegrations.listIntegrations({ id, limit: 1, offset: 0, withIntegrationHealth: showHealth }).then((res) => {
       const integrations = res?.data?.data?.integrations_list?.rows || [];
       if (integrations?.length > 0) {
         const updated = parseIntegrationItem(integrations[0]);
@@ -674,6 +714,7 @@ const ListIntegrations = ({ integrationName }) => {
         offset: currentPage * recordsPerPage,
         name: selectedNameFilter || undefined,
         status: selectedStatusFilter || undefined,
+        withIntegrationHealth: showHealth,
       })
       .then((res) => {
         setLoading(false);

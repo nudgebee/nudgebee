@@ -8,6 +8,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/internal/database"
+	"nudgebee/services/query"
 	"nudgebee/services/security"
 	"strings"
 	"sync"
@@ -43,8 +44,9 @@ type ProviderConnectionStatus struct {
 
 // ProviderStatusKey is the server-managed key on agent.connection_status that
 // holds the result of the last provider check. Owned by this package, never sent
-// by the agent — see stampProviderStatus.
-const ProviderStatusKey = "providerStatus"
+// by the agent — see stampProviderStatus. Declared in query, which reads it for
+// integration health and cannot import this package.
+const ProviderStatusKey = query.ProviderStatusConnectionKey
 
 // Seams so the resolver and the probe can be swapped in tests. Production wiring
 // is the same resolver the Logs / Metrics / Traces tabs use, and the same probe

@@ -141,6 +141,11 @@ type TableDefinition struct {
 	// builder as a separate argument and never through QueryRequest, which
 	// callers control.
 	AccountScope func(accountIds []string, quote func(any) string) string
+	// PostProcessRows, when set, rewrites the fetched rows in place before they
+	// are returned (admin_get_integrations_v2 turns its integration_health inputs
+	// into a verdict). It runs after the page is cut, so it sees at most one
+	// page of rows.
+	PostProcessRows func(ctx *security.RequestContext, rows []QueryRow)
 	// ExtraAccountScope, when set, is ANDed with the normal account restriction
 	// for account-scoped readers (it never replaces it, unlike AccountScope).
 	// Applied only while feature_conversation_target_visibility_enabled is on.
@@ -7782,6 +7787,8 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName: "tenant_id",
 		PermissionModule:   "integrations",
 		Name:               "admin_get_integrations_v2",
+		PostProcessRows:    enrichIntegrationHealth,
+		UpdateFilters:      rejectIntegrationHealthFilters,
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
 			// Extract optional config_value_name and config_value_value filters
 			// These allow filtering integrations by their config values at the DB level
@@ -7840,6 +7847,9 @@ var table_metadata = map[string]TableDefinition{
 				i.labels,
 				-- MCP verdicts written by llm-server (#40994); NULL = not checked yet.
 				i.health,
+				-- Inputs for the derived health of every integration (#42309);
+				-- PostProcessRows turns them into the verdict.
+				` + integrationHealthInputsSQL + ` AS integration_health,
 				i.created_at,
 				i.updated_at,
 				i.created_by::text as created_by,
@@ -7922,6 +7932,12 @@ var table_metadata = map[string]TableDefinition{
 			"health": {
 				Type: ColumnDefinitionTypeJson,
 				Def:  "health",
+			},
+			// Whether the integration last worked (#42309), from stored signals
+			// only; see integration_health.go. Distinct from status, the on/off state.
+			"integration_health": {
+				Type: ColumnDefinitionTypeJson,
+				Def:  "integration_health",
 			},
 			"created_at": {
 				Type: ColumnDefinitionTypeDatetime,
