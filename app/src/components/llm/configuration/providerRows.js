@@ -37,8 +37,25 @@ export const KNOWN_PROVIDER_TYPES = ['anthropic', 'azure', 'bedrock', 'googleai'
 // fallback secrets carry suffixes and belong to those slots, not here.
 export const PROVIDER_SECRET_KEYS = ['llm_provider_api_key', 'llm_provider_access_key', 'llm_provider_secret_key', 'llm_oauth_client_secret'];
 
-export const configValue = (item, name) =>
-  (Array.isArray(item?.integration_config_values) ? item.integration_config_values : []).find((v) => v?.name === name)?.value;
+const configRow = (item, name) =>
+  (Array.isArray(item?.integration_config_values) ? item.integration_config_values : []).find((v) => v?.name === name);
+
+export const configValue = (item, name) => configRow(item, name)?.value;
+
+// Does the stored config hold a non-empty value for `name`? The list API
+// redacts secret values to '' and sends a per-row `has_value` flag instead
+// (api-server/services/query/metadata.go), so a secret can never be judged by
+// its value. Older responses without the flag fall back to the value itself.
+export const hasStoredValue = (item, name) => {
+  const row = configRow(item, name);
+  if (!row) {
+    return false;
+  }
+  if (typeof row.has_value === 'boolean') {
+    return row.has_value;
+  }
+  return row.value !== undefined && row.value !== null && String(row.value).trim() !== '';
+};
 
 export const hasProviderSecret = (item) =>
   (Array.isArray(item?.integration_config_values) ? item.integration_config_values : []).some((v) => PROVIDER_SECRET_KEYS.includes(v?.name));
@@ -71,6 +88,73 @@ export const credentialModels = (item) => {
   }
   return models;
 };
+
+// What a credential's models become after removing one of them. Dropping a
+// fallback leaves the primary alone; dropping the primary promotes the first
+// fallback (if any), otherwise the credential goes model-less. Pure, so the
+// rule is unit-tested; ProvidersTable turns the result into the update payload.
+export const modelsAfterRemoval = (credential, model) => {
+  const primary = (configValue(credential, 'llm_model_name') || '').trim();
+  const fallbacks = parseFallbacks(configValue(credential, 'llm_model_fallbacks'));
+  if (model.role === 'primary') {
+    return { primary: fallbacks[0] || '', fallbacks: fallbacks.slice(1) };
+  }
+  return { primary, fallbacks: fallbacks.filter((f) => f !== model.name) };
+};
+
+// The update payload for changing ONLY a credential's models (add / remove).
+// The backend validates the incoming rows on their own — stored values are not
+// merged in (only stored secrets are), so a model-only payload would fail
+// "llm_provider is required" and, for bedrock/azure/sagemaker, their non-secret
+// required fields. So: send the model rows plus llm_provider and skip the
+// redundant re-validation of the untouched credential. Per-name upsert leaves
+// the auth/connection rows alone, and the model-less-default guard
+// (ensureLLMDefaultHasModel) still runs — it sits outside the skipValidation
+// branches. The existing account links are sent back so the update can't drop
+// them.
+export const credentialAccountIds = (credential) =>
+  (Array.isArray(credential?.integrations_cloud_accounts) ? credential.integrations_cloud_accounts : [])
+    .map((a) => a?.cloud_account_id)
+    .filter(Boolean);
+
+export const modelUpdatePayload = (credential, modelRows) => ({
+  integration_id: credential.id,
+  integration_name: 'llm',
+  integration_config_name: credential.name,
+  account_ids: credentialAccountIds(credential),
+  source: 'user',
+  skip_validation: true,
+  integration_config_values: [{ name: 'llm_provider', value: configValue(credential, 'llm_provider') || '' }, ...modelRows],
+});
+
+// The credential-level, non-secret keys a model probe needs next to the model
+// (mirrors llm-server's providerScopedKeys minus the secrets). Secrets are
+// deliberately left out: the probe is sent with the credential's
+// integration_id, and api-server fills them in from the stored (encrypted)
+// rows — the browser never holds them.
+const PROBE_CREDENTIAL_KEYS = [
+  'llm_provider',
+  'llm_provider_api_endpoint',
+  'llm_provider_api_version',
+  'llm_provider_api_type',
+  'llm_provider_region',
+  'llm_provider_api_style',
+  'llm_provider_deployment_name',
+  'llm_auth_type',
+  'llm_oauth_token_url',
+  'llm_oauth_client_id',
+  'llm_oauth_scope',
+  'llm_extra_headers',
+];
+
+// Config values for testing ONE candidate model against an existing
+// credential: the credential's connection rows plus that model, and nothing
+// else — no stored models, tiers or agents, so the probe runs exactly one
+// (provider, model) pair.
+export const modelProbeValues = (credential, model) => [
+  ...PROBE_CREDENTIAL_KEYS.map((name) => ({ name, value: configValue(credential, name) || '' })).filter((r) => r.value !== ''),
+  { name: 'llm_model_name', value: model },
+];
 
 /**
  * Fold the flat integration list into the provider hierarchy's top-level rows.

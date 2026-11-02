@@ -1818,6 +1818,31 @@ const api = {
       return { data: {}, errors: [error] };
     }
   },
+  // Eval-tested model catalog for one provider: the reviewed list built into
+  // llm-server (not a live query of the provider), with Bedrock names expanded
+  // for the config's region. decision=false selects the main-tier list.
+  async listEvalTestedModels({ provider, region }: { provider: string; region?: string }) {
+    const LIST_EVAL_TESTED_MODELS = `
+    query ListEvalTestedModels($request: AIListEvalTestedModelsRequest!) {
+      ai_list_eval_tested_models(request: $request) {
+        data
+        errors
+      }
+    }
+    `;
+    try {
+      const response = await queryGraphQL(LIST_EVAL_TESTED_MODELS, 'ListEvalTestedModels', {
+        request: { provider, region: region || '', decision: false },
+      });
+      return {
+        data: response.data?.data?.ai_list_eval_tested_models?.data || {},
+        errors: response.data?.data?.ai_list_eval_tested_models?.errors || response.data?.errors || [],
+      };
+    } catch (error) {
+      console.error('failed to list eval-tested models-', error);
+      return { data: {}, errors: [error] };
+    }
+  },
   // Writes this tenant's own rates. Restricted to tenant admins server-side;
   // the UI hides the controls for everyone else but does not rely on that.
   async upsertModelPricing(prices: Record<string, unknown>[]) {

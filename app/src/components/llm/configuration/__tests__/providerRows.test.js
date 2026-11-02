@@ -1,4 +1,16 @@
-import { buildProviderRows, credentialModels, parseFallbacks, hasProviderSecret, isTenantDefault, KNOWN_PROVIDER_TYPES } from '../providerRows';
+import {
+  buildProviderRows,
+  credentialModels,
+  parseFallbacks,
+  modelsAfterRemoval,
+  modelUpdatePayload,
+  hasProviderSecret,
+  isTenantDefault,
+  KNOWN_PROVIDER_TYPES,
+  modelProbeValues,
+  credentialAccountIds,
+  hasStoredValue,
+} from '../providerRows';
 
 // Build an integration row shaped the way parseIntegrationItem leaves it:
 // integration_config_values already parsed into a { name, value } array.
@@ -75,5 +87,101 @@ describe('buildProviderRows', () => {
   it('keeps two same-named custom credentials as separate providers (name is not unique across accounts)', () => {
     const rows = buildProviderRows([integ('x1', 'my-llm', { llm_provider: 'custom' }), integ('x2', 'my-llm', { llm_provider: 'custom' })]);
     expect(rows.filter((r) => r.kind === 'custom')).toHaveLength(2);
+  });
+});
+
+describe('modelsAfterRemoval', () => {
+  const withModels = integ('c1', 'cred', { llm_model_name: 'sonnet', llm_model_fallbacks: 'haiku, opus' });
+
+  it('dropping a fallback leaves the primary and the other fallbacks', () => {
+    expect(modelsAfterRemoval(withModels, { name: 'haiku', role: 'fallback' })).toEqual({ primary: 'sonnet', fallbacks: ['opus'] });
+  });
+
+  it('dropping the primary promotes the first fallback', () => {
+    expect(modelsAfterRemoval(withModels, { name: 'sonnet', role: 'primary' })).toEqual({ primary: 'haiku', fallbacks: ['opus'] });
+  });
+
+  it('dropping the only model leaves the credential model-less', () => {
+    const onlyPrimary = integ('c2', 'cred', { llm_model_name: 'sonnet' });
+    expect(modelsAfterRemoval(onlyPrimary, { name: 'sonnet', role: 'primary' })).toEqual({ primary: '', fallbacks: [] });
+  });
+});
+
+describe('modelUpdatePayload', () => {
+  // Regression: the backend validates only the incoming rows, so a model-only
+  // update must carry llm_provider and skip validation, and must keep the
+  // credential's account links — while never resending its auth.
+  it('sends the model rows plus llm_provider, skips validation, keeps account links', () => {
+    const cred = {
+      ...integ('c1', 'bedrock-us', { llm_provider: 'bedrock', llm_provider_access_key: 'AKIA', llm_provider_region: 'us-east-1' }),
+      integrations_cloud_accounts: [{ cloud_account_id: 'acc-1', cloud_account_name: 'dev' }, { cloud_account_name: 'no-id' }],
+    };
+    const payload = modelUpdatePayload(cred, [{ name: 'llm_model_name', value: 'claude' }]);
+    expect(payload).toEqual({
+      integration_id: 'c1',
+      integration_name: 'llm',
+      integration_config_name: 'bedrock-us',
+      account_ids: ['acc-1'],
+      source: 'user',
+      skip_validation: true,
+      integration_config_values: [
+        { name: 'llm_provider', value: 'bedrock' },
+        { name: 'llm_model_name', value: 'claude' },
+      ],
+    });
+  });
+
+  it('never resends the credential auth or connection rows', () => {
+    const cred = integ('c1', 'cred', { llm_provider: 'bedrock', llm_provider_access_key: 'AKIA', llm_provider_region: 'us-east-1' });
+    const names = modelUpdatePayload(cred, [{ name: 'llm_model_fallbacks', value: '' }]).integration_config_values.map((r) => r.name);
+    expect(names).toEqual(['llm_provider', 'llm_model_fallbacks']);
+  });
+});
+
+describe('modelProbeValues', () => {
+  it('sends the candidate model with the credential’s non-secret connection rows and never its secrets or stored models', () => {
+    const cred = integ('c1', 'bedrock-us', {
+      llm_provider: 'bedrock',
+      llm_provider_access_key: 'AKIA',
+      llm_provider_secret_key: 'secret',
+      llm_provider_region: 'us-east-1',
+      llm_model_name: 'old-primary',
+      llm_model_fallbacks: 'old-fallback',
+      llm_tier_model_summary: 'tier-model',
+    });
+    expect(modelProbeValues(cred, 'us.anthropic.claude-sonnet-4-6')).toEqual([
+      { name: 'llm_provider', value: 'bedrock' },
+      { name: 'llm_provider_region', value: 'us-east-1' },
+      { name: 'llm_model_name', value: 'us.anthropic.claude-sonnet-4-6' },
+    ]);
+  });
+});
+
+describe('credentialAccountIds', () => {
+  it('keeps only linked accounts that carry an id', () => {
+    expect(credentialAccountIds({ integrations_cloud_accounts: [{ cloud_account_id: 'acc-1' }, { cloud_account_name: 'no-id' }, null] })).toEqual([
+      'acc-1',
+    ]);
+    expect(credentialAccountIds({})).toEqual([]);
+  });
+});
+
+describe('hasStoredValue', () => {
+  // The list API redacts secrets to value='' and says has_value instead.
+  it('trusts has_value when present, falls back to the value otherwise', () => {
+    const item = {
+      integration_config_values: [
+        { name: 'llm_provider_api_key', value: '', has_value: true },
+        { name: 'llm_provider_secret_key', value: '', has_value: false },
+        { name: 'llm_provider_region', value: 'us-east-1' },
+        { name: 'llm_provider_api_version', value: '' },
+      ],
+    };
+    expect(hasStoredValue(item, 'llm_provider_api_key')).toBe(true);
+    expect(hasStoredValue(item, 'llm_provider_secret_key')).toBe(false);
+    expect(hasStoredValue(item, 'llm_provider_region')).toBe(true);
+    expect(hasStoredValue(item, 'llm_provider_api_version')).toBe(false);
+    expect(hasStoredValue(item, 'missing')).toBe(false);
+    expect(hasStoredValue(null, 'llm_provider_api_key')).toBe(false);
   });
 });

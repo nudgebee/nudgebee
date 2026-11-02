@@ -1,17 +1,13 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Box, Stack } from '@mui/material';
 import { Modal } from '@ui/Modal';
-import { Input } from '@ui/Input';
-import { Select } from '@ui/Select';
-import { Checkbox } from '@ui/Checkbox';
 import { Button } from '@ui/Button';
 import { Stepper } from '@ui/Stepper';
-import { Label } from '@ui/Label';
+import { Banner } from '@ui/Banner';
 import { ds } from '@utils/colors';
-import { snakeToTitleCase } from '@utils/common';
 import apiIntegrations from '@api1/integrations';
 import { toast as snackbar } from '@ui/Toast';
-import { getSortedFieldKeys, isFieldRequired, buildProbeConfigValues } from '@components/integrations/form/schemaForm';
+import { LlmSchemaField, buildLlmConfigValues, getLlmVisibleKeys, isLlmFieldRequired } from './llmFormFields';
 
 // A custom provider is created with these three steps. The field *set* comes
 // from the backend schema (integrations_get_schema) filtered to the custom
@@ -28,14 +24,18 @@ const CREDENTIAL_KEYS = new Set([
   'llm_oauth_client_id',
   'llm_oauth_client_secret',
   'llm_oauth_scope',
+  // Sent on every request next to the auth header, so it is part of how the
+  // gateway is authenticated, not of where it is.
+  'llm_extra_headers',
 ]);
 const MODEL_KEYS = new Set(['llm_model_name']);
 
 // Never render these in the stepper: llm_provider is fixed to custom; fallbacks
 // aren't offered for custom providers yet; account mapping and the default flag
-// are a separate step (map-to-account), not part of adding the provider.
-const EXCLUDED_KEYS = new Set(['llm_provider', 'llm_model_fallbacks', 'account_id', 'default_llm_provider']);
-const isExcluded = (key) => EXCLUDED_KEYS.has(key) || key.startsWith('llm_tier_') || key.startsWith('llm_fallback_');
+// are a separate step (map-to-account), not part of adding the provider; the
+// summarization model override belongs with that mapping step too.
+const EXCLUDED_KEYS = new Set(['llm_provider', 'llm_model_fallbacks', 'account_id', 'default_llm_provider', 'add_model_for_summarization']);
+const isExcluded = (key) => EXCLUDED_KEYS.has(key) || key.startsWith('llm_tier_') || key.startsWith('llm_fallback_') || key.includes('summar');
 
 const stepForKey = (key) => {
   if (MODEL_KEYS.has(key)) {
@@ -46,14 +46,6 @@ const stepForKey = (key) => {
   }
   return 0;
 };
-
-// Friendlier labels for a few enum values that don't title-case cleanly.
-const ENUM_LABELS = {
-  api_key: 'API key',
-  oauth_client_credentials: 'OAuth2 (client credentials)',
-};
-
-const labelFor = (key, field) => field?.display_name || snakeToTitleCase(key);
 
 /**
  * Three-step "Add custom provider" flow for the v2 LLM configuration screen.
@@ -120,63 +112,10 @@ const CustomProviderStepper = ({ open, onClose, onCreated }) => {
     if (!schema) {
       return [];
     }
-    return getSortedFieldKeys(schema, formValues).filter((key) => !isExcluded(key));
+    return getLlmVisibleKeys(schema, formValues).filter((key) => !isExcluded(key));
   }, [schema, formValues]);
 
   const keysForStep = useCallback((s) => visibleKeys.filter((key) => stepForKey(key) === s), [visibleKeys]);
-
-  const renderField = (key) => {
-    const field = schema.properties[key];
-    if (!field) {
-      return null;
-    }
-    const label = labelFor(key, field);
-    const required = isFieldRequired(schema, formValues, key, field);
-    const value = formValues[key] ?? '';
-    const help = field.description;
-    const error = errors[key];
-
-    if (Array.isArray(field.enum) && field.enum.length > 0) {
-      return (
-        <Select
-          key={key}
-          label={label}
-          size='sm'
-          required={required}
-          value={value}
-          onChange={(v) => setValue(key, v)}
-          options={field.enum.map((e) => ({ label: ENUM_LABELS[e] || snakeToTitleCase(String(e)), value: e }))}
-          help={help}
-          error={error}
-        />
-      );
-    }
-    if (field.type === 'boolean' || field.type === 'bool') {
-      return <Checkbox key={key} size='sm' checked={!!value} onChange={(v) => setValue(key, v)} label={label} description={help} />;
-    }
-    const type = field.is_encrypted ? 'password' : field.type === 'integer' ? 'number' : 'text';
-    return (
-      <Input
-        key={key}
-        label={label}
-        size='sm'
-        required={required}
-        type={type}
-        autoComplete={field.is_encrypted ? 'new-password' : undefined}
-        value={value}
-        onChange={(v) => setValue(key, v)}
-        onBlur={() => {
-          // Only write back when trimming actually changes the value — a no-op
-          // blur would still run setValue and reset a passed Test to idle.
-          if (typeof value === 'string' && value !== value.trim()) {
-            setValue(key, value.trim());
-          }
-        }}
-        help={help}
-        error={error}
-      />
-    );
-  };
 
   // Required, currently-visible fields in a step must be filled before leaving
   // it. integration_config_name lives in Connection and is always required.
@@ -184,7 +123,7 @@ const CustomProviderStepper = ({ open, onClose, onCreated }) => {
     const next = {};
     for (const key of keysForStep(s)) {
       const field = schema.properties[key];
-      if (isFieldRequired(schema, formValues, key, field)) {
+      if (isLlmFieldRequired(schema, formValues, key, field)) {
         const v = formValues[key];
         if (v === undefined || v === null || String(v).trim() === '') {
           next[key] = 'Required';
@@ -195,30 +134,9 @@ const CustomProviderStepper = ({ open, onClose, onCreated }) => {
     return Object.keys(next).length === 0;
   };
 
-  // Config values for Test / Create: the visible fields (so a switched-away
-  // field — e.g. the API key after choosing OAuth — isn't sent), transformed the
-  // same way the probe/save path does. Empty / untouched fields are dropped (as
-  // AddLLMConfigModal.buildConfigValues does) so we don't store empty config
-  // rows — and, for a boolean/integer field, don't send the string "undefined".
-  // llm_provider is added back explicitly (it drives which provider the backend
-  // validates/probes, but the stepper fixes it to custom rather than rendering
-  // it); integration_config_name travels top-level, not as a config value.
-  const buildValues = () => {
-    const picked = {};
-    for (const key of [...visibleKeys, 'llm_provider']) {
-      // integration_config_name is a top-level field, not a config value.
-      // buildProbeConfigValues drops it too, but excluding it here keeps this
-      // function correct on its own rather than relying on that internal strip.
-      if (key === 'integration_config_name') {
-        continue;
-      }
-      const v = formValues[key];
-      if (v !== undefined && v !== null && v !== '') {
-        picked[key] = v;
-      }
-    }
-    return buildProbeConfigValues(schema, picked, {});
-  };
+  // Config values for Test / Create, from the currently-visible fields (so a
+  // switched-away field — e.g. the API key after choosing OAuth — isn't sent).
+  const buildValues = () => buildLlmConfigValues(schema, formValues, visibleKeys);
 
   const handleTest = () => {
     setTestState({ status: 'testing', message: '' });
@@ -311,7 +229,20 @@ const CustomProviderStepper = ({ open, onClose, onCreated }) => {
 
       {schema && (
         <Stack spacing={ds.space[3]}>
-          {keysForStep(step).map((key) => renderField(key))}
+          {/* The model stays a plain text field here: a custom endpoint can
+              serve anything, so the eval-tested catalog (known providers'
+              ModelPicker) would only mislead. */}
+          {keysForStep(step).map((key) => (
+            <LlmSchemaField
+              key={key}
+              fieldKey={key}
+              field={schema.properties[key]}
+              value={formValues[key]}
+              required={isLlmFieldRequired(schema, formValues, key, schema.properties[key])}
+              error={errors[key]}
+              onChange={(v) => setValue(key, v)}
+            />
+          ))}
           {keysForStep(step).length === 0 && <Box sx={{ color: ds.gray[500] }}>Nothing to fill in on this step.</Box>}
 
           {step === STEPS.length - 1 && (
@@ -320,14 +251,16 @@ const CustomProviderStepper = ({ open, onClose, onCreated }) => {
                 <Button tone='secondary' size='sm' loading={testState.status === 'testing'} onClick={handleTest}>
                   Test connection
                 </Button>
+                {/* A Banner, not a Label: Label is a status pill (capitalize,
+                    350px, ellipsis) and mangles a backend error sentence. */}
                 {testState.status === 'passed' && (
                   <Box sx={{ mt: ds.space[2] }}>
-                    <Label text={testState.message} tone='success' />
+                    <Banner tone='success' surface='section' message={testState.message} />
                   </Box>
                 )}
                 {testState.status === 'failed' && (
                   <Box sx={{ mt: ds.space[2] }}>
-                    <Label text={testState.message} tone='error' />
+                    <Banner tone='critical' surface='section' message={testState.message} />
                   </Box>
                 )}
               </Box>

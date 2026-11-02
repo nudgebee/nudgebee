@@ -555,6 +555,9 @@ func TestHumanizeProviderError(t *testing.T) {
 		{"openai 401", "openai.AuthenticationError: 401 Incorrect API key provided", "Authentication failed"},
 		{"google invalid api key", "googleapi: Error 400: API key not valid", "Authentication failed"},
 		{"generic unauthorized", "request failed: unauthorized", "Authentication failed"},
+		{"credential probe 401", "HTTP 401 Unauthorized: {\"error\":{\"message\":\"Incorrect API key provided\"}}", "Authentication failed"},
+		{"bedrock unknown access key", "bedrock: operation error Bedrock: ListFoundationModels, https response error StatusCode: 403, UnrecognizedClientException: The security token included in the request is invalid.", "Authentication failed"},
+		{"bedrock wrong secret key", "bedrock: operation error Bedrock: ListFoundationModels, https response error StatusCode: 403, InvalidSignatureException: The request signature we calculated does not match", "Authentication failed"},
 
 		// Permission
 		{"bedrock access denied", "AccessDeniedException: User is not authorized to perform: bedrock:InvokeModel", "Permission denied"},
@@ -605,6 +608,16 @@ func TestBuildAggregateProbeError(t *testing.T) {
 				Error: "googleapi: Error 404: models/gemini-3-pro not found"},
 		}, "0/1 verified, 1 failed")
 		assert.Equal(t, "googleai (gemini-3-pro · global): Model name not recognized by the provider — check the spelling and that the model is available for this account/region", out)
+	})
+
+	// A credential-only probe (no model in the config) carries no model name;
+	// the line must not render an empty "( · credential)" slot.
+	t.Run("credential-only failure renders without a model", func(t *testing.T) {
+		out := buildAggregateProbeError([]resultRow{
+			{Provider: "anthropic", Model: "", Source: "credential", OK: false,
+				Error: "HTTP 401 Unauthorized: {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}"},
+		}, "0/1 verified, 1 failed")
+		assert.Equal(t, "anthropic (credential): Authentication failed — check that the API key / access key is correct and active", out)
 	})
 
 	t.Run("primary failure listed before fallback regardless of alpha order", func(t *testing.T) {

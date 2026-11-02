@@ -28,6 +28,7 @@ import (
 	"nudgebee/llm/llms/anthropic"
 	"nudgebee/llm/llms/openai"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsConfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
@@ -108,7 +109,20 @@ type probeTarget struct {
 func TestLLMProviderConnectionAll(ctx context.Context, cfg map[string]string, accountIds []string, tenantId string) ([]ProbeResult, error) {
 	targets := enumerateProbeTargets(cfg)
 	if len(targets) == 0 {
-		return nil, errors.New("no probe targets — llm_provider and llm_model_name are required")
+		if strings.TrimSpace(cfg[cfgKeyProvider]) == "" {
+			return nil, errors.New("no probe targets — llm_provider is required")
+		}
+		if hasAnyModelConfigured(cfg) {
+			// A tier / agent / fallback model with no global model: the
+			// per-model walk anchors on the global model, so this stays the
+			// error it always was — a credential pass here would leave those
+			// models untested while looking green.
+			return nil, errors.New("no probe targets — llm_model_name is required when tier, agent or fallback models are configured")
+		}
+		// A provider with credentials and no model anywhere (a v2 credential
+		// saved before its models): verify the credential itself, without a
+		// generation call. See llm_config_credential_probe.go.
+		return []ProbeResult{probeCredential(ctx, cfg)}, nil
 	}
 	targets = append(targets, fallbackProbeTargets(cfg, accountIds, tenantId)...)
 
@@ -536,14 +550,18 @@ func newSageMakerFromConfig(cfg map[string]string) (llms.Model, error) {
 	return sagemaker.New(cfg[cfgKeyAPIEndpoint], cfg[cfgKeyRegion], map[string]any{})
 }
 
-func newBedrockFromConfig(model string, cfg map[string]string) (llms.Model, error) {
+// bedrockAWSConfig builds the AWS config a Bedrock probe runs with: the
+// config's static keys when both are set (else the ambient credential chain),
+// its region, and the runtime's retry budget. Shared by the model probe
+// (bedrock-runtime) and the credential probe (bedrock control plane).
+func bedrockAWSConfig(ctx context.Context, cfg map[string]string) (aws.Config, error) {
 	region := cfg[cfgKeyRegion]
 	accessKey := cfg[cfgKeyAccessKey]
 	secretKey := cfg[cfgKeySecretKey]
 	sessionToken := cfg[cfgKeySessionToken]
 
 	if (accessKey == "") != (secretKey == "") {
-		return nil, errors.New("bedrock: access_key and secret_key must both be set or both be empty")
+		return aws.Config{}, errors.New("bedrock: access_key and secret_key must both be set or both be empty")
 	}
 
 	loadOpts := []func(*awsConfig.LoadOptions) error{}
@@ -552,16 +570,23 @@ func newBedrockFromConfig(model string, cfg map[string]string) (llms.Model, erro
 			credentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken),
 		))
 	}
-	awsCfg, err := awsConfig.LoadDefaultConfig(context.Background(), loadOpts...)
+	awsCfg, err := awsConfig.LoadDefaultConfig(ctx, loadOpts...)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load AWS config: %w", err)
+		return aws.Config{}, fmt.Errorf("failed to load AWS config: %w", err)
 	}
 	if region != "" {
 		awsCfg.Region = region
 	}
 	awsCfg.RetryMaxAttempts = config.Config.LlmProviderMaxRetries
 	slog.Debug("bedrock connectivity test: built client", "region", awsCfg.Region)
+	return awsCfg, nil
+}
 
+func newBedrockFromConfig(model string, cfg map[string]string) (llms.Model, error) {
+	awsCfg, err := bedrockAWSConfig(context.Background(), cfg)
+	if err != nil {
+		return nil, err
+	}
 	client := bedrockruntime.NewFromConfig(awsCfg)
 	return bedrock.New(bedrock.WithModel(model), bedrock.WithClient(client))
 }

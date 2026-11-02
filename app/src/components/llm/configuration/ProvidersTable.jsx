@@ -15,73 +15,126 @@ import apiIntegrations from '@api1/integrations';
 import { parseIntegrationItem } from '@api1/integrations/helpers';
 import AddLLMConfigModal from '@components/llm/AddLLMConfigModal';
 import CustomProviderStepper from './CustomProviderStepper';
-import { buildProviderRows, credentialModels, hasProviderSecret, isTenantDefault } from './providerRows';
+import AddCredentialsModal from './AddCredentialsModal';
+import AddModelModal from './AddModelModal';
+import {
+  buildProviderRows,
+  credentialModels,
+  modelsAfterRemoval,
+  modelUpdatePayload,
+  hasProviderSecret,
+  isTenantDefault,
+  configValue,
+  PROVIDER_LABELS,
+} from './providerRows';
 
-const MAIN_HEADERS = ['Provider', 'Credentials'];
-const CREDENTIAL_HEADERS = ['Credential', 'Accounts', 'Status', 'Actions'];
-const MODEL_HEADERS = ['Model', 'Role'];
+// Credentials takes the slack so the (headerless) Add credentials action sits
+// at the row's right edge, next to the expand chevron.
+const MAIN_HEADERS = [
+  { name: 'Provider', width: '28%' },
+  { name: 'Credentials', width: '52%' },
+  { name: '', align: 'right' },
+];
+const CREDENTIAL_HEADERS = ['Credential', 'Models', 'Accounts', 'Status', 'Actions'];
 
 const EmptyDetail = ({ children }) => <Box sx={{ color: ds.gray[500], py: ds.space[2] }}>{children}</Box>;
 
-// Innermost level: the models a single credential serves — its primary model
-// first, then any fallbacks. Model-optional (Phase 1) means this can be empty.
-const CredentialModels = ({ credential }) => {
-  const models = credential ? credentialModels(credential) : [];
-  if (models.length === 0) {
-    return <EmptyDetail>No model set for this credential yet.</EmptyDetail>;
+// Copy for the remove-model confirmation — spells out what the credential's
+// models become, since removing the primary reconfigures it.
+const removeModelCopy = (credential, model) => {
+  const after = modelsAfterRemoval(credential, model);
+  const cred = credential.name || 'this credential';
+  if (model.role === 'fallback') {
+    return `Remove fallback model "${model.name}" from ${cred}?`;
   }
-  const rows = models.map((m) => [
-    { text: m.name },
-    { component: <Label text={m.role === 'primary' ? 'Primary' : 'Fallback'} tone={m.role === 'primary' ? 'info' : 'neutral'} /> },
-  ]);
-  // No onPageChange: CustomTable self-paginates client-side past its threshold
-  // and renders no footer below it — a controlled handler would show an inert
-  // Rows selector on the handful of models a credential has.
-  return <CustomTable id={`llm-cred-models-${credential.id}`} tableData={rows} headers={MODEL_HEADERS} />;
+  if (after.primary) {
+    return `Remove "${model.name}" from ${cred}? "${after.primary}" becomes the primary model.`;
+  }
+  return `Remove "${model.name}" from ${cred}? It will have no model and won't be used until one is added.`;
 };
 
-// Edit / Delete for one credential. The cell stops click propagation so using
-// an action never toggles the row's Models drilldown (CustomTable's row toggle
-// otherwise fires on any click that bubbles up through the React tree, even
-// from a portaled surface — see customtable-row-click-backdrop-bubble).
-const CredentialActions = ({ credential, onEdit, onDelete }) => (
-  <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'inline-flex', alignItems: 'center', gap: ds.space[1] }}>
-    <Tooltip title='Edit' placement='top'>
-      <span>
-        <Button
-          tone='ghost'
-          size='xs'
-          composition='icon-only'
-          icon={<SafeIcon src={EditIcon} alt='' width={16} height={16} />}
-          aria-label={`Edit ${credential.name || 'credential'}`}
-          onClick={() => onEdit(credential)}
-        />
-      </span>
-    </Tooltip>
-    <Tooltip title='Delete' placement='top'>
-      <span>
-        <Button
-          tone='ghost'
-          size='xs'
-          composition='icon-only'
-          icon={<SafeIcon src={DeleteIconRed} alt='' width={16} height={16} />}
-          aria-label={`Delete ${credential.name || 'credential'}`}
-          onClick={() => onDelete(credential)}
-        />
-      </span>
-    </Tooltip>
-  </Box>
-);
+// The models a credential serves, shown inline on its row: the primary first
+// (info chip), then any fallbacks (neutral chips). Empty means model-less —
+// the credential exists but the resolver won't use it until a model is added,
+// so it reads "No model yet" (warning) rather than looking silently fine.
+export const CredentialModelsCell = ({ credential, onRemoveModel }) => {
+  const models = credential ? credentialModels(credential) : [];
+  if (models.length === 0) {
+    return <Label text='No model yet' tone='warning' />;
+  }
+  return (
+    <Stack direction='row' spacing={0.5} useFlexGap flexWrap='wrap'>
+      {models.map((m) => (
+        <Chip
+          key={`${m.role}-${m.name}`}
+          size='sm'
+          variant='tag'
+          tone={m.role === 'primary' ? 'info' : 'neutral'}
+          onDismiss={onRemoveModel ? () => onRemoveModel(credential, m) : undefined}
+        >
+          {m.role === 'primary' ? `${m.name} · primary` : m.name}
+        </Chip>
+      ))}
+    </Stack>
+  );
+};
 
-// Middle level: the credentials under one provider. Each credential expands to
-// the models it serves, and carries Edit / Delete actions.
-const ProviderCredentials = ({ provider, onEdit, onDelete }) => {
+// Add model / Edit / Delete for one credential. Add model is passed only for
+// known providers (a custom provider carries a single model and no fallbacks).
+// Exported for render tests (the Add model affordance is internal to the table).
+export const CredentialActions = ({ credential, onEdit, onDelete, onAddModel }) => {
+  const addModelLabel = credentialModels(credential).some((m) => m.role === 'primary') ? 'Add fallback model' : 'Add model';
+  return (
+    <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'inline-flex', alignItems: 'center', gap: ds.space[1] }}>
+      {onAddModel && (
+        <Button
+          tone='secondary'
+          size='xs'
+          onClick={() => onAddModel(credential)}
+          aria-label={`${addModelLabel} to ${credential.name || 'credential'}`}
+        >
+          {addModelLabel}
+        </Button>
+      )}
+      <Tooltip title='Edit' placement='top'>
+        <span>
+          <Button
+            tone='ghost'
+            size='xs'
+            composition='icon-only'
+            icon={<SafeIcon src={EditIcon} alt='' width={16} height={16} />}
+            aria-label={`Edit ${credential.name || 'credential'}`}
+            onClick={() => onEdit(credential)}
+          />
+        </span>
+      </Tooltip>
+      <Tooltip title='Delete' placement='top'>
+        <span>
+          <Button
+            tone='ghost'
+            size='xs'
+            composition='icon-only'
+            icon={<SafeIcon src={DeleteIconRed} alt='' width={16} height={16} />}
+            aria-label={`Delete ${credential.name || 'credential'}`}
+            onClick={() => onDelete(credential)}
+          />
+        </span>
+      </Tooltip>
+    </Box>
+  );
+};
+
+// Middle level: the credentials under one provider. Each row shows its models
+// inline and carries Add model (known providers only) / Edit / Delete actions.
+// Add credentials lives on the provider row in the main table, not here.
+export const ProviderCredentials = ({ provider, onEdit, onDelete, onAddModel, onRemoveModel }) => {
   const credentials = provider?.credentials || [];
+  const isKnown = provider?.kind === 'known';
+
   if (credentials.length === 0) {
     return <EmptyDetail>No credentials configured yet.</EmptyDetail>;
   }
 
-  const byId = new Map(credentials.map((c) => [c.id, c]));
   const rows = credentials.map((item) => [
     {
       component: (
@@ -94,8 +147,8 @@ const ProviderCredentials = ({ provider, onEdit, onDelete }) => {
           )}
         </Stack>
       ),
-      drilldownQuery: { data: { credentialId: item.id } },
     },
+    { component: <CredentialModelsCell credential={item} onRemoveModel={isKnown ? onRemoveModel : undefined} /> },
     {
       component: (
         <Stack direction='row' spacing={0.5} useFlexGap flexWrap='wrap'>
@@ -110,22 +163,27 @@ const ProviderCredentials = ({ provider, onEdit, onDelete }) => {
       ),
     },
     { component: <Label text={hasProviderSecret(item) ? 'Configured' : 'Not configured'} tone={hasProviderSecret(item) ? 'success' : 'warning'} /> },
-    { component: <CredentialActions credential={item} onEdit={onEdit} onDelete={onDelete} /> },
+    {
+      component: <CredentialActions credential={item} onEdit={onEdit} onDelete={onDelete} onAddModel={isKnown ? onAddModel : undefined} />,
+    },
   ]);
 
-  const expandable = {
-    tabs: [{ text: 'Models', componentFn: (_option, query) => <CredentialModels credential={byId.get(query?.data?.credentialId)} /> }],
-  };
-
-  return <CustomTable id={`llm-provider-creds-${provider.key}`} tableData={rows} headers={CREDENTIAL_HEADERS} expandable={expandable} />;
+  return <CustomTable id={`llm-provider-creds-${provider.key}`} tableData={rows} headers={CREDENTIAL_HEADERS} />;
 };
 
 /**
- * Read-only provider hierarchy for the v2 LLM configuration screen
- * (LLM_CONFIG_V2): Provider -> Credentials -> Models. The eight natively
- * supported providers are always listed (even with no credential yet); each
- * custom connection is its own row. Each credential can be edited (via the
- * existing AddLLMConfigModal) or deleted.
+ * Provider hierarchy for the v2 LLM configuration screen (LLM_CONFIG_V2):
+ * Provider -> Credentials, with each credential's models shown inline. The
+ * eight natively supported providers are always listed (even with no
+ * credential yet) and get "Add credentials" (a model-less credential — relies
+ * on #42075; Test verifies the credential alone) plus "Add model" (picked from
+ * the eval-tested catalog or typed, with its own Test) / remove-model on their
+ * credentials; each custom connection is its own row, created whole by the
+ * stepper. Edit opens the credentials form (connection + auth; a custom
+ * provider's model too); its "Advanced…" hands off to the classic
+ * AddLLMConfigModal, which remains the only editor for account mapping, the
+ * tenant default and tier/agent/fallback routing until the mapping editor
+ * ships.
  *
  * Model pricing is not shown here — it lives on the dedicated Model Pricing
  * tab; this screen is about which providers, credentials and models a tenant
@@ -135,9 +193,15 @@ const ProvidersTable = ({ stickyTable = false }) => {
   const [integrations, setIntegrations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [editTarget, setEditTarget] = useState(null);
+  // The classic modal, reached from the credentials form's "Advanced…".
+  const [advancedTarget, setAdvancedTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [addCredsProvider, setAddCredsProvider] = useState(null);
+  const [addModelCredential, setAddModelCredential] = useState(null);
+  const [removeModelTarget, setRemoveModelTarget] = useState(null);
+  const [removingModel, setRemovingModel] = useState(false);
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -169,6 +233,42 @@ const ProvidersTable = ({ stickyTable = false }) => {
 
   const onEdit = useCallback((credential) => setEditTarget(credential), []);
   const onDelete = useCallback((credential) => setDeleteTarget(credential), []);
+  const onAddCredentials = useCallback((provider) => setAddCredsProvider(provider), []);
+  const onAddModel = useCallback((credential) => setAddModelCredential(credential), []);
+
+  // Removing a model asks for confirmation first — removing the primary
+  // reconfigures the credential (first fallback promoted, or model-less). The
+  // update goes through modelUpdatePayload (model rows only, validation of the
+  // untouched credential skipped); the backend still rejects making a default
+  // credential model-less, surfaced as an error.
+  const onRemoveModel = useCallback((credential, model) => setRemoveModelTarget({ credential, model }), []);
+
+  const handleRemoveModelConfirm = useCallback(() => {
+    if (!removeModelTarget) {
+      return;
+    }
+    const { credential, model } = removeModelTarget;
+    const after = modelsAfterRemoval(credential, model);
+    setRemovingModel(true);
+    apiIntegrations
+      .addIntegrations(
+        modelUpdatePayload(credential, [
+          { name: 'llm_model_name', value: after.primary },
+          { name: 'llm_model_fallbacks', value: after.fallbacks.join(',') },
+        ])
+      )
+      .then((res) => {
+        if (res?.data?.data?.integrations_create_config?.id) {
+          snackbar.success(`Removed "${model.name}"`);
+          setRemoveModelTarget(null);
+          fetchAll();
+        } else {
+          snackbar.error(res?.data?.errors?.[0]?.message || `Failed to remove "${model.name}"`);
+        }
+      })
+      .catch(() => snackbar.error(`Failed to remove "${model.name}"`))
+      .finally(() => setRemovingModel(false));
+  }, [removeModelTarget, fetchAll]);
 
   const handleDeleteConfirm = useCallback(() => {
     if (!deleteTarget?.name) {
@@ -219,9 +319,22 @@ const ProvidersTable = ({ stickyTable = false }) => {
             drilldownQuery: { data: { providerKey: group.key } },
           },
           { component: credentialCell },
+          {
+            // Add credentials lives on the row (known providers only); a custom
+            // provider is its own single credential, added via "+ Add provider".
+            component:
+              group.kind === 'known' ? (
+                <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <Button tone='secondary' size='sm' onClick={() => onAddCredentials(group)}>
+                    Add credentials
+                  </Button>
+                </Box>
+              ) : null,
+            align: 'right',
+          },
         ];
       }),
-    [providerRows]
+    [providerRows, onAddCredentials]
   );
 
   const expandable = useMemo(
@@ -229,25 +342,34 @@ const ProvidersTable = ({ stickyTable = false }) => {
       tabs: [
         {
           text: 'Credentials',
-          componentFn: (_option, query) => <ProviderCredentials provider={byKey.get(query?.data?.providerKey)} onEdit={onEdit} onDelete={onDelete} />,
+          componentFn: (_option, query) => (
+            <ProviderCredentials
+              provider={byKey.get(query?.data?.providerKey)}
+              onEdit={onEdit}
+              onDelete={onDelete}
+              onAddModel={onAddModel}
+              onRemoveModel={onRemoveModel}
+            />
+          ),
         },
       ],
     }),
-    [byKey, onEdit, onDelete]
+    [byKey, onEdit, onDelete, onAddModel, onRemoveModel]
   );
 
   // AddLLMConfigModal takes an accountId as context for the per-agent tier
   // options it loads; the account *mapping* it writes comes from editData
   // itself (integrations_cloud_accounts), not this prop. Pass the credential's
   // first mapped account so that agent list is scoped to a relevant account.
-  const editAccountId = editTarget?.integrations_cloud_accounts?.[0]?.cloud_account_id || '';
+  const advancedAccountId = advancedTarget?.integrations_cloud_accounts?.[0]?.cloud_account_id || '';
+  const editProviderType = editTarget ? configValue(editTarget, 'llm_provider') || 'custom' : '';
 
   return (
     <ListingLayout id='llm-providers-v2'>
       <ListingLayout.Body>
         <Stack direction='row' justifyContent='flex-end' sx={{ mt: ds.space[3], mb: ds.space[3] }}>
           <Button tone='primary' size='sm' icon={<SafeIcon src={PlusIcon} alt='' width={16} height={16} />} onClick={() => setAddOpen(true)}>
-            Add provider
+            Add custom provider
           </Button>
         </Stack>
         <CustomTable
@@ -265,16 +387,32 @@ const ProvidersTable = ({ stickyTable = false }) => {
         />
       </ListingLayout.Body>
 
-      {editTarget && (
+      <AddCredentialsModal
+        open={!!editTarget}
+        credential={editTarget}
+        providerType={editProviderType}
+        providerLabel={PROVIDER_LABELS[editProviderType] || editProviderType}
+        onClose={() => setEditTarget(null)}
+        onSaved={() => {
+          setEditTarget(null);
+          fetchAll();
+        }}
+        onOpenAdvanced={(credential) => {
+          setEditTarget(null);
+          setAdvancedTarget(credential);
+        }}
+      />
+
+      {advancedTarget && (
         <AddLLMConfigModal
-          open={!!editTarget}
-          onClose={() => setEditTarget(null)}
-          editData={editTarget}
+          open={!!advancedTarget}
+          onClose={() => setAdvancedTarget(null)}
+          editData={advancedTarget}
           onSaved={() => {
-            setEditTarget(null);
+            setAdvancedTarget(null);
             fetchAll();
           }}
-          accountId={editAccountId}
+          accountId={advancedAccountId}
         />
       )}
 
@@ -304,6 +442,47 @@ const ProvidersTable = ({ stickyTable = false }) => {
       </Modal>
 
       <CustomProviderStepper open={addOpen} onClose={() => setAddOpen(false)} onCreated={fetchAll} />
+
+      <AddCredentialsModal
+        open={!!addCredsProvider}
+        providerType={addCredsProvider?.type}
+        providerLabel={addCredsProvider?.label}
+        onClose={() => setAddCredsProvider(null)}
+        onSaved={() => {
+          setAddCredsProvider(null);
+          fetchAll();
+        }}
+      />
+
+      <AddModelModal
+        open={!!addModelCredential}
+        credential={addModelCredential}
+        onClose={() => setAddModelCredential(null)}
+        onSaved={() => {
+          setAddModelCredential(null);
+          fetchAll();
+        }}
+      />
+
+      <Modal
+        open={!!removeModelTarget}
+        handleClose={removingModel ? () => {} : () => setRemoveModelTarget(null)}
+        title='Remove model'
+        width='md'
+        loader={removingModel}
+        actionButtons={
+          <>
+            <Button tone='secondary' onClick={() => setRemoveModelTarget(null)} disabled={removingModel}>
+              Cancel
+            </Button>
+            <Button tone='danger' loading={removingModel} onClick={handleRemoveModelConfirm}>
+              Remove
+            </Button>
+          </>
+        }
+      >
+        {removeModelTarget && removeModelCopy(removeModelTarget.credential, removeModelTarget.model)}
+      </Modal>
     </ListingLayout>
   );
 };

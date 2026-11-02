@@ -862,7 +862,7 @@ func buildAggregateProbeError(results []llmProbeResultJSON, summary string) stri
 			s = strings.TrimSpace(s)
 			r := 99
 			switch {
-			case s == "global":
+			case s == "global" || s == "credential":
 				r = 0
 			case strings.HasPrefix(s, "tier-") && !strings.HasSuffix(s, "-fallback"):
 				r = 1
@@ -896,14 +896,21 @@ func buildAggregateProbeError(results []llmProbeResultJSON, summary string) stri
 		shown = shown[:maxLines]
 	}
 
+	// A credential-only probe (no model in the config) carries no model name.
+	target := func(f failure) string {
+		if f.Model == "" {
+			return fmt.Sprintf("%s (%s)", f.Provider, f.Source)
+		}
+		return fmt.Sprintf("%s (%s · %s)", f.Provider, f.Model, f.Source)
+	}
 	var b strings.Builder
 	if len(failures) == 1 {
 		f := shown[0]
-		fmt.Fprintf(&b, "%s (%s · %s): %s", f.Provider, f.Model, f.Source, humanizeProviderError(f.Error))
+		fmt.Fprintf(&b, "%s: %s", target(f), humanizeProviderError(f.Error))
 	} else {
 		fmt.Fprintf(&b, "%d model(s) failed connectivity test:", len(failures))
 		for _, f := range shown {
-			fmt.Fprintf(&b, "\n  - %s (%s · %s): %s", f.Provider, f.Model, f.Source, humanizeProviderError(f.Error))
+			fmt.Fprintf(&b, "\n  - %s: %s", target(f), humanizeProviderError(f.Error))
 		}
 		if hidden > 0 {
 			fmt.Fprintf(&b, "\n  ... and %d more failed", hidden)
@@ -953,7 +960,11 @@ func humanizeProviderError(raw string) string {
 		strings.Contains(lower, "incorrect api key") ||
 		strings.Contains(lower, "api key not valid") ||
 		strings.Contains(lower, "authentication failed") ||
-		strings.Contains(lower, "invalid credentials") {
+		strings.Contains(lower, "invalid credentials") ||
+		// AWS SigV4 shapes from a Bedrock credential probe: unknown access key,
+		// wrong secret key.
+		strings.Contains(lower, "unrecognizedclientexception") ||
+		strings.Contains(lower, "invalidsignatureexception") {
 		return "Authentication failed — check that the API key / access key is correct and active"
 	}
 
