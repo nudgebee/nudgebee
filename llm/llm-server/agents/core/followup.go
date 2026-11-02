@@ -77,10 +77,9 @@ type FollowupTarget struct {
 }
 
 func FollowupRequestForToolOperationConfirmation(ctx *security.RequestContext, query NBAgentRequest, agent NBAgent, action NBAgentPlannerToolAction, toolRequestType toolcore.ToolRequestType, confirmationKey string, questionOverride string) (FollowupRequest, error) {
-	input := confirmationDisplayInput(action.ToolInput)
-	question := fmt.Sprintf("Tool(%s) is trying to %s cluster resources. Do you want to continue?\nCommand - %s", action.Tool, toolRequestType, input)
-	if questionOverride != "" {
-		question = questionOverride
+	question := questionOverride
+	if question == "" {
+		question = genericConfirmationQuestion(action, toolRequestType)
 	}
 	followUpRequest := FollowupRequest{
 		Question:     question,
@@ -96,6 +95,13 @@ func FollowupRequestForToolOperationConfirmation(ctx *security.RequestContext, q
 		ConfirmationKey: confirmationKey,
 	}
 	return followUpRequest, nil
+}
+
+// genericConfirmationQuestion is the default card text used when no
+// tool-specific prompt or destination applies.
+func genericConfirmationQuestion(action NBAgentPlannerToolAction, toolRequestType toolcore.ToolRequestType) string {
+	return fmt.Sprintf("Tool(%s) is trying to %s cluster resources. Do you want to continue?\nCommand - %s",
+		action.Tool, toolRequestType, confirmationDisplayInput(action.ToolInput))
 }
 
 // ConfirmationDisplayInput is the command text an approval card shows for a

@@ -542,6 +542,14 @@ type ToolConfirmationPromptFor interface {
 	ConfirmationQuestionFor(accountId, userId, toolInput string) string
 }
 
+// ApprovalInputTool is an optional interface for a tool whose Call() resolves
+// its command from its own config rather than the LLM's call arguments (e.g.
+// a fixed Container Command). Tool Approval matching and the confirmation
+// card use ApprovalInput's result instead of the raw tool input when present.
+type ApprovalInputTool interface {
+	ApprovalInput(toolInput string) string
+}
+
 type ToolConfigSource string
 
 const (

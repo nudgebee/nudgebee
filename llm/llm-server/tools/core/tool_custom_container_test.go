@@ -47,3 +47,24 @@ func TestNormalizeContainerCallRequest_ImageOverride(t *testing.T) {
 	assert.Equal(t, map[string]any{"A": "1"}, got.Arguments["env_vars"])
 	assert.Equal(t, "ctx", got.Context)
 }
+
+// A fixed Container Command never appears in the LLM's call arguments.
+func TestApprovalInput(t *testing.T) {
+	tool := nbCustomContainerTool{tool: ToolDto{Config: map[string]any{
+		"image": "alpine:latest", "command": []any{"date", "-u"},
+	}}}
+
+	tests := []struct {
+		name      string
+		toolInput string
+		want      string
+	}{
+		{name: "empty LLM input uses the tool's configured fixed command", toolInput: "{}", want: `{"command":"date -u"}`},
+		{name: "LLM-supplied command overrides the configured one", toolInput: `{"command":["uptime"]}`, want: `{"command":"uptime"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tool.ApprovalInput(tt.toolInput))
+		})
+	}
+}

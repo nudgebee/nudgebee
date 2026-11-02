@@ -78,6 +78,17 @@ func TestFollowupRequestForToolOperationConfirmation_QuestionOverride(t *testing
 	assert.Contains(t, fr.Question, `{"recommendation_id":"rec-1"}`)
 }
 
+// genericConfirmationQuestion is the fallback FollowupRequestForToolOperationConfirmation
+// uses when nothing overrides it; doAction also calls it directly when a
+// destination can't be named, so the resolved command (not the LLM's raw
+// input) still reaches the card.
+func TestGenericConfirmationQuestion(t *testing.T) {
+	action := NBAgentPlannerToolAction{Tool: "custom_container", ToolInput: `{"command":"date -u"}`}
+	got := genericConfirmationQuestion(action, toolcore.ToolRequestTypeUpdate)
+	assert.Equal(t, `Tool(custom_container) is trying to update cluster resources. Do you want to continue?
+Command - {"command":"date -u"}`, got)
+}
+
 // The create path and the already-active-followup update path persist the same
 // config — the update path silently dropping confirmationKey recorded the
 // user's approval under the bare tool name, which a per-action-scoped tool's

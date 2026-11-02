@@ -61,6 +61,27 @@ func CustomToolWrites(config map[string]any) bool {
 // read anything that changes between calls (#39635).
 func (c nbCustomContainerTool) ResultCanChange() bool { return true }
 
+// ApprovalInput mirrors Call()'s command resolution. Not
+// ParseNBToolCallRequestFromInput: it drops an array "command" instead of
+// routing it to Arguments, which resolveContainerCommand needs to see it.
+func (c nbCustomContainerTool) ApprovalInput(toolInput string) string {
+	trimmed := strings.TrimSpace(toolInput)
+	input := NBToolCallRequest{Command: trimmed}
+	var parsed map[string]any
+	if strings.HasPrefix(trimmed, "{") && common.UnmarshalJson([]byte(trimmed), &parsed) == nil {
+		input = NBToolCallRequest{Arguments: parsed}
+		if cmd, ok := parsed["command"].(string); ok {
+			input.Command = cmd
+		}
+	}
+	command := resolveContainerCommand(slog.Default(), input, c.tool.Config)
+	encoded, err := common.MarshalJson(map[string]string{"command": command})
+	if err != nil {
+		return toolInput
+	}
+	return string(encoded)
+}
+
 // GetImplType labels metrics emitted on behalf of this tool so
 // dashboards can slice container vs MCP vs builtin tool traffic.
 func (c nbCustomContainerTool) GetImplType() string {

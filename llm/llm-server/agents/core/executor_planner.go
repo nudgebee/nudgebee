@@ -2822,13 +2822,25 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// default rendering shows the raw tool input, which for id-driven
 			// tools describes nothing the approver can judge.
 			destination := e.destinationOf(tool, action, target)
-			question := confirmationQuestionForAction(tool, action, e.agentRequest.AccountId, e.agentRequest.UserId)
+			// Show the tool's own resolved command, not the LLM's raw input,
+			// when the tool implements it.
+			displayAction := action
+			if resolver, ok := tool.(toolcore.ApprovalInputTool); ok {
+				displayAction.ToolInput = resolver.ApprovalInput(action.ToolInput)
+			}
+			question := confirmationQuestionForAction(tool, displayAction, e.agentRequest.AccountId, e.agentRequest.UserId)
 			if question == "" && runsSkillCode(e.agentRequest.AccountId, e.agentRequest.ConversationId, action.Tool, action.ToolInput) {
 				// Asked only because the conversation holds a skill's scripts:
 				// "update resources on cluster X" would mislead.
 				question = tools.SkillConversationQuestion(action.ToolInput)
 			}
-			confirmationQuestion := confirmationQuestionWithTarget(question, action, *requestType, destination)
+			confirmationQuestion := confirmationQuestionWithTarget(question, displayAction, *requestType, destination)
+			if confirmationQuestion == "" && displayAction.ToolInput != action.ToolInput {
+				// No destination resolved either, so confirmationQuestionWithTarget
+				// returned "": the generic fallback below would otherwise rebuild
+				// from the LLM's raw input and lose the resolved command.
+				confirmationQuestion = genericConfirmationQuestion(displayAction, *requestType)
+			}
 			// The card a person approves this write on, and the approval it is
 			// recorded under once they did.
 			write := e.approvedWriteFor(tool, action, confirmationKey, target, destination)
@@ -2906,11 +2918,10 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// a rule only removes the prompt, it never permits a write in a run
 			// that must not change anything.
 			if !isFollowupFound && config.Config.LlmServerToolApprovalPolicyEnabled {
-				// Policy matching and its audit fingerprint use the same normalized
-				// payload Call() will receive. Keep action.ToolInput unchanged here:
-				// manual confirmation keys intentionally use the original input so
-				// historical resumes do not re-prompt after scalar-array repair.
-				policyInput, _ := toolcore.CoerceScalarArrays(tool, action.ToolInput)
+				// Match on displayAction's resolved input (see above), not action's:
+				// manual confirmation keys keep the original input so historical
+				// resumes don't re-prompt after scalar-array repair.
+				policyInput, _ := toolcore.CoerceScalarArrays(tool, displayAction.ToolInput)
 				policyTarget := e.toolApprovalTarget(tool, action)
 				if match := matchToolApprovalRule(e, action, tool.Name(), policyInput, policyTarget); match != nil {
 					isFollowupFound = true
