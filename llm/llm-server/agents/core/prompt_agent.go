@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	nbprompts "nudgebee/llm/prompts"
 	"slices"
 	"strings"
 
@@ -323,7 +324,10 @@ const defaultReactOutputFormat = `Choose the format based on the type of user re
 1. [Tool Name - ID](#task-ID) -> [Key finding]
 2. [Tool Name - ID](#task-ID) -> [Key finding]
 
-**CRITICAL: Citation Format Rule**
+⟦rb⟧### 📖 Runbook Steps
+Include ONLY when you loaded a knowledge-base procedure (runbook or SOP) with load_skills; otherwise omit it. While you work, note each step of a loaded procedure as done or skipped, with the reason for any skip. Name the procedure, then list each of its steps in the procedure's own order with the finding and its citation, or "skipped" with the reason. List the evidence the procedure asks for, marking anything you could not collect. Then end the section with one line "Escalation rule:" that gives only the condition under which the procedure says to escalate (never the action it prescribes, and never a command) and whether the evidence gathered meets that condition; if the procedure states no escalation condition, write "Escalation rule: none stated". Do not assign or change the event's severity; the alert's severity stands. Report only what the procedure says.
+
+⟦/rb⟧**CRITICAL: Citation Format Rule**
 You MUST use the full markdown link format for EVERY reference: [Short Tool Name - ID](#task-ID).
 Example: ...found in [Kubectl Execute - E1](#task-E1) and [Logs - E3](#task-E3).
 Exception: when citing an external resource that has its own real URL (e.g. a GitHub PR/issue link), use [Label](actual-url) with that real URL instead — never substitute a #task-ID anchor for it.
@@ -405,7 +409,16 @@ func isReActStylePlanner(plannerType AgentPlannerType) bool {
 	return plannerType == AgentPlannerTypeReAct || plannerType == AgentPlannerTypeReAct3
 }
 
+// GetPromptTemplate builds an agent's system prompt with the runbook-steps text left out, which
+// is the prompt as it was before that feature. Callers that know the account has the feature
+// on use GetPromptTemplateWithRunbookSteps.
 func GetPromptTemplate(p NBAgentPrompt, query NBAgentRequest, plannerType AgentPlannerType) prompts.PromptTemplate {
+	return GetPromptTemplateWithRunbookSteps(p, query, plannerType, false)
+}
+
+// GetPromptTemplateWithRunbookSteps is GetPromptTemplate with the runbook-steps text kept in when
+// runbookSteps is true (the NUBI_RUNBOOK_STEPS feature flag, off by default).
+func GetPromptTemplateWithRunbookSteps(p NBAgentPrompt, query NBAgentRequest, plannerType AgentPlannerType, runbookSteps bool) prompts.PromptTemplate {
 	var sb strings.Builder
 
 	// Add Role
@@ -494,7 +507,7 @@ func GetPromptTemplate(p NBAgentPrompt, query NBAgentRequest, plannerType AgentP
 	// their own. This ensures 5-Whys, Evidence Chain, and structured resolution sections are
 	// enforced via the "FINAL ANSWER REQUIREMENTS" block for all react_3 agents.
 	if outputFormat == "" && isReActStylePlanner(plannerType) {
-		outputFormat = defaultReactOutputFormat
+		outputFormat = nbprompts.ApplyRunbookSteps(defaultReactOutputFormat, runbookSteps)
 	}
 	if outputFormat != "" {
 		if isReActStylePlanner(plannerType) {

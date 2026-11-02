@@ -316,6 +316,7 @@ func generateCompactResponse(ctx *security.RequestContext, accountId, conversati
 	if err != nil {
 		return "", fmt.Errorf("generateCompactResponse: loading slack formatter prompt: %w", err)
 	}
+	systemPrompt = prompts.ApplyRunbookSteps(systemPrompt, knowledge.RunbookStepsEnabled(ctx.GetLogger(), ctx.GetSecurityContext().GetTenantId(), accountId))
 
 	userPrompt := fmt.Sprintf(`
 **Question** = %s

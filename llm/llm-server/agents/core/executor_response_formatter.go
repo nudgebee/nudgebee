@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"fmt"
+	"nudgebee/llm/knowledge"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
@@ -237,6 +238,7 @@ func FormatAgentResponse(ctx *security.RequestContext, request NBAgentRequest, r
 		return response
 	}
 	systemPrompt = renderFormatterTemplate(systemPrompt, tmplData)
+	systemPrompt = prompts.ApplyRunbookSteps(systemPrompt, knowledge.RunbookStepsEnabled(ctx.GetLogger(), ctx.GetSecurityContext().GetTenantId(), request.AccountId))
 
 	stepReferenceGuide, supportingDataSteps := buildStepReferenceParts(response, plannerType)
 

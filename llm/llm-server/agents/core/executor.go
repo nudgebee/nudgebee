@@ -796,7 +796,7 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	effectivePlannerType := resolveEffectivePlannerType(agent.GetPlannerType())
 	var systemPrompt NBAgentPrompt
 	systemPrompt, request = moveRAGExamplesToHumanMessage(basePrompt, request, effectivePlannerType)
-	systemMessage, sysFmtErr := GetPromptTemplate(systemPrompt, request, effectivePlannerType).Format(map[string]any{"history": messageFormatterToString(messageHistoryFomatter)})
+	systemMessage, sysFmtErr := GetPromptTemplateWithRunbookSteps(systemPrompt, request, effectivePlannerType, isReActStylePlanner(effectivePlannerType) && knowledge.RunbookStepsEnabled(ctx.GetLogger(), ctx.GetSecurityContext().GetTenantId(), request.AccountId)).Format(map[string]any{"history": messageFormatterToString(messageHistoryFomatter)})
 	// Surface template-render failures: a Format error here yields an empty system prompt, which Bedrock Converse rejects with a 400 (issue #30120).
 	if sysFmtErr != nil {
 		ctx.GetLogger().Warn("agentexecutor: system prompt template render failed; system message will be empty", "error", sysFmtErr, "agent", agent.GetName())
