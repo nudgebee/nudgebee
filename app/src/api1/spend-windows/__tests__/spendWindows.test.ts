@@ -103,9 +103,14 @@ describe('captions', () => {
 
   it('names the same days of last month, clamped to its length', () => {
     expect(samePeriodCaption('2026-10-24')).toBe('vs 1–24 Sep');
-    expect(samePeriodCaption('2026-03-31')).toBe('vs 1–28 Feb');
+    expect(samePeriodCaption('2026-03-30')).toBe('vs 1–28 Feb');
     expect(samePeriodCaption('2026-01-15')).toBe('vs 1–15 Dec');
-    expect(samePeriodCaption('2024-03-31')).toBe('vs 1–29 Feb');
+    expect(samePeriodCaption('2024-03-30')).toBe('vs 1–29 Feb');
+  });
+
+  it('names the whole month before a complete month', () => {
+    expect(samePeriodCaption('2026-03-31')).toBe('vs Feb');
+    expect(samePeriodCaption('2026-02-28')).toBe('vs Jan');
   });
 
   it("reads the final day as a calendar day, whatever the viewer's zone", () => {

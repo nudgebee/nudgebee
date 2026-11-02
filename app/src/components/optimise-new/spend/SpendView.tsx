@@ -29,7 +29,8 @@ import {
   currencySymbolFor,
   daysLeftInMonth,
   formatDataThrough,
-  monthNames,
+  monthLabel,
+  previousMonths,
   samePeriodCaption,
   type SpendCurrencyBlock,
   type SpendService,
@@ -39,6 +40,7 @@ import type { SpendAnomalyMarker } from '@api1/spend-anomaly';
 import type { Environment } from '../summary/insights';
 import { useSpendData, type Band, type BandStatus, type SpendAccount } from './useSpendData';
 import { useTagKeys, useTagResources, useTagValues } from './useAllocationData';
+import { SpendMonthContext, spendMonth, useSpendMonth } from './spendMonth';
 import { buildKeyCoverage, buildSplit, cloudTotals, defaultTagKey, type KeyCoverage, type SplitBlock, type SplitRow } from './allocationModel';
 import {
   accountsWithAnomaly,
@@ -221,7 +223,7 @@ const ServicesCard = ({
   accounts: Record<string, SpendAccount>;
   onRetry: () => void;
 }) => {
-  const months = monthNames();
+  const month = useSpendMonth();
   const [view, setView] = useState<ServicesView>('changes');
   const rows = useMemo(
     () => (services.data ? (view === 'changes' ? topMovers : topSpend)(services.data, block.currency) : []),
@@ -258,7 +260,7 @@ const ServicesCard = ({
           keyFor={(r) => `${view}|${r.accountId}|${r.service}`}
           empty={
             <Caption>
-              {!block.dataThrough ? `No ${months.current} data yet` : view === 'changes' ? 'No service changed' : 'No spend this month'}
+              {!block.dataThrough ? month.label.noData : view === 'changes' ? 'No service changed' : `No spend ${month.label.phrase}`}
             </Caption>
           }
           renderItem={(r) =>
@@ -307,14 +309,14 @@ const CurrencyBlock = ({
   accounts: Record<string, SpendAccount>;
   onRetry: () => void;
 }) => {
-  const months = monthNames();
+  const month = useSpendMonth();
   const symbol = block.currencySymbol;
   const money = (v: number) => formatMoney(v, symbol);
   const lagging = block.dataThrough && latest && block.dataThrough < latest;
   const sameDay = block.dataThrough && block.firstDataThrough === block.dataThrough;
   const series = useMemo(
-    () => (trend.data ? dailySeries(trend.data, block.currency, block.dataThrough || lastDayOfPreviousMonth(), TREND_DAYS) : null),
-    [trend.data, block.currency, block.dataThrough]
+    () => (trend.data ? dailySeries(trend.data, block.currency, block.dataThrough || month.lastDay || lastDayOfPreviousMonth(), TREND_DAYS) : null),
+    [trend.data, block.currency, block.dataThrough, month.lastDay]
   );
 
   return (
@@ -335,8 +337,8 @@ const CurrencyBlock = ({
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[3] }}>
           <Tile>
             <Stat
-              label='Spend this month'
-              value={block.dataThrough ? money(block.mtd) : <MutedValue>No {months.current} data yet</MutedValue>}
+              label={month.label.spendTitle}
+              value={block.dataThrough ? money(block.mtd) : <MutedValue>{month.label.noData}</MutedValue>}
               delta={
                 block.dataThrough && block.mtdChange !== null
                   ? {
@@ -347,32 +349,35 @@ const CurrencyBlock = ({
                     }
                   : undefined
               }
-              sub={!block.dataThrough ? <Caption>1 {months.current.slice(0, 3)} counts once its billing is final</Caption> : undefined}
+              sub={!block.dataThrough && !month.closed ? <Caption>1 {month.name.slice(0, 3)} counts once its billing is final</Caption> : undefined}
             />
           </Tile>
+          {/* A closed month has nothing left to project. */}
+          {!month.closed && (
+            <Tile>
+              <Stat
+                label='Projected month end'
+                value={block.projected !== null ? money(block.projected) : <MutedValue>—</MutedValue>}
+                sub={
+                  <Caption>
+                    {block.projected === null
+                      ? 'needs one complete day'
+                      : sameDay && block.runRateDaily !== null
+                      ? `at ${money(block.runRateDaily)}/day for the ${daysLeftInMonth(block.dataThrough as string)} days left`
+                      : 'at the current daily rate'}
+                  </Caption>
+                }
+              />
+            </Tile>
+          )}
           <Tile>
-            <Stat
-              label='Projected month end'
-              value={block.projected !== null ? money(block.projected) : <MutedValue>—</MutedValue>}
-              sub={
-                <Caption>
-                  {block.projected === null
-                    ? 'needs one complete day'
-                    : sameDay && block.runRateDaily !== null
-                    ? `at ${money(block.runRateDaily)}/day for the ${daysLeftInMonth(block.dataThrough as string)} days left`
-                    : 'at the current daily rate'}
-                </Caption>
-              }
-            />
-          </Tile>
-          <Tile>
-            <Stat label='Last month' value={money(block.lastMonth)} sub={<Caption>{months.last}, closed</Caption>} />
+            <Stat label={month.label.previousColumn} value={money(block.lastMonth)} sub={<Caption>{month.previousName}, closed</Caption>} />
           </Tile>
         </Box>
         <Card variant='outlined' size='sm'>
           <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: ds.space[2] }}>
             <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.gray[600] }}>
-              Daily spend · last {TREND_DAYS} days
+              Daily spend · {month.lastDay ? `${TREND_DAYS} days to ${formatDataThrough(month.lastDay)}` : `last ${TREND_DAYS} days`}
             </Typography>
             <Caption sx={{ fontWeight: ds.weight.semibold }}>{block.currency}</Caption>
           </Box>
@@ -429,6 +434,7 @@ const SpendBand = ({
   onRetry: () => void;
 }) => {
   const router = useRouter();
+  const month = useSpendMonth();
   const empty = spend.status === 'ok' && (spend.data || []).length === 0;
   return (
     <Card
@@ -453,7 +459,8 @@ const SpendBand = ({
           onRetry={onRetry}
         />
       )}
-      {empty && (
+      {empty && month.closed && <EmptyState id='spend-empty-month' size='inline' title={month.label.noData} description='Pick a later month.' />}
+      {empty && !month.closed && (
         <EmptyState
           id='spend-empty'
           size='inline'
@@ -517,6 +524,7 @@ const SavingsBand = ({
   onRetry: () => void;
 }) => {
   const s = savings.data;
+  const month = useSpendMonth();
   return (
     <Card
       id='spend-savings-band'
@@ -526,7 +534,7 @@ const SavingsBand = ({
         <BandHeader
           icon={SavingsOutlinedIcon}
           title='Savings opportunity'
-          subtitle='USD per month · de-duplicated'
+          subtitle={`${month.closed ? 'open now · ' : ''}USD per month · de-duplicated`}
           action={
             savings.status === 'ok' ? (
               <Link href={costHref()} secondaryText>
@@ -815,6 +823,7 @@ const AccountServices = ({
 }) => {
   const ref = useRef<HTMLDivElement>(null);
   const edges = useTableColumnEdges(ref);
+  const month = useSpendMonth();
   const body = () => {
     if (isK8s(row.provider)) return <Caption>A cluster&apos;s spend is node cost, with no service breakdown.</Caption>;
     if (services.status === 'loading' || spendStatus === 'loading') return <Skeleton.Card width='100%' lines={3} />;
@@ -827,7 +836,7 @@ const AccountServices = ({
     const rowCurrency = currency ?? row.spend?.currency;
     const rowDataThrough = currency !== undefined ? dataThrough ?? null : row.spend?.dataThrough ?? null;
     const top = rowCurrency !== undefined ? accountTopServices(services.data || [], row.accountId, rowCurrency) : [];
-    if (rowCurrency === undefined || top.length === 0) return <Caption>No spend this month.</Caption>;
+    if (rowCurrency === undefined || top.length === 0) return <Caption>No spend {month.label.phrase}.</Caption>;
     const symbol = currencySymbolFor(rowCurrency);
     const flags = anomalies.byAccount[row.accountId];
     // A flagged service is always listed, inside the top or after it.
@@ -871,8 +880,8 @@ const AccountServices = ({
         </Box>
         {detailed && <Box sx={{ ...num, ...rightCell(3) }}>{formatMoney(s.lmFullSpend, symbol)}</Box>}
         {detailed && (
-          <Box sx={{ ...num, ...rightCell(4), color: s.projectedMonthEnd === null ? ds.gray[400] : num.color }}>
-            {s.projectedMonthEnd === null ? '—' : formatMoney(s.projectedMonthEnd, symbol)}
+          <Box sx={{ ...num, ...rightCell(4), color: s.projectedMonthEnd === null || month.closed ? ds.gray[400] : num.color }}>
+            {s.projectedMonthEnd === null || month.closed ? '—' : formatMoney(s.projectedMonthEnd, symbol)}
           </Box>
         )}
         <Box sx={{ ...shareCell, display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
@@ -890,12 +899,12 @@ const AccountServices = ({
       <>
         {flags?.account && <AccountAnomalyLine marker={flags.account} idScope={rowCurrency} />}
         <Box sx={{ ...grid, pb: ds.space[1], borderBottom: `1px solid ${ds.gray[200]}` }}>
-          <Box sx={headerCell}>Top services this month</Box>
+          <Box sx={headerCell}>Top services {month.label.phrase}</Box>
           <Box sx={{ ...headerCell, ...rightCell(1) }}>Spend</Box>
           <Box sx={{ ...headerCell, ...rightCell(2) }}>
-            Change {rowDataThrough ? samePeriodCaption(rowDataThrough) : 'vs the same days last month'}
+            Change {rowDataThrough ? samePeriodCaption(rowDataThrough) : month.closed ? month.label.vsLong : 'vs the same days last month'}
           </Box>
-          {detailed && <Box sx={{ ...headerCell, ...rightCell(3) }}>Last month</Box>}
+          {detailed && <Box sx={{ ...headerCell, ...rightCell(3) }}>{month.label.previousColumn}</Box>}
           {detailed && <Box sx={{ ...headerCell, ...rightCell(4) }}>Projected</Box>}
           <Box sx={{ ...headerCell, ...shareCell }}>Share of account</Box>
         </Box>
@@ -909,7 +918,7 @@ const AccountServices = ({
         <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3], pt: ds.space[2] }}>
           <Caption>
             Top {top.length} services{flagged.length > 0 ? ` + ${flagged.length} flagged` : ''} · {Math.round(covered)}% of {row.name}&apos;s spend
-            this month
+            {` ${month.label.phrase}`}
           </Caption>
           <Link href={accountHref(row)}>Open account →</Link>
         </Box>
@@ -944,6 +953,7 @@ const AccountsBand = ({
   const withAnomaly = useMemo(() => new Set(accountsWithAnomaly(anomalies.byAccount)), [anomalies.byAccount]);
   const flaggedRows = useMemo(() => rows.filter((r) => withAnomaly.has(r.accountId)), [rows, withAnomaly]);
   const [onlyFlagged, setOnlyFlagged] = useState(false);
+  const month = useSpendMonth();
   // Once no account is flagged, a later scope with flagged accounts starts unfiltered.
   useEffect(() => {
     if (flaggedRows.length === 0) setOnlyFlagged(false);
@@ -977,8 +987,8 @@ const AccountsBand = ({
 
   const headers = [
     { name: 'Account', width: '28%' },
-    { name: 'Spend this month', align: 'right' },
-    { name: 'vs same days last month', align: 'right' },
+    { name: month.label.spendTitle, align: 'right' },
+    { name: month.label.vsLong, align: 'right' },
     { name: 'Open savings', align: 'right' },
     { name: 'Safe to apply', align: 'right' },
     { name: 'Critical', align: 'right' },
@@ -1088,6 +1098,13 @@ const TABLE_COLUMNS: { key: TableSortKey; name: string; width: string; align?: '
   { key: 'action', name: 'Needs action', width: '16%' },
 ];
 
+// The Table view's columns as the month names them; the keys and widths never change.
+const tableColumns = (labels: { column: string; vsShort: string; previousColumn: string }) =>
+  TABLE_COLUMNS.map((c) => ({
+    ...c,
+    name: c.key === 'mtd' ? labels.column : c.key === 'change' ? labels.vsShort : c.key === 'lastMonth' ? labels.previousColumn : c.name,
+  }));
+
 const muted = <Box sx={{ ...num, color: ds.gray[400] }}>—</Box>;
 
 const ChangeAmountCell = ({ row, symbol }: { row: TableRow; symbol: string }) => {
@@ -1162,7 +1179,9 @@ const TableBlockView = ({
   resetKey: string;
 }) => {
   const symbol = currencySymbolFor(block.currency);
-  const caption = block.dataThrough ? samePeriodCaption(block.dataThrough) : 'vs the same days last month';
+  const month = useSpendMonth();
+  const columns = tableColumns(month.label);
+  const caption = block.dataThrough ? samePeriodCaption(block.dataThrough) : month.closed ? month.label.vsLong : 'vs the same days last month';
   const money = (v: number | null) => (v === null ? muted : <Box sx={num}>{formatMoney(v, symbol)}</Box>);
   const savings = (row: TableRow, value: number | undefined, kind: 'money' | 'count') => {
     if (savingsStatus === 'loading') return <Skeleton shape='text' size='text' width={56} />;
@@ -1183,7 +1202,7 @@ const TableBlockView = ({
     );
   };
   const byKey = useMemo(() => Object.fromEntries(block.rows.map((r) => [r.key, r])), [block.rows]);
-  const headers = TABLE_COLUMNS.map((c) => ({ name: c.name, align: c.align, width: c.width, sortEnabled: true }));
+  const headers = columns.map((c) => ({ name: c.name, align: c.align, width: c.width, sortEnabled: true }));
   const tableData = block.rows.map((row) => [
     {
       drilldownQuery: { rowKey: row.key },
@@ -1194,7 +1213,7 @@ const TableBlockView = ({
             <Link href={accountHref(accountRows[row.accountId])} onClick={(e) => e.stopPropagation()}>
               {row.name}
             </Link>
-            <Caption>{row.dataThrough ? `through ${formatDataThrough(row.dataThrough)}` : 'no billing this month'}</Caption>
+            <Caption>{row.dataThrough ? `through ${formatDataThrough(row.dataThrough)}` : `no billing ${month.label.phrase}`}</Caption>
           </Box>
         </Box>
       ),
@@ -1202,14 +1221,14 @@ const TableBlockView = ({
     { component: row.dataThrough ? money(row.mtd) : muted },
     { component: <ChangeAmountCell row={row} symbol={symbol} /> },
     { component: money(row.lastMonth) },
-    { component: money(row.projected) },
+    { component: month.closed ? muted : money(row.projected) },
     { component: money(row.ytd) },
     { component: savings(row, row.savings?.open, 'money') },
     { component: savings(row, row.savings?.safe, 'money') },
     { component: savings(row, row.savings?.critical, 'count') },
     { component: <NeedsActionCell row={row} symbol={symbol} caption={caption} /> },
   ]);
-  const activeSort = sort ? { name: TABLE_COLUMNS.find((c) => c.key === sort.key)?.name, order: sort.order } : {};
+  const activeSort = sort ? { name: columns.find((c) => c.key === sort.key)?.name, order: sort.order } : {};
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
@@ -1229,7 +1248,7 @@ const TableBlockView = ({
         tableData={tableData}
         sort={activeSort}
         onSortChange={(next: { name: string }) => {
-          const column = TABLE_COLUMNS.find((c) => c.name === next.name);
+          const column = columns.find((c) => c.name === next.name);
           if (column) onSort(column.key);
         }}
         expandable={{
@@ -1452,6 +1471,7 @@ const TagCoverageCard = ({
   layout: ReactNode;
 }) => {
   const [search, setSearch] = useState('');
+  const month = useSpendMonth();
   const visible = coverage.filter((k) => !search || k.label.toLowerCase().includes(search.toLowerCase()));
   const headers = [
     { name: 'Tag key', width: '28%' },
@@ -1524,7 +1544,7 @@ const TagCoverageCard = ({
         <BandHeader
           icon={LocalOfferOutlinedIcon}
           title='Tag coverage'
-          subtitle="share of this month's cloud bill that carries each key · Kubernetes clusters are left out"
+          subtitle={`share of ${month.label.possessive} cloud bill that carries each key · Kubernetes clusters are left out`}
           action={
             <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
               <SearchInput id='spend-tag-search' label='Search tag keys' value={search} onChange={(v: string) => setSearch(v)} />
@@ -1548,7 +1568,7 @@ const TagCoverageCard = ({
         <EmptyState
           id='spend-tag-empty'
           size='inline'
-          title="No tags on this month's cloud bill"
+          title={`No tags on ${month.label.possessive} cloud bill`}
           description='Tags your cloud accounts put on billing lines show up here once the next billing sync brings them in.'
         />
       )}
@@ -1560,10 +1580,11 @@ const TagCoverageCard = ({
 
 const SplitBlockView = ({ block, keyLabel }: { block: SplitBlock; keyLabel: string }) => {
   const symbol = currencySymbolFor(block.currency);
+  const month = useSpendMonth();
   const headers = [
     { name: keyLabel, width: '30%' },
-    { name: 'This month', align: 'right', width: '14%' },
-    { name: 'vs same days', align: 'right', width: '20%' },
+    { name: month.label.column, align: 'right', width: '14%' },
+    { name: month.label.vsShort, align: 'right', width: '20%' },
     { name: 'Share', align: 'right', width: '10%' },
     { name: 'Accounts', align: 'right', width: '10%' },
     { name: 'Resources', align: 'right', width: '10%' },
@@ -1594,7 +1615,7 @@ const SplitBlockView = ({ block, keyLabel }: { block: SplitBlock; keyLabel: stri
       <SplitBar block={block} />
       {block.coveredPct === 0 && (
         <Caption sx={{ color: ds.gray[600] }}>
-          No {block.currency} account carries {keyLabel} this month, so all of its bill is without it.
+          No {block.currency} account carries {keyLabel} {month.label.phrase}, so all of its bill is without it.
         </Caption>
       )}
       <CustomTable id={`spend-tag-split-${block.currency}`} headers={headers} tableData={tableData} />
@@ -1604,11 +1625,12 @@ const SplitBlockView = ({ block, keyLabel }: { block: SplitBlock; keyLabel: stri
 
 const MissingBlockView = ({ block, onOpen }: { block: SplitBlock; onOpen: (currency: string, service: string) => void }) => {
   const symbol = currencySymbolFor(block.currency);
+  const month = useSpendMonth();
   const none = block.rows.find((r) => r.kind === 'none');
   if (!none || block.missing.length === 0) return null;
   const headers = [
     { name: 'Service', width: '40%' },
-    { name: 'This month', align: 'right', width: '16%' },
+    { name: month.label.column, align: 'right', width: '16%' },
     { name: 'Share without the key', align: 'right', width: '18%' },
     { name: '', width: '26%' },
   ];
@@ -1665,14 +1687,15 @@ const UntaggedResourcesDrawer = ({
   service: string | null;
   accounts: Record<string, SpendAccount>;
 }) => {
-  const { resources, retry } = useTagResources(accountIds, open ? tagKey : null, open ? service : null);
+  const month = useSpendMonth();
+  const { resources, retry } = useTagResources(accountIds, open ? tagKey : null, open ? service : null, month.key);
   // The server picks the top resources but returns them unordered.
   const rows = (resources.data || []).filter((r) => r.currency === currency).sort((a, b) => b.mtdSpend - a.mtdSpend);
   const symbol = currencySymbolFor(currency);
   const headers = [
     { name: 'Resource', width: '50%' },
     { name: 'Account', width: '30%' },
-    { name: 'This month', align: 'right', width: '20%' },
+    { name: month.label.column, align: 'right', width: '20%' },
   ];
   const tableData = rows.map((r) => [
     {
@@ -1691,7 +1714,7 @@ const UntaggedResourcesDrawer = ({
   const csv = () => ({
     fileName: `${service}-without-${keyLabel}.csv`.replace(/[^\w.-]+/g, '-'),
     table: {
-      header: [['Resource', 'Resource id', 'Account', `This month (${currency})`]],
+      header: [['Resource', 'Resource id', 'Account', `${month.label.column} (${currency})`]],
       data: rows.map((r) => [
         csvText(r.resourceName || ''),
         csvText(r.resourceId),
@@ -1705,7 +1728,7 @@ const UntaggedResourcesDrawer = ({
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[3], p: ds.space[4] }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
           <Caption>
-            The largest {currency} resources this month whose bill carries no {keyLabel} tag, up to 100.
+            The largest {currency} resources {month.label.phrase} whose bill carries no {keyLabel} tag, up to 100.
           </Caption>
           <Box sx={{ ml: 'auto' }}>{resources.status === 'ok' && <DownloadButton id='spend-tag-resources-download' size='sm' onClick={csv} />}</Box>
         </Box>
@@ -1733,6 +1756,7 @@ const AllocationView = ({
   layout: ReactNode;
   onRetrySpend: () => void;
 }) => {
+  const month = useSpendMonth();
   const accountMap = useMemo(() => accounts.data || {}, [accounts.data]);
   const isCluster = (id: string) => isK8s(accountMap[id]?.cloud_provider || '');
   const cloudIds = useMemo(
@@ -1745,13 +1769,13 @@ const AllocationView = ({
   const totals = useMemo(() => (windows.data ? cloudTotals(windows.data, isCluster) : []), [windows.data, accountMap]); // eslint-disable-line react-hooks/exhaustive-deps
   const currencies = totals.map((t) => t.currency);
 
-  const { keys, retryKeys } = useTagKeys(cloudIds);
+  const { keys, retryKeys } = useTagKeys(cloudIds, month.key);
   const coverage = useMemo(() => buildKeyCoverage(keys.data || [], totals), [keys.data, totals]);
   // The default key is the best covered, which needs the totals: no key, and no
   // split request, until both coverage and the windows are in.
   const ready = keys.status === 'ok' && windows.status === 'ok';
   const tagKey = !ready ? null : picked && coverage.some((k) => k.key === picked) ? picked : defaultTagKey(coverage);
-  const { values, retryValues } = useTagValues(cloudIds, tagKey);
+  const { values, retryValues } = useTagValues(cloudIds, tagKey, month.key);
   const selected = coverage.find((k) => k.key === tagKey);
   const keyLabel = selected?.label || '';
   const blocks = useMemo(() => (values.data && tagKey ? buildSplit(values.data, totals, keyLabel) : []), [values.data, totals, keyLabel, tagKey]);
@@ -1772,7 +1796,7 @@ const AllocationView = ({
   const splitCsv = () => ({
     fileName: `spend-by-${keyLabel}.csv`.replace(/[^\w.-]+/g, '-'),
     table: {
-      header: [['Currency', csvText(keyLabel), 'This month', 'Same days last month', 'Share %', 'Accounts', 'Resources']],
+      header: [['Currency', csvText(keyLabel), month.label.column, month.label.samePeriod, 'Share %', 'Accounts', 'Resources']],
       data: blocks.flatMap(symbolCsv),
     },
   });
@@ -1876,15 +1900,17 @@ const AllocationView = ({
 
 // ─── Page ──────────────────────────────────────────────────────────────────
 
-const SpendView = () => {
+const SpendPage = ({ onMonth }: { onMonth: (month: string | null) => void }) => {
   const router = useRouter();
   const [accountFilter, setAccountFilter] = useState<string | null>(null);
   const [envFilter, setEnvFilter] = useState<Environment | null>(null);
+  const month = useSpendMonth();
+  const monthOptions = useMemo(() => previousMonths(12).map((value) => ({ value, label: monthLabel(value) })), []);
   const queryLayout: SpendLayout = router.query?.view === 'table' || router.query?.view === 'tags' ? router.query.view : 'cards';
   const [layout, setLayoutState] = useState<SpendLayout>(queryLayout);
   // Follow the URL when it changes after mount (back and forward, a pasted link).
   useEffect(() => setLayoutState(queryLayout), [queryLayout]);
-  const data = useSpendData(accountFilter, envFilter, layout === 'table');
+  const data = useSpendData(accountFilter, envFilter, layout === 'table', month.key);
   const anomalies = useMemo(
     (): Anomalies => ({ byAccount: data.anomalies, flaggedServices: data.flaggedServices }),
     [data.anomalies, data.flaggedServices]
@@ -1923,6 +1949,15 @@ const SpendView = () => {
     <Box id='spend-view' sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[4], pt: ds.space[4], pb: ds.space[7] }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[5], flexWrap: 'wrap' }}>
         <FilterDropdown
+          id='spend-month-filter'
+          label='Month'
+          placeholder='This month'
+          sx={{ minWidth: 160 }}
+          options={monthOptions}
+          value={monthOptions.find((opt) => opt.value === month.key) ?? null}
+          onSelect={(_: unknown, opt: { value: string } | null) => onMonth(opt?.value || null)}
+        />
+        <FilterDropdown
           id='spend-account-filter'
           label='Account'
           placeholder='All accounts'
@@ -1949,8 +1984,8 @@ const SpendView = () => {
             <Box sx={{ width: 8, height: 8, borderRadius: ds.radius.pill, backgroundColor: ds.green[500] }} />
             <Caption sx={{ color: ds.gray[600] }}>
               Data through {formatDataThrough(latest)} (UTC)
-              {lagging.map((b) => ` · ${b.currency} accounts through ${formatDataThrough(b.dataThrough as string)}`).join('')} · the newest billing
-              day is left out until it is final
+              {lagging.map((b) => ` · ${b.currency} accounts through ${formatDataThrough(b.dataThrough as string)}`).join('')}
+              {month.closed ? '' : ' · the newest billing day is left out until it is final'}
             </Caption>
           </Box>
         )}
@@ -2007,6 +2042,17 @@ const SpendView = () => {
         </>
       )}
     </Box>
+  );
+};
+
+// The month sits above the page so every band reads it from context.
+const SpendView = () => {
+  const [monthFilter, setMonthFilter] = useState<string | null>(null);
+  const month = useMemo(() => spendMonth(monthFilter), [monthFilter]);
+  return (
+    <SpendMonthContext.Provider value={month}>
+      <SpendPage onMonth={setMonthFilter} />
+    </SpendMonthContext.Provider>
   );
 };
 

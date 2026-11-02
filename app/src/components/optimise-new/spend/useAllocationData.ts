@@ -42,28 +42,28 @@ function useRequestBand<T>(request: string | null, fetch: () => Promise<T>) {
 const empty = <T>(): Promise<T[]> => Promise.resolve([]);
 
 /** Each key's coverage for the cloud accounts in scope. Nothing loads until the view is open. */
-export function useTagKeys(cloudAccountIds: string[] | null) {
-  const request = cloudAccountIds ? JSON.stringify(cloudAccountIds) : null;
+export function useTagKeys(cloudAccountIds: string[] | null, month: string | null = null) {
+  const request = cloudAccountIds ? JSON.stringify([cloudAccountIds, month]) : null;
   const { band, retry } = useRequestBand<TagKeyRow[]>(request, () =>
-    cloudAccountIds?.length ? apiSpendTags.listTagKeys({ accountIds: cloudAccountIds }) : empty()
+    cloudAccountIds?.length ? apiSpendTags.listTagKeys({ accountIds: cloudAccountIds, month }) : empty()
   );
   return { keys: band, retryKeys: retry };
 }
 
 /** The split for the key being looked at; nothing loads until there is a key. */
-export function useTagValues(cloudAccountIds: string[] | null, tagKey: string | null) {
-  const request = cloudAccountIds && tagKey ? JSON.stringify([cloudAccountIds, tagKey]) : null;
+export function useTagValues(cloudAccountIds: string[] | null, tagKey: string | null, month: string | null = null) {
+  const request = cloudAccountIds && tagKey ? JSON.stringify([cloudAccountIds, tagKey, month]) : null;
   const { band, retry } = useRequestBand<TagValueRow[]>(request, () =>
-    cloudAccountIds?.length && tagKey ? apiSpendTags.listTagValues({ accountIds: cloudAccountIds, tagKey }) : empty()
+    cloudAccountIds?.length && tagKey ? apiSpendTags.listTagValues({ accountIds: cloudAccountIds, tagKey, month }) : empty()
   );
   return { values: band, retryValues: retry };
 }
 
 /** The resources of one service without the key, read when the drawer opens. */
-export function useTagResources(cloudAccountIds: string[], tagKey: string | null, service: string | null) {
-  const request = tagKey && service ? JSON.stringify([cloudAccountIds, tagKey, service]) : null;
+export function useTagResources(cloudAccountIds: string[], tagKey: string | null, service: string | null, month: string | null = null) {
+  const request = tagKey && service ? JSON.stringify([cloudAccountIds, tagKey, service, month]) : null;
   const { band, retry } = useRequestBand<TagResourceRow[]>(request, () =>
-    tagKey && service ? apiSpendTags.listTagResources({ accountIds: cloudAccountIds, tagKey, service }) : empty()
+    tagKey && service ? apiSpendTags.listTagResources({ accountIds: cloudAccountIds, tagKey, service, month }) : empty()
   );
   return { resources: band, retry };
 }

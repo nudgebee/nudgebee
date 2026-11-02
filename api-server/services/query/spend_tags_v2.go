@@ -125,14 +125,18 @@ const spendTagsJoinAcct = `JOIN acct a ON a.tenant = s.tenant AND a.cloud_accoun
 
 // spendTagsReplace fills the template's placeholders in one pass, so text from
 // the request (the quoted key and service) is never read as a placeholder.
-func spendTagsReplace(sql, scope, key, service string) string {
-	return strings.NewReplacer("{today}", spendWindowsToday, "{scope}", scope, "{key}", key, "{service}", service).Replace(sql)
+func spendTagsReplace(sql, month, scope, key, service string) string {
+	return spendWindowsReplacer(month, "{scope}", scope, "{key}", key, "{service}", service).Replace(sql)
 }
 
 // spendTagKeysDef builds spend_tag_keys_v2: per (account, currency, key), the
 // spend this month that carries the key, and how many values the key has across
 // every account in scope. Keys starting nb_ are ours and never listed.
-func spendTagKeysDef(request QueryRequest) (string, QueryRequest) {
+func spendTagKeysDef(request QueryRequest) (string, QueryRequest, error) {
+	month, err := spendWindowsMonth(&request)
+	if err != nil {
+		return "", request, err
+	}
 	scope := spendTagsScope(request)
 	sql := spendTagsWindow() + `,
 kv AS (
@@ -157,7 +161,7 @@ SELECT cast(kv.tenant AS text) AS tenant_id, cast(kv.cloud_account AS text) AS a
 	JOIN vc ON vc.tenant = kv.tenant AND vc.unit = kv.unit AND vc.key = kv.key
 	JOIN acct a ON a.tenant = kv.tenant AND a.cloud_account = kv.cloud_account AND a.unit = kv.unit
 	GROUP BY kv.tenant, kv.cloud_account, kv.unit, kv.key`
-	return "(" + spendTagsReplace(sql, scope, "", "") + ") AS spend_tag_keys_v2", request
+	return "(" + spendTagsReplace(sql, month, scope, "", "") + ") AS spend_tag_keys_v2", request, nil
 }
 
 // spendTagValuesDef builds spend_tag_values_v2 for one key: per account and
@@ -167,6 +171,10 @@ SELECT cast(kv.tenant AS text) AS tenant_id, cast(kv.cloud_account AS text) AS a
 // The rows of a currency add up to its bill.
 func spendTagValuesDef(request QueryRequest) (string, QueryRequest, error) {
 	key, err := spendTagsRequiredEq(request, "spend_tag_values_v2", "tag_key")
+	if err != nil {
+		return "", request, err
+	}
+	month, err := spendWindowsMonth(&request)
 	if err != nil {
 		return "", request, err
 	}
@@ -219,7 +227,7 @@ SELECT cast(l.tenant AS text) AS tenant_id, cast(l.cloud_account AS text) AS acc
 	FROM labeled l
 	JOIN acct a ON a.tenant = l.tenant AND a.cloud_account = l.cloud_account AND a.unit = l.unit
 	GROUP BY l.tenant, l.cloud_account, l.unit, l.row_kind, l.tag_value, l.service, a.d`
-	return "(" + spendTagsReplace(sql, scope, key, "") + ") AS spend_tag_values_v2", request, nil
+	return "(" + spendTagsReplace(sql, month, scope, key, "") + ") AS spend_tag_values_v2", request, nil
 }
 
 // spendTagResourcesDef builds spend_tag_resources_v2: the top resources of one
@@ -231,6 +239,10 @@ func spendTagResourcesDef(request QueryRequest) (string, QueryRequest, error) {
 		return "", request, err
 	}
 	service, err := spendTagsRequiredEq(request, "spend_tag_resources_v2", "resource_service_name")
+	if err != nil {
+		return "", request, err
+	}
+	month, err := spendWindowsMonth(&request)
 	if err != nil {
 		return "", request, err
 	}
@@ -256,5 +268,5 @@ SELECT cast(t.tenant AS text) AS tenant_id, cast(t.cloud_account AS text) AS acc
 	FROM top t
 	LEFT JOIN cloud_resourses cr ON cr.id = t.cloud_resource_id
 	WHERE t.rk <= ` + fmt.Sprint(spendTagsTopResources)
-	return "(" + spendTagsReplace(sql, scope, key, service) + ") AS spend_tag_resources_v2", request, nil
+	return "(" + spendTagsReplace(sql, month, scope, key, service) + ") AS spend_tag_resources_v2", request, nil
 }

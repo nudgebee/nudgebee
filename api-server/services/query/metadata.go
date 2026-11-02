@@ -3062,8 +3062,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
-			def, request := spendWindowsDef(request)
-			return def, request, nil
+			return spendWindowsDef(request)
 		},
 		Columns: map[string]ColumnDefinition{
 			"tenant_id":                 {Type: ColumnDefinitionTypeString},
@@ -3099,8 +3098,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
-			def, request := spendTagKeysDef(request)
-			return def, request, nil
+			return spendTagKeysDef(request)
 		},
 		Columns: map[string]ColumnDefinition{
 			"tenant_id":     {Type: ColumnDefinitionTypeString},

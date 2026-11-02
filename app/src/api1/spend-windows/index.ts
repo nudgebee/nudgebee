@@ -53,19 +53,27 @@ interface ListSpendWindowsArgs {
   accountIds: string[];
   serviceName?: string;
   withYtd?: boolean;
+  month?: string | null;
 }
+
+/**
+ * "2026-09": the windows read that month as "this month", through its last
+ * final day, against the month before. Null reads the current month.
+ */
+export const monthFilter = (month?: string | null) => (month ? { month: { _eq: month } } : {});
 
 const toNumber = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const toNullableNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 const apiSpendWindows = {
   /** Throws when the request fails, so callers never show a failed load as $0. */
-  async listSpendWindows({ accountIds, serviceName, withYtd = false }: ListSpendWindowsArgs): Promise<SpendWindow[]> {
+  async listSpendWindows({ accountIds, serviceName, withYtd = false, month }: ListSpendWindowsArgs): Promise<SpendWindow[]> {
     if (!accountIds?.length) return [];
     const columns = withYtd && !serviceName ? [...BASE_COLUMNS, 'ytd_spend'] : [...BASE_COLUMNS];
     if (serviceName) columns.push('resource_service_name');
     const where: Record<string, unknown> = {
       account_id: accountIds.length === 1 ? { _eq: accountIds[0] } : { _in: accountIds },
+      ...monthFilter(month),
     };
     if (serviceName) where.resource_service_name = { _eq: serviceName };
 
@@ -118,19 +126,28 @@ const apiSpendWindows = {
    * (`mover_rank`, the order of `top_mover_*`) and the ones it spends most on
    * (`service_rank`). A service can be both.
    */
-  async listSpendServices({ accountIds }: { accountIds: string[] }): Promise<SpendService[]> {
+  async listSpendServices({ accountIds, month }: { accountIds: string[]; month?: string | null }): Promise<SpendService[]> {
     if (!accountIds?.length) return [];
     const where = {
       account_id: accountIds.length === 1 ? { _eq: accountIds[0] } : { _in: accountIds },
+      ...monthFilter(month),
       _or: [{ mover_rank: { _lte: SERVICES_PER_ACCOUNT } }, { service_rank: { _lte: SERVICES_PER_ACCOUNT } }],
     };
     return readSpendServices(where);
   },
 
   /** The named services of these accounts, whatever their rank: a flagged service can sit outside the top. */
-  async listSpendServicesByName({ accountIds, services }: { accountIds: string[]; services: string[] }): Promise<SpendService[]> {
+  async listSpendServicesByName({
+    accountIds,
+    services,
+    month,
+  }: {
+    accountIds: string[];
+    services: string[];
+    month?: string | null;
+  }): Promise<SpendService[]> {
     if (!accountIds?.length || !services?.length) return [];
-    return readSpendServices({ account_id: { _in: accountIds }, resource_service_name: { _in: services } });
+    return readSpendServices({ account_id: { _in: accountIds }, resource_service_name: { _in: services }, ...monthFilter(month) });
   },
 };
 
@@ -342,12 +359,14 @@ export function formatDataThrough(day: string): string {
 /**
  * "vs 1–24 Sep": the same days of last month that this month is compared with.
  * When accounts end on different days (`firstDay` earlier than `day`), each is
- * compared over its own days, so the caption names no single day.
+ * compared over its own days, so the caption names no single day. A complete
+ * month is compared with the whole month before it: "vs Aug".
  */
 export function samePeriodCaption(day: string, firstDay: string = day): string {
   const { y, m, d } = parseDay(day);
   const lastMonth = (m + 11) % 12;
   if (firstDay !== day) return `vs the same days of ${MONTHS[lastMonth]}`;
+  if (daysLeftInMonth(day) === 0) return `vs ${MONTHS[lastMonth]}`;
   const lastMonthDays = new Date(Date.UTC(y, m, 0)).getUTCDate();
   return `vs 1–${Math.min(d, lastMonthDays)} ${MONTHS[lastMonth]}`;
 }
@@ -362,6 +381,17 @@ export function daysLeftInMonth(day: string): number {
 export function monthNames(now: Date = new Date()): { current: string; last: string } {
   const m = now.getUTCMonth();
   return { current: MONTH_NAMES[m], last: MONTH_NAMES[(m + 11) % 12] };
+}
+
+/** "2026-09" → "Sep 2026" */
+export function monthLabel(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  return `${MONTHS[m - 1]} ${y}`;
+}
+
+/** The `count` UTC months before the current one, newest first: ["2026-10", "2026-09", …]. */
+export function previousMonths(count: number, now: Date = new Date()): string[] {
+  return Array.from({ length: count }, (_, i) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1 - i, 1)).toISOString().slice(0, 7));
 }
 
 export default apiSpendWindows;

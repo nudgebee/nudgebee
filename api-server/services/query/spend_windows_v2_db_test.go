@@ -115,9 +115,10 @@ func TestSpendWindows_DB(t *testing.T) {
 		"change_vs_same_period_pct", "top_mover_service", "top_mover_delta"}
 
 	run := func(today string, columns []string, where QueryWhereClause) []row {
-		prev := spendWindowsToday
+		prev, prevNow := spendWindowsToday, spendWindowsNow
 		spendWindowsToday = "DATE '" + today + "'"
-		defer func() { spendWindowsToday = prev }()
+		spendWindowsNow = func() time.Time { return day(today) }
+		defer func() { spendWindowsToday, spendWindowsNow = prev, prevNow }()
 		generated, genErr := GenerateSqlQuery(superAdminCtx(), "", QueryRequest{
 			Table:   "spend_windows_v2",
 			Columns: cols(columns...),
@@ -461,5 +462,81 @@ func TestSpendWindows_DB(t *testing.T) {
 		assert.False(t, services["Big1"].MoverRank.Valid, "a service that did not change is top spend only")
 		assert.Equal(t, int64(1), services["Falling"].MoverRank.Int64, "fell 360 over 1–24 Oct")
 		assert.Equal(t, int64(2), services["Rising"].MoverRank.Int64, "rose 240")
+	})
+	inMonth := func(where QueryWhereClause, month string) QueryWhereClause {
+		where.And = append(where.And, QueryWhereClause{Binary: BinaryWhereClause{"month": {Eq: month}}})
+		return where
+	}
+
+	t.Run("a closed month reads through its last day, against the whole month before", func(t *testing.T) {
+		a := account(41)
+		daily(a, "USD", "", "2026-08-01", "2026-08-31", 3)
+		daily(a, "USD", "", "2026-09-01", "2026-09-30", 4)
+		daily(a, "USD", "", "2026-10-01", "2026-10-25", 5)
+		for m := 1; m <= 7; m++ {
+			insert(spendRow{tenant: tenant, account: a, unit: "USD", date: day(fmt.Sprintf("2026-%02d-15", m)), amount: 100})
+		}
+
+		r := one(run("2026-10-26", accountCols, inMonth(scoped(a), "2026-09")))
+		assert.Equal(t, "2026-09-30", r.DataThrough.String)
+		assert.InDelta(t, 120, r.MTD.Float64, 1e-9)
+		assert.InDelta(t, 93, r.LMSamePeriod.Float64, 1e-9, "all of August, not 1-30 Aug")
+		assert.InDelta(t, 93, r.LMFull.Float64, 1e-9)
+		assert.InDelta(t, 120, r.Projected.Float64, 1e-9, "nothing left to project")
+		assert.InDelta(t, (120.0-93)/93*100, r.Change.Float64, 1e-9)
+		assert.InDelta(t, 700+93+120, r.YTD.Float64, 1e-9, "year to date ends with the month")
+	})
+
+	t.Run("February compares with all of January", func(t *testing.T) {
+		a := account(42)
+		daily(a, "USD", "", "2026-01-01", "2026-01-31", 2)
+		daily(a, "USD", "", "2026-02-01", "2026-02-28", 3)
+		daily(a, "USD", "", "2026-03-01", "2026-03-02", 3)
+
+		r := one(run("2026-10-26", accountCols, inMonth(scoped(a), "2026-02")))
+		assert.Equal(t, "2026-02-28", r.DataThrough.String)
+		assert.InDelta(t, 62, r.LMSamePeriod.Float64, 1e-9)
+	})
+
+	t.Run("a month whose last day is the newest stored day is not complete", func(t *testing.T) {
+		a := account(43)
+		daily(a, "USD", "", "2026-08-01", "2026-08-31", 3)
+		daily(a, "USD", "", "2026-09-01", "2026-09-30", 4)
+
+		r := one(run("2026-10-26", accountCols, inMonth(scoped(a), "2026-09")))
+		assert.Equal(t, "2026-09-29", r.DataThrough.String, "30 Sep is restated by the next sync")
+		assert.InDelta(t, 29*3, r.LMSamePeriod.Float64, 1e-9, "1-29 Aug")
+	})
+
+	t.Run("naming the current month reads exactly as no month", func(t *testing.T) {
+		a := account(44)
+		daily(a, "USD", "", "2026-09-01", "2026-09-30", 7)
+		daily(a, "USD", "", "2026-10-01", "2026-10-25", 9)
+
+		assert.Equal(t, run("2026-10-26", accountCols, scoped(a)), run("2026-10-26", accountCols, inMonth(scoped(a), "2026-10")))
+	})
+
+	t.Run("the service grain follows the month", func(t *testing.T) {
+		a := account(45)
+		daily(a, "USD", "Up", "2026-08-01", "2026-08-31", 1)
+		daily(a, "USD", "Up", "2026-09-01", "2026-09-30", 2)
+		daily(a, "USD", "Up", "2026-10-01", "2026-10-25", 50)
+
+		r := one(run("2026-10-26", allCols, inMonth(scoped(a), "2026-09")))
+		assert.Equal(t, "Up", r.Service.String)
+		assert.InDelta(t, 60, r.MTD.Float64, 1e-9)
+		assert.InDelta(t, 60-31, r.MTDChange.Float64, 1e-9)
+	})
+
+	t.Run("a month before an account's first bill is final with no spend, or has no row", func(t *testing.T) {
+		a, later := account(46), account(47)
+		daily(a, "USD", "", "2026-10-01", "2026-10-25", 9)
+		daily(later, "USD", "", "2026-10-05", "2026-10-25", 9)
+
+		r := one(run("2026-10-26", accountCols, inMonth(scoped(a, later), "2026-09")))
+		assert.Equal(t, a, r.AccountID, "nothing in Aug, Sep or on 1 Oct: no row")
+		assert.Equal(t, "2026-09-30", r.DataThrough.String, "a bill on 1 Oct settles September")
+		assert.InDelta(t, 0, r.MTD.Float64, 1e-9)
+		assert.False(t, r.Change.Valid)
 	})
 }

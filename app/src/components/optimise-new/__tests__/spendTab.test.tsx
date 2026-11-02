@@ -316,7 +316,7 @@ describe('Spend tab', () => {
     );
     expect(await screen.findByText('6')).toBeInTheDocument();
     // Spend is scoped to the explicit account list, so its scans stay on the account index.
-    expect(windows).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'] });
+    expect(windows).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'], month: null });
     expect(daily.mock.calls[0][0].accountIds).toEqual(['aws-a', 'k8s-b']);
     // Savings and results read every account, as the Cost and Resolutions tabs do.
     expect(savings.mock.calls[0][0].accountId).toBeUndefined();
@@ -333,7 +333,7 @@ describe('Spend tab', () => {
     expect(panel.getByText('+$96')).toBeInTheDocument();
     expect(panel.queryByText('Untagged')).toBeNull();
     expect(panel.queryByText('AmazonS3')).toBeNull();
-    expect(services).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'] });
+    expect(services).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'], month: null });
   });
 
   it('switches the same box to the services with the most spend, with their share of the account', async () => {
@@ -397,7 +397,7 @@ describe('Spend tab', () => {
     expect(table.getByText('+$500')).toBeInTheDocument();
     // The only service that moved for this account fell, so none is named.
     expect(table.getByText('Spend up 50% vs 1–24 Sep')).toBeInTheDocument();
-    expect(windows).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'], withYtd: true });
+    expect(windows).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'], withYtd: true, month: null });
     expect(document.getElementById('spend-band')).toBeNull();
   });
 
@@ -558,7 +558,7 @@ describe('Spend anomaly markers', () => {
     expect(await expanded.findByText('AmazonRDS')).toBeInTheDocument();
     expect(expanded.getByText('Expected')).toBeInTheDocument();
     expect(expanded.getByText("Top 2 services + 2 flagged · 91% of aws-a's spend this month")).toBeInTheDocument();
-    expect(servicesByName).toHaveBeenCalledWith({ accountIds: ['aws-a'], services: ['AmazonRDS'] });
+    expect(servicesByName).toHaveBeenCalledWith({ accountIds: ['aws-a'], services: ['AmazonRDS'], month: null });
   });
 
   it('shows no markers and no notice when anomalies cannot be read', async () => {

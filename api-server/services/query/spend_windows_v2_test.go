@@ -3,6 +3,7 @@ package query
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,6 +72,64 @@ func TestSpendWindowsSQL(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, q, "row_number() OVER")
 	})
+}
+
+func TestSpendWindowsMonthFilter(t *testing.T) {
+	prevNow := spendWindowsNow
+	spendWindowsNow = func() time.Time { return time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC) }
+	defer func() { spendWindowsNow = prevNow }()
+
+	td, ok := GetTableMetadata("spend_windows_v2")
+	require.True(t, ok)
+	generate := func(month any) (string, error) {
+		return GenerateSqlQuery(superAdminCtx(), "", QueryRequest{
+			Table:   "spend_windows_v2",
+			Columns: cols("account_id", "mtd_spend"),
+			Where: QueryWhereClause{And: []QueryWhereClause{
+				{Binary: BinaryWhereClause{"tenant_id": {Eq: "t1"}}},
+				{Binary: BinaryWhereClause{"month": {Eq: month}}},
+			}},
+		}, td)
+	}
+
+	q, err := generate("2026-09")
+	require.NoError(t, err)
+	assert.Contains(t, q, "SELECT DATE '2026-09-01' AS m")
+	assert.NotContains(t, q, "month =", "the month is an anchor, not a column")
+
+	request := QueryRequest{Table: "spend_windows_v2", Columns: cols("account_id"), Where: QueryWhereClause{And: []QueryWhereClause{
+		{Binary: BinaryWhereClause{"month": {Eq: "2026-09"}}},
+	}}}
+	for range 2 {
+		q, err := GenerateSqlQuery(superAdminCtx(), "", request, td)
+		require.NoError(t, err)
+		assert.Contains(t, q, "DATE '2026-09-01'", "the caller's request keeps its month")
+	}
+
+	for _, bad := range []any{"2026-9", "Sep 2026", "2026-09-01", 202609, "2026-09'; --", "0000-01"} {
+		_, err := generate(bad)
+		assert.Error(t, err, "%v", bad)
+	}
+	_, err = generate("2026-12")
+	assert.ErrorContains(t, err, "has not started")
+
+	for _, table := range []string{"spend_tag_keys_v2", "spend_tag_values_v2", "spend_tag_resources_v2"} {
+		td, ok := GetTableMetadata(table)
+		require.True(t, ok)
+		where := QueryWhereClause{And: []QueryWhereClause{
+			{Binary: BinaryWhereClause{"tenant_id": {Eq: "t1"}}},
+			{Binary: BinaryWhereClause{"month": {Eq: "2026-09"}}},
+		}}
+		if table != "spend_tag_keys_v2" {
+			where.And = append(where.And, QueryWhereClause{Binary: BinaryWhereClause{"tag_key": {Eq: "team"}}})
+		}
+		if table == "spend_tag_resources_v2" {
+			where.And = append(where.And, QueryWhereClause{Binary: BinaryWhereClause{"resource_service_name": {Eq: "EC2"}}})
+		}
+		q, err := GenerateSqlQuery(superAdminCtx(), "", QueryRequest{Table: table, Columns: cols("account_id"), Where: where}, td)
+		require.NoError(t, err, table)
+		assert.Contains(t, q, "SELECT DATE '2026-09-01' AS m", table)
+	}
 }
 
 func TestExtractFilterSQLAcceptsStringSlices(t *testing.T) {

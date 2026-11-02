@@ -172,8 +172,8 @@ describe('Allocation view', () => {
   it('opens on the best-covered key and reads cloud accounts only', async () => {
     await openAllocation();
     expect(await screen.findByText('Spend by Environment')).toBeInTheDocument();
-    expect(tagKeys).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'] });
-    expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'user:Environment' });
+    expect(tagKeys).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], month: null });
+    expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'user:Environment', month: null });
     expect(replace).toHaveBeenCalledWith(expect.objectContaining({ query: { view: 'tags' }, hash: 'spend' }), undefined, { shallow: true });
 
     const split = document.getElementById('spend-tag-split') as HTMLElement;
@@ -187,7 +187,7 @@ describe('Allocation view', () => {
     await openAllocation();
     await screen.findByText('Spend by Environment');
     fireEvent.click(document.getElementById('spend-tag-split-aws:eks:cluster-name') as HTMLElement);
-    await waitFor(() => expect(tagValues).toHaveBeenLastCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'aws:eks:cluster-name' }));
+    await waitFor(() => expect(tagValues).toHaveBeenLastCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'aws:eks:cluster-name', month: null }));
   });
 
   it('opens the resources of a service without the key', async () => {
@@ -198,7 +198,7 @@ describe('Allocation view', () => {
     expect(screen.getByText('db-2')).toBeInTheDocument();
     const drawerRows = screen.getAllByRole('row').map((r) => r.textContent || '');
     expect(drawerRows.findIndex((t) => t.includes('orders-db'))).toBeLessThan(drawerRows.findIndex((t) => t.includes('db-2')));
-    expect(tagResources).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'user:Environment', service: 'AmazonRDS' });
+    expect(tagResources).toHaveBeenCalledWith({ accountIds: ['aws-a', 'gcp-c'], tagKey: 'user:Environment', service: 'AmazonRDS', month: null });
     // ComputeSavingsPlans and Vertex AI have no resources to list.
     expect(screen.getAllByText(/billing lines with no resource/)).toHaveLength(2);
   });
@@ -219,10 +219,10 @@ describe('Allocation view', () => {
     expect(await screen.findByText('Spend by Environment')).toBeInTheDocument();
     tagValues.mockClear();
     fireEvent.click(screen.getByText('Production'));
-    await waitFor(() => expect(tagKeys).toHaveBeenLastCalledWith({ accountIds: ['aws-a'] }));
+    await waitFor(() => expect(tagKeys).toHaveBeenLastCalledWith({ accountIds: ['aws-a'], month: null }));
     await screen.findByText('Spend by Environment');
     await waitFor(() => expect(tagValues).toHaveBeenCalledTimes(1));
-    expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a'], tagKey: 'user:Environment' });
+    expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a'], tagKey: 'user:Environment', month: null });
   });
 
   it('says so when coverage fails, and retries', async () => {

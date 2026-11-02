@@ -1,12 +1,57 @@
 package query
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 // spendWindowsToday is the SQL date the windows are computed for. spends.date is
 // a UTC calendar day stored as a midnight timestamp, so "today" is taken in UTC
 // rather than the session's zone, and the scans cast it to a date.
 // Tests replace it with a fixed date.
 var spendWindowsToday = "(now() AT TIME ZONE 'UTC')::date"
+
+// spendWindowsNow is the clock a month filter is checked against. Tests
+// replace it with a fixed time.
+var spendWindowsNow = func() time.Time { return time.Now().UTC() }
+
+// spendWindowsMonth reads the optional month filter ("YYYY-MM", _eq) and
+// returns the SQL date of that month's first day, or the current month's when
+// there is none. The month replaces "this month": a closed month is read
+// through its last final day, so every window, the projection and the change
+// are computed for it exactly as for the current month. The filter is not a
+// column; it is removed from a copy of the request's filters, which are shared
+// with the caller, so generating SQL from the same request again still sees it.
+func spendWindowsMonth(request *QueryRequest) (string, error) {
+	current := "date_trunc('month', " + spendWindowsToday + ")::date"
+	f, holder := locateBinaryFilter(&request.Where, "month")
+	if holder == nil {
+		return current, nil
+	}
+	request.Where = cloneWhereClause(request.Where)
+	_, holder = locateBinaryFilter(&request.Where, "month")
+	delete(holder, "month")
+	v, ok := f[Eq].(string)
+	if !ok || len(f) != 1 {
+		return "", fmt.Errorf("spend month filter needs _eq with a YYYY-MM value")
+	}
+	month, err := time.Parse("2006-01", v)
+	if err != nil || month.Year() < 2000 {
+		return "", fmt.Errorf("spend month filter needs a YYYY-MM value, got %q", v)
+	}
+	now := spendWindowsNow()
+	if month.After(time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)) {
+		return "", fmt.Errorf("spend month %s has not started", v)
+	}
+	return "DATE '" + month.Format("2006-01-02") + "'", nil
+}
+
+// spendWindowsReplacer fills the window parameters shared by every spend
+// table, plus the table's own placeholders, in one pass.
+func spendWindowsReplacer(month string, oldnew ...string) *strings.Replacer {
+	return strings.NewReplacer(append([]string{"{today}", spendWindowsToday, "{month}", month}, oldnew...)...)
+}
 
 const spendWindowsServiceExpr = "COALESCE(s.tags -> 'nb_service_name' ->> 0, 'Untagged')"
 
@@ -24,19 +69,23 @@ var (
 // billing currency), or per (account, currency, service) when the request reads
 // a service column. Every window ends on D, the day before the newest stored
 // row, because the newest day is restated by the next billing sync.
-func spendWindowsDef(request QueryRequest) (string, QueryRequest) {
+func spendWindowsDef(request QueryRequest) (string, QueryRequest, error) {
+	month, err := spendWindowsMonth(&request)
+	if err != nil {
+		return "", request, err
+	}
 	scope := extractFilterSQL(&request, "tenant_id", "s.tenant") +
 		extractFilterSQL(&request, "account_id", "s.cloud_account")
 
 	var sql string
 	if spendWindowsNamesColumns(request, spendWindowsServiceCols) {
-		sql = spendWindowsServiceSQL(scope)
+		sql = spendWindowsServiceSQL(scope, month)
 	} else {
-		sql = spendWindowsAccountSQL(scope,
+		sql = spendWindowsAccountSQL(scope, month,
 			requestReferencesColumns(request, spendWindowsYTDCols),
 			requestReferencesColumns(request, spendWindowsMoverCols))
 	}
-	return "(" + sql + ") AS spend_windows_v2", request
+	return "(" + sql + ") AS spend_windows_v2", request, nil
 }
 
 // spendWindowsNamesColumns is requestNamesColumns without its "no columns
@@ -61,13 +110,16 @@ func spendWindowsNamesColumns(request QueryRequest, cols map[string]bool) bool {
 	return whereReferencesColumns(request.Where, cols) || whereReferencesColumns(request.Having, cols)
 }
 
+// spendWindowsParams anchors the windows on month M ({month}). today is capped
+// at the first day of M+1, so a closed month reads through its last day and the
+// day after it, which settles its last day as final.
 const spendWindowsParams = `p AS (
 	SELECT t.today,
-		date_trunc('month', t.today)::date AS m_start,
-		(date_trunc('month', t.today) - interval '1 month')::date AS lm_start,
-		(date_trunc('month', t.today) + interval '1 month')::date AS next_m_start,
-		date_trunc('year', t.today)::date AS y_start
-	FROM (SELECT {today} AS today) t
+		t.m AS m_start,
+		(t.m - interval '1 month')::date AS lm_start,
+		(t.m + interval '1 month')::date AS next_m_start,
+		date_trunc('year', t.m)::date AS y_start
+	FROM (SELECT least({today}, (m.m + interval '1 month')::date) AS today, m.m FROM (SELECT {month} AS m) m) t
 )`
 
 // spendWindowsDailySums rolls spends up to one row per group and day. spend is
@@ -87,9 +139,12 @@ const spendWindowsD = `CASE WHEN max(x.date) FILTER (WHERE x.has_spend) IS NOT N
 			THEN least(max(x.date) FILTER (WHERE x.has_spend), (SELECT today FROM p)) - 1 END`
 
 // spendWindowsSamePeriodEnd is the last day of the same-period window: day(D)
-// of last month, clamped to its last day. NULL without a D, which least()
-// would otherwise turn into the whole of last month.
-const spendWindowsSamePeriodEnd = `CASE WHEN a.d IS NOT NULL THEN least(p.lm_start + (extract(day FROM a.d)::int - 1), p.m_start - 1) END`
+// of last month, clamped to its last day. A complete month (D is its last
+// day) is compared with the whole of last month, so February is not measured
+// against 1-28 January. NULL without a D, which least() would otherwise turn
+// into the whole of last month.
+const spendWindowsSamePeriodEnd = `CASE WHEN a.d = p.next_m_start - 1 THEN p.m_start - 1
+		WHEN a.d IS NOT NULL THEN least(p.lm_start + (extract(day FROM a.d)::int - 1), p.m_start - 1) END`
 
 // spendWindowsSums are the window totals over daily rows x for a group whose
 // final day is a.d.
@@ -127,7 +182,7 @@ const spendWindowsRunRate = `CROSS JOIN LATERAL (
 		END AS run_rate_daily
 	) rr`
 
-func spendWindowsAccountSQL(scope string, withYTD, withMover bool) string {
+func spendWindowsAccountSQL(scope, month string, withYTD, withMover bool) string {
 	// Without year to date, a group exists only if it has rows in the two months
 	// the windows read.
 	ytd, ytdCTE, ytdJoin, ytdGroup := "NULL::float", "", "", ""
@@ -219,7 +274,7 @@ SELECT cast(w.tenant AS text) AS tenant_id, cast(w.cloud_account AS text) AS acc
 	FROM sums w CROSS JOIN p
 	` + spendWindowsRunRate + moverJoin
 
-	return strings.NewReplacer("{today}", spendWindowsToday, "{scope}", scope, "{ytd}", ytd).Replace(sql)
+	return spendWindowsReplacer(month, "{scope}", scope, "{ytd}", ytd).Replace(sql)
 }
 
 // spendWindowsServiceSQL is the service grain: the month windows per service,
@@ -227,7 +282,7 @@ SELECT cast(w.tenant AS text) AS tenant_id, cast(w.cloud_account AS text) AS acc
 // size of its change (mover_rank, in top_mover_*'s order; a service that did
 // not change is not ranked). It scans two months only; year to date exists at
 // the account grain.
-func spendWindowsServiceSQL(scope string) string {
+func spendWindowsServiceSQL(scope, month string) string {
 	sql := `WITH ` + spendWindowsParams + `,
 daily AS (
 	SELECT s.tenant, s.cloud_account, ` + spendWindowsUnitExpr + ` AS unit, ` + spendWindowsServiceExpr + ` AS service, s.date::date AS date,
@@ -267,5 +322,5 @@ SELECT cast(w.tenant AS text) AS tenant_id, cast(w.cloud_account AS text) AS acc
 	FROM sums w CROSS JOIN p
 	` + spendWindowsRunRate
 
-	return strings.NewReplacer("{today}", spendWindowsToday, "{scope}", scope).Replace(sql)
+	return spendWindowsReplacer(month, "{scope}", scope).Replace(sql)
 }

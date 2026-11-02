@@ -1,5 +1,6 @@
 import { queryGraphQL } from '@lib/HttpService';
 import { GraphQLReadError, throwOnGraphQLErrors } from '@lib/accessDenied';
+import { monthFilter } from '@api1/spend-windows';
 
 /**
  * Spend by tag, from the spend_tag_* tables. They read the same window as
@@ -89,9 +90,15 @@ async function readRows(query: string, operation: string, table: string, where: 
 }
 
 const apiSpendTags = {
-  async listTagKeys({ accountIds }: { accountIds: string[] }): Promise<TagKeyRow[]> {
+  async listTagKeys({ accountIds, month }: { accountIds: string[]; month?: string | null }): Promise<TagKeyRow[]> {
     if (!accountIds?.length) return [];
-    const rows = await readRows(TAG_KEYS_QUERY, 'SpendTagKeys', 'spend_tag_keys_v2', { account_id: accountFilter(accountIds) }, 'tag coverage');
+    const rows = await readRows(
+      TAG_KEYS_QUERY,
+      'SpendTagKeys',
+      'spend_tag_keys_v2',
+      { account_id: accountFilter(accountIds), ...monthFilter(month) },
+      'tag coverage'
+    );
     return rows.map((r: any) => ({
       accountId: r.account_id || '',
       currency: r.currency_type || 'USD',
@@ -102,13 +109,13 @@ const apiSpendTags = {
     }));
   },
 
-  async listTagValues({ accountIds, tagKey }: { accountIds: string[]; tagKey: string }): Promise<TagValueRow[]> {
+  async listTagValues({ accountIds, tagKey, month }: { accountIds: string[]; tagKey: string; month?: string | null }): Promise<TagValueRow[]> {
     if (!accountIds?.length) return [];
     const rows = await readRows(
       TAG_VALUES_QUERY,
       'SpendTagValues',
       'spend_tag_values_v2',
-      { account_id: accountFilter(accountIds), tag_key: { _eq: tagKey } },
+      { account_id: accountFilter(accountIds), tag_key: { _eq: tagKey }, ...monthFilter(month) },
       'the split'
     );
     return rows.map((r: any) => ({
@@ -124,13 +131,23 @@ const apiSpendTags = {
     }));
   },
 
-  async listTagResources({ accountIds, tagKey, service }: { accountIds: string[]; tagKey: string; service: string }): Promise<TagResourceRow[]> {
+  async listTagResources({
+    accountIds,
+    tagKey,
+    service,
+    month,
+  }: {
+    accountIds: string[];
+    tagKey: string;
+    service: string;
+    month?: string | null;
+  }): Promise<TagResourceRow[]> {
     if (!accountIds?.length) return [];
     const rows = await readRows(
       TAG_RESOURCES_QUERY,
       'SpendTagResources',
       'spend_tag_resources_v2',
-      { account_id: accountFilter(accountIds), tag_key: { _eq: tagKey }, resource_service_name: { _eq: service } },
+      { account_id: accountFilter(accountIds), tag_key: { _eq: tagKey }, resource_service_name: { _eq: service }, ...monthFilter(month) },
       'resources'
     );
     return rows.map((r: any) => ({

@@ -3749,6 +3749,7 @@ input SpendWindowsWhereRequest {
   resource_service_name: QueryWhereStringRequest
   service_rank: QueryWhereIntRequest
   mover_rank: QueryWhereIntRequest
+  month: QueryWhereStringRequest
 }
 
 input SpendAnomalyMarkersWhereRequest {
@@ -3769,6 +3770,7 @@ input SpendTagWhereRequest {
   currency_type: QueryWhereStringRequest
   tag_key: QueryWhereStringRequest
   resource_service_name: QueryWhereStringRequest
+  month: QueryWhereStringRequest
 }
 
 input SpendCurrencyWhereRequest {
