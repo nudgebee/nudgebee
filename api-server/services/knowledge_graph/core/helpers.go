@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"nudgebee/services/cloud"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	"reflect"
@@ -1244,7 +1245,7 @@ func GetK8sCloudAccountMapping(ctx *security.RequestContext, tenantID string, cl
 		FROM
 			cloud_account_attrs caa
 		INNER JOIN
-			cloud_accounts ca ON ca.account_number = caa.value
+			cloud_accounts ca ON ` + cloud.K8sProviderAccountMatchSQL("ca", "caa.value") + `
 		WHERE
 			caa.name = 'k8s_provider_account_number'
 			AND ca.tenant = $1

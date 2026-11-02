@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"nudgebee/services/cloud"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	"strings"
@@ -796,8 +797,14 @@ func getCloudAccountAttributes(ctx *security.RequestContext, accountID string) (
 	if accountNumber, exists := attributes["k8s_provider_account_number"]; exists && accountNumber != "" {
 		// account_number is not unique across tenants; pin the lookup to the
 		// tenant that owns the k8s account being checked.
-		cloudAccountQuery := `select id from cloud_accounts where account_number = $1
-			and tenant = (select tenant from cloud_accounts where id = $2::uuid)`
+		// Only an active account: a tenant can keep a disabled account for the
+		// same AWS account / GCP project / Azure subscription, and its row is
+		// usually the oldest, so without this the check would use it.
+		cloudAccountQuery := `select ca.id from cloud_accounts ca where ` + cloud.K8sProviderAccountMatchSQL("ca", "$1") + `
+			and ca.status = 'active'
+			and ca.tenant = (select tenant from cloud_accounts where id = $2::uuid)
+			order by ca.created_at
+			limit 1`
 
 		var cloudAccountID string
 		err := databaseManager.Db.QueryRowx(cloudAccountQuery, accountNumber, accountID).Scan(&cloudAccountID)

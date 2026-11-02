@@ -294,3 +294,61 @@ func TestOwnerTag(t *testing.T) {
 		assert.Equal(t, c.value, value, c.raw)
 	}
 }
+
+// An AKS cluster reports its subscription id as its provider account, while an
+// Azure account's account_number is its Entra tenant id and its subscriptions
+// are listed in assume_role. The cluster must still be found as linked.
+func TestSpendContext_AKSClusterLinkedBySubscription_DB(t *testing.T) {
+	db := spendLifecycleDB(t)
+	f := newSpendFixture(t, db, "ACTIVE")
+	start := f.target.AddDate(0, 0, -10)
+	r := f.service("Virtual Machines")
+	for back := 0; back <= 45; back++ {
+		f.spend(r, back, 50)
+	}
+	_, err := f.db.Exec(`UPDATE cloud_accounts SET cloud_provider = 'Azure', account_number = 'entra-tenant-1',
+		assume_role = '00000000-0000-0000-0000-00000000000a, 00000000-0000-0000-0000-00000000000B,' WHERE id = $1`, f.account)
+	require.NoError(t, err)
+
+	addCluster := func(name, reported string) {
+		id := uuid.NewString()
+		_, err := f.db.Exec(`INSERT INTO cloud_accounts (id, tenant, account_name, cloud_provider, status) VALUES ($1, $2, $3, 'K8S', 'ACTIVE')`, id, f.tenant, name)
+		require.NoError(t, err)
+		_, err = f.db.Exec(`INSERT INTO cloud_account_attrs (name, value, cloud_account_id) VALUES ('k8s_provider_account_number', $1, $2)`, reported, id)
+		require.NoError(t, err)
+	}
+	addCluster("aks-prod", "00000000-0000-0000-0000-00000000000b")  // second subscription, other case
+	addCluster("aks-other", "00000000-0000-0000-0000-00000000000c") // a subscription this account does not hold
+	addCluster("aks-blank", "")                                     // the trailing comma above must not match an empty value
+
+	c := contextFor(t, f, MetricAnomolyTypeCloudSpendService, "Virtual Machines", start).Context
+
+	assert.Equal(t, factFound, c.Linked.Status)
+	require.Len(t, c.LinkedClusters, 1)
+	assert.Equal(t, "aks-prod", c.LinkedClusters[0].Name)
+}
+
+// The subscription match is Azure-only: a non-Azure account whose assume_role
+// happens to hold the reported value (an AWS role ARN never does, but the
+// column is free text) does not link the cluster.
+func TestSpendContext_SubscriptionMatchIsAzureOnly_DB(t *testing.T) {
+	db := spendLifecycleDB(t)
+	f := newSpendFixture(t, db, "ACTIVE")
+	start := f.target.AddDate(0, 0, -10)
+	r := f.service("Compute Engine")
+	for back := 0; back <= 45; back++ {
+		f.spend(r, back, 50)
+	}
+	_, err := f.db.Exec(`UPDATE cloud_accounts SET account_number = 'project-1', assume_role = 'shared-value' WHERE id = $1`, f.account)
+	require.NoError(t, err)
+	id := uuid.NewString()
+	_, err = f.db.Exec(`INSERT INTO cloud_accounts (id, tenant, account_name, cloud_provider, status) VALUES ($1, $2, 'gke-x', 'K8S', 'ACTIVE')`, id, f.tenant)
+	require.NoError(t, err)
+	_, err = f.db.Exec(`INSERT INTO cloud_account_attrs (name, value, cloud_account_id) VALUES ('k8s_provider_account_number', 'shared-value', $1)`, id)
+	require.NoError(t, err)
+
+	c := contextFor(t, f, MetricAnomolyTypeCloudSpendService, "Compute Engine", start).Context
+
+	assert.Equal(t, factNone, c.Linked.Status)
+	assert.Empty(t, c.LinkedClusters)
+}

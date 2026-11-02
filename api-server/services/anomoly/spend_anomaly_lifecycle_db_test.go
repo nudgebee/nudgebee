@@ -43,7 +43,7 @@ func spendLifecycleDB(t *testing.T) *sqlx.DB {
 			tenant uuid NOT NULL, name text NOT NULL, namespace text, reference_value jsonb NOT NULL,
 			current_value numeric NOT NULL, anomaly_type text NOT NULL, is_anomaly boolean NOT NULL,
 			evaluated_at timestamp NOT NULL, pod_name text, training_end_time timestamp, anomaly_status text);
-		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid, account_name text, cloud_provider text, status text, account_number text);
+		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid, account_name text, cloud_provider text, status text, account_number text, assume_role text);
 		CREATE TABLE cloud_resourses (id uuid PRIMARY KEY, service_name text, name text, resourse_id text, region text, first_seen timestamp, account uuid, tags jsonb);
 		CREATE TABLE cloud_account_attrs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name varchar(255) NOT NULL, value text, cloud_account_id uuid NOT NULL);
 		CREATE TABLE recommendation (id uuid PRIMARY KEY, cloud_account_id uuid, resource_id uuid, estimated_savings double precision, rule_name text);
