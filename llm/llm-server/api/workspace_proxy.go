@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"nudgebee/llm/audit"
+	"nudgebee/llm/cloud"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -974,6 +975,21 @@ func workspaceExecuteReply(result any, err error) (int, gin.H) {
 			"exit_code": 1,
 			"error":     refusedErr.Error(),
 			"result":    result,
+		}
+	}
+	// Commands llm-server's policy blocks and cloud commands cloud-collector
+	// refuses (for example credentials it cannot assume) fail the command with
+	// the reason as output, not the shim's "Server returned 500" wrapper. A
+	// gateway status (502 and up) means cloud-collector was unreachable and
+	// stays a server error. No result: the shim prints one to stdout, into
+	// the command's pipe; it prints error to stderr and exits 1.
+	var blockedErr *tools.CommandBlockedError
+	var cloudRefusedErr *cloud.ExecutorRefusedError
+	if errors.As(err, &blockedErr) || (errors.As(err, &cloudRefusedErr) && cloudRefusedErr.StatusCode < http.StatusBadGateway) {
+		return http.StatusOK, gin.H{
+			"status":    "failed",
+			"exit_code": 1,
+			"error":     err.Error(),
 		}
 	}
 	var tooLargeErr *tools.RelayOutputTooLargeError

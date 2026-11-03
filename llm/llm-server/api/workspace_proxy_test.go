@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"nudgebee/llm/audit"
+	"nudgebee/llm/cloud"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -920,6 +922,30 @@ func TestWorkspaceExecuteReply(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status, "output over the limit must stay 200 so the shim prints the advice")
 	assert.NotContains(t, body, "result", "the shim prints a result to stdout, into the command's pipe")
 	assert.Contains(t, body["error"], "484.0 MB (limit 32.0 MB)")
+
+	// A kubectl command llm-server's own policy blocks fails the command with
+	// the policy reason, not the shim's "Server returned 500" wrapper (#42518).
+	blocked := &tools.CommandBlockedError{Message: `kubectl: access to "secrets" is blocked`}
+	status, body = workspaceExecuteReply(nil, blocked)
+	assert.Equal(t, http.StatusOK, status, "a policy block must stay 200 so the shim prints the reason")
+	assert.Equal(t, "failed", body["status"])
+	assert.Equal(t, 1, body["exit_code"])
+	assert.Equal(t, blocked.Message, body["error"])
+	assert.NotContains(t, body, "result", "the shim prints a result to stdout, into the command's pipe")
+
+	// A cloud command cloud-collector refused, such as credentials it could
+	// not assume, fails the same way (#42518).
+	assumeRole := &cloud.ExecutorRefusedError{StatusCode: 500, Message: "AssumeRole: AccessDenied"}
+	status, body = workspaceExecuteReply(nil, fmt.Errorf("execute: %w", assumeRole))
+	assert.Equal(t, http.StatusOK, status, "a cloud-collector refusal must stay 200 so the shim prints the reason")
+	assert.Equal(t, "failed", body["status"])
+	assert.Contains(t, body["error"], "cloud CLI executor: AssumeRole: AccessDenied")
+	assert.NotContains(t, body, "result")
+
+	// A gateway error means cloud-collector was unreachable, not that the
+	// command failed, so it stays a server error.
+	status, _ = workspaceExecuteReply(nil, &cloud.ExecutorRefusedError{StatusCode: 503, Message: "Service Unavailable"})
+	assert.Equal(t, http.StatusInternalServerError, status)
 
 	// A cluster whose agent is not connected fails the command with an
 	// actionable reason instead of the shim's "Server returned 500" wrapper.

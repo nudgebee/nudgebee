@@ -696,7 +696,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 	// secret-bearing resources or mounted secret paths.
 	if module == RelayJobKubectl {
 		if err := ValidateKubectlRelayCommand(query); err != nil {
-			return nil, err
+			return nil, &CommandBlockedError{Message: err.Error()}
 		}
 	}
 
@@ -1237,6 +1237,15 @@ type RelayCommandRefusedError struct {
 func (e *RelayCommandRefusedError) Error() string {
 	return fmt.Sprintf("cluster agent returned status %d: %s", e.StatusCode, e.Message)
 }
+
+// CommandBlockedError reports a command llm-server's own policy refused before
+// sending it anywhere, such as kubectl reading a secret-bearing kind. Like
+// RelayCommandRefusedError it fails the command rather than the request.
+type CommandBlockedError struct {
+	Message string
+}
+
+func (e *CommandBlockedError) Error() string { return e.Message }
 
 // RelayOutputTooLargeError reports a command whose output was over
 // llm_server_relay_max_output_bytes and was discarded instead of being passed
