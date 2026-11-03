@@ -141,3 +141,29 @@ func TestCostAnalyserAccountModuleGrants(t *testing.T) {
 		}
 	}
 }
+
+// With no account requested (the dashboards' default), a caller holding only
+// account-scoped grants resolves to the granted accounts, not to nothing.
+func TestResolveAccessibleAccountsEmptyRequest(t *testing.T) {
+	cases := []struct {
+		name string
+		ctx  *security.RequestContext
+		want []string
+	}{
+		{"module_read_scoped_b", analyticsGrantCaller(t, nil, nil, nil,
+			map[string]map[string]bool{analyticsGrantAccountB: {"ai_misc:Read": true}}), []string{analyticsGrantAccountB}},
+		{"other_module_scoped_b", analyticsGrantCaller(t, nil, nil, nil,
+			map[string]map[string]bool{analyticsGrantAccountB: {"ai_tools:Read": true}}), []string{}},
+		{"account_admin_readonly_a", analyticsGrantCaller(t, []string{security.AUTH_ACCOUNT_READ_ADMIN_ROLE},
+			map[string][]string{security.AUTH_ACCOUNT_READ_ADMIN_ROLE: {analyticsGrantAccountA}}, nil, nil), []string{analyticsGrantAccountA}},
+		{"module_read_tenant_wide", analyticsGrantCaller(t, nil, nil, map[string]bool{"ai_misc:Read": true}, nil),
+			[]string{analyticsGrantAccountA, analyticsGrantAccountB}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveAccessibleAccounts(tc.ctx, nil, "ai_misc")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

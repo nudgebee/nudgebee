@@ -932,7 +932,16 @@ func resolveAccessibleAccounts(ctx *security.RequestContext, requested []string,
 		if sec.HasPermission(module, "Read") || sec.HasPermission(module, "Write") {
 			return sec.GetAccountIds(), nil
 		}
-		return sec.ListAccountIds(), nil
+		// Otherwise the accounts the caller may read in module: built-in
+		// account roles plus account-scoped custom grants. ListAccountIds()
+		// alone misses the grants, so a scoped custom-role holder saw zeros.
+		readable := make([]string, 0, len(sec.GetAccountIds()))
+		for _, id := range sec.GetAccountIds() {
+			if sec.CanReadAccountData(id, module) {
+				readable = append(readable, id)
+			}
+		}
+		return readable, nil
 	}
 	allowed := make([]string, 0, len(requested))
 	for _, id := range requested {
