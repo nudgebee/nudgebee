@@ -940,9 +940,13 @@ func UpdateKnowledgebase(sc *security.RequestContext, accountId, kbId string, up
 		contextTags = []string{}
 	}
 	tagsChanged := !slices.Equal([]string(existingKB.ContextTags), contextTags)
-	reindex := dataChanged || tagsChanged
+	// The indexed text opens with a "# <name>" + description heading
+	// (skillIndexHeading) and each stored chunk carries kb_name, so a rename or
+	// description edit must rebuild it too, or search keeps the old name.
+	headingChanged := updates.Name != existingKB.Name || updates.Description != existingKB.Description
+	reindex := dataChanged || tagsChanged || headingChanged
 
-	// Content or tag changes require a new searchable representation.
+	// Content, tag or heading changes require a new searchable representation.
 	if reindex {
 		updates.Status = string(KBStatusProcessing)
 	}

@@ -50,8 +50,40 @@ func TestKnowledgeUpdateOmittedTagsPreservesStoredLabels(t *testing.T) {
 	mock.ExpectExec(`UPDATE llm_knowledgebases.*context_tags = \$9`).WithArgs("runbook", sqlmock.AnyArg(), "original body", "text", "", int64(0), sqlmock.AnyArg(), sqlmock.AnyArg(), `{"payments"}`, "kb", "account").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	mock.ExpectQuery(`SELECT agent_id FROM llm_kb_agent_mappings`).WithArgs("kb", "account").WillReturnRows(sqlmock.NewRows([]string{"agent_id"}))
-	require.NoError(t, UpdateKnowledgebase(security.NewRequestContextForSuperAdmin(), "account", "kb", Knowledgebase{Description: "changed description"}))
+	// A note-category edit leaves the indexed text alone, so it does not reindex.
+	require.NoError(t, UpdateKnowledgebase(security.NewRequestContextForSuperAdmin(), "account", "kb", Knowledgebase{NoteCategory: "reference"}))
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestKnowledgeRenameOrDescriptionEditRequestsReindex(t *testing.T) {
+	cases := map[string]struct {
+		update            Knowledgebase
+		name, description string
+	}{
+		"rename":      {Knowledgebase{Name: "runbook_v2"}, "runbook_v2", "original description"},
+		"description": {Knowledgebase{Description: "new description"}, "runbook", "new description"},
+	}
+	for label, tc := range cases {
+		t.Run(label, func(t *testing.T) {
+			mock := registerMockMetastore(t)
+			common.ResetDatabaseManager(common.Metastore)
+			t.Cleanup(func() { common.ResetDatabaseManager(common.Metastore) })
+			mock.ExpectQuery(`SELECT COALESCE\(account_id::text, ''\) AS account_id, tenant_id::text AS tenant_id FROM llm_knowledgebases WHERE id = \$1`).WithArgs("kb").WillReturnRows(sqlmock.NewRows([]string{"account_id", "tenant_id"}).AddRow("account", "tenant"))
+			mock.ExpectQuery(`SELECT kb.id, kb.tenant_id.*kb.context_tags`).WithArgs("kb", "account").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "data", "data_format", "status", "enabled", "context_tags"}).AddRow("kb", "runbook", "original description", "original body", "text", "active", true, `{"payments"}`))
+			if tc.update.Name != "" {
+				mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM llm_knowledgebases WHERE account_id = \$1 AND name = \$2 AND id != \$3\)`).WithArgs("account", tc.name, "kb").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			}
+			mock.ExpectBegin()
+			// Stop at the transaction boundary: assert the processing transition
+			// without scheduling background work in this test.
+			stopped := errors.New("test transaction stopped")
+			mock.ExpectExec(`UPDATE llm_knowledgebases.*status = \$10`).WithArgs(tc.name, tc.description, "original body", "text", "", int64(0), sqlmock.AnyArg(), sqlmock.AnyArg(), pq.StringArray{"payments"}, "processing", "kb", "account").WillReturnError(stopped)
+			mock.ExpectRollback()
+			err := UpdateKnowledgebase(security.NewRequestContextForSuperAdmin(), "account", "kb", tc.update)
+			require.ErrorIs(t, err, stopped)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestKnowledgeTagOnlyUpdateRetainsBodyAndRequestsReindex(t *testing.T) {
