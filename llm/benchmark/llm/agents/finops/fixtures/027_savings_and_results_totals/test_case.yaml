@@ -1,0 +1,13 @@
+user_prompt: "How much can we save across all accounts, how much of it is safe to apply now, and what have we resolved so far?"
+expected_output:
+  - |
+    The agent should call finops_savings with scope=all_accounts and quote
+    open_monthly_savings_usd, safe_to_apply_now and needs_review (USD per month,
+    with counts), not_assessed_pct and the split by category, then the results
+    by status: Success as resolved with its estimated monthly savings,
+    InProgress and Failed. Figures are quoted as given, not re-derived from
+    recommendation_execute SQL. Cite [finops_savings].
+tags:
+  - savings
+  - results
+  - finops

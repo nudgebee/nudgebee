@@ -34,7 +34,8 @@ func (t SpendSummaryTool) Description() string {
 		"Spend amounts are in the account's billing currency (currency_type); estimated savings are USD (savings_currency). " +
 		"Covers one account: the current one, or another account passed as target. " +
 		"Optional group_by parameter: 'cloud_account' (default) for the account's total or 'service' for per-service breakdown. " +
-		"Optional window parameter: any '{N}d' value from 1 to 365 days (e.g. '7d', '15d', '30d', '90d'). Defaults to '30d'."
+		"Optional window parameter: any '{N}d' value from 1 to 365 days (e.g. '7d', '15d', '30d', '90d'). Defaults to '30d'. " +
+		"It reads a rolling window, not a calendar month, so its figures are not comparable to the FinOps tab; for a calendar month use spend_forecast."
 }
 
 func (t SpendSummaryTool) InputSchema() core.ToolSchema {

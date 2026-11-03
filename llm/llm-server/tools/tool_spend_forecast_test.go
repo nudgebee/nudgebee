@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -34,6 +35,9 @@ func callSpendForecast(t *testing.T, ctx core.NbToolContext, args map[string]any
 	t.Helper()
 	var gotInput map[string]any
 	cleanup := startQueryStub(t, func(table string, input map[string]any) (int, string) {
+		if table == "accounts_list" {
+			return http.StatusOK, finopsActiveAccountsStub
+		}
 		assert.Equal(t, "spend_windows_v2", table)
 		gotInput = input
 		return http.StatusOK, `{"rows":` + rows + `}`
@@ -43,6 +47,15 @@ func callSpendForecast(t *testing.T, ctx core.NbToolContext, args map[string]any
 	require.NoError(t, err)
 	return resp, gotInput
 }
+
+// finopsActiveAccountsStub is the user's active accounts; a disabled acc-9
+// still has billing rows but is never listed.
+const finopsActiveAccountsStub = `{"rows":[
+	{"id":"acc-1","account_name":"aws-prod","cloud_provider":"AWS"},
+	{"id":"acc-2","account_name":"gcp-dev","cloud_provider":"GCP"},
+	{"id":"acc-3","account_name":"aws-dev","cloud_provider":"AWS"},
+	{"id":"acc-4","account_name":"k8s-prod","cloud_provider":"K8s"}
+]}`
 
 func TestSpendForecast(t *testing.T) {
 	accountTargets.Add("acc-1", core.ExecutionTarget{Name: "aws-prod", AccountID: "acc-1"})
@@ -145,14 +158,15 @@ func TestSpendForecast(t *testing.T) {
 		assert.Equal(t, 10.0, *totals[0].ProjectedVsLastMonthPct, "1,100 against the same account's 1,000, not against 1,500")
 	})
 
-	t.Run("all_accounts sends no account filter, so the engine limits rows to what the user can read", func(t *testing.T) {
+	t.Run("all_accounts reads the user's active accounts, as the tab lists them", func(t *testing.T) {
 		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"}, `[
 			{"account_id":"acc-1","currency_type":"USD","mtd_spend":100},
 			{"account_id":"acc-2","currency_type":"INR","mtd_spend":9000}
 		]`)
 		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
-		assert.Empty(t, input["where"])
-		assert.NotContains(t, input["columns"], "ytd_spend", "year to date across every account is the slow scan")
+		assert.Equal(t, map[string]any{"account_id": map[string]any{"_in": []any{"acc-1", "acc-2", "acc-3", "acc-4"}}}, input["where"],
+			"a disabled account keeps its billing rows, so the engine is never asked for every account")
+		assert.NotContains(t, input["columns"], "ytd_spend", "year to date across every account is read only when asked for")
 
 		var out spendForecastResult
 		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
@@ -304,7 +318,10 @@ func TestSpendForecast(t *testing.T) {
 	})
 
 	t.Run("says when the engine cut the list", func(t *testing.T) {
-		cleanup := startQueryStub(t, func(string, map[string]any) (int, string) {
+		cleanup := startQueryStub(t, func(table string, _ map[string]any) (int, string) {
+			if table == "accounts_list" {
+				return http.StatusOK, finopsActiveAccountsStub
+			}
 			return http.StatusOK, `{"rows":[{"account_id":"acc-1","currency_type":"USD","mtd_spend":1}],"has_more":true}`
 		})
 		defer cleanup()
@@ -325,6 +342,54 @@ func TestSpendForecast(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
 		assert.Contains(t, resp.Data, "target")
+	})
+
+	t.Run("a past month reads that month and projects nothing", func(t *testing.T) {
+		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts", "month": "2026-09"}, `[
+			{"account_id":"acc-1","currency_type":"USD","data_through":"2026-09-30","mtd_spend":900,"lm_same_period_spend":800,
+			 "lm_full_spend":800,"run_rate_daily":30,"projected_month_end":900}
+		]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		where, _ := input["where"].(map[string]any)
+		assert.Equal(t, map[string]any{"_eq": "2026-09"}, where["month"])
+
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		assert.Equal(t, "2026-09", out.Month)
+		assert.NotContains(t, out.Rows[0], "projected_month_end", "a closed month has nothing left to project")
+		assert.NotContains(t, out.Rows[0], "run_rate_daily")
+		require.Len(t, out.Totals, 1)
+		assert.Nil(t, out.Totals[0].ProjectedMonthEnd)
+		assert.Contains(t, out.Note, "2026-09, a closed month")
+		assert.NotContains(t, out.Note, spendForecastPartialProjectionNote, "no projection caveat for a closed month")
+	})
+
+	t.Run("the current month reads as no month", func(t *testing.T) {
+		_, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"month": time.Now().UTC().Format("2006-01")}, `[]`)
+		where, _ := input["where"].(map[string]any)
+		assert.NotContains(t, where, "month")
+	})
+
+	t.Run("with_ytd adds year to date for every account and sums it per currency", func(t *testing.T) {
+		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts", "with_ytd": true}, `[
+			{"account_id":"acc-1","currency_type":"USD","mtd_spend":100,"ytd_spend":1000.004},
+			{"account_id":"acc-3","currency_type":"USD","mtd_spend":50,"ytd_spend":500}
+		]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		assert.Contains(t, input["columns"], "ytd_spend")
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		require.Len(t, out.Totals, 1)
+		require.NotNil(t, out.Totals[0].YtdSpend)
+		assert.Equal(t, 1500.0, *out.Totals[0].YtdSpend)
+		assert.Equal(t, 1000.0, out.Rows[0]["ytd_spend"])
+	})
+
+	t.Run("refuses a month that is not YYYY-MM", func(t *testing.T) {
+		resp, err := SpendForecastTool{}.Call(spendForecastContext(t, "user-1", false), core.NBToolCallRequest{Arguments: map[string]any{"month": "October"}})
+		require.NoError(t, err)
+		assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
+		assert.Contains(t, resp.Data, "YYYY-MM")
 	})
 
 	t.Run("rejects an unknown scope", func(t *testing.T) {

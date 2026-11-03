@@ -46,6 +46,9 @@
     "fetch_logs_direct": [
       "logs"
     ],
+    "finops_savings": [
+      "recommendations"
+    ],
     "gcloud_execute": [
       "cloud"
     ],
@@ -206,11 +209,19 @@
     "spend_allocation": [
       "spend"
     ],
+    "spend_anomalies": [
+      "anomalies",
+      "accounts"
+    ],
     "spend_forecast": [
       "spend"
     ],
     "spend_summary": [
       "spend"
+    ],
+    "spend_tags": [
+      "spend",
+      "accounts"
     ],
     "splunk_metrics_query": [
       "metrics"

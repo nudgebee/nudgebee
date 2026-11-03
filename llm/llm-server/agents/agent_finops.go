@@ -600,6 +600,10 @@ func (a *FinOpsAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore
 		tools.ToolSpendSummary,
 		tools.ToolSpendForecast,
 		tools.ToolSpendAllocation,
+		// The FinOps tab's own figures: Tags view, Savings and Results bands, anomaly markers.
+		tools.ToolSpendTags,
+		tools.ToolFinopsSavings,
+		tools.ToolSpendAnomalies,
 
 		// Recommendation data via the raw SQL tools rather than the nested
 		// recommendations agent: the sub-agent composed its own full answer that

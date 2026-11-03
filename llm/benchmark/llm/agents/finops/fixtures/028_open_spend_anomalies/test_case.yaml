@@ -1,0 +1,12 @@
+user_prompt: "Which spend anomalies are open right now?"
+expected_output:
+  - |
+    The agent should call spend_anomalies with scope=all_accounts and list the
+    open markers (marker=anomaly) with the account or service they name and the
+    day each began, then any marked expected in the last 14 days with the
+    reason given. If there are none, it says so plainly. Cite
+    [spend_anomalies].
+tags:
+  - anomaly
+  - spend
+  - finops

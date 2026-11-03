@@ -39,7 +39,8 @@ func (t SpendAllocationTool) Description() string {
 		"group_by: 'namespace' (default, Kubernetes namespace), 'workload' (k8s controller/Deployment), 'service', 'region', 'resource_type', or 'tag'. " +
 		"When group_by='tag', provide tag_key (the tag or k8s label key to group by, e.g. 'team', 'env', 'cost-center'). " +
 		"Covers one account: the current one, or another account passed as target. Optional window (any '{N}d' from 1 to 365 days, e.g. '7d', '15d', '30d', '90d'; defaults to '30d'). " +
-		"Returns each dimension value with its spend in the account's billing currency (currency_type), resource count, and share of attributed spend."
+		"Returns each dimension value with its spend in the account's billing currency (currency_type), resource count, and share of attributed spend. " +
+		"It reads a rolling window, not a calendar month, so its figures are not comparable to the FinOps tab; for a calendar month's tags use spend_tags."
 }
 
 func (t SpendAllocationTool) InputSchema() core.ToolSchema {

@@ -266,8 +266,11 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"recommendation_set_dismissal":            CapabilityScopeNarrow,
 	"resource_search_execute":                 CapabilityScopeNarrow,
 	"spend_allocation":                        CapabilityScopeNarrow,
+	"spend_anomalies":                         CapabilityScopeNarrow,
 	"spend_forecast":                          CapabilityScopeNarrow,
 	"spend_summary":                           CapabilityScopeNarrow,
+	"spend_tags":                              CapabilityScopeNarrow,
+	"finops_savings":                          CapabilityScopeNarrow,
 	"think":                                   CapabilityScopeNarrow,
 	"update_notebook":                         CapabilityScopeNarrow,
 	"update_notebook_v2":                      CapabilityScopeNarrow, // tool_notebook_v2.go: typed steps (id/kind/status enums), no outbound calls
