@@ -253,18 +253,19 @@ func buildESMetricsQueryBody(queryType, queryDSL string, startMillis, endMillis 
 	return body, nil
 }
 
-// esMetricsSearchTimeout bounds how long Elasticsearch works on one metric
-// query. Our HTTP client gives up at 30s, but without this the cluster keeps
+// esSearchTimeout bounds how long Elasticsearch works on one metric or log
+// search: under the 30s HTTP client timeout, so the cluster stops before we give
+// up. Our HTTP client gives up at 30s, but without this the cluster keeps
 // running the search: an agent-written aggregation (terms inside a 1m
 // date_histogram over days) could load a customer's cluster for minutes.
-const esMetricsSearchTimeout = "20s"
+const esSearchTimeout = "25s"
 
 // esDefaultSearchTimeout sets the server-side search timeout unless the query
 // sets its own. A timed-out search returns what it has with timed_out: true,
 // which esTimedOutNote reports.
 func esDefaultSearchTimeout(body map[string]any) {
 	if _, ok := body["timeout"]; !ok {
-		body["timeout"] = esMetricsSearchTimeout
+		body["timeout"] = esSearchTimeout
 	}
 }
 

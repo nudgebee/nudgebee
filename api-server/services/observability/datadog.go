@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -66,7 +65,7 @@ func fetchDatadogAPI(ctx *security.RequestContext, requestURL string, headers ma
 			return nil, fmt.Errorf("failed to make request to datadog traces api after %d attempts: %w", attempt+1, err)
 		}
 
-		bodyBytes, readErr := io.ReadAll(resp.Body)
+		bodyBytes, readErr := readProviderBody(resp.Body)
 		if cerr := resp.Body.Close(); cerr != nil {
 			ctx.GetLogger().Warn("datadog: failed to close trace response body", "error", cerr)
 		}
@@ -240,7 +239,7 @@ func (s *DatadogMetricSource) FetchMetricsLabels(ctx *security.RequestContext, f
 			ctx.GetLogger().Error("datadog metics label failed to close response body", "error", cerr)
 		}
 	}()
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read datadog metrics label body: %w", err)
 	}
@@ -301,7 +300,7 @@ func (s *DatadogMetricSource) FetchMetricLabelValues(ctx *security.RequestContex
 			ctx.GetLogger().Error("datadog metrics label values failed to close response body", "error", cerr)
 		}
 	}()
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read body for datadog metrics label values %w", err)
 	}
@@ -357,7 +356,7 @@ func (s *DatadogMetricSource) FetchMetricList(ctx *security.RequestContext, fetc
 			ctx.GetLogger().Error("datadog metrics list failed to close response body", "error", cerr)
 		}
 	}()
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read datadog metrics list: %w", err)
 	}
@@ -434,7 +433,7 @@ func (s *DatadogSource) QueryLogs(ctx *security.RequestContext, fetchLogRequest 
 	}
 	defer func() { _ = body.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read datadog logs body: %w", err)
 	}
@@ -1358,7 +1357,7 @@ func (s *DatadogSource) QueryLogGroup(ctx *security.RequestContext, req FetchLog
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return LogGroupOutput{}, fmt.Errorf("datadog.QueryLogGroup: failed to read response: %w", err)
 	}

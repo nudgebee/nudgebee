@@ -238,7 +238,7 @@ func lokiRequestViaForager(ctx context.Context, method, rawURL, body, contentTyp
 // is what makes a bad LogQL query look like "no logs found".
 func readLokiResponse(resp *http.Response, operation string) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read loki %s response: %w", operation, err)
 	}

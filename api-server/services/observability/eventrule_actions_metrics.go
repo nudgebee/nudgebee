@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"net/url"
@@ -1065,7 +1064,7 @@ func getDatadogMetricsForAction(sc *security.RequestContext, apiKey, appKey, sit
 		return nil, event.EventEvidence{}, fmt.Errorf("datadog metrics api returned error status: %d", body.StatusCode)
 	}
 
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to read datadog metrics body: %w", err)
 	}

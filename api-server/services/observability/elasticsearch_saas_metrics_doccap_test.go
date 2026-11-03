@@ -111,10 +111,10 @@ func TestESEmptyAggregationNote(t *testing.T) {
 func TestESDefaultSearchTimeout(t *testing.T) {
 	body, err := buildESMetricsQueryBody("dsl", `{"size":0,"aggs":{"a":{"max":{"field":"v"}}}}`, 1, 2)
 	require.NoError(t, err)
-	assert.Equal(t, esMetricsSearchTimeout, body["timeout"])
+	assert.Equal(t, esSearchTimeout, body["timeout"])
 	builder, err := buildESMetricsQueryBody("", `[]`, 1, 2)
 	require.NoError(t, err)
-	assert.Equal(t, esMetricsSearchTimeout, builder["timeout"])
+	assert.Equal(t, esSearchTimeout, builder["timeout"])
 	own, err := buildESMetricsQueryBody("dsl", `{"timeout":"5s","query":{"match_all":{}}}`, 1, 2)
 	require.NoError(t, err)
 	assert.Equal(t, "5s", own["timeout"], "a query's own timeout is kept")

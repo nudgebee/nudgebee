@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"nudgebee/services/common"
@@ -193,7 +192,7 @@ func (s *SignozSaasSource) QueryLogs(ctx *security.RequestContext, fetchLogReque
 			ctx.GetLogger().Error("signoz: log query failed", "status", resp.StatusCode)
 			return nil, fmt.Errorf("failed to get signoz logs, status code: %d", resp.StatusCode)
 		}
-		bodyBytes, err := io.ReadAll(resp.Body)
+		bodyBytes, err := readProviderBody(resp.Body)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read response body: %w", err)
 		}
@@ -243,7 +242,7 @@ func (s *SignozSaasSource) QueryLabels(ctx *security.RequestContext, fetchLogLab
 		ctx.GetLogger().Error("Failed to get signoz labels", "resp", resp)
 		return nil, fmt.Errorf("failed to get signoz labels, status code: %d", resp.StatusCode)
 	}
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -314,7 +313,7 @@ func (s *SignozSaasSource) QueryLabelValues(ctx *security.RequestContext, fetchL
 		ctx.GetLogger().Error("Failed to get signoz labels", "resp", resp)
 		return nil, fmt.Errorf("failed to get signoz labels, status code: %d", resp.StatusCode)
 	}
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -560,7 +559,7 @@ func (s *SignozSaasSource) QueryLogGroup(ctx *security.RequestContext, req Fetch
 		return LogGroupOutput{}, fmt.Errorf("signoz_saas.QueryLogGroup: request failed with status %d", resp.StatusCode)
 	}
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return LogGroupOutput{}, fmt.Errorf("signoz_saas.QueryLogGroup: failed to read response: %w", err)
 	}

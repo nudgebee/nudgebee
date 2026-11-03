@@ -161,6 +161,10 @@ type appConfig struct {
 	// is decoded into generic maps, which costs several times its size in memory, so
 	// an oversized one is rejected instead of read. 0 or less disables the cap.
 	RelayMaxResponseBytes int64 `mapstructure:"relay_max_response_bytes"`
+	// ObservabilityProviderMaxResponseBytes caps how much of one observability provider response
+	// (Elasticsearch, Loki, Prometheus, Datadog, ...) is read. Raw queries can ask
+	// for far more than the regular screens do. 0 or less disables the cap.
+	ObservabilityProviderMaxResponseBytes int64 `mapstructure:"observability_provider_max_response_bytes"`
 
 	VulnMatcherServerEndpoint string `mapstructure:"vuln_matcher_server_endpoint"`
 
@@ -643,6 +647,7 @@ func init() {
 	viper.SetDefault("relay_server_endpoint", "http://localhost:52832")
 	viper.SetDefault("relay_server_secret_key", "")
 	viper.SetDefault("relay_max_response_bytes", 64<<20)
+	viper.SetDefault("observability_provider_max_response_bytes", 64<<20)
 
 	viper.SetDefault("vuln_matcher_server_endpoint", "http://vulnerability-server:8080")
 

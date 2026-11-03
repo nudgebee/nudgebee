@@ -457,7 +457,7 @@ func (e *esStatusError) Error() string {
 func readResponse(resp *http.Response, operation string) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s response body: %w", operation, err)
 	}
@@ -658,6 +658,12 @@ func finalizeESLogQueryBody(queryJSON string, startMillis, endMillis int64, limi
 	if _, ok := body["sort"]; !ok {
 		body["sort"] = buildESLogSort(sortFields)
 	}
+	// Without it the cluster keeps running a slow log search after our client
+	// gives up at 30s (a wildcard over hours of text). With it, Elasticsearch
+	// stops the search; QueryLogsDetailed turns a timed-out answer into an error.
+	if _, ok := body["timeout"]; !ok {
+		body["timeout"] = esSearchTimeout
+	}
 	return body, nil
 }
 
@@ -822,11 +828,22 @@ func (e *ElasticSaasSource) QueryLogsDetailed(ctx *security.RequestContext, fetc
 		if err != nil {
 			return nil, LogQueryDetails{}, err
 		}
+		details := esLogQueryDetails(bodyBytes, esAggsDefinition(body), body["size"], fetchLogRequest.EndTime, fetchLogRequest.IncludeRaw)
+		// A timed-out search returns whatever each shard found before it stopped,
+		// with totals and counts that look exact. Metric searches keep the partial
+		// result because each query carries a Note (esTimedOutNote) that every
+		// metrics caller shows; a log result has no such field that the UI viewer,
+		// event cards or the empty-result check read, so a log search fails
+		// instead, as a slow one did before the timeout existed.
+		if details.TimedOut {
+			ctx.GetLogger().Warn("ES log query: timed out", "index", index, "timeout", body["timeout"])
+			return nil, LogQueryDetails{}, fmt.Errorf("elasticsearch stopped the log search at its %v time budget; narrow the time range or the query (wildcard and full-text matches over long windows are slow)", body["timeout"])
+		}
 		logs, err := parseESSearchLogs(string(bodyBytes))
 		if err != nil {
 			return nil, LogQueryDetails{}, err
 		}
-		return logs, esLogQueryDetails(bodyBytes, esAggsDefinition(body), body["size"], fetchLogRequest.EndTime, fetchLogRequest.IncludeRaw), nil
+		return logs, details, nil
 
 	case "ppl":
 		pplBody := map[string]any{"query": fetchLogRequest.Query}

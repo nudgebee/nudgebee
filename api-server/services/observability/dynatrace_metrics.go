@@ -3,7 +3,6 @@ package observability
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations"
@@ -438,7 +437,7 @@ func fetchDynatraceMetricListViaAutocomplete(baseURL, apiToken, filter string) (
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Dynatrace autocomplete endpoint: %w", err)
 	}
-	bodyBytes, readErr := io.ReadAll(res.Body)
+	bodyBytes, readErr := readProviderBody(res.Body)
 	_ = res.Body.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("failed to read Dynatrace autocomplete response: %w", readErr)
@@ -517,7 +516,7 @@ func fetchDTMetricDimensionsViaAutocomplete(baseURL, apiToken, metricID string) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Dynatrace dimension autocomplete: %w", err)
 	}
-	bodyBytes, readErr := io.ReadAll(res.Body)
+	bodyBytes, readErr := readProviderBody(res.Body)
 	_ = res.Body.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("failed to read Dynatrace dimension autocomplete response: %w", readErr)

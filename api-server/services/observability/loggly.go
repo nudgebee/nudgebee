@@ -3,7 +3,6 @@ package observability
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations"
@@ -135,7 +134,7 @@ func (s *LogglySource) QueryLogs(ctx *security.RequestContext, fetchLogRequest F
 		}
 	}()
 	var results LogglyLog
-	body, err := io.ReadAll(res.Body)
+	body, err := readProviderBody(res.Body)
 	if err != nil {
 		ctx.GetLogger().Error("loggly: failed to read response body", "error", err)
 		return nil, fmt.Errorf("failed to read response body: %w", err)
@@ -212,7 +211,7 @@ func (s *LogglySource) fetchLogglyFields(ctx *security.RequestContext, url strin
 			ctx.GetLogger().Error("Error closing response body get label", "error", cerr)
 		}
 	}()
-	body, err := io.ReadAll(res.Body)
+	body, err := readProviderBody(res.Body)
 	if err != nil {
 		ctx.GetLogger().Error("loggly: failed to read response body", "error", err)
 		return LogglyGetLabelResponse{}, fmt.Errorf("failed to read response body: %w", err)
@@ -301,7 +300,7 @@ func (s *LogglySource) QueryLabelValues(ctx *security.RequestContext, fetchLogRe
 		}
 	}()
 	var results map[string]any
-	body, err := io.ReadAll(res.Body)
+	body, err := readProviderBody(res.Body)
 	if err != nil {
 		ctx.GetLogger().Error("loggly: failed to read response body", "error", err)
 		return nil, fmt.Errorf("failed to read response body: %w", err)

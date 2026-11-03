@@ -187,9 +187,17 @@ func (s *OpenObserveMetricSource) FetchMetricsQuery(ctx *security.RequestContext
 			continue
 		}
 
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, readErr := readProviderBody(resp.Body)
 		_ = resp.Body.Close()
 
+		if readErr != nil {
+			errorMsg := fmt.Sprintf("failed to read OpenObserve response: %v", readErr)
+			if resp.StatusCode != http.StatusOK {
+				errorMsg = fmt.Sprintf("OpenObserve query failed with status %d; reading the response body failed: %v", resp.StatusCode, readErr)
+			}
+			results.Results = append(results.Results, QueryResult{QueryKey: queryKey, Error: &errorMsg})
+			continue
+		}
 		if resp.StatusCode != http.StatusOK {
 			errorMsg := fmt.Sprintf("OpenObserve query failed with status %d: %s", resp.StatusCode, string(bodyBytes))
 			results.Results = append(results.Results, QueryResult{QueryKey: queryKey, Error: &errorMsg})
@@ -306,7 +314,7 @@ func (s *OpenObserveMetricSource) FetchMetricList(ctx *security.RequestContext, 
 	var payload struct {
 		Data []string `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(cappedProviderBody(resp.Body)).Decode(&payload); err != nil {
 		return nil, err
 	}
 
@@ -433,7 +441,7 @@ func openObserveMetricSearch(cfg integrations.OpenObserveConfig, sql string, sta
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readProviderBody(resp.Body)
 		text := strings.TrimSpace(string(body))
 
 		// Two of these are ordinary "nothing to suggest", not failures, and must not reach
@@ -448,7 +456,7 @@ func openObserveMetricSearch(cfg integrations.OpenObserveConfig, sql string, sta
 		return nil, fmt.Errorf("OpenObserve metric search returned HTTP %d: %s", resp.StatusCode, text)
 	}
 
-	searchResp, err := decodeOpenObserveSearchResponse(resp.Body)
+	searchResp, err := decodeOpenObserveSearchResponse(cappedProviderBody(resp.Body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode OpenObserve metric search response: %w", err)
 	}
@@ -531,7 +539,7 @@ func (s *OpenObserveMetricSource) FetchMetricsLabels(ctx *security.RequestContex
 	var payload struct {
 		Data []string `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(cappedProviderBody(resp.Body)).Decode(&payload); err != nil {
 		return nil, err
 	}
 

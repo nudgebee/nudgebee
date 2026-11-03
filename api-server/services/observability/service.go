@@ -1086,11 +1086,12 @@ type PartialLogSource interface {
 	QueryLogsPartial(ctx *security.RequestContext, req FetchLogRequest) ([]OutputLog, bool, error)
 }
 
-func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (FetchLogsResult, error) {
+func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_ FetchLogsResult, retErr error) {
 	source, err := getLogSourceForAccount(ctx, fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource)
 	if err != nil {
 		return FetchLogsResult{}, err
 	}
+	defer func() { logResponseTooLarge(ctx, "logs", fetchLogRequest.AccountId, source, retErr) }()
 
 	// Count mode takes the request as the caller sent it: it must see, and refuse, a
 	// query field the SigNoz rewrite below would otherwise fold into the filter.
@@ -3890,6 +3891,11 @@ func FetchMetricsQuery(ctx *security.RequestContext, fetchMetricsRequest FetchMe
 		return OutputMetricQuery{}, err
 	}
 	out, err := source.FetchMetricsQuery(ctx, fetchMetricsRequest)
+	resultErrs := make([]*string, 0, len(out.Results))
+	for _, r := range out.Results {
+		resultErrs = append(resultErrs, r.Error)
+	}
+	logResponseTooLarge(ctx, "metrics", fetchMetricsRequest.AccountId, source, err, resultErrs...)
 	noteFailedKeys(&out)
 	return out, err
 }

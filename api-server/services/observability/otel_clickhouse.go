@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -1009,7 +1008,7 @@ func (s OtelClickhouseTraceSource) executeClickhouseQueryRaw(ctx context.Context
 	}()
 	if resp.StatusCode != http.StatusOK {
 		// Read response body to get detailed error message
-		response, err := io.ReadAll(resp.Body)
+		response, err := readProviderBody(resp.Body)
 		if err != nil {
 			slog.Error("agent: unable to execute query", "status_code", resp.StatusCode)
 			return RawTraceResult{}, fmt.Errorf("unable to execute query (status %d)", resp.StatusCode)
@@ -1039,9 +1038,12 @@ func (s OtelClickhouseTraceSource) executeClickhouseQueryRaw(ctx context.Context
 		}
 	}()
 
-	response, err := io.ReadAll(resp.Body)
+	response, err := readProviderBody(resp.Body)
 	if err != nil {
 		slog.Error("agent: unable to read response", "error", err)
+		if errors.Is(err, ErrProviderResponseTooLarge) {
+			return RawTraceResult{}, fmt.Errorf("unable to execute query: %w", err)
+		}
 		return RawTraceResult{}, fmt.Errorf("unable to execute query")
 	}
 

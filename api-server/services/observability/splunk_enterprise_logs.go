@@ -808,14 +808,14 @@ func execSplunkEnterpriseSearchWithWarnings(
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		var errorBody map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&errorBody)
+		_ = json.NewDecoder(cappedProviderBody(resp.Body)).Decode(&errorBody)
 		return nil, nil, fmt.Errorf("splunk search failed with status %d: %v", resp.StatusCode, errorBody)
 	}
 
 	// Numbers stay as their literal text. Splunk returns every field as a JSON string
 	// today, but a future field typed as a large integer (an epoch in nanoseconds, say)
 	// would lose its low digits to float64 before any formatting ran.
-	dec := json.NewDecoder(resp.Body)
+	dec := json.NewDecoder(cappedProviderBody(resp.Body))
 	dec.UseNumber()
 	var searchResp splunkEnterpriseSearchResponse
 	if err := dec.Decode(&searchResp); err != nil {

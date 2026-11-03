@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations"
 	"nudgebee/services/query"
@@ -388,7 +387,7 @@ func (s *ObserveSource) QueryLogs(ctx *security.RequestContext, fetchLogRequest 
 	defer func() { _ = res.Body.Close() }()
 
 	results := make([]ObserveLog, 0)
-	scanner := bufio.NewScanner(res.Body)
+	scanner := bufio.NewScanner(cappedProviderBody(res.Body))
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, 10*1024*1024) // max token size 10 MB
 	// Aggregate type mismatches across the batch. Keyed by (field, got_type) so
@@ -494,7 +493,7 @@ func (s *ObserveSource) QueryLabels(ctx *security.RequestContext, fetchLogReques
 		}
 	}()
 
-	body, err := io.ReadAll(res.Body)
+	body, err := readProviderBody(res.Body)
 	if err != nil {
 		ctx.GetLogger().Error("error reading response body", "error", err)
 		return nil, fmt.Errorf("error reading response body: %w", err)

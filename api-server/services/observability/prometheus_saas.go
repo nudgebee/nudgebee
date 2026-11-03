@@ -3,7 +3,6 @@ package observability
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -54,7 +53,7 @@ func prometheusSaasGetJSONWithConfig(ctx *security.RequestContext, cfg integrati
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("prometheus: failed to read response body: %w", err)
 	}

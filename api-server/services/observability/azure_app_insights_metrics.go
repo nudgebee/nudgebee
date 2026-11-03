@@ -2,7 +2,6 @@ package observability
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -84,7 +83,7 @@ func (s *AzureAppInsightsMetricSource) exec(ctx *security.RequestContext, conf i
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return AzureResponse{}, fmt.Errorf("failed to read azure metrics body: %w", err)
 	}
