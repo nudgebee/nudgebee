@@ -368,7 +368,7 @@ export const prodChipState = (impact?: ImpactSummary | null): 'prod' | 'verified
 };
 
 export const PROD_CHIP_HELP =
-  'A dependent counts as production when it runs in an account marked Production (Settings → Accounts) or carries a production environment label — the label wins. Unresolved external callers are never assumed production.';
+  'A dependent counts as production when it runs in an account set to Production (Admin → Integrations → the account → Change Environment) or carries a production environment label — the label wins. Unresolved external callers are never assumed production.';
 
 export const ENV_UNKNOWN_HELP =
   'This assessment predates environment resolution, so a zero here means "environment unknown", not "no production impact". It refreshes automatically while the recommendation is Open.';

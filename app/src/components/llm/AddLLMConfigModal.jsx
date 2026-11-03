@@ -2743,7 +2743,7 @@ const AddLLMConfigModal = ({ open, onClose, editData, onSaved, accountId }) => {
               onChange={setConnField(setApiEndpoint)}
               onBlur={trimOnBlur(apiEndpoint, setApiEndpoint)}
               help={NOTES.apiEndpoint(provider)}
-              required={['azure', 'sagemaker', 'huggingface', 'anthropic', 'custom'].includes(provider)}
+              required={['azure', 'sagemaker', 'huggingface', 'custom'].includes(provider)}
             />
           )}
           {showsRegion && (

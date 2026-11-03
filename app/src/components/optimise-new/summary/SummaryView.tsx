@@ -2,7 +2,6 @@ import { useState, useCallback, useMemo, type ReactNode, type ElementType } from
 import { useRouter } from 'next/router';
 import { Box, Typography } from '@mui/material';
 import SortOutlinedIcon from '@mui/icons-material/SortOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined';
 import ListAltOutlinedIcon from '@mui/icons-material/ListAltOutlined';
 import { ds } from 'src/utils/colors';
@@ -444,8 +443,8 @@ const SummaryView = () => {
 
   const lastScannedMinutes = lastUpdated ? Math.max(1, Math.floor((Date.now() - lastUpdated.getTime()) / 60000)) : null;
 
-  // Surfaced on hover over the refresh icon rather than as standing text.
-  const syncedLabel = loading ? 'Syncing…' : lastScannedMinutes != null ? `Last synced ${lastScannedMinutes}m ago` : 'Refresh';
+  // Shown as standing text in the header; empty until the first scan time is known.
+  const syncedLabel = loading ? 'Syncing…' : lastScannedMinutes != null ? `Last synced ${lastScannedMinutes}m ago` : '';
 
   // Total $ across the "Do this first" top-3 queue — feeds the insight widget's
   // "Top 3 impact" tile below (moved down from the old headline metrics row).
@@ -566,21 +565,15 @@ const SummaryView = () => {
                 ))}
               </Typography>
             )}
-            {/* Visual affordance only for now — refetching the summary and
-                regenerating the briefing is not wired up yet. The last-synced
-                time lives in the tooltip rather than as standing text. */}
-            <Tooltip title={syncedLabel} placement='left'>
-              <Box component='span' sx={{ ml: 'auto', flexShrink: 0 }}>
-                <Button
-                  id='summary-refresh'
-                  tone='ghost'
-                  size='xs'
-                  composition='icon-only'
-                  icon={<RefreshOutlinedIcon />}
-                  aria-label={`Refresh findings — ${syncedLabel}`}
-                />
-              </Box>
-            </Tooltip>
+            {/* Last-synced time only: refetching the summary isn't wired up, so there is no refresh button. */}
+            {syncedLabel && (
+              <Typography
+                id='summary-last-synced'
+                sx={{ ml: 'auto', flexShrink: 0, fontSize: ds.text.caption, color: ds.gray[500], whiteSpace: 'nowrap' }}
+              >
+                {syncedLabel}
+              </Typography>
+            )}
           </Box>
         </Card>
 

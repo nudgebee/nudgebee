@@ -23,6 +23,7 @@ const GitlabAccountModal = ({ openModal, handleClose, editConfig = null }) => {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('https://gitlab.com');
   const [username, setUsername] = useState('');
+  const [group, setGroup] = useState('');
   const [token, setToken] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
@@ -34,11 +35,13 @@ const GitlabAccountModal = ({ openModal, handleClose, editConfig = null }) => {
       setName(editConfig.name || '');
       setUrl(editConfig.url || 'https://gitlab.com');
       setUsername(editConfig.username || '');
+      setGroup(editConfig.group || '');
       setToken(TOKEN_PLACEHOLDER);
     } else {
       setName('');
       setUrl('https://gitlab.com');
       setUsername('');
+      setGroup('');
       setToken('');
     }
     setErrors({});
@@ -50,6 +53,7 @@ const GitlabAccountModal = ({ openModal, handleClose, editConfig = null }) => {
     setName('');
     setUrl('https://gitlab.com');
     setUsername('');
+    setGroup('');
     setToken('');
     setErrors({});
     setIsTesting(false);
@@ -120,6 +124,7 @@ const GitlabAccountModal = ({ openModal, handleClose, editConfig = null }) => {
       url: url.trim() || 'https://gitlab.com',
       tool: 'gitlab',
       username: username.trim(),
+      config_values: [{ name: 'group', value: group.trim() }],
     };
 
     try {
@@ -149,6 +154,7 @@ const GitlabAccountModal = ({ openModal, handleClose, editConfig = null }) => {
           username: bodyData.username,
           password: bodyData.password || undefined,
           tool: 'gitlab',
+          config_values: bodyData.config_values,
         });
 
         const { data } = updateRes;
@@ -279,6 +285,18 @@ const GitlabAccountModal = ({ openModal, handleClose, editConfig = null }) => {
               disabled={isSubmitting}
               error={errors.username}
             />
+          </Box>
+
+          {/* Group Field */}
+          <Box sx={{ mb: ds.space[1] }}>
+            <Typography
+              variant='body2'
+              sx={{ color: ds.gray[400], fontSize: 'var(--ds-text-small)', lineHeight: 1.5, mb: ds.space[2], pl: ds.space[1] }}
+            >
+              Group ID or full path whose members to sync as users. Needed on gitlab.com; leave empty on self-hosted GitLab to sync every user. Once
+              saved, it can be changed but not cleared.
+            </Typography>
+            <Input value={group} size='sm' id='gitlabGroup' label='Group (optional)' onChange={(value) => setGroup(value)} disabled={isSubmitting} />
           </Box>
 
           {/* Token Field */}

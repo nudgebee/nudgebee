@@ -104,6 +104,8 @@ const transformIntegrationToLegacyFormat = (integration) => {
     projects: getConfigValue('projects') ? JSON.parse(getConfigValue('projects')) : null,
     priorities: getConfigValue('priorities') ? JSON.parse(getConfigValue('priorities')) : null,
     users: getConfigValue('users') ? JSON.parse(getConfigValue('users')) : null,
+    // GitLab: optional group that scopes user sync (required on gitlab.com).
+    group: getConfigValue('group'),
     sync_knowledge_base: getConfigValue('sync_knowledge_base') === 'true',
     rca_writeback_enabled: getConfigValue('rca_writeback_enabled') === 'true',
     last_connected: getConfigValue('last_connected') || integration.updated_at,

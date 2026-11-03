@@ -813,7 +813,12 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
           title='Triage Status'
           desc="Your team's response to this issue. Update it as you investigate, escalate, or resolve. To handle matching issues automatically, go to"
           linkText='Triage Rules →'
-          linkUrl='/troubleshoot#all-events/triage-rules'
+          // On a cluster page, open that cluster's own Triage Rules tab (where Create Rule lives).
+          linkUrl={
+            accountId && !isTroubleshootPage && resolvedAccountType === 'K8s'
+              ? `/kubernetes/details/${accountId}#events/triage-rules`
+              : '/troubleshoot#all-events/triage-rules'
+          }
           placement='top'
         >
           <Box component='span' sx={{ cursor: 'default', display: 'inline-flex', alignItems: 'center', gap: 'var(--ds-space-1)' }}>
@@ -934,7 +939,7 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
       ];
     }
     return [];
-  }, [groupEventType, isTroubleshootPage]);
+  }, [groupEventType, isTroubleshootPage, accountId, resolvedAccountType]);
 
   // 3. Main Data Fetching
   const fetchTableData = useCallback(async () => {

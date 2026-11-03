@@ -42,7 +42,8 @@ import TicketLink from '@shared/links/TicketLink';
 import { TRIAGE_SCORE_INFO, getTriageStatusTooltip } from '@api1/triage';
 import SafeIcon from '@shared/icons/SafeIcon';
 
-const TABLE_COLUMNS = [
+// The Triage Status tooltip links to this account's own Triage Rules tab (where Create Rule lives).
+const getTableColumns = (accountId?: string) => [
   {
     name: 'Triage Score',
     width: '9%',
@@ -77,7 +78,7 @@ const TABLE_COLUMNS = [
         title='Triage Status'
         desc="Your team's response to this issue. Update it as you investigate, escalate, or resolve. To handle matching issues automatically, go to"
         linkText='Triage Rules →'
-        linkUrl='/troubleshoot#all-events/triage-rules'
+        linkUrl={accountId ? `/cloud-account/details/${accountId}#events/triage-rules` : '/troubleshoot#all-events/triage-rules'}
         placement='top'
       >
         <Box component='span' sx={{ cursor: 'default', display: 'inline-flex', alignItems: 'center', gap: ds.space[1] }}>
@@ -835,7 +836,7 @@ const CloudAccountEvents = (props: {
         <ListingLayout.Body>
           <CustomTable
             id={cloudAccountEventsTable}
-            headers={TABLE_COLUMNS}
+            headers={getTableColumns(props.accountId)}
             tableData={events}
             rowsPerPage={rowsPerPage}
             onPageChange={changePage}

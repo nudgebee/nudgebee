@@ -1511,8 +1511,8 @@ const api = {
     const currentWhere: any = {};
     const previousWhere: any = {};
 
-    currentWhere._and = [{ updated_at: { _gte: data.startDate } }, { updated_at: { _lte: data.endDate } }];
-    previousWhere._and = [{ updated_at: { _gte: data.previousStartDate } }, { updated_at: { _lte: data.previousEndDate } }];
+    currentWhere._and = [{ created_at: { _gte: data.startDate } }, { created_at: { _lte: data.endDate } }];
+    previousWhere._and = [{ created_at: { _gte: data.previousStartDate } }, { created_at: { _lte: data.previousEndDate } }];
 
     if (Array.isArray(data.source)) {
       currentWhere.source = { _in: data.source };

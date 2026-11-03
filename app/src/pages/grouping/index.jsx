@@ -9,6 +9,7 @@ import KubernetesEvents from '@components/events/KubernetesEvents';
 import Tabs from '@shared/navigation/TabsForDrilldown';
 import { toast as snackbar } from '@ui/Toast';
 import Loader from '@shared/Loader';
+import { isTenantAdmin } from '@lib/auth';
 
 const tabOptions = [
   { text: 'Summary', value: 0, disabled: false },
@@ -92,7 +93,8 @@ const KubernetesAppGroupingDashboard = () => {
               setIsEdit(true);
               setGroupingModalOpen(true);
             },
-            visible: true,
+            // Saving a group is tenant-admin only (applications_update_group).
+            visible: isTenantAdmin(),
           }}
         />
       </Box>

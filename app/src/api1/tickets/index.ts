@@ -275,6 +275,8 @@ const transformIntegrationToLegacyFormat = (integration: any) => {
     priorities: parseJSON(getConfigValue('priorities')),
     users: parseJSON(getConfigValue('users')),
     // Keep in sync with the duplicate transform in @api1/integrations.
+    // GitLab: optional group that scopes user sync (required on gitlab.com).
+    group: getConfigValue('group'),
     sync_knowledge_base: getConfigValue('sync_knowledge_base') === 'true',
     rca_writeback_enabled: getConfigValue('rca_writeback_enabled') === 'true',
     last_connected: getConfigValue('last_connected') || integration.updated_at,
