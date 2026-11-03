@@ -314,14 +314,14 @@ func TestTranslate_Rejects(t *testing.T) {
 		{`sum(count_over_time({namespace="a"}[36028797018964968s]))`, KindInvalid, "too long"},
 		{`sum(count_over_time({namespace="a"}[1h9223372036854775807s]))`, KindInvalid, "too long"},
 		{`sum(count_over_time({namespace="a"}[31d]))`, KindBadRequest, "longer than 30 days"},
-		{`{level="trace"}`, KindBadRequest, `level "trace" is not one of`},
-		{`{namespace="a", level!="err"}`, KindBadRequest, `level "err" is not one of`},
-		{`{level=~"warn|trace"}`, KindBadRequest, `level "trace" is not one of`},
+		{`{level="trace"}`, KindUnknownValue, `level "trace" is not one of`},
+		{`{namespace="a", level!="err"}`, KindUnknownValue, `level "err" is not one of`},
+		{`{level=~"warn|trace"}`, KindUnknownValue, `level "trace" is not one of`},
 		// The derived level is a word, so these could only ever match nothing.
 		{`{namespace="a"} | level > 3`, KindBadRequest, "level is a word"},
 		{`{namespace="a"} | level == 1`, KindBadRequest, "level is a word"},
-		{`{namespace="a"} | level=~""`, KindBadRequest, "matches no level"},
-		{`{namespace="a", level=~" *"}`, KindBadRequest, "matches no level"},
+		{`{namespace="a"} | level=~""`, KindUnknownValue, "matches no level"},
+		{`{namespace="a", level=~" *"}`, KindUnknownValue, "matches no level"},
 		{strings.Repeat("(", 65) + `{namespace="a"}` + strings.Repeat(")", 65), KindInvalid, "nesting deeper than 64"},
 		{`{namespace="a"} | ` + strings.Repeat("(", 65) + `pod="p"` + strings.Repeat(")", 65), KindInvalid, "nesting deeper than 64"},
 		{`{namespace="a"} |= "` + strings.Repeat("x", 64<<10) + `"`, KindBadRequest, "longer than 64 KiB"},
@@ -546,7 +546,7 @@ func TestWhereCond(t *testing.T) {
 		{"level": {query.Nq: "err"}},
 		{"level": {query.In: []any{"error", "trace"}}},
 	} {
-		if _, err := WhereCond(query.QueryWhereClause{Binary: w}, SchemaColumns); kindOf(err) != KindBadRequest || !strings.Contains(fmt.Sprint(err), "is not one of") {
+		if _, err := WhereCond(query.QueryWhereClause{Binary: w}, SchemaColumns); kindOf(err) != KindUnknownValue || !strings.Contains(fmt.Sprint(err), "is not one of") {
 			t.Errorf("%v: %v", w, err)
 		}
 	}

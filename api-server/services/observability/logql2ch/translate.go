@@ -528,7 +528,7 @@ func matchCond(expr string, isLevel bool, op, value string, pos int) (string, er
 		if isLevel && op == "=~" && !slices.ContainsFunc(levelColumnValues, re.MatchString) {
 			// level is never empty (unknown when nothing says), so level=~"" would
 			// silently match nothing.
-			return "", badRequestf("level=~%q matches no level; level is one of %s", value, strings.Join(levelColumnValues, ", "))
+			return "", unknownValuef("level=~%q matches no level; level is one of %s", value, strings.Join(levelColumnValues, ", "))
 		}
 		c := "match(" + expr + ", " + quote("^(?:"+value+")$") + ")"
 		if op == "!~" {
@@ -549,7 +549,7 @@ func levelValue(v string) (string, error) {
 		return mapped, nil
 	}
 	if !slices.Contains(levelColumnValues, v) {
-		return "", badRequestf("level %q is not one of %s (warn and fatal also work)", v, strings.Join(levelColumnValues, ", "))
+		return "", unknownValuef("level %q is not one of %s (warn and fatal also work)", v, strings.Join(levelColumnValues, ", "))
 	}
 	return v, nil
 }

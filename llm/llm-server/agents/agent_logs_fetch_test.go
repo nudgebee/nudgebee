@@ -1,14 +1,18 @@
 package agents
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/services_server"
+	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 	"os"
 	"strings"
@@ -265,7 +269,8 @@ func TestBuildKubectlLogCommand(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildKubectlLogCommand(tc.intent)
+			got, err := buildKubectlLogCommand(tc.intent)
+			require.NoError(t, err)
 			for _, sub := range tc.contains {
 				assert.Contains(t, got, sub, "command: %s", got)
 			}
@@ -1576,8 +1581,10 @@ func TestKubectlDisclosureNoteCoversTheCap(t *testing.T) {
 	// disagreed: the note promised "since 6h0m0s ago" over a command with no
 	// --since at all.
 	t.Run("an unparseable absolute window does not fall through to the relative one", func(t *testing.T) {
-		intent := kubectlLogQuery{StartTime: "yesterday", TimeRange: "6h"}
-		assert.NotContains(t, buildKubectlLogCommand(intent), "--since")
+		intent := kubectlLogQuery{ResourceName: "api", StartTime: "yesterday", TimeRange: "6h"}
+		cmd, err := buildKubectlLogCommand(intent)
+		require.NoError(t, err)
+		assert.NotContains(t, cmd, "--since")
 		assert.Contains(t, kubectlDisclosureNote(intent, 0, ""), "no time bound")
 	})
 
@@ -1610,7 +1617,8 @@ func TestKubectlDisclosureNoteMatchesCommand(t *testing.T) {
 		{ResourceName: "api", Namespace: "shop", TimeRange: "not a window"},
 	}
 	for _, intent := range cases {
-		cmd := buildKubectlLogCommand(intent)
+		cmd, err := buildKubectlLogCommand(intent)
+		require.NoError(t, err)
 		note := kubectlDisclosureNote(intent, 0, "")
 
 		assert.Contains(t, cmd, "--tail=", "every kubectl read is capped")
@@ -2043,14 +2051,14 @@ func TestEnvelopeQuery(t *testing.T) {
 // extract) omits the query clause instead of rendering "(query: )".
 func TestFallbackNote(t *testing.T) {
 	t.Run("completed-but-empty primary reads as zero rows, with query clause", func(t *testing.T) {
-		note := fallbackNote("loki", core.ConversationStatusCompleted, `{"where":{"namespace":{"_eq":"nudgebee"}}}`)
+		note := fallbackNote("loki", core.NBAgentResponse{Status: core.ConversationStatusCompleted}, `{"where":{"namespace":{"_eq":"nudgebee"}}}`)
 		assert.Contains(t, note, "matched zero rows")
 		assert.Contains(t, note, `(query: {"where":{"namespace":{"_eq":"nudgebee"}}})`)
 		assert.NotContains(t, note, "failed")
 	})
 
 	t.Run("failed primary reads as failed, no empty query clause", func(t *testing.T) {
-		note := fallbackNote("loki", core.ConversationStatusFailed, "")
+		note := fallbackNote("loki", core.NBAgentResponse{Status: core.ConversationStatusFailed}, "")
 		assert.Contains(t, note, "canonical loki query failed")
 		assert.NotContains(t, note, "matched zero rows")
 		assert.NotContains(t, note, "(query: )")
@@ -2260,94 +2268,91 @@ func TestAssertCanonicalJSONEq_ILikeValuesAreCaseInsensitive(t *testing.T) {
 	assertCanonicalJSONEq(t, expected, actual, "ERROR or FATAL")
 }
 
-// TestShouldFallbackToKubectl_DistinguishesCantAskFromNoData pins the structural point:
-// a `Status: Failed` is not one condition. At least four causes reach it, and only a
-// backend we could not reach justifies switching to a narrower source. Falling back on a
-// malformed request of ours hides the defect — permanently, because the kubectl path
-// still returns prose that reads like evidence.
-func TestShouldFallbackToKubectl_DistinguishesCantAskFromNoData(t *testing.T) {
+// TestClassifyFetchFailure pins that a `Status: Failed` is not one condition: at least
+// four causes reach it. Every one falls back to kubectl, and the class is what the
+// fallback's ERROR line records, so a malformed request of ours (which kubectl's answer
+// hides) can still be told from an outage.
+func TestClassifyFetchFailure(t *testing.T) {
 	failed := func(msg string) core.NBAgentResponse {
 		return core.NBAgentResponse{Status: core.ConversationStatusFailed, Response: []string{msg}}
 	}
 
 	tests := []struct {
-		name         string
-		resp         core.NBAgentResponse
-		wantFallback bool
-		why          string
+		name string
+		resp core.NBAgentResponse
+		want fetchFailureKind
+		why  string
 	}{
-		// --- our fault: must surface, must NOT switch backends ---
+		// --- our fault ---
 		{
-			name:         "unsupported operator (the _ilike case)",
-			resp:         failed(`services: fetch logs failed: like clause _ilike not supported for non string type`),
-			wantFallback: false,
-			why:          "an operator this provider does not implement is our defect, not an absence of logs",
+			name: "unsupported operator (the _ilike case)",
+			resp: failed(`services: fetch logs failed: like clause _ilike not supported for non string type`),
+			want: fetchFailureRequestInvalid,
+			why:  "an operator this provider does not implement is our defect, not an absence of logs",
 		},
 		{
-			name:         "unparseable clause",
-			resp:         failed(`elasticsearch error: {"type":"x_content_parse_exception","reason":"failed to parse field"}`),
-			wantFallback: false,
+			name: "unparseable clause",
+			resp: failed(`elasticsearch error: {"type":"x_content_parse_exception","reason":"failed to parse field"}`),
+			want: fetchFailureRequestInvalid,
 		},
 		{
-			name:         "unknown field",
-			resp:         failed(`query_shard_exception: no mapping found for [kubernetes.pod_name] in order to sort on`),
-			wantFallback: false,
+			name: "unknown field",
+			resp: failed(`query_shard_exception: no mapping found for [kubernetes.pod_name] in order to sort on`),
+			want: fetchFailureRequestInvalid,
 		},
 		{
-			name:         "provider could not be resolved",
-			resp:         failed(`pq: invalid input syntax for type uuid: "" (22P02)`),
-			wantFallback: false,
-			why:          "losing the account context is our bug; kubectl would mask it",
+			name: "provider could not be resolved",
+			resp: failed(`pq: invalid input syntax for type uuid: "" (22P02)`),
+			want: fetchFailureRequestInvalid,
+			why:  "losing the account context is our bug; not an outage",
 		},
-		// --- not our fault: the safety net still applies ---
 		{
 			// "oneof" ends in the same three letters as a bare EOF. It is a validation
-			// error — the request-invalid class this change exists to stop misrouting —
-			// so a substring match would send it to kubectl and hide it again.
-			name:         "oneof validation error is not an EOF transport failure",
-			resp:         failed(`failed to parse query: must set oneof field`),
-			wantFallback: false,
-			why:          "short markers must match as whole words, not substrings",
+			// error, so a substring match would log our defect as an outage.
+			name: "oneof validation error is not an EOF transport failure",
+			resp: failed(`failed to parse query: must set oneof field`),
+			want: fetchFailureRequestInvalid,
+			why:  "short markers must match as whole words, not substrings",
+		},
+		// --- not our fault ---
+		{
+			name: "a bare EOF still counts as transport",
+			resp: failed(`Post "https://es:9200/_search": EOF`),
+			want: fetchFailureBackendUnavailable,
 		},
 		{
-			name:         "a bare EOF still counts as transport",
-			resp:         failed(`Post "https://es:9200/_search": EOF`),
-			wantFallback: true,
+			name: "backend unreachable",
+			resp: failed(`dial tcp 10.0.0.1:9200: connect: connection refused`),
+			want: fetchFailureBackendUnavailable,
 		},
 		{
-			name:         "backend unreachable",
-			resp:         failed(`dial tcp 10.0.0.1:9200: connect: connection refused`),
-			wantFallback: true,
+			name: "backend 503",
+			resp: failed(`metric query failed with status 503: service unavailable`),
+			want: fetchFailureBackendUnavailable,
 		},
 		{
-			name:         "backend 503",
-			resp:         failed(`metric query failed with status 503: service unavailable`),
-			wantFallback: true,
-		},
-		{
-			name:         "backend timeout",
-			resp:         failed(`context deadline exceeded`),
-			wantFallback: true,
+			name: "backend timeout",
+			resp: failed(`context deadline exceeded`),
+			want: fetchFailureBackendUnavailable,
 		},
 		{
 			// A 5xx body can happen to contain "unsupported"; transport signals win so
 			// an unreachable backend is never misread as a malformed request.
-			name:         "5xx whose body mentions unsupported",
-			resp:         failed(`status 502: upstream said unsupported`),
-			wantFallback: true,
+			name: "5xx whose body mentions unsupported",
+			resp: failed(`status 502: upstream said unsupported`),
+			want: fetchFailureBackendUnavailable,
 		},
 		{
-			name:         "unrecognised failure keeps the existing safety net",
-			resp:         failed(`something nobody has classified yet`),
-			wantFallback: true,
-			why:          "conservative: only confidently-ours failures suppress the fallback",
+			name: "unrecognised failure",
+			resp: failed(`something nobody has classified yet`),
+			want: fetchFailureUnknown,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := shouldFallbackToKubectl(tt.resp, "")
-			assert.Equal(t, tt.wantFallback, got, tt.why)
+			assert.Equal(t, tt.want, classifyFetchFailure(tt.resp), tt.why)
+			assert.True(t, shouldFallbackToKubectl(tt.resp, `{"where":{},"time_range":"24h"}`), "every failure falls back")
 		})
 	}
 }
@@ -3112,4 +3117,181 @@ func TestCommandLogWindow(t *testing.T) {
 		assert.Equal(t, planEnd, got.end)
 		assert.False(t, got.endsNow)
 	})
+}
+
+// cannedTool answers every call with resp and err, and counts the calls.
+type cannedTool struct {
+	mockTool
+	resp  toolcore.NBToolResponse
+	err   error
+	calls int
+}
+
+func (c *cannedTool) Call(_ toolcore.NbToolContext, _ toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
+	c.calls++
+	return c.resp, c.err
+}
+
+// withCannedTool makes name answer as tool for accountId, through the real
+// registry and core.CallTool; every other account keeps the real tool.
+func withCannedTool(t *testing.T, accountId, name string, tool *cannedTool, real func(string) (toolcore.NBTool, error)) {
+	t.Helper()
+	tool.name = name
+	toolcore.RegisterNBToolFactory(name, func(acc string) (toolcore.NBTool, error) {
+		if acc == accountId {
+			return tool, nil
+		}
+		return real(acc)
+	})
+	t.Cleanup(func() { toolcore.RegisterNBToolFactory(name, real) })
+}
+
+// emptyLogsWith is logs_execute_v2's body for a query that matched nothing, with the
+// suggestion it carries.
+func emptyLogsWith(t *testing.T, suggestion string) string {
+	t.Helper()
+	b, err := json.Marshal(suggestion)
+	require.NoError(t, err)
+	return `{"logs":[],"metadata":{"query":"","provider":"otel_clickhouse"},"suggestion":` + string(b) + `}`
+}
+
+// An empty result the backend diagnosed goes back to the planner, so it can fix the
+// query (ClickHouse refusing level "err" names the valid levels). kubectl would read a
+// few pods instead and hide the mistake. That is bounded: a user message gets
+// logDiagnosisRetries diagnoses back, the same query twice means the diagnosis did not
+// help, and after either the fallback runs as before. An empty result with only
+// logs_execute_v2's own generic guidance is not a diagnosis.
+func TestExecuteCanonicalPlan_DiagnosisGoesBackToThePlannerBounded(t *testing.T) {
+	const account = "acc-diagnosed-query"
+	const refused = `level "err" is not one of critical, error, warning, info, debug, unknown (warn and fatal also work)`
+	withFakeDao(t)
+	provider := services_server.ObservabilityProvider{Provider: "otel_clickhouse"}
+	realLogs := func(acc string) (toolcore.NBTool, error) { return tools.NewNBLogToolV2(acc) }
+	realKubectl := func(string) (toolcore.NBTool, error) { return tools.KubectlExecuteTool{}, nil }
+	query := func(level string) string {
+		return `{"where":{"namespace":{"_eq":"nudgebee"},"level":{"_eq":"` + level + `"}},"time_range":"15m","limit":100}`
+	}
+	type outcome struct {
+		resp     core.NBAgentResponse
+		fellBack bool
+	}
+	run := func(t *testing.T, message, suggestion, jsonQuery string) outcome {
+		t.Helper()
+		logs := &cannedTool{resp: toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusSuccess, Data: emptyLogsWith(t, suggestion)}}
+		kubectl := &cannedTool{resp: toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusSuccess, Data: `{"stdout":"kubectl line"}`}}
+		withCannedTool(t, account, tools.ToolLogsExecuteV2, logs, realLogs)
+		withCannedTool(t, account, tools.ToolExecuteKubectlCommand, kubectl, realKubectl)
+		var logged bytes.Buffer
+		ctx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), slog.New(slog.NewTextHandler(&logged, nil)), nil, nil)
+		// The message id alone keys the budget; a conversation id would send kubectl's
+		// intent step looking the conversation up in the fake DAO.
+		request := core.NBAgentRequest{AccountId: account, MessageId: t.Name() + "/" + message}
+		resp, err := (&FetchLogsAgent{accountId: account, provider: provider}).executeCanonicalPlan(ctx, request, provider, jsonQuery)
+		require.NoError(t, err)
+		require.Equal(t, 1, logs.calls)
+		return outcome{resp: resp, fellBack: strings.Contains(logged.String(), "falling back to kubectl")}
+	}
+
+	t.Run("a diagnosis goes back, up to the budget, then kubectl", func(t *testing.T) {
+		first := run(t, "m1", refused, query("err"))
+		assert.False(t, first.fellBack)
+		assert.Equal(t, refused, backendDiagnosis(first.resp), "the planner gets the diagnosis")
+
+		assert.False(t, run(t, "m1", `value "nudgebe" for label "namespace" not found; closest valid value(s): [nudgebee]`, query("error")).fellBack)
+
+		third := run(t, "m1", refused, query("warn"))
+		assert.True(t, third.fellBack, "after logDiagnosisRetries the fallback runs")
+
+		assert.False(t, run(t, "m2", refused, query("err")).fellBack, "a new user message starts a new budget")
+	})
+
+	t.Run("the same query again means the diagnosis did not help", func(t *testing.T) {
+		assert.False(t, run(t, "m1", refused, query("err")).fellBack)
+		assert.True(t, run(t, "m1", refused, query("err")).fellBack)
+	})
+
+	// Here kubectl's intent step cannot run (no LLM in tests), as when no pod can be
+	// named: the backend's own error must come back, not kubectl's.
+	t.Run("an outage reaches the planner as itself when kubectl fails too", func(t *testing.T) {
+		logs := &cannedTool{resp: toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError}, err: errors.New("services: logs query error: dial tcp 10.0.0.7:9000: connect: connection refused")}
+		withCannedTool(t, account, tools.ToolLogsExecuteV2, logs, realLogs)
+		ctx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), nil, nil)
+		resp, err := (&FetchLogsAgent{accountId: account, provider: provider}).executeCanonicalPlan(ctx, core.NBAgentRequest{AccountId: account, MessageId: t.Name()}, provider, query("error"))
+		require.NoError(t, err)
+		assert.Equal(t, core.ConversationStatusFailed, resp.Status)
+		assert.Contains(t, strings.Join(resp.Response, " "), "connection refused")
+	})
+
+	t.Run("generic no-logs guidance is not a diagnosis", func(t *testing.T) {
+		generic := tools.NoLogsFoundPrefix + " for otel_clickhouse (canonical where: {}). Suggestions: try broader filters."
+		assert.True(t, run(t, "m1", generic, query("error")).fellBack)
+	})
+}
+
+// A query the backend refused as malformed falls back to kubectl like any failure, after
+// an ERROR line that names it, so the defect kubectl's answer hides is still found.
+func TestExecuteCanonicalPlan_FailedQueryFallsBackWithAnErrorLine(t *testing.T) {
+	const account = "acc-refused-query"
+	withFakeDao(t)
+	provider := services_server.ObservabilityProvider{Provider: "otel_clickhouse"}
+	logs := &cannedTool{resp: toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError}, err: errors.New("services: logs, unexpected response (status 400): unsupported LogQL: | logfmt in a count")}
+	withCannedTool(t, account, tools.ToolLogsExecuteV2, logs, func(acc string) (toolcore.NBTool, error) { return tools.NewNBLogToolV2(acc) })
+	var logged bytes.Buffer
+	ctx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), slog.New(slog.NewTextHandler(&logged, nil)), nil, nil)
+	query := `{"where":{"namespace":{"_eq":"nudgebee"}},"time_range":"24h","limit":100}`
+
+	resp, err := (&FetchLogsAgent{accountId: account, provider: provider}).executeCanonicalPlan(ctx, core.NBAgentRequest{AccountId: account, MessageId: t.Name()}, provider, query)
+	require.NoError(t, err)
+
+	var errorLine string
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, "log query failed, falling back to kubectl") {
+			errorLine = line
+		}
+	}
+	require.NotEmpty(t, errorLine, "the fallback is logged:\n%s", logged.String())
+	for _, want := range []string{"level=ERROR", "provider=otel_clickhouse", "failure=request_invalid", "unsupported LogQL", "account_id=" + account, `nudgebee`} {
+		assert.Contains(t, errorLine, want)
+	}
+	assert.Contains(t, logged.String(), "falling back to kubectl after canonical-direct result", "kubectl was tried")
+	// kubectl's intent step cannot run in tests, so the backend's error comes back.
+	assert.Equal(t, core.ConversationStatusFailed, resp.Status)
+}
+
+func TestDiagnosisBudget(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	b := &diagnosisBudget{uses: map[string]*diagnosisUse{}}
+	assert.True(t, b.take("c|m", "q1", now))
+	assert.False(t, b.take("c|m", "q1", now), "same query")
+	assert.True(t, b.take("c|m", "q2", now))
+	assert.False(t, b.take("c|m", "q3", now), "budget spent")
+	assert.True(t, b.take("c|other", "q1", now), "per message")
+	assert.False(t, b.take("", "q1", now), "no key, no bound: fall back as before")
+	assert.True(t, b.take("c|m", "q3", now.Add(logDiagnosisTTL+time.Second)), "an expired count is forgotten")
+}
+
+// kubectl cannot run without a pod or workload: `kubectl logs -n <ns>` is a usage
+// error, and with a filter it pipes into grep and reads as an empty success.
+func TestBuildKubectlLogCommand_NeedsAResource(t *testing.T) {
+	_, err := buildKubectlLogCommand(kubectlLogQuery{Namespace: "nudgebee", FilterPattern: "error"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "kubectl needs a resource name")
+}
+
+// The note says why the backend's answer was replaced, briefly: its error or its
+// diagnosis, cut to its start when long.
+func TestFallbackNote_SaysWhy(t *testing.T) {
+	failed := errorResponse(FetchLogsAgentName, errors.New("logs_execute_v2: dial tcp 10.0.0.7:9000: connect: connection refused"))
+	assert.Contains(t, fallbackNote("otel_clickhouse", failed, ""), "failed (")
+	assert.Contains(t, fallbackNote("otel_clickhouse", failed, ""), "connection refused")
+
+	envelope, err := json.Marshal(map[string]string{"logs": emptyLogsWith(t, `value "x" not found`)})
+	require.NoError(t, err)
+	diagnosed := core.NBAgentResponse{Status: core.ConversationStatusCompleted, Response: []string{string(envelope)}}
+	assert.Contains(t, fallbackNote("loki", diagnosed, ""), `matched zero rows (value "x" not found)`)
+
+	long := errorResponse(FetchLogsAgentName, errors.New("search_phase_execution_exception: "+strings.Repeat("x", 5000)))
+	note := fallbackNote("ES", long, "")
+	assert.Contains(t, note, "search_phase_execution_exception")
+	assert.Less(t, len(note), 600)
 }

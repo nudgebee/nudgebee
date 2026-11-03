@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"nudgebee/llm/agents/core"
@@ -20,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -206,22 +208,134 @@ func (a *FetchLogsAgent) ExecuteDirect(ctx *security.RequestContext, request cor
 			return errorResponse(a.GetName(), fmt.Errorf("encode canonical query plan: %w", marshalErr)), nil
 		}
 
-		execStart := time.Now()
-		resp, canonicalQuery, err := a.executeCanonicalQueryDirect(tctx, request, provider, string(jsonQuery))
-		tctx.GetLogger().Info("fetch_logs_direct: executeCanonicalQueryDirect returned", "duration", time.Since(execStart).String(), "status", resp.Status, "has_error", err != nil)
-		if err != nil {
-			return resp, err
-		}
-		if shouldFallbackToKubectl(resp, canonicalQuery) {
-			tctx.GetLogger().Info("fetch_logs_direct: falling back to kubectl after canonical-direct result", "elapsed", time.Since(entryStart).String())
-			kStart := time.Now()
-			kResp, kErr := a.kubectlFallback(tctx, request, provider, resp)
-			tctx.GetLogger().Info("fetch_logs_direct: kubectlFallback returned", "duration", time.Since(kStart).String())
-			return kResp, kErr
-		}
+		resp, err := a.executeCanonicalPlan(tctx, request, provider, string(jsonQuery))
 		tctx.GetLogger().Info("fetch_logs_direct: ExecuteDirect complete", "total_duration", time.Since(entryStart).String())
-		return resp, nil
+		return resp, err
 	})
+}
+
+// executeCanonicalPlan runs a planned canonical query and decides whether kubectl
+// replaces its answer. An empty result the backend diagnosed (a mistyped label or
+// value, a refused level) goes back to the planner, which can fix the query; kubectl
+// would only read a few pods and hide the mistake. That is bounded per user message
+// (logDiagnoses): after logDiagnosisRetries diagnoses, or when the planner sends a
+// query that was already diagnosed, the fallback runs as before. A failed query falls
+// back too, after an ERROR line that names why it failed.
+func (a *FetchLogsAgent) executeCanonicalPlan(ctx *security.RequestContext, request core.NBAgentRequest, provider services_server.ObservabilityProvider, jsonQuery string) (core.NBAgentResponse, error) {
+	execStart := time.Now()
+	resp, canonicalQuery, err := a.executeCanonicalQueryDirect(ctx, request, provider, jsonQuery)
+	ctx.GetLogger().Info("fetch_logs_direct: executeCanonicalQueryDirect returned", "duration", time.Since(execStart).String(), "status", resp.Status, "has_error", err != nil)
+	if err != nil {
+		return resp, err
+	}
+	if !shouldFallbackToKubectl(resp, canonicalQuery) {
+		return resp, nil
+	}
+	if diagnosis := backendDiagnosis(resp); diagnosis != "" && logDiagnoses.take(logDiagnosisKey(request), canonicalQuery, time.Now()) {
+		ctx.GetLogger().Info("fetch_logs_direct: returning the backend's diagnosis to the planner instead of kubectl", "provider", provider.Provider)
+		return resp, nil
+	}
+	if resp.Status == core.ConversationStatusFailed {
+		// kubectl's answer replaces the error, so this line is where a refused query (our
+		// defect) or an outage is found: msg="fetch_logs_direct: log query failed, falling
+		// back to kubectl", by failure.
+		ctx.GetLogger().Error("fetch_logs_direct: log query failed, falling back to kubectl",
+			"account_id", request.AccountId,
+			"provider", provider.Provider,
+			"failure", classifyFetchFailure(resp).String(),
+			"error", truncateFallbackReason(strings.Join(resp.Response, " ")),
+			"query", canonicalQuery)
+	}
+	ctx.GetLogger().Info("fetch_logs_direct: falling back to kubectl after canonical-direct result", "elapsed", time.Since(execStart).String())
+	kStart := time.Now()
+	kResp, kErr := a.kubectlFallback(ctx, request, provider, resp)
+	ctx.GetLogger().Info("fetch_logs_direct: kubectlFallback returned", "duration", time.Since(kStart).String())
+	return kResp, kErr
+}
+
+// logDiagnosisRetries is how many backend diagnoses one user message gets back in place
+// of the kubectl fallback.
+const logDiagnosisRetries = 2
+
+// logDiagnosisTTL is how long a message's diagnosis count is kept.
+const logDiagnosisTTL = time.Hour
+
+// logDiagnoses counts the diagnoses each user message got back. One message runs on one
+// pod, so the count lives in memory.
+var logDiagnoses = &diagnosisBudget{uses: map[string]*diagnosisUse{}}
+
+type diagnosisBudget struct {
+	mu   sync.Mutex
+	uses map[string]*diagnosisUse
+}
+
+type diagnosisUse struct {
+	queries map[string]bool
+	expires time.Time
+}
+
+// take reports whether the message keyed by key may get the diagnosis of query back
+// instead of the kubectl fallback, and records it. No key means no way to bound the
+// retries, so it says no and the fallback runs as before.
+func (b *diagnosisBudget) take(key, query string, now time.Time) bool {
+	if key == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k, u := range b.uses {
+		if now.After(u.expires) {
+			delete(b.uses, k)
+		}
+	}
+	u := b.uses[key]
+	if u == nil {
+		u = &diagnosisUse{queries: map[string]bool{}}
+		b.uses[key] = u
+	}
+	// The same query again means the diagnosis did not help.
+	if u.queries[query] || len(u.queries) >= logDiagnosisRetries {
+		return false
+	}
+	u.queries[query] = true
+	u.expires = now.Add(logDiagnosisTTL)
+	return true
+}
+
+func logDiagnosisKey(request core.NBAgentRequest) string {
+	if request.ConversationId == "" && request.MessageId == "" {
+		return ""
+	}
+	return request.ConversationId + "|" + request.MessageId
+}
+
+// backendDiagnosis is the backend's explanation of an empty result (services-server's
+// ValidateRequest diagnosis: an unknown label, a value with its closest matches, a
+// query the translator refused), or "" when there is none. logs_execute_v2 folds its
+// own generic NoLogsFoundPrefix guidance into the same field when the backend had
+// nothing to say; that is not a diagnosis.
+func backendDiagnosis(resp core.NBAgentResponse) string {
+	if len(resp.Response) == 0 {
+		return ""
+	}
+	var env struct {
+		Logs string `json:"logs"`
+	}
+	if json.Unmarshal([]byte(resp.Response[0]), &env) != nil {
+		return ""
+	}
+	var doc struct {
+		Suggestion string `json:"suggestion"`
+	}
+	// Decode only the leading payload: notes may follow it as bracketed text.
+	if json.NewDecoder(strings.NewReader(env.Logs)).Decode(&doc) != nil {
+		return ""
+	}
+	suggestion := strings.TrimSpace(doc.Suggestion)
+	if suggestion == "" || strings.HasPrefix(suggestion, tools.NoLogsFoundPrefix) {
+		return ""
+	}
+	return suggestion
 }
 
 // executeCanonicalQueryDirect runs an already-planned canonical query through
@@ -337,7 +451,10 @@ func (a *FetchLogsAgent) generateKubeCtlLogQueryAndExecute(ctx *security.Request
 	if err != nil {
 		return errorResponse(a.GetName(), fmt.Errorf("kubectl intent extraction: %w", err)), nil
 	}
-	cmd := buildKubectlLogCommand(intent)
+	cmd, err := buildKubectlLogCommand(intent)
+	if err != nil {
+		return errorResponse(a.GetName(), err), nil
+	}
 	logs, toolRefs, err := callTool(ctx, a.accountId, request, tools.ToolExecuteKubectlCommand, cmd)
 	if err != nil {
 		return errorResponse(a.GetName(), fmt.Errorf("kubectl_execute: %w", err)), nil
@@ -1711,11 +1828,16 @@ func looksLikePodName(name string) bool {
 	return podHashSuffix.MatchString(name)
 }
 
-func buildKubectlLogCommand(intent kubectlLogQuery) string {
+func buildKubectlLogCommand(intent kubectlLogQuery) (string, error) {
 	var args []string
 	args = append(args, "kubectl logs")
 
 	target := strings.TrimSpace(intent.ResourceName)
+	if target == "" {
+		// `kubectl logs -n <ns>` with no pod is a usage error, and with a filter it pipes
+		// into grep and reads as an empty success.
+		return "", errors.New("kubectl needs a resource name: name the pod or workload whose logs to read")
+	}
 	if intent.ResourceType != "" && !strings.Contains(target, "/") {
 		switch strings.ToLower(intent.ResourceType) {
 		case "deployment", "statefulset", "daemonset", "job", "service":
@@ -1753,7 +1875,7 @@ func buildKubectlLogCommand(intent kubectlLogQuery) string {
 	if pat := strings.TrimSpace(intent.FilterPattern); pat != "" {
 		cmd = fmt.Sprintf("%s | grep -i -E '%s' | head -200", cmd, escapeShellSingleQuoted(pat))
 	}
-	return cmd
+	return cmd, nil
 }
 
 func escapeShellSingleQuoted(s string) string {
@@ -2323,24 +2445,11 @@ func runFetchLogsWithTimeout(ctx *security.RequestContext, timeout time.Duration
 // plausible match for kubectl's current-buffer semantics.
 func shouldFallbackToKubectl(resp core.NBAgentResponse, canonicalQuery string) bool {
 	if resp.Status == core.ConversationStatusFailed {
-		// A single boolean used to send every failure down the same door. It funnels at
-		// least four distinct causes — an operator the backend does not implement (e.g.
-		// `_ilike` on Signoz), a field or clause we built wrongly, a provider we failed
-		// to resolve, and a backend we genuinely could not reach — into one silent
-		// switch to a narrower source.
-		//
-		// Only the last of those is a reason to switch. The others are OUR defect, and
-		// swapping in kubectl hides them: the kubectl path reads a single pod of a
-		// workload, drops the requested time window, and greps for error keywords, so a
-		// malformed query of ours resurfaces as a narrower, time-blind answer that reads
-		// like evidence. The original defect then never appears anywhere — no error, no
-		// metric, no ticket — which is why an unsupported operator can persist
-		// indefinitely while the product still produces confident prose.
-		//
-		// Deliberately conservative: only a failure we are CONFIDENT is our own
-		// malformed request suppresses the fallback. Anything unrecognised keeps the
-		// existing safety net.
-		return classifyFetchFailure(resp) != fetchFailureRequestInvalid
+		// Every failure falls back, a query the backend refused as malformed included:
+		// the user still gets an answer. A refused query is our defect, and kubectl's
+		// answer would hide it, so executeCanonicalPlan logs every failure at ERROR with
+		// its class (classifyFetchFailure) before falling back.
+		return true
 	}
 	if !fetchResponseIsEmpty(resp) {
 		return false
@@ -2358,17 +2467,28 @@ func shouldFallbackToKubectl(resp core.NBAgentResponse, canonicalQuery string) b
 type fetchFailureKind int
 
 const (
-	// fetchFailureUnknown — unrecognised. Treated as recoverable so behaviour is
-	// unchanged for anything not explicitly classified.
+	// fetchFailureUnknown — unrecognised.
 	fetchFailureUnknown fetchFailureKind = iota
 	// fetchFailureRequestInvalid — we asked the backend something it cannot answer as
 	// posed: an unsupported operator, an unparseable clause, an unknown field, an
-	// unresolved provider. Falling back would paper over a defect of ours.
+	// unresolved provider. A defect of ours, which the kubectl answer would hide.
 	fetchFailureRequestInvalid
 	// fetchFailureBackendUnavailable — the backend could not be reached or errored
 	// internally. The data may well exist; another source is a reasonable attempt.
 	fetchFailureBackendUnavailable
 )
+
+// String is the kind as the fallback's ERROR line records it.
+func (k fetchFailureKind) String() string {
+	switch k {
+	case fetchFailureRequestInvalid:
+		return "request_invalid"
+	case fetchFailureBackendUnavailable:
+		return "backend_unavailable"
+	default:
+		return "unknown"
+	}
+}
 
 // requestInvalidMarkers are phrases emitted when the REQUEST is at fault. Drawn from
 // the query builders (`unsupported type for 'in' clause`, `like clause %s not supported
@@ -2393,8 +2513,8 @@ var backendUnavailableMarkers = []string{
 // backendUnavailableWords are matched as WHOLE WORDS, not substrings. `eof` is the
 // motivating case: Go surfaces a truncated connection as a bare "EOF", but the same
 // three letters end "oneof", "thereof" and "whereof" — and "must set oneof field" is a
-// validation error, i.e. precisely the request-invalid class this change exists to stop
-// misrouting. A substring match there would send it to kubectl and hide it again.
+// validation error, i.e. the request-invalid class. A substring match there would log
+// our defect as an outage.
 var backendUnavailableWords = []string{"eof"}
 
 // containsWord reports whether text contains word delimited by non-alphanumerics.
@@ -2519,10 +2639,13 @@ func (a *FetchLogsAgent) kubectlFallback(ctx *security.RequestContext, request c
 	if err != nil {
 		return kresp, err
 	}
-	if kresp.Status == core.ConversationStatusFailed && primary.Status != core.ConversationStatusFailed {
+	if kresp.Status == core.ConversationStatusFailed {
+		// The primary answer stands: an honest "no logs" must not be masked by a kubectl
+		// access error, and a backend failure (ClickHouse unreachable) must reach the
+		// planner as itself, not as kubectl's "name a pod".
 		return primary, nil
 	}
-	return withFallbackNote(kresp, fallbackNote(provider.Provider, primary.Status, primaryQuery)), nil
+	return withFallbackNote(kresp, fallbackNote(provider.Provider, primary, primaryQuery)), nil
 }
 
 // envelopeQuery extracts the top-level "query" field from a fetch_logs
@@ -2556,16 +2679,33 @@ func envelopeQuery(response []string) string {
 // "matched zero rows" misdescribes a hard failure. Omits the query clause
 // when empty (a failure often occurs before a query/metadata is available to
 // extract via executedLogQuery).
-func fallbackNote(provider string, primaryStatus core.ConversationStatus, primaryQuery string) string {
+func fallbackNote(provider string, primary core.NBAgentResponse, primaryQuery string) string {
 	outcome := "matched zero rows"
-	if primaryStatus == core.ConversationStatusFailed {
+	if diagnosis := backendDiagnosis(primary); diagnosis != "" {
+		outcome = fmt.Sprintf("matched zero rows (%s)", truncateFallbackReason(diagnosis))
+	}
+	if primary.Status == core.ConversationStatusFailed {
 		outcome = "failed"
+		if reason := strings.TrimSpace(strings.Join(primary.Response, " ")); reason != "" {
+			outcome = fmt.Sprintf("failed (%s)", truncateFallbackReason(reason))
+		}
 	}
 	queryClause := ""
 	if primaryQuery != "" {
 		queryClause = fmt.Sprintf(" (query: %s)", primaryQuery)
 	}
 	return fmt.Sprintf("canonical %s query %s%s — retried via kubectl; this answer came from kubectl, not %s.", provider, outcome, queryClause, provider)
+}
+
+// fallbackReasonMaxBytes caps the primary error or diagnosis quoted in a fallback note:
+// a backend exception body can run to kilobytes, and the note needs its gist.
+const fallbackReasonMaxBytes = 300
+
+func truncateFallbackReason(reason string) string {
+	if len(reason) <= fallbackReasonMaxBytes {
+		return reason
+	}
+	return common.TruncateHead(reason, fallbackReasonMaxBytes) + "…"
 }
 
 // withFallbackNote injects a "fallback_note" field into a fetch_logs response

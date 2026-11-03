@@ -3,8 +3,11 @@
 package agents
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
@@ -185,7 +188,8 @@ func TestKubectlFallbackDisclosure_E2E(t *testing.T) {
 		ResourceType: "pod",
 		Namespace:    "nudgebee",
 	}
-	command := buildKubectlLogCommand(intent)
+	command, err := buildKubectlLogCommand(intent)
+	require.NoError(t, err)
 	t.Logf("fallback command: %s", command)
 
 	resp, err := tool.Call(toolcore.NbToolContext{
@@ -649,4 +653,58 @@ func TestLogQueryAgent_Unanswerable_E2E(t *testing.T) {
 	where, _ := json.Marshal(got.Where)
 	t.Logf("%q -> query=%q where=%s", q, got.Query, where)
 	assert.Contains(t, string(where), "%notifications%server%")
+}
+
+// TestFetchLogsDirect_DiagnosisBudget_E2E sends a level otel_clickhouse never holds
+// through the real code after planning: logs_execute_v2, services-server, its translator
+// and the ValidateRequest diagnosis. The refusal comes back as a 200 whose suggestion is
+// the translator's message, and goes back to the planner instead of kubectl, at most
+// logDiagnosisRetries times per user message and never twice for one query.
+//
+// Run against an account whose default log provider is otel_clickhouse:
+//
+//	RUN_LOG_AGENT_E2E=1 TEST_TENANT=... TEST_ACCOUNT=... go test -tags e2e -run TestFetchLogsDirect_DiagnosisBudget_E2E ./agents/ -v
+func TestFetchLogsDirect_DiagnosisBudget_E2E(t *testing.T) {
+	if os.Getenv("RUN_LOG_AGENT_E2E") == "" {
+		t.Skip("gated: set RUN_LOG_AGENT_E2E=1 and the normal live log environment")
+	}
+	tenantID, accountID := os.Getenv("TEST_TENANT"), os.Getenv("TEST_ACCOUNT")
+	require.NotEmpty(t, tenantID, "TEST_TENANT is required")
+	require.NotEmpty(t, accountID, "TEST_ACCOUNT is required")
+	agent := newFetchLogsAgent(accountID)
+	if agent.provider.Provider != "otel_clickhouse" {
+		t.Skipf("account %s reads logs from %q; only otel_clickhouse refuses a level", accountID, agent.provider.Provider)
+	}
+	sec := security.NewRequestContextForTenantAccountAdmin(tenantID, "", []string{accountID}).GetSecurityContext()
+	level := func(v string) string {
+		return `{"where":{"namespace":{"_eq":"nudgebee"},"level":{"_eq":"` + v + `"}},"time_range":"15m","limit":10}`
+	}
+	message := "e2e-budget-" + uuid.NewString()[:8]
+	// ask runs one planned fetch and reports what came back and whether the kubectl
+	// fallback ran, from the line ExecuteDirect logs when it does.
+	ask := func(query string) (core.NBAgentResponse, bool) {
+		t.Helper()
+		var logged bytes.Buffer
+		ctx := security.NewRequestContext(context.Background(), sec, slog.New(slog.NewTextHandler(&logged, nil)), nil, nil)
+		resp, err := agent.executeCanonicalPlan(ctx, core.NBAgentRequest{AccountId: accountID, MessageId: message}, agent.provider, query)
+		require.NoError(t, err)
+		fellBack := strings.Contains(logged.String(), "falling back to kubectl")
+		t.Logf("query=%s status=%s fell_back=%v diagnosis=%q", query, resp.Status, fellBack, backendDiagnosis(resp))
+		return resp, fellBack
+	}
+
+	first, fellBack := ask(level("err"))
+	assert.Equal(t, core.ConversationStatusCompleted, first.Status)
+	assert.Contains(t, backendDiagnosis(first), `level "err" is not one of critical, error`)
+	assert.False(t, fellBack, "1st diagnosis goes back to the planner")
+
+	_, fellBack = ask(level("err"))
+	assert.True(t, fellBack, "the same query again: the diagnosis did not help")
+
+	second, fellBack := ask(level("trace"))
+	assert.Contains(t, backendDiagnosis(second), `level "trace" is not one of`)
+	assert.False(t, fellBack, "2nd, different diagnosis still goes back")
+
+	_, fellBack = ask(level("verbose"))
+	assert.True(t, fellBack, "3rd diagnosis: budget spent, fallback as before")
 }

@@ -15,6 +15,7 @@ import (
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/observability/alertrule"
+	"nudgebee/services/observability/logql2ch"
 	"nudgebee/services/query"
 	"nudgebee/services/security"
 	"regexp"
@@ -1287,6 +1288,17 @@ func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req F
 	if verr := validateReferencedLabels(ctx, source, req, referencedLabels, filteringMap); verr != nil {
 		outcome = "unknown_label_name"
 		return verr.Error()
+	}
+	// The otel_clickhouse translator refuses a value its column never holds before the
+	// query runs (a level outside the six its level expression produces, such as "err"),
+	// and its message already names the valid values. That is the diagnosis: pass it on
+	// instead of the bare error, so the caller can fix the query. Only that kind: other
+	// refusals (unsupported or invalid LogQL, an operator a label lacks) are our own
+	// query's defect and stay errors, which the caller never replaces with kubectl.
+	var refused *logql2ch.Error
+	if errors.As(backendErr, &refused) && refused.Kind == logql2ch.KindUnknownValue {
+		outcome = "translator_refused"
+		return refused.Error()
 	}
 	// Value suggestions only apply to a query that ran cleanly but matched nothing.
 	// On a backend error the empty result isn't a "wrong value" signal — the value-set
