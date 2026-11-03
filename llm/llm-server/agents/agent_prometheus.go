@@ -1,7 +1,10 @@
 package agents
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
+	"log/slog"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
@@ -9,6 +12,8 @@ import (
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 func init() {
@@ -65,6 +70,13 @@ func (p PrometheusAgent) GetDescription() string {
 }
 
 func (l PrometheusAgent) GetSystemPrompt(ctx *security.RequestContext, query core.NBAgentRequest) core.NBAgentPrompt {
+	// container_http_* come from node-agent. Without it the eBPF templates return
+	// nothing, or 0 when a query ends in `or vector(0)`, so they are left out when
+	// the agent reports node-agent off. Unknown (not reported yet) keeps them.
+	ebpf := true
+	if connected := nodeAgentConnected(promptAccountID(query, l.accountId)); connected != nil {
+		ebpf = *connected
+	}
 	instructions := []string{
 		"**Your Primary Goal:** Answer user questions related to prometheus metrics.",
 		"**Your Method:** You MUST use following steps to answer users question",
@@ -82,13 +94,27 @@ func (l PrometheusAgent) GetSystemPrompt(ctx *security.RequestContext, query cor
 		"    - Disk IOPS per pod: `sum by(pod,namespace)(rate(container_fs_reads_total{namespace=\"NS\"}[5m]) + rate(container_fs_writes_total{namespace=\"NS\"}[5m]))`",
 		"    - Disk Read Bytes/s: `sum by(pod,namespace)(rate(container_fs_reads_bytes_total{namespace=\"NS\"}[5m]))`",
 		"    - Disk Write Bytes/s: `sum by(pod,namespace)(rate(container_fs_writes_bytes_total{namespace=\"NS\"}[5m]))`",
-		"    **eBPF HTTP Metrics (Requests, Latency, Error Rate) - filter by `destination_workload_name` and `destination_workload_namespace`:**",
-		"    - IMPORTANT: For `container_http_*` metrics, `pod` and `namespace` labels refer to the OBSERVER agent, NOT the target workload. You MUST use `destination_workload_name` (deployment/service name) and `destination_workload_namespace` instead.",
-		"    - Workload Response Time: `sum(rate(container_http_requests_duration_seconds_total_sum{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\"}[5m])) / sum(rate(container_http_requests_total{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\"}[5m]))`",
-		"    - Workload Error Rate (5xx): `sum(rate(container_http_requests_total{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\", status=~\"5..\"}[5m])) / sum(rate(container_http_requests_total{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\"}[5m]))`",
-		"    - Workload RPS: `sum(rate(container_http_requests_total{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\"}[5m]))`",
-		"    - Top 5 Slowest Apps (P99): `topk(5, histogram_quantile(0.99, sum(rate(container_http_requests_duration_seconds_total_bucket[5m])) by (le, destination_workload_name, destination_workload_namespace)))`",
-		"    **CRITICAL:** If this direct query returns NO DATA, check label schema first: `container_http_*` → use `destination_workload_name`/`destination_workload_namespace`; `container_cpu_*`/`container_memory_*` → use `pod`/`namespace`; CPU % → verify `kube_pod_container_resource_limits` has `resource=\"cpu\"`; Disk I/O → verify `container_fs_reads_total` exists (use `metrics_list` with 'container_fs' if unsure). If still no data after label fix, proceed to Step 2.",
+	}
+	if ebpf {
+		instructions = append(instructions,
+			"    **eBPF HTTP Metrics (Requests, Latency, Error Rate) - filter by `destination_workload_name` and `destination_workload_namespace`:**",
+			"    - IMPORTANT: For `container_http_*` metrics, `pod` and `namespace` labels refer to the OBSERVER agent, NOT the target workload. You MUST use `destination_workload_name` (deployment/service name) and `destination_workload_namespace` instead.",
+			"    - Workload Response Time: `sum(rate(container_http_requests_duration_seconds_total_sum{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\"}[5m])) / sum(rate(container_http_requests_total{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\"}[5m]))`",
+			"    - Workload Error Rate (5xx): `sum(rate(container_http_requests_total{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\", status=~\"5..\"}[5m])) / sum(rate(container_http_requests_total{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\"}[5m]))`",
+			"    - Workload RPS: `sum(rate(container_http_requests_total{destination_workload_name=\"WORKLOAD_NAME\", destination_workload_namespace=\"NS\"}[5m]))`",
+			"    - Top 5 Slowest Apps (P99): `topk(5, histogram_quantile(0.99, sum(rate(container_http_requests_duration_seconds_total_bucket[5m])) by (le, destination_workload_name, destination_workload_namespace)))`",
+		)
+	} else {
+		instructions = append(instructions,
+			"    **No eBPF metrics here:** node-agent is not installed on this cluster, so `container_http_*` metrics do not exist. For a workload's requests, latency or errors, use `metrics_series_match` with the workload name to find the metrics it does export.",
+		)
+	}
+	ebpfSchemaHint := ""
+	if ebpf {
+		ebpfSchemaHint = "`container_http_*` → use `destination_workload_name`/`destination_workload_namespace`; "
+	}
+	instructions = append(instructions,
+		"    **CRITICAL:** If this direct query returns NO DATA, check label schema first: "+ebpfSchemaHint+"`container_cpu_*`/`container_memory_*` → use `pod`/`namespace`; CPU % → verify `kube_pod_container_resource_limits` has `resource=\"cpu\"`; Disk I/O → verify `container_fs_reads_total` exists (use `metrics_list` with 'container_fs' if unsure). If still no data after label fix, proceed to Step 2.",
 		"2.  **Bypassing Resource Search:** If the user provides a specific resource name (e.g., 'example-server') and namespace, do NOT use `resource_search_execute`. Construct your PromQL regex using that name directly and go to execution. Only search if the name is missing, ambiguous, or if direct execution fails.",
 		"2.5 **Custom Metric Discovery:** If the user asks about metrics NOT in the standard templates (e.g., Redis, Kafka, Postgres, JVM, custom app metrics), use `metrics_list` ONCE with a single technology keyword (e.g., 'redis', 'kafka', 'pg', 'jvm'). From the returned metric names, identify the best match using your domain knowledge and construct the PromQL directly. Do NOT use `search_metrics` — it is slow. Only use `promql_query` if `metrics_list` returns no results.",
 		"3.  **Complex Query Generation:** ONLY use `promql_query` tool if the request involves custom metrics, complex aggregations, or if you are unsure of the metric name.",
@@ -113,7 +139,7 @@ func (l PrometheusAgent) GetSystemPrompt(ctx *security.RequestContext, query cor
 		"Observation: `[{\"metric\":{\"pod\":\"web-server-123\"}, \"value\":[162... , \"50000000\"]}]`",
 		"Thought: I have now successfully fetched the final data. I will summarize this for the user.",
 		"Final Answer: The memory usage for the `web-server-123` pod is 50MB.",
-	}
+	)
 
 	// Workload-scoped metric discovery: the templates above are ONE possible instrumentation,
 	// so when a templated query returns empty for a NAMED workload the agent must discover
@@ -153,7 +179,7 @@ func (l PrometheusAgent) GetSystemPrompt(ctx *security.RequestContext, query cor
 		}, tools.ToolMetricsList: {
 			"PRIMARY tool for custom/unknown metric discovery. Searches metrics by technology keyword (substring match).",
 			"Input: (required) single technology keyword (e.g., 'redis', 'kafka', 'pg', 'jvm', 'container_fs').",
-			"Output: List of matching metric names (capped at 30 families). Use your domain knowledge to pick the right one.",
+			"Output: List of matching metric names (capped at 100 families). Use your domain knowledge to pick the right one.",
 			"Call ONCE. Do NOT retry with different keywords — if no results, use promql_query.",
 		}, tools.ToolMetricsLabelsList: {
 			"OPTIONAL: Fetches available labels for a specific metric. Use only when you need label names to construct a filter.",
@@ -185,7 +211,7 @@ func (l PrometheusAgent) GetSystemPrompt(ctx *security.RequestContext, query cor
 		"The final answer must be a summary or chart of the data from `prometheus_execute` tool; if the user requests a chart or graph, include its ```nb-chart chart_ref block with the chart type they asked for (or, if unspecified, the default line chart).",
 	}
 
-	return core.NBAgentPrompt{
+	prompt := core.NBAgentPrompt{
 		Role:         "An SRE expert specializing in Prometheus Querying within Kubernetes environments",
 		Instructions: instructions,
 		ToolUsage:    toolUsage,
@@ -256,17 +282,6 @@ func (l PrometheusAgent) GetSystemPrompt(ctx *security.RequestContext, query cor
 				Explanation: `The user wants cpu usage for a specific time range. I will use the Fast Path to execute the query directly.`,
 			},
 			{
-				Question: "What is the error rate of the api-server in namespace default?",
-				AnswerSteps: []core.NBAgentPromptExampleAnswerStep{
-					{
-						Tool:        tools.ToolQueryPrometheus,
-						Input:       `sum(rate(container_http_requests_total{destination_workload_name="api-server", destination_workload_namespace="default", status=~"5.."}[5m])) / sum(rate(container_http_requests_total{destination_workload_name="api-server", destination_workload_namespace="default"}[5m]))`,
-						Explanation: "Request is for HTTP error rate. Using eBPF labels (destination_workload_name, not pod) for container_http_* metrics.",
-					},
-				},
-				Explanation: `HTTP error rate query. For container_http_* metrics, use destination_workload_name and destination_workload_namespace instead of pod and namespace.`,
-			},
-			{
 				Question: "Get memory usage chart for web-server pod",
 				AnswerSteps: []core.NBAgentPromptExampleAnswerStep{
 					{
@@ -318,6 +333,10 @@ func (l PrometheusAgent) GetSystemPrompt(ctx *security.RequestContext, query cor
 		},
 		OutputFormat: "Markdown. Identify critical insights and patterns. Do NOT include technical data flow descriptions (e.g., 'Prometheus -> Query').",
 	}
+	if ebpf {
+		prompt.Examples = append(prompt.Examples, prometheusEBPFExample)
+	}
+	return prompt
 }
 
 func (p PrometheusAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore.NBTool {
@@ -534,4 +553,42 @@ func (l PrometheusAgent) UpdateToolResponseForPlanner(toolRequest core.NBAgentPl
 		return data
 	}
 	return toolResponse
+}
+
+// prometheusEBPFExample uses node-agent metrics, so it is shown only where they exist.
+var prometheusEBPFExample = core.NBAgentPromptExample{
+	Question: "What is the error rate of the api-server in namespace default?",
+	AnswerSteps: []core.NBAgentPromptExampleAnswerStep{
+		{
+			Tool:        tools.ToolQueryPrometheus,
+			Input:       `sum(rate(container_http_requests_total{destination_workload_name="api-server", destination_workload_namespace="default", status=~"5.."}[5m])) / sum(rate(container_http_requests_total{destination_workload_name="api-server", destination_workload_namespace="default"}[5m]))`,
+			Explanation: "Request is for HTTP error rate. Using eBPF labels (destination_workload_name, not pod) for container_http_* metrics.",
+		},
+	},
+	Explanation: `HTTP error rate query. For container_http_* metrics, use destination_workload_name and destination_workload_namespace instead of pod and namespace.`,
+}
+
+// nodeAgentConnected is the account's agent-reported node-agent connection, nil
+// when no agent has reported it. Swapped out in tests.
+var nodeAgentConnected = func(accountID string) *bool {
+	if _, err := uuid.Parse(accountID); err != nil {
+		return nil
+	}
+	dbms, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		slog.Error("prometheus: unable to fetch dbms", "error", err)
+		return nil
+	}
+	var value *string
+	if err := dbms.Db.QueryRowx("select connection_status->>'nodeAgentConnection' from agent where cloud_account_id = $1 and type = 'k8s' order by last_connected_at desc nulls last limit 1", accountID).Scan(&value); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Error("prometheus: unable to read nodeAgentConnection", "error", err)
+		}
+		return nil
+	}
+	if value == nil {
+		return nil
+	}
+	connected := *value == "true"
+	return &connected
 }
