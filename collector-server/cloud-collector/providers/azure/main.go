@@ -1332,6 +1332,21 @@ func azureCliCallDir(ctx providers.CloudProviderContext, session azureAuthSessio
 	return callDir, s, nil
 }
 
+// cliDefaultSubscription returns the subscription `az account set` makes the
+// CLI default: the first of the account's comma-separated subscriptions. az
+// rejects the whole list ("The subscription of 'a,b' doesn't exist"), which
+// failed every CLI command for accounts with more than one subscription;
+// commands reach the others with --subscription, and `az graph query` spans all
+// of them by default.
+func cliDefaultSubscription(subscriptionIDs string) string {
+	for _, sub := range strings.Split(subscriptionIDs, ",") {
+		if sub = strings.TrimSpace(sub); sub != "" {
+			return sub
+		}
+	}
+	return ""
+}
+
 // azureCliLogin runs `az login` / `az account set` in a temporary az config dir
 // and returns that dir's contents. The dir itself is removed before returning.
 func azureCliLogin(ctx providers.CloudProviderContext, session azureAuthSession) ([]azureCliFile, error) {
@@ -1363,8 +1378,8 @@ func azureCliLogin(ctx providers.CloudProviderContext, session azureAuthSession)
 	}
 
 	// Set subscription if provided
-	if session.SubscriptionID != "" {
-		setSubCmd := fmt.Sprintf("az account set --subscription %s", session.SubscriptionID)
+	if sub := cliDefaultSubscription(session.SubscriptionID); sub != "" {
+		setSubCmd := "az account set --subscription " + common.QuoteCommandArg(sub)
 		_, stderr, err := common.SecureExecute(ctx.GetContext(), common.SecureCommandOptions{
 			Command: setSubCmd,
 			Env:     cliEnv,
@@ -1582,8 +1597,8 @@ func prepareAzureCli(ctx providers.CloudProviderContext, account providers.Accou
 		cleanup()
 		return nil, func() {}, fmt.Errorf("az CLI login failed: %w, Stderr: %s", err, stderr)
 	}
-	if session.SubscriptionID != "" {
-		_, stderr, err = common.SecureExecute(ctx.GetContext(), common.SecureCommandOptions{Command: "az account set --subscription " + common.QuoteCommandArg(session.SubscriptionID), Env: env, Timeout: 30 * time.Second})
+	if sub := cliDefaultSubscription(session.SubscriptionID); sub != "" {
+		_, stderr, err = common.SecureExecute(ctx.GetContext(), common.SecureCommandOptions{Command: "az account set --subscription " + common.QuoteCommandArg(sub), Env: env, Timeout: 30 * time.Second})
 		if err != nil {
 			cleanup()
 			return nil, func() {}, fmt.Errorf("az account set failed: %w, Stderr: %s", err, stderr)
