@@ -1161,3 +1161,5 @@ func (s *SplunkEnterpriseLogSource) QueryLabelValues(ctx *security.RequestContex
 
 	return values, nil
 }
+
+func (s *SplunkEnterpriseLogSource) LabelValuesApplyCurrentFilters() {}

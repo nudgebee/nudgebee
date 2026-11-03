@@ -865,3 +865,5 @@ func cellString(row []any, i int) string {
 	}
 	return fmt.Sprint(row[i])
 }
+
+func (s *OtelClickhouseLogSource) LabelValuesApplyCurrentFilters() {}

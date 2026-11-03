@@ -1765,14 +1765,34 @@ func unknownPatternValueError(noun, providerNoun, label, pattern, core string, c
 	if suggestions := closestValues(core, candidates); len(suggestions) > 0 {
 		return fmt.Errorf("no %s matched: pattern %q for label %q matched none of its known values; closest valid value(s): %v", noun, pattern, label, suggestions)
 	}
-	return fmt.Errorf("no %s matched: pattern %q for label %q matched no value this %s provider has emitted; widen or remove this filter", noun, pattern, label, providerNoun)
+	return fmt.Errorf("no %s matched: pattern %q for label %q matched no value this %s provider has emitted%s; widen or remove this filter", noun, pattern, label, providerNoun, knownValuesSample(candidates))
 }
 
 func unknownValueError(noun, providerNoun, label, value string, candidates []string) error {
 	if suggestions := closestValues(value, candidates); len(suggestions) > 0 {
 		return fmt.Errorf("no %s matched: value %q for label %q not found; closest valid value(s): %v", noun, value, label, suggestions)
 	}
-	return fmt.Errorf("no %s matched: value %q for label %q was not found for this %s provider; verify the value is correct or remove this filter", noun, value, label, providerNoun)
+	return fmt.Errorf("no %s matched: value %q for label %q was not found for this %s provider%s; verify the value is correct or remove this filter", noun, value, label, providerNoun, knownValuesSample(candidates))
+}
+
+// maxKnownValuesInError caps the values an unknown-value error lists when none is
+// close to what was asked for.
+const maxKnownValuesInError = 20
+
+// knownValuesSample names the values the label does take when nothing is close to
+// the one asked for. Without them the caller's only way to see what exists was to
+// query the backend's own API around the tool (kubectl exec … /loki/api/v1/series).
+// The values are already in hand, so this costs nothing.
+func knownValuesSample(candidates []string) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	sorted := append([]string(nil), candidates...)
+	sort.Strings(sorted)
+	if len(sorted) > maxKnownValuesInError {
+		return fmt.Sprintf(" (%d values found, e.g. %s)", len(sorted), strings.Join(sorted[:maxKnownValuesInError], ", "))
+	}
+	return fmt.Sprintf(" (values found: %s)", strings.Join(sorted, ", "))
 }
 
 // labelValueExists reports whether a single label filter matches anything at all over the
@@ -1891,6 +1911,7 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 	// indexed slot and always returns nil, so the sequential scan below still returns the
 	// same "first unmatched label in sorted order" result the original sequential loop
 	// did, deterministically, regardless of which probe happens to finish first.
+	_, scoped := source.(ScopedLogLabelValuesSource)
 	errs := make([]error, len(labels))
 	eg := new(errgroup.Group)
 	eg.SetLimit(labelValidationMaxConcurrency)
@@ -1898,7 +1919,7 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 		i := i
 		eg.Go(func() error {
 			label := labels[i]
-			labelValues, err := source.QueryLabelValues(ctx, FetchLogLabelValuesRequest{
+			valuesRequest := FetchLogLabelValuesRequest{
 				LabelName:         label,
 				AccountId:         fetchLogRequest.AccountId,
 				LogProvider:       fetchLogRequest.LogProvider,
@@ -1908,7 +1929,23 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 				// Same index the log query used. nil for every non-ES provider, which is
 				// what preserves their existing (window-driven) value discovery.
 				Request: labelDiscoveryRequest(fetchLogRequest.Request),
-			})
+			}
+			// Where the source can, list only the values that occur alongside the query's
+			// other exact filters: the pods of namespace demo, not every pod. If that comes
+			// back empty, another filter may be the wrong one, so look again unscoped
+			// rather than fail open on a label that may be wrong too.
+			var labelValues []OutputLogLabelValue
+			var err error
+			scopedValues := false
+			if scope := otherExactFilters(referencedValues, label, lineContent); len(scope) > 0 && scoped {
+				scopedRequest := valuesRequest
+				scopedRequest.CurrentFilters = scope
+				labelValues, err = source.QueryLabelValues(ctx, scopedRequest)
+				scopedValues = err == nil && len(labelValues) > 0
+			}
+			if !scopedValues {
+				labelValues, err = source.QueryLabelValues(ctx, valuesRequest)
+			}
 			// Unknown label or discovery failure → fail open; an empty listing usually means the
 			// lookup itself is broken, not that the label has no values.
 			if err != nil || len(labelValues) == 0 {
@@ -1919,6 +1956,9 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 			// value may be one of the ones we never saw, so it must not be offered as a suggestion.
 			suggestable := len(labelValues) < maxLabelValuesToScan
 			errs[i] = unmatchedValueError(ctx, source, fetchLogRequest, label, referencedValues[label], labelValues, suggestable, startTime, endTime)
+			if errs[i] != nil && scopedValues {
+				errs[i] = fmt.Errorf("%w (values listed are those found together with the query's other filters)", errs[i])
+			}
 			return nil
 		})
 	}
@@ -1930,6 +1970,22 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 		}
 	}
 	return nil
+}
+
+// otherExactFilters returns the labels other than label that the query pins to a
+// single exact value, as CurrentFilters for a scoped value lookup.
+func otherExactFilters(referencedValues map[string][]whereFieldValue, label string, lineContent map[string]struct{}) map[string]string {
+	scope := map[string]string{}
+	for other, wants := range referencedValues {
+		if other == label || len(wants) != 1 || len(wants[0].Segments) > 0 || wants[0].Fold {
+			continue
+		}
+		if _, ok := lineContent[other]; ok {
+			continue
+		}
+		scope[other] = wants[0].Raw
+	}
+	return scope
 }
 
 // unmatchedValueError checks one label's filters against the values the provider listed for it
@@ -2190,10 +2246,31 @@ func fieldLabelsOnly(labels []OutputLogLabel) []OutputLogLabel {
 	return out
 }
 
+// ScopedMetricLabelValuesSource marks a MetricSource whose FetchMetricLabelValues
+// applies request.label_matchers, so it can answer "values of X where Y". Every
+// other source would ignore them and return the label's values everywhere, which
+// a caller would read as the scoped answer — so they are refused instead.
+type ScopedMetricLabelValuesSource interface {
+	MetricSource
+	// LabelValuesApplyLabelMatchers is a marker; it is never called for its value.
+	LabelValuesApplyLabelMatchers()
+}
+
+// ScopedLogLabelValuesSource is the logs counterpart: QueryLabelValues applies
+// CurrentFilters.
+type ScopedLogLabelValuesSource interface {
+	LogSource
+	// LabelValuesApplyCurrentFilters is a marker; it is never called for its value.
+	LabelValuesApplyCurrentFilters()
+}
+
 func FetchLogLabelValues(ctx *security.RequestContext, fetchLogRequest FetchLogLabelValuesRequest) ([]OutputLogLabelValue, error) {
 	source, err := getLogSourceForAccount(ctx, fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource)
 	if err != nil {
 		return nil, err
+	}
+	if _, scoped := source.(ScopedLogLabelValuesSource); !scoped && len(fetchLogRequest.CurrentFilters) > 0 {
+		return nil, errors.New("observability: current_filters are not supported by this account's log provider; list the label's values without them")
 	}
 	return source.QueryLabelValues(ctx, fetchLogRequest)
 }
@@ -3933,6 +4010,9 @@ func FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelValue
 	source, err := metricsSourceForAccount(ctx, fetchMetricsLabelValueRequest.AccountId, fetchMetricsLabelValueRequest.MetricProvider, fetchMetricsLabelValueRequest.MetricProviderSource)
 	if err != nil {
 		return []OutputMetricsLabelValues{}, err
+	}
+	if _, scoped := source.(ScopedMetricLabelValuesSource); !scoped && len(requestedLabelMatchers(fetchMetricsLabelValueRequest)) > 0 {
+		return []OutputMetricsLabelValues{}, errors.New("observability: label_matchers are not supported by this account's metrics provider; list the label's values without them")
 	}
 	output, err1 := source.FetchMetricLabelValues(ctx, fetchMetricsLabelValueRequest)
 	if err1 != nil {

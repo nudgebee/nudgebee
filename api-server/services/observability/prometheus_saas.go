@@ -152,8 +152,16 @@ func (s *PrometheusSaasMetricSource) FetchMetricLabelValues(ctx *security.Reques
 	if metric == "" {
 		metric, _ = req.Request["metric"].(string)
 	}
+	selector := ""
 	if metric != "" {
-		params.Add("match[]", fmt.Sprintf(`{__name__="%s"}`, escapePromQLString(metric)))
+		selector = fmt.Sprintf(`{__name__="%s"}`, escapePromQLString(metric))
+	}
+	if matchers := requestedLabelMatchers(req); selector != "" || len(matchers) > 0 {
+		match, err := injectPromQLMatchers(selector, matchers, nil)
+		if err != nil {
+			return nil, err
+		}
+		params.Add("match[]", match)
 	}
 	if limit, ok := req.Request["limit"].(int); ok && limit > 0 {
 		params.Set("limit", strconv.Itoa(limit))
@@ -429,3 +437,5 @@ func (s *PrometheusSaasMetricSource) FetchMetricSeries(ctx *security.RequestCont
 		return families, truncated, nil
 	})
 }
+
+func (s *PrometheusSaasMetricSource) LabelValuesApplyLabelMatchers() {}

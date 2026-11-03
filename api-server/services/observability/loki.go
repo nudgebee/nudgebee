@@ -1031,6 +1031,14 @@ func (s *LokiSource) QueryLabelValues(ctx *security.RequestContext, fetchLogRequ
 	if str, ok := query.(string); (!ok || str == "") && fetchLogRequest.StartTime > 0 && fetchLogRequest.EndTime > 0 {
 		query = fmt.Sprintf("start=%d&end=%d", fetchLogRequest.StartTime*1_000_000, fetchLogRequest.EndTime*1_000_000)
 	}
+	if len(fetchLogRequest.CurrentFilters) > 0 {
+		raw, _ := query.(string)
+		scoped, err := lokiScopedLabelValuesQuery(raw, fetchLogRequest.CurrentFilters)
+		if err != nil {
+			return nil, err
+		}
+		query = scoped
+	}
 
 	lokiRequest := relay.ActionExecuteBody{
 		AccountID:  fetchLogRequest.AccountId,
@@ -1123,6 +1131,27 @@ func (s *LokiSource) withLineFilter(query, pattern string) (string, bool) {
 	}
 	// A raw string, so the pattern needs no escaping.
 	return query + " |~ `" + pattern + "`", true
+}
+
+// lokiScopedLabelValuesQuery adds a stream selector built from currentFilters to a
+// label-values query string, so Loki returns only the values found in streams
+// carrying those labels — "pods in namespace demo" rather than every pod. The raw
+// string is what callers already send ("start=<ns>&end=<ns>"); its own query, if
+// any, is replaced.
+func lokiScopedLabelValuesQuery(raw string, currentFilters map[string]string) (string, error) {
+	params, err := url.ParseQuery(raw)
+	if err != nil {
+		return "", fmt.Errorf("loki: invalid label values query %q: %w", raw, err)
+	}
+	matchers := make([]string, 0, len(currentFilters))
+	for _, label := range sortedKeys(currentFilters) {
+		if !promqlLabelNameRe.MatchString(label) || strings.Contains(label, ":") {
+			return "", fmt.Errorf("loki: invalid label name %q in current_filters", label)
+		}
+		matchers = append(matchers, label+"="+strconv.Quote(currentFilters[label]))
+	}
+	params.Set("query", "{"+strings.Join(matchers, ",")+"}")
+	return params.Encode(), nil
 }
 
 // escapeLokiLabelValue escapes special characters in LogQL label values.
@@ -1392,3 +1421,5 @@ func (s *LokiSource) groupLogsByPattern(logs []OutputLog, endTime int64) LogGrou
 
 	return LogGroupOutput{Groups: groups}
 }
+
+func (s *LokiSource) LabelValuesApplyCurrentFilters() {}

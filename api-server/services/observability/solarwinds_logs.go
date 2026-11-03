@@ -1234,3 +1234,5 @@ func groupSWLogsByPattern(logs []OutputLog, podNamespaces map[string]string, sel
 
 	return LogGroupOutput{Groups: groups}
 }
+
+func (s *SolarWindsLogSource) LabelValuesApplyCurrentFilters() {}
