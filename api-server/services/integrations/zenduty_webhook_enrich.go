@@ -111,6 +111,17 @@ var zendutyAPIBaseURL = ZenDutyDefaultURL
 // tests can point it at an httptest.Server.
 var zendutyPayloadBaseURL = "https://www.zenduty.com/api/v2"
 
+// zendutyBaseURLs returns the API and alert-payload bases for the account's
+// configured host (EU accounts live on a regional domain such as
+// imr.eu.xurrent.com). A blank host keeps the package defaults.
+func zendutyBaseURLs(rawURL string) (apiBase, payloadBase string) {
+	if strings.TrimSpace(rawURL) == "" {
+		return zendutyAPIBaseURL, zendutyPayloadBaseURL
+	}
+	apiBase = NormalizeZenDutyURL(rawURL)
+	return apiBase, apiBase + "/v2"
+}
+
 func init() {
 	common.CacheCreateNamespace(zendutyEnrichCacheNamespace,
 		common.CacheNamespaceWithExpiration(zendutyEnrichCacheTTL),
@@ -204,13 +215,7 @@ func enrichWithZendutyAPI(sc *security.RequestContext, alert *core.EventIncoming
 		return
 	}
 
-	// rawURL (the account's configured region host) is intentionally not threaded
-	// into the fetch calls below, which stay on zendutyAPIBaseURL/zendutyPayloadBaseURL
-	// (the global host). This enrichment is best-effort and already fails soft on any
-	// error (see LabelZendutyEnrichUnavailable), so a region-specific account loses
-	// label enrichment quality here, not functionality. Threading a per-tenant host
-	// through this retry/rate-limit-budgeted call chain safely needs its own change.
-	apiKey, _, err := getZendutyAPIKey(sc, tenantId)
+	apiKey, rawURL, err := getZendutyAPIKey(sc, tenantId)
 	if err != nil {
 		alert.Labels[LabelZendutyEnrichUnavailable] = "true"
 		sc.GetLogger().Debug("zendutywebhook: API enrichment skipped (no API key)",
@@ -218,8 +223,9 @@ func enrichWithZendutyAPI(sc *security.RequestContext, alert *core.EventIncoming
 		return
 	}
 
+	apiBase, payloadBase := zendutyBaseURLs(rawURL)
 	deadline := time.Now().Add(zendutyEnrichBudget)
-	alerts, err := fetchZendutyAlertsForIncident(incidentID, apiKey, deadline)
+	alerts, err := fetchZendutyAlertsForIncident(apiBase, incidentID, apiKey, deadline)
 	if err != nil {
 		alert.Labels[LabelZendutyEnrichUnavailable] = "true"
 		if httpErr, limited := isRateLimited(err); limited {
@@ -245,7 +251,7 @@ func enrichWithZendutyAPI(sc *security.RequestContext, alert *core.EventIncoming
 	// Recover the raw Alertmanager labels. Skipped when the webhook summary
 	// already carried them, since they'd only be a non-clobber no-op.
 	if !hadSummaryLabels {
-		labels, schema, payloadErr := fetchZendutyAlertPayloadLabels(sc, selected, tenantId, apiKey, deadline)
+		labels, schema, payloadErr := fetchZendutyAlertPayloadLabels(sc, selected, tenantId, apiKey, apiBase, payloadBase, deadline)
 		if payloadErr != nil {
 			if httpErr, limited := isRateLimited(payloadErr); limited {
 				noteZendutyRateLimit(sc, tenantId, httpErr)
@@ -568,8 +574,8 @@ func zendutyGetOnce(url, apiKey, what string) ([]byte, error) {
 // fetchZendutyAlertsForIncident calls GET /api/incidents/{id}/alerts/ and returns
 // every alert on the incident. A collated incident holds more than one, so the
 // caller selects (see selectZendutyAlert) rather than assuming the first.
-func fetchZendutyAlertsForIncident(incidentID, apiKey string, deadline time.Time) ([]zendutyAlert, error) {
-	url := fmt.Sprintf("%s/incidents/%s/alerts/", zendutyAPIBaseURL, incidentID)
+func fetchZendutyAlertsForIncident(apiBase, incidentID, apiKey string, deadline time.Time) ([]zendutyAlert, error) {
+	url := fmt.Sprintf("%s/incidents/%s/alerts/", apiBase, incidentID)
 	bodyBytes, err := zendutyGet(url, apiKey, "zenduty alerts API", deadline)
 	if err != nil {
 		return nil, err
@@ -586,7 +592,7 @@ func fetchZendutyAlertsForIncident(incidentID, apiKey string, deadline time.Time
 
 // fetchZendutyAccountID resolves the account that owns a team, via
 // GET /api/account/teams/. Cached per (tenant, team) — the mapping never changes.
-func fetchZendutyAccountID(sc *security.RequestContext, tenantId, teamID, apiKey string, deadline time.Time) (string, error) {
+func fetchZendutyAccountID(sc *security.RequestContext, tenantId, teamID, apiKey, apiBase string, deadline time.Time) (string, error) {
 	if teamID == "" {
 		return "", errors.New("no team id on alert integration")
 	}
@@ -596,7 +602,7 @@ func fetchZendutyAccountID(sc *security.RequestContext, tenantId, teamID, apiKey
 		return string(data), nil
 	}
 
-	bodyBytes, err := zendutyGet(zendutyAPIBaseURL+"/account/teams/", apiKey, "zenduty teams API", deadline)
+	bodyBytes, err := zendutyGet(apiBase+"/account/teams/", apiKey, "zenduty teams API", deadline)
 	if err != nil {
 		return "", err
 	}
@@ -624,16 +630,16 @@ func fetchZendutyAccountID(sc *security.RequestContext, tenantId, teamID, apiKey
 // flattens it into labels, returning which schema it was (see
 // decodeZendutyStoredPayload). Two hops: the v2 endpoint returns a presigned S3
 // URL, which is then fetched without auth.
-func fetchZendutyAlertPayloadLabels(sc *security.RequestContext, a zendutyAlert, tenantId, apiKey string, deadline time.Time) (map[string]string, string, error) {
+func fetchZendutyAlertPayloadLabels(sc *security.RequestContext, a zendutyAlert, tenantId, apiKey, apiBase, payloadBase string, deadline time.Time) (map[string]string, string, error) {
 	if a.UniqueID == "" {
 		return nil, "", errors.New("alert has no unique_id")
 	}
-	account, err := fetchZendutyAccountID(sc, tenantId, a.IntegrationObject.Team, apiKey, deadline)
+	account, err := fetchZendutyAccountID(sc, tenantId, a.IntegrationObject.Team, apiKey, apiBase, deadline)
 	if err != nil {
 		return nil, "", err
 	}
 
-	url, err := zendutyAlertPayloadURL(a, account)
+	url, err := zendutyAlertPayloadURL(payloadBase, a, account)
 	if err != nil {
 		return nil, "", err
 	}
@@ -709,7 +715,7 @@ func decodeZendutyStoredPayload(payloadBytes []byte) (map[string]string, string,
 // zendutyAlertPayloadURL builds the undocumented alert-payload path. The date
 // segments come from the alert's own creation_date in UTC and are NOT
 // zero-padded — "2026/7/29", not "2026/07/29". A padded path 404s.
-func zendutyAlertPayloadURL(a zendutyAlert, account string) (string, error) {
+func zendutyAlertPayloadURL(payloadBase string, a zendutyAlert, account string) (string, error) {
 	created, err := time.Parse(time.RFC3339, a.CreationDate)
 	if err != nil {
 		return "", fmt.Errorf("parse alert creation_date %q: %w", a.CreationDate, err)
@@ -722,7 +728,7 @@ func zendutyAlertPayloadURL(a zendutyAlert, account string) (string, error) {
 	}
 
 	return fmt.Sprintf("%s/incidents/get_alert_payload/alert_payload/%s/%s/%s/%s/%d/%d/%d/%s.json/",
-		zendutyPayloadBaseURL, account, a.IntegrationObject.Team, a.IntegrationObject.Service,
+		payloadBase, account, a.IntegrationObject.Team, a.IntegrationObject.Service,
 		a.IntegrationObject.UniqueID, created.Year(), int(created.Month()), created.Day(), a.UniqueID), nil
 }
 
