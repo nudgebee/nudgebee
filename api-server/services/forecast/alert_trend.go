@@ -268,10 +268,11 @@ func firstBucket(res Result, end time.Time) time.Time {
 
 func (a *alertTrend) card(res Result, verdict trendVerdict, end time.Time) playbooks.PlaybookActionResponseTable {
 	observed := observedDays(res)
-	whole, _ := fullDays(observed, firstBucket(res, end), end)
+	start := firstBucket(res, end)
+	whole, _ := fullDays(observed, start, end)
 	rows := make([][]any, 0, len(observed)+1)
 	for _, d := range observed {
-		rows = append(rows, []any{d.Date, trimFloat(d.ValuePct) + "%", amount(d.PerPodUsage, res.LimitUnit), amount(d.PerPodLimit, res.LimitUnit)})
+		rows = append(rows, []any{dayLabel(d.Date, start, end), trimFloat(d.ValuePct) + "%", amount(d.PerPodUsage, res.LimitUnit), amount(d.PerPodLimit, res.LimitUnit)})
 	}
 	rows = append(rows, []any{"now (last 6h)", trimFloat(res.CurrentPct) + "%", "", amount(res.PerPodLimit, res.LimitUnit)})
 	info := map[string]any{
@@ -280,6 +281,9 @@ func (a *alertTrend) card(res Result, verdict trendVerdict, end time.Time) playb
 		"actual_action_name": a.action,
 		"trend":              string(verdict),
 		"slope_pct_per_day":  res.SlopePctPerDay,
+	}
+	for i, d := range observed {
+		observed[i].Date = dayLabel(d.Date, start, end)
 	}
 	if res.Container != "" {
 		info["container"] = res.Container
@@ -290,6 +294,29 @@ func (a *alertTrend) card(res Result, verdict trendVerdict, end time.Time) playb
 		AdditionalInfo: info,
 		Insight:        []playbooks.PlaybookActionResponseInsight{a.insight(res, observed, whole, verdict)},
 	}
+}
+
+// dayLabel is a day's row label: its date, marked partial when the window [start, end]
+// does not cover it whole. The alert fires mid-day, so its own day is a few hours
+// that may be a quiet stretch, and without the mark it reads as a day the value fell.
+func dayLabel(date string, start, end time.Time) string {
+	day, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return date
+	}
+	fromPartial := day.Before(start.UTC())
+	toPartial := day.Add(24 * time.Hour).After(end)
+	switch {
+	case day.Before(start.UTC().Truncate(24 * time.Hour)):
+		return date
+	case fromPartial && toPartial:
+		return fmt.Sprintf("%s (partial, %s to %s UTC)", date, start.UTC().Format("15:04"), end.UTC().Format("15:04"))
+	case fromPartial:
+		return fmt.Sprintf("%s (partial, from %s UTC)", date, start.UTC().Format("15:04"))
+	case toPartial:
+		return fmt.Sprintf("%s (partial, to %s UTC)", date, end.UTC().Format("15:04"))
+	}
+	return date
 }
 
 // amount is a limit or usage cell; a missing figure stays blank rather than "0m".

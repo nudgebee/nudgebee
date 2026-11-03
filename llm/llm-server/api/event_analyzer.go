@@ -1912,6 +1912,13 @@ func buildInvestigationEvidenceContext(ev events.InvestigateData) string {
 		b.WriteString("\n")
 	}
 
+	// 1c. CPUThrottlingHigh / PodMemoryReachingLimit: the alert's daily trend.
+	if trend := renderAlertTrendCards(ev); trend != "" {
+		b.WriteString("### Alert Trend\n")
+		b.WriteString(trend)
+		b.WriteString("\n")
+	}
+
 	// 2. Metric values: one line per series with its span, first/min/max/last.
 	// Insight messages name the metric fetch but carry none of its numbers.
 	if digest := renderMetricDigest(ev); digest != "" {
