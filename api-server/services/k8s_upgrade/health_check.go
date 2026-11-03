@@ -832,6 +832,7 @@ func performNodeGroupConfigurationCheck(ctx *security.RequestContext, request He
 		ctx.GetLogger().Error("Failed to get cloud account attributes", "error", err)
 		return nil, fmt.Errorf("cluster provider details are not available")
 	}
+	resolveAKSClusterIdentity(ctx, attributes)
 
 	cloudAccountID, okI := attributes["cloud_account_id"]
 	clusterName, okN := attributes["k8s_provider_cluster_name"]
@@ -1046,7 +1047,10 @@ func getAzureNodePoolDetails(ctx *security.RequestContext, accountID, cloudAccou
 	}
 
 	// List node pools
-	listCmd := fmt.Sprintf("az aks nodepool list --resource-group %s --cluster-name %s --output json", resourceGroup, clusterName)
+	listCmd, err := aksNodePoolListCommand(aksSubscription(attributes), resourceGroup, clusterName)
+	if err != nil {
+		return nil, err
+	}
 	result, err := executeAWSCommand(ctx, cloudAccountID, listCmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list AKS node pools: %w", err)
