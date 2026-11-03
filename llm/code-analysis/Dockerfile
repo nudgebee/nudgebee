@@ -84,12 +84,12 @@ ARG OS_PKG_EPOCH=2026-W44
 # git, curl, openssh-clients, bind-utils (dig), iputils (ping), net-tools (netstat),
 # nmap-ncat (nc), jq, grep, findutils, coreutils, sed, gawk, tar, unzip, procps-ng,
 # tzdata (Python zoneinfo), make, gcc + glibc-devel (`go test -race` needs cgo),
-# python3.12 and node 22. The last two lines are the tools Alpine ships by default that
+# python3.12 and node 24. The last two lines are the tools Alpine ships by default that
 # the agent reaches for (diff, which, wget, bc, vim, compressors, lsof, ip, ...).
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
- && dnf -y --setopt=module_platform_id=platform:el9 module enable nodejs:22 \
+ && dnf -y --setopt=module_platform_id=platform:el9 module enable nodejs:24 \
  && dnf -y --installroot /rootfs --releasever 9 --setopt=module_platform_id=platform:el9 \
-      module enable nodejs:22 \
+      module enable nodejs:24 \
  && dnf install -y --installroot /rootfs --releasever 9 --setopt=install_weak_deps=false --nodocs \
       bash coreutils git curl openssh-clients bind-utils iputils net-tools nmap-ncat jq grep \
       findutils sed gawk tar unzip procps-ng make gcc glibc-devel tzdata ca-certificates \
