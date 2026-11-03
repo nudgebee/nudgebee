@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from notifications_server import engine, sync_engine, slack_app, teams_app
+from notifications_server import engine, sync_engine, slack_app
 from notifications_server.configs.settings import settings
 from notifications_server.schemas.message import (
     SendMessageRequest,
@@ -44,7 +44,7 @@ _message_service: Optional[MessageService] = None
 def _get_message_service() -> MessageService:
     global _message_service
     if _message_service is None:
-        _message_service = MessageService(engine=engine, slack_app=slack_app, teams_app=teams_app)
+        _message_service = MessageService(engine=engine, slack_app=slack_app)
     return _message_service
 
 
@@ -119,12 +119,12 @@ def _common_sync(method, **kwargs):
     """Call one CommonService method. CommonService is sync (database and blocking
     Slack / Google Chat calls), so routes run this through run_in_threadpool; the
     service is built here so its thread-local session stays on that worker thread."""
-    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
+    with CommonService(engine=sync_engine, slack_app=slack_app) as controller:
         return method(controller, **kwargs)
 
 
 def _list_channels_sync(platform, tenant):
-    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
+    with CommonService(engine=sync_engine, slack_app=slack_app) as controller:
         return controller.list_channels(platform, tenant)
 
 
@@ -148,7 +148,7 @@ async def list_channels(request: Request, body: HasuraActionPayload):
 
 
 def _list_users_sync(platform, tenant):
-    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
+    with CommonService(engine=sync_engine, slack_app=slack_app) as controller:
         return controller.list_users(platform, tenant)
 
 
@@ -258,7 +258,7 @@ async def unwatch_channel(request: Request, body: Dict[Any, Any]):
 
 
 def _join_channel_sync(**kwargs):
-    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
+    with CommonService(engine=sync_engine, slack_app=slack_app) as controller:
         return controller.join_channel(**kwargs)
 
 
@@ -550,7 +550,7 @@ async def send_direct_message(request: Request, payload: Dict[Any, Any]):
 
 # The test send does blocking network I/O, so it runs off the event loop.
 def _send_test_notification_sync(platform, tenant_id, channel_id, team_id):
-    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
+    with CommonService(engine=sync_engine, slack_app=slack_app) as controller:
         return controller.send_test_notification(
             platform=platform, tenant_id=tenant_id, channel_id=channel_id, team_id=team_id
         )
@@ -803,7 +803,7 @@ async def send_email(request: Request, payload: Dict[Any, Any]):
                 status_code=400,
             )
 
-        with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
+        with CommonService(engine=sync_engine, slack_app=slack_app) as controller:
             result = await controller.send_email(
                 recipients=recipients,
                 subject=subject,

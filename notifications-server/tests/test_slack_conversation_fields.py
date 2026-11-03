@@ -138,7 +138,7 @@ def test_extract_meaningful_text_skips_redundant_top_level_text():
 
     bot = MagicMock()
     bot.bot_id = "other"
-    service = CommonService(engine=MagicMock(), slack_app=MagicMock(), teams_app=MagicMock())
+    service = CommonService(engine=MagicMock(), slack_app=MagicMock())
     result = service._extract_meaningful_text(msg, bot)
 
     assert result.count("Test Failed Alert") == 1
@@ -171,7 +171,7 @@ def test_extract_meaningful_text_orders_top_level_blocks_before_attachments():
 
     bot = MagicMock()
     bot.bot_id = "other"
-    service = CommonService(engine=MagicMock(), slack_app=MagicMock(), teams_app=MagicMock())
+    service = CommonService(engine=MagicMock(), slack_app=MagicMock())
     result = service._extract_meaningful_text(msg, bot)
 
     assert result.index("Test Failed Alert") < result.index("File:")
@@ -215,7 +215,7 @@ def test_extract_meaningful_text_parses_rich_text_header():
 
     bot = MagicMock()
     bot.bot_id = "other"
-    service = CommonService(engine=MagicMock(), slack_app=MagicMock(), teams_app=MagicMock())
+    service = CommonService(engine=MagicMock(), slack_app=MagicMock())
     result = service._extract_meaningful_text(msg, bot)
 
     assert "API Validation Failed" in result
@@ -230,7 +230,7 @@ def test_extract_meaningful_text_falls_back_to_text_when_blocks_empty():
 
     bot = MagicMock()
     bot.bot_id = "other"
-    service = CommonService(engine=MagicMock(), slack_app=MagicMock(), teams_app=MagicMock())
+    service = CommonService(engine=MagicMock(), slack_app=MagicMock())
     result = service._extract_meaningful_text(msg, bot)
 
     assert result == "hello from a human"

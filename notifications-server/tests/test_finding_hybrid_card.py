@@ -316,7 +316,6 @@ def _ask_nubi_service_with(common_service, event_service):
     service.engine = "fake-engine"
     service.session = "fake-session"
     service.slack_app = None
-    service.teams_app = None
     return service
 
 
@@ -352,7 +351,7 @@ def _run_background(
     fake_service = SimpleNamespace(
         common_service=common_service, event_service=event_service, close=lambda: calls.setdefault("closed", True)
     )
-    monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app, teams_app: fake_service)
+    monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app: fake_service)
     monkeypatch.setattr(actions_common, "validate_and_get_user_id", lambda email: "user-9")
     # The poller itself (spawned on IN_PROGRESS/CREATED) is covered by its own
     # dedicated tests below -- here just record that a poller would have
@@ -390,7 +389,7 @@ def _run_background(
     defaults.update(context_kwargs or {})
     context = actions_common.EventAnalysisContext(**defaults)
 
-    actions_common._run_event_analysis_background(None, None, None, context)
+    actions_common._run_event_analysis_background(None, None, context)
     return calls, common_service
 
 
@@ -434,7 +433,7 @@ def _run_background_with_panel(monkeypatch, *, analysis_result, poller_claims=No
     )
     event_service = SimpleNamespace(cache=cache)
     fake_service = SimpleNamespace(common_service=common_service, event_service=event_service, close=lambda: None)
-    monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app, teams_app: fake_service)
+    monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app: fake_service)
     monkeypatch.setattr(actions_common, "validate_and_get_user_id", lambda email: "user-9")
     monkeypatch.setattr(
         actions_common.Events,
@@ -446,7 +445,7 @@ def _run_background_with_panel(monkeypatch, *, analysis_result, poller_claims=No
         # check, reveal) -- just stub the thread it would otherwise spawn.
         monkeypatch.setattr(actions_common.threading, "Thread", lambda *a, **k: SimpleNamespace(start=lambda: None))
 
-    actions_common._run_event_analysis_background(None, None, None, _poller_context())
+    actions_common._run_event_analysis_background(None, None, _poller_context())
     return calls
 
 
@@ -678,9 +677,7 @@ class TestAskNubiAnalyse:
         fake_service = SimpleNamespace(
             common_service=common_service, event_service=None, close=lambda: calls.setdefault("closed", True)
         )
-        monkeypatch.setattr(
-            actions_common, "SlackActionsBaseService", lambda engine, slack_app, teams_app: fake_service
-        )
+        monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app: fake_service)
         monkeypatch.setattr(
             actions_common,
             "validate_and_get_user_id",
@@ -702,7 +699,7 @@ class TestAskNubiAnalyse:
             app_id="A0BMNEUDJMA",
         )
 
-        actions_common._run_event_analysis_background(None, None, None, context)
+        actions_common._run_event_analysis_background(None, None, context)
 
         assert calls["update"] == original_attachments  # ask_nubi button restored so the user can retry
         assert "trying again" in calls["thread"].lower()
@@ -726,9 +723,7 @@ class TestAskNubiAnalyse:
         fake_service = SimpleNamespace(
             common_service=common_service, event_service=None, close=lambda: calls.setdefault("closed", True)
         )
-        monkeypatch.setattr(
-            actions_common, "SlackActionsBaseService", lambda engine, slack_app, teams_app: fake_service
-        )
+        monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app: fake_service)
         monkeypatch.setattr(
             actions_common,
             "validate_and_get_user_id",
@@ -750,7 +745,7 @@ class TestAskNubiAnalyse:
             app_id="A0BMNEUDJMA",
         )
 
-        actions_common._run_event_analysis_background(None, None, None, context)  # must not raise
+        actions_common._run_event_analysis_background(None, None, context)  # must not raise
 
         assert calls.get("closed") is True
 
@@ -1040,7 +1035,7 @@ def _run_poller(monkeypatch, poll_results, context=None):
         session=SimpleNamespace(close=lambda: calls["db"].append("service_closed")),
         close=lambda: calls.setdefault("closed", True),
     )
-    monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app, teams_app: fake_service)
+    monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app: fake_service)
     monkeypatch.setattr(actions_common.time, "sleep", lambda seconds: calls["db"].append("sleep"))
     # Release goes through the module-level singleton, not service.event_service.cache.
     monkeypatch.setattr(
@@ -1053,7 +1048,7 @@ def _run_poller(monkeypatch, poll_results, context=None):
     monkeypatch.setattr(actions_common.Events, "call_event_analysis_api", staticmethod(lambda **k: next(results)))
 
     actions_common._poll_event_analysis(
-        None, None, None, context or _poller_context(), user_id="user-9", token="xoxb-test", stream_ts=_TEST_STREAM_TS
+        None, None, context or _poller_context(), user_id="user-9", token="xoxb-test", stream_ts=_TEST_STREAM_TS
     )
     return calls
 
@@ -1207,9 +1202,7 @@ class TestEventAnalysisPoller:
         )
         event_service = SimpleNamespace(cache=SimpleNamespace(release_event_analysis_poller=lambda event_id: None))
         fake_service = SimpleNamespace(common_service=common_service, event_service=event_service, close=lambda: None)
-        monkeypatch.setattr(
-            actions_common, "SlackActionsBaseService", lambda engine, slack_app, teams_app: fake_service
-        )
+        monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app: fake_service)
         monkeypatch.setattr(actions_common.time, "sleep", lambda seconds: None)
         monkeypatch.setattr(
             actions_common.Events,
@@ -1230,7 +1223,7 @@ class TestEventAnalysisPoller:
         )
 
         actions_common._poll_event_analysis(
-            None, None, None, context, user_id="user-9", token="xoxb-test", stream_ts=_TEST_STREAM_TS
+            None, None, context, user_id="user-9", token="xoxb-test", stream_ts=_TEST_STREAM_TS
         )
 
         assert len(calls["posted"]) == 3
@@ -1464,7 +1457,7 @@ class TestEventAnalysisPoller:
         cache = SimpleNamespace(claim_event_analysis_poller=lambda event_id, ttl: started.setdefault("claimed", False))
         fake_service = SimpleNamespace(common_service=SimpleNamespace(slack_app=None))
         started_poller = actions_common._start_event_analysis_poller(
-            None, None, None, _poller_context(), "user-9", cache, fake_service, "xoxb-test", _TEST_STREAM_TS
+            None, None, _poller_context(), "user-9", cache, fake_service, "xoxb-test", _TEST_STREAM_TS
         )
         assert started == {"claimed": False}
         assert started_poller is False
@@ -1486,7 +1479,7 @@ class TestEventAnalysisPoller:
         )
         fake_service = SimpleNamespace(common_service=SimpleNamespace(slack_app=None))
         started_poller = actions_common._start_event_analysis_poller(
-            None, None, None, _poller_context(), "user-9", cache, fake_service, "xoxb-test", _TEST_STREAM_TS
+            None, None, _poller_context(), "user-9", cache, fake_service, "xoxb-test", _TEST_STREAM_TS
         )
         assert actions_common._active_event_analysis_pollers == 0
         # Regression: a cap hit used to leave the claim taken, blocking any
@@ -1505,9 +1498,7 @@ class TestEventAnalysisPoller:
             raise RuntimeError("llm-server unreachable")
 
         monkeypatch.setattr(actions_common, "_poll_event_analysis", _boom)
-        actions_common._run_event_analysis_poller(
-            None, None, None, _poller_context(), "user-9", "xoxb-test", _TEST_STREAM_TS
-        )
+        actions_common._run_event_analysis_poller(None, None, _poller_context(), "user-9", "xoxb-test", _TEST_STREAM_TS)
         assert actions_common._active_event_analysis_pollers == 0
 
     def test_with_status_line_appends_when_none_present(self):

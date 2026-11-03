@@ -135,9 +135,8 @@ class LLMServerError(aiohttp.ClientError):
 
 
 class Events:
-    def __init__(self, common_service, slack_app, teams_app, db_session):
+    def __init__(self, common_service, slack_app, db_session):
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.session = db_session
         self.cache = event_cache
         self.common_service = common_service

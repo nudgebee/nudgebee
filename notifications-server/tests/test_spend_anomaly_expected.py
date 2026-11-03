@@ -170,7 +170,6 @@ def _service(email="sai@example.com", attachments=None):
         session=mock.Mock(),
         engine="engine",
         slack_app="slack",
-        teams_app="teams",
         close=mock.Mock(),
     )
 
@@ -273,7 +272,7 @@ class TestSubmit:
             result = sa.handle_view_submission(request_service, _submission("new traffic & <rollout>"), tasks)
         assert result is None
         # The task runs after the response, on services of its own, on the digest's app.
-        built.assert_called_once_with("engine", "slack", "teams")
+        built.assert_called_once_with("engine", "slack")
         assert service.common_service.app_id == "A1"
         service.close.assert_called_once()
         request_service.common_service.update_slack_message_attachments.assert_not_called()

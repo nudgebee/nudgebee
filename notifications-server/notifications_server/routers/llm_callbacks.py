@@ -6,7 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
-from notifications_server import sync_engine, slack_app, teams_app
+from notifications_server import sync_engine, slack_app
 from notifications_server.routers.common import verify_action_token
 from notifications_server.services.common import CommonService, extract_event_fingerprint
 from notifications_server.services.events import Events
@@ -194,8 +194,8 @@ def _run_teams_handler(handler, payload, cached_entry, thread_ts):
     a database write), so they run off the main event loop like /msteams/events: a
     sync BackgroundTask runs in the threadpool, the services are built in that
     thread, and asyncio.run drives the handler in a loop confined to it."""
-    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as common_service:
-        events_service = Events(common_service, slack_app, teams_app, None)
+    with CommonService(engine=sync_engine, slack_app=slack_app) as common_service:
+        events_service = Events(common_service, slack_app, None)
         asyncio.run(handler(events_service, payload, cached_entry, thread_ts))
 
 
@@ -229,8 +229,8 @@ async def handle_llm_response(request: Request, background_tasks: BackgroundTask
         len(payload.response) if payload.response else 0,
     )
 
-    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as common_service:
-        events_service = Events(common_service, slack_app, teams_app, None)
+    with CommonService(engine=sync_engine, slack_app=slack_app) as common_service:
+        events_service = Events(common_service, slack_app, None)
         try:
             cached_entry, channel_id, thread_ts, team_id, _ = await get_cached_or_fallback_entry(
                 common_service, payload

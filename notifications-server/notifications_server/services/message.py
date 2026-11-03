@@ -581,10 +581,9 @@ class NotificationRuleMatcher:
 
 
 class BaseSender:
-    def __init__(self, cache: Cache, slack_app=None, teams_app=None, engine=None):
+    def __init__(self, cache: Cache, slack_app=None, engine=None):
         self.cache = cache
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.engine = engine
 
     def extract_channels(self, installation: MessagingPlatform) -> List[Dict[str, Any]]:
@@ -1281,9 +1280,8 @@ class GroupedMessageHandler:
 
 
 class MessageService:
-    def __init__(self, engine, slack_app, teams_app):
+    def __init__(self, engine, slack_app):
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.engine = engine
         self.cache = cache
         self.rules_service = NotificationRulesService(self.engine)

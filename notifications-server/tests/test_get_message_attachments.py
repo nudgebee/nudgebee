@@ -4,7 +4,7 @@ from notifications_server.services.common import CommonService
 
 
 def _service():
-    return CommonService(engine=MagicMock(), slack_app=MagicMock(), teams_app=MagicMock())
+    return CommonService(engine=MagicMock(), slack_app=MagicMock())
 
 
 class TestGetMessageAttachments:

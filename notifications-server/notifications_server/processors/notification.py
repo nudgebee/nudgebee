@@ -29,12 +29,11 @@ class NotificationSendFailed(RuntimeError):
 
 
 class NotificationProcessor:
-    def __init__(self, task_producer, engine, slack_app, teams_app):
+    def __init__(self, task_producer, engine, slack_app):
         self.task_producer = task_producer
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.engine = engine
-        self._message_service = MessageService(engine=engine, slack_app=slack_app, teams_app=teams_app)
+        self._message_service = MessageService(engine=engine, slack_app=slack_app)
         self._rules_service = NotificationRulesService(self.engine)
         self._rule_matcher = NotificationRuleMatcher(self._rules_service)
 

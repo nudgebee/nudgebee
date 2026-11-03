@@ -1149,7 +1149,7 @@ async def _analyze(job) -> None:
     llm-server's state; an analysis that had finished before the job (a repeat
     ask, or one reused for a repeat of the alert) posts the whole write-up, as
     on Slack."""
-    from notifications_server import slack_app, teams_app
+    from notifications_server import slack_app
     from notifications_server.services.actions_common import (
         analysis_refusal,
         investigation_url,
@@ -1159,7 +1159,7 @@ async def _analyze(job) -> None:
     from notifications_server.services.events import Events
 
     activity, event_id = job["activity"], job["event_id"]
-    service = CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app)
+    service = CommonService(engine=sync_engine, slack_app=slack_app)
     cache = Cache()
 
     async def post(content, preamble=""):

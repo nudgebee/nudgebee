@@ -139,9 +139,8 @@ def latest_slack_notification(session, fingerprint, tenant_id=None, account_id=N
 
 
 class CommonService:
-    def __init__(self, engine, slack_app, teams_app):
+    def __init__(self, engine, slack_app):
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.engine = engine
         self._scoped_session = BaseDB.session(self.engine)
         self.session = self._scoped_session()

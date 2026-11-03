@@ -486,10 +486,6 @@ class MSTeamsSettings(BaseSettings):
 
     client_id: str = Field("", validation_alias=AliasChoices("MS_TEAMS_CLIENT_ID", "ms_teams_client_id"))
     client_secret: str = Field("", validation_alias=AliasChoices("MS_TEAMS_CLIENT_SECRET", "ms_teams_client_secret"))
-    authority: str = Field(
-        "https://login.microsoftonline.com/common",
-        validation_alias=AliasChoices("MS_TEAMS_AUTHORITY", "ms_teams_authority"),
-    )
     bot_endpoint: str = Field(
         "",
         validation_alias=AliasChoices("MS_TEAMS_BOT_ENDPOINT", "ms_teams_bot_endpoint"),

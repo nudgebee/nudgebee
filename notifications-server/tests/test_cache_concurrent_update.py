@@ -20,7 +20,7 @@ import json
 import sys
 import types
 
-# Bypass the heavy notifications_server/__init__.py (slack_bolt, msal, Postgres
+# Bypass the heavy notifications_server/__init__.py (slack_bolt, Postgres
 # engine on import); we only need the Cache class for these unit tests.
 _ROOT = "notifications_server"
 if _ROOT not in sys.modules:

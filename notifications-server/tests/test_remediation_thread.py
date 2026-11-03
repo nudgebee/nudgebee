@@ -399,7 +399,6 @@ def test_a_remediation_click_never_reaches_the_workflow_approval(monkeypatch):
         common_service=common,
         engine=None,
         slack_app=None,
-        teams_app=None,
         action_service=SimpleNamespace(handle_approval_action=lambda **k: pytest.fail("reached the workflow approval")),
     )
     monkeypatch.setattr(

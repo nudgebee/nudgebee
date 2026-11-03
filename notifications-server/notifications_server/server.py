@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-from notifications_server import engine, sync_engine, slack_app, teams_app
+from notifications_server import engine, sync_engine, slack_app
 from notifications_server.configs import setup_logger, HealthCheckFilter, settings
 from notifications_server.configs.branding_overrides import build_refresher
 from notifications_server.processors.notification import NotificationProcessor
@@ -76,7 +76,7 @@ async def lifespan(_: FastAPI):
         settings.rabbitmq.username,
         settings.rabbitmq.password,
     )
-    processor = NotificationProcessor(consumer, engine, slack_app, teams_app)
+    processor = NotificationProcessor(consumer, engine, slack_app)
     consumer_task = asyncio.create_task(consumer.run(processor.process_task))
     LOG.info("RabbitMQ consumer started as asyncio task")
     sweeper_task = asyncio.create_task(run_retention_sweeper())

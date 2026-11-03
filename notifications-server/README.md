@@ -191,7 +191,6 @@ Configure the Slack App's redirect URL to `${BASE_URL}/api/integrations/slack/ca
 | `MS_TEAMS_ACTION_SIGNING_KEY` | Signs the data on Teams card buttons (Suppress, Ask Nubi, workflow approvals, answer feedback) and the bot's Connect link. Leave empty to send Teams cards without action buttons; teams can't be connected without it |
 | `MS_TEAMS_THINKING_STEPS_ENABLED` | `true`: a chat question gets a "Thinking…" message that shows Nubi's steps and becomes the answer. `false`: a plain "working on it" reply |
 | `MS_TEAMS_ANSWER_CARDS_ENABLED` | `true`: chat answers are cards, with tables and feedback buttons. `false`: plain text answers |
-| `MS_TEAMS_AUTHORITY` | `https://login.microsoftonline.com/common` |
 | `MS_TEAMS_BOT_ENDPOINT` | Bot Framework endpoint |
 
 Teams goes through the bot only; no Microsoft Graph permission is used and there is no Microsoft sign-in. Use a multi-tenant Entra app registration with a SingleTenant Azure Bot, enable its Microsoft Teams channel (and accept the channel's terms), point the messaging endpoint at `${BASE_URL}/api/webhooks/msteams/events`, and add the NudgeBee Teams app to the teams that should get alerts. The bot posts to a team's standard channels only; private and shared channels aren't listed.

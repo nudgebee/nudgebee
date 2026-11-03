@@ -80,9 +80,8 @@ def validate_and_get_user_id(user_email):
 
 
 class Actions:
-    def __init__(self, common_service, slack_app, teams_app, db_session):
+    def __init__(self, common_service, slack_app, db_session):
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.session = db_session
         self.common_service = common_service
 
