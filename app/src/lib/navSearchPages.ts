@@ -9,6 +9,11 @@ export interface NavSearchPage {
   group: string;
   label: string;
   path: string;
+  // Overrides the fragment path GlobalPageSearch.jsx derives from `path` for the
+  // row's `type` chip/searchText/acronym. Only needed when `path` carries a query
+  // string (e.g. `?action=...`) ahead of its hash — the derived fragment would
+  // otherwise interleave the query string into that display text.
+  slug?: string;
 }
 
 // Short acronym derived from a nav-search row's slash-joined path (e.g.
@@ -227,6 +232,24 @@ export const navSearchPages: NavSearchPage[] = [
   // Relocated from an avatar-menu modal (see docs/ia-consolidation-plan.md) —
   // now a plain top-level Admin tab, gated the same way (tenants:Read).
   { group: 'Admin', label: 'Tenant Settings', path: '/user-management#tenant-settings' },
+  // Tenant Settings' General/Label Mapping/Features strip is internal component
+  // state (TenantSettings.jsx's own `activeTab`), not AnchorComponent's hash
+  // routing, so landing directly on a sub-tab goes through the same `?action=`
+  // query param the admin overview quick-links already use (useAdminAction in
+  // TenantSettings.jsx). `slug` keeps the row's displayed path readable despite
+  // that query string living ahead of the `#tenant-settings` hash.
+  {
+    group: 'Admin',
+    label: 'Tenant Settings - Label Mapping',
+    path: '/user-management?action=settings-labels#tenant-settings',
+    slug: 'user-management/tenant-settings/label-mapping',
+  },
+  {
+    group: 'Admin',
+    label: 'Tenant Settings - Features',
+    path: '/user-management?action=settings-features#tenant-settings',
+    slug: 'user-management/tenant-settings/feature-flags',
+  },
   // Billing tab removed from admin panel (PR #32989) — billingFilter.tsx is no
   // longer imported from src/ee/init.ts, so the tab never registers. Commented
   // out (not deleted) rather than added to navSearchIgnoredFragments below,

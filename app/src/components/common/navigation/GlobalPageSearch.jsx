@@ -516,7 +516,7 @@ const navSearchBCortexItems = bCortexSearchFragments.map((entry) => {
 // rows are kept separate (navSearchIntegrationItems above) since they get
 // their own "Integrations" section rather than Suggested Pages.
 const navSearchStaticItems = navSearchPages.map((page) => {
-  const fragmentPath = page.path.replace(/^\//, '').replace('#', '/');
+  const fragmentPath = page.slug ?? page.path.replace(/^\//, '').replace('#', '/');
   return {
     label: page.label,
     icon: NAV_SEARCH_GROUP_ICON[page.group],
