@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # rag-server on Red Hat UBI 9 for the OpenShift / Red Hat container certification (#40411).
 #
-# Built straight on ubi9/python-312 with uv, with no conda and no shared ML base image:
+# Built straight on ubi9/python-312-minimal with uv, with no conda and no shared ML base image:
 # rag-server needs only Python (3.12 is inside its >=3.11,<=3.13 range) and prebuilt
 # manylinux wheels (torch comes from the CPU index pinned in uv.lock), so the conda env of
 # nudgebee-ml-base:wolfi is not required. ml-k8s-server still uses that base and is not
@@ -9,7 +9,7 @@
 #
 # Build with the repo root as a named context so the licence can be copied in:
 #   docker build --build-context repo=<repo root> .
-FROM registry.access.redhat.com/ubi9/python-312 AS builder
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -37,7 +37,7 @@ RUN --mount=type=cache,target=/tmp/uv-cache \
         echo "uv sync attempt $i failed, retrying in $((i*5))s"; sleep $((i*5)); \
     done; exit 1
 
-FROM registry.access.redhat.com/ubi9/python-312 AS production
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS production
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-rag-server" \
@@ -49,16 +49,17 @@ LABEL name="nudgebee-rag-server" \
       description="Retrieval-augmented generation server for the Nudgebee platform."
 
 USER 0
-# OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) re-runs the dnf upgrade so the
+# OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) re-runs the microdnf upgrade so the
 # layer picks up current security patches instead of a stale cached one. Bump it together
-# with the epoch in the other images.
+# with the epoch in the other images. A full upgrade, not a security-only one: microdnf has
+# no --security flag, and Red Hat publishes some fixed RPMs before attaching an advisory.
 # libgomp: OpenMP runtime the numpy/torch/onnxruntime wheels dlopen. file-libs: libmagic,
 # which `unstructured` loads through python-magic for file-type detection.
 ARG OS_PKG_EPOCH=2026-W44
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && dnf -y upgrade --refresh --security \
-    && dnf -y install --setopt=install_weak_deps=0 --nodocs libgomp file-libs \
-    && dnf clean all && rm -rf /var/cache/dnf /var/cache/yum
+    && microdnf -y upgrade --refresh \
+    && microdnf -y install --setopt=install_weak_deps=0 --nodocs libgomp file-libs \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
 COPY --from=repo LICENSE /licenses/LICENSE
 COPY --from=builder /opt/app-root /opt/app-root

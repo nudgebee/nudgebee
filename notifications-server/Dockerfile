@@ -1,12 +1,12 @@
 # notifications-server on Red Hat UBI 9 for the OpenShift / Red Hat container certification (#40411).
 #
-# Built straight on ubi9/python-312 with uv, with no shared Python base image: the
+# Built straight on ubi9/python-312-minimal with uv, with no shared Python base image: the
 # service needs only Python 3.12 and prebuilt wheels, and the locked dependencies come
 # from uv.lock. rag-server and ml-k8s-server were moved the same way.
 #
 # Build with the repo root as a named context so the licence can be copied in:
 #   docker build --build-context repo=<repo root> .
-FROM registry.access.redhat.com/ubi9/python-312 AS builder
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -30,7 +30,7 @@ COPY uv.lock pyproject.toml ./
 RUN --mount=type=cache,target=/tmp/uv-cache \
     uv sync --locked --inexact --no-dev --no-install-project
 
-FROM registry.access.redhat.com/ubi9/python-312 AS production
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS production
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-notifications-server" \
@@ -49,9 +49,9 @@ USER 0
 # graphviz provides the `dot` CLI the python `graphviz` package shells out to.
 ARG OS_PKG_EPOCH=2026-W44
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && dnf -y upgrade --refresh \
-    && dnf -y install --setopt=install_weak_deps=0 --nodocs graphviz \
-    && dnf clean all && rm -rf /var/cache/dnf /var/cache/yum
+    && microdnf -y upgrade --refresh \
+    && microdnf -y install --setopt=install_weak_deps=0 --nodocs graphviz \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
 COPY --from=repo LICENSE /licenses/LICENSE
 COPY --from=builder /opt/app-root /opt/app-root

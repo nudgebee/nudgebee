@@ -1,6 +1,6 @@
 # ml-k8s-server on Red Hat UBI 9 for the OpenShift / Red Hat container certification (#40411).
 #
-# Built straight on ubi9/python-312, with no conda and no shared ML base image: the
+# Built straight on ubi9/python-312-minimal, with no conda and no shared ML base image: the
 # service needs only Python (3.12 is inside its >=3.11,<3.13 range) and prebuilt
 # manylinux wheels (tensorflow, numpy, scikit-learn, spacy). Dependencies come from the
 # committed poetry.lock, so a build installs exactly what CI tested instead of
@@ -8,7 +8,7 @@
 #
 # Build with the repo root as a named context so the licence can be copied in:
 #   docker build --build-context repo=<repo root> .
-FROM registry.access.redhat.com/ubi9/python-312 AS builder
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -36,7 +36,7 @@ RUN --mount=type=cache,target=/tmp/poetry-cache \
         echo "poetry install attempt $i failed, retrying in $((i*5))s"; sleep $((i*5)); \
     done; exit 1
 
-FROM registry.access.redhat.com/ubi9/python-312 AS production
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS production
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-ml-k8s-server" \
@@ -48,15 +48,15 @@ LABEL name="nudgebee-ml-k8s-server" \
       description="Machine learning server for Kubernetes analytics in the Nudgebee platform."
 
 USER 0
-# OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) re-runs the dnf upgrade so the
+# OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) re-runs the microdnf upgrade so the
 # layer picks up current security patches instead of a stale cached one. Bump it together
 # with the epoch in the other images. A full upgrade rather than --security: Red Hat
 # publishes some fixed RPMs (brotli, python3-urllib3) before attaching an advisory to them,
 # and --security skips those, leaving fixable HIGHs in the image.
 ARG OS_PKG_EPOCH=2026-W44
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && dnf -y upgrade --refresh \
-    && dnf clean all && rm -rf /var/cache/dnf /var/cache/yum
+    && microdnf -y upgrade --refresh \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
 COPY --from=repo LICENSE /licenses/LICENSE
 COPY --from=builder /opt/app-root /opt/app-root

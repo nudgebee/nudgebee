@@ -1,6 +1,6 @@
 # k8s-collector on Red Hat UBI 9 for the OpenShift / Red Hat container certification (#40411).
 #
-# Built straight on ubi9/python-312, with no shared Python base image: the service needs
+# Built straight on ubi9/python-312-minimal, with no shared Python base image: the service needs
 # only Python 3.12 and prebuilt wheels, installed from the committed poetry.lock so a
 # build gets exactly what CI tested. rag-server and ml-k8s-server were moved the same way.
 # The Alpine extras the old image added (libsodium-dev, cython, pgbadger) are not used by
@@ -8,7 +8,7 @@
 #
 # Build with the repo root as a named context so the licence can be copied in:
 #   docker build --build-context repo=<repo root> .
-FROM registry.access.redhat.com/ubi9/python-312 AS builder
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -36,7 +36,7 @@ RUN --mount=type=cache,target=/tmp/poetry-cache \
         echo "poetry install attempt $i failed, retrying in $((i*5))s"; sleep $((i*5)); \
     done; exit 1
 
-FROM registry.access.redhat.com/ubi9/python-312 AS production
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS production
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-k8s-collector" \
@@ -54,8 +54,8 @@ USER 0
 # python3-urllib3) before attaching an advisory to them, and --security skips those.
 ARG OS_PKG_EPOCH=2026-W44
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && dnf -y upgrade --refresh \
-    && dnf clean all && rm -rf /var/cache/dnf /var/cache/yum
+    && microdnf -y upgrade --refresh \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
 COPY --from=repo LICENSE /licenses/LICENSE
 COPY --from=builder /opt/app-root /opt/app-root
