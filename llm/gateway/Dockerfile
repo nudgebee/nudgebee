@@ -14,8 +14,21 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /app/llm-gateway ./cmd/gateway
 
-# --- runtime ---
-FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8
+# --- rootfs: the only OS packages the runtime needs ---
+# ubi-micro has no package manager, so the packages are installed into /rootfs here and
+# copied over. ca-certificates: TLS to the database and external APIs; tzdata: time zones.
+# Bumping OS_PKG_EPOCH changes this layer's cache key so the registry cache can't serve a
+# stale package layer (same convention as api-server/services).
+FROM registry.access.redhat.com/ubi9 AS rootfs-builder
+ARG OS_PKG_EPOCH=2026-W44
+RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
+ && dnf install -y --installroot /rootfs --releasever 9 --setopt=install_weak_deps=false --nodocs \
+      ca-certificates tzdata \
+ && dnf --installroot /rootfs clean all && rm -rf /rootfs/var/cache/*
+
+# Runtime on Red Hat UBI 9 micro (Red Hat container certification, #40411). The binary is
+# static, so the CA bundle and tzdata from the rootfs stage are all it needs from the OS.
+FROM registry.access.redhat.com/ubi9/ubi-micro
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-llm-gateway" \
@@ -25,12 +38,7 @@ LABEL name="nudgebee-llm-gateway" \
       release="${IMAGE_RELEASE}" \
       summary="Nudgebee LLM gateway" \
       description="Gateway that routes and governs LLM requests for the Nudgebee platform."
-# Bumping OS_PKG_EPOCH changes this layer's cache key so the registry cache
-# can't serve a stale package layer (same convention as api-server/services).
-ARG OS_PKG_EPOCH=2026-W44
-RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && microdnf -y update --nodocs --setopt=install_weak_deps=0 \
-    && microdnf clean all
+COPY --from=rootfs-builder /rootfs/ /
 
 # Red Hat certification (HasLicense): license text must be under /licenses.
 # `repo` is a named build context pointing at the repo root:

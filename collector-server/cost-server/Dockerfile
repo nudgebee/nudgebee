@@ -22,9 +22,21 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 RUN chmod +x /app/cost-server
 
 
-# UBI minimal runtime (Red Hat BasedOnUbi). ca-certificates is already in the
-# image; the binary is static (CGO off), so only an OS refresh is needed.
-FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8 AS release-stage
+# --- rootfs: the only OS packages the runtime needs ---
+# ubi-micro has no package manager, so the packages are installed into /rootfs here and
+# copied over. ca-certificates: TLS to the database and external APIs; tzdata: time zones.
+# Bumping OS_PKG_EPOCH changes this layer's cache key so the registry cache can't serve a
+# stale package layer (same convention as api-server/services).
+FROM registry.access.redhat.com/ubi9 AS rootfs-builder
+ARG OS_PKG_EPOCH=2026-W44
+RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
+ && dnf install -y --installroot /rootfs --releasever 9 --setopt=install_weak_deps=false --nodocs \
+      ca-certificates tzdata \
+ && dnf --installroot /rootfs clean all && rm -rf /rootfs/var/cache/*
+
+# Runtime on Red Hat UBI 9 micro (Red Hat container certification, #40411). The binary is
+# static, so the CA bundle and tzdata from the rootfs stage are all it needs from the OS.
+FROM registry.access.redhat.com/ubi9/ubi-micro AS release-stage
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-cost-server" \
@@ -34,20 +46,17 @@ LABEL name="nudgebee-cost-server" \
       release="${IMAGE_RELEASE}" \
       summary="Nudgebee cost server" \
       description="Computes and serves Kubernetes and cloud cost data for the Nudgebee platform."
-ARG OS_PKG_EPOCH=2026-W44
-RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && microdnf -y update --nodocs --setopt=install_weak_deps=0 \
-    && microdnf clean all
+COPY --from=rootfs-builder /rootfs/ /
 
 # Red Hat certification (HasLicense): license text must be under /licenses.
 # `repo` is a named build context pointing at the repo root:
 #   docker buildx build --build-context repo=<path to repo root> .
 COPY --from=repo LICENSE /licenses/LICENSE
 WORKDIR /app
-COPY --from=build-stage /app/cost-server /app/cost-server
 # Binary stays root-owned, world-readable/executable — appuser can run but not
-# overwrite it (container immutability; avoids a chown layer-copy of the binary).
-RUN chmod +x /app/cost-server
+# overwrite it (container immutability). --chmod sets the mode in the COPY itself: a
+# separate `RUN chmod` would write the whole binary into a second layer.
+COPY --chmod=0755 --from=build-stage /app/cost-server /app/cost-server
 # Numeric uid so runAsNonRoot can be verified without an /etc/passwd entry.
 USER 1000
 EXPOSE 9003
