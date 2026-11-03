@@ -448,6 +448,22 @@ func SecureExecute(ctx context.Context, opts SecureCommandOptions) (string, stri
 		return "", "", fmt.Errorf("executable not found: %w", err)
 	}
 
+	// The child gets only opts.Env plus PATH. Without HOME, tools that resolve
+	// ~ (aws -> Python) abort when the process uid has no passwd entry, as on
+	// the non-root UBI image. Give such calls an isolated, auto-cleaned HOME.
+	env := opts.Env
+	if !hasEnvKey(env, "HOME") {
+		home := workDir
+		if home == "" {
+			home, err = os.MkdirTemp("", "cli-home-*")
+			if err != nil {
+				return "", "", fmt.Errorf("failed to create home directory: %w", err)
+			}
+			defer func() { _ = os.RemoveAll(home) }()
+		}
+		env = append(append([]string(nil), env...), "HOME="+home)
+	}
+
 	// 2. Create pipes for stdout and stderr
 	stdoutReader, stdoutWriter, err := os.Pipe()
 	if err != nil {
@@ -469,7 +485,7 @@ func SecureExecute(ctx context.Context, opts SecureCommandOptions) (string, stri
 	// Kill(-pid, ...) instead of targeting a group that doesn't exist.
 	pid, err := syscall.ForkExec(path, args, &syscall.ProcAttr{
 		Dir:   workDir,
-		Env:   append(opts.Env, "PATH="+os.Getenv("PATH")),
+		Env:   append(env, "PATH="+os.Getenv("PATH")),
 		Files: []uintptr{os.Stdin.Fd(), stdoutWriter.Fd(), stderrWriter.Fd()},
 		Sys:   &syscall.SysProcAttr{Setpgid: true},
 	})
@@ -579,4 +595,13 @@ func SecureExecute(ctx context.Context, opts SecureCommandOptions) (string, stri
 	}
 
 	return stdoutBuf.String(), stderrBuf.String(), nil
+}
+
+func hasEnvKey(env []string, key string) bool {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, key+"=") {
+			return true
+		}
+	}
+	return false
 }

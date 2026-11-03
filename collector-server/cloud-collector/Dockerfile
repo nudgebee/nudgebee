@@ -3,9 +3,9 @@
 # an ARG declared after a FROM is scoped to that stage and is invisible to
 # later FROM lines, so a global ARG is the only way to parameterize the base.
 # OSS installs use the public GHCR mirror of our internal cloud-collector base
-# image (Alpine + pre-baked tooling). EE deploys override RUNTIME_BASE to their
+# image (UBI 9 + pre-baked tooling). EE deploys override RUNTIME_BASE to their
 # internal registry via --build-arg.
-ARG RUNTIME_BASE=ghcr.io/nudgebee/nudgebee-cloud-collector-base:alpine3.23
+ARG RUNTIME_BASE=ghcr.io/nudgebee/nudgebee-cloud-collector-base:ubi9
 
 FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS build-stage
 
@@ -58,22 +58,30 @@ WORKDIR /app
 # OS_PKG_EPOCH changes this layer's cache key so the registry cache can't serve a
 # stale package layer (same convention as api-server/services).
 # W44 pulls ca-certificates 20261020, which drops the distrusted emSign ECC Root CA - G3.
+# microdnf has no --security flag, so this is a full upgrade. The base leaves USER 1001,
+# so switch to root for the upgrade and back below.
 ARG OS_PKG_EPOCH=2026-W44
-RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" && apk upgrade --no-cache
+USER 0
+RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
+    && microdnf -y upgrade --refresh \
+    && microdnf clean all && rm -rf /var/cache/yum /var/cache/dnf
 
-# tini as PID 1: CLI tools invoked by this server (az, gcloud, ...) can spawn
-# background subprocesses they never wait on. Once their parent exits, those
-# subprocesses are reparented to PID 1. Without a real init there, they become
-# permanent zombies until the container hits its process-count ceiling (#36530).
-# tini reaps any orphan regardless of which tool produced it.
-RUN apk add --no-cache tini
+# tini (PID 1 init, see the base image Dockerfile) reaps orphans of the CLI tools this
+# server spawns (az, gcloud, ...); without it they become permanent zombies (#36530).
+# It is installed in the base because tini is not in the UBI repos.
 
-# Copy only the compiled binary
-COPY --from=build-stage /app/cloud-collector-server /app/cloud-collector-server
+# Red Hat certification (HasLicense): license text must be under /licenses.
+# `repo` is a named build context pointing at the repo root:
+#   docker buildx build --build-context repo=<path to repo root> .
+COPY --from=repo LICENSE /licenses/LICENSE
 
-RUN chmod +x /app/cloud-collector-server
+# Binary stays root-owned, world-readable/executable. --chmod sets the mode in the COPY
+# itself: a separate `RUN chmod` would write the whole binary into a second layer.
+COPY --chmod=0755 --from=build-stage /app/cloud-collector-server /app/cloud-collector-server
 
+# Numeric non-root user; also runs under an arbitrary OpenShift UID in group 0.
+USER 1001
 EXPOSE 8000
 
-ENTRYPOINT ["/sbin/tini", "--"]
+ENTRYPOINT ["/usr/local/bin/tini", "--"]
 CMD ["/app/cloud-collector-server"]
