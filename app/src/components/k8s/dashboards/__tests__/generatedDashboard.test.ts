@@ -110,6 +110,17 @@ describe('checkPanel', () => {
     });
   });
 
+  it('sends a query using the dashboard’s variables with each one as All, or its own All value', async () => {
+    metricsQuery.mockResolvedValue(answer([{ query_key: 'A', payload: [{ value: 1 }] }]));
+    const variables = [
+      { name: 'ns', query: 'up', label_key: 'namespace' },
+      { name: 'phase', type: 'custom' as const, values: ['Running'], all_value: 'Running|Pending' },
+    ];
+
+    await checkPanel(metricsPanel(1, ['sum(up{namespace=~"$ns", phase=~"${phase}", job=~"$other"})'], 'stat'), 'acc-1', 10_000_000, variables);
+    expect(metricsQuery.mock.calls[0][0].queries).toEqual({ A: 'sum(up{namespace=~".*", phase=~"Running|Pending", job=~"$other"})' });
+  });
+
   it('reports a panel whose queries match nothing as empty', async () => {
     metricsQuery.mockResolvedValue(answer([{ query_key: 'A', payload: [] }]));
     await expect(checkPanel(metricsPanel(1, ['up']), 'acc-1')).resolves.toEqual({ status: 'empty' });

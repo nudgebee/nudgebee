@@ -83,7 +83,7 @@ func TestDashboardBuilderExecuteNormalisesTheDraft(t *testing.T) {
 	                 {"expr": "sum(machine_cpu_cores{__CLUSTER__})"}]},
 	    {"title": "Notes", "type": "text", "content": "Read me first."},
 	    {"title": "Broken", "type": "timeseries", "targets": [{"expr": "sum(rate(foo[5m])"}]},
-	    {"title": "Pie", "type": "piechart", "targets": [{"expr": "up"}]}
+	    {"title": "Heat", "type": "heatmap", "targets": [{"expr": "up"}]}
 	  ]
 	}` + "\n```"
 
@@ -120,7 +120,7 @@ func TestDashboardBuilderExecuteNormalisesTheDraft(t *testing.T) {
 
 	warnings := strings.Join(draft.Warnings, "\n")
 	assert.Contains(t, warnings, `"Broken": dropped — dropped a query that does not parse`)
-	assert.Contains(t, warnings, `"Pie": dropped — unsupported panel type "piechart"`)
+	assert.Contains(t, warnings, `"Heat": dropped — unsupported panel type "heatmap"`)
 }
 
 func TestDashboardBuilderAcceptsPanelsUnderDefinition(t *testing.T) {
@@ -395,4 +395,309 @@ func TestDashboardWriterPromptRendersAsTemplate(t *testing.T) {
 		assert.Contains(t, rendered, `"legend_format": "{{namespace}}"`, "planner %s: placeholders reach the model literally", planner)
 		assert.NotContains(t, rendered, `{{"{{"}}`, "planner %s: escape syntax must not leak", planner)
 	}
+}
+
+// Pie and histogram are dashboard panel types. A pie draws one slice per series,
+// so it is capped like a chart; a histogram pools every series into one
+// distribution, so it is not.
+func TestDashboardBuilderPieAndHistogram(t *testing.T) {
+	answer := `{"title": "T", "panels": [
+	  {"title": "Share", "type": "donut", "targets": [{"expr": "sum by (namespace) (container_memory_working_set_bytes{__CLUSTER__})"}]},
+	  {"title": "Spread", "type": "histogram", "targets": [{"expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{__CLUSTER__}[5m]))"}]}
+	]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	require.Len(t, draft.Definition.Panels, 2)
+	pie, hist := draft.Definition.Panels[0], draft.Definition.Panels[1]
+	assert.Equal(t, "pie", pie.Type, "'donut' folds to pie")
+	assert.Equal(t, "topk(10, sum by (namespace) (container_memory_working_set_bytes{__CLUSTER__}))", pie.Targets[0].Expr)
+	assert.Equal(t, "histogram", hist.Type)
+	assert.Equal(t, "sum by (pod) (rate(container_cpu_usage_seconds_total{__CLUSTER__}[5m]))", hist.Targets[0].Expr, "a histogram keeps every series")
+	assert.Equal(t, 6, hist.GridPos.W)
+	require.Len(t, draft.Warnings, 1)
+	assert.Contains(t, draft.Warnings[0], `"Share": limited a per-series query`)
+}
+
+// A threshold step is kept only in a shape the page draws, and on a panel that
+// draws it. Nothing is guessed: a step that cannot be read is dropped and named.
+func TestDashboardBuilderThresholds(t *testing.T) {
+	answer := `{"title": "T", "panels": [
+	  {"title": "CPU", "type": "gauge", "targets": [{"expr": "avg(up{__CLUSTER__})"}], "thresholds": [
+	    {"value": "80", "color": "Yellow"},
+	    {"value": 90, "color": "red", "op": ">="},
+	    {"value": 10, "color": "blue", "op": "<"},
+	    {"value": 95, "color": "purple"},
+	    {"value": 99, "color": "red", "op": "between"},
+	    {"value": "high", "color": "red"},
+	    {"value": 97, "color": "red", "for": 300}
+	  ]},
+	  {"title": "Lines", "type": "timeseries", "targets": [{"expr": "sum(up{__CLUSTER__})"}], "options": {"thresholds": [
+	    {"value": 1, "color": "red", "for": "5m"},
+	    {"value": 2, "color": "red", "for": 600},
+	    {"value": 3, "color": "red", "for": 30},
+	    {"value": 4, "color": "red", "for": 7200},
+	    {"value": 5, "color": "red", "for": 90}
+	  ]}},
+	  {"title": "Bars", "type": "bar", "targets": [{"expr": "sum(up{__CLUSTER__})"}], "thresholds": [{"value": 1, "color": "red"}]}
+	]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	require.Len(t, draft.Definition.Panels, 3)
+	gauge := draft.Definition.Panels[0]
+	require.NotNil(t, gauge.Options)
+	assert.Equal(t, []generatedThreshold{
+		{Value: 80, Color: "amber"},
+		{Value: 90, Color: "red"},
+		{Value: 10, Color: "blue", Op: "lt"},
+	}, gauge.Options.Thresholds, "aliases fold, gte is the stored default")
+
+	lines := draft.Definition.Panels[1]
+	require.NotNil(t, lines.Options, "thresholds under options are read too")
+	assert.Equal(t, []generatedThreshold{
+		{Value: 1, Color: "red", For: 300},
+		{Value: 2, Color: "red", For: 600},
+	}, lines.Options.Thresholds)
+
+	assert.Nil(t, draft.Definition.Panels[2].Options)
+
+	warnings := strings.Join(draft.Warnings, "\n")
+	assert.Contains(t, warnings, `"CPU": dropped a threshold step with colour "purple"`)
+	assert.Contains(t, warnings, `dropped a threshold step with comparison "between"`)
+	assert.Contains(t, warnings, "dropped a threshold step with no numeric value")
+	assert.Contains(t, warnings, "only a timeseries panel can hold a threshold over time")
+	assert.Contains(t, warnings, `"Lines": dropped a threshold step whose hold is not whole minutes from 2 to 60`)
+	assert.Equal(t, 1, strings.Count(warnings, "whose hold is not whole minutes"), "one note per reason, not per step")
+	assert.Contains(t, warnings, `"Bars": dropped its thresholds — only stat, gauge and timeseries panels colour by threshold`)
+}
+
+func TestThresholdHoldSeconds(t *testing.T) {
+	for raw, want := range map[any]int{nil: 0, "": 0, float64(0): 0, float64(120): 120, "300": 300, "10m": 600, "1h": 3600} {
+		got, ok := thresholdHoldSeconds(raw)
+		assert.True(t, ok, "%v", raw)
+		assert.Equal(t, want, got, "%v", raw)
+	}
+	for _, raw := range []any{float64(60), float64(150), float64(3660), "90s", "2h", "soon", true, float64(120.5)} {
+		_, ok := thresholdHoldSeconds(raw)
+		assert.False(t, ok, "%v", raw)
+	}
+}
+
+// Data links are stored only where the server stores them: on a timeseries
+// panel, pointing inside the product.
+func TestDashboardBuilderDataLinks(t *testing.T) {
+	answer := `{"title": "T", "panels": [
+	  {"title": "Lines", "type": "timeseries", "targets": [{"expr": "sum(up{__CLUSTER__})"}], "data_links": [
+	    {"title": "Open cluster", "url": "/kubernetes/details/{{__account_id}}"},
+	    {"title": "Off site", "url": "https://evil.example/x"},
+	    {"title": "Protocol relative", "url": "//evil.example"},
+	    {"title": "Backslash", "url": "/\\evil.example"},
+	    {"title": "", "url": "/x"}
+	  ]},
+	  {"title": "Tile", "type": "stat", "targets": [{"expr": "sum(up{__CLUSTER__})"}], "data_links": [{"title": "X", "url": "/x"}]}
+	]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	require.Len(t, draft.Definition.Panels, 2)
+	require.NotNil(t, draft.Definition.Panels[0].Options)
+	assert.Equal(t, []generatedDataLink{{Title: "Open cluster", Url: "/kubernetes/details/{{__account_id}}"}}, draft.Definition.Panels[0].Options.DataLinks)
+	assert.Nil(t, draft.Definition.Panels[1].Options)
+
+	warnings := strings.Join(draft.Warnings, "\n")
+	assert.Equal(t, 4, strings.Count(warnings, "it needs a title and a path inside the product"))
+	assert.Contains(t, warnings, `"Tile": dropped its data links — only a timeseries panel has points to click`)
+}
+
+// Variables become dropdowns. A panel query may use only declared ones, an
+// equality matcher on one is turned into the regex match the page needs, and a
+// variable nothing uses is dropped.
+func TestDashboardBuilderVariables(t *testing.T) {
+	answer := `{"title": "T",
+	  "variables": [
+	    {"name": "$namespace", "label": "Namespace", "query": "kube_pod_status_phase{__CLUSTER__}", "label_key": "namespace", "multi": "true"},
+	    {"name": "pod", "type": "query", "query": "kube_pod_status_phase{__CLUSTER__ namespace=\"$namespace\"}", "label_key": "pod"},
+	    {"name": "phase", "type": "custom", "values": "Running, Pending,,Running"},
+	    {"name": "unused", "type": "custom", "values": ["a"]},
+	    {"name": "bad-name", "type": "custom", "values": ["a"]},
+	    {"name": "phase", "type": "custom", "values": ["b"]},
+	    {"name": "table", "type": "nudgebee", "table": "events", "column": "name"},
+	    {"name": "noquery", "type": "query", "label_key": "x"},
+	    {"name": "broken", "type": "query", "query": "sum(", "label_key": "x"},
+	    {"name": "orphan", "type": "query", "query": "up{__CLUSTER__ job=~\"$nope\"}", "label_key": "job"}
+	  ],
+	  "panels": [
+	    {"title": "By namespace", "type": "stat", "targets": [
+	      {"expr": "sum(kube_pod_status_phase{__CLUSTER__ namespace=\"$namespace\", phase!=\"${phase}\"})"},
+	      {"expr": "sum(up{__CLUSTER__ job=~\"$job\"})"}
+	    ]},
+	    {"title": "By pod", "type": "stat", "targets": [{"expr": "sum(kube_pod_status_phase{__CLUSTER__ pod=~\"${pod:regex}\"})"}]},
+	    {"title": "Window", "type": "stat", "targets": [{"expr": "sum(rate(up{__CLUSTER__ namespace=~\"$namespace\"}[$namespace]))"}]}
+	  ]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	require.Len(t, draft.Definition.Panels, 2, "a variable used as a range does not parse, so that panel is dropped")
+	assert.Equal(t, `sum(kube_pod_status_phase{__CLUSTER__ namespace=~"$namespace", phase!~"${phase}"})`, draft.Definition.Panels[0].Targets[0].Expr)
+	require.Len(t, draft.Definition.Panels[0].Targets, 1, "the query using an undeclared $job is dropped")
+	assert.Equal(t, `sum(kube_pod_status_phase{__CLUSTER__ pod=~"${pod:regex}"})`, draft.Definition.Panels[1].Targets[0].Expr)
+
+	assert.Equal(t, []generatedVariable{
+		{Name: "namespace", Label: "Namespace", Type: "query", Query: "kube_pod_status_phase{__CLUSTER__}", LabelKey: "namespace", Multi: true},
+		{Name: "pod", Type: "query", Query: `kube_pod_status_phase{__CLUSTER__ namespace=~"$namespace"}`, LabelKey: "pod"},
+		{Name: "phase", Type: "custom", Values: []string{"Running", "Pending"}},
+	}, draft.Definition.Variables)
+
+	warnings := strings.Join(draft.Warnings, "\n")
+	for _, want := range []string{
+		"Variable $bad-name: dropped — a name is letters, digits and underscores",
+		"Variable $phase: dropped — declared twice",
+		`Variable $table: dropped — type "nudgebee" is not one a generated dashboard can use`,
+		"Variable $noquery: dropped — a query variable needs a query and the label to list",
+		"Variable $broken: dropped — its query does not parse",
+		"Variable $orphan: dropped — its query uses $nope, which the dashboard does not declare",
+		"Variable $unused: dropped — no panel uses it",
+		`"By namespace": dropped a query that uses $job, which the dashboard does not declare`,
+		`"Window": dropped — dropped a query that does not parse`,
+	} {
+		assert.Contains(t, warnings, want)
+	}
+}
+
+func TestDashboardBuilderVariablesCapAndDefinitionShape(t *testing.T) {
+	vars := make([]string, 0, maxGeneratedVariables+2)
+	uses := make([]string, 0, maxGeneratedVariables+2)
+	for i := 0; i < maxGeneratedVariables+2; i++ {
+		vars = append(vars, fmt.Sprintf(`{"name": "v%d", "type": "custom", "values": ["a"]}`, i))
+		uses = append(uses, fmt.Sprintf(`l%d=~\"$v%d\"`, i, i))
+	}
+	// Variables under definition, as the dashboard stores them, are read too.
+	answer := `{"title": "T", "definition": {"variables": [` + strings.Join(vars[:maxGeneratedVariables], ",") + `], "panels": [` +
+		`{"title": "P", "type": "stat", "targets": [{"expr": "sum(up{__CLUSTER__ ` + strings.Join(uses[:maxGeneratedVariables], ", ") + `})"}]}]}}`
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+	assert.Len(t, draft.Definition.Variables, maxGeneratedVariables)
+	assert.Empty(t, draft.Warnings)
+
+	answer = `{"title": "T", "variables": [` + strings.Join(vars, ",") + `], "panels": [` +
+		`{"title": "P", "type": "stat", "targets": [{"expr": "sum(up{__CLUSTER__ ` + strings.Join(uses[:maxGeneratedVariables], ", ") + `})"}]}]}`
+	draft = decodeDraft(t, runDashboardBuilder(t, answer, nil))
+	assert.Len(t, draft.Definition.Variables, maxGeneratedVariables)
+	assert.Contains(t, strings.Join(draft.Warnings, "\n"), "Kept the first 5 variables; 2 more were left out.")
+}
+
+// The optional fields are read element by element: a mistyped one costs that
+// field, never the dashboard.
+func TestDashboardBuilderToleratesMistypedOptionalFields(t *testing.T) {
+	answer := `{"title": "T", "variables": "namespace", "panels": [
+	  {"title": "A", "type": "stat", "thresholds": {"value": 1}, "data_links": "x", "options": 5, "targets": [{"expr": "sum(up{__CLUSTER__})"}]},
+	  {"title": "B", "type": "stat", "thresholds": [{"value": 1, "color": 7}, {"value": 2, "color": "red"}], "targets": [{"expr": "sum(up{__CLUSTER__})"}]}
+	]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	assert.Equal(t, "T", draft.Title)
+	require.Len(t, draft.Definition.Panels, 2)
+	assert.Nil(t, draft.Definition.Panels[0].Options)
+	require.NotNil(t, draft.Definition.Panels[1].Options)
+	assert.Equal(t, []generatedThreshold{{Value: 2, Color: "red"}}, draft.Definition.Panels[1].Options.Thresholds)
+	assert.Empty(t, draft.Definition.Variables)
+}
+
+// The draft is read by the page's importer, which keeps `options` and
+// `definition.variables` as written: pin the JSON names it reads.
+func TestDashboardBuilderDraftJSONShape(t *testing.T) {
+	answer := `{"title": "T", "variables": [{"name": "ns", "query": "up{__CLUSTER__}", "label_key": "namespace"}], "panels": [
+	  {"title": "A", "type": "timeseries", "targets": [{"expr": "sum(up{__CLUSTER__ namespace=~\"$ns\"})"}],
+	   "thresholds": [{"value": 90, "color": "red", "op": "gt", "for": 300}], "data_links": [{"title": "Go", "url": "/x"}]}
+	]}`
+
+	resp := runDashboardBuilder(t, answer, nil)
+	require.Equal(t, core.ConversationStatusCompleted, resp.Status, resp.Response)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Response[0]), &raw))
+	definition := raw["definition"].(map[string]any)
+	assert.Equal(t, []any{map[string]any{"name": "ns", "type": "query", "query": "up{__CLUSTER__}", "label_key": "namespace"}}, definition["variables"])
+	panel := definition["panels"].([]any)[0].(map[string]any)
+	assert.Equal(t, map[string]any{
+		"thresholds": []any{map[string]any{"value": float64(90), "color": "red", "op": "gt", "for": float64(300)}},
+		"data_links": []any{map[string]any{"title": "Go", "url": "/x"}},
+	}, panel["options"])
+}
+
+func TestCheckGeneratedPromQLReadsVariablesAsAll(t *testing.T) {
+	for _, expr := range []string{`sum(up{__CLUSTER__ namespace=~"$namespace"})`, `sum(up{a=~"${a}", b!~"${b:pipe}"})`} {
+		assert.NoError(t, checkGeneratedPromQL(expr), expr)
+	}
+	for _, expr := range []string{`rate(up[$window])`, `topk($n, up)`} {
+		assert.Error(t, checkGeneratedPromQL(expr), expr)
+	}
+}
+
+func TestRegexMatchVariables(t *testing.T) {
+	declared := map[string]bool{"ns": true, "pod": true}
+	for in, want := range map[string]string{
+		`up{namespace="$ns"}`:              `up{namespace=~"$ns"}`,
+		`up{namespace = "${ns}"}`:          `up{namespace =~ "${ns}"}`,
+		`up{pod!="$pod"}`:                  `up{pod!~"$pod"}`,
+		`up{namespace=~"$ns"}`:             `up{namespace=~"$ns"}`,
+		`up{job="$other"}`:                 `up{job="$other"}`,
+		`up{namespace="$ns", pod!="$pod"}`: `up{namespace=~"$ns", pod!~"$pod"}`,
+	} {
+		assert.Equal(t, want, regexMatchVariables(in, declared), in)
+	}
+}
+
+// `$1` is label_replace's capture group, not a variable: a variable name never
+// starts with a digit, and the page leaves `$1` alone too.
+func TestDashboardBuilderKeepsCaptureGroupReferences(t *testing.T) {
+	expr := `label_replace(up{__CLUSTER__}, "short", "$1", "pod", "(.*)-abc")`
+	answer := `{"title": "T", "panels": [{"title": "P", "type": "stat", "targets": [{"expr": ` + strconvQuote(expr) + `}]}]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	require.Len(t, draft.Definition.Panels, 1)
+	assert.Equal(t, expr, draft.Definition.Panels[0].Targets[0].Expr)
+	assert.Empty(t, draft.Warnings)
+}
+
+func TestDashboardBuilderDropsASelfReferencingVariable(t *testing.T) {
+	answer := `{"title": "T", "variables": [{"name": "ns", "query": "up{__CLUSTER__ namespace=~\"$ns\"}", "label_key": "namespace"}],
+	  "panels": [{"title": "P", "type": "stat", "targets": [{"expr": "sum(up{__CLUSTER__})"}]}]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	assert.Empty(t, draft.Definition.Variables)
+	assert.Contains(t, strings.Join(draft.Warnings, "\n"), "Variable $ns: dropped — its query uses $ns")
+}
+
+// A variable whose query uses a dropped one is dropped too, wherever it sits in
+// the list, and so is a panel that filters on it.
+func TestDashboardBuilderDropsVariablesStrandedByADroppedOne(t *testing.T) {
+	for name, order := range map[string]string{
+		"user before dropped": `{"name": "pod", "query": "up{__CLUSTER__ namespace=~\"$ns\"}", "label_key": "pod"},
+		  {"name": "ns", "query": "up{__CLUSTER__ job=~\"$missing\"}", "label_key": "namespace"}`,
+		"user after dropped": `{"name": "ns", "query": "up{__CLUSTER__ job=~\"$missing\"}", "label_key": "namespace"},
+		  {"name": "pod", "query": "up{__CLUSTER__ namespace=~\"$ns\"}", "label_key": "pod"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			answer := `{"title": "T", "variables": [` + order + `],
+			  "panels": [{"title": "Filtered", "type": "stat", "targets": [{"expr": "sum(up{__CLUSTER__ pod=~\"$pod\"})"}]},
+			             {"title": "Plain", "type": "stat", "targets": [{"expr": "sum(up{__CLUSTER__})"}]}]}`
+
+			draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+			assert.Empty(t, draft.Definition.Variables)
+			warnings := strings.Join(draft.Warnings, "\n")
+			assert.Contains(t, warnings, "Variable $ns: dropped — its query uses $missing")
+			assert.Contains(t, warnings, "Variable $pod: dropped — its query uses $ns")
+			require.Len(t, draft.Definition.Panels, 1)
+			assert.Equal(t, "Plain", draft.Definition.Panels[0].Title)
+		})
+	}
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
