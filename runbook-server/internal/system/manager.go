@@ -30,8 +30,12 @@ func NewSystemJobManager(c client.Client, logger *slog.Logger) *SystemJobManager
 
 // EnsureSchedules makes sure all required system schedules exist and are up to date.
 // It registers both hardcoded system schedules and cron triggers loaded from YAML.
+// A schedule that fails does not stop the others: one wedged schedule on the
+// Temporal side would otherwise block every schedule listed after it. The
+// failures come back joined, so the caller can retry the pass.
 func (m *SystemJobManager) EnsureSchedules(ctx context.Context, cronTriggers []CronTrigger) error {
 	m.logger.Info("Ensuring system schedules are up to date...")
+	var errs []error
 
 	// System cleanup schedule (hardcoded — internal to runbook-server)
 	if err := m.ensureSchedule(ctx, scheduleConfig{
@@ -41,7 +45,8 @@ func (m *SystemJobManager) EnsureSchedules(ctx context.Context, cronTriggers []C
 		cron:       "*/15 * * * *",
 		taskQueue:  SystemTaskQueue,
 	}); err != nil {
-		return err
+		m.logger.Warn("failed to ensure schedule", "scheduleID", "system-state-cleanup", "error", err)
+		errs = append(errs, err)
 	}
 
 	// Cron triggers from YAML config
@@ -83,7 +88,9 @@ func (m *SystemJobManager) EnsureSchedules(ctx context.Context, cronTriggers []C
 			taskQueue:     SystemTaskQueue,
 			catchupWindow: catchupWindow,
 		}); err != nil {
-			return err
+			m.logger.Warn("failed to ensure schedule", "scheduleID", scheduleID, "error", err)
+			errs = append(errs, err)
+			continue
 		}
 		m.logger.Info("Registered cron trigger", "name", trigger.Name, "schedule", trigger.Schedule, "webhook", trigger.Webhook)
 	}
@@ -92,7 +99,7 @@ func (m *SystemJobManager) EnsureSchedules(ctx context.Context, cronTriggers []C
 		m.deleteRetiredCronSchedules(ctx, cronTriggers)
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // deleteRetiredCronSchedules deletes cron schedules whose trigger is no longer

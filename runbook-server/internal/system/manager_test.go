@@ -2,6 +2,7 @@ package system
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -51,4 +52,33 @@ func TestDeleteRetiredCronSchedules(t *testing.T) {
 	retired.AssertExpectations(t)
 	gone.AssertExpectations(t)
 	schedules.AssertNumberOfCalls(t, "GetHandle", 2)
+}
+
+// A schedule that fails to sync must not stop the ones after it, and the
+// failure is still reported so the caller can retry.
+func TestEnsureSchedulesContinuesPastFailure(t *testing.T) {
+	ok := &mocks.ScheduleHandle{}
+	ok.On("Describe", mock.Anything).Return(&client.ScheduleDescription{}, nil)
+	ok.On("Update", mock.Anything, mock.Anything).Return(nil)
+	wedged := &mocks.ScheduleHandle{}
+	wedged.On("Describe", mock.Anything).Return(nil, context.DeadlineExceeded)
+
+	schedules := &mocks.ScheduleClient{}
+	schedules.On("GetHandle", mock.Anything, "system-state-cleanup").Return(ok)
+	schedules.On("GetHandle", mock.Anything, "cron-slo-execute").Return(wedged)
+	schedules.On("GetHandle", mock.Anything, "cron-insight-refresh").Return(ok)
+	schedules.On("List", mock.Anything, mock.Anything).Return(&scheduleEntries{}, nil)
+	tc := &mocks.Client{}
+	tc.On("ScheduleClient").Return(schedules)
+
+	m := NewSystemJobManager(tc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	err := m.EnsureSchedules(context.Background(), []CronTrigger{
+		{Name: "SLO Execute", Schedule: "0 * * * *"},
+		{Name: "Insight Refresh", Schedule: "0 * * * *"},
+	})
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected the wedged schedule's error, got %v", err)
+	}
+	ok.AssertNumberOfCalls(t, "Update", 2)
 }

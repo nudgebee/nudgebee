@@ -342,23 +342,24 @@ func main() {
 		}
 
 		sysManager := system.NewSystemJobManager(temporalClient, slog.Default())
-		if err := sysManager.EnsureSchedules(context.Background(), cronTriggers); err != nil {
-			// One retry to ride out a transient Temporal frontend stall on a single
-			// UpdateSchedule RPC (the SDK's default per-call timeout is ~10s, so a
-			// single slow call here would otherwise crash-loop the pod).
-			slog.Warn("failed to ensure system schedules, retrying once", "error", err)
-			time.Sleep(5 * time.Second)
-			if err := sysManager.EnsureSchedules(context.Background(), cronTriggers); err != nil {
-				slog.Error("failed to ensure system schedules, terminating", "error", err)
-				os.Exit(1)
-			}
-		}
+		// Never exit on failure here. On an existing install the schedules are
+		// already in Temporal, so a failed pass only delays spec updates (and the
+		// background retry below still creates missing ones); a restart cannot fix a schedule wedged on the Temporal side and just
+		// crash-loops the pod (#37137, and again when cron-slo-execute's
+		// scheduler workflow stalled after Postgres connection exhaustion).
+		ensureErr := sysManager.EnsureSchedules(context.Background(), cronTriggers)
 
 		// Ensure Search Attributes
 		// This might fail if the user (temporal client) doesn't have permissions (e.g. generic worker vs admin).
 		// We log warn but don't exit, as they might already exist.
 		if err := system.EnsureSearchAttributes(context.Background(), temporalClient, slog.Default(), "default"); err != nil {
 			slog.Warn("Failed to ensure search attributes (this is expected if not admin)", "error", err)
+		}
+
+		for backoff := 30 * time.Second; ensureErr != nil; backoff = min(backoff*2, 10*time.Minute) {
+			slog.Error("failed to ensure system schedules, retrying in background", "retry_in", backoff, "error", ensureErr)
+			time.Sleep(backoff)
+			ensureErr = sysManager.EnsureSchedules(context.Background(), cronTriggers)
 		}
 	}()
 	// ---------------------------
