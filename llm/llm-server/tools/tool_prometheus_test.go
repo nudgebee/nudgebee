@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"nudgebee/llm/security"
@@ -418,13 +419,158 @@ func TestListMetricsLabelValuesTool_SchemaContract(t *testing.T) {
 	assert.Equal(t, ToolMetricsLabelValues, tool.Name())
 	schema := tool.InputSchema()
 	assert.Equal(t, []string{"label"}, schema.Required)
-	for _, key := range []string{"label", "filter", "metric"} {
+	for _, key := range []string{"label", "filter", "metric", "match", "start_time", "end_time"} {
 		assert.Contains(t, schema.Properties, key)
 	}
+	// The discovery the agent used to do through /api/v1/series must be named here.
+	assert.Contains(t, tool.Description(), `{"label": "__name__", "match": ["namespace=demo"]}`)
 	// metrics_labels_list returns names; this tool is the only source of values.
 	// The descriptions must not blur that, or the planner picks the wrong one.
 	assert.Contains(t, tool.Description(), "VALUES")
 	assert.Contains(t, ListMetricsLabelsTool{}.Description(), "labels")
+}
+
+func TestParseLabelMatchers(t *testing.T) {
+	got, err := parseLabelMatchers([]string{"namespace=demo", `pod=~"checkout-.*"`, "container!=POD", "msg=a!=b", " "})
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{
+		{"label": "namespace", "operator": "_eq", "value": "demo"},
+		{"label": "pod", "operator": "_regex", "value": "checkout-.*"},
+		{"label": "container", "operator": "_neq", "value": "POD"},
+		{"label": "msg", "operator": "_eq", "value": "a!=b"},
+	}, got)
+
+	// The shapes a model reaches for when it is thinking in raw PromQL. Each must come
+	// back as an error that says how to pass it, not reach the backend as a bad matcher.
+	for _, bad := range []string{`{namespace="demo"}`, `namespace="demo",pod="x"`, "namespace", "=demo", "namespace="} {
+		_, err := parseLabelMatchers([]string{bad})
+		assert.Error(t, err, bad)
+	}
+}
+
+func TestListMetricsLabelValuesTool_BadMatchOrWindowIsBadInput(t *testing.T) {
+	tool := ListMetricsLabelValuesTool{Provider: "prometheus"}
+	for _, args := range []map[string]any{
+		{"label": "__name__", "match": []any{`{namespace="demo"}`}},
+		{"label": "__name__", "match": "namespace=demo", "start_time": "an hour ago"},
+		{"label": "__name__", "start_time": "2026-11-03T11:00:00Z", "end_time": "2026-11-03T10:00:00Z"},
+	} {
+		resp, err := tool.Call(core.NbToolContext{}, core.NBToolCallRequest{Arguments: args})
+		require.NoError(t, err)
+		assert.Equal(t, core.NBToolResponseStatusError, resp.Status, args)
+		assert.True(t, resp.IsBadInput, args)
+	}
+}
+
+// stubLabelValues stands in for the label-values backend and records each request.
+func stubLabelValues(t *testing.T, answer func(req map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error)) *[]map[string]any {
+	t.Helper()
+	var reqs []map[string]any
+	orig := listMetricsLabelValues
+	listMetricsLabelValues = func(_ security.RequestContext, _, _, _ string, request ...map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		reqs = append(reqs, request[0])
+		return answer(request[0])
+	}
+	t.Cleanup(func() { listMetricsLabelValues = orig })
+	return &reqs
+}
+
+func callLabelValues(t *testing.T, tool ListMetricsLabelValuesTool, args map[string]any) map[string]any {
+	t.Helper()
+	t.Cleanup(func() {
+		metricsLabelValuesCache.Range(func(k, _ any) bool { metricsLabelValuesCache.Delete(k); return true })
+	})
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "a"}
+	resp, err := tool.Call(ctx, core.NBToolCallRequest{Arguments: args})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out), resp.Data)
+	return out
+}
+
+func labelValues(values ...string) core.ObservabilityMetricsLabelValuesResponse {
+	out := core.ObservabilityMetricsLabelValuesResponse{}
+	for _, v := range values {
+		out.Values = append(out.Values, core.ObservabilityMetricsLabelValue{Value: v})
+	}
+	return out
+}
+
+// A provider that cannot apply match is not offered it, so the model never
+// spends a turn on a refusal.
+func TestListMetricsLabelValuesTool_MatchOnlyWhereProviderScopes(t *testing.T) {
+	for _, provider := range []string{"prometheus", ""} {
+		tool := ListMetricsLabelValuesTool{Provider: provider}
+		assert.Contains(t, tool.InputSchema().Properties, "match", provider)
+		assert.Contains(t, tool.Description(), `"match"`, provider)
+	}
+	for _, provider := range []string{"ES", "datadog", "chronosphere"} {
+		tool := ListMetricsLabelValuesTool{Provider: provider}
+		assert.NotContains(t, tool.InputSchema().Properties, "match", provider)
+		assert.NotContains(t, tool.InputSchema().Properties, "start_time", provider)
+		assert.NotContains(t, tool.Description(), "match", provider)
+	}
+}
+
+// match passed anyway on such a provider is answered in the same call: the values,
+// marked as not scoped, instead of an error the model has to retry around.
+func TestListMetricsLabelValuesTool_UnscopableProviderAnswersUnscoped(t *testing.T) {
+	reqs := stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("api", "web"), nil
+	})
+
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "datadog"}, map[string]any{"label": "service", "match": []any{"namespace=demo"}})
+
+	require.Len(t, *reqs, 1, "one backend call")
+	assert.NotContains(t, fmt.Sprint((*reqs)[0]), "label_matchers")
+	assert.Equal(t, false, out["scoped"])
+	assert.Contains(t, out["note"], "cannot filter by 'match'")
+	assert.Equal(t, []any{"api", "web"}, out["values"])
+}
+
+// A refusal the tool did not expect (the provider resolved differently than the one
+// it was built for) is retried once without matchers, inside the same tool call.
+func TestListMetricsLabelValuesTool_RefusalIsRetriedUnscoped(t *testing.T) {
+	reqs := stubLabelValues(t, func(req map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		if params, _ := req["request"].(map[string]any); params["label_matchers"] != nil {
+			return core.ObservabilityMetricsLabelValuesResponse{}, errors.New("services: metrics_list_label_values failed with status 500: observability: label_matchers are not supported by this account's metrics provider; list the label's values without them")
+		}
+		return labelValues("up"), nil
+	})
+
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "prometheus"}, map[string]any{"label": "__name__", "match": []any{"namespace=demo"}})
+
+	require.Len(t, *reqs, 2)
+	assert.Equal(t, false, out["scoped"])
+	assert.Equal(t, []any{"up"}, out["values"])
+}
+
+// A scoped answer carries no "scoped" marker and its matchers reach the backend.
+func TestListMetricsLabelValuesTool_ScopedLookupSendsMatchers(t *testing.T) {
+	reqs := stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("http_requests_total"), nil
+	})
+
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "prometheus"}, map[string]any{
+		"label": "__name__", "match": []any{"namespace=demo"}, "start_time": "2026-11-03T10:00:00Z", "end_time": "2026-11-03T11:00:00Z",
+	})
+
+	require.Len(t, *reqs, 1)
+	params, _ := (*reqs)[0]["request"].(map[string]any)
+	assert.Equal(t, []map[string]any{{"label": "namespace", "operator": "_eq", "value": "demo"}}, params["label_matchers"])
+	assert.Equal(t, time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC).UnixMilli(), (*reqs)[0]["start_time"])
+	assert.NotContains(t, out, "scoped")
+}
+
+func TestLabelValuesCacheKey_MatchAndWindowAreDistinct(t *testing.T) {
+	base := labelValuesCacheKey{accountId: "acct", provider: "prometheus", label: "__name__"}
+	scoped := base
+	scoped.match = "namespace=demo"
+	windowed := scoped
+	windowed.startTime = "2026-11-03T10:00:00Z"
+	assert.NotEqual(t, base, scoped, "a namespace-scoped list must not be served the cluster-wide one")
+	assert.NotEqual(t, scoped, windowed)
 }
 
 // The empty-result guidance is the agent's only cue at the exact moment it would

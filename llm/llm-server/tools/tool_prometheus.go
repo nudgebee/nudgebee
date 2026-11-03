@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -49,6 +50,9 @@ type labelValuesCacheKey struct {
 	label     string
 	filter    string
 	metric    string
+	match     string
+	startTime string
+	endTime   string
 }
 
 var metricsLabelValuesCache sync.Map
@@ -103,6 +107,13 @@ func init() {
 
 // promQueryMetrics is the metrics backend call, a variable so tests can stand in for it.
 var promQueryMetrics = services_server.QueryMetrics
+
+// listMetricsLabelValues is the label-values backend call, a variable so tests can stand in for it.
+var listMetricsLabelValues = services_server.ListMetricsSeriesLabelValues
+
+// labelMatchersRefused is the part of services-server's refusal that names it:
+// the account's metrics provider cannot apply label_matchers.
+const labelMatchersRefused = "label_matchers are not supported"
 
 const (
 	// promMinStep is the finest step prometheus_execute accepts: a typical scrape interval.
@@ -1938,11 +1949,29 @@ func (m ListMetricsLabelValuesTool) Description() string {
 		* metric   (optional) narrows to one metric family on Prometheus. IGNORED on Elasticsearch, where the index is resolved from the integration config — do not pass an index here.
 		* Output: the list of values for that label, capped and reported as truncated when the cap is hit.
 
-		Purpose: Use this when a query returns no data for a resource you can name, to find out how that resource is actually spelled. Example: a node is known as 'worker-1' but node_* metrics are labelled by 'instance' holding an IP:port — look up the values of 'instance' instead of guessing another label name.`
+		Purpose: Use this when a query returns no data for a resource you can name, to find out how that resource is actually spelled. Example: a node is known as 'worker-1' but node_* metrics are labelled by 'instance' holding an IP:port — look up the values of 'instance' instead of guessing another label name.` + m.scopedDescription()
+}
+
+// labelValuesScopable reports whether the account's metrics provider applies
+// match and a window to a label-values lookup (services-server applies them on
+// Prometheus, agent-connected or hosted). Other providers would refuse them, so
+// the tool does not offer them there.
+func (m ListMetricsLabelValuesTool) labelValuesScopable() bool {
+	return m.Provider == "" || strings.EqualFold(m.Provider, "prometheus")
+}
+
+func (m ListMetricsLabelValuesTool) scopedDescription() string {
+	if !m.labelValuesScopable() {
+		return ""
+	}
+	return `
+		* match    (optional) only values from series that also carry these labels: a list like ["namespace=demo", "pod=~checkout-.*", "container!=POD"].
+		* start_time, end_time (optional, RFC3339) only values seen in this window.
+		To list the metric names a namespace or workload has, use label '__name__' with match, e.g. {"label": "__name__", "match": ["namespace=demo"]}. This answers what the Prometheus /api/v1/series API would, without its unbounded output — never query that API directly.`
 }
 
 func (m ListMetricsLabelValuesTool) InputSchema() core.ToolSchema {
-	return core.ToolSchema{
+	schema := core.ToolSchema{
 		Type: core.ToolSchemaTypeObject,
 		Properties: map[string]core.ToolSchemaProperty{
 			"label": {
@@ -1960,6 +1989,76 @@ func (m ListMetricsLabelValuesTool) InputSchema() core.ToolSchema {
 		},
 		Required: []string{"label"},
 	}
+	if m.labelValuesScopable() {
+		schema.Properties["match"] = core.ToolSchemaProperty{
+			Type:        core.ToolSchemaTypeArray,
+			Items:       map[string]any{"type": "string"},
+			Description: "Optional label matchers: only values from series that also carry these labels. Each is label=value, label!=value or label=~regex, e.g. [\"namespace=demo\"]. With label '__name__' this lists the metric names those series have.",
+		}
+		schema.Properties["start_time"] = core.ToolSchemaProperty{
+			Type:        core.ToolSchemaTypeString,
+			Description: "Optional start of the window to look in (RFC3339).",
+		}
+		schema.Properties["end_time"] = core.ToolSchemaProperty{
+			Type:        core.ToolSchemaTypeString,
+			Description: "Optional end of the window to look in (RFC3339).",
+		}
+	}
+	return schema
+}
+
+// parseLabelMatchers turns ["namespace=demo", "pod=~api-.*", "container!=POD"]
+// into the label_matchers services-server applies to a label-values lookup.
+func parseLabelMatchers(args []string) ([]map[string]any, error) {
+	operators := map[string]string{"=": "_eq", "!=": "_neq", "=~": "_regex"}
+	matchers := make([]map[string]any, 0, len(args))
+	for _, arg := range args {
+		arg = strings.TrimSpace(arg)
+		if arg == "" {
+			continue
+		}
+		m := labelMatcherArg.FindStringSubmatch(arg)
+		if m == nil {
+			return nil, fmt.Errorf("'match' entry %q must be one label=value, label!=value or label=~regex — not a {selector}; pass each matcher as its own list entry", arg)
+		}
+		label, value := strings.TrimSpace(m[1]), strings.Trim(strings.TrimSpace(m[3]), `"'`)
+		if label == "" || value == "" || strings.ContainsAny(label, "{}\"' ,") || strings.Contains(value, `"`) {
+			return nil, fmt.Errorf("'match' entry %q must be one label=value, label!=value or label=~regex — not a {selector}; pass each matcher as its own list entry", arg)
+		}
+		matchers = append(matchers, map[string]any{"label": label, "operator": operators[m[2]], "value": value})
+	}
+	return matchers, nil
+}
+
+// sortedJoin keys matchers by content, not by the order the caller listed them.
+func sortedJoin(args []string) string {
+	sorted := slices.Clone(args)
+	slices.Sort(sorted)
+	return strings.Join(sorted, "\x00")
+}
+
+// labelMatcherArg splits a matcher at its first operator, so a value that itself
+// contains "=" or "!=" stays part of the value.
+var labelMatcherArg = regexp.MustCompile(`^([^=!~]*)(=~|!=|=)(.*)$`)
+
+// parseLabelValuesWindow parses the optional RFC3339 window of a label-values lookup.
+func parseLabelValuesWindow(start, end string) (time.Time, time.Time, error) {
+	var startTime, endTime time.Time
+	var err error
+	if start = strings.TrimSpace(start); start != "" {
+		if startTime, err = time.Parse(time.RFC3339, start); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("'start_time' must be RFC3339 (e.g. 2026-11-03T10:00:00Z), got %q", start)
+		}
+	}
+	if end = strings.TrimSpace(end); end != "" {
+		if endTime, err = time.Parse(time.RFC3339, end); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("'end_time' must be RFC3339 (e.g. 2026-11-03T11:00:00Z), got %q", end)
+		}
+	}
+	if !startTime.IsZero() && !endTime.IsZero() && endTime.Before(startTime) {
+		return time.Time{}, time.Time{}, fmt.Errorf("'end_time' %s is before 'start_time' %s", end, start)
+	}
+	return startTime, endTime, nil
 }
 
 // sanitizeMetricsArg strips the wrapping a planner sometimes emits around an
@@ -2080,6 +2179,16 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 		}, nil
 	}
 
+	matchArgs := stringArrayArg(input, "match")
+	labelMatchers, err := parseLabelMatchers(matchArgs)
+	if err != nil {
+		return core.NBToolResponse{Data: "Error: " + err.Error(), Status: core.NBToolResponseStatusError, IsBadInput: true}, nil
+	}
+	startTime, endTime, err := parseLabelValuesWindow(argString(input, "start_time"), argString(input, "end_time"))
+	if err != nil {
+		return core.NBToolResponse{Data: "Error: " + err.Error(), Status: core.NBToolResponseStatusError, IsBadInput: true}, nil
+	}
+
 	provider := "prometheus"
 	if m.Provider != "" {
 		provider = m.Provider
@@ -2093,6 +2202,9 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 		label:     label,
 		filter:    filter,
 		metric:    metric,
+		match:     sortedJoin(matchArgs),
+		startTime: argString(input, "start_time"),
+		endTime:   argString(input, "end_time"),
 	}
 	if cached, ok := metricsLabelValuesCache.Load(cacheKey); ok {
 		if entry, ok := cached.(metricsListCacheEntry); ok && time.Now().Before(entry.expiry) {
@@ -2115,14 +2227,39 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 		esIndex = getESMetricIndexPattern(nbRequestContext, m.DefaultIndex)
 	}
 	providerParams := labelValuesProviderParams(provider, metric, filter, esIndex)
-	var extraRequest []map[string]any
-	if len(providerParams) > 0 {
-		extraRequest = append(extraRequest, map[string]any{"request": providerParams})
+	// A provider that cannot apply matchers is not sent them; the values come back
+	// unscoped and say so, in the same call, rather than as an error the agent
+	// has to read and retry around.
+	unscoped := len(labelMatchers) > 0 && !m.labelValuesScopable()
+	buildRequest := func(withMatchers bool) map[string]any {
+		params := maps.Clone(providerParams)
+		if withMatchers {
+			params["label_matchers"] = labelMatchers
+		}
+		extraRequest := map[string]any{}
+		if len(params) > 0 {
+			extraRequest["request"] = params
+		}
+		if !startTime.IsZero() {
+			extraRequest["start_time"] = startTime.UnixMilli()
+		}
+		if !endTime.IsZero() {
+			extraRequest["end_time"] = endTime.UnixMilli()
+		}
+		return extraRequest
 	}
 
-	valuesResponse, err := services_server.ListMetricsSeriesLabelValues(
-		*nbRequestContext.Ctx, nbRequestContext.AccountId, provider, label, extraRequest...,
+	valuesResponse, err := listMetricsLabelValues(
+		*nbRequestContext.Ctx, nbRequestContext.AccountId, provider, label, buildRequest(len(labelMatchers) > 0 && !unscoped),
 	)
+	if err != nil && len(labelMatchers) > 0 && !unscoped && strings.Contains(err.Error(), labelMatchersRefused) {
+		// The provider resolved for this account differs from the one the tool was
+		// built for (a cross-account target, a changed integration): same fallback.
+		unscoped = true
+		valuesResponse, err = listMetricsLabelValues(
+			*nbRequestContext.Ctx, nbRequestContext.AccountId, provider, label, buildRequest(false),
+		)
+	}
 	if err != nil {
 		nbRequestContext.Ctx.GetLogger().Error("metrics: unable to fetch label values", "error", err.Error(), "label", label)
 		return core.NBToolResponse{
@@ -2163,8 +2300,16 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 	}
 
 	payload := map[string]any{"label": label, "values": values, "matched": matched, "truncated": truncated}
+	var notes []string
+	if unscoped {
+		payload["scoped"] = false
+		notes = append(notes, fmt.Sprintf("This metrics provider (%s) cannot filter by 'match', so these are the label's values everywhere, not only where %s.", provider, strings.Join(matchArgs, ", ")))
+	}
 	if truncated {
-		payload["note"] = fmt.Sprintf("Showing %d of %d values. Pass a 'filter' substring to narrow the results.", len(values), matched)
+		notes = append(notes, fmt.Sprintf("Showing %d of %d values. Pass a 'filter' substring to narrow the results.", len(values), matched))
+	}
+	if len(notes) > 0 {
+		payload["note"] = strings.Join(notes, " ")
 	}
 
 	dataResponse, err := common.MarshalJson(payload)

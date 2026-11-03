@@ -332,6 +332,33 @@ func TestNbctlDefaultLabelValuesDocument(t *testing.T) {
 	assert.NoError(t, checkNbctlFields("request", op.Args["request"], workspaceNbctlActions["logs_list_label_values"].fields))
 }
 
+// The scoped label-value lookups nbctl sends for --match and the time window
+// pass the allowlist: metric label_matchers ride in the provider-params map,
+// log current_filters and the window at the top level.
+func TestNbctlScopedLabelValuesDocuments(t *testing.T) {
+	op, err := parseNbctlOperation(`query MetricsLabelValueList($request: FetchMetricsLabelValueRequest!) {
+  metrics_list_label_values(request: $request) {
+    value
+  }
+}`, map[string]any{"request": map[string]any{
+		"account_id": "acct", "label": "__name__", "start_time": 1.0, "end_time": 2.0,
+		"request": map[string]any{"label_matchers": []any{map[string]any{"label": "namespace", "operator": "_eq", "value": "demo"}}},
+	}})
+	require.NoError(t, err)
+	assert.NoError(t, checkNbctlFields("request", op.Args["request"], workspaceNbctlActions["metrics_list_label_values"].fields))
+
+	op, err = parseNbctlOperation(`query FetchLogLabelValues($request: FetchLogLabelValuesRequest!) {
+  logs_list_label_values(request: $request) {
+    value
+  }
+}`, map[string]any{"request": map[string]any{
+		"account_id": "acct", "label_name": "pod", "start_time": 1.0, "end_time": 2.0,
+		"current_filters": map[string]any{"namespace": "demo"},
+	}})
+	require.NoError(t, err)
+	assert.NoError(t, checkNbctlFields("request", op.Args["request"], workspaceNbctlActions["logs_list_label_values"].fields))
+}
+
 func nbctlProxyRaw(t *testing.T, token, document string, variables map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"query": document, "variables": variables})

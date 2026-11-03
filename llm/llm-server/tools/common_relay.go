@@ -1272,7 +1272,7 @@ func (e *RelayOutputTooLargeError) Error() string {
 		size = fmt.Sprintf("%.1f MB", float64(e.Bytes)/(1<<20))
 	}
 	return fmt.Sprintf("command output was %s (limit %.1f MB), so it was discarded. Run a narrower command that prints less. "+
-		"For metric discovery do not call Prometheus or VictoriaMetrics /api/v1/series through kubectl exec: list metric names with the metrics_list or metrics_label_values tool, or `nbctl metrics list-metrics`; "+
+		"For metric discovery do not call Prometheus or VictoriaMetrics /api/v1/series through kubectl exec: list metric names with the metrics_list tool or `nbctl metrics list-metrics`, and a namespace's metric names with metrics_label_values (label __name__, match namespace=<ns>); "+
 		"if you need /api/v1/series, pass a __name__ matcher and limit=. "+
 		"For logs use the logs tools or `nbctl logs query` with a narrower selector and time window. "+
 		"For kubectl, filter in the cluster (-n, -l, --field-selector, -o jsonpath) instead of piping a full dump into jq.",
