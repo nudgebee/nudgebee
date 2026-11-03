@@ -291,6 +291,12 @@ export interface IncidentMember {
   firing_count: number;
   first_seen_at: string;
   last_seen_at: string;
+  event_id: string;
+  score: number | null;
+  priority: string;
+  workload: string;
+  namespace: string;
+  investigated: boolean;
 }
 
 export interface IncidentAnalysisMember {
@@ -324,13 +330,61 @@ export interface IncidentSummary {
   started_at: string;
   closed_at: string | null;
   analysis: IncidentAnalysis | null;
+  score: number | null;
+  priority: string;
+  priority_member_key: string;
+  workload: string;
+  namespace: string;
+  last_seen_at: string | null;
   members: IncidentMember[];
   merged_from: IncidentMergedFrom[];
 }
 
+export interface IncidentListParams {
+  cloud_account_ids?: string[];
+  start_time?: number;
+  end_time?: number;
+  status?: '' | 'open' | 'closed';
+  priorities?: string[];
+  search?: string;
+  sort?: 'priority' | 'recent';
+  limit?: number;
+  offset?: number;
+}
+
+export interface IncidentList {
+  incidents: IncidentSummary[];
+  total: number;
+  open_count: number;
+  closed_count: number;
+}
+
 const INCIDENTS_LIST = `
-mutation IncidentsList($cloud_account_ids: [String], $limit: Int) {
-  incidents_list(cloud_account_ids: $cloud_account_ids, limit: $limit) {
+mutation IncidentsList(
+  $cloud_account_ids: [String]
+  $start_time: Float
+  $end_time: Float
+  $status: String
+  $priorities: [String]
+  $search: String
+  $sort: String
+  $limit: Int
+  $offset: Int
+) {
+  incidents_list(
+    cloud_account_ids: $cloud_account_ids
+    start_time: $start_time
+    end_time: $end_time
+    status: $status
+    priorities: $priorities
+    search: $search
+    sort: $sort
+    limit: $limit
+    offset: $offset
+  ) {
+    total
+    open_count
+    closed_count
     incidents {
       id
       cloud_account_id
@@ -339,6 +393,12 @@ mutation IncidentsList($cloud_account_ids: [String], $limit: Int) {
       started_at
       closed_at
       analysis
+      score
+      priority
+      priority_member_key
+      workload
+      namespace
+      last_seen_at
       members {
         incident_id
         member_key
@@ -349,6 +409,12 @@ mutation IncidentsList($cloud_account_ids: [String], $limit: Int) {
         firing_count
         first_seen_at
         last_seen_at
+        event_id
+        score
+        priority
+        workload
+        namespace
+        investigated
       }
       merged_from {
         title
@@ -1116,12 +1182,10 @@ const apiTriage = {
   /**
    * List incidents for the Incidents tab.
    */
-  async listIncidents(data: { cloud_account_ids?: string[]; limit?: number }): Promise<IncidentSummary[]> {
-    const response = await queryGraphQL(INCIDENTS_LIST, 'IncidentsList', {
-      cloud_account_ids: data.cloud_account_ids,
-      limit: data.limit,
-    });
-    return response?.data?.data?.incidents_list?.incidents ?? [];
+  async listIncidents(data: IncidentListParams): Promise<IncidentList> {
+    const response = await queryGraphQL(INCIDENTS_LIST, 'IncidentsList', data);
+    const out = response?.data?.data?.incidents_list;
+    return { incidents: out?.incidents ?? [], total: out?.total ?? 0, open_count: out?.open_count ?? 0, closed_count: out?.closed_count ?? 0 };
   },
 
   /**

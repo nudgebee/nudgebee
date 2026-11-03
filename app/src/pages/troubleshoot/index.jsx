@@ -315,7 +315,7 @@ const TroubleshootPage = () => {
       {selectedTab === 0 && blockedTab && <PermissionDeniedContent message={blockedTab.disabledTooltip} />}
       {selectedTab === 0 && !blockedTab && (
         <div style={{ margin: '0px var(--ds-space-6)' }}>
-          {selectedSubTab <= 3 && (
+          {(selectedSubTab <= 3 || selectedSubTab === 6) && (
             <Box sx={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--ds-space-4)' }}>
               <BriefingFilters />
             </Box>

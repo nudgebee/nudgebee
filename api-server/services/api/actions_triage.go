@@ -1037,9 +1037,25 @@ func handleIncidentsList(h *ActionRequest, c *gin.Context, ctx *security.Request
 			}
 		}
 	}
-	limit := 0
+	params := triage.IncidentListParams{
+		Status: inputString(h.Input, "status"),
+		Search: inputString(h.Input, "search"),
+		Sort:   inputString(h.Input, "sort"),
+		Start:  inputEpochMillis(h.Input, "start_time"),
+		End:    inputEpochMillis(h.Input, "end_time"),
+	}
 	if v, ok := h.Input["limit"].(float64); ok {
-		limit = int(v)
+		params.Limit = int(v)
+	}
+	if v, ok := h.Input["offset"].(float64); ok {
+		params.Offset = int(v)
+	}
+	if ps, ok := h.Input["priorities"].([]interface{}); ok {
+		for _, p := range ps {
+			if s, ok := p.(string); ok && s != "" {
+				params.Priorities = append(params.Priorities, s)
+			}
+		}
 	}
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
@@ -1051,13 +1067,24 @@ func handleIncidentsList(h *ActionRequest, c *gin.Context, ctx *security.Request
 	if !ok {
 		return
 	}
-	incidents, err := triage.ListIncidents(ctx.GetContext(), dbms.Db, ctx.GetSecurityContext().GetTenantId(), accountIDs, limit)
+	params.AccountIDs = accountIDs
+	list, err := triage.ListIncidents(ctx.GetContext(), dbms.Db, ctx.GetSecurityContext().GetTenantId(), params)
 	if err != nil {
 		ctx.GetLogger().Error("Failed to list incidents", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list incidents"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"incidents": incidents})
+	c.JSON(http.StatusOK, list)
+}
+
+// inputEpochMillis reads a time sent as Unix milliseconds, as the page's time range is.
+func inputEpochMillis(input map[string]interface{}, key string) *time.Time {
+	v, ok := input[key].(float64)
+	if !ok || v <= 0 {
+		return nil
+	}
+	t := time.UnixMilli(int64(v)).UTC()
+	return &t
 }
 
 // handleEventGetTriageRules returns triage rules for requested accounts (or all accounts if cloud_account_id is empty)

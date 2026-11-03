@@ -105,8 +105,9 @@ func TestIncidentMerge_MovesMembersToTheEarlierIncident(t *testing.T) {
 	assert.Equal(t, 1, m.count(t, `SELECT count(*) FROM incidents WHERE cloud_account_id = $1 AND analysis_requested_at IS NOT NULL AND analysis_run_id IS NULL`),
 		"the survivor reruns on the new member set")
 
-	list, err := ListIncidents(context.Background(), m.db, m.tenant, []string{m.account}, 10)
+	got, err := ListIncidents(context.Background(), m.db, m.tenant, IncidentListParams{AccountIDs: []string{m.account}, Limit: 10})
 	require.NoError(t, err)
+	list := got.Incidents
 	require.Len(t, list, 1)
 	require.Len(t, list[0].MergedFrom, 1)
 	assert.Equal(t, "same denied key", list[0].MergedFrom[0].Reason)

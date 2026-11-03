@@ -110,12 +110,21 @@ func ProcessEvent(ctx context.Context, db *sqlx.DB, event *models.Event) error {
 			)
 		}
 
+		scoreSaved := true
 		if err := UpdateEventScore(ctx, db, event.Id, result); err != nil {
 			slog.ErrorContext(ctx, "Failed to update event score", "error", err, "event_id", event.Id)
+			scoreSaved = false
 		}
 
 		// Step 4b: A serious alert with nothing around it is still an incident. Only now is
-		// its priority known. Additive, like the grouping step.
+		// its priority known. Additive, like the grouping step. Every firing, children
+		// included, may become its member's peak, which sets the incident's priority. The
+		// priority is read from the stored score, so an unsaved one must not become the peak.
+		if incidentGroupingEnabled() && scoreSaved {
+			if err := raiseIncidentMemberPeak(ctx, db, event, result); err != nil {
+				slog.WarnContext(ctx, "Failed to raise incident member peak", "error", err, "event_id", event.Id)
+			}
+		}
 		if incidentGroupingEnabled() && !isIncidentChild {
 			if err := openLoneIncident(ctx, db, event, result.Priority); err != nil {
 				slog.WarnContext(ctx, "Failed to open incident for lone alert", "error", err, "event_id", event.Id)

@@ -1457,7 +1457,14 @@ type Mutation {
 type Mutation {
   incidents_list(
     cloud_account_ids: [String]
+    start_time: Float
+    end_time: Float
+    status: String
+    priorities: [String]
+    search: String
+    sort: String
     limit: Int
+    offset: Int
   ): IncidentsListOutput
 }
 
@@ -13860,6 +13867,12 @@ type IncidentMember {
   firing_count: Int!
   first_seen_at: String!
   last_seen_at: String!
+  event_id: String!
+  score: Int
+  priority: String!
+  workload: String!
+  namespace: String!
+  investigated: Boolean!
 }
 
 type IncidentSummary {
@@ -13870,6 +13883,12 @@ type IncidentSummary {
   started_at: String!
   closed_at: String
   analysis: jsonb
+  score: Int
+  priority: String!
+  priority_member_key: String!
+  workload: String!
+  namespace: String!
+  last_seen_at: String
   members: [IncidentMember!]!
   merged_from: [IncidentMergedFrom!]!
 }
@@ -13881,4 +13900,7 @@ type IncidentMergedFrom {
 
 type IncidentsListOutput {
   incidents: [IncidentSummary!]!
+  total: Int!
+  open_count: Int!
+  closed_count: Int!
 }

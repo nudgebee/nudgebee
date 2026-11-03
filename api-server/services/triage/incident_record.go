@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -264,13 +265,14 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 		if key == "" {
 			continue
 		}
-		// A key already in an open incident stays counted there.
+		// A key already in an open incident stays counted there. The row's own event is
+		// the member's first peak; later firings raise it once they are scored.
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO incident_members
-				(incident_id, cloud_account_id, member_key, alert_name, title, subject, is_chronic, first_seen_at, last_seen_at, last_started_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), $8)
+				(incident_id, cloud_account_id, member_key, alert_name, title, subject, is_chronic, first_seen_at, last_seen_at, last_started_at, peak_event_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), $8, $9)
 			ON CONFLICT (cloud_account_id, member_key) WHERE is_open DO NOTHING`,
-			incidentID, account, key, deref(r.AggregationKey), deref(r.Title), deref(r.SubjectName), noisy[deref(r.Fingerprint)], *r.StartsAt); err != nil {
+			incidentID, account, key, deref(r.AggregationKey), deref(r.Title), deref(r.SubjectName), noisy[deref(r.Fingerprint)], *r.StartsAt, r.ID); err != nil {
 			return fmt.Errorf("failed to add incident member: %w", err)
 		}
 	}
@@ -428,6 +430,15 @@ type IncidentMember struct {
 	FiringCount int       `db:"firing_count" json:"firing_count"`
 	FirstSeenAt time.Time `db:"first_seen_at" json:"first_seen_at"`
 	LastSeenAt  time.Time `db:"last_seen_at" json:"last_seen_at"`
+	// The rest comes from the member's highest-scored firing: the event to open, its
+	// score and priority, where it fired, and whether it has a finished investigation.
+	// Empty when that firing is not scored yet or is gone.
+	EventID      string `db:"-" json:"event_id"`
+	Score        *int   `db:"-" json:"score"`
+	Priority     string `db:"-" json:"priority"`
+	Workload     string `db:"-" json:"workload"`
+	Namespace    string `db:"-" json:"namespace"`
+	Investigated bool   `db:"-" json:"investigated"`
 }
 
 // IncidentSummary is one row of the Incidents tab.
@@ -439,7 +450,16 @@ type IncidentSummary struct {
 	StartedAt      time.Time        `db:"started_at" json:"started_at"`
 	ClosedAt       *time.Time       `db:"closed_at" json:"closed_at"`
 	Analysis       *json.RawMessage `db:"analysis" json:"analysis"`
-	Members        []IncidentMember `db:"-" json:"members"`
+	// Priority is the highest of the non-chronic members', and PriorityMemberKey names
+	// the member that sets it. Empty when no such member has a score. Workload and
+	// Namespace are that member's, or the first member's when none is scored.
+	Score             *int             `db:"-" json:"score"`
+	Priority          string           `db:"-" json:"priority"`
+	PriorityMemberKey string           `db:"-" json:"priority_member_key"`
+	Workload          string           `db:"-" json:"workload"`
+	Namespace         string           `db:"-" json:"namespace"`
+	LastSeenAt        *time.Time       `db:"-" json:"last_seen_at"`
+	Members           []IncidentMember `db:"-" json:"members"`
 	// MergedFrom names the incidents an agent found to be this same problem.
 	MergedFrom []IncidentMergedFrom `db:"-" json:"merged_from"`
 }
@@ -450,25 +470,116 @@ type IncidentMergedFrom struct {
 	Reason string `db:"reason" json:"reason"`
 }
 
-// ListIncidents returns the accounts' incidents newest first, with their members.
-// Empty accountIDs means every account of the tenant. The tenant always filters.
-func ListIncidents(ctx context.Context, db sqlx.ExtContext, tenantID string, accountIDs []string, limit int) ([]IncidentSummary, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+// IncidentListParams filters and orders the Incidents tab. Empty AccountIDs means every
+// account of the tenant. Start and End keep incidents that were open at any point in
+// the window. Status is "open", "closed" or empty for both. Sort is "priority" (the
+// default: most urgent first, open before closed, then newest) or "recent".
+type IncidentListParams struct {
+	AccountIDs []string
+	Start, End *time.Time
+	Status     string
+	Priorities []string
+	Search     string
+	Sort       string
+	Limit      int
+	Offset     int
+}
+
+// IncidentList is one page of incidents. Total counts every incident that matches; the
+// open and closed counts ignore the status filter, so the tab can show both.
+type IncidentList struct {
+	Incidents   []IncidentSummary `json:"incidents"`
+	Total       int               `json:"total"`
+	OpenCount   int               `json:"open_count"`
+	ClosedCount int               `json:"closed_count"`
+}
+
+// incidentListScanCap bounds the incidents read for one list. Priority is computed from
+// live scores, so filtering and sorting by it happens after the read; a day holds tens
+// of incidents, so the cap only matters for a very wide window.
+const incidentListScanCap = 2000
+
+// ListIncidents returns one page of the tenant's incidents with their members. The
+// tenant always filters.
+func ListIncidents(ctx context.Context, db sqlx.ExtContext, tenantID string, p IncidentListParams) (IncidentList, error) {
+	out := IncidentList{Incidents: []IncidentSummary{}}
+	if p.Limit <= 0 || p.Limit > 200 {
+		p.Limit = 50
 	}
-	incidents := []IncidentSummary{}
+	if p.Offset < 0 {
+		p.Offset = 0
+	}
+	var incidents []IncidentSummary
 	if err := sqlx.SelectContext(ctx, db, &incidents, `
 		SELECT id, cloud_account_id, status, title, started_at, closed_at, analysis
 		FROM incidents
 		WHERE tenant = $1 AND status <> 'merged'
 		  AND (coalesce(cardinality($2::uuid[]), 0) = 0 OR cloud_account_id = ANY($2::uuid[]))
-		ORDER BY started_at DESC LIMIT $3`,
-		tenantID, pq.Array(accountIDs), limit); err != nil {
-		return nil, fmt.Errorf("failed to list incidents: %w", err)
+		  AND ($3::timestamp IS NULL OR started_at <= $3::timestamp)
+		  AND ($4::timestamp IS NULL OR closed_at IS NULL OR closed_at >= $4::timestamp)
+		ORDER BY started_at DESC LIMIT $5`,
+		tenantID, pq.Array(p.AccountIDs), utcPtr(p.End), utcPtr(p.Start), incidentListScanCap); err != nil {
+		return out, fmt.Errorf("failed to list incidents: %w", err)
+	}
+	if len(incidents) == incidentListScanCap {
+		slog.WarnContext(ctx, "Incident list hit its read cap; older incidents in the window are left out", "tenant_id", tenantID, "cap", incidentListScanCap)
 	}
 	if len(incidents) == 0 {
-		return incidents, nil
+		return out, nil
 	}
+	if err := attachIncidentMembers(ctx, db, incidents); err != nil {
+		return out, err
+	}
+
+	search := strings.ToLower(strings.TrimSpace(p.Search))
+	wanted := make(map[string]bool, len(p.Priorities))
+	for _, pr := range p.Priorities {
+		wanted[strings.ToUpper(strings.TrimSpace(pr))] = true
+	}
+	matched := incidents[:0]
+	for _, inc := range incidents {
+		if search != "" && !incidentMatches(inc, search) {
+			continue
+		}
+		if len(wanted) > 0 && !wanted[inc.Priority] {
+			continue
+		}
+		if incidentIsOpen(inc.Status) {
+			out.OpenCount++
+		} else {
+			out.ClosedCount++
+		}
+		if (p.Status == "open" && !incidentIsOpen(inc.Status)) || (p.Status == "closed" && incidentIsOpen(inc.Status)) {
+			continue
+		}
+		matched = append(matched, inc)
+	}
+	if p.Sort != "recent" {
+		// The read is newest first, so a stable sort keeps that order inside a band.
+		sort.SliceStable(matched, func(a, b int) bool {
+			ra, rb := priorityRank(matched[a].Priority), priorityRank(matched[b].Priority)
+			if ra != rb {
+				return ra < rb
+			}
+			oa, ob := incidentIsOpen(matched[a].Status), incidentIsOpen(matched[b].Status)
+			return oa && !ob
+		})
+	}
+	out.Total = len(matched)
+	if p.Offset >= len(matched) {
+		return out, nil
+	}
+	page := matched[p.Offset:min(p.Offset+p.Limit, len(matched))]
+	if err := attachMergedFrom(ctx, db, page); err != nil {
+		return out, err
+	}
+	out.Incidents = page
+	return out, nil
+}
+
+// attachIncidentMembers loads each incident's members with their peak firing, and sets
+// the incident's priority, workload and last firing from them.
+func attachIncidentMembers(ctx context.Context, db sqlx.ExtContext, incidents []IncidentSummary) error {
 	ids := make([]string, len(incidents))
 	index := make(map[string]int, len(incidents))
 	for i := range incidents {
@@ -476,16 +587,86 @@ func ListIncidents(ctx context.Context, db sqlx.ExtContext, tenantID string, acc
 		incidents[i].Members = []IncidentMember{}
 		incidents[i].MergedFrom = []IncidentMergedFrom{}
 	}
-	var members []IncidentMember
-	if err := sqlx.SelectContext(ctx, db, &members, `
-		SELECT incident_id, member_key, coalesce(alert_name, '') AS alert_name, coalesce(title, '') AS title,
-		       coalesce(subject, '') AS subject, is_chronic, firing_count, first_seen_at, last_seen_at
-		FROM incident_members WHERE incident_id = ANY($1::uuid[]) ORDER BY first_seen_at`, pq.Array(ids)); err != nil {
-		return nil, fmt.Errorf("failed to list incident members: %w", err)
+	var rows []struct {
+		IncidentMember
+		PeakEventID  *string `db:"peak_event_id"`
+		PeakScore    *int    `db:"computed_score"`
+		PeakFactors  []byte  `db:"score_factors"`
+		Namespace    *string `db:"subject_namespace"`
+		Investigated bool    `db:"investigated"`
 	}
-	for _, m := range members {
-		i := index[m.IncidentID]
-		incidents[i].Members = append(incidents[i].Members, m)
+	if err := sqlx.SelectContext(ctx, db, &rows, `
+		SELECT m.incident_id, m.member_key, coalesce(m.alert_name, '') AS alert_name, coalesce(m.title, '') AS title,
+		       coalesce(m.subject, '') AS subject, m.is_chronic, m.firing_count, m.first_seen_at, m.last_seen_at,
+		       e.id AS peak_event_id, e.computed_score, e.score_factors, e.subject_namespace,
+		       coalesce(e.id IS NOT NULL AND EXISTS (
+		           SELECT 1 FROM event_log_analysis ela
+		           WHERE ela.event_fingerprint = e.fingerprint AND ela.cloud_account_id = e.cloud_account_id
+		             AND ela.event_aggregation_key = e.aggregation_key
+		             AND ela.analysis_type = 'investigation' AND ela.status = 'COMPLETED'), false) AS investigated
+		FROM incident_members m LEFT JOIN events e ON e.id = m.peak_event_id
+		WHERE m.incident_id = ANY($1::uuid[]) ORDER BY m.first_seen_at`, pq.Array(ids)); err != nil {
+		return fmt.Errorf("failed to list incident members: %w", err)
+	}
+	for _, row := range rows {
+		m := row.IncidentMember
+		m.EventID, m.Namespace, m.Investigated = deref(row.PeakEventID), deref(row.Namespace), row.Investigated
+		m.Workload = memberWorkload(m.MemberKey)
+		if parts := strings.Split(m.MemberKey, "|"); m.Namespace == "" && len(parts) >= 3 {
+			m.Namespace = parts[len(parts)-2]
+		}
+		if row.PeakScore != nil {
+			score := storedIncidentScore(*row.PeakScore, row.PeakFactors)
+			m.Score, m.Priority = &score, scoreToPriority(score)
+		}
+		inc := &incidents[index[m.IncidentID]]
+		inc.Members = append(inc.Members, m)
+		if inc.LastSeenAt == nil || m.LastSeenAt.After(*inc.LastSeenAt) {
+			seen := m.LastSeenAt
+			inc.LastSeenAt = &seen
+		}
+		if m.Score != nil && !m.IsChronic && (inc.Score == nil || *m.Score > *inc.Score) {
+			inc.Score, inc.Priority, inc.PriorityMemberKey = m.Score, m.Priority, m.MemberKey
+			inc.Workload, inc.Namespace = m.Workload, m.Namespace
+		}
+	}
+	for i := range incidents {
+		if inc := &incidents[i]; inc.PriorityMemberKey == "" && len(inc.Members) > 0 {
+			inc.Workload, inc.Namespace = inc.Members[0].Workload, inc.Members[0].Namespace
+		}
+	}
+	return nil
+}
+
+// utcPtr gives a window bound as the UTC wall time the incident columns store.
+func utcPtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+func incidentMatches(inc IncidentSummary, search string) bool {
+	if strings.Contains(strings.ToLower(inc.Title), search) {
+		return true
+	}
+	for _, m := range inc.Members {
+		for _, v := range []string{m.AlertName, m.Title, m.Subject, m.Workload, m.Namespace} {
+			if strings.Contains(strings.ToLower(v), search) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// attachMergedFrom names the incidents merged into each incident on the page.
+func attachMergedFrom(ctx context.Context, db sqlx.ExtContext, page []IncidentSummary) error {
+	ids := make([]string, len(page))
+	index := make(map[string]int, len(page))
+	for i := range page {
+		ids[i], index[page[i].ID] = page[i].ID, i
 	}
 	var merged []struct {
 		IncidentMergedFrom
@@ -494,13 +675,16 @@ func ListIncidents(ctx context.Context, db sqlx.ExtContext, tenantID string, acc
 	if err := sqlx.SelectContext(ctx, db, &merged, `
 		SELECT merged_into, title, coalesce(merge_reason, '') AS reason
 		FROM incidents WHERE merged_into = ANY($1::uuid[]) ORDER BY started_at`, pq.Array(ids)); err != nil {
-		return nil, fmt.Errorf("failed to list merged incidents: %w", err)
+		return fmt.Errorf("failed to list merged incidents: %w", err)
 	}
 	for _, m := range merged {
-		i := index[m.Into]
-		incidents[i].MergedFrom = append(incidents[i].MergedFrom, m.IncidentMergedFrom)
+		page[index[m.Into]].MergedFrom = append(page[index[m.Into]].MergedFrom, m.IncidentMergedFrom)
 	}
-	return incidents, nil
+	return nil
+}
+
+func incidentIsOpen(status string) bool {
+	return status == "active" || status == "quiet" || status == "recovered"
 }
 
 func isNoRows(err error) bool { return errors.Is(err, sql.ErrNoRows) }
