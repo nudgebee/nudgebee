@@ -40,6 +40,9 @@ import IntegrationDynamicFormModal from '@components/integrations/modal/Integrat
 import { savedConfigFlags } from '@components/integrations/form/schemaForm';
 import K8sAccountModal from '@components/integrations/modal/K8sAccountModal';
 import K8sAgentInstallDialog from '@components/integrations/modal/K8sAgentInstallDialog';
+import TeamsDefaultChannelDialog from '@components/integrations/modal/TeamsDefaultChannelDialog';
+import ChatDefaultChannelDialog from '@components/integrations/modal/ChatDefaultChannelDialog';
+import GoogleChatSetupDialog from '@components/integrations/modal/GoogleChatSetupDialog';
 import JiraAccountModal from '@components/integrations/modal/JiraAccountModal';
 import ServiceNowAccountModal from '@components/integrations/modal/ServiceNowAccountModal';
 import FreshdeskAccountModal from '@components/integrations/modal/FreshdeskAccountModal';
@@ -49,7 +52,6 @@ import GithubAccountModal from '@components/integrations/modal/GithubAccountModa
 import GitlabAccountModal from '@components/integrations/modal/GitlabAccountModal';
 import DiscordInstallModal from '@components/integrations/modal/DiscordInstallModal';
 import { openChatOAuthInstall } from '@components/integrations/chatOAuthInstall';
-import GoogleChatPermissionStatus from '@components/integrations/GoogleChatPermissionStatus';
 import AddLLMConfigModal from '@components/llm/AddLLMConfigModal';
 import AddAwsAccountModal from '@pages/accounts/AddAwsAccountModal';
 import AddGcpAccountModal from '@pages/accounts/AddGcpAccountModal';
@@ -356,21 +358,6 @@ const GLYPH_LABEL: Record<OnboardingState, string> = {
 };
 
 /**
- * True exactly when `alertsEvaluator` downgraded an otherwise-healthy Alerts
- * row to `partial` for the one reason it ever does: a webhook exists and
- * every provider on it is itself connected, but nothing has posted to it
- * yet. Shared by the caption below and the per-chip tone, so a provider
- * chip's own checkmark never contradicts the sentence sitting right under
- * it — a real customer finding, not a hypothetical (the chips show
- * "connected" while the row says "waiting", which reads as the chips lying).
- */
-const isWaitingForFirstAlert = (item: OnboardingItemStatus): boolean => {
-  if (item.id !== 'alerts' || item.state !== 'partial' || !item.connectedByState) return false;
-  const states = Object.values(item.connectedByState);
-  return states.length > 0 && states.every((s) => s === 'done');
-};
-
-/**
  * Known issue #34. `accountEvaluator`'s aggregate reads done the moment any
  * one account works (issue #30); `providerMatchEvaluator`'s reads the worst
  * across every match (issue #20). Both rules are individually correct for
@@ -390,11 +377,23 @@ const mixedStateNote = (item: OnboardingItemStatus): string | undefined => {
       item.missingDefaultChannel.length > 1 ? 'have' : 'has'
     } no default channel yet, so notifications that don't match a rule have nowhere to go.`;
   }
-  // `alertsEvaluator`'s own downgrade: every matched provider is itself
-  // `done`, yet the item reads `partial` — that combination only happens
-  // when a webhook URL exists but nothing has posted to it yet.
-  if (isWaitingForFirstAlert(item)) {
-    return 'Connected — waiting for the first alert to arrive.';
+  // `alertsEvaluator`'s own downgrade, now per-provider (#41114 follow-up):
+  // a webhook exists and is itself healthy, but nothing has posted to it
+  // yet — a different reason than a sibling provider's row still genuinely
+  // connecting, which also reads `partial` but never lands here.
+  if (item.waitingForFirstAlert?.length) {
+    // The common case — one provider total, and it's the one waiting — keeps
+    // the plain copy; naming it would be naming the only chip on the row.
+    // Once a sibling provider is also connected, "Connected" alone no longer
+    // says which one, so the message names the specific providers instead,
+    // same as `missingDefaultChannel` above always does.
+    if (item.connectedBy.length === 1) {
+      return 'Connected — waiting for the first alert to arrive.';
+    }
+    const names = item.waitingForFirstAlert.join(' and ');
+    return item.waitingForFirstAlert.length === 1
+      ? `${names} is connected — waiting for its first alert to arrive.`
+      : `${names} are connected — waiting for their first alert to arrive.`;
   }
   if (item.accounts) {
     return item.state === 'done' && item.accounts.some((a) => a.state !== 'done')
@@ -483,25 +482,34 @@ const StatusGlyph = ({ state, size = 20, spin = false, fraction }: { state: Onbo
  * Provider picker — tiles, then one dropdown for the long tail.       *
  * ------------------------------------------------------------------ */
 
+/** How a provider's own state reads, in words, on its tile and in the picker
+ *  dropdown. `blank` (never added) has none. */
+const PROVIDER_STATE_TEXT: Partial<Record<OnboardingState, string>> = {
+  done: 'connected',
+  partial: 'in progress',
+  error: 'needs attention',
+};
+
 /** One clickable provider tile — compact: a monogram-sized icon, a name, and
- *  (once connected) a small status glyph. Deliberately not the same full
- *  "Connected" text pill the chips elsewhere use: at this tile's width, the
- *  pill's own padding and word left barely any room for the provider's own
- *  name, which is the one thing the tile actually exists to show — squeezing
- *  "Azure App Insights" down to "A…" defeats the tile's whole purpose. The
- *  glyph alone (reusing `ChipStatusGlyph`, the same "done" mark the chips use)
- *  reads at a glance and costs a fraction of the width; the accessible name
- *  ("<label> — connected. Add another", set below) still says "connected" in
- *  full for anyone not reading it visually. */
+ *  (once added) a small status glyph. Deliberately not the same full text
+ *  pill the chips elsewhere use: at this tile's width, the pill's own padding
+ *  and word left barely any room for the provider's own name, which is the
+ *  one thing the tile actually exists to show. The glyph is `ChipStatusGlyph`
+ *  in the same tone as that provider's own chip above, so the two always
+ *  agree — a green check only once the provider is actually done, amber while
+ *  it is still in progress (an alert webhook waiting for its first alert, a
+ *  chat app with no default channel), red when it is failing. A bare "added"
+ *  check used to sit beside an amber chip and read as "connected". The
+ *  accessible name says the state in full for anyone not reading the glyph. */
 const ProviderTile = ({
   route,
   label,
-  connected,
+  state,
   onSelect,
 }: {
   route: string;
   label: string;
-  connected: boolean;
+  state?: OnboardingState;
   onSelect: (route: string) => void;
 }) => (
   <Card
@@ -511,7 +519,7 @@ const ProviderTile = ({
     size='sm'
     elevation='flat'
     interactive
-    aria-label={connected ? `${label} — connected. Add another` : `Connect ${label}`}
+    aria-label={state && PROVIDER_STATE_TEXT[state] ? `${label} — ${PROVIDER_STATE_TEXT[state]}. Add another` : `Connect ${label}`}
     onClick={() => onSelect(route)}
   >
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)', width: '100%', minWidth: 0 }}>
@@ -531,9 +539,9 @@ const ProviderTile = ({
       >
         {label}
       </Typography>
-      {connected && (
-        <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }} aria-hidden='true'>
-          <ChipStatusGlyph tone='success' />
+      {state && state !== 'blank' && (
+        <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }} aria-hidden='true' data-state={state}>
+          <ChipStatusGlyph tone={STATE_TONE[state]} />
         </Box>
       )}
     </Box>
@@ -558,13 +566,14 @@ const ProviderTile = ({
 const ProviderPicker = ({
   itemId,
   providers,
-  connectedLabels,
+  stateByLabel,
   connectedProviders,
   onSelect,
 }: {
   itemId: string;
   providers: Array<{ route: string; label: string; blurb?: string; cloudCapable?: boolean }>;
-  connectedLabels: string[];
+  /** Each added provider's own state, keyed by label — absent means never added. */
+  stateByLabel: Record<string, OnboardingState>;
   connectedProviders: string[];
   onSelect: (route: string) => void;
 }) => {
@@ -573,23 +582,32 @@ const ProviderPicker = ({
   const usableLater = providers.filter((p) => !(p.cloudCapable || hasK8sOrSelfHosted));
   const long = providers.length > SHORTLIST;
   const tiles = [...usableNow, ...usableLater].slice(0, SHORTLIST);
-  const options = providers.map((p) => ({
-    value: p.route,
-    label: connectedLabels.includes(p.label) ? `${p.label} — already connected` : p.label,
-    disabled: connectedLabels.includes(p.label),
-  }));
+  const stateText = (label: string): string | undefined => {
+    const state = stateByLabel[label];
+    return state ? PROVIDER_STATE_TEXT[state] : undefined;
+  };
+  const added = (label: string) => Boolean(stateText(label));
+  // Already-added providers float to the top, grouped together — a long
+  // flat list used to interleave them with the ones actually worth picking.
+  // Only a fully connected one is disabled: an in-progress or failing one is
+  // still worth reopening.
+  const options = [...providers]
+    .sort((a, b) => Number(added(b.label)) - Number(added(a.label)))
+    .map((p) => {
+      const done = stateByLabel[p.label] === 'done';
+      const text = stateText(p.label);
+      return {
+        value: p.route,
+        label: done ? `${p.label} — already connected` : text ? `${p.label} — ${text}` : p.label,
+        disabled: done,
+      };
+    });
 
   return (
     <Box data-testid={`setup-picker-${itemId}`}>
       <Box sx={{ display: 'grid', gap: 'var(--ds-space-2)', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
         {tiles.map((p) => (
-          <ProviderTile
-            key={`${itemId}-${p.route}`}
-            route={p.route}
-            label={p.label}
-            connected={connectedLabels.includes(p.label)}
-            onSelect={onSelect}
-          />
+          <ProviderTile key={`${itemId}-${p.route}`} route={p.route} label={p.label} state={stateByLabel[p.label]} onSelect={onSelect} />
         ))}
       </Box>
       {long && (
@@ -697,18 +715,28 @@ const ItemRow = ({
   // the left for no legibility gain, worse the narrower the card.
   const nestedIndent = compact ? 0 : '32px';
 
-  // The provider *tile's* own "Connected" badge — and the picker dropdown's
-  // "already connected" disabling — must mean a real, finished connection,
-  // not merely "a row for this provider exists": a K8s account still waiting
-  // on its agent must not tell the tile it's done. `item.connectedBy` (used
-  // everywhere else on this row — the summary chips above) stays exactly as
-  // it is on purpose: a partial or broken connection still has to show up
-  // there, in its own warning/critical tone, not disappear. Only the account
-  // item has the per-row state (`item.accounts`) needed to tell "exists" from
-  // "done" apart; every other item's tile keeps today's behaviour.
-  const tileConnectedLabels = item.accounts
-    ? ONBOARDING_CLOUD_PROVIDERS.filter((p) => item.accounts!.some((a) => a.cloudProvider === p.provider && a.state === 'done')).map((p) => p.label)
-    : item.connectedBy;
+  // Each provider tile shows that provider's own state — the same state its
+  // chip above is drawn from — so a tile can never read "connected" beside an
+  // amber or red chip. Before, a tile checked off once a row merely existed:
+  // a webhook still waiting for its first alert, a chat app with no default
+  // channel (#12) or a failing integration all showed a green check. For
+  // accounts, a provider counts as done once any of its accounts is (a K8s
+  // account still waiting on its agent is not); otherwise the worst of its
+  // unfinished rows shows. Elsewhere it is `connectedByState`, falling back
+  // to done for an evaluator that reports no per-provider state.
+  const tileStateByLabel: Record<string, OnboardingState> = {};
+  if (item.accounts) {
+    ONBOARDING_CLOUD_PROVIDERS.forEach((p) => {
+      const rows = item.accounts!.filter((a) => a.cloudProvider === p.provider);
+      if (rows.some((a) => a.state === 'done')) tileStateByLabel[p.label] = 'done';
+      else if (rows.some((a) => a.state === 'error')) tileStateByLabel[p.label] = 'error';
+      else if (rows.some((a) => a.state === 'partial')) tileStateByLabel[p.label] = 'partial';
+    });
+  } else {
+    item.connectedBy.forEach((label) => {
+      tileStateByLabel[label] = item.connectedByState?.[label] ?? 'done';
+    });
+  }
 
   // Every enrichment source reduces to the same chip shape, so there is one
   // render path below rather than one per source — no item is ever fed more
@@ -863,18 +891,15 @@ const ItemRow = ({
                   // (`connectedByState` is undefined for evaluators — Skills,
                   // Accounts — that only ever have one state to give).
                   const labelState = item.connectedByState?.[label];
-                  // Every provider here is individually `done` — Alertmanager
-                  // and PagerDuty are both wired up and healthy — but showing
-                  // that as a green check reads as "working" when nothing has
-                  // actually arrived yet. Match the item's own amber "In
-                  // progress" signal instead of contradicting it.
-                  const tone = isWaitingForFirstAlert(item)
-                    ? 'warning'
-                    : labelState
-                    ? STATE_TONE[labelState]
-                    : item.state === 'error'
-                    ? 'critical'
-                    : 'success';
+                  // `alertsEvaluator`'s own downgrade already lands directly
+                  // in `connectedByState` per provider (#41114 follow-up), so
+                  // a webhook that is itself healthy but still waiting for
+                  // its first alert reads `partial` → `STATE_TONE.partial`
+                  // ('warning') here with no special case — and a sibling
+                  // provider that has actually received something stays
+                  // 'success', instead of every chip in the item going amber
+                  // together the way one item-wide downgrade used to force.
+                  const tone = labelState ? STATE_TONE[labelState] : item.state === 'error' ? 'critical' : 'success';
                   // Alerts only, today: its webhook URL is the one thing on
                   // this item a user might reasonably need to see again (a
                   // locked first-time user has no other way back to it — see
@@ -939,6 +964,38 @@ const ItemRow = ({
           </Box>
         ) : null}
 
+        {/* "Waiting for the first alert" otherwise leaves the reader with
+            nothing to actually do (#3 QA follow-up) — a webhook created
+            automatically (GCP creates one with zero user action the moment
+            its account connects) is weaker proof of working than a
+            manually-added one, not stronger, so this stays a real wait, not
+            a copy fix alone. GCP's own Alerting console has a direct way to
+            send one; nothing here fires a test alert itself — unlike a
+            default channel, a vendor's own test notification isn't an
+            action this app can safely take on the user's behalf (see the
+            Zenduty test-incident finding: creating a fake event in a live
+            vendor account risks a real page). No per-vendor console link for
+            every other alert provider — guessing the other twelve vendors'
+            console URLs risks a dead link; the generic line still tells the
+            reader what to go do. */}
+        {item.id === 'alerts' && item.waitingForFirstAlert?.length ? (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)', flexWrap: 'wrap', mt: 'var(--ds-space-2)' }}>
+            <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)' }}>
+              {fillBrandTokens("Trigger a test alert from each provider's own console to confirm it reaches {brand}.")}
+            </Typography>
+            {item.waitingForFirstAlert.includes('Cloud Monitoring') && (
+              <Button
+                tone='secondary'
+                size='xs'
+                data-testid='setup-alerts-gcp-console-link'
+                onClick={() => window.open('https://console.cloud.google.com/monitoring/alerting', '_blank', 'noopener')}
+              >
+                Open GCP Alerting console
+              </Button>
+            )}
+          </Box>
+        ) : null}
+
         {/* Compact (accounts) has no name row to carry the Add action, so it
             keeps its own inline button here instead. */}
         {compact && canWrite && !item.planned && item.providers.length > 0 && (
@@ -960,7 +1017,7 @@ const ItemRow = ({
             <ProviderPicker
               itemId={item.id}
               providers={item.providers}
-              connectedLabels={tileConnectedLabels}
+              stateByLabel={tileStateByLabel}
               connectedProviders={connectedProviders}
               onSelect={onSelect}
             />
@@ -1452,6 +1509,14 @@ const SetupCenter = () => {
   // `integrationModal` (the same `vm_agent` form Setup already opens right
   // after creating the account), so it needs no state of its own here.
   const [k8sAgentInstallAccount, setK8sAgentInstallAccount] = React.useState<ItemAccountRow | null>(null);
+  // Whether the Microsoft Teams default-channel picker is open — see
+  // `openDefaultChannelSetup` below (#13).
+  const [teamsDefaultChannelOpen, setTeamsDefaultChannelOpen] = React.useState(false);
+  // The Slack/Discord counterpart: which app's default-channel picker is open.
+  const [chatDefaultChannelFor, setChatDefaultChannelFor] = React.useState<{ provider: string; label: string } | null>(null);
+  // A Google Chat space carried here from the bot's Connect card link by the
+  // setup gate (see `setupRedirectTarget`), waiting to be bound.
+  const [pendingGoogleChatSpace, setPendingGoogleChatSpace] = React.useState<{ spaceId: string; displayName: string } | null>(null);
   // Single-open accordion across all six panels. Accounts starts open since
   // it is the one panel every fresh tenant has to act on first.
   const [expandedPanel, setExpandedPanel] = React.useState('accounts');
@@ -1571,6 +1636,19 @@ const SetupCenter = () => {
     window.addEventListener('focus', refreshReadinessInputs);
     return () => window.removeEventListener('focus', refreshReadinessInputs);
   }, [refreshReadinessInputs]);
+
+  // Arrived from a Google Chat Connect card while gated: open the Google Chat
+  // dialog on that space. The query is dropped from the address bar straight
+  // away so a reload doesn't reopen it; the space lives on in state until the
+  // dialog closes.
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const spaceId = params.get('space_id');
+    if (params.get('cloudProvider') !== 'google_chat' || !spaceId) return;
+    setPendingGoogleChatSpace({ spaceId, displayName: params.get('display_name') || '' });
+    setIntegrationModal({ type: 'google_chat_space', label: 'Google Chat', editData: null });
+    window.history.replaceState(window.history.state, '', window.location.pathname);
+  }, []);
 
   // Accounts a knowledge base can actually be created under — real (non-demo)
   // rows only. Reuses the account list this page already fetched for
@@ -1730,10 +1808,10 @@ const SetupCenter = () => {
         handleAddKnowledgeBase();
         return;
       }
-      // A Teams team is connected from Teams itself (the bot's link), so this
-      // opens the page that says how, as the default-channel step does below.
+      // A Teams team is connected from Teams itself, so there is nothing to
+      // open — only instructions to show (rendered for `ms_teams` below).
       if (route === 'MSTEAMS') {
-        window.open(`/accounts/account-form?cloudProvider=${route.toLowerCase()}`, '_blank', 'noopener');
+        setIntegrationModal({ type: 'ms_teams', label: 'Microsoft Teams', editData: null });
         return;
       }
       // Slack has no form of its own to show — connecting is a single "open
@@ -1753,17 +1831,29 @@ const SetupCenter = () => {
     [providerIndex, handleAddKnowledgeBase, closeIntegrationModal]
   );
 
-  // A chat app's default channel is picked on its own Integrations page
-  // ("Map Channel", or Google Chat's "Set default") — the channel lists and
-  // team pickers live there, not in a form Setup can open. New tab for the
-  // same reason as the Google Chat hand-off below; readiness refreshes when
-  // this tab regains focus (the page-wide focus listener above, #41892), so
-  // the step clears without a reload and without this needing its own
-  // one-shot listener — it used to carry one before that existed, which
-  // double-fetched on return once both were registered.
-  const openDefaultChannelSetup = React.useCallback((route: string) => {
-    window.open(`/accounts/account-form?cloudProvider=${route.toLowerCase()}`, '_blank', 'noopener');
-  }, []);
+  // A chat app's default channel is picked here, in place — a locked
+  // first-time user can only ever be on /setup, so a hand-off to its
+  // Integrations page reads as broken (#13). Each dialog makes the same save
+  // that page's own "Map Channel" / "Set as default" does.
+  const openDefaultChannelSetup = React.useCallback(
+    (route: string) => {
+      if (route === 'MSTEAMS') {
+        setTeamsDefaultChannelOpen(true);
+        return;
+      }
+      if (route === 'GOOGLE_CHAT') {
+        setIntegrationModal({ type: 'google_chat_space', label: 'Google Chat', editData: null });
+        return;
+      }
+      setChatDefaultChannelFor({ provider: route.toLowerCase(), label: providerIndex[route]?.label || route });
+    },
+    [providerIndex]
+  );
+
+  const closeGoogleChatSetup = React.useCallback(() => {
+    setPendingGoogleChatSpace(null);
+    closeIntegrationModal(false);
+  }, [closeIntegrationModal]);
 
   const togglePanel = React.useCallback((id: string) => setExpandedPanel((prev) => (prev === id ? '' : id)), []);
   const toggleWhy = React.useCallback((id: string) => setOpenWhy((prev) => ({ ...prev, [id]: !prev[id] })), []);
@@ -1976,7 +2066,7 @@ const SetupCenter = () => {
                   <ProviderPicker
                     itemId={accountsPanel.items[0].id}
                     providers={accountsPanel.items[0].providers}
-                    connectedLabels={[]}
+                    stateByLabel={{}}
                     connectedProviders={connectedProviders}
                     onSelect={openAccountModal}
                   />
@@ -2164,47 +2254,38 @@ const SetupCenter = () => {
             onSaved={() => closeIntegrationModal(true)}
           />
         ) : integrationModal.type === 'google_chat_space' ? (
-          // Google Chat has no in-app "start" action at all, unlike every
-          // other chat/ticket provider here — connecting begins on Google's
-          // side (an admin adds the bot to a space) and only finishes on
-          // /accounts/account-form, the one place that reads the resulting
-          // Connect-card deep-link (`space_id`/`display_name` query params —
-          // see GoogleChatSpacesPanel.jsx's own doc comment). There is
-          // nothing to open here; showing instructions instead of a fake
-          // "Add" form is the honest version of this fix, not a stand-in for
-          // a real one (#41112). New tab, never the current one: a tenant
-          // still locked onto /setup would just get bounced straight back —
-          // harmless either way, but only the new tab pays for it.
+          // Google Chat has no in-app "start" action (#41112): an admin adds
+          // the bot to a space, and its Connect card links back with the space
+          // id. The dialog binds that space and picks the default, in place.
+          <GoogleChatSetupDialog
+            open
+            onClose={closeGoogleChatSetup}
+            onSaved={refreshReadiness}
+            pendingSpace={pendingGoogleChatSpace}
+            canConnect={canWrite}
+            brandTitle={brandTitle}
+          />
+        ) : integrationModal.type === 'ms_teams' ? (
+          // The bot's link goes to /integrations/ms-teams/connect, a page that
+          // sits outside the setup gate, so it works while this tenant is still
+          // locked. The tab-focus refresh above picks the new team up on return.
           <Modal
             open
             handleClose={() => closeIntegrationModal(false)}
-            title='Connect Google Chat'
-            subtitle={`Connects through the ${brandTitle} bot — nothing to sign into here.`}
+            title='Connect Microsoft Teams'
+            subtitle='Connects from inside Microsoft Teams — nothing to sign into here.'
             actionButtons={
               <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--ds-space-3)', p: `var(--ds-space-3) var(--ds-space-5)` }}>
-                <Button tone='secondary' size='md' onClick={() => closeIntegrationModal(false)}>
+                <Button id='close-teams-connect-btn' tone='secondary' size='md' onClick={() => closeIntegrationModal(false)}>
                   Close
-                </Button>
-                <Button
-                  tone='primary'
-                  size='md'
-                  onClick={() => window.open('/accounts/account-form?cloudProvider=google_chat', '_blank', 'noopener')}
-                >
-                  Open Google Chat setup
                 </Button>
               </Box>
             }
           >
             <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', lineHeight: 1.5, p: 'var(--ds-space-5)', pt: 0 }}>
-              Add the {brandTitle} bot to a Google Chat space. It posts a Connect card there — open that page, and the card's link binds the space to
-              this tenant.
+              Add {brandTitle ? `the ${brandTitle} app` : 'the app'} to a team in Microsoft Teams, then open the link it posts (or @mention it) to
+              connect that team. Come back to this tab afterwards — it picks up the new team on its own.
             </Typography>
-            {/* The one part of the real page's own flow that works without
-                leaving Setup Center — see GoogleChatPermissionStatus.jsx's
-                own doc comment for why it's a duplicate, not a shared import. */}
-            <Box sx={{ px: 'var(--ds-space-5)', pb: 'var(--ds-space-5)' }}>
-              <GoogleChatPermissionStatus />
-            </Box>
           </Modal>
         ) : DedicatedAccountModal ? (
           <DedicatedAccountModal
@@ -2237,6 +2318,14 @@ const SetupCenter = () => {
       {accountModal === 'AZURE' && <AddAzureAccountModal open onClose={closeAccountModal} onAccountCreated={refreshReadiness} />}
       {accountModal === 'SELFHOSTED' && <AddSelfHostedAccountModal open onClose={closeSelfHostedAccountModal} />}
       <K8sAgentInstallDialog open={!!k8sAgentInstallAccount} onClose={closeK8sAgentInstall} account={k8sAgentInstallAccount} />
+      <TeamsDefaultChannelDialog open={teamsDefaultChannelOpen} onClose={() => setTeamsDefaultChannelOpen(false)} onSaved={refreshReadiness} />
+      <ChatDefaultChannelDialog
+        open={!!chatDefaultChannelFor}
+        provider={chatDefaultChannelFor?.provider}
+        displayName={chatDefaultChannelFor?.label}
+        onClose={() => setChatDefaultChannelFor(null)}
+        onSaved={refreshReadiness}
+      />
 
       {/* Only shown when Add on Skills has more than one account to choose
           from — a single eligible account skips straight to the create form. */}

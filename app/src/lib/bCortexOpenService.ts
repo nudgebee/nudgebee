@@ -7,12 +7,13 @@
 // (lib/tenantSwitcherService.ts).
 //
 // Where no NubiBrainNav is mounted (OSS builds, or a layout without it),
-// open() is a harmless no-op.
+// open() is a harmless no-op, and returns false so a caller can fall back.
 class BCortexOpenService {
   private listeners: ((tab: string) => void)[] = [];
 
-  open(tab: string) {
+  open(tab: string): boolean {
     this.listeners.forEach((listener) => listener(tab));
+    return this.listeners.length > 0;
   }
 
   subscribe(listener: (tab: string) => void) {

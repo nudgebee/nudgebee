@@ -90,6 +90,25 @@ import { accountRowState, type OnboardingAccount } from '@lib/onboardingReadines
 /** The one route a gated tenant may open. */
 export const SETUP_ROUTE = '/setup';
 
+/**
+ * Where to send a gated tenant who opened `pathname` + `search`. Always
+ * `/setup`, except for Google Chat's Connect card link
+ * (`/accounts/account-form?cloudProvider=google_chat&space_id=…`, built by
+ * notifications-server's `create_gchat_connect_card`): bouncing that to bare
+ * `/setup` would drop the space id, and the bind with it. Its query rides
+ * along instead, and Setup Center finishes the bind in place.
+ */
+export const setupRedirectTarget = (pathname: string, search: string): string => {
+  if (pathname !== '/accounts/account-form') return SETUP_ROUTE;
+  const params = new URLSearchParams(search);
+  const spaceId = params.get('space_id');
+  if (params.get('cloudProvider') !== 'google_chat' || !spaceId) return SETUP_ROUTE;
+  const carried = new URLSearchParams({ cloudProvider: 'google_chat', space_id: spaceId });
+  const displayName = params.get('display_name');
+  if (displayName) carried.set('display_name', displayName);
+  return `${SETUP_ROUTE}?${carried.toString()}`;
+};
+
 interface SetupGateValue {
   /** True until the account lookup (and, when there is a K8s row to ask
    * about, the agent-health lookup too), the `setup_completed` tenant
@@ -402,7 +421,10 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
   React.useEffect(() => {
     if (loading || !locked) return;
     if (pathname === SETUP_ROUTE) return;
-    replaceRef.current(SETUP_ROUTE);
+    // Read from `window.location`, not `router.query`: the query of a
+    // statically-optimised page is empty until hydration finishes, which this
+    // effect doesn't wait for.
+    replaceRef.current(setupRedirectTarget(pathname, window.location.search));
   }, [loading, locked, pathname]);
 
   const value = React.useMemo(

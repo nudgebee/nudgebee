@@ -25,11 +25,8 @@ const PERMISSION_TEXT = {
 };
 
 /**
- * The two Google Chat actions a tenant admin can actually complete without
- * leaving Setup Center: check, or grant, the bot's self-join permission.
- * Binding a specific space can't come along for the ride — that only
- * happens on /accounts/account-form, which reads the bot's own Connect-card
- * deep-link (see SetupCenter.tsx's Google Chat instructions for why).
+ * Check, or grant, the bot's self-join permission — shown inside Setup
+ * Center's Google Chat dialog (GoogleChatSetupDialog), which binds spaces.
  */
 const GoogleChatPermissionStatus = () => {
   const [status, setStatus] = useState('unknown');

@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { SetupGateProvider, useSetupGate } from '@context/SetupGateContext';
+import { SetupGateProvider, setupRedirectTarget, useSetupGate } from '@context/SetupGateContext';
 import { evaluateOnboarding } from '@lib/onboardingReadiness';
 
 jest.mock('src/utils/colors');
@@ -470,6 +470,38 @@ describe('the route guard', () => {
     renderGate();
     await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('OPEN'));
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  // Google Chat's Connect card links to the account page with the space id.
+  // Dropping that on the bounce would lose the bind; it rides along instead.
+  describe('a Google Chat Connect card link', () => {
+    afterEach(() => window.history.replaceState(null, '', '/'));
+
+    it('carries the space to /setup', async () => {
+      pathname = '/accounts/account-form';
+      window.history.replaceState(null, '', '/accounts/account-form?cloudProvider=google_chat&space_id=spaces%2FAAA111&display_name=Ops%20room');
+      renderGate();
+      await waitFor(() =>
+        expect(mockReplace).toHaveBeenCalledWith('/setup?cloudProvider=google_chat&space_id=spaces%2FAAA111&display_name=Ops+room')
+      );
+    });
+
+    it('carries nothing for any other account-form link', async () => {
+      pathname = '/accounts/account-form';
+      window.history.replaceState(null, '', '/accounts/account-form?cloudProvider=slack');
+      renderGate();
+      await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/setup'));
+    });
+  });
+});
+
+describe('setupRedirectTarget', () => {
+  it.each([
+    ['/kubernetes', '?space_id=spaces%2FA&cloudProvider=google_chat', '/setup'],
+    ['/accounts/account-form', '?cloudProvider=google_chat', '/setup'],
+    ['/accounts/account-form', '?cloudProvider=google_chat&space_id=spaces%2FA', '/setup?cloudProvider=google_chat&space_id=spaces%2FA'],
+  ])('%s%s → %s', (path, search, expected) => {
+    expect(setupRedirectTarget(path, search)).toBe(expected);
   });
 });
 

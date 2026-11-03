@@ -13,6 +13,9 @@ import apiKubernetes1 from '@api1/kubernetes1';
 import { AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
 
 const AGENT_POLL_MS = 10000;
+// Long enough to read the "Agent connected" banner before the dialog closes
+// itself — matches the K8s install dialog, which gets the same treatment.
+const CONNECTED_AUTO_CLOSE_MS = 2500;
 
 const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, accountId }) => {
   const { relayUrl, signingPublicKey } = useBrandingConfig();
@@ -61,6 +64,16 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
       clearTimeout(timer);
     };
   }, [open, accountId, accessKey, accessSecret]);
+
+  // Not 'shared': that phase can't confirm the *new* agent connected, so it
+  // stays open for the user to check the agent list themselves.
+  useEffect(() => {
+    if (!open || agentPhase !== 'connected') {
+      return undefined;
+    }
+    const timer = setTimeout(onClose, CONNECTED_AUTO_CLOSE_MS);
+    return () => clearTimeout(timer);
+  }, [open, agentPhase, onClose]);
 
   if (!accessKey || !accessSecret) {
     return null;

@@ -318,6 +318,24 @@ const { snackbar: _snackbar } = require('@shared/snackbarService');
 
 import PageLayoutWrapped from '@shared/layout/index';
 
+// Matches SetupGateContext's own createContext default exactly, so every
+// existing test here (which relies on reading that default, unmocked) sees
+// no behavior change. Only the 'rail lock timing on /setup' tests below
+// override it, and restore it afterward.
+const DEFAULT_GATE_VALUE = {
+  loading: false,
+  locked: false,
+  canManageSetup: false,
+  hasConnectedAccount: null,
+  setupCenterEnabled: false,
+  refresh: () => {},
+};
+const mockUseSetupGate = jest.fn(() => DEFAULT_GATE_VALUE);
+jest.mock('@context/SetupGateContext', () => ({
+  ...jest.requireActual('@context/SetupGateContext'),
+  useSetupGate: (...args) => mockUseSetupGate(...args),
+}));
+
 // Module-level helper to create menu item renderer mock (avoids exceeding 4 nesting levels)
 function makeMenuItemRenderer({ setAnchorElUser, handleSubMenuClick }) {
   return (setting) => (
@@ -1176,5 +1194,80 @@ describe('tour auto-triggers vs /setup', () => {
     });
     expect(screen.queryByTestId('mock-first-login-tour')).not.toBeInTheDocument();
     expect(screen.queryByTestId('mock-section-first-visit-tour')).not.toBeInTheDocument();
+  });
+
+  describe('rail lock timing on /setup', () => {
+    beforeEach(() => {
+      // The hover-flyout path (shared with the 'sub-section hover flyout'
+      // tests above) needs read access to render anything — set the same way
+      // here so a blocked flyout below is actually proof of the lock, not of
+      // this permission being off.
+      hasReadAccess.mockReturnValue(true);
+      mockGetUserSession.mockReturnValue({
+        user: { name: 'Test User', email: 'test@example.com' },
+        roles: ['tenant_admin'],
+        hasMultipleTenantAccess: false,
+        onPrem: false,
+      });
+      mockUseRouter.mockReturnValue({
+        push: mockPush,
+        replace: jest.fn(),
+        pathname: '/setup',
+        query: {},
+        asPath: '/setup',
+        prefetch: jest.fn().mockResolvedValue(null),
+      });
+    });
+
+    const renderOnSetup = async () => {
+      await act(async () => {
+        render(
+          <PageLayoutWrapped>
+            <div>child</div>
+          </PageLayoutWrapped>
+        );
+      });
+      await act(async () => {
+        fireEvent.mouseEnter(document.getElementById('home-sidenavbutton'));
+      });
+    };
+
+    afterEach(() => {
+      mockUseSetupGate.mockReturnValue(DEFAULT_GATE_VALUE);
+    });
+
+    it('sanity check: the rail is hoverable on /setup once the gate has resolved unlocked', async () => {
+      mockUseSetupGate.mockReturnValue({
+        loading: false,
+        locked: false,
+        canManageSetup: true,
+        hasConnectedAccount: true,
+        setupCenterEnabled: true,
+        refresh: jest.fn(),
+      });
+      await renderOnSetup();
+      expect(document.getElementById('sidenav-home-home')).toBeInTheDocument();
+    });
+
+    it('treats the rail as locked on /setup while the gate is still loading, not just once navLocked itself resolves true', async () => {
+      // SetupGateContext's own `loading` stays `false` while `locked` is
+      // still resolving — a deliberate tradeoff for every OTHER page (never
+      // flash a locked rail before the common unlocked case confirms
+      // itself). On /setup specifically that reads backwards: arriving here
+      // already means the tenant is almost certainly locked, so the rail
+      // should assume locked through that loading window too, instead of
+      // briefly rendering unlocked (hoverable) and then flipping once
+      // `locked` itself catches up.
+      mockUseSetupGate.mockReturnValue({
+        loading: true,
+        locked: false,
+        canManageSetup: true,
+        hasConnectedAccount: null,
+        setupCenterEnabled: true,
+        refresh: jest.fn(),
+      });
+      await renderOnSetup();
+      expect(document.getElementById('sidenav-home-home')).not.toBeInTheDocument();
+    });
   });
 });

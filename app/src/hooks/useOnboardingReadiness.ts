@@ -121,16 +121,17 @@ export function useOnboardingReadiness(selectedModules: string[] = [], { enabled
       )
       .map((a) => a.id);
 
-    // Every connected alert-webhook integration's row id, so the one
-    // tenant-wide "has anything ever arrived" call can cover all of them —
-    // a second Alertmanager or Datadog webhook must not hide behind the
-    // first one's own silence.
-    const alertIntegrationIds = (data.integrations || [])
-      .filter(
-        (i): i is OnboardingIntegration & { id: string } =>
-          typeof i?.id === 'string' && i.id.length > 0 && ALERT_TYPES.has(String(i?.type || '').toLowerCase())
-      )
-      .map((i) => i.id);
+    // Every connected alert-webhook integration row, id and type both — the
+    // one aggregate "has anything ever arrived" call below covers every id
+    // at once, but the per-provider downgrade in `alertsEvaluator` needs
+    // each hit mapped back to which provider's row it was (#41114 follow-up:
+    // a flat tenant-wide answer let any other working alert webhook hide a
+    // provider, Zenduty included, that had never itself received anything).
+    const alertIntegrationRows = (data.integrations || []).filter(
+      (i): i is OnboardingIntegration & { id: string } =>
+        typeof i?.id === 'string' && i.id.length > 0 && ALERT_TYPES.has(String(i?.type || '').toLowerCase())
+    );
+    const alertIntegrationIds = alertIntegrationRows.map((i) => i.id);
 
     // AWS/GCP/Azure accounts, grouped by provider: `listCloudAccountFirstSync`
     // takes one provider per call, the same as each account modal's own wait
@@ -158,7 +159,7 @@ export function useOnboardingReadiness(selectedModules: string[] = [], { enabled
     // read, only when a chat integration row exists to ask about.
     const hasChatIntegration = (data.integrations || []).some((i) => CHAT_TYPES.includes(String(i?.type || '').toLowerCase()));
 
-    const [[agentHealthResult, kbResult, hasReceivedAlert, chatRowsResult], cloudSyncRowsByProvider] = await Promise.all([
+    const [[agentHealthResult, kbResult, receivedWebhookIntegrationIds, chatRowsResult], cloudSyncRowsByProvider] = await Promise.all([
       Promise.all([
         agentCheckedAccountIds.length > 0
           ? apiKubernetes1.listK8sAccAgentHealth(agentCheckedAccountIds, null).catch(() => undefined)
@@ -176,10 +177,11 @@ export function useOnboardingReadiness(selectedModules: string[] = [], { enabled
         // this item the way `status` backstops the K8s agent-health lookup, so a
         // transient failure under-reports rather than risking a false done.
         apiKnowledgeBase.getKnowledgeBases('').catch(() => undefined),
-        // Tenant-wide, one aggregate call across every connected alert-webhook
-        // row — `undefined` when none is connected or the call itself failed,
-        // so `evaluateOnboarding` falls back to connection status alone rather
-        // than downgrading a healthy integration on a lookup that errored.
+        // One aggregate call across every connected alert-webhook row,
+        // grouped per-row below — `undefined` when none is connected or the
+        // call itself failed, so `evaluateOnboarding` falls back to
+        // connection status alone rather than downgrading a healthy
+        // integration on a lookup that errored.
         alertIntegrationIds.length > 0
           ? apiIntegrations.hasReceivedWebhookEvents(alertIntegrationIds).catch(() => undefined)
           : Promise.resolve(undefined),
@@ -246,6 +248,23 @@ export function useOnboardingReadiness(selectedModules: string[] = [], { enabled
     const chatDefaultChannel =
       hasChatIntegration && !Array.isArray(chatRows) ? null : chatDefaultChannelByType(chatRows || [], data.messaging_platforms || []);
 
+    // Per alert *type*, whether any of its connected rows has received a
+    // real event — not per tenant. A type with connected rows but zero hits
+    // across all of them reads `false`; one row answering for a sibling row
+    // of the same type is the one place "any row wins" still holds, same
+    // principle as before, just scoped to the provider instead of the
+    // tenant. `null` (lookup never resolved, or nothing to ask about) leaves
+    // every provider on its connection status alone.
+    let alertReceivedByType: Record<string, boolean> | null = null;
+    if (receivedWebhookIntegrationIds instanceof Set) {
+      alertReceivedByType = {};
+      alertIntegrationRows.forEach((row) => {
+        const type = String(row.type || '').toLowerCase();
+        const received = receivedWebhookIntegrationIds.has(row.id);
+        alertReceivedByType![type] = (alertReceivedByType![type] ?? false) || received;
+      });
+    }
+
     return {
       accounts: data.all_accounts,
       integrations: data.integrations,
@@ -253,7 +272,7 @@ export function useOnboardingReadiness(selectedModules: string[] = [], { enabled
       k8sAgentConnected,
       cloudSyncState,
       hasKnowledgeBase,
-      hasReceivedAlert: hasReceivedAlert ?? null,
+      alertReceivedByType,
       chatDefaultChannel,
     };
   }, []);

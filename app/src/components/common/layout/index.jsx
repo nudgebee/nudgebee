@@ -361,6 +361,12 @@ const PageLayout = ({ children }) => {
   // SetupGateContext. Dimming the rail is the visible half; the redirect in
   // that provider is what actually enforces it.
   const { locked: navLocked, loading: gateLoading } = useSetupGate();
+  // navLocked stays false while gateLoading, so a returning (unlocked) user
+  // never sees a flash of locked nav — see SetupGateContext's own doc
+  // comment. On /setup itself that assumption is backwards: arriving here
+  // already means the tenant is almost certainly locked, so the rail should
+  // assume locked while loading instead of briefly rendering unlocked.
+  const railLocked = navLocked || (gateLoading && router.pathname === SETUP_ROUTE);
 
   // State
   const [anchorElUser, setAnchorElUser] = useState(null);
@@ -1001,7 +1007,7 @@ const PageLayout = ({ children }) => {
                         // Dropped rather than dimmed: the rail is greyed because those are
                         // destinations you cannot reach yet, but a faded brand mark just
                         // reads as a broken page.
-                        return navLocked ? (
+                        return railLocked ? (
                           logo
                         ) : (
                           <Link href={homeUrl} passHref>
@@ -1023,12 +1029,12 @@ const PageLayout = ({ children }) => {
                       {['troubleshoot-sidenavbutton', 'infra-sidenavbutton', 'tickets-sidenavbutton'].includes(item.id) && (
                         <Box sx={styles.subSeparator} />
                       )}
-                      <Box sx={navLocked ? { pointerEvents: 'none', opacity: 0.35, filter: 'grayscale(1)' } : undefined}>
+                      <Box sx={railLocked ? { pointerEvents: 'none', opacity: 0.35, filter: 'grayscale(1)' } : undefined}>
                         <SideDrawerButton
                           item={item}
                           isFlyoutOpen={!!flyout && flyout.item.id === item.id}
-                          onHoverOpen={navLocked ? undefined : openFlyout}
-                          onHoverClose={navLocked ? undefined : scheduleFlyoutClose}
+                          onHoverOpen={railLocked ? undefined : openFlyout}
+                          onHoverClose={railLocked ? undefined : scheduleFlyoutClose}
                         />
                       </Box>
                     </React.Fragment>
@@ -1068,7 +1074,7 @@ const PageLayout = ({ children }) => {
                         gated — it needs its own lock, same treatment as the rail
                         above. The account menu below stays reachable on purpose:
                         signing out must work regardless of gate state. */}
-                    <Box sx={{ mb: 'var(--ds-space-3)', ...(navLocked ? { pointerEvents: 'none', opacity: 0.35, filter: 'grayscale(1)' } : {}) }}>
+                    <Box sx={{ mb: 'var(--ds-space-3)', ...(railLocked ? { pointerEvents: 'none', opacity: 0.35, filter: 'grayscale(1)' } : {}) }}>
                       <NubiBrainNav surface='dark' />
                     </Box>
                     <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>

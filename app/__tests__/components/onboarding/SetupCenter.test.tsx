@@ -230,11 +230,20 @@ jest.mock('@pages/accounts/AddSelfHostedAccountModal', () => ({
 
 const mockGetAllAccount = jest.fn();
 const mockGenerateAgentToken = jest.fn();
+// Only reached once the Microsoft Teams default-channel dialog actually opens
+// (#13) — defaulted to empty so every existing test, none of which opens it,
+// doesn't need to know these exist.
+const mockGetMessagingInstallations = jest.fn();
+const mockGetNotificationChannelList = jest.fn();
+const mockUpdateMessagingPlatform = jest.fn();
 jest.mock('@api1/account', () => ({
   __esModule: true,
   default: {
     getAllAccount: () => mockGetAllAccount(),
     generateAgentToken: (accountId: string, agentType?: string) => mockGenerateAgentToken(accountId, agentType),
+    getMessagingInstallations: (platform: string) => mockGetMessagingInstallations(platform),
+    getNotificationChannelList: (platform: string) => mockGetNotificationChannelList(platform),
+    updateMessagingPlatform: (id: string, channels: string) => mockUpdateMessagingPlatform(id, channels),
   },
 }));
 
@@ -288,11 +297,13 @@ const mockListIntegrations = jest.fn();
 // of which cares about the alerts webhook-events check — keeps seeing an
 // item connected by its integration row alone, same as before #41114.
 const mockHasReceivedWebhookEvents = jest.fn();
+const mockAddIntegrations = jest.fn();
 jest.mock('@api1/integrations', () => ({
   __esModule: true,
   default: {
     listIntegrations: (a: unknown) => mockListIntegrations(a),
     hasReceivedWebhookEvents: (ids: string[]) => mockHasReceivedWebhookEvents(ids),
+    addIntegrations: (a: unknown) => mockAddIntegrations(a),
   },
 }));
 
@@ -340,6 +351,8 @@ beforeEach(() => {
   mockHasReceivedWebhookEvents.mockResolvedValue(undefined);
   mockGenerateAgentToken.mockResolvedValue({ data: { data: { agents_create_token: { access_key: 'new-key', access_secret: 'new-secret' } } } });
   mockUpsertTenantAttributes.mockResolvedValue({ data: { data: { tenant_attribute_upsert: [{ id: 'attr-1' }] } } });
+  mockGetMessagingInstallations.mockResolvedValue({ data: [] });
+  mockGetNotificationChannelList.mockResolvedValue({ data: { data: [] } });
 });
 
 describe('SetupCenter', () => {
@@ -775,7 +788,9 @@ describe('SetupCenter', () => {
     }
   );
 
-  it('opens the Teams page that says how to connect a team, with no sign-in popup', async () => {
+  // A locked user can only be on /setup, so Teams' instructions show in place
+  // rather than on the account page in a new tab.
+  it('shows how to connect a Teams team in place, opening no page and no sign-in popup', async () => {
     const open = jest.spyOn(window, 'open').mockReturnValue(null);
     mockGetAllAccount.mockResolvedValue(payload([k8s]));
     render(<SetupCenter />);
@@ -783,7 +798,9 @@ describe('SetupCenter', () => {
     fireEvent.click(await screen.findByText('Notifications and ticketing'));
     fireEvent.click(await screen.findByTestId('setup-provider-msteams'));
 
-    await waitFor(() => expect(open).toHaveBeenCalledWith('/accounts/account-form?cloudProvider=msteams', '_blank', 'noopener'));
+    expect(await screen.findByTestId('ds-modal-stub-title')).toHaveTextContent('Connect Microsoft Teams');
+    expect(screen.getByText(/to a team in Microsoft Teams, then open the link it posts/)).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
     expect(mockOpenChatOAuthInstall).not.toHaveBeenCalled();
     expect(screen.queryByTestId('integration-modal')).not.toBeInTheDocument();
     open.mockRestore();
@@ -837,9 +854,9 @@ describe('SetupCenter', () => {
   // #41112: Google Chat has no in-app "start" action at all — a Workspace
   // admin adds the bot to a space from Google Chat's own side, which is what
   // actually begins a connection. Opening the generic form (or any kind of
-  // fake "connect" trigger) would be a dead end, so Setup shows instructions
-  // and a link to the one page that can finish the real flow instead.
-  it('shows instructions instead of a broken form for Google Chat', async () => {
+  // fake "connect" trigger) would be a dead end, so Setup shows instructions,
+  // and no longer links out to the account page either.
+  it('shows instructions instead of a broken form for Google Chat, linking to no other page', async () => {
     const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
     mockGetAllAccount.mockResolvedValue(payload([k8s]));
     render(<SetupCenter />);
@@ -849,14 +866,11 @@ describe('SetupCenter', () => {
 
     expect(await screen.findByTestId('ds-modal-stub-title')).toHaveTextContent('Connect Google Chat');
     expect(screen.queryByTestId('integration-modal')).not.toBeInTheDocument();
-    // GoogleChatPermissionStatus — the one part of the real page's flow that
-    // works without leaving Setup Center (checking/granting the bot's
-    // self-join permission). Its own API call isn't mocked in this file, so
+    // GoogleChatPermissionStatus's own API call isn't mocked in this file, so
     // it resolves to the safe "unknown" fallback rather than crashing.
     expect(await screen.findByText(/Join permission/i)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Open Google Chat setup' }));
-    expect(openSpy).toHaveBeenCalledWith('/accounts/account-form?cloudProvider=google_chat', '_blank', 'noopener');
+    expect(screen.queryByRole('button', { name: 'Open Google Chat setup' })).not.toBeInTheDocument();
+    expect(openSpy).not.toHaveBeenCalled();
     openSpy.mockRestore();
   });
 
@@ -961,13 +975,16 @@ describe('SetupCenter', () => {
   // badge is presentation (a text pill, then a status glyph — visual choices
   // that can change again), the accessible name is the actual contract this
   // behaviour has to keep, in either form.
-  it('keeps the K8s tile off “connected” while the only account is still waiting on its agent', async () => {
+  // Added but not done: the tile says so in the same amber its chip uses,
+  // rather than a green check (or nothing, which read as "not added").
+  it('marks the K8s tile in progress, not connected, while the only account is still waiting on its agent', async () => {
     mockGetAllAccount.mockResolvedValue(payload([{ ...k8s, status: 'active' }]));
     mockListK8sAccAgentHealth.mockResolvedValue(agentHealth([k8s.id], 'PENDING'));
     render(<SetupCenter />);
 
     const tile = await screen.findByTestId('setup-provider-k8s');
-    expect(tile).toHaveAttribute('aria-label', 'Connect Kubernetes');
+    expect(tile).toHaveAttribute('aria-label', 'Kubernetes — in progress. Add another');
+    expect(tile.querySelector('[data-state]')).toHaveAttribute('data-state', 'partial');
   });
 
   it('reads the K8s tile as connected once its account is actually done', async () => {
@@ -1593,7 +1610,7 @@ describe('mixed-state note — known issue #34', () => {
   // "waiting", not "broken" or "not set up".
   it('explains alerts once connected but nothing has arrived yet', async () => {
     mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: 'int-1', type: 'datadog_webhook', status: 'enabled', name: 'dd' }]));
-    mockHasReceivedWebhookEvents.mockResolvedValue(false);
+    mockHasReceivedWebhookEvents.mockResolvedValue(new Set());
     render(<SetupCenter />);
 
     fireEvent.click(await screen.findByText('Alerts and deployments'));
@@ -1607,9 +1624,24 @@ describe('mixed-state note — known issue #34', () => {
   // but showing that as a green check right next to "waiting for the first
   // alert" reads as the chip contradicting the sentence under it. The chip
   // must match the row's own amber "In progress" signal instead.
+  // The tile below the chip used to show a green check for the same provider
+  // the chip above shows amber — both now read the provider's own state.
+  it('marks a connected-but-silent alert provider in progress on its tile too, matching its chip', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: 'int-1', type: 'datadog_webhook', status: 'enabled', name: 'dd' }]));
+    mockHasReceivedWebhookEvents.mockResolvedValue(new Set());
+    render(<SetupCenter />);
+
+    fireEvent.click(await screen.findByText('Alerts and deployments'));
+    const alertsItem = await screen.findByTestId('setup-item-alerts');
+    fireEvent.click(within(alertsItem).getByTestId('setup-add-alerts'));
+
+    expect(await within(alertsItem).findByLabelText('Datadog — in progress. Add another')).toBeInTheDocument();
+    expect(within(alertsItem).queryByLabelText('Datadog — connected. Add another')).not.toBeInTheDocument();
+  });
+
   it('gives a connected-but-silent alert provider an amber chip, not a green one', async () => {
     mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: 'int-1', type: 'datadog_webhook', status: 'enabled', name: 'dd' }]));
-    mockHasReceivedWebhookEvents.mockResolvedValue(false);
+    mockHasReceivedWebhookEvents.mockResolvedValue(new Set());
     render(<SetupCenter />);
 
     fireEvent.click(await screen.findByText('Alerts and deployments'));
@@ -1621,12 +1653,65 @@ describe('mixed-state note — known issue #34', () => {
 
   it('does not show the alerts note once an alert has actually arrived', async () => {
     mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: 'int-1', type: 'datadog_webhook', status: 'enabled', name: 'dd' }]));
-    mockHasReceivedWebhookEvents.mockResolvedValue(true);
+    mockHasReceivedWebhookEvents.mockResolvedValue(new Set(['int-1']));
     render(<SetupCenter />);
 
     fireEvent.click(await screen.findByText('Alerts and deployments'));
     const alertsItem = await screen.findByTestId('setup-item-alerts');
     expect(within(alertsItem).queryByTestId('setup-item-alerts-mixed-state-note')).not.toBeInTheDocument();
+  });
+
+  // #41114 follow-up (QA): the lookup used to be one tenant-wide boolean, so
+  // Datadog actually receiving events could carry Zenduty's own chip to a
+  // green "done" even though nothing had ever hit Zenduty's webhook.
+  it('does not let one alert provider receiving events mask a silent sibling provider', async () => {
+    mockGetAllAccount.mockResolvedValue(
+      payload(
+        [k8s],
+        [
+          { id: 'int-1', type: 'datadog_webhook', status: 'enabled', name: 'dd' },
+          { id: 'int-2', type: 'zenduty_webhook', status: 'enabled', name: 'zd' },
+        ]
+      )
+    );
+    // Only Datadog's row id comes back as having received anything.
+    mockHasReceivedWebhookEvents.mockResolvedValue(new Set(['int-1']));
+    render(<SetupCenter />);
+
+    fireEvent.click(await screen.findByText('Alerts and deployments'));
+    const alertsItem = await screen.findByTestId('setup-item-alerts');
+    expect(chipFor(alertsItem, 'Datadog')).toHaveAttribute('data-tone', 'success');
+    expect(chipFor(alertsItem, 'Zenduty')).toHaveAttribute('data-tone', 'warning');
+    expect(within(alertsItem).getByTestId('setup-item-alerts-mixed-state-note')).toHaveTextContent(
+      'Zenduty is connected — waiting for its first alert to arrive.'
+    );
+  });
+
+  // #3 QA follow-up: "waiting for the first alert" left the reader nothing to
+  // actually do. GCP's own Alerting console has a direct way to send one.
+  it('offers a link to the GCP Alerting console when Cloud Monitoring is the one waiting', async () => {
+    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: 'int-1', type: 'gcp_monitoring_webhook', status: 'enabled', name: 'gcp' }]));
+    mockHasReceivedWebhookEvents.mockResolvedValue(new Set());
+    render(<SetupCenter />);
+
+    fireEvent.click(await screen.findByText('Alerts and deployments'));
+    const alertsItem = await screen.findByTestId('setup-item-alerts');
+    expect(within(alertsItem).getByText(/Trigger a test alert from each provider's own console/)).toBeInTheDocument();
+    fireEvent.click(within(alertsItem).getByTestId('setup-alerts-gcp-console-link'));
+    expect(openSpy).toHaveBeenCalledWith('https://console.cloud.google.com/monitoring/alerting', '_blank', 'noopener');
+    openSpy.mockRestore();
+  });
+
+  it('does not offer the GCP console link for a different waiting provider', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: 'int-1', type: 'datadog_webhook', status: 'enabled', name: 'dd' }]));
+    mockHasReceivedWebhookEvents.mockResolvedValue(new Set());
+    render(<SetupCenter />);
+
+    fireEvent.click(await screen.findByText('Alerts and deployments'));
+    const alertsItem = await screen.findByTestId('setup-item-alerts');
+    expect(within(alertsItem).getByText(/Trigger a test alert from each provider's own console/)).toBeInTheDocument();
+    expect(within(alertsItem).queryByTestId('setup-alerts-gcp-console-link')).not.toBeInTheDocument();
   });
 });
 
@@ -1694,6 +1779,228 @@ describe('alert provider chip reopens its own integration', () => {
 
     fireEvent.click(chip);
     expect(screen.queryByTestId('integration-modal')).not.toBeInTheDocument();
+  });
+});
+
+describe('chat provider tile does not claim Connected without a default channel (#12 QA follow-up)', () => {
+  it('shows the picker tile as not connected when the installed chat app has no default channel', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: 'msteams-1', type: 'ms_teams', status: 'enabled', name: 'My Teams' }]));
+    mockListIntegrations.mockImplementation((args: { type?: string[] }) =>
+      Promise.resolve(
+        (args?.type || []).includes('ms_teams') ? aiIntegrationsResponse([aiIntegrationRow('ms_teams', 'My Teams', [])]) : aiIntegrationsResponse([])
+      )
+    );
+    render(<SetupCenter />);
+
+    fireEvent.click(await screen.findByText('Notifications and ticketing'));
+    const chatItem = await screen.findByTestId('setup-item-chat');
+    fireEvent.click(within(chatItem).getByTestId('setup-add-chat'));
+
+    expect(await screen.findByLabelText('Microsoft Teams — in progress. Add another')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Microsoft Teams — connected. Add another')).not.toBeInTheDocument();
+  });
+});
+
+describe('Microsoft Teams default-channel picker stays inline (#13 QA follow-up)', () => {
+  const renderWithMissingTeamsChannel = async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: 'msteams-1', type: 'ms_teams', status: 'enabled', name: 'My Teams' }]));
+    mockListIntegrations.mockImplementation((args: { type?: string[] }) =>
+      Promise.resolve(
+        (args?.type || []).includes('ms_teams') ? aiIntegrationsResponse([aiIntegrationRow('ms_teams', 'My Teams', [])]) : aiIntegrationsResponse([])
+      )
+    );
+    mockGetMessagingInstallations.mockResolvedValue({ data: [{ id: 'int-1', _integration_name: 'msteams-1' }] });
+    mockGetNotificationChannelList.mockResolvedValue({
+      data: { data: [{ id: 'team-1', name: 'Engineering', channels: [{ id: 'chan-1', name: 'General' }] }] },
+    });
+    render(<SetupCenter />);
+    fireEvent.click(await screen.findByText('Notifications and ticketing'));
+    return screen.findByTestId('setup-item-chat');
+  };
+
+  it('opens the picker in place instead of a new tab', async () => {
+    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    const chatItem = await renderWithMissingTeamsChannel();
+
+    fireEvent.click(within(chatItem).getByTestId('setup-default-channel-msteams'));
+
+    expect(await screen.findByText('Microsoft Teams — pick a default channel')).toBeInTheDocument();
+    expect(openSpy).not.toHaveBeenCalled();
+    openSpy.mockRestore();
+  });
+
+  it('fetches the team/channel list for the picker and keeps Save disabled until one is chosen', async () => {
+    const chatItem = await renderWithMissingTeamsChannel();
+
+    fireEvent.click(within(chatItem).getByTestId('setup-default-channel-msteams'));
+    await screen.findByText('Microsoft Teams — pick a default channel');
+
+    expect(mockGetMessagingInstallations).toHaveBeenCalledWith('ms_teams');
+    expect(mockGetNotificationChannelList).toHaveBeenCalledWith('ms_teams');
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+});
+
+// Slack and Discord had the same hand-off #13 removed for Teams: "Set default
+// channel" opened /accounts/account-form in a new tab, a page a locked user
+// can't use. The picker now runs in place and saves the way that page does.
+describe('Slack/Discord default-channel picker stays inline', () => {
+  const renderWithMissingChannel = async (type: 'slack' | 'discord', installation: Record<string, unknown>) => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s], [{ id: `${type}-1`, type, status: 'enabled', name: `My ${type}` }]));
+    mockListIntegrations.mockImplementation((args: { type?: string[] }) =>
+      Promise.resolve(
+        (args?.type || []).includes(type) ? aiIntegrationsResponse([aiIntegrationRow(type, `My ${type}`, [])]) : aiIntegrationsResponse([])
+      )
+    );
+    mockGetMessagingInstallations.mockResolvedValue({ data: [installation] });
+    mockGetNotificationChannelList.mockResolvedValue({ data: { data: [{ id: 'C1', name: 'alerts' }] } });
+    render(<SetupCenter />);
+    fireEvent.click(await screen.findByText('Notifications and ticketing'));
+    return screen.findByTestId('setup-item-chat');
+  };
+
+  const pickChannel = async (name: string) => {
+    await waitFor(() => expect(screen.getByLabelText(/Channel/)).not.toBeDisabled());
+    fireEvent.click(screen.getByLabelText(/Channel/));
+    fireEvent.click(screen.getByRole('option', { name, hidden: true }));
+  };
+
+  it('opens the Slack picker in place and saves the default channel on the integration install', async () => {
+    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    mockAddIntegrations.mockResolvedValue({ data: { data: { integrations_create_config: { id: 'int-1' } } } });
+    const chatItem = await renderWithMissingChannel('slack', { id: 'int-1', _origin: 'integration', _integration_name: 'slack-1' });
+
+    fireEvent.click(within(chatItem).getByTestId('setup-default-channel-slack'));
+    expect(await screen.findByText('Slack — pick a default channel')).toBeInTheDocument();
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(mockGetNotificationChannelList).toHaveBeenCalledWith('slack');
+
+    await pickChannel('alerts');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() =>
+      expect(mockAddIntegrations).toHaveBeenCalledWith(
+        expect.objectContaining({
+          integration_name: 'slack',
+          integration_config_name: 'slack-1',
+          integration_id: 'int-1',
+          integration_config_values: [
+            { name: 'default_channel_id', value: 'C1' },
+            { name: 'default_channel_name', value: 'alerts' },
+          ],
+        })
+      )
+    );
+    await waitFor(() => expect(screen.queryByText('Slack — pick a default channel')).not.toBeInTheDocument());
+    openSpy.mockRestore();
+  });
+
+  // Which install the channel list belongs to is ambiguous with two, and
+  // writing to the first would toast success while the other stays unset.
+  it('picks nothing when more than one install is connected', async () => {
+    const chatItem = await renderWithMissingChannel('slack', { id: 'int-1', _origin: 'integration', _integration_name: 'slack-1' });
+    mockGetMessagingInstallations.mockResolvedValue({
+      data: [
+        { id: 'int-1', _origin: 'integration', _integration_name: 'slack-1' },
+        { id: 'int-2', _origin: 'integration', _integration_name: 'slack-2' },
+      ],
+    });
+
+    fireEvent.click(within(chatItem).getByTestId('setup-default-channel-slack'));
+
+    expect(await screen.findByTestId('setup-chat-multiple-installs')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Channel/)).toBeDisabled();
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  it('saves a legacy Discord install through its messaging-platform row', async () => {
+    mockUpdateMessagingPlatform.mockResolvedValue({ data: { affected_rows: 1 } });
+    const chatItem = await renderWithMissingChannel('discord', { id: 'mp-1' });
+
+    fireEvent.click(within(chatItem).getByTestId('setup-default-channel-discord'));
+    await screen.findByText('Discord — pick a default channel');
+    await pickChannel('alerts');
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(mockUpdateMessagingPlatform).toHaveBeenCalledWith('mp-1', JSON.stringify({ name: 'alerts', id: 'C1' })));
+    expect(mockAddIntegrations).not.toHaveBeenCalled();
+  });
+});
+
+// The bot's Connect card links to the account page with the space id; a
+// locked user is carried to /setup with that query (setupRedirectTarget), and
+// the bind happens here instead of being lost.
+describe('Google Chat binds a space from the Connect card link, in place', () => {
+  afterEach(() => window.history.replaceState(null, '', '/'));
+
+  const arriveFromConnectCard = () =>
+    window.history.replaceState(null, '', '/setup?cloudProvider=google_chat&space_id=spaces%2FAAA111&display_name=Ops%20room');
+
+  it('opens the Google Chat dialog on the pending space and binds it on Connect', async () => {
+    arriveFromConnectCard();
+    mockAddIntegrations.mockResolvedValue({ data: { data: { integrations_create_config: { id: 'gc-1' } } } });
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    render(<SetupCenter />);
+
+    expect(await screen.findByTestId('setup-gchat-pending-space')).toHaveTextContent('Ops room');
+    // Dropped from the address bar so a reload doesn't reopen it.
+    expect(window.location.search).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    await waitFor(() =>
+      expect(mockAddIntegrations).toHaveBeenCalledWith(
+        expect.objectContaining({
+          integration_name: 'google_chat_space',
+          integration_config_name: 'spaces/AAA111',
+          integration_config_values: [
+            { name: 'display_name', value: 'Ops room' },
+            { name: 'space_type', value: 'SPACE' },
+          ],
+        })
+      )
+    );
+  });
+
+  it('offers no Connect to a user who cannot manage setup', async () => {
+    arriveFromConnectCard();
+    mockCanManage.mockReturnValue(false);
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    render(<SetupCenter />);
+
+    expect(await screen.findByTestId('setup-gchat-pending-space')).toHaveTextContent('Ask a tenant admin to connect');
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
+  });
+
+  it('lets one of several bound spaces be made the default', async () => {
+    mockAddIntegrations.mockResolvedValue({ data: { data: { integrations_create_config: { id: 'gc-2' } } } });
+    mockListIntegrations.mockImplementation((args: { type?: string | string[] }) =>
+      Promise.resolve(
+        args?.type === 'google_chat_space'
+          ? aiIntegrationsResponse([
+              { ...aiIntegrationRow('google_chat_space', 'spaces/AAA111', [{ name: 'display_name', value: 'Ops room' }]), id: 'gc-1' },
+              { ...aiIntegrationRow('google_chat_space', 'spaces/BBB222', [{ name: 'display_name', value: 'Eng room' }]), id: 'gc-2' },
+            ])
+          : aiIntegrationsResponse([])
+      )
+    );
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    render(<SetupCenter />);
+
+    fireEvent.click(await screen.findByText('Notifications and ticketing'));
+    fireEvent.click(await screen.findByTestId('setup-provider-google_chat'));
+    expect(await screen.findAllByTestId('setup-gchat-space')).toHaveLength(2);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Make default' })[1]);
+    await waitFor(() =>
+      expect(mockAddIntegrations).toHaveBeenCalledWith(
+        expect.objectContaining({
+          integration_name: 'google_chat_space',
+          integration_config_name: 'spaces/BBB222',
+          integration_id: 'gc-2',
+          integration_config_values: [{ name: 'is_default', value: 'true' }],
+        })
+      )
+    );
   });
 });
 

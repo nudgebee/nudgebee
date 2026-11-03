@@ -96,19 +96,23 @@ export interface EvaluateOnboardingInput {
    */
   hasKnowledgeBase?: boolean | null;
   /**
-   * Whether any alert-webhook integration has ever received an event, checked
-   * tenant-wide across every connected alert-type integration row — see
-   * `useOnboardingReadiness`'s own fetch. Omit when the check has not
-   * resolved or no alert integration is connected; `null`/absent reads as
-   * "unknown" and the `alerts` item falls back to its connection status
-   * alone, same as `k8sAgentConnected` when that lookup hasn't run.
+   * Per alert-webhook integration *type* (normalized), whether any of its
+   * connected rows has ever received an event — see
+   * `useOnboardingReadiness`'s own fetch. Scoped per provider, not
+   * tenant-wide: a flat tenant-wide answer let any other working alert
+   * webhook (Alertmanager, Datadog, …) hide a provider — Zenduty included —
+   * that had never itself received anything (#41114 follow-up, confirmed by
+   * QA). Omit when the check has not resolved or no alert integration is
+   * connected; `null`/absent reads as "unknown" and every `alerts` provider
+   * falls back to its connection status alone, same as `k8sAgentConnected`
+   * when that lookup hasn't run.
    */
-  hasReceivedAlert?: boolean | null;
+  alertReceivedByType?: Record<string, boolean> | null;
   /**
    * Per chat integration type, whether a default channel is set — built by
    * `chatDefaultChannelByType` in `useOnboardingReadiness`. Omit when the
    * lookup has not resolved; the `chat` item then reads its connection
-   * status alone, same as `hasReceivedAlert` for `alerts`.
+   * status alone, same as `alertReceivedByType` for `alerts`.
    */
   chatDefaultChannel?: Record<string, boolean> | null;
   /**
@@ -259,6 +263,10 @@ export interface OnboardingItemStatus extends Omit<OnboardingItemDef, 'need'> {
   /** Chat apps installed with no default channel yet — populated only on the
    *  `chat` item. */
   missingDefaultChannel?: string[];
+  /** Alert providers whose webhook is healthy but has never received an
+   *  event — populated only on the `alerts` item. See `ItemVerdict`'s own
+   *  doc comment for why this is explicit rather than inferred. */
+  waitingForFirstAlert?: string[];
   /**
    * How much the **selected** modules need this item — the strongest level
    * across them, so `na` for one module never hides what another requires.
@@ -514,7 +522,7 @@ export function evaluateOnboarding(input: EvaluateOnboardingInput = {}): Onboard
   const k8sAgentConnected = input.k8sAgentConnected && typeof input.k8sAgentConnected === 'object' ? input.k8sAgentConnected : null;
   const cloudSyncState = input.cloudSyncState && typeof input.cloudSyncState === 'object' ? input.cloudSyncState : null;
   const hasKnowledgeBase = typeof input.hasKnowledgeBase === 'boolean' ? input.hasKnowledgeBase : null;
-  const hasReceivedAlert = typeof input.hasReceivedAlert === 'boolean' ? input.hasReceivedAlert : null;
+  const alertReceivedByType = input.alertReceivedByType && typeof input.alertReceivedByType === 'object' ? input.alertReceivedByType : null;
   const chatDefaultChannel = input.chatDefaultChannel && typeof input.chatDefaultChannel === 'object' ? input.chatDefaultChannel : null;
   const selectedModules = Array.isArray(input.selectedModules) ? input.selectedModules.filter((m) => typeof m === 'string') : [];
 
@@ -583,7 +591,7 @@ export function evaluateOnboarding(input: EvaluateOnboardingInput = {}): Onboard
     k8sAgentConnected,
     cloudSyncState,
     hasKnowledgeBase,
-    hasReceivedAlert,
+    alertReceivedByType,
     chatDefaultChannel,
     worst,
     stateOfStatus,

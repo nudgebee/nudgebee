@@ -42,12 +42,15 @@ export interface EvaluatorContext {
    * until the lookup resolves — never inferred from AI/LLM being connected,
    * which is a prerequisite panel, not the same fact. */
   hasKnowledgeBase: boolean | null;
-  /** Whether any connected alert-webhook integration has ever received an
-   * event, tenant-wide. `null` until the lookup resolves or no alert
-   * integration is connected — the `alerts` item then falls back to
+  /** Per alert-webhook integration *type* (normalized), whether any of its
+   * connected rows has ever received an event — scoped per provider, not
+   * tenant-wide, so one working alert webhook can't hide a sibling that has
+   * never itself received anything (#41114 follow-up). `null` until the
+   * lookup resolves or no alert integration is connected — a provider
+   * missing from the map, or the whole map being `null`, falls back to
    * connection status alone, the same anti-flakiness fallback
    * `accountRowState` uses for `k8sAgentConnected`. */
-  hasReceivedAlert: boolean | null;
+  alertReceivedByType: Record<string, boolean> | null;
   /** Per chat integration type (normalized), whether the tenant has a default
    *  channel for it — see `chatDefaultChannelByType`. `null` until the lookup
    *  resolves; a type missing from the map is unknown, never "no channel". */
@@ -77,6 +80,12 @@ export interface ItemVerdict {
   /** Chat `connectedBy` labels installed with no default channel — populated
    *  only by `chatEvaluator`. */
   missingDefaultChannel?: string[];
+  /** Alerts `connectedBy` labels whose own webhook is healthy but has never
+   *  received an event — populated only by `alertsEvaluator`. Explicit
+   *  rather than inferred from `connectedByState` alone, since `partial`
+   *  there can also mean the underlying row is genuinely still connecting —
+   *  two different reasons that must not collapse into one UI message. */
+  waitingForFirstAlert?: string[];
 }
 
 /** One connected account, named and stated for a per-account chip. */
@@ -127,18 +136,36 @@ export const providerMatchEvaluator: ItemEvaluator = (ctx, item) => {
  * webhook URL existing (even one GCP creates on its own with zero user
  * action) is not the same as anything having actually been POSTed to it.
  * Reusing the base evaluator keeps the matching/label/auto-detected logic in
- * one place; this only ever moves a `done` down to `partial` once, and only
- * when the webhook-events lookup has positively confirmed zero.
+ * one place; this only ever moves a provider's `done` down to `partial`,
+ * and only when the webhook-events lookup has positively confirmed zero for
+ * *that provider's own rows*.
  *
- * `hasReceivedAlert === null` (lookup unresolved, or nothing to check yet)
- * leaves `done` as `done` rather than stranding it at `partial` forever —
- * the same anti-flakiness fallback `accountRowState` uses for a K8s agent
- * health check that never ran.
+ * Per-provider, not tenant-wide (#41114 follow-up, confirmed by QA): the
+ * first version of this check read one combined "has anything ever arrived"
+ * answer across every connected alert webhook, so a healthy Alertmanager or
+ * Datadog webhook could carry Zenduty's chip to `done` even though no alert
+ * had ever actually hit Zenduty itself — QA's "marked connected without any
+ * alert firing" was exactly that gap. Mirrors `chatEvaluator`'s own
+ * per-provider downgrade shape: a provider is only moved to `partial` once
+ * its own normalized type reads `false` in `ctx.alertReceivedByType`; a
+ * missing entry, or the whole map being `null`, leaves it alone rather than
+ * stranding it at `partial` forever — the same anti-flakiness fallback
+ * `accountRowState` uses for a K8s agent health check that never ran.
  */
 export const alertsEvaluator: ItemEvaluator = (ctx, item) => {
   const base = providerMatchEvaluator(ctx, item);
-  if (base.state !== 'done' || ctx.hasReceivedAlert !== false) return base;
-  return { ...base, state: 'partial' };
+  const received = ctx.alertReceivedByType;
+  if (!received || !base.connectedByState) return base;
+  const waiting = item.providers
+    .filter((p) => base.connectedByState?.[p.label] === 'done' && (p.types || []).every((t) => received[ctx.normalize(t)] === false))
+    .map((p) => p.label);
+  if (waiting.length === 0) return base;
+  const connectedByState = { ...base.connectedByState };
+  waiting.forEach((label) => {
+    connectedByState[label] = 'partial';
+  });
+  const state = Object.values(connectedByState).reduce<OnboardingState>((acc, s) => ctx.worst(acc, s), 'blank');
+  return { ...base, state, connectedByState, waitingForFirstAlert: waiting };
 };
 
 /**

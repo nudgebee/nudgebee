@@ -29,12 +29,53 @@ import { useSetupGate } from '@context/SetupGateContext';
 import { useOnboardingReadiness } from '@hooks/useOnboardingReadiness';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
 import apiUser from '@api1/user';
+import { ITEMS } from '@lib/onboarding/setupRegistry';
+import { INTEGRATION_SLUG_BY_ID } from '@components/accounts/integration';
+import { bCortexOpener } from '@lib/bCortexOpenService';
 
 const SNOOZE_MS = 24 * 60 * 60 * 1000;
 /** Admin Overview → Connections sub-view (AdminOverview reads the `action` slug). */
 const CONNECTIONS_HREF = '/user-management?action=overview-connections#overview';
-/** Outstanding items named individually before the rest collapse into a count. */
-const NAMED_ITEM_LIMIT = 3;
+/** The Integrations tab, all categories. */
+const INTEGRATIONS_HREF = '/user-management#integrations';
+
+/**
+ * Setup registry item id → the Integrations tab's own `SECTIONS_CONFIG` id
+ * (`accounts/integration.jsx`) where that item gets connected. Accounts and
+ * telemetry land on the same tabs Connections' own "Connect an account" and
+ * "+ Add <signal>" buttons open — Connections itself only shows what is
+ * connected, so routing a still-missing item there was one hop short. Only
+ * items some module requires are listed: the banner shows nothing else.
+ */
+const INTEGRATIONS_TAB_SECTION_BY_ITEM: Record<string, string> = {
+  account: 'cloud',
+  metrics: 'observability',
+  logs: 'observability',
+  traces: 'observability',
+  alerts: 'webhooks',
+  repo: 'repo',
+};
+
+/**
+ * Where a chip's click should land: always the place that item is connected,
+ * never the Connections view ("View connections" is the one way there). An
+ * item with exactly one *account-form* provider (`llm`, `gateway`, `mcp`, …)
+ * goes straight to that provider's form. A provider only counts here if it
+ * carries `types` — what tells a real account-form provider apart from
+ * `skills`'s own single `KNOWLEDGE_BASE` entry, which account-form.jsx has no
+ * case for (see `openItem` for Skills). Everything else goes to its
+ * Integrations category via the same slug table that page uses, or to the
+ * Integrations tab as a whole when it has none (prefs, rules).
+ */
+const itemHref = (id: string): string => {
+  const providers = ITEMS[id]?.providers;
+  if (providers?.length === 1 && providers[0].types) {
+    return `/accounts/account-form?cloudProvider=${providers[0].route.toLowerCase()}`;
+  }
+  const section = INTEGRATIONS_TAB_SECTION_BY_ITEM[id];
+  const slug = section && (INTEGRATION_SLUG_BY_ID as Record<string, string>)[section];
+  return slug ? `/user-management?integration=${slug}#integrations` : INTEGRATIONS_HREF;
+};
 
 // "Not needed" reuses the same per-tenant hidden-until preference Snooze
 // already writes to (api1/user/index.js) — there is no separate "dismissed
@@ -97,9 +138,6 @@ const SetupProgressBannerContent = () => {
     return null;
   }
 
-  const named = outstanding.slice(0, NAMED_ITEM_LIMIT);
-  const remaining = outstanding.length - named.length;
-
   const hideUntil = (until: string) => {
     try {
       apiUser.setSetupBannerHiddenUntil(until, tenantId);
@@ -114,6 +152,13 @@ const SetupProgressBannerContent = () => {
   // Not a snooze: see NOT_NEEDED_UNTIL's doc comment for what this does and
   // doesn't do.
   const handleNotNeeded = () => hideUntil(NOT_NEEDED_UNTIL);
+  // Knowledge bases live in b-Cortex, a panel rather than a page, so Skills
+  // opens it on that tab the way global search does. Where no b-Cortex is
+  // mounted (OSS builds) nothing answers, and the tag still goes somewhere.
+  const openItem = (id: string) => {
+    if (id === 'skills' && bCortexOpener.open('knowledge-base')) return;
+    router.push(itemHref(id));
+  };
 
   return (
     // mt: gives this banner room from whatever sits above it on /home
@@ -155,16 +200,11 @@ const SetupProgressBannerContent = () => {
                   : "To make the most of your workspace, we recommend connecting what's still outstanding across your tenant:"}
               </Box>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--ds-space-1)' }}>
-                {named.map((item) => (
-                  <Chip key={item.id} size='xs' tone='neutral'>
+                {outstanding.map((item) => (
+                  <Chip key={item.id} size='xs' tone='neutral' onClick={() => openItem(item.id)}>
                     {item.name}
                   </Chip>
                 ))}
-                {remaining > 0 && (
-                  <Chip size='xs' tone='subtle'>
-                    +{remaining} more
-                  </Chip>
-                )}
               </Box>
             </Box>
             {/* "Snooze", not "Remind me later": the house term for a temporary

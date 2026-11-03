@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import SetupProgressBanner from '@components/onboarding/SetupProgressBanner';
+import { bCortexOpener } from '@lib/bCortexOpenService';
 
 jest.mock('src/utils/colors');
 
@@ -124,13 +125,13 @@ describe('what it says', () => {
     expect(screen.getByText(/we recommend connecting what's still outstanding across your tenant/)).toBeInTheDocument();
   });
 
-  it('names the first three outstanding items as tags, then collapses the rest into a count', () => {
+  it('names every outstanding item as its own tag, with no cap or "+more" collapse', () => {
     render(<SetupProgressBanner />);
     expect(screen.getByText('Logs')).toBeInTheDocument();
     expect(screen.getByText('Traces')).toBeInTheDocument();
     expect(screen.getByText('Alerts')).toBeInTheDocument();
-    expect(screen.queryByText('LLM gateway')).not.toBeInTheDocument();
-    expect(screen.getByText('+1 more')).toBeInTheDocument();
+    expect(screen.getByText('LLM gateway')).toBeInTheDocument();
+    expect(screen.queryByText(/more/)).not.toBeInTheDocument();
   });
 
   it('lists every outstanding item as its own tag when there are three or fewer, with no "+more" tag', () => {
@@ -187,6 +188,82 @@ describe('actions', () => {
     render(<SetupProgressBanner />);
     fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
     expect(screen.queryByTestId('setup-progress-banner')).not.toBeInTheDocument();
+  });
+});
+
+// #42363: each outstanding chip is now clickable. Real registry ids, not the
+// `item()` helper's default (name as id), since the destination is looked up
+// from the actual setup registry.
+describe('clicking an outstanding item (#42363)', () => {
+  it('a single-provider item (e.g. LLM provider) goes straight to its account-form deep link', () => {
+    readinessState = { readiness: { done: 3, total: 7, percent: 43, outstandingRequired: [item('LLM provider', 'llm')] } };
+    render(<SetupProgressBanner />);
+    fireEvent.click(screen.getByText('LLM provider'));
+    expect(mockPush).toHaveBeenCalledWith('/accounts/account-form?cloudProvider=llm');
+  });
+
+  // Connections only shows what is connected — its own "Connect an account" /
+  // "+ Add <signal>" buttons lead on to these same Integrations tabs — so a
+  // still-missing account or signal goes straight there instead.
+  it.each([
+    ['Cluster or cloud account', 'account', 'account'],
+    ['Metrics', 'metrics', 'observability'],
+    ['Logs', 'logs', 'observability'],
+    ['Traces', 'traces', 'observability'],
+  ])('%s goes to the Integrations tab where it is connected, not the Connections view', (name, id, slug) => {
+    readinessState = { readiness: { done: 3, total: 7, percent: 43, outstandingRequired: [item(name, id)] } };
+    render(<SetupProgressBanner />);
+    fireEvent.click(screen.getByText(name));
+    expect(mockPush).toHaveBeenCalledWith(`/user-management?integration=${slug}#integrations`);
+  });
+
+  // Knowledge bases live in b-Cortex, a panel opened through bCortexOpener
+  // rather than a route. KNOWLEDGE_BASE carries no account-form `types`, so it
+  // never reaches the account-form link ("No integration selected").
+  describe('Skills', () => {
+    let unsubscribe: (() => void) | undefined;
+    afterEach(() => unsubscribe?.());
+
+    it('opens b-Cortex on its Knowledge Base tab, navigating nowhere', () => {
+      const opened = jest.fn();
+      unsubscribe = bCortexOpener.subscribe(opened);
+      readinessState = { readiness: { done: 3, total: 7, percent: 43, outstandingRequired: [item('Skills', 'skills')] } };
+      render(<SetupProgressBanner />);
+      fireEvent.click(screen.getByText('Skills'));
+      expect(opened).toHaveBeenCalledWith('knowledge-base');
+      expect(mockPush).not.toHaveBeenCalled();
+    });
+
+    it('goes to the Integrations tab when no b-Cortex is mounted to answer', () => {
+      readinessState = { readiness: { done: 3, total: 7, percent: 43, outstandingRequired: [item('Skills', 'skills')] } };
+      render(<SetupProgressBanner />);
+      fireEvent.click(screen.getByText('Skills'));
+      expect(mockPush).toHaveBeenCalledWith('/user-management#integrations');
+    });
+  });
+
+  it('an item with no Integrations category goes to the Integrations tab rather than erroring', () => {
+    readinessState = { readiness: { done: 3, total: 7, percent: 43, outstandingRequired: [item('Mystery item', 'not-a-real-id')] } };
+    render(<SetupProgressBanner />);
+    fireEvent.click(screen.getByText('Mystery item'));
+    expect(mockPush).toHaveBeenCalledWith('/user-management#integrations');
+  });
+
+  // Alerts and Repo are each backed by several providers, so they don't
+  // qualify for the single-provider account-form deep link above; each maps
+  // onto one Integrations-tab category instead.
+  it('Alerts goes to the Integrations tab, webhooks category', () => {
+    readinessState = { readiness: { done: 3, total: 7, percent: 43, outstandingRequired: [item('Alerts', 'alerts')] } };
+    render(<SetupProgressBanner />);
+    fireEvent.click(screen.getByText('Alerts'));
+    expect(mockPush).toHaveBeenCalledWith('/user-management?integration=webhook#integrations');
+  });
+
+  it('Code and deploys (repo) goes to the Integrations tab, repo category', () => {
+    readinessState = { readiness: { done: 3, total: 7, percent: 43, outstandingRequired: [item('Code and deploys', 'repo')] } };
+    render(<SetupProgressBanner />);
+    fireEvent.click(screen.getByText('Code and deploys'));
+    expect(mockPush).toHaveBeenCalledWith('/user-management?integration=repo#integrations');
   });
 });
 
