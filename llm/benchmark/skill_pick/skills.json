@@ -1,0 +1,102 @@
+[
+  {
+    "name": "cart-api-latency-runbook",
+    "description": "Use when cart-api responses are slow or its p99 latency alert fires: where to look and in what order.",
+    "body": "1. Check the cart-api p99 and error-rate panels for the last hour.\n2. Compare against the pricing-service latency; cart-api waits on it for every request.\n3. If only cart-api is slow, check its connection pool to cart-db (pool exhausted = requests queue).\n4. Scale cart-api only after ruling out pricing-service and cart-db."
+  },
+  {
+    "name": "cart-api-release-checklist",
+    "description": "Steps to ship a new cart-api release: approvals, canary, and when to promote.",
+    "body": "1. Get a release approval in #cart-releases.\n2. Deploy the canary to 5% for 30 minutes.\n3. Promote when the canary's error rate is below the baseline."
+  },
+  {
+    "name": "ledger-worker-backlog-runbook",
+    "description": "Use when ledger-worker's job queue backs up or the ledger backlog alert fires.",
+    "body": "1. Check the ledger-jobs queue depth and the oldest message age.\n2. If workers are idle but the queue grows, the worker is stuck on a poison message: move it to ledger-jobs-dead.\n3. If workers are busy, scale ledger-worker up to 8 replicas; never above 8 (the ledger database allows 40 connections).\n4. Purge nothing without finance approval."
+  },
+  {
+    "name": "ledger-month-end-reconciliation",
+    "description": "How the finance team runs the month-end ledger reconciliation report.",
+    "body": "1. Freeze ledger writes at 00:00 UTC on the 1st.\n2. Run the reconciliation export.\n3. Send the report to finance-ops."
+  },
+  {
+    "name": "search-indexer-rebuild",
+    "description": "How to rebuild the product search index from scratch after corruption or a mapping change.",
+    "body": "1. Create a new index with the current mapping.\n2. Point search-indexer at the new index and run a full backfill (about 40 minutes).\n3. Switch the search alias only after the document count matches the catalogue.\n4. Delete the old index after 24 hours."
+  },
+  {
+    "name": "search-relevance-tuning",
+    "description": "Guidelines for tuning product search ranking: boosts, synonyms and how to A/B test them.",
+    "body": "Change one boost at a time, add synonyms in the synonyms file, and A/B test for a week before rolling out."
+  },
+  {
+    "name": "notify-gateway-email-bounces",
+    "description": "Use when email bounces or spam complaints spike on notify-gateway.",
+    "body": "1. Check the bounce rate by sending domain.\n2. If one domain dominates, pause campaigns to it.\n3. Hard bounces above 5% suspend our sender reputation: stop all bulk sends and open a ticket with the email provider.\n4. Never retry hard bounces."
+  },
+  {
+    "name": "notify-gateway-sms-failover",
+    "description": "How to switch notify-gateway's SMS traffic to the backup SMS provider.",
+    "body": "Set sms.provider to backup in the notify-gateway config and restart it. Switch back after the primary has been healthy for an hour."
+  },
+  {
+    "name": "edge-proxy-cert-rotation",
+    "description": "How to rotate the TLS certificates on edge-proxy before they expire.",
+    "body": "1. Request the new certificate from the internal CA 14 days before expiry.\n2. Load it as edge-proxy-tls-next.\n3. Reload edge-proxy (no restart) and check the served certificate's expiry date.\n4. Remove the old secret a week later."
+  },
+  {
+    "name": "edge-proxy-rate-limits",
+    "description": "Edge-proxy rate-limit rules: default limits per client and how to raise one.",
+    "body": "Default 100 requests per second per API key. Raise a limit with a change request approved by the platform team."
+  },
+  {
+    "name": "events-bus-consumer-lag",
+    "description": "Use when a consumer group on events-bus falls behind (consumer lag alert).",
+    "body": "1. Find the lagging consumer group and partition.\n2. One hot partition = a key skew; check the producer's keys.\n3. All partitions lagging = consumers too slow; add consumers up to the partition count (24).\n4. Do not reset offsets without the owning team."
+  },
+  {
+    "name": "feature-flag-rollback",
+    "description": "How to roll back a feature flag safely when a release misbehaves.",
+    "body": "1. Turn the flag off for all users in the flag console.\n2. Confirm the old code path in the error dashboard within 5 minutes.\n3. Note the rollback in the release thread."
+  },
+  {
+    "name": "postmortem-format",
+    "description": "Our postmortem template: sections, tone, and who must review it.",
+    "body": "Sections: Summary, Impact (users, duration, money), Timeline in UTC, Root cause, What went well, Action items with owners. Blameless tone. Reviewed by the service owner and one SRE within 5 working days."
+  },
+  {
+    "name": "oncall-handoff-note",
+    "description": "What an on-call handoff note must contain at the end of a shift.",
+    "body": "Open incidents, alerts silenced and until when, risky changes in flight, anything the next on-call must follow up."
+  },
+  {
+    "name": "schema-migration-review",
+    "description": "Checklist for reviewing a database schema migration before it is merged.",
+    "body": "1. Backward compatible with the running code.\n2. No full-table rewrite on tables over 1M rows.\n3. New indexes built concurrently out of band.\n4. A tested down migration."
+  },
+  {
+    "name": "prod-access-policy",
+    "description": "Who can get production access, how to request it, and for how long it lasts.",
+    "body": "Engineers request temporary prod access through the access portal. The service owner approves. Access expires after 8 hours. Break-glass access pages the security on-call."
+  },
+  {
+    "name": "cloud-cost-tagging",
+    "description": "The tags every cloud resource must carry for cost reporting, and what happens to untagged ones.",
+    "body": "Required tags: team, service, environment, cost-center. Untagged resources are reported weekly and stopped after 14 days."
+  },
+  {
+    "name": "image-cache-disk-full",
+    "description": "Use when the image-cache nodes run out of disk.",
+    "body": "1. Check which cache shard is full.\n2. Lower the shard's max-age to 3 days and run the eviction job.\n3. If still above 90%, add a shard; don't delete cache files by hand."
+  },
+  {
+    "name": "billing-export-failed",
+    "description": "Use when the nightly billing export job fails or produces an empty file.",
+    "body": "1. Check the export job's last log lines.\n2. An empty file usually means the upstream invoices table was locked; re-run after 02:00 UTC.\n3. Tell finance-ops if the file is not delivered by 06:00 UTC."
+  },
+  {
+    "name": "payments-webhook-retries",
+    "description": "How payment provider webhooks are retried and how to replay a missed one.",
+    "body": "The provider retries for 3 days. Replay a missed webhook from the provider dashboard by event id; our handler is idempotent."
+  }
+]
