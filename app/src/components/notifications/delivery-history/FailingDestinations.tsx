@@ -47,7 +47,7 @@ const FailingDestinations = ({ destinations, loading, error, brand, onShow, onRe
     <Box
       component='section'
       aria-labelledby='delivery-history-failing-title'
-      sx={{ border: `0.5px solid ${ds.gray[200]}`, borderRadius: ds.radius.lg, px: ds.space[4] }}
+      sx={{ border: `0.5px solid ${ds.gray[200]}`, borderRadius: ds.radius.lg, p: ds.space[4] }}
     >
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: ds.space[2], py: ds.space[3] }}>
         <Box aria-hidden sx={{ width: ds.space[2], height: ds.space[2], borderRadius: ds.radius.pill, backgroundColor: ds.red[500] }} />

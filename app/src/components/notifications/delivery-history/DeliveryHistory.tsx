@@ -244,7 +244,7 @@ const DeliveryHistory = () => {
 
   return (
     <ListingLayout id='delivery-history-container'>
-      <Box sx={{ px: ds.space[5], pb: ds.space[4] }}>
+      <Box sx={{ px: ds.space[5], pt: ds.space[4], pb: ds.space[4] }}>
         <FailingDestinations
           destinations={failing}
           loading={failingLoading}
