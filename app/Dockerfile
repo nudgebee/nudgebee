@@ -1,18 +1,15 @@
 # syntax=docker/dockerfile:1.7
-FROM node:26-alpine AS base
-# Refresh the base image's Alpine OS packages to the latest patch level. The
-# node:26-alpine tag lags Alpine security releases (e.g. openssl/libssl3), so
-# without this the runtime inherits fixed-upstream OS CVEs. Applied on the shared
-# base so deps/builder/runner all get the patched packages. Bumping OS_PKG_EPOCH
-# changes this layer's cache key so the registry cache can't serve a stale
-# package layer (same convention as api-server/services/Dockerfile).
-ARG OS_PKG_EPOCH=2026-W44
-RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" && apk upgrade --no-cache
+# Frontend image on Red Hat UBI 9 Node.js (Red Hat container certification, #40411).
+# The -minimal image has node, npm, sh and microdnf; it runs the build and the runtime.
+# UBI ships Node 22 and 24 only (no 25/26), so this is Node 24 LTS.
+FROM registry.access.redhat.com/ubi9/nodejs-24-minimal AS base
+# The UBI Node image sets no NODE_ENV for the build; the runner sets production explicitly.
+USER 0
+# HOME is /opt/app-root/src in the UBI image; keep npm's cache where the build cache mount is.
+ENV npm_config_cache=/root/.npm
 
 # Install dependencies only when needed
 FROM base AS deps
-# Check https://github.com/nodejs/docker-node/tree/b4117f9333da4138b03a546ec926ef50a31506c3#nodealpine to understand why libc6-compat might be needed.
-RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 # Install dependencies based on the preferred package manager
@@ -47,6 +44,19 @@ RUN --mount=type=cache,target=/app/.next/cache \
 
 # Production image, copy all the files and run next
 FROM base AS runner
+# Refresh the base image's OS packages to the latest patch level (microdnf has no --security
+# flag). Bumping OS_PKG_EPOCH (ISO week) changes this layer's cache key so the registry cache
+# can't serve a stale package layer (same convention as api-server/services/Dockerfile).
+ARG OS_PKG_EPOCH=2026-W44
+RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
+    && microdnf -y upgrade --refresh --nodocs \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
+
+# Red Hat certification (HasLicense): license text must be under /licenses.
+# `repo` is a named build context pointing at the repo root:
+#   docker buildx build --build-context repo=<path to repo root> app
+COPY --from=repo LICENSE /licenses/LICENSE
+
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-app" \
@@ -62,29 +72,25 @@ ENV NODE_ENV production
 # Uncomment the following line in case you want to disable telemetry during runtime.
 # ENV NEXT_TELEMETRY_DISABLED 1
 
-RUN addgroup --system --gid 1001 nodejs
-RUN adduser --system --uid 1001 nextjs
-
-COPY --from=builder /app/public ./public
-
-# Set the correct permission for prerender cache
-RUN mkdir .next
-RUN chown nextjs:nodejs .next
+# Group-0 writable (g=u) so the app also runs under an arbitrary UID (OpenShift restricted
+# SCC: random UID, GID 0). Done in COPY to avoid a second layer from a recursive chmod.
+COPY --from=builder --chown=1001:0 --chmod=g=u /app/public ./public
 
 # Automatically leverage output traces to reduce image size
 # https://nextjs.org/docs/advanced-features/output-file-tracing
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=1001:0 --chmod=g=u /app/.next/standalone ./
+COPY --from=builder --chown=1001:0 --chmod=g=u /app/.next/static ./.next/static
 
-# Drop the base image's bundled npm from the runtime. A Next.js standalone
-# server runs via `node server.js` and never invokes npm at runtime; npm's
-# vendored node_modules (sigstore, tar, picomatch, ip-address, brace-expansion,
-# @sigstore/*) are the sole source of this image's flagged CVEs, so removing
-# them clears all of them with zero functional impact. Runs as root before the
-# USER switch below.
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+# Drop what the runtime never uses, via rpm so the package database (what scanners read) matches
+# the filesystem. A Next.js standalone server runs via `node server.js`: npm and nodemon are
+# never invoked, and the util-linux / sqlite / json-glib libraries are only used by the package
+# manager, which is not needed after the upgrade above (this removal makes rpm and microdnf
+# unusable, so it must stay the last package step). nodejs-full-i18n is deliberately kept: without
+# it Node falls back to English-only ICU and the app's en-GB / en-CA date formatting changes.
+RUN rpm -e --nodeps npm nodejs-nodemon json-glib libmount libblkid libsmartcols libuuid sqlite-libs
 
-USER nextjs
+# Numeric uid so runAsNonRoot can be verified without an /etc/passwd entry.
+USER 1001
 
 EXPOSE 3000
 ARG NEXT_PUBLIC_APP_VERSION_ARG
@@ -94,7 +100,7 @@ ENV PORT 3000
 # set hostname to localhost
 ENV HOSTNAME "0.0.0.0"
 
-# Trust the OS CA bundle (refreshed by apk upgrade above) instead of Node's
+# Trust the OS CA bundle (refreshed by microdnf upgrade above) instead of Node's
 # compiled-in roots, which still include the distrusted emSign ECC Root CA - G3.
 # A CLI flag, not NODE_OPTIONS, so a deployment's own NODE_OPTIONS can't drop it.
 # --use-system-ca would add the OS roots on top of the bundled ones, not replace them.
