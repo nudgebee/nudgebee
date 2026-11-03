@@ -394,6 +394,8 @@ var accountDataDeletePlan = []deleteGroup{
 		{name: "event_resolution", whereSubclause: "event_id in (select id from events where cloud_account_id = $1)"},
 		{name: "event_duplicates"}, {name: "event_rules", accountColumnName: "account_id"}, {name: "event_log_analysis"}, {name: "events"},
 		{name: "event_incoming_webhooks", accountColumnName: "account_id"},
+		// incident_members cascade from incidents
+		{name: "incidents"},
 	}},
 	// user_history and cloud resource attributes
 	{defaultAccountIdColumn: "account_id", tables: []tableDetails{

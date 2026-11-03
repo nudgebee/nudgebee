@@ -113,6 +113,14 @@ func ProcessEvent(ctx context.Context, db *sqlx.DB, event *models.Event) error {
 		if err := UpdateEventScore(ctx, db, event.Id, result); err != nil {
 			slog.ErrorContext(ctx, "Failed to update event score", "error", err, "event_id", event.Id)
 		}
+
+		// Step 4b: A serious alert with nothing around it is still an incident. Only now is
+		// its priority known. Additive, like the grouping step.
+		if incidentGroupingEnabled() && !isIncidentChild {
+			if err := openLoneIncident(ctx, db, event, result.Priority); err != nil {
+				slog.WarnContext(ctx, "Failed to open incident for lone alert", "error", err, "event_id", event.Id)
+			}
+		}
 	}
 
 	duration := time.Since(startTime)

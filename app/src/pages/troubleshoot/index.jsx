@@ -28,10 +28,11 @@ import {
 } from '@assets';
 import TriageRulesManager from '@components/triage/TriageRulesManager';
 import ThresholdSuggestionsManager from '@components/triage/ThresholdSuggestionsManager';
+import IncidentsTab from '@components/troubleshoot/IncidentsTab';
 import { useRouter } from 'next/router';
 import { clearPersistedFilters } from '@hooks/usePersistedFilters';
 import { getLast24Hrs } from '@lib/datetime';
-import { isGrantsOnlyUser, hasPermission, missingPermissionMessage, getCurrentTenant } from '@lib/auth';
+import { isGrantsOnlyUser, hasPermission, hasFeatureAccess, missingPermissionMessage, getCurrentTenant } from '@lib/auth';
 
 // Knowledge Graph pulls in reactflow and only renders under the third tab, so a
 // static import shipped the graph bundle in this page's chunk for every visitor
@@ -68,6 +69,7 @@ const filterOptions = [
       { value: 3, text: 'Events group by app', fragment: 'event-app', icon: GroupedEventsIcon, id: 'tab-event-app' },
       { value: 4, text: 'Triage Rules', fragment: 'triage-rules', icon: AlertManagerIcon, id: 'tab-triage-rules' },
       { value: 5, text: 'Alert Tuning', fragment: 'threshold-suggestions', icon: AlertManagerIcon, id: 'tab-threshold-suggestions' },
+      { value: 6, text: 'Incidents', fragment: 'incidents', icon: GroupedEventsIcon, id: 'tab-incidents' },
     ],
   },
   {
@@ -158,6 +160,25 @@ const TroubleshootPage = () => {
   const canAccessEvents = !grantsOnlyUser || hasPermission('events', 'Read');
   const canAccessInvestigations = !grantsOnlyUser || hasPermission('ai_conversations', 'Read');
   const canAccessKg = !grantsOnlyUser || hasPermission('kg', 'Read');
+
+  // The Incidents tab follows the tenant's INCIDENT_RECORD flag.
+  const [incidentsEnabled, setIncidentsEnabled] = useState(false);
+  useEffect(() => {
+    let active = true;
+    hasFeatureAccess('INCIDENT_RECORD')
+      .then((enabled) => active && setIncidentsEnabled(Boolean(enabled)))
+      .catch(() => active && setIncidentsEnabled(false));
+    return () => {
+      active = false;
+    };
+  }, []);
+  const eventTabs = useMemo(
+    () => ({
+      ...filterOptions[0],
+      tabOptions: filterOptions[0].tabOptions.filter((t) => t.fragment !== 'incidents' || incidentsEnabled),
+    }),
+    [incidentsEnabled]
+  );
 
   const anchorFilterOptions = useMemo(
     () =>
@@ -304,7 +325,7 @@ const TroubleshootPage = () => {
             <Tabs
               value={selectedSubTab}
               onChange={setSelectedSubTab}
-              options={filterOptions[0]}
+              options={eventTabs}
               variant='secondary'
               smallSize={true}
               ariaLabel='Event grouping options'
@@ -317,6 +338,7 @@ const TroubleshootPage = () => {
             {selectedSubTab === 3 && <KubernetesGroupedEventsTable isTroubleshootPage={true} hideScopeFilters groupEventType='app' />}
             {selectedSubTab === 4 && <TriageRulesManager />}
             {selectedSubTab === 5 && <ThresholdSuggestionsManager />}
+            {selectedSubTab === 6 && incidentsEnabled && <IncidentsTab />}
           </ErrorBoundary>
         </div>
       )}

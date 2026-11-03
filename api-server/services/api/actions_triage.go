@@ -97,6 +97,8 @@ func handleTriageAction(h *ActionRequest, c *gin.Context, tracer *trace.Tracer, 
 		handleEventCreateTriageRule(h, c, ctx)
 	case "event_get_triage_rules":
 		handleEventGetTriageRules(h, c, ctx)
+	case "incidents_list":
+		handleIncidentsList(h, c, ctx)
 	case "event_list_triage_sources":
 		handleEventListTriageSources(h, c, ctx)
 	case "event_preview_triage_rule", "events_dryrun_triage_rule":
@@ -1022,6 +1024,40 @@ func handleEventCreateTriageRule(h *ActionRequest, c *gin.Context, ctx *security
 	}}}); err != nil {
 		ctx.GetLogger().Error("failed to create audit event", "error", err)
 	}
+}
+
+// handleIncidentsList returns the tenant's incidents for the Incidents tab, limited to
+// the accounts the caller can read.
+func handleIncidentsList(h *ActionRequest, c *gin.Context, ctx *security.RequestContext) {
+	var requested []string
+	if ids, ok := h.Input["cloud_account_ids"].([]interface{}); ok {
+		for _, id := range ids {
+			if s, ok := id.(string); ok && s != "" {
+				requested = append(requested, s)
+			}
+		}
+	}
+	limit := 0
+	if v, ok := h.Input["limit"].(float64); ok {
+		limit = int(v)
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		ctx.GetLogger().Error("Failed to get database manager", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "database connection failed"})
+		return
+	}
+	accountIDs, ok := readableEventAccounts(c, ctx, requested)
+	if !ok {
+		return
+	}
+	incidents, err := triage.ListIncidents(ctx.GetContext(), dbms.Db, ctx.GetSecurityContext().GetTenantId(), accountIDs, limit)
+	if err != nil {
+		ctx.GetLogger().Error("Failed to list incidents", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list incidents"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"incidents": incidents})
 }
 
 // handleEventGetTriageRules returns triage rules for requested accounts (or all accounts if cloud_account_id is empty)

@@ -62,6 +62,7 @@ const (
 	ConversationSourcePRLifecycle          ConversationSource = "pr_lifecycle"
 	ConversationSourceRecommendation       ConversationSource = "recommendation"
 	ConversationSourceTriageClassification ConversationSource = "triage_classification"
+	ConversationSourceIncidentAnalysis     ConversationSource = "incident_analysis"
 )
 
 // DO not use for API calls

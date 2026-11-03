@@ -66,7 +66,7 @@ var rollupInsertSQL = fmt.Sprintf(`
 		non_cached_input_tokens, cached_input_tokens, cache_creation_tokens, output_tokens, calls
 	)
 	SELECT $1::date, u.tenant_id, u.account_id,
-		CASE WHEN u.session_id LIKE '%[1]s%%' THEN '%[2]s' ELSE '%[3]s' END,
+		CASE WHEN u.session_id LIKE '%[1]s%%' THEN '%[2]s' WHEN u.session_id LIKE '%[5]s%%' THEN '%[6]s' ELSE '%[3]s' END,
 		u.llm_provider, u.llm_model,
 		COALESCE(p.context_threshold_tokens IS NOT NULL
 			AND (u.input_tokens + COALESCE(u.cache_creation_tokens, 0)) > p.context_threshold_tokens
@@ -83,7 +83,8 @@ var rollupInsertSQL = fmt.Sprintf(`
 		ON p.model_name = u.llm_model AND p.provider_name = u.llm_provider AND p.tenant_id IS NULL
 	WHERE u.tenant_id IS NOT NULL
 	GROUP BY 1, 2, 3, 4, 5, 6, 7`,
-	events.SessionIdPrefixEvent, ModuleInvestigation, ModuleUserInvestigation, usageRowAttributionSQL)
+	events.SessionIdPrefixEvent, ModuleInvestigation, ModuleUserInvestigation, usageRowAttributionSQL,
+	events.SessionIdPrefixIncident, ModuleIncident)
 
 // rollupDaysToBuildSQL lists yesterday and today (always rebuilt: new calls
 // land there) followed by up to $1 days of the current and previous month that

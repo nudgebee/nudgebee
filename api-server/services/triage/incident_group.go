@@ -297,6 +297,15 @@ func attachSameSubjectIncident(ctx context.Context, db sqlx.ExtContext, event *m
 		event.StartsAt == nil || event.AggregationKey == nil || *event.AggregationKey == "" {
 		return false, nil // not groupable
 	}
+	start := *event.StartsAt
+
+	// Before every early return below: a repeat with no group decision still counts.
+	if incidentRecordEnabled(event) {
+		if err := touchIncidentMember(ctx, db, event, start); err != nil {
+			slog.WarnContext(ctx, "Failed to update incident member", "error", err, "event_id", event.Id)
+		}
+	}
+
 	identity := eventAlertIdentity(event)
 	// Derived signals (SLO violations, anomaly detections) neither lead nor
 	// join groups — same reasoning as the assembly's isDerivedSignal: they are
@@ -310,7 +319,6 @@ func attachSameSubjectIncident(ctx context.Context, db sqlx.ExtContext, event *m
 	if roughSubj == "" || strings.HasSuffix(seedKey, "|") {
 		return false, nil // no subject identity — cluster-scoped alerts never group here
 	}
-	start := *event.StartsAt
 
 	// A row that is already filed stays filed. Triage runs again on stored rows
 	// (a re-score), and a related alert's triage may have filed this one first.
@@ -643,6 +651,7 @@ func decideAndLink(ctx context.Context, tx *sqlx.Tx, event *models.Event, g grou
 		if err := insertGroupLink(ctx, tx, event, event.Id, leaderID, offset, 0, reason); err != nil {
 			return false, err
 		}
+		recordIncident(ctx, tx, event, leaderID, "", nil, in.Noisy)
 		return true, nil
 	}
 	heads := []string{in.OwnHead, in.OwnLeads, in.OwnRep}
@@ -701,6 +710,18 @@ func decideAndLink(ctx context.Context, tx *sqlx.Tx, event *models.Event, g grou
 		if err := insertGroupLink(ctx, tx, event, b.Row, head, bringOffset, 0, b.Reason); err != nil {
 			return false, err
 		}
+	}
+	// A head with no one under it yet is not a group. openLoneIncident decides whether
+	// it is an incident by itself, once it has a score.
+	if head != event.Id || d.Outcome == outcomeTakeOver || len(d.Bring) > 0 {
+		brought := make([]string, 0, len(d.Bring)+1)
+		for _, b := range d.Bring {
+			brought = append(brought, b.Row)
+		}
+		if d.MoveFrom != "" {
+			brought = append(brought, d.MoveFrom)
+		}
+		recordIncident(ctx, tx, event, head, d.MoveFrom, brought, in.Noisy)
 	}
 	return d.SeedIsChild && head != event.Id, nil
 }

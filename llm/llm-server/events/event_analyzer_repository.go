@@ -122,6 +122,7 @@ const (
 
 const (
 	SessionIdPrefixEvent    = "event-"
+	SessionIdPrefixIncident = "incident-"
 	SessionIdPrefixEventRCA = "event-rca-"
 )
 

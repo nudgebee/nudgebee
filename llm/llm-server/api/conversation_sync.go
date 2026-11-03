@@ -10,7 +10,6 @@ import (
 	"nudgebee/llm/config"
 	"nudgebee/llm/events"
 	"nudgebee/llm/security"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -119,10 +118,7 @@ func checkBudgetAndRestartMessage(dao core.IConversationDao, message core.Conver
 	}
 
 	// Determine module based on session_id
-	module := budget.ModuleUserInvestigation
-	if strings.HasPrefix(conversation.SessionID, events.SessionIdPrefixEvent) {
-		module = budget.ModuleInvestigation
-	}
+	module := budget.ModuleForSession(conversation.SessionID)
 
 	// Check budget limits before restarting
 	budgetExceeded, budgetErrorMsg := budget.CheckBudgetLimitsForReply(conversation.TenantID.String(), message.AccountID.String(), module, logger)

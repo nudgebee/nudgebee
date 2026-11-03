@@ -327,6 +327,19 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 					config.Config.NBRetentionDaysEventAnalysis, config.Config.NBRetentionDaysEventAnalysis, cleanupBatchSize),
 			},
 			{
+				// Incidents outlive their events on purpose. They age out on the longer
+				// event retention, counted from when they closed.
+				Name:      "incidents",
+				Metastore: database.Metastore,
+				Batched:   true,
+				Query: fmt.Sprintf(`WITH to_del AS (
+					SELECT id FROM incidents
+					WHERE status IN ('closed', 'merged') AND COALESCE(closed_at, updated_at) < now() - interval '%d days'
+					LIMIT %d
+				) DELETE FROM incidents WHERE id IN (SELECT id FROM to_del)`,
+					config.Config.NBRetentionDaysEventAnalysis, cleanupBatchSize),
+			},
+			{
 				// Node retention is shorter than edge retention, so a tombstoned edge
 				// can outlive the node it points at. The two NOT EXISTS guards keep
 				// any node with a still-*active* edge alive; they are separate

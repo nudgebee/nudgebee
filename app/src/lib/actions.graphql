@@ -1455,6 +1455,13 @@ type Mutation {
 }
 
 type Mutation {
+  incidents_list(
+    cloud_account_ids: [String]
+    limit: Int
+  ): IncidentsListOutput
+}
+
+type Mutation {
   event_get_triage_rules(
     cloud_account_id: String
     rule_type: String
@@ -13842,3 +13849,36 @@ type DashboardDeleteResponse {
 scalar Datetime
 
 scalar Json
+
+type IncidentMember {
+  incident_id: String!
+  member_key: String!
+  alert_name: String!
+  title: String!
+  subject: String!
+  is_chronic: Boolean!
+  firing_count: Int!
+  first_seen_at: String!
+  last_seen_at: String!
+}
+
+type IncidentSummary {
+  id: String!
+  cloud_account_id: String!
+  status: String!
+  title: String!
+  started_at: String!
+  closed_at: String
+  analysis: jsonb
+  members: [IncidentMember!]!
+  merged_from: [IncidentMergedFrom!]!
+}
+
+type IncidentMergedFrom {
+  title: String!
+  reason: String!
+}
+
+type IncidentsListOutput {
+  incidents: [IncidentSummary!]!
+}

@@ -41,6 +41,9 @@ const FEATURE_ANOMALY_DETECTION_ERROR_RATE = "ANOMALY_DETECTION_ERROR_RATE"
 // FEATURE_TRIAGE_LLM_SCORING gates the LLM-assisted per-class triage scoring path (real P0–P3)
 // vs the legacy severity×environment formula. On by default; switched per tenant in Tenant Settings.
 const FEATURE_TRIAGE_LLM_SCORING = "TRIAGE_LLM_SCORING"
+
+// FEATURE_INCIDENT_RECORD gates the incident record and the Incidents tab, per tenant. Off by default.
+const FEATURE_INCIDENT_RECORD = "INCIDENT_RECORD"
 const FEATURE_WEBHOOK_LLM_RESOLUTION = "WEBHOOK_LLM_RESOLUTION"
 
 // FEATURE_EVENT_REMEDIATION_LOOP turns the alert remediation loop on for a tenant (tenant-wide row only; off

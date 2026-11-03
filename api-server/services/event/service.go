@@ -3135,6 +3135,14 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		// pass through FIRING, so they need their own re-fire path here too —
 		// otherwise a second occurrence of the same finding_id goes silent to
 		// event-trigger workflows.
+		// The incident record must see this firing too, or a steady alert reads as quiet.
+		refireCtx := cfg.publishCtx
+		if refireCtx == nil { // the scheduled jobs pass none
+			refireCtx = context.Background()
+		}
+		if err := triage.TouchIncidentMemberRefire(refireCtx, dbms.Db, event.Tenant, event.AccountId, id); err != nil {
+			slog.WarnContext(refireCtx, "event: failed to record incident re-fire", "error", err, "event_id", id)
+		}
 		_ = common.MqPublish(
 			config.Config.RabbitMqEventPostProcessExchange,
 			config.Config.RabbitMqEventPostProcessQueue,
@@ -3480,6 +3488,8 @@ func InvestigateEvent(sc *security.RequestContext, webhookEvent Event, id string
 				return "", err
 			}
 			publishResolved(sc.GetContext(), closed)
+		} else if err := triage.TouchIncidentMemberRefire(sc.GetContext(), dbms.Db, tenantId, accountId, existingEventId); err != nil { // or a steady alert reads as quiet
+			sc.GetLogger().Warn("event: failed to record incident re-fire", "error", err, "event_id", existingEventId)
 		}
 
 		oldSubjectEmpty := !existingSubjectName.Valid || existingSubjectName.String == ""
@@ -4840,6 +4850,26 @@ func processTriage(ctx *security.RequestContext, newEvent map[string]any) error 
 	return nil
 }
 
+// incidentAnalysisHook asks for a fresh analysis of the event's open incident.
+func incidentAnalysisHook(ctx *security.RequestContext, event map[string]any) error {
+	tenantID, _ := event["tenant"].(string)
+	accountID, _ := event["cloud_account_id"].(string)
+	alert, _ := event["aggregation_key"].(string)
+	subject, _ := event["subject_name"].(string)
+	namespace, _ := event["subject_namespace"].(string)
+	owner, _ := event["subject_owner"].(string)
+	if tenantID == "" || accountID == "" {
+		return nil
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return fmt.Errorf("incident_analysis: failed to get database manager: %w", err)
+	}
+	return triage.RequestIncidentAnalysis(ctx.GetContext(), dbms.Db, tenantID, accountID, &models.Event{
+		AggregationKey: &alert, SubjectName: &subject, SubjectNamespace: &namespace, SubjectOwner: &owner,
+	})
+}
+
 func processPagerDutyComment(ctx *security.RequestContext, newEvent map[string]any) error {
 	tenantId, ok := newEvent["tenant"].(string)
 	if !ok || tenantId == "" {
@@ -4938,6 +4968,10 @@ func init() {
 	// investigation.completed — this is the api-server-side trigger that replaced
 	// llm-server's former post-RCA signal. It self-gates on source/tenant/severity.
 	lifecycle.RegisterLifecycleHook(lifecycle.PhaseInvestigationCompleted, "rca_writeback", rcaWritebackHook)
+
+	// incident_analysis marks the alert's open incident for a new analysis. It only sets
+	// a request. A cron runs the agent, so this consumer never waits on an LLM.
+	lifecycle.RegisterLifecycleHook(lifecycle.PhaseInvestigationCompleted, "incident_analysis", incidentAnalysisHook)
 
 	// workflow is intentionally NOT an in-process hook: lifecycle.Emit publishes
 	// the event to the runbook event exchange for every workflow-eligible phase

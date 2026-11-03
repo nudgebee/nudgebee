@@ -698,6 +698,40 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				}
 			}()
 			c.JSON(200, gin.H{"status": "ok"})
+		case "Incident Lifecycle Sweep":
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						ctx.GetLogger().Error("cron: panic in incident lifecycle sweep", "panic", r)
+					}
+				}()
+				dbms, err := database.GetDatabaseManager(database.Metastore)
+				if err != nil {
+					ctx.GetLogger().Error("cron: failed to get database manager", "error", err)
+					return
+				}
+				if err := triage.SweepIncidents(ctx.GetContext(), dbms.Db); err != nil {
+					ctx.GetLogger().Error("cron: failed to sweep incidents", "error", err)
+				}
+			}()
+			c.JSON(200, gin.H{"status": "ok"})
+		case "Incident Analysis Pickup":
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						ctx.GetLogger().Error("cron: panic in incident analysis pickup", "panic", r)
+					}
+				}()
+				dbms, err := database.GetDatabaseManager(database.Metastore)
+				if err != nil {
+					ctx.GetLogger().Error("cron: failed to get database manager", "error", err)
+					return
+				}
+				if err := triage.PickupIncidentAnalyses(ctx.GetContext(), dbms.Db); err != nil {
+					ctx.GetLogger().Error("cron: failed to pick up incident analyses", "error", err)
+				}
+			}()
+			c.JSON(200, gin.H{"status": "ok"})
 		case "Stuck Webhook Recovery":
 			go func() {
 				defer func() {

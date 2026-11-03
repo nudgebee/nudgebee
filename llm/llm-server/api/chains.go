@@ -21,7 +21,6 @@ import (
 	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
-	"nudgebee/llm/events"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	"nudgebee/llm/security/egressfilter"
@@ -509,10 +508,7 @@ func dispatchQueuedMessage(parent *security.RequestContext, conversation core.Co
 		}
 		logger := slog.With("account_id", msg.AccountID, "conversation_id", msg.ConversationID, "message_id", msg.ID, "user_id", msg.UserID)
 		ctx := security.NewRequestContext(context.Background(), sc, logger, parent.GetTracer(), parent.GetMeter())
-		module := budget.ModuleUserInvestigation
-		if strings.HasPrefix(conversation.SessionID, events.SessionIdPrefixEvent) {
-			module = budget.ModuleInvestigation
-		}
+		module := budget.ModuleForSession(conversation.SessionID)
 		if exceeded, reason := budget.CheckBudgetLimitsForReply(sc.GetTenantId(), msg.AccountID.String(), module, logger); exceeded {
 			fail(errors.New(reason))
 			return
@@ -865,10 +861,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		}
 
 		// Check budget limits for tenant and account
-		module := budget.ModuleUserInvestigation
-		if strings.HasPrefix(request.SessionId, events.SessionIdPrefixEvent) {
-			module = budget.ModuleInvestigation
-		}
+		module := budget.ModuleForSession(request.SessionId)
 
 		timer.mark("session_and_access")
 		budgetExceeded := checkChatBudgetAndRespond(c, agentContext.GetSecurityContext().GetTenantId(), request.AccountId, request.SessionId, request.AgentId, agentContext.GetSecurityContext().GetUserId(), existingConversation, module, logger)
@@ -1353,10 +1346,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		}
 
 		// Check budget limits for tenant and account
-		module := budget.ModuleUserInvestigation
-		if strings.HasPrefix(request.SessionId, events.SessionIdPrefixEvent) {
-			module = budget.ModuleInvestigation
-		}
+		module := budget.ModuleForSession(request.SessionId)
 
 		if checkChatBudgetAndRespond(c, agentContext.GetSecurityContext().GetTenantId(), request.AccountId, request.SessionId, request.AgentId, agentContext.GetSecurityContext().GetUserId(), nil, module, logger) {
 			return
@@ -1979,10 +1969,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 
 		var logQueryChain = agents.NewLogQueryAgent(request.AccountId, request.LogProvider, request.Index, request.Limit)
 		// Check budget limits for tenant and account
-		module := budget.ModuleUserInvestigation
-		if strings.HasPrefix(request.SessionId, events.SessionIdPrefixEvent) {
-			module = budget.ModuleInvestigation
-		}
+		module := budget.ModuleForSession(request.SessionId)
 
 		if budget.CheckBudgetAndRespond(c, agentContext.GetSecurityContext().GetTenantId(), request.AccountId, module, logger) {
 			return

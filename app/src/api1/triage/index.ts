@@ -281,6 +281,84 @@ mutation EventPreviewTriageRule(
 }
 `;
 
+export interface IncidentMember {
+  incident_id: string;
+  member_key: string;
+  alert_name: string;
+  title: string;
+  subject: string;
+  is_chronic: boolean;
+  firing_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface IncidentAnalysisMember {
+  member_key: string;
+  alert_name: string;
+  subject: string;
+  verdict: 'proven' | 'possibly_related' | 'not_part' | 'not_judged';
+  reason: string;
+  old_report: boolean;
+}
+
+export interface IncidentAnalysis {
+  cause: string;
+  began_at: string;
+  confidence: 'proven' | 'likely' | 'unknown';
+  members: IncidentAnalysisMember[];
+  other_problems: string[];
+  conflicts: string[];
+}
+
+export interface IncidentMergedFrom {
+  title: string;
+  reason: string;
+}
+
+export interface IncidentSummary {
+  id: string;
+  cloud_account_id: string;
+  status: string;
+  title: string;
+  started_at: string;
+  closed_at: string | null;
+  analysis: IncidentAnalysis | null;
+  members: IncidentMember[];
+  merged_from: IncidentMergedFrom[];
+}
+
+const INCIDENTS_LIST = `
+mutation IncidentsList($cloud_account_ids: [String], $limit: Int) {
+  incidents_list(cloud_account_ids: $cloud_account_ids, limit: $limit) {
+    incidents {
+      id
+      cloud_account_id
+      status
+      title
+      started_at
+      closed_at
+      analysis
+      members {
+        incident_id
+        member_key
+        alert_name
+        title
+        subject
+        is_chronic
+        firing_count
+        first_seen_at
+        last_seen_at
+      }
+      merged_from {
+        title
+        reason
+      }
+    }
+  }
+}
+`;
+
 export const EVENT_GET_TRIAGE_RULES = `
 mutation EventGetTriageRules(
   $cloud_account_id: String
@@ -1033,6 +1111,17 @@ const apiTriage = {
       console.error('Failed to classify event:', error);
       throw error;
     }
+  },
+
+  /**
+   * List incidents for the Incidents tab.
+   */
+  async listIncidents(data: { cloud_account_ids?: string[]; limit?: number }): Promise<IncidentSummary[]> {
+    const response = await queryGraphQL(INCIDENTS_LIST, 'IncidentsList', {
+      cloud_account_ids: data.cloud_account_ids,
+      limit: data.limit,
+    });
+    return response?.data?.data?.incidents_list?.incidents ?? [];
   },
 
   /**

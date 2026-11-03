@@ -444,6 +444,28 @@
     num_retries: 0
     timeout_seconds: 180
   comment: Transition expired snoozed events back to OPEN every 5 minutes
+- name: Incident Analysis Pickup
+  webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
+  schedule: '* * * * *'
+  payload: {}
+  headers:
+    - name: X-ACTION-TOKEN
+      value_from_env: ACTION_API_SERVER_TOKEN
+  retry_conf:
+    num_retries: 0
+    timeout_seconds: 60
+  comment: Run the incident agent on incidents with a new report
+- name: Incident Lifecycle Sweep
+  webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
+  schedule: '*/5 * * * *'
+  payload: {}
+  headers:
+    - name: X-ACTION-TOKEN
+      value_from_env: ACTION_API_SERVER_TOKEN
+  retry_conf:
+    num_retries: 0
+    timeout_seconds: 180
+  comment: Move open incidents to Quiet and Closed every 5 minutes
 - name: Stuck Webhook Recovery
   webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
   schedule: '*/5 * * * *'
