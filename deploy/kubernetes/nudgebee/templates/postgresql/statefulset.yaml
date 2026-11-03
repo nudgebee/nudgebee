@@ -209,8 +209,9 @@ spec:
               # tightens it the same way before the main container starts.
               chmod 700 "$PGDATA"
               marker="$PGDATA/.nb-collation-glibc"
-              glibc=$(getconf GNU_LIBC_VERSION)
-              if [ -f "$marker" ] && [ "$(cat "$marker")" = "$glibc" ]; then
+              # Empty if getconf can't tell; then no marker is written or matched.
+              glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+              if [ -n "$glibc" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$glibc" ]; then
                 echo "Collation versions already refreshed for $glibc."; exit 0
               fi
               log=/var/run/postgresql/collation-refresh.log
@@ -224,7 +225,7 @@ spec:
               # and it is small. Then smallest first, so a large database that
               # runs out the budget leaves as few others behind as possible.
               dbs=$(q -d postgres -c "select datname from pg_database where datallowconn and datlocprovider = 'c' and datcollversion is distinct from pg_database_collation_actual_version(oid) order by datname <> 'template1', pg_database_size(oid)")
-              [ -n "$dbs" ] || { echo "No collation version mismatch."; echo "$glibc" > "$marker"; exit 0; }
+              [ -n "$dbs" ] || { echo "No collation version mismatch."; [ -n "$glibc" ] && echo "$glibc" > "$marker"; exit 0; }
               while IFS= read -r db; do
                 t=$(left)
                 if [ "$t" -le 15 ]; then skipped="$skipped\n  $db"; continue; fi
@@ -253,7 +254,7 @@ spec:
               $dbs
               EOF
               if [ -z "$skipped" ]; then
-                echo "$glibc" > "$marker"
+                [ -n "$glibc" ] && echo "$glibc" > "$marker"
               else
                 printf "Not refreshed (PostgreSQL keeps logging a harmless collation-version warning for these):%b\n" "$skipped"
                 echo "To clear it later, check indexes with amcheck, then: ALTER DATABASE <name> REFRESH COLLATION VERSION;"
