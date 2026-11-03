@@ -201,7 +201,7 @@ func (ch ClickHouse) validateK8s(configs []core.IntegrationConfigValue, accountI
 	secretName := ""
 	chHost := ""
 	chPort := "9000"
-	chDatabase := "default"
+	chDatabase := ""
 	chUserKeyInSecret := "CLICKHOUSE_USER"
 	chPasswordKeyInSecret := "CLICKHOUSE_PASSWORD"
 	chSecure := false
@@ -246,7 +246,7 @@ func (ch ClickHouse) validateK8s(configs []core.IntegrationConfigValue, accountI
 		return []error{fmt.Errorf("invalid port format")}
 	}
 
-	if !chDbNameRegex.MatchString(chDatabase) {
+	if chDatabase != "" && !chDbNameRegex.MatchString(chDatabase) {
 		return []error{fmt.Errorf("invalid database format")}
 	}
 
@@ -269,6 +269,10 @@ func (ch ClickHouse) validateK8s(configs []core.IntegrationConfigValue, accountI
 
 	if chHost == "" {
 		chHost = "$CLICKHOUSE_HOST"
+	}
+	// The k8s secret's CLICKHOUSE_DATABASE, expanded in the pod; "default" when unset.
+	if chDatabase == "" {
+		chDatabase = "${CLICKHOUSE_DATABASE:-default}"
 	}
 
 	command := fmt.Sprintf(`clickhouse client --host %s --port %s --user $%s --password $%s --database %s %s --query "SELECT 1" --format CSVWithNames --send_logs_level=none --progress=0`,

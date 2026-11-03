@@ -493,6 +493,19 @@ func TestClickhouseRawModeCommandRewrite(t *testing.T) {
 			wantNoHost: "--host $nudgebee",
 		},
 		{
+			// No database in tool config: the k8s secret's CLICKHOUSE_DATABASE, else "default".
+			name:    "database from k8s secret",
+			command: "clickhouse-client --query 'SELECT 1' --format CSVWithNames",
+			toolConfig: core.ToolConfig{
+				Name: "my-clickhouse",
+				Values: []core.ToolConfigValue{
+					{Name: "k8s_secret", Value: "default/clickhouse-secret"},
+				},
+			},
+			wantHost:   "--database ${CLICKHOUSE_DATABASE:-default}",
+			wantNoHost: "--database default ",
+		},
+		{
 			name:    "hyphen form with escaped single quote",
 			command: "clickhouse-client --query 'SELECT * FROM t WHERE x = '\\''val'\\''' --format CSVWithNames",
 			toolConfig: core.ToolConfig{

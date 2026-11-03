@@ -369,7 +369,8 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 		if v := configVal(configValues, "port"); v != "" {
 			chPort = v
 		}
-		chDatabase := "default"
+		// The k8s secret's CLICKHOUSE_DATABASE, expanded in the pod; "default" when unset.
+		chDatabase := "${CLICKHOUSE_DATABASE:-default}"
 		if v := configVal(configValues, "database"); v != "" {
 			chDatabase = v
 		}

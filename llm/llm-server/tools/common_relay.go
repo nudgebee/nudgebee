@@ -881,7 +881,8 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 	case RelayJobClickhouse:
 		chHost := "CLICKHOUSE_HOST"
 		chPort := "9000"
-		chDatabase := "default"
+		// The k8s secret's CLICKHOUSE_DATABASE, expanded in the pod; "default" when unset.
+		chDatabase := "${CLICKHOUSE_DATABASE:-default}"
 		chUserKeyInSecret := "CLICKHOUSE_USER"
 		chPasswordKeyInSecret := "CLICKHOUSE_PASSWORD"
 		chSecure := false
