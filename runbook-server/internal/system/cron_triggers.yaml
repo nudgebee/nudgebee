@@ -77,6 +77,19 @@
     num_retries: 0
     timeout_seconds: 600
   comment: Load Agent Playbook weekly on Saturday
+- name: Provider Alert Rule Sync
+  webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
+  # Reads alert rule definitions (query, thresholds) from connected providers
+  # into event_rules, so a rule shows what it measures before and after it fires.
+  schedule: '*/30 * * * *'
+  payload: {}
+  headers:
+    - name: X-ACTION-TOKEN
+      value_from_env: ACTION_API_SERVER_TOKEN
+  retry_conf:
+    num_retries: 0
+    timeout_seconds: 60
+  comment: Sync alert rule definitions from connected providers every 30 minutes
 - name: K8s Recommendation refresh
   webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
   schedule: '0 14 * * *'

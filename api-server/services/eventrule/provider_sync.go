@@ -278,6 +278,7 @@ func SyncProviderRules(sc *security.RequestContext, accountId, source string) (P
 	}
 
 	seen := make([]string, 0, len(rules))
+	seenIds := make([]string, 0, len(rules))
 	for _, rule := range rules {
 		// The unique key is (account, tenant, source, alert), so a rule with no
 		// name has nothing to key on and would collide with every other unnamed
@@ -295,6 +296,9 @@ func SyncProviderRules(sc *security.RequestContext, accountId, source string) (P
 		// transient database error make the rule look deleted and get it
 		// disabled below.
 		seen = append(seen, rule.Name)
+		if rule.ExternalRuleId != "" {
+			seenIds = append(seenIds, rule.ExternalRuleId)
+		}
 
 		annotations := rule.Annotations
 		if annotations == nil {
@@ -331,7 +335,7 @@ func SyncProviderRules(sc *security.RequestContext, accountId, source string) (P
 	// is indistinguishable from a credential or API problem that surfaced as an
 	// empty array — and a truncated list would disable every rule past the cut.
 	if result.Fetched > 0 && complete && entry.reconcileDeletions {
-		disabled, err := disableMissingProviderRules(dbms, accountId, tenantId, ruleSource, seen)
+		disabled, err := disableMissingProviderRules(dbms, accountId, tenantId, ruleSource, seen, seenIds)
 		if err != nil {
 			sc.GetLogger().Error("rule sync: failed to disable removed provider rules",
 				"source", source, "error", err)
@@ -349,15 +353,21 @@ func SyncProviderRules(sc *security.RequestContext, accountId, source string) (P
 // present upstream. Scoped to this (account, tenant, source) so it can never
 // touch a webhook-ingested or user-authored row, and limited to rows that
 // actually came from a sync (external_rule_id IS NOT NULL).
-func disableMissingProviderRules(dbms *database.DatabaseManager, accountId, tenantId, source string, seen []string) (int, error) {
+//
+// A row whose rule id is in the listing is kept even under another name: a
+// firing names its row after the alert's labels, which need not match the
+// rule's own name (SigNoz falls back to "SigNoz Alert"), and disabling it would
+// flip it back on at every firing and off at every sync.
+func disableMissingProviderRules(dbms *database.DatabaseManager, accountId, tenantId, source string, seen, seenIds []string) (int, error) {
 	res, err := dbms.Exec(`
 		UPDATE event_rules
 		SET enabled = false, updated_at = now()
 		WHERE account_id = $1 AND tenant_id = $2 AND source = $3
 		  AND external_rule_id IS NOT NULL
 		  AND enabled = true
-		  AND NOT (alert = ANY($4::text[]))`,
-		accountId, tenantId, source, pq.Array(seen))
+		  AND NOT (alert = ANY($4::text[]))
+		  AND NOT (external_rule_id = ANY($5::text[]))`,
+		accountId, tenantId, source, pq.Array(seen), pq.Array(seenIds))
 	if err != nil {
 		return 0, err
 	}

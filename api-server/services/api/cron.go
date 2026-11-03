@@ -449,6 +449,20 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				}
 			}()
 			c.JSON(200, gin.H{"status": "ok"})
+		case "Provider Alert Rule Sync":
+			go func() {
+				t0 := time.Now()
+				// Bounded: the cron context never cancels, and a provider that hangs
+				// must not hold this goroutine past the next tick.
+				tctx, cancel := context.WithTimeout(ctx.GetContext(), 25*time.Minute)
+				defer cancel()
+				runCtx := security.NewRequestContext(tctx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+				if err := eventrule.SyncAutoSyncedProviderRules(runCtx); err != nil {
+					ctx.GetLogger().Error("cron: provider alert rule sync failed", "error", err)
+				}
+				ctx.GetLogger().Info("cron: provider alert rule sync done", "duration", time.Since(t0))
+			}()
+			c.JSON(200, gin.H{"status": "ok"})
 		case "Load Agent Playbook":
 			go func() {
 				ctx.GetLogger().Info("cron: Loading Agent Playbook")
