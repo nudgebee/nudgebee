@@ -139,6 +139,12 @@ postgresql:
   primary:
     persistence:
       size: 50Gi
+    # Bitnami's default max_connections is 100, shared by the app (60-90 on
+    # dev) and Temporal (~50 in practice under its maxConns caps below), which
+    # leaves no headroom. Changing this restarts Postgres once: the StatefulSet
+    # carries a checksum of the extended configuration.
+    extendedConfiguration: |
+      max_connections = 300
     # The bundled database ran BestEffort-ish: a 256Mi request and NO limit,
     # against 934Mi-2.4Gi measured average and a 4.5Gi peak on a small install.
     # An under-requested database is the worst thing on the node to get wrong —
@@ -910,6 +916,17 @@ temporal:
       # (temporalio/temporal#2104), so this is a safe no-op where the DBs already
       # exist (e.g. an existing deployment). manageSchema true lets the schema job
       # run setup-schema/update-schema (also idempotent) to migrate on every deploy.
+      #
+      # maxConns caps each pod's pool per store. Unset, Go's database/sql opens
+      # connections without limit: when Postgres slowed down, temporal-history
+      # grew from ~50 to 300-370 connections on dev (2026-11-03), hit
+      # max_connections and failed its own writes (`too many clients`), which
+      # stalled scheduler workflows. A capped pool queues instead. maxIdleConns
+      # matches maxConns so a busy pool reuses connections rather than churning
+      # them. Sized from dev's normal days: all temporal pods together peak at
+      # 36 (p95) / 43 (max) on the main store, mostly history, and 8 on
+      # visibility. frontend/matching/worker sit near 2 each, so the practical
+      # ceiling is history's 40 + 10, not 4 x 50.
       persistence:
         defaultStore: default
         visibilityStore: visibility
@@ -925,6 +942,9 @@ temporal:
               existingSecret: 'nudgebee-temporal'
               createDatabase: true
               manageSchema: true
+              maxConns: 40
+              maxIdleConns: 40
+              maxConnLifetime: '1h'
           visibility:
             sql:
               pluginName: postgres12
@@ -935,6 +955,9 @@ temporal:
               existingSecret: 'nudgebee-temporal'
               createDatabase: true
               manageSchema: true
+              maxConns: 10
+              maxIdleConns: 10
+              maxConnLifetime: '1h'
 workflow-server:
   enabled: true
   fullnameOverride: workflow-server
