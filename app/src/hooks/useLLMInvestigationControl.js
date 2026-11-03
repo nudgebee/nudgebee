@@ -1175,8 +1175,11 @@ export const useLLMInvestigationControl = (accountId, eventId) => {
       // Refused before anything was saved (an @-mentioned agent the account can't use,
       // a missing integration): show why instead of waiting on a run that never started.
       if (response.data.status === 'FAILED') {
-        snackbar.error(response.data.response?.[0] || 'Failed to start investigation.');
-        throw new Error('Investigation generation failed');
+        const reason = response.data.response?.[0] || 'Failed to start investigation.';
+        snackbar.error(reason);
+        const error = new Error('Investigation generation failed');
+        error.refusedReason = reason;
+        throw error;
       }
 
       if (response.data.status === 'QUEUED' && response.data.message_id) {
@@ -1270,7 +1273,7 @@ export const useLLMInvestigationControl = (accountId, eventId) => {
         }
 
         if (onFailure) {
-          onFailure();
+          onFailure(error);
         }
         return false;
       }

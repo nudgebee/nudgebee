@@ -643,6 +643,7 @@ const KubernetesLLMResponseGenerator = ({
         setMessages((prev) => [...prev, optimisticQuestionMessage]);
       }
 
+      let refusedReason = null;
       // Call Hook with both IDs (one or both might be empty)
       const started = await startInvestigation({
         text: processedText,
@@ -675,7 +676,8 @@ const KubernetesLLMResponseGenerator = ({
           // A late response must not overwrite the next draft.
           setConversationStatus('IN_PROGRESS');
         },
-        onFailure: () => {
+        onFailure: (error) => {
+          refusedReason = error?.refusedReason ?? null;
           setConversationStatus('FAILED');
           setMessages((previous) => previous.filter((message) => message.id !== optimisticMessageId));
           if (preserveDraftOnFailure && !pendingSubmission) setGenerateQuestionText(text);
@@ -688,6 +690,13 @@ const KubernetesLLMResponseGenerator = ({
       // superseded request skips onFailure, so retire its bubble here too.
       if (pendingSubmission && started === false) {
         setMessages((previous) => previous.filter((message) => message.id !== optimisticMessageId));
+        // The server refused it before saving anything, so the waiting-list row
+        // offers it back to the composer instead of asking for a refresh.
+        if (refusedReason) {
+          const error = new Error(refusedReason);
+          error.notAdmitted = true;
+          throw error;
+        }
       }
       return started;
     },
