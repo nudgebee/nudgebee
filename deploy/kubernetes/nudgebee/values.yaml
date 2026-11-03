@@ -7,9 +7,12 @@ global:
     registry: 'ghcr.io/nudgebee'
   imagePullSecrets: []
   initImages:
+    # Registry for the names below. Empty uses global.image.registry. A value
+    # with a path, such as registry.example.com/postgres:16, is used as is.
+    registry: ''
     # UBI 9 image with the PostgreSQL client tools (pg_isready).
-    postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
-    curl: 'ghcr.io/nudgebee/curl:8.23.0'
+    postgres: 'postgres-client:ubi9-nb1'
+    curl: 'curl:8.23.0'
   # `helm test` connection pods only (each service chart's
   # templates/tests/test-connection.yaml). A full ref, like initImages above,
   # rather than a repository composed onto global.image.registry: this is a
@@ -601,10 +604,13 @@ services-server:
     TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
     POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2'
     KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
 k8s-collector:
   fullnameOverride: k8s-collector
 relay-server:
   fullnameOverride: relay-server
+  env:
+    RELAY_WORKSPACE_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
 app:
   fullnameOverride: app
   replicaCount: 1
@@ -658,6 +664,7 @@ llm-server:
   env:
     LLM_SERVER_AGENT_CODEAGENT_IMAGE: 'ghcr.io/nudgebee/code-analysis-agent:latest'
     LLM_SERVER_AGENT_CODEAGENT_IMAGE_PULL_SECRET: ''
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
 rag-server:
   enabled: true
   fullnameOverride: rag-server
@@ -931,6 +938,11 @@ temporal:
 workflow-server:
   enabled: true
   fullnameOverride: workflow-server
+  env:
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
+    SCRIPT_EXECUTOR_NODE_IMAGE: 'node:22-alpine'
+    SCRIPT_EXECUTOR_POWERSHELL_IMAGE: 'mcr.microsoft.com/powershell:lts-alpine-3.17'
+    SCRIPT_EXECUTOR_GITHUB_CLI_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.13'
 cost-server:
   enabled: true
   fullnameOverride: cost-server

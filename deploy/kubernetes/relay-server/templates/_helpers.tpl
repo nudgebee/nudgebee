@@ -89,3 +89,18 @@ Create the name of the rollbinding
   {{- $name := .Values.global.existingNudgebeeSecretName | default .Values.secretName -}}
   {{- default $name "nudgebee" -}}
 {{- end -}}
+
+{{/*
+Init container image. A bare name:tag is composed onto global.initImages.registry,
+falling back to global.image.registry. A value with a path is used as is, so an
+override that sets a full ref keeps working.
+*/}}
+{{- define "initImage.postgres" -}}
+{{- $ref := .Values.global.initImages.postgres -}}
+{{- $registry := trimSuffix "/" (default .Values.global.image.registry .Values.global.initImages.registry) -}}
+{{- if or (contains "/" $ref) (not $registry) -}}
+{{- $ref -}}
+{{- else -}}
+{{- printf "%s/%s" $registry $ref -}}
+{{- end -}}
+{{- end -}}

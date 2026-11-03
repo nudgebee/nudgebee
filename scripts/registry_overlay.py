@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Run a Nudgebee install from your own container registry.
+
+  overlay  print a Helm values overlay that moves every image to --registry
+  list     print "<source> <target>" for every image to mirror, runtime ones too
+  check    render with the overlay and fail on any image left behind
+
+Regenerate the overlay for each chart version. It pins that version's tags, so
+reusing an old file on upgrade would hold scanners and shells at old images.
+
+Needs helm, yq (mikefarah) and python 3.12 or newer.
+"""
+import argparse
+import base64
+import json
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+GHCR = "ghcr.io/nudgebee"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LOCAL_CHART = REPO_ROOT / "deploy/kubernetes/nudgebee"
+CHECK_REGISTRY = "registry.example.com/mirror"
+CHECK_PULL_SECRET = "mirror-pull"
+PROFILER_VARIANTS = ("bpf", "jvm", "perf", "python", "ruby")
+MOVER_IMAGE = "ubuntu"
+
+# Optional components are on so the overlay, list and gate all see their images.
+ALL_ON = [
+    "nudgebee-agent.opentelemetry-collector.enabled=true",
+    "nudgebee-agent.opencost.enabled=true",
+    "nudgebee-agent.nodeAgent.enabled=true",
+    "temporal.web.enabled=true",
+    "llm-gateway.initCheckEnabled=true",
+]
+# Values the chart refuses to render without. They never reach the output.
+RENDER_REQUIRED = [
+    "nudgebee_secret.NUDGEBEE_LICENSE=render",
+    "nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=" + "0" * 64,
+    "nudgebee_secret.NEXTAUTH_SECRET=render",
+    "nudgebee_secret.ACTION_API_SERVER_TOKEN=render",
+]
+OFF_REGISTRY = re.compile(r"(ghcr\.io/nudgebee|docker\.io|mcr\.microsoft\.com|quay\.io)/\S+")
+GO_DEFAULT = re.compile(r'viper\.SetDefault\("(\w*image)",\s*"([^"]+)"\)', re.IGNORECASE)
+SCANNER_DEFAULT = re.compile(r'default(\w+)Image\s*=\s*"([^"]+)"')
+# Config file -> the chart block whose env that service reads.
+GO_DEFAULT_FILES = {
+    "api-server/services/config/config.go": "services-server",
+    "llm/llm-server/config/config.go": "llm-server",
+    "runbook-server/config/config.go": "workflow-server",
+}
+SCANNER_DEFAULT_FILE = "api-server/services/scan_orchestrator/images.go"
+SCANNER_ENV = {"Trivy": "TRIVY_IMAGE", "Popeye": "POPEYE_IMAGE", "KubeBench": "KUBE_BENCH_IMAGE", "Nova": "NOVA_IMAGE"}
+
+
+def run(*cmd):
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.exit(f"{' '.join(cmd[:3])} failed:\n{done.stderr}")
+    return done.stdout
+
+
+def load_yaml(path):
+    return json.loads(run("yq", "-o=json", ".", str(path))) or {}
+
+
+def unpack(chart, version, workdir):
+    """Return the directory of an unpacked chart, from a local path or a remote ref."""
+    workdir = Path(workdir)
+    if Path(chart).is_dir():
+        run("helm", "package", str(chart), "-d", str(workdir))
+    else:
+        pull = ["helm", "pull", chart, "-d", str(workdir)]
+        run(*(pull + (["--version", version] if version else [])))
+    archive = next(workdir.glob("*.tgz"))
+    with tarfile.open(archive) as tar:
+        tar.extractall(workdir / "chart", filter="data")
+    return next((workdir / "chart").iterdir())
+
+
+def subchart_values(chart_dir):
+    """Yield (name, values) for each bundled subchart, packed or not."""
+    charts = chart_dir / "charts"
+    if not charts.is_dir():
+        return
+    for entry in sorted(charts.iterdir()):
+        if entry.is_dir():
+            if (entry / "values.yaml").is_file():
+                yield entry.name, load_yaml(entry / "values.yaml")
+        elif entry.suffix == ".tgz":
+            with tarfile.open(entry) as tar, tempfile.TemporaryDirectory() as tmp:
+                member = next((m for m in tar.getmembers() if m.name.count("/") == 1 and m.name.endswith("/values.yaml")), None)
+                if member:
+                    tar.extract(member, tmp, filter="data")
+                    yield member.name.split("/")[0], load_yaml(Path(tmp) / member.name)
+
+
+def merged(base, override):
+    out = dict(base)
+    for key, value in override.items():
+        out[key] = merged(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
+def retarget(ref, registry):
+    """Move one ref to the registry. Images from elsewhere keep only their last path part."""
+    if ref == GHCR or ref.startswith(GHCR + "/"):
+        return registry + ref[len(GHCR) :]
+    return f"{registry}/{ref.rsplit('/', 1)[-1]}"
+
+
+def collect(node, registry):
+    """Return an overlay holding only the leaves of node that point at an image."""
+    overlay = {}
+    if node.get("registry") == "ghcr.io" and str(node.get("repository", "")).startswith("nudgebee/"):
+        overlay["registry"] = registry
+        overlay["repository"] = node["repository"].removeprefix("nudgebee/")
+    for key, value in node.items():
+        if isinstance(value, dict):
+            child = collect(value, registry)
+            if child:
+                overlay[key] = child
+        elif isinstance(value, str) and value:
+            if value == GHCR or value.startswith(GHCR + "/") or key.endswith("_IMAGE"):
+                overlay[key] = retarget(value, registry)
+    return overlay
+
+
+def service_env(umbrella, block):
+    return (umbrella.get(block) or {}).get("env") or {}
+
+
+def require_runtime_values(umbrella):
+    """Older charts keep runtime images in Go, so an overlay would miss them with no error."""
+    if not service_env(umbrella, "workflow-server").get("SCRIPT_EXECUTOR_NODE_IMAGE"):
+        sys.exit("this chart version has no runtime image values; use a newer chart")
+
+
+def build_overlay(chart_dir, registry, pull_secret):
+    umbrella = load_yaml(chart_dir / "values.yaml")
+    require_runtime_values(umbrella)
+    overlay = collect(umbrella, registry)
+    for name, values in subchart_values(chart_dir):
+        values.pop("global", None)
+        child = collect(merged(values, umbrella.get(name) or {}), registry)
+        if child:
+            overlay[name] = merged(overlay.get(name, {}), child)
+
+    # Explicit, so a values file that keeps init images elsewhere cannot win.
+    overlay.setdefault("global", {}).setdefault("initImages", {})["registry"] = registry
+    agent = overlay.setdefault("nudgebee-agent", {})
+    agent.setdefault("runner", {})["image_registry"] = registry
+    if pull_secret:
+        secrets = [{"name": pull_secret}]
+        overlay.setdefault("global", {})["imagePullSecrets"] = secrets
+        overlay.setdefault("nudgebee-qdrant-server", {})["imagePullSecrets"] = secrets
+        overlay.setdefault("temporal", {})["imagePullSecrets"] = secrets
+        agent["runner"]["imagePullSecrets"] = secrets
+        agent.setdefault("kubewatch", {})["imagePullSecrets"] = secrets
+        agent.setdefault("nodeAgent", {})["imagePullSecrets"] = secrets
+        agent.setdefault("runnerServiceAccount", {})["imagePullSecrets"] = secrets
+        agent.setdefault("opentelemetry-collector", {})["imagePullSecrets"] = secrets
+        agent.setdefault("opencost", {})["imagePullSecrets"] = secrets
+        agent.setdefault("clickhouse", {}).setdefault("image", {})["pullSecrets"] = secrets
+        overlay.setdefault("llm-server", {}).setdefault("env", {})["LLM_SERVER_AGENT_CODEAGENT_IMAGE_PULL_SECRET"] = pull_secret
+    return overlay
+
+
+def render(chart_dir, *values_files):
+    cmd = ["helm", "template", "nudgebee", str(chart_dir)]
+    for path in values_files:
+        cmd += ["-f", str(path)]
+    for item in ALL_ON + RENDER_REQUIRED:
+        cmd += ["--set", item]
+    return run(*cmd)
+
+
+def rendered_images(manifest):
+    found = re.findall(r"^\s*-?\s*image:\s*[\"']?([^\s\"']+)", manifest, re.MULTILINE)
+    return sorted(set(found))
+
+
+def runtime_images(values, found=None):
+    """Images launched at runtime: they appear only as *_IMAGE env values."""
+    found = set() if found is None else found
+    for key, value in values.items():
+        if isinstance(value, dict):
+            runtime_images(value, found)
+        elif isinstance(value, str) and value and key.endswith("_IMAGE"):
+            found.add(value)
+    return found
+
+
+def image_list(chart_dir, registry):
+    umbrella = load_yaml(chart_dir / "values.yaml")
+    require_runtime_values(umbrella)
+    sources = set(rendered_images(render(chart_dir))) | runtime_images(umbrella)
+    profiler = ""
+    for name, values in subchart_values(chart_dir):
+        if name == "nudgebee-agent":
+            effective = merged(values, umbrella.get(name) or {})
+            profiler = (effective.get("runner") or {}).get("profilerImage", "")
+    sources |= {profiler.replace("{}", variant) for variant in PROFILER_VARIANTS if profiler}
+    sources.add(MOVER_IMAGE)
+    return [(source, retarget(source, registry)) for source in sorted(sources)]
+
+
+def check_go_defaults(umbrella):
+    """Every image default in Go must match the chart, so a new one cannot bypass the overlay."""
+    defaults = []
+    for rel, block in GO_DEFAULT_FILES.items():
+        for key, ref in GO_DEFAULT.findall((REPO_ROOT / rel).read_text()):
+            defaults.append((rel, block, key.upper(), ref))
+    for name, ref in SCANNER_DEFAULT.findall((REPO_ROOT / SCANNER_DEFAULT_FILE).read_text()):
+        defaults.append((SCANNER_DEFAULT_FILE, "services-server", SCANNER_ENV[name], ref))
+    problems = []
+    for rel, block, key, ref in defaults:
+        actual = service_env(umbrella, block).get(key)
+        if actual != ref:
+            problems.append(f"{rel}: {key} defaults to {ref}, {block} env has {actual or 'nothing'}")
+    return problems
+
+
+def secret_values(manifest):
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as rendered:
+        rendered.write(manifest)
+        rendered.flush()
+        secrets = json.loads(run("yq", "ea", "-o=json", '[select(.kind == "Secret")]', rendered.name))
+    values = []
+    for secret in secrets:
+        values += [value for value in (secret.get("stringData") or {}).values() if isinstance(value, str)]
+        for value in (secret.get("data") or {}).values():
+            try:
+                values.append(base64.b64decode(value).decode())
+            except ValueError:
+                continue
+    return values
+
+
+def check(chart_dir, overlay_path):
+    problems = check_go_defaults(load_yaml(LOCAL_CHART / "values.yaml"))
+    manifest = render(chart_dir, overlay_path)
+    images = rendered_images(manifest)
+    problems += [f"image off registry: {image}" for image in images if not image.startswith(CHECK_REGISTRY + "/")]
+    env_refs = re.findall(r"^\s*value:\s*[\"']?(\S+?)[\"']?\s*$", manifest, re.MULTILINE)
+    problems += [f"env off registry: {ref}" for ref in env_refs if OFF_REGISTRY.fullmatch(ref)]
+    for value in secret_values(manifest):
+        problems += [f"secret off registry: {found.group()}" for found in OFF_REGISTRY.finditer(value)]
+    for env in ("MOVER_IMAGE", "PROFILER_IMAGE"):
+        if not re.search(rf"name: {env}\n\s*value: \"?{re.escape(CHECK_REGISTRY)}/", manifest):
+            problems.append(f"{env} is not on the registry")
+    for workload in re.split(r"^---$", manifest, flags=re.MULTILINE):
+        kind = re.search(r"^kind: (Deployment|StatefulSet|DaemonSet|Job|CronJob)$", workload, re.MULTILINE)
+        if kind and not re.search(rf"imagePullSecrets:\s*\n\s*- name: \"?{CHECK_PULL_SECRET}\"?\s*$", workload, re.MULTILINE):
+            name = re.search(r"^  name: \"?([^\s\"]+)", workload, re.MULTILINE)
+            problems.append(f"no pull secret: {kind.group(1)} {name.group(1) if name else '?'}")
+    if problems:
+        sys.exit("registry overlay check failed:\n  " + "\n  ".join(problems))
+    print(f"registry overlay check passed: {len(images)} images")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=("overlay", "list", "check"))
+    parser.add_argument("--registry", help="for example registry.example.com/nudgebee")
+    parser.add_argument("--pull-secret", help="name of an existing pull secret in the release namespace")
+    parser.add_argument("--chart", default=str(LOCAL_CHART), help="chart path or oci:// ref")
+    parser.add_argument("--version", help="chart version, for an oci:// ref")
+    args = parser.parse_args()
+    if args.command != "check" and not args.registry:
+        parser.error("--registry is required")
+    registry = (args.registry or CHECK_REGISTRY).rstrip("/")
+
+    with tempfile.TemporaryDirectory() as workdir:
+        chart_dir = unpack(args.chart, args.version, workdir)
+        if args.command == "list":
+            for source, target in image_list(chart_dir, registry):
+                print(source, target)
+            return
+        pull_secret = CHECK_PULL_SECRET if args.command == "check" else args.pull_secret
+        overlay = build_overlay(chart_dir, registry, pull_secret)
+        overlay_path = Path(workdir) / "overlay.json"
+        overlay_path.write_text(json.dumps(overlay))
+        if args.command == "check":
+            check(chart_dir, overlay_path)
+        else:
+            print(run("yq", "-p=json", "-o=yaml", "-P", ".", str(overlay_path)), end="")
+
+
+if __name__ == "__main__":
+    main()

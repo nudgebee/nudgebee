@@ -251,7 +251,7 @@ Before flipping production traffic onto the install:
 - [ ] **Pod-level network policies** restrict pod-to-pod traffic to expected paths.
 - [ ] **Observability sidecars** (Datadog / NewRelic agents / Prometheus exporters) wired in if you run them — Nudgebee already exposes Prometheus metrics on each service's `/metrics`.
 - [ ] **HPA / KEDA** (optional) — bundled charts don't add autoscalers by default.
-- [ ] **Image registry mirrored**, if you don't want to fetch from `ghcr.io/nudgebee` at deploy time.
+- [ ] **Image registry mirrored**, if you don't want to fetch from `ghcr.io/nudgebee` at deploy time. See [Use your own registry](#use-your-own-registry).
 - [ ] **For GitOps (Argo CD / Flux):** explicitly set `NEXTAUTH_SECRET`, `ACTION_API_SERVER_TOKEN`, `CLOUD_COLLECTOR_SERVER_TOKEN`, `LLM_SERVER_TOKEN`, `LLM_SERVER_JWT_SECRET`, `WORKFLOW_SERVER_TOKEN` and the [datastore passwords](#datastore-passwords), or reference an external shared Secret containing them — offline rendering can't use the chart's lookup-or-generate fallback, so on Argo CD unset datastore passwords stay on the old built-in values.
 - [ ] **No datastore is on the old built-in password.** `helm upgrade` prints a warning listing any that are; rotate them per [Datastore passwords](#datastore-passwords).
 
@@ -309,6 +309,24 @@ kubectl rollout restart -n $NS deployment
 ```
 
 Put the new value in your values file (or secret manager) so the next upgrade keeps it. If you use `existingSecretName` for the `nudgebee` Secret, update the password there too.
+
+## Use your own registry
+
+`global.image.registry` only moves first-party images. To move everything, including third-party, scanner and runtime images, generate an overlay for the chart version you are installing. You need `helm`, `yq` and Python 3.12 or newer.
+
+```bash
+CHART=oci://ghcr.io/nudgebee/charts/nudgebee
+python3 scripts/registry_overlay.py list --chart "$CHART" --version <X.Y.Z> \
+  --registry registry.example.com/nudgebee > images.txt
+python3 scripts/registry_overlay.py overlay --chart "$CHART" --version <X.Y.Z> \
+  --registry registry.example.com/nudgebee --pull-secret my-pull-secret > values-registry.yaml
+```
+
+Copy each `<source> <target>` pair in `images.txt` to your registry, keeping multi-arch manifests. Then install with `-f values-registry.yaml` as the last values file. The overlay's pull secret lists replace any you already set, so add your other secrets to the overlay. The tool stops with an error on chart versions too old to list their runtime images.
+
+The overlay pins that chart version's tags, so regenerate it and re-copy the images on every upgrade. Copy `:latest` images again as well: `code-analysis-agent` is not re-pulled by tag name alone.
+
+A pull secret reaches the platform pods and the agent's scanner and shell jobs. Profiler pods, the PVC mover and runbook Kubernetes script Jobs do not use one yet, so an authenticated registry needs those images pullable another way. Image scans also fetch the Trivy vulnerability DB from its public default.
 
 ## Upgrade flow
 

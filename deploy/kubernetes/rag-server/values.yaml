@@ -172,3 +172,6 @@ env:
 # Dev runs Intel Xeon Platinum 8581C (Emerald Rapids), which has AMX-BF16.
 # On-prem installs vary, which is why the default stays float32 everywhere.
 # ---------------------------------------------------------------------------
+
+# Image for the pre-upgrade hooks that scale the StatefulSet (needs kubectl).
+migrationHookImage: 'ghcr.io/nudgebee/kubectl:1.32.13-nb2'

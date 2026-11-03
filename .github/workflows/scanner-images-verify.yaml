@@ -56,7 +56,7 @@ jobs:
           # Both charts carry the same env block, at different depths.
           yq -o=props '.env | with_entries(select(.key == "*_IMAGE"))' \
             deploy/kubernetes/services-server/values.yaml | sort > /tmp/subchart.props
-          yq -o=props '.["services-server"].env | with_entries(select(.key == "*_IMAGE"))' \
+          yq -o=props '.["services-server"].env | with_entries(select(.key == "*_IMAGE" and .key != "LLM_SERVER_TOOL_SHELL_IMAGE"))' \
             deploy/kubernetes/nudgebee/values.yaml | sort > /tmp/umbrella.props
 
           if ! diff -u /tmp/subchart.props /tmp/umbrella.props; then
