@@ -2945,29 +2945,22 @@ const apiRecommendations = {
   },
   /**
    * Open savings grouped by account, safety band, category and severity, in one
-   * read. Throws on failure and on a truncated answer, so a band built from it
-   * never shows a short total. Rows per account are bounded by
-   * bands (4) × categories × severities (5).
+   * read, over the Cost scope the server defines (cost_view). Throws on failure
+   * and on a truncated answer, so a band built from it never shows a short
+   * total. Rows per account are bounded by bands (4) × categories × severities (5).
    */
   async getRecommendationSavingsBreakdown({
     accountId,
-    category,
-    excludeRuleName,
-    status,
     limit,
   }: {
     accountId?: string | string[];
-    category: string[];
-    excludeRuleName: string[];
-    status: string[];
     limit: number;
   }): Promise<
     { account_id: string; safety_band: string | null; category: string; severity: string; count: number; sum_estimated_savings: number }[]
   > {
-    const where: any = { category: { _in: category }, status: { _in: status } };
+    const where: any = { cost_view: { _eq: true } };
     if (Array.isArray(accountId)) where.account_id = { _in: accountId };
     else if (accountId) where.account_id = { _eq: accountId };
-    if (excludeRuleName.length > 0) where.rule_name = { _not_in: excludeRuleName };
     const query = `
     query RecommendationSavingsBreakdown($where: RecommendationGroupingWhereRequest, $limit: Int) {
       recommendation_aggregate: recommendation_groupings_v2(where: $where, group_by: ["account_id", "safety_band", "category", "severity"], limit: $limit) {

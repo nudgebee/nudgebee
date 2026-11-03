@@ -1,41 +1,33 @@
-import type { SpendWindow } from '@api1/spend-windows';
 import type { TagKeyRow, TagValueRow } from '@api1/spend-tags';
 
-/** One billing currency's cloud bill this month, the total every split adds up to. */
+/** The bill one key is measured against in one currency, the total its split adds up to. */
 export interface CurrencyTotal {
   currency: string;
   mtd: number;
-  lm: number;
   accounts: number;
   /** The latest day any account runs through; accounts can lag behind it. */
   dataThrough: string | null;
 }
 
+// Amounts in different currencies do not compare, so USD leads and the rest go alphabetically.
+const byCurrencyOrder = (a: string, b: string) => Number(b === 'USD') - Number(a === 'USD') || a.localeCompare(b);
+
 /**
- * The cloud bill per currency, USD first, from the same windows the Cards
- * view reads, over cloud accounts only: the spend-by-tag tables leave cluster
- * accounts out, because their cost estimates compute the cloud bill already holds.
+ * A key's bill per currency, as the server scopes it: the accounts read on the
+ * clouds that carry the key, or under a tag filter their filtered spend.
  */
-export function cloudTotals(windows: SpendWindow[], isCluster: (accountId: string) => boolean): CurrencyTotal[] {
-  const byCurrency = new Map<string, CurrencyTotal & { ids: Set<string> }>();
-  windows.forEach((w) => {
-    if (isCluster(w.accountId)) return;
-    // A row with no currency counts as USD, as the Cards view counts it.
-    const currency = w.currency || 'USD';
-    const t = byCurrency.get(currency) || { currency, mtd: 0, lm: 0, accounts: 0, dataThrough: null, ids: new Set<string>() };
-    t.mtd += w.mtdSpend;
-    t.lm += w.lmSamePeriodSpend;
-    t.ids.add(w.accountId);
-    if (w.dataThrough && (!t.dataThrough || w.dataThrough > t.dataThrough)) t.dataThrough = w.dataThrough;
-    byCurrency.set(currency, t);
-  });
+export function keyScope(rows: TagKeyRow[], key: string): CurrencyTotal[] {
+  const byCurrency = new Map<string, CurrencyTotal>();
+  rows
+    .filter((r) => r.key === key)
+    .forEach((r) =>
+      byCurrency.set(r.currency, { currency: r.currency, mtd: r.scopeSpend, accounts: r.scopeAccounts, dataThrough: r.scopeDataThrough })
+    );
   return (
     [...byCurrency.values()]
-      .map(({ ids, ...t }) => ({ ...t, accounts: ids.size }))
       // A currency with no spend this month has nothing to split.
       .filter((t) => t.mtd !== 0)
-      // Amounts in different currencies do not compare, so USD leads and the rest go alphabetically.
-      .sort((a, b) => Number(b.currency === 'USD') - Number(a.currency === 'USD') || a.currency.localeCompare(b.currency))
+      .sort((a, b) => byCurrencyOrder(a.currency, b.currency))
   );
 }
 
@@ -59,13 +51,9 @@ export interface KeyCoverage {
 }
 
 /** Each key's reach per currency, best-covered first; keys set by people before the provider's. */
-export function buildKeyCoverage(
-  rows: TagKeyRow[],
-  totals: CurrencyTotal[],
-  totalFor?: (key: string, currency: string) => number | undefined
-): KeyCoverage[] {
-  const totalOf = Object.fromEntries(totals.map((t) => [t.currency, t.mtd]));
+export function buildKeyCoverage(rows: TagKeyRow[]): KeyCoverage[] {
   const byKey = new Map<string, KeyCoverage>();
+  const scope: Record<string, Record<string, number>> = {};
   rows.forEach((r) => {
     const k = byKey.get(r.key) || {
       key: r.key,
@@ -80,14 +68,14 @@ export function buildKeyCoverage(
     k.byCurrency[r.currency] = c;
     // The server counts values across every account read, so any row carries the key's count.
     k.valueCount = Math.max(k.valueCount, r.valueCount);
+    // Every row of a key and currency carries the bill the key is measured against.
+    scope[r.key] = { ...scope[r.key], [r.currency]: r.scopeSpend };
     byKey.set(r.key, k);
   });
   const keys = [...byKey.values()];
   keys.forEach((k) => {
     Object.entries(k.byCurrency).forEach(([currency, c]) => {
-      // A key is measured against the bill of the clouds that use it: an AWS
-      // tag never sits on a GCP line, so GCP spend is not spend it could cover.
-      const total = totalFor?.(k.key, currency) ?? totalOf[currency];
+      const total = scope[k.key]?.[currency] || 0;
       c.pct = total > 0 ? Math.max(0, Math.min(100, (c.covered / total) * 100)) : 0;
     });
     k.bestPct = Math.max(0, ...Object.values(k.byCurrency).map((c) => c.pct));

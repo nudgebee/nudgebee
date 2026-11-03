@@ -26,16 +26,7 @@ import { type Band, type BandStatus, type SpendAccount } from './useSpendData';
 import { useTagKeys, useTagResources, useTagValueResources, useTagValueServices, useTagValues } from './useAllocationData';
 import { useSpendMonth } from './spendMonth';
 import type { TagFilter } from '@api1/spend-tags';
-import {
-  buildKeyCoverage,
-  buildSplit,
-  cloudTotals,
-  defaultTagKey,
-  type CurrencyTotal,
-  type KeyCoverage,
-  type SplitBlock,
-  type SplitRow,
-} from './allocationModel';
+import { buildKeyCoverage, buildSplit, defaultTagKey, keyScope, type KeyCoverage, type SplitBlock, type SplitRow } from './allocationModel';
 import { formatMoney } from './spendModel';
 import { BandHeader, BandNotice, Caption, Tile, isK8s, num } from './spendParts';
 
@@ -892,20 +883,15 @@ export const AllocationView = ({
   const [drawer, setDrawer] = useState<{ currency: string; service: string } | null>(null);
   const [valueDrawer, setValueDrawer] = useState<{ currency: string; row: SplitRow } | null>(null);
   const filters = useMemo(() => (tagFilter ? [{ key: tagFilter.key, value: tagFilter.value }] : []), [tagFilter]);
-  const windowTotals = useMemo(() => (windows.data ? cloudTotals(windows.data, isCluster) : []), [windows.data, isCluster]);
 
   const { keys, retryKeys } = useTagKeys(cloudIds, month.key, filters);
+  // The server names the clouds whose accounts carry each key, and measures the
+  // key against their bill, so a GCP label never splits an AWS bill.
   const providersOf = useMemo(() => {
-    const byKey = new Map<string, Set<string>>();
-    (keys.data || []).forEach((r) => {
-      const set = byKey.get(r.key) || new Set<string>();
-      set.add(accountMap[r.accountId]?.cloud_provider || '');
-      byKey.set(r.key, set);
-    });
-    return (key: string) => [...(byKey.get(key) || [])].filter(Boolean).sort();
-  }, [keys.data, accountMap]);
-  // A key only splits the bills of the clouds that use it: picking a GCP label
-  // leaves AWS and Azure accounts out instead of counting them as untagged.
+    const byKey = new Map<string, string[]>();
+    (keys.data || []).forEach((r) => byKey.set(r.key, r.providers));
+    return (key: string) => [...(byKey.get(key) || [])].sort();
+  }, [keys.data]);
   const providerOf = useCallback((id: string) => accountMap[id]?.cloud_provider || '', [accountMap]);
   const accountsForKey = useCallback(
     (key: string | null) => {
@@ -915,69 +901,13 @@ export const AllocationView = ({
     },
     [cloudIds, providersOf, providerOf]
   );
-  const totalsFor = useMemo(() => {
-    const cache = new Map<string, CurrencyTotal[]>();
-    return (key: string) => {
-      const providers = providersOf(key).join(',');
-      if (!cache.has(providers)) {
-        cache.set(
-          providers,
-          windows.data ? cloudTotals(windows.data, (id) => isCluster(id) || (providers !== '' && !providers.split(',').includes(providerOf(id)))) : []
-        );
-      }
-      return cache.get(providers) || [];
-    };
-  }, [windows.data, providersOf, providerOf, isCluster]);
-  // Under a tag filter the bill is the filtered spend: each currency's total is
-  // what its key rows cover for the filter key, which every filtered line carries.
-  const filterTotals = useMemo((): CurrencyTotal[] => {
-    if (!tagFilter) return windowTotals;
-    const byCurrency = new Map<string, { mtd: number; ids: Set<string> }>();
-    (keys.data || [])
-      .filter((r) => r.key === tagFilter.key)
-      .forEach((r) => {
-        const t = byCurrency.get(r.currency) || { mtd: 0, ids: new Set<string>() };
-        t.mtd += r.covered;
-        t.ids.add(r.accountId);
-        byCurrency.set(r.currency, t);
-      });
-    return windowTotals
-      .filter((t) => byCurrency.has(t.currency))
-      .map((t) => ({ ...t, mtd: byCurrency.get(t.currency)?.mtd || 0, lm: 0, accounts: byCurrency.get(t.currency)?.ids.size || 0 }));
-  }, [tagFilter, windowTotals, keys.data]);
-  // The bill a key is measured against: its clouds' bill, or under a tag filter
-  // its clouds' filtered spend (what the filter key covers there, since every
-  // filtered line carries it). Chips, overview and split all read this.
-  const totalsForKey = useMemo(() => {
-    if (!tagFilter) return totalsFor;
-    return (key: string): CurrencyTotal[] => {
-      const providers = providersOf(key);
-      const byCurrency = new Map<string, { mtd: number; ids: Set<string> }>();
-      (keys.data || [])
-        .filter((r) => r.key === tagFilter.key && (providers.length === 0 || providers.includes(providerOf(r.accountId))))
-        .forEach((r) => {
-          const t = byCurrency.get(r.currency) || { mtd: 0, ids: new Set<string>() };
-          t.mtd += r.covered;
-          t.ids.add(r.accountId);
-          byCurrency.set(r.currency, t);
-        });
-      return windowTotals
-        .filter((t) => byCurrency.has(t.currency))
-        .map((t) => ({ ...t, mtd: byCurrency.get(t.currency)?.mtd || 0, lm: 0, accounts: byCurrency.get(t.currency)?.ids.size || 0 }));
-    };
-  }, [tagFilter, totalsFor, providersOf, providerOf, keys.data, windowTotals]);
-  const coverage = useMemo(
-    () =>
-      buildKeyCoverage(keys.data || [], filterTotals, (key, currency) => totalsForKey(key).find((t) => t.currency === currency)?.mtd).filter(
-        (k) => !tagFilter || k.key !== tagFilter.key
-      ),
-    [keys.data, filterTotals, tagFilter, totalsForKey]
-  );
+  const totalsForKey = useCallback((key: string) => keyScope(keys.data || [], key), [keys.data]);
+  const coverage = useMemo(() => buildKeyCoverage(keys.data || []).filter((k) => !tagFilter || k.key !== tagFilter.key), [keys.data, tagFilter]);
   const ready = keys.status === 'ok' && windows.status === 'ok';
   const tagKey = !ready || picked === NO_SPLIT ? null : picked && coverage.some((k) => k.key === picked) ? picked : defaultTagKey(coverage);
   const pickKey = (key: string | null) => setPicked(key === null ? NO_SPLIT : key);
   const keyAccountIds = useMemo(() => accountsForKey(tagKey), [tagKey, accountsForKey]);
-  const totals = useMemo(() => (tagKey ? totalsForKey(tagKey) : filterTotals), [tagKey, filterTotals, totalsForKey]);
+  const totals = useMemo(() => (tagKey ? totalsForKey(tagKey) : []), [tagKey, totalsForKey]);
   const { values, retryValues } = useTagValues(keyAccountIds, tagKey, month.key, filters);
   // Each account's bill per currency: its whole bill, or under a tag filter
   // its filtered spend, which the split's rows add up to.

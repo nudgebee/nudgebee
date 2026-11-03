@@ -18,6 +18,16 @@ export interface TagKeyRow {
   /** Distinct values of the key across every account read. */
   valueCount: number;
   dataThrough: string | null;
+  /** The clouds whose accounts carry the key. */
+  providers: string[];
+  /**
+   * The bill the key is measured against in this row's currency: the accounts
+   * read on those clouds, or under a tag filter their filtered spend. Every
+   * row of a key and currency carries the same figures.
+   */
+  scopeSpend: number;
+  scopeAccounts: number;
+  scopeDataThrough: string | null;
 }
 
 export type TagValueKind = 'value' | 'other_values' | 'untagged' | 'untagged_other_services' | 'untagged_no_resource';
@@ -55,7 +65,7 @@ const ROW_LIMIT = 10000;
 const TAG_KEYS_QUERY = `
 query SpendTagKeys($where: SpendTagWhereRequest, $limit: Int) {
   spend_tag_keys_v2(where: $where, limit: $limit) {
-    rows { account_id currency_type tag_key covered_spend value_count data_through }
+    rows { account_id currency_type tag_key covered_spend value_count data_through providers scope_spend scope_accounts scope_data_through }
     has_more
   }
 }`;
@@ -126,6 +136,10 @@ const apiSpendTags = {
       covered: toNumber(r.covered_spend),
       valueCount: toNumber(r.value_count),
       dataThrough: r.data_through || null,
+      providers: r.providers ? String(r.providers).split(',') : [],
+      scopeSpend: toNumber(r.scope_spend),
+      scopeAccounts: toNumber(r.scope_accounts),
+      scopeDataThrough: r.scope_data_through || null,
     }));
   },
 

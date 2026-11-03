@@ -9,7 +9,6 @@ import apiSpendWindows, {
   type SpendService,
   type SpendWindow,
 } from '@api1/spend-windows';
-import { DEFAULT_STATUS, RECOMMENDATION_CATEGORIES, UPGRADE_PLANNER_RULES } from '../utils';
 import { deriveEnvironment } from '../summary/transformRecommendation';
 import type { Environment } from '../summary/insights';
 import { anomaliesByAccount, buildAccountRows, buildSavingsSummary, type AccountRow, type SavingsSummary } from './spendModel';
@@ -198,9 +197,6 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
     toBand(
       recommendationApi.getRecommendationSavingsBreakdown({
         accountId: filtered ? scopedIds : undefined,
-        category: RECOMMENDATION_CATEGORIES,
-        excludeRuleName: UPGRADE_PLANNER_RULES,
-        status: DEFAULT_STATUS,
         limit: SAVINGS_ROW_LIMIT,
       }),
       setSavingsRows,

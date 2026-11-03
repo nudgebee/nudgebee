@@ -4110,6 +4110,7 @@ input RecommendationGroupingWhereRequest {
   _and: [RecommendationGroupingWhereRequest]
   _or: [RecommendationGroupingWhereRequest]
   _not: RecommendationGroupingWhereRequest
+  cost_view: QueryWhereBooleanRequest
   tenant_id: QueryWhereStringRequest
   account_id: QueryWhereStringRequest
   resource_id: QueryWhereStringRequest
@@ -7649,6 +7650,10 @@ type SpendTagKeysRowResponse {
   covered_spend: Float
   value_count: Int
   data_through: String
+  providers: String
+  scope_spend: Float
+  scope_accounts: Int
+  scope_data_through: String
 }
 
 type SpendTagValuesResponse {

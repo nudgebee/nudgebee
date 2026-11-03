@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import SpendView from '@components/optimise-new/spend/SpendView';
-import { buildKeyCoverage, buildSplit, cloudTotals, defaultTagKey, tagKeyLabel } from '@components/optimise-new/spend/allocationModel';
+import { buildKeyCoverage, buildSplit, defaultTagKey, keyScope, tagKeyLabel } from '@components/optimise-new/spend/allocationModel';
 import type { SpendWindow } from '@api1/spend-windows';
 import type { TagKeyRow, TagValueRow } from '@api1/spend-tags';
 
@@ -93,6 +93,10 @@ const k = (overrides: Partial<TagKeyRow>): TagKeyRow => ({
   covered: 0,
   valueCount: 1,
   dataThrough: '2026-10-26',
+  providers: ['AWS'],
+  scopeSpend: 6864.99,
+  scopeAccounts: 1,
+  scopeDataThrough: '2026-10-26',
   ...overrides,
 });
 
@@ -133,7 +137,7 @@ beforeEach(() => {
   tagKeys.mockResolvedValue([
     k({ covered: 1531, valueCount: 2 }),
     k({ key: 'aws:eks:cluster-name', covered: 1134, valueCount: 2 }),
-    k({ accountId: 'gcp-c', currency: 'INR', key: 'k8s-namespace', covered: 227459, valueCount: 2 }),
+    k({ accountId: 'gcp-c', currency: 'INR', key: 'k8s-namespace', covered: 227459, valueCount: 2, providers: ['GCP'], scopeSpend: 4227424.77 }),
   ]);
   tagValues.mockResolvedValue(VALUES);
   // Unordered, as the server returns them.
@@ -144,14 +148,21 @@ beforeEach(() => {
 });
 
 describe('Allocation model', () => {
-  const isCluster = (id: string) => id === 'k8s-b';
-
-  it('totals the cloud bill per currency and leaves cluster accounts out', () => {
-    const totals = cloudTotals(WINDOWS, isCluster);
-    expect(totals.map((t) => [t.currency, t.mtd, t.accounts])).toEqual([
-      ['USD', 6864.99, 1],
-      ['INR', 4227424.77, 1],
+  it('measures a key against the bill the server scoped it to, per currency, USD first', async () => {
+    const rows = [
+      k({ currency: 'INR', key: 'team', scopeSpend: 500, scopeAccounts: 2 }),
+      k({ key: 'team', scopeSpend: 900, scopeAccounts: 3, scopeDataThrough: '2026-10-24' }),
+      k({ accountId: 'aws-b', key: 'team', scopeSpend: 900, scopeAccounts: 3, scopeDataThrough: '2026-10-24' }),
+      k({ currency: 'EUR', key: 'team', scopeSpend: 0 }),
+      // A currency where no line carries the key still has a bill to split.
+      k({ currency: 'GBP', key: 'team', covered: 0, scopeSpend: 72 }),
+    ];
+    expect(keyScope(rows, 'team')).toEqual([
+      { currency: 'USD', mtd: 900, accounts: 3, dataThrough: '2026-10-24' },
+      { currency: 'GBP', mtd: 72, accounts: 1, dataThrough: '2026-10-26' },
+      { currency: 'INR', mtd: 500, accounts: 2, dataThrough: '2026-10-26' },
     ]);
+    expect(keyScope(rows, 'absent')).toEqual([]);
   });
 
   it('reads AWS keys without their prefix', () => {
@@ -160,16 +171,20 @@ describe('Allocation model', () => {
   });
 
   it('gives each key its share of each currency, best covered first', async () => {
-    const totals = cloudTotals(WINDOWS, isCluster);
-    const coverage = buildKeyCoverage(await tagKeys(), totals);
+    const coverage = buildKeyCoverage(await tagKeys());
     expect(coverage.map((c) => c.label)).toEqual(['Environment', 'k8s-namespace', 'aws:eks:cluster-name']);
     expect(coverage[0].byCurrency.USD.pct).toBeCloseTo((1531 / 6864.99) * 100);
+    expect(coverage[1].byCurrency.INR.pct).toBeCloseTo((227459 / 4227424.77) * 100);
     expect(coverage[2].provider).toBe(true);
     expect(defaultTagKey(coverage)).toBe('user:Environment');
   });
 
   it('splits a currency into its values and the spend without the key, adding up to the bill', () => {
-    const [usd, inr] = buildSplit(VALUES, cloudTotals(WINDOWS, isCluster), 'Environment');
+    const bills = [
+      { currency: 'USD', mtd: 6864.99, accounts: 1, dataThrough: null },
+      { currency: 'INR', mtd: 4227424.77, accounts: 1, dataThrough: null },
+    ];
+    const [usd, inr] = buildSplit(VALUES, bills, 'Environment');
     expect(usd.rows.map((r) => r.label)).toEqual(['production', 'dev', 'No Environment tag']);
     expect(usd.rows.reduce((s, r) => s + r.mtd, 0)).toBeCloseTo(6864.99, 2);
     expect(usd.rows.reduce((s, r) => s + r.lm, 0)).toBeCloseTo(7593.87, 2);
@@ -288,7 +303,10 @@ describe('Allocation view', () => {
   it("under a tag filter, scopes the split to the key's clouds and keeps the filter in the drawer", async () => {
     mockRouter.query = { view: 'tags', filterKey: 'user:Environment', filterValue: 'production' };
     // Under the filter the server reads only lines carrying it: the AWS keys.
-    tagKeys.mockResolvedValue([k({ covered: 1479, valueCount: 1 }), k({ key: 'aws:eks:cluster-name', covered: 1100, valueCount: 2 })]);
+    tagKeys.mockResolvedValue([
+      k({ covered: 1479, valueCount: 1, scopeSpend: 1479 }),
+      k({ key: 'aws:eks:cluster-name', covered: 1100, valueCount: 2, scopeSpend: 1479 }),
+    ]);
     render(<SpendView />);
     // The filter key is never split by itself: the view opens on the next AWS key.
     await waitFor(() =>

@@ -3108,6 +3108,11 @@ var table_metadata = map[string]TableDefinition{
 			"covered_spend": {Type: ColumnDefinitionTypeFloat},
 			"value_count":   {Type: ColumnDefinitionTypeInt},
 			"data_through":  {Type: ColumnDefinitionTypeString},
+			// The bill the key is measured against (spendTagKeysDef).
+			"providers":          {Type: ColumnDefinitionTypeString},
+			"scope_spend":        {Type: ColumnDefinitionTypeFloat},
+			"scope_accounts":     {Type: ColumnDefinitionTypeInt},
+			"scope_data_through": {Type: ColumnDefinitionTypeString},
 		},
 	},
 	"spend_tag_values_v2": {
@@ -3765,6 +3770,10 @@ var table_metadata = map[string]TableDefinition{
 		Source:           database.Metastore,
 		Name:             "recommendation_groupings_v2",
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			request, err := recommendationCostView(request)
+			if err != nil {
+				return "", request, err
+			}
 			// joinRequiringCols is only the columns projected out of the cloud_resourses /
 			// cloud_accounts joins. The two dedup columns are tracked separately in
 			// windowRequiringCols: they need the ROW_NUMBER() window but not the

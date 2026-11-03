@@ -186,16 +186,46 @@ func spendTagsFilter(request *QueryRequest, table string) (string, error) {
 // spendTagKeysDef builds spend_tag_keys_v2: per (account, currency, key), the
 // spend this month that carries the key, and how many values the key has across
 // every account in scope. Keys starting nb_ are ours and never listed.
+//
+// Each row also carries the bill the key is measured against, so every reader
+// gets one coverage figure: providers are the clouds whose accounts carry the
+// key, and scope_spend, scope_accounts and scope_data_through cover the in-scope
+// accounts of those clouds in the row's currency. Under a tag filter the bill
+// is the filtered spend, which the filter key's own rows hold, since every
+// filtered line carries it.
+//
+// A currency of those clouds where no line carries the key still has a bill to
+// split: each of its accounts gets a row with no coverage, so the key reads as
+// untagged there instead of dropping the currency.
 func spendTagKeysDef(request QueryRequest) (string, QueryRequest, error) {
 	month, err := spendWindowsMonth(&request)
 	if err != nil {
 		return "", request, err
 	}
+	filterKey := "NULL"
+	if f, holder := locateBinaryFilter(&request.Where, "tag_filter_key"); holder != nil {
+		if k, ok := f[Eq].(string); ok {
+			filterKey = (&postgresDialect{}).QuoteLiteral(k)
+		}
+	}
 	tagFilter, err := spendTagsFilter(&request, "spend_tag_keys_v2")
 	if err != nil {
 		return "", request, err
 	}
+	bill := `SELECT a.tenant, a.cloud_account, a.unit, a.d,
+		COALESCE(sum(x.spend) FILTER (WHERE x.date >= p.m_start AND x.date <= a.d), 0) AS amount
+	FROM acct a CROSS JOIN p
+	JOIN daily x ON x.tenant = a.tenant AND x.cloud_account = a.cloud_account AND x.unit = a.unit
+	GROUP BY a.tenant, a.cloud_account, a.unit, a.d`
+	if tagFilter != "" {
+		bill = `SELECT kv.tenant, kv.cloud_account, kv.unit, a.d, sum(kv.amount) AS amount
+	FROM kv JOIN acct a ON a.tenant = kv.tenant AND a.cloud_account = kv.cloud_account AND a.unit = kv.unit
+	WHERE kv.key = {key}
+	GROUP BY kv.tenant, kv.cloud_account, kv.unit, a.d`
+	}
 	scope := spendTagsScope(request)
+	// {key} is the first filter key: kept in kv even when it is one of ours, so
+	// the filtered bill can be read from its rows.
 	sql := spendTagsWindow() + `,
 kv AS (
 	SELECT s.tenant, s.cloud_account, ` + spendWindowsUnitExpr + ` AS unit, k.key, s.amount,
@@ -204,22 +234,66 @@ kv AS (
 	CROSS JOIN p
 	CROSS JOIN LATERAL jsonb_object_keys(CASE WHEN jsonb_typeof(s.tags) = 'object' THEN s.tags END) AS k(key)
 	WHERE s.exclude_aggregate = false AND s.date >= p.m_start AND s.date < a.d + 1{scope}{tagfilter}
-		AND k.key NOT LIKE 'nb\_%'
+		AND (k.key NOT LIKE 'nb\_%' OR k.key = {key})
 		AND ` + spendTagsValueExpr("k.key") + ` IS NOT NULL
 ),
 vc AS (
 	SELECT tenant, unit, key, count(DISTINCT value) AS value_count FROM kv GROUP BY 1, 2, 3
+),
+prov AS (
+	SELECT x.tenant, x.key, string_agg(DISTINCT ca.cloud_provider, ',' ORDER BY ca.cloud_provider) AS providers
+	FROM (SELECT DISTINCT tenant, cloud_account, key FROM kv) x
+	JOIN cloud_accounts ca ON ca.id = x.cloud_account AND COALESCE(ca.cloud_provider, '') <> ''
+	GROUP BY x.tenant, x.key
+),
+bill AS (
+	` + bill + `
+),
+sb AS MATERIALIZED (
+	SELECT k.tenant, k.key, pr.providers, b.cloud_account, b.unit, b.d, b.amount
+	FROM (SELECT DISTINCT tenant, key FROM vc) k
+	LEFT JOIN prov pr ON pr.tenant = k.tenant AND pr.key = k.key
+	JOIN bill b ON b.tenant = k.tenant
+	LEFT JOIN cloud_accounts ca ON ca.id = b.cloud_account
+	WHERE pr.providers IS NULL OR ca.cloud_provider = ANY(string_to_array(pr.providers, ','))
+),
+sc AS MATERIALIZED (
+	SELECT tenant, unit, key, max(providers) AS providers,
+		sum(amount) AS scope_spend, count(DISTINCT cloud_account) AS scope_accounts, max(d) AS scope_d
+	FROM sb GROUP BY tenant, unit, key
+),
+cov AS MATERIALIZED (
+	SELECT tenant, cloud_account, unit, key, sum(amount) AS covered
+	FROM kv WHERE key NOT LIKE 'nb\_%' GROUP BY 1, 2, 3, 4
 )
-SELECT cast(kv.tenant AS text) AS tenant_id, cast(kv.cloud_account AS text) AS account_id, NULLIF(kv.unit, '') AS currency_type,
-		kv.key AS tag_key,
-		sum(kv.amount)::float AS covered_spend,
-		max(vc.value_count)::int AS value_count,
-		to_char(max(a.d), 'YYYY-MM-DD') AS data_through
-	FROM kv
-	JOIN vc ON vc.tenant = kv.tenant AND vc.unit = kv.unit AND vc.key = kv.key
-	JOIN acct a ON a.tenant = kv.tenant AND a.cloud_account = kv.cloud_account AND a.unit = kv.unit
-	GROUP BY kv.tenant, kv.cloud_account, kv.unit, kv.key`
-	return "(" + spendTagsReplace(sql, month, scope, tagFilter, "", "", "") + ") AS spend_tag_keys_v2", request, nil
+SELECT cast(c.tenant AS text) AS tenant_id, cast(c.cloud_account AS text) AS account_id, NULLIF(c.unit, '') AS currency_type,
+		c.key AS tag_key,
+		c.covered::float AS covered_spend,
+		vc.value_count::int AS value_count,
+		to_char(a.d, 'YYYY-MM-DD') AS data_through,
+		sc.providers,
+		sc.scope_spend::float AS scope_spend,
+		sc.scope_accounts::int AS scope_accounts,
+		to_char(sc.scope_d, 'YYYY-MM-DD') AS scope_data_through
+	FROM cov c
+	JOIN vc ON vc.tenant = c.tenant AND vc.unit = c.unit AND vc.key = c.key
+	JOIN acct a ON a.tenant = c.tenant AND a.cloud_account = c.cloud_account AND a.unit = c.unit
+	LEFT JOIN sc ON sc.tenant = c.tenant AND sc.unit = c.unit AND sc.key = c.key
+UNION ALL
+SELECT cast(sb.tenant AS text), cast(sb.cloud_account AS text), NULLIF(sb.unit, ''),
+		sb.key,
+		0::float,
+		0,
+		to_char(sb.d, 'YYYY-MM-DD'),
+		sc.providers,
+		sc.scope_spend::float,
+		sc.scope_accounts::int,
+		to_char(sc.scope_d, 'YYYY-MM-DD')
+	FROM sb
+	JOIN sc ON sc.tenant = sb.tenant AND sc.unit = sb.unit AND sc.key = sb.key
+	WHERE sb.key NOT LIKE 'nb\_%'
+		AND NOT EXISTS (SELECT 1 FROM cov c WHERE c.tenant = sb.tenant AND c.unit = sb.unit AND c.key = sb.key)`
+	return "(" + spendTagsReplace(sql, month, scope, tagFilter, filterKey, "", "") + ") AS spend_tag_keys_v2", request, nil
 }
 
 // spendTagValuesDef builds spend_tag_values_v2 for one key: per account and

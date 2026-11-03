@@ -54,8 +54,8 @@ func TestSpendTags_DB(t *testing.T) {
 
 	const tenant = "00000000-0000-0000-0000-0000000000aa"
 	id := func(prefix, n int) string { return fmt.Sprintf("00000000-0000-0000-%04d-%012d", prefix, n) }
-	aws1, aws2, gcp, k8s := id(1, 1), id(1, 2), id(1, 3), id(1, 4)
-	for acct, provider := range map[string]string{aws1: "AWS", aws2: "AWS", gcp: "GCP", k8s: "K8s"} {
+	aws1, aws2, gcp, k8s, awsEUR := id(1, 1), id(1, 2), id(1, 3), id(1, 4), id(1, 5)
+	for acct, provider := range map[string]string{aws1: "AWS", aws2: "AWS", gcp: "GCP", k8s: "K8s", awsEUR: "AWS"} {
 		mustExec(`INSERT INTO cloud_accounts (id, cloud_provider) VALUES ($1, $2)`, acct, provider)
 	}
 
@@ -105,6 +105,8 @@ func TestSpendTags_DB(t *testing.T) {
 			fmt.Sprintf(`{"team": ["t%02d"], "nb_service_name": ["Compute Engine"]}`, i))
 	}
 	insert(gcp, "INR", "2026-10-25", 1, false, "", `{"nb_service_name": ["Invoice"]}`)
+	// An AWS account billed in EUR whose lines carry no Team tag.
+	daily(awsEUR, "EUR", "2026-10-01", "2026-10-25", 3, id(2, 50), `{"nb_service_name": ["AmazonEC2"]}`)
 
 	type valueRow struct {
 		AccountID string          `db:"account_id"`
@@ -322,6 +324,86 @@ func TestSpendTags_DB(t *testing.T) {
 		query(&rows, "spend_tag_values_v2", valueCols,
 			scoped(append(tagKey("nb_service_name"), filterBy("user:Team", "payments"), filterBy("nb_service_name", "AmazonRDS")), aws1, aws2))
 		assert.Empty(t, rows, "no line carries both")
+	})
+
+	type scopeRow struct {
+		AccountID string          `db:"account_id"`
+		Currency  sql.NullString  `db:"currency_type"`
+		Key       string          `db:"tag_key"`
+		Providers sql.NullString  `db:"providers"`
+		Spend     sql.NullFloat64 `db:"scope_spend"`
+		Accounts  sql.NullInt64   `db:"scope_accounts"`
+		Through   sql.NullString  `db:"scope_data_through"`
+	}
+	scopeCols := []string{"account_id", "currency_type", "tag_key", "providers", "scope_spend", "scope_accounts", "scope_data_through"}
+	scopeOf := func(where QueryWhereClause) map[string]scopeRow {
+		var rows []scopeRow
+		query(&rows, "spend_tag_keys_v2", scopeCols, where)
+		byKey := map[string]scopeRow{}
+		for _, r := range rows {
+			if prev, ok := byKey[r.Key+"|"+r.Currency.String]; ok {
+				assert.Equal(t, prev.Spend, r.Spend, "every row of a key and currency carries one scope")
+			}
+			byKey[r.Key+"|"+r.Currency.String] = r
+		}
+		return byKey
+	}
+
+	t.Run("a key is measured against the bill of the clouds that carry it", func(t *testing.T) {
+		var windows []windowRow
+		query(&windows, "spend_windows_v2", []string{"account_id", "currency_type", "mtd_spend", "lm_same_period_spend"},
+			scoped(nil, aws1, aws2, gcp))
+		awsBill := 0.0
+		for _, w := range windows {
+			if w.AccountID != gcp {
+				awsBill += w.MTD
+			}
+		}
+		keys := scopeOf(scoped(nil, aws1, aws2, gcp, k8s))
+		team := keys["user:Team|USD"]
+		assert.Equal(t, "AWS", team.Providers.String, "a GCP label never splits an AWS bill")
+		assert.InDelta(t, awsBill, team.Spend.Float64, 1e-9, "the AWS bill, as spend_windows_v2 reads it")
+		assert.Equal(t, int64(2), team.Accounts.Int64)
+		assert.Equal(t, "2026-10-24", team.Through.String)
+		gcpTeam := keys["team|INR"]
+		assert.Equal(t, "GCP", gcpTeam.Providers.String)
+		assert.InDelta(t, 60*61/2, gcpTeam.Spend.Float64, 1e-9)
+		assert.Equal(t, int64(1), gcpTeam.Accounts.Int64)
+	})
+
+	t.Run("a currency of the key's clouds with no line carrying it reads as untagged, not missing", func(t *testing.T) {
+		var rows []scopeRow
+		query(&rows, "spend_tag_keys_v2", scopeCols, scoped(nil, aws1, aws2, awsEUR, gcp))
+		var eur []scopeRow
+		for _, r := range rows {
+			if r.Key == "user:Team" && r.Currency.String == "EUR" {
+				eur = append(eur, r)
+			}
+		}
+		require.Len(t, eur, 1)
+		assert.Equal(t, awsEUR, eur[0].AccountID)
+		assert.InDelta(t, 24*3, eur[0].Spend.Float64, 1e-9, "1–24 Oct")
+		assert.Equal(t, "AWS", eur[0].Providers.String)
+		var covered []keyRow
+		query(&covered, "spend_tag_keys_v2", []string{"account_id", "currency_type", "tag_key", "covered_spend", "value_count"},
+			scoped(tagKey("user:Team"), awsEUR))
+		require.Len(t, covered, 0, "alone, the EUR account carries no key, so it has no keys at all")
+	})
+
+	t.Run("under a tag filter the scope is the filtered spend of the key's clouds", func(t *testing.T) {
+		keys := scopeOf(QueryWhereClause{And: append(scoped(nil, aws1, aws2, gcp).And, filterBy("user:Team", "payments"))})
+		team := keys["user:Team|USD"]
+		assert.InDelta(t, 240, team.Spend.Float64, 1e-9)
+		assert.Equal(t, int64(1), team.Accounts.Int64, "only the account with filtered spend")
+		_, gcpKey := keys["team|INR"]
+		assert.False(t, gcpKey, "no GCP line carries the filter")
+
+		// A filter on one of our own keys still reads its bill, and never lists the key.
+		keys = scopeOf(QueryWhereClause{And: append(scoped(nil, aws1, aws2).And, filterBy("nb_service_name", "AmazonEC2"))})
+		team = keys["user:Team|USD"]
+		assert.InDelta(t, 240+96+120, team.Spend.Float64, 1e-9, "every EC2 line through D: payments, search and the untagged VM")
+		_, ours := keys["nb_service_name|USD"]
+		assert.False(t, ours)
 	})
 
 	t.Run("a value's resources, across services, with their service", func(t *testing.T) {
