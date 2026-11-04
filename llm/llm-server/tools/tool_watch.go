@@ -67,7 +67,7 @@ source_config shapes:
   sql:  {"datasource": "metastore", "query": "SELECT ...", "params": [...]}
 
 Worked example (watch a GitHub workflow run until completion):
-{"source_kind":"tool","source_config":{"tool_name":"github_execute","tool_input":{"command":"gh run view 12345 --repo owner/repo --json status --jq .status"}},"predicate_kind":"regex","predicate_expr":"completed","poll_interval_sec":60,"max_duration_sec":1800}
+{"source_kind":"tool","source_config":{"tool_name":"github_execute","tool_input":{"command":"gh run view 12345 --repo owner/repo --json status,conclusion --jq '.status + \" \" + .conclusion'"}},"predicate_kind":"regex","predicate_expr":"completed","poll_interval_sec":60,"max_duration_sec":1800}
 
 The source is run ONCE, synchronously, before the watch is registered. Three possible replies:
   - {"watch_id":"...","status":"PENDING",...} — registered; tell the user you will notify them.

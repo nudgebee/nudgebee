@@ -85,3 +85,14 @@ func TestLoadConversationFraming_RejectsEmptyTenant(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "tenant_id is required")
 }
+
+// A COMPLETED watch must hand the summarizer the final observation, not just
+// the predicate's matched text — that is the only place per-run results live.
+func TestPickRawOutcome_CompletedIncludesFinalObservation(t *testing.T) {
+	obs := "0\n41418619324 QA-e2e completed failure\n41419633604 services-ci completed success"
+	got := pickRawOutcome(watch.Watch{LastPollResult: &obs}, watch.StatusCompleted, `regex "^0$" matched: 0`, "")
+	require.Contains(t, got, `regex "^0$" matched: 0`)
+	require.Contains(t, got, "completed failure")
+
+	require.Equal(t, "matched", pickRawOutcome(watch.Watch{}, watch.StatusCompleted, "matched", ""))
+}

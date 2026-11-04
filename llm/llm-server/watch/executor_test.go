@@ -1184,3 +1184,41 @@ func TestRunOnePoll_TimerEndsExpiredAtItsDeadline(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, 0, notifier.callCount())
 }
+
+// capturingSummarizer records the Watch it was asked to summarize.
+type capturingSummarizer struct{ got chan Watch }
+
+func (c *capturingSummarizer) Summarize(_ *security.RequestContext, w Watch, _ Status, _, _ string) (string, error) {
+	c.got <- w
+	return "summary", nil
+}
+
+// The summarizer must see the terminal poll's observation: the predicate
+// summary only carries the matched text, so without it a failed CI run
+// ("completed failure") was reported as a success.
+func TestRunOnePoll_Completed_SummarizerSeesTerminalObservation(t *testing.T) {
+	exec, _, mock, _, _ := newExecutorWithMocks(t)
+	src := &fakeSource{
+		kind:        SourceKind("fake_summarizer_observation"),
+		observation: Observation{Data: "completed failure"},
+	}
+	installSource(t, src)
+
+	cs := &capturingSummarizer{got: make(chan Watch, 1)}
+	prev := getSummarizerFactory()
+	SetSummarizerFactory(func(_ *security.RequestContext, _ Watch) (Summarizer, error) { return cs, nil })
+	t.Cleanup(func() { SetSummarizerFactory(prev) })
+
+	w := validRunningWatch(src.kind, PredicateKindRegex, "completed")
+	mock.ExpectExec(`SET status = \$1, final_result = \$2`).WillReturnResult(sqlmock.NewResult(0, 1))
+
+	exec.RunOnePoll(context.Background(), w)
+
+	select {
+	case got := <-cs.got:
+		require.NotNil(t, got.LastPollResult)
+		assert.Equal(t, "completed failure", *got.LastPollResult)
+	case <-time.After(3 * time.Second):
+		t.Fatal("summarizer was not invoked")
+	}
+}

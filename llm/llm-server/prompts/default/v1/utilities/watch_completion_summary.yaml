@@ -9,7 +9,8 @@ body: |2
   **Rules:**
   - 2–4 sentences, plain prose. No greetings, headings, bullets, code fences, or template placeholders.
   - Reference what the agent did so the user has context. Cite concrete data from the raw outcome (replica count, status, exit message). Invent nothing.
-  - COMPLETED: confirm success and the matched evidence in one phrase.
+  - COMPLETED: the watched condition was reached. Report the actual result from the raw outcome — success or failure; never call it a success when the outcome shows a failure.
+  - When the watch tracked several items (e.g. a set of CI runs), report how each one ended, and say that newer items started after the watch was set were not tracked.
   - FAILED / EXPIRED: state what went wrong, surface the most useful slice of raw_outcome, optionally suggest the obvious next check.
   - CANCELLED: one-sentence acknowledgement.
   - Don't quote internal IDs or the watch_id. Don't restate the user's ask. The system adds the heading/status framing around your output.
