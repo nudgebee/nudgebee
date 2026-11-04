@@ -319,7 +319,7 @@ const SideDrawerButton = ({ item = {}, isFlyoutOpen = false, onHoverOpen, onHove
       component={Link}
       href={item.disabled ? '#' : item.path || '#'}
       onClick={handleLinkClick}
-      onMouseEnter={(e) => onHoverOpen(item, e.currentTarget)}
+      onMouseEnter={(e) => onHoverOpen?.(item, e.currentTarget)}
       onMouseLeave={onHoverClose}
       className={isActive ? 'active-nav' : undefined}
       aria-label={item.text}

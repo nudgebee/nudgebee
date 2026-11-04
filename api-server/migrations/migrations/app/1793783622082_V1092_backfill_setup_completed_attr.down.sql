@@ -1,0 +1,7 @@
+-- Deliberately a no-op. The up migration only grandfathers pre-existing
+-- tenants so they aren't newly locked by #9's SetupGateContext change; by
+-- the time anyone would roll this back, a real tenant may have since set
+-- setup_completed='true' itself by genuinely clicking "Go to dashboard".
+-- tenant_attrs carries no marker distinguishing a backfilled row from a
+-- real one, so a blanket DELETE here would destroy that tenant's actual
+-- completed-setup state along with the backfill — worse than leaving it.

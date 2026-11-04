@@ -58,6 +58,8 @@ import AddSelfHostedAccountModal from '@pages/accounts/AddSelfHostedAccountModal
 import KnowledgeBaseFormModal from '@components/llm/KnowledgeBaseFormModal';
 import useKnowledgeBaseForm from '@components/llm/useKnowledgeBaseForm';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
+import { upsertTenantAttributes } from '@lib/UserService';
+import { toast as snackbar } from '@ui/Toast';
 import { snakeToTitleCase } from '@utils/common';
 import { Card } from '@ui/Card';
 import { Button } from '@ui/Button';
@@ -1369,6 +1371,50 @@ const LockedPanelRow = ({ panel, first }: { panel: OnboardingPanelStatus; first:
 
 const SetupCenter = () => {
   const router = useRouter();
+
+  // Whether the setup_completed write below (handleGoToDashboard) is in
+  // flight — just enough to stop a double-click firing two writes; the
+  // button's own visible state is the toast on failure and the navigation
+  // that follows either way. Declared here, before any early return below
+  // (`if (loading)`, `if (!readiness)`), so this hook always runs in the
+  // same order every render — Rules of Hooks.
+  const [markingSetupComplete, setMarkingSetupComplete] = React.useState(false);
+
+  // Both come from the session, by way of the gate. `hasWriteAccess()` resolves
+  // against a module global that only `withAuth` populates, and `withAuth` wraps
+  // neither `/setup` nor `/home` — so on this page it answered "not an admin"
+  // for everyone, real admins included, and the card rendered with nothing the
+  // user could act on and no way out.
+  const { canManageSetup: canWrite, hasConnectedAccount, refresh: refreshGate, markSetupCompleted } = useSetupGate();
+
+  // Persists setup_completed='true' (SetupGateContext's own new "locked
+  // until this is true" signal — see its doc comment) before leaving
+  // /setup, so the gate never comes back once this is pressed, regardless
+  // of how many — or how few — accounts got connected along the way.
+  // Best-effort on purpose: navigates either way rather than stranding
+  // someone on /setup over a transient write failure. The worst case of a
+  // failed write is landing back on /setup next reload and pressing this
+  // again, not being stuck — the same "wrongly locking costs more than
+  // wrongly unlocking" trade-off SetupGateContext's own doc comment argues
+  // for everywhere else in this feature. The save reports a backend error in
+  // its response rather than throwing, so that counts as a failure too.
+  // `markSetupCompleted` opens the gate for this session before navigating:
+  // without it the gate still held its earlier "not completed" read, and its
+  // redirect sent the user straight back to /setup — the button looked dead.
+  const handleGoToDashboard = React.useCallback(async () => {
+    setMarkingSetupComplete(true);
+    try {
+      const res = await upsertTenantAttributes([{ name: 'setup_completed', value: 'true' }]);
+      if (!res?.data?.data?.tenant_attribute_upsert) throw new Error('setup_completed not saved');
+    } catch {
+      snackbar.error("Couldn't save that setup is complete — you may see this page again next time.");
+    } finally {
+      setMarkingSetupComplete(false);
+    }
+    markSetupCompleted();
+    router.push('/ask-nudgebee');
+  }, [router, markSetupCompleted]);
+
   // Module chips. All on by default: a customer who has expressed no preference
   // should see the fullest view, not an arbitrary subset. Held locally for now;
   // it moves onto the onboard_step record with the rest of the state in Phase 3.
@@ -1381,13 +1427,6 @@ const SetupCenter = () => {
   // Read the brand where it renders: /api/public/app_config is a real round trip,
   // so a value snapshotted into state would keep the house name on a partner tenant.
   const { title: brandTitle } = useBrandingConfig();
-  // Both come from the session, by way of the gate. `hasWriteAccess()` resolves
-  // against a module global that only `withAuth` populates, and `withAuth` wraps
-  // neither `/setup` nor `/home` — so on this page it answered "not an admin"
-  // for everyone, real admins included, and the card rendered with nothing the
-  // user could act on and no way out.
-  const { canManageSetup: canWrite, hasConnectedAccount, refresh: refreshGate } = useSetupGate();
-
   // Shared with `SetupProgressBanner` (see the hook's own doc comment) so the
   // two can never disagree on "X of N connected" for the same tenant.
   const { readiness, loading, refresh: refreshReadinessInputs, accounts } = useOnboardingReadiness(selectedModules);
@@ -2066,10 +2105,12 @@ const SetupCenter = () => {
           (sidebar, a scrolled panel's own button) is underneath its empty
           margins. Only the card re-enables pointer events.
 
-          It navigates, it does not unlock — the gate itself still lifts on
-          existence alone (SetupGateContext), because waiting on agent health
-          there would trap a mid-install K8s tenant on this very page. This
-          button asks a stricter question on purpose: is there a *finished*
+          It now unlocks too — see `handleGoToDashboard` above. Pressing it
+          persists `setup_completed` (SetupGateContext's own new signal, #9)
+          before navigating, so the gate stops redirecting back here for
+          good. `canGoToDashboard` below still asks a stricter question on
+          purpose for *when this button may be pressed at all*: is there a
+          *finished*
           account to actually look at — any one, not every one. A lone K8s
           row still `partial` (agent not connected yet) leaves this disabled
           even though the gate is already open — pressing it while it's live
@@ -2100,10 +2141,11 @@ const SetupCenter = () => {
                 <Button
                   tone='primary'
                   size='md'
-                  disabled={!canGoToDashboard}
+                  disabled={!canGoToDashboard || markingSetupComplete}
+                  loading={markingSetupComplete}
                   data-testid='setup-go-to-dashboard'
                   trailingAccent={<ArrowForwardIcon />}
-                  onClick={() => router.push('/ask-nudgebee')}
+                  onClick={handleGoToDashboard}
                 >
                   Go to dashboard
                 </Button>

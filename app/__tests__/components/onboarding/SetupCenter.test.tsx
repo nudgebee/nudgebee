@@ -8,6 +8,16 @@ jest.mock('src/utils/colors');
 const mockPush = jest.fn();
 jest.mock('next/router', () => ({ useRouter: () => ({ push: mockPush }) }));
 
+// #9: the "Go to dashboard" button now writes setup_completed before
+// navigating, via the same tenant_attribute_upsert path TenantSettings uses.
+const mockUpsertTenantAttributes = jest.fn();
+jest.mock('@lib/UserService', () => ({
+  __esModule: true,
+  upsertTenantAttributes: (data: unknown) => mockUpsertTenantAttributes(data),
+}));
+const mockToastError = jest.fn();
+jest.mock('@ui/Toast', () => ({ toast: { success: jest.fn(), error: (...args: unknown[]) => mockToastError(...args) } }));
+
 // The card reads who may act from the gate, which reads it from the session —
 // not from `hasWriteAccess()`, whose backing global only `withAuth` populates.
 const mockCanManage = jest.fn(() => true);
@@ -16,6 +26,7 @@ const mockCanManage = jest.fn(() => true);
 // explicitly, matching whether their own `mockGetAllAccount` payload is empty.
 const mockHasConnectedAccount = jest.fn(() => true);
 const mockGateRefresh = jest.fn();
+const mockMarkSetupCompleted = jest.fn();
 jest.mock('@context/SetupGateContext', () => ({
   useSetupGate: () => ({
     loading: false,
@@ -23,6 +34,7 @@ jest.mock('@context/SetupGateContext', () => ({
     canManageSetup: mockCanManage(),
     hasConnectedAccount: mockHasConnectedAccount(),
     refresh: mockGateRefresh,
+    markSetupCompleted: mockMarkSetupCompleted,
   }),
 }));
 
@@ -327,6 +339,7 @@ beforeEach(() => {
   mockListIntegrations.mockResolvedValue(aiIntegrationsResponse([]));
   mockHasReceivedWebhookEvents.mockResolvedValue(undefined);
   mockGenerateAgentToken.mockResolvedValue({ data: { data: { agents_create_token: { access_key: 'new-key', access_secret: 'new-secret' } } } });
+  mockUpsertTenantAttributes.mockResolvedValue({ data: { data: { tenant_attribute_upsert: [{ id: 'attr-1' }] } } });
 });
 
 describe('SetupCenter', () => {
@@ -473,6 +486,56 @@ describe('SetupCenter', () => {
     expect(screen.getByText(/Essentials are done/)).toBeInTheDocument();
     expect(screen.queryByText(/essential panel.* left/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Counts required items across every panel/)).not.toBeInTheDocument();
+  });
+
+  // #9: pressing the exit now persists setup_completed before navigating, so
+  // SetupGateContext's lock never comes back — see its own doc comment.
+  describe('pressing Go to dashboard persists setup_completed (#9)', () => {
+    it('writes setup_completed before navigating', async () => {
+      mockGetAllAccount.mockResolvedValue(payload([k8s]));
+      render(<SetupCenter />);
+
+      fireEvent.click(await screen.findByTestId('setup-go-to-dashboard'));
+
+      await waitFor(() => expect(mockUpsertTenantAttributes).toHaveBeenCalledWith([{ name: 'setup_completed', value: 'true' }]));
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/ask-nudgebee'));
+    });
+
+    // Without this the gate kept its earlier "not completed" read and bounced
+    // the navigation straight back to /setup — the button looked dead.
+    it('opens the gate for this session before navigating', async () => {
+      mockGetAllAccount.mockResolvedValue(payload([k8s]));
+      render(<SetupCenter />);
+
+      fireEvent.click(await screen.findByTestId('setup-go-to-dashboard'));
+
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/ask-nudgebee'));
+      expect(mockMarkSetupCompleted).toHaveBeenCalledTimes(1);
+      expect(mockMarkSetupCompleted.mock.invocationCallOrder[0]).toBeLessThan(mockPush.mock.invocationCallOrder[0]);
+    });
+
+    // The save reports a backend error in its response rather than throwing.
+    it('treats a save the backend rejected as failed, warns, and still navigates', async () => {
+      mockGetAllAccount.mockResolvedValue(payload([k8s]));
+      mockUpsertTenantAttributes.mockResolvedValue({ data: { errors: [{ message: 'not allowed' }] } });
+      render(<SetupCenter />);
+
+      fireEvent.click(await screen.findByTestId('setup-go-to-dashboard'));
+
+      await waitFor(() => expect(mockToastError).toHaveBeenCalled());
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/ask-nudgebee'));
+    });
+
+    it('still navigates even when the write fails, rather than stranding the user', async () => {
+      mockGetAllAccount.mockResolvedValue(payload([k8s]));
+      mockUpsertTenantAttributes.mockRejectedValue(new Error('network'));
+      render(<SetupCenter />);
+
+      fireEvent.click(await screen.findByTestId('setup-go-to-dashboard'));
+
+      await waitFor(() => expect(mockToastError).toHaveBeenCalled());
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/ask-nudgebee'));
+    });
   });
 
   it('shows a source the agent created as connected, with the auto-detected chip', async () => {
