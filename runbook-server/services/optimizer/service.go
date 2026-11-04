@@ -356,6 +356,25 @@ func (s *optimizerService) SkipExecution(ctx context.Context, sc *security.Reque
 	return fmt.Sprintf("The execution is successfully skipped by %d min, The new time for execution is %s", byMinutes, newTime.Format(time.RFC3339)), nil
 }
 
+// validateEndDate refuses an end date that would leave the rule with nothing to run.
+// Every form resends the saved end date on each save, so an unchanged one always
+// passes: a rule past its end date must stay editable.
+func validateEndDate(end, saved *time.Time, start, now time.Time) error {
+	if end == nil {
+		return nil
+	}
+	if saved != nil && end.Truncate(time.Second).Equal(saved.Truncate(time.Second)) {
+		return nil
+	}
+	if !end.After(now) {
+		return common.ErrorBadRequest("End Date must be in the future")
+	}
+	if !end.After(start) {
+		return common.ErrorBadRequest("End Date must be after the Start Date")
+	}
+	return nil
+}
+
 func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, req model.AutoOptimizeRequestModel) (*string, error) {
 	tenantID, err := uuid.Parse(sc.GetSecurityContext().GetTenantId())
 	if err != nil {
@@ -394,6 +413,10 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 		if _, err := cron.ParseStandard(freq); err != nil {
 			return nil, fmt.Errorf("invalid cron frequency: %w", err)
 		}
+	}
+
+	if err := validateEndDate(req.Schedule.EndDate, oldAO.EndAt, oldAO.StartAt, time.Now().UTC()); err != nil {
+		return nil, err
 	}
 
 	err = s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, req.ID)
@@ -505,6 +528,10 @@ func (s *optimizerService) CreateAutoOptimize(ctx context.Context, sc *security.
 	startAt := req.Schedule.StartDate
 	if startAt.IsZero() {
 		startAt = time.Now().UTC()
+	}
+
+	if err := validateEndDate(req.Schedule.EndDate, nil, startAt, time.Now().UTC()); err != nil {
+		return nil, err
 	}
 
 	notifBytes, _ := json.Marshal(req.Notification)

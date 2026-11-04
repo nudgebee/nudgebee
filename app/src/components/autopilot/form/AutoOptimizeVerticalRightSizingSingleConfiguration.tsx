@@ -25,6 +25,7 @@ import { infoIcon } from '@assets';
 import TicketFormSection from '@components/tickets/TicketFormSection';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { autoOptimizeNotice } from '@components/optimise-new/applyReadiness';
+import { getEndDateError } from './endDateValidation';
 import { Banner } from '@ui/Banner';
 
 interface TimeHeaderProps {
@@ -119,6 +120,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
   const [selectedTimeFrame, setSelectedTimeFrame] = useState<string>('Cron Expression');
   const [cronExpression, setCronExpression] = useState(autoOptimizeData?.schedule_time || '');
   const [scheduleHours, setScheduleHours] = useState<string[]>([]);
+  const [endDateError, setEndDateError] = useState('');
   const [scheduleDays, setScheduleDays] = useState<string[]>([]);
   const [algo, setAlgo] = useState(autoOptimizeData?.rule?.cpu?.algo ?? 'NBALGO');
   const [buffer, setBuffer] = useState(autoOptimizeData?.rule?.cpu?.buffer_pct ?? 0);
@@ -770,6 +772,13 @@ const VerticalAutoOptimizeSingleConfiguration = ({
   };
 
   const handleCreateAutoPilotRule = () => {
+    const endError = getEndDateError(selectedDate?.endDate, selectedDate?.startDate, autoOptimizeData?.id ? autoOptimizeData?.end_at : null);
+    setEndDateError(endError);
+    if (endError) {
+      snackbar.error(endError);
+      return;
+    }
+
     if (!validateAutoPilotRequest()) {
       return;
     }
@@ -1007,6 +1016,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
         startDate: date,
       }));
     } else if (type == 'end') {
+      setEndDateError('');
       setSelectedDate((prevState) => ({
         startDate: prevState.startDate,
         endDate: date,
@@ -1374,6 +1384,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                   label='End Date'
                   value={selectedDate?.endDate}
                   onChange={(next: Dayjs | null) => handleStartDateEndDate('end', next)}
+                  error={endDateError}
                   views={['day', 'hours', 'minutes']}
                   minDate={dayjs(new Date())}
                   minDateTime={undefined}
