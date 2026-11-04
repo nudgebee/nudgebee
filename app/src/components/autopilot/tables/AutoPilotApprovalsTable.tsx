@@ -9,6 +9,7 @@ import { Button as DsButton } from '@ui/Button';
 import Datetime from '@shared/format/Datetime';
 import { hasWriteAccess } from '@lib/auth';
 import AutoOptimizeRunReviewModal, { type RunApproval } from '@components/autopilot/AutoOptimizeRunReviewModal';
+import { cancelledByText, cancelReasonText } from '@components/autopilot/approvalLabels';
 
 interface AutoPilotApprovalsListingProps {
   accountId: string;
@@ -38,9 +39,6 @@ const effectiveStatus = (item: any) => {
   }
   return item?.status;
 };
-
-// Cancels recorded before the reason was stored have no comment.
-const LEGACY_CANCEL_REASON = 'The automation was changed or disabled';
 
 const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
   accountId,
@@ -85,7 +83,8 @@ const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
         const status = effectiveStatus(item);
         const display = STATUS_DISPLAY[status] ?? { text: status, tone: 'neutral' as LabelTone };
         const decided = ['APPROVED', 'REJECTED', 'CANCELLED'].includes(status);
-        const comment = item?.reviewer_comments ?? (status === 'CANCELLED' ? LEGACY_CANCEL_REASON : '-');
+        const cancelled = status === 'CANCELLED';
+        const comment = cancelled ? cancelReasonText(item?.reviewer_comments) : item?.reviewer_comments ?? '-';
         return [
           { text: getAutoPilotNameById(item?.autopilot_id) },
           { text: item?.attributes?.task_ids?.length ?? '-' },
@@ -95,7 +94,7 @@ const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
               status === 'PENDING' && item?.attributes?.expires_at ? (
                 <Datetime value={item.attributes.expires_at} />
               ) : decided && item?.reviewer_display_name ? (
-                <>{item.reviewer_display_name}</>
+                <>{cancelled ? cancelledByText(item.reviewer_display_name) : item.reviewer_display_name}</>
               ) : (
                 <>-</>
               ),

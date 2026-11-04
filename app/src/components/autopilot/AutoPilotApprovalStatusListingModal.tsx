@@ -7,6 +7,7 @@ import CustomLabels from '@shared/widgets/CustomLabels';
 import { useState, useEffect } from 'react';
 import apiUser from '@api1/user';
 import { ds } from '@utils/colors';
+import { cancelledByText, cancelReasonText } from '@components/autopilot/approvalLabels';
 
 interface AutoPilotApprovalStatusListingModalProps {
   id: string;
@@ -47,14 +48,19 @@ const AutoPilotApprovalStatusListingModal: React.FC<AutoPilotApprovalStatusListi
       if (isStale()) {
         return;
       }
-      const rows: any[] = res?.data?.auto_pilot_approvals.map((item: any) => [
-        { text: item?.user_reviwer_id?.display_name },
-        {
-          component: <CustomLabels text={item?.status} />,
-        },
-        { text: item?.reviewer_comments ? '"' + item?.reviewer_comments + '"' : '' },
-        { text: <Datetime baseDate={new Date()} value={item?.updated_at} /> },
-      ]);
+      const rows: any[] = res?.data?.auto_pilot_approvals.map((item: any) => {
+        const cancelled = item?.status === 'CANCELLED';
+        const reviewer = item?.user_reviwer_id?.display_name;
+        const comment = item?.reviewer_comments ? '"' + item?.reviewer_comments + '"' : '';
+        return [
+          { text: cancelled ? cancelledByText(reviewer) : reviewer },
+          {
+            component: <CustomLabels text={item?.status} />,
+          },
+          { text: cancelled ? cancelReasonText(item?.reviewer_comments) : comment },
+          { text: <Datetime baseDate={new Date()} value={item?.updated_at} /> },
+        ];
+      });
       setLoading(false);
       setTableData(rows);
       setAttributes(res?.data?.attr[0]?.auto_pilot_approval_policy?.policy_attributes);

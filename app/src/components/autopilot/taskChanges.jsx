@@ -13,6 +13,13 @@ const formatCpuValue = (value) => {
   return `${Math.round(num * 1000)}m`;
 };
 
+// A CPU limit with no planned value is removed only by a direct apply that sets
+// a new CPU request through an algo. A pull request, a ticket or an HPA hold keeps it.
+const emptyCpuLimitText = (meta, rec) => {
+  const direct = !meta?.gitops_config?.enabled && !meta?.ticket_config?.enabled;
+  return direct && meta?.cpu?.algo && !rec?.add_info?.held_by_hpa ? 'none' : 'unchanged';
+};
+
 const getCPUMemoryConfigs = (data) => {
   return data.map((item) => {
     const isCpu = typeof item.property_name === 'string' && item.property_name.toLowerCase().includes('cpu');
@@ -45,9 +52,10 @@ export const parseRecommendationMeta = (meta) => {
             const title = titleCase(`${resource} ${key}`);
             const resourceTitle = containers.length > 1 ? `${container} · ${title}` : title;
             const allocatedValue = rec.allocated[key] ?? '-';
-            const recommendedValue = rec.recommended ? rec.recommended[key] ?? '-' : '-';
             const isMemory = resource === 'memory';
             const isCpu = resource === 'cpu';
+            const emptyValue = isCpu && key === 'limit' && rec.allocated[key] !== null ? emptyCpuLimitText(meta, rec) : '-';
+            const recommendedValue = rec.recommended ? rec.recommended[key] ?? emptyValue : '-';
             configs.push([
               { text: resourceTitle },
               isMemory && !isNaN(Number(allocatedValue))
