@@ -545,7 +545,12 @@ type appConfig struct {
 	CacheRedisServerPort         int    `mapstructure:"redis_server_port"`
 
 	// Feature flags
-	RemediationAgentEnabled bool `mapstructure:"remediation_agent_enabled"`
+	// FeatureConversationTargetVisibilityEnabled hides a Nubi conversation from
+	// an account-scoped reader (not its owner) when it touched an account or
+	// integration that reader cannot read (llm_conversation_targets). Same flag as
+	// api-server's. Tenant-wide readers are unaffected. Default off.
+	FeatureConversationTargetVisibilityEnabled bool `mapstructure:"feature_conversation_target_visibility_enabled"`
+	RemediationAgentEnabled                    bool `mapstructure:"remediation_agent_enabled"`
 	// RemediationFollowupMaxRuns: plans per alert per 24h whose runs get a follow-up & new proposal
 	// (api/remediation_followup.go); past it the follow-up only says a person must decide. <= 0 = no cap.
 	RemediationFollowupMaxRuns      int  `mapstructure:"llm_server_remediation_followup_max_runs"`
@@ -1146,6 +1151,7 @@ func init() {
 	viper.SetDefault("redis_user_password", "")
 
 	// Feature flags - default to false to use old implementation
+	viper.SetDefault("feature_conversation_target_visibility_enabled", false)
 	viper.SetDefault("llm_server_summarization_parallel_enabled", true)
 	viper.SetDefault("conversation_context_enabled", true)
 	viper.SetDefault("conversation_history_window_size", 6)

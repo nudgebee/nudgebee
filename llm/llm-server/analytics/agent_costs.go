@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"nudgebee/llm/agents/core"
 	"nudgebee/llm/security"
 
 	"github.com/lib/pq"
@@ -370,6 +371,7 @@ func HandleListAgentCostsApi(ctx *security.RequestContext, request ListAgentCall
 		AgentsExcl: request.AgentsExclude,
 		Statuses:   request.Statuses,
 		UserID:     request.UserId,
+		Visibility: core.ConversationVisibilityFor(ctx.GetSecurityContext()),
 	}
 	return GetStore().ListAgentCalls(filter, request.SortBy, request.Limit, request.LatencyPctile)
 }

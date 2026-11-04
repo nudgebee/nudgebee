@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
+	"nudgebee/llm/agents/core"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 )
@@ -365,9 +366,23 @@ func (chat *Store) authorizeConversation(ctx *security.RequestContext, conversat
 // read from the stored conversation and the caller is authorized on it. Otherwise
 // session_id and account_id are both required, the caller is authorized on account_id, and
 // session_id is used as sent.
+//
+// A session hiding a conversation from the caller answers like a wrong id: the conversation
+// id is not found, and session_id scopes to the nil account, where no query finds anything.
 func (chat *Store) resolveConversationScope(ctx *security.RequestContext, conversationId, sessionId, accountId, module string) (string, string, error) {
 	if conversationId != "" {
-		return chat.authorizeConversation(ctx, conversationId, module)
+		accountId, sessionId, err := chat.authorizeConversation(ctx, conversationId, module)
+		if err != nil {
+			return "", "", err
+		}
+		visible, err := chat.sessionVisible(ctx, accountId, sessionId)
+		if err != nil {
+			return "", "", err
+		}
+		if !visible {
+			return "", "", ErrConversationNotFound
+		}
+		return accountId, sessionId, nil
 	}
 	if sessionId == "" || accountId == "" {
 		return "", "", ErrConversationScopeRequired
@@ -375,7 +390,33 @@ func (chat *Store) resolveConversationScope(ctx *security.RequestContext, conver
 	if !ctx.GetSecurityContext().CanReadAccountData(accountId, module) {
 		return "", "", ErrForbiddenAccount
 	}
+	visible, err := chat.sessionVisible(ctx, accountId, sessionId)
+	if err != nil {
+		return "", "", err
+	}
+	if !visible {
+		return uuid.Nil.String(), sessionId, nil
+	}
 	return accountId, sessionId, nil
+}
+
+// sessionVisible reports whether the caller may see every conversation of a session. These
+// reports run on the session, so one hidden conversation in it hides the report.
+func (chat *Store) sessionVisible(ctx *security.RequestContext, accountId, sessionId string) (bool, error) {
+	vis := core.ConversationVisibilityFor(ctx.GetSecurityContext())
+	if vis == nil {
+		return true, nil
+	}
+	if uuid.Validate(accountId) != nil {
+		return false, nil
+	}
+	clause, args := vis.Clause("c.id", "c.user_id", 3)
+	query := "SELECT NOT EXISTS (SELECT 1 FROM llm_conversations c WHERE c.session_id = $1 AND c.account_id = $2::uuid AND NOT " + clause + ")"
+	var visible bool
+	if err := chat.dbManager.Db.Get(&visible, query, append([]any{sessionId, accountId}, args...)...); err != nil {
+		return false, fmt.Errorf("sessionVisible: %w", err)
+	}
+	return visible, nil
 }
 
 // GetConversationToolCallAgents returns the tool_call_id, agent_id and created_at for

@@ -160,6 +160,18 @@ func handleConversationApis(r *gin.Engine, tracer trace.Tracer, meter metric.Met
 			return
 		}
 
+		// A hidden conversation answers as one with no activity.
+		visible, err := core.ConversationVisibleTo(agentContext.GetSecurityContext(), request.ConversationId)
+		if err != nil {
+			agentContext.GetLogger().Error("knowledge activity: visibility check failed", "error", err,
+				"conversation_id", request.ConversationId)
+			c.JSON(500, BuildApiResponse(nil, []error{errConversationVisibilityCheck}))
+			return
+		}
+		if !visible {
+			c.JSON(200, BuildApiResponse(map[string]knowledge.KnowledgeActivity{}, nil))
+			return
+		}
 		activity, err := knowledge.GetKnowledgeActivity(agentContext, request.AccountId, request.ConversationId, request.MessageIds)
 		if err != nil {
 			agentContext.GetLogger().Error("knowledge activity: lookup failed", "error", err,
@@ -745,6 +757,9 @@ func handleConversationApis(r *gin.Engine, tracer trace.Tracer, meter metric.Met
 		} else {
 			conversation, err = core.GetConversationDao().GetLatestConversationBySessionIDWithMessages(request.SessionId, request.AccountId)
 		}
+		if err == nil {
+			err = core.RequireConversationVisible(agentContext.GetSecurityContext(), conversation.ID.String())
+		}
 
 		if err != nil {
 			logger.Error("api: error getting conversation", "error", err)
@@ -852,7 +867,7 @@ func handleConversationApis(r *gin.Engine, tracer trace.Tracer, meter metric.Met
 
 		logger = agentContext.GetLogger()
 
-		conversations, err := core.GetConversationDao().ListConversations(request.AccountId, request.UserId, request.Title, string(request.Source), request.Limit, request.Offset)
+		conversations, err := core.GetConversationDao().ListConversations(request.AccountId, request.UserId, request.Title, string(request.Source), request.Limit, request.Offset, core.ConversationVisibilityFor(agentContext.GetSecurityContext()))
 		if err != nil {
 			logger.Error("api: error listing conversations", "error", err)
 			c.JSON(500, BuildApiResponse(nil, []error{
@@ -928,6 +943,9 @@ func handleConversationApis(r *gin.Engine, tracer trace.Tracer, meter metric.Met
 		}
 
 		references, err := core.GetConversationDao().ListAgentReferences(request.AccountId, request.ConversationId, messageIds, request.AgentId, request.Limit)
+		if err == nil {
+			references, err = visibleReferences(agentContext.GetSecurityContext(), references)
+		}
 		if err != nil {
 			logger.Error("api: error listing references", "error", err)
 			c.JSON(500, BuildApiResponse(nil, []error{

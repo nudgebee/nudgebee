@@ -128,3 +128,58 @@ func TestGrantChecksRefuseANilContext(t *testing.T) {
 	assert.False(t, sc.Can("acct-a", "k8s", "Read"))
 	assert.False(t, sc.MayUseIntegration("acct-a", "jira", false))
 }
+
+func TestIsTenantWideReader(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fields map[string]any
+		want   bool
+	}{
+		"super admin":             {map[string]any{"Roles": []string{AUTH_SUPER_ADMIN_FULL_ROLE}}, true},
+		"read-only super admin":   {map[string]any{"Roles": []string{AUTH_SUPER_ADMIN_READONLY_ROLE}}, true},
+		"tenant admin":            {map[string]any{"Roles": []string{AUTH_TENANT_ADMIN_ROLE}}, true},
+		"read-only tenant admin":  {map[string]any{"Roles": []string{AUTH_TENANT_READ_ADMIN_ROLE}}, true},
+		"tenant-wide read grant":  {map[string]any{"CustomPermissions": map[string]bool{"ai_conversations:Read": true}}, true},
+		"tenant-wide write grant": {map[string]any{"CustomPermissions": map[string]bool{"ai_conversations:Write": true}}, true},
+		"server internal":         {map[string]any{"IsServerInternal": true}, true},
+		"account admin":           {map[string]any{"Roles": []string{AUTH_ACCOUNT_ADMIN_ROLE}}, false},
+		"other module's grant":    {map[string]any{"CustomPermissions": map[string]bool{"ai_tools:Read": true}}, false},
+		"scoped grant":            {map[string]any{"ScopedCustomPermissions": map[string]any{"acct-a": map[string]any{"ai_conversations:Read": true}}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, caseContext(t, tc.fields).IsTenantWideReader("ai_conversations"))
+		})
+	}
+	var none *SecurityContext
+	assert.False(t, none.IsTenantWideReader("ai_conversations"))
+}
+
+func TestReadableAccountIds_NilContext(t *testing.T) {
+	var sc *SecurityContext
+	assert.Nil(t, sc.ReadableAccountIds("ai_conversations"))
+	assert.Nil(t, sc.ScopedAccountIdsForModule("ai_conversations"))
+}
+
+func TestReadableAccountIds(t *testing.T) {
+	scoped := map[string]any{
+		"acct-a": map[string]any{"ai_conversations:Read": true},
+		"acct-b": map[string]any{"ai_tools:Read": true},
+	}
+
+	t.Run("an account role reads its role's accounts, not its grants'", func(t *testing.T) {
+		sc := caseContext(t, map[string]any{
+			"Roles":                   []string{AUTH_ACCOUNT_READ_ADMIN_ROLE},
+			"ScopedEntityIds":         map[string][]string{AUTH_ACCOUNT_READ_ADMIN_ROLE: {"acct-b"}},
+			"ScopedCustomPermissions": scoped,
+		})
+		assert.Equal(t, []string{"acct-b"}, sc.ReadableAccountIds("ai_conversations"))
+	})
+
+	t.Run("without one, the accounts of the module's scoped grants", func(t *testing.T) {
+		sc := caseContext(t, map[string]any{"ScopedCustomPermissions": scoped})
+		assert.Equal(t, []string{"acct-a"}, sc.ReadableAccountIds("ai_conversations"))
+	})
+
+	t.Run("nothing held is not the tenant's accounts", func(t *testing.T) {
+		assert.Empty(t, caseContext(t, map[string]any{}).ReadableAccountIds("ai_conversations"))
+	})
+}

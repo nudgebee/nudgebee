@@ -243,7 +243,9 @@ type IConversationDao interface {
 	SaveClaimCritiqueAudit(ctx context.Context, record *ClaimCritiqueAuditRecord) error
 	GetConversationWithMessages(conversationId string, accountId string) (*ConversationWithMessages, error)
 	GetLatestConversationBySessionIDWithMessages(sessionID string, accountId string) (*ConversationWithMessages, error)
-	ListConversations(accountId string, userId string, queryLike string, source string, limit int, offset int) ([]Conversation, error)
+	// ListConversations leaves out what vis hides; a nil vis hides nothing.
+	ListConversations(accountId string, userId string, queryLike string, source string, limit int, offset int, vis *ConversationVisibility) ([]Conversation, error)
+	IsConversationVisible(conversationId string, vis *ConversationVisibility) (bool, error)
 	SaveCritique(critique *ConversationCritique) error
 	UpdateMessageProductivityMetrics(messageId string, classification string, successfulTasks int) error
 	GetSuccessfulToolCallsCountByMessage(messageId string) (int, error)
@@ -3307,7 +3309,7 @@ func (chat *ConversationDao) getConversationWithMessages(conversation Conversati
 	}, nil
 }
 
-func (chat *ConversationDao) ListConversations(accountId string, userId string, queryLike string, source string, limit int, offset int) ([]Conversation, error) {
+func (chat *ConversationDao) ListConversations(accountId string, userId string, queryLike string, source string, limit int, offset int, vis *ConversationVisibility) ([]Conversation, error) {
 	query := `SELECT id::text, user_id, session_id, account_id, status, tenant_id::text, title, source FROM llm_conversations WHERE account_id = $1`
 	args := []any{accountId}
 	argCounter := 2
@@ -3328,6 +3330,13 @@ func (chat *ConversationDao) ListConversations(accountId string, userId string, 
 		query += fmt.Sprintf(" AND id IN (SELECT conversation_id FROM llm_conversation_messages WHERE message ILIKE $%d)", argCounter)
 		args = append(args, "%"+queryLike+"%")
 		argCounter++
+	}
+
+	if vis != nil {
+		clause, visArgs := vis.Clause("llm_conversations.id", "llm_conversations.user_id", argCounter)
+		query += " AND " + clause
+		args = append(args, visArgs...)
+		argCounter += len(visArgs)
 	}
 
 	query += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d OFFSET $%d", argCounter, argCounter+1)

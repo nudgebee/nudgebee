@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/llm/agents/core"
 	"nudgebee/llm/security"
 
 	"github.com/lib/pq"
@@ -487,6 +488,7 @@ func HandleListToolCallsApi(ctx *security.RequestContext, request ListToolCallsR
 		EndDate:    endDate,
 		Sources:    request.Sources,
 		UserID:     request.UserId,
+		Visibility: core.ConversationVisibilityFor(ctx.GetSecurityContext()),
 	}
 	return GetStore().ListToolCalls(filter, request.ToolName, request.Statuses, request.Limit)
 }
