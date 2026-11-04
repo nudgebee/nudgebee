@@ -33,6 +33,9 @@ const (
 	// OriginBoundConversationState: per-account state such as memory or
 	// workflows, not a cluster's data.
 	OriginBoundConversationState OriginBoundReason = "conversation_state"
+	// OriginBoundBuildsForTarget: saves on the conversation's account, and what
+	// it saves can act on another. It runs there, told the target in its brief.
+	OriginBoundBuildsForTarget OriginBoundReason = "builds_for_target"
 	// OriginBoundNotYetSupported: reads account data but has not been made to
 	// follow a target yet.
 	OriginBoundNotYetSupported OriginBoundReason = "not_yet_supported"
@@ -75,6 +78,13 @@ func DeclareOriginBound(reason OriginBoundReason, names ...string) {
 func AccountScopeOf(name string) (AccountScopeDeclaration, bool) {
 	d, ok := accountScopes[strings.ToLower(name)]
 	return d, ok
+}
+
+// BuildsForTarget reports whether a tool runs on the conversation's account
+// even under a target, because what it saves can act on that target.
+func BuildsForTarget(name string) bool {
+	d, ok := AccountScopeOf(name)
+	return ok && d.Reason == OriginBoundBuildsForTarget
 }
 
 // DeclaredAccountScopeNames lists every declared tool name (lower case).

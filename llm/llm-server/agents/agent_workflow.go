@@ -26,6 +26,7 @@ const WorkflowAgentName = "automation"
 // "trigger executions" orchestrators delegated here to run one — this agent then paged
 // every automation by name to find an ID, costing minutes per request.
 const automationAgentDescription = "Manages the automation lifecycle: list, inspect, create, fix, version, and investigate executions (delegating to AutomationBuilder for construction). " +
+	"Use it to build anything meant to keep running on its own, such as monitoring every deploy, even when the user calls it an agent: build it rather than describe the setup steps. " +
 	"NOT the way to run an automation: each automation you may run is its own `automation_<name>` tool — call that directly. " +
 	"If no such tool matches, the automation is not available to you."
 

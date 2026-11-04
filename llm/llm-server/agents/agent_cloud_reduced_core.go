@@ -65,6 +65,7 @@ func cloudLeanCoreToolNames(cliToolName string) []string {
 		tools.SearchSkillsToolName,
 		// Preloaded for the same reason as on k8s (trimmedK8sCoreToolNames).
 		tools.ToolIMMessageSend,
+		WorkflowAgentName,
 	}
 	// Resource discovery goes through the direct DB tool, NOT the resource_search agent:
 	// cloud_resource_search_execute resolves from the unified cloud_resourses inventory in one

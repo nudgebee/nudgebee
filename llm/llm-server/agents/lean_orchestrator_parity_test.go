@@ -85,6 +85,7 @@ func TestLeanOrchestratorParity_ReducedCoreShape(t *testing.T) {
 		toolcore.ToolExecuteShellCommand,
 		// Preloaded, not on-demand: found only through search_tools, it was not called.
 		tools.ToolIMMessageSend,
+		WorkflowAgentName,
 	}
 
 	// And every lean core must NOT preload these specialists — reaching them
@@ -145,8 +146,9 @@ func TestLeanOrchestratorParity_ReducedCoreShape(t *testing.T) {
 			// search_tools hop would cost an iteration on each metric alert.
 			// 19 since im_message_send joined it: the planner does not call a write
 			// tool it only found through search_tools.
-			assert.LessOrEqual(t, len(tt.names), 19,
-				"%s reduced core has %d tools; lean should stay ≤19 preloaded — otherwise the reach-on-demand pattern isn't being preserved",
+			// 20 since automation joined it: the same, for requests to build one.
+			assert.LessOrEqual(t, len(tt.names), 20,
+				"%s reduced core has %d tools; lean should stay ≤20 preloaded — otherwise the reach-on-demand pattern isn't being preserved",
 				tt.name, len(tt.names))
 		})
 	}

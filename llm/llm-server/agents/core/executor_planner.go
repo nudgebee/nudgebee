@@ -2250,6 +2250,14 @@ func prepareDelegatedActionInput(tool toolcore.NBTool, target *toolcore.Executio
 		// while the child reports it as the target's. Refuse unless the tool
 		// reads no account data or the target is the conversation's account.
 		if target.AccountID != originAccountID && !toolcore.IsTargetNeutral(tool.Name()) {
+			if toolcore.BuildsForTarget(tool.Name()) {
+				input, err := tools.AddDelegatedTargetToBrief(action.ToolInput, target)
+				if err != nil {
+					return action, err
+				}
+				action.ToolInput = input
+				return action, nil
+			}
 			return action, fmt.Errorf("%s cannot run against the %s %q: it only reads this conversation's own account, so its result would not describe %q. Use a tool that accepts the target, or state that this was not checked on %q", tool.Name(), target.Kind(), target.Name, target.Name, target.Name)
 		}
 		return action, nil

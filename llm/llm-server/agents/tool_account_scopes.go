@@ -22,9 +22,8 @@ func init() {
 		"ask_clarification", "github", "gitlab", "prompt_refinement", "search_tools",
 		"tickets_v2", "visualizer", "websearch",
 	)
-	toolcore.DeclareOriginBound(toolcore.OriginBoundWrite,
-		"automation", "automation_builder", "remediation",
-	)
+	toolcore.DeclareOriginBound(toolcore.OriginBoundWrite, "remediation")
+	toolcore.DeclareOriginBound(toolcore.OriginBoundBuildsForTarget, "automation", "automation_builder")
 	// The Datadog agents' execute tools pick the target account's own Datadog
 	// integration (tools/tool_account_scopes.go).
 	toolcore.DeclareAccountScope(toolcore.AccountScopeFollowsTarget,

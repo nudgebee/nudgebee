@@ -107,6 +107,14 @@ func TestEventSummaryIsARead(t *testing.T) {
 	assert.Equal(t, toolcore.ToolRequestTypeRead, got)
 }
 
+// A target must not stop an automation being built: it is saved on this account.
+func TestAutomationAgentsBuildForATarget(t *testing.T) {
+	assert.True(t, toolcore.BuildsForTarget(WorkflowAgentName))
+	assert.True(t, toolcore.BuildsForTarget(WorkflowBuilderAgentName))
+	assert.False(t, toolcore.BuildsForTarget("remediation"))
+	assert.False(t, toolcore.BuildsForTarget("workflow_create"))
+}
+
 // The declarations must describe what each tool does today, so replacing the
 // per-tool target code with them changes no behaviour.
 func TestAccountScopesMatchCurrentBehaviour(t *testing.T) {
