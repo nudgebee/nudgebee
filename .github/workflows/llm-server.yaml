@@ -199,8 +199,9 @@ jobs:
         # integrations' unique key, which would abort the post-upgrade hook.
         # anomoly: which days a spend baseline counts, and when an anomaly goes
         # stale or resolves, are decided in SQL over jsonb reference values.
+        # hpa: which rows a sync changes, and the status readers derive from them.
         run: |
-          go test ./account/adapter/ ./observability/ ./event/ ./recommendation/ ./query/ ./reports/ ./insight/ ./user/ ./dashboard/ ./scan_orchestrator/ ./anomoly/ -run '_DB$' -v
+          go test ./account/adapter/ ./observability/ ./event/ ./recommendation/ ./query/ ./reports/ ./insight/ ./user/ ./dashboard/ ./scan_orchestrator/ ./anomoly/ ./hpa/ -run '_DB$' -v
           go test ./triage/ ./eventrule/ -run '_DB$' -skip 'CascadePipeline' -v
           go test ./account/ -run 'NotificationRule.*_DB$' -v
           go test ./integrations/core/ -run 'MsTeams.*_DB$' -v

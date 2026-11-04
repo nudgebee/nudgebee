@@ -11,6 +11,7 @@ import (
 	"nudgebee/services/crawl"
 	"nudgebee/services/event"
 	"nudgebee/services/eventrule"
+	"nudgebee/services/hpa"
 	"nudgebee/services/insight"
 	"nudgebee/services/integrations"
 	integrationscore "nudgebee/services/integrations/core"
@@ -423,6 +424,18 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				err := spend.SyncOpenCostSpends(runCtx, accountId)
 				if err != nil {
 					ctx.GetLogger().Error("cron: error syncing opencost spends", "error", err)
+				}
+			}()
+			c.JSON(200, gin.H{"status": "ok"})
+		case "HPA Sync":
+			accountId := parseAccountIdPayload(actionPayload.Payload)
+			go func() {
+				ctx.GetLogger().Info("cron: syncing workload HPAs")
+				tctx, cancel := context.WithTimeout(ctx.GetContext(), hpa.SyncDeadline)
+				defer cancel()
+				runCtx := security.NewRequestContext(tctx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+				if err := hpa.Sync(runCtx, accountId); err != nil {
+					ctx.GetLogger().Error("cron: error syncing workload HPAs", "error", err)
 				}
 			}()
 			c.JSON(200, gin.H{"status": "ok"})

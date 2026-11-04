@@ -9,6 +9,17 @@
     num_retries: 0
     timeout_seconds: 600
   comment: Hourly SLO calculation for all enabled configs
+- name: HPA Sync
+  webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
+  schedule: '20 * * * *' # every hour
+  payload: {}
+  headers:
+    - name: X-ACTION-TOKEN
+      value_from_env: ACTION_API_SERVER_TOKEN
+  retry_conf:
+    num_retries: 0
+    timeout_seconds: 60
+  comment: Hourly refresh of each workload's HPA spec on k8s_workloads
 - name: Agent Task Cleanup
   webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
   schedule: '*/15 * * * *'
