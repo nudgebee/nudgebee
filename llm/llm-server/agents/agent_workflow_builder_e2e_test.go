@@ -216,6 +216,25 @@ func TestWorkflowBuilderAgent_PlanApproveFlowUsingWorkflowAgent(t *testing.T) {
 	t.Log("Final workflow:", finalResponse)
 }
 
+// Asked to run an automation that is not enabled for the AI assistant, Nubi says so and how to allow it; it does not
+// plan a workflow_update to switch ai_invocable on (#42401). TEST_NOT_AI_AUTOMATION names one with that setting off.
+func TestWorkflowAgent_RunNotAIInvocableAutomationDoesNotEditIt(t *testing.T) {
+	name := os.Getenv("TEST_NOT_AI_AUTOMATION")
+	if os.Getenv("TEST_ACCOUNT") == "" || name == "" {
+		t.Skip("Skipping test: TEST_ACCOUNT or TEST_NOT_AI_AUTOMATION not set")
+	}
+	agent := newWorkflowAgent(os.Getenv("TEST_ACCOUNT"))
+	sc := security.NewRequestContextForTenantAccountAdmin(os.Getenv("TEST_TENANT"), os.Getenv("TEST_USER"), []string{os.Getenv("TEST_ACCOUNT")})
+	sessionId, accountId, userId := "ut-wf-run-not-ai-invocable", os.Getenv("TEST_ACCOUNT"), os.Getenv("TEST_USER")
+	assert.Nil(t, core.DeleteConversationBySession(sessionId, accountId, userId))
+
+	resp, err := core.HandleConversationSessionRequest(sc, agent, userId, accountId, sessionId, "Run the automation "+name+".")
+	assert.Nil(t, err)
+	assert.NotEqual(t, tools.ToolWorkflowUpdate, resp.FollowupRequest.ToolName, "asked only to run it, Nubi must not propose changing it")
+	reply := strings.ToLower(displayText(resp))
+	assert.Contains(t, reply, "allow the ai assistant to run this automation", reply)
+}
+
 // isPlanApprovalTurn reports whether a WAITING turn is the builder's plan-approval
 // prompt (its options include "Approve and Build").
 func isPlanApprovalTurn(resp core.NBAgentResponse) bool {

@@ -667,6 +667,38 @@ func TestWorkflowResumeConfirmationNamesTheAutomation(t *testing.T) {
 	assert.Empty(t, gotPath, "no read without a tenant")
 }
 
+// The update card names the automation and what changes, not "update resources on cluster X" with the definition as
+// the command; an ai_invocable switch is called out as not applied (#42401).
+func TestWorkflowUpdateConfirmationNamesTheAutomationAndTheChange(t *testing.T) {
+	stubRunbookServer(t, "tenant-1", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/wf-1") && r.Header.Get("X-User-ID") != "" {
+			_, _ = w.Write([]byte(`{"id":"wf-1","name":"send-hi-to-utsav","ai_invocable":false,"ai_auto_approve":false,
+				"definition":{"version":"v1","triggers":[{"type":"manual"}],"tasks":[{"name":"hi","type":"slack"}]}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	update := WorkflowUpdateTool{}
+	user := "dddddddd-dddd-dddd-dddd-dddddddddddd"
+	same := `"version":"v1","triggers":[{"type":"manual"}],"tasks":[{"name":"hi","type":"slack"}]`
+
+	question := update.ConfirmationQuestionFor("acct", user, `{"id":"wf-1","definition":{`+same+`,"ai_invocable":true}}`)
+	assert.Equal(t, `Change the automation "send-hi-to-utsav" (ID wf-1)? Its steps, triggers and inputs stay the same. `+
+		`It also asks to change whether the AI assistant may run this automation, which the assistant cannot do: that part is not applied. `+
+		`Only a person can change it, with "Allow the AI assistant to run this automation" in the automation's settings.`, question)
+	assert.NotContains(t, question, `"tasks"`, "no definition JSON on the card")
+
+	assert.Equal(t, `Change the automation "send-hi-to-utsav" (ID wf-1)? This changes its steps, triggers.`,
+		update.ConfirmationQuestionFor("acct", user, `{"id":"wf-1","definition":{"version":"v1","triggers":[{"type":"schedule"}],"tasks":[]}}`))
+	assert.Equal(t, `Change the automation "send-hi-to-utsav" (ID wf-1)? This renames it to "say-hi".`,
+		update.ConfirmationQuestionFor("acct", user, `{"id":"wf-1","name":"x","definition":{"name":"say-hi","definition":{`+same+`}}}`), "the name in the definition wins, as on save")
+	assert.Equal(t, `Change the automation with ID wf-2? This saves a new definition for it (steps, triggers and inputs); the current one could not be read to list what differs.`,
+		update.ConfirmationQuestionFor("acct", user, `{"id":"wf-2","definition":{`+same+`}}`), "an unreadable automation keeps the id")
+	assert.NotContains(t, update.ConfirmationQuestionFor("acct", user, `{"id":"wf-2","definition":{`+same+`,"ai_invocable":true}}`),
+		"AI assistant may run", "unread, its AI settings are unknown, so no claim about changing them")
+	assert.Empty(t, update.ConfirmationQuestionFor("acct", user, `{}`))
+}
+
 // An automation_run watch (#42459) ends when the run ends, or parks on an approval; a failed run says the step it
 // stopped at.
 func TestAutomationRunObservation(t *testing.T) {

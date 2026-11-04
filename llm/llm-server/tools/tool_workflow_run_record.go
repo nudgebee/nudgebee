@@ -91,7 +91,7 @@ func runNotStartedReason(status int, body string) string {
 			case "not_active":
 				return "it is not ACTIVE (it is paused or disabled), and the assistant may only run ACTIVE automations"
 			case "not_opted_in":
-				return "it is not enabled for the AI assistant; its author has not allowed the assistant to run it"
+				return "it is not enabled for the AI assistant; this is the automation owner's setting, which the assistant cannot change. To allow it, someone who can edit the automation turns on \"Allow the AI assistant to run this automation\" in its settings"
 			case "not_enabled":
 				return "running automations from the AI assistant is not enabled for this account"
 			case "no_manual_trigger":
