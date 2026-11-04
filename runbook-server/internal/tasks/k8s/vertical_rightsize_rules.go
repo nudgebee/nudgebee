@@ -25,7 +25,18 @@ type RightsizeRules struct {
 	Direction string
 }
 
+// heldByHPA reports whether a recommendation entry is for a resource an HPA scales
+// on. Its request and limit stay as they are, whatever the rules would make of them.
+func heldByHPA(recommendation map[string]any) bool {
+	addInfo, _ := recommendation["add_info"].(map[string]any)
+	held, _ := addInfo["held_by_hpa"].(bool)
+	return held
+}
+
 func (r *RightsizeRules) ApplyCPURules(containerName string, recommendation map[string]any, allocated map[string]any) (newRequest, newLimit *string, errors []string) {
+	if heldByHPA(recommendation) {
+		return nil, nil, []string{fmt.Sprintf("[CPU] %s: held by its HPA", containerName)}
+	}
 	requestVal, limitVal := r.applyCPUAlgo(recommendation, allocated)
 
 	// apply_buffer
@@ -277,6 +288,9 @@ func (r *RightsizeRules) checkCPUWithAllocated(request, limit *float64, allocate
 // Memory Rules
 
 func (r *RightsizeRules) ApplyMemoryRules(containerName string, recommendation map[string]any, allocated map[string]any) (newRequest, newLimit *string, errors []string) {
+	if heldByHPA(recommendation) {
+		return nil, nil, []string{fmt.Sprintf("[Memory] %s: held by its HPA", containerName)}
+	}
 	requestVal, limitVal := r.applyMemoryBase(recommendation, allocated)
 
 	// apply_mem_buffer

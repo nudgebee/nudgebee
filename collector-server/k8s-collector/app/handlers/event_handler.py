@@ -1277,7 +1277,14 @@ def handle_krr_report(content: dict, tenant: str, cloud_account_id: str, account
         except Exception:
             logging.exception(f"Replica window lookup failed for account {cloud_account_id}, using live counts")
             replica_stats = {}
-        recommendations = generate_krr_recommendation(cloud_account_id, report, resource_map, tenant, replica_stats)
+        try:
+            hpas = get_workload_hpas(cloud_account_id, tenant)
+        except Exception:
+            logging.exception(f"HPA lookup failed for account {cloud_account_id}, nothing held this scan")
+            hpas = {}
+        recommendations = generate_krr_recommendation(
+            cloud_account_id, report, resource_map, tenant, replica_stats, hpas
+        )
         try:
             handle_notification(
                 account_name,
@@ -1582,6 +1589,11 @@ def _request_value(entry, side):
     return float(value)
 
 
+def _held_by_hpa(entry):
+    add_info = entry.get("add_info") if isinstance(entry, dict) else None
+    return isinstance(add_info, dict) and add_info.get("held_by_hpa") is True
+
+
 def is_value_no_change_workload(merged_content):
     """True iff every recommended request in the merged payload equals its allocated one.
 
@@ -1599,6 +1611,8 @@ def is_value_no_change_workload(merged_content):
     Fail-open: any entry whose either side is unusable (unset request, malformed
     payload) keeps the workload — an unset allocated request is a real change
     (set it), and a value we cannot read is not proof of "nothing to do".
+    A resource held by an HPA is the exception: leaving it alone is the
+    recommendation.
     """
     if not isinstance(merged_content, dict):
         return False
@@ -1608,6 +1622,8 @@ def is_value_no_change_workload(merged_content):
             return False
         for entry in entries:
             saw_entry = True
+            if _held_by_hpa(entry):
+                continue
             allocated = _request_value(entry, "allocated")
             recommended = _request_value(entry, "recommended")
             if allocated is None or recommended is None:
@@ -1685,8 +1701,45 @@ def get_workload_replica_stats(cloud_account_id, tenant, window_hours=POD_RIGHT_
     return replica_stats_from_pod_rows(rows, now, window_hours)
 
 
-def generate_krr_recommendation(cloud_account_id, report, resource_map, tenant, replica_stats=None):
+def get_workload_hpas(cloud_account_id, tenant):
+    """HPA specs of the account's workloads whose status reads present, by kind/namespace/name."""
+    rows = database.run_query(
+        "SELECT w.kind, w.namespace, w.name, w.hpa FROM k8s_workloads w "
+        "WHERE w.cloud_account_id = %s AND w.tenant_id = %s AND w.hpa IS NOT NULL "
+        "AND fn_k8s_workload_hpa_status(w.hpa, w.created_at, ("
+        "SELECT a.connection_status FROM agent a WHERE a.cloud_account_id = w.cloud_account_id "
+        "AND a.type = 'k8s' LIMIT 1)) = 'present'",
+        (cloud_account_id, tenant),
+    )
+    return {f"{row[0]}/{row[1]}/{row[2]}": row[3] for row in rows or []}
+
+
+def hold_hpa_resources(r_content, hpa, container):
+    """Mark the entries an HPA holds on this container and drop their recommendation.
+
+    The "?" reads as no change further on, where it becomes the allocated value. Keep
+    in sync with hpa_data_for_container in ml-k8s-server vertical_rightsizing/models/objects.py.
+    """
+    held = set()
+    for metric in (hpa or {}).get("metrics") or []:
+        if metric.get("target_type") != "Utilization":
+            continue
+        kind = metric.get("type")
+        if kind == "Resource" or (kind == "ContainerResource" and metric.get("container") == container):
+            held.add(metric.get("resource"))
+    for rec in r_content:
+        if isinstance(rec, dict) and rec.get("resource") in held:
+            rec["recommended"] = {"request": "?", "limit": "?"}
+            add_info = rec.get("add_info")
+            if not isinstance(add_info, dict):
+                add_info = {}
+                rec["add_info"] = add_info
+            add_info["held_by_hpa"] = True
+
+
+def generate_krr_recommendation(cloud_account_id, report, resource_map, tenant, replica_stats=None, hpas=None):
     replica_stats = replica_stats or {}
+    hpas = hpas or {}
     recommendations = {}
     settings = get_recommendation_settings(cloud_account_id, "pod_right_sizing")
     for r in report["data"]:
@@ -1694,6 +1747,7 @@ def generate_krr_recommendation(cloud_account_id, report, resource_map, tenant, 
             logging.info(f"Resource not found {r['kind']}/{r['namespace']}/{r['name']}/{r['container']}")
             continue
         resource_id = resource_map[f"{r['kind']}/{r['namespace']}/{r['name']}/{r['container']}"]
+        hold_hpa_resources(r["content"], hpas.get(f"{r['kind']}/{r['namespace']}/{r['name']}"), r["container"])
         ignore_recommendation, r_content, recommendation, saving = generate_container_recommendation(
             cloud_account_id,
             r,

@@ -1352,6 +1352,7 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 		}
 		return EventRecommendationApplyResponse{}, err
 	}
+	adapter.RecordWithheld(ctx, adapter.EventResolutionTable, resolution.Id, resp)
 
 	ctx.GetLogger().Info("Recommendation applied", "response", slog.AnyValue(resp.Data))
 

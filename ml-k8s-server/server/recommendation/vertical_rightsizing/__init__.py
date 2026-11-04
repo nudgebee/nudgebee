@@ -13,6 +13,7 @@ import json
 import math
 from server.utils.utils import get_trace, DatabaseEngine
 from sqlalchemy import text
+from server.recommendation.vertical_rightsizing.models.objects import K8sObjectData
 from server.recommendation.vertical_rightsizing.models.result import ResourceType, scan_severity_to_priority
 from server.recommendation.vertical_rightsizing.models.severity import Severity
 
@@ -206,6 +207,11 @@ def is_no_change_workload(container_priorities: List[int]) -> bool:
     return bool(container_priorities) and all(priority == GOOD_PRIORITY for priority in container_priorities)
 
 
+def _held_by_hpa(entry: Any) -> bool:
+    add_info = entry.get("add_info") if isinstance(entry, dict) else None
+    return isinstance(add_info, dict) and add_info.get("held_by_hpa") is True
+
+
 def _request_value(entry: Any, side: str) -> Optional[float]:
     """The request number on one side ("allocated"/"recommended") of a content entry.
 
@@ -239,6 +245,8 @@ def is_value_no_change_workload(merged_content: Any) -> bool:
     Fail-open: any entry whose either side is unusable (unset request, "?", or a
     malformed payload) keeps the workload — an unset allocated request is a real
     change (set it), and a value we cannot read is not proof of "nothing to do".
+    A resource held by an HPA is the exception: it carries no number on purpose,
+    and leaving it alone is the recommendation.
     """
     if not isinstance(merged_content, dict):
         return False
@@ -248,6 +256,8 @@ def is_value_no_change_workload(merged_content: Any) -> bool:
             return False
         for entry in entries:
             saw_entry = True
+            if _held_by_hpa(entry):
+                continue
             allocated = _request_value(entry, "allocated")
             recommended = _request_value(entry, "recommended")
             if allocated is None or recommended is None:
@@ -1110,6 +1120,29 @@ def get_contextual_logger(tenant_id: str, account_id: str, namespace: Optional[s
     return logging.LoggerAdapter(logger, extra)
 
 
+def hpa_add_info(obj: K8sObjectData) -> Optional[Dict[str, Any]]:
+    """The add_info.hpa summary for a scanned object, or None when it has no HPA."""
+    if obj.hpa_status == "unknown":
+        return {"status": "unknown"}
+    if obj.hpa is None:
+        return None
+    return {
+        "status": "present",
+        "name": obj.hpa.name,
+        "min": obj.hpa.min_replicas,
+        "max": obj.hpa.max_replicas,
+        "metrics": obj.hpa.metrics,
+    }
+
+
+def is_held_by_hpa(obj: K8sObjectData, resource: ResourceType) -> bool:
+    if obj.hpa is None:
+        return False
+    if resource == ResourceType.CPU:
+        return obj.hpa.target_cpu_utilization_percentage is not None
+    return obj.hpa.target_memory_utilization_percentage is not None
+
+
 def build_recommendation_data_from_scans(rightsizing_recommendations, ctx_logger) -> List[RecommendationData]:
     """Build RecommendationData objects from rightsizing scan results."""
     recommendations = []
@@ -1119,10 +1152,15 @@ def build_recommendation_data_from_scans(rightsizing_recommendations, ctx_logger
             try:
                 content = []
                 replica_stats = scan.object.replica_stats
+                hpa_summary = hpa_add_info(scan.object)
                 for resource in rightsizing_recommendations.resources:
                     add_info = dict(scan.recommended.config.get(resource, {}) or {})
                     if replica_stats is not None:
                         add_info["replicas"] = replica_stats.as_payload()
+                    if hpa_summary is not None:
+                        add_info["hpa"] = hpa_summary
+                    if is_held_by_hpa(scan.object, resource):
+                        add_info["held_by_hpa"] = True
 
                     # Get raw values
                     raw_recommended_request = scan.recommended.requests[resource].value
@@ -1163,7 +1201,13 @@ def build_recommendation_data_from_scans(rightsizing_recommendations, ctx_logger
                     name=scan.object.name,
                     kind=scan.object.kind,
                     container=scan.object.container,
-                    priority=scan.priority,
+                    # A container with every resource held has nothing to change, which
+                    # is what GOOD means here; left UNKNOWN it would outrank its siblings.
+                    priority=(
+                        GOOD_PRIORITY
+                        if all(is_held_by_hpa(scan.object, r) for r in rightsizing_recommendations.resources)
+                        else scan.priority
+                    ),
                     content=content,
                     pods_count=replica_stats.avg if replica_stats is not None else scan.object.current_pods_count,
                 )

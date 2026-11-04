@@ -1,4 +1,4 @@
-import { summarizeRightSizing } from '../rightSizingData';
+import { heldByHpaLabel, summarizeRightSizing } from '../rightSizingData';
 import { buildInterpretation } from '../interpretation/buildInterpretation';
 
 // The verdict names the action and which requests move. The current →
@@ -103,5 +103,32 @@ describe('cost impact of an upsize', () => {
 
   it('keeps no-cost wording for a recommendation without a cost', () => {
     expect(impactFor(0)).toContain('No direct cost change');
+  });
+});
+
+describe('a resource an HPA holds', () => {
+  const held = (resource: string, allocated: number) => ({
+    resource,
+    allocated: { request: allocated, limit: null },
+    recommended: { request: null, limit: null },
+    add_info: { held_by_hpa: true, hpa: { status: 'present', name: 'web' } },
+  });
+
+  it('names the HPA', () => {
+    expect(heldByHpaLabel(held('cpu', 1))).toBe('Held by HPA web');
+  });
+
+  it('still reads without the name', () => {
+    expect(heldByHpaLabel({ add_info: { held_by_hpa: true } })).toBe('Held by HPA');
+  });
+
+  it('is not claimed for anything else', () => {
+    expect(heldByHpaLabel(entry('cpu', 1, 0.5))).toBeNull();
+    expect(heldByHpaLabel(undefined)).toBeNull();
+  });
+
+  it('leaves the verdict to the resource that moves', () => {
+    const recData = { app: [held('cpu', 1), entry('memory', 4 * 1024 ** 3, 2 * 1024 ** 3)] };
+    expect(verdictFor(recData)).toBe('Over-provisioned — reduce memory requests');
   });
 });

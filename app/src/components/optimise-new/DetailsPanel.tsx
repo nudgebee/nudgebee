@@ -72,7 +72,14 @@ import OwnershipSection from './OwnershipSection';
 import { hasWriteAccess } from '@lib/auth';
 import InterpretationPanel from './interpretation/InterpretationPanel';
 import { buildInterpretation } from './interpretation/buildInterpretation';
-import { splitSavings, extractContainerData, summarizeCloudRightSizing, formatCloudTargetSpec, summarizePVRightSizing } from './rightSizingData';
+import {
+  splitSavings,
+  extractContainerData,
+  heldByHpaLabel,
+  summarizeCloudRightSizing,
+  formatCloudTargetSpec,
+  summarizePVRightSizing,
+} from './rightSizingData';
 import { formatMemory } from '@lib/formatter';
 import { ResourceChangeCell } from './ResourceChangeCell';
 import ConfigIssuesList, { summarizeConfigIssues, LEVEL_TONE, LEVEL_NAME } from './evidence/configIssues';
@@ -1001,14 +1008,22 @@ const K8sRightSizingSummary = ({ recData, trend, onViewEvidence }: { recData: an
             data: containerName,
           },
           {
-            component: cpu ? (
+            component: heldByHpaLabel(cpu) ? (
+              <Label size='sm' tone='neutral' textTransform='none'>
+                {heldByHpaLabel(cpu)}
+              </Label>
+            ) : cpu ? (
               <ResourceChangeCell current={cpu.allocated?.request} recommended={cpu.recommended?.request} isMem={false} />
             ) : (
               <Typography sx={{ fontSize: ds.text.small, color: ds.gray[500] }}>{'—'}</Typography>
             ),
           },
           {
-            component: memory ? (
+            component: heldByHpaLabel(memory) ? (
+              <Label size='sm' tone='neutral' textTransform='none'>
+                {heldByHpaLabel(memory)}
+              </Label>
+            ) : memory ? (
               <ResourceChangeCell current={memory.allocated?.request} recommended={memory.recommended?.request} isMem />
             ) : (
               <Typography sx={{ fontSize: ds.text.small, color: ds.gray[500] }}>{'—'}</Typography>

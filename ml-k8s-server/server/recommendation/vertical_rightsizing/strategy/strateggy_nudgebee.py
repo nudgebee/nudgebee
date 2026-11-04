@@ -25,6 +25,7 @@ from server.recommendation.vertical_rightsizing.metrics.memory import (
     MaxOOMKilledMemoryLoader,
 )
 
+from server.recommendation.vertical_rightsizing.models.objects import HPAData
 from server.recommendation.vertical_rightsizing.models.result import PodsTimeData
 
 
@@ -107,6 +108,10 @@ class NudgebeeStrategySettings(StrategySettings):
 
             result[percentile_name] = max(data_)
         return result
+
+
+def held_by_hpa_info(hpa: HPAData, resource: str, target: float) -> str:
+    return f"Autoscaled by HPA {hpa.name} on {resource} at {target:g}%: left unchanged so its scaling point holds"
 
 
 class NudgebeeStrategy(BaseStrategy[NudgebeeStrategySettings]):
@@ -198,7 +203,9 @@ class NudgebeeStrategy(BaseStrategy[NudgebeeStrategySettings]):
                 and object_data.hpa.target_cpu_utilization_percentage is not None
                 and not self.settings.allow_hpa
             ):
-                return ResourceRecommendation.undefined(info="HPA detected")
+                return ResourceRecommendation.undefined(
+                    info=held_by_hpa_info(object_data.hpa, "CPU", object_data.hpa.target_cpu_utilization_percentage)
+                )
 
         cpu_usage = self.settings.calculate_cpu_proposal(filtered_data)
 
@@ -291,7 +298,9 @@ class NudgebeeStrategy(BaseStrategy[NudgebeeStrategySettings]):
             and object_data.hpa.target_memory_utilization_percentage is not None
             and not self.settings.allow_hpa
         ):
-            return ResourceRecommendation.undefined(info="HPA detected")
+            return ResourceRecommendation.undefined(
+                info=held_by_hpa_info(object_data.hpa, "memory", object_data.hpa.target_memory_utilization_percentage)
+            )
 
         actual_recomm_memory_usage, memory_usage_beffered = self.settings.calculate_memory_proposal(
             filtered_data, max_oomkill_value

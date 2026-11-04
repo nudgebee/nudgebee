@@ -472,6 +472,7 @@ func ApplyRecommendation(ctx *security.RequestContext, query RecommendationApply
 		}
 		return RecommendationApplyResponse{}, err
 	}
+	adapter.RecordWithheld(ctx, adapter.RecommendationResolutionTable, resolution.Id, resp)
 
 	_, err1 := dbms.Db.Exec(`UPDATE recommendation_resolution SET type_reference_id = $1, updated_at = $2 WHERE id = $3`,
 		resp.ResolutionTypeRefrenceId, time.Now().UTC(), resolution.Id)
@@ -711,6 +712,7 @@ func RetryRecommendationResolution(ctx *security.RequestContext, query RetryReco
 			Message:    fmt.Sprintf("Retry failed: %s", err.Error()),
 		}, nil
 	}
+	adapter.RecordWithheld(ctx, adapter.RecommendationResolutionTable, resolution.Id, resp)
 
 	// Update resolution with new reference ID
 	_, err1 := dbms.Db.Exec(`UPDATE recommendation_resolution SET type_reference_id = $1, updated_at = $2 WHERE id = $3`,

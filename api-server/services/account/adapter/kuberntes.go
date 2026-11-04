@@ -283,6 +283,10 @@ type podRightSizingPlan struct {
 	// submitted holds one line per container with the values as they arrived,
 	// logged when the apply goes ahead.
 	submitted []string
+	// applied is the payload without the resources an HPA holds, and withheld says
+	// which those were.
+	applied  map[string]any
+	withheld []WithheldResource
 }
 
 // buildPodRightSizingPlan turns the request into that plan, or returns the
@@ -298,7 +302,12 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 	resourceMeta["controller"] = lo.FromPtr(request.Resource.Name)
 	containerAnnotations := []map[string]string{}
 	submitted := []string{}
-	for key, value := range request.Data {
+	hold, err := loadHold(ctx, request)
+	if err != nil {
+		return podRightSizingPlan{}, fmt.Errorf("recommendation apply rejected: %w", err)
+	}
+	applied, withheld := withoutHeld(request, hold)
+	for key, value := range applied.Data {
 		resourceData, ok := value.(map[string]any)
 		if !ok {
 			continue
@@ -360,9 +369,17 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 		allocatedMemLimit := applyMemoryUnit(memAllocated["limit"])
 		allocatedCpuRequest := applyMemoryUnit(cpuAllocated["request"])
 		allocatedCpuLimit := applyMemoryUnit(cpuAllocated["limit"])
+		cpuRequest, cpuLimit, err := keepOmitted(hold, key, "cpu", cpuData, cpuData["request"], cpuData["limit"])
+		if err != nil {
+			return podRightSizingPlan{}, err
+		}
+		memRequest, memLimit, err = keepOmitted(hold, key, "memory", memData, memRequest, memLimit)
+		if err != nil {
+			return podRightSizingPlan{}, err
+		}
 		annotation := map[string]any{
-			"cpu_request":         cpuData["request"],
-			"cpu_limit":           cpuData["limit"],
+			"cpu_request":         cpuRequest,
+			"cpu_limit":           cpuLimit,
 			"prev_cpu_request":    allocatedCpuRequest,
 			"prev_cpu_limit":      allocatedCpuLimit,
 			"memory_request":      memRequest,
@@ -373,8 +390,8 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 		contianerAnnotation := getAnnotationDict(key, annotation)
 		containerAnnotations = append(containerAnnotations, contianerAnnotation)
 		containers = append(containers, map[string]any{
-			"cpu_limit":      cpuData["limit"],
-			"cpu_request":    cpuData["request"],
+			"cpu_limit":      cpuLimit,
+			"cpu_request":    cpuRequest,
 			"memory_limit":   memLimit,
 			"container_name": key,
 			"memory_request": memRequest,
@@ -385,6 +402,9 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 	// it continue would create a no-op agent task while the recommendation
 	// goes InProgress and looks resolved. Reject it instead.
 	if len(containers) == 0 {
+		if len(withheld) > 0 {
+			return podRightSizingPlan{}, errAllHeld(hold)
+		}
 		return podRightSizingPlan{}, fmt.Errorf("recommendation apply rejected: payload contains no container resource changes")
 	}
 	// Reject a physically implausible apply (e.g. a value mangled by a unit
@@ -415,6 +435,8 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 		containers:           containers,
 		containerAnnotations: containerAnnotations,
 		submitted:            submitted,
+		applied:              applied.Data,
+		withheld:             withheld,
 	}, nil
 }
 
@@ -505,11 +527,12 @@ func (k *kuberntesAdapter) ApplyRecommendation(ctx AccountAdapterContext, reques
 			logger := ctx.GetLogger()
 			go runInPlaceRightsizing(logger, accountId, taskId, kind, name, ns, containers)
 			return ApplyRecommendationResponse{
-				Data:                     request.Data,
+				Data:                     plan.applied,
 				Status:                   RecommendationResolutionStatusInProgress,
 				ResolutionType:           RecommendationResolutionTypeDeploymentChange,
 				ResolutionTypeRefrenceId: taskId,
-				StatusMessage:            "Applying in-place (no restart)",
+				StatusMessage:            withheldMessage(plan.withheld, "Applying in-place (no restart)"),
+				Withheld:                 plan.withheld,
 			}, nil
 		}
 
@@ -518,10 +541,12 @@ func (k *kuberntesAdapter) ApplyRecommendation(ctx AccountAdapterContext, reques
 			return ApplyRecommendationResponse{}, fmt.Errorf("failed to generate agent task: %w", err)
 		}
 		return ApplyRecommendationResponse{
-			Data:                     request.Data,
+			Data:                     plan.applied,
 			Status:                   RecommendationResolutionStatusInProgress,
 			ResolutionType:           RecommendationResolutionTypeDeploymentChange,
 			ResolutionTypeRefrenceId: taskId,
+			StatusMessage:            withheldMessage(plan.withheld, ""),
+			Withheld:                 plan.withheld,
 		}, nil
 
 	case request.Recommendation.Category == "RightSizing" && request.Recommendation.RuleName == "unused_pvc":

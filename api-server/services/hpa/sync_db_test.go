@@ -76,6 +76,7 @@ func syncTestDB(t *testing.T) *sqlx.DB {
 			namespace text NOT NULL,
 			name text NOT NULL,
 			kind text NOT NULL,
+			meta jsonb,
 			PRIMARY KEY (tenant_id, cloud_account_id, cloud_resource_id)
 		);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid, cloud_provider text, status text);
@@ -431,4 +432,69 @@ func TestSyncAccounts_ContinuesPastAFailedAccount_DB(t *testing.T) {
 
 	assert.Equal(t, "relay: request timeout", connectionStatus(t, db, testAccount, "k8s")["hpa_sync_error"])
 	assert.NotEmpty(t, connectionStatus(t, db, otherAcct, "k8s")["hpa_synced_at"])
+}
+
+func addWorkloadWithHPA(t *testing.T, db *sqlx.DB, id, hpaJSON string) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO k8s_workloads (tenant_id, cloud_account_id, cloud_resource_id, namespace, kind, name, hpa, meta, created_at)
+		VALUES ($1, $2, $3, 'shop', 'Deployment', 'web', $4::jsonb, $5::jsonb, now() - interval '1 day')`,
+		testTenant, testAccount, id, hpaJSON,
+		`{"controller": "owner", "controllerKind": "Rollout", "config": {"containers": [{"name": "app", "resources": {"requests": {"cpu": "500m"}}}]}}`)
+	require.NoError(t, err)
+}
+
+func TestLoadHold_DB(t *testing.T) {
+	const (
+		held    = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+		noHPA   = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+		missing = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+	)
+	spec := `{"name": "web", "min": 2, "max": 10, "metrics": [{"type": "Resource", "resource": "cpu", "target_type": "Utilization", "target": 70}]}`
+	fresh := fmt.Sprintf(`{"hpa_synced_at": %q}`, time.Now().UTC().Format(time.RFC3339))
+	stale := fmt.Sprintf(`{"hpa_synced_at": %q}`, time.Now().Add(-4*time.Hour).UTC().Format(time.RFC3339))
+	ctx := context.Background()
+
+	t.Run("present holds by the row's id, whatever its owner", func(t *testing.T) {
+		db := syncTestDB(t)
+		addAgent(t, db, testAccount, "k8s", fresh)
+		addWorkloadWithHPA(t, db, held, spec)
+
+		hold, err := loadHold(ctx, db, testTenant, testAccount, held)
+
+		require.NoError(t, err)
+		assert.True(t, hold.Held("app", "cpu"))
+		assert.False(t, hold.Held("app", "memory"))
+		assert.Equal(t, "web", hold.HPAName())
+		request, _, ok := hold.Current("app", "cpu")
+		assert.True(t, ok)
+		assert.Equal(t, "500m", request)
+	})
+
+	t.Run("a stale sync holds nothing", func(t *testing.T) {
+		db := syncTestDB(t)
+		addAgent(t, db, testAccount, "k8s", stale)
+		addWorkloadWithHPA(t, db, held, spec)
+
+		hold, err := loadHold(ctx, db, testTenant, testAccount, held)
+
+		require.NoError(t, err)
+		assert.False(t, hold.Held("app", "cpu"))
+		request, _, ok := hold.Current("app", "cpu")
+		assert.True(t, ok, "an apply still needs what the workload runs with")
+		assert.Equal(t, "500m", request)
+	})
+
+	t.Run("no HPA and no row hold nothing", func(t *testing.T) {
+		db := syncTestDB(t)
+		addAgent(t, db, testAccount, "k8s", fresh)
+		_, err := db.Exec(`INSERT INTO k8s_workloads (tenant_id, cloud_account_id, cloud_resource_id, namespace, kind, name, meta, created_at)
+			VALUES ($1, $2, $3, 'shop', 'Deployment', 'api', '{}', now() - interval '1 day')`, testTenant, testAccount, noHPA)
+		require.NoError(t, err)
+
+		for _, id := range []string{noHPA, missing} {
+			hold, err := loadHold(ctx, db, testTenant, testAccount, id)
+			require.NoError(t, err)
+			assert.False(t, hold.Held("app", "cpu"))
+		}
+	})
 }

@@ -103,6 +103,16 @@ const formatWindow = (hours: number | null, stepMin: number | null): string | nu
   return `${head}${stepMin != null ? ` · ${stepMin}-min step` : ''}`;
 };
 
+/**
+ * "Held by HPA web" for a resource entry an HPA scales on, otherwise null. A held
+ * resource keeps its value: there is no recommendation to show or to apply.
+ */
+export const heldByHpaLabel = (entry: any): string | null => {
+  if (entry?.add_info?.held_by_hpa !== true) return null;
+  const name = entry.add_info.hpa?.name;
+  return name ? `Held by HPA ${name}` : 'Held by HPA';
+};
+
 const reqOf = (entry: any): number | null => {
   const v = entry?.recommended?.request;
   return typeof v === 'number' ? v : null;

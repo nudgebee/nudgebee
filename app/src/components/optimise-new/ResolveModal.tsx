@@ -29,6 +29,8 @@ import { Button } from '@ui/Button';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { BetaIcon, ExternalLinkIcon } from '@assets';
 import { detectGitProvider } from './gitProvider';
+import { heldByHpaLabel } from './rightSizingData';
+import { Label } from '@ui/Label';
 
 const betaBadge = <SafeIcon src={BetaIcon} alt='Beta Icon' width={16} height={12} style={{ marginLeft: ds.space[0] }} />;
 const externalLinkBadge = <SafeIcon src={ExternalLinkIcon} alt='Open in new tab' width={12} height={12} />;
@@ -44,6 +46,7 @@ interface ResolveModalProps {
 const ResolveModal = ({ open, onClose, recommendation, clusterName, onSuccess }: ResolveModalProps) => {
   const { title: baseTitle } = useBrandingConfig();
   const [updatedData, setUpdatedData] = useState<Record<string, any>>({});
+  const [heldLabels, setHeldLabels] = useState<Record<string, string[]>>({});
   const [allocatedData, setAllocatedData] = useState<Record<string, any>>({});
   const [additionalCpuInfo, setAdditionalCpuInfo] = useState<Record<string, any>>({});
   const [additionalMemInfo, setAdditionalMemInfo] = useState<Record<string, any>>({});
@@ -107,6 +110,7 @@ const ResolveModal = ({ open, onClose, recommendation, clusterName, onSuccess }:
     const newMemInfo: Record<string, any> = {};
     const allocatedObject: Record<string, any> = {};
     const recommendedObject: Record<string, any> = {};
+    const newHeldLabels: Record<string, string[]> = {};
 
     for (const c of Object.keys(recommendations)) {
       const containerObject = recommendations[c];
@@ -137,22 +141,32 @@ const ResolveModal = ({ open, onClose, recommendation, clusterName, onSuccess }:
           limit: formatMemory(memoryObject?.allocated?.limit, 'bytes', 'mb', false) || null,
         },
       };
+      // A resource an HPA holds stays out of the form, and so out of what is submitted.
       recommendedObject[c] = {
-        cpu: {
-          request: cpuObject?.recommended?.request || undefined,
-          limit: cpuObject?.recommended?.limit || undefined,
-        },
-        memory: {
-          request: formatMemory(memoryObject?.recommended?.request, 'bytes', 'mb', false) || undefined,
-          limit: formatMemory(memoryObject?.recommended?.limit, 'bytes', 'mb', false) || undefined,
-        },
+        ...(!heldByHpaLabel(cpuObject) && {
+          cpu: {
+            request: cpuObject?.recommended?.request || undefined,
+            limit: cpuObject?.recommended?.limit || undefined,
+          },
+        }),
+        ...(!heldByHpaLabel(memoryObject) && {
+          memory: {
+            request: formatMemory(memoryObject?.recommended?.request, 'bytes', 'mb', false) || undefined,
+            limit: formatMemory(memoryObject?.recommended?.limit, 'bytes', 'mb', false) || undefined,
+          },
+        }),
       };
+      newHeldLabels[c] = [
+        ...(heldByHpaLabel(cpuObject) ? [`CPU: ${heldByHpaLabel(cpuObject)}`] : []),
+        ...(heldByHpaLabel(memoryObject) ? [`Memory: ${heldByHpaLabel(memoryObject)}`] : []),
+      ];
     }
 
     setAdditionalCpuInfo(newCpuInfo);
     setAdditionalMemInfo(newMemInfo);
     setAllocatedData(allocatedObject);
     setUpdatedData(recommendedObject);
+    setHeldLabels(newHeldLabels);
     setInitialized(true);
   }, [recommendation, initialized]);
 
@@ -847,7 +861,14 @@ const ResolveModal = ({ open, onClose, recommendation, clusterName, onSuccess }:
             ? Object.keys(updatedData).map((containerName) => (
                 <Box key={containerName} sx={{ display: 'flex', gap: ds.space[4], marginTop: ds.space[4] }}>
                   <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[5], width: '100%' }}>
-                    <Heading value={`Container Name - ${containerName}`} borderColor={ds.blue[500]} borderWidth='sm' />
+                    <Heading value={`Container Name - ${containerName}`} borderWidth='sm' />
+                    {heldLabels[containerName]?.map((label) => (
+                      <Box key={label}>
+                        <Label size='sm' tone='neutral' textTransform='none'>
+                          {label}
+                        </Label>
+                      </Box>
+                    ))}
                     <AutoOptimizeForm
                       handleSelectedAlgo={(buttonId: number, buttonValue: string) => handleSelectedAlgo(buttonId, buttonValue, containerName)}
                       handleSelectedBuffer={(buttonId: number, buttonValue: any) => handleSelectedBuffer(buttonId, buttonValue, containerName)}

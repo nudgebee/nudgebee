@@ -146,7 +146,7 @@ class RecommendationService:
                 config, account_id, self._executor, tenant_id=tenant_id
             )
         self._k8s_loader = ClusterService(account_id, self._executor, config)
-        self._strategy = NudgebeeStrategy(NudgebeeStrategySettings())
+        self._strategy = NudgebeeStrategy(NudgebeeStrategySettings(allow_hpa=False))
         self.errors: list[dict] = []
         self._timed_out_objects = 0
 

@@ -2,7 +2,11 @@ import logging
 import json
 from concurrent.futures import ThreadPoolExecutor
 
-from server.recommendation.vertical_rightsizing.models.objects import K8sObjectData, PodData
+from server.recommendation.vertical_rightsizing.models.objects import (
+    K8sObjectData,
+    PodData,
+    hpa_data_for_container,
+)
 from server.recommendation.vertical_rightsizing.models.config import Config
 from server.recommendation.vertical_rightsizing.models.allocations import ResourceAllocations, ResourceType
 
@@ -41,7 +45,11 @@ class ClusterService:
         }
         # Only include workloads that have at least one active pod in the database
         # This filters out stale workloads that were deleted from K8s but not marked inactive
-        query = """SELECT w.namespace, w.name, w.kind, w.labels::text, w.meta::text
+        query = """SELECT w.namespace, w.name, w.kind, w.labels::text, w.meta::text, w.hpa::text,
+                    fn_k8s_workload_hpa_status(w.hpa, w.created_at, (
+                        SELECT a.connection_status FROM agent a
+                        WHERE a.cloud_account_id = w.cloud_account_id AND a.type = 'k8s' LIMIT 1
+                    )) AS hpa_status
              FROM k8s_workloads w
              WHERE w.cloud_account_id = :cloud_account_id
                and w.is_active = true
@@ -79,6 +87,8 @@ class ClusterService:
                 kind = d["kind"]
                 meta = d["meta"]
                 meta_dict = json.loads(meta)
+                hpa_status = d["hpa_status"]
+                stored_hpa = json.loads(d["hpa"]) if d["hpa"] and hpa_status == "present" else None
                 if meta_dict.get("config") is not None and meta_dict["config"].get("containers") is not None:
                     for container_info in meta_dict["config"]["containers"]:
                         requests = {
@@ -120,7 +130,8 @@ class ClusterService:
                                 kind=kind,
                                 container=container_info["name"],
                                 allocations=ResourceAllocations(requests=requests, limits=limits),
-                                hpa=None,
+                                hpa=hpa_data_for_container(stored_hpa, container_info["name"]),
+                                hpa_status=hpa_status,
                                 selector=None,
                             )
                         )
