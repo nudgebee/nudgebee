@@ -12,6 +12,7 @@ import NotificationForm from './AutoOptimizeNotificationForm';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
 import { Switch } from '@ui/Switch';
+import { getPvcThresholdError } from './thresholdValidation';
 
 const NUMERIC_FIELD_WIDTH = 160;
 
@@ -72,6 +73,8 @@ const PVAutoOptimizeSingleConfiguration = ({
   );
   const [thresholdPct, setThresholdPct] = useState(autoOptimizeData?.rule?.rightsize_threshold_pct ?? 80);
   const [increasePct, setIncreasePct] = useState(autoOptimizeData?.rule?.increase_by_pct ?? 10);
+  const [showThresholdError, setShowThresholdError] = useState(false);
+  const thresholdError = getPvcThresholdError(thresholdPct);
 
   useEffect(() => {
     if (msTeamName) {
@@ -158,6 +161,12 @@ const PVAutoOptimizeSingleConfiguration = ({
 
   const handleCreateAutoPilotRule = () => {
     if (!validateAutoPilotRequest()) {
+      return;
+    }
+
+    setShowThresholdError(true);
+    if (thresholdError) {
+      snackbar.error(thresholdError);
       return;
     }
 
@@ -385,6 +394,7 @@ const PVAutoOptimizeSingleConfiguration = ({
             suffix='%'
             size='sm'
             value={String(thresholdPct ?? '')}
+            error={showThresholdError ? thresholdError : undefined}
             name='thresholdPct'
             type='number'
             onChange={(value) => setThresholdPct(value)}

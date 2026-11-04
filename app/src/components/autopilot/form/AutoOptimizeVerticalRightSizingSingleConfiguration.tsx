@@ -18,6 +18,7 @@ import PropTypes from 'prop-types';
 import buttonConfiguration from '@lib/buttonConfiguration';
 import ActionButtons from './AutoOptimizeActionButtons';
 import { getCronError, normalizeCron } from './cronValidation';
+import { getMaxChangeError, getMinChangeError } from './thresholdValidation';
 import NotificationForm from './AutoOptimizeNotificationForm';
 import { ds } from 'src/utils/colors';
 import RunbookTargetResource from '@components/runbooks/RunbookTargetResource';
@@ -192,6 +193,13 @@ const VerticalAutoOptimizeSingleConfiguration = ({
   const [maxCPU, setMaxCPU] = useState(autoOptimizeData?.rule?.cpu?.trigger?.max_change_pct ?? 100);
   const [minMemory, setMinMemory] = useState(autoOptimizeData?.rule?.memory?.trigger?.change_pct ?? 10);
   const [maxMemory, setMaxMemory] = useState(autoOptimizeData?.rule?.memory?.trigger?.max_change_pct ?? 100);
+  const [showThresholdErrors, setShowThresholdErrors] = useState(false);
+  const thresholdErrors = {
+    minCPU: getMinChangeError('CPU', minCPU),
+    maxCPU: getMaxChangeError('CPU', maxCPU, minCPU),
+    minMemory: getMinChangeError('Memory', minMemory),
+    maxMemory: getMaxChangeError('Memory', maxMemory, minMemory),
+  };
   const [raisePullRequest, setRaisePullRequest] = useState(autoOptimizeData?.attributes?.git_ops_config?.enabled || false);
   // Zero-downtime in-place apply (KEP-1287). in_place governs direct (deploy)
   // apply; resizePolicyMode is written into the PR (GitOps). Both take effect
@@ -799,20 +807,10 @@ const VerticalAutoOptimizeSingleConfiguration = ({
       }
     }
 
-    if (!minMemory) {
-      snackbar.error('Minimum Memory cannot be empty!');
-      return;
-    }
-    if (!minCPU) {
-      snackbar.error('Minimum CPU cannot be empty!');
-      return;
-    }
-    if (maxMemory < minMemory) {
-      snackbar.error('Maximum Memory cannot be less than Minimum Memory');
-      return;
-    }
-    if (maxCPU < minCPU) {
-      snackbar.error('Maximum CPU cannot be less than Minimum CPU');
+    setShowThresholdErrors(true);
+    const thresholdError = Object.values(thresholdErrors).find(Boolean);
+    if (thresholdError) {
+      snackbar.error(thresholdError);
       return;
     }
 
@@ -1175,6 +1173,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                           suffix='%'
                           size='sm'
                           value={isNaN(minCPU) ? '' : String(minCPU)}
+                          error={showThresholdErrors ? thresholdErrors.minCPU : undefined}
                           type='number'
                           onChange={(value) => {
                             if (value != null && value != undefined && !isNaN(Number(value))) {
@@ -1201,6 +1200,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                           suffix='%'
                           size='sm'
                           value={isNaN(maxCPU) ? '' : String(maxCPU)}
+                          error={showThresholdErrors ? thresholdErrors.maxCPU : undefined}
                           type='number'
                           onChange={(value) => {
                             if (value != null && value != undefined && !isNaN(Number(value))) {
@@ -1243,6 +1243,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                           suffix='%'
                           size='sm'
                           value={isNaN(minMemory) ? '' : String(minMemory)}
+                          error={showThresholdErrors ? thresholdErrors.minMemory : undefined}
                           type='number'
                           onChange={(value) => {
                             if (value != null && value != undefined && !isNaN(Number(value))) {
@@ -1269,6 +1270,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                           suffix='%'
                           size='sm'
                           value={isNaN(maxMemory) ? '' : String(maxMemory)}
+                          error={showThresholdErrors ? thresholdErrors.maxMemory : undefined}
                           type='number'
                           onChange={(value) => {
                             if (value != null && value != undefined) {
