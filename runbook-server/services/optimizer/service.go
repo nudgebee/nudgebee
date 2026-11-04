@@ -214,6 +214,14 @@ func (s *optimizerService) NotifyPRsReady(ctx context.Context, autoOptimizeID uu
 	return nil
 }
 
+// validateFrequency keeps the cron parser's own wording out of a message users read.
+func validateFrequency(freq string) error {
+	if _, err := cron.ParseStandard(freq); err != nil {
+		return common.ErrorBadRequest(fmt.Sprintf("Invalid cron expression %q: expected five valid fields (minute hour day-of-month month day-of-week)", freq))
+	}
+	return nil
+}
+
 func (s *optimizerService) calculateNextScheduleTime(cronExpr string, from time.Time) *time.Time {
 	sched, err := cron.ParseStandard(cronExpr)
 	if err != nil {
@@ -410,8 +418,8 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 	freq := oldAO.ScheduleTime
 	if req.Schedule.Frequency != "" {
 		freq = getFrequency(req.Category, req.Schedule.Frequency)
-		if _, err := cron.ParseStandard(freq); err != nil {
-			return nil, fmt.Errorf("invalid cron frequency: %w", err)
+		if err := validateFrequency(freq); err != nil {
+			return nil, err
 		}
 	}
 
@@ -521,8 +529,8 @@ func (s *optimizerService) CreateAutoOptimize(ctx context.Context, sc *security.
 	}
 
 	freq := getFrequency(req.Category, req.Schedule.Frequency)
-	if _, err := cron.ParseStandard(freq); err != nil {
-		return nil, fmt.Errorf("invalid cron frequency: %w", err)
+	if err := validateFrequency(freq); err != nil {
+		return nil, err
 	}
 
 	startAt := req.Schedule.StartDate

@@ -17,6 +17,7 @@ import k8sApi from '@api1/kubernetes';
 import PropTypes from 'prop-types';
 import buttonConfiguration from '@lib/buttonConfiguration';
 import ActionButtons from './AutoOptimizeActionButtons';
+import { getCronError, normalizeCron } from './cronValidation';
 import NotificationForm from './AutoOptimizeNotificationForm';
 import { ds } from 'src/utils/colors';
 import RunbookTargetResource from '@components/runbooks/RunbookTargetResource';
@@ -119,6 +120,8 @@ const VerticalAutoOptimizeSingleConfiguration = ({
   const [isWeeklyTimeFrameOpen, setIsWeeklyTimeFrameOpen] = useState(false);
   const [selectedTimeFrame, setSelectedTimeFrame] = useState<string>('Cron Expression');
   const [cronExpression, setCronExpression] = useState(autoOptimizeData?.schedule_time || '');
+  const [showCronError, setShowCronError] = useState(false);
+  const cronError = getCronError(cronExpression);
   const [scheduleHours, setScheduleHours] = useState<string[]>([]);
   const [endDateError, setEndDateError] = useState('');
   const [scheduleDays, setScheduleDays] = useState<string[]>([]);
@@ -779,6 +782,12 @@ const VerticalAutoOptimizeSingleConfiguration = ({
       return;
     }
 
+    setShowCronError(true);
+    if (cronError) {
+      snackbar.error(cronError);
+      return;
+    }
+
     if (!validateAutoPilotRequest()) {
       return;
     }
@@ -812,14 +821,6 @@ const VerticalAutoOptimizeSingleConfiguration = ({
       return;
     }
 
-    if (cronExpression) {
-      const cronExpressionArray = cronExpression.split(' ');
-      if (cronExpressionArray.length !== 5) {
-        snackbar.error('Invalid cron expression');
-        return;
-      }
-    }
-
     if (setIsLoading) {
       setIsLoading(true);
     }
@@ -848,7 +849,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
         in_place: inPlace,
       },
       schedule: {
-        frequency: cronExpression == '' ? '0 * * * *' : cronExpression,
+        frequency: normalizeCron(cronExpression) || '0 * * * *',
         start_date: cleanupDateFormat(selectedDate?.startDate?.toISOString() ?? new Date()),
         end_date: cleanupDateFormat(selectedDate?.endDate?.toISOString() ?? null),
       },
@@ -1323,7 +1324,14 @@ const VerticalAutoOptimizeSingleConfiguration = ({
           <Box>
             <TimeHeader title='Cron Expression' subtitle='Leave empty to run every hour.' />
             <Box sx={{ width: ds.space.mul(0, 75) }}>
-              <Input size='sm' value={cronExpression} name='updateCron' onChange={updateCronJob} disabled={reviewAutoOptimize} />
+              <Input
+                size='sm'
+                value={cronExpression}
+                name='updateCron'
+                onChange={updateCronJob}
+                error={showCronError ? cronError : undefined}
+                disabled={reviewAutoOptimize}
+              />
             </Box>
           </Box>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[5], marginTop: ds.space.mul(0, 5) }}>
