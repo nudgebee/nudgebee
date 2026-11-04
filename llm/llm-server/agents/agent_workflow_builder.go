@@ -1669,6 +1669,7 @@ CONDITIONAL TASK DEPENDENCIES:
 - When task A has an "if" condition and task B depends on A, B MUST handle the case where A was skipped.
 - Use the | default() filter: {{ Tasks['A'].output.data | default('') }} to avoid "Can't use Getitem on None" errors.
 - Or give B its own "if" condition that checks the same prerequisite as A.
+- core.approval always completes; reject is only output.status. Every task with a core.approval in depends_on needs if: "{{ Tasks['<approval_id>'].output.status == 'approve' }}" (unless it is meant to run on reject), else the remediation runs after a reject.
 
 REGRESSION PREVENTION:
 - After modifying ANY task, call get_task to verify the change applied correctly.
@@ -3089,7 +3090,7 @@ FLOW CONTROL:
 - core.switch → Branch based on value. Params: value, branches{}. Output: matched branch result. Tasks in UNSELECTED branches (and tasks that depend only on them) are stamped SKIPPED at run time — see SWITCH FAN-IN below before joining branch outputs.
 - core.group → Group sub-tasks. Params: tasks[]. Output: { workflowId, runId }
 - core.wait → Pause execution. Params: duration (e.g. "5m"). Output: { waited }
-- core.approval → Request human approval. Params: message, timeout. Output: approval response
+- core.approval → Request human approval. Params: message, timeout. Output: { status } = the approval_options value picked ("approve"/"reject" by default). Reject does NOT stop the automation: every step that depends on the approval needs if: "{{ Tasks['<approval_id>'].output.status == 'approve' }}" or it runs on reject too.
 - core.call-workflow → Call another automation. Params: workflow_name, inputs{}. Output: { workflow_id, run_id, output }
 - core.print → Print a message. Params: message. Output: { data }
 
@@ -3294,6 +3295,7 @@ APPROVAL GATES (proactive — suggest even if the user didn't ask):
 - Suggest a core.approval task BEFORE any destructive or high-impact operation:
   Deleting resources, stopping/terminating instances or pods, scaling down to zero, modifying IAM/security groups/access policies, draining/cordoning nodes, database migrations, deploying to production, modifying DNS or load balancer configs.
 - If any step targets a "prod" or "production" environment, suggest approval.
+- Gate every step that depends on the approval with if: "{{ Tasks['<approval_id>'].output.status == 'approve' }}" (the first approval_options value); without it the step runs even when the approver rejects.
 
 ERROR HANDLING (suggest based on task risk):
 - Non-critical tasks (notifications, debug prints): failure_policy: { action: "continue" }
@@ -4049,6 +4051,24 @@ func (a *WorkflowBuilderAgent) validateTaskHints(taskType string, args map[strin
 						break
 					}
 				}
+			}
+		}
+	}
+
+	// 4. A step after a core.approval runs on reject too unless its if reads that approval.
+	ifExpr, _ := args["if"].(string)
+	if deps, ok := args["depends_on"].([]interface{}); ok {
+		taskTypeMap := a.getTaskTypeMap()
+		for _, d := range deps {
+			dep, ok := d.(string)
+			if !ok || dep == "" {
+				continue
+			}
+			readsDep := containsAny(ifExpr, "Tasks['"+dep+"']", `Tasks["`+dep+`"]`, "Tasks."+dep+".")
+			if taskTypeMap[dep] == "core.approval" && !readsDep {
+				fmt.Fprintf(&warnings,
+					"\n⚠️ WARNING: Depends on approval '%s' but has no if on its answer, so it runs even when the approver rejects. Add if: \"{{ Tasks['%s'].output.status == 'approve' }}\" unless it should run on reject.",
+					dep, dep)
 			}
 		}
 	}

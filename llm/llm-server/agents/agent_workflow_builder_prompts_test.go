@@ -92,4 +92,9 @@ func TestWorkflowBuilderPromptEngineRules(t *testing.T) {
 	clarification := getClarificationSystemPrompt("e", "c", "i")
 	assert.Contains(t, clarification, "{{ Configs.slack_channel }} as a placeholder in its params, never as an input's default")
 	assert.Contains(t, clarification, "{{ Configs.slack_user_id }} as a placeholder in its params, never as an input's default")
+
+	// (f) steps after a core.approval must be gated, since reject alone does not stop the run (#40462).
+	gate := "{{ Tasks['<approval_id>'].output.status == 'approve' }}"
+	assert.Contains(t, planning, gate, "planning context missing the approval gate rule (#40462)")
+	assert.Contains(t, build, gate, "build prompt missing the approval gate rule (#40462)")
 }

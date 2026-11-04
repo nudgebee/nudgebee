@@ -84,7 +84,7 @@ FLOW CONTROL:
 - core.switch → Branch based on value. Params: value, branches{}. Output: matched branch result. Tasks in UNSELECTED branches (and tasks that depend only on them) are stamped SKIPPED at run time — see SWITCH FAN-IN below before joining branch outputs.
 - core.group → Group sub-tasks. Params: tasks[]. Output: { workflowId, runId }
 - core.wait → Pause execution. Params: duration (e.g. "5m"). Output: { waited }
-- core.approval → Request human approval. Params: message, timeout. Output: approval response
+- core.approval → Request human approval. Params: message, timeout. Output: { status } = the approval_options value picked ("approve"/"reject" by default). Reject does NOT stop the automation: every step that depends on the approval needs if: "{{ Tasks['<approval_id>'].output.status == 'approve' }}" or it runs on reject too.
 - core.call-workflow → Call another automation. Params: workflow_name, inputs{}. Output: { workflow_id, run_id, output }
 - core.print → Print a message. Params: message. Output: { data }
 

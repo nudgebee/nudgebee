@@ -64,3 +64,52 @@ func (s *ExecutorTestSuite) TestMatrixDependencyKeepsSiblingDependencies() {
 	// tail must render after gate completed, so it sees gate's status and output.
 	s.JSONEq(`{"tail":"COMPLETED/gate-done"}`, resultStr)
 }
+
+// runApprovalGate runs approval → restart, where restart carries the `if` the
+// core.approval docs recommend, and returns the rendered workflow output (#40462).
+func (s *ExecutorTestSuite) runApprovalGate(choice string) string {
+	s.registerFanInActivities()
+	// Stands in for the approver's answer: core.approval completes with the chosen option.
+	s.env.RegisterActivityWithOptions(func(ctx context.Context, params map[string]any) (any, error) {
+		return map[string]any{"status": choice}, nil
+	}, activity.RegisterOptions{Name: "core.approval"})
+	executor := s.newFanInExecutor()
+
+	wf := &model.Workflow{
+		ID:        "test-approval-gate-wf",
+		TenantID:  "test-tenant",
+		AccountID: "test-account",
+		Definition: model.WorkflowDefinition{
+			Tasks: []model.Task{
+				{ID: "approve-restart", Type: "core.approval", Params: map[string]any{}},
+				{
+					ID:        "restart_service",
+					Type:      "core.print",
+					DependsOn: []string{"approve-restart"},
+					If:        "{{ Tasks['approve-restart'].output.status == 'approve' }}",
+					Params:    map[string]any{"message": "restarted"},
+				},
+			},
+			Output: map[string]any{
+				"restart": "{{ Tasks['restart_service'].status }}",
+			},
+		},
+	}
+
+	s.env.RegisterWorkflow(executor.ExecuteWorkflowInternal)
+	s.env.ExecuteWorkflow(executor.ExecuteWorkflowInternal, wf, nil)
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+
+	var resultStr string
+	s.NoError(s.env.GetWorkflowResult(&resultStr))
+	return resultStr
+}
+
+func (s *ExecutorTestSuite) TestApprovalGateIfSkipsStepOnReject() {
+	s.JSONEq(`{"restart":"SKIPPED"}`, s.runApprovalGate("reject"))
+}
+
+func (s *ExecutorTestSuite) TestApprovalGateIfRunsStepOnApprove() {
+	s.JSONEq(`{"restart":"COMPLETED"}`, s.runApprovalGate("approve"))
+}

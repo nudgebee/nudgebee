@@ -231,6 +231,7 @@ CONDITIONAL TASK DEPENDENCIES:
 - When task A has an "if" condition and task B depends on A, B MUST handle the case where A was skipped.
 - Use the | default() filter: {{ Tasks['A'].output.data | default('') }} to avoid "Can't use Getitem on None" errors.
 - Or give B its own "if" condition that checks the same prerequisite as A.
+- core.approval always completes; reject is only output.status. Every task with a core.approval in depends_on needs if: "{{ Tasks['<approval_id>'].output.status == 'approve' }}" (unless it is meant to run on reject), else the remediation runs after a reject.
 
 REGRESSION PREVENTION:
 - After modifying ANY task, call get_task to verify the change applied correctly.

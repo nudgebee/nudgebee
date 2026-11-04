@@ -204,3 +204,25 @@ func TestWorkflowBuilderPromptsDoNotQuoteAnswerTags(t *testing.T) {
 		assert.NotContains(t, prompt, "<content>", "%s prompt", name)
 	}
 }
+
+func TestValidateTaskHintsApprovalDependentNeedsIf(t *testing.T) {
+	a := &WorkflowBuilderAgent{}
+	a.state.WorkingWorkflow = map[string]interface{}{"definition": map[string]interface{}{"tasks": []interface{}{
+		map[string]interface{}{"id": "approve-restart", "type": "core.approval"},
+		map[string]interface{}{"id": "collect", "type": "core.print"},
+	}}}
+	task := func(ifExpr string, deps ...interface{}) map[string]interface{} {
+		return map[string]interface{}{"id": "restart", "type": "core.print", "depends_on": deps, "if": ifExpr}
+	}
+
+	hint := a.validateTaskHints("core.print", task("", "approve-restart"), "")
+	assert.Contains(t, hint, "runs even when the approver rejects")
+	assert.Contains(t, hint, "{{ Tasks['approve-restart'].output.status == 'approve' }}")
+
+	gated := task("{{ Tasks['approve-restart'].output.status == 'approve' }}", "approve-restart")
+	assert.NotContains(t, a.validateTaskHints("core.print", gated, ""), "approver rejects")
+	assert.NotContains(t, a.validateTaskHints("core.print", task("", "collect"), ""), "approver rejects", "only core.approval deps need the gate")
+	other := task("{{ Tasks['collect'].output.data == 'approve-restart' }}", "approve-restart")
+	assert.Contains(t, a.validateTaskHints("core.print", other, ""), "approver rejects", "an if that does not read the approval still needs the gate")
+	assert.NotContains(t, a.validateTaskHints("core.print", task("{{ Tasks[''] }}", "", 42, nil), ""), "approver rejects", "empty or non-string deps are ignored")
+}
