@@ -186,6 +186,8 @@ func (t *WorkloadRestartTask) InputSchema() *types.Schema {
 				Title:       "Kind",
 				Order:       3,
 				Options:     []string{"Pod", "Deployment", "DaemonSet", "StatefulSet", "ReplicaSet"},
+				// Passed to kubectl, which also takes short names and plurals (deploy, sts).
+				OpenOptions: true,
 				DependsOn:   []string{"account_id", "namespace"},
 			},
 			"name": {

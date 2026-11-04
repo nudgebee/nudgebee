@@ -55,7 +55,7 @@ definition:
       params:
         namespace: "{{ Inputs.event.subject_namespace }}"
         kind: "{{ Inputs.event.subject_owner_kind if Inputs.event.subject_owner else 'Pod' }}"
-        name: "{{ Inputs.event.subject_owner or Inputs.event.subject_name }}"
+        pod_name: "{{ Inputs.event.subject_owner or Inputs.event.subject_name }}"
         profile_type: "memory"
         event_id: "{{ Inputs.event.id }}"
   timeout: "15m"

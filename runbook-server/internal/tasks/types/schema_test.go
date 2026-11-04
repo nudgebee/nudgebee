@@ -206,3 +206,63 @@ func TestSchemaValidateOptions(t *testing.T) {
 		assert.ElementsMatch(t, []string{"mode", "event.priority"}, got)
 	})
 }
+
+func TestSchemaValidateNormalizesOptions(t *testing.T) {
+	schema := &Schema{Properties: map[string]Property{
+		"algorithm": {Type: PropertyTypeString, Options: []string{"md5", "sha256"}},
+		"method":    {Type: PropertyTypeString, Options: []string{"GET", "POST"}},
+		"auth_type": {Type: PropertyTypeString, Options: []string{"", "bearer"}},
+		"duration":  {Type: PropertyTypeString, Options: []string{"5m", "1h"}, OpenOptions: true},
+		"token":     {Type: PropertyTypeString, RequiredWhen: &RequiredWhen{Field: "auth_type", Value: []string{"bearer"}}},
+		"event": {Type: PropertyTypeObject, Schema: &Schema{Properties: map[string]Property{
+			"priority": {Type: PropertyTypeString, Options: []string{"INFO", "HIGH"}},
+		}}},
+	}}
+
+	tests := []struct {
+		name    string
+		params  map[string]any
+		want    map[string]any
+		wantErr string
+	}{
+		{name: "exact option is kept", params: map[string]any{"algorithm": "sha256"}, want: map[string]any{"algorithm": "sha256"}},
+		{name: "other case is rewritten to the option", params: map[string]any{"algorithm": "SHA256"}, want: map[string]any{"algorithm": "sha256"}},
+		{name: "rewrites towards an upper-case option", params: map[string]any{"method": "post"}, want: map[string]any{"method": "POST"}},
+		{name: "surrounding whitespace is trimmed", params: map[string]any{"algorithm": " md5 "}, want: map[string]any{"algorithm": "md5"}},
+		{name: "template value is not checked", params: map[string]any{"algorithm": "{{ inputs.algo }}"}, want: map[string]any{"algorithm": "{{ inputs.algo }}"}},
+		{name: "block template value is not checked", params: map[string]any{"algorithm": "{% if x %}md5{% endif %}"}, want: map[string]any{"algorithm": "{% if x %}md5{% endif %}"}},
+		{name: "open field keeps an unlisted value", params: map[string]any{"duration": "2h"}, want: map[string]any{"duration": "2h"}},
+		{name: "open field still fixes case", params: map[string]any{"duration": "1H"}, want: map[string]any{"duration": "1h"}},
+		{name: "nested option is rewritten", params: map[string]any{"event": map[string]any{"priority": "high"}}, want: map[string]any{"event": map[string]any{"priority": "HIGH"}}},
+		{
+			name:    "unlisted value is rejected with the options",
+			params:  map[string]any{"algorithm": "sha3"},
+			wantErr: `invalid value for parameter 'algorithm': "sha3" is not one of the allowed values [md5, sha256]`,
+		},
+		{
+			name:    "nested unlisted value names the path",
+			params:  map[string]any{"event": map[string]any{"priority": "urgent"}},
+			wantErr: `event.invalid value for parameter 'priority': "urgent"`,
+		},
+		{
+			name:    "rewritten value drives RequiredWhen",
+			params:  map[string]any{"auth_type": "Bearer"},
+			wantErr: "missing required parameter: 'token'",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := schema.Validate(tt.params)
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, tt.params)
+		})
+	}
+
+	t.Run("open field is never a run-time violation", func(t *testing.T) {
+		assert.Empty(t, schema.OptionViolations(map[string]any{"duration": "2h"}))
+	})
+}

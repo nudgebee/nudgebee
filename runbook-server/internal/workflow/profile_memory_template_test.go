@@ -66,7 +66,7 @@ func TestProfileMemoryNearLimitTemplateExpressions(t *testing.T) {
 		assert.Equal(t, "true", strings.ToLower(render(c, capture.If)))
 		assert.Equal(t, "true", strings.ToLower(render(c, mark.If)))
 		assert.Equal(t, "deployment", render(c, capture.Params["kind"]))
-		assert.Equal(t, "workflow-server", render(c, capture.Params["name"]))
+		assert.Equal(t, "workflow-server", render(c, capture.Params["pod_name"]))
 		assert.Equal(t, "memory_profile_acc-1_nudgebee_workflow-server", stateKey(c))
 	})
 
@@ -80,7 +80,7 @@ func TestProfileMemoryNearLimitTemplateExpressions(t *testing.T) {
 		pod := map[string]any{"id": "ev-2", "cloud_account_id": "acc-1", "subject_namespace": "ns", "subject_name": "postgresql-0", "subject_owner": "", "subject_owner_kind": ""}
 		c := ctxWith(pod, map[string]any{})
 		assert.Equal(t, "Pod", render(c, capture.Params["kind"]))
-		assert.Equal(t, "postgresql-0", render(c, capture.Params["name"]))
+		assert.Equal(t, "postgresql-0", render(c, capture.Params["pod_name"]))
 		assert.Equal(t, "memory_profile_acc-1_ns_postgresql-0", stateKey(c))
 	})
 }

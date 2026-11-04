@@ -325,6 +325,8 @@ func (t *RunScriptTask) InputSchema() *types.Schema {
 				Required:    false,
 				Default:     "bash",
 				Options:     []string{"bash", "javascript", "python", "powershell"},
+				// The kubernetes executor also runs sh.
+				OpenOptions: true,
 				Title:       "Language",
 				Order:       4,
 			},

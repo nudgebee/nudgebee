@@ -293,12 +293,14 @@ func (t *ContinuousRightsizeTask) InputSchema() *types.Schema {
 				DependsOn: []string{"account_id"},
 			},
 			"kind": {
-				Type:      types.PropertyTypeString,
-				Required:  true,
-				Title:     "Kind",
-				Options:   []string{"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Rollout"},
-				Order:     3,
-				DependsOn: []string{"account_id"},
+				Type:     types.PropertyTypeString,
+				Required: true,
+				Title:    "Kind",
+				Options:  []string{"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Rollout"},
+				// Forwarded to the in-cluster agent, which decides what it supports.
+				OpenOptions: true,
+				Order:       3,
+				DependsOn:   []string{"account_id"},
 			},
 			"name": {
 				Type:      types.PropertyTypeString,
@@ -326,6 +328,8 @@ func (t *ContinuousRightsizeTask) InputSchema() *types.Schema {
 							Title:       "Recommended (Based on)",
 							Description: "Algorithm used to compute the CPU recommendation.",
 							Options:     cpuAlgoOptions,
+							// Any P<n> percentile works, not only the listed ones.
+							OpenOptions: true,
 							Default:     "NB Algo",
 							Order:       1,
 						},
@@ -373,6 +377,8 @@ func (t *ContinuousRightsizeTask) InputSchema() *types.Schema {
 							Title:       "Recommended (Based on)",
 							Description: "Algorithm used to compute the memory recommendation.",
 							Options:     memAlgoOptions,
+							// Any P<n> percentile works, not only the listed ones.
+							OpenOptions: true,
 							Default:     "NB Algo",
 							Order:       1,
 						},

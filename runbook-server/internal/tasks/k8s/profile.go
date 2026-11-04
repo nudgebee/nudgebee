@@ -492,6 +492,8 @@ func (t *ProfileTask) InputSchema() *types.Schema {
 				Title:       "Kind",
 				Order:       3,
 				Options:     []string{"Pod", "Deployment", "DaemonSet", "StatefulSet", "ReplicaSet", "Rollout"},
+				// Passed to kubectl, which also takes short names and plurals (deploy, sts).
+				OpenOptions: true,
 			},
 			"pod_name": {
 				Type:        types.PropertyTypeString,
@@ -533,6 +535,8 @@ func (t *ProfileTask) InputSchema() *types.Schema {
 				Title:       "Language",
 				Order:       8,
 				Options:     []string{"go", "java", "python", "node", "ruby"},
+				// Forwarded to the in-cluster agent, which decides what it supports.
+				OpenOptions: true,
 			},
 			"event_id": {
 				Type:     types.PropertyTypeString,

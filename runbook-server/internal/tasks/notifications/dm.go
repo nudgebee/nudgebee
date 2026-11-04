@@ -85,6 +85,8 @@ func (t *DmSendTask) InputSchema() *types.Schema {
 				Description: "Notification Provider",
 				Required:    true,
 				Options:     []string{"slack"},
+				// Google Chat DMs also work; only ms_teams is refused.
+				OpenOptions: true,
 				Order:       1,
 			},
 			"user_id": {
