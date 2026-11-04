@@ -2457,6 +2457,24 @@ describe('steps in order (after)', () => {
     expect(apiAskNudgebee.aiGenerateInvestigate.mock.calls[0][0].remediation_pick).toMatchObject({ option: 2, plan_version: 'pv-aws', kind: 'run' });
   });
 
+  it('a next step that needs a repository: Raise a PR… opens the picker on the collapsed card', async () => {
+    apiTickets.listGitIntegrations.mockResolvedValue([]);
+    const actions = [
+      awsPlan.actions[0],
+      {
+        action: 'Bound the cache in the app',
+        kind: 'fix',
+        delivery: 'source',
+        execute_command: '',
+        required_change: { where: 'deployment_source', target: 'deployment/leaky-app', change: 'Add an LRU bound to the cache' },
+        after: awsPlan.actions[0].action,
+      },
+    ];
+    renderPanel({ ...awsPlan, actions, loop: ready }, { resolutions: [step1Failed] });
+    fireEvent.click(within(screen.getByTestId('remediation-loop-next-step')).getByTestId('remediation-loop-pick-repo-2'));
+    expect(await screen.findByTestId('remediation-loop-repo-picker')).toBeInTheDocument();
+  });
+
   it('once the next step is picked the card says it is being fixed, and the step cannot be sent twice', async () => {
     apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
     renderPanel({ ...awsPlan, loop: ready }, { resolutions: [step1Failed] });

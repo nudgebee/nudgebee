@@ -2269,14 +2269,6 @@ const RemediationLoopPanel = ({
         </Box>
       ) : null}
       {hardening.length ? <OptionalHardening items={hardening} /> : null}
-      {repoPicker ? (
-        <RepoPicker
-          guess={optionRepoOf(loop, repoPicker.option).repo || requiredChangeOf(repoPicker.action)?.repo || ''}
-          saves={requiredChangeOf(repoPicker.action)?.where === 'code' && Boolean(trimmed(loop.workload_resource_id)) && canAct}
-          onPick={(url) => pickRepoAndRaise(repoPicker.option, repoPicker.action, url)}
-          onClose={() => setRepoPicker(null)}
-        />
-      ) : null}
     </Box>
   );
   const planSection =
@@ -2492,6 +2484,14 @@ const RemediationLoopPanel = ({
           {whereEl}
         </Box>
       )}
+      {repoPicker ? (
+        <RepoPicker
+          guess={optionRepoOf(loop, repoPicker.option).repo || requiredChangeOf(repoPicker.action)?.repo || ''}
+          saves={requiredChangeOf(repoPicker.action)?.where === 'code' && Boolean(trimmed(loop.workload_resource_id)) && canAct}
+          onPick={(url) => pickRepoAndRaise(repoPicker.option, repoPicker.action, url)}
+          onClose={() => setRepoPicker(null)}
+        />
+      ) : null}
     </Box>
   );
 };
