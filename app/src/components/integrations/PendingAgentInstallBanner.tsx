@@ -30,6 +30,7 @@ import {
  * delayed, never lost. It clears itself for good the moment the agent reports in.
  */
 const POLL_MS = 30000;
+const ACCOUNT_DISABLED = 'disabled';
 
 /**
  * Where the reminder renders. The layout mounts it above the page as a fallback,
@@ -50,6 +51,11 @@ const PendingAgentInstallBanner = () => {
   // The account whose token is being renewed; one at a time, so a double click
   // can't mint (and invalidate) two tokens.
   const [renewingId, setRenewingId] = useState<string | null>(null);
+  // Accounts the user has since disabled: no agent is expected from them, so
+  // they're hidden — but kept, so re-enabling one brings its reminder back.
+  // null until the first status check answers, so a disabled account's reminder
+  // never flashes up on page load.
+  const [disabledIds, setDisabledIds] = useState<string[] | null>(null);
   // The store is keyed by tenant, and the tenant is only known once the session
   // resolves — a read before that hits a different key and finds nothing. Re-read
   // when it lands, and again on a tenant switch.
@@ -91,6 +97,19 @@ const PendingAgentInstallBanner = () => {
       if (document.visibilityState !== 'visible') {
         return;
       }
+      apiAccount
+        .listAccountStatuses(pendingIdsKey.split(','))
+        .then((rows) => {
+          if (!cancelled) {
+            setDisabledIds(rows.filter((row) => row?.status === ACCOUNT_DISABLED).map((row) => row.id));
+          }
+        })
+        .catch(() => {
+          // Keep the last answer; with none yet, fall back to showing every reminder.
+          if (!cancelled) {
+            setDisabledIds((previous) => previous ?? []);
+          }
+        });
       // No agent-type filter: this list mixes clusters (type k8s) with self-hosted
       // VM accounts (type proxy), and each account only carries agents of its own
       // kind, so filtering by id alone is exact.
@@ -141,7 +160,7 @@ const PendingAgentInstallBanner = () => {
     return () => clearTimeout(timer);
   }, [nextWakeAt, sync]);
 
-  const visible = pending.filter((entry) => !isPendingAgentInstallSnoozed(entry));
+  const visible = disabledIds === null ? [] : pending.filter((entry) => !isPendingAgentInstallSnoozed(entry) && !disabledIds.includes(entry.id));
 
   if (visible.length === 0) {
     return null;

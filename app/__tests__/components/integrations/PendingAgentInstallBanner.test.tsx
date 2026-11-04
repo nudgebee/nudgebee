@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import PendingAgentInstallBanner from '@components/integrations/PendingAgentInstallBanner';
 import { addPendingAgentInstall } from '@components/integrations/pendingAgentInstall';
 import apiAccount from '@api1/account';
@@ -9,10 +9,14 @@ import { toast } from '@ui/Toast';
 jest.mock('@lib/auth', () => ({ getCurrentTenant: () => ({ id: 'tenant-1' }), hasWriteAccess: jest.fn(() => true) }));
 jest.mock('next-auth/react', () => ({ useSession: () => ({ data: { tenant: { id: 'tenant-1' } } }) }));
 jest.mock('@api1/kubernetes1', () => ({ __esModule: true, default: { listK8sAccAgentHealth: jest.fn(() => Promise.resolve({ data: {} })) } }));
-jest.mock('@api1/account', () => ({ __esModule: true, default: { generateAgentToken: jest.fn() } }));
+jest.mock('@api1/account', () => ({
+  __esModule: true,
+  default: { generateAgentToken: jest.fn(), listAccountStatuses: jest.fn(() => Promise.resolve([])) },
+}));
 jest.mock('@ui/Toast', () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }));
 
 const generateAgentToken = apiAccount.generateAgentToken as jest.Mock;
+const listAccountStatuses = apiAccount.listAccountStatuses as jest.Mock;
 const writeText = jest.fn(() => Promise.resolve());
 
 describe('PendingAgentInstallBanner — Renew and copy command', () => {
@@ -20,6 +24,7 @@ describe('PendingAgentInstallBanner — Renew and copy command', () => {
     localStorage.clear();
     jest.clearAllMocks();
     (apiKubernetes1.listK8sAccAgentHealth as jest.Mock).mockResolvedValue({ data: {} });
+    listAccountStatuses.mockResolvedValue([]);
     (hasWriteAccess as jest.Mock).mockReturnValue(true);
     Object.assign(navigator, { clipboard: { writeText } });
   });
@@ -108,5 +113,64 @@ describe('PendingAgentInstallBanner — Renew and copy command', () => {
     render(<PendingAgentInstallBanner />);
     await screen.findByTestId('pending-agent-install-banner');
     expect(screen.queryByRole('button', { name: /Renew and copy command/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('PendingAgentInstallBanner — disabled accounts', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    jest.clearAllMocks();
+    (apiKubernetes1.listK8sAccAgentHealth as jest.Mock).mockResolvedValue({ data: {} });
+    (hasWriteAccess as jest.Mock).mockReturnValue(true);
+  });
+
+  it('shows nothing for an account the user has disabled', async () => {
+    addPendingAgentInstall('acc-1', 'Cluster A');
+    listAccountStatuses.mockResolvedValue([{ id: 'acc-1', status: 'disabled' }]);
+
+    render(<PendingAgentInstallBanner />);
+
+    await waitFor(() => expect(listAccountStatuses).toHaveBeenCalledWith(['acc-1']));
+    expect(screen.queryByTestId('pending-agent-install-banner')).not.toBeInTheDocument();
+  });
+
+  it('keeps reminding about the active account while hiding the disabled one', async () => {
+    addPendingAgentInstall('acc-1', 'Cluster A');
+    addPendingAgentInstall('acc-2', 'Cluster B');
+    listAccountStatuses.mockResolvedValue([
+      { id: 'acc-1', status: 'disabled' },
+      { id: 'acc-2', status: 'pending' },
+    ]);
+
+    render(<PendingAgentInstallBanner />);
+
+    const banner = await screen.findByTestId('pending-agent-install-banner');
+    expect(banner).toHaveTextContent('"Cluster B"');
+    expect(banner).not.toHaveTextContent('Cluster A');
+    expect(screen.getByRole('button', { name: 'Renew and copy command' })).toBeInTheDocument();
+  });
+
+  it('brings the reminder back once the account is enabled again', async () => {
+    addPendingAgentInstall('acc-1', 'Cluster A');
+    listAccountStatuses.mockResolvedValue([{ id: 'acc-1', status: 'disabled' }]);
+    render(<PendingAgentInstallBanner />);
+    await waitFor(() => expect(listAccountStatuses).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('pending-agent-install-banner')).not.toBeInTheDocument();
+
+    listAccountStatuses.mockResolvedValue([{ id: 'acc-1', status: 'active' }]);
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(await screen.findByTestId('pending-agent-install-banner')).toHaveTextContent('"Cluster A"');
+  });
+
+  it('still shows the reminder when the account status cannot be read', async () => {
+    addPendingAgentInstall('acc-1', 'Cluster A');
+    listAccountStatuses.mockRejectedValue(new Error('network'));
+
+    render(<PendingAgentInstallBanner />);
+
+    expect(await screen.findByTestId('pending-agent-install-banner')).toHaveTextContent('"Cluster A"');
   });
 });

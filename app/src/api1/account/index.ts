@@ -40,6 +40,17 @@ query list_account {
 }
 `;
 
+export const LIST_ACCOUNT_STATUS = `
+query AccountStatuses {
+  accounts: accounts_list(where: __WHERE__) {
+    rows {
+      id
+      status
+    }
+  }
+}
+`;
+
 export const LIST_MESSAGING_PLATFORMS_ACTION = `
 query ListMessagingPlatforms($object: messaging_platform_list_input) {
   messagingplatforms_list(object: $object) {
@@ -753,6 +764,16 @@ const apiAccount = {
       console.log('failed to generate agent token- ', err);
       return err;
     }
+  },
+  /** The current status ('active', 'pending', 'disabled', …) of the given accounts. Rejects on any failure. */
+  listAccountStatuses: async function (accountIds: string[]): Promise<{ id: string; status?: string }[]> {
+    const queryStr = LIST_ACCOUNT_STATUS.replace('__WHERE__', gqlStringify({ id: { _in: accountIds } }));
+    const response = await queryGraphQL(queryStr, 'AccountStatuses');
+    const rows = response?.data?.data?.accounts?.rows;
+    if (response?.data?.errors?.length || !Array.isArray(rows)) {
+      throw new Error('accounts_list returned no rows');
+    }
+    return rows;
   },
   getDefaultProvider: async function (data: any) {
     try {
