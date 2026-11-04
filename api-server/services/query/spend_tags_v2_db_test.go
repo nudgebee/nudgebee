@@ -54,8 +54,8 @@ func TestSpendTags_DB(t *testing.T) {
 
 	const tenant = "00000000-0000-0000-0000-0000000000aa"
 	id := func(prefix, n int) string { return fmt.Sprintf("00000000-0000-0000-%04d-%012d", prefix, n) }
-	aws1, aws2, gcp, k8s, awsEUR := id(1, 1), id(1, 2), id(1, 3), id(1, 4), id(1, 5)
-	for acct, provider := range map[string]string{aws1: "AWS", aws2: "AWS", gcp: "GCP", k8s: "K8s", awsEUR: "AWS"} {
+	aws1, aws2, gcp, k8s, awsEUR, awsServices := id(1, 1), id(1, 2), id(1, 3), id(1, 4), id(1, 5), id(1, 6)
+	for acct, provider := range map[string]string{aws1: "AWS", aws2: "AWS", gcp: "GCP", k8s: "K8s", awsEUR: "AWS", awsServices: "AWS"} {
 		mustExec(`INSERT INTO cloud_accounts (id, cloud_provider) VALUES ($1, $2)`, acct, provider)
 	}
 
@@ -107,6 +107,10 @@ func TestSpendTags_DB(t *testing.T) {
 	insert(gcp, "INR", "2026-10-25", 1, false, "", `{"nb_service_name": ["Invoice"]}`)
 	// An AWS account billed in EUR whose lines carry no Team tag.
 	daily(awsEUR, "EUR", "2026-10-01", "2026-10-25", 3, id(2, 50), `{"nb_service_name": ["AmazonEC2"]}`)
+	// 12 untagged services: more than a split names.
+	for i := 1; i <= 12; i++ {
+		daily(awsServices, "USD", "2026-10-01", "2026-10-25", float64(i), id(4, i), fmt.Sprintf(`{"nb_service_name": ["S%02d"]}`, i))
+	}
 
 	type valueRow struct {
 		AccountID string          `db:"account_id"`
@@ -242,6 +246,23 @@ func TestSpendTags_DB(t *testing.T) {
 		assert.Equal(t, 50, values)
 		assert.InDelta(t, 55, other, 1e-9, "1 + 2 + … + 10")
 		assert.InDelta(t, 60*61/2, total, 1e-9, "every row through D; the invoice line on 25 Oct is the newest day, after D")
+	})
+
+	t.Run("untagged spend names the top 10 services and folds the rest", func(t *testing.T) {
+		named, other := 0, 0.0
+		for _, r := range split("user:Team", awsServices) {
+			switch r.RowKind {
+			case "untagged":
+				named++
+				require.True(t, r.Service.Valid)
+				assert.NotContains(t, []string{"S01", "S02"}, r.Service.String)
+			case "untagged_other_services":
+				other += r.MTD
+				assert.False(t, r.Service.Valid)
+			}
+		}
+		assert.Equal(t, 10, named)
+		assert.InDelta(t, 24*3, other, 1e-9, "S01 and S02, 1–24 Oct")
 	})
 
 	t.Run("coverage per account, with the value count across accounts", func(t *testing.T) {

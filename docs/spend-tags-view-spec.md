@@ -184,6 +184,17 @@ change is promoted to prod, and a miss takes the fallback below.
   - the drawer's two reads, for the widest value.
 - Budget: each read under **3 s cold and 1 s warm**.
 
+**Result, 4 Nov 2026: missed, then fixed for the worst case.** On prod's two largest tenants, a
+split by a key with 2,200 to 3,200 values never finished (over 90 s). The bill is estimated at one
+row, so the labels joined it to the ranked lists as a nested loop. The labels now look values up in
+the ranked lists instead of joining them: on the same synthetic data that read went from 53 s to
+0.6 s at 100k bill lines a month, with the same rows.
+
+Every other read costs what reading and unpacking the bill lines costs, and it grows with them. On
+synthetic data on a laptop, opening the view took about 2 s at 100k lines a month and 20 to 30 s at
+1M, and reads did not finish in 4 minutes at 10M. Prod's tenants are not a customer sample, so the
+fallback below depends on customers' line counts, not on prod.
+
 **If a read misses:** take v4's D7 fallback, a key-level daily table of spend by (account,
 currency, key, value), before building. The filter, the overview and the drawer would then read
 it, and only the resources read would scan `spends`. The fallback is a schema change, so it goes

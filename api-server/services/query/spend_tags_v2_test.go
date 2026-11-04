@@ -107,8 +107,10 @@ func TestSpendTagsSQL(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, q, "s.date >= p.lm_start AND s.date <= p.today", "one index range over both windows")
 		assert.Contains(t, q, spendWindowsSamePeriodEnd)
-		assert.Contains(t, q, "vr.rk <= 50")
-		assert.Contains(t, q, "sr.rk <= 10")
+		assert.Contains(t, q, "FROM vr WHERE rk <= 50")
+		assert.Contains(t, q, "FROM sr WHERE rk <= 10")
+		assert.NotContains(t, q, "JOIN vr", "the bill is estimated at one row, so a join here runs as a nested loop over every value")
+		assert.NotContains(t, q, "JOIN sr", "same")
 	})
 
 	pair := func(key, value string) QueryWhereClause {

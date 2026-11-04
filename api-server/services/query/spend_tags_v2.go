@@ -341,17 +341,20 @@ sr AS (
 labeled AS (
 	SELECT b.tenant, b.cloud_account, b.unit, b.cloud_resource_id, b.mtd, b.lm, b.this_month,
 		CASE
-			WHEN b.value IS NOT NULL AND vr.rk <= ` + fmt.Sprint(spendTagsTopValues) + ` THEN 'value'
+			WHEN b.top_value THEN 'value'
 			WHEN b.value IS NOT NULL THEN 'other_values'
 			WHEN b.cloud_resource_id IS NULL THEN 'untagged_no_resource'
-			WHEN sr.rk <= ` + fmt.Sprint(spendTagsTopServices) + ` THEN 'untagged'
+			WHEN b.top_service THEN 'untagged'
 			ELSE 'untagged_other_services'
 		END AS row_kind,
-		CASE WHEN b.value IS NOT NULL AND vr.rk <= ` + fmt.Sprint(spendTagsTopValues) + ` THEN b.value END AS tag_value,
-		CASE WHEN b.value IS NULL AND b.cloud_resource_id IS NOT NULL AND sr.rk <= ` + fmt.Sprint(spendTagsTopServices) + ` THEN b.service END AS service
-	FROM bill b
-	LEFT JOIN vr ON b.value IS NOT NULL AND vr.tenant = b.tenant AND vr.unit = b.unit AND vr.value = b.value
-	LEFT JOIN sr ON b.value IS NULL AND sr.tenant = b.tenant AND sr.unit = b.unit AND sr.service = b.service
+		CASE WHEN b.top_value THEN b.value END AS tag_value,
+		CASE WHEN b.top_service THEN b.service END AS service
+	FROM (
+		SELECT bill.*,
+			value IS NOT NULL AND (tenant, unit, value) IN (SELECT tenant, unit, value FROM vr WHERE rk <= ` + fmt.Sprint(spendTagsTopValues) + `) AS top_value,
+			value IS NULL AND cloud_resource_id IS NOT NULL AND (tenant, unit, service) IN (SELECT tenant, unit, service FROM sr WHERE rk <= ` + fmt.Sprint(spendTagsTopServices) + `) AS top_service
+		FROM bill
+	) b
 )
 SELECT cast(l.tenant AS text) AS tenant_id, cast(l.cloud_account AS text) AS account_id, NULLIF(l.unit, '') AS currency_type,
 		{key}::text AS tag_key,
