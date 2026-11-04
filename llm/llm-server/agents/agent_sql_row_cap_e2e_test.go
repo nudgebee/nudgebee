@@ -161,3 +161,35 @@ func pageRows(t *testing.T, content string) []map[string]any {
 	require.NoError(t, json.Unmarshal([]byte(content), &cut))
 	return cut.Rows
 }
+
+// openStatusFilter matches a WHERE clause that keeps only Open rows.
+var openStatusFilter = regexp.MustCompile(`\b(?i:status)\s*(=\s*'Open'|(?i:in)\s*\(\s*'Open'\s*\))`)
+
+var countCall = regexp.MustCompile(`(?i)\bcount\s*\(`)
+
+// TestRecommendationCountsDefaultToOpen: with the real model on TEST_ACCOUNT, a plain
+// "how many" question must count only Open findings, not dismissed ones (#41836).
+func TestRecommendationCountsDefaultToOpen(t *testing.T) {
+	account, user := os.Getenv("TEST_ACCOUNT"), os.Getenv("TEST_USER")
+	if account == "" || user == "" {
+		t.Skip("TEST_ACCOUNT / TEST_USER not set")
+	}
+	const session = "ut-recommendation-counts-open"
+	require.NoError(t, core.DeleteConversationBySession(session, account, user))
+	resp, err := core.HandleConversationSessionRequest(security.NewRequestContextForSuperAdmin(),
+		&FinOpsAgent{accountId: account}, user, account, session,
+		"How many critical security vulnerabilities does this account have?")
+	require.NoError(t, err)
+
+	counts := 0
+	for _, step := range resp.AgentStepResponse {
+		f := step.Call.FunctionCall
+		if f == nil || f.Name != "recommendation_execute" || !countCall.MatchString(args(step)) {
+			continue
+		}
+		counts++
+		t.Logf("count query: %s", args(step))
+		assert.Regexp(t, openStatusFilter, args(step), "a count must keep only Open rows unless the user asks otherwise")
+	}
+	assert.Positive(t, counts, "the answer must come from a recommendation_execute count for this test to prove anything")
+}
