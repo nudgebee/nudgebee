@@ -11,6 +11,7 @@ import AutoOptimizeListingTable from './AutoOptimizeListingTable';
 import AutoPilotApprovalsListing from './AutoPilotApprovalsTable';
 import { useData } from '@context/DataContext';
 import { useUpdateAllClusterOption } from '@shared/layout/UpdateDataContext';
+import { readPersistedFilters, writePersistedFilters } from '@hooks/usePersistedFilters';
 
 interface AutoOptimizeTabsProps {
   subTab?: number;
@@ -52,6 +53,11 @@ const AutoOptimizeTabs: React.FC<AutoOptimizeTabsProps> = ({
   const [manualAccountId, setManualAccountId] = useState<string>('');
 
   const tenantId = getCurrentTenant().id;
+  const listingAccountsKey = `auto-optimize:accounts:v1:${tenantId}`;
+  // An empty array means every account the user can read.
+  const [listingAccountIds, setListingAccountIds] = useState<string[]>(
+    () => readPersistedFilters<{ accounts?: string[] }>(listingAccountsKey).accounts || []
+  );
   const { selectedCluster, allCluster } = useData();
   const updateAllClusters = useUpdateAllClusterOption();
 
@@ -105,6 +111,39 @@ const AutoOptimizeTabs: React.FC<AutoOptimizeTabsProps> = ({
     }
     setManualAccountId(value);
   };
+
+  const listingAccountOptions = useMemo(
+    () =>
+      (allCluster || [])
+        .filter((cluster: any) => cluster.cloud_provider === 'K8s' && cluster.value !== 'demo')
+        .map((cluster: any) => ({ label: cluster.label, value: cluster.value, group: cluster.cloud_provider.toUpperCase() })),
+    [allCluster]
+  );
+
+  // Demo rows are mock data served for the 'demo' id alone, so it only applies with no real account.
+  const selectedListingAccountIds = useMemo(
+    () => (!listingAccountOptions.length && resolvedAccountId === 'demo' ? ['demo'] : listingAccountIds),
+    [listingAccountOptions, listingAccountIds, resolvedAccountId]
+  );
+
+  const handleListingAccountChange = (values: string[]): void => {
+    setListingAccountIds(values);
+    writePersistedFilters(listingAccountsKey, { accounts: values });
+    if (values.length === 1) {
+      setManualAccountId(values[0]);
+    }
+  };
+
+  // A saved account the user can no longer see would filter the list to nothing. No real
+  // option means the accounts are loading or failed to load, so the saved ids stay.
+  useEffect(() => {
+    if (!listingAccountOptions.length || !listingAccountIds.length) return;
+    const valid = listingAccountIds.filter((id) => listingAccountOptions.some((option: { value: string }) => option.value === id));
+    if (valid.length !== listingAccountIds.length) {
+      setListingAccountIds(valid);
+      writePersistedFilters(listingAccountsKey, { accounts: valid });
+    }
+  }, [listingAccountOptions, listingAccountIds, listingAccountsKey]);
 
   useEffect(() => {
     const fetchMsTeamsChannels = async () => {
@@ -264,10 +303,10 @@ const AutoOptimizeTabs: React.FC<AutoOptimizeTabsProps> = ({
           autoOptimizeData={autoOptimizeData}
           setAutoOptimizeData={(data: any) => setAutoOptimizeData(data)}
           refresh={refreshListing}
-          accountOptions={accountOptions}
-          selectedAccountId={resolvedAccountId}
+          accountOptions={listingAccountOptions}
+          selectedAccountIds={selectedListingAccountIds}
           isAccountsLoading={allCluster == null}
-          onAccountChange={handleAccountChange}
+          onAccountChange={handleListingAccountChange}
         />
       )}
       {subTab == 1 && (

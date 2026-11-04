@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ListingLayout } from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
 import CustomSearch from '@shared/CustomSearch';
@@ -24,13 +24,17 @@ import CustomTable from '@shared/tables/CustomTable2';
 import AutoPilotApprovalStatusListingModal from '@components/autopilot/AutoPilotApprovalStatusListingModal';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
+import CloudProviderIcon from '@shared/icons/CloudIcon';
 import LastExecutedTime from '@components/autopilot/LastExecutedTime';
+
+const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
 const LISTING_HEADER = [
   'Name',
   'Status',
   { name: 'Category', width: '15%' },
   'Resource',
+  'Account',
   'Last Executed Time',
   'Next Scheduled',
   'Created At',
@@ -60,12 +64,14 @@ const AutoOptimizeListingTable = ({
   refresh,
   autoOptimizeData,
   accountOptions = [],
-  selectedAccountId = '',
+  selectedAccountIds,
   isAccountsLoading = false,
   onAccountChange,
 }) => {
   const router = useRouter();
   const autoPilotListId = 'auto-pilot';
+  const fallbackAccountId = selectedAccountIds[0] ?? '';
+  const latestListRequest = useRef(0);
   const { setAutoOptimizeNameRequest } = useData();
   const categoryMap = {
     vertical_rightsize: 'Scheduled Vertical RightSizing',
@@ -89,7 +95,7 @@ const AutoOptimizeListingTable = ({
   const [waitingForApprovalIds, setWaitingForApprovalIds] = useState(new Set());
 
   const getMenuItems = (item) => {
-    if (!hasWriteAccess(item?.account_id || selectedAccountId || router.query?.KubernetesDetails)) {
+    if (!hasWriteAccess(item?.account_id || fallbackAccountId || router.query?.KubernetesDetails)) {
       return [];
     }
 
@@ -123,8 +129,10 @@ const AutoOptimizeListingTable = ({
     setData([]);
     setTotalCount(0);
 
-    if (selectedAccountId) {
-      query['accountId'] = selectedAccountId;
+    if (selectedAccountIds.length === 1) {
+      query['accountId'] = selectedAccountIds[0];
+    } else if (selectedAccountIds.length > 1) {
+      query['accountIds'] = selectedAccountIds;
     }
     if (defaultQuery) {
       query = { ...query, ...defaultQuery };
@@ -147,12 +155,16 @@ const AutoOptimizeListingTable = ({
       setAutoOptimizeNameRequest(item?.name);
     };
 
+    const requestId = ++latestListRequest.current;
     setLoading(true);
     apiAutoPilot
       .listAutoPilot(recordsPerPage, currentPage * recordsPerPage, query)
       .then(async (res) => {
         const ids = (res?.data?.auto_pilot_listing ?? []).map((item) => item.id);
         const waitingForApproval = await apiAutoPilot.getAutoPilotIdsWaitingForApproval(ids).catch(() => new Set());
+        if (requestId !== latestListRequest.current) {
+          return;
+        }
         setWaitingForApprovalIds(waitingForApproval);
         let data = res?.data?.auto_pilot_listing?.map((item) => {
           return [
@@ -218,6 +230,7 @@ const AutoOptimizeListingTable = ({
                 </CustomLink>
               ),
             },
+            { component: <Text value={item?.account_name ?? '-'} /> },
             { component: <LastExecutedTime lastExecutedTime={item?.last_executed_time} lastScheduleTime={item?.last_schedule_time} /> },
             {
               component:
@@ -228,7 +241,7 @@ const AutoOptimizeListingTable = ({
             { component: <Text value={item?.user_updated_by ? item?.user_updated_by?.display_name : '-'} /> },
 
             {
-              component: hasWriteAccess(item.account_id || selectedAccountId || defaultQuery?.accountId) ? (
+              component: hasWriteAccess(item.account_id || fallbackAccountId || defaultQuery?.accountId) ? (
                 <ThreeDotsMenu sx={{ ...action.primary }} menuItems={getMenuItems(item)} data={item} onMenuClick={onMenuClick} />
               ) : (
                 <></>
@@ -243,13 +256,15 @@ const AutoOptimizeListingTable = ({
         setLoading(false);
       })
       .catch(() => {
-        setLoading(false);
+        if (requestId === latestListRequest.current) {
+          setLoading(false);
+        }
       });
   };
 
   useEffect(() => {
     listAutoPilot();
-  }, [currentPage, recordsPerPage, selectedStatus, selectedAccountId, router.query?.name, selectedCategory, refresh, appliedName]);
+  }, [currentPage, recordsPerPage, selectedStatus, selectedAccountIds.join(','), router.query?.name, selectedCategory, refresh, appliedName]);
 
   const onMenuClick = (menuItem, data) => {
     if (menuItem.id === 'toggle-enabled') {
@@ -281,7 +296,7 @@ const AutoOptimizeListingTable = ({
     apiAutoPilot
       .updateAutoPilotStatus(
         selectedAutopilot.id,
-        selectedAutopilot?.account_id || selectedAccountId,
+        selectedAutopilot?.account_id || fallbackAccountId,
         selectedAutopilot.status == 'Active' ? 'Disabled' : 'Active'
       )
       .then((res) => {
@@ -353,10 +368,16 @@ const AutoOptimizeListingTable = ({
           <FilterDropdown
             id='auto-pilot-filter-account'
             label='Account'
+            multiple
+            grouped
+            groupIcon={renderAccountGroupIcon}
             options={accountOptions}
-            value={selectedAccountId}
+            value={accountOptions.filter((option) => selectedAccountIds.includes(option.value))}
             isOptionsLoading={isAccountsLoading}
-            onSelect={onAccountChange}
+            onSelect={(_e, items) => {
+              onAccountChange((Array.isArray(items) ? items : []).map((item) => item.value));
+              setCurrentPage(0);
+            }}
           />
           <FilterDropdown
             id='auto-pilot-filter-status'
@@ -412,7 +433,7 @@ const AutoOptimizeListingTable = ({
             totalRows={totalCount}
             loading={loading}
             tableHeadingCenter={['Status']}
-            stickyColumnIndex='10'
+            stickyColumnIndex='11'
             pageNumber={currentPage + 1}
           />
         </ListingLayout.Body>
@@ -430,7 +451,7 @@ AutoOptimizeListingTable.propTypes = {
   refresh: PropTypes.bool,
   autoOptimizeData: PropTypes.object,
   accountOptions: PropTypes.array,
-  selectedAccountId: PropTypes.string,
+  selectedAccountIds: PropTypes.arrayOf(PropTypes.string).isRequired,
   isAccountsLoading: PropTypes.bool,
   onAccountChange: PropTypes.func,
 };

@@ -12,6 +12,7 @@ query autopilotListing($limit:Int, $offset:Int) {
       status
       category
       account_id
+      account_name
       last_executed_time
       last_schedule_time
       id
@@ -203,7 +204,7 @@ const apiAutoPilot = {
   async listAutoPilot(
     limit = 10,
     offset = 0,
-    query: { accountName?: string; name?: string; accountId?: string; status?: string; category?: string; id?: string } = {}
+    query: { accountName?: string; name?: string; accountId?: string; accountIds?: string[]; status?: string; category?: string; id?: string } = {}
   ) {
     if (query.accountName === 'Demo' || query.accountId === 'demo') {
       const demoData = await getMockData('autoPilot');
@@ -221,6 +222,9 @@ const apiAutoPilot = {
     }
     if (query.accountId) {
       where.push({ account_id: { _eq: query.accountId } });
+    }
+    if (query.accountIds?.length) {
+      where.push({ account_id: { _in: query.accountIds } });
     }
     if (query.name) {
       where.push({ name: { _ilike: '%' + query.name + '%' } });

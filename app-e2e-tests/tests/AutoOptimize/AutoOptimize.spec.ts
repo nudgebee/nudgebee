@@ -74,18 +74,18 @@ test.describe("Auto Optimize", () => {
   );
 
   test(
-    "Auto Optimize Optimizations - open the Optimizations sub-tab, verify the Account filter resolves to the cluster the run logged in on and the Status, Category, search and download controls render",
+    "Auto Optimize Optimizations - open the Optimizations sub-tab, verify the Account filter starts on all accounts and the Status, Category, search and download controls render",
     { tag: ["@dev", "@smoke", "@functional", "@oss"] },
     async ({ page }) => {
       const { locators, cluster } = await openAutoOptimize(page);
 
-      await test.step("The account filter adopts the session's cluster rather than sitting unset", async () => {
-        // AutoOptimizeTabs.resolvedAccountId prefers the globally selected cluster when
-        // it is a K8s account, which is the one doFullLogin just picked. Read back from
-        // the login's return value so the assertion is env-driven, not hardcoded.
+      await test.step("The account filter starts unset, which lists every account", async () => {
+        // A fresh browser has no saved selection, so the session's cluster must not be
+        // adopted here. Read from the login's return value so the check is env-driven.
         expect(cluster, "doFullLogin did not settle on a cluster — CLUSTER / CLUSTER_NAME may be unset").not.toBe("");
         await expect(locators.optimizationsAccountFilter).toBeVisible();
-        await expect(locators.optimizationsAccountFilter).toContainText(cluster, { timeout: 60000 });
+        await expect(locators.optimizationsAccountFilter).toContainText("Account");
+        await expect(locators.optimizationsAccountFilter).not.toContainText(cluster);
       });
 
       await test.step("The toolbar exposes both remaining filters, the search box and download", async () => {

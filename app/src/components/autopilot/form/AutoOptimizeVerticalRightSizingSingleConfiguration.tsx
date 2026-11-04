@@ -1320,18 +1320,19 @@ const VerticalAutoOptimizeSingleConfiguration = ({
             {isDailyTimeFrameOpen && (
               <Box>
                 <TimeHeader title='Daily' subtitle=' Actions can be scheduled for one or more hours each day' />
-                <ToggleGroup
-                  selection='multiple'
-                  size='sm'
-                  ariaLabel='Daily hours'
-                  value={scheduleHours}
-                  onChange={handleScheduleHours}
-                  options={buttonConfiguration.timeButtonConfigs.daily.map((b) => ({
-                    value: b.id,
-                    label: b.label,
-                    disabled: reviewAutoOptimize,
-                  }))}
-                />
+                <Box sx={{ width: ds.space.mul(0, 115) }}>
+                  <Select
+                    id='auto-optimize-schedule-hours'
+                    multiple
+                    size='sm'
+                    popoverWidth={ds.space.mul(0, 130)}
+                    placeholder='Select hours'
+                    value={scheduleHours}
+                    onChange={handleScheduleHours}
+                    options={buttonConfiguration.timeButtonConfigs.daily.map((b) => ({ value: b.id, label: b.label }))}
+                    disabled={reviewAutoOptimize}
+                  />
+                </Box>
               </Box>
             )}
             {isWeeklyTimeFrameOpen && (
