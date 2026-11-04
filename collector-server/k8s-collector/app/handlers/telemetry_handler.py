@@ -414,6 +414,12 @@ def handle_telemetry(tenant_id: str, cloud_account_id: str, agent_id: str, data:
             logging.warning(f"Invalid activity_stats format: {activity_stats}")
             activity_stats = {}
 
+    # relay-server owns relayLastSeenAt, and cross-tenant jobs cast it with ::timestamptz,
+    # so one bad value from one agent would fail those jobs for every tenant. Dropped
+    # before the checks below: a post carrying nothing else reports no flags.
+    if isinstance(activity_stats, dict):
+        activity_stats.pop("relayLastSeenAt", None)
+
     reported_at = datetime.datetime.now(datetime.timezone.utc)
 
     # healthCheckedAt is server-owned, like providerStatus — the agent never sends it,

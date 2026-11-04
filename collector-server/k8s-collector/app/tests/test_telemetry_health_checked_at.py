@@ -174,6 +174,30 @@ class TestTelemetryHealthCheckedAt(unittest.TestCase):
             with self.subTest(activity_stats=label):
                 self.assertNotIn("healthCheckedAt", self._connection_status(self._handle(payload)))
 
+    def test_agent_cannot_write_relay_last_seen_at(self):
+        """relay-server owns it and cross-tenant jobs cast it with ::timestamptz, so a bad
+        value from one agent would fail those jobs for every tenant. It must leave the
+        merged payload, not go through cleared_keys: that would delete relay-server's value."""
+        for label, stats in (
+            ("object", {**AGENT_FLAGS, "relayLastSeenAt": "not-a-time"}),
+            ("encoded string", json.dumps({**AGENT_FLAGS, "relayLastSeenAt": "not-a-time"})),
+            ("valid future time", {**AGENT_FLAGS, "relayLastSeenAt": "2099-01-01T00:00:00Z"}),
+        ):
+            with self.subTest(activity_stats=label):
+                params = self._handle(_telemetry(stats))
+                merged = self._connection_status(params)
+                self.assertNotIn("relayLastSeenAt", merged)
+                self.assertNotIn("relayLastSeenAt", params[3])
+                self.assertTrue(merged["logsConnection"])
+                self.assertIn("healthCheckedAt", merged)
+
+    def test_a_post_with_only_relay_last_seen_at_reports_no_flags(self):
+        """Nothing is left once the key is dropped, so the post must not date the flags or
+        clear the ones it omits."""
+        params = self._handle(_telemetry({"relayLastSeenAt": "not-a-time"}))
+        self.assertEqual(self._connection_status(params), {})
+        self.assertEqual(params[3], [])
+
     def test_integration_upsert_does_not_see_the_server_owned_key(self):
         """The stamp is ours, not the agent's; it must not leak into the integration rows
         derived from the same payload."""
