@@ -158,3 +158,102 @@ class TestGenericCodeFenceStaysIntact:
         assert len(fenced) == 1
         assert fenced[0].count("```") == 2
         assert fenced[0] == f"```\n{body}\n```"
+
+
+class TestFencedAsciiTableIsUnwrapped:
+    """An LLM asked for a "table" with no format constraint commonly wraps
+    an ASCII/box-drawing table in a ``` fence to get Slack's monospace font
+    for alignment - without special-casing it, it's indistinguishable from
+    any other fenced code and renders as flat, unreadable text (the "Top 3
+    Recommended Developer Actions" incident this fixes)."""
+
+    ASCII_TABLE_FENCE = (
+        "Findings:\n\n"
+        "```\n"
+        "+---+--------+-------------+\n"
+        "| 1 | Action | Rotate key  |\n"
+        "+---+--------+-------------+\n"
+        "| 2 | Action | Resize pod  |\n"
+        "+---+--------+-------------+\n"
+        "```\n"
+        "Done."
+    )
+
+    def test_fenced_ascii_table_becomes_a_real_table_block(self):
+        groups = render_rich_segments(self.ASCII_TABLE_FENCE, _plain_text_leaf)
+        table_blocks = [b for group in groups for b in group if b.get("type") == "table"]
+        assert len(table_blocks) == 1
+        rows = table_blocks[0]["rows"]
+        assert [c["text"] for c in rows[1]] == ["2", "Action", "Resize pod"]
+
+    def test_fenced_ascii_table_is_removed_from_the_plain_text_fallback(self):
+        groups = render_rich_segments(self.ASCII_TABLE_FENCE, _plain_text_leaf)
+        texts = _all_texts(groups)
+        assert not any("+---+" in t for t in texts)
+
+    def test_caption_above_the_table_survives_as_plain_text(self):
+        # Real traffic (the "Top 3 Recommended Developer Actions" incident):
+        # a title/caption sits in its own framed box above the data table,
+        # in a DIFFERENT column layout - it fails ASCII-table validity on
+        # its own (a single row-block isn't a table) and must not be
+        # silently dropped just because it isn't tabular itself, nor show
+        # up as literal "+---+"/"|" box-drawing noise once it's known the
+        # fence is table content rather than real code.
+        text = (
+            "```\n"
+            "+------------------------+\n"
+            "|  TOP 3 ACTION ITEMS    |\n"
+            "+---+--------+-----------+\n"
+            "| 1 | Action | Rotate key|\n"
+            "+---+--------+-----------+\n"
+            "| 2 | Action | Resize pod|\n"
+            "+---+--------+-----------+\n"
+            "```\n"
+        )
+        groups = render_rich_segments(text, _plain_text_leaf)
+        texts = _all_texts(groups)
+        assert "TOP 3 ACTION ITEMS" in texts
+        assert not any("+---+" in t or "|" in t for t in texts)
+        table_blocks = [b for group in groups for b in group if b.get("type") == "table"]
+        assert len(table_blocks) == 1
+        # Only 2 row-blocks exist ("1"/"Rotate key" and "2"/"Resize pod");
+        # the first becomes the header (see _find_ascii_tables), leaving 1
+        # data row - 2 total, not 3.
+        assert len(table_blocks[0]["rows"]) == 2
+
+    def test_fenced_unicode_box_drawing_table_becomes_a_real_table_block(self):
+        # Confirmed live: asked explicitly for an "ASCII box-drawing table",
+        # an LLM commonly reaches for real Unicode box-drawing glyphs
+        # (┌─┬─┐ / │ / ├─┼─┤) wrapped in a fence, not the
+        # +/-/| characters the rest of this class covers - a materially
+        # different incident, not just a restyled version of the same one.
+        text = (
+            "Here is an ASCII box-drawing table:\n\n"
+            "```text\n"
+            "┌────┬───────────┐\n"
+            "│ ID │ Service   │\n"
+            "├────┼───────────┤\n"
+            "│ 01 │ frontend  │\n"
+            "│ 02 │ catalog   │\n"
+            "└────┴───────────┘\n"
+            "```"
+        )
+        groups = render_rich_segments(text, _plain_text_leaf)
+        table_blocks = [b for group in groups for b in group if b.get("type") == "table"]
+        assert len(table_blocks) == 1
+        rows = table_blocks[0]["rows"]
+        assert [c["text"] for c in rows[0]] == ["ID", "Service"]
+        assert [c["text"] for c in rows[1]] == ["01", "frontend"]
+        assert [c["text"] for c in rows[2]] == ["02", "catalog"]
+
+    def test_fenced_gfm_table_shown_as_a_syntax_example_stays_literal_code(self):
+        # Unlike an ASCII table, a GFM pipe table in a fence can be a
+        # deliberate "here's the markdown syntax" doc example - only
+        # box-drawing tables get unwrapped, see render_ascii_table's
+        # docstring and test_table_inside_a_fenced_code_example_is_not_detected
+        # in test_markdown_table.py for the matching split_table_segments guard.
+        text = "Here:\n```markdown\n| A | B |\n|---|---|\n| 1 | 2 |\n```\ndone\n"
+        groups = render_rich_segments(text, _plain_text_leaf)
+        table_blocks = [b for group in groups for b in group if b.get("type") == "table"]
+        assert table_blocks == []
+        assert any("| A | B |" in t for t in _all_texts(groups))

@@ -252,9 +252,204 @@ def _find_tables(text: str) -> List[Tuple[int, int, List[str], List[List[str]]]]
     return tables
 
 
-def split_table_segments(text: str) -> List[TableSegment]:
-    """Split ``text`` into ordered plain-markdown / GFM-table segments."""
-    tables = _find_tables(text)
+# A box-drawing table border, e.g. "+---+-----+---+" - an LLM asked for a
+# "table" with no format constraint commonly produces this instead of GFM
+# pipe syntax (Slack's mrkdwn has no table syntax of its own, so nothing
+# steers it toward GFM specifically). Without recognizing it, it's
+# indistinguishable from any other text/fenced content and renders as a
+# flat, unreadable monospace block - this is what sent an ASCII box table
+# to Slack as literal text in the "Top 3 Recommended Developer Actions"
+# incident this fixes. Reuses _looks_like_table_row for the pipe-bounded
+# content lines between borders, and _fenced_line_mask/_split_row/
+# _normalize_row from the GFM path above.
+_ASCII_BORDER_LINE_RE = re.compile(r"^\+[-+]+\+$")
+
+# An LLM asked for an "ASCII box-drawing table" commonly takes that
+# literally and uses actual Unicode box-drawing glyphs (┌─┬─┐ / │ / ├─┼─┤)
+# instead of the +/-/| characters above - confirmed live (a real "give me
+# any ASCII box-drawing table" response used exactly this style end to end
+# and was NOT caught by _ASCII_BORDER_LINE_RE). Translating these to their
+# ASCII equivalents before matching lets every function below stay
+# unchanged - the translation is one-to-one on single characters, so a
+# line's length and _find_ascii_tables' offset math are unaffected, and
+# real cell content (service names, numbers, prose) never legitimately
+# contains a box-drawing glyph, so nothing the user wrote is altered by it.
+_BOX_DRAWING_TRANSLATION = str.maketrans(
+    {
+        # Light single-line
+        "─": "-",
+        "│": "|",
+        "┌": "+",
+        "┐": "+",
+        "└": "+",
+        "┘": "+",
+        "├": "+",
+        "┤": "+",
+        "┬": "+",
+        "┴": "+",
+        "┼": "+",
+        # Heavy single-line - same reasoning as light; an LLM's style choice
+        # here is arbitrary, not a signal of anything structural.
+        "━": "-",
+        "┃": "|",
+        "┏": "+",
+        "┓": "+",
+        "┗": "+",
+        "┛": "+",
+        "┣": "+",
+        "┫": "+",
+        "┳": "+",
+        "┻": "+",
+        "╋": "+",
+        # Double-line
+        "═": "-",
+        "║": "|",
+        "╔": "+",
+        "╗": "+",
+        "╚": "+",
+        "╝": "+",
+        "╠": "+",
+        "╣": "+",
+        "╦": "+",
+        "╩": "+",
+        "╬": "+",
+    }
+)
+
+
+def _ascii_border_columns(line: str) -> Tuple[int, ...]:
+    """Index of every "+" in a border line - both the column count (one less
+    than the number of "+") and, compared between two border lines, whether
+    they share the same column layout (a prerequisite for them delimiting
+    rows of the same table)."""
+    return tuple(idx for idx, ch in enumerate(line) if ch == "+")
+
+
+def _merge_ascii_row_block(block_lines: List[str], width: int) -> List[str]:
+    """A box-drawing table commonly soft-wraps one logical row across
+    several physical lines between two border lines, with no continuation
+    marker other than the wrapped column being blank on the later lines.
+    Join same-column fragments across the block's lines with a space,
+    instead of treating each physical line as its own row - which would
+    otherwise fragment one logical row into several ragged ones."""
+    merged = [""] * width
+    for line in block_lines:
+        cells = _normalize_row(_split_row(line), width)
+        for col, cell in enumerate(cells):
+            if not cell:
+                continue
+            merged[col] = f"{merged[col]} {cell}".strip() if merged[col] else cell
+    return merged
+
+
+def _split_into_sub_rows(block_lines: List[str], width: int) -> List[List[str]]:
+    """A border-delimited block of content lines can hold either ONE logical
+    row that soft-wraps across several physical lines (continuation lines
+    leave their first column blank - see _merge_ascii_row_block) or SEVERAL
+    independent rows packed together with no border between them at all
+    (confirmed live: an LLM-produced table with one border after the header
+    and none between its data rows - each line there is a complete row, not
+    a wrap fragment). The signal that tells them apart is whether a line's
+    first column is filled in: a wrap continuation leaves it blank, a new
+    row doesn't. Split into a new sub-row whenever a line's first column is
+    non-blank, except for the block's very first line."""
+    sub_rows: List[List[str]] = []
+    current: List[str] = []
+    for line in block_lines:
+        first_cell = _normalize_row(_split_row(line), width)[0] if width else ""
+        if first_cell.strip() and current:
+            sub_rows.append(current)
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        sub_rows.append(current)
+    return sub_rows
+
+
+def _find_ascii_tables(text: str) -> List[Tuple[int, int, List[str], List[List[str]]]]:
+    """Returns ``[(start_offset, end_offset, headers, rows)]`` for every
+    ASCII/box-drawing table in ``text``, in document order - mirrors
+    _find_tables' return shape so both can feed the same rendering code.
+    The first row-block (between the opening border and the next matching
+    border) is treated as the header, same as GFM's header-row convention -
+    a box table rarely labels its header distinctly, so this is a
+    heuristic, not a parsed semantic; worst case a genuine data row renders
+    bold, which is still far more readable than flat ASCII text."""
+    lines = text.splitlines(keepends=True)
+    line_offsets = []
+    offset = 0
+    for line in lines:
+        line_offsets.append(offset)
+        offset += len(line)
+    fenced = _fenced_line_mask(lines)
+    # See _BOX_DRAWING_TRANSLATION - matching/splitting always runs against
+    # this translated copy, never the original `lines`, so a Unicode
+    # box-drawing table is detected identically to an ASCII +/-/| one.
+    match_lines = [line.translate(_BOX_DRAWING_TRANSLATION) for line in lines]
+
+    tables: List[Tuple[int, int, List[str], List[List[str]]]] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        stripped_i = match_lines[i].strip()
+        if fenced[i] or not _ASCII_BORDER_LINE_RE.match(stripped_i):
+            i += 1
+            continue
+        border_cols = _ascii_border_columns(stripped_i)
+        width = len(border_cols) - 1
+        row_blocks: List[List[str]] = []
+        current_block: List[str] = []
+        last_consumed = i
+        j = i + 1
+        while j < n and not fenced[j]:
+            stripped = match_lines[j].strip()
+            if _ASCII_BORDER_LINE_RE.match(stripped) and _ascii_border_columns(stripped) == border_cols:
+                if current_block:
+                    row_blocks.extend(_split_into_sub_rows(current_block, width))
+                    current_block = []
+                last_consumed = j
+                j += 1
+                continue
+            if _looks_like_table_row(stripped):
+                current_block.append(stripped)
+                last_consumed = j
+                j += 1
+                continue
+            break
+        if current_block:
+            row_blocks.extend(_split_into_sub_rows(current_block, width))
+        if len(row_blocks) >= 2:
+            headers = _merge_ascii_row_block(row_blocks[0], width)
+            rows = [_merge_ascii_row_block(block, width) for block in row_blocks[1:]]
+            start = line_offsets[i]
+            end = line_offsets[last_consumed] + len(lines[last_consumed])
+            tables.append((start, end, headers, rows))
+            i = last_consumed + 1
+            continue
+        i += 1
+    return tables
+
+
+def _find_any_tables(text: str) -> List[Tuple[int, int, List[str], List[List[str]]]]:
+    """GFM pipe tables and ASCII/box-drawing tables, merged in document
+    order. The two syntaxes can't genuinely overlap in real text, but the
+    merge still resolves by document order defensively rather than assume
+    that."""
+    combined = sorted(_find_tables(text) + _find_ascii_tables(text), key=lambda t: t[0])
+    merged: List[Tuple[int, int, List[str], List[List[str]]]] = []
+    last_end = -1
+    for table in combined:
+        if table[0] < last_end:
+            continue
+        merged.append(table)
+        last_end = table[1]
+    return merged
+
+
+def _split_segments_by_tables(
+    text: str, tables: List[Tuple[int, int, List[str], List[List[str]]]]
+) -> List[TableSegment]:
     if not tables:
         return [TableSegment(False, text)]
 
@@ -268,6 +463,49 @@ def split_table_segments(text: str) -> List[TableSegment]:
     if pos < len(text):
         segments.append(TableSegment(False, text[pos:]))
     return segments
+
+
+def split_table_segments(text: str) -> List[TableSegment]:
+    """Split ``text`` into ordered plain-markdown / table segments (GFM pipe
+    or ASCII/box-drawing - see _find_any_tables)."""
+    return _split_segments_by_tables(text, _find_any_tables(text))
+
+
+def split_ascii_table_segments(text: str) -> List[TableSegment]:
+    """ASCII/box-drawing-only counterpart of split_table_segments, used
+    specifically for fenced-code content (see render_ascii_table's
+    docstring for why a GFM table shown inside a fence as a markdown-syntax
+    example is deliberately left out of this one, unlike split_table_segments)."""
+    return _split_segments_by_tables(text, _find_ascii_tables(text))
+
+
+def strip_ascii_border_lines(text: str) -> str:
+    """Clean up a non-table segment left over around a detected ASCII table
+    - e.g. a caption that had its own now-meaningless framing border (the
+    caption text itself didn't parse as a table, since a single row-block
+    isn't one - see _find_ascii_tables): drop any pure border line (see
+    _ASCII_BORDER_LINE_RE) entirely, and strip a surviving line's own outer
+    "|" framing. Only called once a sibling segment has already confirmed
+    the surrounding fence genuinely contains a real table, so this framing
+    is always decorative box-drawing noise here, never prose to preserve."""
+    cleaned_lines = []
+    for line in text.splitlines():
+        # Detection runs against the translated form (see
+        # _BOX_DRAWING_TRANSLATION) so a Unicode box-drawing caption's
+        # border/framing (─┌┬┐ etc.) is recognized exactly like an ASCII
+        # one, but the ORIGINAL line is what's kept: translating would
+        # silently mutate any real character that happens to coincide with
+        # a box-drawing glyph, and unconditionally stripping every line
+        # would destroy intentional whitespace on lines that are neither a
+        # border nor pipe-framed.
+        translated = line.strip().translate(_BOX_DRAWING_TRANSLATION)
+        if _ASCII_BORDER_LINE_RE.match(translated):
+            continue
+        if len(translated) >= 2 and translated.startswith("|") and translated.endswith("|"):
+            cleaned_lines.append(line.strip()[1:-1].strip())
+        else:
+            cleaned_lines.append(line)
+    return "\n".join(cleaned_lines)
 
 
 def _truncate_cell_text(text: str, max_chars: int = _MAX_CELL_CHARS) -> str:
@@ -403,14 +641,7 @@ def _truncation_note(view_url: Optional[str], *parts: str) -> List[BaseBlock]:
     return blocks
 
 
-def render_table(text: str, view_url: Optional[str] = None) -> List[BaseBlock]:
-    """Render one GFM table segment's raw text as a native Slack GridTableBlock
-    (a bordered grid with an auto-styled header row). Returns an empty list
-    if the segment doesn't parse into a real table."""
-    tables = _find_tables(text)
-    if not tables:
-        return []
-    _start, _end, headers, rows = tables[0]
+def _blocks_from_table(headers: List[str], rows: List[List[str]], view_url: Optional[str]) -> List[BaseBlock]:
     raw_row_count, raw_col_count = len(rows), len(headers)
 
     all_rows = ([headers] + rows)[:_MAX_TABLE_ROWS]
@@ -448,3 +679,31 @@ def render_table(text: str, view_url: Optional[str] = None) -> List[BaseBlock]:
     blocks.extend(_truncation_note(view_url, *notes))
 
     return blocks
+
+
+def render_table(text: str, view_url: Optional[str] = None) -> List[BaseBlock]:
+    """Render one table segment's raw text - GFM pipe syntax or an ASCII/
+    box-drawing table (see _find_ascii_tables) - as a native Slack
+    GridTableBlock (a bordered grid with an auto-styled header row). Returns
+    an empty list if the segment doesn't parse into a real table."""
+    tables = _find_any_tables(text)
+    if not tables:
+        return []
+    _start, _end, headers, rows = tables[0]
+    return _blocks_from_table(headers, rows, view_url)
+
+
+def render_ascii_table(text: str, view_url: Optional[str] = None) -> List[BaseBlock]:
+    """Render one ASCII/box-drawing table's raw text (see _find_ascii_tables)
+    as a native Slack GridTableBlock. Used specifically for fenced-code
+    content in rich_text_blocks.py - kept separate from render_table's GFM
+    detection so a GFM table intentionally shown as a fenced markdown-syntax
+    example (see test_table_inside_a_fenced_code_example_is_not_detected)
+    still renders as a literal code block, not a live table. Only an
+    ASCII-art table - never a legitimate "syntax example" - gets unwrapped
+    from its fence."""
+    tables = _find_ascii_tables(text)
+    if not tables:
+        return []
+    _start, _end, headers, rows = tables[0]
+    return _blocks_from_table(headers, rows, view_url)
