@@ -354,6 +354,11 @@ func normalizePlan(plan *RemediationPlan, availableArtifacts []string, alertRule
 			// so they would be run against unchanged state and report on something else entirely.
 			a.VerifyCommand = ""
 			a.RollbackCommand = ""
+		} else if a.RequiredChange != nil {
+			// A step with a command is run. Every surface reads a required_change as a change made in source, so
+			// keeping one here hid the command behind a pull request (#42889).
+			notes = append(notes, planValidationNote{Action: a.Action, Rule: "required_change_on_command_step", Detail: a.RequiredChange.Change})
+			a.RequiredChange = nil
 		}
 		kept = append(kept, *a)
 	}

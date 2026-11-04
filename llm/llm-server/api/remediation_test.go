@@ -419,6 +419,23 @@ func TestNormalizePlan_StripsVerifyAndRollbackFromCommandlessAction(t *testing.T
 	assert.Empty(t, plan.Actions[0].RollbackCommand)
 }
 
+// A step with a command is run, so it carries no required_change: the tab and the pick read a required_change as a
+// change to make in source, and showed the command as a pull request with no repository (#42889, plan from dev).
+func TestNormalizePlan_CommandStepDropsRequiredChange(t *testing.T) {
+	plan := RemediationPlan{Actions: []RemediationAction{
+		{Action: "patch-configmap", Kind: "fix", Confidence: 80,
+			ExecuteCommand: `kubectl patch configmap shipping-quotes-config -n demo --type merge -p '{"data":{"LISTEN_PORT":"8080"}}'`,
+			RequiredChange: &RequiredChange{Where: "deployment_source", Target: "ConfigMap shipping-quotes-config", Change: "LISTEN_PORT 9090 -> 8080"}},
+	}}
+
+	notes := normalizePlan(&plan, nil, nil)
+
+	require.Len(t, plan.Actions, 1)
+	assert.Nil(t, plan.Actions[0].RequiredChange)
+	assert.Equal(t, pickKindRun, pickMode(plan.Actions[0]))
+	assert.Contains(t, notes, planValidationNote{Action: "patch-configmap", Rule: "required_change_on_command_step", Detail: "LISTEN_PORT 9090 -> 8080"})
+}
+
 // Removing the cause outranks restoring service, however reliable the latter is. The prompt asks for
 // this and the model sorts by confidence instead, so the server decides the order.
 func TestNormalizePlan_OrdersFixesBeforeMitigations(t *testing.T) {
