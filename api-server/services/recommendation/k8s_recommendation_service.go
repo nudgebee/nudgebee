@@ -845,7 +845,7 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 // would only fire when the whole loop is done — pinning one pooled Metastore
 // connection per account for the rest of the run.
 func countActiveAgentsForAccount(ctx *security.RequestContext, dbms *database.DatabaseManager, accountID string) (int, error) {
-	response, err := dbms.Db.Queryx("select id from agent where last_connected_at > now() - interval '1 DAY' and cloud_account_id= $1", accountID)
+	response, err := dbms.Db.Queryx("select a.id from agent a where "+database.AgentAliveWithinDay+" and a.cloud_account_id = $1", accountID)
 	if err != nil {
 		return 0, err
 	}

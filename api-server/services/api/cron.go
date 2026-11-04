@@ -867,6 +867,27 @@ func parseAccountIdPayload(payload map[string]any) []string {
 	}
 }
 
+const verticalRightsizingAccountsQuery = `
+	SELECT ca.id::varchar as cloud_account_id, ca.tenant::varchar as tenant
+	FROM cloud_accounts ca
+	INNER JOIN agent a ON ca.id = a.cloud_account_id
+	WHERE ca.cloud_provider = 'K8s'
+	AND ca.status = 'active'
+	AND a.status = 'CONNECTED'
+	AND ` + database.AgentAliveWithinDay + `
+	GROUP BY ca.id, ca.tenant`
+
+const verticalRightsizingAccountsByIdQuery = `
+	SELECT ca.id::varchar as cloud_account_id, ca.tenant::varchar as tenant
+	FROM cloud_accounts ca
+	INNER JOIN agent a ON ca.id = a.cloud_account_id
+	WHERE ca.id = ANY($1::uuid[]) -- Cast the input array, not the column
+	AND ca.cloud_provider = 'K8s'
+	AND ca.status = 'active'
+	AND a.status = 'CONNECTED'
+	AND ` + database.AgentAliveWithinDay + `
+	GROUP BY ca.id, ca.tenant`
+
 // triggerVerticalRightsizing iterates over eligible K8s accounts and triggers vertical rightsizing
 func triggerVerticalRightsizing(ctx *security.RequestContext, accountIds []string, namespace string, persistRecommendation bool, batchByNamespace bool, maxRecommendations *int) error {
 	t0 := time.Now()
@@ -887,36 +908,15 @@ func triggerVerticalRightsizing(ctx *security.RequestContext, accountIds []strin
 
 	if len(accountIds) == 0 {
 		// Get all K8s accounts with active agents
-		query := `
-			SELECT ca.id::varchar as cloud_account_id, ca.tenant::varchar as tenant
-			FROM cloud_accounts ca
-			INNER JOIN agent a ON ca.id = a.cloud_account_id
-			WHERE ca.cloud_provider = 'K8s'
-			AND ca.status = 'active'
-			AND a.status = 'CONNECTED'
-			AND a.last_connected_at > now() - interval '1 DAY'
-			GROUP BY ca.id, ca.tenant
-		`
-		err = dbms.Db.Select(&accounts, query)
+		err = dbms.Db.Select(&accounts, verticalRightsizingAccountsQuery)
 		if err != nil {
 			ctx.GetLogger().Error("vertical rightsizing: error fetching accounts", "error", err)
 			return err
 		}
 	} else {
 		// Filter by provided account IDs
-		query := `
-    SELECT ca.id::varchar as cloud_account_id, ca.tenant::varchar as tenant
-    FROM cloud_accounts ca
-    INNER JOIN agent a ON ca.id = a.cloud_account_id
-    WHERE ca.id = ANY($1::uuid[]) -- Cast the input array, not the column
-    AND ca.cloud_provider = 'K8s'
-    AND ca.status = 'active'
-    AND a.status = 'CONNECTED'
-    AND a.last_connected_at > now() - interval '1 DAY'
-    GROUP BY ca.id, ca.tenant
-`
 		// Use pq.Array or similar driver helper if your DB driver requires it
-		err = dbms.Db.Select(&accounts, query, pq.Array(accountIds))
+		err = dbms.Db.Select(&accounts, verticalRightsizingAccountsByIdQuery, pq.Array(accountIds))
 		if err != nil {
 			ctx.GetLogger().Error("vertical rightsizing: error fetching filtered accounts", "error", err)
 			return err

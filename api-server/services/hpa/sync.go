@@ -102,9 +102,6 @@ func trySyncLock(ctx context.Context, db *sqlx.DB) (unlock func(), ok bool, err 
 }
 
 // listAccounts returns K8s accounts whose in-cluster agent was alive within a day.
-// last_connected_at alone cannot say that: it is when the session started, so a
-// session up for more than a day would drop out and its rows would all read
-// unknown. relayLastSeenAt moves every 10 minutes for a live session.
 func listAccounts(ctx context.Context, db *sqlx.DB, accountIds []string) ([]account, error) {
 	var accounts []account
 	err := db.SelectContext(ctx, &accounts, `
@@ -118,7 +115,7 @@ func listAccounts(ctx context.Context, db *sqlx.DB, accountIds []string) ([]acco
 		WHERE ca.cloud_provider = 'K8s'
 		  AND ca.status = 'active'
 		  AND a.status = 'CONNECTED'
-		  AND GREATEST(a.last_connected_at::timestamptz, (a.connection_status->>'relayLastSeenAt')::timestamptz) > now() - interval '1 DAY'
+		  AND `+database.AgentAliveWithinDay+`
 		  AND (COALESCE(cardinality($1::uuid[]), 0) = 0 OR ca.id = ANY($1::uuid[]))`,
 		pq.Array(accountIds))
 	return accounts, err

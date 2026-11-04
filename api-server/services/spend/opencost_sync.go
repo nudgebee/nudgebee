@@ -267,7 +267,7 @@ const activeK8sAccountsQuery = `
 	  AND ca.status = 'active'
 	  AND a.type != 'proxy'
 	  AND a.status = 'CONNECTED'
-	  AND a.last_connected_at > now() - interval '1 DAY'
+	  AND ` + database.AgentAliveWithinDay + `
 	  AND (a.connection_status->>'opencostConnection') IS DISTINCT FROM 'true'
 	GROUP BY ca.id, ca.tenant`
 
@@ -284,7 +284,7 @@ const activeK8sAccountsByIdQuery = `
 	  AND ca.status = 'active'
 	  AND a.type != 'proxy'
 	  AND a.status = 'CONNECTED'
-	  AND a.last_connected_at > now() - interval '1 DAY'
+	  AND ` + database.AgentAliveWithinDay + `
 	  AND (a.connection_status->>'opencostConnection') IS DISTINCT FROM 'true'
 	GROUP BY ca.id, ca.tenant`
 
