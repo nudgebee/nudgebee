@@ -64,20 +64,41 @@ def describe(monkeypatch):
     return use
 
 
-def test_pdf_becomes_page_and_figure_documents(describe):
+def test_pdf_becomes_one_document_of_page_and_figure_passages(describe):
     describe(_described)
     data = base64.b64encode(_build_pdf(text_pages=2, image_size=(200, 200))).decode()
 
     documents, warning = pdf_ingest.build_pdf_documents(data, "acct", "runbook.pdf")
 
-    texts = [d.page_content for d in documents]
-    assert any(t.startswith("runbook.pdf — page 1 of 3") for t in texts)
-    figure_chunks = [t for t in texts if "figure 1" in t]
-    assert len(figure_chunks) == 1
+    assert len(documents) == 1
+    text = documents[0].page_content
+    assert text.startswith("runbook.pdf — page 1 of 3")
+    assert "runbook.pdf — page 3 of 3" in text
+    assert text.count("figure 1") == 1
     # The literal string from inside the image is what a query matches.
-    assert "RB-K8S-MEM-007" in figure_chunks[0]
+    assert "RB-K8S-MEM-007" in text
     assert warning == ""
     assert documents[0].metadata["filename"] == "runbook.pdf"
+
+
+def test_pdf_chunks_share_a_parent_and_reassemble_into_the_whole_pdf(describe):
+    # The bug this pins: each page used to be its own document, so a
+    # whole-document read returned one page.
+    from controllers.knowledge_document import join_chunks
+    from rag.core.documents.processing import _chunk_long_documents
+
+    describe(_described)
+    data = base64.b64encode(_build_pdf(text_pages=2, image_size=(200, 200))).decode()
+    documents, _ = pdf_ingest.build_pdf_documents(data, "acct", "runbook.pdf")
+
+    chunks = _chunk_long_documents(documents)
+
+    assert len(chunks) > 3
+    assert len({c.metadata["parent_id"] for c in chunks}) == 1
+    assert [c.metadata["chunk_index"] for c in chunks] == list(range(len(chunks)))
+    assert {c.metadata["chunk_count"] for c in chunks} == {len(chunks)}
+    whole = "\n\n".join(p for p in documents[0].page_content.split("\n\n") if p.strip())
+    assert join_chunks([c.page_content for c in chunks]) == whole
 
 
 def test_undescribed_figures_are_not_indexed_but_are_reported(describe):

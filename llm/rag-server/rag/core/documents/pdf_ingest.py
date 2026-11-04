@@ -138,12 +138,17 @@ def build_pdf_documents(
     base_metadata = dict(context or {})
     if filename:
         base_metadata["filename"] = filename
-    documents = [Document(page_content=text, metadata=dict(base_metadata)) for text in chunk_texts]
+    # One document, not one per passage: _chunk_long_documents then gives every
+    # chunk the same parent_id, so a whole-document read reassembles the PDF, as
+    # for a Confluence page. Passages stay separate paragraphs, so chunks still break
+    # between pages and figures, though a short passage may share a chunk with
+    # its neighbour.
+    documents = [Document(page_content="\n\n".join(chunk_texts), metadata=dict(base_metadata))]
 
     logger.info(
-        "pdf_ingest: %s -> %d chunks (pages=%d indexed=%d figures=%d described=%d)",
+        "pdf_ingest: %s -> %d passages (pages=%d indexed=%d figures=%d described=%d)",
         filename or "document",
-        len(documents),
+        len(chunk_texts),
         extraction["page_count"],
         extraction["pages_processed"],
         len(figures),

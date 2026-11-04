@@ -198,9 +198,7 @@ async def _create_pdf_kb(request: KBCreateRequest, collection_name: str, config_
         trigger_type=request.trigger_type,
         source="user_kb",
         warning=warning,
-        # One uploaded file is one document. build_pdf_documents has already broken it
-        # into passages for retrieval, and counting those reported a six-page PDF as
-        # eight documents — a number matching neither the file nor its pages.
+        # One uploaded file is one document, however many chunks it is split into.
         source_document_count=1,
     )
     if not document_ids:

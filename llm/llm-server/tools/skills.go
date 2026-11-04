@@ -435,7 +435,7 @@ func (m LoadSkillsTool) fetchSkillsBatch(ctx core.NbToolContext, dbms *common.Da
 		}
 		if format == string(knowledge.KBFormatPDF) {
 			// A PDF's data column is base64 of the document; its content is only
-			// reachable through the indexed page and figure chunks.
+			// reachable through its indexed chunks.
 			data = knowledge.PDFKnowledgePointer
 		}
 		lower := strings.ToLower(strings.TrimSpace(name))

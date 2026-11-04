@@ -28,9 +28,9 @@ import (
 
 // PDFKnowledgePointer stands in for a PDF knowledge base's body wherever a
 // reader would otherwise serve the data column, which holds base64 of the
-// document. The indexed page and figure chunks are the readable content.
-const PDFKnowledgePointer = "This knowledge base is a PDF document. Its pages and figures are indexed " +
-	"separately: use search_skills with a specific question to retrieve the relevant passages."
+// document. The indexed chunks are the readable content.
+const PDFKnowledgePointer = "This knowledge base is a PDF document. Its text is indexed for search: " +
+	"use search_skills with a specific question to retrieve the relevant passages."
 
 const kbPDFHeaderSearchBytes = 1024
 
