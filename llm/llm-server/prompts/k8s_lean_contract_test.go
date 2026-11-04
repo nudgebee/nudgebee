@@ -32,6 +32,8 @@ func TestK8sLeanPromptIsProtocolNeutralAndDomainScoped(t *testing.T) {
 		"multiple requested values can be derived mechanically from the same source stream",
 		"Keep shell output limited to the evidence and mechanical aggregation needed for the current question",
 		"This does not restrict the evidence synthesis required in your final answer",
+		"Read or search log lines with `logs`",
+		"Keep `kubectl logs` for a live tail or `--previous`",
 		"Limit a pod-log read by summarising the whole window, never by cutting it blind",
 		"count or filter that whole window first",
 		"cap a sample of lines only after that step",
