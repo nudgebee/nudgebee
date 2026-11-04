@@ -114,6 +114,18 @@ var variableNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // label_replace's replacement stays a capture group, as it does on the page.
 var variableTokenPattern = regexp.MustCompile(`\$\{([A-Za-z_]\w*)(?::[\w-]+)?\}|\$([A-Za-z_]\w*)`)
 
+// clusterComma is a comma after the __CLUSTER__ placeholder. The relay replaces
+// the placeholder with `cluster="…" , ` (comma included) or with nothing, so a
+// comma written after it always leaves `, ,` or `{,` and the query cannot run.
+// A live run on dev wrote `{__CLUSTER__, mountpoint="/"}` in every query and
+// lost the whole dashboard to it.
+var clusterComma = regexp.MustCompile(`__CLUSTER__\s*,\s*`)
+
+// dropClusterComma removes that comma, leaving the space the prompt asks for.
+func dropClusterComma(expr string) string {
+	return clusterComma.ReplaceAllString(expr, "__CLUSTER__ ")
+}
+
 // variableEqualityMatcher finds `label="$var"` and `label!="$var"`. A variable
 // is sent as a regex — `a|b` for two picks, `.*` for All — so as an equality
 // matcher it matches nothing until exactly one value is picked.
@@ -550,9 +562,13 @@ func normaliseGeneratedDashboard(raw string) (generatedDashboard, error) {
 	}
 
 	if len(draft.Definition.Panels) == 0 {
+		// A writer that finds nothing to chart says why in the description (no
+		// metric for logs or events, say); that is the only answer the user gets.
 		reason := "the answer contained no panels"
 		if len(draft.Warnings) > 0 {
 			reason = strings.Join(draft.Warnings, "; ")
+		} else if description := strings.TrimSpace(parsed.Description); description != "" {
+			reason = description
 		}
 		return generatedDashboard{}, fmt.Errorf("dashboard generation: no usable panels — %s", reason)
 	}
@@ -599,7 +615,7 @@ func normaliseGeneratedVariables(raw []writerVariable) ([]generatedVariable, []s
 		switch variable.Type {
 		case "", "query":
 			variable.Type = "query"
-			variable.Query = strings.TrimSpace(v.Query)
+			variable.Query = dropClusterComma(strings.TrimSpace(v.Query))
 			variable.LabelKey = strings.TrimSpace(v.LabelKey)
 			if variable.Query == "" || variable.LabelKey == "" {
 				drop("a query variable needs a query and the label to list")
@@ -1006,7 +1022,7 @@ func normaliseGeneratedPanel(p writerPanel, id int, declared map[string]bool) (*
 
 	var notes []string
 	for _, t := range p.Targets {
-		expr := strings.TrimSpace(t.Expr)
+		expr := dropClusterComma(strings.TrimSpace(t.Expr))
 		if expr == "" {
 			continue
 		}
@@ -1133,7 +1149,17 @@ func returnsManySeries(node parser.Node) bool {
 		case parser.COUNT_VALUES:
 			return true // one series per distinct value
 		}
-		return n.Without || len(n.Grouping) > 0
+		if n.Without {
+			return true
+		}
+		// Grouped only by labels with a fixed handful of values, the result
+		// cannot pass the cap, and capping it only adds a warning to the panel.
+		for _, label := range n.Grouping {
+			if !fewValuedLabels[label] {
+				return true
+			}
+		}
+		return false
 	case *parser.BinaryExpr:
 		return returnsManySeries(n.LHS) || returnsManySeries(n.RHS)
 	case *parser.Call:
@@ -1164,6 +1190,12 @@ func returnsManySeries(node parser.Node) bool {
 	}
 	return false
 }
+
+// fewValuedLabels hold a fixed set of at most 10 values: pod phase (5), node
+// condition and CPU mode (10). The live run on dev warned "limited to the top
+// 10" on a pod-by-phase chart of 5 series. `status` is left out: on HTTP
+// metrics it is the status code, with no fixed bound.
+var fewValuedLabels = map[string]bool{"phase": true, "condition": true, "mode": true}
 
 func unwrapParens(node parser.Expr) parser.Expr {
 	for {
@@ -1314,6 +1346,7 @@ func (w *dashboardWriterAgent) GetSystemPrompt(ctx *security.RequestContext, que
 		"   - ALWAYS include the `__CLUSTER__` label (with no value) as the first label in every metric selector, e.g. `sum(rate(container_cpu_usage_seconds_total{__CLUSTER__ namespace=\"default\"}[5m]))`.",
 		"   - One expression per target. Never join queries with `;`.",
 		"   - Use `rate()` over a range (typically `[5m]`) for counters; never chart a raw counter.",
+		"   - A counter (`_total`) on a stat or gauge is `increase(...[1h])` (or the window the description names), with the window in the title — \"Restarts (1h)\". Its raw value counts since the process started and only grows, so a limit on it would stay red. This holds when the description says \"total\".",
 		"   - Stat and gauge panels must reduce to a single number (wrap in `sum(...)`, `avg(...)` or `max(...)`); they are evaluated as instant queries.",
 		"   - Timeseries and bar panels should aggregate by a meaningful label (`sum by (namespace) (...)`) and keep to roughly 20 series or fewer — use `topk(10, ...)` for per-pod or per-container breakdowns.",
 		"   - Use 'instance' label for node filtering, not 'node' label.",
@@ -1340,6 +1373,7 @@ func (w *dashboardWriterAgent) GetSystemPrompt(ctx *security.RequestContext, que
 		"**Drill-down links (optional, timeseries only):**",
 		"   - Add `data_links` only when the description asks for links or drill-downs: `[{ \"title\": \"Open cluster\", \"url\": \"/kubernetes/details/{{__account_id}}\" }]`.",
 		"   - `url` is a path inside the product starting with `/`, never a full URL. Placeholders: a series label (`{{namespace}}`), `{{__account_id}}`, `{{__from}}`, `{{__to}}`, `{{__time}}`. The only destination you can rely on is `/kubernetes/details/{{__account_id}}`; use another path only if the description gives it.",
+		"   - A link is titled for where it goes. Asked to link each node, pod or service to its own page, link the cluster, title it \"Open cluster\" (never \"Node page\" or similar), and say in the dashboard description that per-item pages cannot be linked.",
 		"**Do not** add account, cluster, time-range or refresh fields — the dashboard is scoped to an account and given a time range when it is opened.",
 	}
 	availableFns := getAvailablePrometheusFunctions()

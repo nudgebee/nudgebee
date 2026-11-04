@@ -177,6 +177,7 @@ func TestDashboardBuilderFailsWhenNothingIsUsable(t *testing.T) {
 		"empty answer":     {answer: "  ", message: "empty response"},
 		"prose answer":     {answer: "I could not find any metrics for that.", message: "the answer was not a dashboard"},
 		"no panels":        {answer: `{"title": "Empty", "panels": []}`, message: "the answer contained no panels"},
+		"no panels, why":   {answer: `{"title": "Logs", "description": "No metric holds log lines; logs panels are not generated.", "panels": []}`, message: "no usable panels — No metric holds log lines"},
 		"every panel bad":  {answer: `{"title": "Bad", "panels": [{"title": "X", "targets": [{"expr": "rate(("}]}]}`, message: `"X": dropped`},
 		"text without any": {answer: `{"title": "T", "panels": [{"title": "Notes", "type": "text"}]}`, message: "text panel had no content"},
 	} {
@@ -335,6 +336,24 @@ func TestDashboardBuilderCleansUnitsAndHeights(t *testing.T) {
 	assert.Equal(t, minPanelHeight, draft.Definition.Panels[1].GridPos.H)
 }
 
+// A live run on dev put a comma after __CLUSTER__ in every query; each failed to
+// parse and the dashboard was lost. The relay supplies its own comma.
+func TestDashboardBuilderDropsCommaAfterClusterPlaceholder(t *testing.T) {
+	answer := `{"title": "Disk", "variables": [
+	  {"name": "node", "type": "query", "query": "node_filesystem_size_bytes{__CLUSTER__,}", "label_key": "instance"}
+	], "panels": [
+	  {"title": "Free", "type": "stat", "targets": [{"expr": "sum(node_filesystem_avail_bytes{__CLUSTER__, mountpoint=\"/\", instance=~\"$node\"})"}]}
+	]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	require.Len(t, draft.Definition.Panels, 1)
+	assert.Equal(t, `sum(node_filesystem_avail_bytes{__CLUSTER__ mountpoint="/", instance=~"$node"})`, draft.Definition.Panels[0].Targets[0].Expr)
+	require.Len(t, draft.Definition.Variables, 1)
+	assert.Equal(t, `node_filesystem_size_bytes{__CLUSTER__ }`, draft.Definition.Variables[0].Query)
+	assert.Empty(t, draft.Warnings)
+}
+
 // The first live run on dev charted CPU by (namespace, pod): 593 series on a panel
 // that draws 20. Chart queries that can fan out are capped; single-series shapes
 // and stat panels are not touched.
@@ -354,6 +373,12 @@ func TestCapChartSeries(t *testing.T) {
 		`histogram_quantile(0.99, sum by (le) (rate(x_bucket[5m])))`: `histogram_quantile(0.99, sum by (le) (rate(x_bucket[5m])))`,
 		`round(sum(x))`:       `round(sum(x))`,
 		`absent(up{job="a"})`: `absent(up{job="a"})`,
+		// A handful of series: grouped only by labels with a fixed set of values.
+		`count by (phase) (kube_pod_status_phase)`:                             `count by (phase) (kube_pod_status_phase)`,
+		`sum by (condition) (kube_node_status_condition)`:                      `sum by (condition) (kube_node_status_condition)`,
+		`sum by (status) (rate(http_requests_total[5m]))`:                      `topk(10, sum by (status) (rate(http_requests_total[5m])))`,
+		`sum by (mode) (rate(node_cpu_seconds_total[5m])) / scalar(count(up))`: `sum by (mode) (rate(node_cpu_seconds_total[5m])) / scalar(count(up))`,
+		`count by (namespace, phase) (kube_pod_status_phase)`:                  `topk(10, count by (namespace, phase) (kube_pod_status_phase))`,
 		// Still one series per label value.
 		`histogram_quantile(0.99, sum by (le, service) (rate(x_bucket[5m])))`: `topk(10, histogram_quantile(0.99, sum by (le, service) (rate(x_bucket[5m]))))`,
 		`round(sum by (pod) (x))`:     `topk(10, round(sum by (pod) (x)))`,
