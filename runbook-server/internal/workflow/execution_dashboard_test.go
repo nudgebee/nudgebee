@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -572,6 +573,27 @@ func TestExecutionStatusCountsZeroesBucketsTheFilterExcludes(t *testing.T) {
 	}
 	if got.Failed != 0 || got.TimedOut != 0 || got.Terminated != 0 || got.Canceled != 0 || got.Running != 0 {
 		t.Fatalf("filtered-out buckets must be zero: %+v", got)
+	}
+}
+
+// The ranking covers FAILED runs only, so it adds up to the Failed tile;
+// timed-out and terminated runs have tiles of their own (#41481).
+func TestLeaderboardStatusesRankFailedOnly(t *testing.T) {
+	failed := []model.WorkflowExecutionStatus{model.WorkflowExecutionStatusFailed}
+	cases := []struct {
+		name string
+		user []model.WorkflowExecutionStatus
+		want []model.WorkflowExecutionStatus
+	}{
+		{"no status filter", nil, failed},
+		{"failed with timed out", []model.WorkflowExecutionStatus{model.WorkflowExecutionStatusFailed, model.WorkflowExecutionStatusTimedOut}, failed},
+		{"timed out only", []model.WorkflowExecutionStatus{model.WorkflowExecutionStatusTimedOut}, []model.WorkflowExecutionStatus{}},
+		{"terminated only", []model.WorkflowExecutionStatus{model.WorkflowExecutionStatusTerminated}, []model.WorkflowExecutionStatus{}},
+	}
+	for _, tc := range cases {
+		if got := leaderboardStatuses(tc.user); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

@@ -180,8 +180,10 @@ type AggregateExecutionsResponse struct {
 	// exactly one of Succeeded, Failed and Canceled.
 	Canceled int64 `json:"canceled"`
 	// CountsAreApproximate mirrors Temporal's own caveat on CountWorkflow.
-	CountsAreApproximate bool                    `json:"counts_are_approximate"`
-	TopFailed            []FailedAutomationCount `json:"top_failed"`
+	CountsAreApproximate bool `json:"counts_are_approximate"`
+	// TopFailed ranks FAILED-status runs only, so its rows add up to
+	// Failed - TimedOut - Terminated, the Failed tile (#41481).
+	TopFailed []FailedAutomationCount `json:"top_failed"`
 	// TopFailedIsApproximate is set only on the fallback scan path, when more
 	// failures matched the filter than MaxLeaderboardScanRows and the ranking
 	// therefore covers a prefix. The normal path counts per automation and is

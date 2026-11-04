@@ -87,6 +87,9 @@ const NON_PERSISTED_WORKFLOW_LABELS: [string, string][] = [
 export const nonPersistedAutomationLabel = (workflowId?: string): string | undefined =>
   NON_PERSISTED_WORKFLOW_LABELS.find(([prefix]) => workflowId?.startsWith(prefix))?.[1];
 
+/** Shown for a run whose automation id resolves to no `workflows` row: it was deleted (#41481). */
+export const DELETED_AUTOMATION_LABEL = 'Deleted automation';
+
 /** Resolved display name for an execution's "Automation" column. */
 export const executionAutomationLabel = (workflowName?: string, workflowId?: string): string =>
-  workflowName || nonPersistedAutomationLabel(workflowId) || workflowId || '';
+  workflowName || nonPersistedAutomationLabel(workflowId) || (workflowId ? DELETED_AUTOMATION_LABEL : '');

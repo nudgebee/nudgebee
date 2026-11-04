@@ -40,13 +40,14 @@ const renderAccountGroupIcon = (provider: string) => <CloudProviderIcon cloud_pr
  *
  * Linking needs an account and a real automation behind the id. A visibility
  * record written before these search attributes existed carries neither, and
- * dry-run/inline runs have no `workflows` row and no builder page — so all three
- * cases are labelled rather than linked to a URL that resolves to nothing.
+ * dry-run/inline runs and deleted automations have no `workflows` row and no
+ * builder page — so these cases are labelled rather than linked to a URL that
+ * resolves to nothing.
  */
 const renderAutomationCell = (execution: AccountExecutionItem) => {
   const label = executionAutomationLabel(execution.workflow_name, execution.workflow_id);
 
-  if (!execution.account_id || !execution.workflow_id || nonPersistedAutomationLabel(execution.workflow_id)) {
+  if (!execution.account_id || !execution.workflow_id || !execution.workflow_name || nonPersistedAutomationLabel(execution.workflow_id)) {
     return (
       <Typography
         title={label}
@@ -249,7 +250,8 @@ const ExecutionDashboard: React.FC = () => {
           entries={aggregate?.top_failed || []}
           loading={aggregateLoading}
           approximate={!!aggregate?.top_failed_is_approximate}
-          totalFailures={aggregate?.failed || 0}
+          // The ranking covers FAILED runs only, the same count as the Failed tile.
+          totalFailures={Math.max(0, (aggregate?.failed ?? 0) - (aggregate?.timed_out ?? 0) - (aggregate?.terminated ?? 0))}
           onSelectAutomation={(workflowId) => updateFilters({ workflowIds: [workflowId] })}
         />
       </Box>

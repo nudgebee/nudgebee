@@ -126,7 +126,7 @@ const ExecutionSummaryCards: React.FC<ExecutionSummaryCardsProps> = ({ aggregate
         sub={`of ${prefix}${total.toLocaleString()} total${windowLabel}`}
         info={{
           tooltip:
-            'Runs whose status is Failed, the same runs listed under Status = Failed. Timed-out, terminated and cancelled runs each have their own line below. "Where the failures are" ranks failed, timed-out and terminated runs together.',
+            'Runs whose status is Failed, the same runs listed under Status = Failed. Timed-out, terminated and cancelled runs each have their own line below. "Where the failures are" ranks these same failed runs.',
         }}
       />
 
