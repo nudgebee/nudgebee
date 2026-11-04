@@ -138,6 +138,21 @@ func TestConvertMarkdownToSlackMarkdown(t *testing.T) {
 			expected: "Use the `my_function()` function.",
 		},
 		{
+			name:     "Double-backtick GFM code span normalizes to single-backtick",
+			input:    "The workload is in namespace ``prometheus``.",
+			expected: "The workload is in namespace `prometheus`.",
+		},
+		{
+			name:     "Double-backtick cell next to a single-backtick cell in a table",
+			input:    "| Namespace | Pod |\n|---|---|\n| ``prometheus`` | `prometheus-0` |",
+			expected: "| Namespace | Pod |\n|---|---|\n| `prometheus` | `prometheus-0` |",
+		},
+		{
+			name:     "Single-backtick spans around a double-backtick span stay independent",
+			input:    "`a` ``b`` `c`",
+			expected: "`a` `b` `c`",
+		},
+		{
 			name:     "Fenced code block strips language tag",
 			input:    "```go\nfunc main() {\n\tfmt.Println(\"Hello, World!\")\n}\n```",
 			expected: "```\nfunc main() {\n\tfmt.Println(\"Hello, World!\")\n}\n```",
