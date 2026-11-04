@@ -8,6 +8,7 @@ import (
 	"nudgebee/llm/security"
 	"nudgebee/llm/services_server"
 	"nudgebee/llm/tools/core"
+	"nudgebee/llm/workspace"
 	"strings"
 	"sync"
 	"testing"
@@ -306,7 +307,7 @@ func TestFilterAndCapLabelValues_FiltersCaseInsensitivelyAndSorts(t *testing.T) 
 		{Value: "GKE-node-a:9100"},
 	}
 
-	values, matched, truncated := filterAndCapLabelValues(raw, "gke-NODE")
+	values, _, matched, truncated := filterAndCapLabelValues(raw, "gke-NODE")
 
 	assert.Equal(t, []string{"GKE-node-a:9100", "gke-node-b:9100"}, values)
 	assert.Equal(t, 2, matched)
@@ -316,7 +317,7 @@ func TestFilterAndCapLabelValues_FiltersCaseInsensitivelyAndSorts(t *testing.T) 
 func TestFilterAndCapLabelValues_NoFilterKeepsAllNonEmpty(t *testing.T) {
 	raw := []core.ObservabilityMetricsLabelValue{{Value: "b"}, {Value: ""}, {Value: "a"}}
 
-	values, matched, truncated := filterAndCapLabelValues(raw, "")
+	values, _, matched, truncated := filterAndCapLabelValues(raw, "")
 
 	assert.Equal(t, []string{"a", "b"}, values)
 	assert.Equal(t, 2, matched)
@@ -331,7 +332,7 @@ func TestFilterAndCapLabelValues_ReportsPreCapCountWhenTruncated(t *testing.T) {
 		raw = append(raw, core.ObservabilityMetricsLabelValue{Value: fmt.Sprintf("pod-%04d", i)})
 	}
 
-	values, matched, truncated := filterAndCapLabelValues(raw, "")
+	values, _, matched, truncated := filterAndCapLabelValues(raw, "")
 
 	assert.Len(t, values, maxPrometheusLabelValuesInResponse)
 	assert.Equal(t, maxPrometheusLabelValuesInResponse+50, matched, "matched must be the pre-cap total")
@@ -341,7 +342,7 @@ func TestFilterAndCapLabelValues_ReportsPreCapCountWhenTruncated(t *testing.T) {
 func TestFilterAndCapLabelValues_NoMatchesReturnsZero(t *testing.T) {
 	raw := []core.ObservabilityMetricsLabelValue{{Value: "10.0.0.2:9100"}}
 
-	values, matched, truncated := filterAndCapLabelValues(raw, "nonexistent")
+	values, _, matched, truncated := filterAndCapLabelValues(raw, "nonexistent")
 
 	assert.Empty(t, values)
 	assert.Equal(t, 0, matched)
@@ -561,6 +562,73 @@ func TestListMetricsLabelValuesTool_ScopedLookupSendsMatchers(t *testing.T) {
 	assert.Equal(t, []map[string]any{{"label": "namespace", "operator": "_eq", "value": "demo"}}, params["label_matchers"])
 	assert.Equal(t, time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC).UnixMilli(), (*reqs)[0]["start_time"])
 	assert.NotContains(t, out, "scoped")
+}
+
+// A list past the cap keeps its inline size and puts everything in a file. In a dev run
+// the agent got 100 of 583 metric names and went to VictoriaMetrics over HTTP for the rest.
+func TestListMetricsLabelValuesTool_TruncatedListIsSavedToWorkspace(t *testing.T) {
+	saved := &esSaveCapture{}
+	origWm := wm
+	wm = saved
+	t.Cleanup(func() { wm = origWm })
+
+	names := make([]string, 0, 150)
+	for i := 0; i < 150; i++ {
+		names = append(names, fmt.Sprintf("metric_%03d", i))
+	}
+	reqs := stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues(names...), nil
+	})
+
+	tool := ListMetricsLabelValuesTool{Provider: "prometheus"}
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "a", ConversationId: "c"}
+	args := map[string]any{"label": "__name__", "match": []any{"namespace=demo"}}
+	t.Cleanup(func() {
+		metricsLabelValuesCache.Range(func(k, _ any) bool { metricsLabelValuesCache.Delete(k); return true })
+	})
+	resp, err := tool.Call(ctx, core.NBToolCallRequest{Arguments: args})
+	require.NoError(t, err)
+
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out), resp.Data)
+	assert.Len(t, out["values"], maxPrometheusLabelValuesInResponse, "the inline cap stays")
+	assert.Contains(t, out["note"], saved.path, "the note names the file")
+	assert.Equal(t, strings.Join(names, "\n")+"\n", saved.body, "the file has every value")
+	require.Len(t, resp.References, 1)
+	assert.Equal(t, saved.path, resp.References[0].Url)
+
+	// A file lives in one conversation's workspace, so the next call must not be
+	// served a cached response that names it.
+	_, err = tool.Call(ctx, core.NBToolCallRequest{Arguments: args})
+	require.NoError(t, err)
+	assert.Len(t, *reqs, 2)
+}
+
+// If the file can't be written the capped list still comes back, with the filter advice.
+func TestListMetricsLabelValuesTool_SaveFailureKeepsCappedList(t *testing.T) {
+	origWm := wm
+	wm = failingSave{WorkspaceManager: origWm}
+	t.Cleanup(func() { wm = origWm })
+
+	names := make([]string, 0, 150)
+	for i := 0; i < 150; i++ {
+		names = append(names, fmt.Sprintf("metric_%03d", i))
+	}
+	stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues(names...), nil
+	})
+
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "prometheus"}, map[string]any{"label": "__name__"})
+
+	assert.Len(t, out["values"], maxPrometheusLabelValuesInResponse)
+	assert.Contains(t, out["note"], "Pass a 'filter'")
+	assert.NotContains(t, out["note"], "file_ref")
+}
+
+type failingSave struct{ workspace.WorkspaceManager }
+
+func (failingSave) SaveFile(*security.RequestContext, string, string, string, string) error {
+	return errors.New("workspace unavailable")
 }
 
 func TestLabelValuesCacheKey_MatchAndWindowAreDistinct(t *testing.T) {

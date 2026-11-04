@@ -2101,7 +2101,20 @@ func validateLabelArg(label string) error {
 // filter, sorts, and caps. It returns the capped slice, the count that matched
 // BEFORE capping, and whether capping occurred — the agent needs the pre-cap
 // count to know whether to narrow its filter.
-func filterAndCapLabelValues(raw []core.ObservabilityMetricsLabelValue, filter string) ([]string, int, bool) {
+//
+// The second return is every value that passed the filter, for the file a capped
+// response points at.
+func filterAndCapLabelValues(raw []core.ObservabilityMetricsLabelValue, filter string) ([]string, []string, int, bool) {
+	all := filterLabelValues(raw, filter)
+	matched := len(all)
+	if matched > maxPrometheusLabelValuesInResponse {
+		return all[:maxPrometheusLabelValuesInResponse], all, matched, true
+	}
+	return all, all, matched, false
+}
+
+// filterLabelValues is every value that passes the filter, sorted.
+func filterLabelValues(raw []core.ObservabilityMetricsLabelValue, filter string) []string {
 	lowered := strings.ToLower(filter)
 	values := make([]string, 0, len(raw))
 	for _, v := range raw {
@@ -2114,12 +2127,23 @@ func filterAndCapLabelValues(raw []core.ObservabilityMetricsLabelValue, filter s
 		values = append(values, v.Value)
 	}
 	sort.Strings(values)
+	return values
+}
 
-	matched := len(values)
-	if matched > maxPrometheusLabelValuesInResponse {
-		return values[:maxPrometheusLabelValuesInResponse], matched, true
+// saveLabelValuesToWorkspace writes the values a capped response left out, one
+// per line, so an agent that needs them all reads the file. Without it the agent
+// went around the tool to the backend's HTTP API to get the rest.
+func saveLabelValuesToWorkspace(nbRequestContext core.NbToolContext, values []string) (string, []core.NBToolResponseReference, error) {
+	filename := fmt.Sprintf("metrics_label_values_%d.txt", time.Now().UnixNano())
+	if err := wm.SaveFile(nbRequestContext.Ctx, nbRequestContext.AccountId, nbRequestContext.ConversationId, filename, strings.Join(values, "\n")+"\n"); err != nil {
+		return "", nil, err
 	}
-	return values, matched, false
+	return filename, []core.NBToolResponseReference{{
+		Text:        filename,
+		Url:         filename,
+		Type:        "file",
+		Description: "All values of the metric label",
+	}}, nil
 }
 
 // labelValuesProviderParams builds the provider request for metrics_label_values:
@@ -2143,6 +2167,9 @@ func labelValuesProviderParams(provider, metric, filter, esIndex string) map[str
 }
 
 func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
+	// Saved files belong to the conversation's workspace, so they are written with
+	// the context as it was before ForTarget (see ForTarget's doc).
+	convCtx := nbRequestContext
 	originAccountID := nbRequestContext.AccountId
 	nbRequestContext = nbRequestContext.ForTarget()
 	if nbRequestContext.AccountId != originAccountID {
@@ -2268,7 +2295,7 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 		}, err
 	}
 
-	values, matched, truncated := filterAndCapLabelValues(valuesResponse.Values, filter)
+	values, allValues, matched, truncated := filterAndCapLabelValues(valuesResponse.Values, filter)
 
 	// The label itself resolved to nothing. That is a failed lookup — the label does
 	// not exist here, or the argument was malformed — not an answer about the
@@ -2305,8 +2332,17 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 		payload["scoped"] = false
 		notes = append(notes, fmt.Sprintf("This metrics provider (%s) cannot filter by 'match', so these are the label's values everywhere, not only where %s.", provider, strings.Join(matchArgs, ", ")))
 	}
+	var refs []core.NBToolResponseReference
 	if truncated {
-		notes = append(notes, fmt.Sprintf("Showing %d of %d values. Pass a 'filter' substring to narrow the results.", len(values), matched))
+		note := fmt.Sprintf("Showing %d of %d values. Pass a 'filter' substring to narrow the results.", len(values), matched)
+		fileRef, savedRefs, err := saveLabelValuesToWorkspace(convCtx, allValues)
+		if err != nil {
+			nbRequestContext.Ctx.GetLogger().Warn("metrics: failed to save label values to workspace", "error", err.Error())
+		} else {
+			refs = savedRefs
+			note = fmt.Sprintf("Showing %d of %d values. All %d are saved to file_ref %q, one per line. If you need them all and have shell_execute, read that file; otherwise pass a 'filter' substring to narrow the results.", len(values), matched, matched, fileRef)
+		}
+		notes = append(notes, note)
 	}
 	if len(notes) > 0 {
 		payload["note"] = strings.Join(notes, " ")
@@ -2322,11 +2358,16 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 	}
 
 	response := core.NBToolResponse{
-		Data:   string(dataResponse),
-		Type:   core.NBToolResponseTypeJson,
-		Status: core.NBToolResponseStatusSuccess,
+		Data:       string(dataResponse),
+		Type:       core.NBToolResponseTypeJson,
+		Status:     core.NBToolResponseStatusSuccess,
+		References: refs,
 	}
-	metricsLabelValuesCache.Store(cacheKey, metricsListCacheEntry{response: response, expiry: time.Now().Add(metricsListCacheTTL())})
+	// The cache is per account and a saved file is per conversation, so a response
+	// naming a file is not one another conversation can reuse.
+	if len(refs) == 0 {
+		metricsLabelValuesCache.Store(cacheKey, metricsListCacheEntry{response: response, expiry: time.Now().Add(metricsListCacheTTL())})
+	}
 	return response, nil
 }
 
