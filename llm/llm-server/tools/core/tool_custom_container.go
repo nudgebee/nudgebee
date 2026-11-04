@@ -23,6 +23,9 @@ type nbCustomContainerTool struct {
 // default classifier is correct.
 const containerImplType = "container"
 
+// ToolImplTypeContainer labels custom container tools.
+const ToolImplTypeContainer = containerImplType
+
 func (c nbCustomContainerTool) Name() string {
 	return c.tool.Name
 }

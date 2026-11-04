@@ -123,6 +123,11 @@ func (tw *TaskWrapper) Execute(ctx context.Context, params map[string]any) (any,
 		}
 	}
 
+	if err := readOnlyTenantRefusal(tw.Task.GetName(), tenantID); err != nil {
+		activity.GetLogger(ctx).Warn("step refused: tenant is read-only", "task", tw.Task.GetName(), "workflow_id", workflowID)
+		return nil, err
+	}
+
 	if schema := tw.Task.InputSchema(); schema != nil {
 		if err := schema.Process(params); err != nil {
 			return nil, scrubError(err, secrets)

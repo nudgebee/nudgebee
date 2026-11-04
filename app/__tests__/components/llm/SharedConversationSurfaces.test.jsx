@@ -16,7 +16,12 @@ const question = (id, text) => ({ id: `${id}-question`, messageId: id, type: 'qu
 jest.mock('@ui/Tooltip', () => ({ __esModule: true, default: ({ children }) => <>{children}</> }));
 jest.mock('next-auth/react', () => ({ useSession: () => ({ data: null, status: 'authenticated' }) }));
 jest.mock('next/router', () => ({ useRouter: () => router }));
-jest.mock('@lib/auth', () => ({ getUserSession: () => ({ user: { name: 'Tester' } }), hasReadAccess: () => true, hasPermission: () => true }));
+jest.mock('@lib/auth', () => ({
+  getUserSession: () => ({ user: { name: 'Tester' } }),
+  hasReadAccess: () => true,
+  hasPermission: () => true,
+  hasFeatureAccess: () => Promise.resolve(false),
+}));
 jest.mock('@lib/router', () => ({ applyFiltersOnRouter: jest.fn() }));
 jest.mock('@context/DataContext', () => ({ useData: () => ({ selectedCluster: {}, setSelectedCluster: noop }) }));
 jest.mock('@context/NubiGlobalChatContext', () => ({ useOptionalNubiGlobalChat: () => null }));

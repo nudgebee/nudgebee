@@ -455,6 +455,9 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	if name := request.QueryConfig.ReadOnlyAgent; name != "" {
 		ctx = withReadOnlyAgent(ctx, name)
 	}
+	if tenantReadOnly(ctx, accountID) {
+		ctx = withReadOnlyTenant(ctx)
+	}
 
 	// get history and use it as context - PARALLELIZED
 	var messageHistoryFomatter []prompts.MessageFormatter
@@ -670,6 +673,7 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	// name in InheritSkillsFromAgents (#40899).
 	request.AgentInstructions, request.AlwaysLoadedKBIDs = resolveAgentInstructions(ctx, request.AccountId, ownSkillNames, request.InheritSkillsFromAgents)
 	applyAIDryRunPolicy(ctx, &request)
+	applyReadOnlyTenantRule(ctx, &request)
 
 	knowledgeMode := AgentKnowledgeDisabled
 	switch agent.GetPlannerType() {

@@ -455,6 +455,19 @@ func ResultCanChange(tool NBTool) bool {
 	return false
 }
 
+// ReadOnlySafety is implemented by tools that can tell, without a classifier,
+// that a call cannot change anything. Read-only modes refuse an undecided call
+// of such a tool unless it is safe.
+type ReadOnlySafety interface {
+	ReadOnlySafe(input string) bool
+}
+
+// ReadOnlyClassifier gives the prompt that judges a whole input, for a
+// read-only mode to classify an input the tool cannot vouch for.
+type ReadOnlyClassifier interface {
+	ReadOnlyClassifierPrompt() string
+}
+
 type ToolRequestInferencePrompt interface {
 	InferToolRequestTypePrompt(ctx *security.RequestContext, toolName, input string) (string, error)
 }

@@ -2281,14 +2281,19 @@ func trackPRInResolution(ctx *security.RequestContext, query core.NBAgentRequest
 // (its auto-raise has its own setting and does not run read-only) and a person's chat. It applies only where the
 // remediation loop is on (EVENT_REMEDIATION_LOOP): with it off, every run is as before. A flag that cannot be read
 // is not off: the run stays read-only.
+//
+// A read-only tenant gets the same limits on every run, whatever the remediation loop setting.
 func readOnlyCodeRequest(ctx *security.RequestContext, query core.NBAgentRequest, request CodeAgent2Request) (CodeAgent2Request, string) {
-	if !core.IsReadOnlyRun(ctx) && !query.QueryConfig.ReadOnlyRun {
+	tenant := core.IsReadOnlyTenant(ctx)
+	if !tenant && !core.IsReadOnlyRun(ctx) && !query.QueryConfig.ReadOnlyRun {
 		return request, ""
 	}
-	if on, err := events.RemediationLoopRead(query.AccountId); err == nil && !on {
-		return request, ""
-	} else if err != nil {
-		ctx.GetLogger().Warn("code: remediation loop flag not read; the read-only run stays read-only", "error", err)
+	if !tenant {
+		if on, err := events.RemediationLoopRead(query.AccountId); err == nil && !on {
+			return request, ""
+		} else if err != nil {
+			ctx.GetLogger().Warn("code: remediation loop flag not read; the read-only run stays read-only", "error", err)
+		}
 	}
 	if request.Followup {
 		ctx.GetLogger().Info("code: pull request follow-up refused in a read-only run", "pr_url", request.PRURL)

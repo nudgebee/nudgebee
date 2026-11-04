@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"nudgebee/llm/agents/core"
 	"nudgebee/llm/audit"
 	"nudgebee/llm/common"
 	"nudgebee/llm/events"
@@ -28,6 +29,16 @@ import (
 
 // isRunSlot reports whether a slot is a step a person approves by pressing Run: an action's execute
 // command (an empty slot is execute) or its rollback. Verify and outcome are reads that annotate a run.
+// remediationReadOnlyRejection refuses a step that changes something (execute,
+// rollback, or an automation step) for a read-only tenant. Recording a manual
+// step, declining and verify checks still work.
+func remediationReadOnlyRejection(ctx *security.RequestContext, slot, accountID string) string {
+	if !isRunSlot(slot) || !core.TenantReadOnly(ctx, accountID) {
+		return ""
+	}
+	return "remediation: AI is set to read-only for this workspace, so NudgeBee does not run this change. Run the command yourself to apply it."
+}
+
 func isRunSlot(slot string) bool {
 	switch strings.ToLower(strings.TrimSpace(slot)) {
 	case "", RemediationSlotExecute, RemediationSlotRollback:

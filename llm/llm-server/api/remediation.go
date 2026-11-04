@@ -1387,6 +1387,11 @@ func processRemediationExecute(c *gin.Context, tracer trace.Tracer, meter metric
 		return
 	}
 
+	if reason := remediationReadOnlyRejection(ctx, slot, request.AccountId); reason != "" {
+		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: reason}}))
+		return
+	}
+
 	// The caller gate passed, so this is the person the gateway named.
 	if decision {
 		decideStep(ctx, request, sc.GetUserId()).write(c)

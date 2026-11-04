@@ -241,6 +241,19 @@ func authorizeToolRequest(ctx *security.RequestContext, agent NBAgent, request N
 		}
 		// Neither the static rules nor an LLM prompt decided: the call runs as
 		// a read below. Logged so these calls can be reviewed (#39880 C7).
+		// In a read-only mode an input the tool cannot vouch for runs only when
+		// its whole-command classifier calls it a read; anything else is refused.
+		if requestType == "" && readOnlyRefusesUndecided(ctx, tool, action.ToolInput) {
+			if classifier, ok := tool.(toolcore.ReadOnlyClassifier); ok {
+				verdict, err := readOnlyPromptClassify(ctx, request, agent, toolName, action, fixedPrompt(classifier.ReadOnlyClassifierPrompt()))
+				if err == nil && verdict == toolcore.ToolRequestTypeRead {
+					requestType = verdict
+				}
+			}
+			if requestType == "" {
+				return nil, nil, &ToolRefusedError{Tool: toolName, Observation: undecidedReadOnlyRefusal(ctx)}
+			}
+		}
 		if requestType == "" {
 			// The run policy may refuse a call nothing classified rather than
 			// let it run as a read.

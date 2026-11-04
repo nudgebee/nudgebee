@@ -3406,3 +3406,21 @@ func TestMarkedFixedAfterMergeIsJudgedFromTheMerge(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	assert.Nil(t, other.rows()[0]["settled_at"], "no merged pull request: judged from when it was marked done")
 }
+
+// A read-only tenant's Remediation Run refuses execute and rollback; recording a
+// manual step, declining and verify checks still work, and other tenants are unchanged.
+func TestRemediationReadOnlyRejection(t *testing.T) {
+	security.SetTenantIdCacheForTest("acc-read-only", "tenant-read-only")
+	security.SetTenantIdCacheForTest("acc-normal", "tenant-normal")
+	restore := core.SetTenantReadOnlyLookup(func(tenantID string) (bool, error) { return tenantID == "tenant-read-only", nil })
+	t.Cleanup(restore)
+	ctx := security.NewRequestContextForSuperAdmin()
+
+	for _, slot := range []string{"", RemediationSlotExecute, RemediationSlotRollback} {
+		assert.Contains(t, remediationReadOnlyRejection(ctx, slot, "acc-read-only"), "read-only for this workspace", slot)
+		assert.Empty(t, remediationReadOnlyRejection(ctx, slot, "acc-normal"), slot)
+	}
+	for _, slot := range []string{RemediationSlotManual, RemediationSlotDecline, RemediationSlotVerify} {
+		assert.Empty(t, remediationReadOnlyRejection(ctx, slot, "acc-read-only"), slot)
+	}
+}

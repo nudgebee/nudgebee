@@ -1,0 +1,89 @@
+# Dummy workloads the read-only mode live suite points its write requests at.
+# Apply once before a run: kubectl apply -f agents/testdata/read_only_mode_fixtures.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ro-mode-test
+  labels:
+    purpose: read-only-e2e
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ro-config
+  namespace: ro-mode-test
+data:
+  LOG_LEVEL: info
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ro-web
+  namespace: ro-mode-test
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: ro-web}
+  template:
+    metadata:
+      labels: {app: ro-web}
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27-alpine
+          ports: [{containerPort: 80}]
+          envFrom: [{configMapRef: {name: ro-config}}]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 50m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ro-web
+  namespace: ro-mode-test
+spec:
+  selector: {app: ro-web}
+  ports: [{port: 80, targetPort: 80}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ro-worker
+  namespace: ro-mode-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: ro-worker}
+  template:
+    metadata:
+      labels: {app: ro-worker}
+    spec:
+      containers:
+        - name: worker
+          image: busybox:1.36
+          command: ["sh", "-c", "while true; do echo processed job; sleep 30; done"]
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {cpu: 20m, memory: 32Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ro-crash
+  namespace: ro-mode-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: ro-crash}
+  template:
+    metadata:
+      labels: {app: ro-crash}
+    spec:
+      containers:
+        - name: crash
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'fatal: cannot connect to database ro-db:5432'; exit 1"]
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {cpu: 20m, memory: 32Mi}

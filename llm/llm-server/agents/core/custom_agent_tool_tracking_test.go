@@ -289,3 +289,58 @@ func TestCallToolRefusesWritesInGovernedRun(t *testing.T) {
 	assert.Equal(t, "done", resp.Data)
 	assert.Equal(t, 1, calls)
 }
+
+// A read-only tenant refuses a write on the direct-call path too, saying why.
+func TestCallToolRefusesWritesForReadOnlyTenant(t *testing.T) {
+	dao := installTrackingDao(t)
+	calls := 0
+	tc := trackingToolCtx()
+	tc.Ctx = withReadOnlyTenant(tc.Ctx)
+
+	resp, err := CallTool(tc, trackingWriteTool{calls: &calls}, toolcore.NBToolCallRequest{Command: "delete it"})
+	require.NoError(t, err)
+	assert.Equal(t, toolcore.NBToolResponseStatusError, resp.Status)
+	assert.Contains(t, resp.Data, "read-only for this workspace")
+	assert.Equal(t, 0, calls)
+	assert.Empty(t, dao.calls)
+
+	tc.Ctx = WithRunProfile(tc.Ctx, &RunProfile{})
+	resp, err = CallTool(tc, trackingWriteTool{calls: &calls}, toolcore.NBToolCallRequest{Command: "delete it"})
+	require.NoError(t, err)
+	assert.Contains(t, resp.Data, "read-only for this workspace", "read-only reason wins in a governed run too")
+	assert.Equal(t, 0, calls)
+}
+
+// trackingUndecidedMCPTool is an MCP tool whose classifier cannot decide.
+type trackingUndecidedMCPTool struct {
+	trackingStubTool
+	calls *int
+}
+
+func (trackingUndecidedMCPTool) InferToolRequestType(_ *security.RequestContext, _, _ string) (toolcore.ToolRequestType, error) {
+	return "", nil
+}
+
+func (trackingUndecidedMCPTool) GetImplType() string { return toolcore.ToolImplTypeMCP }
+
+func (u trackingUndecidedMCPTool) Call(tc toolcore.NbToolContext, req toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
+	*u.calls++
+	return u.trackingStubTool.Call(tc, req)
+}
+
+func TestCallToolRefusesUndecidedMCPForReadOnlyTenant(t *testing.T) {
+	installTrackingDao(t)
+	calls := 0
+	tc := trackingToolCtx()
+
+	_, err := CallTool(tc, trackingUndecidedMCPTool{calls: &calls}, toolcore.NBToolCallRequest{Command: "do it"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls, "not read-only: an undecided call runs")
+
+	tc.Ctx = withReadOnlyTenant(tc.Ctx)
+	resp, err := CallTool(tc, trackingUndecidedMCPTool{calls: &calls}, toolcore.NBToolCallRequest{Command: "do it"})
+	require.NoError(t, err)
+	assert.Equal(t, toolcore.NBToolResponseStatusError, resp.Status)
+	assert.Contains(t, resp.Data, "read-only for this workspace")
+	assert.Equal(t, 1, calls, "read-only: refused before it runs")
+}

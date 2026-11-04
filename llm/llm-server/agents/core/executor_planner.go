@@ -2313,6 +2313,14 @@ func confirmationRejected(confirmations map[string]string, key string) bool {
 	return found && !isToolConfirmationApproved(confirmations, key)
 }
 
+// isWriteRequest reports whether requestType changes something.
+func isWriteRequest(requestType *toolcore.ToolRequestType) bool {
+	if requestType == nil || *requestType == "" {
+		return false
+	}
+	return *requestType != toolcore.ToolRequestTypeRead
+}
+
 // writeConfirmationRequired reports whether a write (create/update/delete) tool needs user confirmation.
 // watch_resource is exempt: it's Create only for the access gate and mutates nothing (source is read-only).
 //
@@ -2688,6 +2696,23 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 	toolResolveDur := time.Since(start)
 	e.ctx.GetLogger().Info("plannerexecutor: tool resolved", "tool", action.Tool, "resolve_duration", toolResolveDur.String())
 	e.ctx.GetLogger().Debug("plannerexecutor: identified request-type", logRequestType, requestType, "request", egressfilter.LazyRedact(action.ToolInput), "tool", action.Tool)
+
+	// A read-only tenant refuses every write here, before asking which
+	// integration to use, the run policy, an approval prompt or a recorded
+	// approval is consulted. watch_resource only sets up a Nudgebee watch, so
+	// it still runs.
+	if isReadOnlyTenant(e.ctx) && tool.GetType() == toolcore.NBToolTypeTool && isWriteRequest(requestType) &&
+		!strings.EqualFold(action.Tool, tools.ToolWatchResource) {
+		e.ctx.GetLogger().Info("plannerexecutor: write refused, tenant AI is read-only", "tool", action.Tool, "toolId", action.ToolID, logRequestType, requestType)
+		common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), "read_only_refused", e.agentRequest.AccountId)
+		step := NBAgentPlannerToolActionStep{
+			Action:      action,
+			Observation: e.readOnlyTenantObservation(*requestType),
+			Status:      ToolStatusFailure,
+		}
+		e.recordRefusedCall(step)
+		return step, nil, nil
+	}
 
 	// Shell targets resolve before execution/confirmation; preserve action identity for resume.
 	if strings.EqualFold(tool.Name(), toolcore.ToolExecuteShellCommand) {
@@ -4231,6 +4256,15 @@ func approvedByPerson(ctx *security.RequestContext) bool {
 	}
 	userId := strings.TrimSpace(ctx.GetSecurityContext().GetUserId())
 	return userId != "" && userId != security.GetSystemUserId()
+}
+
+// readOnlyTenantObservation is the refusal for a read-only tenant's write. A
+// read-only run on that tenant keeps its own guidance and repeat count.
+func (e *plannerExecutor) readOnlyTenantObservation(requestType toolcore.ToolRequestType) string {
+	if IsReadOnlyRun(e.ctx) {
+		return readOnlyRefusal(requestType, e.countReadOnlyRefusal())
+	}
+	return readOnlyTenantRefusal(requestType)
 }
 
 // countReadOnlyRefusal records one more write refused in this read-only run
