@@ -48,6 +48,23 @@ func Persist(ctx *security.RequestContext, account ScanAccount, scannerName stri
 	// ones with the same conflict key.
 	recs = dedupeByConflictKey(recs)
 
+	// The shared vulnerabilities rows are upserted in their own transaction.
+	// ON CONFLICT locks every conflicting row until commit, and these rows are
+	// shared by every image with the same CVE, so holding them through the
+	// archive + recommendation upsert below made concurrent scans queue for
+	// minutes. The upsert is idempotent, so committing it separately is safe:
+	// if the second transaction fails, the rows are simply reused next scan.
+	var vulnIDs map[string]string
+	if vulnRows := collectVulnerabilityRows(recs); len(vulnRows) > 0 {
+		if _, err := dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
+			var err error
+			vulnIDs, err = models.UpsertVulnerabilities(tx, vulnRows)
+			return nil, err
+		}); err != nil {
+			return fmt.Errorf("upsert vulnerabilities: %w", err)
+		}
+	}
+
 	_, err = dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
 		if err := persistArchive(tx, ctx, account, scannerName, scanner, recs); err != nil {
 			return nil, err
@@ -63,11 +80,6 @@ func Persist(ctx *security.RequestContext, account ScanAccount, scannerName stri
 			if err := linkPopeyeResources(tx, account, recs); err != nil {
 				return nil, err
 			}
-		}
-
-		vulnIDs, err := models.UpsertVulnerabilities(tx, collectVulnerabilityRows(recs))
-		if err != nil {
-			return nil, fmt.Errorf("upsert vulnerabilities: %w", err)
 		}
 
 		if err := persistUpsertRecommendations(tx, recs, vulnIDs); err != nil {
@@ -152,11 +164,24 @@ func persistArchive(tx *sqlx.Tx, ctx *security.RequestContext, account ScanAccou
 		// idx_recommendation_tenant_account_status and filters image_name post-scan.
 		// The literal is a no-op on the result set — this branch runs only for
 		// image_scanner, whose RuleName is the ImageScanRuleName constant.
+		//
+		// Only findings that vanished from this scan are archived. Archiving every
+		// Open row and letting the upsert reopen the survivors rewrote each finding
+		// twice per scan, and left the upsert nothing it could skip. A row with a
+		// NULL account_object_id can never be in the keep-set, so it stays
+		// archivable (see above).
+		keep := make([]string, 0, len(recs))
+		for _, r := range recs {
+			if r.AccountObjectID != "" {
+				keep = append(keep, r.AccountObjectID)
+			}
+		}
 		_, err := tx.Exec(
 			`UPDATE recommendation SET status = 'Archive', updated_at = $1
 			 WHERE tenant_id = $2 AND cloud_account_id = $3 AND category = 'Security'
-			   AND rule_name = 'image_scan' AND recommendation->>'image_name' = $4 AND status = 'Open'`,
-			time.Now(), account.TenantID, account.AccountID, account.TargetImage,
+			   AND rule_name = 'image_scan' AND recommendation->>'image_name' = $4 AND status = 'Open'
+			   AND (account_object_id IS NULL OR NOT (account_object_id = ANY($5)))`,
+			time.Now(), account.TenantID, account.AccountID, account.TargetImage, pq.Array(keep),
 		)
 		if err != nil {
 			ctx.GetLogger().Error("scan_orchestrator: image_scan archive failed",
@@ -222,9 +247,13 @@ func persistUpsertRecommendations(tx *sqlx.Tx, recs []Recommendation, vulnIDs ma
 		if r.Vulnerability != nil {
 			key := models.VulnerabilityKey(r.Vulnerability.Source, r.Vulnerability.VulnId,
 				r.Vulnerability.PackageName, r.Vulnerability.PackageArch)
-			if id, ok := vulnIDs[key]; ok {
-				vulnerabilityID = id
+			id, ok := vulnIDs[key]
+			if !ok {
+				// Storing NULL here would overwrite the finding's existing link
+				// on every rescan; fail the scan instead so it is visible.
+				return fmt.Errorf("no vulnerability id for %s (finding %s)", key, r.AccountObjectID)
 			}
+			vulnerabilityID = id
 		}
 		row := map[string]any{
 			"status":                 r.Status,
@@ -269,7 +298,15 @@ func persistUpsertRecommendations(tx *sqlx.Tx, recs []Recommendation, vulnIDs ma
 		               estimated_savings = EXCLUDED.estimated_savings,
 		               severity = EXCLUDED.severity,
 		               recommendation_action = EXCLUDED.recommendation_action,
-		               vulnerability_id = EXCLUDED.vulnerability_id`,
+		               vulnerability_id = EXCLUDED.vulnerability_id
+		 WHERE (recommendation.recommendation, recommendation.estimated_savings, recommendation.severity,
+		        recommendation.recommendation_action, recommendation.vulnerability_id,
+		        recommendation.status)
+		       IS DISTINCT FROM
+		       (EXCLUDED.recommendation, EXCLUDED.estimated_savings, EXCLUDED.severity,
+		        EXCLUDED.recommendation_action, EXCLUDED.vulnerability_id,
+		        CASE WHEN recommendation.status NOT IN ('Open', 'Archive')
+		             THEN recommendation.status ELSE EXCLUDED.status END)`,
 		rows,
 	)
 }

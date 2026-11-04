@@ -11,6 +11,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -108,12 +109,18 @@ func TestPersistImageScanKeepsUserDecisionsAcrossRescan(t *testing.T) {
 func TestPersistImageScan_UpsertsVulnerabilityAndLinksID(t *testing.T) {
 	mock := mockMetastore(t)
 
+	// Shared vulnerabilities rows commit in their own transaction first, so
+	// their row locks are not held through the archive + recommendation upsert.
 	mock.ExpectBegin()
-	mock.ExpectExec(`category = 'Security'[\s\S]*AND status = 'Open'`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`INSERT INTO vulnerabilities`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "source", "vuln_id", "package_name", "package_arch"}).
 			AddRow("vuln-1", models.VulnerabilitySourceImageScan, "CVE-2024-0001", "openssl", nil))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`category = 'Security'[\s\S]*AND status = 'Open'`).
+		WithArgs(sqlmock.AnyArg(), "tenant-1", "acct-1", "registry.example.com/app:1.2.3",
+			pq.Array([]string{"registry.example.com/app:1.2.3-openssl@3.1.4-r0-CVE-2024-0001"})).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`INSERT INTO recommendation`).
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
@@ -179,5 +186,45 @@ func TestPersistImageScan_SplitsLargeUpsertUnderParamLimit(t *testing.T) {
 	err := Persist(persistTestCtx(), account, "image_scanner", recs)
 
 	require.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A finding whose vulnerability id is missing must fail the scan: storing NULL
+// would overwrite the finding's existing vulnerability_id link on every rescan.
+func TestPersistImageScan_MissingVulnerabilityIDFailsScan(t *testing.T) {
+	mock := mockMetastore(t)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO vulnerabilities`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "source", "vuln_id", "package_name", "package_arch"}))
+	mock.ExpectQuery(`SELECT v.id, v.source, v.vuln_id, v.package_name, v.package_arch`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "source", "vuln_id", "package_name", "package_arch"}))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`category = 'Security'[\s\S]*AND status = 'Open'`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+
+	account := ScanAccount{AccountID: "acct-1", TenantID: "tenant-1", TargetImage: "registry.example.com/app:1.2.3"}
+	recs := []Recommendation{{
+		CloudAccountID:  "acct-1",
+		TenantID:        "tenant-1",
+		Category:        "Security",
+		RuleName:        ImageScanRuleName,
+		Recommendation:  `{"image_name":"registry.example.com/app:1.2.3"}`,
+		Severity:        "High",
+		Status:          "Open",
+		AccountObjectID: "registry.example.com/app:1.2.3-openssl@3.1.4-r0-CVE-2024-0001",
+		Vulnerability: &models.Vulnerability{
+			Source:      models.VulnerabilitySourceImageScan,
+			VulnId:      "CVE-2024-0001",
+			PackageName: "openssl",
+			Details:     models.NewJsonObject(map[string]any{}),
+		},
+	}}
+
+	err := Persist(persistTestCtx(), account, "image_scanner", recs)
+
+	require.ErrorContains(t, err, "no vulnerability id")
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

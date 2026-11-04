@@ -248,12 +248,16 @@ func TestUpsertPackages_EmptyPackages_OnlyArchives(t *testing.T) {
 
 func TestPersistFindings_ArchivesAndUpserts(t *testing.T) {
 	mock := withMockDB(t)
+	// Shared vulnerabilities rows commit in their own transaction first, so
+	// their row locks are not held through the recommendation upsert.
 	mock.ExpectBegin()
-	mock.ExpectExec("UPDATE recommendation SET status = 'Archive'").
-		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectQuery("INSERT INTO vulnerabilities").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "source", "vuln_id", "package_name", "package_arch"}).
 			AddRow("vuln-1", models.VulnerabilitySourceVMPackage, "CVE-2024-0001", "openssl", "x86_64"))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE recommendation SET status = 'Archive'").
+		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectExec("INSERT INTO recommendation").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -276,5 +280,27 @@ func TestPersistFindings_NoFindings_OnlyArchives(t *testing.T) {
 
 	err := persistFindings("tenant-1", "account-1", "resource-1", nil, nil)
 	require.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A finding whose vulnerability id is missing must fail the scan: storing NULL
+// would overwrite the finding's existing vulnerability_id link on every rescan.
+func TestPersistFindings_MissingVulnerabilityIDFailsScan(t *testing.T) {
+	mock := withMockDB(t)
+	cols := []string{"id", "source", "vuln_id", "package_name", "package_arch"}
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO vulnerabilities").WillReturnRows(sqlmock.NewRows(cols))
+	mock.ExpectQuery("SELECT v.id, v.source, v.vuln_id, v.package_name, v.package_arch").WillReturnRows(sqlmock.NewRows(cols))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE recommendation SET status = 'Archive'").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+
+	pkg := Package{Type: PkgTypeRPM, Name: "openssl", Version: "3.0.7-24.el9", Arch: "x86_64", SourceName: "openssl"}
+	err := persistFindings("tenant-1", "account-1", "resource-1",
+		[]vulnmatcher.Finding{{Key: "pkg-1", VulnID: "CVE-2024-0001", Severity: "High"}},
+		map[string]Package{"pkg-1": pkg},
+	)
+	require.ErrorContains(t, err, "no vulnerability id")
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
