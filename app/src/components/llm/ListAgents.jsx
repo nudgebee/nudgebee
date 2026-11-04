@@ -611,7 +611,7 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
                     {agent.aliases?.[0] ?? agent.name}
                   </Box>
                 </Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], flexWrap: 'wrap' }}>
+                <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[2] }}>
                   <OwnerTypeBadge type={agent.type} systemSuffix='System Agent' userLabel='User Created Agent' />
                   {orgAgent && (
                     <Box component='span' sx={{ display: 'inline-flex' }} data-testid='agent-org-badge'>
@@ -700,7 +700,20 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
           ...(isTenantWide
             ? [
                 {
-                  component: <Text value={agent.account_name || (agent.type === 'system' ? '—' : agent.account_id || '—')} />,
+                  // account_names (selected_accounts, possibly several) takes
+                  // priority over the single-owner account_name — ellipsis +
+                  // tooltip keeps the column from stretching for those rows.
+                  component: (
+                    <Text
+                      value={
+                        agent.account_names?.length
+                          ? agent.account_names.join(', ')
+                          : agent.account_name || (agent.type === 'system' ? '—' : agent.account_id || '—')
+                      }
+                      showAutoEllipsis
+                      lineClamp={2}
+                    />
+                  ),
                 },
                 actionCell,
               ]
@@ -1062,7 +1075,7 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
                     { name: 'Status', width: '10%' },
                     { name: 'Tools', width: '15%' },
                     { name: 'Usage', width: '5%', info: USAGE_COLUMN_INFO },
-                    { name: 'Account', width: '15%' },
+                    { name: 'Account(s)', width: '15%' },
                     { name: 'Action', width: '5%' },
                   ]
                 : [

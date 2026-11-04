@@ -59,9 +59,14 @@ type AgentDto struct {
 	// AccountId / AccountName are populated only by ListAgentsForTenant
 	// — the per-account list path leaves them empty (the page already
 	// knows which account it's on). The b-Cortex tenant-wide view uses
-	// them to render an Account column.
+	// them to render an Account column; AccountName is its single owner
+	// for an account-visibility agent.
 	AccountId   string `json:"account_id,omitempty" db:"account_id"`
 	AccountName string `json:"account_name,omitempty" db:"account_name"`
+	// AccountNames is the picked accounts of a selected_accounts agent
+	// (looked up separately — see ListCustomAgentsForTenant). Plural and a
+	// real list on purpose: unlike AccountName, it's never exactly one.
+	AccountNames []string `json:"account_names,omitempty"`
 	// Visibility is account, organisation or selected_accounts (#41073).
 	Visibility string `json:"visibility,omitempty" db:"visibility"`
 	// AccountIds is the selection when creating a selected_accounts agent.
@@ -1309,6 +1314,59 @@ func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnable
 		getLogger(context).Error("ListCustomAgentsForTenant: rows iteration failed", "error", err, "tenant_id", tenantID)
 		return []AgentDto{}
 	}
+
+	// orgSelect above deliberately leaves account_name empty for every
+	// non-account agent: an organisation agent has no useful "which accounts"
+	// to show, but a selected_accounts one does — its picks live in
+	// llm_agent_account_overrides (set by SetOrgItemVisibility), not in a
+	// joinable column on llm_agents. Batch that lookup in one follow-up query
+	// keyed by agent id, rather than joining it into the listing query above
+	// for every org-scoped row.
+	selectedIDs := make([]string, 0)
+	for _, agent := range agents {
+		if agent.Visibility == toolcore.VisibilitySelectedAccounts {
+			selectedIDs = append(selectedIDs, agent.Id)
+		}
+	}
+	if len(selectedIDs) > 0 {
+		nameRows, err := dbms.Db.Queryx(
+			`SELECT o.agent_id, array_agg(ca.account_name ORDER BY ca.account_name) AS names
+			   FROM llm_agent_account_overrides o
+			   JOIN cloud_accounts ca ON ca.id = o.account_id
+			  WHERE o.agent_id = ANY($1::uuid[]) AND o.enabled
+			  GROUP BY o.agent_id`,
+			pq.Array(selectedIDs),
+		)
+		if err != nil {
+			getLogger(context).Error("ListCustomAgentsForTenant: failed to load selected account names", "error", err)
+		} else {
+			defer func() {
+				if closeErr := nameRows.Close(); closeErr != nil {
+					getLogger(context).Error("ListCustomAgentsForTenant: failed to close selected account names rows", "error", closeErr)
+				}
+			}()
+			names := make(map[string][]string, len(selectedIDs))
+			for nameRows.Next() {
+				var agentID string
+				var accountNames pq.StringArray
+				if scanErr := nameRows.Scan(&agentID, &accountNames); scanErr != nil {
+					getLogger(context).Error("ListCustomAgentsForTenant: failed to scan selected account names", "error", scanErr)
+					continue
+				}
+				names[agentID] = []string(accountNames)
+			}
+			if iterErr := nameRows.Err(); iterErr != nil {
+				getLogger(context).Error("ListCustomAgentsForTenant: error iterating selected account names rows", "error", iterErr)
+			} else {
+				for i := range agents {
+					if n, ok := names[agents[i].Id]; ok {
+						agents[i].AccountNames = n
+					}
+				}
+			}
+		}
+	}
+
 	return agents
 }
 

@@ -118,7 +118,7 @@ describe('ListAgents tenant-wide Action column', () => {
       'Status',
       'Tools',
       'Usage',
-      'Account',
+      'Account(s)',
       'Action',
     ]);
     expect(await screen.findByTestId('actions-my-agent')).toBeInTheDocument();
