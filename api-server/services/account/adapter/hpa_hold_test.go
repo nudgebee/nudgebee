@@ -14,6 +14,7 @@ import (
 
 func init() {
 	loadHold = func(AccountAdapterContext, ApplyRecommendationRequest) (hpa.Hold, error) { return hpa.Hold{}, nil }
+	checkReplicaWrite = func(AccountAdapterContext, string, hpa.Target, int) error { return nil }
 }
 
 // stubHold makes every apply in the test see hold.
@@ -260,4 +261,111 @@ func TestWithheldMessage(t *testing.T) {
 	assert.Equal(t, "InProgress", withheldMessage(nil, "InProgress"))
 	assert.Equal(t, "CPU on app held by HPA web; the rest applied",
 		withheldMessage([]WithheldResource{{Container: "app", Resource: "cpu", HPA: "web"}}, "InProgress"))
+}
+
+type replicaCheck struct {
+	target   hpa.Target
+	replicas int
+}
+
+// stubReplicaCheck records what would be checked, and refuses with refusal.
+func stubReplicaCheck(t *testing.T, refusal error) *[]replicaCheck {
+	t.Helper()
+	checks := &[]replicaCheck{}
+	previous := checkReplicaWrite
+	checkReplicaWrite = func(_ AccountAdapterContext, _ string, target hpa.Target, replicas int) error {
+		*checks = append(*checks, replicaCheck{target, replicas})
+		return refusal
+	}
+	t.Cleanup(func() { checkReplicaWrite = previous })
+	return checks
+}
+
+func eventRequest(t *testing.T, action string, params map[string]any) ApplyRecommendationRequest {
+	t.Helper()
+	return ApplyRecommendationRequest{Recommendation: models.Recommendation{
+		Category:       "EventResolution",
+		RuleName:       "KubeHpaMaxedOut",
+		Recommendation: models.NewJsonObject(map[string]any{"action_name": action, "action_params": params}),
+	}}
+}
+
+func TestEventReplicaWriteIsCheckedAtPrecheck(t *testing.T) {
+	checks := stubReplicaCheck(t, errors.New("managed by HPA"))
+	name, namespace := "api", "shop"
+
+	err := (&kuberntesAdapter{}).PrecheckApply(&testAccountAdapterContext{}, eventRequest(t, "replica_rightsizing",
+		map[string]any{"name": &name, "namespace": &namespace, "kind": "Deployment", "replica_count": "5"}))
+
+	assert.EqualError(t, err, "managed by HPA")
+	assert.Equal(t, []replicaCheck{{hpa.Target{Namespace: "shop", Kind: "Deployment", Name: "api"}, 5}}, *checks)
+}
+
+func TestOtherEventActionsAreNotChecked(t *testing.T) {
+	checks := stubReplicaCheck(t, errors.New("managed by HPA"))
+
+	assert.NoError(t, (&kuberntesAdapter{}).PrecheckApply(&testAccountAdapterContext{}, eventRequest(t, "rightsize_pvc", map[string]any{})))
+	assert.Empty(t, *checks)
+}
+
+// Abandoned scale-to-zero queues its task as rightsizing_pvc. The check goes by what
+// it writes, and looks at the owner it scales, not the row it started from.
+func TestAbandonedScaleToZeroChecksTheObjectItScales(t *testing.T) {
+	checks := stubReplicaCheck(t, nil)
+	workload := "web-rs"
+	request := ApplyRecommendationRequest{
+		Recommendation: models.Recommendation{Category: "RightSizing", RuleName: "abandoned_resource"},
+		Resource: models.Resource{Name: &workload, Meta: jsonFixture(t, map[string]any{
+			"namespace": "shop", "controller": "web", "controllerKind": "Rollout",
+		})},
+	}
+
+	require.NoError(t, (&kuberntesAdapter{}).PrecheckApply(&testAccountAdapterContext{}, request))
+
+	assert.Equal(t, []replicaCheck{{hpa.Target{Namespace: "shop", Kind: "Rollout", Name: "web"}, 0}}, *checks)
+}
+
+func TestPullRequestReplicaWriteIsChecked(t *testing.T) {
+	workload := "web"
+	request := ApplyRecommendationRequest{
+		Data:           map[string]any{"replica_count": float64(5)},
+		Recommendation: models.Recommendation{Category: "RightSizing", RuleName: "replica_right_sizing"},
+		Resource: models.Resource{Id: "res-1", Name: &workload, Meta: jsonFixture(t, map[string]any{
+			"namespace": "shop", "controller": "web", "controllerKind": "Deployment",
+		})},
+	}
+	for name, precheck := range map[string]func() error{
+		"github": func() error { return (&githubAdapter{}).PrecheckApply(&testAccountAdapterContext{}, request) },
+		"gitlab": func() error { return (&gitlabAdapter{}).PrecheckApply(&testAccountAdapterContext{}, request) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			checks := stubReplicaCheck(t, errors.New("managed by HPA"))
+			assert.EqualError(t, precheck(), "managed by HPA")
+			assert.Equal(t, []replicaCheck{{hpa.Target{Namespace: "shop", Kind: "Deployment", Name: "web"}, 5}}, *checks)
+		})
+	}
+
+	t.Run("the apply refuses too, for a caller that skips the precheck", func(t *testing.T) {
+		stubReplicaCheck(t, errors.New("managed by HPA"))
+		_, err := (&githubAdapter{}).ApplyRecommendation(&testAccountAdapterContext{}, request, nil, "resolution-1")
+		assert.EqualError(t, err, "managed by HPA")
+		_, err = (&gitlabAdapter{}).ApplyRecommendation(&testAccountAdapterContext{}, request, nil, "resolution-1")
+		assert.EqualError(t, err, "managed by HPA")
+	})
+}
+
+// With no owner on the row, a target with no kind goes to the check as it is, which
+// refuses it rather than matching nothing.
+func TestPullRequestTargetTakesTheKindFromTheResourceType(t *testing.T) {
+	checks := stubReplicaCheck(t, nil)
+	workload, kind := "web", "Deployment"
+	request := ApplyRecommendationRequest{
+		Data:           map[string]any{"replica_count": float64(5)},
+		Recommendation: models.Recommendation{Category: "RightSizing", RuleName: "replica_right_sizing"},
+		Resource:       models.Resource{Name: &workload, Type: &kind, Meta: jsonFixture(t, map[string]any{"namespace": "shop"})},
+	}
+
+	require.NoError(t, refusePullRequestReplicaWrite(&testAccountAdapterContext{}, request))
+
+	assert.Equal(t, []replicaCheck{{hpa.Target{Namespace: "shop", Kind: "Deployment", Name: "web"}, 5}}, *checks)
 }

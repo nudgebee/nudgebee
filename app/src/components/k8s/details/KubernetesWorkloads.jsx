@@ -1444,7 +1444,7 @@ const KubernetesWorkloadsTable = ({ accountId, resource_ids = [] }) => {
         if (res?.data?.success) {
           snackbar.success(`${selectedWorkload?.kind} ${selectedWorkload?.name} scaled successfully`);
         } else {
-          snackbar.error(`Failed to scale ${selectedWorkload?.kind} ${selectedWorkload?.name}`);
+          snackbar.error(res?.data?.msg || `Failed to scale ${selectedWorkload?.kind} ${selectedWorkload?.name}`);
         }
         handleCloseRestartPopUp();
       })

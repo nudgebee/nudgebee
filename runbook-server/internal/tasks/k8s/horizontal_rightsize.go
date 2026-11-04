@@ -140,6 +140,10 @@ func (t *HorizontalRightsizeTask) Execute(taskCtx types.TaskContext, params map[
 		return map[string]any{"status": "skipped", "reason": "no changes calculated", "description": description}, nil
 	}
 
+	if err := refuseHPAManagedScale(taskCtx, accountId, namespace, kind, name, currentReplicas, newReplicas); err != nil {
+		return nil, err
+	}
+
 	// 4. Construct Patch Object
 	patch := map[string]any{
 		"spec": map[string]any{

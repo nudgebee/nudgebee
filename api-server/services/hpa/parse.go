@@ -63,8 +63,13 @@ type conflict struct {
 // in snake_case, whichever agent generation answers.
 type agentHPA struct {
 	Metadata struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
+		Name            string            `json:"name"`
+		Namespace       string            `json:"namespace"`
+		Labels          map[string]string `json:"labels"`
+		OwnerReferences []struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		} `json:"owner_references"`
 	} `json:"metadata"`
 	Spec struct {
 		ScaleTargetRef struct {
@@ -75,6 +80,13 @@ type agentHPA struct {
 		MaxReplicas int           `json:"max_replicas"`
 		Metrics     []agentMetric `json:"metrics"`
 	} `json:"spec"`
+	Status struct {
+		CurrentReplicas int `json:"current_replicas"`
+		Conditions      []struct {
+			Type   string `json:"type"`
+			Reason string `json:"reason"`
+		} `json:"conditions"`
+	} `json:"status"`
 }
 
 type agentMetric struct {

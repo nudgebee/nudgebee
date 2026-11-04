@@ -209,9 +209,12 @@ func ApplyResolution(ctx *security.RequestContext, query PRraiseRequest) (EventR
 		}
 
 	} else if query.ChangeType == "HorizontalRightsize" {
-		replicaCount := int(queryData["replica_count"].(float64))
+		actionParams, err := adapter.WorkloadScaleParams(cr)
+		if err != nil {
+			return EventRecommendationApplyResponse{}, common.ErrorBadRequest(err.Error())
+		}
+		actionParams["replica_count"] = int(queryData["replica_count"].(float64))
 		id := common.GenerateUUID()
-		resourceMeta := cr.Meta.Object().(map[string]any)
 		recommendationRequest = adapter.ApplyRecommendationRequest{
 			Data: query.Data.(map[string]any),
 			Recommendation: models.Recommendation{
@@ -221,14 +224,9 @@ func ApplyResolution(ctx *security.RequestContext, query PRraiseRequest) (EventR
 				CloudAccountId: query.AccountId,
 				TenantId:       query.TenantId,
 				Recommendation: models.NewJsonObject(map[string]any{
-					"account_id":  query.AccountId,
-					"action_name": "replica_right_sizing",
-					"action_params": map[string]any{
-						"name":          cr.Name,
-						"namespace":     resourceMeta["namespace"],
-						"kind":          resourceMeta["kind"],
-						"replica_count": replicaCount,
-					},
+					"account_id":    query.AccountId,
+					"action_name":   "replica_right_sizing",
+					"action_params": actionParams,
 				}),
 				AccountObjectId: &id,
 			},

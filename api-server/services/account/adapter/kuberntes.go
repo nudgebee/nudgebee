@@ -243,12 +243,12 @@ func generateAgentTaskWithStatus(ctx AccountAdapterContext, recommendation model
 	return taskId, nil
 }
 
-// abandonedScaleParams names the workload an abandoned_resource scale-down
-// targets. The resource row is the workload itself, so its own name and type
+// WorkloadScaleParams names the workload a replica write targets, with a count of
+// 0 for callers to change. The resource row is the workload itself, so its own name and type
 // are the target; the pod-shaped meta keys are read first for rows that carry
 // them. A task without a name or namespace is refused here rather than queued,
 // because the agent rejects it and the resolution then sits In Progress.
-func abandonedScaleParams(resource models.Resource) (map[string]any, error) {
+func WorkloadScaleParams(resource models.Resource) (map[string]any, error) {
 	meta, _ := resource.Meta.Object().(map[string]any)
 	str := func(v any) string {
 		s, _ := v.(string)
@@ -264,7 +264,7 @@ func abandonedScaleParams(resource models.Resource) (map[string]any, error) {
 	}
 	namespace := str(meta["namespace"])
 	if name == "" || namespace == "" {
-		return nil, fmt.Errorf("abandoned_resource: workload name and namespace are required, got name=%q namespace=%q", name, namespace)
+		return nil, fmt.Errorf("replica write: workload name and namespace are required, got name=%q namespace=%q", name, namespace)
 	}
 	return map[string]any{
 		"name":          name,
@@ -441,9 +441,12 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 }
 
 // PrecheckApply reports a refusal the adapter can see before anything is
-// recorded or queued. Only a pod_right_sizing apply has such refusals today;
-// every other rule passes straight through.
+// recorded or queued. A pod_right_sizing apply and a replica write have such
+// refusals; every other rule passes straight through.
 func (k *kuberntesAdapter) PrecheckApply(ctx AccountAdapterContext, request ApplyRecommendationRequest) error {
+	if err := refuseAgentReplicaWrite(ctx, request); err != nil {
+		return err
+	}
 	if request.Recommendation.RuleName != "pod_right_sizing" {
 		return nil
 	}
@@ -452,13 +455,16 @@ func (k *kuberntesAdapter) PrecheckApply(ctx AccountAdapterContext, request Appl
 }
 
 func (k *kuberntesAdapter) ApplyRecommendation(ctx AccountAdapterContext, request ApplyRecommendationRequest, existingRecommendations []models.RecommendationResolution, recommendResolutionId string) (ApplyRecommendationResponse, error) {
+	if err := refuseAgentReplicaWrite(ctx, request); err != nil {
+		return ApplyRecommendationResponse{}, err
+	}
 	recommendationSource := "recommendation"
 	if request.ProviderConfig["recommendation_source"] != nil {
 		recommendationSource = request.ProviderConfig["recommendation_source"].(string)
 	}
 	switch {
 	case request.Recommendation.Category == "RightSizing" && request.Recommendation.RuleName == "abandoned_resource":
-		params, err := abandonedScaleParams(request.Resource)
+		params, err := WorkloadScaleParams(request.Resource)
 		if err != nil {
 			return ApplyRecommendationResponse{}, err
 		}

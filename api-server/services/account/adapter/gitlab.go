@@ -529,6 +529,9 @@ func (g *gitlabAdapter) ApplyRecommendation(ctx AccountAdapterContext, request A
 		if request.Resource.Id == "" {
 			return ApplyRecommendationResponse{}, fmt.Errorf("rule is not supported for empty resource id")
 		}
+		if err := refusePullRequestReplicaWrite(ctx, request); err != nil {
+			return ApplyRecommendationResponse{}, err
+		}
 
 		// Get git details from the recommendation
 		gitDetail, err := getGitLabDetailsFromRecommendation(ctx, request)

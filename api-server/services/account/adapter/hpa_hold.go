@@ -135,6 +135,9 @@ func requestForPullRequest(ctx AccountAdapterContext, request ApplyRecommendatio
 }
 
 func precheckPullRequest(ctx AccountAdapterContext, request ApplyRecommendationRequest) error {
+	if err := refusePullRequestReplicaWrite(ctx, request); err != nil {
+		return err
+	}
 	if request.Recommendation.RuleName != "pod_right_sizing" {
 		return nil
 	}
@@ -213,4 +216,48 @@ func currentValues(hold hpa.Hold, container, resource string) (request, limit an
 			resourceLabel(resource), container, hold.HPAName())
 	}
 	return request, limit, nil
+}
+
+var checkReplicaWrite = func(ctx AccountAdapterContext, accountId string, target hpa.Target, replicas int) error {
+	return hpa.CheckReplicaWrite(ctx.GetContext(), ctx.GetLogger(), accountId, target, replicas)
+}
+
+// refuseAgentReplicaWrite covers the replica writes that reach the agent through this
+// adapter. Abandoned scale-to-zero queues its task as rightsizing_pvc, so a request is
+// recognised by what it writes, never by the task's action.
+func refuseAgentReplicaWrite(ctx AccountAdapterContext, request ApplyRecommendationRequest) error {
+	recommendation := request.Recommendation
+	switch {
+	case recommendation.Category == "RightSizing" && recommendation.RuleName == "abandoned_resource":
+		params, err := WorkloadScaleParams(request.Resource)
+		if err != nil {
+			return nil // the apply reports this itself
+		}
+		target, replicas := hpa.ReplicaWriteFromParams(params)
+		return checkReplicaWrite(ctx, recommendation.CloudAccountId, target, replicas)
+	case recommendation.Category == "EventResolution":
+		data, _ := recommendation.Recommendation.Object().(map[string]any)
+		if action, _ := data["action_name"].(string); action != hpa.ReplicaWriteAction {
+			return nil
+		}
+		params, _ := data["action_params"].(map[string]any)
+		target, replicas := hpa.ReplicaWriteFromParams(params)
+		return checkReplicaWrite(ctx, recommendation.CloudAccountId, target, replicas)
+	}
+	return nil
+}
+
+// refusePullRequestReplicaWrite covers a pull request that edits a replica count. The
+// HPA overrides that value in the cluster the same as a direct write.
+func refusePullRequestReplicaWrite(ctx AccountAdapterContext, request ApplyRecommendationRequest) error {
+	recommendation := request.Recommendation
+	if recommendation.Category != "RightSizing" || recommendation.RuleName != "replica_right_sizing" {
+		return nil
+	}
+	params, err := WorkloadScaleParams(request.Resource)
+	if err != nil {
+		return err
+	}
+	target, _ := hpa.ReplicaWriteFromParams(params)
+	return checkReplicaWrite(ctx, recommendation.CloudAccountId, target, hpa.ReplicaCount(request.Data["replica_count"]))
 }

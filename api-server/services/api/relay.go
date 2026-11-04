@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"nudgebee/services/common"
 	"nudgebee/services/config"
+	"nudgebee/services/hpa"
 	"nudgebee/services/kubectlpolicy"
 	"nudgebee/services/security"
 	"regexp"
@@ -17,6 +18,9 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
+
+// checkRelayReplicaWrite is a var so tests can answer without a cluster.
+var checkRelayReplicaWrite = hpa.CheckReplicaWrite
 
 // allowedRelayActions is the set of relay actions the proxy is permitted to forward.
 var allowedRelayActions = map[string]bool{
@@ -291,6 +295,17 @@ func buildRelayKubectlLogs(action, actionName string, reqPayload *relayProxyRequ
 	return nil
 }
 
+// refuseRelayReplicaWrite is the workloads page's scale. It reaches the agent here,
+// not through an account adapter.
+func refuseRelayReplicaWrite(reqCtx *security.RequestContext, action, actionName, accountId string, reqPayload *relayProxyRequest) error {
+	if action != "request" || actionName != hpa.ReplicaWriteAction {
+		return nil
+	}
+	params, _ := reqPayload.Body["action_params"].(map[string]any)
+	target, replicas := hpa.ReplicaWriteFromParams(params)
+	return checkRelayReplicaWrite(reqCtx.GetContext(), reqCtx.GetLogger(), accountId, target, replicas)
+}
+
 func forwardRelayRequest(c *gin.Context, action string, reqPayload *relayProxyRequest, userId, tenantId string, reqCtx *security.RequestContext) {
 	metricName := "relay_" + action
 	relayURL := config.Config.RelayServerEndpoint + "/" + action
@@ -381,6 +396,11 @@ func handleRelayApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 			return
 		}
 		if err := buildRelayKubectlLogs(action, actionName, &reqPayload); err != nil {
+			c.JSON(http.StatusOK, gin.H{"data": gin.H{"success": false, "msg": err.Error()}})
+			return
+		}
+		if err := refuseRelayReplicaWrite(reqCtx, action, actionName, accountId, &reqPayload); err != nil {
+			// The shape of an agent's own refusal, so callers read it the same way.
 			c.JSON(http.StatusOK, gin.H{"data": gin.H{"success": false, "msg": err.Error()}})
 			return
 		}
