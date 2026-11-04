@@ -1784,6 +1784,10 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
+		if refuseHiddenConversation(c, agentContext.GetSecurityContext(), request.ConversationId) {
+			return
+		}
+
 		err = core.GetConversationDao().TerminateConversation(agentContext, request.AccountId, request.ConversationId)
 		if err != nil {
 			logger.Error("api: error terminating conversation message", "error", err)

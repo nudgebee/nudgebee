@@ -735,6 +735,12 @@ func executeEventInvestigation(ctx *security.RequestContext, request EventAnalys
 		eventInfo.Fingerprint = request.EventId
 	}
 
+	if answerHiddenSessions(c, ctx.GetSecurityContext(), request.AccountId, []string{events.SessionIdPrefixEvent + eventInfo.Fingerprint}, func() {
+		c.JSON(404, BuildApiResponse(nil, []error{common.Error{Message: fmt.Errorf("%w - %s", events.ErrEventNotFound, request.EventId).Error()}}))
+	}) {
+		return
+	}
+
 	forcedFresh := !request.Regenerate && shouldForceFreshAnalysis(ctx, eventAnalysisRepo, request.EventId, request.AccountId)
 	if forcedFresh {
 		request.Regenerate = true

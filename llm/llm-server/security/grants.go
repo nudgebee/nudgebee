@@ -57,8 +57,7 @@ func (sc *SecurityContext) CanReadTenantModule(module string) bool {
 
 // IsTenantWideReader reports whether the caller reads module's data across the
 // whole tenant: a built-in tenant reader or a tenant-wide Read or Write grant.
-// Mirrors api-server's helper of the same name, except that a read-only super
-// admin counts here too.
+// Mirrors api-server's helper of the same name.
 func (sc *SecurityContext) IsTenantWideReader(module string) bool {
 	return sc.CanReadTenantModule(module)
 }

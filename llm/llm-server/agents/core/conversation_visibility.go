@@ -6,10 +6,15 @@ import (
 
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
+
+func init() {
+	tools.ConversationVisibleTo = ConversationVisibleTo
+}
 
 // conversationVisibilityModule is the custom-role module that governs reading
 // conversations.

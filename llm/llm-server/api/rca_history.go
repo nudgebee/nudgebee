@@ -58,6 +58,11 @@ func executeEventRCAAnalysis(ctx *security.RequestContext, request EventRCAAnaly
 		c.JSON(500, BuildApiResponse(nil, []error{err}))
 		return
 	}
+	if answerHiddenSessions(c, ctx.GetSecurityContext(), request.AccountId, rcaSessions(info.Fingerprint, reports, attempt), func() {
+		c.JSON(404, BuildApiResponse(nil, []error{errors.New("event not found")}))
+	}) {
+		return
+	}
 	applyRCAHistory(&response, reports, attempt)
 	if response.GeneratedAt != nil {
 		enrichRCAResponseMetadata(ctx, repo, info.Fingerprint, info.AggregationKey, request.AccountId, *response.GeneratedAt, &response)
@@ -122,6 +127,20 @@ func executeEventRCAAnalysis(ctx *security.RequestContext, request EventRCAAnaly
 	response.Status = string(events.AnalysisStatusInProgress)
 	response.StatusReason = ""
 	c.JSON(200, BuildApiResponse(response, nil))
+}
+
+// rcaSessions are the sessions the event's RCA reports came from: the
+// investigation they are built on, the legacy shared RCA session, and each
+// report's and the open attempt's own.
+func rcaSessions(fingerprint string, reports []events.RCAReportVersion, attempt *events.RCAAttempt) []string {
+	sessions := []string{events.SessionIdPrefixEvent + fingerprint, events.SessionIdPrefixEventRCA + fingerprint}
+	for _, report := range reports {
+		sessions = append(sessions, events.RCAAttemptSessionID(report.ID))
+	}
+	if attempt != nil {
+		sessions = append(sessions, events.RCAAttemptSessionID(attempt.ID))
+	}
+	return sessions
 }
 
 func isRCAAnalysisType(t events.EventAnalysisType) bool {

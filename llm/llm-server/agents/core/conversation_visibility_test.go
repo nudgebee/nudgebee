@@ -11,6 +11,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -211,4 +212,11 @@ func TestListConversations_Visibility(t *testing.T) {
 		clause, _ := ConversationVisibilityFor(accountReader(t)).Clause("llm_conversations.id", "llm_conversations.user_id", 3)
 		assert.True(t, strings.HasPrefix(clause, "(($4::text"))
 	})
+}
+
+func TestToolsUseThisRule(t *testing.T) {
+	visibilityFlag(t, false)
+	visible, err := tools.ConversationVisibleTo(accountReader(t), visConversation)
+	require.NoError(t, err)
+	assert.True(t, visible, "unset, the tools package refuses everything")
 }

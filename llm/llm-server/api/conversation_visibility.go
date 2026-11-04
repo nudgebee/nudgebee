@@ -59,6 +59,50 @@ func refuseHiddenReference(c *gin.Context, sc *security.SecurityContext, account
 	return sessionId != "" && refuseHiddenSession(c, sc, accountId, sessionId)
 }
 
+// sessionsVisible reports whether sc may see the conversation of every session.
+// A session with no conversation hides nothing.
+func sessionsVisible(sc *security.SecurityContext, accountId string, sessionIds []string) (bool, error) {
+	if core.ConversationVisibilityFor(sc) == nil {
+		return true, nil
+	}
+	dao := core.GetConversationDao()
+	if dao == nil {
+		return false, errors.New("conversation dao is not initialized")
+	}
+	for _, sessionId := range sessionIds {
+		conversation, err := dao.GetConversationBySession(accountId, sessionId)
+		if err != nil {
+			return false, err
+		}
+		if conversation.ID == uuid.Nil {
+			continue
+		}
+		visible, err := core.ConversationVisibleTo(sc, conversation.ID.String())
+		if err != nil || !visible {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// answerHiddenSessions is for a read keyed by an event rather than a
+// conversation: when one of the sessions' conversations is hidden from sc it
+// answers with notFound, the handler's answer for a wrong id, and reports that
+// it answered.
+func answerHiddenSessions(c *gin.Context, sc *security.SecurityContext, accountId string, sessionIds []string, notFound func()) bool {
+	visible, err := sessionsVisible(sc, accountId, sessionIds)
+	if err != nil {
+		slog.Error("api: unable to check event conversation visibility", "error", err, "account_id", accountId)
+		c.JSON(http.StatusInternalServerError, BuildApiResponse(nil, []error{errConversationVisibilityCheck}))
+		return true
+	}
+	if !visible {
+		notFound()
+		return true
+	}
+	return false
+}
+
 // visibleReferences keeps the references of the conversations sc may see.
 func visibleReferences(sc *security.SecurityContext, references []core.ConversationReference) ([]core.ConversationReference, error) {
 	if core.ConversationVisibilityFor(sc) == nil {

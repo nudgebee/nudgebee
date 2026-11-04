@@ -5,12 +5,14 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/events"
+	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 	"regexp"
 	"strings"
@@ -997,7 +999,7 @@ func (m EventsExecuteTool) call(nbRequestContext core.NbToolContext, input core.
 
 	references := []core.NBToolResponseReference{}
 	if len(data) > 0 {
-		m.enrichData(data)
+		m.enrichData(nbRequestContext, data)
 		enriched, marshalErr := sqlResultData(resp, data)
 		if marshalErr != nil {
 			slog.Error("events: failed to marshal enriched data", "error", marshalErr)
@@ -1022,7 +1024,48 @@ func (m EventsExecuteTool) call(nbRequestContext core.NbToolContext, input core.
 	return resp, nil
 }
 
-func (m EventsExecuteTool) enrichData(data []map[string]any) {
+// ConversationVisibleTo is agents/core's visibility rule, which this package
+// cannot import. agents/core sets it at init; unset, nothing is readable.
+var ConversationVisibleTo = func(*security.SecurityContext, string) (bool, error) {
+	return false, errors.New("events: conversation visibility is not wired")
+}
+
+// reportConversationSources mirror agents/core's alert investigation and
+// automation sources (can't import it). These runs may carry a person's context
+// but write a report others read, so they read as the event, not as that person.
+var reportConversationSources = map[string]struct{}{
+	"Investigation": {},
+	"Automation":    {},
+}
+
+// conversationReadable returns the check on whose messages this call may show.
+// Every run but a report's reads as its caller: a person in the app, the CLI or
+// a Slack/Teams thread is held to the rule, and a system run passes it.
+func conversationReadable(nbCtx core.NbToolContext) func(conversationId string) bool {
+	if _, report := reportConversationSources[nbCtx.Source]; report {
+		return func(string) bool { return true }
+	}
+	readable := map[string]bool{}
+	return func(conversationId string) bool {
+		visible, checked := readable[conversationId]
+		if !checked {
+			var err error
+			if visible, err = ConversationVisibleTo(nbCtx.Ctx.GetSecurityContext(), conversationId); err != nil {
+				slog.Error("events: unable to check conversation visibility", "error", err, "conversation_id", conversationId)
+				visible = false
+			}
+			readable[conversationId] = visible
+		}
+		return visible
+	}
+}
+
+// enricherMessage is one completed turn of a nubi_enricher evidence's conversation.
+type enricherMessage struct {
+	conversationId, sessionId, message, response string
+}
+
+func (m EventsExecuteTool) enrichData(nbCtx core.NbToolContext, data []map[string]any) {
 	// 1. Collect session IDs
 	sessionIds := []string{}
 	parsedEvidences := make([][]events.Evidence, len(data))
@@ -1052,7 +1095,7 @@ func (m EventsExecuteTool) enrichData(data []map[string]any) {
 		sessionIds = lo.Uniq(sessionIds)
 		dbms, err := common.GetDatabaseManager(common.Metastore)
 		if err == nil {
-			query, args, err := sqlx.In("select lc.session_id, lcm.message, lcm.response from llm_conversation_messages lcm join llm_conversations lc on lc.id = lcm.conversation_id where lc.session_id IN (?) and lcm.status = 'COMPLETED' and lcm.agent_name != 'router'", sessionIds)
+			query, args, err := sqlx.In("select lc.id::text, lc.session_id, lcm.message, lcm.response from llm_conversation_messages lcm join llm_conversations lc on lc.id = lcm.conversation_id where lc.session_id IN (?) and lcm.status = 'COMPLETED' and lcm.agent_name != 'router'", sessionIds)
 			if err == nil {
 				query = dbms.Db.Rebind(query)
 				rows, err := dbms.Query(query, args...)
@@ -1062,10 +1105,18 @@ func (m EventsExecuteTool) enrichData(data []map[string]any) {
 							slog.Error("events: failed to close rows", "error", err)
 						}
 					}()
+					fetched := []enricherMessage{}
 					for rows.Next() {
-						var sid, msg, resp string
-						if err := rows.Scan(&sid, &msg, &resp); err == nil {
-							messagesMap[sid] = append(messagesMap[sid], map[string]string{"message": msg, "response": resp})
+						var msg enricherMessage
+						if err := rows.Scan(&msg.conversationId, &msg.sessionId, &msg.message, &msg.response); err == nil {
+							fetched = append(fetched, msg)
+						}
+					}
+					// After the cursor is drained: the check takes its own connection.
+					readable := conversationReadable(nbCtx)
+					for _, msg := range fetched {
+						if readable(msg.conversationId) {
+							messagesMap[msg.sessionId] = append(messagesMap[msg.sessionId], map[string]string{"message": msg.message, "response": msg.response})
 						}
 					}
 				}

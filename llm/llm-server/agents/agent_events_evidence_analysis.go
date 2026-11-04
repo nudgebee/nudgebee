@@ -700,7 +700,7 @@ func (m EvidenceInsightsTool) getEventData(nbRequestContext toolcore.NbToolConte
 		return events.Event{}, fmt.Errorf("invalid account_id format: %w", err)
 	}
 	eventTool := tools.EventsExecuteTool{}
-	toolCtx := toolcore.NewNbToolContext(nbRequestContext.Ctx, eventTool, nbRequestContext.AccountId, nbRequestContext.UserId, nbRequestContext.ConversationId, nbRequestContext.MessageId, nbRequestContext.ParentAgentId, event_id, []llms.MessageContent{}, "", toolcore.NBQueryConfig{}, "")
+	toolCtx := toolcore.NewNbToolContext(nbRequestContext.Ctx, eventTool, nbRequestContext.AccountId, nbRequestContext.UserId, nbRequestContext.ConversationId, nbRequestContext.MessageId, nbRequestContext.ParentAgentId, event_id, []llms.MessageContent{}, "", toolcore.NBQueryConfig{}, "", nbRequestContext.Source)
 	data, err := core.CallTool(toolCtx, eventTool, toolcore.NBToolCallRequest{
 		Command: fmt.Sprintf(`select * from events where id = '%s' and cloud_account_id = '%s'`, event_id, nbRequestContext.AccountId),
 	})

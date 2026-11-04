@@ -200,7 +200,7 @@ func (t GetEventEvidenceTool) evidence(nbRequestContext core.NbToolContext, inpu
 		dataAccountID, nbRequestContext.UserId,
 		nbRequestContext.ConversationId, nbRequestContext.MessageId,
 		nbRequestContext.ParentAgentId, eventId,
-		nil, "", core.NBQueryConfig{}, "",
+		nil, "", core.NBQueryConfig{}, "", nbRequestContext.Source,
 	)
 
 	query := fmt.Sprintf(`select * from events where id = '%s'`, eventId)

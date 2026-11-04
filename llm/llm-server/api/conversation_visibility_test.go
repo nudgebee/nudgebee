@@ -4,18 +4,25 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"nudgebee/llm/agents/core"
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
+	"nudgebee/llm/events"
 	"nudgebee/llm/security"
 	"nudgebee/llm/watch"
 	"nudgebee/llm/workspace"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -292,4 +299,304 @@ func TestVisibleReferences(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, kept, 1)
 	assert.Equal(t, shownConversation.String(), kept[0].ConversationID)
+}
+
+// eventVisibilityDao resolves the sessions of hiddenEventFingerprint to the
+// hidden conversation and of shownEventFingerprint to a visible one; any other
+// session has no conversation.
+type eventVisibilityDao struct {
+	*visibilityDao
+	sessionLookups int
+	sessionErr     error
+	terminated     int
+}
+
+const (
+	hiddenEventFingerprint = "fp-hidden"
+	shownEventFingerprint  = "fp-shown"
+	visibilityEventId      = "5396ea8e-bee1-4361-9329-0a1b2c3d4e5f"
+)
+
+func (d *eventVisibilityDao) GetConversationBySession(_ string, sessionId string) (core.Conversation, error) {
+	d.sessionLookups++
+	switch {
+	case d.sessionErr != nil:
+		return core.Conversation{}, d.sessionErr
+	case strings.HasSuffix(sessionId, hiddenEventFingerprint):
+		return core.Conversation{ID: hiddenConversation}, nil
+	case strings.HasSuffix(sessionId, shownEventFingerprint):
+		return core.Conversation{ID: shownConversation}, nil
+	}
+	return core.Conversation{}, nil
+}
+
+func (d *eventVisibilityDao) TerminateConversation(*security.RequestContext, string, string) error {
+	d.terminated++
+	return nil
+}
+
+// eventVisibilityServer serves the event reads over mock, with no remediation loop.
+func eventVisibilityServer(t *testing.T, flag bool) (*gin.Engine, *eventVisibilityDao, sqlmock.Sqlmock) {
+	t.Helper()
+	tracer, meter := tracenoop.NewTracerProvider().Tracer("test"), metricnoop.NewMeterProvider().Meter("test")
+	r, _ := visibilityServer(t, flag)
+	handleAnalysisApis(r, tracer, meter)
+	dao := &eventVisibilityDao{visibilityDao: &visibilityDao{}}
+	core.SetConversationDao(dao)
+	stubLoopOn(t, false)
+	db, mock := verdictDB(t)
+	mock.MatchExpectationsInOrder(false)
+	common.RegisterDatabaseManagerHook(common.Metastore, func() (*common.DatabaseManager, error) {
+		return &common.DatabaseManager{Db: db}, nil
+	})
+	return r, dao, mock
+}
+
+// expectVisibilityEvent has the next read of the event find it, or find nothing when
+// fingerprint is empty: a wrong id.
+func expectVisibilityEvent(mock sqlmock.Sqlmock, fingerprint string) {
+	rows := sqlmock.NewRows([]string{"id", "fingerprint", "aggregation_key", "created_at"})
+	if fingerprint != "" {
+		rows.AddRow(visibilityEventId, fingerprint, "KubePodNotReady", time.Now())
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, fingerprint, aggregation_key, created_at FROM events WHERE id = $1`)).WillReturnRows(rows)
+}
+
+func eventRead(t *testing.T, r *gin.Engine, path, caller string) *httptest.ResponseRecorder {
+	t.Helper()
+	return visibilityPost(t, r, path, caller, map[string]any{"account_id": authzAcctA, "event_id": visibilityEventId})
+}
+
+func TestChatStop_Visibility(t *testing.T) {
+	stop := func(t *testing.T, flag bool, caller string, id uuid.UUID) (*httptest.ResponseRecorder, *eventVisibilityDao) {
+		r, dao, _ := eventVisibilityServer(t, flag)
+		return visibilityPost(t, r, "/v1/completions/chat_stop", caller, map[string]any{"account_id": authzAcctA, "conversation_id": id.String()}), dao
+	}
+	t.Run("flag off stops it without a check", func(t *testing.T) {
+		w, dao := stop(t, false, "account_admin_a", hiddenConversation)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, 1, dao.terminated)
+		assert.Zero(t, dao.checks)
+	})
+	t.Run("a tenant-wide reader is unaffected", func(t *testing.T) {
+		w, dao := stop(t, true, "tenant_admin", hiddenConversation)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, 1, dao.terminated)
+		assert.Zero(t, dao.checks)
+	})
+	t.Run("a visible conversation stops", func(t *testing.T) {
+		w, dao := stop(t, true, "account_admin_a", shownConversation)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, 1, dao.terminated)
+	})
+	t.Run("a hidden conversation is refused like a follow-up, and keeps running", func(t *testing.T) {
+		w, dao := stop(t, true, "account_admin_a", hiddenConversation)
+		assert.Equal(t, http.StatusForbidden, w.Code)
+		assert.Contains(t, w.Body.String(), errorUserAccessMessage)
+		assert.Zero(t, dao.terminated)
+	})
+}
+
+func TestEventRCA_Visibility(t *testing.T) {
+	const path = "/v1/analyze/event/rca"
+	expectHistory := func(mock sqlmock.Sqlmock) {
+		mock.ExpectBegin()
+		mock.ExpectQuery("analysis_type='rca_analysis'").WillReturnRows(sqlmock.NewRows([]string{"id", "analysis", "generated_at"}).AddRow("report-1", "the root cause", nil))
+		mock.ExpectQuery("analysis_type IN").WillReturnRows(sqlmock.NewRows([]string{"id", "status", "status_reason", "updated_at"}))
+		mock.ExpectCommit()
+	}
+	t.Run("flag off serves it without a check", func(t *testing.T) {
+		r, dao, mock := eventVisibilityServer(t, false)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		expectHistory(mock)
+		w := eventRead(t, r, path, "account_admin_a")
+		assert.Equal(t, 200, w.Code)
+		assert.Contains(t, w.Body.String(), "the root cause")
+		assert.Zero(t, dao.sessionLookups)
+	})
+	t.Run("a tenant-wide reader is unaffected", func(t *testing.T) {
+		r, dao, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		expectHistory(mock)
+		assert.Contains(t, eventRead(t, r, path, "tenant_admin").Body.String(), "the root cause")
+		assert.Zero(t, dao.sessionLookups)
+	})
+	t.Run("a visible conversation is served", func(t *testing.T) {
+		r, _, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, shownEventFingerprint)
+		expectHistory(mock)
+		assert.Contains(t, eventRead(t, r, path, "account_admin_a").Body.String(), "the root cause")
+	})
+	t.Run("an event with no conversation is served", func(t *testing.T) {
+		r, _, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, "fp-other")
+		expectHistory(mock)
+		assert.Contains(t, eventRead(t, r, path, "account_admin_a").Body.String(), "the root cause")
+	})
+	t.Run("a hidden conversation answers exactly like a wrong id", func(t *testing.T) {
+		r, _, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		expectHistory(mock)
+		hidden := eventRead(t, r, path, "account_admin_a")
+		expectVisibilityEvent(mock, "")
+		wrong := eventRead(t, r, path, "account_admin_a")
+		assert.Equal(t, http.StatusNotFound, hidden.Code)
+		assert.Equal(t, wrong.Code, hidden.Code)
+		assert.JSONEq(t, wrong.Body.String(), hidden.Body.String())
+	})
+}
+
+func TestRCASessions(t *testing.T) {
+	assert.Equal(t, []string{"event-fp", "event-rca-fp", "event-rca-version-r1", "event-rca-version-a1"},
+		rcaSessions("fp", []events.RCAReportVersion{{ID: "r1"}}, &events.RCAAttempt{ID: "a1"}))
+}
+
+// The investigation read also starts a run; past the visibility check these
+// requests end at the mock database, which is not the wrong-id answer.
+func TestEventInvestigation_Visibility(t *testing.T) {
+	const path = "/v1/analyze/event"
+	t.Run("flag off runs no check", func(t *testing.T) {
+		r, dao, mock := eventVisibilityServer(t, false)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		assert.NotEqual(t, http.StatusNotFound, eventRead(t, r, path, "account_admin_a").Code)
+		assert.Zero(t, dao.sessionLookups)
+	})
+	t.Run("a tenant-wide reader is unaffected", func(t *testing.T) {
+		r, dao, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		assert.NotEqual(t, http.StatusNotFound, eventRead(t, r, path, "tenant_admin").Code)
+		assert.Zero(t, dao.sessionLookups)
+	})
+	t.Run("a visible conversation passes", func(t *testing.T) {
+		r, dao, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, shownEventFingerprint)
+		assert.NotEqual(t, http.StatusNotFound, eventRead(t, r, path, "account_admin_a").Code)
+		assert.Equal(t, 1, dao.checks)
+	})
+	t.Run("a hidden conversation answers exactly like a wrong id", func(t *testing.T) {
+		r, _, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		hidden := eventRead(t, r, path, "account_admin_a")
+		expectVisibilityEvent(mock, "")
+		wrong := eventRead(t, r, path, "account_admin_a")
+		assert.Equal(t, http.StatusNotFound, hidden.Code)
+		assert.JSONEq(t, wrong.Body.String(), hidden.Body.String())
+	})
+}
+
+func TestRemediationGet_Visibility(t *testing.T) {
+	const path = "/v1/analyze/remediation/get"
+	expectPlan := func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery("event_analysis_mapping").WillReturnRows(sqlmock.NewRows([]string{"analysis_id"}))
+		mock.ExpectQuery("FROM event_log_analysis WHERE event_fingerprint").WillReturnRows(
+			sqlmock.NewRows([]string{"id", "analysis", "status", "event_id", "summary", "status_reason", "updated_at"}).
+				AddRow("plan-1", `{"root_cause":"bad image"}`, "COMPLETED", visibilityEventId, "", "", time.Now()))
+	}
+	t.Run("flag off serves it without a check", func(t *testing.T) {
+		r, dao, mock := eventVisibilityServer(t, false)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		expectPlan(mock)
+		assert.Contains(t, eventRead(t, r, path, "account_admin_a").Body.String(), "bad image")
+		assert.Zero(t, dao.sessionLookups)
+	})
+	t.Run("a tenant-wide reader is unaffected", func(t *testing.T) {
+		r, dao, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		expectPlan(mock)
+		assert.Contains(t, eventRead(t, r, path, "tenant_admin").Body.String(), "bad image")
+		assert.Zero(t, dao.sessionLookups)
+	})
+	t.Run("a visible conversation is served", func(t *testing.T) {
+		r, _, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, shownEventFingerprint)
+		expectPlan(mock)
+		assert.Contains(t, eventRead(t, r, path, "account_admin_a").Body.String(), "bad image")
+	})
+	t.Run("a hidden conversation answers exactly like a wrong id", func(t *testing.T) {
+		r, _, mock := eventVisibilityServer(t, true)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		expectPlan(mock)
+		hidden := eventRead(t, r, path, "account_admin_a")
+		expectVisibilityEvent(mock, "")
+		wrong := eventRead(t, r, path, "account_admin_a")
+		assert.Equal(t, 200, hidden.Code)
+		assert.NotContains(t, hidden.Body.String(), "bad image")
+		assert.JSONEq(t, wrong.Body.String(), hidden.Body.String())
+	})
+	t.Run("a duplicate is hidden by its main event's conversation", func(t *testing.T) {
+		assert.Equal(t, []string{"event-fp", "event-main-fp"}, remediationSessions("dup", &events.EventInfo{Fingerprint: "fp"}, "main", &events.EventInfo{Fingerprint: "main-fp"}))
+	})
+}
+
+// With the loop on an allowed request reads the stored plan, none here, and
+// answers 200 without a model call.
+func TestRemediationGenerate_Visibility(t *testing.T) {
+	const path = "/v1/analyze/remediation/generate"
+	t.Run("flag off runs no check", func(t *testing.T) {
+		r, dao, _ := eventVisibilityServer(t, false)
+		stubLoopOn(t, true)
+		assert.Equal(t, 200, eventRead(t, r, path, "account_admin_a").Code)
+		assert.Zero(t, dao.sessionLookups)
+	})
+	t.Run("a tenant-wide reader is unaffected", func(t *testing.T) {
+		r, dao, _ := eventVisibilityServer(t, true)
+		stubLoopOn(t, true)
+		assert.Equal(t, 200, eventRead(t, r, path, "tenant_admin").Code)
+		assert.Zero(t, dao.sessionLookups)
+	})
+	t.Run("a visible conversation passes", func(t *testing.T) {
+		r, _, mock := eventVisibilityServer(t, true)
+		stubLoopOn(t, true)
+		expectVisibilityEvent(mock, shownEventFingerprint)
+		assert.Equal(t, 200, eventRead(t, r, path, "account_admin_a").Code)
+	})
+	for _, loop := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a hidden conversation reads as no investigation, loop %v", loop), func(t *testing.T) {
+			r, _, mock := eventVisibilityServer(t, true)
+			stubLoopOn(t, loop)
+			expectVisibilityEvent(mock, hiddenEventFingerprint)
+			w := eventRead(t, r, path, "account_admin_a")
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Contains(t, w.Body.String(), "investigation context is required")
+		})
+	}
+	t.Run("a check that fails refuses", func(t *testing.T) {
+		r, _, _ := eventVisibilityServer(t, true)
+		w := eventRead(t, r, path, "account_admin_a")
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Contains(t, w.Body.String(), errConversationVisibilityCheck.Error())
+	})
+}
+
+func TestRemediationPlan_Visibility(t *testing.T) {
+	const path = "/v1/analyze/remediation/plan"
+	plan := func(t *testing.T, r *gin.Engine) *httptest.ResponseRecorder {
+		return visibilityPost(t, r, path, "account_admin_a", map[string]any{"account_id": authzAcctA, "event_id": visibilityEventId, "mode": "plan"})
+	}
+	t.Run("a hidden conversation is refused and nothing is queued", func(t *testing.T) {
+		r, _, mock := eventVisibilityServer(t, true)
+		stubLoopOn(t, true)
+		expectVisibilityEvent(mock, hiddenEventFingerprint)
+		assert.Equal(t, http.StatusForbidden, plan(t, r).Code)
+	})
+	t.Run("a check that fails refuses", func(t *testing.T) {
+		r, _, _ := eventVisibilityServer(t, true)
+		w := plan(t, r)
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Contains(t, w.Body.String(), errConversationVisibilityCheck.Error())
+	})
+}
+
+func TestAnswerHiddenSessions_AFailedCheckRefuses(t *testing.T) {
+	_, dao, _ := eventVisibilityServer(t, true)
+	dao.sessionErr = errors.New("pq: connection refused to 10.0.0.1")
+	sc := eventDigestCaller(t, grantsCallers["account_admin_a"]).GetSecurityContext()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+
+	answered := answerHiddenSessions(c, sc, authzAcctA, []string{"event-fp"}, func() { t.Fatal("a failed check is not a hidden conversation") })
+
+	assert.True(t, answered)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "10.0.0.1")
 }

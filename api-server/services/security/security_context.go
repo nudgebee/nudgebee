@@ -526,11 +526,11 @@ func (sc *SecurityContext) ListAccountIds() []string {
 }
 
 // IsTenantWideReader reports whether the caller reads `module` data across the
-// whole tenant: a super admin, a tenant (read) admin, or a tenant-wide Read or
-// Write custom grant for the module. The query engine skips its account filter
-// for exactly these callers.
+// whole tenant: a super admin of either kind, a tenant (read) admin, or a
+// tenant-wide Read or Write custom grant for the module. The query engine skips
+// its account filter for the same callers, except a read-only super admin.
 func (sc *SecurityContext) IsTenantWideReader(module string) bool {
-	return sc.IsSuperAdmin() || sc.IsTenantReadAdmin() || sc.IsTenantAdmin() ||
+	return sc.IsSuperAdmin() || sc.IsSuperAdminReadonly() || sc.IsTenantReadAdmin() || sc.IsTenantAdmin() ||
 		(module != "" && (sc.HasPermission(module, "Read") || sc.HasPermission(module, "Write")))
 }
 

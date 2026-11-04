@@ -1391,6 +1391,11 @@ func processRemediationPlanRequest(c *gin.Context, tracer trace.Tracer, meter me
 			return
 		}
 	}
+	if refuseHiddenRemediation(c, ctx, request.AccountId, request.EventId, func() {
+		c.JSON(403, BuildApiResponse(nil, []error{errors.New(errorUserAccessMessage)}))
+	}) {
+		return
+	}
 	if kind == planTurnReplan && len(request.Reasons) == 0 && strings.TrimSpace(request.Note) == "" {
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: "a replan needs a reason or a note"}}))
 		return

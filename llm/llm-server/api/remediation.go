@@ -622,6 +622,12 @@ func processRemediationGenerate(c *gin.Context, tracer trace.Tracer, meter metri
 		return
 	}
 
+	if refuseHiddenRemediation(c, ctx, request.AccountId, request.EventId, func() {
+		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: "investigation context is required"}}))
+	}) {
+		return
+	}
+
 	// With the loop on Nubi writes the plan in the alert's conversation; asking here queues that turn.
 	if events.RemediationLoopOn(request.AccountId) {
 		respondGenerateWithLoop(c, ctx, request.AccountId, request.EventId)
@@ -996,6 +1002,11 @@ func processRemediationGet(c *gin.Context, tracer trace.Tracer, meter metric.Met
 	// With the loop on, a duplicate shows its main event's plan: planEvent and planInfo are the event whose
 	// plan this read returns (the event itself otherwise).
 	planEvent, planInfo := planEventAndInfo(ctx, repo, request.AccountId, request.EventId, info)
+	if answerHiddenSessions(c, sc, request.AccountId, remediationSessions(request.EventId, info, planEvent, planInfo), func() {
+		c.JSON(200, BuildApiResponse(plan, nil))
+	}) {
+		return
+	}
 	saved, err := repo.GetEventAnalysis(ctx, planEvent, planInfo.Fingerprint, planInfo.AggregationKey, request.AccountId, events.AnalysisTypeRemediation)
 	if err != nil || saved == nil || strings.TrimSpace(saved.Analysis) == "" {
 		c.JSON(200, BuildApiResponse(remediationGetBody(ctx, request.AccountId, request.EventId, info, planEvent, planInfo, plan), nil))
@@ -1022,6 +1033,45 @@ func processRemediationGet(c *gin.Context, tracer trace.Tracer, meter metric.Met
 	// Delivery describes the executor now, not when the plan was saved.
 	assignDelivery(ctx, request.AccountId, &plan)
 	c.JSON(200, BuildApiResponse(remediationGetBody(ctx, request.AccountId, request.EventId, info, planEvent, planInfo, plan), nil))
+}
+
+// remediationSessions are the sessions of the investigations a remediation read
+// draws on: the event's and, when it reads a main event's plan, that event's.
+func remediationSessions(eventId string, info *events.EventInfo, planEvent string, planInfo *events.EventInfo) []string {
+	return []string{
+		events.SessionIdPrefixEvent + firstNonEmpty(info.Fingerprint, eventId),
+		events.SessionIdPrefixEvent + firstNonEmpty(planInfo.Fingerprint, planEvent),
+	}
+}
+
+// refuseHiddenRemediation answers a plan request on an event whose investigation
+// is hidden from the caller with hidden: the plan is built from that
+// investigation and written back into its conversation. A wrong id is left to
+// the handler.
+func refuseHiddenRemediation(c *gin.Context, ctx *security.RequestContext, accountId, eventId string, hidden func()) bool {
+	sc := ctx.GetSecurityContext()
+	if agentcore.ConversationVisibilityFor(sc) == nil {
+		return false
+	}
+	refuse := func(err error) bool {
+		ctx.GetLogger().Error("remediation_generate: unable to check conversation visibility", "error", err)
+		c.JSON(500, BuildApiResponse(nil, []error{errConversationVisibilityCheck}))
+		return true
+	}
+	dbManager, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return refuse(err)
+	}
+	repo := events.NewEventAnalysisRepository(dbManager)
+	info, err := repo.GetEventInfo(ctx, eventId, accountId)
+	if errors.Is(err, events.ErrEventNotFound) {
+		return false
+	}
+	if err != nil {
+		return refuse(err)
+	}
+	planEvent, planInfo := planEventAndInfo(ctx, repo, accountId, eventId, info)
+	return answerHiddenSessions(c, sc, accountId, remediationSessions(eventId, info, planEvent, planInfo), hidden)
 }
 
 // remediationReadEvent reads what the remediation read starts from: the event, and that the loop flag can be
