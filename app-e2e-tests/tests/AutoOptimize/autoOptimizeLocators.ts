@@ -38,7 +38,7 @@ export const DISABLED_STATUS = "Disabled";
 export const PVC_CATEGORY = "PVC RightSizing";
 
 // Approvals column contract from the headers array in AutoPilotApprovalsTable.tsx.
-export const APPROVALS_HEADERS = ["Name", "Description", "Status", "Comment", "Created at"];
+export const APPROVALS_HEADERS = ["Automation", "Changes", "Status", "Expires / Decided by", "Comment", "Planned at"];
 
 // The four entries of the Create Auto Optimize menu (app/src/pages/optimise/index.jsx).
 // ds/DropdownMenu forwards each item's `id` to its OverlayItem, so the id is the handle
