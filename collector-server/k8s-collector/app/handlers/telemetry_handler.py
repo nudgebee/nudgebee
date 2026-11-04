@@ -414,11 +414,16 @@ def handle_telemetry(tenant_id: str, cloud_account_id: str, agent_id: str, data:
             logging.warning(f"Invalid activity_stats format: {activity_stats}")
             activity_stats = {}
 
+    # Merged with ||, anything but an object turns the row's connection_status into an
+    # array, where every ->> read returns NULL.
+    if not isinstance(activity_stats, dict):
+        logging.warning(f"Invalid activity_stats format: {activity_stats}")
+        activity_stats = {}
+
     # relay-server owns relayLastSeenAt, and cross-tenant jobs cast it with ::timestamptz,
     # so one bad value from one agent would fail those jobs for every tenant. Dropped
     # before the checks below: a post carrying nothing else reports no flags.
-    if isinstance(activity_stats, dict):
-        activity_stats.pop("relayLastSeenAt", None)
+    activity_stats.pop("relayLastSeenAt", None)
 
     reported_at = datetime.datetime.now(datetime.timezone.utc)
 
@@ -432,13 +437,11 @@ def handle_telemetry(tenant_id: str, cloud_account_id: str, agent_id: str, data:
     # refreshes it — so read it as "the agent last reported its health at", which is
     # what Agent Details shows next to an agent-served signal.
     #
-    # Only stamped for a non-empty dict: an empty or malformed activity_stats refreshes
-    # no flag, so dating one would claim a freshness the row does not have. The
-    # isinstance guard also catches a JSON array, which the str-normalisation above
-    # lets through untouched.
+    # Only stamped when non-empty: an empty or malformed activity_stats refreshes no
+    # flag, so dating one would claim a freshness the row does not have.
     reported_stats = activity_stats
     cleared_keys = []
-    if isinstance(activity_stats, dict) and activity_stats:
+    if activity_stats:
         reported_stats = {**activity_stats, "healthCheckedAt": reported_at.strftime("%Y-%m-%dT%H:%M:%SZ")}
         cleared_keys = [key for key in _CLEARED_WHEN_OMITTED if key not in activity_stats]
 

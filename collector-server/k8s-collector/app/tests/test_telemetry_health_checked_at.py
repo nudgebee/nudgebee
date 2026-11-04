@@ -198,6 +198,22 @@ class TestTelemetryHealthCheckedAt(unittest.TestCase):
         self.assertEqual(self._connection_status(params), {})
         self.assertEqual(params[3], [])
 
+    def test_a_non_object_payload_is_merged_as_empty(self):
+        """Merged as sent, it would turn the row's connection_status into an array, and the
+        handler would then raise after the UPDATE had committed."""
+        for label, stats in (
+            ("array", [{"relayLastSeenAt": "not-a-time"}]),
+            ("string encoding an array", json.dumps([{"relayLastSeenAt": "not-a-time"}])),
+            ("string encoding a string", json.dumps("not-a-time")),
+            ("string encoding null", "null"),
+            ("number", 7),
+            ("boolean", True),
+        ):
+            with self.subTest(activity_stats=label):
+                params = self._handle(_telemetry(stats))
+                self.assertEqual(self._connection_status(params), {})
+                self.assertEqual(params[3], [])
+
     def test_integration_upsert_does_not_see_the_server_owned_key(self):
         """The stamp is ours, not the agent's; it must not leak into the integration rows
         derived from the same payload."""
