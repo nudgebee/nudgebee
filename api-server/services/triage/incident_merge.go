@@ -63,6 +63,10 @@ type incidentLoneAlert struct {
 	LastStart   time.Time
 	Firings     int
 	WeekFirings int
+	// PeakEventID is the alert's highest-scored firing in the window, the member's first
+	// peak if it is attached.
+	PeakEventID *string
+	peakScore   *int
 }
 
 // incidentCandidates is what one run may merge with or attach.
@@ -170,6 +174,8 @@ func loadLoneAlerts(ctx context.Context, db sqlx.ExtContext, c incidentClaim, in
 		LastStart   time.Time `db:"last_start"`
 		Firings     int       `db:"firings"`
 		WeekFirings int       `db:"week_firings"`
+		PeakEventID *string   `db:"peak_event_id"`
+		PeakScore   *int      `db:"peak_score"`
 	}
 	now := incidentNow().UTC()
 	// The window hangs off the incident's last activity, not this run: a report can land
@@ -189,7 +195,9 @@ func loadLoneAlerts(ctx context.Context, db sqlx.ExtContext, c incidentClaim, in
 			       aggregation_key,
 			       max(title) AS title, max(subject_name) AS subject_name, max(subject_namespace) AS subject_namespace, max(subject_owner) AS subject_owner,
 			       min(starts_at) AS first_seen, max(starts_at) AS last_start,
-			       count(DISTINCT (fingerprint, starts_at)) AS firings
+			       count(DISTINCT (fingerprint, starts_at)) AS firings,
+			       (array_agg(id ORDER BY computed_score DESC NULLS LAST, starts_at DESC))[1] AS peak_event_id,
+			       max(computed_score) AS peak_score
 			FROM events
 			WHERE tenant = $1 AND cloud_account_id = $2
 			  AND starts_at >= $3 AND starts_at <= $4
@@ -210,7 +218,7 @@ func loadLoneAlerts(ctx context.Context, db sqlx.ExtContext, c incidentClaim, in
 			GROUP BY 1, 2, 3
 		)
 		SELECT r.aggregation_key, r.title, r.subject_name, r.subject_namespace, r.subject_owner, r.first_seen, r.last_start, r.firings,
-		       coalesce(w.firings, 0) AS week_firings
+		       coalesce(w.firings, 0) AS week_firings, r.peak_event_id, r.peak_score
 		FROM recent r
 		LEFT JOIN week w ON w.ns = r.ns AND w.subj IS NOT DISTINCT FROM r.subj AND w.aggregation_key = r.aggregation_key
 		ORDER BY r.last_start DESC`,
@@ -240,6 +248,9 @@ func loadLoneAlerts(ctx context.Context, db sqlx.ExtContext, c incidentClaim, in
 		}
 		if r.LastStart.After(cur.LastStart) {
 			cur.LastStart = r.LastStart
+		}
+		if r.PeakEventID != nil && (cur.PeakEventID == nil || (r.PeakScore != nil && (cur.peakScore == nil || *r.PeakScore > *cur.peakScore))) {
+			cur.PeakEventID, cur.peakScore = r.PeakEventID, r.PeakScore
 		}
 	}
 	// An alert in a recently closed incident is not lone: that incident is itself a candidate.
@@ -509,13 +520,13 @@ func applyIncidentPicks(ctx context.Context, db sqlx.ExtContext, c incidentClaim
 		// A closed survivor takes the alert as a closed row, like its other members.
 		res, err := db.ExecContext(ctx, `
 			INSERT INTO incident_members
-				(incident_id, cloud_account_id, member_key, alert_name, title, subject, is_chronic, is_open, firing_count, first_seen_at, last_seen_at, last_started_at)
-			SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text, false, $7::boolean, $8::integer, $9::timestamp, $10::timestamp, $10::timestamp
+				(incident_id, cloud_account_id, member_key, alert_name, title, subject, is_chronic, is_open, firing_count, first_seen_at, last_seen_at, last_started_at, peak_event_id)
+			SELECT $1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text, false, $7::boolean, $8::integer, $9::timestamp, $10::timestamp, $10::timestamp, $11::uuid
 			WHERE NOT EXISTS (
 				SELECT 1 FROM incident_members
 				WHERE cloud_account_id = $2::uuid AND member_key = $3::text AND (is_open OR incident_id = $1::uuid))
 			ON CONFLICT (cloud_account_id, member_key) WHERE is_open DO NOTHING`,
-			survivor, c.AccountID, a.Alert.Key, a.Alert.AlertName, a.Alert.Title, a.Alert.Subject, survivorOpen, a.Alert.Firings, a.Alert.FirstSeen, a.Alert.LastStart)
+			survivor, c.AccountID, a.Alert.Key, a.Alert.AlertName, a.Alert.Title, a.Alert.Subject, survivorOpen, a.Alert.Firings, a.Alert.FirstSeen, a.Alert.LastStart, a.Alert.PeakEventID)
 		if err != nil {
 			return fmt.Errorf("failed to attach alert to incident: %w", err)
 		}

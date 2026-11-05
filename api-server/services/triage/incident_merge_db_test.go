@@ -345,6 +345,24 @@ func TestIncidentAttach_LoneAlert(t *testing.T) {
 	assert.Equal(t, 1, m.count(t, `SELECT count(*) FROM incidents WHERE cloud_account_id = $1 AND analysis_requested_at IS NOT NULL`))
 }
 
+func TestIncidentAttach_SetsThePeakFiring(t *testing.T) {
+	m := newMergeCase(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	low := m.event(t, "ProxyErrors", "web-7d9f8c6b5d-x2x4z", now.Add(-40*time.Minute))
+	high := m.event(t, "ProxyErrors", "web-7d9f8c6b5d-k8q2p", now.Add(-30*time.Minute))
+	for id, score := range map[string]int{low.Id: 40, high.Id: 70} {
+		_, err := m.db.Exec(`UPDATE events SET computed_score = $2 WHERE id = $1`, id, score)
+		require.NoError(t, err)
+	}
+	stubIncidentChat(t, mergeAnswer("also_members", "A"))
+	m.run(t, m.a)
+
+	var peak *string
+	require.NoError(t, m.db.Get(&peak, `SELECT peak_event_id FROM incident_members WHERE cloud_account_id = $1 AND alert_name = 'ProxyErrors'`, m.account))
+	require.NotNil(t, peak, "an attached alert has a priority like any other member")
+	assert.Equal(t, high.Id, *peak, "the higher-scored pod's firing, across pods of one workload")
+}
+
 func TestIncidentAttach_ClosedSurvivorTakesAClosedRow(t *testing.T) {
 	m := newMergeCase(t)
 	m.close(t, m.a)
