@@ -187,12 +187,13 @@ class PrometheusMetric(BaseMetric):
                 start_time=data.start_time,
                 end_time=data.end_time,
                 step=data.step,
+                strict=True,
             )
             return response
         else:
             # regular query, lighter on preformance
             try:
-                response = self.prometheus.custom_query(query=data.query)
+                response = self.prometheus.custom_query(query=data.query, strict=True)
             except Exception as e:
                 raise ValueError(f"Failed to run query: {data.query}") from e
             results = response

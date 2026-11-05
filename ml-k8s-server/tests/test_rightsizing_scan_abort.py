@@ -27,12 +27,19 @@ CLUSTER_ENGINE = (
     "server.recommendation.vertical_rightsizing.services.nudgebee_cluster_service.DatabaseEngine.get_engine"
 )
 BATCH_SIZE = 2
-TIMEOUT, EMPTY, SCAN = "timeout", "empty", "scan"
+TIMEOUT, EMPTY, SCAN, FAILED, NO_SAMPLES = "timeout", "empty", "scan", "failed", "no-samples"
 RECOMMENDATION = {resource: SimpleNamespace(request=1, limit=None, info=None, config=None) for resource in ResourceType}
 
 
 class _Workload(int):
-    """A workload index that the scan can release like a real workload."""
+    """A workload index that the scan can release and identify like a real workload."""
+
+    namespace, kind = "ns", "Deployment"
+    recommended = SimpleNamespace(info={})
+
+    @property
+    def name(self) -> str:
+        return f"workload-{int(self)}"
 
     def release_pods(self) -> None:
         pass
@@ -54,7 +61,11 @@ def _service(workload_count: int, outcome, **config_overrides) -> tuple[Recommen
         result = outcome(k8s_object)
         if result == TIMEOUT:
             raise asyncio.TimeoutError()
-        return RECOMMENDATION if result == SCAN else None
+        if result == FAILED:
+            raise RuntimeError("agent not connected")
+        if result == NO_SAMPLES:
+            k8s_object.recommended = SimpleNamespace(info={resource: "No data" for resource in ResourceType})
+        return RECOMMENDATION if result in (SCAN, NO_SAMPLES) else None
 
     svc._calculate_object_recommendations = fake_fetch
     return svc, fetched
@@ -159,6 +170,32 @@ def test_an_ordinary_empty_scan_is_not_reported_as_aborted():
         _run(svc)
 
     assert not isinstance(excinfo.value, ScanAbortedError)
+
+
+def test_a_scan_that_could_read_no_workload_is_aborted():
+    svc, _ = _service(10, lambda i: FAILED)
+
+    with pytest.raises(ScanAbortedError, match="no workload could be read"):
+        _run(svc)
+
+
+def test_a_scan_with_no_samples_anywhere_is_aborted():
+    svc, _ = _service(10, lambda i: NO_SAMPLES)
+
+    with pytest.raises(ScanAbortedError, match="no samples"):
+        _run(svc)
+
+
+def test_one_workload_with_samples_keeps_the_scan():
+    svc, _ = _service(10, lambda i: SCAN if i == 3 else NO_SAMPLES)
+
+    assert len(_run(svc).scans) == 10
+
+
+def test_workloads_that_failed_or_timed_out_are_reported_as_unread():
+    svc, _ = _service(4, lambda i: {0: FAILED, 1: TIMEOUT}.get(i, SCAN))
+
+    assert _run(svc).unread_object_ids == ["ns/Deployment/workload-0", "ns/Deployment/workload-1"]
 
 
 def test_scan_limits_can_be_set_from_the_environment(monkeypatch):

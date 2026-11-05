@@ -110,9 +110,25 @@ class TestFailureBehaviourUnchanged:
             _fetch(_response(error="bad query"))
 
     def test_query_error_is_swallowed_when_raw(self):
-        # raw callers have always taken [] over an exception; the rightsizing loaders
-        # rely on it.
+        # raw callers have always taken [] over an exception.
         assert _fetch(_response(error="bad query"), raw=True) == []
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            _response(error="bad query"),
+            _response(status=500, text=json.dumps({"message": "boom"})),
+            _response(status=503, text=json.dumps({"message": "agent not connected"})),
+        ],
+        ids=["query error", "transport failure", "no agent"],
+    )
+    def test_a_strict_caller_sees_a_failed_read(self, response):
+        with pytest.raises(ValueError, match="Fetch metrics failed"):
+            _fetch(response, raw=True, strict=True)
+
+    @pytest.mark.parametrize("instant", [False, True], ids=["range", "instant"])
+    def test_a_strict_caller_still_gets_the_series_when_the_read_works(self, instant):
+        assert _fetch(_response(_series_payload()), raw=True, strict=True, instant=instant) != []
 
     def test_transport_failure_raises_when_not_raw(self):
         response = _response(status=500, text=json.dumps({"message": "boom"}))

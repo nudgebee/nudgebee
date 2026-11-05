@@ -14,6 +14,8 @@ from server.recommendation.vertical_rightsizing.services.metrics_elasticsearch_s
     ElasticsearchMetricsService,
 )
 from server.recommendation.vertical_rightsizing.models.result import (
+    NO_DATA,
+    NO_READING_INFO,
     ResourceAllocations,
     ResourceScan,
     ResourceType,
@@ -149,6 +151,7 @@ class RecommendationService:
         self._strategy = NudgebeeStrategy(NudgebeeStrategySettings(allow_hpa=False))
         self.errors: list[dict] = []
         self._timed_out_objects = 0
+        self._unread_object_ids: set[str] = set()
 
     def close(self) -> None:
         """Release this scan's thread pool.
@@ -171,6 +174,9 @@ class RecommendationService:
         here would stall the RabbitMQ consumer thread.
         """
         self._executor.shutdown(wait=True, cancel_futures=True)
+
+    def _mark_unread(self, k8s_object: K8sObjectData) -> None:
+        self._unread_object_ids.add(f"{k8s_object.namespace}/{k8s_object.kind}/{k8s_object.name}")
 
     def __get_resource_minimal(self, resource: ResourceType) -> float:
         if resource == ResourceType.CPU:
@@ -272,6 +278,12 @@ class RecommendationService:
 
         result = self._strategy.run(metrics, object)
 
+        # Only the live pods were asked about, so too few samples says nothing about the
+        # workload's history. No samples at all still does.
+        infos = {result[resource].info for resource in result}
+        if "NoPrometheusPods" in object.warnings and infos <= NO_READING_INFO and infos != {NO_DATA}:
+            self._mark_unread(object)
+
         logger.debug(f"Calculated recommendations for {object} (using {len(metrics)} metrics)")
         return result
 
@@ -302,13 +314,19 @@ class RecommendationService:
         except asyncio.TimeoutError:
             logger.warning(f"Timeout processing {k8s_object} after {timeout}s - skipping")
             self._timed_out_objects += 1
+            self._mark_unread(k8s_object)
             return None
         except Exception as e:
-            logger.debug(f"Error processing {k8s_object}: {e}")
+            logger.warning(f"Could not read {k8s_object}: {e}")
+            self._mark_unread(k8s_object)
             return None
         finally:
             # The scan keeps every workload until it ends, including ones that failed.
             k8s_object.release_pods()
+
+    @staticmethod
+    def _has_no_samples(scan: ResourceScan) -> bool:
+        return all(scan.recommended.info.get(resource) == NO_DATA for resource in ResourceType)
 
     async def _collect_result(self) -> Result:
         workloads = await self._k8s_loader.list_scannable_objects()
@@ -393,6 +411,14 @@ class RecommendationService:
 
         successful_scans = scans  # All scans are already non-None due to filtering above
 
+        if self._unread_object_ids:
+            logger.warning(f"Could not read {len(self._unread_object_ids)} workloads; leaving their rows alone")
+
+        if self._unread_object_ids and not scans:
+            raise ScanAbortedError("Scan aborted: no workload could be read")
+        if scans and all(self._has_no_samples(scan) for scan in scans):
+            raise ScanAbortedError("Scan aborted: the metrics source has no samples for any workload")
+
         if len(scans) == 0:
             logger.warning("Current filters resulted in no objects available to scan.")
             logger.warning("Try to change the filters or check if there is anything available.")
@@ -412,6 +438,7 @@ class RecommendationService:
                 settings=self._strategy.settings.model_dump(),
             ),
             config=self._config,
+            unread_object_ids=sorted(self._unread_object_ids),
         )
 
     async def run(self) -> Result:

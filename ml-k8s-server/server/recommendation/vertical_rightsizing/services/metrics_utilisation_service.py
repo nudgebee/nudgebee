@@ -27,7 +27,7 @@ import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 import numpy as np
 
@@ -53,6 +53,8 @@ CPU_USAGE_KEY = "container_cpu_usage_by_pod"
 MEMORY_WORKING_SET_KEY = "container_memory_working_set_by_pod"
 MEMORY_MAX_USAGE_KEY = "container_memory_max_usage_by_pod"
 OOMKILLED_LIMIT_KEY = "container_oomkilled_limit_by_pod"
+# Without these the strategy has no number to give. The others only refine one.
+REQUIRED_KEYS = {CPU_USAGE_KEY, MEMORY_WORKING_SET_KEY}
 
 # Which strategy metric each non-percentile loader is answered by, and with which
 # collapse. Percentiles are handled separately because their aggregate is a setting.
@@ -148,10 +150,9 @@ class UtilisationMetricsService(MetricsService):
     ) -> Dict[str, PodsTimeData]:
         """Every metric the strategy declared, keyed by pod, one row each.
 
-        Never raises: a scan covers thousands of workloads and one unanswerable
-        workload must not end it. An error becomes empty data for every metric, which
-        the strategy reports as "No data" — the same outcome as a workload with no
-        history, and distinguishable in the log.
+        Raises when the read failed, so the scan can tell that from a workload with no
+        history: only the second says anything about the workload. A refused key counts
+        in any aggregate, because a refused sample count reads as too little data.
         """
         requested: List[str] = [str(name) for name in strategy.metrics]
         empty: Dict[str, PodsTimeData] = {name: {} for name in requested}
@@ -182,19 +183,24 @@ class UtilisationMetricsService(MetricsService):
         if not plan:
             return empty
 
-        try:
-            answers = await asyncio.gather(
-                *[
-                    self._fetch(object, keys, aggregate=agg, start=start, end=end, pod_names=None, step=step)
-                    for agg, keys in plan
-                ]
-            )
-        except ApiServerMetricsError as e:
-            logger.warning(f"utilisation gather_data failed for {object}: {e}")
-            return empty
-        except Exception as e:  # noqa: BLE001 - see the docstring; a scan must survive
-            logger.error(f"utilisation gather_data errored for {object}: {e}")
-            return empty
+        rejected: Dict[str, str] = {}
+        answers = await asyncio.gather(
+            *[
+                self._fetch(
+                    object,
+                    keys,
+                    aggregate=agg,
+                    start=start,
+                    end=end,
+                    pod_names=None,
+                    step=step,
+                    on_key_error=rejected.__setitem__,
+                )
+                for agg, keys in plan
+            ]
+        )
+        if failed := REQUIRED_KEYS & rejected.keys():
+            raise ApiServerMetricsError(f"{sorted(failed)} refused for {object}: {rejected}")
 
         by_aggregate = {agg: answer for (agg, _), answer in zip(plan, answers)}
 
@@ -220,6 +226,7 @@ class UtilisationMetricsService(MetricsService):
         end: datetime,
         pod_names: Optional[List[str]],
         step: Optional[Any] = None,
+        on_key_error: Callable[[str, str], None] = lambda key, error: None,
     ) -> Dict[str, List[dict]]:
         request = {
             "kind": (object.kind or "").lower(),
@@ -244,6 +251,7 @@ class UtilisationMetricsService(MetricsService):
                 metric_provider=self.metric_provider,
                 metric_provider_source=self.metric_provider_source,
                 timeout=getattr(self._config, "metrics_fetch_timeout", None),
+                on_key_error=on_key_error,
             ),
         )
 

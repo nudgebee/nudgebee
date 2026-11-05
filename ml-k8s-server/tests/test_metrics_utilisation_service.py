@@ -73,7 +73,7 @@ def _capture(service, answers):
     """Record every request and answer from a map of aggregate -> {key: [series]}."""
     sent = []
 
-    async def fake_fetch(object, keys, *, aggregate, start, end, pod_names, step=None):
+    async def fake_fetch(object, keys, *, aggregate, start, end, pod_names, step=None, on_key_error=None):
         sent.append({"keys": list(keys), "aggregate": aggregate, "pod_names": pod_names, "step": step})
         return answers.get(aggregate, {})
 
@@ -323,35 +323,50 @@ def test_the_hint_is_forwarded_exactly_as_given():
     assert plain.metric_provider_source == ""
 
 
-# --- a scan must survive ----------------------------------------------------------
+# --- a failed read is not an empty answer -----------------------------------------
 
 
-def test_a_failed_request_is_empty_data_not_a_failed_scan():
+@pytest.mark.parametrize("error", [ApiServerMetricsError("api-server said 500"), ValueError("unreadable payload")])
+def test_a_failed_request_raises_so_the_scan_can_tell_it_from_no_history(error):
     service = _service()
 
     async def boom(*args, **kwargs):
-        raise ApiServerMetricsError("api-server said 500")
+        raise error
 
     service._fetch = boom
 
-    result = asyncio.run(service.gather_data(_object(), _Strategy(NUDGEBEE_METRIC_KEYS), timedelta(days=14)))
-    assert set(result) == set(NUDGEBEE_METRIC_KEYS)
-    assert all(value == {} for value in result.values())
+    with pytest.raises(type(error)):
+        asyncio.run(service.gather_data(_object(), _Strategy(NUDGEBEE_METRIC_KEYS), timedelta(days=14)))
 
 
-def test_an_unexpected_error_is_caught_too():
-    """The layer is HTTP and JSON; the ways it can surprise this service are not all
-    ApiServerMetricsError, and a scan covering thousands of workloads cannot end on
-    one of them."""
+def _refusing(service, refused_key, refused_aggregate):
+    async def fake_fetch(object, keys, *, aggregate, on_key_error, **kwargs):
+        if aggregate == refused_aggregate and refused_key in keys:
+            on_key_error(refused_key, "too many samples")
+        return {}
+
+    service._fetch = fake_fetch
+
+
+@pytest.mark.parametrize(
+    "key, aggregate",
+    [(CPU_USAGE_KEY, "p99"), (CPU_USAGE_KEY, "count"), (MEMORY_WORKING_SET_KEY, "max")],
+)
+def test_a_refused_required_key_is_a_failed_read_in_any_aggregate(key, aggregate):
     service = _service()
+    _refusing(service, key, aggregate)
 
-    async def boom(*args, **kwargs):
-        raise ValueError("unreadable payload")
+    with pytest.raises(ApiServerMetricsError, match=key):
+        asyncio.run(service.gather_data(_object(), _Strategy(NUDGEBEE_METRIC_KEYS), timedelta(days=14)))
 
-    service._fetch = boom
+
+def test_a_refused_optional_key_only_leaves_that_metric_empty():
+    service = _service()
+    _refusing(service, MEMORY_MAX_USAGE_KEY, "max")
 
     result = asyncio.run(service.gather_data(_object(), _Strategy(NUDGEBEE_METRIC_KEYS), timedelta(days=14)))
-    assert all(value == {} for value in result.values())
+
+    assert result["MaxUsageMemoryLoader"] == {}
 
 
 # --- which pods a workload had ----------------------------------------------------
@@ -360,7 +375,7 @@ def test_an_unexpected_error_is_caught_too():
 def test_pod_liveness_comes_from_the_last_timestamp():
     service = _service()
 
-    async def fake_fetch(object, keys, *, aggregate, start, end, pod_names, step=None):
+    async def fake_fetch(object, keys, *, aggregate, start, end, pod_names, step=None, on_key_error=None):
         assert aggregate == "", "a collapsed answer has one timestamp and no liveness in it"
         import time
 
@@ -410,7 +425,7 @@ def test_without_an_inventory_the_replica_window_falls_back_to_the_live_count():
 def test_an_unreadable_sample_does_not_end_the_pod_scan():
     service = _service()
 
-    async def fake_fetch(object, keys, *, aggregate, start, end, pod_names, step=None):
+    async def fake_fetch(object, keys, *, aggregate, start, end, pod_names, step=None, on_key_error=None):
         import time
 
         return {
