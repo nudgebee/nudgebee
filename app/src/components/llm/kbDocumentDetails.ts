@@ -69,6 +69,21 @@ export const capabilityRows = (names?: string[] | null, details?: CapabilityDeta
     };
   });
 
+// 'none' is the absence of a mark, not a stored value: ToggleGroup in single
+// mode needs a chosen option, and the API takes '' to clear. It is labelled
+// "Default" because that is what it does — the document gets its knowledge
+// base's treatment — and "None" read as "agents ignore it".
+//
+// No per-option tooltips: ToggleGroup renders a tooltip as the button's
+// aria-label, which would replace "SOP" with a sentence as the button's
+// accessible name. The explanation is given once above the list instead.
+export const CATEGORY_OPTIONS = [
+  { value: 'none', label: 'Default' },
+  { value: 'fact', label: 'Fact' },
+  { value: 'sop', label: 'SOP' },
+  { value: 'excluded', label: 'Exclude' },
+];
+
 const KIND_LABEL: Record<string, string> = { sop: 'SOP', knowledge: 'Knowledge' };
 const MARK_LABEL: Record<string, string> = { sop: 'SOP', fact: 'Fact' };
 

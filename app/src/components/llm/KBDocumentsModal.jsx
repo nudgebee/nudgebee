@@ -20,6 +20,7 @@ import MarkDowns from '@shared/viewers/MarkDowns';
 import DOMPurify from 'dompurify';
 import { ds } from '@utils/colors';
 import DocumentDetailBody from '@components/llm/KBDocumentDetailBody';
+import { CATEGORY_OPTIONS } from '@components/llm/kbDocumentDetails';
 import { summariseClassifier } from '@components/llm/kbDocumentClassification';
 
 // A stored PDF arrives base64-encoded. Browsers refuse a `data:` URI in a frame, so
@@ -127,20 +128,6 @@ ClassifierLine.propTypes = {
     capabilities: PropTypes.arrayOf(PropTypes.string),
   }).isRequired,
 };
-
-// 'none' is the absence of a mark, not a stored value: ToggleGroup in single
-// mode needs a chosen option, and the API takes '' to clear. It is labelled
-// "Default" because that is what it does — the document gets its knowledge
-// base's treatment — and "None" read as "agents ignore it".
-//
-// No per-option tooltips: ToggleGroup renders a tooltip as the button's
-// aria-label, which would replace "SOP" with a sentence as the button's
-// accessible name. The explanation is given once above the list instead.
-const CATEGORY_OPTIONS = [
-  { value: 'none', label: 'Default' },
-  { value: 'fact', label: 'Fact' },
-  { value: 'sop', label: 'SOP' },
-];
 
 // Lists the documents stored for a knowledge base: title (linked to the source
 // page when it has one), a Fact/SOP mark that decides how agents treat the
@@ -520,6 +507,10 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
                   <strong>Fact</strong> — reference material. Agents use it as supporting information and read only the parts they need.
                 </li>
                 <li>
+                  <strong>Exclude</strong> — kept in the knowledge base but never used in investigations or answers, for test pages, drafts and
+                  outdated content.
+                </li>
+                <li>
                   <strong>Default</strong> — no mark. A page the classifier labelled SOP is read as a procedure; any other page, including one that is
                   not classified, is read as reference material.
                 </li>
@@ -570,12 +561,14 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
                           size='sm'
                           options={saving ? CATEGORY_OPTIONS.map((option) => ({ ...option, disabled: true })) : CATEGORY_OPTIONS}
                           value={category || 'none'}
-                          ariaLabel={`Mark ${doc.title} as a fact or an SOP`}
+                          ariaLabel={`Mark ${doc.title} as a fact, an SOP, or excluded`}
                           onChange={(next) => setCategory(documentKey, next)}
                         />
                       </Box>
                     ) : (
-                      category !== '' && <Label text={category === 'sop' ? 'SOP' : 'Fact'} tone='neutral' />
+                      category !== '' && (
+                        <Label tone='neutral'>{CATEGORY_OPTIONS.find((option) => option.value === category)?.label || category}</Label>
+                      )
                     )}
                     {accountsDiffer > 0 && (
                       <Label

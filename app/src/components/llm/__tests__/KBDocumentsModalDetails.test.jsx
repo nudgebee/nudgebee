@@ -156,10 +156,20 @@ describe('KBDocumentsModal detail view', () => {
     renderModal({ canEdit: true });
     await user.click(await toggle(RUNBOOK.title));
     const body = await screen.findByTestId('kb-document-detail-body');
-    const group = screen.getByRole('group', { name: `Mark ${RUNBOOK.title} as a fact or an SOP` });
+    const group = screen.getByRole('group', { name: `Mark ${RUNBOOK.title} as a fact, an SOP, or excluded` });
     await user.click(within(group).getByRole('radio', { name: 'Fact' }));
     await waitFor(() => expect(within(body).getByTestId('kb-detail-mark')).toHaveTextContent('Fact'));
     expect(body).toHaveTextContent('The classifier says SOP; your mark (Fact) wins.');
+  });
+
+  it('shows an excluded page as Exclude, not Fact, and raises no classifier conflict', async () => {
+    const user = userEvent.setup();
+    listing([{ ...RUNBOOK, note_category: 'excluded' }, SECOND, NOTE]);
+    renderModal();
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    expect(within(body).getByTestId('kb-detail-mark')).toHaveTextContent('Exclude');
+    expect(body).not.toHaveTextContent('wins.');
   });
 
   it('degrades to a hint when the knowledge base has no roll-up', async () => {

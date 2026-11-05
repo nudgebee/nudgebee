@@ -6,7 +6,7 @@ import Tabs from '@shared/navigation/Tabs';
 import CustomTable from '@shared/tables/CustomTable';
 import { ds } from '@utils/colors';
 import { formatShape, summariseClassifier } from '@components/llm/kbDocumentClassification';
-import { capabilityRows, countClassified, markVsClassifier } from '@components/llm/kbDocumentDetails';
+import { CATEGORY_OPTIONS, capabilityRows, countClassified, markVsClassifier } from '@components/llm/kbDocumentDetails';
 
 // One labelled value in the detail view. The label is a section-style caption (display font),
 // the value inherits the body font, per the typography convention.
@@ -71,7 +71,7 @@ const DocumentDetailBody = ({ doc, mark, tab, onTab, knowledgeBase, documents })
               {summary.classified && summary.shapeLabel ? summary.shapeLabel : '—'}
             </DetailRow>
             <DetailRow label='Your mark' testId='kb-detail-mark'>
-              {mark ? <Label tone='neutral'>{mark === 'sop' ? 'SOP' : 'Fact'}</Label> : 'None'}
+              {mark ? <Label tone='neutral'>{CATEGORY_OPTIONS.find((option) => option.value === mark)?.label || mark}</Label> : 'None'}
             </DetailRow>
           </Card>
           {!summary.classified && <Hint>No label is stored for this page yet.</Hint>}
