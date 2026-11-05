@@ -18,6 +18,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     POETRY_CACHE_DIR=/tmp/poetry-cache
 
 USER 0
+# A few locked deps (e.g. lz4) ship no aarch64 wheel and are built from source on arm64;
+# the minimal image has no compiler. The builder stage is discarded, so this never ships.
+RUN microdnf -y install gcc python3.12-devel \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
+
 # Poetry lives in its own venv so it (and its dependencies) never end up in /opt/app-root,
 # which is what the final stage copies. VIRTUAL_ENV points it at the app venv to install into.
 RUN python -m venv /opt/poetry && /opt/poetry/bin/pip install "poetry>=2,<3"
