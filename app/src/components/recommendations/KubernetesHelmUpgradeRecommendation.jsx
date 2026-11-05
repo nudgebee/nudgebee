@@ -204,9 +204,14 @@ const KubernetesHelmUpgradeRecommendation = ({ accountId, showUpdatedEmptyData =
   };
 
   const triggerRecommendationJob = () => {
-    recommendationApi.createRecommendationJob(accountId, 'helm_chart_upgrade').then(() => {
-      alert('Scan Triggered Successfully, Data will be updated in Sometime');
-    });
+    recommendationApi
+      .createRecommendationJob(accountId, 'helm_chart_upgrade')
+      .then(() => {
+        alert('Scan Triggered Successfully, Data will be updated in Sometime');
+      })
+      .catch((error) => {
+        snackbar.error('Scan not started', { description: error.message });
+      });
   };
 
   return (

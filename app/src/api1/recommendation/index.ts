@@ -1,5 +1,6 @@
 import { queryGraphQL, splitAndParallelQuery, gqlStringify } from '@lib/HttpService';
 import { GraphQLReadError, throwOnGraphQLErrors } from '@lib/accessDenied';
+import { getGraphqlErrorMessage, mapUpstreamError } from '@lib/errorMessages';
 export const RECOMMENDATION_STATUS = ['Open', 'Archive', 'Closed', 'Dismissed', 'Assigned', 'InProgress'];
 export const RECOMMENDATION_SERVERITY = ['Critical', 'High', 'Medium', 'Low', 'Info'];
 import { getStartOfDay, getEndOfDay } from '@lib/datetime';
@@ -2094,10 +2095,12 @@ const apiRecommendations = {
       account_id: accountId,
       job_name: jobName,
     });
-    return {
-      data: response?.data?.recommendation_job_create?.data,
-      errors: response?.data?.errors,
-    };
+    const failure = getGraphqlErrorMessage(response, 'Could not start the scan.');
+    if (failure) throw new Error(failure);
+    const job = response?.data?.data?.recommendation_job_create;
+    // queryGraphQL also resolves when the request failed before reaching the gateway.
+    if (!job) throw new Error(mapUpstreamError(response?.status, 'Could not reach the server. Please try again.'));
+    return { data: job.data, errors: null };
   },
 
   async listRecommendationFilter(accountId: string, output: any, query: any) {

@@ -190,9 +190,14 @@ const KubernetesSSLCertificateRecommendation = (props) => {
   };
 
   const triggerRecommendationJob = () => {
-    recommendationApi.createRecommendationJob(props?.kubernetes?.id, 'certificate_scanner').then(() => {
-      alert('Scan Triggered Successfully, Data will be updated in Sometime');
-    });
+    recommendationApi
+      .createRecommendationJob(props?.kubernetes?.id, 'certificate_scanner')
+      .then(() => {
+        alert('Scan Triggered Successfully, Data will be updated in Sometime');
+      })
+      .catch((error) => {
+        snackbar.error('Scan not started', { description: error.message });
+      });
   };
 
   return (

@@ -299,9 +299,14 @@ const KubernetesClusterUpgradeRecommendation = (props) => {
   };
 
   const triggerRecommendationJob = () => {
-    recommendationApi.createRecommendationJob(props?.kubernetes?.id, 'k8s_version_upgrade').then((_res) => {
-      alert('Scan Triggered Successfully, Data will be updated in Sometime');
-    });
+    recommendationApi
+      .createRecommendationJob(props?.kubernetes?.id, 'k8s_version_upgrade')
+      .then((_res) => {
+        alert('Scan Triggered Successfully, Data will be updated in Sometime');
+      })
+      .catch((error) => {
+        snackbar.error('Scan not started', { description: error.message });
+      });
   };
 
   return (

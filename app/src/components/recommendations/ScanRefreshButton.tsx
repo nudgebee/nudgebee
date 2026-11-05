@@ -38,8 +38,8 @@ export function ScanRefreshButton({ accountId, jobName, idPrefix, lastRefreshed 
       .then(() => {
         snackbar.success('Scan triggered. New data will appear shortly.');
       })
-      .catch(() => {
-        snackbar.error('Failed to trigger scan. Please try again.');
+      .catch((error) => {
+        snackbar.error('Scan not started', { description: error.message });
       })
       .finally(() => {
         setIsRefreshLoading(false);
