@@ -307,3 +307,33 @@ class TestOutageStaysLoud:
                     account_id="acct-1",
                     tenant_id="tenant-1",
                 )
+
+    def test_cluster_rightsizing_sizes_from_current_allocation_when_the_read_fails(self):
+        # Left empty, this query comes back as an hourly grid of zeros and the cluster is
+        # sized for pods that request nothing.
+        from server.metrics.api_server_metrics import ApiServerMetricsError
+        from server.recommendation.cluster_rightsizing_recommendation import ClusterRightSizingRecommendation
+
+        recommendation = ClusterRightSizingRecommendation.__new__(ClusterRightSizingRecommendation)
+        recommendation.account_id = "acct-1"
+        recommendation.tenant_id = "tenant-1"
+        calculate = MagicMock(return_value=[])
+        with patch("server.metrics.prometheus_metrics.get_prediction_duration", return_value=1), patch(
+            "server.metrics.prometheus_metrics.get_prediction_time_range", return_value="1h"
+        ), patch(
+            "server.metrics.prometheus_metrics._entries_for",
+            side_effect=ApiServerMetricsError("api-server said 500", 500),
+        ), patch.multiple(
+            ClusterRightSizingRecommendation,
+            get_cloud_provider=MagicMock(return_value="aws"),
+            get_cloud_region=MagicMock(return_value="us-east-1"),
+            load_pricing_data=MagicMock(return_value=[]),
+            get_current_pod_allocation=MagicMock(return_value=(4, 8)),
+            get_demonset_allocations=MagicMock(return_value=(0, 0)),
+            get_current_node_allocation=MagicMock(return_value=[]),
+            _calculate_recommendations=calculate,
+        ):
+            recommendation.generate_recommendation(MagicMock(graviton=False))
+
+        _instances, memory, cpu = calculate.call_args.args[:3]
+        assert (cpu, memory) == (4, 8)

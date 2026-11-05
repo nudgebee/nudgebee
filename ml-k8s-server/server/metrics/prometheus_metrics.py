@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Union, cast
 
 import pandas as pd
 import requests
+from server.exception import MetricsReadError
 from server.metrics.api_server_metrics import (
     _step_seconds,
     query_utilisation_via_api_server,
@@ -59,8 +60,9 @@ def fetch_metrics(
     tenant_id: str = "",
     strict: bool = False,
 ) -> list:
-    """Run the queries. A query that fails leaves its column empty unless ``strict`` is set,
-    for a caller that has to tell a failed read from a source with no samples."""
+    """Run the queries. A failed query raises, except that a raw caller gets [] and a missing
+    agent leaves its column empty. ``strict`` raises in both of those cases too, for a caller
+    that has to tell a failed read from a source with no samples."""
     with get_trace(__name__).start_as_current_span("fetch_metrics"):
         try:
             results = []
@@ -96,11 +98,12 @@ def fetch_metrics(
                     )
                     entries = []
                 except ApiServerMetricsError as e:
-                    if strict:
+                    # Only raw callers take [] for a failure. An empty column on the
+                    # hourly grid reads as measured zeros, so the others get the error.
+                    if strict or not raw:
                         raise
                     logger.warning(
-                        f"API server metrics failed for account {account_id} query {query}: {e}; "
-                        f"leaving this column empty and keeping the rest."
+                        f"API server metrics failed for account {account_id} query {query}: {e}; returning no data."
                     )
                     entries = []
 
@@ -125,7 +128,7 @@ def fetch_metrics(
                 return []
             msg = f"Fetch metrics failed :{e}"
             logger.error(msg)
-            raise ValueError(msg)
+            raise MetricsReadError(msg) from e
         if duration is not None:
             return merge_lists(results)
         else:
