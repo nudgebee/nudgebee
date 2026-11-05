@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -390,7 +391,7 @@ func TestCanonicalQueryAuthoringForRoutine(t *testing.T) {
 	out := canonicalQueryAuthoringForRoutine("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", provider)
 
 	assert.Contains(t, out, "this is the default for ROUTINE mode", "must state canonical JSON is the ROUTINE-mode default, not a hedged suggestion — hedged phrasing lost to the tool description's NL framing in live testing")
-	assert.Contains(t, out, "unified query-planning call")
+	assert.Contains(t, out, "runs it as written")
 	assert.Contains(t, out, "  - app\n", "must advertise this account's real canonical names, not a generic placeholder")
 	assert.Contains(t, out, "  - namespace\n")
 	assert.NotContains(t, out, "deployment.keyword", "the backend field is services-server's business, not the model's")
@@ -875,4 +876,24 @@ func TestLogCountRules_DecideFromTheCurrentQuestion(t *testing.T) {
 	assert.Contains(t, perLabel, "in the last <window>", "the question's window, not a fixed hour")
 	assert.Contains(t, perLabel, "The ban on error keywords above is for the broad fetch")
 	assert.Contains(t, logCountResponseRule(provider), "`total_note` (`total` is a lower bound: say \"at least\")")
+}
+
+func TestGenerateLogQueryPlan_AgentCanonicalQueryRunsAsWritten(t *testing.T) {
+	const query = `{"where": {"_and": [{"namespace": {"_eq": "nudgebee"}}, {"app": {"_eq": "llm-server"}}, {"message": {"_ilike": "%error%"}}]}, "time_range": "5h", "limit": 1000}`
+	request := core.NBAgentRequest{
+		Query:                 query,
+		OriginalQuery:         "check logs for llm-server and rag-server for last 5 hrs",
+		OriginalQueryFromUser: true,
+	}
+
+	// A nil context would panic if the planner model were called.
+	plan, err := generateLogQueryPlan(nil, request, services_server.ObservabilityProvider{Provider: "loki"}, nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "canonical", plan.QueryType)
+	encoded, err := json.Marshal(plan.CanonicalQuery["where"])
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"namespace"`)
+	assert.Contains(t, string(encoded), `"%error%"`)
+	assert.NotContains(t, string(encoded), "rag-server")
 }

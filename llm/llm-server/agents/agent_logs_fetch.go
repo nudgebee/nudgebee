@@ -53,7 +53,7 @@ func (t *fetchLogsDirectTool) Name() string { return FetchLogsDirectToolName }
 func (t *fetchLogsDirectTool) GetType() toolcore.NBToolType { return toolcore.NBToolTypeTool }
 
 func (t *fetchLogsDirectTool) Description() string {
-	return `Fetches logs for a resource and returns raw log content. Accepts a complete provider-native query, an applicable provider-native template, a canonical JSON query (` + "`{\"where\": {...}, \"time_range\": \"...\", \"limit\": <n>}`" + `), or a natural-language log question. One planner checks the request against the account's resolved default provider and selects native or canonical execution. Saves output to a workspace file so it can be downloaded or grepped via shell_execute.`
+	return `Fetches logs for a resource and returns raw log content. Accepts a complete provider-native query, an applicable provider-native template, a canonical JSON query (` + "`{\"where\": {...}, \"time_range\": \"...\", \"limit\": <n>}`" + `), or a natural-language log question. A canonical JSON query runs as written; otherwise one planner checks the request against the account's resolved default provider and selects native or canonical execution. Saves output to a workspace file so it can be downloaded or grepped via shell_execute.`
 }
 
 func (t *fetchLogsDirectTool) InputSchema() toolcore.ToolSchema {
@@ -3340,6 +3340,16 @@ var nativeQueryPlaceholderRE = regexp.MustCompile(`(?:\$\{?[A-Za-z_][A-Za-z0-9_.
 var explicitLogEndAnchorRE = regexp.MustCompile(`(?i)\b(?:end(?:s|ed|ing)?\s+(?:at|on)|until|through|before|as\s+of|end[_ -]?time)\b`)
 
 func generateLogQueryPlan(ctx *security.RequestContext, request core.NBAgentRequest, provider services_server.ObservabilityProvider, fields []string, indices map[string]string) (logQueryPlan, error) {
+	// The agent already wrote this query. A second pass rewrites it from the user's
+	// words, which dropped its namespace and filters and merged its services, so only
+	// knowledge the agent never saw goes through the planner.
+	if command, ok := preBuiltCanonicalQuery(request.Query); ok && strings.TrimSpace(request.KBPrestepContent) == "" {
+		var canonical map[string]any
+		if err := json.Unmarshal([]byte(command), &canonical); err != nil {
+			return logQueryPlan{}, fmt.Errorf("decode agent canonical query: %w", err)
+		}
+		return validateLogQueryPlan(request, provider, logQueryPlan{QueryType: "canonical", CanonicalQuery: canonical})
+	}
 	prompt := logQueryPlanSystemPrompt(provider, buildCanonicalLogQueryPromptV3(provider, fields, indices))
 
 	human := fmt.Sprintf("<knowledge_reference>\n%s\n</knowledge_reference>\n\n<user_request>\n%s\n</user_request>",

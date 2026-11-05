@@ -201,7 +201,7 @@ func canonicalQueryAuthoringForRoutine(accountId string, provider services_serve
 	labelMappings := provider.Capabilities.LabelMappings
 
 	var b strings.Builder
-	b.WriteString("**Call fetch_logs_direct with canonical JSON, not a sentence — this is the default for ROUTINE mode once you know namespace + app.** Pass the canonical JSON query as `command`; fetch_logs_direct checks it in its unified query-planning call before execution. Schema: `{\"where\": {\"<field>\": {\"<operator>\": \"<value>\"}}, \"time_range\": \"<string>\", \"limit\": <number>}` (use `_and`/`_or` arrays of filter objects for multiple conditions). Operators: _eq, _neq, _gt, _gte, _lt, _lte, _in, _like, _ilike, _contains, _is_null.\n")
+	b.WriteString("**Call fetch_logs_direct with canonical JSON, not a sentence — this is the default for ROUTINE mode once you know namespace + app.** Pass the canonical JSON query as `command`; fetch_logs_direct runs it as written, so get the fields right. Schema: `{\"where\": {\"<field>\": {\"<operator>\": \"<value>\"}}, \"time_range\": \"<string>\", \"limit\": <number>}` (use `_and`/`_or` arrays of filter objects for multiple conditions). Operators: _eq, _neq, _gt, _gte, _lt, _lte, _in, _like, _ilike, _contains, _is_null.\n")
 
 	canonical := resolveCanonicalLogFields(provider.Capabilities.CanonicalFields, labelMappings, fields)
 	if len(canonical) > 0 {
@@ -486,9 +486,14 @@ func routineInstructions(provider services_server.ObservabilityProvider) []strin
 	if tools.LogCountEnabled(provider) {
 		step3 += " For a count question, use the `count` form when the field rules above offer it, with no `limit`."
 	}
+	wideWindow := "  3a. **A window over 1h is not one unfiltered read.** A line read keeps only the newest lines up to its limit, which on a busy service can be seconds of the window. Unless the user asked for the raw lines, put what the question is after in `where` and keep the whole `time_range`. For a general check of a service, that is error-class lines: an `_or` of the message field with `_ilike` on `%error%`, `%fail%`, `%panic%` and `%timeout%`. Say in your answer that you read error-class lines."
+	if tools.LogCountEnabled(provider) {
+		wideWindow += " Get the totals for the whole window with the `count` form."
+	}
 	return []string{
 		"**Workflow (Routine):**",
 		step3,
+		wideWindow,
 		labelAnchorRules(true),
 		"  4. **Read the fetch response.** Answer from the inline logs in the fetch_logs_direct envelope.",
 		"  5. **Use the envelope for simple listings.** For requested calculations, filtering or grouping absent from the envelope, process the saved file once with Python or shell. Otherwise rely on the inline logs for your reply.",
