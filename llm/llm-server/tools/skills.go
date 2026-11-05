@@ -216,7 +216,7 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	var dbNames []string
 	for _, name := range requestedNames {
 		if strings.HasPrefix(strings.ToLower(name), "knowledge:") {
-			if candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, name); ok {
+			if candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, name); ok {
 				if candidate.KBID != "" {
 					manualCandidates[strings.ToLower(name)] = candidate.KBID
 					continue
@@ -1024,7 +1024,7 @@ func resolveSkillCandidatePath(ctx core.NbToolContext, name string) string {
 	if !ok {
 		return name
 	}
-	c, found := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, strings.TrimSpace(id))
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, strings.TrimSpace(id))
 	if !found || c.KBID == "" || strings.TrimSpace(c.Title) == "" {
 		return name
 	}

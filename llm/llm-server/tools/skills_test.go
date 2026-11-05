@@ -80,7 +80,7 @@ func TestCachedCandidatesCarryDocumentMarks(t *testing.T) {
 	for _, result := range results {
 		match := regexp.MustCompile(`id="(knowledge:[a-f0-9]+)"`).FindStringSubmatch(result)
 		require.Len(t, match, 2)
-		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, match[1])
+		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, match[1])
 		require.True(t, ok)
 		purposes = append(purposes, candidate.Purpose)
 	}

@@ -21,6 +21,9 @@ import (
 const (
 	KBNoteCategorySOP  = "sop"
 	KBNoteCategoryFact = "fact"
+	// KBNoteCategoryExcluded keeps a document indexed and listed but out of every
+	// search an agent makes (dropExcludedDocuments).
+	KBNoteCategoryExcluded = "excluded"
 )
 
 // DocumentNoteCategoryKey is the metadata key carrying a category a user set on
@@ -31,7 +34,7 @@ const (
 const DocumentNoteCategoryKey = "document_note_category"
 
 const errKBDocumentKeyRequired = "kb: document_key is required"
-const errKBDocumentCategoryInvalid = "kb: note_category must be 'sop' or 'fact'"
+const errKBDocumentCategoryInvalid = "kb: note_category must be 'sop', 'fact' or 'excluded'"
 const errKBDocumentNotMarkable = "kb: documents of a manual knowledge base cannot be marked individually; set the knowledge base's category instead"
 const errKBDocumentKeyForeign = "kb: document_key does not belong to this knowledge base"
 
@@ -122,7 +125,7 @@ func documentKeyFromMetadata(doc RAGSearchResult) string {
 // ValidKBNoteCategory reports whether category is one a document may be marked
 // with. The empty string is valid and means "clear the mark".
 func ValidKBNoteCategory(category string) bool {
-	return category == "" || category == KBNoteCategorySOP || category == KBNoteCategoryFact
+	return category == "" || category == KBNoteCategorySOP || category == KBNoteCategoryFact || category == KBNoteCategoryExcluded
 }
 
 // kbDocumentCategories returns document_key -> note_category for the given
@@ -339,16 +342,7 @@ func ResolveDocumentCategories(sc *security.RequestContext, accountID string, do
 	if accountID == "" || len(docs) == 0 {
 		return docs
 	}
-	keys := make([]string, 0, len(docs))
-	seen := make(map[string]bool, len(docs))
-	for _, doc := range docs {
-		key := documentKeyFromMetadata(doc)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		keys = append(keys, key)
-	}
+	keys := documentKeysOf(docs)
 	if len(keys) == 0 {
 		return docs
 	}
@@ -376,6 +370,50 @@ func ResolveDocumentCategories(sc *security.RequestContext, accountID string, do
 		metadata[DocumentNoteCategoryKey] = category
 		doc.Metadata = metadata
 		out = append(out, doc)
+	}
+	return out
+}
+
+// documentKeysOf returns the distinct marks-table keys of the hits that can carry a mark.
+func documentKeysOf(docs RAGSearchResults) []string {
+	keys := make([]string, 0, len(docs))
+	seen := make(map[string]bool, len(docs))
+	for _, doc := range docs {
+		key := documentKeyFromMetadata(doc)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// dropExcludedDocuments removes the hits a user marked excluded. Every search an
+// agent makes passes through executeRAGCall, which calls this, so an excluded
+// document stays out of investigations whichever tool or pre-step searched.
+//
+// A failure to read the marks keeps every hit, as ResolveDocumentCategories does:
+// exclusion curates what agents read, it is not an access control.
+// A handle cached before the mark is refused by LoadKnowledgeCandidate.
+func dropExcludedDocuments(ctx context.Context, accountID string, docs RAGSearchResults) RAGSearchResults {
+	if accountID == "" || len(docs) == 0 {
+		return docs
+	}
+	keys := documentKeysOf(docs)
+	if len(keys) == 0 {
+		return docs
+	}
+	byKey, err := kbDocumentCategories(ctx, accountID, keys)
+	if err != nil {
+		common.TraceLogger(ctx).Warn("knowledge: unable to read excluded documents", "error", err)
+		return docs
+	}
+	out := make(RAGSearchResults, 0, len(docs))
+	for _, doc := range docs {
+		if byKey[documentKeyFromMetadata(doc)] != KBNoteCategoryExcluded {
+			out = append(out, doc)
+		}
 	}
 	return out
 }

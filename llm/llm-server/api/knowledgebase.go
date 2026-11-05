@@ -162,7 +162,7 @@ type kbSetDocumentCategoryRequest struct {
 	AccountId   string `json:"account_id"`
 	KbId        string `json:"kb_id"`
 	DocumentKey string `json:"document_key"`
-	// NoteCategory is "sop", "fact", or "" to clear the mark.
+	// NoteCategory is "sop", "fact", "excluded", or "" to clear the mark.
 	NoteCategory string `json:"note_category"`
 }
 
@@ -908,7 +908,7 @@ func kbUpsertDocumentCategory(c *gin.Context, context *security.RequestContext, 
 		return
 	}
 	if !knowledge.ValidKBNoteCategory(request.NoteCategory) {
-		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: note_category must be 'sop', 'fact', or empty to clear")}))
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: note_category must be 'sop', 'fact', 'excluded', or empty to clear")}))
 		return
 	}
 	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeUpdate) &&

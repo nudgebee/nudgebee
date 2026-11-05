@@ -35,7 +35,7 @@ func PrepareKnowledgeForAnalysis(ctx core.NbToolContext, candidate knowledge.Kno
 	if response.Status != core.NBToolResponseStatusSuccess {
 		return "", nil, fmt.Errorf("%v", response.Data)
 	}
-	loaded, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, candidate.ID)
+	loaded, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, candidate.ID)
 	if !ok {
 		return "", nil, fmt.Errorf("knowledge candidate expired during preparation")
 	}
