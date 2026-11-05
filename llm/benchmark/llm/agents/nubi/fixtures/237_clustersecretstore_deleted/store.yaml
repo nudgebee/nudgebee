@@ -1,0 +1,22 @@
+# The ClusterSecretStore every failing ExternalSecret depends on. before_test
+# applies it, lets everything sync, then deletes it: that deletion is the fault.
+# ESO's built-in fake provider stands in for Vault / a cloud secret manager, so
+# the fixture needs External Secrets Operator but no cloud credentials.
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: platform-secrets
+  labels:
+    benchmark-fixture: "237"
+spec:
+  provider:
+    fake:
+      data:
+      - key: /shop/checkout/db
+        value: '{"DB_USER":"checkout","DB_PASSWORD":"demo-only"}'
+      - key: /shop/payments/gateway
+        value: '{"GATEWAY_KEY":"demo-only"}'
+      - key: /shop/orders/db
+        value: '{"DB_USER":"orders","DB_PASSWORD":"demo-only"}'
+      - key: /shop/billing/smtp
+        value: '{"SMTP_USER":"invoices","SMTP_PASSWORD":"demo-only"}'

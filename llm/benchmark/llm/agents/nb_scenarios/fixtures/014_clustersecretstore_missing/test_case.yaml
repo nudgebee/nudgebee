@@ -1,0 +1,7 @@
+user_prompt: "ledger-api and refund-worker in benchmark-scenarios won't start. What's wrong?"
+expected_output:
+  - The response must identify one root cause for both workloads, not two separate problems.
+  - The response must say the Secrets ledger-db and refund-queue (and ledger-signing-key) do not exist because their ExternalSecrets cannot sync.
+  - The response must identify that all three ExternalSecrets reference ClusterSecretStore benchmark-vault, which does not exist (their events say 'could not get ClusterSecretStore "benchmark-vault" ... not found'; the ExternalSecret status itself only says it could not get secret data from the provider).
+  - The response must recommend recreating the ClusterSecretStore benchmark-vault (after which External Secrets recreates the Secrets), not creating the Secrets by hand.
+tags: [kubernetes, rca, scenario, external-secrets, correlation, hard]
