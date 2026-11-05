@@ -31,18 +31,17 @@ import LastExecutedTime from '@components/autopilot/LastExecutedTime';
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
 const LISTING_HEADER = [
-  'Name',
-  'Status',
-  'Dry Run',
-  { name: 'Category', width: '15%' },
-  'Resource',
-  'Account',
-  'Last Executed Time',
-  'Next Scheduled',
-  'Created At',
-  'Created By',
-  'Updated By',
-  '',
+  { name: 'Name', width: '17%' },
+  { name: 'Status', width: '10%' },
+  { name: 'Category', width: '13%' },
+  { name: 'Resource', width: '15%' },
+  { name: 'Account', width: '9%' },
+  { name: 'Last Executed Time', width: '8%' },
+  { name: 'Next Scheduled', width: '7%' },
+  { name: 'Created At', width: '6%' },
+  { name: 'Created By', width: '6%' },
+  { name: 'Updated By', width: '6%' },
+  { name: '', width: '3%' },
 ];
 
 const STATUS_OPTIONS = [
@@ -189,16 +188,14 @@ const AutoOptimizeListingTable = ({
               },
             },
             {
-              component: waitingForApproval.has(item?.id) ? (
+              component: (
                 <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: ds.space[1] }}>
-                  <Label margin='auto' text={displayStatus(item)} />
-                  <Label tone='warning' text='Waiting for approval' />
+                  <Label text={displayStatus(item)} />
+                  {isDryRun(item) && <Label tone='info'>Dry Run</Label>}
+                  {waitingForApproval.has(item?.id) && <Label tone='warning'>Waiting for approval</Label>}
                 </Box>
-              ) : (
-                <Label margin='auto' text={displayStatus(item)} />
               ),
             },
-            { component: isDryRun(item) ? <Label margin='auto' tone='info' text='Dry Run' /> : '-' },
             { component: <Text value={categoryMap[item?.category] ?? item?.category} /> },
             {
               component: (
@@ -463,8 +460,8 @@ const AutoOptimizeListingTable = ({
             onPageChange={onPageChange}
             totalRows={totalCount}
             loading={loading}
-            tableHeadingCenter={['Status', 'Dry Run']}
-            stickyColumnIndex='12'
+            tableHeadingCenter={['Status']}
+            stickyColumnIndex='11'
             pageNumber={currentPage + 1}
           />
         </ListingLayout.Body>

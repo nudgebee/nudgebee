@@ -139,14 +139,15 @@ describe('AutoOptimizeListingTable dry run', () => {
   });
 
   it.each([
-    ['Dryrun', undefined, 'Active', 'Dry Run'],
-    ['Disabled', { dry_run: true }, 'Disabled', 'Dry Run'],
-    ['Active', {}, 'Active', '-'],
-    ['Disabled', {}, 'Disabled', '-'],
-  ])('shows %s with %j as %s and %s', async (status, attributes, shownStatus, shownDryRun) => {
+    ['Dryrun', undefined, 'Active', true],
+    ['Disabled', { dry_run: true }, 'Disabled', true],
+    ['Active', {}, 'Active', false],
+    ['Disabled', {}, 'Disabled', false],
+  ])('shows %s with %j as %s, Dry Run tag %s', async (status, attributes, shownStatus, tagged) => {
     await renderRule(status, attributes);
-    expect(cellFor('Status')).toHaveTextContent(shownStatus);
-    expect(cellFor('Dry Run')).toHaveTextContent(shownDryRun);
+    const cell = within(cellFor('Status'));
+    expect(cell.getByText(shownStatus)).toBeInTheDocument();
+    expect(cell.queryAllByText('Dry Run')).toHaveLength(tagged ? 1 : 0);
   });
 
   it('offers Disable on a running dry run', async () => {
