@@ -8,9 +8,6 @@ import ThreeDotsMenu from '@shared/ds/ThreeDotsMenu';
 import { Label } from '@ui/Label';
 import DateTime from '@shared/format/Datetime';
 import { useRouter } from 'next/router';
-import { Modal } from '@ui/Modal';
-import { Button } from '@ui/Button';
-import { Banner } from '@ui/Banner';
 import { Box } from '@mui/material';
 import { hasWriteAccess } from '@lib/auth';
 import { useData } from '@context/DataContext';
@@ -22,8 +19,8 @@ import CustomLink from '@shared/CustomLink';
 import { validate as isValidUUID } from 'uuid';
 import CustomTable from '@shared/tables/CustomTable2';
 import AutoPilotApprovalStatusListingModal from '@components/autopilot/AutoPilotApprovalStatusListingModal';
-import { RESUMES_IN_DRY_RUN_TEXT, displayStatus, isDryRun, isRunning } from '@components/autopilot/dryRunStatus';
-import { toast as snackbar } from '@ui/Toast';
+import AutoOptimizeStatusDialog from '@components/autopilot/AutoOptimizeStatusDialog';
+import { displayStatus, isDryRun, isRunning } from '@components/autopilot/dryRunStatus';
 import { ds } from '@utils/colors';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import LastExecutedTime from '@components/autopilot/LastExecutedTime';
@@ -94,6 +91,7 @@ const AutoOptimizeListingTable = ({
   const [appliedName, setAppliedName] = useState('');
   const [loading, setLoading] = useState(false);
   const [activeToggleMenuOpen, setActiveToggleMenuOpen] = useState(false);
+  const [goLiveSelected, setGoLiveSelected] = useState(false);
   const [selectedAutopilot, setSelectedAutopilot] = useState({ name: '', status: '', id: '', account_id: '' });
   const [recordsPerPage, setRecordsPerPage] = useState(apiUser.getUserPreferencesTablePageSize());
   const [selectedCategory, setSelectedCategory] = useState('');
@@ -111,6 +109,12 @@ const AutoOptimizeListingTable = ({
       id: 'edit',
     });
     if (isRunning(item)) {
+      if (item.status === 'Dryrun') {
+        menuItems.push({
+          label: 'Go live',
+          id: 'go-live',
+        });
+      }
       menuItems.push({
         label: 'Disable',
         id: 'toggle-enabled',
@@ -285,7 +289,8 @@ const AutoOptimizeListingTable = ({
   ]);
 
   const onMenuClick = (menuItem, data) => {
-    if (menuItem.id === 'toggle-enabled') {
+    if (menuItem.id === 'toggle-enabled' || menuItem.id === 'go-live') {
+      setGoLiveSelected(menuItem.id === 'go-live');
       setActiveToggleMenuOpen(true);
       setSelectedAutopilot(data);
     } else {
@@ -310,30 +315,6 @@ const AutoOptimizeListingTable = ({
     setRecordsPerPage(limit);
   };
 
-  const selectedRunning = isRunning(selectedAutopilot);
-  const selectedDryRunResume = !selectedRunning && isDryRun(selectedAutopilot);
-
-  const handleSubmit = () => {
-    const nextStatus = selectedRunning ? 'Disabled' : 'Active';
-    apiAutoPilot
-      .updateAutoPilotStatus(selectedAutopilot.id, selectedAutopilot?.account_id || fallbackAccountId, nextStatus)
-      .then((res) => {
-        if (res?.data.errors) {
-          snackbar.error(`Failed to update ${nextStatus} status on autopilot "${selectedAutopilot.name}"`);
-        } else {
-          snackbar.success(
-            `Autopilot "${selectedAutopilot.name}" ${
-              selectedRunning ? 'disabled' : selectedDryRunResume ? 'enabled in Dry Run' : 'enabled'
-            } Successfully`
-          );
-          listAutoPilot();
-          setActiveToggleMenuOpen(false);
-        }
-      })
-      .catch(() => {
-        snackbar.error(`Failed to update ${nextStatus} status on autopilot "${selectedAutopilot.name}"`);
-      });
-  };
   return (
     <>
       <AutoPilotApprovalStatusListingModal
@@ -345,42 +326,15 @@ const AutoOptimizeListingTable = ({
           setAutoOptimizeData();
         }}
       />
-      <Modal
+      <AutoOptimizeStatusDialog
         open={activeToggleMenuOpen}
-        handleClose={() => setActiveToggleMenuOpen(false)}
-        width='sm'
-        title={`${selectedRunning ? 'Disable' : 'Enable'} Auto Optimize`}
-      >
-        <Box sx={{ pt: 3, pb: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {selectedRunning ? (
-            <Banner
-              tone='warning'
-              title={`Disable "${selectedAutopilot.name}"?`}
-              message={`This will stop the schedule from running. Existing recommendations are not reverted. You can re-enable any time.${
-                waitingForApprovalIds.has(selectedAutopilot.id)
-                  ? ' Its run waiting for approval will be cancelled, so none of its planned changes will be applied.'
-                  : ''
-              }`}
-              surface='section'
-            />
-          ) : (
-            <Banner
-              tone='info'
-              title={`Enable "${selectedAutopilot.name}"?`}
-              message={selectedDryRunResume ? RESUMES_IN_DRY_RUN_TEXT : 'Schedule will resume on its next configured tick.'}
-              surface='section'
-            />
-          )}
-        </Box>
-        <Box sx={{ display: 'flex', gap: 1.5, mt: 3, mb: 3, justifyContent: 'flex-end' }}>
-          <Button id='cancel-toggle-autopilot' tone='secondary' size='md' onClick={() => setActiveToggleMenuOpen(false)}>
-            Cancel
-          </Button>
-          <Button id='confirm-toggle-autopilot' tone={selectedRunning ? 'danger' : 'primary'} size='md' onClick={handleSubmit}>
-            {selectedRunning ? 'Disable' : 'Enable'}
-          </Button>
-        </Box>
-      </Modal>
+        rule={selectedAutopilot}
+        accountId={fallbackAccountId}
+        goLive={goLiveSelected}
+        waitingForApproval={waitingForApprovalIds.has(selectedAutopilot.id)}
+        onClose={() => setActiveToggleMenuOpen(false)}
+        onChanged={listAutoPilot}
+      />
       <ListingLayout id='box-layout-auto-pilot'>
         <ListingLayout.Toolbar actions={<DownloadButton onClick={() => ({ tableId: autoPilotListId })} />}>
           <FilterDropdown

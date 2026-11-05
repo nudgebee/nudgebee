@@ -2,6 +2,7 @@ package optimizer
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ func newDryRunFixture(status model.AutoOptimizeStatus, remembered bool) *dryRunF
 	}
 	schedules := &mocks.ScheduleClient{}
 	schedules.On("GetHandle", mock.Anything, mock.Anything).Return(f.handle)
+	schedules.On("Create", mock.Anything, mock.Anything).Return(nil, nil).Maybe()
 	tc := &mocks.Client{}
 	tc.On("ScheduleClient").Return(schedules)
 	f.svc = &optimizerService{dao: f.repo, temporalClient: tc}
@@ -54,8 +56,18 @@ func (f *dryRunFixture) expectDisable() {
 	f.repo.On("CancelPendingAutoOptimizeApprovals", mock.Anything, f.ao.ID, mock.Anything, reasonCancelDisabled).Return([]model.AutoOptimizeApproval{}, nil)
 }
 
-func (f *dryRunFixture) expectConflictCheck() {
-	f.repo.On("GetAutoOptimizeIdsByFilter", mock.Anything, f.ao.AccountID, f.ao.TenantID, mock.Anything, mock.Anything).Return([]uuid.UUID{}, nil)
+func (f *dryRunFixture) expectConflictCheck() *mock.Call {
+	return f.repo.On("GetAutoOptimizeIdsByFilter", mock.Anything, f.ao.AccountID, f.ao.TenantID, mock.Anything, mock.Anything).Return([]uuid.UUID{}, nil)
+}
+
+func (f *dryRunFixture) assertConflictChecked(t *testing.T, want bool) {
+	t.Helper()
+	args := []any{mock.Anything, f.ao.AccountID, f.ao.TenantID, mock.Anything, mock.Anything}
+	if want {
+		f.repo.AssertCalled(t, "GetAutoOptimizeIdsByFilter", args...)
+		return
+	}
+	f.repo.AssertNotCalled(t, "GetAutoOptimizeIdsByFilter", args...)
 }
 
 func (f *dryRunFixture) update(t *testing.T, dryRun bool) {
@@ -64,7 +76,7 @@ func (f *dryRunFixture) update(t *testing.T, dryRun bool) {
 	f.repo.On("DeleteResourceFilters", mock.Anything, f.ao.ID).Return(nil)
 	f.repo.On("SaveResourceFilters", mock.Anything, mock.Anything).Return(nil)
 	f.handle.On("Update", mock.Anything, mock.Anything).Return(nil)
-	f.expectConflictCheck()
+	f.expectConflictCheck().Maybe()
 	_, err := f.svc.UpdateAutoOptimize(context.Background(), f.sc, f.ao.AccountID, model.AutoOptimizeRequestModel{
 		ID:       &f.ao.ID,
 		Category: f.ao.Category,
@@ -107,7 +119,7 @@ func TestChangeStatus_DisableRemembersDryRun(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newDryRunFixture(c.status, c.remembered)
 			f.expectDisable()
-			require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusDisabled))
+			require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusDisabled, false))
 			assert.Equal(t, model.AutoOptimizeStatusDisabled, f.saved.Status)
 			assert.Equal(t, c.want, f.saved.Attributes.DryRun)
 		})
@@ -130,7 +142,7 @@ func TestChangeStatus_EnableResumesDryRun(t *testing.T) {
 			f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil)
 			now := time.Now()
 			f.ao.NextScheduleTime = &now
-			require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusActive))
+			require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusActive, false))
 			assert.Equal(t, model.AutoOptimizeStatusDryrun, f.saved.Status)
 			assert.False(t, f.saved.Attributes.DryRun)
 			f.repo.AssertNotCalled(t, "GetAutoOptimizeIdsByFilter", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
@@ -145,7 +157,7 @@ func TestChangeStatus_EnableLiveRuleChecksConflicts(t *testing.T) {
 	f.expectConflictCheck()
 	now := time.Now()
 	f.ao.NextScheduleTime = &now
-	require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusActive))
+	require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusActive, false))
 	assert.Equal(t, model.AutoOptimizeStatusActive, f.saved.Status)
 	f.repo.AssertCalled(t, "GetAutoOptimizeIdsByFilter", mock.Anything, f.ao.AccountID, f.ao.TenantID, mock.Anything, mock.Anything)
 }
@@ -202,5 +214,103 @@ func TestCheckPreFlight_EndDateRemembersDryRun(t *testing.T) {
 		assert.True(t, skip)
 		assert.Equal(t, model.AutoOptimizeStatusDisabled, f.saved.Status)
 		assert.Equal(t, c.want, f.saved.Attributes.DryRun)
+	}
+}
+
+func TestChangeStatus_GoLive(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     model.AutoOptimizeStatus
+		remembered bool
+	}{
+		{"running dry run", model.AutoOptimizeStatusDryrun, false},
+		{"disabled in dry run", model.AutoOptimizeStatusDisabled, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDryRunFixture(c.status, c.remembered)
+			f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil)
+			f.repo.On("GetFiltersForAutoOptimize", mock.Anything, f.ao.ID).Return([]model.AutoOptimizeResourceFilter{}, nil)
+			f.expectConflictCheck()
+			now := time.Now()
+			f.ao.NextScheduleTime = &now
+			require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusActive, true))
+			assert.Equal(t, model.AutoOptimizeStatusActive, f.saved.Status)
+			assert.False(t, f.saved.Attributes.DryRun)
+			f.assertConflictChecked(t, true)
+		})
+	}
+}
+
+func TestChangeStatus_GoLiveRefusedByConflict(t *testing.T) {
+	f := newDryRunFixture(model.AutoOptimizeStatusDryrun, false)
+	name := "other-rule"
+	other := &model.AutoOptimize{ID: uuid.New(), Name: &name, Status: model.AutoOptimizeStatusActive, Category: f.ao.Category}
+	f.repo.On("GetFiltersForAutoOptimize", mock.Anything, f.ao.ID).Return([]model.AutoOptimizeResourceFilter{}, nil)
+	f.repo.On("GetAutoOptimizeIdsByFilter", mock.Anything, f.ao.AccountID, f.ao.TenantID, mock.Anything, mock.Anything).Return([]uuid.UUID{other.ID}, nil)
+	f.repo.On("GetAutoOptimize", mock.Anything, other.ID).Return(other, nil)
+
+	err := f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusActive, true)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, approvalErrCode(t, err))
+	assert.Contains(t, err.Error(), `"other-rule" is already live on this workload`)
+	assert.Nil(t, f.saved)
+}
+
+func TestChangeStatus_EnableInDryRun(t *testing.T) {
+	f := newDryRunFixture(model.AutoOptimizeStatusDisabled, false)
+	f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil)
+	now := time.Now()
+	f.ao.NextScheduleTime = &now
+	require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusDryrun, false))
+	assert.Equal(t, model.AutoOptimizeStatusDryrun, f.saved.Status)
+	assert.False(t, f.saved.Attributes.DryRun)
+	f.assertConflictChecked(t, false)
+}
+
+// A live rule may hold a waiting approval, which only Edit cancels on the way to Dry Run.
+func TestChangeStatus_DryRunRefusedOnLiveRule(t *testing.T) {
+	f := newDryRunFixture(model.AutoOptimizeStatusActive, false)
+	err := f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusDryrun, false)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, approvalErrCode(t, err))
+	assert.Nil(t, f.saved)
+}
+
+func TestUpdate_ConflictCheckOnlyWhenRuleEndsLive(t *testing.T) {
+	cases := []struct {
+		name   string
+		status model.AutoOptimizeStatus
+		dryRun bool
+		want   bool
+	}{
+		{"disabled stays off", model.AutoOptimizeStatusDisabled, false, false},
+		{"dry run stays dry run", model.AutoOptimizeStatusDryrun, true, false},
+		{"live moves to dry run", model.AutoOptimizeStatusActive, true, false},
+		{"dry run goes live", model.AutoOptimizeStatusDryrun, false, true},
+		{"live stays live", model.AutoOptimizeStatusActive, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDryRunFixture(c.status, false)
+			f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil).Maybe()
+			f.update(t, c.dryRun)
+			f.assertConflictChecked(t, c.want)
+		})
+	}
+}
+
+func TestCreate_ConflictCheckOnlyWhenRuleStartsLive(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		f := newDryRunFixture(model.AutoOptimizeStatusActive, false)
+		f.expectConflictCheck().Maybe()
+		f.repo.On("SaveResourceFilters", mock.Anything, mock.Anything).Return(nil)
+		_, err := f.svc.CreateAutoOptimize(context.Background(), f.sc, f.ao.AccountID, model.AutoOptimizeRequestModel{
+			Category: f.ao.Category,
+			DryRun:   dryRun,
+			Schedule: model.ScheduleConfig{Frequency: "0 * * * *"},
+		})
+		require.NoError(t, err)
+		f.assertConflictChecked(t, !dryRun)
 	}
 }

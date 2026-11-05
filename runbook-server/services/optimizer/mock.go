@@ -50,8 +50,8 @@ func (m *MockOptimizerService) CreateAutoOptimize(ctx context.Context, sc *secur
 	return args.Get(0).(*string), args.Error(1)
 }
 
-func (m *MockOptimizerService) ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus) error {
-	args := m.Called(ctx, sc, accountID, autoOptimizeID, status)
+func (m *MockOptimizerService) ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus, goLive bool) error {
+	args := m.Called(ctx, sc, accountID, autoOptimizeID, status, goLive)
 	return args.Error(0)
 }
 

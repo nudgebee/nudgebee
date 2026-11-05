@@ -1,6 +1,4 @@
-type Rule = { status?: string; attributes?: { dry_run?: boolean } | null } | null | undefined;
-
-export const RESUMES_IN_DRY_RUN_TEXT = 'It resumes in Dry Run, so no changes are applied. To go live, turn Dry Run off in Edit.';
+type Rule = { status?: string; category?: string; attributes?: { dry_run?: boolean; require_approval?: boolean } | null } | null | undefined;
 
 export const isRunning = (rule: Rule) => rule?.status === 'Active' || rule?.status === 'Dryrun';
 
@@ -8,3 +6,11 @@ export const isRunning = (rule: Rule) => rule?.status === 'Active' || rule?.stat
 export const isDryRun = (rule: Rule) => rule?.status === 'Dryrun' || (rule?.status === 'Disabled' && rule?.attributes?.dry_run === true);
 
 export const displayStatus = (rule: Rule) => (rule?.status === 'Dryrun' ? 'Active' : rule?.status);
+
+// Continuous rightsizing is decided by the agent at apply time, so it has no plan to approve.
+export const needsApproval = (rule: Rule) => rule?.attributes?.require_approval === true && rule?.category !== 'continuous_rightsize';
+
+export const goLiveNotice = (rule: Rule) =>
+  needsApproval(rule)
+    ? { tone: 'info', message: 'Its next run lists planned changes under Approvals. Nothing is applied until an account editor approves.' }
+    : { tone: 'warning', message: 'This rule will start changing real workloads on its next run.' };

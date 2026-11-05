@@ -41,7 +41,7 @@ func TestCheckRestrictions(t *testing.T) {
 
 		err := svc.checkRestrictions(ctx, accountID, tenantID, "vertical_rightsize", resourceFilters, nil)
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "restriction failed")
+		assert.Contains(t, err.Error(), "Disable it first")
 	})
 
 	// Scenario 2: Continuous vs Vertical (Should Fail)
@@ -58,7 +58,7 @@ func TestCheckRestrictions(t *testing.T) {
 
 		err := svc.checkRestrictions(ctx, accountID, tenantID, "continuous_rightsize", resourceFilters, nil)
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "restriction failed")
+		assert.Contains(t, err.Error(), "Disable it first")
 	})
 
 	// Scenario 3: Vertical vs Horizontal (Should Pass)
@@ -91,7 +91,7 @@ func TestCheckRestrictions(t *testing.T) {
 
 		err := svc.checkRestrictions(ctx, accountID, tenantID, "vertical_rightsize", resourceFilters, nil)
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "restriction failed")
+		assert.Contains(t, err.Error(), "Disable it first")
 	})
 }
 

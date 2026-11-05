@@ -27,7 +27,7 @@ type Service interface {
 	UpdateAutoOptimize(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, req model.AutoOptimizeRequestModel) (*string, error)
 	CreateAutoOptimize(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, req model.AutoOptimizeRequestModel) (*string, error)
 	DecideApproval(ctx context.Context, sc *security.RequestContext, accountID, approvalID uuid.UUID, decision ApprovalDecision, comments string) (string, error)
-	ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus) error
+	ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus, goLive bool) error
 	GetActiveAutoOptimizes(ctx context.Context) ([]model.AutoOptimize, error)
 	GenerateTasks(ctx context.Context, autoOptimizeID uuid.UUID) ([]model.AutoOptimizeTask, error)
 	CompleteAutoOptimize(ctx context.Context, autoOptimizeID uuid.UUID, taskIDs []uuid.UUID) error
@@ -273,14 +273,14 @@ func (s *optimizerService) checkRestrictions(ctx context.Context, accountID, ten
 		if ao.Status == model.AutoOptimizeStatusActive {
 			// Check 1: Same Category Conflict
 			if ao.Category == category {
-				return fmt.Errorf("restriction failed: Auto optimize already Active for this configuration, please deactivate '%s' first", *ao.Name)
+				return common.ErrorBadRequest(fmt.Sprintf("%q is already live on this workload. Disable it first.", *ao.Name))
 			}
 
 			// Check 2: Explicit Restriction Map
 			conflicts := restrictionMap[category]
 			for _, conflict := range conflicts {
 				if ao.Category == conflict {
-					return fmt.Errorf("restriction failed: Auto optimize '%s' (%s) conflicts with new category '%s'", *ao.Name, ao.Category, category)
+					return common.ErrorBadRequest(fmt.Sprintf("%q is live on this workload and conflicts with this rule. Disable it first.", *ao.Name))
 				}
 			}
 		}
@@ -427,9 +427,11 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 		return nil, err
 	}
 
-	err = s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, req.ID)
-	if err != nil {
-		return nil, err
+	nextStatus := statusAfterEdit(oldAO.Status, req.DryRun)
+	if nextStatus == model.AutoOptimizeStatusActive {
+		if err := s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, req.ID); err != nil {
+			return nil, err
+		}
 	}
 
 	ao := *oldAO
@@ -457,16 +459,9 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 	ao.UpdateDate = time.Now().UTC()
 	ao.NextScheduleTime = s.calculateNextScheduleTime(ao.ScheduleTime, time.Now().UTC())
 
-	// Transition status with the dry-run toggle. Without the else branch a user can
-	// turn Dry Run on but never off — toggling it off would leave Status=Dryrun untouched.
-	// A Disabled rule stays off, and only remembers the toggle for when it is enabled.
-	switch {
-	case ao.Status == model.AutoOptimizeStatusDisabled:
+	ao.Status = nextStatus
+	if ao.Status == model.AutoOptimizeStatusDisabled {
 		ao.Attributes.DryRun = req.DryRun
-	case req.DryRun:
-		ao.Status = model.AutoOptimizeStatusDryrun
-	case ao.Status == model.AutoOptimizeStatusDryrun:
-		ao.Status = model.AutoOptimizeStatusActive
 	}
 	ao.Attributes.GitOpsConfig = req.GitOps
 	ao.Attributes.TicketConfig = req.Ticket
@@ -532,9 +527,10 @@ func (s *optimizerService) CreateAutoOptimize(ctx context.Context, sc *security.
 		return nil, fmt.Errorf("invalid user id: %w", err)
 	}
 
-	err = s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, nil)
-	if err != nil {
-		return nil, err
+	if !req.DryRun {
+		if err := s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, nil); err != nil {
+			return nil, err
+		}
 	}
 
 	freq := getFrequency(req.Category, req.Schedule.Frequency)
@@ -621,7 +617,7 @@ func (s *optimizerService) CreateAutoOptimize(ctx context.Context, sc *security.
 	return &idStr, nil
 }
 
-func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus) error {
+func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus, goLive bool) error {
 	tenantID, err := uuid.Parse(sc.GetSecurityContext().GetTenantId())
 	if err != nil {
 		return err
@@ -640,26 +636,32 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 	}
 
 	wasDryRun := ao.IsDryRun()
+	if status == model.AutoOptimizeStatusActive && wasDryRun && !goLive {
+		status = model.AutoOptimizeStatusDryrun
+	}
+	// Moving a live rule to Dry Run goes through Edit, which also cancels its waiting approvals.
+	if status == model.AutoOptimizeStatusDryrun && ao.Status == model.AutoOptimizeStatusActive {
+		return common.ErrorBadRequest("Only a disabled rule can be enabled in Dry Run.")
+	}
 
 	switch status {
 	case model.AutoOptimizeStatusActive:
-		// Only live rules conflict, so a dry run resumes without the check. Going
-		// live is left to the edit form, which runs it.
-		if !wasDryRun {
-			filters, err := s.dao.GetFiltersForAutoOptimize(ctx, autoOptimizeID)
-			if err != nil {
-				return err
-			}
-			if err := s.checkRestrictions(ctx, accountID, tenantID, ao.Category, filters, &autoOptimizeID); err != nil {
-				return err
-			}
+		filters, err := s.dao.GetFiltersForAutoOptimize(ctx, autoOptimizeID)
+		if err != nil {
+			return err
+		}
+		if err := s.checkRestrictions(ctx, accountID, tenantID, ao.Category, filters, &autoOptimizeID); err != nil {
+			return err
 		}
 
 		if err := s.unpauseOrCreateSchedule(ctx, *ao); err != nil {
 			return fmt.Errorf("failed to activate schedule: %w", err)
 		}
-		if wasDryRun {
-			status = model.AutoOptimizeStatusDryrun
+		ao.Attributes.DryRun = false
+
+	case model.AutoOptimizeStatusDryrun:
+		if err := s.unpauseOrCreateSchedule(ctx, *ao); err != nil {
+			return fmt.Errorf("failed to activate schedule: %w", err)
 		}
 		ao.Attributes.DryRun = false
 
@@ -686,6 +688,19 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 	ao.UpdateDate = time.Now().UTC()
 
 	return s.dao.SaveAutoOptimize(ctx, *ao)
+}
+
+// statusAfterEdit is the status a save leaves a rule in. A Disabled rule stays off.
+func statusAfterEdit(current model.AutoOptimizeStatus, dryRun bool) model.AutoOptimizeStatus {
+	switch {
+	case current == model.AutoOptimizeStatusDisabled:
+		return current
+	case dryRun:
+		return model.AutoOptimizeStatusDryrun
+	case current == model.AutoOptimizeStatusDryrun:
+		return model.AutoOptimizeStatusActive
+	}
+	return current
 }
 
 func (s *optimizerService) scheduleID(aoID uuid.UUID) string {

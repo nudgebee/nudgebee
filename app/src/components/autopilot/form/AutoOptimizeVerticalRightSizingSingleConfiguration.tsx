@@ -28,7 +28,7 @@ import TicketFormSection from '@components/tickets/TicketFormSection';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { autoOptimizeNotice } from '@components/optimise-new/applyReadiness';
 import { getEndDateError } from './endDateValidation';
-import { isDryRun } from '@components/autopilot/dryRunStatus';
+import { goLiveNotice, isDryRun } from '@components/autopilot/dryRunStatus';
 import { Banner } from '@ui/Banner';
 
 interface TimeHeaderProps {
@@ -1524,6 +1524,13 @@ const VerticalAutoOptimizeSingleConfiguration = ({
             <Typography sx={{ color: ds.gray[400], fontSize: 'var(--ds-text-small)', fontWeight: ds.weight.regular }}>
               Instead of applying Recommendations, Log changes
             </Typography>
+            {autoOptimizeData?.status === 'Dryrun' && !dryRunData && (
+              <Banner
+                tone={goLiveNotice({ ...autoOptimizeData, attributes: { require_approval: requireApproval } }).tone as 'info' | 'warning'}
+                message={goLiveNotice({ ...autoOptimizeData, attributes: { require_approval: requireApproval } }).message}
+                surface='section'
+              />
+            )}
           </Box>
           <Box
             sx={{

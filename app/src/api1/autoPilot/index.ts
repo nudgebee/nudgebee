@@ -74,8 +74,8 @@ export const RECOMMENDATION_DATA = `
 } `;
 
 export const UPDATE_AUTOPILOT_STATUS = `
-mutation UpdateAutoPilotStatus( $id: uuid!,$account_id: uuid! ,$status: String!) {
-  autooptimize_update_status(arg1: {id: $id, account_id:$account_id, status: $status }){
+mutation UpdateAutoPilotStatus( $id: uuid!,$account_id: uuid! ,$status: String!, $go_live: Boolean) {
+  autooptimize_update_status(arg1: {id: $id, account_id:$account_id, status: $status, go_live: $go_live }){
     status
   }
 }`;
@@ -352,9 +352,14 @@ const apiAutoPilot = {
     };
   },
 
-  async updateAutoPilotStatus(id: string, accountId: string, status: string) {
+  async updateAutoPilotStatus(id: string, accountId: string, status: string, goLive = false) {
     if (accountId === 'demo') return null;
-    const response = await queryGraphQL(UPDATE_AUTOPILOT_STATUS, 'UpdateAutoPilotStatus', { id: id, account_id: accountId, status: status });
+    const response = await queryGraphQL(UPDATE_AUTOPILOT_STATUS, 'UpdateAutoPilotStatus', {
+      id: id,
+      account_id: accountId,
+      status: status,
+      go_live: goLive,
+    });
     const data = response?.data;
     return {
       data,

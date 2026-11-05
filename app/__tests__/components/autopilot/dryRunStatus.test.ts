@@ -1,4 +1,4 @@
-import { displayStatus, isDryRun, isRunning } from '@components/autopilot/dryRunStatus';
+import { displayStatus, goLiveNotice, isDryRun, isRunning, needsApproval } from '@components/autopilot/dryRunStatus';
 
 describe('isDryRun', () => {
   it.each([
@@ -29,5 +29,28 @@ describe('displayStatus', () => {
   it('shows a running dry run as Active and leaves the rest alone', () => {
     expect(displayStatus({ status: 'Dryrun' })).toBe('Active');
     expect(displayStatus({ status: 'Disabled' })).toBe('Disabled');
+  });
+});
+
+describe('needsApproval', () => {
+  it.each([
+    ['vertical_rightsize', true, true],
+    ['vertical_rightsize', false, false],
+    ['continuous_rightsize', true, false],
+  ])('%s with approval %s is %s', (category, require_approval, expected) => {
+    expect(needsApproval({ category, attributes: { require_approval } })).toBe(expected);
+  });
+});
+
+describe('goLiveNotice', () => {
+  it('warns when changes apply on the next run', () => {
+    expect(goLiveNotice({ attributes: {} })).toEqual({
+      tone: 'warning',
+      message: 'This rule will start changing real workloads on its next run.',
+    });
+  });
+
+  it('says changes wait for approval when they do', () => {
+    expect(goLiveNotice({ attributes: { require_approval: true } }).message).toContain('Nothing is applied until an account editor approves');
   });
 });

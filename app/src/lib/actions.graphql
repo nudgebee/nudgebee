@@ -4723,6 +4723,7 @@ input auto_optimize_update_status_request {
   id: uuid!
   status: String!
   account_id: uuid!
+  go_live: Boolean
 }
 
 input auto_optimize_update_approval_request {

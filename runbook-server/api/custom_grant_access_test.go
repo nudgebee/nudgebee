@@ -99,7 +99,7 @@ func TestGrantableActionsHonourCustomGrants(t *testing.T) {
 		id := "x"
 		ops.On("CreateAutoOptimize", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&id, nil).Maybe()
 		ops.On("UpdateAutoOptimize", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&id, nil).Maybe()
-		ops.On("ChangeStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		ops.On("ChangeStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		ops.On("DecideApproval", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("ok", nil).Maybe()
 		ws := new(MockWorkflowService)
 		server := NewServer(ws, new(MockConfigService))

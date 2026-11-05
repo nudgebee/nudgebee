@@ -488,7 +488,7 @@ func TestChangeStatus_DisableCancelsInTheUsersName(t *testing.T) {
 	repo.On("CancelPendingAutoOptimizeApprovals", mock.Anything, ao.ID, &user, reasonCancelDisabled).Return([]model.AutoOptimizeApproval{}, nil)
 	repo.On("SaveAutoOptimize", mock.Anything, mock.Anything).Return(nil)
 
-	require.NoError(t, svc.ChangeStatus(context.Background(), sc, ao.AccountID, ao.ID, model.AutoOptimizeStatusDisabled))
+	require.NoError(t, svc.ChangeStatus(context.Background(), sc, ao.AccountID, ao.ID, model.AutoOptimizeStatusDisabled, false))
 	repo.AssertExpectations(t)
 }
 

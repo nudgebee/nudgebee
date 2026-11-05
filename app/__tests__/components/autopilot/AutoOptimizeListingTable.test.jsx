@@ -2,7 +2,6 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import AutoOptimizeListingTable from '@components/autopilot/tables/AutoOptimizeListingTable';
 import apiAutoPilot from '@api1/autoPilot';
-import { RESUMES_IN_DRY_RUN_TEXT } from '@components/autopilot/dryRunStatus';
 
 let mockCanWrite = false;
 
@@ -158,12 +157,19 @@ describe('AutoOptimizeListingTable dry run', () => {
     expect(screen.queryByText('Enable')).not.toBeInTheDocument();
   });
 
-  it('says a disabled dry run resumes in Dry Run', async () => {
+  it('offers Go live only on a running dry run', async () => {
+    mockCanWrite = true;
+    await renderRule('Dryrun');
+    fireEvent.click(within(cellFor('')).getByRole('button'));
+    expect(await screen.findByText('Go live')).toBeInTheDocument();
+  });
+
+  it('selects Dry Run when enabling a disabled dry run', async () => {
     mockCanWrite = true;
     await renderRule('Disabled', { dry_run: true });
     fireEvent.click(within(cellFor('')).getByRole('button'));
     fireEvent.click(await screen.findByText('Enable'));
-    expect(await screen.findByText(RESUMES_IN_DRY_RUN_TEXT)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/Enable in Dry Run/)).toBeChecked();
   });
 
   it('sends the chosen Dry Run filter', async () => {

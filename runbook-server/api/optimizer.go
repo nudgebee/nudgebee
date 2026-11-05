@@ -237,6 +237,7 @@ func (s *Server) autoOptimizerChangeStatus(c *gin.Context) {
 	var input struct {
 		ID     string `json:"id" mapstructure:"id"`
 		Status string `json:"status" mapstructure:"status"`
+		GoLive bool   `json:"go_live" mapstructure:"go_live"`
 	}
 
 	if err := common.DecodeMapToStruct(args, &input); err != nil {
@@ -260,12 +261,12 @@ func (s *Server) autoOptimizerChangeStatus(c *gin.Context) {
 	}
 
 	status := model.AutoOptimizeStatus(input.Status)
-	if status != model.AutoOptimizeStatusActive && status != model.AutoOptimizeStatusDisabled {
+	if status != model.AutoOptimizeStatusActive && status != model.AutoOptimizeStatusDisabled && status != model.AutoOptimizeStatusDryrun {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid status provided"})
 		return
 	}
 
-	err = s.optimizerService.ChangeStatus(c.Request.Context(), sc, accUUID, aoID, status)
+	err = s.optimizerService.ChangeStatus(c.Request.Context(), sc, accUUID, aoID, status, input.GoLive)
 	if err != nil {
 		s.logger.Error("failed to change status", "error", err)
 		handleServiceError(c, err, "failed to change status")
