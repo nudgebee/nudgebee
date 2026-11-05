@@ -204,7 +204,16 @@ const apiAutoPilot = {
   async listAutoPilot(
     limit = 10,
     offset = 0,
-    query: { accountName?: string; name?: string; accountId?: string; accountIds?: string[]; status?: string; category?: string; id?: string } = {}
+    query: {
+      accountName?: string;
+      name?: string;
+      accountId?: string;
+      accountIds?: string[];
+      status?: string;
+      dryRun?: string;
+      category?: string;
+      id?: string;
+    } = {}
   ) {
     if (query.accountName === 'Demo' || query.accountId === 'demo') {
       const demoData = await getMockData('autoPilot');
@@ -229,8 +238,13 @@ const apiAutoPilot = {
     if (query.name) {
       where.push({ name: { _ilike: '%' + query.name + '%' } });
     }
-    if (query.status) {
+    if (query.status === 'Active') {
+      where.push({ status: { _in: ['Active', 'Dryrun'] } });
+    } else if (query.status) {
       where.push({ status: { _eq: query.status } });
+    }
+    if (query.dryRun) {
+      where.push({ dry_run: { _eq: query.dryRun === 'true' } });
     }
     if (query.category) {
       where.push({ category: { _eq: query.category } });

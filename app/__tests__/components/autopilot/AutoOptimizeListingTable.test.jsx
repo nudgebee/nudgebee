@@ -1,11 +1,14 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import AutoOptimizeListingTable from '@components/autopilot/tables/AutoOptimizeListingTable';
 import apiAutoPilot from '@api1/autoPilot';
+import { RESUMES_IN_DRY_RUN_TEXT } from '@components/autopilot/dryRunStatus';
+
+let mockCanWrite = false;
 
 jest.mock('next/router', () => ({ useRouter: () => ({ query: {} }) }));
 jest.mock('@context/DataContext', () => ({ useData: () => ({ setAutoOptimizeNameRequest: jest.fn() }) }));
-jest.mock('@lib/auth', () => ({ hasWriteAccess: () => false }));
+jest.mock('@lib/auth', () => ({ hasWriteAccess: () => mockCanWrite }));
 jest.mock('@api1/user', () => ({ __esModule: true, default: { getUserPreferencesTablePageSize: () => 10 } }));
 jest.mock('@api1/autoPilot', () => ({
   __esModule: true,
@@ -112,5 +115,67 @@ describe('AutoOptimizeListingTable accounts', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Account/ }));
     fireEvent.click(await screen.findByText('cluster-b'));
     await waitFor(() => expect(onAccountChange).toHaveBeenCalledWith(['a', 'b']));
+  });
+});
+
+describe('AutoOptimizeListingTable dry run', () => {
+  const rule = (status, attributes) => ({ id: 'r', name: 'rule-1', status, attributes, account_id: 'a', auto_optimize_resource_maps: [] });
+  const cellFor = (header) => {
+    const headers = screen.getAllByRole('columnheader').map((h) => h.textContent);
+    return screen.getAllByRole('cell')[headers.indexOf(header)];
+  };
+  const renderRule = async (status, attributes) => {
+    apiAutoPilot.listAutoPilot.mockResolvedValue({
+      data: { auto_pilot_listing: [rule(status, attributes)], auto_pilot_aggregate: { aggregate: { count: 1 } } },
+    });
+    renderTable({ selectedAccountIds: ['a'] });
+    await screen.findByText('rule-1');
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCanWrite = false;
+    apiAutoPilot.getAutoPilotIdsWaitingForApproval.mockResolvedValue(new Set());
+  });
+
+  it.each([
+    ['Dryrun', undefined, 'Active', 'Dry Run'],
+    ['Disabled', { dry_run: true }, 'Disabled', 'Dry Run'],
+    ['Active', {}, 'Active', '-'],
+    ['Disabled', {}, 'Disabled', '-'],
+  ])('shows %s with %j as %s and %s', async (status, attributes, shownStatus, shownDryRun) => {
+    await renderRule(status, attributes);
+    expect(cellFor('Status')).toHaveTextContent(shownStatus);
+    expect(cellFor('Dry Run')).toHaveTextContent(shownDryRun);
+  });
+
+  it('offers Disable on a running dry run', async () => {
+    mockCanWrite = true;
+    await renderRule('Dryrun');
+    fireEvent.click(within(cellFor('')).getByRole('button'));
+    expect(await screen.findByText('Disable')).toBeInTheDocument();
+    expect(screen.queryByText('Enable')).not.toBeInTheDocument();
+  });
+
+  it('says a disabled dry run resumes in Dry Run', async () => {
+    mockCanWrite = true;
+    await renderRule('Disabled', { dry_run: true });
+    fireEvent.click(within(cellFor('')).getByRole('button'));
+    fireEvent.click(await screen.findByText('Enable'));
+    expect(await screen.findByText(RESUMES_IN_DRY_RUN_TEXT)).toBeInTheDocument();
+  });
+
+  it('sends the chosen Dry Run filter', async () => {
+    await renderRule('Dryrun');
+    fireEvent.click(screen.getByRole('button', { name: /^Dry Run/ }));
+    fireEvent.click(await screen.findByText('Yes'));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ dryRun: 'true' }));
+  });
+
+  it('offers no Dryrun status to filter on', async () => {
+    await renderRule('Active', {});
+    fireEvent.click(screen.getByRole('button', { name: /^Status/ }));
+    expect(await screen.findByText('Draft')).toBeInTheDocument();
+    expect(screen.queryByText('Dryrun')).not.toBeInTheDocument();
   });
 });

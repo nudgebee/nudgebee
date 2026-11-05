@@ -459,10 +459,13 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 
 	// Transition status with the dry-run toggle. Without the else branch a user can
 	// turn Dry Run on but never off — toggling it off would leave Status=Dryrun untouched.
-	// Disabled is left alone so disabling and toggling dry-run don't fight each other.
-	if req.DryRun {
+	// A Disabled rule stays off, and only remembers the toggle for when it is enabled.
+	switch {
+	case ao.Status == model.AutoOptimizeStatusDisabled:
+		ao.Attributes.DryRun = req.DryRun
+	case req.DryRun:
 		ao.Status = model.AutoOptimizeStatusDryrun
-	} else if ao.Status == model.AutoOptimizeStatusDryrun {
+	case ao.Status == model.AutoOptimizeStatusDryrun:
 		ao.Status = model.AutoOptimizeStatusActive
 	}
 	ao.Attributes.GitOpsConfig = req.GitOps
@@ -507,6 +510,12 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 
 	if err := s.updateSchedule(ctx, ao); err != nil {
 		return nil, fmt.Errorf("failed to update temporal schedule: %w", err)
+	}
+	// Earlier edits could turn a Disabled rule on and leave its schedule paused.
+	if ao.Status == model.AutoOptimizeStatusActive || ao.Status == model.AutoOptimizeStatusDryrun {
+		if err := s.temporalClient.ScheduleClient().GetHandle(ctx, s.scheduleID(ao.ID)).Unpause(ctx, client.ScheduleUnpauseOptions{}); err != nil {
+			return nil, fmt.Errorf("failed to unpause temporal schedule: %w", err)
+		}
 	}
 
 	idStr := ao.ID.String()
@@ -630,19 +639,29 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 		return fmt.Errorf("account mismatch")
 	}
 
+	wasDryRun := ao.IsDryRun()
+
 	switch status {
 	case model.AutoOptimizeStatusActive:
-		filters, err := s.dao.GetFiltersForAutoOptimize(ctx, autoOptimizeID)
-		if err != nil {
-			return err
-		}
-		if err := s.checkRestrictions(ctx, accountID, tenantID, ao.Category, filters, &autoOptimizeID); err != nil {
-			return err
+		// Only live rules conflict, so a dry run resumes without the check. Going
+		// live is left to the edit form, which runs it.
+		if !wasDryRun {
+			filters, err := s.dao.GetFiltersForAutoOptimize(ctx, autoOptimizeID)
+			if err != nil {
+				return err
+			}
+			if err := s.checkRestrictions(ctx, accountID, tenantID, ao.Category, filters, &autoOptimizeID); err != nil {
+				return err
+			}
 		}
 
 		if err := s.unpauseOrCreateSchedule(ctx, *ao); err != nil {
 			return fmt.Errorf("failed to activate schedule: %w", err)
 		}
+		if wasDryRun {
+			status = model.AutoOptimizeStatusDryrun
+		}
+		ao.Attributes.DryRun = false
 
 	case model.AutoOptimizeStatusDisabled:
 		if err := s.dao.DeleteScheduledTasks(ctx, autoOptimizeID); err != nil {
@@ -660,6 +679,7 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 		if err != nil {
 			return fmt.Errorf("failed to pause schedule: %w", err)
 		}
+		ao.Attributes.DryRun = wasDryRun
 	}
 
 	ao.Status = status

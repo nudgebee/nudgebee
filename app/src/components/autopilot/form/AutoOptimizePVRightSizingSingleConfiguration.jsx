@@ -13,6 +13,7 @@ import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
 import { Switch } from '@ui/Switch';
 import { getPvcThresholdError } from './thresholdValidation';
+import { isDryRun } from '@components/autopilot/dryRunStatus';
 
 const NUMERIC_FIELD_WIDTH = 160;
 
@@ -221,7 +222,7 @@ const PVAutoOptimizeSingleConfiguration = ({
             },
       },
       ticket_config: autoOptimizeData?.attributes?.ticket_config || {},
-      dryrun: false,
+      dryrun: isDryRun(autoOptimizeData),
       require_approval: requireApproval,
     };
     if (!autoOptimizeData.id) {

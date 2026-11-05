@@ -36,6 +36,7 @@ import apiUser from '@api1/user';
 import Text from '@shared/format/Text';
 import { parseRecommendationMeta } from '@components/autopilot/taskChanges';
 import LastExecutedTime from '@components/autopilot/LastExecutedTime';
+import { RESUMES_IN_DRY_RUN_TEXT, isDryRun, isRunning } from '@components/autopilot/dryRunStatus';
 import { Link } from '@ui/Link';
 import CustomTabs from '@shared/CustomTabs';
 import { hasWriteAccess, hasPermission, hasGrantOnAccount, isGrantsOnlyUser, missingPermissionMessage } from '@lib/auth';
@@ -658,7 +659,7 @@ const AutoOptimizeDetails = () => {
 
     const status = item?.status?.toUpperCase();
 
-    if (status === 'ACTIVE') {
+    if (isRunning(item)) {
       menuItems.push({
         label: 'Disable',
         id: 0,
@@ -741,21 +742,21 @@ const AutoOptimizeDetails = () => {
     setApprovalStatusModalOpen(true);
   };
 
+  const running = isRunning(autoOptimizeData);
+  const resumesDryRun = !running && isDryRun(autoOptimizeData);
+
   const handleSubmit = () => {
+    const nextStatus = running ? 'Disabled' : 'Active';
     setLoading(true);
     apiAutoPilot
-      .updateAutoPilotStatus(
-        autoOptimizeData.id,
-        autoOptimizeData?.account_id || router.query?.accountId,
-        autoOptimizeData.status == 'Active' ? 'Disabled' : 'Active'
-      )
+      .updateAutoPilotStatus(autoOptimizeData.id, autoOptimizeData?.account_id || router.query?.accountId, nextStatus)
       .then((res) => {
         if (res?.data.errors) {
-          snackbar.error(
-            `Failed to update ${autoOptimizeData.status == 'Active' ? 'Disabled' : 'Active'} status on autopilot "${autoOptimizeData.name}"`
-          );
+          snackbar.error(`Failed to update ${nextStatus} status on autopilot "${autoOptimizeData.name}"`);
         } else {
-          snackbar.success(`Autopilot "${autoOptimizeData.name}" ${autoOptimizeData.status == 'Active' ? 'disabled' : 'enabled'} Successfully`);
+          snackbar.success(
+            `Autopilot "${autoOptimizeData.name}" ${running ? 'disabled' : resumesDryRun ? 'enabled in Dry Run' : 'enabled'} Successfully`
+          );
           // Refresh data
           apiAutoPilot.listAutoPilot(1, 0, { id: router?.query?.TaskDetails }).then((res) => {
             setAutoOptimizeData(res?.data?.auto_pilot_listing?.[0]);
@@ -764,9 +765,7 @@ const AutoOptimizeDetails = () => {
         handleCloseAutoOptimizePopUp();
       })
       .catch(() => {
-        snackbar.error(
-          `Failed to update ${autoOptimizeData.status == 'Active' ? 'Disabled' : 'Active'} status on autopilot "${autoOptimizeData.name}"`
-        );
+        snackbar.error(`Failed to update ${nextStatus} status on autopilot "${autoOptimizeData.name}"`);
         handleCloseAutoOptimizePopUp();
       })
       .finally(() => {
@@ -801,12 +800,7 @@ const AutoOptimizeDetails = () => {
             );
           } else if (menuItem.id === 0) {
             return (
-              <Button
-                key='toggle'
-                tone={autoOptimizeData.status?.toUpperCase() === 'ACTIVE' ? 'secondary' : 'primary'}
-                size='sm'
-                onClick={handleToggleStatusClick}
-              >
+              <Button key='toggle' tone={running ? 'secondary' : 'primary'} size='sm' onClick={handleToggleStatusClick}>
                 {menuItem.label}
               </Button>
             );
@@ -842,14 +836,15 @@ const AutoOptimizeDetails = () => {
       <Modal
         open={disableAutoOptimize}
         handleClose={handleCloseAutoOptimizePopUp}
-        title={`${autoOptimizeData?.status == 'Active' ? 'Disable' : 'Enable'} Auto Optimize "${autoOptimizeData?.name}"`}
+        title={`${running ? 'Disable' : 'Enable'} Auto Optimize "${autoOptimizeData?.name}"`}
         confirmText='Confirm'
         onConfirm={handleSubmit}
         loader={loading}
         confirmDisabled={loading}
       >
         <Typography sx={{ fontSize: ds.text.body, color: ds.gray[700] }}>
-          {`Are you sure you want to ${autoOptimizeData?.status == 'Active' ? 'Disable' : 'Enable'} this "${autoOptimizeData?.name}" auto optimize?`}
+          {`Are you sure you want to ${running ? 'Disable' : 'Enable'} this "${autoOptimizeData?.name}" auto optimize?`}
+          {resumesDryRun ? ` ${RESUMES_IN_DRY_RUN_TEXT}` : ''}
         </Typography>
       </Modal>
       <Modal

@@ -28,6 +28,7 @@ import TicketFormSection from '@components/tickets/TicketFormSection';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { autoOptimizeNotice } from '@components/optimise-new/applyReadiness';
 import { getEndDateError } from './endDateValidation';
+import { isDryRun } from '@components/autopilot/dryRunStatus';
 import { Banner } from '@ui/Banner';
 
 interface TimeHeaderProps {
@@ -150,7 +151,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
     startDate: autoOptimizeData?.start_at ? dayjs(autoOptimizeData?.start_at) : dayjs(),
     endDate: autoOptimizeData?.end_at ? dayjs(autoOptimizeData?.end_at) : null,
   });
-  const [dryRunData, setDryRunData] = useState(autoOptimizeData?.status === 'Dryrun');
+  const [dryRunData, setDryRunData] = useState(isDryRun(autoOptimizeData));
   const [requireApproval, setRequireApproval] = useState(autoOptimizeData?.attributes?.require_approval ?? false);
   const [githubRepoName, setGithubRepoName] = useState(autoOptimizeData?.attributes?.git_ops_config?.repository_name ?? '');
   const [notificationData, setNotificationData] = useState({

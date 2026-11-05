@@ -359,6 +359,7 @@ func (s *optimizerService) checkPreFlight(ctx context.Context, ao *model.AutoOpt
 	now := time.Now().UTC()
 	if ao.EndAt != nil && ao.EndAt.Before(now) {
 		slog.Info("Auto optimize expired, disabling", "id", ao.ID, "end_at", *ao.EndAt)
+		ao.Attributes.DryRun = ao.IsDryRun()
 		ao.Status = model.AutoOptimizeStatusDisabled
 		if err := s.dao.SaveAutoOptimize(ctx, *ao); err != nil {
 			return false, fmt.Errorf("failed to disable expired auto optimize %s: %w", ao.ID, err)

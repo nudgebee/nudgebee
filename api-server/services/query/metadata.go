@@ -8893,6 +8893,7 @@ var table_metadata = map[string]TableDefinition{
 			ap.creation_date, ap.start_at, ap.end_at, ap.attributes,
 			ap.status::text as status,
 			ap.category::text as category,
+			(ap.status::text = 'Dryrun' OR (ap.status::text = 'Disabled' AND COALESCE(ap.attributes->>'dry_run', '') = 'true')) as dry_run,
 			u.username as username,
 			u.display_name as display_name,
 			u2.display_name as updated_by_display_name,
@@ -8931,6 +8932,7 @@ var table_metadata = map[string]TableDefinition{
 			"start_at":                    {Type: ColumnDefinitionTypeDatetime},
 			"end_at":                      {Type: ColumnDefinitionTypeDatetime},
 			"attributes":                  {Type: ColumnDefinitionTypeJson},
+			"dry_run":                     {Type: ColumnDefinitionTypeBoolean},
 			"username":                    {Type: ColumnDefinitionTypeString},
 			"display_name":                {Type: ColumnDefinitionTypeString},
 			"updated_by_display_name":     {Type: ColumnDefinitionTypeString},
@@ -8940,7 +8942,7 @@ var table_metadata = map[string]TableDefinition{
 	"auto_pilot_groupings_v2": {
 		Type:                Aggregate,
 		Source:              database.Metastore,
-		Def:                 "(SELECT id, tenant_id, account_id, status::text as status, category::text as category, name FROM auto_pilot) as auto_pilot_agg",
+		Def:                 "(SELECT id, tenant_id, account_id, status::text as status, category::text as category, name, (status::text = 'Dryrun' OR (status::text = 'Disabled' AND COALESCE(attributes->>'dry_run', '') = 'true')) as dry_run FROM auto_pilot) as auto_pilot_agg",
 		Name:                "auto_pilot_groupings_v2",
 		PermissionModule:    "autooptimize",
 		TenantIdColumnName:  "tenant_id",
@@ -8952,6 +8954,7 @@ var table_metadata = map[string]TableDefinition{
 			"status":     {Type: ColumnDefinitionTypeString},
 			"category":   {Type: ColumnDefinitionTypeString},
 			"name":       {Type: ColumnDefinitionTypeString},
+			"dry_run":    {Type: ColumnDefinitionTypeBoolean},
 			"count": {
 				Type:         ColumnDefinitionTypeInt,
 				Def:          "count(*)",

@@ -22,6 +22,7 @@ import CustomLink from '@shared/CustomLink';
 import { validate as isValidUUID } from 'uuid';
 import CustomTable from '@shared/tables/CustomTable2';
 import AutoPilotApprovalStatusListingModal from '@components/autopilot/AutoPilotApprovalStatusListingModal';
+import { RESUMES_IN_DRY_RUN_TEXT, displayStatus, isDryRun, isRunning } from '@components/autopilot/dryRunStatus';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
@@ -32,6 +33,7 @@ const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={
 const LISTING_HEADER = [
   'Name',
   'Status',
+  'Dry Run',
   { name: 'Category', width: '15%' },
   'Resource',
   'Account',
@@ -46,8 +48,12 @@ const LISTING_HEADER = [
 const STATUS_OPTIONS = [
   { label: 'Active', value: 'Active' },
   { label: 'Disabled', value: 'Disabled' },
-  { label: 'Dryrun', value: 'Dryrun' },
   { label: 'Draft', value: 'DRAFT' },
+];
+
+const DRY_RUN_OPTIONS = [
+  { label: 'Yes', value: 'true' },
+  { label: 'No', value: 'false' },
 ];
 
 const CATEGORY_OPTIONS = [
@@ -84,6 +90,7 @@ const AutoOptimizeListingTable = ({
   const [totalCount, setTotalCount] = useState(0);
   const [currentPage, setCurrentPage] = useState(0);
   const [selectedStatus, setSelectedStatus] = useState('Active');
+  const [selectedDryRun, setSelectedDryRun] = useState('');
   const [selectedName, setSelectedName] = useState('');
   const [appliedName, setAppliedName] = useState('');
   const [loading, setLoading] = useState(false);
@@ -104,7 +111,7 @@ const AutoOptimizeListingTable = ({
       label: 'Edit',
       id: 'edit',
     });
-    if (item.status == 'Active') {
+    if (isRunning(item)) {
       menuItems.push({
         label: 'Disable',
         id: 'toggle-enabled',
@@ -139,6 +146,9 @@ const AutoOptimizeListingTable = ({
     }
     if (selectedStatus) {
       query['status'] = selectedStatus;
+    }
+    if (selectedDryRun) {
+      query['dryRun'] = selectedDryRun;
     }
     const nameToUse = appliedName || router.query?.name;
     if (nameToUse) {
@@ -181,13 +191,14 @@ const AutoOptimizeListingTable = ({
             {
               component: waitingForApproval.has(item?.id) ? (
                 <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: ds.space[1] }}>
-                  <Label margin='auto' text={item?.status} />
+                  <Label margin='auto' text={displayStatus(item)} />
                   <Label tone='warning' text='Waiting for approval' />
                 </Box>
               ) : (
-                <Label margin='auto' text={item?.status} />
+                <Label margin='auto' text={displayStatus(item)} />
               ),
             },
+            { component: isDryRun(item) ? <Label margin='auto' tone='info' text='Dry Run' /> : '-' },
             { component: <Text value={categoryMap[item?.category] ?? item?.category} /> },
             {
               component: (
@@ -264,7 +275,17 @@ const AutoOptimizeListingTable = ({
 
   useEffect(() => {
     listAutoPilot();
-  }, [currentPage, recordsPerPage, selectedStatus, selectedAccountIds.join(','), router.query?.name, selectedCategory, refresh, appliedName]);
+  }, [
+    currentPage,
+    recordsPerPage,
+    selectedStatus,
+    selectedDryRun,
+    selectedAccountIds.join(','),
+    router.query?.name,
+    selectedCategory,
+    refresh,
+    appliedName,
+  ]);
 
   const onMenuClick = (menuItem, data) => {
     if (menuItem.id === 'toggle-enabled') {
@@ -292,28 +313,28 @@ const AutoOptimizeListingTable = ({
     setRecordsPerPage(limit);
   };
 
+  const selectedRunning = isRunning(selectedAutopilot);
+  const selectedDryRunResume = !selectedRunning && isDryRun(selectedAutopilot);
+
   const handleSubmit = () => {
+    const nextStatus = selectedRunning ? 'Disabled' : 'Active';
     apiAutoPilot
-      .updateAutoPilotStatus(
-        selectedAutopilot.id,
-        selectedAutopilot?.account_id || fallbackAccountId,
-        selectedAutopilot.status == 'Active' ? 'Disabled' : 'Active'
-      )
+      .updateAutoPilotStatus(selectedAutopilot.id, selectedAutopilot?.account_id || fallbackAccountId, nextStatus)
       .then((res) => {
         if (res?.data.errors) {
-          snackbar.error(
-            `Failed to update ${selectedAutopilot.status == 'Active' ? 'Disabled' : 'Active'} status on autopilot "${selectedAutopilot.name}"`
-          );
+          snackbar.error(`Failed to update ${nextStatus} status on autopilot "${selectedAutopilot.name}"`);
         } else {
-          snackbar.success(`Autopilot "${selectedAutopilot.name}" ${selectedAutopilot.status == 'Active' ? 'disabled' : 'enabled'} Successfully`);
+          snackbar.success(
+            `Autopilot "${selectedAutopilot.name}" ${
+              selectedRunning ? 'disabled' : selectedDryRunResume ? 'enabled in Dry Run' : 'enabled'
+            } Successfully`
+          );
           listAutoPilot();
           setActiveToggleMenuOpen(false);
         }
       })
       .catch(() => {
-        snackbar.error(
-          `Failed to update ${selectedAutopilot.status == 'Active' ? 'Disabled' : 'Active'} status on autopilot "${selectedAutopilot.name}"`
-        );
+        snackbar.error(`Failed to update ${nextStatus} status on autopilot "${selectedAutopilot.name}"`);
       });
   };
   return (
@@ -331,10 +352,10 @@ const AutoOptimizeListingTable = ({
         open={activeToggleMenuOpen}
         handleClose={() => setActiveToggleMenuOpen(false)}
         width='sm'
-        title={`${selectedAutopilot.status == 'Active' ? 'Disable' : 'Enable'} Auto Optimize`}
+        title={`${selectedRunning ? 'Disable' : 'Enable'} Auto Optimize`}
       >
         <Box sx={{ pt: 3, pb: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {selectedAutopilot.status == 'Active' ? (
+          {selectedRunning ? (
             <Banner
               tone='warning'
               title={`Disable "${selectedAutopilot.name}"?`}
@@ -349,7 +370,7 @@ const AutoOptimizeListingTable = ({
             <Banner
               tone='info'
               title={`Enable "${selectedAutopilot.name}"?`}
-              message='Schedule will resume on its next configured tick.'
+              message={selectedDryRunResume ? RESUMES_IN_DRY_RUN_TEXT : 'Schedule will resume on its next configured tick.'}
               surface='section'
             />
           )}
@@ -358,8 +379,8 @@ const AutoOptimizeListingTable = ({
           <Button id='cancel-toggle-autopilot' tone='secondary' size='md' onClick={() => setActiveToggleMenuOpen(false)}>
             Cancel
           </Button>
-          <Button id='confirm-toggle-autopilot' tone={selectedAutopilot.status == 'Active' ? 'danger' : 'primary'} size='md' onClick={handleSubmit}>
-            {selectedAutopilot.status == 'Active' ? 'Disable' : 'Enable'}
+          <Button id='confirm-toggle-autopilot' tone={selectedRunning ? 'danger' : 'primary'} size='md' onClick={handleSubmit}>
+            {selectedRunning ? 'Disable' : 'Enable'}
           </Button>
         </Box>
       </Modal>
@@ -386,6 +407,16 @@ const AutoOptimizeListingTable = ({
             value={selectedStatus}
             onSelect={(e) => {
               setSelectedStatus(e?.target?.value);
+              setCurrentPage(0);
+            }}
+          />
+          <FilterDropdown
+            id='auto-pilot-filter-dry-run'
+            label='Dry Run'
+            options={DRY_RUN_OPTIONS}
+            value={selectedDryRun}
+            onSelect={(e) => {
+              setSelectedDryRun(e?.target?.value);
               setCurrentPage(0);
             }}
           />
@@ -432,8 +463,8 @@ const AutoOptimizeListingTable = ({
             onPageChange={onPageChange}
             totalRows={totalCount}
             loading={loading}
-            tableHeadingCenter={['Status']}
-            stickyColumnIndex='11'
+            tableHeadingCenter={['Status', 'Dry Run']}
+            stickyColumnIndex='12'
             pageNumber={currentPage + 1}
           />
         </ListingLayout.Body>

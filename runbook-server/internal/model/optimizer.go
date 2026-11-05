@@ -241,6 +241,9 @@ type AutoOptimizeAttributes struct {
 	// RequireApproval makes each run plan its changes and wait for an account
 	// editor to approve them before anything is applied.
 	RequireApproval bool `json:"require_approval,omitempty"`
+	// DryRun remembers Dry Run while the rule is Disabled, so enabling it resumes
+	// the dry run. A running rule keeps this in Status instead.
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 // AutoOptimize represents the main configuration entity.
@@ -551,6 +554,13 @@ func (m *AutoOptimizeRequestModel) GetAutoOptimizeName() string {
 		return base
 	}
 	return "Auto optimize"
+}
+
+// IsDryRun reports whether this automation only simulates its changes, running
+// or not. The app and the dry_run query columns repeat this definition.
+func (ao AutoOptimize) IsDryRun() bool {
+	return ao.Status == AutoOptimizeStatusDryrun ||
+		(ao.Status == AutoOptimizeStatusDisabled && ao.Attributes.DryRun)
 }
 
 // RequiresApproval reports whether a run of this automation must be approved

@@ -16,6 +16,7 @@ import NotificationForm from './AutoOptimizeNotificationForm';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
 import { Switch } from '@ui/Switch';
+import { isDryRun } from '@components/autopilot/dryRunStatus';
 
 const HEAT_MAP_METRIC_OPTIONS = [
   { value: 'cpu', label: 'CPU' },
@@ -273,7 +274,7 @@ const HorizontalAutoOptimizeSingleConfiguration = ({
             },
       },
       ticket_config: autoOptimizeData?.attributes?.ticket_config || {},
-      dryrun: false,
+      dryrun: isDryRun(autoOptimizeData),
       require_approval: requireApproval,
     };
     if (!autoOptimizeData.id) {
