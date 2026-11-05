@@ -63,6 +63,25 @@ func TestGroupServiceRegions_AzureInsightsTypesShareOneService(t *testing.T) {
 	assert.Equal(t, map[string][]string{"microsoft.insights": {"global"}}, got)
 }
 
+// The monitoring inventory types keep their names (they have listers of their
+// own); every other microsoft.insights/* type still folds into the base lister.
+func TestGroupServiceRegions_AzureInsightsTypesWithOwnListersKeepTheirNames(t *testing.T) {
+	rows := []map[string]any{
+		serviceRow("microsoft.insights/actiongroups", "global"),
+		serviceRow("microsoft.insights/components", "eastus"),
+		serviceRow("microsoft.insights/datacollectionrules", "eastus"),
+		serviceRow("microsoft.insights/scheduledqueryrules", "eastus"),
+	}
+
+	got, _ := groupServiceRegions(rows, nil)
+
+	assert.Equal(t, map[string][]string{
+		"microsoft.insights":                     {"global", "eastus"},
+		"microsoft.insights/components":          {"eastus"},
+		"microsoft.insights/datacollectionrules": {"eastus"},
+	}, got)
+}
+
 // Every AWS default must name a lister, and no two may name the same one: the list
 // carried "AWSECS" next to "AmazonECS", so ECS was scanned twice on every account.
 // X-Ray must use the name its lister stores; under "AmazonXray" the scan archived

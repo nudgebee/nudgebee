@@ -51,8 +51,11 @@ var metriclessServiceNames = map[string]struct{}{
 	"microsoft.insights/actiongroups":        {},
 	"microsoft.insights/scheduledqueryrules": {},
 	"microsoft.insights/diagnosticsettings":  {},
+	"microsoft.insights/datacollectionrules": {},
+	"microsoft.monitor/accounts":             {},
 	// Azure network control-plane — no metrics
-	"microsoft.network/networkwatchers": {},
+	"microsoft.network/networkwatchers":          {},
+	"microsoft.network/networkwatchers/flowlogs": {},
 }
 
 func isMetriclessService(serviceName string) bool {

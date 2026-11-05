@@ -843,6 +843,16 @@ func discoverAndStoreAccountResources(ctx *security.RequestContext, accountId st
 // archives by lower(service_name), so one scan under either spelling covers the rows
 // of both. A spelling that matches a default is preferred, so the service is scanned
 // under the name its lister stores. addedDefaults lists the defaults that had no rows.
+// azureInsightsOwnListerTypes are the microsoft.insights/* types whose own
+// lister must run under their own name, so they are not folded into the
+// microsoft.insights lister like the rest. Only the monitoring inventory types
+// are listed: unfolding scheduledqueryrules / activitylogalerts too would start
+// those listers for every account, which is a separate change.
+var azureInsightsOwnListerTypes = map[string]bool{
+	"microsoft.insights/components":          true,
+	"microsoft.insights/datacollectionrules": true,
+}
+
 func groupServiceRegions(rows []map[string]any, defaults []string) (serviceRegions map[string][]string, addedDefaults []string) {
 	defaultByFold := make(map[string]string, len(defaults))
 	for _, d := range defaults {
@@ -854,8 +864,10 @@ func groupServiceRegions(rows []map[string]any, defaults []string) (serviceRegio
 	for _, r := range rows {
 		serviceName := r["service_name"].(string)
 		// Normalize Azure service names - some resources may have full type paths
-		// For microsoft.insights/actiongroups, microsoft.insights/metricalerts etc, use base service name
-		if strings.HasPrefix(strings.ToLower(serviceName), "microsoft.insights/") {
+		// For microsoft.insights/actiongroups, microsoft.insights/metricalerts etc, use base service name.
+		// The monitoring inventory types keep their names: they have listers of their own.
+		lower := strings.ToLower(serviceName)
+		if strings.HasPrefix(lower, "microsoft.insights/") && !azureInsightsOwnListerTypes[lower] {
 			serviceName = "microsoft.insights"
 		}
 

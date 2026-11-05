@@ -164,6 +164,12 @@ var providerDefaultServices = map[string][]string{
 		"microsoft.network/networkwatchers",
 		"microsoft.compute/sshpublickeys",
 		"microsoft.managedidentity/userassignedidentities",
+		// Monitoring inventory, gated by azure_monitoring_inventory_enabled (off:
+		// the services report ErrUnsupported and nothing is stored or archived).
+		"microsoft.network/networkwatchers/flowlogs",
+		"microsoft.insights/datacollectionrules",
+		"microsoft.insights/components",
+		"microsoft.monitor/accounts",
 	},
 	"gcp":          {"Compute Engine", "Cloud Storage", "BigQuery", "Cloud SQL", "Kubernetes Engine", "Cloud Pub/Sub", "Cloud Functions", "Cloud Run", "Cloud Monitoring", "Networking", "VM Manager", "Vertex AI", "Gemini API", "Cloud Load Balancing", "compute.googleapis.com/Disk", "compute.googleapis.com/NetworkInterface"},
 	"cloudfoundry": {"apps", "spaces", "organizations", "routes", "service_instances", "builds", "deployments", "tasks", "service_credential_bindings"},
@@ -172,7 +178,9 @@ var providerDefaultServices = map[string][]string{
 func discoverAndStoreResources(ctx *security.RequestContext, account providers.Account, accountId string) {
 	for _, serviceName := range providerDefaultServices[strings.ToLower(account.CloudProvider)] {
 		_, err := StoreResources(ctx, accountId, serviceName)
-		if err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			ctx.GetLogger().Debug("service resources not collected", "error", err, "service", serviceName)
+		} else if err != nil {
 			ctx.GetLogger().Error("unable to discover service resources", "error", err, "service", serviceName)
 		}
 	}

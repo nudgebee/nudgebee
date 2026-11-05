@@ -146,6 +146,8 @@ var secretKeyNames = map[string]bool{
 	"token": true, "accesstoken": true, "refreshtoken": true, "authtoken": true,
 	"authkey": true, "sharedkey": true, "authorizationkey": true, "clientkey": true, "privatekey": true,
 	"connectionstring": true, "apikey": true, "accesskey": true,
+	// Azure App Insights ingestion credential (component properties)
+	"instrumentationkey": true,
 }
 
 func normalizeKey(k string) string {

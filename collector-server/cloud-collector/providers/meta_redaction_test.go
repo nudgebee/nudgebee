@@ -74,6 +74,9 @@ func TestRedactsSecretValuesFromProviderObjects(t *testing.T) {
 		"azure container app env": armappcontainers.ContainerApp{Properties: &armappcontainers.ContainerAppProperties{Template: &armappcontainers.Template{
 			Containers: []*armappcontainers.Container{{Env: []*armappcontainers.EnvironmentVar{{Name: to.Ptr("CONN"), Value: to.Ptr(secret)}}}},
 		}}},
+		"azure app insights component": map[string]any{"properties": map[string]any{
+			"InstrumentationKey": secret, "ConnectionString": "InstrumentationKey=" + secret,
+		}},
 		"azure expressroute keys": armnetwork.ExpressRouteCircuit{Properties: &armnetwork.ExpressRouteCircuitPropertiesFormat{
 			ServiceKey:     to.Ptr(secret),
 			Peerings:       []*armnetwork.ExpressRouteCircuitPeering{{Properties: &armnetwork.ExpressRouteCircuitPeeringPropertiesFormat{SharedKey: to.Ptr(secret)}}},

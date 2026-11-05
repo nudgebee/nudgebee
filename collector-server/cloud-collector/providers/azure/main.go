@@ -955,7 +955,11 @@ func (a *azureProvider) ListResources(ctx providers.CloudProviderContext, accoun
 
 				resources, err := svc.GetResources(ctx, account, "")
 				if err != nil {
-					ctx.GetLogger().Error("azure:ListResources failed to get global resources",
+					log := ctx.GetLogger().Error
+					if errors.Is(err, errors.ErrUnsupported) {
+						log = ctx.GetLogger().Debug
+					}
+					log("azure:ListResources failed to get global resources",
 						"error", err, "service", svc.Name())
 					errChan <- fmt.Errorf("failed to get %s resources: %w", svc.Name(), err)
 					return
@@ -1640,6 +1644,9 @@ func (a *azureProvider) QueryServiceMap(ctx providers.CloudProviderContext, acco
 	for _, resource := range query.Resources {
 		if service, ok := a.servicesMap[strings.ToLower(resource.ServiceName)]; ok {
 			resources, err := service.GetResources(ctx, account, query.Region)
+			if errors.Is(err, errors.ErrUnsupported) {
+				continue // a gated-off service (e.g. monitoring inventory): no map, as for an unregistered one
+			}
 			if err != nil {
 				return providers.QueryServiceMapResponse{}, err
 			}
@@ -1935,6 +1942,10 @@ func init() {
 		&recoveryServicesVaultService{},
 		&appServicePlanService{},
 		&networkWatcherService{},
+		newFlowLogService(),
+		newDataCollectionRuleService(),
+		newAppInsightsService(),
+		newMonitorAccountService(),
 		&sshPublicKeyService{},
 		&userAssignedIdentityService{},
 		&advisorService{},

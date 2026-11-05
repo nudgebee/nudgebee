@@ -99,9 +99,13 @@ type appConfig struct {
 	CloudCollectorNotificationSlackChannel          string `mapstructure:"cloud_collector_notifications_slack_channel"`
 
 	// Azure Pricing API Configuration
-	AzurePricingEnabled  bool `mapstructure:"azure_pricing_enabled"`
-	AzurePricingCacheTTL int  `mapstructure:"azure_pricing_cache_ttl_hours"`
-	AzurePricingFallback bool `mapstructure:"azure_pricing_fallback_enabled"`
+	AzurePricingEnabled bool `mapstructure:"azure_pricing_enabled"`
+	// AzureMonitoringInventoryEnabled turns on the flow log, data collection
+	// rule, App Insights and Azure Monitor workspace collectors. Off, they report
+	// ErrUnsupported and nothing of theirs is stored or archived.
+	AzureMonitoringInventoryEnabled bool `mapstructure:"azure_monitoring_inventory_enabled"`
+	AzurePricingCacheTTL            int  `mapstructure:"azure_pricing_cache_ttl_hours"`
+	AzurePricingFallback            bool `mapstructure:"azure_pricing_fallback_enabled"`
 
 	// Azure Event Grid Configuration
 	// Event Grid events are delivered to the /process_azure_eventgrid_events webhook by api-server.
@@ -320,6 +324,7 @@ func init() {
 
 	// Azure Pricing defaults
 	viper.SetDefault("azure_pricing_enabled", true)
+	viper.SetDefault("azure_monitoring_inventory_enabled", false)
 	viper.SetDefault("azure_pricing_cache_ttl_hours", 24)
 	viper.SetDefault("azure_pricing_fallback_enabled", true)
 
