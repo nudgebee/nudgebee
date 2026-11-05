@@ -128,6 +128,9 @@ type LogQueryRequest struct {
 // services-server's query.QueryWhereClause, so it serializes verbatim.
 type LogsQueryBuilderRequest struct {
 	Where core.QueryWhereClause `json:"where,omitempty"`
+	// Count asks for the number of lines matching Where instead of the lines (count
+	// mode). services-server then refuses a line limit or offset.
+	Count *core.LogCountRequest `json:"count,omitempty"`
 }
 
 type RecommendationApplyResponse struct {

@@ -129,17 +129,17 @@ func (l *LogAgent) GetSystemPrompt(ctx *security.RequestContext, query core.NBAg
 	instructions = append(instructions,
 		fmt.Sprintf("**MODE = %s** (set deterministically from the user's verbatim question; workflow below is narrowed to this mode only).", logModeNameV3(mode)),
 	)
-	instructions = append(instructions, sharedHeaderAndWorkflow()...)
+	instructions = append(instructions, sharedHeaderAndWorkflow(l.provider)...)
 
 	switch mode {
 	case logModeInvestigationV3:
-		instructions = append(instructions, investigationInstructions()...)
+		instructions = append(instructions, investigationInstructions(l.provider)...)
 	case logModeEnumerationV3:
-		instructions = append(instructions, enumerationInstructions()...)
+		instructions = append(instructions, enumerationInstructions(l.provider)...)
 	default:
 		instructions = append(instructions, routineAppAnchor()...)
 		instructions = append(instructions, canonicalQueryAuthoringForRoutine(l.accountId, l.provider))
-		instructions = append(instructions, routineInstructions()...)
+		instructions = append(instructions, routineInstructions(l.provider)...)
 		instructions = append(instructions, routineParallelFollowupReads())
 	}
 
@@ -161,7 +161,7 @@ func (l *LogAgent) GetSystemPrompt(ctx *security.RequestContext, query core.NBAg
 	return core.NBAgentPrompt{
 		Role:         "an SRE expert that investigates logs across multiple backends",
 		Instructions: instructions,
-		Constraints:  sharedConstraints(mode),
+		Constraints:  sharedConstraints(mode, l.provider),
 	}
 }
 
@@ -229,6 +229,7 @@ func canonicalQueryAuthoringForRoutine(accountId string, provider services_serve
 	} else if provider.DefaultIndex != "" {
 		fmt.Fprintf(&b, "Account default log index (used when `index` is omitted): %s.\n", provider.DefaultIndex)
 	}
+	b.WriteString(logCountQueryRule(provider))
 	b.WriteString("Copy every workload/pod/namespace/container name verbatim from the user's question — never substitute or drop one. Honour an explicit time window exactly (\"last 30m\" → `\"time_range\": \"30m\"`); default to `\"1h\"` / `\"limit\": 1000` when none was given. If you are not fully confident the canonical JSON is correct, phrase a natural-language `command` instead — the unified planner handles it before execution.\n")
 
 	return b.String()
@@ -249,6 +250,26 @@ func preBuiltCanonicalQuery(s string) (string, bool) {
 		return "", false
 	}
 	return trimmed, true
+}
+
+// logCountQueryRule offers the count form of a canonical query: the backend counts
+// every matching line in the window, where a line read stops at its limit and leaves
+// a count of a sample. Empty where the backend cannot count or count mode is switched
+// off (tools.LogCountEnabled), so those prompts stay as they were.
+func logCountQueryRule(provider services_server.ObservabilityProvider) string {
+	if !tools.LogCountEnabled(provider) {
+		return ""
+	}
+	return "**Counting:** when the CURRENT question asks HOW MANY lines match (a count, a total, a number per pod / namespace / level / time bucket), add `\"count\":{\"group_by\":[\"pod\"]}` with up to 3 field names from the lists above (omit `group_by` for one total) and emit NO `limit` (the one exception to the mandatory `limit`): the backend then counts every matching line in the window instead of returning a sample of lines. Keep the `where` filter and the window exactly as for a line query. Add `\"interval\": \"<5m|1h|1d>\"` inside `count` only for a count per time bucket; without it each group gets one count for the whole window. `count.limit` is how many groups come back, largest first (default 100, at most 1000); raise it when a per-pod or per-<field> question may have more groups than that. Decide whether to count from the current question alone: when the original question asked for a count and the current one asks to see lines or messages, return lines.\n"
+}
+
+// logCountResponseRule tells the model how to read a count-mode answer. Empty where the
+// backend cannot count or count mode is switched off (tools.LogCountEnabled).
+func logCountResponseRule(provider services_server.ObservabilityProvider) string {
+	if !tools.LogCountEnabled(provider) {
+		return ""
+	}
+	return " A `\"mode\": \"count\"` response is the backend's exact count over `counted_window`, not a sample: report `total` and `series` as the answer, and do not re-count it with a shell pass or check it with another fetch. When the question also asks to see lines, fetch those separately with an ordinary line query after the count, as examples only. A count response with `\"counted\": false` is not an answer: fix the query as its `suggestion` says and count again. Pass on `inline_note` (partial per-group detail) and `total_note` (`total` is a lower bound: say \"at least\"), and say so when `count.groups_omitted` is above 0."
 }
 
 // duplicateLabelHeuristicHint nudges the model toward short Kubernetes-native
@@ -361,6 +382,7 @@ func buildCanonicalLogQueryPromptV3(provider services_server.ObservabilityProvid
 	b.WriteString("- An explicit limit in the question is ALSO a HARD constraint — honour it EXACTLY: \"limit 25\" / \"--tail 25\" → `\"limit\": 25`. NEVER widen or increase a limit the caller gave.\n")
 	b.WriteString("- ONLY when the question gives NO window or limit, pick a default from intent: investigation (\"why is X broken\", \"diagnose\", \"what caused\", \"root cause\", \"failing\", \"crash\") → `\"time_range\": \"24h\"`, `\"limit\": 5000`; routine (\"show me logs\", \"recent logs\", \"tail\") → `\"time_range\": \"1h\"`, `\"limit\": 1000`.\n")
 	b.WriteString("- Explicit constraints in the CURRENT question ALWAYS override defaults and original user question intent.\n")
+	b.WriteString(logCountQueryRule(provider))
 
 	b.WriteString("\n**Examples:**\n")
 	examples := canonicalQueryExamples(supportedOperators)
@@ -432,7 +454,7 @@ func classifyLogModeV3(query, originalQuery string) logModeV3 {
 // resolve, fetch, name-resolution recovery) — applies to every mode. Names
 // resource_search_execute and fetch_logs_direct directly (this agent's real tool names),
 // so there is no separate patch-note block to keep in sync.
-func sharedHeaderAndWorkflow() []string {
+func sharedHeaderAndWorkflow(provider services_server.ObservabilityProvider) []string {
 	step2 := "  2. **Fetch the logs** by calling `fetch_logs_direct`. A complete query matching the account's default log provider is passed verbatim and takes precedence over canonical JSON. A provider-native template is passed with the concrete values needed to resolve its placeholders. If you loaded relevant user knowledge, copy its relevant query examples, templates, field/index conventions, and mandatory scope constraints verbatim into the optional `knowledge_context`; do not classify them yourself. Otherwise follow your mode's step 3: use natural language, or canonical JSON in ROUTINE mode. The response is a JSON envelope with the rendered query and raw logs."
 	return []string{
 		"**Role:** You are an SRE expert that retrieves and investigates logs from configured backends. Your goal is to answer the user's question accurately, citing concrete log evidence.",
@@ -445,7 +467,7 @@ func sharedHeaderAndWorkflow() []string {
 		"     Skip resource_search_execute ONLY when either (1) the framework-generated `<resolved_targets>` block carries `status=\"confirmed\"`, exact pod member names, and their namespace, or (2) the question itself already carries one or more exact resolved pod names — each has the hash suffix described above, OR follows a StatefulSet ordinal pattern (`<sts-name>-<integer>`, e.g. `kafka-0`, `mysql-0`) — together with their namespace. A `candidate` target alone never suppresses discovery. Reuse every confirmed/supplied pod directly; do not rediscover a workload the parent already resolved. If a direct fetch later reports not found, Step 2a remains mandatory and safely re-resolves stale pods.",
 		"     Call it with structured JSON matching its own schema — `{\"resource_name\": \"<name>\", \"namespace\": \"<ns>\", \"search_type\": \"suggestions\"}` — not a free-text command string. `suggestions` is the right mode for this workflow — it resolves a workload to its live pods (and their owner references) in one lookup — and it is also what the tool falls back to when `search_type` is absent, so a call that omits it still behaves correctly. Pass it explicitly anyway. Omit `namespace` only when the user genuinely didn't give one.",
 		step2,
-		"  2b. **Read the response metadata before you shell out.** The inline logs end in bracketed markers, and the `logs_complete` field says machine-readably whether the inline text is the whole saved file — it is about inline versus `file_ref` only, never about whether the fetch got the whole window (that is `read_coverage`, 2d, and a `[... partial read ...]` marker can sit next to `logs_complete: true`). `[... complete — all fetched lines are shown above ...]` (`logs_complete: true`) means all fetched lines are visible: a simple listing needs no shell call. For requested counts, grouping, correlation, or investigation sweeps not already fully supplied with counts and coverage by the response, process the saved file with Python or shell instead of estimating from inline text. `[... N more bytes truncated ...]` (`logs_complete: false`) means `file_ref` has more — and the inline portion is the FIRST lines of that same file in EXACTLY the same format. Follow `logs_format_hint`: for `timestamp_tab_source_tab_message`, read line-by-line and split on the first two TABs (timestamp, source, message — the message may itself contain tabs); the source column names the pod, namespace and container, so per-pod questions are answered from it, never from pod names guessed out of message text; never JSON-decode the whole file. You never need a separate `head` call to discover the layout.",
+		"  2b. **Read the response metadata before you shell out.** The inline logs end in bracketed markers, and the `logs_complete` field says machine-readably whether the inline text is the whole saved file — it is about inline versus `file_ref` only, never about whether the fetch got the whole window (that is `read_coverage`, 2d, and a `[... partial read ...]` marker can sit next to `logs_complete: true`). `[... complete — all fetched lines are shown above ...]` (`logs_complete: true`) means all fetched lines are visible: a simple listing needs no shell call. For requested counts, grouping, correlation, or investigation sweeps not already fully supplied with counts and coverage by the response, process the saved file with Python or shell instead of estimating from inline text. `[... N more bytes truncated ...]` (`logs_complete: false`) means `file_ref` has more — and the inline portion is the FIRST lines of that same file in EXACTLY the same format. Follow `logs_format_hint`: for `timestamp_tab_source_tab_message`, read line-by-line and split on the first two TABs (timestamp, source, message — the message may itself contain tabs); the source column names the pod, namespace and container, so per-pod questions are answered from it, never from pod names guessed out of message text; never JSON-decode the whole file. You never need a separate `head` call to discover the layout." + logCountResponseRule(provider),
 		"  2c. **Surface `kubectl_disclosure` when present.** On the kubectl backend, the fetch response may carry a `kubectl_disclosure` field — it means what you're seeing was narrowed: a multi-pod workload was read from only one pod, and/or a filter/line-cap was applied server-side. When it's non-empty, state that caveat explicitly in your final answer (which pod(s) went unread, any filter applied) rather than reporting on the narrowed slice as if it were the whole picture. Empty or absent means nothing was narrowed.",
 		"  2d. **Surface `read_coverage` when present.** The fetch response carries a `read_coverage` field, and the same text as a `[... partial read ...]` marker at the end of `logs`, when the read stopped at its line limit or the backend stopped before reading the whole window (then every count is a lower bound: \"at least N\"): it names the span of the lines returned against the window that was asked for. The lines you have are then part of that window, not all of it — never describe them as all the logs for the window, and treat anything in the unread span (when a problem began, what preceded it) as unknown. State the caveat in your final answer with the span actually read and the span that was not, so whoever reads your answer can ask for it. Do not chain further fetches to cover the rest: in INVESTIGATION mode the bounded antecedent fetch of step 5 is the one follow-up read, and when that read is itself partial you report it; in ROUTINE mode you do not fetch again. When the user asked for a number of lines (\"last 200 lines\"), reaching the limit is the request being met and needs no caveat. Absent means only that the limit asked for was not reached.",
 		"  2a. **Recovery from name resolution failure.** If `fetch_logs_direct` returns an error containing \"pod not found\", \"(NotFound)\", \"no resources found\", or similar — the resource name didn't resolve. You MUST:",
@@ -459,8 +481,11 @@ func sharedHeaderAndWorkflow() []string {
 // routineInstructions returns the body for MODE = ROUTINE: a single small
 // fetch, no shell_execute pass, no widening. Canonical query authoring is the
 // default; natural language remains a fallback when field mapping is uncertain.
-func routineInstructions() []string {
+func routineInstructions(provider services_server.ObservabilityProvider) []string {
 	step3 := "  3. **Single fetch is enough — call `fetch_logs_direct` with canonical JSON, not a sentence.** This applies whether you resolved namespace + app/pod via resource_search (step 1/1c) OR the user already gave you an exact pod name (step 1's skip-resource_search case) — either way, build `{\"where\": {...}, \"time_range\": \"...\", \"limit\": <n>}` per the field rules above and call `fetch_logs_direct` with it. The unified planner checks the query before execution. This is the ROUTINE-mode default — use a natural-language `command` ONLY if you cannot map the resolved resource to a canonical field name (see the Label-anchor rules below for the equivalent NL phrasing). Keep limits small (200-1000 lines)."
+	if tools.LogCountEnabled(provider) {
+		step3 += " For a count question, use the `count` form when the field rules above offer it, with no `limit`."
+	}
 	return []string{
 		"**Workflow (Routine):**",
 		step3,
@@ -471,8 +496,22 @@ func routineInstructions() []string {
 	}
 }
 
+// logCountPerLabelRule tells INVESTIGATION and ENUMERATION mode, which phrase their
+// fetches in natural language, to ask the backend for per-label counts instead of
+// counting fetched lines: "list error counts per pod" lands in ENUMERATION and "were
+// there more errors per pod" in INVESTIGATION, where the canonical count form of
+// ROUTINE mode is not in the prompt. modeTail says what the mode's own fetches remain
+// for. Empty where the backend cannot count or count mode is off
+// (tools.LogCountEnabled), so those prompts stay as they were.
+func logCountPerLabelRule(provider services_server.ObservabilityProvider, modeTail string) []string {
+	if !tools.LogCountEnabled(provider) {
+		return nil
+	}
+	return []string{"     - **Counts per label:** when the question asks how many lines match per pod / namespace / container / level / time bucket (\"error counts per pod\", \"errors per hour\"), get those numbers with a separate `fetch_logs_direct` call phrased as a count over the question's window — \"count error lines per pod in namespace <ns> in the last <window>\" — which the backend answers by counting every matching line (`\"mode\": \"count\"`). Never count those groups from fetched lines: a fetch stops at its limit. The ban on error keywords above is for the broad fetch: a count names what it counts. Decide this from the current question, not from an alert or event text quoted with it. " + modeTail}
+}
+
 // investigationInstructions returns the body for MODE = INVESTIGATION.
-func investigationInstructions() []string {
+func investigationInstructions(provider services_server.ObservabilityProvider) []string {
 	out := []string{
 		"**Workflow (Investigation):**",
 		"  3. **Broad first-pass fetch (newest-first).** You MUST phrase the fetch with `last 24h, limit 5000`. The `time_range` and `limit` are MANDATORY — a bare phrasing like \"recent logs for X\" produces a narrow 1h/1000 default that misses errors which happened earlier in the pod's lifetime (cron schedulers, replay-style fixtures, jobs that backfill historical data at startup all routinely emit errors hours before the test runtime). A 24h/5000 fetch covers the full pod lifecycle for most workloads.",
@@ -480,6 +519,7 @@ func investigationInstructions() []string {
 		"     - Do NOT include words like \"errors\", \"exceptions\", \"failures\", \"5xx\" in the fetch_logs_direct question (those force a body filter at the database that excludes the surrounding context).",
 		"     - For very chatty services that hit the 5000 limit on a 24h window, narrow by container or stream — never by error keyword.",
 	}
+	out = append(out, logCountPerLabelRule(provider, "Keep this broad fetch and the sweeps below for the evidence and the trigger.")...)
 	out = append(out,
 		"  4. **Complete the diagnostic evidence.** Reuse evidence already available with sufficient coverage. If error bounds/counts or trigger context are missing and file_ref is non-empty, compute the missing evidence in exactly ONE shell_execute call using Python or a shell pipeline. Do not run a separate action for each pattern or repeat completed calculations.",
 		"     Wait for fetch_logs_direct to finish and use its actual file_ref; never batch analysis with the fetch that creates its input file.",
@@ -521,13 +561,14 @@ func investigationInstructions() []string {
 }
 
 // enumerationInstructions returns the body for MODE = ENUMERATION.
-func enumerationInstructions() []string {
+func enumerationInstructions(provider services_server.ObservabilityProvider) []string {
 	out := []string{
 		"**Workflow (Enumeration):**",
 		"  3. **Broad fetch (no error-keyword body filter).** Phrase with `last 1h, limit 2000` (or the user-specified window). The user wants a comprehensive list of distinct error categories, NOT a single root-cause narrative.",
 		labelAnchorRules(false),
 		"     - Do NOT include error keywords (`errors`, `exceptions`, `failures`) in the question — that adds a body filter that excludes the surrounding context.",
 	}
+	out = append(out, logCountPerLabelRule(provider, "When the question asks only for those counts, the count is the whole answer; the broad fetch and pipeline below group by message signature, which a count cannot do, so run them only when the question also asks for the distinct errors.")...)
 	out = append(out,
 		"  4. **Per-signature aggregation pipeline (MANDATORY):**",
 		"     ```",
@@ -579,9 +620,15 @@ func labelAnchorRules(canonicalFirst bool) string {
 // sharedConstraints — the cite-evidence / preserve-identifiers rules apply to
 // every mode. The "find the trigger" and "stop on empty routine result" rules
 // each fire only for their respective mode.
-func sharedConstraints(mode logModeV3) []string {
+func sharedConstraints(mode logModeV3, provider services_server.ObservabilityProvider) []string {
+	evidence := "MUST cite concrete log lines, timestamps, or error signatures as evidence. Never speculate beyond the data."
+	if tools.LogCountEnabled(provider) {
+		// A count answer carries no lines; without this the rule pushes the model into a
+		// line fetch that the count rule tells it not to make.
+		evidence = "MUST cite concrete log lines, timestamps, or error signatures as evidence — for a count, the count response's `total`, `series` and `counted_window` are the evidence. Never speculate beyond the data."
+	}
 	c := []string{
-		"MUST cite concrete log lines, timestamps, or error signatures as evidence. Never speculate beyond the data.",
+		evidence,
 		"MUST preserve literal identifiers from logs verbatim — `host:port`, exact resource names, error codes, request IDs, time windows. Paraphrasing them away makes the answer unverifiable.",
 		"NEVER output raw CLI commands as a to-do for the user. Run them yourself via `fetch_logs_direct` or `shell_execute`.",
 	}

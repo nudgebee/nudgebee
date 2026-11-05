@@ -196,6 +196,10 @@ type appConfig struct {
 	// LlmServerLogValidateRequestEnabled: canonical log fetch names the mistyped label instead of returning empty. Default true.
 	LlmServerLogValidateRequestEnabled bool `mapstructure:"llm_server_log_validate_request_enabled"`
 
+	// LlmServerFetchLogsCountModeEnabled: a canonical log query may ask a backend with supports_log_count to count lines
+	// instead of returning them. Default true; off takes the form out of the prompts and drops a well-formed `count` the model emits (a malformed one is an error either way).
+	LlmServerFetchLogsCountModeEnabled bool `mapstructure:"llm_server_fetch_logs_count_mode_enabled"`
+
 	// LlmServerTraceValidateRequestEnabled: trace counterpart of LlmServerLogValidateRequestEnabled. Default true.
 	LlmServerTraceValidateRequestEnabled bool `mapstructure:"llm_server_trace_validate_request_enabled"`
 
@@ -1094,6 +1098,8 @@ func init() {
 	viper.SetDefault("llm_server_fs_evidence_recall_enabled", true)
 	viper.SetDefault("llm_server_event_evidence_overflow_threshold", 2000)
 	viper.SetDefault("llm_server_log_validate_request_enabled", true)
+	// Off by default: each environment turns it on once its counts are checked.
+	viper.SetDefault("llm_server_fetch_logs_count_mode_enabled", false)
 	viper.SetDefault("llm_server_trace_validate_request_enabled", true)
 	viper.SetDefault("llm_server_drop_extra_agent_mentions", false)
 	viper.SetDefault("llm_server_trace_agent_v2_enabled", false)

@@ -47,6 +47,13 @@ func clampLogLimitForProvider(provider string, limit int) (int, bool) {
 	return limit, false
 }
 
+// LogCountEnabled reports whether a canonical log query may ask provider to count
+// the matching lines instead of returning them (services-server count mode): the
+// backend says it can (supports_log_count) and llm_server_fetch_logs_count_mode_enabled is on.
+func LogCountEnabled(provider services_server.ObservabilityProvider) bool {
+	return config.Config.LlmServerFetchLogsCountModeEnabled && provider.Capabilities.SupportsLogCount
+}
+
 // fetchLogParams holds the time-window/paging knobs parsed from the loosely-typed
 // `configs` map shared by the legacy (executeFetchLogs) and canonical
 // (executeFetchLogsCanonical) log-fetch paths.
@@ -265,10 +272,18 @@ func ExecuteNativeLogQuery(ctx core.NbToolContext, logProvider services_server.O
 // an account with multiple integrations) — without forwarding these fields,
 // services-server would silently re-resolve its own account default and ignore
 // the override the agent already used to build the prompt.
-func executeFetchLogsCanonical(ctx core.NbToolContext, logProvider services_server.ObservabilityProvider, where core.QueryWhereClause, configs map[string]any) (core.ObservabilityLogResponse, error) {
+//
+// A non-nil count asks services-server to count the lines matching where instead of
+// returning them (count mode); the caller decides whether it may (LogCountEnabled).
+func executeFetchLogsCanonical(ctx core.NbToolContext, logProvider services_server.ObservabilityProvider, where core.QueryWhereClause, count *core.LogCountRequest, configs map[string]any) (core.ObservabilityLogResponse, error) {
 	p, err := parseFetchLogConfigs(configs)
 	if err != nil {
 		return core.ObservabilityLogResponse{}, err
+	}
+	if count != nil {
+		// Count mode refuses a line limit or offset, whatever the plan carried:
+		// count.limit is the number of groups.
+		p.limit, p.offset = 0, 0
 	}
 
 	// Same per-provider limit clamp as the legacy path (Loki rejects >5000).
@@ -300,7 +315,7 @@ func executeFetchLogsCanonical(ctx core.NbToolContext, logProvider services_serv
 		Offset:            p.offset,
 		Request:           p.request,
 		Index:             idx,
-		QueryRequest:      &services_server.LogsQueryBuilderRequest{Where: where},
+		QueryRequest:      &services_server.LogsQueryBuilderRequest{Where: where, Count: count},
 		// On an empty/failed result, name the mistyped label so the agent can
 		// self-correct. Only meaningful on this where-clause path.
 		ValidateRequest: config.Config.LlmServerLogValidateRequestEnabled,
@@ -316,7 +331,7 @@ func executeFetchLogsCanonical(ctx core.NbToolContext, logProvider services_serv
 
 	setRequestIndex(&logRequest, idx)
 
-	slog.Info("executeFetchLogsCanonical: sending LogQueryRequest", "account_id", ctx.AccountId, "provider", logProvider.Provider, "where", where, "index", idx)
+	slog.Info("executeFetchLogsCanonical: sending LogQueryRequest", "account_id", ctx.AccountId, "provider", logProvider.Provider, "where", where, "count", count, "index", idx)
 	logs, err := services_server.QueryLogs(*ctx.Ctx, logRequest)
 	if err != nil {
 		slog.Warn("executeFetchLogsCanonical: QueryLogs returned error", "error", err)

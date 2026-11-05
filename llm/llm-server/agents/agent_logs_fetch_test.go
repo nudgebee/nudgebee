@@ -7,15 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
+	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	"nudgebee/llm/services_server"
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1822,9 +1827,509 @@ func TestShouldFallbackToKubectl(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, shouldFallbackToKubectl(c.resp, c.canonicalQuery))
+			assert.Equal(t, c.want, shouldFallbackToKubectl(c.resp, services_server.ObservabilityProvider{}, c.canonicalQuery))
 		})
 	}
+}
+
+// TestFetchLogsCount_PlanToEnvelope follows a count question from the unified plan
+// through logs_execute_v2 to the envelope the log agent reads. The planner's example
+// carries a line limit, so a count plan can echo one; count mode refuses it, so the
+// request must carry query_request.count with limit 0 whatever the plan said. The
+// answer is the backend's own count: its empty `logs` is not "no logs found", its
+// total is not a partial read, and kubectl must never replace it.
+func TestFetchLogsCount_PlanToEnvelope(t *testing.T) {
+	account := "count-" + t.Name()
+	security.SetTenantIdCacheForTest(account, "tenant-1")
+	var sent map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rpc/provider" {
+			_, _ = w.Write([]byte(`{"provider":"otel_clickhouse","capabilities":{"supports_log_count":true}}`))
+			return
+		}
+		var payload struct {
+			Input struct {
+				Request map[string]any `json:"request"`
+			} `json:"input"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		sent = payload.Input.Request
+		queryRequest, _ := sent["query_request"].(map[string]any)
+		if count, _ := queryRequest["count"].(map[string]any); count != nil && fmt.Sprint(count["group_by"]) == "[foo]" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"message":"cannot group by \"foo\": the index has no such field"}`))
+			return
+		}
+		if queryRequest["count"] == nil {
+			_, _ = w.Write([]byte(`{"mode":"lines","logs":[{"timestamp":"2026-01-15T05:30:00Z","message":"boom"}],"provider":"otel_clickhouse"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"mode":"count","logs":[],"query":"SELECT count() AS v","provider":"otel_clickhouse","truncated":true,"total":412,"total_relation":"eq",
+			"series":[{"metric":{"pod":"api-0"},"timestamps":[1768455600],"values":[400]},{"metric":{"pod":"api-1"},"timestamps":[1768455600],"values":[10]}],
+			"count":{"ungrouped":2,"groups_total":3,"groups_omitted":1,"complete":true,"start_time":1768452000000,"end_time":1768455600000}}`))
+	}))
+	t.Cleanup(srv.Close)
+	prevEndpoint, prevCount := config.Config.ServiceEndpoint, config.Config.LlmServerFetchLogsCountModeEnabled
+	t.Cleanup(func() {
+		config.Config.ServiceEndpoint, config.Config.LlmServerFetchLogsCountModeEnabled = prevEndpoint, prevCount
+	})
+	config.Config.ServiceEndpoint = srv.URL
+	config.Config.LlmServerFetchLogsCountModeEnabled = true
+
+	provider := services_server.ObservabilityProvider{Provider: "otel_clickhouse", Capabilities: services_server.ProviderCapabilities{SupportsLogCount: true}}
+	question := "count error log lines per pod in namespace nudgebee in the last hour"
+	plan, err := validateLogQueryPlan(core.NBAgentRequest{Query: question}, provider, logQueryPlan{
+		QueryType: "canonical",
+		CanonicalQuery: map[string]any{
+			"where":      map[string]any{"namespace": map[string]any{"_eq": "nudgebee"}, "level": map[string]any{"_in": []any{"error", "critical"}}},
+			"time_range": "1h",
+			"limit":      1000,
+			"count":      map[string]any{"group_by": []any{"pod"}},
+		},
+	})
+	require.NoError(t, err)
+	command, err := json.Marshal(plan.CanonicalQuery)
+	require.NoError(t, err)
+
+	tool, err := tools.NewNBLogToolV2(account)
+	require.NoError(t, err)
+	toolCtx := toolcore.NbToolContext{Ctx: security.NewRequestContextForTenantAccountAdmin("tenant-1", "user-1", []string{account}), AccountId: account}
+	sentQueryRequest := func(t *testing.T) map[string]any {
+		t.Helper()
+		queryRequest, ok := sent["query_request"].(map[string]any)
+		require.True(t, ok, "the request carries no query_request: %v", sent)
+		return queryRequest
+	}
+
+	t.Run("the request counts, with no line limit", func(t *testing.T) {
+		out, err := tool.Call(toolCtx, toolcore.NBToolCallRequest{Command: string(command)})
+		require.NoError(t, err)
+		require.Equal(t, toolcore.NBToolResponseStatusSuccess, out.Status, out.Data)
+		assert.EqualValues(t, 0, sent["limit"], "count mode refuses limit>0; the plan's limit:1000 must not reach it")
+		assert.Equal(t, map[string]any{"group_by": []any{"pod"}}, sentQueryRequest(t)["count"])
+		assert.NotContains(t, out.Data, tools.NoLogsFoundPrefix, "an empty logs list in a count answer is not an empty result")
+
+		resp, ok := logCountResponse(FetchLogsAgentName, string(command), out.Data, nil)
+		require.True(t, ok)
+		body := resp.Response[0]
+		assert.NotContains(t, body, "partial read")
+		assert.NotContains(t, body, tools.NoLogsFoundPrefix)
+		assert.False(t, shouldFallbackToKubectl(resp, provider, string(command)), "a backend count is the answer; kubectl must not replace it")
+
+		var envelope struct {
+			Mode          string `json:"mode"`
+			Query         string `json:"query"`
+			Total         int64  `json:"total"`
+			CountedWindow string `json:"counted_window"`
+			Series        []struct {
+				Metric map[string]string `json:"metric"`
+				Values []float64         `json:"values"`
+			} `json:"series"`
+			Count struct {
+				GroupsOmitted int `json:"groups_omitted"`
+			} `json:"count"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &envelope))
+		assert.Equal(t, "count", envelope.Mode)
+		assert.Equal(t, "SELECT count() AS v", envelope.Query)
+		assert.Equal(t, int64(412), envelope.Total)
+		assert.Equal(t, "2026-01-15T04:40:00Z to 2026-01-15T05:40:00Z", envelope.CountedWindow, "the window the backend counted, not the one asked for")
+		require.Len(t, envelope.Series, 2)
+		assert.Equal(t, "api-0", envelope.Series[0].Metric["pod"])
+		assert.Equal(t, []float64{400}, envelope.Series[0].Values)
+		assert.Equal(t, 1, envelope.Count.GroupsOmitted)
+	})
+
+	// The backend refuses a count it cannot take (a field it cannot group by, a window
+	// too long). That refusal goes back to the model to correct; a kubectl line read in
+	// its place would answer a count question with a sample.
+	t.Run("a refused count is not replaced by kubectl", func(t *testing.T) {
+		refused := strings.Replace(string(command), `"group_by":["pod"]`, `"group_by":["foo"]`, 1)
+		require.NotEqual(t, string(command), refused)
+		_, err := tool.Call(toolCtx, toolcore.NBToolCallRequest{Command: refused})
+		require.Error(t, err)
+		resp := errorResponse(FetchLogsAgentName, fmt.Errorf("logs_execute_v2: %w", err))
+		assert.Contains(t, resp.Response[0], `cannot group by "foo"`)
+		assert.False(t, shouldFallbackToKubectl(resp, provider, refused), "a refused count must reach the model, not kubectl")
+	})
+
+	t.Run("switched off, the same plan reads lines as before", func(t *testing.T) {
+		config.Config.LlmServerFetchLogsCountModeEnabled = false
+		t.Cleanup(func() { config.Config.LlmServerFetchLogsCountModeEnabled = true })
+		out, err := tool.Call(toolCtx, toolcore.NBToolCallRequest{Command: string(command)})
+		require.NoError(t, err)
+		assert.Nil(t, sentQueryRequest(t)["count"])
+		assert.EqualValues(t, 1000, sent["limit"])
+		_, ok := logCountResponse(FetchLogsAgentName, string(command), out.Data, nil)
+		assert.False(t, ok)
+		failed := core.NBAgentResponse{Status: core.ConversationStatusFailed, Response: []string{"boom"}}
+		assert.True(t, shouldFallbackToKubectl(failed, provider, string(command)), "a failed line read keeps the kubectl fallback")
+	})
+}
+
+// A count the backend refuses comes back to the planner with its reason and no kubectl,
+// whichever way it was refused: a count is never replaced by kubectl, which cannot count
+// a window. A 200 diagnosis rides in the count envelope's suggestion, so QueryLogs must
+// keep it on a count answer. logs_execute_v2 is the real tool here.
+func TestExecuteCanonicalPlan_RefusedCountGoesBackToThePlanner(t *testing.T) {
+	account := "count-refused-" + t.Name()
+	security.SetTenantIdCacheForTest(account, "tenant-1")
+	withFakeDao(t)
+	const suggestion = `unknown label "team"; supported labels: app, namespace, pod`
+	var status int
+	var answer string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rpc/provider" {
+			_, _ = w.Write([]byte(`{"provider":"otel_clickhouse","capabilities":{"supports_log_count":true}}`))
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(srv.Close)
+	prevEndpoint, prevCount := config.Config.ServiceEndpoint, config.Config.LlmServerFetchLogsCountModeEnabled
+	t.Cleanup(func() {
+		config.Config.ServiceEndpoint, config.Config.LlmServerFetchLogsCountModeEnabled = prevEndpoint, prevCount
+	})
+	config.Config.ServiceEndpoint = srv.URL
+	config.Config.LlmServerFetchLogsCountModeEnabled = true
+	provider := services_server.ObservabilityProvider{Provider: "otel_clickhouse", Capabilities: services_server.ProviderCapabilities{SupportsLogCount: true}}
+
+	run := func(t *testing.T, query string) core.NBAgentResponse {
+		t.Helper()
+		kubectl := &cannedTool{resp: toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusSuccess, Data: `{"stdout":"kubectl line"}`}}
+		withCannedTool(t, account, tools.ToolExecuteKubectlCommand, kubectl, func(string) (toolcore.NBTool, error) { return tools.KubectlExecuteTool{}, nil })
+		var logged bytes.Buffer
+		ctx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), slog.New(slog.NewTextHandler(&logged, nil)), nil, nil)
+		resp, err := (&FetchLogsAgent{accountId: account, provider: provider}).executeCanonicalPlan(ctx, core.NBAgentRequest{AccountId: account}, provider, query)
+		require.NoError(t, err)
+		assert.NotContains(t, logged.String(), "falling back to kubectl")
+		assert.Zero(t, kubectl.calls)
+		return resp
+	}
+	const countQuery = `{"where":{"team":{"_eq":"x"}},"time_range":"1h","count":{"group_by":["team"]}}`
+
+	t.Run("a 200 diagnosis", func(t *testing.T) {
+		status, answer = http.StatusOK, `{"mode":"count","logs":[],"series":[],"query":"SELECT count()","provider":"otel_clickhouse","suggestion":`+strconv.Quote(suggestion)+`,"count":{"complete":true}}`
+		resp := run(t, countQuery)
+		assert.Equal(t, core.ConversationStatusCompleted, resp.Status)
+		assert.Contains(t, resp.Response[0], "supported labels: app, namespace, pod")
+		assert.Contains(t, resp.Response[0], `"counted":false`, "a diagnosis is not a count")
+	})
+
+	t.Run("a 400", func(t *testing.T) {
+		status, answer = http.StatusBadRequest, `{"message":"cannot group by \"team\""}`
+		resp := run(t, countQuery)
+		assert.Equal(t, core.ConversationStatusFailed, resp.Status)
+		assert.Contains(t, resp.Response[0], `cannot group by "team"`)
+	})
+
+	t.Run("a 400 for a window too long", func(t *testing.T) {
+		status, answer = http.StatusBadRequest, `{"message":"the window is 900 days; counting covers at most 365 days"}`
+		resp := run(t, countQuery)
+		assert.Equal(t, core.ConversationStatusFailed, resp.Status)
+		assert.Contains(t, resp.Response[0], "counting covers at most")
+	})
+
+	t.Run("a malformed count is refused before it reaches the backend", func(t *testing.T) {
+		status, answer = http.StatusInternalServerError, `{"message":"must not be called"}`
+		resp := run(t, `{"where":{"namespace":{"_eq":"x"}},"time_range":"1h","count":"pod"}`)
+		assert.Equal(t, core.ConversationStatusFailed, resp.Status)
+		assert.Contains(t, resp.Response[0], "invalid count")
+	})
+}
+
+// A malformed count still asked for a count, so a failure keeps away from kubectl; a null
+// count asked for nothing and reads lines. Off, or on a backend that cannot count, nothing
+// is a count request.
+func TestRequestsLogCount(t *testing.T) {
+	prev := config.Config.LlmServerFetchLogsCountModeEnabled
+	t.Cleanup(func() { config.Config.LlmServerFetchLogsCountModeEnabled = prev })
+	config.Config.LlmServerFetchLogsCountModeEnabled = true
+	counts := services_server.ObservabilityProvider{Capabilities: services_server.ProviderCapabilities{SupportsLogCount: true}}
+	for query, want := range map[string]bool{
+		`{"count":{"group_by":["pod"]}}`: true,
+		`{"count":{}}`:                   true,
+		`{"count":"pod"}`:                true,
+		`{"count":["pod"]}`:              true,
+		`{"count":1}`:                    true,
+		`{"count":null}`:                 false,
+		`{"limit":100}`:                  false,
+		`not json`:                       false,
+	} {
+		assert.Equal(t, want, requestsLogCount(counts, query), query)
+	}
+	assert.False(t, requestsLogCount(services_server.ObservabilityProvider{}, `{"count":{}}`), "a backend that cannot count")
+	config.Config.LlmServerFetchLogsCountModeEnabled = false
+	assert.False(t, requestsLogCount(counts, `{"count":{}}`), "switched off")
+}
+
+func logCountAnswer(t *testing.T, doc toolcore.ObservabilityLogResponse) string {
+	t.Helper()
+	doc.Mode = toolcore.LogResultModeCount
+	body, err := json.Marshal(doc)
+	require.NoError(t, err)
+	return string(body)
+}
+
+// An unset window has no date to name: it must not read as 1970.
+func TestLogCountResponse_CountedWindowNeedsBothEnds(t *testing.T) {
+	for name, window := range map[string][2]int64{"no start": {0, 1768455600000}, "no end": {1768452000000, 0}, "neither": {0, 0}} {
+		t.Run(name, func(t *testing.T) {
+			doc := toolcore.ObservabilityLogResponse{}
+			doc.Metadata.StartTime, doc.Metadata.EndTime = window[0], window[1]
+			resp, ok := logCountResponse(FetchLogsAgentName, "{}", logCountAnswer(t, doc), nil)
+			require.True(t, ok)
+			assert.NotContains(t, resp.Response[0], "counted_window")
+			assert.NotContains(t, resp.Response[0], "1970")
+		})
+	}
+	doc := toolcore.ObservabilityLogResponse{}
+	doc.Metadata.StartTime, doc.Metadata.EndTime = 1768452000000, 1768455600000
+	resp, ok := logCountResponse(FetchLogsAgentName, "{}", logCountAnswer(t, doc), nil)
+	require.True(t, ok)
+	assert.Contains(t, resp.Response[0], "2026-01-15T04:40:00Z to 2026-01-15T05:40:00Z")
+}
+
+// A count the backend diagnosed instead of running (ClickHouse refusing level "err", or a
+// namespace typo counted as zero) must not read as a finished count: the model would report
+// null or 0 as the answer and, told not to check a count, never fix the query.
+func TestLogCountResponse_ADiagnosisIsNotACount(t *testing.T) {
+	zero := int64(0)
+	for name, doc := range map[string]toolcore.ObservabilityLogResponse{
+		"refused, no total":               {Suggestion: `level "err" is not one of critical, error, warning, info, debug, unknown`, Count: &toolcore.ObservabilityLogCountDetails{Complete: true}},
+		"a zero for a value no row holds": {Suggestion: `value "nudgebe" for label "namespace" not found; closest valid value(s): [nudgebee]`, Total: &zero, TotalRelation: "eq", Count: &toolcore.ObservabilityLogCountDetails{Complete: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc.Metadata.StartTime, doc.Metadata.EndTime = 1768452000000, 1768455600000
+			resp, ok := logCountResponse(FetchLogsAgentName, "{}", logCountAnswer(t, doc), nil)
+			require.True(t, ok)
+			var envelope map[string]any
+			require.NoError(t, json.Unmarshal([]byte(resp.Response[0]), &envelope))
+			assert.Equal(t, false, envelope["counted"])
+			assert.Equal(t, doc.Suggestion, envelope["suggestion"])
+			assert.Equal(t, logCountNotCountedNote, envelope["note"])
+			for _, key := range []string{"total", "series", "count", "counted_window"} {
+				assert.NotContains(t, envelope, key, "nothing in it may read as a count")
+			}
+		})
+	}
+}
+
+// A hand-written Elasticsearch body without track_total_hits gets hits.total capped at
+// 10000 with relation "gte": the envelope must say it is a lower bound, not the count.
+func TestLogCountResponse_SaysWhenTotalIsALowerBound(t *testing.T) {
+	total := int64(10000)
+	for relation, want := range map[string]bool{"gte": true, "eq": false, "": false} {
+		resp, ok := logCountResponse(FetchLogsAgentName, "{}", logCountAnswer(t, toolcore.ObservabilityLogResponse{Total: &total, TotalRelation: relation}), nil)
+		require.True(t, ok, relation)
+		var envelope map[string]any
+		require.NoError(t, json.Unmarshal([]byte(resp.Response[0]), &envelope))
+		if want {
+			assert.Equal(t, "gte", envelope["total_relation"])
+		} else {
+			assert.NotContains(t, envelope, "total_relation", relation)
+		}
+	}
+}
+
+// A question can ask for a count and for lines ("count error lines per pod and show me
+// the top 3 messages"); the agent fetches each half separately, with the whole question
+// as original_user_request. On dev the planner read that request's count as part of its
+// authoritative scope and answered every lines fetch with a count, so the messages were
+// never read. Where counting is on, the planner is told the count comes from
+// user_request alone; elsewhere its prompt is unchanged.
+func TestLogCountPlanScope_CountComesFromTheCurrentRequest(t *testing.T) {
+	scope := logCountPlanScope(countingProvider(t, true))
+	assert.Contains(t, scope, "count only when user_request itself asks how many lines match")
+	assert.Contains(t, scope, "return lines even if original_user_request asks for a count")
+	assert.True(t, strings.HasPrefix(scope, " "), "appended to the authoritative sentence")
+
+	assert.Empty(t, logCountPlanScope(countingProvider(t, false)), "switched off")
+	assert.Empty(t, logCountPlanScope(services_server.ObservabilityProvider{Provider: "signoz"}), "a backend that cannot count")
+}
+
+// The planner cuts the middle out of a tool output over llm_server_max_tool_output_len,
+// which would break a large count's JSON while step 2b calls it complete. The envelope
+// has to fit before it gets there, and say what it left out.
+func TestLogCountResponse_FitsTheToolOutputCap(t *testing.T) {
+	const maxOutput = 65536
+	prev := config.Config.LlmServerMaxToolOutputLen
+	t.Cleanup(func() { config.Config.LlmServerMaxToolOutputLen = prev })
+	config.Config.LlmServerMaxToolOutputLen = maxOutput
+
+	type envelope struct {
+		Total  int64 `json:"total"`
+		Series []struct {
+			Metric map[string]string `json:"metric"`
+			Total  *float64          `json:"total"`
+			Values []float64         `json:"values"`
+		} `json:"series"`
+		Count struct {
+			GroupsOmitted int `json:"groups_omitted"`
+		} `json:"count"`
+		InlineGroupsOmitted *int   `json:"inline_groups_omitted"`
+		InlineNote          string `json:"inline_note"`
+	}
+	// Each group counts 1 per bucket more than the next, so they arrive largest first.
+	answer := func(groups, buckets, nameLen int) (string, int64) {
+		series := make([]toolcore.ObservabilityMetricsQuerySeries, groups)
+		for g := range series {
+			series[g].Metric = map[string]string{"pod": fmt.Sprintf("%s-%04d", strings.Repeat("p", nameLen), g)}
+			series[g].Timestamps = make([]int64, buckets)
+			series[g].Values = make([]float64, buckets)
+			for b := range series[g].Values {
+				series[g].Timestamps[b] = 1768452000 + int64(b)*60
+				series[g].Values[b] = float64(groups - g)
+			}
+		}
+		total := int64(7000)
+		doc := toolcore.ObservabilityLogResponse{Total: &total, Series: series, Count: &toolcore.ObservabilityLogCountDetails{GroupsOmitted: 3}}
+		return logCountAnswer(t, doc), total
+	}
+	read := func(t *testing.T, logs string) (string, envelope) {
+		t.Helper()
+		resp, ok := logCountResponse(FetchLogsAgentName, "{}", logs, nil)
+		require.True(t, ok)
+		var got envelope
+		require.NoError(t, json.Unmarshal([]byte(resp.Response[0]), &got), "the model must always get valid JSON")
+		return resp.Response[0], got
+	}
+	assertSurvivesTheCap := func(t *testing.T, body string) {
+		t.Helper()
+		assert.LessOrEqual(t, len(body), maxOutput-logCountOutputHeadroom)
+		assert.Equal(t, body, llmruntime.SmartTruncateToolOutput(body, maxOutput), "the planner's cut must not touch it")
+	}
+
+	t.Run("no interval: the shorter form loses nothing, so it is not called partial", func(t *testing.T) {
+		logs, _ := answer(1000, 1, 8)
+		body, got := read(t, logs)
+		assertSurvivesTheCap(t, body)
+		assert.Len(t, got.Series, 1000)
+		require.NotNil(t, got.Series[0].Total)
+		assert.Equal(t, float64(1000), *got.Series[0].Total)
+		assert.Empty(t, got.InlineNote)
+		assert.Nil(t, got.InlineGroupsOmitted)
+	})
+
+	t.Run("1000 groups x 1000 buckets", func(t *testing.T) {
+		logs, total := answer(1000, 1000, 8)
+		require.Greater(t, len(logs), 10*maxOutput)
+		body, got := read(t, logs)
+		assertSurvivesTheCap(t, body)
+		assert.Equal(t, total, got.Total, "total stays the exact overall number")
+		assert.Equal(t, 3, got.Count.GroupsOmitted, "the backend's own omission is reported apart")
+		assert.NotEmpty(t, got.InlineNote)
+		require.NotNil(t, got.InlineGroupsOmitted)
+		assert.Equal(t, 1000, len(got.Series)+*got.InlineGroupsOmitted)
+		require.NotEmpty(t, got.Series)
+		assert.Empty(t, got.Series[0].Values, "per-bucket values are the first thing to go")
+		require.NotNil(t, got.Series[0].Total)
+		assert.Equal(t, float64(1000*1000), *got.Series[0].Total, "one total per group: the sum of its buckets")
+	})
+
+	t.Run("totals fit: every group stays", func(t *testing.T) {
+		logs, _ := answer(20, 1000, 8)
+		require.Greater(t, len(logs), maxOutput)
+		body, got := read(t, logs)
+		assertSurvivesTheCap(t, body)
+		assert.Len(t, got.Series, 20)
+		require.NotNil(t, got.InlineGroupsOmitted)
+		assert.Zero(t, *got.InlineGroupsOmitted)
+		assert.NotEmpty(t, got.InlineNote)
+	})
+
+	t.Run("totals do not fit: the largest groups stay", func(t *testing.T) {
+		logs, total := answer(1000, 1, 300)
+		body, got := read(t, logs)
+		assertSurvivesTheCap(t, body)
+		assert.Equal(t, total, got.Total)
+		require.NotNil(t, got.InlineGroupsOmitted)
+		assert.Positive(t, *got.InlineGroupsOmitted)
+		require.NotEmpty(t, got.Series)
+		assert.Equal(t, 1000, len(got.Series)+*got.InlineGroupsOmitted)
+		assert.True(t, strings.HasSuffix(got.Series[0].Metric["pod"], "-0000"))
+		assert.True(t, strings.HasSuffix(got.Series[len(got.Series)-1].Metric["pod"], fmt.Sprintf("-%04d", len(got.Series)-1)))
+		assert.Greater(t, len(body), maxOutput-logCountOutputHeadroom-400, "as many groups as fit")
+	})
+
+	t.Run("a small response is unchanged", func(t *testing.T) {
+		logs, total := answer(2, 3, 8)
+		body, got := read(t, logs)
+		assert.Equal(t, total, got.Total)
+		require.Len(t, got.Series, 2)
+		assert.Equal(t, []float64{2, 2, 2}, got.Series[0].Values)
+		assert.Nil(t, got.InlineGroupsOmitted)
+		assert.NotContains(t, body, "inline_")
+	})
+
+	t.Run("no cap configured: nothing is cut", func(t *testing.T) {
+		config.Config.LlmServerMaxToolOutputLen = 0
+		t.Cleanup(func() { config.Config.LlmServerMaxToolOutputLen = maxOutput })
+		logs, _ := answer(20, 1000, 8)
+		body, got := read(t, logs)
+		assert.NotContains(t, body, "inline_")
+		assert.Len(t, got.Series[0].Values, 1000)
+	})
+}
+
+// The nudge reads the one cached provider lookup NbctlProviders.Summary uses, so it adds
+// no call to any turn, and an account with no log provider pays for one lookup in the
+// cache's lifetime rather than one per turn.
+func TestWorkspaceNbctlNudge_LogCountNeedsNoExtraLookup(t *testing.T) {
+	const nudgeLine = "**Counting log lines**"
+	var providerJSON string
+	var lookups atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lookups.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(providerJSON))
+	}))
+	t.Cleanup(srv.Close)
+	prev := config.Config
+	t.Cleanup(func() { config.Config = prev })
+	config.Config.ServiceEndpoint = srv.URL
+	config.Config.LlmServerWorkspaceNbctlEnabled = true
+	config.Config.LlmServerFetchLogsCountModeEnabled = true
+	newAccount := func(t *testing.T) string {
+		account := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
+		security.SetTenantIdCacheForTest(account, "tenant-1")
+		lookups.Store(0)
+		return account
+	}
+
+	t.Run("a backend that counts", func(t *testing.T) {
+		providerJSON = `{"provider":"otel_clickhouse","capabilities":{"supports_log_count":true}}`
+		account := newAccount(t)
+		nudge := workspaceNbctlNudgeIfEnabled(account)
+		assert.Contains(t, nudge, nudgeLine)
+		// One counting sentence: the nbctl count queries are not offered beside the line
+		// that sends log-line counts to the logs tool.
+		assert.NotContains(t, nudge, workspaceNbctlCountAdvice)
+		assert.EqualValues(t, 2, lookups.Load(), "one logs and one metrics lookup, the ones the provider summary always made")
+		config.Config.LlmServerFetchLogsCountModeEnabled = false
+		t.Cleanup(func() { config.Config.LlmServerFetchLogsCountModeEnabled = true })
+		off := workspaceNbctlNudgeIfEnabled(account)
+		assert.NotContains(t, off, nudgeLine, "switched off")
+		assert.Contains(t, off, workspaceNbctlCountAdvice, "switched off: the nbctl counting advice is back")
+		assert.EqualValues(t, 2, lookups.Load(), "the next turn reads the cache")
+	})
+
+	t.Run("a backend that cannot count", func(t *testing.T) {
+		providerJSON = `{"provider":"signoz"}`
+		assert.NotContains(t, workspaceNbctlNudgeIfEnabled(newAccount(t)), nudgeLine)
+	})
+
+	t.Run("no log provider pays once, not on every turn", func(t *testing.T) {
+		providerJSON = `{"provider":""}`
+		account := newAccount(t)
+		assert.Equal(t, workspaceNbctlNudge, workspaceNbctlNudgeIfEnabled(account))
+		assert.EqualValues(t, 2, lookups.Load())
+		assert.Equal(t, workspaceNbctlNudge, workspaceNbctlNudgeIfEnabled(account))
+		assert.EqualValues(t, 2, lookups.Load())
+	})
 }
 
 // TestCanonicalQueryExamples asserts the v2 few-shots use provider-independent
@@ -2354,7 +2859,7 @@ func TestClassifyFetchFailure(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, classifyFetchFailure(tt.resp), tt.why)
-			assert.True(t, shouldFallbackToKubectl(tt.resp, `{"where":{},"time_range":"24h"}`), "every failure falls back")
+			assert.True(t, shouldFallbackToKubectl(tt.resp, services_server.ObservabilityProvider{}, `{"where":{},"time_range":"24h"}`), "every failure falls back")
 		})
 	}
 }
@@ -3296,4 +3801,241 @@ func TestFallbackNote_SaysWhy(t *testing.T) {
 	note := fallbackNote("ES", long, "")
 	assert.Contains(t, note, "search_phase_execution_exception")
 	assert.Less(t, len(note), 600)
+}
+
+// The two nudges differ only in their counting sentence, and the one for a backend that
+// cannot count is the nudge as it was before count mode.
+func TestWorkspaceNbctlNudge_OneCountingSentence(t *testing.T) {
+	assert.Equal(t, workspaceNbctlNudgeHead+workspaceNbctlCountAdvice+workspaceNbctlNudgeStderr+workspaceNbctlComputeRoute+workspaceNbctlNudgeEnd, workspaceNbctlNudge)
+	assert.Contains(t, workspaceNbctlNudge, "A count, aggregate or comparison over a window needs code, so go straight to nbctl rather than `logs` first.", "where the backend does not count, counts still go straight to nbctl (#43329)")
+	assert.Contains(t, workspaceNbctlNudge, "For counts, ask the provider to count instead of pulling every line: an Elasticsearch aggregation comes back as `series`, a LogQL `count_over_time` as entries whose `message` is the count.")
+	assert.Equal(t, workspaceNbctlNudgeHead+workspaceLogsCountAdvice+workspaceNbctlNudgeStderr+workspaceLogsComputeRoute+workspaceNbctlNudgeEnd, workspaceNbctlNudgeLogsCount)
+	assert.NotContains(t, workspaceNbctlNudgeLogsCount, "A count, aggregate or comparison over a window needs code", "a counting account is not sent to nbctl for log-line counts")
+	assert.NotContains(t, workspaceNbctlNudgeLogsCount, "count_over_time", "a counting account is not handed the step-grid LogQL count")
+	assert.Contains(t, workspaceNbctlNudgeLogsCount, "ask the `logs` tool, not nbctl")
+}
+
+// A hand-written query that asks for counts and no lines (Elasticsearch size 0 with
+// aggregations) comes back in count mode on the native path too. It gets the count
+// envelope, not an empty workspace file with the series inlined as log text.
+func TestExecuteNativeQueryDirect_CountAnswerGetsTheCountEnvelope(t *testing.T) {
+	account := "native-count-" + t.Name()
+	security.SetTenantIdCacheForTest(account, "tenant-1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rpc/provider" {
+			_, _ = w.Write([]byte(`{"provider":"ES","capabilities":{"supports_log_count":true}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"mode":"count","logs":[],"provider":"ES","total":44255,"total_relation":"eq",
+			"series":[{"metric":{"kubernetes.pod_name":"api-0"},"timestamps":[1768455600],"values":[10734]}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	prev := config.Config.ServiceEndpoint
+	t.Cleanup(func() { config.Config.ServiceEndpoint = prev })
+	config.Config.ServiceEndpoint = srv.URL
+
+	provider := services_server.ObservabilityProvider{Provider: "ES", Capabilities: services_server.ProviderCapabilities{SupportsLogCount: true}}
+	query := `{"size":0,"query":{"match_all":{}},"aggs":{"by_pod":{"terms":{"field":"kubernetes.pod_name"}}}}`
+	agent := &FetchLogsAgent{accountId: account, provider: provider}
+	resp, err := agent.executeNativeQueryDirect(security.NewRequestContextForTenantAccountAdmin("tenant-1", "user-1", []string{account}),
+		core.NBAgentRequest{AccountId: account}, provider, nativeLogQueryPlan{Query: query, TimeRange: "1h"})
+	require.NoError(t, err)
+	require.Len(t, resp.Response, 1)
+	body := resp.Response[0]
+	var envelope struct {
+		Mode   string `json:"mode"`
+		Total  int64  `json:"total"`
+		Series []struct {
+			Values []float64 `json:"values"`
+		} `json:"series"`
+		FileRef string `json:"file_ref"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &envelope), body)
+	assert.Equal(t, "count", envelope.Mode)
+	assert.Equal(t, int64(44255), envelope.Total)
+	require.Len(t, envelope.Series, 1)
+	assert.Equal(t, []float64{10734}, envelope.Series[0].Values)
+	assert.Empty(t, envelope.FileRef, "a count saves no workspace file")
+	assert.NotContains(t, body, tools.NoLogsFoundPrefix)
+}
+
+// With nbctl off (its default), the nbctl nudge is absent, and an orchestrator holding
+// kubectl answered "count error lines per pod" by reading every pod with kubectl in a
+// script (seen on dev). The counting rule must reach it anyway on a counting account,
+// and appear once: the nbctl nudge carries it when nbctl is on.
+func TestLogCountRoutingNudge(t *testing.T) {
+	var providerJSON string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(providerJSON))
+	}))
+	t.Cleanup(srv.Close)
+	prev := config.Config
+	t.Cleanup(func() { config.Config = prev })
+	config.Config.ServiceEndpoint = srv.URL
+	config.Config.LlmServerFetchLogsCountModeEnabled = true
+	newAccount := func(t *testing.T) string {
+		account := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
+		security.SetTenantIdCacheForTest(account, "tenant-1")
+		return account
+	}
+	const counting = `{"provider":"loki","capabilities":{"supports_log_count":true}}`
+
+	t.Run("nbctl off, a backend that counts", func(t *testing.T) {
+		config.Config.LlmServerWorkspaceNbctlEnabled = false
+		providerJSON = counting
+		account := newAccount(t)
+		assert.Equal(t, logCountRoutingAdvice, logCountRoutingNudge(account))
+		assert.Empty(t, workspaceNbctlNudgeIfEnabled(account), "the nbctl nudge is off, so this is the only counting rule")
+	})
+
+	t.Run("nbctl on: its nudge carries the rule, so this stays empty", func(t *testing.T) {
+		config.Config.LlmServerWorkspaceNbctlEnabled = true
+		t.Cleanup(func() { config.Config.LlmServerWorkspaceNbctlEnabled = false })
+		providerJSON = counting
+		account := newAccount(t)
+		assert.Empty(t, logCountRoutingNudge(account))
+		assert.Contains(t, workspaceNbctlNudgeIfEnabled(account), "**Counting log lines**")
+	})
+
+	t.Run("a backend that cannot count", func(t *testing.T) {
+		config.Config.LlmServerWorkspaceNbctlEnabled = false
+		providerJSON = `{"provider":"signoz"}`
+		assert.Empty(t, logCountRoutingNudge(newAccount(t)))
+	})
+
+	t.Run("count mode switched off", func(t *testing.T) {
+		config.Config.LlmServerWorkspaceNbctlEnabled = false
+		config.Config.LlmServerFetchLogsCountModeEnabled = false
+		t.Cleanup(func() { config.Config.LlmServerFetchLogsCountModeEnabled = true })
+		providerJSON = counting
+		assert.Empty(t, logCountRoutingNudge(newAccount(t)))
+	})
+}
+
+// countingAccount serves providerJSON as every account's log provider and returns a
+// fresh account id, so each case reads the provider afresh (nothing cached).
+func countingAccount(t *testing.T, providerJSON string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(providerJSON))
+	}))
+	t.Cleanup(srv.Close)
+	prev := config.Config
+	t.Cleanup(func() { config.Config = prev })
+	config.Config.ServiceEndpoint = srv.URL
+	account := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
+	security.SetTenantIdCacheForTest(account, "tenant-1")
+	return account
+}
+
+func orchestratorPromptText(p core.NBAgentPrompt) string {
+	return strings.Join(p.Instructions, "\n") + "\n" + strings.Join(p.Constraints, "\n")
+}
+
+// The routing advice has to reach the prompt of the orchestrator that counted with
+// kubectl on dev (2,835 of 8,536 lines), and must not reach k8s-native, which has no
+// logs tool: told to ask it, the model calls a tool it does not hold.
+func TestOrchestratorPrompts_LogCountRouting(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	const counting = `{"provider":"loki","capabilities":{"supports_log_count":true}}`
+
+	for _, nbctl := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nbctl=%v", nbctl), func(t *testing.T) {
+			account := countingAccount(t, counting)
+			config.Config.LlmServerFetchLogsCountModeEnabled = true
+			config.Config.LlmServerWorkspaceNbctlEnabled = nbctl
+			req := core.NBAgentRequest{AccountId: account}
+
+			lean := orchestratorPromptText((&K8sLeanAgent{accountId: account}).GetSystemPrompt(ctx, req))
+			assert.Contains(t, lean, "ask the `logs` tool", "the k8s orchestrator holds the logs tool and is sent to it")
+
+			native := orchestratorPromptText(newK8sNativeAgentNamed(account, AgentK8sOrchestratorNativeName).GetSystemPrompt(ctx, req))
+			// The nbctl nudge's own tail ("keep using the `metrics` and `logs` tools") predates
+			// count mode; what must not reach k8s-native is the advice to send counts there.
+			assert.NotContains(t, native, logCountRoutingAdvice, "k8s-native has no logs tool")
+			assert.NotContains(t, native, workspaceLogsCountAdvice, "k8s-native has no logs tool")
+			if nbctl {
+				assert.Contains(t, native, workspaceNbctlCountAdvice, "k8s-native keeps nbctl's way to count")
+			}
+		})
+	}
+
+	t.Run("a backend that cannot count", func(t *testing.T) {
+		account := countingAccount(t, `{"provider":"signoz"}`)
+		config.Config.LlmServerFetchLogsCountModeEnabled = true
+		config.Config.LlmServerWorkspaceNbctlEnabled = false
+		lean := orchestratorPromptText((&K8sLeanAgent{accountId: account}).GetSystemPrompt(ctx, core.NBAgentRequest{AccountId: account}))
+		assert.NotContains(t, lean, logCountRoutingAdvice)
+	})
+}
+
+// The scope sentence must reach the planner's system prompt, not just exist.
+func TestLogQueryPlanSystemPrompt_CountScope(t *testing.T) {
+	prompt := logQueryPlanSystemPrompt(countingProvider(t, true), "")
+	assert.Contains(t, prompt, "it is authoritative. Do not widen or replace its time window, service, namespace, limit, index, or search intent."+logCountPlanScope(countingProvider(t, true)))
+
+	off := logQueryPlanSystemPrompt(countingProvider(t, false), "")
+	assert.NotContains(t, off, "Whether to count")
+	assert.Contains(t, off, "or search intent.\n\nReturn JSON only", "switched off: the sentence reads as before")
+}
+
+// On dev, "count errors per pod and show the top 3 messages" sent the agent's own
+// lines query ({"where":…,"limit":2000}) to the planner, which added a count to it
+// from the original question, so the messages were never read. The agent's JSON
+// decides: without a count it stays a lines query, with one it stays a count.
+func TestValidateLogQueryPlan_AgentsCanonicalQueryDecidesWhetherToCount(t *testing.T) {
+	provider := countingProvider(t, true)
+	plannedCount := func() logQueryPlan {
+		return logQueryPlan{QueryType: "canonical", CanonicalQuery: map[string]any{
+			"where":      map[string]any{"message": map[string]any{"_ilike": "%error%"}},
+			"time_range": "1h",
+			"count":      map[string]any{"group_by": []any{"pod"}},
+		}}
+	}
+	for name, tc := range map[string]struct {
+		command   string
+		wantCount bool
+	}{
+		"the agent's lines query":      {`{"where":{"message":{"_ilike":"%error%"}},"time_range":"1h","limit":2000}`, false},
+		"the agent's count query":      {`{"where":{"message":{"_ilike":"%error%"}},"time_range":"1h","count":{"group_by":["pod"]}}`, true},
+		"a natural-language count":     {"count error lines per pod in the last 1h", true},
+		"a natural-language lines ask": {"error logs in the last 1h limit 2000", true}, // the planner prompt decides this one
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan, err := validateLogQueryPlan(core.NBAgentRequest{Query: tc.command, OriginalQuery: "count error lines per pod and show me the top 3 messages", OriginalQueryFromUser: true}, provider, plannedCount())
+			require.NoError(t, err)
+			_, counted := plan.CanonicalQuery["count"]
+			assert.Equal(t, tc.wantCount, counted)
+		})
+	}
+}
+
+// A hand-written Elasticsearch body without track_total_hits stops counting at 10000
+// ("gte"). The envelope must say that in words the model acts on, and the inline note
+// must not call that number exact.
+func TestLogCountResponse_LowerBoundIsSaidInWords(t *testing.T) {
+	total := int64(10000)
+	series := make([]toolcore.ObservabilityMetricsQuerySeries, 400)
+	for i := range series {
+		series[i] = toolcore.ObservabilityMetricsQuerySeries{Metric: map[string]string{"pod": fmt.Sprintf("pod-%03d-with-a-long-name", i)}, Timestamps: []int64{1, 2}, Values: []float64{1, 2}}
+	}
+	prev := config.Config.LlmServerMaxToolOutputLen
+	t.Cleanup(func() { config.Config.LlmServerMaxToolOutputLen = prev })
+	config.Config.LlmServerMaxToolOutputLen = 4000
+
+	resp, ok := logCountResponse(FetchLogsAgentName, "{}", logCountAnswer(t, toolcore.ObservabilityLogResponse{Total: &total, TotalRelation: "gte", Series: series}), nil)
+	require.True(t, ok)
+	var envelope map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Response[0]), &envelope))
+	assert.Contains(t, envelope["total_note"], `"at least 10000"`)
+	require.Contains(t, envelope, "inline_note", "the series was cut to fit")
+	assert.NotContains(t, envelope["inline_note"], "exact")
+
+	exact, ok := logCountResponse(FetchLogsAgentName, "{}", logCountAnswer(t, toolcore.ObservabilityLogResponse{Total: &total, TotalRelation: "eq", Series: series}), nil)
+	require.True(t, ok)
+	assert.NotContains(t, exact.Response[0], "total_note")
+	assert.Contains(t, exact.Response[0], "total is still the exact count")
 }

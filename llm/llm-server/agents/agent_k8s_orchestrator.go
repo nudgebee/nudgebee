@@ -123,6 +123,9 @@ func (l *K8sLeanAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 	if nudge := workspaceNbctlNudgeIfEnabled(query.AccountId); nudge != "" {
 		promptText += "\n\n" + nudge
 	}
+	if nudge := logCountRoutingNudge(query.AccountId); nudge != "" {
+		promptText += "\n\n" + nudge
+	}
 	if grounding := k8sGroundingIfEnabled(query); grounding != "" {
 		promptText += "\n\n" + grounding
 	}
@@ -221,16 +224,71 @@ func appendMemoryToolName(names []string) []string {
 // scoped exception to "do not reproduce an observability tool through the
 // CLI": fetching raw data.
 func workspaceNbctlNudgeIfEnabled(accountId string) string {
+	return workspaceNbctlNudgeFor(accountId, true)
+}
+
+// workspaceNbctlNudgeFor is the nbctl nudge for an orchestrator that holds the logs
+// tool or not. One without it (k8s-native) keeps nbctl's own counting advice: telling
+// it to ask the logs tool would send it to a tool it cannot call.
+func workspaceNbctlNudgeFor(accountId string, holdsLogs bool) string {
 	if !config.Config.LlmServerWorkspaceNbctlEnabled {
 		return ""
 	}
-	if summary := tools.NbctlProviderSummary(accountId); summary != "" {
-		return workspaceNbctlNudge + " **This account:** " + summary
+	// One lookup for the whole nudge: NbctlAccountProviders caches an account with no
+	// log provider too, where GetLogProvider would ask again on every turn.
+	providers := tools.NbctlAccountProviders(accountId)
+	nudge := workspaceNbctlNudge
+	if holdsLogs && config.Config.LlmServerFetchLogsCountModeEnabled && providers.LogsCanCount {
+		nudge = workspaceNbctlNudgeLogsCount
 	}
-	return workspaceNbctlNudge
+	if summary := providers.Summary(); summary != "" {
+		return nudge + " **This account:** " + summary
+	}
+	return nudge
 }
 
-const workspaceNbctlNudge = "**Raw metrics and logs for analysis in code:** when you need the data itself in a script (spikes, percentiles, correlations, counts over a window), fetch it in the workspace shell with `nbctl metrics query --query '<query>' --start-time <RFC3339> --end-time <RFC3339> [--step 5m] -o json > file.json` or `nbctl logs query --query '<query>' --start-time ... --end-time ... --limit <n> -o json > file.json`, then read the file with python or jq. nbctl runs the query as written, so write it in the query language of the account's provider and discover field names with `nbctl logs list-labels` / `nbctl metrics list-metrics`. Never call Prometheus, Elasticsearch, Loki or other metrics/log endpoints over HTTP from the shell: the workspace cannot reach them. For counts, ask the provider to count instead of pulling every line: an Elasticsearch aggregation comes back as `series`, a LogQL `count_over_time` as entries whose `message` is the count. nbctl prints its warnings (cut-off lines, failed queries) on stderr, so keep stderr when scripting. A count, aggregate or comparison over a window needs code, so go straight to nbctl rather than `logs` first. For questions that do not need code, keep using the `metrics` and `logs` tools."
+// logCountRoutingNudge sends log-line counts to the logs tool on an account whose log
+// backend counts them, when the nbctl nudge (which carries the same sentence) is off.
+// Without it an orchestrator that holds kubectl answers "count error lines per pod"
+// by reading each pod with kubectl in a script: minutes, and a count of only the
+// lines each pod still holds. Empty when count mode is off, the backend cannot count,
+// or the nbctl nudge already says it.
+func logCountRoutingNudge(accountId string) string {
+	if accountId == "" || config.Config.LlmServerWorkspaceNbctlEnabled || !config.Config.LlmServerFetchLogsCountModeEnabled {
+		return ""
+	}
+	if !tools.NbctlAccountProviders(accountId).LogsCanCount {
+		return ""
+	}
+	return logCountRoutingAdvice
+}
+
+const logCountRoutingAdvice = "**Counting log lines** (\"how many error lines per pod in the last hour\", \"error counts per namespace\"): ask the `logs` tool. This account's log backend counts every matching line over exactly the window asked for; counting with kubectl or a script reads only the recent lines each pod still holds, and takes minutes."
+
+// The nudge in parts, so the counting sentence is the one thing an account whose log
+// backend counts gets differently: it is told to ask the logs tool for log-line counts
+// instead of being given nbctl count queries and then told to ignore them.
+const (
+	workspaceNbctlNudgeHead   = "**Raw metrics and logs for analysis in code:** when you need the data itself in a script (spikes, percentiles, correlations, counts over a window), fetch it in the workspace shell with `nbctl metrics query --query '<query>' --start-time <RFC3339> --end-time <RFC3339> [--step 5m] -o json > file.json` or `nbctl logs query --query '<query>' --start-time ... --end-time ... --limit <n> -o json > file.json`, then read the file with python or jq. nbctl runs the query as written, so write it in the query language of the account's provider and discover field names with `nbctl logs list-labels` / `nbctl metrics list-metrics`. Never call Prometheus, Elasticsearch, Loki or other metrics/log endpoints over HTTP from the shell: the workspace cannot reach them. "
+	workspaceNbctlNudgeStderr = "nbctl prints its warnings (cut-off lines, failed queries) on stderr, so keep stderr when scripting. "
+	workspaceNbctlNudgeEnd    = "For questions that do not need code, keep using the `metrics` and `logs` tools."
+
+	// workspaceNbctlCountAdvice is the counting sentence where the log backend does not count.
+	workspaceNbctlCountAdvice = "For counts, ask the provider to count instead of pulling every line: an Elasticsearch aggregation comes back as `series`, a LogQL `count_over_time` as entries whose `message` is the count. "
+	// workspaceLogsCountAdvice is the counting sentence where it does: the logs tool counts
+	// every matching line over exactly the window asked for, where a LogQL count_over_time
+	// through nbctl returns buckets on its step grid.
+	workspaceLogsCountAdvice = "**Counting log lines** (\"how many error lines per pod in the last hour\"): ask the `logs` tool, not nbctl; it has the log backend count every matching line over exactly that window. Ask nbctl for a count only when a script needs it in a file. "
+
+	// workspaceNbctlComputeRoute sends work that needs code straight to nbctl. On an account
+	// whose log backend counts, log-line counts are the exception (workspaceLogsComputeRoute):
+	// the logs tool counts them exactly, where nbctl's LogQL count_over_time returns step-grid buckets.
+	workspaceNbctlComputeRoute = "A count, aggregate or comparison over a window needs code, so go straight to nbctl rather than `logs` first. "
+	workspaceLogsComputeRoute  = "Any other aggregate or comparison over a window needs code, so go straight to nbctl rather than `logs` first. "
+
+	workspaceNbctlNudge          = workspaceNbctlNudgeHead + workspaceNbctlCountAdvice + workspaceNbctlNudgeStderr + workspaceNbctlComputeRoute + workspaceNbctlNudgeEnd
+	workspaceNbctlNudgeLogsCount = workspaceNbctlNudgeHead + workspaceLogsCountAdvice + workspaceNbctlNudgeStderr + workspaceLogsComputeRoute + workspaceNbctlNudgeEnd
+)
 
 // mcpIntegrationsNudge names the account's MCP integrations when their tools
 // are found with search_tools rather than declared; empty otherwise.

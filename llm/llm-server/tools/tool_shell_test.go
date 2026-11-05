@@ -3,8 +3,13 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"strings"
 	"testing"
+	"time"
 
 	core "nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
@@ -526,4 +531,53 @@ func TestShellTool_EmptyCommandRejectedByCall(t *testing.T) {
 				"must nudge the model at the universal recovery — drop the action if no work")
 		})
 	}
+}
+
+// The logs agent holds shell_execute, so on an account whose log backend counts lines the
+// shell description must not offer nbctl count queries next to the prompt's count form:
+// the counting sentence is swapped, and nothing else changes.
+func TestShellNbctlHint_CountingSentenceFollowsTheAccount(t *testing.T) {
+	// strings.Replace is a no-op when the sentence drifts; pin it to the hint.
+	require.Contains(t, shellNbctlHint, shellNbctlCountAdvice)
+
+	var providerJSON string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(providerJSON))
+	}))
+	t.Cleanup(srv.Close)
+	prev := config.Config
+	t.Cleanup(func() { config.Config = prev })
+	config.Config.ServiceEndpoint = srv.URL
+	config.Config.LlmServerWorkspaceNbctlEnabled = true
+	config.Config.LlmServerFetchLogsCountModeEnabled = true
+	newAccount := func(t *testing.T) string {
+		account := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
+		security.SetTenantIdCacheForTest(account, "tenant-1")
+		return account
+	}
+
+	t.Run("a backend that counts", func(t *testing.T) {
+		providerJSON = `{"provider":"otel_clickhouse","capabilities":{"supports_log_count":true}}`
+		desc := ShellTool{AccountId: newAccount(t)}.Description()
+		assert.Contains(t, desc, shellLogsCountAdvice)
+		assert.NotContains(t, desc, shellNbctlCountAdvice)
+		assert.Equal(t, strings.Replace(shellToolDescription+shellNbctlHint, shellNbctlCountAdvice, shellLogsCountAdvice, 1), desc, "only the counting sentence changes")
+	})
+
+	t.Run("a backend that cannot count", func(t *testing.T) {
+		providerJSON = `{"provider":"signoz"}`
+		assert.Equal(t, shellToolDescription+shellNbctlHint, ShellTool{AccountId: newAccount(t)}.Description())
+	})
+
+	t.Run("count mode switched off", func(t *testing.T) {
+		providerJSON = `{"provider":"otel_clickhouse","capabilities":{"supports_log_count":true}}`
+		config.Config.LlmServerFetchLogsCountModeEnabled = false
+		t.Cleanup(func() { config.Config.LlmServerFetchLogsCountModeEnabled = true })
+		assert.Equal(t, shellToolDescription+shellNbctlHint, ShellTool{AccountId: newAccount(t)}.Description())
+	})
+
+	t.Run("no account", func(t *testing.T) {
+		assert.Equal(t, shellToolDescription+shellNbctlHint, ShellTool{}.Description())
+	})
 }

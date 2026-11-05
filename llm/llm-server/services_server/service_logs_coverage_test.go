@@ -172,3 +172,79 @@ func TestWithBackendLogTotal_PartialKept(t *testing.T) {
 	assert.True(t, got.Partial)
 	assert.Nil(t, got.Total)
 }
+
+// A count-mode answer (query_request.count) holds counts, not lines: its empty `logs` is
+// not "nothing matched" and its total is not a line read that stopped short. QueryLogs
+// must not send the 1000-line default (count mode refuses a limit), must carry the counts
+// through, and must name the window services-server actually counted.
+func TestQueryLogs_CountMode(t *testing.T) {
+	var sent map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Input struct {
+				Request map[string]any `json:"request"`
+			} `json:"input"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		sent = payload.Input.Request
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mode":"count","logs":[],"query":"SELECT count()","provider":"otel_clickhouse","truncated":true,"total":412,"total_relation":"eq",
+			"series":[{"metric":{"pod":"api-0"},"timestamps":[1768455600],"values":[400]},{"metric":{"pod":"api-1"},"timestamps":[1768455600],"values":[10]}],
+			"series_note":"interval widened from 1m to 5m to stay within 1000 buckets per series",
+			"count":{"ungrouped":2,"groups_total":3,"groups_omitted":1,"complete":true,"interval":"5m","start_time":1768452000000,"end_time":1768455600000}}`))
+	}))
+	t.Cleanup(server.Close)
+	origEndpoint := config.Config.ServiceEndpoint
+	t.Cleanup(func() { config.Config.ServiceEndpoint = origEndpoint })
+	config.Config.ServiceEndpoint = server.URL
+
+	ctx := security.NewRequestContextForTenantAccountAdmin("test-tenant", "test-user", []string{"test-account"})
+	request := LogQueryRequest{
+		AccountId: "test-account", LogProvider: "otel_clickhouse",
+		StartTime: 1768452012345, EndTime: 1768455600000,
+		QueryRequest: &LogsQueryBuilderRequest{Count: &core.LogCountRequest{GroupBy: []string{"pod"}, Interval: "1m", Limit: 2}},
+	}
+	resp, err := QueryLogs(*ctx, request)
+	require.NoError(t, err)
+
+	assert.EqualValues(t, 0, sent["limit"], "count mode refuses a line limit")
+	queryRequest, ok := sent["query_request"].(map[string]any)
+	require.True(t, ok, "the request carries no query_request: %v", sent)
+	assert.Equal(t, map[string]any{"group_by": []any{"pod"}, "interval": "1m", "limit": float64(2)}, queryRequest["count"])
+
+	assert.Equal(t, "count", resp.Mode)
+	assert.Nil(t, resp.Coverage, "a count is not a line read that stopped at its limit")
+	require.NotNil(t, resp.Total)
+	assert.Equal(t, int64(412), *resp.Total)
+	assert.Equal(t, "eq", resp.TotalRelation)
+	assert.True(t, resp.Truncated)
+	require.Len(t, resp.Series, 2)
+	assert.Equal(t, map[string]string{"pod": "api-0"}, resp.Series[0].Metric)
+	assert.Equal(t, []float64{400}, resp.Series[0].Values)
+	assert.Contains(t, resp.SeriesNote, "interval widened")
+	require.NotNil(t, resp.Count)
+	assert.Equal(t, core.ObservabilityLogCountDetails{Ungrouped: 2, GroupsTotal: 3, GroupsOmitted: 1, Complete: true, Interval: "5m", StartTime: 1768452000000, EndTime: 1768455600000}, *resp.Count)
+	assert.Equal(t, int64(1768452000000), resp.Metadata.StartTime, "the window counted, widened to whole buckets")
+	assert.Equal(t, "SELECT count()", resp.Metadata.Query)
+	assert.Equal(t, "otel_clickhouse", resp.Metadata.Provider)
+}
+
+// A count refused with a 200 diagnosis is a count-mode answer carrying the suggestion
+// that says what to fix. The count branch returns early, so the suggestion has to be
+// read before it.
+func TestQueryLogs_RefusedCountKeepsItsSuggestion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mode":"count","logs":[],"series":[],"provider":"otel_clickhouse","suggestion":"unknown label \"team\"","count":{"complete":true}}`))
+	}))
+	t.Cleanup(server.Close)
+	origEndpoint := config.Config.ServiceEndpoint
+	t.Cleanup(func() { config.Config.ServiceEndpoint = origEndpoint })
+	config.Config.ServiceEndpoint = server.URL
+
+	ctx := security.NewRequestContextForTenantAccountAdmin("test-tenant", "test-user", []string{"test-account"})
+	resp, err := QueryLogs(*ctx, LogQueryRequest{AccountId: "test-account", QueryRequest: &LogsQueryBuilderRequest{Count: &core.LogCountRequest{GroupBy: []string{"team"}}}})
+	require.NoError(t, err)
+	assert.Equal(t, core.LogResultModeCount, resp.Mode)
+	assert.Equal(t, `unknown label "team"`, resp.Suggestion)
+}

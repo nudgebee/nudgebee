@@ -143,7 +143,8 @@ func (a *K8sNativeAgent) GetSystemPrompt(ctx *security.RequestContext, query cor
 	if nudge := memoryNudgeIfEnabled(); nudge != "" {
 		promptText += "\n\n" + nudge
 	}
-	if nudge := workspaceNbctlNudgeIfEnabled(query.AccountId); nudge != "" {
+	// No logs tool here (kubectl reads logs), so not the count-to-logs variant.
+	if nudge := workspaceNbctlNudgeFor(query.AccountId, false); nudge != "" {
 		promptText += "\n\n" + nudge
 	}
 	return core.ParsePromptToNBAgentPrompt(promptText)

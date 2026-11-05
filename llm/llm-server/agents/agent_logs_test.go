@@ -2,6 +2,7 @@ package agents
 
 import (
 	"nudgebee/llm/agents/core"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/services_server"
 	"nudgebee/llm/tools"
@@ -614,6 +615,62 @@ func TestBuildCanonicalLogQueryPromptV3_UsesCanonicalFields(t *testing.T) {
 	})
 }
 
+// The count form is offered only where it runs: the backend says it can count
+// (supports_log_count) and llm_server_fetch_logs_count_mode_enabled is on. Anywhere else the
+// tool drops a `count` and reads lines, so offering it would mislead the model.
+func TestCountFormOfferedOnlyWhenTheBackendCounts(t *testing.T) {
+	prev := config.Config.LlmServerFetchLogsCountModeEnabled
+	t.Cleanup(func() { config.Config.LlmServerFetchLogsCountModeEnabled = prev })
+	counts := services_server.ObservabilityProvider{Provider: "otel_clickhouse", Capabilities: services_server.ProviderCapabilities{SupportsLogCount: true}}
+	lines := services_server.ObservabilityProvider{Provider: "otel_clickhouse"}
+	prompts := map[string]func(services_server.ObservabilityProvider) string{
+		"query generator": func(p services_server.ObservabilityProvider) string {
+			return buildCanonicalLogQueryPromptV3(p, nil, nil)
+		},
+		"routine authoring": func(p services_server.ObservabilityProvider) string {
+			return canonicalQueryAuthoringForRoutine("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", p)
+		},
+		"planner forms": logQueryPlanForms,
+	}
+	for name, build := range prompts {
+		t.Run(name, func(t *testing.T) {
+			config.Config.LlmServerFetchLogsCountModeEnabled = true
+			assert.Contains(t, build(counts), `"count":{"group_by":["pod"]}`)
+			assert.NotContains(t, build(lines), `"count":`)
+
+			config.Config.LlmServerFetchLogsCountModeEnabled = false
+			assert.NotContains(t, build(counts), `"count":`, "the kill switch must take the form out of the prompt too")
+		})
+	}
+	t.Run("how to read a count is taught only where one can come back", func(t *testing.T) {
+		const reading, routine = "`\"mode\": \"count\"`", "use the `count` form"
+		shared := func(p services_server.ObservabilityProvider) string {
+			return strings.Join(sharedHeaderAndWorkflow(p), "\n")
+		}
+		step3 := func(p services_server.ObservabilityProvider) string {
+			return strings.Join(routineInstructions(p), "\n")
+		}
+
+		config.Config.LlmServerFetchLogsCountModeEnabled = true
+		assert.Contains(t, shared(counts), reading)
+		assert.Contains(t, shared(counts), "`inline_note`", "a cut response is partial per-group detail with an exact total")
+		assert.Contains(t, step3(counts), routine)
+		assert.NotContains(t, shared(lines), reading)
+		assert.NotContains(t, shared(lines), "inline_note")
+		assert.NotContains(t, step3(lines), routine)
+
+		config.Config.LlmServerFetchLogsCountModeEnabled = false
+		assert.NotContains(t, shared(counts), reading)
+		assert.NotContains(t, step3(counts), routine)
+	})
+	t.Run("a count drops the line limit and caps the groups", func(t *testing.T) {
+		config.Config.LlmServerFetchLogsCountModeEnabled = true
+		p := buildCanonicalLogQueryPromptV3(counts, nil, nil)
+		assert.Contains(t, p, "NO `limit`")
+		assert.Contains(t, p, "`count.limit`")
+	})
+}
+
 func TestResolveCanonicalLogFields(t *testing.T) {
 	cases := []struct {
 		name            string
@@ -679,9 +736,9 @@ func TestLogAnalysisInstructions_ExecutionAndEvidenceContract(t *testing.T) {
 	for _, s := range []string{"one Python script", "one shell pipeline", "split on the first two TABs", "earliest/latest", "SAME execution", "malformed/skipped", "complete inline routine listing", "empty-result recovery"} {
 		require.Contains(t, instructions, s)
 	}
-	shared := strings.Join(sharedHeaderAndWorkflow(), "\n")
+	shared := strings.Join(sharedHeaderAndWorkflow(services_server.ObservabilityProvider{}), "\n")
 	require.NotContains(t, shared, "answer from the inline logs, and do NOT call shell_execute")
-	enumeration := strings.Join(enumerationInstructions(), "\n")
+	enumeration := strings.Join(enumerationInstructions(services_server.ObservabilityProvider{}), "\n")
 	require.NotContains(t, enumeration, "does NOT need a JSON-aware extractor")
 	require.Contains(t, enumeration, "before applying a top-N display limit")
 	for _, mode := range []logModeV3{logModeRoutineV3, logModeEnumerationV3, logModeInvestigationV3} {
@@ -717,20 +774,105 @@ func TestLogAnalysisInstructions_ModeAndCalculationBoundaries(t *testing.T) {
 	shared := strings.Join(logAnalysisExecutionInstructions(), "\n")
 	require.Contains(t, shared, "First reuse any requested result already fully supplied")
 	require.Contains(t, shared, "Only INVESTIGATION mode requires")
-	investigation := strings.Join(investigationInstructions(), "\n")
+	investigation := strings.Join(investigationInstructions(services_server.ObservabilityProvider{}), "\n")
 	require.NotContains(t, investigation, "timestamp on the first matching line")
 	require.NotContains(t, investigation, "FIRST and LAST matching error line")
 	require.Contains(t, investigation, "earliest observed match as T")
-	enumeration := strings.Join(enumerationInstructions(), "\n")
+	enumeration := strings.Join(enumerationInstructions(services_server.ObservabilityProvider{}), "\n")
 	require.Contains(t, enumeration, `> "grouped-errors.txt"`)
 	require.Contains(t, enumeration, "occurrences += $1")
 	require.Less(t, strings.Index(enumeration, "occurrences += $1"), strings.Index(enumeration, `head -20 "grouped-errors.txt"`))
 }
 
 func TestLogAnalysisInstructions_EvidenceBeforeBounds(t *testing.T) {
-	body := strings.Join(investigationInstructions(), "\n")
+	body := strings.Join(investigationInstructions(services_server.ObservabilityProvider{}), "\n")
 	require.NotContains(t, body, "go straight to the WHEN report")
 	require.NotContains(t, body, "Mandatory diagnostic sweep (NOT optional")
 	require.Contains(t, body, "only AFTER computing counts and time bounds")
 	require.Contains(t, body, "do not invent bounds")
+}
+
+// countingProvider is a log provider whose backend counts lines (supports_log_count),
+// with count mode switched on for the test.
+func countingProvider(t *testing.T, enabled bool) services_server.ObservabilityProvider {
+	t.Helper()
+	prev := config.Config.LlmServerFetchLogsCountModeEnabled
+	t.Cleanup(func() { config.Config.LlmServerFetchLogsCountModeEnabled = prev })
+	config.Config.LlmServerFetchLogsCountModeEnabled = enabled
+	return services_server.ObservabilityProvider{Provider: "otel_clickhouse", Capabilities: services_server.ProviderCapabilities{SupportsLogCount: true}}
+}
+
+// After a count the model must not re-check it, but a question that also asks to see
+// lines ("count errors per pod and show me the top error messages") keeps its second
+// half: the rule once said "no further fetch" outright.
+func TestLogCountResponseRule_KeepsTheSecondHalfOfAMixedQuestion(t *testing.T) {
+	rule := logCountResponseRule(countingProvider(t, true))
+	assert.Contains(t, rule, "do not re-count it with a shell pass or check it with another fetch")
+	assert.Contains(t, rule, "fetch those separately with an ordinary line query after the count")
+	assert.NotContains(t, rule, "no shell pass and no further fetch", "an unscoped ban drops the lines a mixed question asks for")
+	assert.Contains(t, rule, "A count response with `\"counted\": false` is not an answer", "a diagnosed count is fixed and counted again, not reported")
+
+	assert.Empty(t, logCountResponseRule(countingProvider(t, false)), "switched off: the prompt stays as it was")
+}
+
+// A count answer has no lines to cite. Where counting is on, the evidence rule says the
+// count is the evidence; elsewhere it is unchanged.
+func TestSharedConstraints_CountIsEvidenceOnlyWhereCounting(t *testing.T) {
+	const lines = "MUST cite concrete log lines, timestamps, or error signatures as evidence. Never speculate beyond the data."
+	for _, mode := range []logModeV3{logModeRoutineV3, logModeInvestigationV3, logModeEnumerationV3} {
+		counting := sharedConstraints(mode, countingProvider(t, true))
+		assert.Contains(t, counting[0], "for a count, the count response's `total`, `series` and `counted_window` are the evidence")
+
+		assert.Equal(t, lines, sharedConstraints(mode, countingProvider(t, false))[0], "switched off")
+		assert.Equal(t, lines, sharedConstraints(mode, services_server.ObservabilityProvider{Provider: "signoz"})[0], "a backend that cannot count")
+	}
+}
+
+// Count questions phrased as a list or a comparison are not ROUTINE, so the canonical
+// count form is not in their prompt: "list error counts per pod" is ENUMERATION and "were
+// there more errors per pod" INVESTIGATION. Their prompts must still send per-label
+// counts to the backend instead of a line fetch and a grep pipeline.
+func TestLogAgent_CountQuestionsOutsideRoutineAskTheBackendToCount(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	const rule = "**Counts per label:**"
+	cases := []struct {
+		question string
+		mode     string
+	}{
+		{"list error counts per pod in namespace nudgebee for the last hour", "ENUMERATION"},
+		{"show error counts per pod in namespace nudgebee", "ENUMERATION"},
+		{"were there more errors per pod in the last hour than usual", "INVESTIGATION"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.question, func(t *testing.T) {
+			counting := newLogAgent("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", countingProvider(t, true))
+			prompt := strings.Join(counting.GetSystemPrompt(ctx, core.NBAgentRequest{Query: tc.question}).Instructions, "\n")
+			require.Contains(t, prompt, "MODE = "+tc.mode)
+			assert.Contains(t, prompt, rule)
+
+			plain := newLogAgent("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", services_server.ObservabilityProvider{Provider: "signoz"})
+			assert.NotContains(t, strings.Join(plain.GetSystemPrompt(ctx, core.NBAgentRequest{Query: tc.question}).Instructions, "\n"), rule,
+				"a backend that cannot count keeps its prompt")
+		})
+	}
+
+	// ENUMERATION's own pipeline groups by message signature, which a count cannot do,
+	// so the rule leaves it for questions that also ask for the distinct errors.
+	enumeration := strings.Join(enumerationInstructions(countingProvider(t, true)), "\n")
+	assert.Contains(t, enumeration, "run them only when the question also asks for the distinct errors")
+	investigation := strings.Join(investigationInstructions(countingProvider(t, true)), "\n")
+	assert.Contains(t, investigation, "Keep this broad fetch and the sweeps below for the evidence and the trigger.")
+}
+
+// The counting rules decide from the current question: the original one may ask for a
+// count and for lines, and an event run's text is not a question at all.
+func TestLogCountRules_DecideFromTheCurrentQuestion(t *testing.T) {
+	provider := countingProvider(t, true)
+	assert.Contains(t, logCountQueryRule(provider), "when the CURRENT question asks HOW MANY lines match")
+	assert.Contains(t, logCountQueryRule(provider), "Decide whether to count from the current question alone")
+	perLabel := strings.Join(logCountPerLabelRule(provider, ""), "")
+	assert.Contains(t, perLabel, "Decide this from the current question")
+	assert.Contains(t, perLabel, "in the last <window>", "the question's window, not a fixed hour")
+	assert.Contains(t, perLabel, "The ban on error keywords above is for the broad fetch")
+	assert.Contains(t, logCountResponseRule(provider), "`total_note` (`total` is a lower bound: say \"at least\")")
 }

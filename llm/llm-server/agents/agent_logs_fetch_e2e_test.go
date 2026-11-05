@@ -708,3 +708,54 @@ func TestFetchLogsDirect_DiagnosisBudget_E2E(t *testing.T) {
 	_, fellBack = ask(level("verbose"))
 	assert.True(t, fellBack, "3rd diagnosis: budget spent, fallback as before")
 }
+
+// TestLogAgentCountMode_E2E asks the log agent the count question of #42561 on an
+// account whose log backend counts (supports_log_count). The backend must do the
+// counting: one fetch_logs_direct call whose logs_execute_v2 request carried a count
+// and came back in count mode, and no kubectl. The logged counted_window and series are
+// what a read-only `SELECT <pod>, count() ... GROUP BY` over that window, with the
+// executed where, must equal.
+func TestLogAgentCountMode_E2E(t *testing.T) {
+	if os.Getenv("RUN_LOG_AGENT_E2E") == "" {
+		t.Skip("gated: set RUN_LOG_AGENT_E2E=1 and the normal live log environment")
+	}
+	tenantID := os.Getenv("TEST_TENANT")
+	accountID := os.Getenv("TEST_ACCOUNT")
+	userID := os.Getenv("TEST_USER")
+	require.NotEmpty(t, tenantID, "TEST_TENANT is required")
+	require.NotEmpty(t, accountID, "TEST_ACCOUNT is required")
+	require.NotEmpty(t, userID, "TEST_USER is required")
+	if provider := newFetchLogsAgent(accountID).provider; !tools.LogCountEnabled(provider) {
+		t.Skipf("log provider %q does not count (supports_log_count=false or llm_server_fetch_logs_count_mode_enabled off)", provider.Provider)
+	}
+
+	ctx := security.NewRequestContextForTenantAccountAdmin(tenantID, userID, []string{accountID})
+	agent, err := getLogAgent(ctx, accountID)
+	require.NoError(t, err)
+	sessionID := "logs-count-e2e-" + uuid.NewString()[:8]
+	started := time.Now()
+	resp, err := core.HandleConversationSessionRequest(ctx, agent, userID, accountID, sessionID, "count error log lines per pod in namespace nudgebee in the last hour")
+	require.NoError(t, err)
+	elapsed := time.Since(started)
+	t.Logf("PRESERVED count case conversation_id=%s session_id=%s duration=%s response=%v", resp.ConversationId, sessionID, elapsed, resp.Response)
+	require.Equal(t, core.ConversationStatusCompleted, resp.Status)
+
+	calls, err := core.GetConversationDao().ListRunToolCallsByMessage(resp.MessageId,
+		[]string{FetchLogsDirectToolName, tools.ToolLogsExecuteV2, tools.ToolExecuteKubectlCommand}, "")
+	require.NoError(t, err)
+	byName := map[string]int{}
+	for _, call := range calls {
+		byName[call.ToolName]++
+		switch call.ToolName {
+		case tools.ToolLogsExecuteV2:
+			t.Logf("logs_execute_v2 command: %s", call.Parameters)
+			assert.Contains(t, call.Parameters, `"count"`, "the query must ask the backend to count")
+			assert.Contains(t, call.Response, `"mode":"count"`, "the backend must answer in count mode")
+		case FetchLogsDirectToolName:
+			t.Logf("fetch_logs_direct response (compare counted_window and series with ClickHouse): %s", call.Response)
+		}
+	}
+	assert.Equal(t, 1, byName[FetchLogsDirectToolName], "one count call answers the question")
+	assert.Zero(t, byName[tools.ToolExecuteKubectlCommand], "a backend count must not be replaced or rebuilt with kubectl")
+	assert.LessOrEqual(t, elapsed, 30*time.Second, "the issue's bar: one count in about 30 s, not 187 s of retries")
+}

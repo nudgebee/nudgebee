@@ -51,10 +51,31 @@ func (m ShellTool) GetType() core.NBToolType {
 
 func (m ShellTool) Description() string {
 	if config.Config.LlmServerWorkspaceNbctlEnabled {
-		return shellToolDescription + shellNbctlHint
+		return shellToolDescription + shellNbctlHintFor(m.AccountId)
 	}
 	return shellToolDescription
 }
+
+// shellNbctlHintFor is shellNbctlHint for one account. Where its log backend counts
+// lines itself (and count mode is on), the counting sentence sends log-line counts to
+// the logs tools instead of offering nbctl count queries the logs agent must not use.
+// The lookup is the cached one the orchestrator's nbctl nudge reads.
+func shellNbctlHintFor(accountId string) string {
+	if accountId == "" || !config.Config.LlmServerFetchLogsCountModeEnabled || !NbctlAccountProviders(accountId).LogsCanCount {
+		return shellNbctlHint
+	}
+	return strings.Replace(shellNbctlHint, shellNbctlCountAdvice, shellLogsCountAdvice, 1)
+}
+
+// shellNbctlCountAdvice is shellNbctlHint's counting sentence, verbatim;
+// shellLogsCountAdvice replaces it where the log backend counts.
+const (
+	shellNbctlCountAdvice = "For counts, " + shellNbctlCountAdviceBody
+	// shellNbctlCountAdviceBody is the nbctl way to count, kept in both sentences so an
+	// agent without the logs tools (k8s-native) still has it.
+	shellNbctlCountAdviceBody = "ask the provider to count instead of pulling lines: an Elasticsearch aggregation comes back in `.series`; a LogQL `count_over_time` comes back in `.logs`, each entry's `message` being the count. "
+	shellLogsCountAdvice      = "For counts of log lines (\"how many error lines per pod in the last hour\"), this account's log backend counts every matching line over exactly the window asked for: when you hold `fetch_logs_direct` or the `logs` tool, ask it for the count rather than nbctl. Otherwise, or when a script needs the count in a file, " + shellNbctlCountAdviceBody
+)
 
 // shellNbctlHint lists nbctl when it is enabled in the workspace.
 const shellNbctlHint = `

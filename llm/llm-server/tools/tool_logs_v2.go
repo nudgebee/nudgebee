@@ -122,6 +122,11 @@ func (t *NBLogToolV2) Call(nbRequestContext core.NbToolContext, input core.NBToo
 	if err != nil {
 		return core.NBToolResponse{}, err
 	}
+	if !LogCountEnabled(logProvider) {
+		// Switched off, or a backend that cannot count: read lines, as before count
+		// mode existed, even when the model asked for a count.
+		queryBuilder.Count = nil
+	}
 	if queryBuilder.Limit == 0 {
 		queryBuilder.Limit = 1000
 	}
@@ -143,7 +148,11 @@ func (t *NBLogToolV2) Call(nbRequestContext core.NbToolContext, input core.NBToo
 		start, end = t1.UTC(), t2.UTC()
 	}
 	requestedStart, requestedEnd := start, end
-	start, end = ExpandNarrowTimeWindow(nbRequestContext.Ctx.GetLogger(), start, end)
+	if queryBuilder.Count == nil {
+		// A count covers exactly the window asked for: a widened one would count lines
+		// outside it.
+		start, end = ExpandNarrowTimeWindow(nbRequestContext.Ctx.GetLogger(), start, end)
+	}
 	widened := !start.Equal(requestedStart) || !end.Equal(requestedEnd)
 
 	index := queryBuilder.Index
@@ -159,7 +168,7 @@ func (t *NBLogToolV2) Call(nbRequestContext core.NbToolContext, input core.NBToo
 		if index != "" {
 			configs["index"] = index
 		}
-		return executeFetchLogsCanonical(nbRequestContext, logProvider, queryBuilder.Where, configs)
+		return executeFetchLogsCanonical(nbRequestContext, logProvider, queryBuilder.Where, queryBuilder.Count, configs)
 	}
 
 	response, err := read(start, end)
@@ -199,7 +208,8 @@ func (t *NBLogToolV2) Call(nbRequestContext core.NbToolContext, input core.NBToo
 		}, errors.Wrap(core.ErrUnableToFetchData, err.Error())
 	}
 
-	if len(response.Logs) == 0 {
+	if len(response.Logs) == 0 && response.Mode != core.LogResultModeCount {
+		// A count answer carries no lines by design; its Total says what matched.
 		// Fold the human-readable message (the ValidateRequest diagnosis suggestion,
 		// or the generic "broaden your query" guidance) into Suggestion and still
 		// serialize the full response — response.Metadata.Query/Provider already
