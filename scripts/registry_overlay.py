@@ -152,13 +152,12 @@ def build_overlay(chart_dir, registry, pull_secret):
     # Explicit, so a values file that keeps init images elsewhere cannot win.
     overlay.setdefault("global", {}).setdefault("initImages", {})["registry"] = registry
     agent = overlay.setdefault("nudgebee-agent", {})
-    agent.setdefault("runner", {})["image_registry"] = registry
     if pull_secret:
         secrets = [{"name": pull_secret}]
         overlay.setdefault("global", {})["imagePullSecrets"] = secrets
         overlay.setdefault("nudgebee-qdrant-server", {})["imagePullSecrets"] = secrets
         overlay.setdefault("temporal", {})["imagePullSecrets"] = secrets
-        agent["runner"]["imagePullSecrets"] = secrets
+        agent.setdefault("runner", {})["imagePullSecrets"] = secrets
         agent.setdefault("kubewatch", {})["imagePullSecrets"] = secrets
         agent.setdefault("nodeAgent", {})["imagePullSecrets"] = secrets
         agent.setdefault("runnerServiceAccount", {})["imagePullSecrets"] = secrets

@@ -115,7 +115,9 @@ jest.mock('@api1/account', () => ({
   },
 }));
 
+// Partial: the modal's import chain (auth → integrationProviderGrants) needs the real helpers.
 jest.mock('src/utils/common', () => ({
+  ...jest.requireActual('src/utils/common'),
   isK8sAccountNameValid: jest.fn((value) => value.length >= 4 && value.length <= 50),
 }));
 
@@ -204,6 +206,23 @@ describe('K8sAccountModal', () => {
     await waitFor(() => {
       expect(screen.getByTestId('finish-btn')).toBeInTheDocument();
     });
+  });
+
+  // The agent chart reads no `runner.image_registry`, so offering a registry
+  // override produced an install that silently pulled from ghcr.io anyway (#43171).
+  it('offers no image-registry override in step 2', async () => {
+    const { isK8sAccountNameValid } = require('src/utils/common');
+    isK8sAccountNameValid.mockReturnValue(true);
+    render(<K8sAccountModal {...defaultProps} />);
+    fireEvent.change(screen.getByLabelText(/^Account Name/), { target: { value: 'MyCluster' } });
+    fireEvent.click(screen.getByTestId('create-k8s-acc'));
+    await waitFor(() => {
+      expect(screen.getByText(/helm upgrade --install/)).toBeInTheDocument();
+    });
+    // The field lived in a collapsed "Advanced" section that held nothing else.
+    expect(screen.queryByText('Advanced')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Image Registry')).not.toBeInTheDocument();
+    expect(screen.queryByText(/image_registry/)).not.toBeInTheDocument();
   });
 
   it('calls handleClose with true once the agent connects — an account was created', async () => {

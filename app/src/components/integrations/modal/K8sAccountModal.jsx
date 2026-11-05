@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Grid, Typography, Box, ButtonBase } from '@mui/material';
+import { Grid, Typography, Box } from '@mui/material';
 import { Divider } from '@ui/Divider';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import apiAccount from '@api1/account';
@@ -167,9 +167,6 @@ const K8sAccountModal = ({ openModal, handleClose, handleOnAccountCreate }) => {
   // either, and changing them later means re-running the install.
   const [nodeAgentEnabled, setNodeAgentEnabled] = useState(true);
   const [podMonitorEnabled, setPodMonitorEnabled] = useState(true);
-  const [imageRegistry, setImageRegistry] = useState(DEFAULT_IMAGE_REGISTRY);
-  // Collapsed by default — most installs never touch it.
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   // Helm leads: its values are explicit/reviewable and it's the only tab where
   // every option on this screen is honoured (the shell installer has no Pod
   // Monitor flag). See docs/k8s-onboarding.md §1.6.
@@ -210,8 +207,6 @@ const K8sAccountModal = ({ openModal, handleClose, handleOnAccountCreate }) => {
     setAgentInstalled(false);
     setNodeAgentEnabled(true);
     setPodMonitorEnabled(true);
-    setImageRegistry(DEFAULT_IMAGE_REGISTRY);
-    setAdvancedOpen(false);
     setActiveInstallTab('helm');
     setIsPreview(false);
   };
@@ -373,9 +368,6 @@ const K8sAccountModal = ({ openModal, handleClose, handleOnAccountCreate }) => {
     if (k8sCollectorUrl) {
       cmd += ` -c "${k8sCollectorUrl}"`;
     }
-    if (imageRegistry && imageRegistry !== DEFAULT_IMAGE_REGISTRY) {
-      cmd += ` -i "${imageRegistry}"`;
-    }
     if (!nodeAgentEnabled) {
       cmd += ' -d true';
     }
@@ -387,7 +379,7 @@ const K8sAccountModal = ({ openModal, handleClose, handleOnAccountCreate }) => {
     }
 
     return cmd;
-  }, [authKey, relayUrl, k8sCollectorUrl, imageRegistry, nodeAgentEnabled, signingPublicKey]);
+  }, [authKey, relayUrl, k8sCollectorUrl, nodeAgentEnabled, signingPublicKey]);
 
   const helmCommand = useMemo(() => {
     const staticCommands = `helm repo add nudgebee-agent https://nudgebee.github.io/k8s-agent/
@@ -402,9 +394,6 @@ helm repo update`;
     }
     if (k8sCollectorUrl) {
       upgradeCommand += ` \\\n  --set runner.nudgebee.endpoint="${k8sCollectorUrl}"`;
-    }
-    if (imageRegistry && imageRegistry !== DEFAULT_IMAGE_REGISTRY) {
-      upgradeCommand += ` \\\n  --set runner.image_registry="${imageRegistry}"`;
     }
     // Bare-minimum install: the chart enables the Prometheus stack, OpenCost
     // and the OTel collector by default, so turn all three off explicitly.
@@ -423,7 +412,7 @@ helm repo update`;
     }
 
     return `${staticCommands}\n\n${upgradeCommand}`;
-  }, [authKey, relayUrl, k8sCollectorUrl, imageRegistry, nodeAgentEnabled, podMonitorEnabled, signingPublicKey]);
+  }, [authKey, relayUrl, k8sCollectorUrl, nodeAgentEnabled, podMonitorEnabled, signingPublicKey]);
 
   const copyShellToClipboard = () => {
     try {
@@ -724,72 +713,6 @@ helm repo update`;
                     <WhyNote>Is it needed? Not if your apps publish no custom metrics, or if a PodMonitor you already manage scrapes them.</WhyNote>
                   </Box>
                 </Box>
-              </Box>
-
-              <Box
-                sx={{
-                  mt: 'var(--ds-space-3)',
-                  border: `1px solid ${ds.gray[200]}`,
-                  borderRadius: 'var(--ds-radius-lg)',
-                  overflow: 'hidden',
-                }}
-              >
-                <ButtonBase
-                  id='advanced-toggle'
-                  component='div'
-                  sx={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 1,
-                    p: 'var(--ds-space-2) var(--ds-space-3)',
-                    width: '100%',
-                    justifyContent: 'flex-start',
-                    backgroundColor: ds.background[100],
-                    '&:hover': { backgroundColor: 'var(--ds-background-200)' },
-                  }}
-                  onClick={() => setAdvancedOpen((prev) => !prev)}
-                  aria-expanded={advancedOpen}
-                  aria-controls='adv-fields-panel'
-                >
-                  <Typography
-                    sx={{
-                      fontSize: 'var(--ds-text-small)',
-                      color: ds.gray[400],
-                      transition: 'transform 0.2s',
-                      lineHeight: 1,
-                      transform: advancedOpen ? 'rotate(90deg)' : 'rotate(0deg)',
-                    }}
-                  >
-                    ›
-                  </Typography>
-                  <Typography sx={{ fontSize: 'var(--ds-text-body)', fontWeight: 'var(--ds-font-weight-semibold)', color: ds.brand[600] }}>
-                    Advanced
-                  </Typography>
-                  <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[400], ml: 'var(--ds-space-1)' }}>
-                    Private registry · air-gapped environments
-                  </Typography>
-                </ButtonBase>
-                {advancedOpen && (
-                  <Box
-                    id='adv-fields-panel'
-                    role='region'
-                    sx={{
-                      p: 'var(--ds-space-3)',
-                      borderTop: `1px solid ${ds.gray[300]}`,
-                      backgroundColor: 'var(--ds-background-200)',
-                    }}
-                  >
-                    <Input
-                      id='image-registry'
-                      value={imageRegistry}
-                      size='sm'
-                      label='Image Registry'
-                      onChange={setImageRegistry}
-                      placeholder={`${DEFAULT_IMAGE_REGISTRY} (default)`}
-                    />
-                    <WhyNote>Change it only for air-gapped or on-prem clusters that mirror our images into a private registry.</WhyNote>
-                  </Box>
-                )}
               </Box>
 
               <Divider color={ds.gray[300]} sx={{ my: 'var(--ds-space-6)' }} />

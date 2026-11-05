@@ -251,8 +251,6 @@ const createUserTour: TourDef = {
  *   #create-k8s-acc          → K8sAccountModal "Next" button
  *   #learn-how-to-install-btn→ header "Learn How to Install" link (both steps)
  *   #included-components     → step-2 component checkbox grid (on by default)
- *   #advanced-toggle         → step-2 "Advanced" expander (opened to reveal fields)
- *   #adv-fields-panel        → step-2 Image Registry input
  *   #panel-helm              → step-2 Helm install-command panel (the default tab)
  *   #tab-shell               → step-2 "Shell Script" install-method tab (Tabs id=`tab-<value>`)
  *
@@ -328,30 +326,6 @@ const connectClusterTour: TourDef = {
       description: 'The Node Agent and Pod Monitor are on by default — untick one you don’t need. The install command updates automatically.',
       side: 'top',
       align: 'center',
-    },
-    {
-      element: '#advanced-toggle',
-      title: 'Advanced options',
-      description: 'Installing on an air-gapped or on-prem cluster that mirrors our images into a private registry? Open Advanced to set it.',
-      side: 'top',
-      align: 'start',
-      // Expand the Advanced panel so the next step's fields are on screen.
-      // Check for the panel itself, not the toggle's aria-expanded: driver.js
-      // sets aria-expanded="true" on whatever element it spotlights, so while
-      // this step is showing the toggle always reads as expanded and the
-      // click was skipped — the guide then ended waiting for the panel.
-      onBeforeNext: () => {
-        if (!document.querySelector('#adv-fields-panel')) {
-          document.querySelector<HTMLElement>('#advanced-toggle')?.click();
-        }
-      },
-    },
-    {
-      element: '#adv-fields-panel',
-      title: 'Private image registry',
-      description: 'Point the agent at the registry your cluster pulls from. Leave it blank to use the default.',
-      side: 'top',
-      align: 'start',
     },
     {
       element: '#panel-helm',
