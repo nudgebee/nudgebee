@@ -2,22 +2,34 @@ package observability
 
 import (
 	"fmt"
+	"nudgebee/services/ml"
 	"nudgebee/services/security"
 )
 
-// CheckElasticsearchRightsizing reports whether rightsizing may run for an account
-// whose metrics are in Elasticsearch. ml-k8s-server's queries go through api-server,
-// which holds the connection, so this only confirms the connection can be read.
+// ElasticsearchRightsizingConfig resolves the account's Elasticsearch connection into
+// the shape ml-k8s-server needs, mirroring what integrations.GetDatadogConfigs does
+// for Datadog. Rightsizing lives in ml-k8s-server and queries the metrics backend
+// itself, so the connection has to travel with the trigger.
 //
-// Cognito-signed clusters are still refused. api-server can sign their queries, so
-// this is a decision that can be lifted rather than a technical limit.
-func CheckElasticsearchRightsizing(ctx *security.RequestContext, accountId string) error {
+// Cognito-signed clusters are rejected here rather than at the far end: SigV4 signing
+// is Go-only today, and an unsigned request would come back 403 as "no data", which is
+// the failure mode this whole change set exists to remove.
+func ElasticsearchRightsizingConfig(ctx *security.RequestContext, accountId string) (*ml.ElasticsearchMetricsConfig, error) {
 	cfg, err := GetElasticsearchConfig(ctx, accountId)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if cfg.AuthType == "cognito" {
-		return fmt.Errorf("rightsizing over Elasticsearch does not support cognito authentication (account %s)", accountId)
+		return nil, fmt.Errorf("rightsizing over Elasticsearch does not support cognito authentication (account %s)", accountId)
 	}
-	return nil
+	return &ml.ElasticsearchMetricsConfig{
+		Url:           cfg.Url,
+		AuthType:      cfg.AuthType,
+		Username:      cfg.Username,
+		Password:      cfg.Password,
+		ApiKey:        cfg.ApiKey,
+		BearerToken:   cfg.BearerToken,
+		MetricsIndex:  cfg.MetricsIndex,
+		TLSSkipVerify: cfg.TLSSkipVerify,
+	}, nil
 }
