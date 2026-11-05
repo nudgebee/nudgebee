@@ -33,12 +33,11 @@ var DefaultAzureServiceTypeFilter = map[string][]string{
 	"microsoft.security/pricings": {},
 
 	// Observability config — alerting/monitoring metadata, not topology
-	"microsoft.insights":                       {},
-	"microsoft.insights/metricalerts":          {},
-	"microsoft.insights/actiongroups":          {},
-	"microsoft.insights/scheduledqueryrules":   {},
-	"microsoft.network/networkwatchers":        {},
-	"microsoft.operationalinsights/workspaces": {},
+	"microsoft.insights":                     {},
+	"microsoft.insights/metricalerts":        {},
+	"microsoft.insights/actiongroups":        {},
+	"microsoft.insights/scheduledqueryrules": {},
+	"microsoft.network/networkwatchers":      {},
 
 	// Niche / non-resources
 	"microsoft.eventgrid/extensiontopics": {}, // helper records, not actual topics

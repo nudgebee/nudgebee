@@ -21,6 +21,7 @@ var aksClusterSchema = core.SpecificTypeSchema{
 		{Name: "nsg_id"},
 		{Name: "resource_group", Indexed: true},
 		{Name: "vnet_name_hierarchy"},
+		{Name: "log_analytics_workspace_id"}, // Container Insights destination → EMITS_LOGS_TO
 		// Additional provider fields (not yet emitted by our extractor):
 		// (fqdn is represented by the declared dns_name field)
 		{Name: "provisioning_state"},
@@ -40,31 +41,71 @@ func (s *AzureSource) extractAKSMetadata(properties map[string]interface{}, meta
 	if nodePoolCount, ok := metaMap["nodePoolCount"]; ok {
 		properties["node_pool_count"] = nodePoolCount
 	}
+	if workspaceID := containerInsightsWorkspaceID(metaMap); workspaceID != "" {
+		properties["log_analytics_workspace_id"] = workspaceID
+	}
 }
 
-// createAKSEdges creates edges for AKS → VNet/Subnet
+// containerInsightsWorkspaceID returns the lowercased Log Analytics workspace the
+// cluster's Container Insights add-on sends its logs to, or "". The add-on key is
+// "omsagent" in ARM responses; matched case-insensitively.
+func containerInsightsWorkspaceID(metaMap map[string]interface{}) string {
+	addons, _ := metaMap["addonProfiles"].(map[string]interface{})
+	for name, raw := range addons {
+		if !strings.EqualFold(name, "omsagent") {
+			continue
+		}
+		addon, _ := raw.(map[string]interface{})
+		if enabled, ok := addon["enabled"].(bool); ok && !enabled {
+			return ""
+		}
+		config, _ := addon["config"].(map[string]interface{})
+		id, _ := config["logAnalyticsWorkspaceResourceID"].(string)
+		return strings.ToLower(id)
+	}
+	return ""
+}
+
+// createAKSEdges creates edges for AKS → VNet/Subnet and AKS → Log Analytics
 func (s *AzureSource) createAKSEdges(aksNodes []*core.DbNode, lookup *sources.NodeLookup, req *core.SourceBuildRequest) []*core.DbEdge {
 	edges := make([]*core.DbEdge, 0)
 
 	for _, aksNode := range aksNodes {
 		// AKS → Subnet
-		if subnetID, ok := aksNode.Properties["subnet_id"].(string); ok && subnetID != "" {
-			if subnetNode, exists := lookup.ByResourceID[strings.ToLower(subnetID)]; exists {
-				edges = append(edges, s.createEdge(aksNode, subnetNode, core.RelationshipHostedOn,
-					map[string]interface{}{"connection_type": "subnet"}, req))
-			}
+		if subnetNode := referencedNode(aksNode, "subnet_id", lookup); subnetNode != nil {
+			edges = append(edges, s.createEdge(aksNode, subnetNode, core.RelationshipHostedOn,
+				map[string]interface{}{"connection_type": "subnet"}, req))
 		}
 
 		// AKS → VNet
-		if vnetID, ok := aksNode.Properties["vnet_id"].(string); ok && vnetID != "" {
-			if vnetNode, exists := lookup.ByResourceID[strings.ToLower(vnetID)]; exists {
-				edges = append(edges, s.createEdge(aksNode, vnetNode, core.RelationshipHostedOn,
-					map[string]interface{}{"connection_type": "vnet"}, req))
-			}
+		if vnetNode := referencedNode(aksNode, "vnet_id", lookup); vnetNode != nil {
+			edges = append(edges, s.createEdge(aksNode, vnetNode, core.RelationshipHostedOn,
+				map[string]interface{}{"connection_type": "vnet"}, req))
+		}
+
+		// AKS → Log Analytics workspace (Container Insights), the direction AWS
+		// uses for resource → CloudWatch log group. Only a workspace in the same
+		// account is linked; the workspace id stays on the node either way. The
+		// edge comes from the account build: a single-resource AKS patch refreshes
+		// the property but leaves the edge to the next build.
+		if workspaceNode := referencedNode(aksNode, "log_analytics_workspace_id", lookup); workspaceNode != nil {
+			edges = append(edges, s.createEdge(aksNode, workspaceNode, core.RelationshipEmitsLogsTo,
+				map[string]interface{}{"connection_type": "container_insights", "log_type": "container"}, req))
 		}
 	}
 
 	return edges
+}
+
+// referencedNode returns the account's node whose resource id is stored in the
+// node's property key, or nil when the property is empty or the resource is not
+// in the account.
+func referencedNode(node *core.DbNode, key string, lookup *sources.NodeLookup) *core.DbNode {
+	id, _ := node.Properties[key].(string)
+	if id == "" {
+		return nil
+	}
+	return lookup.ByResourceID[strings.ToLower(id)]
 }
 
 // The inventory rows this file's resources claim: what each row's node
