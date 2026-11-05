@@ -172,6 +172,48 @@ const buildLokiSelectorForScoping = (queryItems, excludeLabel) => {
   return `{${matchers.map((m) => renderLokiMatcher(m.label, m.operator, m.value)).join(',')}}`;
 };
 
+// Log providers whose label-value lookup applies `current_filters` (#43218). Mirrors the
+// backend's ScopedLogLabelValuesSource (the LabelValuesApplyCurrentFilters marker in
+// api-server observability); since #43179 logs_list_label_values refuses current_filters
+// for any other source, so the two lists must change together. Loki is not listed: its
+// lookup is scoped through the request.query selector above.
+const CURRENT_FILTERS_LOG_PROVIDERS = ['otel_clickhouse', 'splunk_enterprise'];
+// gqlStringify inlines the map as a GraphQL object literal, whose keys must be Names.
+const GRAPHQL_NAME_KEY = /^[_A-Za-z][_0-9A-Za-z]*$/;
+// Fields that hold the log line rather than a label; never a scope.
+const LINE_TEXT_FIELDS = ['content', 'message', '_body', 'body', 'log', '_raw'];
+
+// Builds `current_filters` ({label: value}) for a scoped value lookup from the sibling
+// chips. The contract is equality only, as the backend's own otherExactFilters scopes:
+// one normalized `_eq` chip per label, on a label the builder knows, keyed by a GraphQL
+// Name (so a dotted Splunk field does not narrow the list), never a line-text field, and
+// never the label being listed. Any other chip leaves the list unscoped, which can show
+// extra values but never hides a valid one.
+const buildExactFiltersForScoping = (queryItems, excludeLabel, knownLabels) => {
+  const known = new Set((knownLabels || []).map((l) => l.label || l.index || l.field));
+  const chipCount = new Map();
+  (queryItems || []).forEach((chip) => chipCount.set(chip.label, (chipCount.get(chip.label) || 0) + 1));
+
+  const filters = {};
+  (queryItems || []).forEach((chip) => {
+    const label = chip?.label;
+    if (
+      normalizeLegacyOperator(chip?.operator) !== '_eq' ||
+      typeof chip.value !== 'string' ||
+      !chip.value ||
+      label === excludeLabel ||
+      !known.has(label) ||
+      !GRAPHQL_NAME_KEY.test(label) ||
+      LINE_TEXT_FIELDS.includes(label) ||
+      chipCount.get(label) > 1
+    ) {
+      return;
+    }
+    filters[label] = chip.value;
+  });
+  return filters;
+};
+
 // For PromQL-family providers (isPromQLFamilyProvider), a label can only appear once
 // in a selector's match list. generateQuery can merge repeated `=` or repeated `!=`
 // chips on the same label into one regex matcher, but any other combination (mixing
@@ -1013,9 +1055,14 @@ const LogQueryBuilderAutocomplete = ({
   // (buildLabelMatchersForScoping / buildLokiSelectorForScoping above), so the per-label
   // value cache below goes stale the moment those chips change -- e.g. reopening the `pod`
   // dropdown after swapping `namespace` must refetch, not replay the previous namespace's
-  // cached pod list.
+  // cached pod list. The CURRENT_FILTERS_LOG_PROVIDERS logs lookups are scoped the same way
+  // (buildExactFiltersForScoping), so their cache resets too.
   useEffect(() => {
-    if (((logProvider === 'prometheus' || logProvider === 'sciencelogic') && providerType === 'metrics') || logProvider === 'loki') {
+    if (
+      ((logProvider === 'prometheus' || logProvider === 'sciencelogic') && providerType === 'metrics') ||
+      logProvider === 'loki' ||
+      (CURRENT_FILTERS_LOG_PROVIDERS.includes(logProvider) && providerType === 'logs')
+    ) {
       setValues({});
     }
   }, [JSON.stringify(queryBlocks), logProvider, providerType]);
@@ -1100,6 +1147,10 @@ const LogQueryBuilderAutocomplete = ({
             logProvider === 'otel_clickhouse') &&
           providerType == 'logs'
         ) {
+          // Only the providers that apply current_filters get them; the rest refuse them.
+          const currentFilters = CURRENT_FILTERS_LOG_PROVIDERS.includes(logProvider)
+            ? buildExactFiltersForScoping(getActiveBlock()?.queryItems, labelName, labels)
+            : {};
           response = await observability.fetchLogLabelValues({
             account_id: accountId,
             label_name: findLabel.label,
@@ -1107,6 +1158,7 @@ const LogQueryBuilderAutocomplete = ({
             // Scope the value lookup to the selected range. Providers that scan raw
             // records (OpenObserve) return nothing without a window; the rest ignore it.
             ...(params?.startTime && params?.endTime ? { start_time: params.startTime, end_time: params.endTime } : {}),
+            ...(Object.keys(currentFilters).length ? { current_filters: currentFilters } : {}),
             request: {},
           });
         } else if (

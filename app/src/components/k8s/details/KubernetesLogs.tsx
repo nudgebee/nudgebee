@@ -37,6 +37,7 @@ import apiAccount from '@api1/account';
 import ticketsApi from '@api1/tickets';
 import TicketLink from '@shared/links/TicketLink';
 import cache from '@lib/cache';
+import { logsProviderCacheKey } from '@utils/providerCacheKeys';
 import { TicketsIcon } from '@assets';
 import { getNubiIconUrl, useTenantBranding } from '@hooks/useTenantBranding';
 import { Info as InfoIcon, KeyboardArrowDown as KeyboardArrowDownIcon } from '@mui/icons-material';
@@ -60,6 +61,12 @@ const STRUCTURED_BUILDER_PROVIDERS = ['pinot', 'hive'];
 // Case-normalized: logProvider can arrive from the provider cache or the agent-reported
 // connection string, so it is not guaranteed to match the backend's lowercase spelling.
 const isStructuredBuilderProvider = (provider: string) => STRUCTURED_BUILDER_PROVIDERS.includes(provider?.toLowerCase());
+
+// Providers that get the '+/- Logs' row tab (#43218: Loki only). The tab's surrounding-lines
+// fetch (KubernetesPlusMinusLogsGradual) forwards the row's provider override, so a
+// non-default Loki is still queried as Loki. Add a provider here only after its FetchLogs
+// has been shown to serve that fetch's structured namespace / pod where-clause.
+const PLUS_MINUS_LOG_PROVIDERS = ['loki'];
 
 // Workload kinds `kubectl logs <kind>/<name>` can actually resolve to a pod (used by the
 // relay-fallback below). CronJob has no pods of its own — only the Jobs it spawns do — and
@@ -509,6 +516,10 @@ const KubernetesLogs: React.FC<KubernetesLogProps> = ({
                   ? handleLogQueryFromDrilldown
                   : undefined,
               logQuery: drilldownQuery,
+              // '+/- Logs' fetches the surrounding lines on its own, so it must name the
+              // provider these rows came from. Same rule as handleSubmit: only when the
+              // user has switched away from the account default.
+              providerOverride: logProvider && defaultProvider && logProvider !== defaultProvider ? logProvider : undefined,
             },
           },
           {
@@ -557,6 +568,7 @@ const KubernetesLogs: React.FC<KubernetesLogProps> = ({
     },
     [
       logProvider,
+      defaultProvider,
       showQueryTextBox,
       onMenuClick,
       handleLogQueryFromDrilldown,
@@ -863,7 +875,7 @@ const KubernetesLogs: React.FC<KubernetesLogProps> = ({
       // v5: + log_text_field (#39573). The bump matters — a v4 entry predates the
       // field, and silently reading it as undefined would pin this account to the
       // legacy spelling for the rest of the hour.
-      const cacheKey = `${accountId}-log-v5`;
+      const cacheKey = logsProviderCacheKey(accountId);
       const cached = cache.get(cacheKey);
 
       if (cached && typeof cached === 'object' && cached.provider) {
@@ -1096,13 +1108,16 @@ const KubernetesLogs: React.FC<KubernetesLogProps> = ({
     }
   }, [ticketReferenceMap]);
 
+  // Two-way: switching to a provider outside PLUS_MINUS_LOG_PROVIDERS must remove the tab,
+  // not just stop adding it. Returns prevTabs untouched when nothing changes.
   useEffect(() => {
-    if (logProvider === 'loki') {
-      setTabs((prevTabs) => {
-        if (prevTabs.some((tab) => tab.key === 'log-plus-minus')) return prevTabs;
-        return [...prevTabs, { text: '+/- Logs', value: 1, key: 'log-plus-minus' }];
-      });
-    }
+    const wantPlusMinus = PLUS_MINUS_LOG_PROVIDERS.includes(logProvider);
+    setTabs((prevTabs) => {
+      const hasPlusMinus = prevTabs.some((tab) => tab.key === 'log-plus-minus');
+      if (wantPlusMinus === hasPlusMinus) return prevTabs;
+      if (wantPlusMinus) return [...prevTabs, { text: '+/- Logs', value: 1, key: 'log-plus-minus' }];
+      return prevTabs.filter((tab) => tab.key !== 'log-plus-minus');
+    });
   }, [logProvider]);
 
   if (!providerCheckDone) {
@@ -1380,7 +1395,7 @@ const KubernetesLogs: React.FC<KubernetesLogProps> = ({
               headers={['Date', { name: 'Message', width: '90%' }, '']}
               rowsPerPage={data.length}
               showExpandable={true}
-              expandable={{ tabs: showPlusMinusTab ? tabs : tabs.filter((f) => f.value !== 1) }}
+              expandable={{ tabs: showPlusMinusTab ? tabs : tabs.filter((f) => f.key !== 'log-plus-minus') }}
               loading={loading}
               onPageChange={undefined}
               onSortChange={undefined}

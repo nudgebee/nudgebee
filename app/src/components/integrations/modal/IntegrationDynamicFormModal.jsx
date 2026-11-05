@@ -36,7 +36,7 @@ import { DeleteIconRed as NewDelete, infoIcon } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import apiTicketIntegrations from '@api1/tickets';
-import cache from '@lib/cache';
+import { invalidateProviderCache } from '@utils/providerCacheKeys';
 import VmAgentCredentialsDialog from './VmAgentCredentialsDialog';
 import k8sApi from '@api1/kubernetes';
 import { clustersCollectingClickHouseLogs, showsAgentProviderToggle } from './clickHouseLogsToggle';
@@ -1183,11 +1183,7 @@ const IntegrationDynamicFormModal = ({
         }
 
         // Invalidate cached provider for the affected account
-        const providerCacheSuffix = { default_log_provider: '-log', default_traces_provider: '-traces', default_metrics_provider: '-metrics' };
-        const suffix = providerCacheSuffix[providerKey];
-        if (suffix) {
-          cache.del(`${cloudAccountId}${suffix}`);
-        }
+        invalidateProviderCache(cloudAccountId, providerKey);
 
         snackbar.success(`Account mapping ${newValue ? 'enabled' : 'disabled'} successfully`);
       } else {

@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import LogQueryBuilderAutocomplete from '../LogQueryBuilderAutocomplete';
 import apiKubernetes1 from '@api1/kubernetes1';
+import observability from '@api1/observability';
 import { toast } from '@ui/Toast';
 
 jest.mock('@api1/kubernetes1', () => ({ __esModule: true, default: { knowledgeGraphFilterOptionLabelValues: jest.fn() } }));
-jest.mock('@api1/observability', () => ({ __esModule: true, default: {} }));
+jest.mock('@api1/observability', () => ({ __esModule: true, default: { fetchLogLabels: jest.fn(), fetchLogLabelValues: jest.fn() } }));
 jest.mock('@ui/Toast', () => {
   const api = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
   return { toast: api, snackbar: api };
@@ -245,5 +246,132 @@ describe('LogQueryBuilderAutocomplete — KG values tagged with their provider',
     await waitFor(() =>
       expect(onQueryItemsChange).toHaveBeenLastCalledWith([expect.objectContaining({ label: 'region', operator: '=', value: 'us-east1' })])
     );
+  });
+});
+
+/*
+ * #43218: on ClickHouse logs the pod value list ignored a `namespace = demo` chip and
+ * listed every namespace's pods. The lookup now sends the equality chips as
+ * current_filters, only to the providers whose backend applies them (#43179 refuses
+ * them everywhere else).
+ */
+describe('LogQueryBuilderAutocomplete — scoped value lookup (#43218)', () => {
+  const SCOPE_LABELS = [{ label: 'namespace' }, { label: 'pod' }, { label: 'k8s.pod.name' }, { label: 'message' }];
+  const DESCRIPTORS = [
+    { token: '_eq', chip_label: '=', kinds: ['chip'] },
+    { token: '_neq', chip_label: '!=', kinds: ['chip'] },
+  ];
+  const PARAMS = { startTime: 1700000000000, endTime: 1700003600000 };
+  const chip = (label, operator, value, id) => ({ id, label, operator, value });
+
+  const renderBuilder = (logProvider, queryItems) =>
+    render(
+      <LogQueryBuilderAutocomplete
+        accountId='acc-1'
+        logProvider={logProvider}
+        providerType='logs'
+        operatorDescriptors={DESCRIPTORS}
+        params={PARAMS}
+        queryItems={queryItems}
+        onQueryItemsChange={() => {}}
+        allowMultipleQueries={false}
+        height='auto'
+        width='100%'
+      />
+    );
+
+  // Typing `<label> =` completes the operator and fetches that label's values. Clearing
+  // first returns the field to the label step (and its initial placeholder) for a reopen.
+  const openValues = async (label) => {
+    const input = screen.getByRole('textbox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input).toHaveAttribute('placeholder', 'Type label name or select from suggestions.');
+    fireEvent.change(input, { target: { value: `${label} =` } });
+    await waitPastDebounce();
+  };
+
+  const lastValuesRequest = () => observability.fetchLogLabelValues.mock.calls[observability.fetchLogLabelValues.mock.calls.length - 1][0];
+
+  beforeEach(() => {
+    observability.fetchLogLabels.mockReset();
+    observability.fetchLogLabelValues.mockReset();
+    observability.fetchLogLabels.mockResolvedValue({ data: { data: { logs_list_labels: SCOPE_LABELS } } });
+    observability.fetchLogLabelValues.mockResolvedValue({ data: { data: { logs_list_label_values: [{ value: 'api-0' }] } } });
+  });
+
+  it('scopes the pod list on ClickHouse by the namespace chip, without pinning the provider', async () => {
+    renderBuilder('otel_clickhouse', [chip('namespace', '_eq', 'demo', 1)]);
+    await waitFor(() => expect(observability.fetchLogLabels).toHaveBeenCalled());
+
+    await openValues('pod');
+
+    await waitFor(() => expect(observability.fetchLogLabelValues).toHaveBeenCalledTimes(1));
+    expect(lastValuesRequest()).toEqual(expect.objectContaining({ label_name: 'pod', current_filters: { namespace: 'demo' } }));
+    expect(lastValuesRequest()).not.toHaveProperty('log_provider');
+  });
+
+  it.each([
+    ['a != chip', [chip('namespace', '!=', 'demo', 1)], 'pod'],
+    ['two chips on one label', [chip('namespace', '_eq', 'demo', 1), chip('namespace', '_eq', 'prod', 2)], 'pod'],
+    ['a chip on a label the builder does not know', [chip('region', '_eq', 'eu', 1)], 'pod'],
+    ['a chip on a label that is not a GraphQL name', [chip('k8s.pod.name', '_eq', 'api-0', 1)], 'pod'],
+    ['a chip on the log line', [chip('message', '_eq', 'boom', 1)], 'pod'],
+    ['a chip on the label being listed', [chip('namespace', '_eq', 'demo', 1)], 'namespace'],
+  ])('leaves the list unscoped for %s', async (_case, items, label) => {
+    renderBuilder('otel_clickhouse', items);
+    await waitFor(() => expect(observability.fetchLogLabels).toHaveBeenCalled());
+
+    await openValues(label);
+
+    await waitFor(() => expect(observability.fetchLogLabelValues).toHaveBeenCalledTimes(1));
+    expect(lastValuesRequest()).toEqual(expect.objectContaining({ label_name: label }));
+    expect(lastValuesRequest()).not.toHaveProperty('current_filters');
+  });
+
+  it('sends no current_filters to a provider that refuses them (OpenObserve)', async () => {
+    renderBuilder('openobserve', [chip('namespace', '_eq', 'demo', 1)]);
+    await waitFor(() => expect(observability.fetchLogLabels).toHaveBeenCalled());
+
+    await openValues('pod');
+
+    await waitFor(() => expect(observability.fetchLogLabelValues).toHaveBeenCalledTimes(1));
+    expect(lastValuesRequest()).not.toHaveProperty('current_filters');
+  });
+
+  it('scopes the list on Splunk Enterprise too', async () => {
+    renderBuilder('splunk_enterprise', [chip('namespace', '_eq', 'demo', 1)]);
+    await waitFor(() => expect(observability.fetchLogLabels).toHaveBeenCalled());
+
+    await openValues('pod');
+
+    await waitFor(() => expect(observability.fetchLogLabelValues).toHaveBeenCalledTimes(1));
+    expect(lastValuesRequest()).toEqual(expect.objectContaining({ current_filters: { namespace: 'demo' } }));
+  });
+
+  it('refetches the pod list when the namespace chip changes', async () => {
+    const { rerender } = renderBuilder('otel_clickhouse', [chip('namespace', '_eq', 'demo', 1)]);
+    await waitFor(() => expect(observability.fetchLogLabels).toHaveBeenCalled());
+    await openValues('pod');
+    await waitFor(() => expect(observability.fetchLogLabelValues).toHaveBeenCalledTimes(1));
+
+    rerender(
+      <LogQueryBuilderAutocomplete
+        accountId='acc-1'
+        logProvider='otel_clickhouse'
+        providerType='logs'
+        operatorDescriptors={DESCRIPTORS}
+        params={PARAMS}
+        queryItems={[chip('namespace', '_eq', 'prod', 1)]}
+        onQueryItemsChange={() => {}}
+        allowMultipleQueries={false}
+        height='auto'
+        width='100%'
+      />
+    );
+    await openValues('pod');
+
+    await waitFor(() => expect(observability.fetchLogLabelValues).toHaveBeenCalledTimes(2));
+    expect(lastValuesRequest()).toEqual(expect.objectContaining({ label_name: 'pod', current_filters: { namespace: 'prod' } }));
   });
 });

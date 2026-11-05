@@ -30,6 +30,7 @@ import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { Button } from '@ui/Button';
 import observability from '@api1/observability';
 import cache from '@lib/cache';
+import { metricsProviderCacheKey } from '@utils/providerCacheKeys';
 import apiAccount from '@api1/account';
 import { useData } from '@context/DataContext';
 import { Info as InfoIcon, KeyboardArrowDown as KeyboardArrowDownIcon } from '@mui/icons-material';
@@ -184,7 +185,7 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
   const fetchDefaultProvider = async () => {
     // v4: cache payload widened to carry available_providers + default_index so the
     // switcher can render from cache without a refetch.
-    const cached = cache.get(`${accountId}-metrics-v4`);
+    const cached = cache.get(metricsProviderCacheKey(accountId));
     if (cached && typeof cached === 'object' && cached.provider) {
       setOperatorDescriptors(cached.operator_descriptors);
       setAvailableProviders(cached.available_providers || []);
@@ -223,7 +224,7 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
       setDefaultIndex(resolvedDefaultIndex);
       setEsIndex(resolvedDefaultIndex);
       cache.set(
-        `${accountId}-metrics-v4`,
+        metricsProviderCacheKey(accountId),
         { provider, operator_descriptors: descriptors, available_providers: providers, default_index: resolvedDefaultIndex },
         5 * 60
       );

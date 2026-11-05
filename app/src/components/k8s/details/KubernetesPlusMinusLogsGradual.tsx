@@ -37,6 +37,8 @@ interface KubernetesPlusMinusLogsGradualProps {
       [key: string]: any;
     };
     logQuery?: string;
+    // The provider the row came from, set only when it is not the account default.
+    providerOverride?: string;
   };
   onMenuClick?: (action: string, data: { stream: LogEntry; data: string }) => void;
   getMenuItem?: () => any[];
@@ -126,6 +128,7 @@ const KubernetesPlusMinusLogsGradual: React.FC<KubernetesPlusMinusLogsGradualPro
         query: '',
         limit: LOG_FETCH_LIMIT,
         offset: 0,
+        ...(query.providerOverride ? { log_provider: query.providerOverride } : {}),
         query_request: {
           where: { _and: andFilters },
         },

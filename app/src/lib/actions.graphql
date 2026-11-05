@@ -5338,6 +5338,7 @@ input FetchLogLabelValuesRequest {
   request: jsonb
   start_time: Float
   end_time: Float
+  current_filters: jsonb
 }
 
 input UserTokenCreateRequest {
