@@ -186,6 +186,15 @@ Traces is the reference implementation; the shape generalises:
 | `vpc_ip_ambiguous_owner` | more than one workload's pods held it during the window (IP reuse) |
 | `vpc_ip_workload_not_in_graph` | exactly one workload held it, but the K8s source didn't emit that workload |
 
+`source="azure-vnet-flow"` — the same rows for Azure VNet flow logs (`flow_sources/azure_vnet_flow_edges.go`, `KG_AZURE_VNET_FLOW_MODE=edges`; `candidate_namespace` = the VNet's ARM id, `candidate_cluster` = the Azure account). It uses the `vpc_ip_*` codes above plus:
+
+| Code | Why the address stayed unresolved |
+|---|---|
+| `vnet_ip_nic_only` | the IP belongs to a NIC in the graph that has no VM to attribute it to (a private endpoint's NIC whose target Traffic Analytics did not name, a detached NIC); no `CALLS` edge is drawn to a bare NIC |
+| `vnet_ip_ambiguous` | the address is reused across the account's VNets: more than one machine in the graph claims it, or a flow names a different VM than the one the graph holds for it, and this flow's row named no VM to pick between them |
+
+Azure flow edges come from Traffic Analytics, which logs a VM-to-VM flow once per NIC (Outbound at the sender, Inbound at the receiver, possibly in two flow logs or workspaces). The query returns one row per connection with both sightings as columns, merged with `max` per direction; the **Inbound** sighting decides when it exists, because the destination NSG's verdict is final — summing or choosing the sender's side would turn a denied connection into a `CALLS` edge. When the build read less than everything (a failed query, the time budget, a partial flow-log listing, a cut denied quota), allowed flows with no Inbound sighting are dropped rather than decided by the sender (`accepts_dropped` in the `azure vnet flow edges` log line). The connection key also carries the VMs Traffic Analytics names for each end, so the same addresses in two VNets stay two connections, and an address the index can't place (missing, NIC-only, ambiguous) is placed per flow from its row — private-link target, load balancer (destination only), VM name — with `resolution_source_*` = `ta-private-link` / `ta-load-balancer` / `ta-vm-name`. Design and review history: issue #43098.
+
 When adding a guard, give it its **own** reason code rather than reusing a near-neighbour — a review row labelled `outbound_span_kind` for a span that carried no span kind is worse than no row, because it sends whoever reads it looking for something that was never there.
 
 ---

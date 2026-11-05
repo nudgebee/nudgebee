@@ -27,7 +27,8 @@ func TestParseAzureVNetFlowMode(t *testing.T) {
 		"discover":  azureVNetFlowModeDiscover,
 		" Discover": azureVNetFlowModeDiscover,
 		"true":      azureVNetFlowModeOff, // not a mode: stays off rather than guessing
-		"edges":     azureVNetFlowModeOff, // not built yet
+		"edges":     azureVNetFlowModeEdges,
+		" EDGES ":   azureVNetFlowModeEdges,
 	}
 	for in, want := range cases {
 		if got := parseAzureVNetFlowMode(in); got != want {

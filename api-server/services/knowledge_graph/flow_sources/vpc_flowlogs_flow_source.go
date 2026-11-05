@@ -162,7 +162,7 @@ func (s *VPCFlowLogsFlowSource) BuildFlowRelationships(
 	// IPs and appear in flow logs, so an AWS account's IP space includes the K8s
 	// accounts running in it. Resolving within this set (rather than globally)
 	// stops a different account's colliding RFC1918 IP from winning.
-	awsToK8s := invertK8sCloudAccountMapping(reqCtx, req.TenantID)
+	awsToK8s := invertK8sCloudAccountMapping(reqCtx, req.TenantID, "AWS")
 	nodeIPResolver := NewK8sNodeIPResolver(req.ExistingNodes)
 
 	edges := make([]*core.DbEdge, 0)
@@ -456,6 +456,11 @@ type flowConn struct {
 	// Scope groups addresses nothing resolves: the VPC the flow log covers,
 	// or its region when the VPC can't be determined.
 	Scope string
+	// SrcNode / DstNode are endpoints the source placed for this flow alone,
+	// with their resolution tags; when set they skip the IP lookups. AWS
+	// never sets them.
+	SrcNode, DstNode *core.DbNode
+	SrcRes, DstRes   string
 }
 
 // canonicalAddrFields picks the effective src/dst capture-group names. When the
@@ -578,6 +583,38 @@ type unresolvedFlowIP struct {
 	Connections int64
 }
 
+// flowEdgeOptions carries what differs between the flow-log sources that share
+// the edge pipeline below (aws-vpc-flow, azure-vnet-flow).
+type flowEdgeOptions struct {
+	sourceName            string
+	discoveredFrom        string
+	unresolvedDescription string
+	// dropEphemeralDstPorts drops flows whose destination is an ephemeral port as
+	// return traffic. Right for raw VPC flow-log records, which carry both
+	// directions; wrong for rows already oriented initiator → responder.
+	dropEphemeralDstPorts bool
+	// scopeProps returns the identifying properties of an "Unidentified
+	// addresses" node for a scope (a VPC/VNet id, or a region).
+	scopeProps func(scope string) map[string]any
+	// scopeName is the scope as shown in the node's name; nil shows it as is.
+	scopeName func(scope string) string
+	// unresolvedReason overrides the review-table reason for specific addresses.
+	unresolvedReason map[string]string
+}
+
+var awsVPCFlowEdgeOptions = flowEdgeOptions{
+	sourceName:            awsVPCFlowSourceName,
+	discoveredFrom:        "vpc_flow_logs",
+	unresolvedDescription: "VPC flow-log address matched no ENI, K8s node or K8s workload in the graph",
+	dropEphemeralDstPorts: true,
+	scopeProps: func(scope string) map[string]any {
+		if strings.HasPrefix(scope, "vpc-") {
+			return map[string]any{"vpc_id": scope}
+		}
+		return map[string]any{"region": scope}
+	},
+}
+
 // buildEdgesFromConns resolves endpoints, canonicalizes direction, aggregates
 // per (src, dst, action) with a per-port breakdown, and emits CALLS (ACCEPT) /
 // CONNECTION_REJECTED (REJECT) edges. Endpoints resolve through the ENI index,
@@ -593,6 +630,21 @@ type unresolvedFlowIP struct {
 // package comment on the time-aware-join limitation). Surfacing the window
 // lets a consumer judge that risk instead of trusting every resolution alike.
 func (s *VPCFlowLogsFlowSource) buildEdgesFromConns(
+	conns []flowConn,
+	ipIndex map[string]*core.DbNode,
+	k8sResolved map[string]flowIPResolution,
+	tenantID string,
+	cloudAccountID string,
+	windowStart, windowEnd time.Time,
+) ([]*core.DbEdge, []*core.DbNode, []unresolvedFlowIP, error) {
+	return buildFlowLogEdges(s.BaseFlowSource, awsVPCFlowEdgeOptions, conns, ipIndex, k8sResolved, tenantID, cloudAccountID, windowStart, windowEnd)
+}
+
+// buildFlowLogEdges is the edge pipeline shared by the flow-log sources; see
+// buildEdgesFromConns for what it does and flowEdgeOptions for what varies.
+func buildFlowLogEdges(
+	base *BaseFlowSource,
+	opts flowEdgeOptions,
 	conns []flowConn,
 	ipIndex map[string]*core.DbNode,
 	k8sResolved map[string]flowIPResolution,
@@ -633,12 +685,18 @@ func (s *VPCFlowLogsFlowSource) buildEdgesFromConns(
 			continue
 		}
 		// Drop response traffic (destination is an ephemeral/client port).
-		if !isServicePort(c.DstPort) {
+		if opts.dropEphemeralDstPorts && !isServicePort(c.DstPort) {
 			continue
 		}
 
-		srcNode, srcRes := resolve(c.SrcIP)
-		dstNode, dstRes := resolve(c.DstIP)
+		srcNode, srcRes := c.SrcNode, c.SrcRes
+		if srcNode == nil {
+			srcNode, srcRes = resolve(c.SrcIP)
+		}
+		dstNode, dstRes := c.DstNode, c.DstRes
+		if dstNode == nil {
+			dstNode, dstRes = resolve(c.DstIP)
+		}
 		// Require at least one real (resolved) endpoint; a flow between two
 		// unknown IPs carries no topology signal.
 		if srcNode == nil && dstNode == nil {
@@ -646,12 +704,12 @@ func (s *VPCFlowLogsFlowSource) buildEdgesFromConns(
 		}
 		srcUnresolved, dstUnresolved := srcNode == nil, dstNode == nil
 		if srcUnresolved {
-			srcNode = getOrCreateUnresolvedGroupNode(groupNodes, c.Scope, tenantID, cloudAccountID)
+			srcNode = getOrCreateFlowLogUnresolvedNode(opts, groupNodes, c.Scope, tenantID, cloudAccountID)
 			srcRes = "unresolved"
 			noteUnresolved(c.SrcIP, c.Scope, stringProp(dstNode, "name"), c)
 		}
 		if dstUnresolved {
-			dstNode = getOrCreateUnresolvedGroupNode(groupNodes, c.Scope, tenantID, cloudAccountID)
+			dstNode = getOrCreateFlowLogUnresolvedNode(opts, groupNodes, c.Scope, tenantID, cloudAccountID)
 			dstRes = "unresolved"
 			noteUnresolved(c.DstIP, c.Scope, stringProp(srcNode, "name"), c)
 		}
@@ -721,7 +779,7 @@ func (s *VPCFlowLogsFlowSource) buildEdgesFromConns(
 			"connection_count":      totalConns,
 			"resolution_source_src": m.srcRes,
 			"resolution_source_dst": m.dstRes,
-			"discovered_from":       "vpc_flow_logs",
+			"discovered_from":       opts.discoveredFrom,
 			"flow_window_start":     windowStart,
 			"flow_window_end":       windowEnd,
 		}
@@ -732,7 +790,7 @@ func (s *VPCFlowLogsFlowSource) buildEdgesFromConns(
 			props["unresolved_dst_ips"] = sortedKeys(m.dstUnresolved)
 		}
 
-		edge := s.CreateEdge(m.srcNode, m.dstNode, relType, props, tenantID, cloudAccountID)
+		edge := base.CreateEdge(m.srcNode, m.dstNode, relType, props, tenantID, cloudAccountID)
 		if edge != nil {
 			edges = append(edges, edge)
 		}
@@ -777,25 +835,33 @@ func buildPrivateIPIndex(nodes []*core.DbNode, accountFilter map[string]bool) ma
 		if accountFilter != nil && !accountFilter[n.CloudAccountID] {
 			continue
 		}
-		for _, key := range []string{"private_ip", "private_ip_address", "pod_ip"} {
-			if v, ok := n.Properties[key].(string); ok {
-				add(v, n)
-			}
-		}
-		switch arr := n.Properties["private_ips"].(type) {
-		case []any:
-			for _, e := range arr {
-				if str, ok := e.(string); ok {
-					add(str, n)
-				}
-			}
-		case []string:
-			for _, str := range arr {
-				add(str, n)
-			}
+		for _, ip := range nodePrivateIPs(n) {
+			add(ip, n)
 		}
 	}
 	return idx
+}
+
+// nodePrivateIPs returns the private addresses a node carries, as indexed by
+// buildPrivateIPIndex.
+func nodePrivateIPs(n *core.DbNode) []string {
+	var out []string
+	for _, key := range []string{"private_ip", "private_ip_address", "pod_ip"} {
+		if v, ok := n.Properties[key].(string); ok {
+			out = append(out, v)
+		}
+	}
+	switch arr := n.Properties["private_ips"].(type) {
+	case []any:
+		for _, e := range arr {
+			if str, ok := e.(string); ok {
+				out = append(out, str)
+			}
+		}
+	case []string:
+		out = append(out, arr...)
+	}
+	return out
 }
 
 // ipNodeRank ranks node types by resolution specificity so that, when the same
@@ -817,7 +883,7 @@ func ipNodeRank(nt core.NodeType) int {
 	}
 }
 
-// getOrCreateUnresolvedGroupNode returns the one node standing in for every
+// getOrCreateFlowLogUnresolvedNode returns the one node standing in for every
 // private address in scope (a VPC id, or a region when the VPC is unknown) that
 // no lookup could place. One node per IP used to be minted instead; on a
 // cluster that rotates nodes daily that was ~20 bare-IP "external services" a
@@ -825,16 +891,20 @@ func ipNodeRank(nt core.NodeType) int {
 // IPs travel on the edge (unresolved_src_ips / unresolved_dst_ips) and in the
 // review table. The subtype is what core/impact.go keys on to keep these out of
 // "possible cause" lists.
-func getOrCreateUnresolvedGroupNode(cache map[string]*core.DbNode, scope, tenantID, cloudAccountID string) *core.DbNode {
+func getOrCreateFlowLogUnresolvedNode(opts flowEdgeOptions, cache map[string]*core.DbNode, scope, tenantID, cloudAccountID string) *core.DbNode {
 	if scope == "" {
 		scope = "unknown"
 	}
 	if n, ok := cache[scope]; ok {
 		return n
 	}
-	name := fmt.Sprintf("Unidentified addresses (%s)", scope)
+	display := scope
+	if opts.scopeName != nil {
+		display = opts.scopeName(scope)
+	}
+	name := fmt.Sprintf("Unidentified addresses (%s)", display)
 	uniqueKey := core.BuildUniqueKey(
-		core.DeriveCloudProvider(awsVPCFlowSourceName, core.NodeTypeExternalService),
+		core.DeriveCloudProvider(opts.sourceName, core.NodeTypeExternalService),
 		cloudAccountID,
 		"",
 		core.NodeTypeExternalService,
@@ -846,15 +916,13 @@ func getOrCreateUnresolvedGroupNode(cache map[string]*core.DbNode, scope, tenant
 		"kind":            "ExternalService",
 		"subtype":         core.UnresolvedVPCAddressSubtype,
 		"is_sync_gap":     true,
-		"discovered_from": "vpc_flow_logs",
+		"discovered_from": opts.discoveredFrom,
 		"scope":           scope,
 	}
-	if strings.HasPrefix(scope, "vpc-") {
-		props["vpc_id"] = scope
-	} else {
-		props["region"] = scope
+	for k, v := range opts.scopeProps(scope) {
+		props[k] = v
 	}
-	n := core.NewNode(core.NodeTypeExternalService, uniqueKey, props, tenantID, cloudAccountID, awsVPCFlowSourceName)
+	n := core.NewNode(core.NodeTypeExternalService, uniqueKey, props, tenantID, cloudAccountID, opts.sourceName)
 	cache[scope] = n
 	return n
 }
@@ -869,12 +937,25 @@ func (s *VPCFlowLogsFlowSource) recordUnresolvedIPs(
 	k8sTried bool,
 	windowStart, windowEnd time.Time,
 ) {
+	recordFlowLogUnresolvedIPs(s.BaseFlowSource, awsVPCFlowEdgeOptions, tenantID, accountID, unresolved, k8sResolved, k8sTried, windowStart, windowEnd)
+}
+
+// recordFlowLogUnresolvedIPs is recordUnresolvedIPs for any flow-log source.
+func recordFlowLogUnresolvedIPs(
+	base *BaseFlowSource,
+	opts flowEdgeOptions,
+	tenantID, accountID string,
+	unresolved []unresolvedFlowIP,
+	k8sResolved map[string]flowIPResolution,
+	k8sTried bool,
+	windowStart, windowEnd time.Time,
+) {
 	if len(unresolved) == 0 {
 		return
 	}
 	dbManager, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
-		s.logger.Warn("skipping unresolved VPC IP review records: no db manager", "error", err)
+		base.logger.Warn("skipping unresolved VPC IP review records: no db manager", "error", err)
 		return
 	}
 	lookups := []string{"ip-index"}
@@ -885,7 +966,9 @@ func (s *VPCFlowLogsFlowSource) recordUnresolvedIPs(
 	for _, u := range unresolved {
 		reason := reasonVPCIPUnresolved
 		evidence := map[string]any{}
-		if r, ok := k8sResolved[u.IP]; ok && r.reason != "" {
+		if r, ok := opts.unresolvedReason[u.IP]; ok {
+			reason = r
+		} else if r, ok := k8sResolved[u.IP]; ok && r.reason != "" {
 			reason = r.reason
 			for k, v := range r.detail {
 				evidence[k] = v
@@ -911,14 +994,14 @@ func (s *VPCFlowLogsFlowSource) recordUnresolvedIPs(
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		core.RecordUncertainClassification(ctx, dbManager, core.UncertainClassificationCandidate{
 			TenantID:           tenantID,
-			Source:             awsVPCFlowSourceName,
+			Source:             opts.sourceName,
 			ClassificationKind: "node_match",
 			CandidateType:      "private_ip",
 			CandidateName:      u.IP,
 			CandidateNamespace: u.Scope,
 			CandidateCluster:   accountID,
 			ReasonCode:         reason,
-			ReasonDescription:  "VPC flow-log address matched no ENI, K8s node or K8s workload in the graph",
+			ReasonDescription:  opts.unresolvedDescription,
 			Evidence:           evidence,
 		})
 		cancel()
@@ -958,8 +1041,8 @@ func regionsForAccount(nodes []*core.DbNode, cloudAccountID string) []string {
 // core.GetK8sCloudAccountMapping (which is keyed by K8s account). Best-effort:
 // on error it returns an empty map so resolution simply falls back to the AWS
 // account's own nodes.
-func invertK8sCloudAccountMapping(reqCtx *security.RequestContext, tenantID string) map[string][]string {
-	k8sToAws, err := core.GetK8sCloudAccountMapping(reqCtx, tenantID, "AWS")
+func invertK8sCloudAccountMapping(reqCtx *security.RequestContext, tenantID, provider string) map[string][]string {
+	k8sToAws, err := core.GetK8sCloudAccountMapping(reqCtx, tenantID, provider)
 	if err != nil {
 		return map[string][]string{}
 	}

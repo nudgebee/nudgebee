@@ -37,14 +37,17 @@ import (
 // turn "no VNets loaded" into "no flow logs". It runs at most once per account
 // per discoveryInterval per pod.
 //
-// Controlled by env KG_AZURE_VNET_FLOW_MODE: "off" (default) or "discover".
-// The edge-building mode arrives with the next step.
+// Controlled by env KG_AZURE_VNET_FLOW_MODE: "off" (default), "discover", or
+// "edges". In edges mode it also builds CALLS / CONNECTION_REJECTED edges every
+// build from Traffic Analytics (see azure_vnet_flow_edges.go); discovery keeps its
+// daily throttle and log line.
 
 const (
 	azureVNetFlowSourceName = "azure-vnet-flow"
 
 	azureVNetFlowModeOff      = "off"
 	azureVNetFlowModeDiscover = "discover"
+	azureVNetFlowModeEdges    = "edges"
 
 	// azureFlowLogContainer is where Network Watcher writes VNet (and NSG) flow logs.
 	azureFlowLogContainer = "insights-logs-flowlogflowevent"
@@ -135,8 +138,11 @@ type AzureVNetFlowSource struct {
 	interval time.Duration
 	budget   time.Duration
 
+	// mu guards the maps below only; it is never held across a cloud call.
 	mu            sync.Mutex
 	lastDiscovery map[string]time.Time
+	listings      map[string]azureFlowLogListing
+	listingFills  map[string]chan struct{} // per-account single-flight fill in progress
 
 	// Seams for tests; production wiring is in NewAzureVNetFlowSource.
 	now          func() time.Time
@@ -144,6 +150,13 @@ type AzureVNetFlowSource struct {
 	listVNets    func(tenantID, accountID string) ([]azureVNetRow, error)
 	runCli       func(reqCtx *security.RequestContext, accountID, command string) (string, error)
 	probeQuery   func(reqCtx *security.RequestContext, accountID, workspaceResourceID string) (int, error)
+	queryTA      func(reqCtx *security.RequestContext, accountID, workspaceResourceID, kql string, start, end time.Time, limit int64) ([]cloud.LogMessage, error)
+}
+
+// azureFlowLogListing is one account's cached flow-log listing.
+type azureFlowLogListing struct {
+	configs []azureFlowLogConfig
+	at      time.Time
 }
 
 // parseAzureVNetFlowMode normalises KG_AZURE_VNET_FLOW_MODE; anything unknown is off.
@@ -151,13 +164,15 @@ func parseAzureVNetFlowMode(v string) string {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case azureVNetFlowModeDiscover:
 		return azureVNetFlowModeDiscover
+	case azureVNetFlowModeEdges:
+		return azureVNetFlowModeEdges
 	default:
 		return azureVNetFlowModeOff
 	}
 }
 
-// NewAzureVNetFlowSource creates the flow source; it is enabled only when
-// KG_AZURE_VNET_FLOW_MODE=discover.
+// NewAzureVNetFlowSource creates the flow source; it is enabled when
+// KG_AZURE_VNET_FLOW_MODE is discover or edges.
 func NewAzureVNetFlowSource(logger *slog.Logger) *AzureVNetFlowSource {
 	mode := parseAzureVNetFlowMode(os.Getenv("KG_AZURE_VNET_FLOW_MODE"))
 	base := NewBaseFlowSource(azureVNetFlowSourceName, core.FlowSourceCategoryNetworking, mode != azureVNetFlowModeOff, logger)
@@ -167,16 +182,20 @@ func NewAzureVNetFlowSource(logger *slog.Logger) *AzureVNetFlowSource {
 		interval:       defaultAzureFlowDiscoveryInterval,
 		budget:         defaultAzureFlowDiscoveryBudget,
 		lastDiscovery:  make(map[string]time.Time),
+		listings:       make(map[string]azureFlowLogListing),
+		listingFills:   make(map[string]chan struct{}),
 		now:            time.Now,
 		listAccounts:   core.GetAzureAccountsForTenant,
 		listVNets:      listAzureVNetsFromInventory,
 		runCli:         runAzureCli,
 		probeQuery:     probeAzureWorkspace,
+		queryTA:        queryAzureTrafficAnalytics,
 	}
 }
 
-// BuildFlowRelationships is the FlowSourceInterface entry point. In discover
-// mode it only logs per-account discovery counts and returns no edges or nodes.
+// BuildFlowRelationships is the FlowSourceInterface entry point. Discovery runs
+// at most daily per account and only logs; in edges mode every build also turns
+// the account's Traffic Analytics data into edges.
 func (s *AzureVNetFlowSource) BuildFlowRelationships(
 	reqCtx *security.RequestContext,
 	req *core.FlowSourceBuildRequest,
@@ -191,21 +210,87 @@ func (s *AzureVNetFlowSource) BuildFlowRelationships(
 	}
 	accounts = filterAccounts(accounts, req.CloudAccountIDs)
 
+	edges := make([]*core.DbEdge, 0)
+	nodes := make([]*core.DbNode, 0)
 	for _, accountID := range accounts {
-		if !s.claimDiscovery(accountID) {
+		if s.claimDiscovery(accountID) {
+			stats, ok := s.discoverAccount(reqCtx, req.TenantID, accountID)
+			if ok {
+				s.logDiscovery(req.TenantID, accountID, stats)
+			} else {
+				// Nothing was learnt: log no counts (they would read as "no flow
+				// logs") and let the next build try again.
+				s.releaseDiscovery(accountID)
+			}
+		}
+		if s.mode != azureVNetFlowModeEdges {
 			continue
 		}
-		stats, ok := s.discoverAccount(reqCtx, req.TenantID, accountID)
-		if !ok {
-			// Nothing was learnt: log no counts (they would read as "no flow
-			// logs") and let the next build try again.
-			s.releaseDiscovery(accountID)
-			continue
-		}
-		s.logDiscovery(req.TenantID, accountID, stats)
+		accEdges, accNodes := s.buildAccountEdges(reqCtx, req, accountID)
+		edges = append(edges, accEdges...)
+		nodes = append(nodes, accNodes...)
 	}
 
-	return []*core.DbEdge{}, []*core.DbNode{}, nil
+	return edges, nodes, nil
+}
+
+// storeListing caches a complete listing for the edge path. A listing cut short
+// by the budget or by a CLI error is not cached, so the next build lists again
+// rather than building from a partial set of flow logs for a day.
+func (s *AzureVNetFlowSource) storeListing(accountID string, configs []azureFlowLogConfig, stats *azureFlowDiscoveryStats) {
+	if stats.BudgetExhausted || stats.CLIErrors > 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listings[accountID] = azureFlowLogListing{configs: configs, at: s.now()}
+}
+
+// flowLogListing returns the account's flow logs for the edge path: the cached
+// listing while fresh, else a new listing. Concurrent callers for the same
+// account wait for one fill; other accounts are never blocked by it. complete
+// is false when the listing was cut short (budget, CLI error), so the caller
+// knows flow logs may be missing.
+func (s *AzureVNetFlowSource) flowLogListing(reqCtx *security.RequestContext, tenantID, accountID string, withinBudget func() bool) (configs []azureFlowLogConfig, ok, complete bool) {
+	s.mu.Lock()
+	if l, ok := s.listings[accountID]; ok && s.now().Sub(l.at) < s.interval {
+		s.mu.Unlock()
+		return l.configs, true, true
+	}
+	if wait, filling := s.listingFills[accountID]; filling {
+		s.mu.Unlock()
+		<-wait
+		s.mu.Lock()
+		l, ok := s.listings[accountID]
+		s.mu.Unlock()
+		if ok {
+			return l.configs, true, true
+		}
+		return nil, false, false // the fill failed; do not start another in this build
+	}
+	done := make(chan struct{})
+	s.listingFills[accountID] = done
+	s.mu.Unlock()
+	defer func() {
+		// Deferred so a panic in the fill cannot leave waiters blocked forever.
+		s.mu.Lock()
+		delete(s.listingFills, accountID)
+		s.mu.Unlock()
+		close(done)
+	}()
+
+	var stats azureFlowDiscoveryStats
+	configs, ok = s.listFlowLogs(reqCtx, tenantID, accountID, func() bool {
+		if !withinBudget() {
+			stats.BudgetExhausted = true
+			return false
+		}
+		return true
+	}, &stats)
+	if ok {
+		s.storeListing(accountID, configs, &stats)
+	}
+	return configs, ok, ok && !stats.BudgetExhausted && stats.CLIErrors == 0
 }
 
 // claimDiscovery reports whether this account is due, and if so marks it as run.
@@ -241,11 +326,63 @@ func (s *AzureVNetFlowSource) discoverAccount(reqCtx *security.RequestContext, t
 		return true
 	}
 
+	configs, ok := s.listFlowLogs(reqCtx, tenantID, accountID, withinBudget, &stats)
+	if !ok {
+		return stats, false
+	}
+	s.storeListing(accountID, configs, &stats)
+
+	countFlowLogs(configs, &stats)
+
+	for _, ws := range workspacesToProbe(configs) {
+		if !withinBudget() {
+			break
+		}
+		rows, err := s.probeQuery(reqCtx, accountID, ws)
+		if err != nil {
+			stats.WorkspaceUnreadable++
+			s.logger.Info("Traffic Analytics workspace not readable",
+				"cloud_account_id", accountID, "workspace", ws, "error", err)
+			continue
+		}
+		stats.WorkspaceReadable++
+		if rows > 0 {
+			stats.WorkspaceWithData++
+		}
+	}
+
+	for _, sa := range storageAccountsToProbe(configs) {
+		if !withinBudget() {
+			break
+		}
+		if _, err := s.runCli(reqCtx, accountID, azureStorageProbeCommand(sa)); err != nil && !strings.Contains(err.Error(), azureContainerNotFoundErr) {
+			stats.StorageUnreadable++
+			s.logger.Info("flow log storage account not readable",
+				"cloud_account_id", accountID, "storage_account", sa, "error", err)
+			continue
+		}
+		// A missing container means nothing has been written yet, not that we may not read.
+		stats.StorageReadable++
+	}
+
+	return stats, true
+}
+
+// listFlowLogs lists the account's Network Watcher flow logs, one `az network
+// watcher flow-log list` per (subscription, location) its inventoried VNets live
+// in. ok is false when nothing could be learnt: the inventory read failed, or
+// every listing did. stats receives the VNet, location and CLI-error counts.
+func (s *AzureVNetFlowSource) listFlowLogs(
+	reqCtx *security.RequestContext,
+	tenantID, accountID string,
+	withinBudget func() bool,
+	stats *azureFlowDiscoveryStats,
+) ([]azureFlowLogConfig, bool) {
 	vnets, err := s.listVNets(tenantID, accountID)
 	if err != nil {
 		s.logger.Warn("failed to list Azure VNets from inventory", "cloud_account_id", accountID, "error", err)
 		s.IncrementErrorCount()
-		return stats, false
+		return nil, false
 	}
 	stats.VNetsSeen = len(vnets)
 
@@ -287,43 +424,9 @@ func (s *AzureVNetFlowSource) discoverAccount(reqCtx *security.RequestContext, t
 	if len(pairs) > 0 && listed == 0 {
 		s.logger.Warn("no Azure flow log listing succeeded, will retry next build",
 			"cloud_account_id", accountID, "locations", len(pairs), "cli_errors", stats.CLIErrors)
-		return stats, false
+		return nil, false
 	}
-
-	countFlowLogs(configs, &stats)
-
-	for _, ws := range workspacesToProbe(configs) {
-		if !withinBudget() {
-			break
-		}
-		rows, err := s.probeQuery(reqCtx, accountID, ws)
-		if err != nil {
-			stats.WorkspaceUnreadable++
-			s.logger.Info("Traffic Analytics workspace not readable",
-				"cloud_account_id", accountID, "workspace", ws, "error", err)
-			continue
-		}
-		stats.WorkspaceReadable++
-		if rows > 0 {
-			stats.WorkspaceWithData++
-		}
-	}
-
-	for _, sa := range storageAccountsToProbe(configs) {
-		if !withinBudget() {
-			break
-		}
-		if _, err := s.runCli(reqCtx, accountID, azureStorageProbeCommand(sa)); err != nil && !strings.Contains(err.Error(), azureContainerNotFoundErr) {
-			stats.StorageUnreadable++
-			s.logger.Info("flow log storage account not readable",
-				"cloud_account_id", accountID, "storage_account", sa, "error", err)
-			continue
-		}
-		// A missing container means nothing has been written yet, not that we may not read.
-		stats.StorageReadable++
-	}
-
-	return stats, true
+	return configs, true
 }
 
 func (s *AzureVNetFlowSource) logDiscovery(tenantID, accountID string, st azureFlowDiscoveryStats) {

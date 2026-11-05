@@ -141,6 +141,7 @@ var observedSourcesForWeighting = map[string]bool{
 	"newrelic-apm":     true,
 	"elastic-apm":      true,
 	"aws-vpc-flow":     true,
+	"azure-vnet-flow":  true,
 	"cloud":            true, // CentralizedExternalServiceEnricher edges
 	"cloud_enrichment": true,
 	"dns_resolver":     true,

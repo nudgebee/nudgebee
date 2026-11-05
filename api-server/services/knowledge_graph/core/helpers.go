@@ -327,8 +327,11 @@ var edgeTypePriorities = map[RelationshipType]map[string]EdgeSourcePriority{
 		"newrelic-apm":     EdgePriority7, // External APM source (NRQL Span aggregation)
 		"elastic-apm":      EdgePriority8, // External APM source (Elastic APM service_destination metrics + parent.id join)
 		"aws-vpc-flow":     EdgePriority9, // VPC Flow Logs: sees cloud-managed edges others miss, but coarsest (no L7/latency) — loses to any richer source that corroborates
-		// Cosmos DB data-plane logs: IP-derived like aws-vpc-flow. Sharing 9 can't
-		// tie: the two never emit on the same node pair (Azure vs AWS nodes).
+		"azure-vnet-flow":  EdgePriority9, // Azure VNet flow logs via Traffic Analytics: same coarseness as aws-vpc-flow
+		// Cosmos DB data-plane logs: IP-derived like the flow-log sources. It can
+		// share a node pair with azure-vnet-flow (a VM reaching Cosmos through a
+		// private endpoint); at equal priority the second merges in as a
+		// contributor, so neither loses data.
 		"azure-cosmos-dataplane": EdgePriority9,
 	},
 	RelationshipResolvesTo: {
@@ -380,10 +383,11 @@ var edgeTypePriorities = map[RelationshipType]map[string]EdgeSourcePriority{
 		"datadog-apm":  EdgePriority6,
 		"newrelic-apm": EdgePriority7,
 	},
-	// CONNECTION_REJECTED is produced only by the VPC-flow source (the security
-	// view of blocked traffic). Sole producer, so priority is nominal.
+	// CONNECTION_REJECTED is produced only by the flow-log sources (the security
+	// view of blocked traffic), one per cloud, so priority is nominal.
 	RelationshipConnectionRejected: {
-		"aws-vpc-flow": EdgePriority1,
+		"aws-vpc-flow":    EdgePriority1,
+		"azure-vnet-flow": EdgePriority1,
 	},
 	// Types users may declare only on links touching a node declared outside
 	// any account. Keep in step with flow_sources.EdgeTypePriorities.
