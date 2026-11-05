@@ -58,6 +58,9 @@ func main() {
 		Addr:              shimAddr,
 		Handler:           shim.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Evicted engines cannot close their Prometheus client, so its idle
+		// connections are closed from this end.
+		IdleTimeout: 2 * time.Minute,
 	}
 	go func() {
 		logger.Info("cost-server prometheus shim listening", "addr", shimAddr)

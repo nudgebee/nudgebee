@@ -96,6 +96,10 @@ func evictIdleAccesses(now time.Time) int {
 		// Order matters: stop the refresh loop before dropping the last
 		// reference, or the goroutine keeps the whole engine -- provider, DB
 		// handle, cluster cache -- reachable and nothing is actually freed.
+		//
+		// The Prometheus client's workers outlive this: upstream cannot stop them
+		// (see checkPrometheus). They are parked and hold only the client, not
+		// the engine.
 		if stopper, ok := entry.access.ClusterMap.(clusterMapStopper); ok {
 			stopper.StopRefresh()
 		}
@@ -235,6 +239,9 @@ func getOrCreateAccess(clusterID string) (*costmodel.Accesses, error) {
 	prometheusConfig.ClusterFilter = ""
 	applyClusterLabel(clusterID, prometheusConfig)
 
+	if err := checkPrometheus(prometheusConfig); err != nil {
+		return nil, fmt.Errorf("prometheus data source: %w", err)
+	}
 	dataSource, err := prom.NewPrometheusDataSource(clusterInfoProvider, prometheusConfig)
 	if err != nil {
 		return nil, fmt.Errorf("prometheus data source: %w", err)
