@@ -18,6 +18,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_CACHE_DIR=/tmp/uv-cache
 
 USER 0
+# Locked deps without an aarch64 wheel are built from source on arm64 and the minimal image has
+# no compiler. The builder stage is discarded, so this never ships.
+RUN microdnf -y install gcc python3.12-devel \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 # No `--upgrade pip`: the final stage uninstalls the image's pip, and a second pip layered
 # over the base's would leave the older one's files behind.
 RUN pip install --no-cache-dir uv
