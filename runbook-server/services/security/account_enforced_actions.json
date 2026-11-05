@@ -17,6 +17,7 @@
   "metrics_list_label_values": "api-server",
   "metrics_list_labels": "api-server",
   "metrics_list_names": "api-server",
+  "recommendations_execute_vertical_rightsizing": "api-server",
   "relay_forward_request": "api-server",
   "slo_config_create": "api-server",
   "slo_config_delete": "api-server",

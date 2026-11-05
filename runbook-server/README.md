@@ -341,7 +341,6 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `relay_server_secret_key` | `default` | |
 | `ticket_service_url` | `http://localhost:9097` | |
 | `llm_server_url` | `http://localhost:8000` | |
-| `ml_server_url` | `http://ml-k8s-server:8000` | |
 | `notification_service_url` | `http://notifications:8080` | |
 | `cloud_collector_server_url` | `http://localhost:8000` | |
 | `cloud_collector_server_token` | — | |

@@ -104,8 +104,6 @@ type appConfig struct {
 	LlmServerToken       string `mapstructure:"llm_server_token"`
 	LlmServerTokenHeader string `mapstructure:"llm_server_token_header"`
 
-	MlServerUrl string `mapstructure:"ml_server_url"`
-
 	NotificationServerUrl   string `mapstructure:"notification_service_url"`
 	NotificationServerToken string `mapstructure:"notification_server_token"`
 	// WorkflowServerToken is the X-ACTION-TOKEN every caller of this server
@@ -228,7 +226,6 @@ func init() {
 
 	viper.SetDefault("TICKET_SERVICE_URL", "http://localhost:9097")
 	viper.SetDefault("LLM_SERVER_URL", "http://localhost:8000")
-	viper.SetDefault("ML_SERVER_URL", "http://ml-k8s-server:8000")
 
 	viper.SetDefault("rabbit_mq_username", "user")
 	viper.SetDefault("rabbit_mq_password", "password")

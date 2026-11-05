@@ -5332,6 +5332,20 @@ actions:
       - role: k8s_namespace_admin
       - role: tenant_admin
       - role: account_admin
+  - name: recommendations_execute_vertical_rightsizing
+    comment: Queue a rightsizing scan of one namespace, refused for an account that cannot be scanned
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: handleRecommendationAction: CanAccessAccount on account_id.
+      account_enforced: true
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: account_admin
   - name: recommendation_security_cis_groupings_v2
     comment: Aggregate CIS benchmark security findings grouped by severity
     definition:

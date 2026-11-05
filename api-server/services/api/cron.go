@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"nudgebee/services/account"
 	"nudgebee/services/anomoly"
@@ -888,6 +889,79 @@ const verticalRightsizingAccountsByIdQuery = `
 	AND ` + database.AgentAliveWithinDay + `
 	GROUP BY ca.id, ca.tenant`
 
+// checkRightsizingProvider reports why an account whose metrics live in provider cannot
+// be scanned. Its queries would all fail, and a scan with no metrics still writes rows.
+func checkRightsizingProvider(ctx *security.RequestContext, accountId, provider string) error {
+	switch provider {
+	case "datadog":
+		_, _, _, err := integrations.GetDatadogConfigs(ctx, accountId)
+		return err
+	case "ES":
+		return observability.CheckElasticsearchRightsizing(ctx, accountId)
+	}
+	return nil
+}
+
+// Indirected so a test needs no integration rows behind them.
+var (
+	resolveMetricsProvider  = observability.GetLogsMetricsTracesProvider
+	checkAccountRightsizing = checkRightsizingProvider
+)
+
+// executeVerticalRightsizing queues a rightsizing scan for one account on request, under
+// the rules the daily run applies. It returns the reason instead of skipping: the
+// caller asked for this account and has to learn that nothing was queued. A failed
+// provider lookup is a refusal too, because ml-k8s-server reads a missing provider as
+// Prometheus, which holds nothing for a Datadog or Elasticsearch account. An empty
+// answer with no error is not a failure: only the agent can serve the account, and an
+// agent with a working Prometheus and no linked integration row resolves that way.
+func executeVerticalRightsizing(ctx *security.RequestContext, request recommendation.VerticalRightsizingExecuteRequest) error {
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return err
+	}
+	var accounts []struct {
+		AccountId string `db:"cloud_account_id"`
+		TenantId  string `db:"tenant"`
+	}
+	if err := dbms.Db.Select(&accounts, verticalRightsizingAccountsByIdQuery, pq.Array([]string{request.AccountId})); err != nil {
+		return err
+	}
+	if len(accounts) == 0 {
+		return common.ErrorBadRequest("vertical rightsizing: account is not an active Kubernetes account with a connected agent")
+	}
+	acc := accounts[0]
+
+	// The same tenant-scoped context as the daily run: the handler has settled the
+	// caller's access, and these reads must not depend on what its role can see.
+	tenantCtx := security.NewRequestContext(
+		ctx.GetContext(),
+		security.NewSecurityContextForTenantAdmin(acc.TenantId),
+		ctx.GetLogger(),
+		ctx.GetTracer(),
+		ctx.GetMeter(),
+	)
+
+	metricsProvider, _, err := resolveMetricsProvider(tenantCtx, acc.AccountId, "", "metrics", "")
+	if err != nil {
+		return common.ErrorBadRequest(fmt.Sprintf("vertical rightsizing: cannot resolve the account's metrics provider: %v", err))
+	}
+	if err := checkAccountRightsizing(tenantCtx, acc.AccountId, metricsProvider); err != nil {
+		return common.ErrorBadRequest(fmt.Sprintf("vertical rightsizing: account cannot be scanned: %v", err))
+	}
+
+	_, err = ml.TriggerVerticalRightsizing(tenantCtx, ml.VerticalRightsizingRequest{
+		AccountId:             acc.AccountId,
+		TenantId:              acc.TenantId,
+		Namespace:             request.Namespace,
+		ResourceNames:         request.ResourceNames,
+		PersistRecommendation: request.PersistRecommendation,
+		BatchByNamespace:      request.BatchByNamespace,
+		MetricsProvider:       metricsProvider,
+	})
+	return err
+}
+
 // triggerVerticalRightsizing iterates over eligible K8s accounts and triggers vertical rightsizing
 func triggerVerticalRightsizing(ctx *security.RequestContext, accountIds []string, namespace string, persistRecommendation bool, batchByNamespace bool, maxRecommendations *int) error {
 	t0 := time.Now()
@@ -955,22 +1029,13 @@ func triggerVerticalRightsizing(ctx *security.RequestContext, accountIds []strin
 			MetricsProvider:       metricsProvider,
 		}
 
-		if metricsProvider == "datadog" {
-			if _, _, _, err := integrations.GetDatadogConfigs(tenantCtx, acc.AccountId); err != nil {
-				tenantCtx.GetLogger().Error("vertical rightsizing: error getting datadog configs",
-					"account_id", acc.AccountId,
-					"tenant_id", acc.TenantId,
-					"error", err)
-				continue
-			}
-		}
-
-		if metricsProvider == "ES" {
-			if esErr := observability.CheckElasticsearchRightsizing(tenantCtx, acc.AccountId); esErr != nil {
-				tenantCtx.GetLogger().Error("vertical rightsizing: error getting elasticsearch config",
-					"account_id", acc.AccountId, "tenant_id", acc.TenantId, "error", esErr)
-				continue
-			}
+		if err := checkRightsizingProvider(tenantCtx, acc.AccountId, metricsProvider); err != nil {
+			tenantCtx.GetLogger().Error("vertical rightsizing: account cannot be scanned",
+				"account_id", acc.AccountId,
+				"tenant_id", acc.TenantId,
+				"metrics_provider", metricsProvider,
+				"error", err)
+			continue
 		}
 
 		if refuseErr := observability.RightsizingUnsupported(metricsProvider); refuseErr != nil {

@@ -75,6 +75,12 @@ var miscGrantCases = []miscGrantCase{
 		input:   map[string]any{"account_id": miscGrantAccount},
 	},
 	{
+		action:  "recommendations_execute_vertical_rightsizing",
+		key:     "recommendations:Execute",
+		handler: func(a *ActionRequest, c *gin.Context) { handleRecommendationAction(a, c, nil, nil, slog.Default()) },
+		input:   map[string]any{"account_id": miscGrantAccount, "namespace": "ns"},
+	},
+	{
 		action:  "ml_get_metrics",
 		key:     "ml:Read",
 		handler: func(a *ActionRequest, c *gin.Context) { handleMlAction(a, c, nil, nil, slog.Default()) },

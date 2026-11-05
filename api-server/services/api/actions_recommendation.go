@@ -357,6 +357,58 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 
 		c.JSON(200, resp)
 		return
+	case "recommendations_execute_vertical_rightsizing":
+		var request recommendation.VerticalRightsizingExecuteRequest
+		if err := common.UnmarshalMapToStruct(mlRequest, &request); err != nil {
+			RespondError(c, err)
+			return
+		}
+		if err := common.ValidateStruct(request); err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		if !ctx.GetSecurityContext().CanAccessAccount(request.AccountId, security.SecurityAccessTypeCreate) {
+			c.JSON(403, common.ErrorActionForbidden("access denied for account: "+request.AccountId))
+			return
+		}
+
+		auditEvent := audit.Audit{
+			UserId:         ctx.GetSecurityContext().GetUserId(),
+			TenantId:       ctx.GetSecurityContext().GetTenantId(),
+			AccountId:      request.AccountId,
+			EventTime:      time.Now().UTC(),
+			EventCategory:  audit.EventCategoryRecommendation,
+			EventTarget:    "vertical_rightsizing",
+			EventType:      audit.EventTypeRecommendationJobCreate,
+			EventState:     request,
+			EventPrevState: nil,
+			EventActor:     audit.EventActorAutorunbookService,
+			EventAction:    audit.EventActionCreate,
+			EventStatus:    audit.EventStatusSuccess,
+			EventAttr:      map[string]any{},
+		}
+
+		err = executeVerticalRightsizing(ctx, request)
+		if err != nil {
+			auditEvent.EventStatus = audit.EventStatusFailure
+		}
+		if auditErr := audit.CreateAudit(ctx, &audit.AuditRequest{Audits: []audit.Audit{auditEvent}}); auditErr != nil {
+			ctx.GetLogger().Error("failed to create audit event", "error", auditErr)
+		}
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		c.JSON(200, gin.H{"status": "accepted"})
+		return
 	case "recommendations_create_ticket_resolution":
 		var request recommendation.RecommendationTicketResolutionRequest
 		var err error

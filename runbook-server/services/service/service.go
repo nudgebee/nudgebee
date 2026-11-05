@@ -856,6 +856,49 @@ func RecommendationResolve(ctx *security.RequestContext, input RecommendationRes
 	}, nil
 }
 
+// ExecuteVerticalRightsizing queues a rightsizing scan through api-server. The scan
+// runs later, so success means queued; a refusal comes back as the error.
+func ExecuteVerticalRightsizing(ctx *security.RequestContext, input VerticalRightsizingRequest) error {
+	serviceRequest := map[string]any{
+		"action": Action{Name: "recommendations_execute_vertical_rightsizing"},
+		"input":  input,
+	}
+
+	// A stuck downstream would otherwise hang the workflow: the client has no overall
+	// deadline of its own.
+	timeout := time.Duration(config.Config.RunbookServerRelayCommandExecutionTimeoutSeconds) * time.Second
+
+	resp, err := common.HttpPost(
+		fmt.Sprintf("%s/rpc/recommendation", config.Config.ServiceEndpoint),
+		common.HttpWithHeaders(map[string]string{
+			"Content-Type":   contentTypeJson,
+			"Accept":         contentTypeJson,
+			"X-ACTION-TOKEN": config.Config.ServiceApiServerToken,
+			"x-tenant-id":    ctx.GetSecurityContext().GetTenantId(),
+			"x-user-id":      ctx.GetSecurityContext().GetUserId(),
+		}),
+		common.HttpWithJsonBody(serviceRequest),
+		common.HttpWithTimeout(timeout),
+	)
+	if err != nil {
+		return fmt.Errorf("services: execute_vertical_rightsizing, unable to process request: %w", err)
+	}
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			slog.Info("services_server: failed to close response body", "error", cerr)
+		}
+	}()
+
+	if resp.StatusCode == 200 {
+		return nil
+	}
+	jsonBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("services: execute_vertical_rightsizing, status %d: %w", resp.StatusCode, err)
+	}
+	return fmt.Errorf("services: execute_vertical_rightsizing, status %d: %s", resp.StatusCode, string(jsonBody))
+}
+
 func ListMetricsSeries(ctx *security.RequestContext, accountId, provider string) (ObservabilityMetricsSeriesResponse, error) {
 	queryPayload := map[string]any{
 		"action": map[string]any{

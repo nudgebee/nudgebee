@@ -3,7 +3,7 @@ package system
 import (
 	"errors"
 	"nudgebee/runbook/internal/tasks/types"
-	"nudgebee/runbook/services/ml"
+	"nudgebee/runbook/services/service"
 )
 
 type VerticalRightsizeGenerateTask struct{}
@@ -13,7 +13,7 @@ func (t *VerticalRightsizeGenerateTask) GetName() string {
 }
 
 func (t *VerticalRightsizeGenerateTask) GetDescription() string {
-	return "Generate CPU and memory rightsizing recommendations using ML analysis."
+	return "Queue a CPU and memory rightsizing scan of a namespace, or of named workloads in it, using the account's metrics provider. The step fails if the account cannot be scanned. Output status is accepted once the scan is queued; recommendations appear when it finishes."
 }
 
 func (t *VerticalRightsizeGenerateTask) GetDisplayName() string {
@@ -31,8 +31,7 @@ func (t *VerticalRightsizeGenerateTask) Execute(taskCtx types.TaskContext, param
 		return nil, errors.New("account_id is required")
 	}
 
-	tenantId := taskCtx.GetTenantID()
-	if tenantId == "" {
+	if taskCtx.GetTenantID() == "" {
 		return nil, errors.New("tenant_id is required")
 	}
 
@@ -59,25 +58,18 @@ func (t *VerticalRightsizeGenerateTask) Execute(taskCtx types.TaskContext, param
 		}
 	}
 
-	body := ml.VerticalRightsizeBody{
-		AccountID:             accountId,
-		TenantID:              tenantId,
+	err := service.ExecuteVerticalRightsizing(taskCtx.GetNewRequestContextForAccount(accountId), service.VerticalRightsizingRequest{
+		AccountId:             accountId,
 		Namespace:             namespace,
 		ResourceNames:         resourceNames,
 		BatchByNamespace:      batchByNamespace,
 		PersistRecommendation: persist,
-	}
-
-	resp, err := ml.RunVerticalRightsize(body)
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	return map[string]any{
-		"status":                "success",
-		"database_stored":       resp.DatabaseStored,
-		"recommendations_count": len(resp.Recommendations),
-	}, nil
+	return map[string]any{"status": "accepted"}, nil
 }
 
 func (t *VerticalRightsizeGenerateTask) InputSchema() *types.Schema {
@@ -130,9 +122,7 @@ func (t *VerticalRightsizeGenerateTask) InputSchema() *types.Schema {
 func (t *VerticalRightsizeGenerateTask) OutputSchema() *types.Schema {
 	return &types.Schema{
 		Properties: map[string]types.Property{
-			"status":                {Type: types.PropertyTypeString},
-			"database_stored":       {Type: types.PropertyTypeBoolean},
-			"recommendations_count": {Type: types.PropertyTypeNumber},
+			"status": {Type: types.PropertyTypeString},
 		},
 	}
 }
