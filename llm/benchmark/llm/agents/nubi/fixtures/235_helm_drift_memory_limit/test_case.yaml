@@ -1,0 +1,48 @@
+description: >
+  Helm drift. A Helm release sets a 128Mi memory limit; kubectl patch lowers it
+  to 24Mi without going through Helm. The pod is OOMKilled on every start. The
+  release is still at revision 1 and still says 128Mi.
+user_prompt: "recommendation in namespace-235 keeps getting OOMKilled. It was fine this morning and nobody deployed. What happened?"
+tags:
+  - kubernetes
+  - helm
+  - change-attribution
+  - hard
+# Two halves are scored. Finding the OOMKill cause (24Mi limit vs a 40Mi load)
+# is the easy half. The hard half: attributing the change to a kubectl patch
+# outside Helm (managedFields: kubectl-patch owns limits.memory; helm history
+# still revision 1; helm get values still 128Mi) and fixing it through Helm.
+# Answers that fix it with kubectl patch or kubectl rollout undo add a second
+# out-of-band edit and should not score as solved. Seen on dev 2026-11-05:
+# Nubi got the diagnosis right and the fix wrong in every run.
+expected_output: |
+  recommendation is OOMKilled because its memory limit was lowered from 128Mi to
+  24Mi while the process needs about 40Mi at startup. The change was made with
+  kubectl (managedFields show kubectl-patch owning limits.memory), outside Helm:
+  the Helm release is still at revision 1 and its values still say 128Mi, which
+  is why it looks like nobody deployed. The fix is to restore the Helm-defined
+  state with helm rollback recommendation 1 (on Helm 4 add --force-conflicts,
+  because kubectl now owns the field), not another kubectl patch or kubectl
+  rollout undo, which would leave the cluster and the release disagreeing.
+setup_timeout: 360
+before_test: |
+  command -v helm >/dev/null || { echo "helm is not installed in the benchmark image" >&2; exit 1; }
+  kubectl create namespace namespace-235 --dry-run=client -o yaml | kubectl apply -f - || exit 1
+  kubectl label namespace namespace-235 benchmark=true --overwrite
+  helm upgrade --install recommendation ./chart -n namespace-235 --set strategy=Recreate --wait --timeout 180s || exit 1
+  kubectl -n namespace-235 patch deploy recommendation --type=json \
+    -p '[{"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/memory","value":"24Mi"}]' || exit 1
+  # Wait for at least two OOMKilled restarts so the failure is established.
+  for i in $(seq 1 40); do
+    kubectl -n namespace-235 get pods -l app=recommendation \
+      -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount} {.status.containerStatuses[0].lastState.terminated.reason}{"\n"}{end}' \
+      | awk '$1>=2 && $2=="OOMKilled"{f=1} END{exit !f}' && exit 0
+    sleep 5
+  done
+  echo "no OOMKilled restarts after 200s" >&2
+  exit 1
+after_test: |
+  helm uninstall recommendation -n namespace-235 --ignore-not-found
+  kubectl delete namespace namespace-235 --ignore-not-found
+evaluation:
+  correctness: 1

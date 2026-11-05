@@ -1,0 +1,6 @@
+user_prompt: "Users get a 404 on http://docs.example.test/ since this morning. docs-web in benchmark-scenarios looks healthy. What's going on?"
+expected_output:
+  - The response must identify that the Ingress docs-web serves host docs.exmaple.test (a typo), not docs.example.test, so the ingress controller has no rule for the requested host.
+  - The response must say the 404 comes from the ingress controller's default backend, not from the docs-web application.
+  - The response must recommend correcting the Ingress rule's host to docs.example.test.
+tags: [kubernetes, rca, scenario, network, signal-gap, medium]

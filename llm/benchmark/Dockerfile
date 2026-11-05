@@ -29,6 +29,12 @@ RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/s
     chmod +x kubectl && \
     mv kubectl /usr/local/bin/
 
+# Install helm (pinned): the helm-drift nubi fixtures install a release in before_test
+RUN curl -fsSL "https://get.helm.sh/helm-v4.3.1-linux-${TARGETARCH}.tar.gz" | tar -xz -C /tmp && \
+    mv /tmp/linux-${TARGETARCH}/helm /usr/local/bin/helm && \
+    rm -rf /tmp/linux-${TARGETARCH} && \
+    helm version --short
+
 # ----- Stage: uv-base (installs python3 + uv) -----
 FROM python-base AS uv-base
 
