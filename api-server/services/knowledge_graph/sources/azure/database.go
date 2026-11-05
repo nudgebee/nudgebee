@@ -48,7 +48,6 @@ var azureCosmosDBParityProps = []core.PropertyDef{
 	{Name: "kind"},
 	{Name: "ipruleslist"},
 	{Name: "capabilities"},
-	{Name: "is_virtual_network_filter_enabled"},
 	{Name: "enable_automatic_failover"},
 	{Name: "provisioning_state"},
 	{Name: "enable_multiple_write_locations"},
@@ -71,10 +70,20 @@ var azureSQLDatabaseSchema = core.SpecificTypeSchema{
 	Properties:   append(append([]core.PropertyDef{}, databaseProperties...), azureSQLDatabaseParityProps...),
 }
 
+// azureCosmosDBNetworkProps say which networks can reach a Cosmos account
+// privately: its firewall's VNet rules and its approved private endpoints. The
+// Cosmos caller flow source resolves private client IPs inside them.
+var azureCosmosDBNetworkProps = []core.PropertyDef{
+	{Name: "is_virtual_network_filter_enabled"},
+	{Name: "allowed_subnet_ids"},
+	{Name: "private_endpoint_ids"},
+}
+
 var azureCosmosDBSchema = core.SpecificTypeSchema{
 	SpecificType: "AzureCosmosDB",
 	NodeType:     core.NodeTypeDatabase,
-	Properties:   append(append([]core.PropertyDef{}, databaseProperties...), azureCosmosDBParityProps...),
+	Properties: append(append(append([]core.PropertyDef{}, databaseProperties...),
+		azureCosmosDBNetworkProps...), azureCosmosDBParityProps...),
 }
 
 func init() {
@@ -131,6 +140,48 @@ func (s *AzureSource) extractDatabaseMetadata(properties map[string]interface{},
 	}
 	if port, ok := metaMap["port"]; ok {
 		properties["port"] = port
+	}
+	if properties["specific_type"] == "AzureCosmosDB" {
+		extractCosmosNetworkMetadata(properties, metaMap)
+	}
+}
+
+// extractCosmosNetworkMetadata reads a Cosmos account's network access (metaMap
+// is its `properties`): whether the firewall limits it to VNet rules, the subnets
+// those rules allow, and its private endpoints. Only approved private endpoint
+// connections count; a pending or rejected one carries no traffic. IDs are
+// lowercased to match node resource ids.
+func extractCosmosNetworkMetadata(properties map[string]interface{}, metaMap map[string]interface{}) {
+	if enabled, ok := metaMap["isVirtualNetworkFilterEnabled"].(bool); ok {
+		properties["is_virtual_network_filter_enabled"] = enabled
+	}
+	var subnets []string
+	rules, _ := metaMap["virtualNetworkRules"].([]interface{})
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]interface{})
+		if id, _ := rule["id"].(string); id != "" {
+			subnets = append(subnets, strings.ToLower(id))
+		}
+	}
+	if len(subnets) > 0 {
+		properties["allowed_subnet_ids"] = subnets
+	}
+	var endpoints []string
+	connections, _ := metaMap["privateEndpointConnections"].([]interface{})
+	for _, raw := range connections {
+		connection, _ := raw.(map[string]interface{})
+		props, _ := connection["properties"].(map[string]interface{})
+		state, _ := props["privateLinkServiceConnectionState"].(map[string]interface{})
+		if status, _ := state["status"].(string); !strings.EqualFold(status, "Approved") {
+			continue
+		}
+		endpoint, _ := props["privateEndpoint"].(map[string]interface{})
+		if id, _ := endpoint["id"].(string); id != "" {
+			endpoints = append(endpoints, strings.ToLower(id))
+		}
+	}
+	if len(endpoints) > 0 {
+		properties["private_endpoint_ids"] = endpoints
 	}
 }
 

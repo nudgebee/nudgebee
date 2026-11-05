@@ -327,6 +327,9 @@ var edgeTypePriorities = map[RelationshipType]map[string]EdgeSourcePriority{
 		"newrelic-apm":     EdgePriority7, // External APM source (NRQL Span aggregation)
 		"elastic-apm":      EdgePriority8, // External APM source (Elastic APM service_destination metrics + parent.id join)
 		"aws-vpc-flow":     EdgePriority9, // VPC Flow Logs: sees cloud-managed edges others miss, but coarsest (no L7/latency) — loses to any richer source that corroborates
+		// Cosmos DB data-plane logs: IP-derived like aws-vpc-flow. Sharing 9 can't
+		// tie: the two never emit on the same node pair (Azure vs AWS nodes).
+		"azure-cosmos-dataplane": EdgePriority9,
 	},
 	RelationshipResolvesTo: {
 		"k8s":              EdgePriority1, // K8s DNS resolution

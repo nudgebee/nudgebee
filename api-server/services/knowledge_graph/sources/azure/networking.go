@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"nudgebee/services/knowledge_graph/core"
 	"nudgebee/services/knowledge_graph/sources"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -126,6 +127,10 @@ var azureSubnetSchema = core.SpecificTypeSchema{
 		{Name: "vnet_name_hierarchy"},
 		{Name: "inferred"},
 		{Name: "resource_group", Indexed: true},
+		// Every address prefix (cidr_block keeps the first) and the services the
+		// subnet has service endpoints for; the Cosmos caller flow source reads both.
+		{Name: "cidr_blocks"},
+		{Name: "service_endpoints"},
 	},
 }
 
@@ -187,6 +192,7 @@ var azurePrivateEndpointSchema = core.SpecificTypeSchema{
 	Properties: []core.PropertyDef{
 		{Name: "vnet_id", Indexed: true},
 		{Name: "resource_group", Indexed: true},
+		{Name: "subnet_id"},
 	},
 }
 
@@ -335,6 +341,50 @@ func (s *AzureSource) extractSubnetMetadata(properties map[string]interface{}, m
 	}
 	if resourceID, ok := properties["resource_id"].(string); ok && resourceID != "" {
 		properties["subnet_id"] = resourceID
+	}
+	setSubnetPrefixesAndEndpoints(properties, metaMap)
+}
+
+// setSubnetPrefixesAndEndpoints copies a subnet's address prefixes (all of them;
+// a subnet may have several) and its service endpoints (e.g.
+// "Microsoft.AzureCosmosDB") from its ARM properties.
+func setSubnetPrefixesAndEndpoints(properties map[string]interface{}, subProps map[string]interface{}) {
+	var prefixes []string
+	if prefix, ok := subProps["addressPrefix"].(string); ok && prefix != "" {
+		prefixes = append(prefixes, prefix)
+	}
+	if list, ok := subProps["addressPrefixes"].([]interface{}); ok {
+		for _, raw := range list {
+			if prefix, ok := raw.(string); ok && prefix != "" && !slices.Contains(prefixes, prefix) {
+				prefixes = append(prefixes, prefix)
+			}
+		}
+	}
+	if len(prefixes) > 0 {
+		properties["cidr_blocks"] = prefixes
+	}
+
+	var services []string
+	if list, ok := subProps["serviceEndpoints"].([]interface{}); ok {
+		for _, raw := range list {
+			endpoint, _ := raw.(map[string]interface{})
+			if service, ok := endpoint["service"].(string); ok && service != "" {
+				services = append(services, service)
+			}
+		}
+	}
+	if len(services) > 0 {
+		properties["service_endpoints"] = services
+	}
+}
+
+// extractPrivateEndpointMetadata records the subnet a private endpoint sits in
+// (metaMap is its `properties`), so a Cosmos account's private endpoints can be
+// traced to the VNet its private callers come from.
+func (s *AzureSource) extractPrivateEndpointMetadata(properties map[string]interface{}, metaMap map[string]interface{}) {
+	subnet, _ := metaMap["subnet"].(map[string]interface{})
+	if id, _ := subnet["id"].(string); id != "" {
+		properties["subnet_id"] = strings.ToLower(id)
 	}
 }
 
@@ -663,6 +713,9 @@ func (s *AzureSource) ensureSubnetNodes(nodes []*core.DbNode, lookup *sources.No
 			if nsgID != "" {
 				properties["nsg_id"] = nsgID
 			}
+			if subProps, ok := subnetMap["properties"].(map[string]interface{}); ok {
+				setSubnetPrefixesAndEndpoints(properties, subProps)
+			}
 
 			tempNode := &core.DbNode{
 				NodeType:       core.NodeTypeSubnet,
@@ -793,6 +846,7 @@ func init() {
 		Types:        []string{"privateendpoint", "privateendpoints"},
 		NodeType:     core.NodeTypePrivateEndpoint,
 		SpecificType: "AzurePrivateEndpoint",
+		Extract:      (*AzureSource).extractPrivateEndpointMetadata,
 	})
 	registerKind(resourceKind{
 		Types:        []string{"publicipaddress", "publicipaddresses"},

@@ -295,6 +295,14 @@ type appConfig struct {
 	// retires host rows, so the last scan time is the only sign a host is alive.
 	KGSelfHostedScanFreshness int `mapstructure:"kg_selfhosted_scan_freshness"`
 
+	// KGAzureCosmosCallersEnabled turns on the azure-cosmos-dataplane flow
+	// source: Cosmos DB data-plane logs → CALLS edges from the app or VM that
+	// made the requests. On by default; set false to switch it off. Read when
+	// the source is created, so changing it needs a restart.
+	// KGAzureCosmosCallersWindowHours is how far back each hourly query looks.
+	KGAzureCosmosCallersEnabled     bool `mapstructure:"kg_azure_cosmos_callers_enabled"`
+	KGAzureCosmosCallersWindowHours int  `mapstructure:"kg_azure_cosmos_callers_window_hours"`
+
 	KGEdgeStaleAfterDays           int `mapstructure:"kg_edge_stale_after_days"`
 	NBRetentionDaysKGInactiveEdges int `mapstructure:"nb_retention_days_kg_inactive_edges"`
 	// May be shorter than NBRetentionDaysKGInactiveEdges: an inactive edge can
@@ -712,6 +720,8 @@ func init() {
 	viper.SetDefault("nb_retention_days_sent_notifications", 7)
 	viper.SetDefault("nb_retention_days_event_analysis", 90)
 	viper.SetDefault("kg_edge_stale_after_days", 7)
+	viper.SetDefault("kg_azure_cosmos_callers_enabled", true)
+	viper.SetDefault("kg_azure_cosmos_callers_window_hours", 24)
 	viper.SetDefault("kg_selfhosted_scan_freshness", 7)
 	viper.SetDefault("nb_retention_days_kg_inactive_edges", 14)
 	viper.SetDefault("nb_retention_days_kg_inactive_nodes", 7)

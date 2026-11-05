@@ -145,6 +145,9 @@ var observedSourcesForWeighting = map[string]bool{
 	"cloud_enrichment": true,
 	"dns_resolver":     true,
 	"ip_mapper":        true,
+
+	// Cosmos DB data-plane logs: requests observed by the database itself.
+	"azure-cosmos-dataplane": true,
 }
 
 // unresolvedVPCAddressSubtype is the subtype of the node the VPC flow source

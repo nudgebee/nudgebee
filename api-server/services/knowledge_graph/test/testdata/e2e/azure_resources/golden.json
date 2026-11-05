@@ -320,6 +320,9 @@
         "account_number": "",
         "arn": "",
         "cidr_block": "10.0.1.0/24",
+        "cidr_blocks": [
+          "10.0.1.0/24"
+        ],
         "cloud_provider": "Azure",
         "external_resource_id": "az-subnet-1",
         "is_active": true,
