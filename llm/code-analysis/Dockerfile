@@ -42,12 +42,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # nbctl, Nubi's metrics and logs CLI in the workspace. It calls llm-server's
 # workspace nbctl proxy with the per-command execution token, never the
 # backend directly, and the proxy only serves read-only metrics and logs. Built
-# from source so the image builds for either architecture. v0.0.4 has
-# logs query -o json as one object ({logs, series, truncated, partial, total});
-# llm-server's nbctl shell hint describes that shape, so bump the two together.
+# from source so the image builds for either architecture. v0.0.5 has
+# logs query -o json as one object ({logs, series, truncated, partial, total})
+# and --match on list-label-values; llm-server's nbctl shell hint describes
+# both, so bump the two together.
 # Built through a throwaway module, not `go install`, which would keep the release's own
 # golang.org/x versions and the CVEs fixed since.
-ARG NBCTL_VERSION=v0.0.4
+ARG NBCTL_VERSION=v0.0.5
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     mkdir /tmp/nbctl && cd /tmp/nbctl && go mod init nbctl-build \
