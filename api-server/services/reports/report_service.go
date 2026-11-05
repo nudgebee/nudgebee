@@ -530,7 +530,7 @@ func SendDailyHighlightEmailReport(context *security.RequestContext, request Ten
 		clusterCount, attentionCount := computeDailySummaryStats(insights, highlight1)
 		message := prepareEmailMessage(emails, totalPotentialSavings, totalOpportunityLost, highlight1, highlight2, insights, tenant, clusterCount, attentionCount)
 		context.GetLogger().Debug("Payload", "Payload", message)
-		err = common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(context.GetContext()))
+		err = common.MqPublishNotification(context.GetContext(), message)
 		if err != nil {
 			context.GetLogger().Error("error sending daily_highlight_report email", "error", err)
 			continue
@@ -637,7 +637,7 @@ func SendDailyAgentStatusEmail(context *security.RequestContext, query TenantRep
 		total, disconnected, partial := computeAgentStatusStats(accounts, agentsByAccount)
 		message := prepareAgentEmailMessage(emails, accountAgentStatus, tenant, total, disconnected, partial)
 		context.GetLogger().Debug("Message payload prepared", "payload", message)
-		err = common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(context.GetContext()))
+		err = common.MqPublishNotification(context.GetContext(), message)
 		if err != nil {
 			context.GetLogger().Error("Error publishing message to RabbitMQ", "error", err)
 			continue
@@ -922,7 +922,7 @@ func SendDailyEventsSummaryReport(context *security.RequestContext, request Tena
 			continue
 		}
 		context.GetLogger().Debug("Message payload prepared", "payload", message)
-		err = common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(context.GetContext()))
+		err = common.MqPublishNotification(context.GetContext(), message)
 		if err != nil {
 			context.GetLogger().Error("Error publishing message to RabbitMQ", "error", err)
 			continue
@@ -1387,7 +1387,7 @@ func ProcessHourlyEventsBatchNotification(ctx *security.RequestContext) error {
 		}
 
 		ctx.GetLogger().Debug("Message payload prepared", "tenant", tenantID, "total", tenantCount[tenantID])
-		if err := common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext())); err != nil {
+		if err := common.MqPublishNotification(ctx.GetContext(), message); err != nil {
 			ctx.GetLogger().Error("error publishing batched findings message", "tenant", tenantID, "error", err)
 		}
 	}

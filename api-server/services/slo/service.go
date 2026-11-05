@@ -729,7 +729,8 @@ func triggerNotification(sloConfig DBSLOConfig, sloReport SLOReport, accountName
 	}
 	slog.Info(fmt.Sprintf("SLO Notification - %s", string(messageJson)))
 
-	err = mqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message)
+	err = mqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message,
+		common.MqPublishWithPersistentDelivery())
 	if err != nil {
 		slog.Error("slo: error publishing message to queue", "error", err)
 		return err
@@ -777,7 +778,7 @@ func triggerResolvedNotification(sloConfig DBSLOConfig, sloReport SLOReport, acc
 	// Retried in the background: a firing item is published again every run, but
 	// a recovery is published once, and later runs find no row left to close.
 	return mqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message,
-		common.MqPublishWithBackgroundRetry())
+		common.MqPublishWithPersistentDelivery(), common.MqPublishWithBackgroundRetry())
 }
 
 func getPreviousSLOReport(configId string, workload string, namespace string) (DBSLOReport, error) {

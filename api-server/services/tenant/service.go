@@ -384,7 +384,7 @@ func sendTenantWelcomeEmail(ctx *security.RequestContext, tenantName, userId str
 			"setup_url": fmt.Sprintf("%s/setup", strings.TrimRight(config.Config.BaseUrl, "/")),
 		},
 	}
-	if pubErr := common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext())); pubErr != nil {
+	if pubErr := common.MqPublishNotification(ctx.GetContext(), message); pubErr != nil {
 		ctx.GetLogger().Error("welcome email: error publishing message to queue", "error", pubErr)
 	}
 }

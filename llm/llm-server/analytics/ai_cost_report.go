@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -668,5 +669,5 @@ func publishAiCostAccountReport(report AiCostAccountReport) error {
 		"tenant_id":  report.TenantID,
 		"parameters": report,
 	}
-	return common.MqPublish(aiCostNotificationsExchange, aiCostNotificationsQueue, message)
+	return common.MqPublishPersistent(context.Background(), aiCostNotificationsExchange, aiCostNotificationsQueue, message)
 }

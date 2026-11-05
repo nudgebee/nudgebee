@@ -197,7 +197,7 @@ func publishDigestNotification(ctx *security.RequestContext, d events.Digest, fi
 		return err
 	}
 
-	if err := common.MqPublishWithContext(ctx.GetContext(),
+	if err := common.MqPublishPersistent(ctx.GetContext(),
 		config.Config.RabbitMqNotificationsExchange,
 		config.Config.RabbitMqNotificationsQueue,
 		message); err != nil {

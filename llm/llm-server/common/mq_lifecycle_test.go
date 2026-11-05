@@ -823,3 +823,39 @@ func TestMqConnWatcher_ReDialsAConnectionClosedTooLong(t *testing.T) {
 	assert.EqualValues(t, 1, first.closeCalls.Load())
 	assert.LessOrEqual(t, fleet.maxActive.Load(), int32(1), "never two live consumers for one queue")
 }
+
+type recordingPublisher struct {
+	fakePublisher
+	options []rabbitmq.PublishOptions
+}
+
+func (p *recordingPublisher) Publish(_ []byte, _ []string, opts ...func(*rabbitmq.PublishOptions)) error {
+	options := rabbitmq.PublishOptions{}
+	for _, opt := range opts {
+		opt(&options)
+	}
+	p.options = append(p.options, options)
+	return nil
+}
+
+func TestMqPublish_DeliveryMode(t *testing.T) {
+	const key = "delivery_ex:delivery_rk"
+	publisher := &recordingPublisher{}
+	rbmqMux.Lock()
+	rbmqPublishers[key] = publisher
+	rbmqMux.Unlock()
+	t.Cleanup(func() {
+		rbmqMux.Lock()
+		delete(rbmqPublishers, key)
+		rbmqMux.Unlock()
+	})
+
+	require.NoError(t, MqPublishPersistent(context.Background(), "delivery_ex", "delivery_rk", "a", "b"))
+	require.NoError(t, MqPublish("delivery_ex", "delivery_rk", "c"))
+
+	require.Len(t, publisher.options, 3)
+	assert.Equal(t, uint8(rabbitmq.Persistent), publisher.options[0].DeliveryMode)
+	assert.Equal(t, uint8(rabbitmq.Persistent), publisher.options[1].DeliveryMode)
+	assert.Equal(t, "delivery_ex", publisher.options[0].Exchange)
+	assert.NotEqual(t, uint8(rabbitmq.Persistent), publisher.options[2].DeliveryMode)
+}

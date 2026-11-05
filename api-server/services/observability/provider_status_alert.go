@@ -37,7 +37,7 @@ const integrationHealthMessageType = "integration_health"
 var (
 	previousProviderStatus = loadProviderStatusStamp
 	publishProviderAlert   = func(ctx *security.RequestContext, message map[string]any) error {
-		return common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext()))
+		return common.MqPublishNotification(ctx.GetContext(), message)
 	}
 	providerAlertNow     = time.Now
 	providerAlertEnabled = func() bool { return config.Config.FeatureProviderHealthAlertsEnabled }

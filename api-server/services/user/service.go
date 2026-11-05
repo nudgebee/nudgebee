@@ -205,7 +205,7 @@ func sendTenantInvitationEmail(ctx *security.RequestContext, userId, tenantId, r
 			},
 		},
 	}
-	if pubErr := common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext())); pubErr != nil {
+	if pubErr := common.MqPublishNotification(ctx.GetContext(), message); pubErr != nil {
 		ctx.GetLogger().Error("invitation: error publishing message to queue", "error", pubErr)
 	}
 }

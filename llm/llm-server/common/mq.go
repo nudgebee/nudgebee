@@ -649,19 +649,25 @@ func MqConsumersHealthy(grace time.Duration) (bool, []MqConsumerStatus) {
 }
 
 func MqPublish(exchangeName string, routingKey string, message ...any) error {
-	return mqPublish(context.Background(), exchangeName, routingKey, message...)
+	return mqPublish(context.Background(), exchangeName, routingKey, false, message...)
 }
 
 // MqPublishWithContext threads a request context into the publish so the active
 // W3C trace context (traceparent) is injected into the message headers. The
 // consuming service can then extract it and continue the same distributed trace.
 func MqPublishWithContext(ctx context.Context, exchangeName string, routingKey string, message ...any) error {
-	return mqPublish(ctx, exchangeName, routingKey, message...)
+	return mqPublish(ctx, exchangeName, routingKey, false, message...)
+}
+
+// MqPublishPersistent publishes messages the broker writes to disk. A durable queue
+// alone does not keep transient messages across a broker restart.
+func MqPublishPersistent(ctx context.Context, exchangeName string, routingKey string, message ...any) error {
+	return mqPublish(ctx, exchangeName, routingKey, true, message...)
 }
 
 // mqPublish retries up to maxAttempts on a closed channel or failed publisher create, replacing only its
 // own publisher (invariant 3). Not mandatory, not confirmed -> unroutable messages drop silently.
-func mqPublish(ctx context.Context, exchangeName string, routingKey string, message ...any) error {
+func mqPublish(ctx context.Context, exchangeName string, routingKey string, persistent bool, message ...any) error {
 	// Base header carried on every publish, plus the active W3C trace context
 	// (traceparent) injected from ctx so the consumer can continue the trace.
 	// A background ctx (the MqPublish path) simply has no span to inject.
@@ -688,6 +694,15 @@ func mqPublish(ctx context.Context, exchangeName string, routingKey string, mess
 		}
 	}
 
+	publishOpts := []func(*rabbitmq.PublishOptions){
+		rabbitmq.WithPublishOptionsContentType("application/json"),
+		rabbitmq.WithPublishOptionsExchange(exchangeName),
+		rabbitmq.WithPublishOptionsHeaders(headers),
+	}
+	if persistent {
+		publishOpts = append(publishOpts, rabbitmq.WithPublishOptionsPersistentDelivery)
+	}
+
 	key := fmt.Sprintf("%s:%s", exchangeName, routingKey)
 	var lastErr error
 	for attempt := range maxAttempts {
@@ -709,13 +724,7 @@ func mqPublish(ctx context.Context, exchangeName string, routingKey string, mess
 		}
 
 		for i := range payloads {
-			err = publisher.Publish(
-				payloads[i],
-				[]string{routingKey},
-				rabbitmq.WithPublishOptionsContentType("application/json"),
-				rabbitmq.WithPublishOptionsExchange(exchangeName),
-				rabbitmq.WithPublishOptionsHeaders(headers),
-			)
+			err = publisher.Publish(payloads[i], []string{routingKey}, publishOpts...)
 			if err != nil {
 				break
 			}
