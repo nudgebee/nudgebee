@@ -273,20 +273,30 @@ func (s *optimizerService) checkRestrictions(ctx context.Context, accountID, ten
 		if ao.Status == model.AutoOptimizeStatusActive {
 			// Check 1: Same Category Conflict
 			if ao.Category == category {
-				return common.ErrorBadRequest(fmt.Sprintf("%q is already live on this workload. Disable it first.", *ao.Name))
+				return common.ErrorBadRequest(fmt.Sprintf("%s is already live on this workload. Disable it first.", conflictingRule(ao)))
 			}
 
 			// Check 2: Explicit Restriction Map
 			conflicts := restrictionMap[category]
 			for _, conflict := range conflicts {
 				if ao.Category == conflict {
-					return common.ErrorBadRequest(fmt.Sprintf("%q is live on this workload and conflicts with this rule. Disable it first.", *ao.Name))
+					return common.ErrorBadRequest(fmt.Sprintf("%s is live on this workload and conflicts with this rule. Disable it first.", conflictingRule(ao)))
 				}
 			}
 		}
 	}
 
 	return nil
+}
+
+// conflictingRule names a rule in a conflict error. Default names repeat per
+// workload, so the date is what tells two rules apart.
+func conflictingRule(ao *model.AutoOptimize) string {
+	name := "Unnamed rule"
+	if ao.Name != nil {
+		name = *ao.Name
+	}
+	return fmt.Sprintf("%q (created %s)", name, ao.CreationDate.UTC().Format("2 Jan 2006"))
 }
 
 func (s *optimizerService) GetRecommendations(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, ruleName *string, status []string, categories []string) (map[string][]string, error) {

@@ -245,7 +245,8 @@ func TestChangeStatus_GoLive(t *testing.T) {
 func TestChangeStatus_GoLiveRefusedByConflict(t *testing.T) {
 	f := newDryRunFixture(model.AutoOptimizeStatusDryrun, false)
 	name := "other-rule"
-	other := &model.AutoOptimize{ID: uuid.New(), Name: &name, Status: model.AutoOptimizeStatusActive, Category: f.ao.Category}
+	other := &model.AutoOptimize{ID: uuid.New(), Name: &name, Status: model.AutoOptimizeStatusActive, Category: f.ao.Category,
+		CreationDate: time.Date(2026, 11, 3, 14, 26, 0, 0, time.UTC)}
 	f.repo.On("GetFiltersForAutoOptimize", mock.Anything, f.ao.ID).Return([]model.AutoOptimizeResourceFilter{}, nil)
 	f.repo.On("GetAutoOptimizeIdsByFilter", mock.Anything, f.ao.AccountID, f.ao.TenantID, mock.Anything, mock.Anything).Return([]uuid.UUID{other.ID}, nil)
 	f.repo.On("GetAutoOptimize", mock.Anything, other.ID).Return(other, nil)
@@ -253,7 +254,7 @@ func TestChangeStatus_GoLiveRefusedByConflict(t *testing.T) {
 	err := f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, model.AutoOptimizeStatusActive, true)
 	require.Error(t, err)
 	assert.Equal(t, http.StatusBadRequest, approvalErrCode(t, err))
-	assert.Contains(t, err.Error(), `"other-rule" is already live on this workload`)
+	assert.Contains(t, err.Error(), `"other-rule" (created 3 Nov 2026) is already live on this workload`)
 	assert.Nil(t, f.saved)
 }
 
@@ -313,4 +314,11 @@ func TestCreate_ConflictCheckOnlyWhenRuleStartsLive(t *testing.T) {
 		require.NoError(t, err)
 		f.assertConflictChecked(t, !dryRun)
 	}
+}
+
+func TestConflictingRule(t *testing.T) {
+	name := "other-rule"
+	created := time.Date(2026, 11, 3, 14, 26, 0, 0, time.UTC)
+	assert.Equal(t, `"other-rule" (created 3 Nov 2026)`, conflictingRule(&model.AutoOptimize{Name: &name, CreationDate: created}))
+	assert.Equal(t, `"Unnamed rule" (created 3 Nov 2026)`, conflictingRule(&model.AutoOptimize{CreationDate: created}))
 }
