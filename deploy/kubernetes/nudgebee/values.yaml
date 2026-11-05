@@ -125,6 +125,10 @@ nudgebee_secret:
   # override to their internal registry via values-enterprise.yaml.
   NEXT_PUBLIC_DEFAULT_IMAGE_REGISTRY: 'ghcr.io/nudgebee'
 
+  # Admin > Diagnostics (support bundle and agent version list). Read by both the
+  # app and services-server. Set 'false' to hide the tab and refuse the bundle.
+  DIAGNOSTICS_ENABLED: 'true'
+
 
 postgresql:
   enabled: true

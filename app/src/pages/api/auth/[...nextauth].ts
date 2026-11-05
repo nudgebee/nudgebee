@@ -125,6 +125,9 @@ export interface UiFeatureFlags {
    * — the feature is inert, as if it had never shipped. On for `test` while
    * it's still being validated; left off on `prod` until that's done. */
   setupCenter: boolean;
+  /** DIAGNOSTICS_ENABLED — the Admin > Diagnostics tab. Set only by the
+   * self-hosted install chart; services-server refuses the bundle without it. */
+  diagnostics: boolean;
 }
 
 const _userAccessUpdateCache = new Map<string, number>();
@@ -1631,6 +1634,7 @@ export const authOptions: NextAuthOptions = {
         nudgeBeeSession.uiFeatures = {
           llmGateway: process.env.UI_ENABLE_LLM_GATEWAY === 'true',
           setupCenter: process.env.UI_ENABLE_SETUP_CENTER === 'true',
+          diagnostics: process.env.DIAGNOSTICS_ENABLED === 'true',
         };
         nudgeBeeSession.isSuperAdmin = !!token.isSuperAdmin;
         nudgeBeeSession.isSuperAdminReadonly = !!token.isSuperAdminReadonly;

@@ -32,6 +32,11 @@ const SECTION_INFO: Record<DiagnosticsSection, { title: string; description: str
   logs: { title: 'Logs', description: 'Error and warning lines from the last 6 hours and the last 50 lines of each container, with secrets masked.' },
   broker: { title: 'Message broker', description: 'Queue depths, consumers and memory/disk alarms.' },
   agents: { title: 'Agents', description: 'Every connected agent: version, connection status and last seen.' },
+  agent_logs: {
+    title: 'Agent pods and logs',
+    description:
+      "Each Kubernetes agent's own pods, their error lines from the last 6 hours, and the errors the agent last reported. Read through the agent, so it covers agents in other clusters.",
+  },
   database: { title: 'Database migrations', description: 'Latest applied schema migration and any that failed.' },
 };
 

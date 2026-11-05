@@ -367,7 +367,12 @@ func prometheusActionParams(startTime, endTime time.Time, queriesMap map[string]
 }
 
 func ExecuteAndExtractResponse(relayRequest RelayExecuteRequest) (map[string]any, map[string]any, error) {
-	relayResponse, err := Execute(relayRequest)
+	return ExecuteAndExtractResponseContext(context.Background(), relayRequest)
+}
+
+// ExecuteAndExtractResponseContext is ExecuteAndExtractResponse that stops when ctx is done.
+func ExecuteAndExtractResponseContext(ctx context.Context, relayRequest RelayExecuteRequest) (map[string]any, map[string]any, error) {
+	relayResponse, err := ExecuteContext(ctx, relayRequest)
 
 	if err != nil {
 		return nil, nil, err

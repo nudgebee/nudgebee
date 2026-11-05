@@ -1,6 +1,6 @@
 import { queryGraphQL } from '@lib/HttpService';
 
-export const DIAGNOSTICS_SECTIONS = ['pods', 'logs', 'broker', 'agents', 'database'] as const;
+export const DIAGNOSTICS_SECTIONS = ['pods', 'logs', 'broker', 'agents', 'agent_logs', 'database'] as const;
 export type DiagnosticsSection = (typeof DIAGNOSTICS_SECTIONS)[number];
 
 export interface DiagnosticsSectionResult {

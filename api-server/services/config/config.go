@@ -122,6 +122,10 @@ type appConfig struct {
 	RabbitMqManagementPort int `mapstructure:"rabbit_mq_management_port"`
 
 	// Diagnostics bundle (Settings > Diagnostics).
+	// DiagnosticsEnabled turns the feature on. Off by default: on a shared
+	// multi-tenant deployment the bundle would export every tenant's logs, so
+	// only self-hosted installs (the install chart sets it) enable it.
+	DiagnosticsEnabled bool `mapstructure:"diagnostics_enabled"`
 	// DiagnosticsMinAgentVersions is a per-agent-type minimum, e.g. "k8s=0.1.27,proxy=0.1.4".
 	DiagnosticsMinAgentVersions string `mapstructure:"diagnostics_min_agent_versions"`
 	// DiagnosticsSupportPublicKey is the age recipient the browser encrypts the
@@ -610,6 +614,7 @@ func init() {
 	viper.SetDefault("rabbit_mq_port", 5672)
 	viper.SetDefault("rabbit_mq_management_port", 15672)
 
+	viper.SetDefault("diagnostics_enabled", false)
 	viper.SetDefault("diagnostics_min_agent_versions", "")
 	viper.SetDefault("diagnostics_support_public_key", "")
 	viper.SetDefault("diagnostics_namespace", "")

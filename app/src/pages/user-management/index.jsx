@@ -198,7 +198,8 @@ const baseFilters = (baseTitle) => [
   },
   // Support bundle + agent versions for this install. No `module`: the actions
   // are not grantable through custom roles, and the server further limits a
-  // tenant admin to single-tenant installs (super admins always pass).
+  // tenant admin to single-tenant installs (super admins always pass). Shown
+  // only where DIAGNOSTICS_ENABLED is set (self-hosted installs).
   {
     name: 'Diagnostics',
     fragment: 'diagnostics',
@@ -206,6 +207,7 @@ const baseFilters = (baseTitle) => [
     iconSize: 16,
     Body: Diagnostics,
     adminOnly: true,
+    requiresUiFeature: 'diagnostics',
     description: 'Collect this install’s state into one file for support, and see which agents need an upgrade.',
   },
 ];
@@ -257,7 +259,7 @@ export default function UserManagement() {
       tabOptions.splice(groupsIdx + 1, 0, rolesOption);
       return { ...f, tabOptions };
     });
-    const all = [...filtersWithMergedGroups, ...otherRegisteredFilters].filter((f) => !f.adminOnly || isAdmin);
+    const all = [...filtersWithMergedGroups, ...otherRegisteredFilters].filter((f) => (!f.adminOnly || isAdmin) && (!f.requiresUiFeature || isUiFeatureEnabled(f.requiresUiFeature)));
     return all.map((f, i) => {
       if (f.tabOptions) {
         // A merged tab (Groups + Ownership): each sub-tab is gated on its own

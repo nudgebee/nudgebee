@@ -3,8 +3,9 @@
 //
 // Everything is read by this server from stores it already has: the
 // Kubernetes API for its own namespace (pods, events, logs), the broker's
-// management API, and the agent and migration tables. The browser packages
-// and encrypts the returned sections; nothing leaves the install.
+// management API, the agent and migration tables, and each connected agent
+// through the install's relay. The browser packages and encrypts the returned
+// sections; nothing leaves the install.
 package diagnostics
 
 import (
@@ -19,6 +20,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/internal/database"
+	"nudgebee/services/relay"
 	"nudgebee/services/security"
 
 	"github.com/jmoiron/sqlx"
@@ -31,10 +33,12 @@ const (
 	SectionBroker   = "broker"
 	SectionAgents   = "agents"
 	SectionDatabase = "database"
+	// SectionAgentLogs is each Kubernetes agent's own pods and problem log lines.
+	SectionAgentLogs = "agent_logs"
 )
 
 // AllSections in bundle order.
-var AllSections = []string{SectionPods, SectionLogs, SectionBroker, SectionAgents, SectionDatabase}
+var AllSections = []string{SectionPods, SectionLogs, SectionBroker, SectionAgents, SectionAgentLogs, SectionDatabase}
 
 // Limits keep generation well inside the gateway's request lifetime and the
 // response small enough to package in a browser.
@@ -86,6 +90,8 @@ type AgentsResponse struct {
 	Agents          []AgentInfo       `json:"agents"`
 }
 
+var errDisabled = common.ErrorNotFound("diagnostics is not enabled on this install")
+
 var errBusy = common.ErrorConflict("a diagnostics bundle is already being generated on this install; try again when it finishes")
 
 func metastore() (*sqlx.DB, error) {
@@ -100,6 +106,9 @@ func metastore() (*sqlx.DB, error) {
 // multi-tenant install the server's logs carry every tenant's data, so only a
 // super admin may export them.
 func authorize(ctx *security.RequestContext, db *sqlx.DB) error {
+	if !config.Config.DiagnosticsEnabled {
+		return errDisabled
+	}
 	sc := ctx.GetSecurityContext()
 	if sc == nil {
 		return common.ErrorUnauthorized("diagnostics: not authenticated")
@@ -161,7 +170,11 @@ func withBundleLock(ctx context.Context, db *sqlx.DB, fn func() error) error {
 }
 
 func runSection(parent context.Context, fn func(ctx context.Context) (any, error)) SectionResult {
-	ctx, cancel := context.WithTimeout(parent, sectionTimeout)
+	return runSectionTimeout(parent, sectionTimeout, fn)
+}
+
+func runSectionTimeout(parent context.Context, timeout time.Duration, fn func(ctx context.Context) (any, error)) SectionResult {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	start := time.Now()
 	data, err := fn(ctx)
@@ -169,7 +182,7 @@ func runSection(parent context.Context, fn func(ctx context.Context) (any, error
 	if err != nil {
 		res.Status, res.Error, res.Data = "error", Redact(err.Error()), nil
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			res.Error = "timed out after " + sectionTimeout.String() + ": " + res.Error
+			res.Error = "timed out after " + timeout.String() + ": " + res.Error
 		}
 	}
 	return res
@@ -251,6 +264,15 @@ func collectSections(ctx context.Context, db *sqlx.DB, sections []string, out ma
 		run(SectionAgents, func(ctx context.Context) (any, error) {
 			return listAgentsResponse(ctx, db)
 		})
+	}
+	if slices.Contains(sections, SectionAgentLogs) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			set(SectionAgentLogs, runSectionTimeout(ctx, agentSectionTimeout, func(ctx context.Context) (any, error) {
+				return collectAgentLogs(ctx, db, relayAgentCall, relay.AgentConnected)
+			}))
+		}()
 	}
 	if slices.Contains(sections, SectionDatabase) {
 		run(SectionDatabase, func(ctx context.Context) (any, error) {

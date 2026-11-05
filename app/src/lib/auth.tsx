@@ -561,7 +561,7 @@ export function hasAdminSurfaceAccess(): boolean {
  * populates `userData` before any of this renders. Fails closed if the session
  * predates the field.
  */
-export function isUiFeatureEnabled(feature: 'llmGateway'): boolean {
+export function isUiFeatureEnabled(feature: 'llmGateway' | 'diagnostics'): boolean {
   return Boolean(userData?.uiFeatures?.[feature]);
 }
 
