@@ -850,7 +850,7 @@ func validateFreshdeskConfigurationAndReturnMetadata(ctx context.Context, config
 	}, nil
 }
 
-func validateGitLabConfigurationAndReturnMetadata(_ context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
+func validateGitLabConfigurationAndReturnMetadata(ctx context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
 	gitlabClient, err := clients.CreateGitLabClient(configuration.Password, configuration.URL)
 	if err != nil {
 		slog.Error("GitLab client creation failed", "error", err)
@@ -865,7 +865,7 @@ func validateGitLabConfigurationAndReturnMetadata(_ context.Context, configurati
 	}
 
 	for {
-		projectPage, resp, err := gitlabClient.Projects.ListProjects(opts)
+		projectPage, resp, err := gitlabClient.Projects.ListProjects(opts, gitlab.WithContext(ctx))
 		if err != nil {
 			slog.Error("Failed to fetch GitLab projects", "error", err)
 			return nil, fmt.Errorf("GitLab failed to list projects (URL: %s): %w", configuration.URL, err)

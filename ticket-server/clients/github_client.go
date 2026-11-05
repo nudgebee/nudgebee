@@ -17,10 +17,11 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// githubHTTPTimeout is the timeout for ad-hoc GitHub App HTTP requests.
+// githubHTTPTimeout bounds every GitHub HTTP request, so an unresponsive
+// Enterprise Server cannot hang the caller.
 const githubHTTPTimeout = 30 * time.Second
 
-// githubHTTPClient is a package-level client reused across GitHub App requests
+// githubHTTPClient is a package-level client reused across GitHub requests
 // so connections (keep-alive) are pooled and we avoid per-call client overhead
 // and socket exhaustion.
 var githubHTTPClient = &http.Client{
@@ -65,7 +66,7 @@ func GithubGraphQLURL(configuredURL string) string {
 // CreateGithubClient returns a token-authenticated client for the integration's
 // server: its Enterprise Server when configuredURL names one, else github.com.
 func CreateGithubClient(password, configuredURL string) (*github.Client, error) {
-	client := github.NewClient(nil).WithAuthToken(password)
+	client := github.NewClient(githubHTTPClient).WithAuthToken(password)
 	if api := GithubEnterpriseAPI(configuredURL); api != "" {
 		return client.WithEnterpriseURLs(api+"/", api+"/")
 	}
@@ -93,7 +94,9 @@ func CreateGithubClientWithInstallationToken(ctx context.Context, app GithubApp,
 	if err != nil {
 		return nil, err
 	}
-	client := github.NewClient(oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})))
+	httpClient := oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token}))
+	httpClient.Timeout = githubHTTPTimeout
+	client := github.NewClient(httpClient)
 	if api := GithubEnterpriseAPI(app.URL); api != "" {
 		return client.WithEnterpriseURLs(api+"/", api+"/")
 	}
