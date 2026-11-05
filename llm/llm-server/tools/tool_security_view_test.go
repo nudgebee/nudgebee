@@ -139,9 +139,10 @@ func TestSecurityViewListsOpenFindingsOnly(t *testing.T) {
 		insertSecurityViewFinding(t, db, f.status, f.rule, "High", securityViewTestImage+"-"+f.cve, fmt.Sprintf(`{"VulnerabilityID": %q}`, f.cve), nil)
 	}
 
-	rows := securityViewRows(t, "select vulnerability_id, status, category from security_view order by vulnerability_id")
+	rows := securityViewRows(t, "select vulnerability_id, status, category, cloud_account_id from security_view order by vulnerability_id")
 	require.Len(t, rows, 1, "only the open CVE is a finding: %v", rows)
 	assert.Equal(t, "CVE-2026-0001", rows[0]["vulnerability_id"])
+	assert.Equal(t, securityViewTestAccount, rows[0]["cloud_account_id"], "the uuid column reads as its text, not base64")
 	assert.Equal(t, "Open", rows[0]["status"])
 	assert.Equal(t, "image_scan", rows[0]["category"])
 }

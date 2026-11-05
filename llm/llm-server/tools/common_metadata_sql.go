@@ -20,26 +20,26 @@ import (
 	"nudgebee/llm/tools/core"
 )
 
-// numericColumnNames lists the NUMERIC columns of a result set, computed once
+// textColumnNames lists the NUMERIC and UUID columns of a result set, computed once
 // per query so the per-row decode does no type lookups. common.Metastore is
 // PostgreSQL through lib/pq (common/rdbms.go opens it with the "postgres"
 // driver), which reports the type as "NUMERIC"; the comparison is
 // case-insensitive so a driver or mock that reports "numeric" still matches.
-func numericColumnNames(cols []*sql.ColumnType) []string {
+func textColumnNames(cols []*sql.ColumnType) []string {
 	var names []string
 	for _, c := range cols {
-		if strings.EqualFold(c.DatabaseTypeName(), "NUMERIC") {
+		if t := c.DatabaseTypeName(); strings.EqualFold(t, "NUMERIC") || strings.EqualFold(t, "UUID") {
 			names = append(names, c.Name())
 		}
 	}
 	return names
 }
 
-// keepNumericText replaces the raw []byte lib/pq returns for NUMERIC cells (Go
-// has no decimal type) with their decimal text, so JSON does not base64 them
-// ("MA==" for "0"). Only the listed columns are touched; bytea stays bytes.
-func keepNumericText(row map[string]any, numericCols []string) {
-	for _, name := range numericCols {
+// keepColumnText replaces the raw []byte lib/pq returns for NUMERIC cells (Go
+// has no decimal type) and UUID cells with their text, so JSON does not base64
+// them ("MA==" for "0"). Only the listed columns are touched; bytea stays bytes.
+func keepColumnText(row map[string]any, textCols []string) {
+	for _, name := range textCols {
 		if b, ok := row[name].([]byte); ok {
 			row[name] = string(b)
 		}
@@ -352,7 +352,7 @@ func sqlExecuteQuery(ctx *security.RequestContext, query string, accountId strin
 	if err != nil {
 		return nil, 0, fmt.Errorf("sqlExecuteQuery: read column types: %w", err)
 	}
-	numericCols := numericColumnNames(colTypes)
+	textCols := textColumnNames(colTypes)
 	data := []map[string]any{}
 	size := 0
 	for rows.Next() {
@@ -369,7 +369,7 @@ func sqlExecuteQuery(ctx *security.RequestContext, query string, accountId strin
 			cancel()
 			break
 		}
-		keepNumericText(row, numericCols)
+		keepColumnText(row, textCols)
 		data = append(data, row)
 	}
 	// After a cut, Err can report the cancel; the rows already read are whole.

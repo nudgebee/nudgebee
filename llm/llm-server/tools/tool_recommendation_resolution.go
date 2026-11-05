@@ -20,7 +20,8 @@ func init() {
 const recommendationResolutionView = `
 		SELECT rr.id::text AS id,
 			rr.recommendation_id::text AS recommendation_id,
-			r.cloud_account_id::text AS cloud_account_id,
+			-- uuid, not ::text, so the SQL tool's account filter uses the index.
+			r.cloud_account_id AS cloud_account_id,
 			ca.account_name AS account,
 			rr.type,
 			rr.type_reference_id,

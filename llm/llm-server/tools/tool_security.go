@@ -36,7 +36,9 @@ const SecurityView = `
 					container ->>'image'::text 
 			) select
 					r.id::text as id,
-					r.cloud_account_id::text as cloud_account_id,
+					-- uuid, not ::text: the SQL tool filters this column by account,
+					-- and a cast filter scans every account's findings (2 min on prod).
+					r.cloud_account_id as cloud_account_id,
 					r.severity,
 					r.status,
 					r.recommendation->>'image_name'::text as image,
