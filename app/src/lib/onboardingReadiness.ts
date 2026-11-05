@@ -326,6 +326,8 @@ export interface OnboardingReadiness {
    * #10) happened, and there is no reason to grow a second instance of it.
    */
   outstandingRequired: OnboardingItemStatus[];
+  /** Every item counted in `total`, in registry order, with alt-path credit applied. */
+  requiredItems: OnboardingItemStatus[];
 }
 
 /**
@@ -344,13 +346,13 @@ export interface OnboardingReadiness {
 export const PROVIDER_FOLLOW_UPS: Record<string, Array<{ text: string; cost?: boolean }>> = {
   AWS: [
     {
-      text: 'Attach a Cost & Usage Report under Edit Billing Config — spend, rightsizing and cost recommendations stay empty without it.',
+      text: 'Attach a Cost & Usage Report under Edit Billing Config - spend, rightsizing and cost recommendations stay empty without it.',
       cost: true,
     },
     { text: 'Connect EventBridge to receive AWS health and change events in real time.' },
   ],
   GCP: [
-    { text: 'Set the BigQuery billing export under Edit Billing Config — cost recommendations stay empty without it.', cost: true },
+    { text: 'Set the BigQuery billing export under Edit Billing Config - cost recommendations stay empty without it.', cost: true },
     { text: 'Enable real-time alerts to receive Cloud Monitoring events as they fire.' },
   ],
   Azure: [{ text: 'Connect Event Grid to receive Azure Monitor events in real time.' }],
@@ -678,6 +680,7 @@ export function evaluateOnboarding(input: EvaluateOnboardingInput = {}): Onboard
     total,
     done,
     outstandingRequired: requiredItems.filter((i) => i.state !== 'done'),
+    requiredItems,
     percent: total === 0 ? 0 : Math.round((done / total) * 100),
     isFreshTenant: panels.every((p) => p.state === 'blank'),
   };

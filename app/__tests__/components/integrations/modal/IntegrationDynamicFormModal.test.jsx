@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import IntegrationDynamicFormModal from '@components/integrations/modal/IntegrationDynamicFormModal';
+import IntegrationDynamicFormModal, { fieldHelpText, groupFormFields } from '@components/integrations/modal/IntegrationDynamicFormModal';
 
 jest.mock('@utils/colors');
 
@@ -1025,5 +1025,97 @@ describe('schema-driven advanced fields', () => {
     expect(screen.getByTestId('default-trace-filter-card-0')).toBeInTheDocument();
     expect(screen.queryByTestId('default-trace-filter-card-1')).not.toBeInTheDocument();
     expect(screen.queryAllByDisplayValue('cluster_id')).toHaveLength(1);
+  });
+});
+
+describe('form layout', () => {
+  test('drops a description that only restates the label, keeps one that adds something', () => {
+    expect(fieldHelpText('Datadog API Key', 'API Key')).toBeUndefined();
+    expect(fieldHelpText('Make Datadog default Trace Provider', 'Default Traces Provider')).toBeUndefined();
+    expect(fieldHelpText('Select Accounts', 'Accounts')).toBeUndefined();
+    expect(fieldHelpText('Comma-separated labels added to every query', 'Additional Labels')).toBe('Comma-separated labels added to every query');
+    expect(fieldHelpText('', 'Site')).toBeUndefined();
+  });
+
+  test('keeps a long or guiding description even when it mentions every word of the label', () => {
+    const envWarning =
+      'Traces REQUIRE one — the search API rejects a request without it. Set it if your collectors tag a real environment, or traces will come back empty.';
+    expect(fieldHelpText(envWarning, 'Cubeapm Env')).toBe(envWarning);
+    expect(fieldHelpText('Jaeger Query URL, e.g., https://jaeger.example.com:16686', 'Jaeger Query Url')).toBe(
+      'Jaeger Query URL, e.g., https://jaeger.example.com:16686'
+    );
+    expect(fieldHelpText('Token, leave empty when the port is open', 'Token')).toBe('Token, leave empty when the port is open');
+    expect(fieldHelpText('Required API key', 'Api Key')).toBe('Required API key');
+  });
+
+  test('sorts fields into connection, name and accounts, and default-source sections in schema order', () => {
+    const properties = {
+      site: { type: 'string' },
+      api_key: { type: 'string' },
+      integration_config_name: { type: 'string' },
+      account_id: { type: 'array' },
+      default_log_provider: { type: 'boolean' },
+      default_metrics_provider: { type: 'boolean' },
+    };
+    expect(groupFormFields(Object.keys(properties), properties)).toEqual({
+      connection: ['site', 'api_key'],
+      identity: ['integration_config_name', 'account_id'],
+      defaults: ['default_log_provider', 'default_metrics_provider'],
+    });
+  });
+
+  test('a default_*_provider key that is not a switch stays a connection field', () => {
+    const properties = { default_log_provider: { type: 'string' } };
+    expect(groupFormFields(['default_log_provider'], properties).connection).toEqual(['default_log_provider']);
+  });
+
+  test('renders each field with one label, in titled sections', async () => {
+    mockListIntegrationSchema.mockResolvedValue({
+      data: {
+        data: {
+          integrations_get_schema: {
+            data: {
+              properties: {
+                integration_config_name: { type: 'string', description: 'Name to Datadog Integration', priority: 100 },
+                api_key: { type: 'string', display_name: 'API Key', description: 'Datadog API Key', is_encrypted: true, priority: 70 },
+                default_log_provider: { type: 'boolean', description: 'Make Datadog default Log Provider', priority: 15 },
+              },
+              required: ['integration_config_name', 'api_key'],
+            },
+          },
+        },
+      },
+    });
+
+    await act(async () => {
+      renderModal({ openModal: true });
+    });
+
+    await waitFor(() => expect(screen.getByTestId('integration-form-section-connection')).toBeInTheDocument());
+    expect(screen.getByText('Connection')).toBeInTheDocument();
+    expect(screen.getByText('Name and accounts')).toBeInTheDocument();
+    expect(screen.getByText('Use as the default source')).toBeInTheDocument();
+    expect(screen.getByTestId('integration-form-section-defaults')).toHaveTextContent('default log provider');
+    // The restating descriptions are gone; the labels the tests and users rely on remain.
+    expect(screen.queryByText('Datadog API Key')).not.toBeInTheDocument();
+    expect(screen.queryByText('Make Datadog default Log Provider')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('API Key')).toBeInTheDocument();
+  });
+
+  test('shows no section titles when the form has a single section', async () => {
+    mockListIntegrationSchema.mockResolvedValue({
+      data: {
+        data: {
+          integrations_get_schema: {
+            data: { properties: { api_token: { type: 'string', display_name: 'API Token', description: 'The API token for authentication' } } },
+          },
+        },
+      },
+    });
+    await act(async () => {
+      renderModal({ openModal: true });
+    });
+    await waitFor(() => expect(screen.getByTestId('integration-form-section-connection')).toBeInTheDocument());
+    expect(screen.queryByText('Connection')).not.toBeInTheDocument();
   });
 });

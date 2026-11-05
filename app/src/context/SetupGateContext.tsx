@@ -3,7 +3,7 @@ import { useRouter } from 'next/router';
 import { useSession } from 'next-auth/react';
 import apiAccount from '@api1/account';
 import apiKubernetes1 from '@api1/kubernetes1';
-import { queryGraphQL } from '@lib/HttpService';
+import { fetchSetupCompleted } from '@lib/onboarding/setupCompleted';
 import { AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
 import { accountRowState, type OnboardingAccount } from '@lib/onboardingReadiness';
 
@@ -171,31 +171,6 @@ type AgentHealthResult =
     }
   | undefined;
 
-/** Raw `queryGraphQL` shape, not an api1-wrapped one — called directly here
- * rather than through `getTenantAttributes` (`@lib/UserService`), whose
- * process-wide cache key carries no tenant id and is unsafe to reuse for a
- * signal `locked` depends on. */
-type SetupCompletedResult =
-  | {
-      data?: {
-        data?: {
-          tenant_attributes_v2?: {
-            rows?: Array<{ name?: string; value?: string }>;
-          };
-        };
-      };
-    }
-  | Error
-  | undefined;
-
-const GET_SETUP_COMPLETED_QUERY = `
-query GetSetupCompleted {
-  tenant_attributes_v2 {
-    rows { name value }
-  }
-}
-`;
-
 /**
  * What counts as an account *row* worth asking about — deliberately more
  * permissive than the Setup Center's own `realAccounts` filter in
@@ -311,21 +286,10 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
     setAccountsLoading(true);
 
     const evaluate = async () => {
-      const [raw, setupCompletedRaw] = await Promise.all([
-        apiAccount.getAllAccount().catch((err: unknown) => err) as Promise<GateResult>,
-        // Called directly via queryGraphQL, not `getTenantAttributes`
-        // (`@lib/UserService`) — see `SetupCompletedResult`'s own comment.
-        queryGraphQL(GET_SETUP_COMPLETED_QUERY, 'GetSetupCompleted', {}).catch((err: unknown) => err) as Promise<SetupCompletedResult>,
-      ]);
+      const [raw, saved] = await Promise.all([apiAccount.getAllAccount().catch((err: unknown) => err) as Promise<GateResult>, fetchSetupCompleted()]);
       if (cancelled) return;
 
-      if (setupCompletedRaw instanceof Error || !setupCompletedRaw?.data?.data) {
-        setSetupCompleted(null);
-      } else {
-        const setupRows = setupCompletedRaw.data?.data?.tenant_attributes_v2?.rows || [];
-        const saved = setupRows.some((r) => r?.name === 'setup_completed' && r?.value === 'true');
-        setSetupCompleted(saved || (tenantId !== undefined && completedHereFor.current === tenantId));
-      }
+      setSetupCompleted(saved === null ? null : saved || (tenantId !== undefined && completedHereFor.current === tenantId));
 
       // `getAllAccount` returns its error rather than rejecting, so `.catch`
       // alone would never fire. An unanswered query is unknown, not empty.

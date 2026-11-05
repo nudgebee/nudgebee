@@ -57,10 +57,9 @@ describe('evaluateOnboarding', () => {
     expect(panelOf(r, 'telemetry')?.state).toBe('blank');
     expect(panelOf(r, 'ai')?.state).toBe('blank');
     expect(r.essentialDone).toBe(1);
-    // Four scorable essentials: accounts, telemetry, AI, and "Make your AI
-    // agents smarter" — Skills is no longer planned, so that panel now has a
-    // scorable item too (Preferences and Rules still are, and stay excluded).
-    expect(r.essentialTotal).toBe(4);
+    // Three scorable essentials: accounts, telemetry and AI. "Make your AI
+    // agents smarter" is recommended, so it no longer counts toward the minimum.
+    expect(r.essentialTotal).toBe(3);
   });
 });
 

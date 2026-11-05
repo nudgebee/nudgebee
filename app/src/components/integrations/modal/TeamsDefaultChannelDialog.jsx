@@ -90,7 +90,7 @@ const TeamsDefaultChannelDialog = ({ open, onClose, onSaved }) => {
       width='md'
       open={open}
       handleClose={onClose}
-      title='Microsoft Teams — pick a default channel'
+      title='Microsoft Teams - pick a default channel'
       loader={isLoading}
       actionButtons={
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: ds.space[3], p: `${ds.space[3]} ${ds.space[5]}` }}>

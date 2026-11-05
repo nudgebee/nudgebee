@@ -5,6 +5,8 @@ import { signIn, useSession } from 'next-auth/react';
 import MsTeamsConnectPage from '@pages/integrations/ms-teams/connect';
 
 jest.mock('next-auth/react', () => ({ useSession: jest.fn(), signIn: jest.fn() }));
+const mockFetchSetupCompleted = jest.fn();
+jest.mock('@lib/onboarding/setupCompleted', () => ({ fetchSetupCompleted: (...args: unknown[]) => mockFetchSetupCompleted(...args) }));
 jest.mock('@hooks/useTenantBranding', () => ({
   useBrandingConfig: () => ({ title: 'Acme', assistantName: 'nubi', loading: false }),
   toAssistantLabel: (name: string) => name.charAt(0).toUpperCase() + name.slice(1),
@@ -45,6 +47,7 @@ function upstream(status: number, body: unknown) {
 
 beforeEach(() => {
   mockUseSession.mockReset();
+  mockFetchSetupCompleted.mockReset();
   (signIn as jest.Mock).mockReset();
   fetchMock.mockReset();
   global.fetch = fetchMock as never;
@@ -179,5 +182,58 @@ describe('the Microsoft Teams connect page', () => {
     openLink('not-a-link');
     expect(screen.getByTestId('ms-teams-connect-body')).toHaveTextContent("This link isn't valid. Open it from Teams again.");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('the Microsoft Teams connect page for a tenant still in Setup', () => {
+  const SETUP_SESSION = { ...SESSION, uiFeatures: { setupCenter: true } };
+
+  it('sends the way out back to Setup, and says the Setup tab picks the team up', async () => {
+    mockFetchSetupCompleted.mockResolvedValue(false);
+    upstream(200, { status: 'connected' });
+    openLink(linkToken(), SETUP_SESSION);
+    await waitFor(() => expect(screen.getByTestId('ms-teams-connect-cancel-btn')).toHaveAttribute('href', '/setup'));
+
+    fireEvent.click(screen.getByTestId('ms-teams-connect-confirm-btn'));
+    await screen.findByText(/is connected to/);
+    const back = screen.getByTestId('ms-teams-connect-integrations-btn');
+    expect(back).toHaveAttribute('href', '/setup');
+    expect(back).toHaveTextContent('Back to Setup');
+    expect(screen.getByTestId('ms-teams-connect-body')).toHaveTextContent(
+      'If Setup is open in another tab, it picks the team up when you go back to it'
+    );
+  });
+
+  it.each([
+    ['has finished Setup', true],
+    ['cannot be read', null],
+  ])('keeps Go to Integrations when the Setup status %s', async (_label, completed) => {
+    mockFetchSetupCompleted.mockResolvedValue(completed);
+    upstream(200, { status: 'connected' });
+    openLink(linkToken(), SETUP_SESSION);
+    await waitFor(() => expect(mockFetchSetupCompleted).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('ms-teams-connect-confirm-btn'));
+    await screen.findByText(/is connected to/);
+    const next = screen.getByTestId('ms-teams-connect-integrations-btn');
+    expect(next).toHaveAttribute('href', INTEGRATIONS);
+    expect(next).toHaveTextContent('Go to Integrations');
+    expect(screen.getByTestId('ms-teams-connect-body')).not.toHaveTextContent('If Setup is open');
+  });
+
+  it('reads the Setup status only once the link is out of the address bar', async () => {
+    const hrefs: string[] = [];
+    mockFetchSetupCompleted.mockImplementation(() => {
+      hrefs.push(window.location.href);
+      return Promise.resolve(false);
+    });
+    openLink(linkToken(), SETUP_SESSION);
+    await waitFor(() => expect(mockFetchSetupCompleted).toHaveBeenCalled());
+    hrefs.forEach((href) => expect(href).not.toContain('#t='));
+  });
+
+  it('does not ask when Setup is switched off or nobody is signed in', () => {
+    openLink(linkToken());
+    openLink(linkToken(), null, 'unauthenticated');
+    expect(mockFetchSetupCompleted).not.toHaveBeenCalled();
   });
 });

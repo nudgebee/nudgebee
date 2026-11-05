@@ -16,6 +16,8 @@ jest.mock('@lib/UserService', () => ({
   upsertTenantAttributes: (data: unknown) => mockUpsertTenantAttributes(data),
 }));
 const mockToastError = jest.fn();
+const mockGetUserSession = jest.fn();
+jest.mock('@lib/auth', () => ({ ...jest.requireActual('@lib/auth'), getUserSession: () => mockGetUserSession() }));
 jest.mock('@ui/Toast', () => ({ toast: { success: jest.fn(), error: (...args: unknown[]) => mockToastError(...args) } }));
 
 // The card reads who may act from the gate, which reads it from the session —
@@ -317,6 +319,9 @@ const agentHealth = (ids: string[], status = 'CONNECTED') => ({
 });
 const k8s = { id: 'acc-1', cloud_provider: 'K8s', account_name: 'prod', status: 'active' };
 
+// The summary beside the checklist repeats some of its text; these look at the checklist only.
+const inChecklist = (elements: HTMLElement[]): HTMLElement[] => elements.filter((el) => !screen.queryByTestId('setup-summary')?.contains(el));
+
 // `integration_config_values`/`integrations_cloud_accounts` arrive from the
 // real backend as JSON strings — `parseIntegrationItem` (the real, unmocked
 // helper under test here too) is what turns them into arrays.
@@ -330,6 +335,7 @@ const aiIntegrationRow = (type: string, name: string, configValues: Array<{ name
 const aiIntegrationsResponse = (rows: unknown[]) => ({ data: { data: { integrations_list: { rows } } } });
 
 beforeEach(() => {
+  mockGetUserSession.mockReturnValue(undefined);
   jest.clearAllMocks();
   mockCanManage.mockReturnValue(true);
   mockHasConnectedAccount.mockReturnValue(true);
@@ -361,18 +367,27 @@ describe('SetupCenter', () => {
     mockGetAllAccount.mockResolvedValue(payload([{ ...k8s, status: 'pending' }]));
     render(<SetupCenter />);
 
-    expect(await screen.findByText('Finish setting up Nudgebee')).toBeInTheDocument();
+    expect(await screen.findByText("Welcome to Nudgebee! Let's finish setting up.")).toBeInTheDocument();
     ['Accounts and clusters', 'Telemetry', 'AI', 'Make your AI agents smarter', 'Notifications and ticketing', 'Alerts and deployments'].forEach(
       (title) => expect(screen.getByText(title)).toBeInTheDocument()
     );
+  });
+
+  it('welcomes the user by first name in a single heading line', async () => {
+    mockGetUserSession.mockReturnValue({ user: { name: 'Priya Sharma' } });
+    mockGetAllAccount.mockResolvedValue(payload());
+    render(<SetupCenter />);
+
+    expect(await screen.findByText("Welcome to Nudgebee, Priya! Let's get you set up.")).toBeInTheDocument();
+    expect(screen.getByTestId('setup-heading-sub')).toHaveTextContent('Connect a cluster or cloud account to begin.');
   });
 
   it('locks every other panel until an account exists — no accordion, exit bar stays disabled', async () => {
     mockGetAllAccount.mockResolvedValue(payload());
     render(<SetupCenter />);
 
-    expect(await screen.findByText('Set up Nudgebee')).toBeInTheDocument();
-    expect(screen.getByText('Start here — pick a provider')).toBeInTheDocument();
+    expect(await screen.findByText("Welcome to Nudgebee! Let's get you set up.")).toBeInTheDocument();
+    expect(screen.getByText('Start here - pick a provider')).toBeInTheDocument();
     expect(screen.getByText('Unlocks once an account exists')).toBeInTheDocument();
 
     // The other five render as flat, inert, locked rows — not the normal accordion.
@@ -396,8 +411,8 @@ describe('SetupCenter', () => {
     render(<SetupCenter />);
 
     expect(await screen.findByTestId('setup-ask-admin')).toBeInTheDocument();
-    expect(screen.queryByText('Set up Nudgebee')).not.toBeInTheDocument();
-    expect(screen.queryByText('Start here — pick a provider')).not.toBeInTheDocument();
+    expect(screen.queryByText("Welcome to Nudgebee! Let's get you set up.")).not.toBeInTheDocument();
+    expect(screen.queryByText('Start here - pick a provider')).not.toBeInTheDocument();
     expect(screen.queryByText(/You need write access to connect accounts/)).not.toBeInTheDocument();
   });
 
@@ -470,8 +485,8 @@ describe('SetupCenter', () => {
     render(<SetupCenter />);
 
     await screen.findByTestId('setup-go-to-dashboard');
-    expect(screen.getByText(/essential panel.* left/)).toBeInTheDocument();
-    expect(screen.getByText(/Counts required items across every panel/)).toBeInTheDocument();
+    expect(inChecklist(screen.getAllByText(/essential panel.* left/))).toHaveLength(1);
+    expect(screen.getByText(/Counts everything your modules use, across every panel/)).toBeInTheDocument();
   });
 
   it('does not show that line once every essential panel is done — there is nothing left to disambiguate', async () => {
@@ -496,9 +511,10 @@ describe('SetupCenter', () => {
     render(<SetupCenter />);
 
     await screen.findByTestId('setup-go-to-dashboard');
-    expect(screen.getByText(/Essentials are done/)).toBeInTheDocument();
+    expect(inChecklist(screen.getAllByText(/[Ee]ssentials are done/))).toHaveLength(1);
     expect(screen.queryByText(/essential panel.* left/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Counts required items across every panel/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/essential panel.* left/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Counts everything your modules use, across every panel/)).not.toBeInTheDocument();
   });
 
   // #9: pressing the exit now persists setup_completed before navigating, so
@@ -624,7 +640,7 @@ describe('SetupCenter', () => {
     render(<SetupCenter />);
 
     fireEvent.click(await screen.findByText('Make your AI agents smarter'));
-    fireEvent.click(await within(screen.getByTestId('setup-item-skills')).findByText('Runbooks — prod'));
+    fireEvent.click(await within(screen.getByTestId('setup-item-skills')).findByText('Runbooks - prod'));
 
     // The chip already knows which account its own row belongs to, so the
     // edit form opens directly, scoped to it — no route, no account picker.
@@ -651,7 +667,7 @@ describe('SetupCenter', () => {
 
     fireEvent.click(await screen.findByText('Make your AI agents smarter'));
     const skillsItem = screen.getByTestId('setup-item-skills');
-    fireEvent.click(await within(skillsItem).findByText('Runbooks — prod'));
+    fireEvent.click(await within(skillsItem).findByText('Runbooks - prod'));
 
     // Busy: a spinner where the chip's own icon would be, and — per Chip's
     // own `loading` behavior — no longer a clickable button while it stays
@@ -677,8 +693,8 @@ describe('SetupCenter', () => {
 
     fireEvent.click(await screen.findByText('Make your AI agents smarter'));
     const skillsItem = within(await screen.findByTestId('setup-item-skills'));
-    expect(await skillsItem.findByText('Runbooks — prod')).toBeInTheDocument();
-    expect(skillsItem.getByText('Ownership map — prod-aws')).toBeInTheDocument();
+    expect(await skillsItem.findByText('Runbooks - prod')).toBeInTheDocument();
+    expect(skillsItem.getByText('Ownership map - prod-aws')).toBeInTheDocument();
   });
 
   it('leaves Skills not connected while no account has a knowledge base', async () => {
@@ -740,7 +756,7 @@ describe('SetupCenter', () => {
     render(<SetupCenter />);
 
     fireEvent.click(await screen.findByText('Notifications and ticketing'));
-    expect(await screen.findAllByText('Needs attention')).not.toHaveLength(0);
+    expect(await screen.findAllByText('(Needs attention)')).not.toHaveLength(0);
   });
 
   // #41112: these 7 ticketing routes' backend schema has no user-facing name
@@ -943,7 +959,8 @@ describe('SetupCenter', () => {
     render(<SetupCenter />);
 
     expect(await screen.findByTestId('home-setup-center-unavailable')).toBeInTheDocument();
-    expect(screen.getByText(/could not load your setup state/i)).toBeInTheDocument();
+    expect(screen.getByText(/couldn't load your setup/i)).toBeInTheDocument();
+    expect(screen.getByTestId('setup-retry')).toBeInTheDocument();
   });
 
   it('opens a cloud/K8s account tile as its own modal in place, never a route', async () => {
@@ -983,7 +1000,7 @@ describe('SetupCenter', () => {
     render(<SetupCenter />);
 
     const tile = await screen.findByTestId('setup-provider-k8s');
-    expect(tile).toHaveAttribute('aria-label', 'Kubernetes — in progress. Add another');
+    expect(tile).toHaveAttribute('aria-label', 'Kubernetes - in progress. Add another');
     expect(tile.querySelector('[data-state]')).toHaveAttribute('data-state', 'partial');
   });
 
@@ -992,7 +1009,7 @@ describe('SetupCenter', () => {
     render(<SetupCenter />);
 
     const tile = await screen.findByTestId('setup-provider-k8s');
-    expect(tile).toHaveAttribute('aria-label', 'Kubernetes — connected. Add another');
+    expect(tile).toHaveAttribute('aria-label', 'Kubernetes - connected. Add another');
   });
 
   // The full "Connected" text pill used to crowd the provider's own name
@@ -1156,20 +1173,20 @@ describe('SetupCenter', () => {
     expect(addButton).toHaveTextContent('Hide options');
   });
 
-  it('caps tiles at 6 for a provider list of exactly 7, moving the rest to the dropdown', async () => {
+  it('shows all 7 tiles and no dropdown for a provider list of exactly 7, under the 8-tile cap', async () => {
     // Ticketing has exactly 7 providers today and none declare cloudCapable, so this
-    // isolates the flat tile cap from the cloud-provider filtering below. Under the
-    // old >8 threshold a list this size rendered all 7 tiles with no dropdown at all.
+    // isolates the flat tile cap from the cloud-provider filtering below. Two full rows of
+    // four fit 8 tiles, so a list this size shows every provider with no dropdown.
     mockGetAllAccount.mockResolvedValue(payload([k8s]));
     render(<SetupCenter />);
 
     fireEvent.click(await screen.findByText('Notifications and ticketing'));
     const ticketPicker = await screen.findByTestId('setup-picker-ticket');
 
-    expect(within(ticketPicker).getAllByTestId(/^setup-provider-/)).toHaveLength(6);
+    expect(within(ticketPicker).getAllByTestId(/^setup-provider-/)).toHaveLength(7);
     expect(within(ticketPicker).getByTestId('setup-provider-github')).toBeInTheDocument();
-    expect(within(ticketPicker).queryByTestId('setup-provider-gitlab')).not.toBeInTheDocument();
-    expect(document.getElementById('setup-more-ticket')).toBeInTheDocument();
+    expect(within(ticketPicker).getByTestId('setup-provider-gitlab')).toBeInTheDocument();
+    expect(document.getElementById('setup-more-ticket')).not.toBeInTheDocument();
   });
 
   it('deprioritizes K8s-only telemetry providers to the dropdown when the tenant has no K8s or self-hosted account', async () => {
@@ -1186,7 +1203,6 @@ describe('SetupCenter', () => {
     expect(within(metricsPicker).getByTestId('setup-provider-prometheus')).toBeInTheDocument();
     // The rest of the K8s-only providers lose the tile race — deprioritized, never
     // hidden: still reachable from the dropdown below, just not a front-row tile.
-    expect(within(metricsPicker).queryByTestId('setup-provider-newrelic')).not.toBeInTheDocument();
     expect(within(metricsPicker).queryByTestId('setup-provider-cubeapm')).not.toBeInTheDocument();
     expect(within(metricsPicker).queryByTestId('setup-provider-splunk_enterprise')).not.toBeInTheDocument();
     expect(document.getElementById('setup-more-metrics')).toBeInTheDocument();
@@ -1279,7 +1295,7 @@ describe('SetupCenter', () => {
       fireEvent.click(await screen.findByText('AI'));
       // Once for the item's own heading, once for the chip falling back to
       // the same plain provider label `connectedBy` always carried.
-      expect(screen.getAllByText('LLM provider')).toHaveLength(2);
+      expect(inChecklist(screen.getAllByText('LLM provider'))).toHaveLength(2);
     });
   });
 
@@ -1299,7 +1315,7 @@ describe('SetupCenter', () => {
 
     fireEvent.click(await screen.findByText('Telemetry'));
     fireEvent.click(await screen.findByTestId('setup-why-logs'));
-    expect(screen.getByText('Required by')).toBeInTheDocument();
+    expect(screen.getByText('Used by')).toBeInTheDocument();
     expect(screen.getByText('Troubleshooting')).toBeInTheDocument();
   });
 });
@@ -1518,9 +1534,9 @@ describe('accounts panel "N connected" badge', () => {
     mockListK8sAccAgentHealth.mockResolvedValue(agentHealth([k8s.id], 'PENDING'));
     render(<SetupCenter />);
 
-    const toggle = await screen.findByTestId('setup-panel-toggle-accounts');
-    expect(within(toggle).getByText('1 connected')).toBeInTheDocument();
-    expect(within(toggle).queryByText('2 connected')).not.toBeInTheDocument();
+    const header = (await screen.findByTestId('setup-panel-toggle-accounts')).parentElement as HTMLElement;
+    expect(within(header).getByText('1 connected')).toBeInTheDocument();
+    expect(within(header).queryByText('2 connected')).not.toBeInTheDocument();
   });
 
   it('shows no badge at all once the only account is still pending', async () => {
@@ -1528,8 +1544,18 @@ describe('accounts panel "N connected" badge', () => {
     mockListK8sAccAgentHealth.mockResolvedValue(agentHealth([k8s.id], 'PENDING'));
     render(<SetupCenter />);
 
-    const toggle = await screen.findByTestId('setup-panel-toggle-accounts');
-    expect(within(toggle).queryByText(/connected/)).not.toBeInTheDocument();
+    const header = (await screen.findByTestId('setup-panel-toggle-accounts')).parentElement as HTMLElement;
+    expect(within(header).queryByText(/connected/)).not.toBeInTheDocument();
+  });
+  it('puts the Add action on the panel header row, not under the account chips', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    mockListK8sAccAgentHealth.mockResolvedValue(agentHealth([k8s.id], 'CONNECTED'));
+    render(<SetupCenter />);
+
+    const add = await screen.findByTestId('setup-add-account');
+    expect(add).toHaveTextContent(/Add more|Hide options/);
+    expect(within(screen.getByTestId('setup-item-account')).queryByTestId('setup-add-account')).not.toBeInTheDocument();
+    expect(screen.getByTestId('setup-panel-toggle-accounts').parentElement).toContainElement(add);
   });
 });
 
@@ -1616,7 +1642,7 @@ describe('mixed-state note — known issue #34', () => {
     fireEvent.click(await screen.findByText('Alerts and deployments'));
     const alertsItem = await screen.findByTestId('setup-item-alerts');
     expect(within(alertsItem).getByTestId('setup-item-alerts-mixed-state-note')).toHaveTextContent(
-      'Connected — waiting for the first alert to arrive.'
+      'Connected - waiting for the first alert to arrive.'
     );
   });
 
@@ -1635,8 +1661,8 @@ describe('mixed-state note — known issue #34', () => {
     const alertsItem = await screen.findByTestId('setup-item-alerts');
     fireEvent.click(within(alertsItem).getByTestId('setup-add-alerts'));
 
-    expect(await within(alertsItem).findByLabelText('Datadog — in progress. Add another')).toBeInTheDocument();
-    expect(within(alertsItem).queryByLabelText('Datadog — connected. Add another')).not.toBeInTheDocument();
+    expect(await within(alertsItem).findByLabelText('Datadog - in progress. Add another')).toBeInTheDocument();
+    expect(within(alertsItem).queryByLabelText('Datadog - connected. Add another')).not.toBeInTheDocument();
   });
 
   it('gives a connected-but-silent alert provider an amber chip, not a green one', async () => {
@@ -1683,7 +1709,7 @@ describe('mixed-state note — known issue #34', () => {
     expect(chipFor(alertsItem, 'Datadog')).toHaveAttribute('data-tone', 'success');
     expect(chipFor(alertsItem, 'Zenduty')).toHaveAttribute('data-tone', 'warning');
     expect(within(alertsItem).getByTestId('setup-item-alerts-mixed-state-note')).toHaveTextContent(
-      'Zenduty is connected — waiting for its first alert to arrive.'
+      'Zenduty is connected - waiting for its first alert to arrive.'
     );
   });
 
@@ -1697,8 +1723,12 @@ describe('mixed-state note — known issue #34', () => {
 
     fireEvent.click(await screen.findByText('Alerts and deployments'));
     const alertsItem = await screen.findByTestId('setup-item-alerts');
-    expect(within(alertsItem).getByText(/Trigger a test alert from each provider's own console/)).toBeInTheDocument();
-    fireEvent.click(within(alertsItem).getByTestId('setup-alerts-gcp-console-link'));
+    // Note, hint and button share one info box.
+    const hint = within(alertsItem).getByTestId('setup-item-alerts-hint');
+    expect(hint).toHaveAttribute('role', 'status');
+    expect(within(hint).getByTestId('setup-item-alerts-mixed-state-note')).toBeInTheDocument();
+    expect(within(hint).getByText(/Trigger a test alert from each provider's own console/)).toBeInTheDocument();
+    fireEvent.click(within(hint).getByTestId('setup-alerts-gcp-console-link'));
     expect(openSpy).toHaveBeenCalledWith('https://console.cloud.google.com/monitoring/alerting', '_blank', 'noopener');
     openSpy.mockRestore();
   });
@@ -1796,8 +1826,8 @@ describe('chat provider tile does not claim Connected without a default channel 
     const chatItem = await screen.findByTestId('setup-item-chat');
     fireEvent.click(within(chatItem).getByTestId('setup-add-chat'));
 
-    expect(await screen.findByLabelText('Microsoft Teams — in progress. Add another')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Microsoft Teams — connected. Add another')).not.toBeInTheDocument();
+    expect(await screen.findByLabelText('Microsoft Teams - in progress. Add another')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Microsoft Teams - connected. Add another')).not.toBeInTheDocument();
   });
 });
 
@@ -1824,7 +1854,7 @@ describe('Microsoft Teams default-channel picker stays inline (#13 QA follow-up)
 
     fireEvent.click(within(chatItem).getByTestId('setup-default-channel-msteams'));
 
-    expect(await screen.findByText('Microsoft Teams — pick a default channel')).toBeInTheDocument();
+    expect(await screen.findByText('Microsoft Teams - pick a default channel')).toBeInTheDocument();
     expect(openSpy).not.toHaveBeenCalled();
     openSpy.mockRestore();
   });
@@ -1833,7 +1863,7 @@ describe('Microsoft Teams default-channel picker stays inline (#13 QA follow-up)
     const chatItem = await renderWithMissingTeamsChannel();
 
     fireEvent.click(within(chatItem).getByTestId('setup-default-channel-msteams'));
-    await screen.findByText('Microsoft Teams — pick a default channel');
+    await screen.findByText('Microsoft Teams - pick a default channel');
 
     expect(mockGetMessagingInstallations).toHaveBeenCalledWith('ms_teams');
     expect(mockGetNotificationChannelList).toHaveBeenCalledWith('ms_teams');
@@ -1871,7 +1901,7 @@ describe('Slack/Discord default-channel picker stays inline', () => {
     const chatItem = await renderWithMissingChannel('slack', { id: 'int-1', _origin: 'integration', _integration_name: 'slack-1' });
 
     fireEvent.click(within(chatItem).getByTestId('setup-default-channel-slack'));
-    expect(await screen.findByText('Slack — pick a default channel')).toBeInTheDocument();
+    expect(await screen.findByText('Slack - pick a default channel')).toBeInTheDocument();
     expect(openSpy).not.toHaveBeenCalled();
     expect(mockGetNotificationChannelList).toHaveBeenCalledWith('slack');
 
@@ -1891,7 +1921,7 @@ describe('Slack/Discord default-channel picker stays inline', () => {
         })
       )
     );
-    await waitFor(() => expect(screen.queryByText('Slack — pick a default channel')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Slack - pick a default channel')).not.toBeInTheDocument());
     openSpy.mockRestore();
   });
 
@@ -1918,7 +1948,7 @@ describe('Slack/Discord default-channel picker stays inline', () => {
     const chatItem = await renderWithMissingChannel('discord', { id: 'mp-1' });
 
     fireEvent.click(within(chatItem).getByTestId('setup-default-channel-discord'));
-    await screen.findByText('Discord — pick a default channel');
+    await screen.findByText('Discord - pick a default channel');
     await pickChannel('alerts');
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
 
@@ -2012,7 +2042,15 @@ describe('module chips', () => {
     for (const id of ['ts', 'opt', 'k8s', 'auto']) {
       expect(await screen.findByTestId(`setup-module-${id}`)).toHaveAttribute('aria-pressed', 'true');
     }
-    expect(screen.getByText('Changes what is required. Nothing is hidden.')).toBeInTheDocument();
+    expect(screen.queryByText('Changes what is required. Nothing is hidden.')).not.toBeInTheDocument();
+  });
+
+  it('explains the module filter in an info tooltip', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    render(<SetupCenter />);
+
+    fireEvent.mouseOver(await screen.findByTestId('setup-modules-info'));
+    expect(await screen.findByText(/Pick the modules you plan to use/)).toBeInTheDocument();
   });
 
   it('changes what is required without hiding anything', async () => {
@@ -2084,7 +2122,7 @@ describe('module chips', () => {
     mockGetAllAccount.mockResolvedValue(payload());
     render(<SetupCenter />);
 
-    await screen.findByText('Set up Nudgebee');
+    await screen.findByText("Welcome to Nudgebee! Let's get you set up.");
     expect(screen.queryByText('Set up for')).not.toBeInTheDocument();
     expect(screen.queryByTestId('setup-module-ts')).not.toBeInTheDocument();
   });
@@ -2126,5 +2164,30 @@ describe('telemetry / traces gap copy (build spec §9)', () => {
     fireEvent.click(await screen.findByText('Telemetry'));
     await screen.findByTestId('setup-item-metrics');
     expect(screen.queryByTestId('setup-telemetry-traces-gap')).not.toBeInTheDocument();
+  });
+});
+
+describe('SetupCenter header and account follow-ups', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('links to the documentation from the card, since the page has no top bar', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    render(<SetupCenter />);
+    const docs = await screen.findByTestId('setup-docs-link');
+    expect(docs.querySelector('a')).toHaveAttribute('href', expect.stringContaining('/docs/features/'));
+  });
+
+  it('hides the "Worth checking" notes once acknowledged, and keeps them hidden', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    const { unmount } = render(<SetupCenter />);
+    expect(await screen.findByText('Worth checking on the accounts you have')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('setup-followups-ack'));
+    expect(screen.queryByText('Worth checking on the accounts you have')).not.toBeInTheDocument();
+
+    unmount();
+    render(<SetupCenter />);
+    await screen.findByTestId('setup-docs-link');
+    expect(screen.queryByText('Worth checking on the accounts you have')).not.toBeInTheDocument();
   });
 });

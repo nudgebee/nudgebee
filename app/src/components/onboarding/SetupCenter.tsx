@@ -31,6 +31,7 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import CelebrationOutlinedIcon from '@mui/icons-material/CelebrationOutlined';
+import SyncProblemOutlinedIcon from '@mui/icons-material/SyncProblemOutlined';
 import apiIntegrations from '@api1/integrations';
 import { parseIntegrationItem } from '@api1/integrations/helpers';
 import { ALERT_PROVIDERS } from '@lib/onboarding/setupRegistry';
@@ -61,10 +62,18 @@ import KnowledgeBaseFormModal from '@components/llm/KnowledgeBaseFormModal';
 import useKnowledgeBaseForm from '@components/llm/useKnowledgeBaseForm';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
 import { upsertTenantAttributes } from '@lib/UserService';
+import apiUser from '@api1/user';
+import { getCurrentTenant, getUserSession } from '@lib/auth';
+import { docsUrl } from '@lib/externalUrls';
+import { Link } from '@ui/Link';
+import SetupSummary from './SetupSummary';
 import { toast as snackbar } from '@ui/Toast';
 import { snakeToTitleCase } from '@utils/common';
 import { Card } from '@ui/Card';
+import Tooltip, { OverflowTooltip } from '@ui/Tooltip';
+import { Callout } from '@ui/Callout';
 import { Button } from '@ui/Button';
+import { Banner } from '@ui/Banner';
 import { Chip } from '@ui/Chip';
 import { Label } from '@ui/Label';
 import { Select } from '@ui/Select';
@@ -127,7 +136,7 @@ const notNeededFor = (selectedModules: string[]): string | null => {
 const CARD_ID = 'home-setup-center';
 
 /** Tiles are capped at this many; above it, the rest move to the dropdown. */
-const SHORTLIST = 6;
+const SHORTLIST = 8;
 
 /**
  * A connected `llm` / `llm_gateway` / `mcp` integration row, as returned by
@@ -275,7 +284,7 @@ interface ConnectedKnowledgeBase {
 const describeKnowledgeBase = (kb: ConnectedKnowledgeBase): string => {
   const name = kb.name || 'Untitled';
   const account = kb.account_name || kb.account_id;
-  return account ? `${name} — ${account}` : name;
+  return account ? `${name} - ${account}` : name;
 };
 
 /** A row rendered as a chip in `ItemRow` — the shape every enrichment source
@@ -388,16 +397,16 @@ const mixedStateNote = (item: OnboardingItemStatus): string | undefined => {
     // says which one, so the message names the specific providers instead,
     // same as `missingDefaultChannel` above always does.
     if (item.connectedBy.length === 1) {
-      return 'Connected — waiting for the first alert to arrive.';
+      return 'Connected - waiting for the first alert to arrive.';
     }
     const names = item.waitingForFirstAlert.join(' and ');
     return item.waitingForFirstAlert.length === 1
-      ? `${names} is connected — waiting for its first alert to arrive.`
-      : `${names} are connected — waiting for their first alert to arrive.`;
+      ? `${names} is connected - waiting for its first alert to arrive.`
+      : `${names} are connected - waiting for their first alert to arrive.`;
   }
   if (item.accounts) {
     return item.state === 'done' && item.accounts.some((a) => a.state !== 'done')
-      ? 'Marked connected once any one account works — chips above show which are still pending.'
+      ? 'Marked connected once any one account works - chips above show which are still pending.'
       : undefined;
   }
   if (item.connectedByState && item.state !== 'done') {
@@ -519,7 +528,7 @@ const ProviderTile = ({
     size='sm'
     elevation='flat'
     interactive
-    aria-label={state && PROVIDER_STATE_TEXT[state] ? `${label} — ${PROVIDER_STATE_TEXT[state]}. Add another` : `Connect ${label}`}
+    aria-label={state && PROVIDER_STATE_TEXT[state] ? `${label} - ${PROVIDER_STATE_TEXT[state]}. Add another` : `Connect ${label}`}
     onClick={() => onSelect(route)}
   >
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)', width: '100%', minWidth: 0 }}>
@@ -527,7 +536,7 @@ const ProviderTile = ({
         <CloudProviderIcon cloud_provider={route} width='16px' height='16px' />
       </Box>
       <Typography
-        noWrap
+        component='div'
         sx={{
           fontFamily: 'var(--ds-font-display)',
           fontSize: 'var(--ds-text-caption)',
@@ -537,7 +546,7 @@ const ProviderTile = ({
           minWidth: 0,
         }}
       >
-        {label}
+        <OverflowTooltip text={label} />
       </Typography>
       {state && state !== 'blank' && (
         <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }} aria-hidden='true' data-state={state}>
@@ -598,14 +607,20 @@ const ProviderPicker = ({
       const text = stateText(p.label);
       return {
         value: p.route,
-        label: done ? `${p.label} — already connected` : text ? `${p.label} — ${text}` : p.label,
+        label: done ? `${p.label} - already connected` : text ? `${p.label} - ${text}` : p.label,
         disabled: done,
       };
     });
 
   return (
     <Box data-testid={`setup-picker-${itemId}`}>
-      <Box sx={{ display: 'grid', gap: 'var(--ds-space-2)', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
+      <Box
+        sx={{
+          display: 'grid',
+          gap: 'var(--ds-space-2)',
+          gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: `repeat(${itemId === 'account' ? 5 : 4}, minmax(0, 1fr))` },
+        }}
+      >
         {tiles.map((p) => (
           <ProviderTile key={`${itemId}-${p.route}`} route={p.route} label={p.label} state={stateByLabel[p.label]} onSelect={onSelect} />
         ))}
@@ -625,6 +640,68 @@ const ProviderPicker = ({
     </Box>
   );
 };
+
+/** Loading placeholder shaped like the loaded page: header card, panel cards, and the summary column. */
+const SetupCenterSkeleton = () => (
+  <Box
+    id={`${CARD_ID}-loading`}
+    data-testid={`${CARD_ID}-loading`}
+    aria-busy='true'
+    sx={{ mb: 'var(--ds-space-4)', display: 'flex', gap: 'var(--ds-space-4)', alignItems: 'flex-start' }}
+  >
+    <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
+      <Card size='md' elevation='flat'>
+        <Skeleton shape='text' size='heading' width='55%' />
+        <Skeleton shape='text' size='text' width='40%' sx={{ mt: 'var(--ds-space-2)' }} />
+        <Box sx={{ display: 'flex', gap: 'var(--ds-space-2)', mt: 'var(--ds-space-4)' }}>
+          {[72, 64, 80, 84].map((w) => (
+            <Skeleton key={w} shape='rect' width={w} height={22} sx={{ borderRadius: 'var(--ds-radius-pill)' }} />
+          ))}
+        </Box>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-3)', mt: 'var(--ds-space-5)' }}>
+          <Skeleton shape='circle' width={22} height={22} />
+          <Box sx={{ flex: 1 }}>
+            <Skeleton shape='text' size='title' width='30%' />
+            <Skeleton shape='text' size='caption' width='50%' sx={{ mt: 'var(--ds-space-1)' }} />
+          </Box>
+          <Skeleton shape='rect' width={80} height={22} sx={{ borderRadius: 'var(--ds-radius-pill)' }} />
+        </Box>
+      </Card>
+      {['45%', '35%', '50%', '40%'].map((w) => (
+        <Card key={w} size='md' elevation='flat'>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-3)' }}>
+            <Skeleton shape='circle' width={22} height={22} />
+            <Box sx={{ flex: 1 }}>
+              <Skeleton shape='text' size='title' width='25%' />
+              <Skeleton shape='text' size='caption' width={w} sx={{ mt: 'var(--ds-space-1)' }} />
+            </Box>
+            <Skeleton shape='rect' width={44} height={22} sx={{ borderRadius: 'var(--ds-radius-pill)' }} />
+          </Box>
+        </Card>
+      ))}
+    </Box>
+    <Box sx={{ display: { xs: 'none', lg: 'block' }, width: 300, flexShrink: 0 }}>
+      <Card size='sm' elevation='flat'>
+        <Skeleton shape='text' size='title' width='50%' />
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-3)', mt: 'var(--ds-space-3)' }}>
+          <Skeleton shape='circle' width={72} height={72} />
+          <Box sx={{ flex: 1 }}>
+            <Skeleton shape='text' size='heading' width='45%' />
+            <Skeleton shape='text' size='caption' width='75%' sx={{ mt: 'var(--ds-space-1)' }} />
+          </Box>
+        </Box>
+        <Box sx={{ mt: 'var(--ds-space-4)', pt: 'var(--ds-space-3)', borderTop: '1px solid var(--ds-gray-200)' }}>
+          {['70%', '55%', '65%', '50%'].map((w) => (
+            <Box key={w} sx={{ display: 'flex', gap: 'var(--ds-space-3)', py: 'var(--ds-space-1)' }}>
+              <Skeleton shape='text' size='caption' width={80} />
+              <Skeleton shape='text' size='caption' width={w} />
+            </Box>
+          ))}
+        </Box>
+      </Card>
+    </Box>
+  </Box>
+);
 
 /* ------------------------------------------------------------------ *
  * One item row.                                                      *
@@ -789,19 +866,18 @@ const ItemRow = ({
       data-testid={`setup-item-${item.id}`}
       sx={{
         display: 'flex',
-        gap: 'var(--ds-space-3)',
-        py: compact ? 0 : 'var(--ds-space-4)',
-        // Solid rules between items, none inside one. The first row in a panel
-        // sits directly under the header, so it takes no rule at all.
-        borderTop: first || compact ? 'none' : '1px solid var(--ds-gray-300)',
-        ...(first && !compact ? { pt: 'var(--ds-space-1)' } : {}),
-        // `na` fades but stays clickable. Nothing is hidden: a customer who
-        // picked one module can still see — and connect — what the others use,
-        // which is the whole reason the chip row says "Nothing is hidden".
+        gap: 'var(--ds-space-2)',
+        py: compact ? 0 : 'var(--ds-space-3)',
+        borderTop: first || compact ? 'none' : '1px solid var(--ds-gray-200)',
+        ...(first && !compact ? { pt: 'var(--ds-space-3)' } : {}),
         ...(item.need === 'na' && !item.planned ? { opacity: 0.55 } : {}),
       }}
     >
-      {!compact && <StatusGlyph state={item.state} spin={item.state === 'partial'} />}
+      {!compact && (
+        <Box sx={{ mt: 'var(--ds-space-0)', flexShrink: 0 }}>
+          <StatusGlyph state={item.state} size={16} spin={item.state === 'partial'} />
+        </Box>
+      )}
 
       <Box sx={{ flexGrow: 1, minWidth: 0 }}>
         {!compact && (
@@ -835,7 +911,7 @@ const ItemRow = ({
                 </Chip>
               )}
               <Typography component='span' sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)' }}>
-                {GLYPH_LABEL[item.state]}
+                ({GLYPH_LABEL[item.state]})
               </Typography>
             </Box>
             {canWrite && !item.planned && item.providers.length > 0 && (
@@ -857,9 +933,13 @@ const ItemRow = ({
           </Box>
         )}
 
-        <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)', mt: compact ? 0 : '2px' }}>
-          {fillBrandTokens(item.purpose)}
-        </Typography>
+        {/* A panel's only item shares the panel's header, whose subtitle already
+            describes it — its purpose moves into "Why this matters" there. */}
+        {!compact && (
+          <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)', mt: 'var(--ds-space-0)' }}>
+            {fillBrandTokens(item.purpose)}
+          </Typography>
+        )}
 
         {connected && !item.autoDetected && (
           <Box sx={{ display: 'flex', gap: 'var(--ds-space-1)', flexWrap: 'wrap', mt: 'var(--ds-space-2)' }}>
@@ -872,6 +952,9 @@ const ItemRow = ({
                       size='xs'
                       tone={tone}
                       shape='rect'
+                      // Clickable chips default to the outlined 'action' style; keep every
+                      // connected chip on this page the same filled tag look.
+                      variant='tag'
                       icon={chip.icon}
                       trailingIcon={<ChipStatusGlyph tone={tone} />}
                       onClick={chip.onClick}
@@ -915,6 +998,9 @@ const ItemRow = ({
                       size='xs'
                       tone={tone}
                       shape='rect'
+                      // Clickable chips default to the outlined 'action' style; keep every
+                      // connected chip on this page the same filled tag look.
+                      variant='tag'
                       icon={provider && <CloudProviderIcon cloud_provider={provider.route} width='12px' height='12px' />}
                       trailingIcon={<ChipStatusGlyph tone={tone} />}
                       onClick={alertRow ? () => onOpenConnectedIntegration?.(alertRow) : undefined}
@@ -935,82 +1021,67 @@ const ItemRow = ({
           </Box>
         )}
 
-        {connected && !item.autoDetected && note && (
-          <Typography
-            data-testid={`setup-item-${item.id}-mixed-state-note`}
-            sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)', mt: 'var(--ds-space-1)' }}
-          >
-            {note}
-          </Typography>
-        )}
-
-        {canWrite && onSetDefaultChannel && item.missingDefaultChannel?.length ? (
-          <Box sx={{ display: 'flex', gap: 'var(--ds-space-2)', flexWrap: 'wrap', mt: 'var(--ds-space-2)' }}>
-            {item.missingDefaultChannel.map((label) => {
-              const provider = providerByLabel.get(label);
-              if (!provider) return null;
-              return (
-                <Button
-                  key={`${item.id}-default-channel-${provider.route}`}
-                  tone='secondary'
-                  size='xs'
-                  data-testid={`setup-default-channel-${provider.route.toLowerCase()}`}
-                  onClick={() => onSetDefaultChannel(provider.route)}
-                >
-                  Set {label} default channel
-                </Button>
-              );
-            })}
-          </Box>
-        ) : null}
-
-        {/* "Waiting for the first alert" otherwise leaves the reader with
-            nothing to actually do (#3 QA follow-up) — a webhook created
-            automatically (GCP creates one with zero user action the moment
-            its account connects) is weaker proof of working than a
-            manually-added one, not stronger, so this stays a real wait, not
-            a copy fix alone. GCP's own Alerting console has a direct way to
-            send one; nothing here fires a test alert itself — unlike a
-            default channel, a vendor's own test notification isn't an
-            action this app can safely take on the user's behalf (see the
-            Zenduty test-incident finding: creating a fake event in a live
-            vendor account risks a real page). No per-vendor console link for
-            every other alert provider — guessing the other twelve vendors'
-            console URLs risks a dead link; the generic line still tells the
-            reader what to go do. */}
-        {item.id === 'alerts' && item.waitingForFirstAlert?.length ? (
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)', flexWrap: 'wrap', mt: 'var(--ds-space-2)' }}>
-            <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)' }}>
-              {fillBrandTokens("Trigger a test alert from each provider's own console to confirm it reaches {brand}.")}
-            </Typography>
-            {item.waitingForFirstAlert.includes('Cloud Monitoring') && (
-              <Button
-                tone='secondary'
-                size='xs'
-                data-testid='setup-alerts-gcp-console-link'
-                onClick={() => window.open('https://console.cloud.google.com/monitoring/alerting', '_blank', 'noopener')}
-              >
-                Open GCP Alerting console
-              </Button>
-            )}
-          </Box>
-        ) : null}
-
-        {/* Compact (accounts) has no name row to carry the Add action, so it
-            keeps its own inline button here instead. */}
-        {compact && canWrite && !item.planned && item.providers.length > 0 && (
-          <Box sx={{ mt: 'var(--ds-space-2)' }}>
-            <Button
-              tone={connected ? 'ghost' : 'secondary'}
-              size='xs'
-              data-testid={`setup-add-${item.id}`}
-              onClick={() => (direct ? onSelect(item.providers[0].route) : onTogglePicker(item.id))}
-            >
-              {/* See the other "Add" button's comment above — same rule (#41900). */}
-              {!direct && showPicker ? 'Hide options' : connected ? 'Add more' : 'Add'}
-            </Button>
-          </Box>
-        )}
+        {(() => {
+          const showNote = connected && !item.autoDetected && !!note;
+          const channelButtons = canWrite && onSetDefaultChannel ? item.missingDefaultChannel ?? [] : [];
+          const waitingAlerts = item.id === 'alerts' && item.waitingForFirstAlert?.length ? item.waitingForFirstAlert : [];
+          if (!showNote && channelButtons.length === 0 && waitingAlerts.length === 0) return null;
+          return (
+            <Box sx={{ mt: 'var(--ds-space-2)' }}>
+              <Callout tone='info' data-testid={`setup-item-${item.id}-hint`}>
+                {showNote && <Box data-testid={`setup-item-${item.id}-mixed-state-note`}>{note}</Box>}
+                {/* "Waiting for the first alert" otherwise leaves the reader with
+                nothing to actually do (#3 QA follow-up) — a webhook created
+                automatically (GCP creates one with zero user action the moment
+                its account connects) is weaker proof of working than a
+                manually-added one, not stronger, so this stays a real wait, not
+                a copy fix alone. GCP's own Alerting console has a direct way to
+                send one; nothing here fires a test alert itself — unlike a
+                default channel, a vendor's own test notification isn't an
+                action this app can safely take on the user's behalf (see the
+                Zenduty test-incident finding: creating a fake event in a live
+                vendor account risks a real page). No per-vendor console link for
+                every other alert provider — guessing the other twelve vendors'
+                console URLs risks a dead link; the generic line still tells the
+                reader what to go do. */}
+                {waitingAlerts.length > 0 && (
+                  <Box>{fillBrandTokens("Trigger a test alert from each provider's own console to confirm it reaches {brand}.")}</Box>
+                )}
+                {(channelButtons.length > 0 || waitingAlerts.includes('Cloud Monitoring')) && (
+                  <Box
+                    sx={{ display: 'flex', gap: 'var(--ds-space-1)', flexWrap: 'wrap', mt: 'var(--ds-space-1)', ml: 'calc(-1 * var(--ds-space-2))' }}
+                  >
+                    {channelButtons.map((label) => {
+                      const provider = providerByLabel.get(label);
+                      if (!provider || !onSetDefaultChannel) return null;
+                      return (
+                        <Button
+                          key={`${item.id}-default-channel-${provider.route}`}
+                          tone='ghost'
+                          size='xs'
+                          data-testid={`setup-default-channel-${provider.route.toLowerCase()}`}
+                          onClick={() => onSetDefaultChannel(provider.route)}
+                        >
+                          Set {label} default channel
+                        </Button>
+                      );
+                    })}
+                    {waitingAlerts.includes('Cloud Monitoring') && (
+                      <Button
+                        tone='ghost'
+                        size='xs'
+                        data-testid='setup-alerts-gcp-console-link'
+                        onClick={() => window.open('https://console.cloud.google.com/monitoring/alerting', '_blank', 'noopener')}
+                      >
+                        Open GCP Alerting console
+                      </Button>
+                    )}
+                  </Box>
+                )}
+              </Callout>
+            </Box>
+          );
+        })()}
 
         {showPicker && canWrite && !direct && item.providers.length > 0 && (
           <Box sx={{ mt: 'var(--ds-space-3)', pr: nestedIndent }}>
@@ -1024,10 +1095,17 @@ const ItemRow = ({
           </Box>
         )}
 
-        <Box sx={{ mt: 'var(--ds-space-2)' }}>
-          <Button tone='ghost' size='xs' data-testid={`setup-why-${item.id}`} aria-expanded={open} onClick={() => onToggleWhy(item.id)}>
+        <Box sx={{ mt: 'var(--ds-space-2)', ml: 'calc(var(--ds-space-2) * -1)' }}>
+          <Button
+            tone='ghost'
+            size='xs'
+            data-testid={`setup-why-${item.id}`}
+            aria-expanded={open}
+            onClick={() => onToggleWhy(item.id)}
+            icon={<ExpandMoreIcon sx={{ transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 150ms ease' }} />}
+            iconPlacement='end'
+          >
             Why this matters
-            <ExpandMoreIcon sx={{ fontSize: 16, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 150ms ease' }} />
           </Button>
         </Box>
 
@@ -1041,6 +1119,11 @@ const ItemRow = ({
               borderRadius: 'var(--ds-radius-md)',
             }}
           >
+            {compact && (
+              <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)', mb: 'var(--ds-space-2)' }}>
+                {fillBrandTokens(item.purpose)}
+              </Typography>
+            )}
             <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)', mb: 'var(--ds-space-2)' }}>
               {fillBrandTokens(item.why)}
             </Typography>
@@ -1079,7 +1162,7 @@ const ItemRow = ({
                     mr: '1px',
                   }}
                 >
-                  Required by
+                  Used by
                 </Typography>
                 {item.modules.map((key) => {
                   const m = MODULE_META[key];
@@ -1276,63 +1359,106 @@ const PanelBody = ({
       ? `${scorable.filter((i) => i.state === 'done').length} of ${scorable.length}`
       : '';
 
+  // Accounts has no item name row to carry its Add action (see `compact`), so
+  // it sits on the panel's own header row instead — the same place, relative
+  // to its heading, as every other panel's item-level Add button.
+  const headerItem = compact ? panel.items[0] : undefined;
+  const headerAdd =
+    headerItem && canWrite && !headerItem.planned && headerItem.providers.length > 0
+      ? (() => {
+          const direct = headerItem.direct && headerItem.providers.length === 1;
+          const pickerOpen = openPicker[headerItem.id] ?? headerItem.connectedBy.length <= 1;
+          const connected = headerItem.connectedBy.length > 0;
+          const handleAdd = () => {
+            if (direct) {
+              onSelect(headerItem.providers[0].route);
+            } else if (!expanded) {
+              onToggle();
+              if (!pickerOpen) onTogglePicker(headerItem.id);
+            } else {
+              onTogglePicker(headerItem.id);
+            }
+          };
+          return (
+            <Box sx={{ flexShrink: 0 }}>
+              <Button
+                tone={connected ? 'ghost' : 'secondary'}
+                size='xs'
+                data-testid={`setup-add-${headerItem.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAdd();
+                }}
+              >
+                {/* Same rule as `ItemRow`'s own Add button (#41900). */}
+                {!direct && expanded && pickerOpen ? 'Hide options' : connected ? 'Add more' : 'Add'}
+              </Button>
+            </Box>
+          );
+        })()
+      : null;
+
   return (
     <>
-      <Box
-        component='button'
-        type='button'
-        data-testid={`setup-panel-toggle-${panel.id}`}
-        aria-expanded={expanded}
-        onClick={onToggle}
-        sx={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: 'var(--ds-space-3)',
-          width: '100%',
-          border: 'none',
-          background: 'none',
-          padding: 0,
-          font: 'inherit',
-          textAlign: 'left',
-          cursor: 'pointer',
-        }}
-      >
-        <StatusGlyph
-          state={panel.state}
-          size={22}
-          spin={anyItemPending}
-          fraction={!anyItemPending && panel.requiredTotal > 0 ? panel.requiredDone / panel.requiredTotal : undefined}
-        />
-        <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)', flexWrap: 'wrap' }}>
-            <Typography
-              className='setup-panel-title'
-              sx={{
-                fontFamily: 'var(--ds-font-display)',
-                fontSize: 'var(--ds-text-body)',
-                fontWeight: 'var(--ds-font-weight-semibold)',
-                color: 'var(--ds-gray-700)',
-              }}
-            >
-              {panel.title}
-            </Typography>
+      <Box onClick={onToggle} sx={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--ds-space-2)', cursor: 'pointer' }}>
+        <Box
+          component='button'
+          type='button'
+          data-testid={`setup-panel-toggle-${panel.id}`}
+          aria-expanded={expanded}
+          sx={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 'var(--ds-space-3)',
+            flexGrow: 1,
+            minWidth: 0,
+            border: 'none',
+            background: 'none',
+            padding: 0,
+            font: 'inherit',
+            textAlign: 'left',
+            cursor: 'pointer',
+          }}
+        >
+          <StatusGlyph
+            state={panel.state}
+            size={22}
+            spin={anyItemPending}
+            fraction={!anyItemPending && panel.requiredTotal > 0 ? panel.requiredDone / panel.requiredTotal : undefined}
+          />
+          <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)', flexWrap: 'wrap' }}>
+              <Typography
+                className='setup-panel-title'
+                sx={{
+                  fontFamily: 'var(--ds-font-display)',
+                  fontSize: 'var(--ds-text-body)',
+                  fontWeight: 'var(--ds-font-weight-semibold)',
+                  color: 'var(--ds-gray-700)',
+                }}
+              >
+                {panel.title}
+              </Typography>
+            </Box>
+            <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)' }}>{fillBrandTokens(panel.sub)}</Typography>
+            {tracesGap && (
+              <Typography
+                data-testid='setup-telemetry-traces-gap'
+                sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)', mt: 'var(--ds-space-0)' }}
+              >
+                Metrics or logs is enough to get started. Your selected modules also use traces.
+              </Typography>
+            )}
           </Box>
-          <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)' }}>{fillBrandTokens(panel.sub)}</Typography>
-          {tracesGap && (
-            <Typography
-              data-testid='setup-telemetry-traces-gap'
-              sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)', mt: 'var(--ds-space-0)' }}
-            >
-              Metrics or logs got this to done — traces are still required for what you've selected.
-            </Typography>
-          )}
         </Box>
         {countLabel && (
           <Chip size='xs' tone='neutral' shape='pill' sx={{ flexShrink: 0, mt: 'var(--ds-space-0)' }}>
             {countLabel}
           </Chip>
         )}
+        {headerAdd}
         <ExpandMoreIcon
+          aria-hidden='true'
           sx={{
             fontSize: 20,
             color: 'var(--ds-gray-500)',
@@ -1348,10 +1474,10 @@ const PanelBody = ({
         <>
           {panel.blocked && (
             <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', fontStyle: 'italic', mt: 'var(--ds-space-2)' }}>
-              Connect a model above first — there is nothing to teach until your agents can think.
+              Connect a model above first - there is nothing to teach until your agents can think.
             </Typography>
           )}
-          <Box sx={{ mt: 'var(--ds-space-2)', pl: '34px' }}>
+          <Box sx={{ mt: 'var(--ds-space-2)', pl: compact ? '34px' : '10px' }}>
             {panel.items.map((item, idx) => (
               <ItemRow
                 key={item.id}
@@ -1464,7 +1590,7 @@ const SetupCenter = () => {
       const res = await upsertTenantAttributes([{ name: 'setup_completed', value: 'true' }]);
       if (!res?.data?.data?.tenant_attribute_upsert) throw new Error('setup_completed not saved');
     } catch {
-      snackbar.error("Couldn't save that setup is complete — you may see this page again next time.");
+      snackbar.error("Couldn't save that setup is complete - you may see this page again next time.");
     } finally {
       setMarkingSetupComplete(false);
     }
@@ -1480,6 +1606,7 @@ const SetupCenter = () => {
   // depths without fighting each other.
   const [openWhy, setOpenWhy] = React.useState<Record<string, boolean>>({});
   const [openPicker, setOpenPicker] = React.useState<Record<string, boolean>>({});
+  const [retrying, setRetrying] = React.useState(false);
 
   // Read the brand where it renders: /api/public/app_config is a real round trip,
   // so a value snapshotted into state would keep the house name on a partner tenant.
@@ -1499,6 +1626,10 @@ const SetupCenter = () => {
   const [integrationModal, setIntegrationModal] = React.useState<{ type: string; label: string; editData: Record<string, unknown> | null } | null>(
     null
   );
+  // "Worth checking" notes this user has already read, per tenant. Kept in this
+  // browser's preferences: it only decides whether a reminder shows again.
+  const followUpTenantId = getCurrentTenant()?.id || '';
+  const [acknowledgedFollowUps, setAcknowledgedFollowUps] = React.useState<string[]>(() => apiUser.getSetupFollowUpsAcknowledged(followUpTenantId));
   // Which cloud/K8s account modal is open, if any. Accounts get the same
   // in-place treatment as every other provider — none of the five routes
   // through /accounts/account-form's own listing page, which is what
@@ -1856,18 +1987,17 @@ const SetupCenter = () => {
   }, [closeIntegrationModal]);
 
   const togglePanel = React.useCallback((id: string) => setExpandedPanel((prev) => (prev === id ? '' : id)), []);
+  // A summary row opens its panel in the checklist and brings it into view.
+  const openPanelFromSummary = React.useCallback((id: string) => {
+    setExpandedPanel(id);
+    const card = document.getElementById(`${CARD_ID}-${id}`) || document.getElementById(CARD_ID);
+    card?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }, []);
   const toggleWhy = React.useCallback((id: string) => setOpenWhy((prev) => ({ ...prev, [id]: !prev[id] })), []);
   const togglePicker = React.useCallback((id: string) => setOpenPicker((prev) => ({ ...prev, [id]: !prev[id] })), []);
 
   if (loading) {
-    return (
-      <Card id={`${CARD_ID}-loading`} size='md' elevation='flat' sx={{ mb: 'var(--ds-space-4)' }}>
-        <Skeleton width='40%' height={20} />
-        <Box sx={{ mt: 'var(--ds-space-3)' }}>
-          <Skeleton width='100%' height={8} />
-        </Box>
-      </Card>
-    );
+    return <SetupCenterSkeleton />;
   }
 
   // The card lives on its own route now, so there is no "stop nagging" case to
@@ -1879,21 +2009,61 @@ const SetupCenter = () => {
   // A failed lookup is different: with no readiness there is nothing truthful to
   // draw, and guessing "nothing is connected" would be worse than saying so.
   if (!readiness) {
+    const retry = () => {
+      setRetrying(true);
+      refreshGate();
+      Promise.resolve(refreshReadinessInputs())
+        .then((next) => {
+          if (!next) snackbar.error("Still couldn't load your setup. Try again in a moment.");
+        })
+        .finally(() => setRetrying(false));
+    };
     return (
       <Card id={`${CARD_ID}-unavailable`} data-testid={`${CARD_ID}-unavailable`} size='md' elevation='flat'>
-        <Typography sx={{ fontSize: 'var(--ds-text-body)', fontWeight: 'var(--ds-font-weight-medium)', color: 'var(--ds-gray-700)' }}>
-          We could not load your setup state
-        </Typography>
-        <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)', mt: 'var(--ds-space-1)' }}>
-          Nothing you have already connected is affected. Reload the page to try again.
-        </Typography>
+        <EmptyState
+          size='page'
+          icon={<SyncProblemOutlinedIcon />}
+          title="We couldn't load your setup"
+          description={
+            <>
+              The checklist didn&apos;t load, but nothing you&apos;ve already connected is affected. Your accounts and integrations keep running as
+              normal.
+              <br />
+              Try again, and if it keeps failing, reload the page.
+            </>
+          }
+        >
+          <Button tone='primary' size='md' data-testid='setup-retry' loading={retrying} onClick={retry}>
+            Try again
+          </Button>
+        </EmptyState>
       </Card>
     );
   }
 
   const { panels, percent, done, total, essentialDone, essentialTotal, connectedProviders, isFreshTenant } = readiness;
   const essentialsLeft = essentialTotal - essentialDone;
-  const followUps = connectedProviders.flatMap((p) => (PROVIDER_FOLLOW_UPS[p] || []).map((f) => ({ provider: p, ...f })));
+  // The user's first screen in the app, seen until they leave for the
+  // dashboard: one welcoming line, the same welcome in every state, with
+  // what is left said in the line under it.
+  const sessionName = String(getUserSession()?.user?.name ?? '').trim();
+  const firstName = sessionName && !sessionName.includes('@') ? sessionName.split(/\s+/)[0] : '';
+  const welcome = `Welcome to ${brandTitle}${firstName ? `, ${firstName}` : ''}!`;
+  const setupHeading = isFreshTenant
+    ? `${welcome} Let's get you set up.`
+    : essentialsLeft > 0
+    ? `${welcome} Let's finish setting up.`
+    : done < total
+    ? `${welcome} You're ready to go.`
+    : `${welcome} You're all set.`;
+  const followUps = connectedProviders
+    .flatMap((p) => (PROVIDER_FOLLOW_UPS[p] || []).map((f) => ({ provider: p, ...f })))
+    .filter((f) => !acknowledgedFollowUps.includes(`${f.provider}:${f.text}`));
+  const acknowledgeFollowUps = () => {
+    const keys = followUps.map((f) => `${f.provider}:${f.text}`);
+    apiUser.acknowledgeSetupFollowUps(keys, followUpTenantId);
+    setAcknowledgedFollowUps((prev) => [...prev, ...keys]);
+  };
   const [accountsPanel, ...rest] = panels;
   // `hasCloudAccount` is existence, which is no longer the gate's own
   // threshold either — SetupGateContext now keys on the same per-row
@@ -1953,233 +2123,277 @@ const SetupCenter = () => {
       data-testid={CARD_ID}
       sx={{ mb: 'var(--ds-space-4)', display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)', pb: exitBarVisible ? '104px' : 0 }}
     >
-      {/* Accounts rides with the heading and the bar: it is the only panel that
+      {/* Two columns on wide screens: the checklist, and beside it a summary
+          of what is connected that also carries the overall progress. */}
+      <Box sx={{ display: 'flex', gap: 'var(--ds-space-4)', alignItems: 'flex-start' }}>
+        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
+          {/* Accounts rides with the heading and the bar: it is the only panel that
           gates finishing, so separating it from the progress it drives would
           break the one causal link on the screen. */}
-      <Card id={CARD_ID} size='md' elevation='flat'>
-        <Typography
-          sx={{
-            fontFamily: 'var(--ds-font-display)',
-            fontSize: 'var(--ds-text-title)',
-            fontWeight: 'var(--ds-font-weight-semibold)',
-            color: 'var(--ds-brand-600)',
-          }}
-        >
-          {isFreshTenant ? `Set up ${brandTitle}` : `Finish setting up ${brandTitle}`}
-        </Typography>
-        <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)' }}>
-          {isFreshTenant
-            ? 'Connect a cluster or cloud account to begin. Everything else builds on it.'
-            : essentialsLeft > 0
-            ? `${essentialsLeft} essential ${essentialsLeft === 1 ? 'panel' : 'panels'} left before the core workflow works end to end.`
-            : `Essentials are done. The panels below widen what ${brandTitle} can do.`}
-        </Typography>
+          <Card id={CARD_ID} size='md' elevation='flat'>
+            <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 'var(--ds-space-3)' }}>
+              <Typography
+                sx={{
+                  fontFamily: 'var(--ds-font-display)',
+                  fontSize: 'var(--ds-text-heading)',
+                  fontWeight: 'var(--ds-font-weight-semibold)',
+                  color: 'var(--ds-brand-600)',
+                }}
+              >
+                {setupHeading}
+              </Typography>
+              {/* The page has no top bar: this is what its Help menu offered here. */}
+              <Box data-testid='setup-docs-link' sx={{ flexShrink: 0 }}>
+                <Link href={docsUrl('/docs/features/')} openInNew>
+                  Documentation
+                </Link>
+              </Box>
+            </Box>
+            <Typography data-testid='setup-heading-sub' sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-600)' }}>
+              {isFreshTenant
+                ? 'Connect a cluster or cloud account to begin. Everything else builds on it.'
+                : essentialsLeft > 0
+                ? `${essentialsLeft} essential ${essentialsLeft === 1 ? 'panel' : 'panels'} left before the core workflow works end to end.`
+                : `Essentials are done. The panels below widen what ${brandTitle} can do.`}
+            </Typography>
 
-        {/* Module chips. Changing them changes what is required, never what is
+            {/* Module chips. Changing them changes what is required, never what is
             shown — an item no selected module needs fades rather than
             disappearing, so nobody is quietly cut off from a capability.
             Gated on `!isFreshTenant`: with zero accounts there is nothing
             below yet for the filter to apply to. */}
-        {canWrite && !isFreshTenant && (
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)', flexWrap: 'wrap', mt: 'var(--ds-space-3)' }}>
-            <Typography
-              sx={{
-                fontSize: 'var(--ds-text-caption)',
-                fontWeight: 'var(--ds-font-weight-medium)',
-                color: 'var(--ds-gray-600)',
-                textTransform: 'uppercase',
-                letterSpacing: '0.04em',
-              }}
-            >
-              Set up for
-            </Typography>
-            {MODULES.map((m) => {
-              const on = selectedModules.includes(m.id);
-              return (
-                <Chip
-                  key={m.id}
-                  size='xs'
-                  // `pressed` is the DS's own toggle API — it resolves the chip
-                  // to the filter variant and carries the aria state, which a
-                  // raw aria-pressed on a chip would not.
-                  pressed={on}
-                  data-testid={`setup-module-${m.id}`}
-                  onClick={() => onToggleModule(m.id)}
+            {canWrite && !isFreshTenant && (
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 'var(--ds-space-2)',
+                  flexWrap: 'wrap',
+                  mt: 'var(--ds-space-2)',
+                  mb: 'var(--ds-space-5)',
+                }}
+              >
+                <Typography
+                  sx={{
+                    fontSize: 'var(--ds-text-caption)',
+                    fontWeight: 'var(--ds-font-weight-medium)',
+                    color: 'var(--ds-gray-600)',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em',
+                  }}
                 >
-                  {m.label}
-                </Chip>
-              );
-            })}
-            <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)' }}>
-              Changes what is required. Nothing is hidden.
-            </Typography>
-          </Box>
-        )}
+                  Set up for
+                </Typography>
+                <Tooltip
+                  placement='top'
+                  title='Pick the modules you plan to use. Each item below is then shown as used by them, optional, or not needed, and the progress count only includes what they use. Nothing is hidden: items you do not need fade out, but you can still connect them.'
+                >
+                  <Box
+                    component='span'
+                    tabIndex={0}
+                    aria-label='What Set up for does'
+                    data-testid='setup-modules-info'
+                    sx={{ display: 'inline-flex', color: 'var(--ds-gray-500)', cursor: 'help', ml: 'calc(-1 * var(--ds-space-1))' }}
+                  >
+                    <InfoOutlinedIcon sx={{ fontSize: 14 }} />
+                  </Box>
+                </Tooltip>
+                {MODULES.map((m) => {
+                  const on = selectedModules.includes(m.id);
+                  return (
+                    <Chip
+                      key={m.id}
+                      size='xs'
+                      // `pressed` is the DS's own toggle API — it resolves the chip
+                      // to the filter variant and carries the aria state, which a
+                      // raw aria-pressed on a chip would not.
+                      pressed={on}
+                      data-testid={`setup-module-${m.id}`}
+                      onClick={() => onToggleModule(m.id)}
+                    >
+                      {m.label}
+                    </Chip>
+                  );
+                })}
+              </Box>
+            )}
 
-        <Box sx={{ mt: 'var(--ds-space-3)', mb: 'var(--ds-space-2)' }}>
-          <ProgressBar
-            id={`${CARD_ID}-progress`}
-            value={percent}
-            size='md'
-            tone={essentialsLeft === 0 ? 'success' : 'info'}
-            // ProgressBar reserves a fixed 80px label column with no overflow
-            // handling, so anything longer than about 'N of N' wraps to a second
-            // line and knocks the bar out of alignment — the unit can't be
-            // spelled out here, which is why it is spelled out just below instead.
-            label={`${done} of ${total}`}
-            showValue
-          />
-          {/* Two denominators in two units, one above the other: the subtitle
+            {/* On wide screens the summary beside the checklist shows progress. */}
+            <Box sx={{ mt: 'var(--ds-space-3)', mb: 'var(--ds-space-2)', display: { xs: 'block', lg: 'none' } }}>
+              <ProgressBar
+                id={`${CARD_ID}-progress`}
+                value={percent}
+                size='md'
+                tone={essentialsLeft === 0 ? 'success' : 'info'}
+                // ProgressBar reserves a fixed 80px label column with no overflow
+                // handling, so anything longer than about 'N of N' wraps to a second
+                // line and knocks the bar out of alignment — the unit can't be
+                // spelled out here, which is why it is spelled out just below instead.
+                label={`${done} of ${total}`}
+                showValue
+              />
+              {/* Two denominators in two units, one above the other: the subtitle
               counts essential *panels*, this bar counts required *items* across
               every panel, essential or not. Nothing in either number's own text
               says so — "N panels left" reads like it could be the same axis as
               an adjacent, unlabeled "X of Y". One line breaks the assumption
               rather than trying to rename either number (known issues #16). */}
-          {!isFreshTenant && essentialsLeft > 0 && (
-            <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)', mt: 'var(--ds-space-1)' }}>
-              Counts required items across every panel — not just the {essentialsLeft} essential {essentialsLeft === 1 ? 'panel' : 'panels'} above.
-            </Typography>
-          )}
-        </Box>
+              {!isFreshTenant && essentialsLeft > 0 && (
+                <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)', mt: 'var(--ds-space-1)' }}>
+                  Counts everything your modules use, across every panel - not just the {essentialsLeft} essential{' '}
+                  {essentialsLeft === 1 ? 'panel' : 'panels'} above.
+                </Typography>
+              )}
+            </Box>
 
-        {isFreshTenant ? (
-          <>
-            {/* No account yet, so nothing else can be opened — every integration
+            {isFreshTenant ? (
+              <>
+                {/* No account yet, so nothing else can be opened — every integration
                 form needs an account_id. One card: pick a provider, then a flat
                 list of what unlocks the moment one exists. Not the six-card
                 accordion below, which only makes sense once there's something
                 to scope it to. */}
-            {canWrite && (
-              <Box sx={{ mt: 'var(--ds-space-3)' }}>
-                <Typography
-                  sx={{
-                    fontSize: 'var(--ds-text-caption)',
-                    fontWeight: 'var(--ds-font-weight-medium)',
-                    color: 'var(--ds-gray-700)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em',
-                  }}
-                >
-                  Start here — pick a provider
-                </Typography>
-                <Box sx={{ mt: 'var(--ds-space-2)' }}>
-                  <ProviderPicker
-                    itemId={accountsPanel.items[0].id}
-                    providers={accountsPanel.items[0].providers}
-                    stateByLabel={{}}
-                    connectedProviders={connectedProviders}
-                    onSelect={openAccountModal}
-                  />
-                </Box>
-              </Box>
-            )}
+                {canWrite && (
+                  <Box sx={{ mt: 'var(--ds-space-3)' }}>
+                    <Typography
+                      sx={{
+                        fontSize: 'var(--ds-text-caption)',
+                        fontWeight: 'var(--ds-font-weight-medium)',
+                        color: 'var(--ds-gray-700)',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em',
+                      }}
+                    >
+                      Start here - pick a provider
+                    </Typography>
+                    <Box sx={{ mt: 'var(--ds-space-2)' }}>
+                      <ProviderPicker
+                        itemId={accountsPanel.items[0].id}
+                        providers={accountsPanel.items[0].providers}
+                        stateByLabel={{}}
+                        connectedProviders={connectedProviders}
+                        onSelect={openAccountModal}
+                      />
+                    </Box>
+                  </Box>
+                )}
 
-            <Box sx={{ mt: 'var(--ds-space-4)' }}>
-              <Typography
-                sx={{
-                  fontSize: 'var(--ds-text-caption)',
-                  fontWeight: 'var(--ds-font-weight-medium)',
-                  color: 'var(--ds-gray-700)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
-                  mb: 'var(--ds-space-0)',
-                }}
-              >
-                Unlocks once an account exists
-              </Typography>
-              <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', mb: 'var(--ds-space-2)' }}>
-                Every integration form asks which account it belongs to, so none of these can be opened yet. Connect one above and all five unlock at
-                once.
-              </Typography>
-              {rest.map((panel, idx) => (
-                <LockedPanelRow key={panel.id} panel={panel} first={idx === 0} />
-              ))}
-            </Box>
-
-            {!canWrite && (
-              <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', fontStyle: 'italic', mt: 'var(--ds-space-3)' }}>
-                You need write access to connect accounts and integrations. This checklist shows what a tenant administrator still has to finish.
-              </Typography>
-            )}
-          </>
-        ) : (
-          <>
-            <PanelBody
-              panel={accountsPanel}
-              expanded={expandedPanel === accountsPanel.id}
-              onToggle={() => togglePanel(accountsPanel.id)}
-              openWhy={openWhy}
-              openPicker={openPicker}
-              canWrite={canWrite}
-              onToggleWhy={toggleWhy}
-              onTogglePicker={togglePicker}
-              onSelect={openAccountModal}
-              connectedProviders={connectedProviders}
-              selectedModules={selectedModules}
-              onReopenAgentInstall={reopenAgentInstall}
-            />
-
-            {followUps.length > 0 && (
-              <Box
-                sx={{
-                  mt: 'var(--ds-space-3)',
-                  p: 'var(--ds-space-3)',
-                  borderRadius: 'var(--ds-radius-md)',
-                  background: 'var(--ds-amber-100)',
-                  border: '1px solid var(--ds-amber-200)',
-                }}
-              >
-                <Typography sx={{ fontSize: 'var(--ds-text-caption)', fontWeight: 'var(--ds-font-weight-medium)', color: 'var(--ds-gray-700)' }}>
-                  Worth checking on the accounts you have
-                </Typography>
-                {followUps.map((f) => (
+                <Box sx={{ mt: 'var(--ds-space-4)' }}>
                   <Typography
-                    key={`${f.provider}-${f.text}`}
-                    sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', mt: 'var(--ds-space-1)' }}
+                    sx={{
+                      fontSize: 'var(--ds-text-caption)',
+                      fontWeight: 'var(--ds-font-weight-medium)',
+                      color: 'var(--ds-gray-700)',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.04em',
+                      mb: 'var(--ds-space-0)',
+                    }}
                   >
-                    {f.provider}: {f.text}
+                    Unlocks once an account exists
                   </Typography>
-                ))}
-              </Box>
+                  <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', mb: 'var(--ds-space-2)' }}>
+                    Every integration form asks which account it belongs to, so none of these can be opened yet. Connect one above and all five unlock
+                    at once.
+                  </Typography>
+                  {rest.map((panel, idx) => (
+                    <LockedPanelRow key={panel.id} panel={panel} first={idx === 0} />
+                  ))}
+                </Box>
+
+                {!canWrite && (
+                  <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', fontStyle: 'italic', mt: 'var(--ds-space-3)' }}>
+                    You need write access to connect accounts and integrations. This checklist shows what a tenant administrator still has to finish.
+                  </Typography>
+                )}
+              </>
+            ) : (
+              <>
+                <PanelBody
+                  panel={accountsPanel}
+                  expanded={expandedPanel === accountsPanel.id}
+                  onToggle={() => togglePanel(accountsPanel.id)}
+                  openWhy={openWhy}
+                  openPicker={openPicker}
+                  canWrite={canWrite}
+                  onToggleWhy={toggleWhy}
+                  onTogglePicker={togglePicker}
+                  onSelect={openAccountModal}
+                  connectedProviders={connectedProviders}
+                  selectedModules={selectedModules}
+                  onReopenAgentInstall={reopenAgentInstall}
+                />
+
+                {followUps.length > 0 && (
+                  <Box sx={{ mt: 'var(--ds-space-4)' }}>
+                    <Banner
+                      tone='info'
+                      surface='section'
+                      title='Worth checking on the accounts you have'
+                      message={followUps.map((f) => (
+                        <Box key={`${f.provider}-${f.text}`} component='span' sx={{ display: 'block', mt: 'var(--ds-space-1)' }}>
+                          {f.provider}: {f.text}
+                        </Box>
+                      ))}
+                      actions={[{ id: 'setup-followups-ack', label: 'Got it', onClick: acknowledgeFollowUps }]}
+                      actionsPlacement='inline'
+                    />
+                  </Box>
+                )}
+              </>
             )}
-          </>
-        )}
-      </Card>
+          </Card>
 
-      {!isFreshTenant && (
-        <>
-          {rest.map((panel) => (
-            <Card key={panel.id} id={`${CARD_ID}-${panel.id}`} data-testid={`setup-panel-${panel.id}`} size='sm' elevation='flat'>
-              <PanelBody
-                panel={panel}
-                expanded={expandedPanel === panel.id}
-                onToggle={() => togglePanel(panel.id)}
-                openWhy={openWhy}
-                openPicker={openPicker}
-                canWrite={canWrite}
-                onToggleWhy={toggleWhy}
-                onTogglePicker={togglePicker}
-                onSelect={openIntegration}
-                connectedProviders={connectedProviders}
-                connectedIntegrationsByType={aiIntegrations}
-                onOpenConnectedIntegration={openConnectedIntegration}
-                alertIntegrationsByType={alertIntegrations}
-                connectedKnowledgeBases={knowledgeBases}
-                onOpenKnowledgeBase={handleOpenKnowledgeBase}
-                pendingKnowledgeBaseId={pendingKnowledgeBaseId}
-                selectedModules={selectedModules}
-                onSetDefaultChannel={openDefaultChannelSetup}
-              />
-            </Card>
-          ))}
+          {!isFreshTenant && (
+            <>
+              {rest.map((panel) => (
+                <Card key={panel.id} id={`${CARD_ID}-${panel.id}`} data-testid={`setup-panel-${panel.id}`} size='sm' elevation='flat'>
+                  <PanelBody
+                    panel={panel}
+                    expanded={expandedPanel === panel.id}
+                    onToggle={() => togglePanel(panel.id)}
+                    openWhy={openWhy}
+                    openPicker={openPicker}
+                    canWrite={canWrite}
+                    onToggleWhy={toggleWhy}
+                    onTogglePicker={togglePicker}
+                    onSelect={openIntegration}
+                    connectedProviders={connectedProviders}
+                    connectedIntegrationsByType={aiIntegrations}
+                    onOpenConnectedIntegration={openConnectedIntegration}
+                    alertIntegrationsByType={alertIntegrations}
+                    connectedKnowledgeBases={knowledgeBases}
+                    onOpenKnowledgeBase={handleOpenKnowledgeBase}
+                    pendingKnowledgeBaseId={pendingKnowledgeBaseId}
+                    selectedModules={selectedModules}
+                    onSetDefaultChannel={openDefaultChannelSetup}
+                  />
+                </Card>
+              ))}
 
-          {!canWrite && (
-            <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', fontStyle: 'italic' }}>
-              You need write access to connect accounts and integrations. This checklist shows what a tenant administrator still has to finish.
-            </Typography>
+              {!canWrite && (
+                <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', fontStyle: 'italic' }}>
+                  You need write access to connect accounts and integrations. This checklist shows what a tenant administrator still has to finish.
+                </Typography>
+              )}
+            </>
           )}
-        </>
-      )}
+        </Box>
+        <Box
+          data-testid='setup-summary'
+          sx={{ display: { xs: 'none', lg: 'block' }, width: 300, flexShrink: 0, position: 'sticky', top: 'var(--ds-space-4)' }}
+        >
+          <SetupSummary
+            panels={panels}
+            percent={percent}
+            done={done}
+            total={total}
+            requiredItems={readiness.requiredItems}
+            essentialsLeft={essentialsLeft}
+            isFreshTenant={isFreshTenant}
+            onOpenPanel={openPanelFromSummary}
+          />
+        </Box>
+      </Box>
 
       {/* A fixed footer, not a row in the stack — reachable without scrolling
           back down through however many panels are expanded, the same reason
@@ -2273,7 +2487,7 @@ const SetupCenter = () => {
             open
             handleClose={() => closeIntegrationModal(false)}
             title='Connect Microsoft Teams'
-            subtitle='Connects from inside Microsoft Teams — nothing to sign into here.'
+            subtitle='Connects from inside Microsoft Teams - nothing to sign into here.'
             actionButtons={
               <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--ds-space-3)', p: `var(--ds-space-3) var(--ds-space-5)` }}>
                 <Button id='close-teams-connect-btn' tone='secondary' size='md' onClick={() => closeIntegrationModal(false)}>
@@ -2284,7 +2498,7 @@ const SetupCenter = () => {
           >
             <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', lineHeight: 1.5, p: 'var(--ds-space-5)', pt: 0 }}>
               Add {brandTitle ? `the ${brandTitle} app` : 'the app'} to a team in Microsoft Teams, then open the link it posts (or @mention it) to
-              connect that team. Come back to this tab afterwards — it picks up the new team on its own.
+              connect that team. Come back to this tab afterwards - it picks up the new team on its own.
             </Typography>
           </Modal>
         ) : DedicatedAccountModal ? (

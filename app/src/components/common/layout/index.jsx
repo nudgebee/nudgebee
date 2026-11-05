@@ -1148,8 +1148,10 @@ const PageLayout = ({ children }) => {
             )}
 
             <Box sx={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-              {/* Nubi's page has its own title bar and account picker in the composer. */}
-              {!isRenderedInIframe() && !pageFlags.isWorkflow && !pageFlags.isAskNudgebee && (
+              {/* Nubi's page has its own title bar and account picker in the composer.
+                  Setup has none: all its bar ever held there was the Help menu,
+                  whose only entry, Documentation, sits on the Setup card. */}
+              {!isRenderedInIframe() && !pageFlags.isWorkflow && !pageFlags.isAskNudgebee && router.pathname !== SETUP_ROUTE && (
                 <ErrorBoundary resetKey={router.pathname}>
                   <Header1 />
                 </ErrorBoundary>
