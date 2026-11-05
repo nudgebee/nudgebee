@@ -44,7 +44,6 @@ const LISTING_HEADER = [
 const STATUS_OPTIONS = [
   { label: 'Active', value: 'Active' },
   { label: 'Disabled', value: 'Disabled' },
-  { label: 'Draft', value: 'DRAFT' },
 ];
 
 const DRY_RUN_OPTIONS = [

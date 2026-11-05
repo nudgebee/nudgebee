@@ -179,10 +179,11 @@ describe('AutoOptimizeListingTable dry run', () => {
     await waitFor(() => expect(lastQuery()).toMatchObject({ dryRun: 'true' }));
   });
 
-  it('offers no Dryrun status to filter on', async () => {
+  it('offers only the statuses a rule can have', async () => {
     await renderRule('Active', {});
     fireEvent.click(screen.getByRole('button', { name: /^Status/ }));
-    expect(await screen.findByText('Draft')).toBeInTheDocument();
+    expect(await screen.findByText('Disabled')).toBeInTheDocument();
     expect(screen.queryByText('Dryrun')).not.toBeInTheDocument();
+    expect(screen.queryByText('Draft')).not.toBeInTheDocument();
   });
 });
