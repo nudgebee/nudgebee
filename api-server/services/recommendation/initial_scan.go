@@ -92,7 +92,7 @@ func TriggerInitialScans(ctx *security.RequestContext, accountId, tenantId strin
 		"account_id", accountId, "tenant_id", tenantId, "jobs", len(initialScanJobNames))
 
 	for _, jobName := range initialScanJobNames {
-		if _, err := CreateRecommendationJob(ctx, RecommendationJobCreateRequest{AccountId: accountId, JobName: jobName}); err != nil {
+		if _, err := createRecommendationJob(ctx, RecommendationJobCreateRequest{AccountId: accountId, JobName: jobName}, ScanOnLookupFailure); err != nil {
 			// Per-job failures must not block the rest of the batch; each job has
 			// its own dedup/in-flight guards so a partial retry is safe.
 			ctx.GetLogger().Error("initial scan: error triggering job", "error", err,

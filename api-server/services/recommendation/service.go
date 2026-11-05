@@ -897,6 +897,10 @@ var recommendationJobProviderMap = map[string]string{
 var runDirectAPIScan = scan_orchestrator.RunOne
 
 func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJobCreateRequest) (RecommendationJobCreateResponse, error) {
+	return createRecommendationJob(ctx, query, RefuseOnLookupFailure)
+}
+
+func createRecommendationJob(ctx *security.RequestContext, query RecommendationJobCreateRequest, onLookupFailure LookupFailurePolicy) (RecommendationJobCreateResponse, error) {
 	ctx.GetLogger().Info("Creating recommendation job", "query", slog.AnyValue(query))
 
 	if !ctx.GetSecurityContext().CanAccessAccount(query.AccountId, security.SecurityAccessTypeCreate) {
@@ -988,31 +992,13 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 			// as the daily "Vertical Rightsizing Refresh" cron). Synchronous:
 			// ml-k8s-server is async itself (returns 202 and queues the work) so
 			// this returns quickly without blocking the UI.
-			mp, _, _ := observability.GetLogsMetricsTracesProvider(ctx, query.AccountId, "", "metrics", "")
-			req := ml.VerticalRightsizingRequest{
+			err := QueueVerticalRightsizing(ctx, VerticalRightsizingScan{
 				AccountId:             query.AccountId,
-				TenantId:              a.Tenant,
 				PersistRecommendation: true,
 				BatchByNamespace:      true,
-				MetricsProvider:       mp,
-			}
-			if mp == "datadog" {
-				if _, _, _, ddErr := integrations.GetDatadogConfigs(ctx, query.AccountId); ddErr != nil {
-					ctx.GetLogger().Error("krr_scan: error getting datadog configs", "error", ddErr, "account_id", query.AccountId)
-					return RecommendationJobCreateResponse{}, ddErr
-				}
-			}
-			if mp == "ES" {
-				if esErr := observability.CheckElasticsearchRightsizing(ctx, query.AccountId); esErr != nil {
-					ctx.GetLogger().Error("krr_scan: error getting elasticsearch config", "error", esErr, "account_id", query.AccountId)
-					return RecommendationJobCreateResponse{}, esErr
-				}
-			}
-			if refuseErr := observability.RightsizingUnsupported(mp); refuseErr != nil {
-				return RecommendationJobCreateResponse{}, refuseErr
-			}
-			if _, err := ml.TriggerVerticalRightsizing(ctx, req); err != nil {
-				ctx.GetLogger().Error("krr_scan: error triggering ml-k8s-server", "error", err, "account_id", query.AccountId, "metrics_provider", mp)
+			}, onLookupFailure)
+			if err != nil {
+				ctx.GetLogger().Error("krr_scan: rightsizing not queued", "error", err, "account_id", query.AccountId)
 				return RecommendationJobCreateResponse{}, err
 			}
 		case "popeye_scan", "trivy_cis_scan", "kube_bench_scan", "helm_chart_upgrade":

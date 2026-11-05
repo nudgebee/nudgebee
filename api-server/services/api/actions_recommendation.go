@@ -443,7 +443,13 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			EventAttr:      map[string]any{},
 		}
 
-		err = executeVerticalRightsizing(ctx, request)
+		err = queueVerticalRightsizing(ctx, recommendation.VerticalRightsizingScan{
+			AccountId:             request.AccountId,
+			Namespace:             request.Namespace,
+			ResourceNames:         request.ResourceNames,
+			PersistRecommendation: request.PersistRecommendation,
+			BatchByNamespace:      request.BatchByNamespace,
+		}, recommendation.RefuseOnLookupFailure)
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
 		}
