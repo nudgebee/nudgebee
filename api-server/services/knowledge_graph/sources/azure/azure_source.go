@@ -37,6 +37,7 @@ var DefaultAzureServiceTypeFilter = map[string][]string{
 	"microsoft.insights/metricalerts":        {},
 	"microsoft.insights/actiongroups":        {},
 	"microsoft.insights/scheduledqueryrules": {},
+	"microsoft.insights/activitylogalerts":   {},
 	"microsoft.network/networkwatchers":      {},
 
 	// Niche / non-resources

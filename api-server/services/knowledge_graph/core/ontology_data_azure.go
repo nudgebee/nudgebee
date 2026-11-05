@@ -219,6 +219,25 @@ var azureOntology = map[string]OntologyNodeSpec{
 		{OntologyField: "location", NodeField: "region"},
 		// retention_days: not extracted — omitted.
 	}},
+	"AzureFlowLog": {NodeType: NodeTypeLogAggregator, Fields: []OntologyField{
+		{OntologyField: "name", NodeField: "name", Required: true},
+		{OntologyField: "location", NodeField: "region"},
+		// retention_days: not extracted — omitted.
+	}},
+	"AzureDataCollectionRule": {NodeType: NodeTypeMonitoringService, Fields: []OntologyField{
+		{OntologyField: "name", NodeField: "name", Required: true},
+		{OntologyField: "location", NodeField: "region"},
+		{OntologyField: "type", NodeField: "dcr_kind"},
+	}},
+	"AzureAppInsights": {NodeType: NodeTypeMonitoringService, Fields: []OntologyField{
+		{OntologyField: "name", NodeField: "name", Required: true},
+		{OntologyField: "location", NodeField: "region"},
+		{OntologyField: "type", NodeField: "application_type"},
+	}},
+	"AzureMonitorWorkspace": {NodeType: NodeTypeMonitoringService, Fields: []OntologyField{
+		{OntologyField: "name", NodeField: "name", Required: true},
+		{OntologyField: "location", NodeField: "region"},
+	}},
 
 	// ---- Identity (Azure resource ID lives in the base `arn` property) ----
 	"AzureManagedIdentity": {NodeType: NodeTypeServiceIdentity, Fields: []OntologyField{

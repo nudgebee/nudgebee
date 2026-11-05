@@ -128,6 +128,15 @@ func (s *AzureSource) extractMetadataForKind(properties map[string]interface{}, 
 	// Extract VNet/Subnet IDs common to many resource types (check both levels)
 	s.extractCommonNetworkIDs(properties, metaMap, propsMap)
 
+	// The collector adds the resources a data collection rule is associated with
+	// at the top level of its row (they are extension resources on the monitored
+	// resource, not part of the rule's ARM object).
+	if kind.SpecificType == "AzureDataCollectionRule" {
+		if ids := lowercasedIDs(metaMap["nb_associations"]); len(ids) > 0 {
+			properties["associated_resource_ids"] = ids
+		}
+	}
+
 	if kind.Extract != nil {
 		kind.Extract(s, properties, propsMap)
 	}
