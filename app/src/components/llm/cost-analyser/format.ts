@@ -34,6 +34,17 @@ export function costDigits(amount: number | null | undefined): number {
   return v >= 1 || v === 0 ? 2 : 4;
 }
 
+/**
+ * The page address for an analyser tab: the current path and query with the hash set to
+ * `#llm-analyser/{tab}`. Tab clicks get this from the tab strip's links; a tab switched in code
+ * (a Users row opening that user's conversations) has to write it itself or the address keeps
+ * naming the old tab.
+ */
+export function analyserTabUrl(asPath: string, tab: string): string {
+  const [pathAndQuery] = asPath.split('#');
+  return `${pathAndQuery}#llm-analyser/${tab}`;
+}
+
 /** Compact token count: 940 / 12.4K / 3.1M. */
 export function fmtTokens(n: number | null | undefined): string {
   if (n == null) return '—';

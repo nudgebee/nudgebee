@@ -25,6 +25,7 @@ import CustomTabs from '@shared/navigation/Tabs';
 import { Banner } from '@ui/Banner';
 import { Modal } from '@ui/Modal';
 import FilterBar from './FilterBar';
+import { analyserTabUrl } from './format';
 import OverviewView from './views/OverviewView';
 import ConversationsView from './views/ConversationsView';
 import ConversationDetailView from './views/ConversationDetailView';
@@ -250,6 +251,9 @@ export function CostAnalyser({ accountId }: CostAnalyserProps) {
   const openUser = (userId: string) => {
     patch({ userId });
     setTab('conversations');
+    // The tab strip only writes the address when its own link is clicked. Switching here in code
+    // left it on #llm-analyser/users, so a refresh or a shared link landed back on Users.
+    router.push(analyserTabUrl(router.asPath, 'conversations'), undefined, { shallow: true, scroll: false });
   };
 
   // Pass MUI icons as component references (not JSX elements) so SafeIcon
