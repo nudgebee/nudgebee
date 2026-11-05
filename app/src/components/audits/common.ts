@@ -134,6 +134,7 @@ export const EventListing: string[] = [
   'TOOL_APPROVAL_RULE_DELETE',
   'CHAT_CONVERSATION_DELETE',
   'CLI_EXECUTE',
+  'DIAGNOSTICS_BUNDLE_GENERATE',
 ];
 
 export const CategoryListing: string[] = [
@@ -164,6 +165,8 @@ export const CategoryListing: string[] = [
   // Knowledge Graph coverage filter + manual dependency declarations
   // (api-server audit.EventCategoryKnowledgeGraph).
   'KNOWLEDGE_GRAPH',
+  // Support diagnostics bundle exports (api-server audit.EventCategoryDiagnostics).
+  'DIAGNOSTICS',
   'AGENT',
   'TOOL',
   'CLOUD_COMMAND',

@@ -12,6 +12,7 @@ import DeliveryHistory from '@components/notifications/delivery-history/Delivery
 import Integrations from '@components/accounts/integration';
 import OwnershipRules from '@components/user-management/OwnershipRules';
 import TenantSettings from '@shared/settings/TenantSettings';
+import Diagnostics from '@components/diagnostics/Diagnostics';
 import { AuditIcon, NotificationIcon1, User1, UserGroupIcon, IntegrationsIcon, SettingsIcon, AgentIcon, SummaryIconBlue } from '@assets';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/router';
@@ -22,6 +23,7 @@ import { ds } from '@utils/colors';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
 import AssignmentIndOutlinedIcon from '@mui/icons-material/AssignmentIndOutlined';
 import HistoryIcon from '@mui/icons-material/History';
+import MedicalServicesOutlinedIcon from '@mui/icons-material/MedicalServicesOutlined';
 import { AI_TOOLS_SUB_TABS, subTabAccess } from '@components/llm/admin/aiToolsConfig';
 import { useBCortexEnabled, isOSSDeploymentMode } from '@hooks/useBCortexEnabled';
 import withBrandBlue from '@shared/icons/withBrandBlue';
@@ -31,6 +33,7 @@ import withBrandBlue from '@shared/icons/withBrandBlue';
 // Groups, Audit Log) in the same Access & Users dropdown.
 const OwnershipIcon = withBrandBlue(AssignmentIndOutlinedIcon);
 const DeliveryHistoryIcon = withBrandBlue(HistoryIcon);
+const DiagnosticsIcon = withBrandBlue(MedicalServicesOutlinedIcon);
 
 // Base filters that ship in OSS. Extensions register additional filters via
 // registerUserManagementFilter — those slot in at the end (e.g. billing on
@@ -192,6 +195,18 @@ const baseFilters = (baseTitle) => [
     Body: TenantSettings,
     module: 'tenants',
     description: 'Tenant identity, self-onboarding, label mapping for logs and webhook alerts, and feature flags for this tenant.',
+  },
+  // Support bundle + agent versions for this install. No `module`: the actions
+  // are not grantable through custom roles, and the server further limits a
+  // tenant admin to single-tenant installs (super admins always pass).
+  {
+    name: 'Diagnostics',
+    fragment: 'diagnostics',
+    icon: DiagnosticsIcon,
+    iconSize: 16,
+    Body: Diagnostics,
+    adminOnly: true,
+    description: 'Collect this install’s state into one file for support, and see which agents need an upgrade.',
   },
 ];
 

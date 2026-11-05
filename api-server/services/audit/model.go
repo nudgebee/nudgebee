@@ -51,6 +51,9 @@ const (
 	// Kept in sync with llm-server's audit/model.go (separate Go module —
 	// cannot import this package); budget config writes happen in llm-server.
 	EventCategoryBudget EventCategory = "BUDGET"
+	// Support diagnostics bundle exports (Settings > Diagnostics). Mirrored in
+	// the Audits page's CategoryListing.
+	EventCategoryDiagnostics EventCategory = "DIAGNOSTICS"
 )
 
 type EventType string
@@ -258,14 +261,16 @@ const (
 	EventTypeIntegrationDelete EventType = "INTEGRATION_DELETE"
 	EventTypeIntegrationUpdate EventType = "INTEGRATION_UPDATE"
 
-	EventTypeTriageClassify     EventType = "TRIAGE_CLASSIFY"
-	EventTypeTriageRuleCreate   EventType = "TRIAGE_RULE_CREATE"
-	EventTypeTriageRuleUpdate   EventType = "TRIAGE_RULE_UPDATE"
-	EventTypeTriageRuleDelete   EventType = "TRIAGE_RULE_DELETE"
-	EventTypeTriageRuleEnable   EventType = "TRIAGE_RULE_ENABLE"
-	EventTypeTriageRuleDisable  EventType = "TRIAGE_RULE_DISABLE"
-	EventTypeTriageStatusUpdate EventType = "TRIAGE_STATUS_UPDATE"
-	EventTypeTriageBackfill     EventType = "TRIAGE_BACKFILL"
+	EventTypeTriageClassify   EventType = "TRIAGE_CLASSIFY"
+	EventTypeTriageRuleCreate EventType = "TRIAGE_RULE_CREATE"
+	EventTypeTriageRuleUpdate EventType = "TRIAGE_RULE_UPDATE"
+	EventTypeTriageRuleDelete EventType = "TRIAGE_RULE_DELETE"
+
+	EventTypeDiagnosticsBundleGenerate EventType = "DIAGNOSTICS_BUNDLE_GENERATE"
+	EventTypeTriageRuleEnable          EventType = "TRIAGE_RULE_ENABLE"
+	EventTypeTriageRuleDisable         EventType = "TRIAGE_RULE_DISABLE"
+	EventTypeTriageStatusUpdate        EventType = "TRIAGE_STATUS_UPDATE"
+	EventTypeTriageBackfill            EventType = "TRIAGE_BACKFILL"
 
 	EventTypeTenantOnboardingCreate EventType = "TENANT_ONBOARDING_CREATE"
 	EventTypeTenantOnboardingUpdate EventType = "TENANT_ONBOARDING_UPDATE"

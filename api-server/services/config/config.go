@@ -117,6 +117,18 @@ type appConfig struct {
 	RabbitMqPassword string `mapstructure:"rabbit_mq_password"`
 	RabbitMqHost     string `mapstructure:"rabbit_mq_host"`
 	RabbitMqPort     int    `mapstructure:"rabbit_mq_port"`
+	// RabbitMqManagementPort is the broker's HTTP management API, read by the
+	// diagnostics bundle for queue depths and alarms.
+	RabbitMqManagementPort int `mapstructure:"rabbit_mq_management_port"`
+
+	// Diagnostics bundle (Settings > Diagnostics).
+	// DiagnosticsMinAgentVersions is a per-agent-type minimum, e.g. "k8s=0.1.27,proxy=0.1.4".
+	DiagnosticsMinAgentVersions string `mapstructure:"diagnostics_min_agent_versions"`
+	// DiagnosticsSupportPublicKey is the age recipient the browser encrypts the
+	// bundle to. Empty means the bundle downloads unencrypted, with a warning.
+	DiagnosticsSupportPublicKey string `mapstructure:"diagnostics_support_public_key"`
+	// DiagnosticsNamespace overrides the namespace read from the service account.
+	DiagnosticsNamespace string `mapstructure:"diagnostics_namespace"`
 
 	Env string `mapstructure:"env"`
 
@@ -596,6 +608,11 @@ func init() {
 	viper.SetDefault("rabbit_mq_password", "")
 	viper.SetDefault("rabbit_mq_host", "localhost")
 	viper.SetDefault("rabbit_mq_port", 5672)
+	viper.SetDefault("rabbit_mq_management_port", 15672)
+
+	viper.SetDefault("diagnostics_min_agent_versions", "")
+	viper.SetDefault("diagnostics_support_public_key", "")
+	viper.SetDefault("diagnostics_namespace", "")
 
 	// Disabled by default: no consumer is bound to the nb_audits exchange yet,
 	// so publishing produces unroutable-dropped messages and trips the

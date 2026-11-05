@@ -3235,6 +3235,34 @@ actions:
       - role: k8s_namespace_admin
       - role: tenant_admin
       - role: account_admin
+  # Support diagnostics bundle (Settings > Diagnostics). The handler further
+  # limits tenant_admin to single-tenant installs: server logs carry every
+  # tenant's data, so a multi-tenant install needs a super admin.
+  - name: diagnostics_generate_bundle
+    comment: Collect pods, logs, broker, agent and migration state of this install for a support bundle
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/diagnostics'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+      timeout: 180
+    permissions:
+      - role: tenant_admin
+      - role: super_admin
+  - name: diagnostics_list_agents
+    comment: List agents with their version against the configured minimum per agent type
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/diagnostics'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: super_admin
   - name: database_performance_insights
     comment: Get database performance insights for a resource
     definition:

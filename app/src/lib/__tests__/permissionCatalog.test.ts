@@ -120,6 +120,9 @@ describe('permissionCatalog', () => {
     // above; the handler is tenant-admin only.
     'bees_install',
     'bees_uninstall',
+    // diagnostics: install-wide server logs; super admin or single-tenant admin only.
+    'diagnostics_generate_bundle',
+    'diagnostics_list_agents',
     // Sign-in internals the app server calls as super admin. Their tables have
     // no tenant column, so a users:Read / tenants:Read grant read any tenant's
     // credential hashes, roles and tenants.

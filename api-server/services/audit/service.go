@@ -73,7 +73,17 @@ func CreateAudit(context *security.RequestContext, auditRequest *AuditRequest) e
 	if context.GetSecurityContext() != nil && context.GetSecurityContext().IsServerInternal() {
 		return nil
 	}
+	return insertAudits(context, auditRequest)
+}
 
+// CreateAuditIncludingSuperAdmin writes the audit rows even when the actor is
+// a super admin. For actions where the super admin is the actor that most
+// needs a durable record, such as exporting an install's logs.
+func CreateAuditIncludingSuperAdmin(context *security.RequestContext, auditRequest *AuditRequest) error {
+	return insertAudits(context, auditRequest)
+}
+
+func insertAudits(context *security.RequestContext, auditRequest *AuditRequest) error {
 	databaseManager, err := database.GetDatabaseManager(lo.Ternary(config.Config.ClickhouseEnabled, database.Warehouse, database.Metastore))
 	if err != nil {
 		return err

@@ -365,6 +365,10 @@ const NON_GRANTABLE_ACTIONS = new Set<string>([
   // Creating or deleting a bee's principal, or the user behind it, is the same.
   'bees_install',
   'bees_uninstall',
+  // the diagnostics bundle exports install-wide server logs; the handler
+  // allows only a super admin, or a tenant admin on a single-tenant install.
+  'diagnostics_generate_bundle',
+  'diagnostics_list_agents',
   // sign-in internals, called only by the app server (NextAuth, SAML) as super
   // admin. Their tables have no tenant column, so a grant would read any
   // tenant's users: credential and token hashes (auth_by_username), roles and

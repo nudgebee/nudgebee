@@ -182,3 +182,16 @@ env:
   TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
   POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2'
   KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+  # Support diagnostics bundle (Settings > Diagnostics).
+  # Minimum agent version per agent type; agents below it are flagged.
+  # DIAGNOSTICS_MIN_AGENT_VERSIONS: 'k8s=0.1.27,proxy=0.1.4'
+  # age public key (age1...) the browser encrypts the bundle to. Unset: the
+  # bundle downloads unencrypted, with a warning on the page.
+  # DIAGNOSTICS_SUPPORT_PUBLIC_KEY: 'age1...'
+
+# Read-only Role on this namespace's pods, pod logs and events, used by the
+# support diagnostics bundle. Without it the bundle still generates; its pods
+# and logs sections report a permission error.
+diagnostics:
+  rbac:
+    create: true
