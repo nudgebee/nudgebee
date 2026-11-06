@@ -346,6 +346,7 @@ export const integrationProviders: string[] = [
   'PROMETHEUS',
   'CHRONOSPHERE',
   'ORION',
+  'SCIENCELOGIC',
   'OTEL',
   'JAEGER',
   'GRAFANA_TEMPO',

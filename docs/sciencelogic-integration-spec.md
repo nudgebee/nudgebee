@@ -7,7 +7,8 @@ Ticket: #42963. A service provider's single SL1 instance monitors 200+ customers
 | Piece | Status |
 |---|---|
 | **Alerts in** — `sciencelogic_webhook`, pushed by an SL1 Run Book Snippet | This spec (PR 1) |
-| **Device metrics in investigations** — fetch the alerted device's CPU / memory / disk from SL1 during an investigation | Next; design pending (an Orion-style VM-page provider was REDESIGNed: nothing in Nudgebee lists that customer's VMs, so it would show nothing) |
+| **Device metrics on SL1 alerts** — the `sl1_device_metrics` auto-action attaches the alerting device's recent SL1 metrics to the event | PR 2a (section below) |
+| SL1 as a selectable metrics provider (query language for the AI) and VM utilisation keys | Planned (2b, 2c); re-challenged after 2a is in use |
 | Topology import, acknowledge back into SL1, network-device metrics | Later |
 
 ## How SL1 sends an event
@@ -67,3 +68,19 @@ Labels carry `sl1_organization_id` and `sl1_organization`. The existing webhook 
 1. Unit tests: fire / repeat / clear / re-fire identity; duplicate rows; sub-entity and entity-type identity; name fallback; unresolved variables; each required field rejected; severity table and floor; account mapping on `sl1_organization_id`; registry tests (firing identity, label help, aggregation key).
 2. Dev, with live trial alerts posted in the native body: an alert becomes an event with an investigation, its clear closes it, a healthy notice and a notice-level firing are skipped, a bad body gets a 400 naming the field, and an organization mapping rule routes to the mapped account.
 3. The customer's dev SL1: the Snippet pasted into two Run Book actions repeats (2) with no bridge.
+
+## Device metrics on SL1 alerts (PR 2a)
+
+When a firing `sciencelogic_webhook` event carries `sl1_device_id`, the `sl1_device_metrics` auto-action reads that device's recent metrics from SL1 and stores one evidence card: charts in the UI, and in the investigation prompt up to four summary lines ("SL1 CPU Overall Usage % on web-01: latest 81.0%, avg 71.0%, max 92.0% (17:40–17:50 UTC)") plus each series' first / min / max / last.
+
+**Credentials.** A separate `sciencelogic` integration (Observability → ScienceLogic SL1): URL, user + password or API key, TLS skip, and connection mode. It is in the metrics category but is **not** a selectable metrics provider yet (no "default metrics provider" option). The action reads it tenant-wide, so it can stay linked only to the service provider's own account.
+
+**Who may see which device.** The action reads only the device the alert names. The alert is already in the account (routed there by the webhook's account mapping), which is the permission; no organization list is consulted.
+
+**What is read.** Device performance index, then at most 8 presentations from a fixed catalog (Linux, Windows Server, VMware VM, Kubernetes node and workload, AWS EC2), over the alert start − 60 min → now (at most 6 h), raw 5-minute data. Units SL1 does not report are converted only where verified (Linux and VMware memory KB → bytes; Kubernetes node "CPU Cores" millicores → cores); others are labelled "as reported by SL1". Up to 4 indexes (cores, disks, interfaces) are charted separately; more reduce to avg + max (percentages) or a sum.
+
+**Load on a shared SL1.** One index call and at most 8 data calls per alert, 10 s each, 4 at once; the whole action ≤ 20 s and within the enrichment budget. A second alert on the same device within 2 minutes reuses the card. A credential, reachability or timeout failure stops calls to that SL1 for 5 minutes (a device SL1 does not know does not). At most 4 requests are in flight to one SL1 per process; with the API and worker deployments that is 4 × processes cluster-wide.
+
+**On-prem SL1 (beta).** In `vm_agent` mode requests go through the forager of the one account the integration is linked to, for every alert, whichever account the alert is in. The forager defines the SL1 datasource locally (as for Orion); nothing is pushed. It stays beta until a forager run proves it forwards the per-request `Authorization` header.
+
+**When there is no card, or a notice instead.** No `sciencelogic` integration → no card. Non-device entities (business services) → no card. SL1 unreachable, credentials rejected, or no catalog metric with data → a short notice card saying which.

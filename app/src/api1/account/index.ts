@@ -532,6 +532,7 @@ const apiAccount = {
         'otel_clickhouse',
         'chronosphere',
         'orion',
+        'sciencelogic',
         'ssh',
         'observe',
         'jaeger',

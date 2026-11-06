@@ -286,6 +286,9 @@ export const getCloudProviderLabel = (cloudProvider: string) => {
     case 'ORION':
       label = 'SolarWinds Platform (Orion)';
       break;
+    case 'SCIENCELOGIC':
+      label = 'ScienceLogic SL1';
+      break;
     case 'OTEL':
       label = 'OpenTelemetry';
       break;

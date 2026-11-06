@@ -96,6 +96,7 @@ export const INTEGRATION_DESCRIPTIONS: Record<string, string> = {
   SOLARWINDS: 'Query SolarWinds Observability logs, metrics and traces.',
   CHRONOSPHERE: 'Query Chronosphere metrics and traces during investigations.',
   ORION: 'Read server and network-device metrics from a self-hosted SolarWinds Platform (Orion) server.',
+  SCIENCELOGIC: 'Read device metrics from ScienceLogic SL1 (Skylar One) to add to the investigation of SL1 alerts.',
   SIGNOZ: 'Query SigNoz logs and metrics during investigations.',
   OPENOBSERVE: 'Query OpenObserve logs, metrics and traces during investigations.',
   OBSERVE: 'Query Observe datasets for logs and metrics during investigations.',

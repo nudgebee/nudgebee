@@ -210,6 +210,8 @@ export default function AddAccountForm() {
             return <ListIntegrations integrationName={'chronosphere'} />;
           case 'orion':
             return <ListIntegrations integrationName={'orion'} />;
+          case 'sciencelogic':
+            return <ListIntegrations integrationName={'sciencelogic'} />;
           case 'otel':
             return <ListIntegrations integrationName={'otel_clickhouse'} />;
           case 'signoz':

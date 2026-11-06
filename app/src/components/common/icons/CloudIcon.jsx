@@ -186,7 +186,7 @@ const CloudProviderIcon = ({ cloud_provider, width, height, sx = {} }) => {
     cloud_provider.toUpperCase() === 'ORION'
   ) {
     Icon = SolarWindsIcon;
-  } else if (cloud_provider.toUpperCase() === 'SCIENCELOGIC_WEBHOOK') {
+  } else if (cloud_provider.toUpperCase() === 'SCIENCELOGIC_WEBHOOK' || cloud_provider.toUpperCase() === 'SCIENCELOGIC') {
     Icon = ScienceLogicIcon;
   } else if (cloud_provider.toUpperCase() === 'BITBUCKET') {
     Icon = BitBucketIcon;

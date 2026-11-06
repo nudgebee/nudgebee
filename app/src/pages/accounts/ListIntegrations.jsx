@@ -55,6 +55,9 @@ const getDisplayName = (name) => {
   if (name === 'sciencelogic_webhook') {
     return 'ScienceLogic SL1 Webhook';
   }
+  if (name === 'sciencelogic') {
+    return 'ScienceLogic SL1';
+  }
   return snakeToTitleCase(name);
 };
 
@@ -94,6 +97,7 @@ const integrationConnectionKey = {
   grafana_tempo: 'tempo_url',
   chronosphere: 'chronosphere_url',
   orion: 'orion_url',
+  sciencelogic: 'sl1_url',
   signoz: 'signoz_url',
   loki: 'loki_url',
   prometheus: 'prometheus_url',

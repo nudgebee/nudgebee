@@ -342,3 +342,34 @@ func TestResolveInvestigationWindow(t *testing.T) {
 		t.Error("an event without a start time has no window")
 	}
 }
+
+// An SL1 alert's device metrics (api-server's sl1_device_metrics card, as the event
+// loader files it under Others) reach the investigation prompt: the insight line
+// and the series values, so the model sees the device's numbers.
+func TestBuildInvestigationEvidenceContext_SL1DeviceMetrics(t *testing.T) {
+	var data any
+	if err := json.Unmarshal([]byte(`{"data":{"results":[{"query_key":"CPU Overall Usage %",
+	  "query":"sl1 device 1294 · Linux: CPU Performance / CPU Overall Usage %",
+	  "payload":[{"metric":{"__name__":"CPU Overall Usage %","app":"Linux: CPU Performance","device":"web-01","sl1_device_id":"1294","index":"0","unit":"%"},
+	  "timestamps":[1793641200,1793641500,1793641800],"values":[40,92,81]}]}]}}`), &data); err != nil {
+		t.Fatal(err)
+	}
+	ev := events.InvestigateData{Others: []events.InvestigateDataInsight{{
+		Data:           data,
+		Type:           "json",
+		AdditionalInfo: map[string]any{"title": "SL1 device metrics", "action_name": "sl1_device_metrics", "actual_action_name": "metrics"},
+		Insight:        []events.Insight{{Message: "SL1 CPU Overall Usage % on web-01: latest 81.0%, avg 71.0%, max 92.0% (17:40–17:50 UTC)", Severity: "Info"}},
+	}}}
+
+	got := buildInvestigationEvidenceContext(ev)
+	for _, want := range []string{
+		"### Collected Insights\n- SL1 CPU Overall Usage % on web-01: latest 81.0%",
+		"### Metric Values\n- CPU Overall Usage %: 3 points",
+		"max 92.000",
+		"last 81.000",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
