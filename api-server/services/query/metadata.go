@@ -4987,6 +4987,16 @@ var table_metadata = map[string]TableDefinition{
 				Type: ColumnDefinitionTypeString,
 				Def:  "concat(namespace, '/', name)",
 			},
+			"hpa": {
+				Type: ColumnDefinitionTypeJson,
+				Def:  "hpa",
+			},
+			// hpa alone cannot tell a workload with no HPA from one the sync has not
+			// seen, so read it with this: unknown, present or absent.
+			"hpa_status": {
+				Type: ColumnDefinitionTypeString,
+				Def:  "fn_k8s_workload_hpa_status(k8s_workloads.hpa, k8s_workloads.created_at, (SELECT a.connection_status FROM agent a WHERE a.cloud_account_id = k8s_workloads.cloud_account_id AND a.type = 'k8s' LIMIT 1))",
+			},
 		},
 	},
 	"k8s_pods_v2": {

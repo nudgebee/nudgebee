@@ -76,6 +76,7 @@ import {
   splitSavings,
   extractContainerData,
   heldByHpaLabel,
+  hpaSummaryOf,
   summarizeCloudRightSizing,
   formatCloudTargetSpec,
   summarizePVRightSizing,
@@ -86,6 +87,7 @@ import ConfigIssuesList, { summarizeConfigIssues, LEVEL_TONE, LEVEL_NAME } from 
 import UsageTrendMini from './UsageTrendMini';
 import { buildTrendSeries } from './evidence/trendSeries';
 import { Link as DsLink } from '@ui/Link';
+import { HpaBadge } from '@components/k8s/common/HpaBadge';
 import type { RightSizingTrend } from '@hooks/useRightSizingTrend';
 
 interface DetailsPanelProps {
@@ -935,7 +937,15 @@ const SummaryCard = ({
 
 // ─── Recommendation Summary — renders key "what to change" data from JSONB ───
 
-const K8sRightSizingSummary = ({ recData, trend, onViewEvidence }: { recData: any; trend?: RightSizingTrend; onViewEvidence?: () => void }) => {
+export const K8sRightSizingSummary = ({
+  recData,
+  trend,
+  onViewEvidence,
+}: {
+  recData: any;
+  trend?: RightSizingTrend;
+  onViewEvidence?: () => void;
+}) => {
   const containers = extractContainerData(recData);
   const first = containers[0];
   const cpuRecommended = first?.cpu?.recommended?.request;
@@ -958,6 +968,7 @@ const K8sRightSizingSummary = ({ recData, trend, onViewEvidence }: { recData: an
   // "<$0.73/mo"), which reads as a discrepancy rather than a breakdown.
   const split = containers.length > 1 ? splitSavings(recData) : null;
   const dollarsByContainer = new Map(split?.containers.map((c) => [c.name, c.total]) ?? []);
+  const hpa = hpaSummaryOf(containers);
   return (
     <Card
       variant='accent'
@@ -996,6 +1007,11 @@ const K8sRightSizingSummary = ({ recData, trend, onViewEvidence }: { recData: an
         </Box>
       }
     >
+      {hpa && (
+        <Box sx={{ mb: ds.space[3] }}>
+          <HpaBadge hpa={hpa} />
+        </Box>
+      )}
       <CustomTable
         headers={split ? ['Container', 'CPU Request', 'Memory Request', 'Monthly ($)'] : ['Container', 'CPU Request', 'Memory Request']}
         tableData={containers.map(({ containerName, cpu, memory }) => [

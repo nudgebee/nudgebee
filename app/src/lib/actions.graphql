@@ -8340,6 +8340,8 @@ type K8sWorkloadRowResponse {
   meta: Json
   updated_at: Datetime
   workload_fqdn: String
+  hpa: Json
+  hpa_status: String
 }
 
 type K8sWorkloadGroupingsResponse {

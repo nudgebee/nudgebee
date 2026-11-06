@@ -11,6 +11,8 @@
  * place. CPU is in cores; memory in bytes.
  */
 
+import type { HpaSummary } from '@components/k8s/common/HpaBadge';
+
 export interface ContainerEntry {
   containerName: string;
   cpu: any;
@@ -112,6 +114,10 @@ export const heldByHpaLabel = (entry: any): string | null => {
   const name = entry.add_info.hpa?.name;
   return name ? `Held by HPA ${name}` : 'Held by HPA';
 };
+
+/** The HPA the scan saw for this workload, on every entry of it. Null when it saw none. */
+export const hpaSummaryOf = (containers: ContainerEntry[]): HpaSummary | null =>
+  containers.flatMap(({ cpu, memory }) => [cpu, memory]).find((entry) => entry?.add_info?.hpa)?.add_info.hpa ?? null;
 
 const reqOf = (entry: any): number | null => {
   const v = entry?.recommended?.request;
