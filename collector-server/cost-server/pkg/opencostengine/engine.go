@@ -28,6 +28,7 @@ import (
 	occonfig "github.com/opencost/opencost/pkg/config"
 	"github.com/opencost/opencost/pkg/costmodel"
 	gocache "github.com/patrickmn/go-cache"
+	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -37,6 +38,11 @@ var (
 
 	accessMu sync.RWMutex
 	accesses = map[string]*accessEntry{}
+
+	// accessBuilds keeps a cluster to one build at a time. Builds run outside
+	// accessMu because they call the cluster's Prometheus, and one that does not
+	// answer must not hold up any other cluster.
+	accessBuilds singleflight.Group
 )
 
 // How long a cluster's engine is kept after its last allocation request, and how
@@ -146,11 +152,8 @@ func Init() error {
 			}
 		}
 		// The shim address is a per-process constant, so this belongs here rather
-		// than in getOrCreateAccess, which used to re-set the same value on every
-		// cluster build. os.Setenv writes process-global state: doing it per
-		// build is safe today only because the engine map's write lock happens to
-		// serialize builds, which is a nasty thing for a future change to have to
-		// know. Setting it once removes that coupling.
+		// than in buildAccess: os.Setenv writes process-global state, and builds
+		// for different clusters run concurrently.
 		if err := os.Setenv(promenv.PrometheusServerEndpointEnvVar, "http://"+GetPrometheusShimAddr()); err != nil {
 			initErr = fmt.Errorf("opencostengine: setenv %s: %w", promenv.PrometheusServerEndpointEnvVar, err)
 			return
@@ -202,17 +205,59 @@ func getOrCreateAccess(clusterID string) (*costmodel.Accesses, error) {
 	if clusterID == "" {
 		return nil, fmt.Errorf("clusterID cannot be empty")
 	}
-	// No RLock fast path any more: a hit now has to bump inFlight, which is a
-	// write. Nothing is lost — building an entry already held the write lock,
-	// and this server handles one allocation query at a time per cluster.
+	if access, ok := acquireAccess(clusterID); ok {
+		return access, nil
+	}
+	_, err, _ := accessBuilds.Do(clusterID, func() (any, error) {
+		// A build can finish between the miss above and this call. Building again
+		// would overwrite that engine and strand its refresh loop.
+		if accessCached(clusterID) {
+			return nil, nil
+		}
+		access, err := buildAccess(clusterID)
+		if err != nil {
+			return nil, err
+		}
+		accessMu.Lock()
+		defer accessMu.Unlock()
+		accesses[clusterID] = &accessEntry{access: access, lastUsed: time.Now()}
+		return nil, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Every caller takes its own hold, including the one that ran the build.
+	access, ok := acquireAccess(clusterID)
+	if !ok {
+		return nil, fmt.Errorf("cluster %s: engine released before it could be used", clusterID)
+	}
+	return access, nil
+}
+
+// acquireAccess holds a cached engine against eviction. It takes the write lock
+// because a hit bumps inFlight.
+func acquireAccess(clusterID string) (*costmodel.Accesses, bool) {
 	accessMu.Lock()
 	defer accessMu.Unlock()
-	if entry, ok := accesses[clusterID]; ok {
-		entry.inFlight++
-		entry.lastUsed = time.Now()
-		return entry.access, nil
+	entry, ok := accesses[clusterID]
+	if !ok {
+		return nil, false
 	}
+	entry.inFlight++
+	entry.lastUsed = time.Now()
+	return entry.access, true
+}
 
+func accessCached(clusterID string) bool {
+	accessMu.RLock()
+	defer accessMu.RUnlock()
+	_, ok := accesses[clusterID]
+	return ok
+}
+
+// buildAccess constructs a cluster's engine. It makes network calls, so it must
+// not run under accessMu.
+func buildAccess(clusterID string) (*costmodel.Accesses, error) {
 	clusterInfoProvider := NewNudgebeeClusterInfoProvider(sharedDB, clusterID)
 	clusterCache, err := NewNudgebeeClusterCache(sharedDB, clusterID, GetNudgebeeRelayEndpoint(), GetNudgebeeRelayAuthToken())
 	if err != nil {
@@ -290,7 +335,6 @@ func getOrCreateAccess(clusterID string) (*costmodel.Accesses, error) {
 	// ComputeAllocationHandler does not read it — so skipping this leaves the
 	// nil map untouched rather than written to.
 
-	accesses[clusterID] = &accessEntry{access: a, lastUsed: time.Now(), inFlight: 1}
 	return a, nil
 }
 
