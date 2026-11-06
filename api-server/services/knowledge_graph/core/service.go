@@ -219,6 +219,9 @@ type FlowSourceBuildRequest struct {
 	TimeRange       *TimeRange
 	Filters         map[string]string
 	ExistingNodes   []*DbNode
+	// Build is shared by every flow source of this build (see FlowBuildState).
+	// Nil when a source is invoked outside buildFlowRelationships.
+	Build *FlowBuildState
 }
 
 // FlowSourceCategory defines the category of flow source
@@ -1536,6 +1539,16 @@ func (s *Service) buildFlowRelationships(
 			"end_time", timeRange.EndTime)
 	}
 
+	// Which sources will run, decided with the loop's own predicate before it
+	// starts, so sources sharing a per-build budget can split it up front.
+	var participating []string
+	for _, name := range requestedFlowSources {
+		if fs, ok := s.flowSources[name]; ok && fs.IsEnabled() {
+			participating = append(participating, name)
+		}
+	}
+	buildState := NewFlowBuildState(participating)
+
 	// Process each requested flow source
 	for _, flowSourceName := range requestedFlowSources {
 		flowSource, exists := s.flowSources[flowSourceName]
@@ -1564,6 +1577,7 @@ func (s *Service) buildFlowRelationships(
 			Filters:         req.Filters,
 			ExistingNodes:   existingNodes,
 			CloudAccountIDs: req.AccountIDs,
+			Build:           buildState,
 		}
 
 		// Build flow relationships

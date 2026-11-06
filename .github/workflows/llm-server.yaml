@@ -202,11 +202,16 @@ jobs:
         # hpa: which rows a sync changes, and the status readers derive from them.
         # spend, api: which clusters the OpenCost sync and vertical rightsizing pick.
         # api runs one test by name: its other _DB tests need a migrated database.
+        # knowledge_graph/flow_sources: the data-plane claim upsert (exactly one
+        # winner per due row) and the backoff ladder, against the shipped migration
+        # applied in a throwaway schema. Only FlowSourceClaims: the package's other
+        # DB test is a live-DB harness.
         run: |
           go test ./account/adapter/ ./observability/ ./event/ ./recommendation/ ./query/ ./reports/ ./insight/ ./user/ ./dashboard/ ./scan_orchestrator/ ./anomoly/ ./hpa/ ./spend/ -run '_DB$' -v
           go test ./api/ -run 'VerticalRightsizing.*_DB$' -v
           go test ./triage/ ./eventrule/ -run '_DB$' -skip 'CascadePipeline' -v
           go test ./account/ -run 'NotificationRule.*_DB$' -v
+          go test ./knowledge_graph/flow_sources/ -run 'FlowSourceClaims.*_DB$' -v
           go test ./integrations/core/ -run 'MsTeams.*_DB$' -v
           # tenant: who a group-membership change may add or remove is decided by
           # a join on tenant_users / usergroup_users (#43747); sqlmock cannot evaluate it.

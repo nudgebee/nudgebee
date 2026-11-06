@@ -65,12 +65,15 @@ type cosmosHarness struct {
 	rows    map[string][]cloud.LogMessage
 	err     error
 	clock   time.Time
+	store   *fakeClaimStore
 }
 
 func newCosmosHarness() *cosmosHarness {
 	h := &cosmosHarness{rows: map[string][]cloud.LogMessage{}, clock: time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)}
 	h.src = NewAzureCosmosDataPlaneSource(slog.Default())
 	h.src.now = func() time.Time { return h.clock }
+	h.store = newFakeClaimStore()
+	h.src.claims = func() (claimStore, error) { return h.store, nil }
 	h.src.queryLogs = func(_ *security.RequestContext, _, resourceID, _ string, _, _ time.Time) ([]cloud.LogMessage, error) {
 		h.queries++
 		if h.err != nil {
@@ -432,7 +435,8 @@ func TestCosmosCallers_PublicNearMissesCapped(t *testing.T) {
 	}
 }
 
-// Claims: one query per account per interval; a failure backs off 1 h, 2 h, …
+// Claims (now persisted by the engine): one query per account per interval; a
+// failure backs off 1 h, 2 h, …; a success resets the count.
 func TestCosmosCallers_ClaimAndBackoff(t *testing.T) {
 	cosmos := cosmosNode(acctProd, "cosmos1", nil)
 	nodes := []*core.DbNode{cosmos}
@@ -443,7 +447,7 @@ func TestCosmosCallers_ClaimAndBackoff(t *testing.T) {
 	if h.queries != 1 {
 		t.Fatalf("queries = %d, want 1 within the claim interval", h.queries)
 	}
-	h.clock = h.clock.Add(defaultCosmosClaimInterval)
+	h.clock = h.clock.Add(defaultDataPlaneRunPerHour)
 	h.err = errors.New("timeout")
 	h.build(t, nodes) // fails → next try in 1 h
 	h.clock = h.clock.Add(59 * time.Minute)
@@ -461,8 +465,8 @@ func TestCosmosCallers_ClaimAndBackoff(t *testing.T) {
 	h.err = nil
 	h.clock = h.clock.Add(time.Minute)
 	h.build(t, nodes) // success resets
-	if c := h.src.claims[lowerResourceID(cosmos)]; c.failures != 0 {
-		t.Errorf("failures = %d after success, want 0", c.failures)
+	if r := h.store.rows[fakeKey(cosmosTestTenant, azureCosmosDataPlaneSourceName, lowerResourceID(cosmos))]; r.Failures != 0 {
+		t.Errorf("failures = %d after success, want 0", r.Failures)
 	}
 }
 

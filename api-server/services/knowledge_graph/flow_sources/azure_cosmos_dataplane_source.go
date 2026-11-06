@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"nudgebee/services/cloud"
@@ -27,16 +26,14 @@ import (
 // network settings only narrow the candidates. Public IPs, ambiguous and
 // unreachable matches become near-miss rows, never edges.
 //
-// Switched off by config kg_azure_cosmos_callers_enabled=false (default true). Each Cosmos
-// account is queried at most once per claimInterval per pod; a failed query
-// backs off 1 h → 2 h → … → 24 h. Without the worker split
-// (worker.enabled=false), each api-server replica keeps its own claims.
+// Switched off by config kg_azure_cosmos_callers_enabled=false (default true).
+// Scheduling, backoff and the per-build time budget belong to the shared
+// data-plane engine (dataplane_engine.go): each Cosmos account is queried once
+// per interval, persisted across runs, and a failing one backs off 1 h → 24 h.
 
 const (
 	azureCosmosDataPlaneSourceName = "azure-cosmos-dataplane"
 
-	defaultCosmosClaimInterval = 45 * time.Minute // under the hourly build cadence
-	maxCosmosBackoff           = 24 * time.Hour
 	defaultCosmosWindow        = 24 * time.Hour
 	cosmosTopCallersPerAccount = 50
 	cosmosPublicNearMissLimit  = 20
@@ -59,7 +56,38 @@ var cosmosCallerQuery = `union isfuzzy=true
 | extend rk=row_number(1, prev(rid) != rid)
 | where rk <= ` + strconv.Itoa(cosmosTopCallersPerAccount)
 
+// cosmosResources lists the Cosmos accounts a build covers.
+func cosmosResources(req *core.FlowSourceBuildRequest) []dataPlaneResource {
+	filter := make(map[string]bool, len(req.CloudAccountIDs))
+	for _, id := range req.CloudAccountIDs {
+		filter[id] = true
+	}
+	var out []dataPlaneResource
+	for _, n := range req.ExistingNodes {
+		if !azureNode(n) || n.SpecificType != "AzureCosmosDB" {
+			continue
+		}
+		if len(filter) > 0 && !filter[n.CloudAccountID] {
+			continue
+		}
+		if id := lowerResourceID(n); id != "" {
+			out = append(out, dataPlaneResource{ID: id, AccountID: n.CloudAccountID})
+		}
+	}
+	return out
+}
+
+// defaultClaimStore opens the claims table on the metastore.
+func defaultClaimStore() (claimStore, error) {
+	db, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, err
+	}
+	return newPgClaimStore(db.Db, ""), nil
+}
+
 func init() {
+	registerDataPlaneTarget(azureCosmosDataPlaneSourceName, cosmosResources)
 	RegisterFlowSourceFactory(
 		azureCosmosDataPlaneSourceName,
 		func(logger *slog.Logger) (core.FlowSourceInterface, error) {
@@ -79,21 +107,13 @@ type cosmosCaller struct {
 	UserAgent          string
 }
 
-type cosmosClaim struct {
-	next     time.Time
-	failures int
-}
-
 // AzureCosmosDataPlaneSource turns Cosmos data-plane logs into CALLS edges.
 type AzureCosmosDataPlaneSource struct {
 	*BaseFlowSource
-	interval time.Duration
-	window   time.Duration
-
-	mu     sync.Mutex
-	claims map[string]cosmosClaim
+	window time.Duration
 
 	// Seams for tests; production wiring is in NewAzureCosmosDataPlaneSource.
+	claims     func() (claimStore, error)
 	now        func() time.Time
 	queryLogs  func(reqCtx *security.RequestContext, accountID, resourceID, kql string, start, end time.Time) ([]cloud.LogMessage, error)
 	recordMiss func(c core.UncertainClassificationCandidate)
@@ -106,12 +126,14 @@ func NewAzureCosmosDataPlaneSource(logger *slog.Logger) *AzureCosmosDataPlaneSou
 	if h := config.Config.KGAzureCosmosCallersWindowHours; h > 0 {
 		window = time.Duration(h) * time.Hour
 	}
+	if h := config.Config.KGAzureDataplaneWindowHours; h > 0 { // the shared key wins
+		window = time.Duration(h) * time.Hour
+	}
 	base := NewBaseFlowSource(azureCosmosDataPlaneSourceName, core.FlowSourceCategoryLogs, config.Config.KGAzureCosmosCallersEnabled, logger)
 	return &AzureCosmosDataPlaneSource{
 		BaseFlowSource: base,
-		interval:       defaultCosmosClaimInterval,
 		window:         window,
-		claims:         make(map[string]cosmosClaim),
+		claims:         defaultClaimStore,
 		now:            time.Now,
 		queryLogs:      queryCosmosLogs,
 		recordMiss:     recordCosmosNearMiss,
@@ -136,42 +158,56 @@ func (s *AzureCosmosDataPlaneSource) BuildFlowRelationships(
 	startTime := TimeNow()
 	defer s.TrackBuildTime(startTime)
 
-	idx := newCosmosCallerIndex(req.ExistingNodes)
-	edges := make([]*core.DbEdge, 0)
-	accountFilter := make(map[string]bool, len(req.CloudAccountIDs))
-	for _, id := range req.CloudAccountIDs {
-		accountFilter[id] = true
+	store, err := s.claims()
+	if err != nil {
+		s.IncrementErrorCount()
+		return nil, nil, fmt.Errorf("azure cosmos callers: %w", err)
 	}
-
-	for _, cosmos := range idx.cosmos {
-		if len(accountFilter) > 0 && !accountFilter[cosmos.CloudAccountID] {
-			continue
-		}
-		resourceID := lowerResourceID(cosmos)
-		if resourceID == "" || !s.claim(resourceID) {
-			continue
-		}
+	idx := newCosmosCallerIndex(req.ExistingNodes)
+	byID := make(map[string]*core.DbNode, len(idx.cosmos))
+	for _, n := range idx.cosmos {
+		byID[lowerResourceID(n)] = n
+	}
+	edges := make([]*core.DbEdge, 0)
+	ctx := context.Background()
+	if reqCtx != nil {
+		ctx = reqCtx.GetContext()
+	}
+	engine := newDataPlaneEngine(store, s.now)
+	run, err := engine.run(ctx, req, azureCosmosDataPlaneSourceName, cosmosResources(req), func(r dataPlaneResource) error {
+		cosmos := byID[r.ID]
 		end := s.now()
-		rows, err := s.queryLogs(reqCtx, cosmos.CloudAccountID, resourceID, cosmosCallerQuery, end.Add(-s.window), end)
-		if err != nil {
-			delay := s.fail(resourceID)
+		rows, qerr := s.queryLogs(reqCtx, r.AccountID, r.ID, cosmosCallerQuery, end.Add(-s.window), end)
+		if qerr != nil {
 			s.IncrementErrorCount()
 			s.logger.Warn("azure cosmos caller query failed",
-				"tenant_id", req.TenantID, "cloud_account_id", cosmos.CloudAccountID,
-				"cosmos_account", resourceID, "retry_in", delay.String(), "error", err)
-			continue
+				"tenant_id", req.TenantID, "cloud_account_id", r.AccountID, "cosmos_account", r.ID, "error", qerr)
+			return qerr
 		}
-		s.succeed(resourceID)
 		accountEdges, stats := s.resolveAccount(req.TenantID, idx, cosmos, parseCosmosCallers(rows))
 		edges = append(edges, accountEdges...)
 		s.logger.Info("azure cosmos callers",
-			"tenant_id", req.TenantID, "cloud_account_id", cosmos.CloudAccountID,
-			"cosmos_account", resourceID, "outcome", stats.Outcome, "reach_mode", stats.ReachMode,
+			"tenant_id", req.TenantID, "cloud_account_id", r.AccountID,
+			"cosmos_account", r.ID, "outcome", stats.Outcome, "reach_mode", stats.ReachMode,
 			"unresolved_private_endpoints", stats.UnresolvedPEs, "rows", stats.Rows, "edges", stats.Edges,
 			"near_misses", stats.NearMisses,
 			// Reach is built from the accounts in this build: the tenant's KG
 			// filter intersected with onboarded accounts.
 			"reach_scope", "accounts_in_build")
+		return nil
+	})
+	s.logger.Info("azure data-plane run",
+		"tenant_id", req.TenantID, "flow_source", azureCosmosDataPlaneSourceName,
+		"resources", run.Resources, "due", run.Due, "queried", run.Queried, "failed", run.Failed,
+		"skipped_budget", run.SkippedBudget, "skipped_cap", run.SkippedCap, "skipped_account", run.SkippedAccount,
+		"claimed_elsewhere", run.ClaimedElsewhere, "write_errors", run.WriteErrors,
+		"allowance", run.Allowance.String(), "accounts_stopped", run.AccountsStopped)
+	if run.WriteErrors > 0 {
+		s.IncrementErrorCount()
+	}
+	if err != nil {
+		s.IncrementErrorCount()
+		return nil, nil, fmt.Errorf("azure cosmos callers: %w", err)
 	}
 
 	s.AddRelationshipsCreated(len(edges))
@@ -286,43 +322,6 @@ func cosmosNearMiss(tenantID string, cosmos *core.DbNode, c cosmosCaller, res co
 		ReasonDescription:  "Cosmos DB data-plane client IP not attributed to a single app or VM",
 		Evidence:           evidence,
 	}
-}
-
-// claim reports whether a Cosmos account is due, and if so reserves it.
-func (s *AzureCosmosDataPlaneSource) claim(resourceID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	c := s.claims[resourceID]
-	if now.Before(c.next) {
-		return false
-	}
-	c.next = now.Add(s.interval)
-	s.claims[resourceID] = c
-	return true
-}
-
-// succeed resets the account's backoff.
-func (s *AzureCosmosDataPlaneSource) succeed(resourceID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.claims[resourceID] = cosmosClaim{next: s.now().Add(s.interval)}
-}
-
-// fail backs the account off: 1 h, 2 h, 4 h … capped at 24 h.
-func (s *AzureCosmosDataPlaneSource) fail(resourceID string) time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := s.claims[resourceID]
-	delay := time.Hour << c.failures
-	if delay <= 0 || delay > maxCosmosBackoff {
-		delay = maxCosmosBackoff
-	} else {
-		c.failures++
-	}
-	c.next = s.now().Add(delay)
-	s.claims[resourceID] = c
-	return delay
 }
 
 // parseCosmosCallers reads the query's rows (the collector returns each column

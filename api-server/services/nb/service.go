@@ -394,6 +394,14 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 					cleanupBatchSize),
 			},
 			{
+				// Schedule rows of the Azure data-plane caller sources (#43473). A
+				// resource that still exists is claimed every build, so a row nobody
+				// has touched for 30 days belongs to a deleted resource or account.
+				Name:      "knowledge_graph_flow_source_claims",
+				Metastore: database.Metastore,
+				Query:     `DELETE FROM knowledge_graph_flow_source_claims WHERE updated_at < now() - interval '30 days'`,
+			},
+			{
 				// The FK recommendation_resolution(recommendation_id) → recommendation is
 				// ON DELETE RESTRICT, so one referenced row fails the entire batch and
 				// aborts the run. Recommendations with a resolution are the PR / ticket
