@@ -136,3 +136,16 @@ it('re-ticks everything after an all-unticked save, because that is what was sto
   expect(screen.getByRole('checkbox', { name: /Staging GCP/ })).toBeChecked();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
+
+// #43285: a saved selection that predates the Cosmos source leaves it unticked,
+// so the tenant can see it is off and turn it on; an "all" selection ticks it.
+it('offers Azure Cosmos DB logs as a source, ticked only when the saved selection includes it', async () => {
+  mockLoad({ account_ids: [], flow_sources: ['ebpf', 'traces'] });
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure Cosmos DB logs/ })).not.toBeChecked();
+});
+
+it('ticks Azure Cosmos DB logs when every source is selected', async () => {
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure Cosmos DB logs/ })).toBeChecked();
+});

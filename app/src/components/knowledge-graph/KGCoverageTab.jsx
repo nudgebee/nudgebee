@@ -19,7 +19,10 @@ import ConfirmDialog from './ConfirmDialog';
 import { ds } from 'src/utils/colors';
 
 // User-toggleable flow sources. Identifiers must match what's registered with
-// RegisterFlowSourceFactory in api-server (see knowledge_graph/flow_sources/*).
+// RegisterFlowSourceFactory in api-server (see knowledge_graph/flow_sources/*)
+// and core toggleableFlowSources; a Go test (flow_source_reachability_test.go)
+// fails if the lists drift. Sources switched only by server config (VPC/VNet
+// flow logs, GCP traces, VM service map) are always-on there, not listed here.
 // `manual` is intentionally NOT here — it's an always-on flow source on the
 // backend (the act of declaring a row IS the opt-in). Adding it to a toggle
 // would be redundant and creates a footgun where a row gets declared but
@@ -30,6 +33,7 @@ const FLOW_SOURCES = [
   { id: 'datadog-apm', label: 'Datadog APM' },
   { id: 'elastic-apm', label: 'Elastic APM' },
   { id: 'newrelic-apm', label: 'New Relic APM' },
+  { id: 'azure-cosmos-dataplane', label: 'Azure Cosmos DB logs' },
 ];
 
 // Same expression the account checkbox renders, reused by the removal warning

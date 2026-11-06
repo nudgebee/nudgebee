@@ -350,8 +350,26 @@ func (s *Service) RegisterFlowSource(flowSource FlowSourceInterface) error {
 // flag in the tenant filter and wonder why their declared edges never
 // appeared. The flow source itself is a no-op when its backing table holds
 // zero rows for the tenant, so the overhead is one bounded SELECT per
-// tenant per build cycle. Keep this list alphabetically sorted.
-var alwaysOnFlowSources = []string{"manual"}
+// tenant per build cycle.
+//
+// The rest are switched on and off by server config, not by the tenant: they
+// have no Coverage checkbox, so a saved selection must not silently drop them
+// (#43285). Each is skipped at build time while its config leaves it disabled.
+// Every registered flow source is either here or in toggleableFlowSources
+// (filter_repository.go); a test in flow_sources holds that. Keep this list
+// alphabetically sorted.
+var alwaysOnFlowSources = []string{
+	"aws-vpc-flow",
+	"azure-vnet-flow",
+	"gcp-cloud-traces",
+	"manual",
+	VMServiceMapSourceName,
+}
+
+// AlwaysOnFlowSources returns a copy of the always-on flow source names.
+func AlwaysOnFlowSources() []string {
+	return append([]string(nil), alwaysOnFlowSources...)
+}
 
 // applyAlwaysOnFlowSources returns `requested` augmented with every entry in
 // `alwaysOnFlowSources` that wasn't already present. Order is preserved and
