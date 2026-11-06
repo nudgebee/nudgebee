@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -64,7 +63,8 @@ import (
 // rather than hidden; and only CloudWatch-Logs-delivered flow logs are
 // supported (no S3/Athena).
 //
-// Disabled by default. Enable with env KG_ENABLE_AWS_VPC_FLOW=true.
+// Runs for tenants with it switched on in the KG settings (on by default; see
+// switchableFlowSources in core/service.go).
 
 const (
 	awsVPCFlowSourceName = "aws-vpc-flow"
@@ -116,12 +116,10 @@ type VPCFlowLogsFlowSource struct {
 	topN       int
 }
 
-// NewVPCFlowLogsFlowSource creates the flow source. It is enabled only when
-// KG_ENABLE_AWS_VPC_FLOW=true (gradual rollout, matching the collector's
-// ENABLE_MULTI_SOURCE_SERVICEMAP gate).
+// NewVPCFlowLogsFlowSource creates the flow source. It is always enabled; which
+// tenants it runs for is the tenant's switch (core.IsSwitchableFlowSource).
 func NewVPCFlowLogsFlowSource(logger *slog.Logger) *VPCFlowLogsFlowSource {
-	enabled := strings.EqualFold(strings.TrimSpace(os.Getenv("KG_ENABLE_AWS_VPC_FLOW")), "true")
-	base := NewBaseFlowSource(awsVPCFlowSourceName, core.FlowSourceCategoryNetworking, enabled, logger)
+	base := NewBaseFlowSource(awsVPCFlowSourceName, core.FlowSourceCategoryNetworking, true, logger)
 	return &VPCFlowLogsFlowSource{
 		BaseFlowSource: base,
 		timeWindow:     defaultFlowTimeRange,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"nudgebee/services/internal/database"
@@ -645,12 +646,44 @@ func (r *FilterRepository) GetAllEnabledFiltersForTenant(ctx *security.RequestCo
 type UpsertResult struct {
 	FilterID           uuid.UUID
 	RemovedAccounts    []string
-	RemovedFlowSources []string
+	RemovedFlowSources []string // includes switchable sources switched off
 	// Filter contents before this save, as stored (the "empty == all" sentinel
 	// is NOT expanded). Carried out so the caller can audit prev -> new without
 	// re-reading the row it just overwrote.
-	PreviousAccountIDs  []string
-	PreviousFlowSources []string
+	PreviousAccountIDs            []string
+	PreviousFlowSources           []string
+	PreviousSwitchedOnFlowSources []string
+	SwitchedOnFlowSources         []string // after the save
+}
+
+// FilterKeyFlowSourceSwitches is the key in a tenant filter's `filters` JSONB
+// holding the tenant's saved switches for the switchable flow sources (see
+// switchableFlowSources in service.go), as {"<source>": true|false}; a source
+// with no saved switch has its default. It lives in the existing JSONB, not a
+// new column, because every filter query names its columns and pods start
+// before the migration hook runs: a new column would fail every filter read in
+// that window.
+const FilterKeyFlowSourceSwitches = "flow_source_switches"
+
+// FilterSwitchedOnFlowSources returns the switchable flow sources switched on
+// for a filter (its saved switches, else each source's default), sorted. A nil
+// filter has the defaults.
+func FilterSwitchedOnFlowSources(f *kgmodels.KnowledgeGraphTenantFilter) []string {
+	var saved map[string]interface{}
+	if f != nil {
+		saved, _ = f.Filters[FilterKeyFlowSourceSwitches].(map[string]interface{})
+	}
+	out := []string{}
+	for _, name := range SwitchableFlowSourceNames() {
+		on := SwitchableFlowSourceDefault(name)
+		if v, ok := saved[name].(bool); ok {
+			on = v
+		}
+		if on {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // toggleableFlowSources is the set of flow sources a tenant can turn on/off from the
@@ -691,6 +724,12 @@ func expandIfEmpty(sel, universe []string) []string {
 //   - Added account_id / flow_source → no-op here. The next BuildGraphs cron run
 //     re-emits matching nodes/edges and the existing UPSERT path flips is_active=true.
 //
+// Switchable flow sources (switchableFlowSources) are not part of flowSources,
+// whose empty list means "all default sources"; switchedOn lists the ones to
+// switch on, every other one is switched off, and nil keeps the stored switches
+// (a client that doesn't send them). Switching one off soft-deletes its edges
+// like a removed flow source.
+//
 // We deliberately DO NOT bump last_sync_version — this is a user-driven removal,
 // not a sync. The `enabled` field is always written as true; tenant-level on/off
 // is governed by an existing feature flag, not this UI.
@@ -699,10 +738,21 @@ func (r *FilterRepository) UpsertDefaultFilterForTenant(
 	tenantID string,
 	accountIDs []string,
 	flowSources []string,
+	switchedOn []string,
 ) (*UpsertResult, error) {
 	tenantUUID, err := uuid.Parse(tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("invalid tenant_id %q: %w", tenantID, err)
+	}
+	for _, name := range flowSources {
+		if IsSwitchableFlowSource(name) {
+			return nil, fmt.Errorf("flow source %q is switched through switched_on_flow_sources, not flow_sources", name)
+		}
+	}
+	for _, name := range switchedOn {
+		if !IsSwitchableFlowSource(name) {
+			return nil, fmt.Errorf("%q is not a switchable flow source", name)
+		}
 	}
 
 	existing, getErr := r.GetFilterForTenant(ctx, tenantID, "")
@@ -712,6 +762,7 @@ func (r *FilterRepository) UpsertDefaultFilterForTenant(
 
 	var removedAccounts, removedFlowSources []string
 	var previousAccountIDs, previousFlowSources []string
+	previousSwitchedOn := FilterSwitchedOnFlowSources(existing)
 
 	if existing != nil {
 		previousAccountIDs = existing.AccountIDs
@@ -736,6 +787,14 @@ func (r *FilterRepository) UpsertDefaultFilterForTenant(
 			expandIfEmpty(flowSources, toggleableFlowSources),
 		)
 
+		if switchedOn != nil {
+			removedFlowSources = append(removedFlowSources, stringSliceDiff(previousSwitchedOn, switchedOn)...)
+			if existing.Filters == nil {
+				existing.Filters = map[string]interface{}{}
+			}
+			existing.Filters[FilterKeyFlowSourceSwitches] = flowSourceSwitches(switchedOn)
+		}
+
 		existing.AccountIDs = accountIDs
 		existing.FlowSources = flowSources
 		existing.Enabled = true
@@ -753,6 +812,12 @@ func (r *FilterRepository) UpsertDefaultFilterForTenant(
 			IsDefault:   true,
 			Enabled:     true,
 		}
+		if switchedOn != nil {
+			// With no row the tenant built with the defaults (previousSwitchedOn),
+			// so switching a default-on source off still removes its edges.
+			removedFlowSources = stringSliceDiff(previousSwitchedOn, switchedOn)
+			newFilter.Filters[FilterKeyFlowSourceSwitches] = flowSourceSwitches(switchedOn)
+		}
 		if err := r.CreateFilter(ctx, newFilter); err != nil {
 			return nil, fmt.Errorf("failed to create default filter: %w", err)
 		}
@@ -767,12 +832,26 @@ func (r *FilterRepository) UpsertDefaultFilterForTenant(
 	}
 
 	return &UpsertResult{
-		FilterID:            existing.ID,
-		RemovedAccounts:     removedAccounts,
-		RemovedFlowSources:  removedFlowSources,
-		PreviousAccountIDs:  previousAccountIDs,
-		PreviousFlowSources: previousFlowSources,
+		FilterID:                      existing.ID,
+		RemovedAccounts:               removedAccounts,
+		RemovedFlowSources:            removedFlowSources,
+		PreviousAccountIDs:            previousAccountIDs,
+		PreviousFlowSources:           previousFlowSources,
+		PreviousSwitchedOnFlowSources: previousSwitchedOn,
+		SwitchedOnFlowSources:         FilterSwitchedOnFlowSources(existing),
 	}, nil
+}
+
+// flowSourceSwitches is the stored form of a save: every switchable source,
+// on when listed. Saved in full, so a later change to a default doesn't flip a
+// tenant's explicit choice. Values are interface{} so the in-memory form reads
+// back like JSONB does.
+func flowSourceSwitches(switchedOn []string) map[string]interface{} {
+	out := make(map[string]interface{}, len(switchableFlowSources))
+	for _, name := range SwitchableFlowSourceNames() {
+		out[name] = slices.Contains(switchedOn, name)
+	}
+	return out
 }
 
 // softDeleteRemovedAccounts flips is_active=false on every node and edge whose

@@ -355,12 +355,11 @@ func (s *Service) RegisterFlowSource(flowSource FlowSourceInterface) error {
 // The rest are switched on and off by server config, not by the tenant: they
 // have no Coverage checkbox, so a saved selection must not silently drop them
 // (#43285). Each is skipped at build time while its config leaves it disabled.
-// Every registered flow source is either here or in toggleableFlowSources
-// (filter_repository.go); a test in flow_sources holds that. Keep this list
-// alphabetically sorted.
+// Every registered flow source is in exactly one of this list,
+// toggleableFlowSources (filter_repository.go) and switchableFlowSources (the
+// flow-log sources each tenant switches); a test in flow_sources holds that.
+// Keep this list alphabetically sorted.
 var alwaysOnFlowSources = []string{
-	"aws-vpc-flow",
-	"azure-vnet-flow",
 	"gcp-cloud-traces",
 	"manual",
 	VMServiceMapSourceName,
@@ -391,13 +390,91 @@ func applyAlwaysOnFlowSources(requested []string) []string {
 	return result
 }
 
+// switchableFlowSources are flow sources each tenant switches on or off (KG
+// settings → Coverage → "Network flow logs"), with the value a tenant gets until
+// it saves one. They query flow logs in the customer's own cloud account, which
+// the provider may bill. They are never part of the "all enabled sources"
+// default; the build request's SwitchedOnFlowSources names the ones that run.
+var switchableFlowSources = map[string]bool{
+	"aws-vpc-flow":    true,
+	"azure-vnet-flow": false,
+}
+
+// IsSwitchableFlowSource reports whether name is switched per tenant.
+func IsSwitchableFlowSource(name string) bool {
+	_, ok := switchableFlowSources[name]
+	return ok
+}
+
+// SwitchableFlowSourceDefault is the value a tenant has for name until it saves one.
+func SwitchableFlowSourceDefault(name string) bool {
+	return switchableFlowSources[name]
+}
+
+// SwitchableFlowSourceNames returns the switchable flow sources, sorted.
+func SwitchableFlowSourceNames() []string {
+	names := make([]string, 0, len(switchableFlowSources))
+	for name := range switchableFlowSources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// applySwitchedFlowSources is the one place that decides switchable flow
+// sources: every one not switched on is dropped from requested, whatever put
+// it there (a default, a coverage list, a build claim), and when add is set the
+// switched-on ones are appended.
+func applySwitchedFlowSources(requested, switchedOn []string, add bool) []string {
+	result := make([]string, 0, len(requested)+len(switchedOn))
+	for _, name := range requested {
+		if !IsSwitchableFlowSource(name) || slices.Contains(switchedOn, name) {
+			result = append(result, name)
+		}
+	}
+	if add {
+		for _, name := range switchedOn {
+			if IsSwitchableFlowSource(name) && !slices.Contains(result, name) {
+				result = append(result, name)
+			}
+		}
+	}
+	return result
+}
+
+// selectFlowSources returns the flow sources a build runs. This is the canonical
+// injection point — every downstream check (the Phase 2.5 gate,
+// buildFlowRelationships, the "did flow sources successfully run?" tracking)
+// sees the final list.
+func (s *Service) selectFlowSources(req *BuildRequest) []string {
+	if !req.Partial {
+		flowSources := req.FlowSources
+		if len(flowSources) == 0 {
+			flowSources = s.defaultEnabledFlowSources()
+		}
+		// Always-on flow sources (e.g. `manual`) get appended regardless of what
+		// the tenant filter said; switchable ones only when switched on.
+		flowSources = applyAlwaysOnFlowSources(flowSources)
+		return applySwitchedFlowSources(flowSources, req.SwitchedOnFlowSources, true)
+	}
+	if len(req.FlowSources) > 0 {
+		// Partial build with flow sources explicitly requested: honour them, and
+		// still inject the always-on ones so the list means the same thing here as
+		// it does for a tenant-wide build. Switchable sources only when switched on.
+		flowSources := applyAlwaysOnFlowSources(req.FlowSources)
+		return applySwitchedFlowSources(flowSources, req.SwitchedOnFlowSources, false)
+	}
+	return req.FlowSources
+}
+
 // defaultEnabledFlowSources returns the names of all registered flow sources
 // that are currently enabled, sorted alphabetically for deterministic ordering.
 // Used as the default when a BuildRequest does not specify FlowSources.
+// Switchable sources are never part of it (see switchableFlowSources).
 func (s *Service) defaultEnabledFlowSources() []string {
 	names := make([]string, 0, len(s.flowSources))
 	for name, flowSource := range s.flowSources {
-		if flowSource.IsEnabled() {
+		if flowSource.IsEnabled() && !IsSwitchableFlowSource(name) {
 			names = append(names, name)
 		}
 	}
@@ -758,21 +835,7 @@ func (s *Service) BuildGraphs(ctx *security.RequestContext, req *BuildRequest) (
 	// costs a full tenant sweep for edges the hourly build refreshes anyway. Leaving
 	// the list empty also keeps successfulFlowSources empty, which makes the node
 	// sweep protect every flow-sourced row.
-	if !req.Partial {
-		if len(req.FlowSources) == 0 {
-			req.FlowSources = s.defaultEnabledFlowSources()
-		}
-		// Always-on flow sources (e.g. `manual`) get appended regardless of what
-		// the tenant filter said. This is the canonical injection point — every
-		// downstream check below (the Phase 2.5 gate, buildFlowRelationships, the
-		// "did flow sources successfully run?" tracking) sees the final list.
-		req.FlowSources = applyAlwaysOnFlowSources(req.FlowSources)
-	} else if len(req.FlowSources) > 0 {
-		// Partial build with flow sources explicitly requested: honour them, and
-		// still inject the always-on ones so the list means the same thing here as
-		// it does for a tenant-wide build.
-		req.FlowSources = applyAlwaysOnFlowSources(req.FlowSources)
-	}
+	req.FlowSources = s.selectFlowSources(req)
 
 	// Fetch all active accounts for tenant
 	s.logger.Info("building knowledge graphs for all active accounts",
@@ -1534,6 +1597,7 @@ func (s *Service) buildFlowRelationships(
 		requestedFlowSources = s.defaultEnabledFlowSources()
 	}
 	requestedFlowSources = applyAlwaysOnFlowSources(requestedFlowSources)
+	requestedFlowSources = applySwitchedFlowSources(requestedFlowSources, req.SwitchedOnFlowSources, false)
 
 	if len(requestedFlowSources) == 0 {
 		s.logger.Info("no flow sources to process")

@@ -103,12 +103,11 @@ func TestVerifyAzureVNetFlowDiscovery_Live(t *testing.T) {
 	t.Logf("discovery for %s (ok=%v): %+v", v.account, ok, st)
 }
 
-// TestVerifyAzureVNetFlowEdges_Live runs the edge path (edges mode) for one
+// TestVerifyAzureVNetFlowEdges_Live runs the edge path for one
 // account over the account's active graph nodes and prints the edges it would
 // write.
 func TestVerifyAzureVNetFlowEdges_Live(t *testing.T) {
 	v := newAzureLiveVerify(t)
-	v.s.mode = azureVNetFlowModeEdges
 	v.s.listAccounts = func(string) ([]string, error) { return []string{v.account}, nil }
 	if os.Getenv("KG_VERIFY_LOCAL_AZ") == "1" {
 		useLocalAzureCLI(t, v.s)

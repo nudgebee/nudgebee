@@ -710,21 +710,23 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 			// No row yet — return exists=false so the UI shows "all selected" defaults.
 			ctx.GetLogger().Info("no default filter for tenant, returning empty", "tenant_id", tenantID)
 			c.JSON(200, map[string]any{
-				"exists":       false,
-				"id":           nil,
-				"account_ids":  []string{},
-				"flow_sources": []string{},
-				"enabled":      true,
+				"exists":                   false,
+				"id":                       nil,
+				"account_ids":              []string{},
+				"flow_sources":             []string{},
+				"switched_on_flow_sources": core.FilterSwitchedOnFlowSources(nil),
+				"enabled":                  true,
 			})
 			return
 		}
 
 		c.JSON(200, map[string]any{
-			"exists":       true,
-			"id":           filter.ID.String(),
-			"account_ids":  filter.AccountIDs,
-			"flow_sources": filter.FlowSources,
-			"enabled":      filter.Enabled,
+			"exists":                   true,
+			"id":                       filter.ID.String(),
+			"account_ids":              filter.AccountIDs,
+			"flow_sources":             filter.FlowSources,
+			"switched_on_flow_sources": core.FilterSwitchedOnFlowSources(filter),
+			"enabled":                  filter.Enabled,
 		})
 		return
 
@@ -732,6 +734,8 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		var req struct {
 			AccountIDs  []string `json:"account_ids"`
 			FlowSources []string `json:"flow_sources"`
+			// nil (absent) keeps the stored switches, for clients that don't send them.
+			SwitchedOnFlowSources []string `json:"switched_on_flow_sources"`
 		}
 		if err := common.UnmarshalMapToStruct(kgRequest, &req); err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "unmarshal_error")
@@ -756,7 +760,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		}
 
 		filterRepo := core.NewFilterRepository(dbManager, ctx.GetLogger())
-		result, err := filterRepo.UpsertDefaultFilterForTenant(ctx, tenantID, req.AccountIDs, req.FlowSources)
+		result, err := filterRepo.UpsertDefaultFilterForTenant(ctx, tenantID, req.AccountIDs, req.FlowSources, req.SwitchedOnFlowSources)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "upsert_filter_error")
 			ctx.GetLogger().Error("failed to upsert tenant filter", "error", err)
@@ -790,14 +794,16 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 			TargetID:      result.FilterID.String(),
 			TableName:     "knowledge_graph_tenant_filters",
 			OldData: map[string]any{
-				"account_ids":  result.PreviousAccountIDs,
-				"flow_sources": result.PreviousFlowSources,
+				"account_ids":              result.PreviousAccountIDs,
+				"flow_sources":             result.PreviousFlowSources,
+				"switched_on_flow_sources": result.PreviousSwitchedOnFlowSources,
 			},
 			NewData: map[string]any{
-				"account_ids":          req.AccountIDs,
-				"flow_sources":         req.FlowSources,
-				"removed_accounts":     removedAccounts,
-				"removed_flow_sources": removedFlowSources,
+				"account_ids":              req.AccountIDs,
+				"flow_sources":             req.FlowSources,
+				"switched_on_flow_sources": result.SwitchedOnFlowSources,
+				"removed_accounts":         removedAccounts,
+				"removed_flow_sources":     removedFlowSources,
 			},
 		})
 
@@ -929,6 +935,8 @@ func processFiltersAsync(ctx *security.RequestContext, kgService *core.Service, 
 			Filters:     make(map[string]string),
 			SaveToDB:    true,      // Save to database
 			TimeRange:   timeRange, // Last 24 hours
+			// An object in the filters JSONB, so the string copy below skips it.
+			SwitchedOnFlowSources: core.FilterSwitchedOnFlowSources(filter),
 		}
 
 		// Copy additional filters from JSONB

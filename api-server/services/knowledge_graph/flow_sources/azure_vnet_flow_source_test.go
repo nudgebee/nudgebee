@@ -20,23 +20,6 @@ func testVNetID(sub, rg, name string) string {
 	return "/subscriptions/" + sub + "/resourcegroups/" + rg + "/providers/microsoft.network/virtualnetworks/" + name
 }
 
-func TestParseAzureVNetFlowMode(t *testing.T) {
-	cases := map[string]string{
-		"":          azureVNetFlowModeOff,
-		"off":       azureVNetFlowModeOff,
-		"discover":  azureVNetFlowModeDiscover,
-		" Discover": azureVNetFlowModeDiscover,
-		"true":      azureVNetFlowModeOff, // not a mode: stays off rather than guessing
-		"edges":     azureVNetFlowModeEdges,
-		" EDGES ":   azureVNetFlowModeEdges,
-	}
-	for in, want := range cases {
-		if got := parseAzureVNetFlowMode(in); got != want {
-			t.Errorf("parseAzureVNetFlowMode(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestSubscriptionLocationsFromVNets(t *testing.T) {
 	vnets := []azureVNetRow{
 		{ResourceID: testVNetID(testAzureSubB, "rg1", "vnet-1"), Region: "eastus"},
@@ -340,8 +323,12 @@ func TestBuildFlowRelationshipsScopesAndRetries(t *testing.T) {
 	_, _, _ = s.BuildFlowRelationships(nil, req) // failed run released its claim: retried
 	_, _, _ = s.BuildFlowRelationships(nil, req) // successful run holds the claim: skipped
 
-	if want := []string{"acct-2", "acct-2"}; strings.Join(discovered, ",") != strings.Join(want, ",") {
-		t.Errorf("discovered %v, want %v (only the requested account, retried once after failure)", discovered, want)
+	// Build 1: discovery fails, and so does the edge path's own listing (a
+	// failed listing isn't cached). Build 2: discovery retries and succeeds, and
+	// the edge path reuses the listing it cached. Build 3: discovery is skipped
+	// and the edge path reuses the cache. Only the requested account, ever.
+	if want := []string{"acct-2", "acct-2", "acct-2"}; strings.Join(discovered, ",") != strings.Join(want, ",") {
+		t.Errorf("listed %v, want %v", discovered, want)
 	}
 
 	s.listAccounts = func(string) ([]string, error) { return nil, errors.New("db down") }

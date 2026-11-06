@@ -36,6 +36,15 @@ const FLOW_SOURCES = [
   { id: 'azure-cosmos-dataplane', label: 'Azure Cosmos DB logs' },
 ];
 
+// Flow-log sources, switched on or off per tenant (switchableFlowSources in
+// api-server knowledge_graph/core/service.go, which holds their defaults: AWS
+// on, Azure off). Unlike FLOW_SOURCES, unticking all of them means "none": the
+// backend stores each switch, there is no "empty == all" here.
+const FLOW_LOG_SOURCES = [
+  { id: 'aws-vpc-flow', label: 'AWS VPC flow logs', description: 'Needs VPC flow logs sent to CloudWatch Logs.' },
+  { id: 'azure-vnet-flow', label: 'Azure VNet flow logs', description: 'Needs VNet flow logs with Traffic Analytics.' },
+];
+
 // Same expression the account checkbox renders, reused by the removal warning
 // so the two always name an account identically.
 const accountLabel = (acc) => acc.account_name || acc.account_number || acc.id;
@@ -46,12 +55,14 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
   const [cloudAccounts, setCloudAccounts] = useState([]);
   const [selectedAccountIds, setSelectedAccountIds] = useState(new Set());
   const [selectedFlowSources, setSelectedFlowSources] = useState(new Set());
+  const [selectedFlowLogs, setSelectedFlowLogs] = useState(new Set());
   // Coverage as it stands in the graph right now, i.e. the saved filter with
   // "empty == all" already expanded. The backend diffs the incoming selection
   // against this same expanded universe to decide what to deactivate, so
   // diffing against it here reproduces that decision exactly.
   const [baselineAccountIds, setBaselineAccountIds] = useState(new Set());
   const [baselineFlowSources, setBaselineFlowSources] = useState(new Set());
+  const [baselineFlowLogs, setBaselineFlowLogs] = useState(new Set());
   const [confirmOpen, setConfirmOpen] = useState(false);
   // True only after a successful read. `!loading` is not enough to gate the
   // warning below: a failed read also ends the load, but leaves the selections
@@ -80,6 +91,8 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
         setSelectedFlowSources(new Set());
         setBaselineAccountIds(new Set());
         setBaselineFlowSources(new Set());
+        setSelectedFlowLogs(new Set());
+        setBaselineFlowLogs(new Set());
         setLoaded(false);
         snackbar.error('Failed to load Knowledge Graph settings.');
         return;
@@ -112,6 +125,10 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
       setSelectedFlowSources(activeFlowSources);
       setBaselineAccountIds(activeAccountIds);
       setBaselineFlowSources(activeFlowSources);
+      // Already resolved by the backend (saved switches, else defaults).
+      const activeFlowLogs = new Set(filter?.switched_on_flow_sources ?? []);
+      setSelectedFlowLogs(activeFlowLogs);
+      setBaselineFlowLogs(activeFlowLogs);
       setError(null);
       setLoaded(true);
     } catch (err) {
@@ -121,6 +138,8 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
       setSelectedFlowSources(new Set());
       setBaselineAccountIds(new Set());
       setBaselineFlowSources(new Set());
+      setSelectedFlowLogs(new Set());
+      setBaselineFlowLogs(new Set());
       setLoaded(false);
       snackbar.error('Failed to load Knowledge Graph settings.');
     } finally {
@@ -164,8 +183,9 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
     return {
       accountIds: allAccountsSelected ? [] : Array.from(selectedAccountIds),
       flowSources: allFlowSourcesSelected ? [] : Array.from(selectedFlowSources),
+      switchedOnFlowSources: Array.from(selectedFlowLogs),
     };
-  }, [cloudAccounts, selectedAccountIds, selectedFlowSources]);
+  }, [cloudAccounts, selectedAccountIds, selectedFlowSources, selectedFlowLogs]);
 
   // What the graph covers *after* this save, resolved the way the backend
   // resolves it (FilterRepository.expandIfEmpty: an empty list expands back to
@@ -179,9 +199,12 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
       coveredAccountIds,
       coveredFlowSourceIds,
       removedAccounts: cloudAccounts.filter((acc) => baselineAccountIds.has(acc.id) && !coveredAccountIds.has(acc.id)),
-      removedFlowSources: FLOW_SOURCES.filter((fs) => baselineFlowSources.has(fs.id) && !coveredFlowSourceIds.has(fs.id)),
+      removedFlowSources: [
+        ...FLOW_SOURCES.filter((fs) => baselineFlowSources.has(fs.id) && !coveredFlowSourceIds.has(fs.id)),
+        ...FLOW_LOG_SOURCES.filter((fs) => baselineFlowLogs.has(fs.id) && !selectedFlowLogs.has(fs.id)),
+      ],
     };
-  }, [payload, cloudAccounts, baselineAccountIds, baselineFlowSources]);
+  }, [payload, cloudAccounts, baselineAccountIds, baselineFlowSources, baselineFlowLogs, selectedFlowLogs]);
 
   const { removedAccounts, removedFlowSources } = coverage;
   const hasRemovals = removedAccounts.length > 0 || removedFlowSources.length > 0;
@@ -223,6 +246,7 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
       setBaselineFlowSources(coverage.coveredFlowSourceIds);
       setSelectedAccountIds(coverage.coveredAccountIds);
       setSelectedFlowSources(coverage.coveredFlowSourceIds);
+      setBaselineFlowLogs(new Set(payload.switchedOnFlowSources));
       setConfirmOpen(false);
       if (removedAcc || removedFs) {
         snackbar.success(
@@ -352,6 +376,25 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
                 checked={selectedFlowSources.has(fs.id)}
                 onChange={() => setSelectedFlowSources((s) => toggle(s, fs.id))}
                 label={fs.label}
+                size='sm'
+              />
+            ))}
+          </Box>
+
+          <Typography sx={{ fontSize: ds.text.bodyLg, fontWeight: ds.weight.semibold, color: ds.brand[500], mt: ds.space[4], mb: ds.space[1] }}>
+            Network flow logs
+          </Typography>
+          <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500], mb: ds.space[2] }}>
+            Reads flow logs in your cloud accounts; your cloud provider may bill the queries.
+          </Typography>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space.mul(1, 1.5) }}>
+            {FLOW_LOG_SOURCES.map((fs) => (
+              <Checkbox
+                key={fs.id}
+                checked={selectedFlowLogs.has(fs.id)}
+                onChange={() => setSelectedFlowLogs((s) => toggle(s, fs.id))}
+                label={fs.label}
+                description={fs.description}
                 size='sm'
               />
             ))}

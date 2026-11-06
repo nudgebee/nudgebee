@@ -327,6 +327,7 @@ query KgGetTenantFilter {
     id
     account_ids
     flow_sources
+    switched_on_flow_sources
     enabled
   }
 }`;
@@ -583,8 +584,8 @@ const apiKnowledgeGraph = {
     return await queryGraphQL(KG_GET_TENANT_FILTER, 'KgGetTenantFilter', {});
   },
 
-  upsertTenantFilter: async function (data: { accountIds: string[]; flowSources: string[] }) {
-    const request = { account_ids: data.accountIds, flow_sources: data.flowSources };
+  upsertTenantFilter: async function (data: { accountIds: string[]; flowSources: string[]; switchedOnFlowSources: string[] }) {
+    const request = { account_ids: data.accountIds, flow_sources: data.flowSources, switched_on_flow_sources: data.switchedOnFlowSources };
     return await queryGraphQL(KG_UPSERT_TENANT_FILTER.replace('__WHERE__', gqlStringify(request)), 'KgUpsertTenantFilter', {});
   },
 

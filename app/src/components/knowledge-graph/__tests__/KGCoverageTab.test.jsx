@@ -21,7 +21,9 @@ const ACCOUNTS = [
 
 // `account_ids: []` / `flow_sources: []` is the common real state — the hourly
 // cron pre-creates the default row that way, and both sides read it as "all".
-const mockLoad = (filter = { account_ids: [], flow_sources: [] }) => {
+// `switched_on_flow_sources` comes back resolved: with nothing saved, the
+// backend's defaults (AWS VPC flow logs on, Azure off).
+const mockLoad = (filter = { account_ids: [], flow_sources: [], switched_on_flow_sources: ['aws-vpc-flow'] }) => {
   apiKnowledgeGraph.getCloudAccounts.mockResolvedValue({ data: { data: { cloud_accounts: { rows: ACCOUNTS } } } });
   apiKnowledgeGraph.getTenantFilter.mockResolvedValue({ data: { data: { kg_get_tenant_filter: filter } } });
   apiKnowledgeGraph.upsertTenantFilter.mockResolvedValue({
@@ -62,7 +64,13 @@ it('warns which account loses its nodes, and confirms before saving', async () =
 
   await screen.findByText('Remove coverage from the Knowledge Graph?');
   fireEvent.click(screen.getByRole('button', { name: 'Remove and save' }));
-  await waitFor(() => expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: ['a2'], flowSources: [] }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({
+      accountIds: ['a2'],
+      flowSources: [],
+      switchedOnFlowSources: ['aws-vpc-flow'],
+    })
+  );
 });
 
 it('abandons the removal when the confirm is cancelled', async () => {
@@ -94,7 +102,9 @@ it('saves straight through when coverage is only added', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(screen.queryByText('Remove coverage from the Knowledge Graph?')).not.toBeInTheDocument();
   // Full selection collapses to [] so accounts added later stay covered.
-  await waitFor(() => expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [] }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [], switchedOnFlowSources: [] })
+  );
 });
 
 it('does not claim a removal when every account is unticked, because empty means all', async () => {
@@ -109,7 +119,9 @@ it('does not claim a removal when every account is unticked, because empty means
   // No removals to confirm: the payload resolves back to full coverage.
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(screen.queryByText('Remove coverage from the Knowledge Graph?')).not.toBeInTheDocument();
-  await waitFor(() => expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [] }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [], switchedOnFlowSources: ['aws-vpc-flow'] })
+  );
 });
 
 it('stays silent when the settings fail to load, instead of warning about an unpopulated form', async () => {
@@ -148,4 +160,41 @@ it('offers Azure Cosmos DB logs as a source, ticked only when the saved selectio
 it('ticks Azure Cosmos DB logs when every source is selected', async () => {
   await renderTab();
   expect(screen.getByRole('checkbox', { name: /Azure Cosmos DB logs/ })).toBeChecked();
+});
+
+it('shows the flow-log switches as the backend resolved them', async () => {
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /AWS VPC flow logs/ })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /Azure VNet flow logs/ })).not.toBeChecked();
+});
+
+it('switches Azure flow logs on without a removal warning', async () => {
+  await renderTab();
+  fireEvent.click(screen.getByRole('checkbox', { name: /Azure VNet flow logs/ }));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({
+      accountIds: [],
+      flowSources: [],
+      switchedOnFlowSources: ['aws-vpc-flow', 'azure-vnet-flow'],
+    })
+  );
+});
+
+// Unlike the coverage lists, no ticked flow-log box means "none": switching AWS
+// off drops its edges on save, so it gets the same warning and confirm.
+it('warns and confirms before switching AWS flow logs off', async () => {
+  await renderTab();
+  fireEvent.click(screen.getByRole('checkbox', { name: /AWS VPC flow logs/ }));
+  expect(screen.getByRole('alert')).toHaveTextContent('1 flow source (AWS VPC flow logs) loses every edge it created');
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/means .all./);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(apiKnowledgeGraph.upsertTenantFilter).not.toHaveBeenCalled();
+  await screen.findByText('Remove coverage from the Knowledge Graph?');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove and save' }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [], switchedOnFlowSources: [] })
+  );
 });

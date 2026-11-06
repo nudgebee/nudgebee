@@ -5944,6 +5944,7 @@ input kg_traverse_input {
 input kg_upsert_tenant_filter_input {
   account_ids: [String!]!
   flow_sources: [String!]!
+  switched_on_flow_sources: [String!]
 }
 
 input kg_get_filter_values_input {
@@ -10590,6 +10591,7 @@ type kg_get_tenant_filter_output {
   id: String
   account_ids: [String!]!
   flow_sources: [String!]!
+  switched_on_flow_sources: [String!]!
   enabled: Boolean!
 }
 

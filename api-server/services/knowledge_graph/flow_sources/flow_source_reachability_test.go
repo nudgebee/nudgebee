@@ -17,17 +17,30 @@ import (
 func TestEveryFlowSourceIsReachableFromASavedSelection(t *testing.T) {
 	toggleable := nameSet(core.ToggleableFlowSources())
 	alwaysOn := nameSet(core.AlwaysOnFlowSources())
+	switchable := nameSet(core.SwitchableFlowSourceNames())
 	registered := ListRegisteredFlowSources()
 	if len(registered) == 0 {
 		t.Fatal("no flow sources registered")
 	}
 	for _, name := range registered {
+		n := 0
+		for _, in := range []bool{toggleable[name], alwaysOn[name], switchable[name]} {
+			if in {
+				n++
+			}
+		}
 		switch {
-		case toggleable[name] && alwaysOn[name]:
-			t.Errorf("%q is both a Coverage checkbox and always-on", name)
-		case !toggleable[name] && !alwaysOn[name]:
-			t.Errorf("%q is neither a Coverage checkbox (core toggleableFlowSources) nor always-on "+
-				"(core alwaysOnFlowSources): a saved Coverage selection would never run it", name)
+		case n > 1:
+			t.Errorf("%q is in more than one of: Coverage checkbox, always-on, per-tenant flow-log switch", name)
+		case n == 0:
+			t.Errorf("%q is neither a Coverage checkbox (core toggleableFlowSources), always-on "+
+				"(core alwaysOnFlowSources) nor a flow-log switch (core switchableFlowSources): "+
+				"a saved Coverage selection would never run it", name)
+		}
+	}
+	for name := range switchable {
+		if !listHas(registered, name) {
+			t.Errorf("flow-log switch %q is not a registered flow source", name)
 		}
 	}
 	for name := range toggleable {
@@ -79,6 +92,27 @@ func TestCoverageCheckboxListsMatchBackend(t *testing.T) {
 		if !sameNames(got, want) {
 			t.Errorf("%s lists %v, backend toggleableFlowSources is %v", tc.file, got, want)
 		}
+	}
+}
+
+// The Coverage tab's "Network flow logs" checkboxes must name exactly the
+// backend's per-tenant flow-log switches.
+func TestFlowLogCheckboxListMatchesBackend(t *testing.T) {
+	file := filepath.Join("..", "..", "..", "..", "app", "src", "components", "knowledge-graph", "KGCoverageTab.jsx")
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	block := regexp.MustCompile(`(?s)const FLOW_LOG_SOURCES = \[(.*?)\];`).FindSubmatch(src)
+	if block == nil {
+		t.Fatalf("%s: FLOW_LOG_SOURCES not found", file)
+	}
+	var got []string
+	for _, m := range regexp.MustCompile(`id:\s*["']([^"']+)["']`).FindAllSubmatch(block[1], -1) {
+		got = append(got, string(m[1]))
+	}
+	if want := sortedNames(core.SwitchableFlowSourceNames()); !sameNames(sortedNames(got), want) {
+		t.Errorf("%s FLOW_LOG_SOURCES lists %v, backend switchableFlowSources is %v", file, got, want)
 	}
 }
 

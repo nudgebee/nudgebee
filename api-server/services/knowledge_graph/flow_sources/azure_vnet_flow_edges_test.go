@@ -315,7 +315,7 @@ func TestResolveAzureFlowIPsReusedAddresses(t *testing.T) {
 	}
 }
 
-// fakeAzureEdgeSource wires an AzureVNetFlowSource in edges mode to canned
+// fakeAzureEdgeSource wires an AzureVNetFlowSource to canned
 // listing and Traffic Analytics answers, counting the calls it makes.
 type fakeAzureEdgeSource struct {
 	*AzureVNetFlowSource
@@ -329,7 +329,6 @@ type fakeAzureEdgeSource struct {
 func newFakeAzureEdgeSource(t *testing.T) *fakeAzureEdgeSource {
 	t.Helper()
 	f := &fakeAzureEdgeSource{AzureVNetFlowSource: NewAzureVNetFlowSource(slog.Default())}
-	f.mode = azureVNetFlowModeEdges
 	f.listAccounts = func(string) ([]string, error) { return []string{"acct"}, nil }
 	f.listVNets = func(_, _ string) ([]azureVNetRow, error) {
 		return []azureVNetRow{{ResourceID: testVNetARM, Region: "eastus"}}, nil
@@ -409,15 +408,6 @@ func TestBuildAccountEdgesFromTrafficAnalytics(t *testing.T) {
 	}
 	if len(f.queries) != 2 {
 		t.Errorf("queries after second build = %d, want 2 (edges every build)", len(f.queries))
-	}
-}
-
-func TestBuildAccountEdgesDiscoverModeWritesNothing(t *testing.T) {
-	f := newFakeAzureEdgeSource(t)
-	f.mode = azureVNetFlowModeDiscover
-	edges, nodes, err := f.BuildFlowRelationships(nil, &core.FlowSourceBuildRequest{TenantID: "tenant-1"})
-	if err != nil || len(edges) != 0 || len(nodes) != 0 || len(f.queries) != 0 {
-		t.Errorf("discover mode: edges=%d nodes=%d queries=%d err=%v, want nothing", len(edges), len(nodes), len(f.queries), err)
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -37,17 +36,13 @@ import (
 // turn "no VNets loaded" into "no flow logs". It runs at most once per account
 // per discoveryInterval per pod.
 //
-// Controlled by env KG_AZURE_VNET_FLOW_MODE: "off" (default), "discover", or
-// "edges". In edges mode it also builds CALLS / CONNECTION_REJECTED edges every
-// build from Traffic Analytics (see azure_vnet_flow_edges.go); discovery keeps its
-// daily throttle and log line.
+// Runs only for tenants that switch it on in the KG settings (off by default;
+// see switchableFlowSources in core/service.go). Every build then turns the
+// account's Traffic Analytics data into CALLS / CONNECTION_REJECTED edges (see
+// azure_vnet_flow_edges.go); discovery keeps its daily throttle and log line.
 
 const (
 	azureVNetFlowSourceName = "azure-vnet-flow"
-
-	azureVNetFlowModeOff      = "off"
-	azureVNetFlowModeDiscover = "discover"
-	azureVNetFlowModeEdges    = "edges"
 
 	// azureFlowLogContainer is where Network Watcher writes VNet (and NSG) flow logs.
 	azureFlowLogContainer = "insights-logs-flowlogflowevent"
@@ -134,7 +129,6 @@ type azureFlowDiscoveryStats struct {
 // AzureVNetFlowSource discovers Azure VNet flow logs and the data paths we can read.
 type AzureVNetFlowSource struct {
 	*BaseFlowSource
-	mode     string
 	interval time.Duration
 	budget   time.Duration
 
@@ -159,26 +153,12 @@ type azureFlowLogListing struct {
 	at      time.Time
 }
 
-// parseAzureVNetFlowMode normalises KG_AZURE_VNET_FLOW_MODE; anything unknown is off.
-func parseAzureVNetFlowMode(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case azureVNetFlowModeDiscover:
-		return azureVNetFlowModeDiscover
-	case azureVNetFlowModeEdges:
-		return azureVNetFlowModeEdges
-	default:
-		return azureVNetFlowModeOff
-	}
-}
-
-// NewAzureVNetFlowSource creates the flow source; it is enabled when
-// KG_AZURE_VNET_FLOW_MODE is discover or edges.
+// NewAzureVNetFlowSource creates the flow source. It is always enabled; which
+// tenants it runs for is the tenant's switch (core.IsSwitchableFlowSource).
 func NewAzureVNetFlowSource(logger *slog.Logger) *AzureVNetFlowSource {
-	mode := parseAzureVNetFlowMode(os.Getenv("KG_AZURE_VNET_FLOW_MODE"))
-	base := NewBaseFlowSource(azureVNetFlowSourceName, core.FlowSourceCategoryNetworking, mode != azureVNetFlowModeOff, logger)
+	base := NewBaseFlowSource(azureVNetFlowSourceName, core.FlowSourceCategoryNetworking, true, logger)
 	return &AzureVNetFlowSource{
 		BaseFlowSource: base,
-		mode:           mode,
 		interval:       defaultAzureFlowDiscoveryInterval,
 		budget:         defaultAzureFlowDiscoveryBudget,
 		lastDiscovery:  make(map[string]time.Time),
@@ -194,8 +174,8 @@ func NewAzureVNetFlowSource(logger *slog.Logger) *AzureVNetFlowSource {
 }
 
 // BuildFlowRelationships is the FlowSourceInterface entry point. Discovery runs
-// at most daily per account and only logs; in edges mode every build also turns
-// the account's Traffic Analytics data into edges.
+// at most daily per account and only logs; every build also turns the account's
+// Traffic Analytics data into edges.
 func (s *AzureVNetFlowSource) BuildFlowRelationships(
 	reqCtx *security.RequestContext,
 	req *core.FlowSourceBuildRequest,
@@ -222,9 +202,6 @@ func (s *AzureVNetFlowSource) BuildFlowRelationships(
 				// logs") and let the next build try again.
 				s.releaseDiscovery(accountID)
 			}
-		}
-		if s.mode != azureVNetFlowModeEdges {
-			continue
 		}
 		accEdges, accNodes := s.buildAccountEdges(reqCtx, req, accountID)
 		edges = append(edges, accEdges...)

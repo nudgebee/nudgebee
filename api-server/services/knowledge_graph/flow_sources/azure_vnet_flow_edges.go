@@ -15,7 +15,7 @@ import (
 	"nudgebee/services/security"
 )
 
-// Azure VNet flow logs → CALLS / CONNECTION_REJECTED edges (edges mode).
+// Azure VNet flow logs → CALLS / CONNECTION_REJECTED edges.
 //
 // Read from Traffic Analytics (NTANetAnalytics) — one query per Log Analytics
 // workspace the account's VNet flow logs report to, filtered to those flow logs,
