@@ -303,6 +303,14 @@ func buildSimpleCondition(config providers.AlarmCreationConfig) (*monitoringpb.A
 		AlignmentPeriod:  durationpb.New(time.Duration(config.Period) * time.Second),
 		PerSeriesAligner: convertStatisticToAligner(config.Statistic),
 	}
+	if config.CrossSeriesReducer != "" {
+		reducer, ok := monitoringpb.Aggregation_Reducer_value[config.CrossSeriesReducer]
+		if !ok {
+			return nil, fmt.Errorf("unknown cross-series reducer %q", config.CrossSeriesReducer)
+		}
+		aggregation.CrossSeriesReducer = monitoringpb.Aggregation_Reducer(reducer)
+		aggregation.GroupByFields = config.GroupByFields
+	}
 
 	return &monitoringpb.AlertPolicy_Condition{
 		DisplayName: config.AlarmName,

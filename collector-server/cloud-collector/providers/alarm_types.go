@@ -119,6 +119,11 @@ type AlarmCreationConfig struct {
 	// so Create Alert scopes to the right label values (e.g. 5xx only).
 	MetricLabelFilters map[string]string `json:"metric_label_filters,omitempty"`
 
+	// CrossSeriesReducer and GroupByFields combine a metric's series into one
+	// before the threshold applies. Empty leaves each series on its own. GCP-only.
+	CrossSeriesReducer string   `json:"cross_series_reducer,omitempty"`
+	GroupByFields      []string `json:"group_by_fields,omitempty"`
+
 	// Metric math fields (for multi-metric alarms with expressions)
 	Metrics []MetricQueryConfig `json:"metrics,omitempty"`
 

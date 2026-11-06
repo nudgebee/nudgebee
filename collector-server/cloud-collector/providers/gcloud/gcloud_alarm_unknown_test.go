@@ -92,6 +92,11 @@ func TestFailedPolicyListingLeavesAlarmFindingsAlone(t *testing.T) {
 		{"load balancing", &cloudLoadBalancingService{}, lbTestForwardingRule("web-rule", "https://www.googleapis.com/compute/v1/projects/acme-project/global/targetHttpsProxies/web-proxy")},
 	}
 
+	// The uptime rule reads checks and policies itself rather than from this listing.
+	judgedFromListing := func(rule string) bool {
+		return strings.HasSuffix(rule, "_alarm_missing") && rule != computeUptimeTemplateName
+	}
+
 	type finding struct{ rule, service, id, kind, region string }
 	identity := func(r providers.Recommendation) finding {
 		return finding{r.RuleName, r.ResourceServiceName, r.ResourceId, r.ResourceType, r.ResourceRegion}
@@ -107,7 +112,7 @@ func TestFailedPolicyListingLeavesAlarmFindingsAlone(t *testing.T) {
 			require.NoError(t, err)
 			var findings []finding
 			for _, r := range listed {
-				if !strings.HasSuffix(r.RuleName, "_alarm_missing") {
+				if !judgedFromListing(r.RuleName) {
 					continue
 				}
 				assert.False(t, r.Unevaluated, "rule %s", r.RuleName)
@@ -120,7 +125,7 @@ func TestFailedPolicyListingLeavesAlarmFindingsAlone(t *testing.T) {
 			require.NoError(t, err)
 			var protected []finding
 			for _, r := range failed {
-				if !strings.HasSuffix(r.RuleName, "_alarm_missing") {
+				if !judgedFromListing(r.RuleName) {
 					continue
 				}
 				assert.True(t, r.Unevaluated, "rule %s opened a finding on an unknown listing", r.RuleName)

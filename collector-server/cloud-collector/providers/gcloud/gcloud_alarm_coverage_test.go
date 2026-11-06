@@ -13,8 +13,6 @@ import (
 	"nudgebee/collector/cloud/providers"
 )
 
-const uptimeTemplateResourceType = "uptime_url"
-
 func thresholdPolicy(filter string) *monitoringpb.AlertPolicy {
 	return &monitoringpb.AlertPolicy{Conditions: []*monitoringpb.AlertPolicy_Condition{{
 		Condition: &monitoringpb.AlertPolicy_Condition_ConditionThreshold{
@@ -81,6 +79,19 @@ func TestEveryTemplateRecognisesTheAlertItCreates(t *testing.T) {
 
 		for _, template := range templates {
 			t.Run(tc.resource.Type+"/"+template.Name, func(t *testing.T) {
+				// An uptime alert names a check, not the instance, and never
+				// attaches to one; the scan reads it from the project's policies.
+				if template.Name == computeUptimeTemplateName {
+					check := instanceCheck(tc.resource.Id)
+					condition, err := buildSimpleCondition(computeUptimeAlarmConfig(tc.resource, template, 1, check))
+					require.NoError(t, err)
+					coverage := computeUptimeCoverage{checks: []uptimeCheck{check}, policies: []*monitoringpb.AlertPolicy{
+						thresholdPolicy(condition.GetConditionThreshold().GetFilter()),
+					}}
+					assert.True(t, coverage.alerted(check, template))
+					return
+				}
+
 				condition, err := buildSimpleCondition(providers.AlarmCreationConfig{
 					AlarmName:          template.Name,
 					MetricName:         template.Configuration.MetricName,
@@ -96,15 +107,7 @@ func TestEveryTemplateRecognisesTheAlertItCreates(t *testing.T) {
 				require.NoError(t, err)
 
 				resourceFilter := GetResourceFilterForService(tc.service, tc.dimension.Value)
-				covered := isCovered(t, tc.resource, template, resourceFilter, condition.GetConditionThreshold().GetFilter())
-
-				// uptime_url has no per-instance label, so no policy can ever
-				// satisfy this template.
-				if template.Configuration.ResourceType == uptimeTemplateResourceType {
-					assert.False(t, covered)
-					return
-				}
-				assert.True(t, covered)
+				assert.True(t, isCovered(t, tc.resource, template, resourceFilter, condition.GetConditionThreshold().GetFilter()))
 			})
 		}
 	}
@@ -253,7 +256,7 @@ func TestComputeAlarmUsesExactInstanceID(t *testing.T) {
 
 	ctx := providers.NewCloudProviderContext(context.Background())
 	recs, err := (&computeEngineService{}).GetRecommendations(ctx, providers.Account{AccountNumber: "acme-project"},
-		providers.ListRecommendationsRequest{}, []providers.Resource{resource})
+		providers.ListRecommendationsRequest{}, []providers.Resource{storedAfterSync(t, resource, nil, nil)})
 	require.NoError(t, err)
 
 	checked := 0
