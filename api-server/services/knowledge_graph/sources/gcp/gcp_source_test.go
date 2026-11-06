@@ -510,6 +510,46 @@ func TestCreateNodeFromResourceProjectID(t *testing.T) {
 	}
 }
 
+func TestCreateNodeFromResourceGKENodeLabel(t *testing.T) {
+	source, err := NewGCPSource(GCPSourceConfig{}, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	require.NoError(t, err)
+	req := &core.SourceBuildRequest{TenantID: "t1", CloudAccountID: "acct-uuid"}
+
+	tests := []struct {
+		name string
+		tags string
+		want bool
+	}{
+		{"empty value, as the collector stores it", `{"goog-gke-node":[""],"goog-k8s-cluster-name":["dev"]}`, true},
+		{"empty value, plain string", `{"goog-gke-node":""}`, true},
+		{"no values at all", `{"goog-gke-node":[]}`, true},
+		{"non-empty value", `{"goog-gke-node":["1"]}`, true},
+		{"other GKE labels without the node label", `{"goog-k8s-cluster-name":["dev"]}`, false},
+		{"plain VM", `{"owner":["someone"]}`, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			node := source.createNodeFromResource(&sources.CloudResourceRow{
+				ID: "r1", Name: "vm-1", Type: "compute-engine", ServiceName: "Compute Engine",
+				Region: "us-central1", AccountNumber: "proj", IsActive: true,
+				Tags: json.RawMessage(tt.tags),
+			}, req)
+			require.NotNil(t, node)
+
+			got, ok := node.Properties["is_gke_node"]
+			queryGot, queryOK := node.QueryAttributes["is_gke_node"]
+			if tt.want {
+				require.Equal(t, true, got)
+				require.Equal(t, true, queryGot)
+				return
+			}
+			require.False(t, ok, "is_gke_node = %v, want unset", got)
+			require.False(t, queryOK, "query_attributes is_gke_node = %v, want unset", queryGot)
+		})
+	}
+}
+
 func TestCreatePubSubSubscriptionEdges(t *testing.T) {
 	source, err := NewGCPSource(GCPSourceConfig{}, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err != nil {

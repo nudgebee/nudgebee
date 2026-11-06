@@ -286,8 +286,8 @@ func extractComputePropertiesFromLabels(properties map[string]interface{}, label
 		properties["provisioning_model"] = provisioningModel // spot, on-demand, reservation, etc.
 	}
 
-	// Check if this is a GKE node
-	if gkeNode := extractGCPLabelValue(labels, "goog-gke-node"); gkeNode != "" {
+	// GKE sets this label with an empty value, so only its presence is meaningful.
+	if _, isGKENode := labels["goog-gke-node"]; isGKENode {
 		properties["is_gke_node"] = true
 	}
 }
