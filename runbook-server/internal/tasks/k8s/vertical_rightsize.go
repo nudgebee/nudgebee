@@ -383,10 +383,11 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 	if v, ok := params["in_place"].(bool); ok {
 		inPlaceRequested = v
 	}
+	rolloutDescription := description
 	if inPlaceRequested {
 		decision := evaluateInPlace(taskCtx, accountId, kind)
 		if decision.eligible {
-			ipResult, ipErr := t.applyInPlace(taskCtx, requestContext, accountId, kind, name, namespace, patchContainers, annoKey, annoVal, patch, description)
+			ipResult, fallbackReason, ipErr := t.applyInPlace(taskCtx, requestContext, accountId, kind, name, namespace, patchContainers, annoKey, annoVal, patch, description)
 			if ipErr != nil {
 				return nil, ipErr
 			}
@@ -395,6 +396,7 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 			}
 			// nil result → in-place not feasible; fall through to the rollout patch.
 			taskCtx.GetLogger().Info("In-place resize not feasible, falling back to rollout", "kind", kind, "name", name, "namespace", namespace)
+			rolloutDescription = inPlaceFallbackDescription(fallbackReason, description)
 		} else {
 			taskCtx.GetLogger().Info("In-place resize not eligible, using rollout", "reason", decision.reason, "kind", kind, "name", name)
 		}
@@ -419,8 +421,25 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 	return map[string]any{
 		"status":      "success",
 		"patch":       patch,
-		"description": description,
+		"description": rolloutDescription,
 	}, nil
+}
+
+const inPlaceAppliedNote = "Resized in place without a restart. The workload itself was not changed, so a recreated pod goes back to its old values until the next run."
+
+// inPlaceFallbackDescription leads with the restart because task notifications
+// show only the first line.
+func inPlaceFallbackDescription(reason, description string) string {
+	return fmt.Sprintf("In-place resize failed, so the change was applied with a rollout, which restarts pods: %s.\n\n%s", reason, description)
+}
+
+// inPlaceFailureReason turns a refused resize into text for the task message.
+func inPlaceFailureReason(detail string) string {
+	lower := strings.ToLower(detail)
+	if strings.Contains(lower, "forbidden") && strings.Contains(lower, "pods/resize") {
+		return "the agent is not allowed to resize pods. Upgrade the agent to fix this"
+	}
+	return "the cluster refused the resize"
 }
 
 // applyInPlace resizes a workload's running pods via the pod `resize`
@@ -428,25 +447,25 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 // intentionally left untouched (any template change triggers a rollout), so the
 // change is not persisted — pods recreated later revert to template values.
 //
-// It returns a success result on completion, or (nil, nil) to signal the caller
-// to fall back to the rollout patch (pods couldn't be listed, a patch errored,
-// or a resize was infeasible). A non-nil error is a hard failure.
-func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestContext *security.RequestContext, accountId, kind, name, namespace string, patchContainers []map[string]any, annoKey, annoVal string, patch map[string]any, description string) (map[string]any, error) {
+// It returns a success result on completion, or a nil result with the reason to
+// fall back to the rollout patch (pods couldn't be listed, a patch errored, or a
+// resize was infeasible). A non-nil error is a hard failure.
+func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestContext *security.RequestContext, accountId, kind, name, namespace string, patchContainers []map[string]any, annoKey, annoVal string, patch map[string]any, description string) (map[string]any, string, error) {
 	pods, err := listWorkloadPods(requestContext, accountId, kind, name, namespace)
 	if err != nil {
 		taskCtx.GetLogger().Warn("In-place: failed to list pods, falling back to rollout", "error", err)
-		return nil, nil
+		return nil, "the workload's pods could not be listed", nil
 	}
 	if len(pods) == 0 {
 		taskCtx.GetLogger().Warn("In-place: no pods found, falling back to rollout", "kind", kind, "name", name)
-		return nil, nil
+		return nil, "no running pods were found", nil
 	}
 
 	// The resize subresource accepts only spec.containers[].resources.
 	resizePatch := map[string]any{"spec": map[string]any{"containers": patchContainers}}
 	resizePatchBytes, err := common.MarshalJson(resizePatch)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal resize patch: %w", err)
+		return nil, "", fmt.Errorf("failed to marshal resize patch: %w", err)
 	}
 	resizePatchStr := string(resizePatchBytes)
 
@@ -482,11 +501,11 @@ func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestC
 		resp, err := relay.ExecuteRelayJob(requestContext, accountId, relay.RelayJobKubectl, "", cmd, nil)
 		if err != nil {
 			taskCtx.GetLogger().Warn("In-place: resize patch failed, falling back to rollout", "pod", podName, "error", err)
-			return nil, nil
+			return nil, inPlaceFailureReason(err.Error()), nil
 		}
 		if stderr := kubectlStderr(resp); stderr != "" {
 			taskCtx.GetLogger().Warn("In-place: resize patch error, falling back to rollout", "pod", podName, "stderr", stderr)
-			return nil, nil
+			return nil, inPlaceFailureReason(stderr), nil
 		}
 
 		// Stamp the traceability annotation on the pod (separate normal patch;
@@ -501,7 +520,7 @@ func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestC
 	}
 
 	if len(targeted) > 0 && !t.waitForResizes(taskCtx, requestContext, accountId, namespace, targeted) {
-		return nil, nil // infeasible / timeout → fall back to rollout
+		return nil, "the resize did not finish on the node", nil
 	}
 	resized = append(resized, targeted...)
 
@@ -510,9 +529,9 @@ func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestC
 		"mode":         "in_place",
 		"resized_pods": resized,
 		"patch":        patch,
-		"description":  description,
-		"note":         "Applied in-place without restart; workload template was not modified, so pods will revert to template values if recreated.",
-	}, nil
+		"description":  inPlaceAppliedNote + "\n\n" + description,
+		"note":         inPlaceAppliedNote,
+	}, "", nil
 }
 
 // waitForResizes polls the given pods (bounded) for in-place resize completion,

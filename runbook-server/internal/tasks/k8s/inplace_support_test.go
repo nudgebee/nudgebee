@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -125,4 +126,17 @@ func TestPodResourcesMatch(t *testing.T) {
 		{"name": "sidecar", "resources": map[string]any{"requests": map[string]any{"cpu": "500m"}}},
 	}
 	assert.False(t, podResourcesMatch(pod, unknown))
+}
+
+func TestInPlaceFailureReason(t *testing.T) {
+	forbidden := `Error from server (Forbidden): pods "api-1" is forbidden: cannot get resource "pods/resize"`
+	assert.Contains(t, inPlaceFailureReason(forbidden), "not allowed to resize pods")
+	assert.Equal(t, "the cluster refused the resize", inPlaceFailureReason("connection reset"))
+	assert.Equal(t, "the cluster refused the resize", inPlaceFailureReason(`admission webhook denied the request: forbidden by policy`))
+}
+
+func TestInPlaceFallbackDescriptionLeadsWithTheRestart(t *testing.T) {
+	got := inPlaceFallbackDescription("no running pods were found", "## Vertical Rightsizing Recommendation\n")
+	assert.True(t, strings.HasPrefix(got, "In-place resize failed, so the change was applied with a rollout, which restarts pods: no running pods were found.\n"))
+	assert.Contains(t, got, "## Vertical Rightsizing Recommendation")
 }
