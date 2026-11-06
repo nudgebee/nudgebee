@@ -39,6 +39,11 @@ type EventRegistry struct {
 	triggers map[string][]CompiledRule
 	// Rules with no event_type scope; evaluated against every event. Each must have a compiled Query.
 	wildcard []CompiledRule
+
+	// ready is closed by the first successful Refresh. Until then the registry
+	// holds no rules, and "no match" means "not loaded", not "nothing to run".
+	ready     chan struct{}
+	readyOnce sync.Once
 }
 
 func NewEventRegistry(store TriggerStore, logger *slog.Logger) *EventRegistry {
@@ -46,6 +51,40 @@ func NewEventRegistry(store TriggerStore, logger *slog.Logger) *EventRegistry {
 		store:    store,
 		logger:   logger,
 		triggers: make(map[string][]CompiledRule),
+		ready:    make(chan struct{}),
+	}
+}
+
+// Ready is closed once the registry has loaded its rules at least once.
+func (r *EventRegistry) Ready() <-chan struct{} {
+	return r.ready
+}
+
+// IsReady reports whether the registry has loaded its rules at least once.
+func (r *EventRegistry) IsReady() bool {
+	select {
+	case <-r.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+// WaitReady waits up to timeout for the first load and reports whether it
+// happened.
+func (r *EventRegistry) WaitReady(ctx context.Context, timeout time.Duration) bool {
+	if r.IsReady() {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-r.ready:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -86,6 +125,7 @@ func (r *EventRegistry) Refresh(ctx context.Context) error {
 	r.triggers = newTriggers
 	r.wildcard = newWildcard
 	r.mu.Unlock()
+	r.readyOnce.Do(func() { close(r.ready) })
 
 	if len(rules) > 0 {
 		r.logger.Info("refreshed event triggers", "count", len(rules), "wildcard_count", len(newWildcard))
@@ -94,13 +134,23 @@ func (r *EventRegistry) Refresh(ctx context.Context) error {
 }
 
 func (r *EventRegistry) StartSync(ctx context.Context, interval time.Duration) {
+	// Initial load: retry with backoff rather than wait a whole interval, since
+	// event triggers can't match anything until it succeeds.
+	for backoff := time.Second; ; backoff = min(backoff*2, interval) {
+		err := r.Refresh(ctx)
+		if err == nil {
+			break
+		}
+		r.logger.Error("initial event registry refresh failed; retrying", "retry_in", backoff, "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
-	// Initial load
-	if err := r.Refresh(ctx); err != nil {
-		r.logger.Error("initial event registry refresh failed", "error", err)
-	}
 
 	for {
 		select {

@@ -25,6 +25,12 @@ func (m *MockRecommendationStore) FindNewRecommendations(ctx context.Context, si
 	return args.Get(0).([]storage.RecommendationEvent), args.Error(1)
 }
 
+func (m *MockRecommendationStore) FindRecommendationStatuses(ctx context.Context, ids []string) (map[string]string, error) {
+	args := m.Called(ctx, ids)
+	statuses, _ := args.Get(0).(map[string]string)
+	return statuses, args.Error(1)
+}
+
 func setupPollerTest(t *testing.T, rules []model.WorkflowEventTriggerRule) (*MockRecommendationStore, *MockWorkflowExecutor, *RecommendationPoller) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -38,7 +44,7 @@ func setupPollerTest(t *testing.T, rules []model.WorkflowEventTriggerRule) (*Moc
 	mockRecStore := new(MockRecommendationStore)
 	mockExecutor := new(MockWorkflowExecutor)
 
-	poller := NewRecommendationPoller(mockRecStore, registry, mockExecutor, logger, time.Minute)
+	poller := NewRecommendationPoller(mockRecStore, registry, mockExecutor, logger, time.Minute, time.Hour)
 	return mockRecStore, mockExecutor, poller
 }
 
@@ -51,7 +57,7 @@ func TestRecommendationPoller_NoNewRecommendations(t *testing.T) {
 	poller.poll(context.Background())
 
 	mockRecStore.AssertExpectations(t)
-	mockExecutor.AssertNotCalled(t, "ExecuteWorkflow")
+	mockExecutor.AssertNotCalled(t, "StartTriggeredWorkflow")
 }
 
 func TestRecommendationPoller_RecommendationMatchesTrigger(t *testing.T) {
@@ -83,7 +89,7 @@ func TestRecommendationPoller_RecommendationMatchesTrigger(t *testing.T) {
 
 	mockRecStore.On("FindNewRecommendations", mock.Anything, mock.Anything).
 		Return(recs, nil)
-	mockExecutor.On("ExecuteWorkflow", mock.Anything, "acc-1", "wf-opt-1", model.WorkflowTriggerOptimization, mock.Anything).
+	mockExecutor.On("StartTriggeredWorkflow", mock.Anything, "acc-1", "wf-opt-1", model.WorkflowTriggerOptimization, mock.Anything).
 		Return("run-1", nil)
 
 	poller.poll(context.Background())
@@ -132,7 +138,7 @@ func TestRecommendationPoller_NoMatchingTrigger(t *testing.T) {
 	poller.poll(context.Background())
 
 	mockRecStore.AssertExpectations(t)
-	mockExecutor.AssertNotCalled(t, "ExecuteWorkflow")
+	mockExecutor.AssertNotCalled(t, "StartTriggeredWorkflow")
 }
 
 func TestRecommendationPoller_AccountIsolation(t *testing.T) {
@@ -164,7 +170,7 @@ func TestRecommendationPoller_AccountIsolation(t *testing.T) {
 	poller.poll(context.Background())
 
 	mockRecStore.AssertExpectations(t)
-	mockExecutor.AssertNotCalled(t, "ExecuteWorkflow")
+	mockExecutor.AssertNotCalled(t, "StartTriggeredWorkflow")
 }
 
 func TestRecommendationPoller_MultipleRecommendationsAndRules(t *testing.T) {
@@ -211,9 +217,9 @@ func TestRecommendationPoller_MultipleRecommendationsAndRules(t *testing.T) {
 		Return(recs, nil)
 
 	// rec-1 matches both wf-opt-pod (category filter) and wf-opt-all (no filter)
-	mockExecutor.On("ExecuteWorkflow", mock.Anything, "acc-1", "wf-opt-pod", model.WorkflowTriggerOptimization, mock.Anything).
+	mockExecutor.On("StartTriggeredWorkflow", mock.Anything, "acc-1", "wf-opt-pod", model.WorkflowTriggerOptimization, mock.Anything).
 		Return("run-1", nil).Once()
-	mockExecutor.On("ExecuteWorkflow", mock.Anything, "acc-1", "wf-opt-all", model.WorkflowTriggerOptimization, mock.Anything).
+	mockExecutor.On("StartTriggeredWorkflow", mock.Anything, "acc-1", "wf-opt-all", model.WorkflowTriggerOptimization, mock.Anything).
 		Return("run-2", nil).Times(2) // Once for rec-1, once for rec-2
 
 	poller.poll(context.Background())
@@ -237,7 +243,7 @@ func TestRecommendationPoller_DBErrorDoesNotAdvanceLastPoll(t *testing.T) {
 
 	// lastPoll should NOT have advanced on error
 	assert.Equal(t, initialLastPoll, poller.lastPoll)
-	mockExecutor.AssertNotCalled(t, "ExecuteWorkflow")
+	mockExecutor.AssertNotCalled(t, "StartTriggeredWorkflow")
 }
 
 func TestRecommendationPoller_ExecutorErrorDoesNotBlockOthers(t *testing.T) {
@@ -268,12 +274,12 @@ func TestRecommendationPoller_ExecutorErrorDoesNotBlockOthers(t *testing.T) {
 		Return(recs, nil)
 
 	// First call fails, second succeeds
-	mockExecutor.On("ExecuteWorkflow", mock.Anything, "acc-1", "wf-opt-1", model.WorkflowTriggerOptimization, mock.MatchedBy(func(inputs map[string]any) bool {
+	mockExecutor.On("StartTriggeredWorkflow", mock.Anything, "acc-1", "wf-opt-1", model.WorkflowTriggerOptimization, mock.MatchedBy(func(inputs map[string]any) bool {
 		event := inputs["event"].(map[string]any)
 		return event["recommendation_id"] == "rec-1"
 	})).Return("", errors.New("temporal unavailable")).Once()
 
-	mockExecutor.On("ExecuteWorkflow", mock.Anything, "acc-1", "wf-opt-1", model.WorkflowTriggerOptimization, mock.MatchedBy(func(inputs map[string]any) bool {
+	mockExecutor.On("StartTriggeredWorkflow", mock.Anything, "acc-1", "wf-opt-1", model.WorkflowTriggerOptimization, mock.MatchedBy(func(inputs map[string]any) bool {
 		event := inputs["event"].(map[string]any)
 		return event["recommendation_id"] == "rec-2"
 	})).Return("run-2", nil).Once()
@@ -353,5 +359,5 @@ func TestRecommendationPoller_IgnoresWildcardEventRules(t *testing.T) {
 	poller.poll(context.Background())
 
 	mockRecStore.AssertExpectations(t)
-	mockExecutor.AssertNotCalled(t, "ExecuteWorkflow")
+	mockExecutor.AssertNotCalled(t, "StartTriggeredWorkflow")
 }

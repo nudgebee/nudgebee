@@ -172,7 +172,7 @@ func (s *IntegrationTestSuite) SetupSuite() {
 	}()
 
 	s.workflowService = workflow.NewService(s.temporalClient, s.testWorkflowDao, dc, taskRegistry, s.workflowExecutor, s.configService)
-	s.eventConsumer = events.NewConsumer(s.eventRegistry, s.workflowService, s.testLogger)
+	s.eventConsumer = events.NewConsumer(s.eventRegistry, s.workflowService, s.testLogger, time.Minute)
 
 	apiSrv := api.NewServer(s.workflowService, s.configService)
 	apiSrv.SetWorkflowService(s.workflowService) // This line is crucial

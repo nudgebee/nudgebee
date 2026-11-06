@@ -1075,7 +1075,7 @@ func (s *Service) resolveLiveExecution(ctx context.Context, id string) (model.Wo
 	liveVersion, err := s.store.GetLiveWorkflowVersion(ctx, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return model.WorkflowDefinition{}, nil, fmt.Errorf("workflow %s has no live version", id)
+			return model.WorkflowDefinition{}, nil, fmt.Errorf("workflow %s %w", id, model.ErrNoLiveVersion)
 		}
 		return model.WorkflowDefinition{}, nil, fmt.Errorf("failed to load live workflow version for %s: %w", id, err)
 	}
@@ -1083,6 +1083,26 @@ func (s *Service) resolveLiveExecution(ctx context.Context, id string) (model.Wo
 }
 
 func (s *Service) ExecuteWorkflow(ctx *security.RequestContext, accountId, id string, triggerType model.WorkflowTrigger, inputs map[string]any) (string, error) {
+	return s.executeLiveWorkflow(ctx, accountId, id, triggerType, inputs, "")
+}
+
+// StartTriggeredWorkflow is ExecuteWorkflow for triggers that retry a start or
+// may see the same message twice (event and optimization triggers). startID
+// becomes the Temporal workflow ID, so a second start with the same ID — while
+// the first run is open, or after it closed within the namespace retention —
+// fails with *serviceerror.WorkflowExecutionAlreadyStarted instead of starting
+// another run.
+func (s *Service) StartTriggeredWorkflow(ctx *security.RequestContext, accountId, id string, triggerType model.WorkflowTrigger, inputs map[string]any, startID string) (string, error) {
+	if startID == "" {
+		return "", errors.New("start id is required")
+	}
+	return s.executeLiveWorkflow(ctx, accountId, id, triggerType, inputs, startID)
+}
+
+// executeLiveWorkflow runs the workflow's live version. startID, when set, is
+// the Temporal workflow ID and makes the start idempotent (see
+// StartTriggeredWorkflow); empty means a fresh ID per run.
+func (s *Service) executeLiveWorkflow(ctx *security.RequestContext, accountId, id string, triggerType model.WorkflowTrigger, inputs map[string]any, startID string) (string, error) {
 	if !ctx.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeCreate) &&
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return "", common.ErrorUnauthorized("account not accessible")
@@ -1119,7 +1139,7 @@ func (s *Service) ExecuteWorkflow(ctx *security.RequestContext, accountId, id st
 	// the draft (workflows.definition). CreateWorkflow auto-publishes v1 and
 	// sets it live, so a missing pointer is a defensive error.
 	if wf.LiveVersionID == nil || *wf.LiveVersionID == "" {
-		return "", fmt.Errorf("workflow %s has no live version", id)
+		return "", fmt.Errorf("workflow %s %w", id, model.ErrNoLiveVersion)
 	}
 	execDef, memo, err := s.resolveLiveExecution(ctx.GetContext(), id)
 	if err != nil {
@@ -1142,7 +1162,7 @@ func (s *Service) ExecuteWorkflow(ctx *security.RequestContext, accountId, id st
 		}
 	}
 
-	return s.runWorkflow(ctx, accountId, id, wf, memo, triggerType, inputs)
+	return s.runWorkflow(ctx, accountId, id, wf, memo, triggerType, inputs, startID)
 }
 
 // TriggerWorkflowFromDraft runs the workflow's current on-screen draft definition
@@ -1186,7 +1206,7 @@ func (s *Service) TriggerWorkflowFromDraft(ctx *security.RequestContext, account
 
 	// wf.Definition is the current draft as loaded by Find — run it as-is.
 	memo := map[string]any{model.MemoWorkflowIsDraftRun: true}
-	return s.runWorkflow(ctx, accountId, id, wf, memo, model.WorkflowTriggerManual, inputs)
+	return s.runWorkflow(ctx, accountId, id, wf, memo, model.WorkflowTriggerManual, inputs, "")
 }
 
 // runWorkflow is the shared tail of ExecuteWorkflow and TriggerWorkflowFromDraft.
@@ -1195,16 +1215,21 @@ func (s *Service) TriggerWorkflowFromDraft(ctx *security.RequestContext, account
 // Temporal Memo (version linkage, or the draft-run marker). This function kicks
 // off the Temporal workflow; Temporal records wf (incl. its definition) in history,
 // which is the canonical record of what ran. Callers own status checks.
-func (s *Service) runWorkflow(ctx *security.RequestContext, accountId, id string, wf *model.Workflow, memo map[string]any, triggerType model.WorkflowTrigger, inputs map[string]any) (string, error) {
+// startID, when set, is used as the Temporal workflow ID and the start refuses
+// a duplicate (see StartTriggeredWorkflow).
+func (s *Service) runWorkflow(ctx *security.RequestContext, accountId, id string, wf *model.Workflow, memo map[string]any, triggerType model.WorkflowTrigger, inputs map[string]any, startID string) (string, error) {
 	// 1. Validate provided inputs against workflow definition
 	if err := s.validateWorkflowInputs(wf.Definition.Inputs, inputs); err != nil {
 		return "", err // Return validation error
 	}
 
 	var runWorkflowID string
-	if triggerType != model.WorkflowTriggerSchedule {
+	switch {
+	case startID != "":
+		runWorkflowID = startID
+	case triggerType != model.WorkflowTriggerSchedule:
 		runWorkflowID = uuid.New().String()
-	} else {
+	default:
 		runWorkflowID = id
 	}
 
@@ -1300,6 +1325,15 @@ func (s *Service) runWorkflow(ctx *security.RequestContext, accountId, id string
 		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		Memo:                     memo,
 		WorkflowExecutionTimeout: workflowTimeout,
+	}
+	if startID != "" {
+		// Refuse a second run under the same ID whether the first is still
+		// running (conflict policy) or already closed (reuse policy), and
+		// return the error: by default the SDK swallows it and hands back
+		// the existing run, which would hide the duplicate from the caller.
+		options.WorkflowIDReusePolicy = enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+		options.WorkflowIDConflictPolicy = enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL
+		options.WorkflowExecutionErrorWhenAlreadyStarted = true
 	}
 
 	for key, value := range inputs {

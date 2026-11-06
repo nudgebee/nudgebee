@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -455,6 +456,10 @@ const (
 	LifecyclePhaseEventResolved          LifecyclePhase = "event.resolved"
 	LifecyclePhaseEventClosed            LifecyclePhase = "event.closed"
 )
+
+// ErrNoLiveVersion: the workflow has no published version to run. It does not
+// heal by retrying, so triggers count it as a permanent failure.
+var ErrNoLiveVersion = errors.New("has no live version")
 
 // DefaultLifecyclePhase is assumed when an event trigger omits `on`, so
 // pre-lifecycle workflows keep firing at event creation (back-compat).

@@ -323,7 +323,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `rabbit_mq_username` | `user` | |
 | `rabbit_mq_password` | `password` | |
 | `rabbit_mq_runbook_event_exchange` | `runbook_event_process` | Inbound exchange for event triggers. |
-| `rabbit_mq_runbook_event_queue` | `runbook_event_process` | |
+| `rabbit_mq_runbook_event_queue` | `runbook_event_process_durable` | Durable, so queued events survive a RabbitMQ restart. On startup the server moves the exchange binding off the old non-durable `runbook_event_process`, processes what is left in it, and deletes it once no old pod is reading it. **After rolling workflow-server back** to a release without this, delete `runbook_event_process_durable`: old releases don't read it, and it would hold up to 2h of events that the next upgrade would run a second time. |
 | `rabbit_mq_runbook_event_routing_key` | `troubleshooting` | |
 | `rabbit_mq_troubleshoot_exchange` | `llm_server_event_investigate` | Outbound: `llm.event_investigate` task publishes here. |
 | `rabbit_mq_troubleshoot_routing_key` | `llm_server_event_investigate` | |
@@ -364,6 +364,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 |---|---|---|
 | `runbook_server_optimization_enabled` | `true` | Toggles the optimizer worker and poller. |
 | `runbook_server_optimization_poll_interval_seconds` | `180` | How often to look for new optimization recommendations. |
+| `runbook_server_optimization_startup_lookback_seconds` | `3600` | How far back the first poll after startup looks, so recommendations created while the server was down still fire. Also how long a start that failed transiently is retried before it is dropped. |
 
 ### Cache
 
@@ -397,6 +398,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 |---|---|---|
 | `nudgebee_namespace` | `nudgebee` | K8s namespace. Auto-detected from `/var/run/secrets/kubernetes.io/serviceaccount/namespace` when running inside a pod. |
 | `runbook_server_event_sync_interval_seconds` | `30` | Event registry refresh interval. |
+| `runbook_server_event_trigger_retry_window_seconds` | `60` | How long an event-triggered start that failed transiently (database, network, Temporal unavailable) is retried before it is dropped and counted. |
 | `runbook_server_task_scripting_mode` | `agent` | How scripting tasks are dispatched when the step's account doesn't decide it: `agent` or `kubernetes`. Scripts never run inside runbook-server itself. |
 | `runbook_server_relay_command_execution_timeout_seconds` | `120` | |
 | `runbook_server_relay_pod_execution_timeout_seconds` | `120` | |
@@ -649,6 +651,7 @@ Output lands in `docs/swagger/`. At runtime, browse it at <http://localhost:8000
 | Can't reach the API on `:8080` | Wrong port — that's the Temporal UI. | Use `:8000` (or whatever `API_PORT` is set to). |
 | RabbitMQ consumer never receives anything | Wrong exchange / queue / routing key, or the producer service hasn't started. | The defaults are in [`config/config.go`](config/config.go); both ends must match. |
 | `make swag` fails | `swag` CLI not installed. | `go install github.com/swaggo/swag/cmd/swag@latest`. |
+| An event or recommendation matched but its automation never ran | The start failed. Transient failures are retried (`runbook_server_event_trigger_retry_window_seconds`, `runbook_server_optimization_startup_lookback_seconds`); anything else fails once. | Logs for `failed to execute matched workflow`, `dropped event trigger after retries`, `dropped optimization trigger after retries`; metrics `runbook_event_trigger_total` / `runbook_optimization_trigger_total` by `result`. |
 
 ---
 

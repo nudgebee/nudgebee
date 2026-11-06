@@ -139,6 +139,10 @@ type appConfig struct {
 	RunbookServerEventSyncIntervalSeconds int    `mapstructure:"runbook_server_event_sync_interval_seconds"`
 	RunbookServerTemporalQueue            string `mapstructure:"runbook_server_temporal_queue"`
 
+	// How long an event-triggered start that failed transiently (database,
+	// network, Temporal unavailable) is retried before it is dropped and counted.
+	RunbookServerEventTriggerRetryWindowSeconds int `mapstructure:"runbook_server_event_trigger_retry_window_seconds"`
+
 	// TemporalDeadlockDetectionTimeoutSeconds raises Temporal's per-workflow-task
 	// deadlock detector threshold (SDK default 1s). Inline template rendering and
 	// matrix expansion run on the workflow goroutine; large definitions can
@@ -157,6 +161,10 @@ type appConfig struct {
 	OptimizationEnabled                           bool `mapstructure:"runbook_server_optimization_enabled"`
 	OptimizationRecommendationPollIntervalSeconds int  `mapstructure:"runbook_server_optimization_poll_interval_seconds"`
 	WebhookMaxBodySizeMB                          int  `mapstructure:"webhook_max_body_size_mb"`
+
+	// How far back the first recommendation poll after startup looks, and how
+	// long a failed optimization start is retried.
+	OptimizationStartupLookbackSeconds int `mapstructure:"runbook_server_optimization_startup_lookback_seconds"`
 	// BeeApprovalTimeoutMinutes is how long a Worker Bee's automation in ask
 	// mode waits for a person to approve it; no answer by then stops the run.
 	BeeApprovalTimeoutMinutes int `mapstructure:"runbook_server_bee_approval_timeout_minutes"`
@@ -183,6 +191,7 @@ func init() {
 	viper.SetDefault("AUTO_PILOT_DATABASE_URL", "postgres://postgres:postgres@localhost:5432/nudgebee?sslmode=disable")
 	viper.SetDefault("runbook_server_optimization_enabled", true)
 	viper.SetDefault("runbook_server_optimization_poll_interval_seconds", 180)
+	viper.SetDefault("runbook_server_optimization_startup_lookback_seconds", 3600)
 	viper.SetDefault("webhook_max_body_size_mb", 5)
 	viper.SetDefault("runbook_server_bee_approval_timeout_minutes", 240)
 
@@ -233,7 +242,9 @@ func init() {
 	viper.SetDefault("rabbit_mq_port", 5672)
 
 	viper.SetDefault("rabbit_mq_runbook_event_exchange", "runbook_event_process")
-	viper.SetDefault("rabbit_mq_runbook_event_queue", "runbook_event_process")
+	// Durable since #43339; the non-durable LegacyRunbookEventQueue it replaces
+	// is retired at startup (see cmd/main.go).
+	viper.SetDefault("rabbit_mq_runbook_event_queue", "runbook_event_process_durable")
 	viper.SetDefault("rabbit_mq_runbook_event_routing_key", "troubleshooting")
 
 	viper.SetDefault("rabbit_mq_troubleshoot_exchange", "llm_server_event_investigate")
@@ -269,6 +280,7 @@ func init() {
 	viper.SetDefault("cache_inmemory_max_entries", 1000)
 
 	viper.SetDefault("runbook_server_event_sync_interval_seconds", 30)
+	viper.SetDefault("runbook_server_event_trigger_retry_window_seconds", 60)
 
 	viper.SetDefault("runbook_server_task_scripting_mode", "agent")
 	viper.SetDefault("runbook_server_temporal_queue", "runbook-tasks")
@@ -325,3 +337,10 @@ func LogSecurityWarnings() {
 			"set RELAY_SERVER_SECRET_KEY to a strong random value before deploying.")
 	}
 }
+
+// LegacyRunbookEventQueue is the non-durable queue the runbook event consumer
+// used before #43339. RabbitMQ cannot make it durable in place, so the
+// consumer moved to a new name and retires this one at startup. Remove the
+// retirement (and this constant) once every install has run a release that
+// carries it.
+const LegacyRunbookEventQueue = "runbook_event_process"

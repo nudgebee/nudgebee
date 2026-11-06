@@ -2387,3 +2387,26 @@ func (s *WorkflowDao) FindNewRecommendations(ctx context.Context, since time.Tim
 
 	return allResults, nil
 }
+
+// FindRecommendationStatuses returns the current status of each given
+// recommendation, keyed by id. Ids that no longer exist are absent.
+func (s *WorkflowDao) FindRecommendationStatuses(ctx context.Context, ids []string) (map[string]string, error) {
+	statuses := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return statuses, nil
+	}
+	var rows []struct {
+		ID     string `db:"id"`
+		Status string `db:"status"`
+	}
+	err := s.db.SelectContext(ctx, &rows,
+		`SELECT r.id::text AS id, COALESCE(r.status, '') AS status FROM recommendation r WHERE r.id = ANY($1::uuid[])`,
+		pq.Array(ids))
+	if err != nil {
+		return nil, fmt.Errorf("failed to query recommendation statuses: %w", err)
+	}
+	for _, r := range rows {
+		statuses[r.ID] = r.Status
+	}
+	return statuses, nil
+}

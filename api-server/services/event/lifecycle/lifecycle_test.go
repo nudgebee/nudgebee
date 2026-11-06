@@ -129,3 +129,18 @@ func TestSilencedByTriage(t *testing.T) {
 		assert.Equal(t, want, SilencedByTriage(status), "nb_status %q", status)
 	}
 }
+
+func TestWorkflowPayloadStampsFreshDeliveryID(t *testing.T) {
+	// Each publish gets its own delivery id — a re-fire of the same event must
+	// not look like a redelivery to runbook-server — and the caller's map is
+	// left untouched.
+	ev := map[string]any{"id": "e1", "evidences": []any{"big"}}
+	first := workflowPayload(ev)
+	second := workflowPayload(ev)
+
+	assert.NotEmpty(t, first[WorkflowDeliveryIDKey])
+	assert.NotEqual(t, first[WorkflowDeliveryIDKey], second[WorkflowDeliveryIDKey])
+	assert.NotContains(t, first, "evidences")
+	assert.Equal(t, "e1", first["id"])
+	assert.NotContains(t, ev, WorkflowDeliveryIDKey)
+}
