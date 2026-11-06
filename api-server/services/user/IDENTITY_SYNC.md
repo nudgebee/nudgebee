@@ -107,7 +107,9 @@ The sync is otherwise upsert-only; reconciliation removes what disappeared, safe
   **manual mapping self-restores** (auto/email rows just re-match).
 
 **Safety guards:** a transient fetch failure (timeout) skips reconcile for that
-integration; a transient enumeration error skips the disabled sweep — neither can wipe
+integration; an incomplete listing (`core.ErrIncompleteUserList` — a pagination safety
+cap hit, or a configured GitLab group returning 404) upserts the users it got but skips
+reconcile; a transient enumeration error skips the disabled sweep — none can wipe
 valid data.
 
 ## RPC actions (`actions_user.go` + `app/src/lib/actions.yaml`)

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"nudgebee/services/common"
 )
 
@@ -23,6 +24,13 @@ type ExternalUser struct {
 type UserLister interface {
 	ListUsers(ctx context.Context, values []IntegrationConfigValue) ([]ExternalUser, error)
 }
+
+// ErrIncompleteUserList is returned by a UserLister ALONGSIDE the users it did
+// collect when the listing stopped short of the full set: a pagination safety cap
+// was hit, or a configured scope (e.g. a GitLab group) could not be read. Callers
+// may keep the partial users but must not treat absence from the list as removal
+// at source. Check with errors.Is; listers wrap it with the reason.
+var ErrIncompleteUserList = errors.New("user listing is incomplete")
 
 // ConfigValue returns the (decrypted) value of a named config key from a config
 // slice, or "" if absent. Encrypted values are transparently decrypted, so callers

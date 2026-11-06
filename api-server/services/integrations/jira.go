@@ -242,7 +242,7 @@ func (j Jira) ListUsers(ctx context.Context, values []core.IntegrationConfigValu
 			return nil, fmt.Errorf("jira: list users failed: %w", err)
 		}
 		if len(users) == 0 {
-			break
+			return out, nil
 		}
 		for _, u := range users {
 			if eu, ok := mapJiraUser(u); ok {
@@ -250,10 +250,10 @@ func (j Jira) ListUsers(ctx context.Context, values []core.IntegrationConfigValu
 			}
 		}
 		if len(users) < jiraUserPageSize {
-			break
+			return out, nil
 		}
 	}
-	return out, nil
+	return out, fmt.Errorf("jira: stopped at %d-page safety cap: %w", jiraMaxPages, core.ErrIncompleteUserList)
 }
 
 // jiraIsCloud reports whether the instance is Jira Cloud rather than

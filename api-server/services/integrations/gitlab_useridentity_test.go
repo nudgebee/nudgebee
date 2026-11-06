@@ -2,8 +2,10 @@ package integrations
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"nudgebee/services/integrations/core"
@@ -121,13 +123,20 @@ func TestListGitlabGroupMembers(t *testing.T) {
 
 	ctx := context.Background()
 
-	t.Run("handles 404 gracefully and processes valid groups", func(t *testing.T) {
+	t.Run("404 group keeps the other groups' users but flags the list incomplete", func(t *testing.T) {
 		users, err := listGitlabGroupMembers(ctx, client, []string{"missing-group", "valid-group"})
-		require.NoError(t, err)
+		require.ErrorIs(t, err, core.ErrIncompleteUserList)
+		assert.Contains(t, err.Error(), "missing-group (not found)")
 		assert.Len(t, users, 1)
 		assert.Equal(t, "101", users[0].ID)
 		assert.Equal(t, "alice", users[0].Username)
 		assert.Equal(t, "alice@example.com", users[0].Email)
+	})
+
+	t.Run("all groups found is a complete list", func(t *testing.T) {
+		users, err := listGitlabGroupMembers(ctx, client, []string{"valid-group"})
+		require.NoError(t, err)
+		assert.Len(t, users, 1)
 	})
 
 	t.Run("propagates non-404 errors", func(t *testing.T) {
@@ -135,4 +144,36 @@ func TestListGitlabGroupMembers(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "gitlab: list group members failed for \"error-group\"")
 	})
+}
+
+// A source that still has a next page when the safety cap is hit must return the
+// users it got together with ErrIncompleteUserList, so identity sync does not prune
+// everyone past the cap.
+func TestGitlab_ListUsers_SafetyCapIsIncomplete(t *testing.T) {
+	endless := func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Next-Page", strconv.Itoa(page+1))
+		_, _ = fmt.Fprintf(w, `[{"id": %d, "username": "u%d", "name": "U", "email": "u%d@example.com"}]`, page, page, page)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v4/groups/huge-group/members/all", endless)
+	mux.HandleFunc("/api/v4/users", endless)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	for _, tt := range []struct {
+		name  string
+		group string
+	}{{"group members", "huge-group"}, {"all users", ""}} {
+		t.Run(tt.name, func(t *testing.T) {
+			users, err := Gitlab{}.ListUsers(context.Background(), []core.IntegrationConfigValue{
+				{Name: GitlabConfigUrl, Value: server.URL},
+				{Name: GitlabConfigPassword, Value: "test-token"},
+				{Name: GitlabConfigGroup, Value: tt.group},
+			})
+			require.ErrorIs(t, err, core.ErrIncompleteUserList)
+			assert.Len(t, users, gitlabMaxPages)
+		})
+	}
 }

@@ -143,7 +143,7 @@ func (p PagerDuty) ListUsers(ctx context.Context, values []core.IntegrationConfi
 		}
 		offset += 100
 		if offset > 10000 { // safety cap
-			break
+			return out, fmt.Errorf("pagerduty: stopped at offset %d safety cap: %w", offset, core.ErrIncompleteUserList)
 		}
 	}
 	return out, nil

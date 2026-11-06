@@ -112,6 +112,9 @@ type slackMembersResponse struct {
 	} `json:"response_metadata"`
 }
 
+// slackMaxPages is the users.list safety cap: 100 pages * 200 = 20k users.
+const slackMaxPages = 100
+
 // ListUsers enumerates Slack workspace members (email from profile) via the stored
 // bot token, calling slack.com directly. Bots and deactivated users are skipped.
 // Implements core.UserLister.
@@ -124,7 +127,7 @@ func (Slack) ListUsers(ctx context.Context, values []core.IntegrationConfigValue
 	client := &http.Client{Timeout: 30 * time.Second}
 	var out []core.ExternalUser
 	cursor := ""
-	for page := 0; page < 100; page++ { // safety cap: 100 pages * 200 = 20k users
+	for page := 0; page < slackMaxPages; page++ {
 		endpoint := "https://slack.com/api/users.list?limit=200"
 		if cursor != "" {
 			endpoint += "&cursor=" + url.QueryEscape(cursor)
@@ -165,8 +168,8 @@ func (Slack) ListUsers(ctx context.Context, values []core.IntegrationConfigValue
 
 		cursor = parsed.ResponseMetadata.NextCursor
 		if cursor == "" {
-			break
+			return out, nil
 		}
 	}
-	return out, nil
+	return out, fmt.Errorf("slack: stopped at %d-page safety cap: %w", slackMaxPages, core.ErrIncompleteUserList)
 }

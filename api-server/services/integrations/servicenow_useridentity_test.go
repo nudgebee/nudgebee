@@ -13,6 +13,7 @@ import (
 	"nudgebee/services/integrations/core"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ServiceNow must be discoverable as a core.UserLister so identity sync pulls its users.
@@ -134,4 +135,31 @@ func TestNormalizeServiceNowURL(t *testing.T) {
 			assert.Equal(t, tt.want, normalizeServiceNowURL(tt.in))
 		})
 	}
+}
+
+// Hitting the page safety cap while the source still returns full pages must flag
+// the list incomplete rather than report it as the full user set.
+func TestServiceNow_ListUsers_SafetyCapIsIncomplete(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.Atoi(r.URL.Query().Get("sysparm_offset"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("sysparm_limit"))
+		rows := make([]string, 0, limit)
+		for i := offset; i < offset+limit; i++ {
+			rows = append(rows, fmt.Sprintf(`{"sys_id":"u%d","user_name":"u%d","email":"u%d@example.com","name":"U"}`, i, i, i))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"result":[` + strings.Join(rows, ",") + `]}`))
+	}))
+	defer ts.Close()
+	orig := http.DefaultTransport
+	http.DefaultTransport = ts.Client().Transport
+	defer func() { http.DefaultTransport = orig }()
+
+	users, err := ServiceNow{}.ListUsers(context.Background(), []core.IntegrationConfigValue{
+		{Name: ServiceNowConfigUrl, Value: ts.URL},
+		{Name: ServiceNowConfigUsername, Value: "u"},
+		{Name: ServiceNowConfigPassword, Value: "p"},
+	})
+	require.ErrorIs(t, err, core.ErrIncompleteUserList)
+	assert.Len(t, users, serviceNowMaxPages*serviceNowUserPageSize)
 }

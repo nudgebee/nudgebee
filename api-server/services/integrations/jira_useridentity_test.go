@@ -2,8 +2,10 @@ package integrations
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 	"nudgebee/services/integrations/core"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestJira_ImplementsUserLister(t *testing.T) {
@@ -95,4 +98,34 @@ func TestJira_ListUsers_EndpointByDeployment(t *testing.T) {
 			assert.Equal(t, "jdoe@corp.com", users[0].Email)
 		})
 	}
+}
+
+// Hitting the page safety cap while the source still returns full pages must flag
+// the list incomplete rather than report it as the full user set.
+func TestJira_ListUsers_SafetyCapIsIncomplete(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rest/api/2/serverInfo" {
+			_, _ = w.Write([]byte(`{"deploymentType":"Server"}`))
+			return
+		}
+		start, _ := strconv.Atoi(r.URL.Query().Get("startAt"))
+		rows := make([]string, 0, jiraUserPageSize)
+		for i := start; i < start+jiraUserPageSize; i++ {
+			rows = append(rows, fmt.Sprintf(`{"name":"u%d","key":"u%d","emailAddress":"u%d@corp.com","displayName":"U","active":true}`, i, i, i))
+		}
+		_, _ = w.Write([]byte("[" + strings.Join(rows, ",") + "]"))
+	}))
+	defer ts.Close()
+	orig := http.DefaultTransport
+	http.DefaultTransport = ts.Client().Transport
+	defer func() { http.DefaultTransport = orig }()
+
+	users, err := Jira{}.ListUsers(context.Background(), []core.IntegrationConfigValue{
+		{Name: JiraConfigUrl, Value: strings.TrimPrefix(ts.URL, "https://")},
+		{Name: JiraConfigUsername, Value: "u"},
+		{Name: JiraConfigPassword, Value: "p"},
+	})
+	require.ErrorIs(t, err, core.ErrIncompleteUserList)
+	assert.Len(t, users, jiraMaxPages*jiraUserPageSize)
 }

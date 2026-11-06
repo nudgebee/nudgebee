@@ -115,8 +115,9 @@ func integrationRecentlySynced(db *sqlx.DB, tenantId, integrationId string, with
 // reconcileIntegration prunes rows for one integration whose external user is no
 // longer returned by the source (e.g. removed from the GitHub org, deactivated in
 // Slack). `seen` is the set of external_user_ids fetched this run — callers MUST
-// only invoke this after a successful, non-empty fetch, so a transient failure or
-// a quirky empty response can't wipe valid data. Manual mappings are tombstoned
+// only invoke this after a successful, complete, non-empty fetch (never on
+// core.ErrIncompleteUserList), so a transient failure, a capped or partial list,
+// or a quirky empty response can't wipe valid data. Manual mappings are tombstoned
 // (is_active=false, preserved so they reactivate on re-add); everything else is
 // hard-deleted.
 func reconcileIntegration(db *sqlx.DB, tenantId, integrationId string, seen []string) error {

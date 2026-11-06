@@ -210,14 +210,14 @@ func (s ServiceNow) ListUsers(ctx context.Context, values []core.IntegrationConf
 			return nil, interpretServiceNowError(err)
 		}
 		if resp == nil {
-			break
+			return out, nil
 		}
 		rows, err := resp.GetResult()
 		if err != nil {
 			return nil, interpretServiceNowError(err)
 		}
 		if len(rows) == 0 {
-			break
+			return out, nil
 		}
 		for _, e := range rows {
 			if e == nil {
@@ -228,10 +228,10 @@ func (s ServiceNow) ListUsers(ctx context.Context, values []core.IntegrationConf
 			}
 		}
 		if len(rows) < serviceNowUserPageSize {
-			break
+			return out, nil
 		}
 	}
-	return out, nil
+	return out, fmt.Errorf("servicenow: stopped at %d-page safety cap: %w", serviceNowMaxPages, core.ErrIncompleteUserList)
 }
 
 // mapServiceNowUser converts one sys_user row to an ExternalUser. Pure (no I/O) so
