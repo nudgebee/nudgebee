@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from server.metrics.api_server_metrics import AgentNotConnectedError, ApiServerMetricsError
 from server.metrics.prometheus_metrics import fetch_metrics
 
 QUERY = "kube_replicaset_status_replicas{ __CLUSTER__ }"
@@ -308,10 +309,17 @@ class TestOutageStaysLoud:
                     tenant_id="tenant-1",
                 )
 
-    def test_cluster_rightsizing_sizes_from_current_allocation_when_the_read_fails(self):
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            ApiServerMetricsError("api-server said 500", 500),
+            AgentNotConnectedError("agent not connected", 503),
+        ],
+        ids=["read failed", "no agent"],
+    )
+    def test_cluster_rightsizing_sizes_from_current_allocation_when_the_read_fails(self, failure):
         # Left empty, this query comes back as an hourly grid of zeros and the cluster is
         # sized for pods that request nothing.
-        from server.metrics.api_server_metrics import ApiServerMetricsError
         from server.recommendation.cluster_rightsizing_recommendation import ClusterRightSizingRecommendation
 
         recommendation = ClusterRightSizingRecommendation.__new__(ClusterRightSizingRecommendation)
@@ -322,7 +330,7 @@ class TestOutageStaysLoud:
             "server.metrics.prometheus_metrics.get_prediction_time_range", return_value="1h"
         ), patch(
             "server.metrics.prometheus_metrics._entries_for",
-            side_effect=ApiServerMetricsError("api-server said 500", 500),
+            side_effect=failure,
         ), patch.multiple(
             ClusterRightSizingRecommendation,
             get_cloud_provider=MagicMock(return_value="aws"),
