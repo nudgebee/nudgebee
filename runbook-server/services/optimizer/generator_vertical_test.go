@@ -59,6 +59,7 @@ func TestVerticalRightsizeGenerator_GenerateTasks(t *testing.T) {
 	assert.Contains(t, task.Meta, "recommendation")
 	assert.Equal(t, recData, task.Meta["recommendation"])
 	assert.Contains(t, task.Meta, "ticket_config")
+	assert.Equal(t, ao.PlanFingerprint(), task.Attributes.PlanFingerprint)
 
 	// Per-execution resource snapshot so history survives target-resource edits (#34245).
 	rf := task.ResourceFilter

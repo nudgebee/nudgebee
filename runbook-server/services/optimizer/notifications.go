@@ -176,7 +176,7 @@ func buildCompletionSummary(ao *model.AutoOptimize, tasks []model.AutoOptimizeTa
 	fmt.Fprintf(&b, "%s — run complete\n", optimizeDisplayName(ao))
 
 	if len(applied) > 0 {
-		fmt.Fprintf(&b, "\nApplied in-place (%d):\n", len(applied))
+		fmt.Fprintf(&b, "\nApplied to the cluster (%d):\n", len(applied))
 		writeResourceLines(&b, applied, true)
 	}
 	if len(prs) > 0 {

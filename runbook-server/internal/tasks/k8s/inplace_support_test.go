@@ -1,8 +1,10 @@
 package k8s
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -128,15 +130,165 @@ func TestPodResourcesMatch(t *testing.T) {
 	assert.False(t, podResourcesMatch(pod, unknown))
 }
 
+func resizePatchFixture() []map[string]any {
+	return []map[string]any{{
+		"name": "app",
+		"resources": map[string]any{
+			"requests": map[string]any{"cpu": "214m", "memory": "100Mi"},
+			"limits":   map[string]any{"cpu": nil, "memory": "100Mi"},
+		},
+	}}
+}
+
+func podFixture(name, cpuRequest string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": name},
+		"status": map[string]any{"containerStatuses": []any{map[string]any{
+			"name": "app",
+			"resources": map[string]any{
+				"requests": map[string]any{"cpu": cpuRequest, "memory": "100Mi"},
+				"limits":   map[string]any{"memory": "100Mi"},
+			},
+		}}},
+	}
+}
+
+func kubectlResult(exitCode int, stderr string) string {
+	return `{"stdout":"","stderr":"` + strings.ReplaceAll(stderr, `"`, `\"`) + `","exit_code":` + string(rune('0'+exitCode)) + `}`
+}
+
+func TestResizableContainers_DropsNullLimitsAndLeavesTheRolloutPatchAlone(t *testing.T) {
+	original := resizePatchFixture()
+	containers, limitKept := resizableContainers(original)
+
+	assert.True(t, limitKept)
+	assert.Equal(t, map[string]any{"memory": "100Mi"}, containers[0]["resources"].(map[string]any)["limits"])
+
+	limits := original[0]["resources"].(map[string]any)["limits"].(map[string]any)
+	assert.Contains(t, limits, "cpu", "the rollout patch still removes the limit")
+}
+
+func TestResizableContainers_NothingToKeep(t *testing.T) {
+	containers, limitKept := resizableContainers([]map[string]any{{
+		"name":      "app",
+		"resources": map[string]any{"limits": map[string]any{"cpu": nil}},
+	}})
+	assert.True(t, limitKept)
+	assert.NotContains(t, containers[0]["resources"], "limits")
+
+	_, limitKept = resizableContainers([]map[string]any{{"name": "app", "resources": map[string]any{"requests": map[string]any{"cpu": "1"}}}})
+	assert.False(t, limitKept)
+}
+
+func TestProbeResize_RunsOnlyAServerSideDryRun(t *testing.T) {
+	var commands []string
+	run := func(cmd string) (any, error) {
+		commands = append(commands, cmd)
+		return kubectlResult(0, ""), nil
+	}
+
+	forecast := probeResize(run, []map[string]any{podFixture("at-target", "214m"), podFixture("needs-resize", "10m")}, resizePatchFixture(), "shop")
+
+	assert.Equal(t, forecastInPlace, forecast.outcome)
+	assert.Contains(t, forecast.message, "In-place resize: possible")
+	assert.Contains(t, forecast.message, limitKeptNote)
+	if assert.Len(t, commands, 1) {
+		assert.Contains(t, commands[0], "--dry-run=server")
+		assert.Contains(t, commands[0], "--subresource=resize")
+		assert.Contains(t, commands[0], "pod needs-resize ")
+		assert.NotContains(t, commands[0], "null", "the API refuses a null limit on a resize")
+	}
+}
+
+func TestProbeResize_Outcomes(t *testing.T) {
+	const forbidden = `Error from server (Forbidden): pods "p" is forbidden: User "sa" cannot get resource "pods/resize" in API group "" in the namespace "shop"`
+	const overLimit = `The Pod "p" is invalid: spec.containers[0].resources.requests: Invalid value: "600m": must be less than or equal to cpu limit of 500m`
+
+	cases := []struct {
+		name    string
+		resp    any
+		err     error
+		outcome string
+		message string
+	}{
+		{"missing permission", kubectlResult(1, forbidden), nil, forecastRestart, missingResizeReason},
+		{"rejected by the API", kubectlResult(1, overLimit), nil, forecastRestart, "must be less than or equal to cpu limit"},
+		{"warning with a clean exit", kubectlResult(0, "Warning: deprecated"), nil, forecastInPlace, "possible"},
+		{"agent write mode off", nil, errors.New(`kubectl: verb "patch" not in read-only allowlist`), forecastWouldFail, agentWriteOffReason},
+		{"relay failure is not a no", nil, errors.New("relay: unable to execute relay query"), forecastUnknown, "could not be checked"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			run := func(string) (any, error) { return c.resp, c.err }
+			forecast := probeResize(run, []map[string]any{podFixture("p", "10m")}, resizePatchFixture(), "shop")
+			assert.Equal(t, c.outcome, forecast.outcome)
+			assert.Contains(t, forecast.message, c.message)
+		})
+	}
+}
+
+func TestProbeResize_NoCallWhenThereIsNothingToJudge(t *testing.T) {
+	run := func(string) (any, error) {
+		t.Fatal("no kubectl call expected")
+		return nil, nil
+	}
+
+	assert.Equal(t, forecastRestart, probeResize(run, nil, resizePatchFixture(), "shop").outcome)
+	assert.Equal(t, forecastNoChange, probeResize(run, []map[string]any{podFixture("p", "214m")}, resizePatchFixture(), "shop").outcome)
+}
+
+func TestForecastWithoutCluster(t *testing.T) {
+	on := map[string]any{"enabled": true}
+	cases := []struct {
+		name    string
+		params  map[string]any
+		outcome string
+		decided bool
+	}{
+		{"default needs the cluster", map[string]any{}, "", false},
+		{"in place on needs the cluster", map[string]any{"in_place": true}, "", false},
+		{"in place off", map[string]any{"in_place": false}, forecastRestart, true},
+		{"gitops", map[string]any{"gitops_config": on}, forecastPullRequest, true},
+		{"ticket", map[string]any{"ticket_config": on}, forecastTicket, true},
+		{"gitops wins over ticket, as on a live run", map[string]any{"gitops_config": on, "ticket_config": on}, forecastPullRequest, true},
+		{"gitops wins over in place off", map[string]any{"gitops_config": on, "in_place": false}, forecastPullRequest, true},
+		{"disabled gitops", map[string]any{"gitops_config": map[string]any{"enabled": false}}, "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			forecast, decided := forecastWithoutCluster(c.params)
+			assert.Equal(t, c.decided, decided)
+			assert.Equal(t, c.outcome, forecast.outcome)
+		})
+	}
+}
+
+func TestNewestPodCreation(t *testing.T) {
+	pod := func(created string) map[string]any {
+		return map[string]any{"metadata": map[string]any{"creationTimestamp": created}}
+	}
+	assert.Equal(t, "2026-11-06T10:00:00Z", newestPodCreation([]map[string]any{pod("2026-11-05T10:00:00Z"), pod("2026-11-06T10:00:00Z"), pod("not-a-time")}))
+	assert.Empty(t, newestPodCreation([]map[string]any{pod("")}))
+	assert.Empty(t, newestPodCreation(nil))
+}
+
 func TestInPlaceFailureReason(t *testing.T) {
-	forbidden := `Error from server (Forbidden): pods "api-1" is forbidden: cannot get resource "pods/resize"`
+	forbidden := `kubectl exited 1: Error from server (Forbidden): pods "api-1" is forbidden: cannot get resource "pods/resize"`
 	assert.Contains(t, inPlaceFailureReason(forbidden), "not allowed to resize pods")
-	assert.Equal(t, "the cluster refused the resize", inPlaceFailureReason("connection reset"))
-	assert.Equal(t, "the cluster refused the resize", inPlaceFailureReason(`admission webhook denied the request: forbidden by policy`))
+	assert.Contains(t, inPlaceFailureReason(forbidden), "pods/resize")
+
+	policy := inPlaceFailureReason("admission webhook denied the request: forbidden by policy")
+	assert.NotContains(t, policy, "not allowed to resize pods", "other refusals are not the agent's permission")
+	assert.Equal(t, "the cluster refused the resize: The Pod is invalid", inPlaceFailureReason("kubectl exited 1: The Pod is invalid."))
 }
 
 func TestInPlaceFallbackDescriptionLeadsWithTheRestart(t *testing.T) {
 	got := inPlaceFallbackDescription("no running pods were found", "## Vertical Rightsizing Recommendation\n")
 	assert.True(t, strings.HasPrefix(got, "In-place resize failed, so the change was applied with a rollout, which restarts pods: no running pods were found.\n"))
 	assert.Contains(t, got, "## Vertical Rightsizing Recommendation")
+}
+
+func TestReadableReason_Truncates(t *testing.T) {
+	assert.LessOrEqual(t, len(readableReason(strings.Repeat("x", 1000))), maxReasonLength+3)
+	assert.True(t, utf8.ValidString(readableReason(strings.Repeat("é", 1000))), "must not cut a character in half")
 }

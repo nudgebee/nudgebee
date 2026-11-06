@@ -115,7 +115,7 @@ func TestBuildCompletionSummary_ChangeGate(t *testing.T) {
 	if !has {
 		t.Fatal("expected change summary to be sent")
 	}
-	for _, want := range []string{"Applied in-place (1)", "Pull requests in progress (1)", "Tickets created (1)", "Failed (1)", "1 skipped.", "https://jira/X-1", "View ticket", "app/Deployment/api", "View in Nudgebee"} {
+	for _, want := range []string{"Applied to the cluster (1)", "Pull requests in progress (1)", "Tickets created (1)", "Failed (1)", "1 skipped.", "https://jira/X-1", "View ticket", "app/Deployment/api", "View in Nudgebee"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("summary missing %q\n---\n%s", want, body)
 		}

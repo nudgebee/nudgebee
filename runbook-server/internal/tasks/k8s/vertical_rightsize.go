@@ -359,10 +359,12 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 
 	if taskCtx.IsDryRun() {
 		taskCtx.GetLogger().Info("Dry Run: Skipping side effects (GitOps, Tickets, Patch)")
+		forecast := forecastApply(taskCtx, requestContext, accountId, kind, name, namespace, params, patchContainers)
 		return map[string]any{
-			"status":      "dry_run",
-			"patch":       patch,
-			"description": description,
+			"status":         "dry_run",
+			"patch":          patch,
+			"description":    withOutcome(forecast.message, description),
+			"apply_forecast": forecast.outcome,
 		}, nil
 	}
 
@@ -379,15 +381,11 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 	// attempt a zero-downtime in-place pod resize when the cluster supports it
 	// (K8s >= 1.35, where the feature is GA), falling back to the rollout below on ineligibility,
 	// patch error, or an infeasible resize.
-	inPlaceRequested := true
-	if v, ok := params["in_place"].(bool); ok {
-		inPlaceRequested = v
-	}
 	rolloutDescription := description
-	if inPlaceRequested {
+	if inPlaceRequested(params) {
 		decision := evaluateInPlace(taskCtx, accountId, kind)
 		if decision.eligible {
-			ipResult, fallbackReason, ipErr := t.applyInPlace(taskCtx, requestContext, accountId, kind, name, namespace, patchContainers, annoKey, annoVal, patch, description)
+			ipResult, reason, ipErr := t.applyInPlace(taskCtx, requestContext, accountId, kind, name, namespace, patchContainers, annoKey, annoVal, patch, description)
 			if ipErr != nil {
 				return nil, ipErr
 			}
@@ -395,8 +393,8 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 				return ipResult, nil
 			}
 			// nil result → in-place not feasible; fall through to the rollout patch.
-			taskCtx.GetLogger().Info("In-place resize not feasible, falling back to rollout", "kind", kind, "name", name, "namespace", namespace)
-			rolloutDescription = inPlaceFallbackDescription(fallbackReason, description)
+			taskCtx.GetLogger().Info("In-place resize not feasible, falling back to rollout", "reason", reason, "kind", kind, "name", name, "namespace", namespace)
+			rolloutDescription = inPlaceFallbackDescription(reason, description)
 		} else {
 			taskCtx.GetLogger().Info("In-place resize not eligible, using rollout", "reason", decision.reason, "kind", kind, "name", name)
 		}
@@ -425,31 +423,14 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 	}, nil
 }
 
-const inPlaceAppliedNote = "Resized in place without a restart. The workload itself was not changed, so a recreated pod goes back to its old values until the next run."
-
-// inPlaceFallbackDescription leads with the restart because task notifications
-// show only the first line.
-func inPlaceFallbackDescription(reason, description string) string {
-	return fmt.Sprintf("In-place resize failed, so the change was applied with a rollout, which restarts pods: %s.\n\n%s", reason, description)
-}
-
-// inPlaceFailureReason turns a refused resize into text for the task message.
-func inPlaceFailureReason(detail string) string {
-	lower := strings.ToLower(detail)
-	if strings.Contains(lower, "forbidden") && strings.Contains(lower, "pods/resize") {
-		return "the agent is not allowed to resize pods. Upgrade the agent to fix this"
-	}
-	return "the cluster refused the resize"
-}
-
 // applyInPlace resizes a workload's running pods via the pod `resize`
 // subresource (KEP-1287), without recreating them. The controller template is
 // intentionally left untouched (any template change triggers a rollout), so the
 // change is not persisted — pods recreated later revert to template values.
 //
-// It returns a success result on completion, or a nil result with the reason to
-// fall back to the rollout patch (pods couldn't be listed, a patch errored, or a
-// resize was infeasible). A non-nil error is a hard failure.
+// It returns a result on completion, or a nil result and the reason to signal
+// the caller to fall back to the rollout patch (pods couldn't be listed, a patch
+// errored, or a resize was infeasible). A non-nil error is a hard failure.
 func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestContext *security.RequestContext, accountId, kind, name, namespace string, patchContainers []map[string]any, annoKey, annoVal string, patch map[string]any, description string) (map[string]any, string, error) {
 	pods, err := listWorkloadPods(requestContext, accountId, kind, name, namespace)
 	if err != nil {
@@ -458,16 +439,14 @@ func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestC
 	}
 	if len(pods) == 0 {
 		taskCtx.GetLogger().Warn("In-place: no pods found, falling back to rollout", "kind", kind, "name", name)
-		return nil, "no running pods were found", nil
+		return nil, noPodsReason, nil
 	}
 
-	// The resize subresource accepts only spec.containers[].resources.
-	resizePatch := map[string]any{"spec": map[string]any{"containers": patchContainers}}
-	resizePatchBytes, err := common.MarshalJson(resizePatch)
+	resizeContainers, limitKept := resizableContainers(patchContainers)
+	resizePatchStr, err := resizePatchBody(resizeContainers)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to marshal resize patch: %w", err)
+		return nil, "", err
 	}
-	resizePatchStr := string(resizePatchBytes)
 
 	annotationPatchStr := ""
 	if annoKey != "" {
@@ -491,7 +470,7 @@ func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestC
 		}
 
 		// Idempotency: skip pods already at the target resources.
-		if podResourcesMatch(pod, patchContainers) {
+		if podResourcesMatch(pod, resizeContainers) {
 			taskCtx.GetLogger().Info("In-place: pod already at target, skipping", "pod", podName)
 			resized = append(resized, podName)
 			continue
@@ -499,13 +478,9 @@ func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestC
 
 		cmd := fmt.Sprintf("kubectl patch pod %s -n %s --subresource=resize --patch '%s'", podName, namespace, resizePatchStr)
 		resp, err := relay.ExecuteRelayJob(requestContext, accountId, relay.RelayJobKubectl, "", cmd, nil)
-		if err != nil {
-			taskCtx.GetLogger().Warn("In-place: resize patch failed, falling back to rollout", "pod", podName, "error", err)
-			return nil, inPlaceFailureReason(err.Error()), nil
-		}
-		if stderr := kubectlStderr(resp); stderr != "" {
-			taskCtx.GetLogger().Warn("In-place: resize patch error, falling back to rollout", "pod", podName, "stderr", stderr)
-			return nil, inPlaceFailureReason(stderr), nil
+		if failure := kubectlFailure(resp, err); failure != "" {
+			taskCtx.GetLogger().Warn("In-place: resize patch failed, falling back to rollout", "pod", podName, "error", failure)
+			return nil, inPlaceFailureReason(failure), nil
 		}
 
 		// Stamp the traceability annotation on the pod (separate normal patch;
@@ -519,28 +494,42 @@ func (t *VerticalRightsizeTask) applyInPlace(taskCtx types.TaskContext, requestC
 		targeted = append(targeted, podName)
 	}
 
-	if len(targeted) > 0 && !t.waitForResizes(taskCtx, requestContext, accountId, namespace, targeted) {
-		return nil, "the resize did not finish on the node", nil
+	newestPod := newestPodCreation(pods)
+	if len(targeted) == 0 {
+		return map[string]any{
+			"status":                ResultStatusSkipped,
+			"mode":                  ResultModeInPlace,
+			"reason":                podsAtTargetMessage,
+			NewestPodCreatedAtField: newestPod,
+		}, "", nil
+	}
+	if reason := t.waitForResizes(taskCtx, requestContext, accountId, namespace, targeted); reason != "" {
+		return nil, reason, nil // infeasible / timeout → fall back to rollout
 	}
 	resized = append(resized, targeted...)
 
+	outcome := inPlaceResizedMessage
+	if limitKept {
+		outcome += " " + limitKeptNote
+	}
 	return map[string]any{
-		"status":       "success",
-		"mode":         "in_place",
-		"resized_pods": resized,
-		"patch":        patch,
-		"description":  inPlaceAppliedNote + "\n\n" + description,
-		"note":         inPlaceAppliedNote,
+		"status":                "success",
+		"mode":                  ResultModeInPlace,
+		"resized_pods":          resized,
+		"patch":                 patch,
+		"description":           withOutcome(outcome, description),
+		"note":                  outcome,
+		NewestPodCreatedAtField: newestPod,
 	}, "", nil
 }
 
 // waitForResizes polls the given pods (bounded) for in-place resize completion,
-// inspecting the KEP-1287 status conditions. Returns true when all complete;
-// false on an infeasible/errored resize or when the budget is exhausted,
+// inspecting the KEP-1287 status conditions. Returns "" when all complete, or
+// why not on an infeasible/errored resize or when the budget is exhausted,
 // signalling the caller to fall back to a rollout. Polling all pods together
 // (rather than one-at-a-time) bounds total time to ~the budget regardless of
 // replica count.
-func (t *VerticalRightsizeTask) waitForResizes(taskCtx types.TaskContext, requestContext *security.RequestContext, accountId, namespace string, pods []string) bool {
+func (t *VerticalRightsizeTask) waitForResizes(taskCtx types.TaskContext, requestContext *security.RequestContext, accountId, namespace string, pods []string) string {
 	const (
 		interval    = 5 * time.Second
 		maxAttempts = 12 // ~60s budget
@@ -570,36 +559,20 @@ func (t *VerticalRightsizeTask) waitForResizes(taskCtx types.TaskContext, reques
 				delete(pending, pod)
 			case resizeInfeasible:
 				taskCtx.GetLogger().Warn("In-place: resize infeasible, falling back to rollout", "pod", pod, "message", msg)
-				return false
+				return fmt.Sprintf("the node could not fit the resize of pod %s: %s", pod, msg)
 			}
 		}
 		if len(pending) == 0 {
-			return true
+			return ""
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return "the run was cancelled while waiting for the resize"
 		case <-timer.C:
 		}
 		timer.Reset(interval)
 	}
-	return false
-}
-
-// kubectlStderr extracts a non-empty stderr from a relay kubectl response, if any.
-func kubectlStderr(resp any) string {
-	respStr, ok := resp.(string)
-	if !ok {
-		return ""
-	}
-	kubectlResp := map[string]any{}
-	if err := common.UnmarshalJson([]byte(respStr), &kubectlResp); err != nil {
-		return ""
-	}
-	if stderr, ok := kubectlResp["stderr"].(string); ok {
-		return strings.TrimSpace(stderr)
-	}
-	return ""
+	return "the resize did not finish in time"
 }
 
 // podResourcesMatch reports whether every target container's requests/limits
@@ -831,7 +804,7 @@ func (t *VerticalRightsizeTask) InputSchema() *types.Schema {
 			"in_place": {
 				Type:        types.PropertyTypeBoolean,
 				Title:       "In-Place Resize",
-				Description: "Attempt a zero-downtime in-place pod resize when the cluster supports it (K8s >= 1.35, where the feature is GA), falling back to a rolling restart otherwise. Defaults to true. Ignored when GitOps/ticket is enabled.",
+				Description: "Attempt a zero-downtime in-place pod resize when the cluster supports it (K8s >= 1.35, where the feature is GA), falling back to a rolling restart otherwise. The workload template is unchanged, so recreated pods return to its size until the next run resizes them. Defaults to true. Ignored when GitOps/ticket is enabled.",
 				Default:     true,
 				Order:       8,
 			},
@@ -869,9 +842,10 @@ func (t *VerticalRightsizeTask) InputSchema() *types.Schema {
 func (t *VerticalRightsizeTask) OutputSchema() *types.Schema {
 	return &types.Schema{
 		Properties: map[string]types.Property{
-			"status":        {Type: types.PropertyTypeString},
-			"patch":         {Type: types.PropertyTypeObject},
-			"resolution_id": {Type: types.PropertyTypeString},
+			"status":         {Type: types.PropertyTypeString},
+			"patch":          {Type: types.PropertyTypeObject},
+			"resolution_id":  {Type: types.PropertyTypeString},
+			"apply_forecast": {Type: types.PropertyTypeString},
 		},
 	}
 }

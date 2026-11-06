@@ -311,7 +311,7 @@ func runInPlaceRightsizing(logger *slog.Logger, accountId, taskId, kind, name, n
 		}
 		if len(pending) == 0 {
 			logger.Info("in-place rightsizing applied without restart", "kind", kind, "name", name, "namespace", namespace, "pods", len(pods))
-			setAgentTaskStatus(taskId, "COMPLETED", `{"success":true,"mode":"in_place","message":"Applied in-place without restart"}`)
+			setAgentTaskStatus(taskId, "COMPLETED", `{"success":true,"mode":"in_place","message":"Resized without a restart. Pods return to the workload's configured size when recreated."}`)
 			return
 		}
 		time.Sleep(5 * time.Second)

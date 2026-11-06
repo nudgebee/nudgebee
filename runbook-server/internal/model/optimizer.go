@@ -427,6 +427,12 @@ type AutoOptimizeTaskAttributes struct {
 	// gated run planned this task. Approving skips the task if the recommended
 	// values have moved since, rather than apply a plan the data no longer backs.
 	PlannedRecommendationHash string `json:"planned_recommendation_hash,omitempty"`
+	// PlanFingerprint is the rule's PlanFingerprint when this task was planned,
+	// so an in-place resize only counts as settled for the rule that made it.
+	PlanFingerprint string `json:"plan_fingerprint,omitempty"`
+	// InPlaceNewestPodAt is the creation time of the newest pod an in-place resize
+	// covered. A later pod started from the template, so it runs at the old size.
+	InPlaceNewestPodAt string `json:"in_place_newest_pod_at,omitempty"`
 }
 
 // PRAction values, mirroring the api-server's recommendation.PRAction. Only the

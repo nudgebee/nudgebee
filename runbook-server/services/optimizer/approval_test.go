@@ -78,6 +78,7 @@ func TestGenerateTasks_GatedRunParksForApproval(t *testing.T) {
 			ResourceIdentifier: "shop/Deployment/cart",
 		}}, nil)
 	mockRepo.On("GetActiveTasksForRecommendations", ctx, mock.Anything).Return(map[uuid.UUID]model.AutoOptimizeTask{}, nil)
+	mockRepo.On("GetRecommendationsSettledInPlace", ctx, mock.Anything, mock.Anything, mock.Anything).Return(map[uuid.UUID]struct{}{}, nil)
 	mockRepo.On("GetActiveResolutionsForRecommendations", ctx, mock.Anything).Return(map[uuid.UUID][]model.RecommendationResolution{}, nil)
 	mockRepo.On("GetWorkloadFiltersForNamespace", ctx, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return([]model.AutoOptimizeResourceFilter{}, nil).Maybe()
 

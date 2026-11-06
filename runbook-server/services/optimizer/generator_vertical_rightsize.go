@@ -88,6 +88,7 @@ func (g *VerticalRightsizeGenerator) GenerateTasks(ctx context.Context, ao model
 
 		task := g.CreateBaseTask(ao, rec.Recommendation)
 		task.Name = fmt.Sprintf("Vertical Rightsize %s %s/%s", kind, namespace, name)
+		task.Attributes.PlanFingerprint = ao.PlanFingerprint()
 
 		task.Meta = params
 		// Snapshot the resource this run targeted so history stays accurate even after
