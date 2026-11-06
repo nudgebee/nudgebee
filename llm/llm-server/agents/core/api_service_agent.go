@@ -269,7 +269,7 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 		return AgentDto{}, errors.New("auth: unauthorized")
 	}
 	if org {
-		executorType, err := validateOrgAgentTools(dbms.Db, tenantId, accountId, agent.Name, agent.Tools)
+		executorType, err := validateOrgAgentTools(dbms.Db, tenantId, accountId, agent.Name, agent.Tools, agent.Visibility, agent.AccountIds)
 		if err != nil {
 			return AgentDto{}, err
 		}
@@ -477,11 +477,14 @@ func invalidateOrgAgentCaches(tenantId string, now []string, names ...string) {
 	})
 }
 
-// validateOrgAgentTools checks the tool list of an organisation agent: it must
-// work the same in every account, so it may name built-in tools,
-// organisation-wide tools and agents, and MCP or automation tools of the
-// request account, but not a custom tool or agent that only some accounts have.
-func validateOrgAgentTools(q sqlx.Queryer, tenantId, accountId, selfName string, tools []string) (AgentPlannerType, error) {
+// validateOrgAgentTools checks the tool list of an organisation-wide or
+// selected-accounts agent. An organisation agent must work the same in every
+// account, so it may name built-in tools, organisation-wide tools and agents,
+// and MCP or automation tools of the request account, but not a custom tool
+// or agent that only some accounts have. A selected-accounts agent instead
+// needs each custom tool/agent to reach every account the agent itself
+// reaches (agentAccountIds) — an organisation-wide one trivially does.
+func validateOrgAgentTools(q sqlx.Queryer, tenantId, accountId, selfName string, tools []string, agentVisibility string, agentAccountIds []string) (AgentPlannerType, error) {
 	executorType := AgentPlannerTypeReAct
 tools:
 	for _, tool := range tools {
@@ -510,7 +513,16 @@ tools:
 				continue
 			}
 			if visibilities[0] != toolcore.VisibilityOrganisation {
-				return "", common.ErrorBadRequest(fmt.Sprintf("agent.tools contains %s, which not every account can use; an organisation agent can use built-in, organisation-wide and MCP tools only", tool))
+				if agentVisibility != toolcore.VisibilitySelectedAccounts {
+					return "", common.ErrorBadRequest(fmt.Sprintf("agent.tools contains %s, which not every account can use; an organisation agent can use built-in, organisation-wide and MCP tools only", tool))
+				}
+				itemAccountIds, err := toolcore.TenantItemAccountIds(q, k, tenantId, tool)
+				if err != nil {
+					return "", err
+				}
+				if !isSubset(agentAccountIds, itemAccountIds) {
+					return "", common.ErrorBadRequest(fmt.Sprintf("agent.tools contains %s, which isn't shared with every account this agent uses; add it to the same accounts as the agent first", tool))
+				}
 			}
 			if k.Label == toolcore.OrgAgentKind.Label {
 				executorType = AgentPlannerTypeOrchestrating
@@ -532,6 +544,20 @@ tools:
 		return "", common.ErrorBadRequest(fmt.Sprintf("agent.tools contains tool %s which does not exist", tool))
 	}
 	return executorType, nil
+}
+
+// isSubset reports whether every element of a is in b.
+func isSubset(a, b []string) bool {
+	set := make(map[string]bool, len(b))
+	for _, x := range b {
+		set[x] = true
+	}
+	for _, x := range a {
+		if !set[x] {
+			return false
+		}
+	}
+	return true
 }
 
 // Define a struct to return both original and updated agent
@@ -761,7 +787,19 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 				return nil, errors.New("auth: unauthorized")
 			}
 			if agent.Tools != nil {
-				executorType, err := validateOrgAgentTools(tx, owner.TenantId, accountId, *agent.Name, agent.Tools)
+				var ownAccountIds []string
+				if owner.Visibility == toolcore.VisibilitySelectedAccounts {
+					switches, err := toolcore.ListOrgItemAccountSwitches(tx, toolcore.OrgAgentKind, owner.Id)
+					if err != nil {
+						return nil, err
+					}
+					for _, s := range switches {
+						if s.Enabled {
+							ownAccountIds = append(ownAccountIds, s.AccountId)
+						}
+					}
+				}
+				executorType, err := validateOrgAgentTools(tx, owner.TenantId, accountId, *agent.Name, agent.Tools, owner.Visibility, ownAccountIds)
 				if err != nil {
 					return nil, err
 				}

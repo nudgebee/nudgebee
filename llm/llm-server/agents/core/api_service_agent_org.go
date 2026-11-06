@@ -34,7 +34,8 @@ func SetCustomAgentVisibility(context *security.RequestContext, agentId, visibil
 			return nil, errors.New("auth: unauthorized")
 		}
 		if visibility != toolcore.VisibilityAccount && !owner.IsOrg() {
-			// Widening: its tools must work in every account.
+			// Widening: for organisation its tools must work in every account;
+			// for selected accounts they must cover the same accounts.
 			var toolsJSON string
 			if err := tx.Get(&toolsJSON, `SELECT COALESCE(tools::text, '[]') FROM llm_agents WHERE id = $1::uuid`, agentId); err != nil {
 				return nil, fmt.Errorf("agent: failed to read tools: %w", err)
@@ -43,7 +44,7 @@ func SetCustomAgentVisibility(context *security.RequestContext, agentId, visibil
 			if err := common.UnmarshalJson([]byte(toolsJSON), &tools); err != nil {
 				return nil, fmt.Errorf("agent: failed to read tools: %w", err)
 			}
-			if _, err := validateOrgAgentTools(tx, owner.TenantId, owner.AccountId, owner.Name, tools); err != nil {
+			if _, err := validateOrgAgentTools(tx, owner.TenantId, owner.AccountId, owner.Name, tools, visibility, accountIds); err != nil {
 				return nil, err
 			}
 		}
