@@ -133,6 +133,9 @@ const ACTION_OVERRIDES: Record<string, PermissionClass> = {
   // Approving lets the autopilot apply its planned changes: a run, granted
   // apart from configuring the autopilot (autooptimize:Write).
   autooptimize_update_approval: 'Execute',
+  // Answering a Worker Bee's asked changes lets them run: workflows:Execute,
+  // as answering any automation's approval (workflow_complete_approval).
+  bees_update_approvals: 'Execute',
   // Asks for the same access as the rollback it previews (ApplyEventResolution).
   events_check_rollback: 'Write',
   // A batch read of resource owners; `resolve` is not an operation here.
@@ -206,6 +209,7 @@ const MODULE_OVERRIDES: Record<string, string> = {
   // running any automation there: workflows:Execute, as the handler checks it
   // (runbook-server ExecuteWorkflow), not a separate bees grant.
   bees_execute_run: 'workflows',
+  bees_update_approvals: 'workflows',
   // How Nudgebee connects to a cloud account is account management, not work on
   // its resources: the account's connection data (endpoints, project, cost-report
   // bucket), the IAM permissions Nudgebee holds in it, the monitoring webhook it

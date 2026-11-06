@@ -80,7 +80,18 @@ type WorkflowWriter interface {
 	CreateWorkflow(ctx *security.RequestContext, accountId string, wf model.Workflow) (string, string, error)
 	DeleteWorkflow(ctx *security.RequestContext, accountId, id string) error
 	ExecuteWorkflow(ctx *security.RequestContext, accountId, id string, triggerType model.WorkflowTrigger, inputs map[string]any) (string, error)
+	// CompleteApprovalTaskFromUI answers a run's pending approval as the
+	// request's user (a run gate's approval goes through DecideApproval).
+	CompleteApprovalTaskFromUI(ctx *security.RequestContext, accountID, workflowID, executionID, taskID, status, comments string) error
 }
+
+// Reasons an approval answer is refused with because its run can no longer
+// take it: the execution has ended, or the approval it waited on is gone
+// (timed out or already completed).
+const (
+	ApprovalReasonNotRunning = "not_running"
+	ApprovalReasonGone       = "approval_gone"
+)
 
 var runGateFactory func(RunGateDeps) RunGate
 

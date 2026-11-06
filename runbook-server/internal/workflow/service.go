@@ -3700,7 +3700,7 @@ func (s *Service) completeApprovalTask(ctx *security.RequestContext, token, stat
 			// Slack/email buttons stay clickable after the run ends. Without this the caller
 			// gets "already been processed" — a decision that was never made (#36358).
 			if details.Status != model.WorkflowExecutionStatusRunning {
-				return common.Error{Code: 409, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", details.Status)}
+				return common.Error{Code: 409, Reason: ApprovalReasonNotRunning, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", details.Status)}
 			}
 
 			var targetTask *model.TaskExecutionDetails
@@ -3776,7 +3776,7 @@ func (s *Service) completeApprovalTask(ctx *security.RequestContext, token, stat
 	if err != nil {
 		var notFound *serviceerror.NotFound
 		if errors.As(err, &notFound) {
-			return common.Error{Code: 409, Message: "approval has already been processed"}
+			return common.Error{Code: 409, Reason: ApprovalReasonGone, Message: "approval has already been processed"}
 		}
 		return err
 	}
@@ -3831,7 +3831,7 @@ func (s *Service) CompleteApprovalTaskFromUI(ctx *security.RequestContext, accou
 		// A run terminated outside the app never told its automation's agent
 		// that it ended, so its approval still shows; tell it now.
 		s.tellRunEnded(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountID, workflowID, executionID, status, "")
-		return common.Error{Code: 409, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", status)}
+		return common.Error{Code: 409, Reason: ApprovalReasonNotRunning, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", status)}
 	}
 
 	queryResp, err := s.temporalClient.QueryWorkflow(ctx.GetContext(), temporalID, executionID, "getApprovalToken", taskID)
@@ -3927,7 +3927,7 @@ func (s *Service) CompleteApprovalTaskByToken(ctx *security.RequestContext, toke
 		return common.ErrorNotFound("approval not found")
 	}
 	if runStatus := mapTemporalStatusToModelStatus(info.GetStatus()); runStatus != model.WorkflowExecutionStatusRunning {
-		return common.Error{Code: 409, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", runStatus)}
+		return common.Error{Code: 409, Reason: ApprovalReasonNotRunning, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", runStatus)}
 	}
 	// The ids were checked, but the task token in front of them is what gets
 	// completed; it must be the one this run is waiting on.

@@ -771,7 +771,7 @@ func (s *Server) respondToApproval(c *gin.Context, err error, internalStatus int
 		var commonErr common.Error
 		if errors.As(err, &commonErr) {
 			s.logger.Warn("failed to complete approval via RPC", append(logArgs, "error", err)...)
-			c.JSON(commonErr.Code, buildApiResponse(nil, []error{errors.New(commonErr.Message)}))
+			c.JSON(commonErr.Code, ApiResponse{Errors: []ApiResponseError{{Message: commonErr.Message, Code: commonErr.Reason}}})
 			return
 		}
 		s.logger.Error("failed to complete approval via RPC", append(logArgs, "error", err)...)
