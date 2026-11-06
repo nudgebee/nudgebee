@@ -44,6 +44,12 @@ type Config struct {
 		// restarts every replica in a loop, so the check must be switchable off
 		// without a rollback.
 		ConsumeFailureRestartAfter time.Duration `mapstructure:"consume_failure_restart_after"`
+
+		// SessionProbeInterval is how often each agent session sends its agent
+		// a no-op and waits for the reply; a session whose agent misses three
+		// in a row is ended so the agent reconnects. 0 disables the probe.
+		// Env: RELAY_SESSION_PROBE_INTERVAL.
+		SessionProbeInterval time.Duration `mapstructure:"session_probe_interval"`
 	} `mapstructure:"health"`
 
 	Postgres struct {
@@ -203,6 +209,7 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("http.read_timeout", "RELAY_HTTP_READ_TIMEOUT")
 	_ = v.BindEnv("http.write_timeout", "RELAY_HTTP_WRITE_TIMEOUT")
 	_ = v.BindEnv("ws.max_message_bytes", "RELAY_WS_MAX_MESSAGE_BYTES")
+	_ = v.BindEnv("health.session_probe_interval", "RELAY_SESSION_PROBE_INTERVAL")
 
 	_ = v.BindEnv("signing.private_key", "SIGNING_PRIVATE_KEY")
 	_ = v.BindEnv("signing.key_id", "SIGNING_KEY_ID")
@@ -222,6 +229,7 @@ func Load() (*Config, error) {
 	// Generous on purpose: well past any transient reconnect, so only a
 	// genuinely stuck session trips it.
 	v.SetDefault("health.consume_failure_restart_after", "5m")
+	v.SetDefault("health.session_probe_interval", "60s")
 	v.SetDefault("http.read_timeout", "180s")
 	v.SetDefault("http.write_timeout", "180s")
 	v.SetDefault("ws.max_message_bytes", DefaultWSMaxMessageBytes)

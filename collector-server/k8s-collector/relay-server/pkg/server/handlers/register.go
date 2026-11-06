@@ -493,6 +493,61 @@ func RegisterHandler(
 			}
 		})
 
+		// —— closer: close the socket as soon as the session ends ——
+		//
+		// The reader blocks in NextReader and never looks at egCtx, and while
+		// the agent keeps pinging its read deadline keeps moving. Without this,
+		// a session ended by any other goroutine (the probe below, a failed
+		// write) left the socket open: eg.Wait stayed blocked on the reader, the
+		// row stayed CONNECTED, and the agent, still answered by our pongs,
+		// never redialled. Not under wsMu: Close is safe alongside other calls,
+		// and a blocked write can hold wsMu for writeWait.
+		eg.Go(func() error {
+			<-egCtx.Done()
+			ws.Close() // nolint:errcheck
+			return nil
+		})
+
+		// —— probe: end the session if the agent stops answering ——
+		probe := &sessionProbe{
+			interval:   cfg.Health.SessionProbeInterval,
+			firstDelay: sessionProbeFirstDelay,
+			timeout:    sessionProbeTimeout,
+			maxMisses:  sessionProbeMaxMisses,
+			replies:    replies,
+			send:       safeSend,
+			// Signed as a real request to this agent type is, so a proxy
+			// agent that verifies signatures answers it without logging a
+			// verification failure.
+			sign: func(payload []byte) []byte {
+				switch {
+				case agentType == db.AgentTypeProxy:
+					return signPayload(payload, signer, logger)
+				case agentType == "k8s" && cfg.Signing.SignK8sEnabled:
+					return signK8sPayload(payload, signer, logger)
+				}
+				return payload
+			},
+			record: func(result string) {
+				if metrics.SessionProbes != nil {
+					metrics.SessionProbes.Add(ctx, 1, metric.WithAttributes(
+						metrics.AttrAccount(accountID), attribute.String("result", result)))
+				}
+			},
+		}
+		eg.Go(func() error {
+			err := probe.run(egCtx)
+			if errors.Is(err, errSessionUnresponsive) {
+				logger.Error("agent stopped answering probes; ending session so it reconnects",
+					"account", accountID, "agent_type", agentType, "agent_id", agentID,
+					"misses", sessionProbeMaxMisses, "session_age", time.Since(sessionStart).Truncate(time.Second).String())
+				if metrics.SessionsClosedUnresponsive != nil {
+					metrics.SessionsClosedUnresponsive.Add(ctx, 1, metric.WithAttributes(metrics.AttrAccount(accountID)))
+				}
+			}
+			return err
+		})
+
 		// —— reader: demultiplex replies from client, handle unsolicited agent messages ——
 		eg.Go(func() error {
 			var dispatch datasourceDispatch

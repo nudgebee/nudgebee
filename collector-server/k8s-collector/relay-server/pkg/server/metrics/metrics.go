@@ -43,6 +43,13 @@ var (
 	// session's prefetch window is saturated for that tenant.
 	RequestsExpiredInQueue metric.Int64Counter
 
+	// SessionProbes counts the no-op probes each agent session sends its
+	// agent, by result (ok | miss). See handlers.sessionProbe.
+	SessionProbes metric.Int64Counter
+	// SessionsClosedUnresponsive counts agent sessions ended because their
+	// agent missed several probes in a row while the websocket stayed up.
+	SessionsClosedUnresponsive metric.Int64Counter
+
 	// MCPSessionStoreFallbacks counts direct-MCP session-store operations that
 	// failed on Redis and ran on the pod's own memory instead. Non-zero on a
 	// multi-pod relay means chats may lose MCP session state across calls.
@@ -167,6 +174,22 @@ func Init(meter metric.Meter) error {
 	RequestsExpiredInQueue, err = meter.Int64Counter(
 		"nb_relay_requests_expired_in_queue_total",
 		metric.WithDescription("Requests dead-lettered by the queue TTL before any agent session took them"),
+	)
+	if err != nil {
+		return err
+	}
+
+	SessionProbes, err = meter.Int64Counter(
+		"nb_relay_session_probes_total",
+		metric.WithDescription("No-op probes sent to agents over their session websocket, by result"),
+	)
+	if err != nil {
+		return err
+	}
+
+	SessionsClosedUnresponsive, err = meter.Int64Counter(
+		"nb_relay_sessions_closed_unresponsive_total",
+		metric.WithDescription("Agent sessions ended because the agent stopped answering probes while its websocket stayed up"),
 	)
 	if err != nil {
 		return err
