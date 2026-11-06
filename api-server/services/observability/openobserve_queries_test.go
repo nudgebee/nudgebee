@@ -22,6 +22,13 @@ import (
 // series, which is how OpenObserve reports an absent family.
 func openObserveTestBackend(t *testing.T, present map[string][]float64) (*httptest.Server, func() []string) {
 	t.Helper()
+	return openObserveFailingBackend(t, present, nil)
+}
+
+// openObserveFailingBackend also answers a 503 with the given body to any query containing
+// a key of `failing`.
+func openObserveFailingBackend(t *testing.T, present map[string][]float64, failing map[string]string) (*httptest.Server, func() []string) {
+	t.Helper()
 	var mu sync.Mutex
 	var seen []string
 
@@ -32,6 +39,14 @@ func openObserveTestBackend(t *testing.T, present map[string][]float64) (*httpte
 		mu.Lock()
 		seen = append(seen, q)
 		mu.Unlock()
+
+		for family, body := range failing {
+			if strings.Contains(q, family) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(body))
+				return
+			}
+		}
 
 		var values []float64
 		for family, vals := range present {
@@ -381,4 +396,199 @@ func TestBuildOpenObserveClusterQuery_IncreaseIsNotRate(t *testing.T) {
 	assert.Contains(t, rate, "rate(")
 	assert.NotContains(t, rate, "increase(")
 	assert.Contains(t, rate, `mode!="idle"`, "ExcludeIdle must survive alongside Matchers")
+}
+
+// ooFailRoles fails every candidate of the roles, naming the role in the body so a test can
+// tell whose failure reached a key.
+func ooFailRoles(roles ...openObserveClusterRole) map[string]string {
+	failing := map[string]string{}
+	for _, role := range roles {
+		for _, c := range OpenObserveClusterCandidates[role] {
+			failing[c.Family] = string(role) + " failed"
+		}
+	}
+	return failing
+}
+
+func ooFetchCluster(t *testing.T, present map[string][]float64, failing map[string]string, keys ...string) map[string]QueryResult {
+	t.Helper()
+	server, _ := openObserveFailingBackend(t, present, failing)
+	t.Cleanup(server.Close)
+	patches := patchOpenObserve(t, server.URL)
+	t.Cleanup(patches.Reset)
+
+	got := resultsByKey(fetchClusterUtilisation(t, keys))
+	require.Len(t, got, len(keys), "every key asked for gets one entry, under the caller's key")
+	return got
+}
+
+// A failed probe never answered, so it says nothing about whether the family is published.
+// Blaming collection for an outage sends the reader to the wrong place.
+func TestOpenObserveClusterAggregates_OutageIsNotAMissingFamily(t *testing.T) {
+	keys := make([]string, 0, len(openObserveClusterKeys))
+	for key := range openObserveClusterKeys {
+		keys = append(keys, string(key))
+	}
+
+	got := ooFetchCluster(t, nil, map[string]string{"sum(": "no querier online"}, keys...)
+
+	for _, key := range keys {
+		r := got[key]
+		require.NotNil(t, r.Error, "%s must report the failure", key)
+		assert.Contains(t, *r.Error, "status 503", key)
+		assert.Contains(t, *r.Error, "no querier online", key)
+		assert.NotContains(t, *r.Error, "no metric family", key)
+		assert.Contains(t, r.Note, *r.Error, "the Note must give the real reason for %s", key)
+		assert.NotEmpty(t, r.Query, "%s must say which query failed", key)
+		assert.NotNil(t, r.Payload, "%s must stay an empty list on the wire", key)
+		assert.Empty(t, r.Payload, key)
+	}
+}
+
+func TestOpenObserveClusterAggregates_CandidateOutcomes(t *testing.T) {
+	first := OpenObserveClusterCandidates[ooRoleCPUCapacity][0].Family
+	second := OpenObserveClusterCandidates[ooRoleCPUCapacity][1].Family
+
+	t.Run("an empty candidate does not excuse one that failed", func(t *testing.T) {
+		got := ooFetchCluster(t, nil, map[string]string{second: "second failed"}, "cpu_total")["cpu_total"]
+
+		require.NotNil(t, got.Error)
+		assert.Contains(t, *got.Error, "second failed")
+		assert.Contains(t, got.Query, second, "the query shown is the one that failed")
+	})
+
+	t.Run("the first failure in probe order is the one reported", func(t *testing.T) {
+		got := ooFetchCluster(t, nil, map[string]string{first: "first failed", second: "second failed"}, "cpu_total")["cpu_total"]
+
+		require.NotNil(t, got.Error)
+		assert.Contains(t, *got.Error, "first failed")
+		assert.Contains(t, got.Query, first)
+	})
+
+	t.Run("an answer from another candidate beats a failure", func(t *testing.T) {
+		got := ooFetchCluster(t, map[string][]float64{second: {84}}, map[string]string{first: "first failed"}, "cpu_total")["cpu_total"]
+
+		assert.Nil(t, got.Error)
+		assert.Empty(t, got.Note)
+		assert.Contains(t, got.Query, second)
+		require.Len(t, got.Payload, 1)
+		assert.InDelta(t, 84, got.Payload[0].Values[0], 0.01)
+	})
+
+	t.Run("every candidate empty keeps the missing-family message", func(t *testing.T) {
+		got := ooFetchCluster(t, nil, nil, "cpu_total")["cpu_total"]
+
+		require.NotNil(t, got.Error)
+		assert.Equal(t, `openobserve: no metric family carries "cpu_total" (probed: `+
+			`machine_cpu_cores, node_resources_cpu_logical_cores, k8s_node_allocatable_cpu)`, *got.Error)
+	})
+
+	t.Run("one role failing leaves the other role's key alone", func(t *testing.T) {
+		got := ooFetchCluster(t, map[string][]float64{first: {84}}, ooFailRoles(ooRoleCPUUsage), "cpu_total", "cpu_real")
+
+		require.NotNil(t, got["cpu_real"].Error)
+		assert.Contains(t, *got["cpu_real"].Error, "cpu_usage failed")
+		assert.Nil(t, got["cpu_total"].Error)
+		assert.Len(t, got["cpu_total"].Payload, 1)
+	})
+}
+
+// Memory usage resolves from the used family, or from total minus available. Any route that
+// answers wins. Otherwise a failure outranks an empty role, even one the key could not have
+// resolved without: claiming the family is missing would rest on a probe nobody answered.
+func TestOpenObserveClusterAggregates_MemoryUsageRoles(t *testing.T) {
+	used, total, avail := ooRoleMemUsed, ooRoleMemTotal, ooRoleMemAvail
+	samples := map[openObserveClusterRole][]float64{used: {60, 70}, total: {300, 300}, avail: {210, 200}}
+	memKeys := []string{"mem_real", "mem_usage_trend", "p50_mem", "p90_mem", "max_usage_mem"}
+	present := func(roles ...openObserveClusterRole) map[string][]float64 {
+		out := map[string][]float64{}
+		for _, role := range roles {
+			out[OpenObserveClusterCandidates[role][0].Family] = samples[role]
+		}
+		return out
+	}
+
+	answered := []struct {
+		name    string
+		answers []openObserveClusterRole
+		fails   []openObserveClusterRole
+		want    float64
+	}{
+		{"used answering beats total and available failing", []openObserveClusterRole{used}, []openObserveClusterRole{total, avail}, 70},
+		{"total minus available beats used failing", []openObserveClusterRole{total, avail}, []openObserveClusterRole{used}, 100},
+	}
+	for _, tc := range answered {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ooFetchCluster(t, present(tc.answers...), ooFailRoles(tc.fails...), memKeys...)
+
+			for _, key := range memKeys {
+				assert.Nil(t, got[key].Error, key)
+				assert.Empty(t, got[key].Note, key)
+				assert.NotEmpty(t, got[key].Payload, key)
+			}
+			assert.InDelta(t, tc.want, got["mem_real"].Payload[0].Values[0], 0.01)
+		})
+	}
+
+	failed := []struct {
+		name    string
+		answers []openObserveClusterRole
+		fails   []openObserveClusterRole
+		want    openObserveClusterRole
+	}{
+		{"total failed and available answered", []openObserveClusterRole{avail}, []openObserveClusterRole{total}, total},
+		{"available failed and total answered", []openObserveClusterRole{total}, []openObserveClusterRole{avail}, avail},
+		{"only used failed", nil, []openObserveClusterRole{used}, used},
+		{"only total failed", nil, []openObserveClusterRole{total}, total},
+		{"only available failed", nil, []openObserveClusterRole{avail}, avail},
+		{"total and available failed", nil, []openObserveClusterRole{total, avail}, total},
+		{"used is reported first when all three failed", nil, []openObserveClusterRole{used, total, avail}, used},
+	}
+	for _, tc := range failed {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ooFetchCluster(t, present(tc.answers...), ooFailRoles(tc.fails...), memKeys...)
+
+			for _, key := range memKeys {
+				r := got[key]
+				require.NotNil(t, r.Error, key)
+				assert.Contains(t, *r.Error, string(tc.want)+" failed", key)
+				assert.Contains(t, r.Note, *r.Error, key)
+				assert.Contains(t, r.Query, OpenObserveClusterCandidates[tc.want][0].Family, key)
+				assert.Empty(t, r.Payload, key)
+			}
+		})
+	}
+
+	t.Run("mem_total answers for itself when only memory usage failed", func(t *testing.T) {
+		got := ooFetchCluster(t, present(total), ooFailRoles(used, avail), "mem_total", "mem_real")
+
+		assert.Nil(t, got["mem_total"].Error)
+		assert.Len(t, got["mem_total"].Payload, 1)
+		require.NotNil(t, got["mem_real"].Error)
+		assert.Contains(t, *got["mem_real"].Error, "mem_used failed")
+	})
+
+	// Total answers from its second candidate after the first failed, so that failure must
+	// not be reported for a key that is unresolved because of another role.
+	earlierTotal := OpenObserveClusterCandidates[total][0].Family
+	laterTotal := map[string][]float64{OpenObserveClusterCandidates[total][1].Family: samples[total]}
+
+	t.Run("a role that answered does not blame its earlier failure when the rest are empty", func(t *testing.T) {
+		got := ooFetchCluster(t, laterTotal, map[string]string{earlierTotal: "earlier total failed"}, "mem_real")["mem_real"]
+
+		require.NotNil(t, got.Error)
+		assert.Contains(t, *got.Error, "no metric family", "used and available are cleanly empty")
+		assert.NotContains(t, *got.Error, "earlier total failed")
+	})
+
+	t.Run("a role that answered gives way to the role that really failed", func(t *testing.T) {
+		failing := ooFailRoles(avail)
+		failing[earlierTotal] = "earlier total failed"
+
+		got := ooFetchCluster(t, laterTotal, failing, "mem_real")["mem_real"]
+
+		require.NotNil(t, got.Error)
+		assert.Contains(t, *got.Error, "mem_available failed")
+		assert.NotContains(t, *got.Error, "earlier total failed")
+	})
 }

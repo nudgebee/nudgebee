@@ -271,11 +271,17 @@ func fetchOpenObserveClusterAggregates(ctx *security.RequestContext, req GetUtil
 
 	// First candidate that actually returned points wins the role.
 	resolved := map[openObserveClusterRole]ooSeries{}
+	failed := map[openObserveClusterRole]QueryResult{}
 	probed := map[openObserveClusterRole][]string{}
 	for role := range needed {
 		for i, c := range OpenObserveClusterCandidates[role] {
 			probed[role] = append(probed[role], c.Family)
-			r, ok := byKey[ooBaseQueryKey(role, i)]
+			probe := ooBaseQueryKey(role, i)
+			r, ok := byKey[probe]
+			if _, already := failed[role]; ok && r.Error != nil && !already {
+				r.Query = queries[probe]
+				failed[role] = r
+			}
 			if !ok || r.Error != nil || len(r.Payload) == 0 {
 				continue
 			}
@@ -286,6 +292,9 @@ func fetchOpenObserveClusterAggregates(ctx *security.RequestContext, req GetUtil
 				s.Query = r.Query
 				resolved[role] = s
 			}
+		}
+		if _, answered := resolved[role]; answered {
+			delete(failed, role)
 		}
 	}
 
@@ -349,7 +358,26 @@ func fetchOpenObserveClusterAggregates(ctx *security.RequestContext, req GetUtil
 			results = append(results, ooTrend(key, memUsed, haveMemUsed, ooMemUsedProbed(probed)))
 		}
 	}
+	for i, r := range results {
+		if r.Error != nil {
+			results[i] = ooProbeFailure(r, failed)
+		}
+	}
 	return results, nil
+}
+
+// ooProbeFailure replaces an unresolved key's no-family error with the first failed probe
+// among the roles it resolves from, in openObserveClusterKeys order. A failed probe was never
+// answered, so it says nothing about whether the family is published. That holds for memory
+// usage too: one role failing outranks the others being empty.
+func ooProbeFailure(r QueryResult, failed map[openObserveClusterRole]QueryResult) QueryResult {
+	for _, role := range openObserveClusterKeys[UtilisationKey(r.QueryKey)] {
+		if failure, didFail := failed[role]; didFail {
+			failure.QueryKey, failure.Payload = r.QueryKey, []Result{}
+			return failure
+		}
+	}
+	return r
 }
 
 // ooMemUsedProbed lists every family memory usage could have come from, for the
