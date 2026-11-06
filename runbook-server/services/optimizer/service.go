@@ -756,7 +756,9 @@ func (s *optimizerService) updateSchedule(ctx context.Context, ao model.AutoOpti
 	handle := s.temporalClient.ScheduleClient().GetHandle(ctx, s.scheduleID(ao.ID))
 	return handle.Update(ctx, client.ScheduleUpdateOptions{
 		DoUpdate: func(schedule client.ScheduleUpdateInput) (*client.ScheduleUpdate, error) {
-			schedule.Description.Schedule.Spec.CronExpressions = []string{ao.ScheduleTime}
+			// The server stores a cron as calendar or interval entries and adds to what it
+			// is sent, so the read-back spec must be replaced rather than edited.
+			schedule.Description.Schedule.Spec = &client.ScheduleSpec{CronExpressions: []string{ao.ScheduleTime}}
 			action := schedule.Description.Schedule.Action.(*client.ScheduleWorkflowAction)
 			action.Args = []interface{}{
 				workflow.OptimizerWorkflowInput{AutoOptimizeID: ao.ID.String()},
