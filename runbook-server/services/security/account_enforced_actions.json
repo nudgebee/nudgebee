@@ -4,6 +4,7 @@
   "bees_get_install": "runbook-server",
   "bees_list": "runbook-server",
   "bees_list_approvals": "runbook-server",
+  "bees_list_findings": "runbook-server",
   "bees_list_runs": "runbook-server",
   "cloud_apply_command": "api-server",
   "cloud_execute_command": "api-server",

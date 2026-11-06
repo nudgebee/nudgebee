@@ -116,6 +116,39 @@ func TestSaveConflict_DB(t *testing.T) {
 		assert.Equal(t, "grace", over.UpdatedByName)
 	})
 
+	t.Run("a built-in dashboard is read-only and only DeleteBuiltin removes it, by id or tag", func(t *testing.T) {
+		_, err := CreateBuiltin(ada, SaveRequest{Id: created.Id, Title: "x", Definition: panels("a")})
+		require.Error(t, err, "never an update")
+
+		owned, err := CreateBuiltin(ada, SaveRequest{Title: "Owned", Tags: []string{"owner:install-1"}, Definition: panels("a")})
+		require.NoError(t, err)
+		assert.True(t, owned.IsBuiltin)
+		_, err = Save(ada, SaveRequest{Id: owned.Id, Title: "Edited", Definition: panels("b")})
+		assert.ErrorContains(t, err, "cannot be edited")
+		assert.ErrorIs(t, Delete(ada, DeleteRequest{Id: owned.Id}), ErrNotFound)
+
+		// A person's dashboard with the same tag is not the owner's to remove.
+		mine, err := Save(ada, SaveRequest{Title: "Mine", Tags: []string{"owner:install-1"}, Definition: panels("a")})
+		require.NoError(t, err)
+		other, err := CreateBuiltin(ada, SaveRequest{Title: "Owned too", Definition: panels("a")})
+		require.NoError(t, err)
+
+		n, err := DeleteBuiltin(ada, nil, "owner:install-1")
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+		_, err = Get(ada, GetRequest{Id: owned.Id})
+		assert.ErrorIs(t, err, ErrNotFound)
+		_, err = Get(ada, GetRequest{Id: mine.Id})
+		assert.NoError(t, err)
+
+		n, err = DeleteBuiltin(ada, []string{other.Id, mine.Id}, "")
+		require.NoError(t, err)
+		assert.Equal(t, 1, n, "by id, built-in only")
+		n, err = DeleteBuiltin(ada, nil, "")
+		require.NoError(t, err)
+		assert.Zero(t, n, "nothing named, nothing removed")
+	})
+
 	t.Run("a save that starts while another is committing waits, then is refused", func(t *testing.T) {
 		current, err := Get(ada, GetRequest{Id: created.Id})
 		require.NoError(t, err)

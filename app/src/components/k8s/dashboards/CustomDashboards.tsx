@@ -18,6 +18,7 @@ import { canManage, hasWriteAccess } from '@lib/auth';
 import { ds } from '@utils/colors';
 import { downloadJsonFile, filenameSlug } from '@utils/fileDownload';
 import apiDashboards, { type AccountOption, type Dashboard, type DashboardBinding } from '@api1/dashboards';
+import { dashboardAccountOptions } from './panelAccounts';
 import DashboardView from './DashboardView';
 import { PANEL_PARAM } from './panelLink';
 import DashboardSkeleton from './DashboardSkeleton';
@@ -31,10 +32,6 @@ type Mode = { name: 'list' } | { name: 'view'; id: string } | { name: 'create' }
 
 /** The shape a dashboard that has never been saved starts from. */
 const BLANK_DASHBOARD: Dashboard = { id: '', title: '', description: '', definition: { panels: [] } };
-
-/** Account kinds a panel can actually query. Everything else in `accounts_list`
- *  (slack, …) is an integration, not an observability source. */
-const QUERYABLE_ACCOUNT_TYPES = new Set(['cloud', 'kubernetes']);
 
 /**
  * Query parameter naming the open dashboard. A parameter rather than a hash segment because this page
@@ -62,27 +59,7 @@ const CustomDashboards: React.FC = () => {
   const { allCluster } = useData();
   const router = useRouter();
 
-  // A dashboard has no account of its own — each PANEL names the account it
-  const accountOptions: AccountOption[] = React.useMemo(
-    () =>
-      (allCluster || [])
-        .filter((c: any) => c.value !== 'demo')
-        // `accounts_list` mixes integrations in with cloud accounts — Slack
-        .filter((c: any) => !c.account_type || QUERYABLE_ACCOUNT_TYPES.has(c.account_type))
-        // `kind` is what lets the template gallery pre-select a scope per panel: a PromQL widget needs a
-        // kubernetes account, and only this field says which of the connected accounts is one.
-        // `status` rides along so the panel editor can say a saved account has
-        // been disabled — nothing downstream filters on it, so without this a
-        // disabled account is indistinguishable from a live one.
-        .map((c: any) => ({
-          label: c.label || c.value,
-          value: c.value,
-          cloud_provider: c.cloud_provider || '',
-          kind: c.account_type || '',
-          status: c.status || '',
-        })),
-    [allCluster]
-  );
+  const accountOptions: AccountOption[] = React.useMemo(() => dashboardAccountOptions(allCluster), [allCluster]);
 
   const [mode, setMode] = useState<Mode>({ name: 'list' });
   const [dashboards, setDashboards] = useState<Dashboard[]>([]);

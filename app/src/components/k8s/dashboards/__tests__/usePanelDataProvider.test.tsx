@@ -77,6 +77,18 @@ describe('usePanelData provider', () => {
     expect(metricsQuery.mock.calls[0][0]).not.toHaveProperty('request');
   });
 
+  it('sends a pinned region with CloudWatch, for resources outside the account’s region', async () => {
+    render(panelWith({ region: 'eu-west-1', account_ids: ['a1'] }), [account('a1', 'AWS')]);
+    await waitFor(() => expect(metricsQuery).toHaveBeenCalled());
+    expect(metricsQuery.mock.calls[0][0]).toMatchObject({ metric_provider: 'aws_cloudwatch', request: { region: 'eu-west-1' } });
+  });
+
+  it('never sends a region to a provider that is not CloudWatch', async () => {
+    render(panelWith({ region: 'eu-west-1', account_ids: ['a1'] }), [account('a1')]);
+    await waitFor(() => expect(metricsQuery).toHaveBeenCalled());
+    expect(metricsQuery.mock.calls[0][0]).not.toHaveProperty('request');
+  });
+
   it('lets a declared provider override the AWS default rather than silently redirecting', async () => {
     // An author who picked Prometheus meant it; sending CloudWatch instead would
     // run PromQL against a backend that cannot read it.

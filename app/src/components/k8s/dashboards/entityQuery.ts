@@ -101,6 +101,8 @@ export interface EntityTable {
    * shows the latest period. See entityPanelData.
    */
   snapshot?: { column: string; unit: BucketUnit };
+  /** The tenant feature this table needs; the picker hides it without one. */
+  feature?: string;
   defaultColumns: string[];
   defaultSort: string;
 }
@@ -744,6 +746,15 @@ function brandTable(table: EntityTable): EntityTable {
 }
 
 /** The tables a panel of this datasource may query. */
+/**
+ * Adds a table defined outside this module (an enterprise module's own data,
+ * registered on the server with query.RegisterTable) to the ones panels can
+ * query. Call it once, at module load.
+ */
+export function registerEntityTable(table: EntityTable): void {
+  if (!ENTITY_TABLES.some((t) => t.value === table.value)) ENTITY_TABLES.push(table);
+}
+
 export function tablesFor(datasource: string): EntityTable[] {
   return ENTITY_TABLES.filter((t) => t.datasource === datasource).map(brandTable);
 }

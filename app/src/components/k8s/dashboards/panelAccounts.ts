@@ -1,6 +1,30 @@
 import type { AccountOption, Panel } from '@api1/dashboards';
 import { isDisabledAccount } from './panelProviders';
 
+/** Account kinds a panel can actually query. Everything else in `accounts_list`
+ *  (slack, …) is an integration, not an observability source. */
+const QUERYABLE_ACCOUNT_TYPES = new Set(['cloud', 'kubernetes']);
+
+/**
+ * The accounts a dashboard can show, from the app's account list. A dashboard has
+ * no account of its own — each panel names the accounts it queries.
+ * `kind` lets the template gallery pre-select a scope per panel (a PromQL widget
+ * needs a kubernetes account), and `status` lets the editor say a saved account
+ * has been disabled.
+ */
+export function dashboardAccountOptions(allCluster: any[] | undefined): AccountOption[] {
+  return (allCluster || [])
+    .filter((c: any) => c.value !== 'demo')
+    .filter((c: any) => !c.account_type || QUERYABLE_ACCOUNT_TYPES.has(c.account_type))
+    .map((c: any) => ({
+      label: c.label || c.value,
+      value: c.value,
+      cloud_provider: c.cloud_provider || '',
+      kind: c.account_type || '',
+      status: c.status || '',
+    }));
+}
+
 /** The account-scope half of a panel — what the editor commits on save. */
 export type PanelScope = Pick<Panel, 'account_type' | 'account_ids'>;
 

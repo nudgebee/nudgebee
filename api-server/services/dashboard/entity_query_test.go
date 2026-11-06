@@ -7,8 +7,10 @@ import (
 
 	"nudgebee/services/common"
 	"nudgebee/services/query"
+	"nudgebee/services/security"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // asMap parses a literal the way the gateway delivers one — as a decoded map,
@@ -435,4 +437,24 @@ func TestValidateDefinition_SnapshotTableNeedsItsOwnBucket(t *testing.T) {
 	assert.ErrorContains(t, ValidateDefinition(Definition{Panels: []Panel{panelWith(VizStat, count)}}), "needs a day bucket on starts_at")
 	assert.ErrorContains(t, ValidateDefinition(Definition{Panels: []Panel{panelWith(VizTimeseries, bucket("week"), count)}}), "needs a day bucket")
 	assert.NoError(t, ValidateDefinition(Definition{Panels: []Panel{panelWith(VizTable, count)}}), "a table shows the rows as they are")
+}
+
+// A table registered from outside this package is allowlisted for its
+// datasource, and refused to a tenant without the feature it needs.
+func TestAllowEntityTable(t *testing.T) {
+	const table = "registered_test_v2"
+	AllowEntityTable(DatasourceNudgebee, table, "SOME_FEATURE")
+	t.Cleanup(func() {
+		delete(entityQueryTables[DatasourceNudgebee], table)
+		delete(entityTableFeature, table)
+	})
+	q := map[string]any{"table": table, "columns": []any{map[string]any{"name": "id"}}}
+	require.NoError(t, ValidateEntityQuery(DatasourceNudgebee, q))
+
+	prev := featureEnabled
+	featureEnabled = func(*security.RequestContext, string, string) bool { return false }
+	t.Cleanup(func() { featureEnabled = prev })
+	_, err := ExecuteEntityQuery(userCtx(t, conflictUser),
+		EntityQueryRequest{Datasource: DatasourceNudgebee, Query: q, AccountIds: []string{"acc-1"}})
+	require.ErrorContains(t, err, "not available to this tenant")
 }

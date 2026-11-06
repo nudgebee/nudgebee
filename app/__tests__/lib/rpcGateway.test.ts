@@ -1190,7 +1190,7 @@ describe('actionHasCustomGrant (dynamic-RBAC gate)', () => {
 
   it('bee page reads: a workflows grant, scoped or global, admits them; the tenant-admin actions stay unreachable by scoped grants', () => {
     const routes = loadRpcRoutes();
-    for (const name of ['bees_list', 'bees_get_install', 'bees_list_runs', 'bees_list_approvals']) {
+    for (const name of ['bees_list', 'bees_get_install', 'bees_list_runs', 'bees_list_approvals', 'bees_list_findings']) {
       const route = { permission: 'workflows:Read', handler: '{{WORKFLOW_SERVER_URL}}/bees/x', accountEnforced: true };
       expect(classifyAction(name)).toEqual({ module: 'workflows', class: 'Read' });
       expect(actionHasCustomGrant(route, ['workflows:Read'])).toBe(true);

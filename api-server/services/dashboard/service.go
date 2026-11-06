@@ -13,6 +13,7 @@ import (
 	"nudgebee/services/security"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 )
 
 var (
@@ -72,6 +73,15 @@ const (
 )
 
 var variableNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// CloudWatchProvider is the provider name the metrics path uses for CloudWatch.
+// It is not an integration type, so a panel reaches it only by naming it or by
+// running on an AWS account with no provider pinned.
+const CloudWatchProvider = "aws_cloudwatch"
+
+// awsRegionPattern matches AWS region codes: us-east-1, ap-southeast-2,
+// us-gov-west-1, eu-central-2.
+var awsRegionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
 
 func validateVariables(variables []Variable) error {
 	seen := map[string]bool{}
@@ -180,6 +190,19 @@ func ValidateDefinition(def Definition) error {
 		// on their own default backend, most of which have no index at all.
 		if strings.TrimSpace(p.ProviderIndex) != "" && strings.TrimSpace(p.Provider) == "" {
 			return fmt.Errorf("panel %q: an index needs a provider to belong to", p.Title)
+		}
+		// Only CloudWatch reads a region from the panel; any other provider would
+		// carry a value nothing reads.
+		if region := strings.TrimSpace(p.Region); region != "" {
+			if p.Datasource != DatasourceMetrics {
+				return fmt.Errorf("panel %q: a %s panel has no region to pin", p.Title, p.Datasource)
+			}
+			if provider := strings.TrimSpace(p.Provider); provider != "" && provider != CloudWatchProvider {
+				return fmt.Errorf("panel %q: a region applies to CloudWatch only, not %s", p.Title, provider)
+			}
+			if !awsRegionPattern.MatchString(region) {
+				return fmt.Errorf("panel %q: %q is not an AWS region", p.Title, region)
+			}
 		}
 		// An integration is linked to specific accounts, so pinning one only
 		// means something on a panel that names exactly one account — on a wider
@@ -435,6 +458,42 @@ func Get(ctx *security.RequestContext, req GetRequest) (*Dashboard, error) {
 // version history is complete by construction rather than by remembering to
 // write it. Bindings are replaced wholesale when supplied.
 func Save(ctx *security.RequestContext, req SaveRequest) (*Dashboard, error) {
+	return save(ctx, req, false)
+}
+
+// CreateBuiltin creates a read-only dashboard: Save refuses to edit it and
+// Delete skips it, so only DeleteBuiltin removes it. For dashboards another
+// part of the product owns and removes, found again by their tags.
+func CreateBuiltin(ctx *security.RequestContext, req SaveRequest) (*Dashboard, error) {
+	if req.Id != "" {
+		return nil, errors.New("a built-in dashboard is created, never updated")
+	}
+	return save(ctx, req, true)
+}
+
+// DeleteBuiltin removes the tenant's built-in dashboards with one of ids or
+// carrying tag, and says how many it removed. The tag finds a dashboard whose
+// id its owner never got to record.
+func DeleteBuiltin(ctx *security.RequestContext, ids []string, tag string) (int, error) {
+	if len(ids) == 0 && tag == "" {
+		return 0, nil
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return 0, err
+	}
+	res, err := dbms.Db.Exec(
+		`DELETE FROM dashboards WHERE tenant_id = $1 AND is_builtin = true
+			AND (id::text = ANY($2) OR ($3 <> '' AND tags ? $3))`,
+		ctx.GetSecurityContext().GetTenantId(), pq.Array(ids), tag)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+func save(ctx *security.RequestContext, req SaveRequest, builtin bool) (*Dashboard, error) {
 	// Upgrade before validating: a caller replaying an old definition would
 	// otherwise be rejected for a shape this package knows how to migrate.
 	upgradeDefinition(&req.Definition)
@@ -481,10 +540,10 @@ func Save(ctx *security.RequestContext, req SaveRequest) (*Dashboard, error) {
 		}
 		err = tx.QueryRow(
 			`INSERT INTO dashboards (tenant_id, slug, title, description,
-				definition, tags, status, created_by, updated_by)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING id`,
+				definition, tags, status, created_by, updated_by, is_builtin)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9) RETURNING id`,
 			tenantId, slug, req.Title, req.Description,
-			defJson, tagsJson, status, userId).Scan(&id)
+			defJson, tagsJson, status, userId, builtin).Scan(&id)
 		if err != nil {
 			return nil, err
 		}

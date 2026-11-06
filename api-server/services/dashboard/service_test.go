@@ -161,6 +161,40 @@ func TestValidateDefinition_ProviderIndexNeedsAProvider(t *testing.T) {
 	require.NoError(t, ValidateDefinition(Definition{Panels: []Panel{p}}))
 }
 
+// A region is read only by CloudWatch, which a metrics panel reaches either by
+// naming it or by leaving the provider to each AWS account's default.
+func TestValidateDefinition_RegionIsCloudWatchOnly(t *testing.T) {
+	p := timeseriesPanel()
+	p.Datasource = DatasourceMetrics
+	p.Region = "eu-west-1"
+	require.NoError(t, ValidateDefinition(Definition{Panels: []Panel{p}}))
+
+	p.Provider = CloudWatchProvider
+	p.Region = "us-gov-west-1"
+	require.NoError(t, ValidateDefinition(Definition{Panels: []Panel{p}}))
+
+	p.Provider = "prometheus"
+	err := ValidateDefinition(Definition{Panels: []Panel{p}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CloudWatch only")
+
+	p.Provider = ""
+	for _, region := range []string{"EU-WEST-1", "eu-west", "eu-west-1; DROP", "europe"} {
+		p.Region = region
+		err = ValidateDefinition(Definition{Panels: []Panel{p}})
+		require.Error(t, err, region)
+		assert.Contains(t, err.Error(), "not an AWS region", region)
+	}
+
+	logs := timeseriesPanel()
+	logs.Datasource = DatasourceLogs
+	logs.Type = VizTable
+	logs.Region = "eu-west-1"
+	err = ValidateDefinition(Definition{Panels: []Panel{logs}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no region to pin")
+}
+
 // Every panel written before Provider existed carries none, and must keep
 // validating unchanged — the field needs no migration precisely because empty
 // already means "each account's own default".

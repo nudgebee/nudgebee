@@ -383,6 +383,9 @@ const NON_GRANTABLE_ACTIONS = new Set<string>([
   'bees_create_principal',
   'bees_delete_principal',
   'users_create_bee',
+  // A bee's packaged dashboards: created and removed by the install, read-only otherwise.
+  'bees_create_dashboard',
+  'bees_delete_dashboards',
   // Changing how far an installed bee goes, and previewing an install, are
   // tenant-admin only in runbook-server (bee/modes.go, install.go checkInstaller).
   'bees_update_modes',

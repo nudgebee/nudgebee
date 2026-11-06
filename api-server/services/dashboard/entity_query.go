@@ -9,6 +9,7 @@ import (
 
 	"nudgebee/services/query"
 	"nudgebee/services/security"
+	"nudgebee/services/tenant"
 )
 
 /*
@@ -77,6 +78,28 @@ var entityQueryTables = map[string]map[string]bool{
 
 // IsEntityDatasource reports whether a panel's data comes from the internal
 // query engine rather than from a provider or a relay command.
+// entityTableFeature is the tenant feature a table needs, for tables added with
+// AllowEntityTable; such a table is refused to a tenant without it.
+var entityTableFeature = map[string]string{}
+
+// AllowEntityTable lets panels of datasource query a table registered with the
+// query engine elsewhere (query.RegisterTable). feature, when set, is the
+// tenant feature it needs. Call it from an init().
+func AllowEntityTable(datasource, table, feature string) {
+	if entityQueryTables[datasource] == nil {
+		entityQueryTables[datasource] = map[string]bool{}
+	}
+	entityQueryTables[datasource][table] = true
+	if feature != "" {
+		entityTableFeature[table] = feature
+	}
+}
+
+// featureEnabled is the tenant feature lookup; a variable so tests can stub it.
+var featureEnabled = func(ctx *security.RequestContext, tenantID, feature string) bool {
+	return tenant.IsFeatureExplicitlyEnabled(ctx, tenantID, feature)
+}
+
 func IsEntityDatasource(datasource string) bool {
 	_, ok := entityQueryTables[datasource]
 	return ok
@@ -202,6 +225,9 @@ func ExecuteEntityQuery(ctx *security.RequestContext, req EntityQueryRequest) (*
 	q, err := decodeEntityQuery(req.Datasource, req.Query)
 	if err != nil {
 		return nil, err
+	}
+	if feature := entityTableFeature[q.Table]; feature != "" && !featureEnabled(ctx, ctx.GetSecurityContext().GetTenantId(), feature) {
+		return nil, fmt.Errorf("%q is not available to this tenant", q.Table)
 	}
 	if q.Limit <= 0 || q.Limit > maxEntityQueryLimit {
 		q.Limit = defaultEntityQueryLimit

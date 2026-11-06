@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Known metadata inconsistencies — these tables have pre-existing issues
@@ -379,4 +380,13 @@ func TestPermissionModuleTablesDeclareTenantColumn(t *testing.T) {
 		}
 		assert.NotEmpty(t, def.TenantIdColumnName, "table %s has PermissionModule %q but no TenantIdColumnName", name, def.PermissionModule)
 	}
+}
+
+// A table registered from outside the package is read like any other.
+func TestRegisterTable(t *testing.T) {
+	RegisterTable("Registered_Test_V2", TableDefinition{Name: "registered_test_v2", Snapshot: &SnapshotColumn{Column: "day", Unit: "day"}})
+	t.Cleanup(func() { delete(table_metadata, "registered_test_v2") })
+	def, ok := GetTableMetadata("registered_test_v2")
+	require.True(t, ok)
+	assert.Equal(t, "day", def.Snapshot.Unit)
 }

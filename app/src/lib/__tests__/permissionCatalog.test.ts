@@ -136,6 +136,8 @@ describe('permissionCatalog', () => {
     'bees_create_principal',
     'bees_delete_principal',
     'users_create_bee',
+    'bees_create_dashboard',
+    'bees_delete_dashboards',
     // Changing an installed bee's dial and previewing an install are tenant-admin
     // only in runbook-server.
     'bees_update_modes',

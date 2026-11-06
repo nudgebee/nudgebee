@@ -11552,6 +11552,14 @@ var tableAliases = map[string]string{
 	"cloud_list_account_integrations": "cloud_account_integrations_v2",
 }
 
+// RegisterTable adds a table defined outside this package to the registry
+// GetTableMetadata reads, so the engine, its RBAC and every check built on the
+// registry treat it like any other table. Call it from an init(): the registry
+// is read without a lock.
+func RegisterTable(name string, def TableDefinition) {
+	table_metadata[strings.ToLower(name)] = def
+}
+
 func GetTableMetadata(name string) (TableDefinition, bool) {
 	lower := strings.ToLower(name)
 	if canonical, ok := tableAliases[lower]; ok {

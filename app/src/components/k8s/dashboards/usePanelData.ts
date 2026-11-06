@@ -652,6 +652,7 @@ export function usePanelData({
     // provider's answer under the new provider's name.
     panel.provider,
     panel.provider_index,
+    panel.region,
     // Same for the integration: a new pin is a different database.
     panel.integration_id,
     targetsKey,
