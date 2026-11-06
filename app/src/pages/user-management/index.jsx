@@ -259,7 +259,9 @@ export default function UserManagement() {
       tabOptions.splice(groupsIdx + 1, 0, rolesOption);
       return { ...f, tabOptions };
     });
-    const all = [...filtersWithMergedGroups, ...otherRegisteredFilters].filter((f) => (!f.adminOnly || isAdmin) && (!f.requiresUiFeature || isUiFeatureEnabled(f.requiresUiFeature)));
+    const all = [...filtersWithMergedGroups, ...otherRegisteredFilters].filter(
+      (f) => (!f.adminOnly || isAdmin) && (!f.requiresUiFeature || isUiFeatureEnabled(f.requiresUiFeature))
+    );
     return all.map((f, i) => {
       if (f.tabOptions) {
         // A merged tab (Groups + Ownership): each sub-tab is gated on its own
