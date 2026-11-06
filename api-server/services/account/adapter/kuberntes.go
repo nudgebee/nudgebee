@@ -695,23 +695,33 @@ func (k *kuberntesAdapter) GetRecommendationResolutionStatus(ctx AccountAdapterC
 	if messagePtr != nil {
 		message = *messagePtr
 	}
-	resolutionStatus := RecommendationResolutionStatusInProgress
-	switch status {
-	case "COMPLETED":
-		resolutionStatus = RecommendationResolutionStatusSuccess
-		message = "Recommendation applied successfully"
-	case "FAILED":
-		resolutionStatus = RecommendationResolutionStatusFailed
-		message = agentFailureMessage(message)
-	case "TODO":
-		resolutionStatus = RecommendationResolutionStatusInProgress
-	}
-
+	resolutionStatus, message := agentTaskResolution(status, message)
 	return GetRecommendationResolutionStatusResponse{
 		Status:        resolutionStatus,
 		StatusMessage: message,
 	}, nil
 }
+
+// agentTaskResolution maps an agent_task status (and its stored response) to the
+// recommendation resolution status and the message shown for it. Any status not
+// listed (TODO, PROCESSING) is still in progress.
+func agentTaskResolution(status, message string) (RecommendationResolutionStatus, string) {
+	switch status {
+	case "COMPLETED":
+		return RecommendationResolutionStatusSuccess, "Recommendation applied successfully"
+	case "FAILED":
+		return RecommendationResolutionStatusFailed, agentFailureMessage(message)
+	case "TIMEOUT":
+		// Written by CleanUpAgentTask when the agent never picked the task up (or never
+		// reported back). Without this case the task read as in progress forever.
+		return RecommendationResolutionStatusFailed, agentTaskTimeoutMessage
+	}
+	return RecommendationResolutionStatusInProgress, message
+}
+
+// agentTaskTimeoutMessage is shown when an agent task timed out. The task may have
+// been mid-apply when it timed out, so the user is told to check before retrying.
+const agentTaskTimeoutMessage = "Timed out waiting for the cluster agent to apply this change. Check that the agent is connected and whether the change was applied, then try again."
 
 // agentFailureMessage returns the reason out of a failed agent task's response. The agent answers
 // {"msg": "...", "success": false, ...}; stored whole, every screen that says why an attempt failed

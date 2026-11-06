@@ -335,6 +335,27 @@ func prepareRecommendationQuery(tenant string, accountIds []string, own map[stri
 	}
 }
 
+// executeQuery is query.ExecuteQuery, swappable in tests.
+var executeQuery = query.ExecuteQuery
+
+// executeReportQuery runs a report query and turns a failure reported in the
+// response into an error. query.ExecuteQuery returns most failures in
+// QueryResponse.Errors with a nil error; checking only the error made a failed
+// query read as "no events" in a report.
+func executeReportQuery(context *security.RequestContext, req query.QueryRequest) (query.QueryResponse, error) {
+	resp, err := executeQuery(context, req)
+	if err != nil {
+		return resp, err
+	}
+	if len(resp.Errors) > 0 {
+		return resp, fmt.Errorf("report query on %s failed: %s", req.Table, resp.Errors[0].Message)
+	}
+	if resp.HasMore {
+		context.GetLogger().Warn("report query hit its row limit; report may be incomplete", "table", req.Table, "rows", len(resp.Rows))
+	}
+	return resp, nil
+}
+
 // calculateOpportunityLost calculates the total opportunity lost by not applying recommendations
 // over the last 30 days. Formula: sum(estimated_savings * min(days_open, 30) / 30)
 func calculateOpportunityLost(context *security.RequestContext, tenantId string, accountIds []string) (float64, error) {
@@ -384,7 +405,7 @@ func getTroubleshootHighlights(context *security.RequestContext, tenantId string
 
 	// Single combined query for all event types grouped by subject_type
 	combinedQuery := prepareCombinedHighlightQuery(tenantId, startDate, endDate, accountIds, own)
-	resp, err := query.ExecuteQuery(context, combinedQuery)
+	resp, err := executeReportQuery(context, combinedQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +425,7 @@ func getTroubleshootHighlights(context *security.RequestContext, tenantId string
 	}
 
 	queryRequest := prepareRecommendationQuery(tenantId, accountIds, own)
-	recommendationData, err := query.ExecuteQuery(context, queryRequest)
+	recommendationData, err := executeReportQuery(context, queryRequest)
 	if err != nil {
 		context.GetLogger().Error("Error executing query", "error", err)
 		return nil, err
@@ -871,7 +892,7 @@ func SendDailyEventsSummaryReport(context *security.RequestContext, request Tena
 
 		own := ownNamespacesForReport(context, tenant.Id)
 		queryRequest := prepareDailyTroubleshootCountsQuery(tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
-		response, err := query.ExecuteQuery(context, queryRequest)
+		response, err := executeReportQuery(context, queryRequest)
 		if err != nil {
 			context.GetLogger().Error("Error executing query", "error", err)
 			continue
@@ -886,7 +907,7 @@ func SendDailyEventsSummaryReport(context *security.RequestContext, request Tena
 		}
 
 		queryRequest = prepareTroubleshootSummaryQuery(tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
-		response, err = query.ExecuteQuery(context, queryRequest)
+		response, err = executeReportQuery(context, queryRequest)
 		if err != nil {
 			context.GetLogger().Error("Error executing query", "error", err)
 			continue

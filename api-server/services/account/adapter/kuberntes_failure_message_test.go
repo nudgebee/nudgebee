@@ -29,3 +29,25 @@ func TestAgentFailureMessage(t *testing.T) {
 		})
 	}
 }
+
+// A task CleanUpAgentTask marked TIMEOUT must end the resolution as Failed; before,
+// it fell through to InProgress and the recommendation stayed "In progress" forever.
+func TestAgentTaskResolution(t *testing.T) {
+	for _, tt := range []struct {
+		status, response string
+		want             RecommendationResolutionStatus
+		wantMessage      string
+	}{
+		{"COMPLETED", "", RecommendationResolutionStatusSuccess, "Recommendation applied successfully"},
+		{"FAILED", `{"msg": "deployment not found", "success": false}`, RecommendationResolutionStatusFailed, "deployment not found"},
+		{"TIMEOUT", "", RecommendationResolutionStatusFailed, agentTaskTimeoutMessage},
+		{"TODO", "queued", RecommendationResolutionStatusInProgress, "queued"},
+		{"PROCESSING", "applying", RecommendationResolutionStatusInProgress, "applying"},
+	} {
+		t.Run(tt.status, func(t *testing.T) {
+			got, msg := agentTaskResolution(tt.status, tt.response)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantMessage, msg)
+		})
+	}
+}

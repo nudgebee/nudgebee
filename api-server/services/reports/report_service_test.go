@@ -1,6 +1,7 @@
 package reports
 
 import (
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/internal/database/models"
 	"nudgebee/services/query"
+	"nudgebee/services/security"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1021,4 +1023,29 @@ func TestBatchRuleMatchesPriority(t *testing.T) {
 			t.Errorf("batchRuleMatchesPriority(%q, %q) = %v, want %v", c.ruleSeverity, c.priority, got, c.want)
 		}
 	}
+}
+
+// query.ExecuteQuery reports most failures in QueryResponse.Errors with a nil error.
+// A report must treat that as a failure, not as a query that found no events.
+func TestExecuteReportQuery_ErrorsInResponseFail(t *testing.T) {
+	orig := executeQuery
+	t.Cleanup(func() { executeQuery = orig })
+	ctx := security.NewRequestContextForSuperAdmin(slog.Default(), nil, nil)
+	req := query.QueryRequest{Table: "event_groupings_v2"}
+
+	executeQuery = func(*security.RequestContext, query.QueryRequest) (query.QueryResponse, error) {
+		return query.QueryResponse{Errors: []common.Error{common.ErrorInternal("Unable to execute query")}}, nil
+	}
+	_, err := executeReportQuery(ctx, req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "event_groupings_v2")
+	assert.Contains(t, err.Error(), "Unable to execute query")
+
+	rows := []query.QueryRow{{"account_id": "a1"}}
+	executeQuery = func(*security.RequestContext, query.QueryRequest) (query.QueryResponse, error) {
+		return query.QueryResponse{Rows: rows}, nil
+	}
+	resp, err := executeReportQuery(ctx, req)
+	require.NoError(t, err)
+	assert.Equal(t, rows, resp.Rows)
 }
