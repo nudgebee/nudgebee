@@ -204,7 +204,7 @@ func (s *ChronosphereMetricSource) FetchMetricsQuery(
 	ctx *security.RequestContext,
 	req FetchMetricsRequest,
 ) (OutputMetricQuery, error) {
-	instant := false
+	instant := req.Instant
 	if v, ok := req.Request["instant"].(bool); ok {
 		instant = v
 	}
@@ -295,34 +295,18 @@ func (s *ChronosphereMetricSource) FetchMetricsQuery(
 					QueryKey: queryKey,
 					Payload:  results,
 				})
-			}
-		case []any: // Instant query
-			results := make([]Result, 0, len(q))
-			for _, vecAny := range q {
-				vecMap := vecAny.(map[string]any)
-				metric := toStringMap(vecMap["metric"].(map[string]any))
-
-				var ts []int64
-				var vals []float64
-				if val, ok := vecMap["value"].([]any); ok && len(val) == 2 {
-					t, tOK := val[0].(float64)
-					s, sOK := val[1].(string)
-					if tOK && sOK {
-						if f, err := strconv.ParseFloat(s, 64); err == nil {
-							ts = []int64{int64(t)}
-							vals = []float64{f}
-						}
-					}
-				}
-				results = append(results, Result{
-					Metric:     metric,
-					Timestamps: ts,
-					Values:     vals,
+			} else if vectorResult, ok := q["vector_result"].([]any); ok { // Instant query, wrapped by earlier agents
+				output.Results = append(output.Results, QueryResult{
+					QueryKey: queryKey,
+					Payload:  parseInstantVectorEntries(vectorResult),
+					Query:    req.Queries[queryKey],
 				})
 			}
+		case []any: // Instant query
 			output.Results = append(output.Results, QueryResult{
 				QueryKey: queryKey,
-				Payload:  results,
+				Payload:  parseInstantVectorEntries(q),
+				Query:    req.Queries[queryKey],
 			})
 		}
 	}
