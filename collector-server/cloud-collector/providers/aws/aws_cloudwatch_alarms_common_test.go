@@ -321,7 +321,18 @@ func TestEnrichCloudWatchAlarm_PerfInsightsExpression(t *testing.T) {
 	assert.Equal(t, "db", got.ResourceType)
 	assert.Equal(t, ServiceNameRDS, got.ResourceServiceName)
 
+	// A second alarm on the same instance does not call AWS again.
+	calls := 0
+	rdsIdentifierByResourceId = func(_ context.Context, _ aws.Config, _ string) (string, bool) {
+		calls++
+		return "other", true
+	}
+	got = EnrichCloudWatchAlarm(context.Background(), info, false, &aws.Config{}, nil)
+	assert.Equal(t, "prod-sqlserver", got.ResourceId)
+	assert.Equal(t, 0, calls)
+
 	// Unknown instance: stays filed under the alarm name.
+	rdsIdentifierByResourceId = func(_ context.Context, _ aws.Config, _ string) (string, bool) { return "", false }
 	info.Expressions = []string{"DB_PERF_INSIGHTS('RDS', 'db-OTHER', 'x')"}
 	got = EnrichCloudWatchAlarm(context.Background(), info, false, &aws.Config{}, nil)
 	assert.Equal(t, "deadlocks", got.ResourceId)

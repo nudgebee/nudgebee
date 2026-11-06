@@ -989,8 +989,23 @@ func resolveRdsInstanceFromExpressions(ctx context.Context, cfg aws.Config, info
 	if info.Region != "" {
 		cfg.Region = info.Region
 	}
-	return rdsIdentifierByResourceId(ctx, cfg, dbiResourceId)
+	// The id-to-identifier mapping never changes, so a hit is kept. A miss is not:
+	// it may be a throttle, or an instance not yet created.
+	key := rdsIdentifierCacheKey{info.AccountNumber, cfg.Region, strings.ToLower(dbiResourceId)}
+	if cached, ok := rdsIdentifierCache.Load(key); ok {
+		return cached.(string), true
+	}
+	identifier, ok := rdsIdentifierByResourceId(ctx, cfg, dbiResourceId)
+	if ok {
+		rdsIdentifierCache.Store(key, identifier)
+	}
+	return identifier, ok
 }
+
+type rdsIdentifierCacheKey struct{ account, region, dbiResourceId string }
+
+// rdsIdentifierCache holds DbiResourceId -> DBInstanceIdentifier; one entry per RDS instance.
+var rdsIdentifierCache sync.Map
 
 // siblingResource is the resource a sibling metric series names for an alarm
 // whose own dimensions name none.
