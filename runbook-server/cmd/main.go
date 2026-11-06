@@ -214,6 +214,11 @@ func main() {
 		}()
 	}
 
+	// Process-wide, and only honoured before the first worker is created.
+	if size := config.Config.TemporalStickyCacheSize; size > 0 {
+		worker.SetStickyWorkflowCacheSize(size)
+		slog.Info("temporal sticky workflow cache size set", "size", size)
+	}
 	executor, err := workflow.NewWorkflowExecutor(dbStore, configService, temporalClient, dc)
 	if err != nil {
 		slog.Error("unable to create workflow executor", "error", err)

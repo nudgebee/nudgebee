@@ -148,6 +148,12 @@ type appConfig struct {
 	// matrix expansion run on the workflow goroutine; large definitions can
 	// legitimately exceed 1s. <= 0 keeps the SDK default.
 	TemporalDeadlockDetectionTimeoutSeconds int `mapstructure:"runbook_server_temporal_deadlock_detection_timeout_seconds"`
+	// TemporalStickyCacheSize caps how many workflow executions this process keeps
+	// cached in memory between workflow tasks, across all of its workers. The SDK
+	// default is 10,000, and each cached run holds its state: a burst of runs that
+	// stay open (activities retrying against a dependency that is down) can hold
+	// that memory until the cache evicts them. <= 0 keeps the SDK default.
+	TemporalStickyCacheSize int `mapstructure:"runbook_server_temporal_sticky_cache_size"`
 	// MatrixMaxCombinations caps the cartesian product a single matrix task may
 	// expand to before it is rejected. <= 0 disables the cap.
 	MatrixMaxCombinations int `mapstructure:"runbook_server_matrix_max_combinations"`
@@ -285,6 +291,7 @@ func init() {
 	viper.SetDefault("runbook_server_task_scripting_mode", "agent")
 	viper.SetDefault("runbook_server_temporal_queue", "runbook-tasks")
 	viper.SetDefault("runbook_server_temporal_deadlock_detection_timeout_seconds", 5)
+	viper.SetDefault("runbook_server_temporal_sticky_cache_size", 0)
 	viper.SetDefault("runbook_server_matrix_max_combinations", 1000)
 
 	// Template sync defaults preserve today's behavior: sync off, bundled source.

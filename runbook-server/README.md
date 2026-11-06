@@ -313,6 +313,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 |---|---|---|
 | `TEMPORAL_GRPC_ENDPOINT` | `localhost:7233` | Temporal frontend gRPC. |
 | `runbook_server_temporal_queue` | `runbook-tasks` | Task queue for the main executor worker. |
+| `runbook_server_temporal_sticky_cache_size` | `0` (SDK default, 10,000) | How many workflow runs the process keeps cached in memory between workflow tasks, across all workers. Lower it if memory stays high after a burst of runs that stay open. Set it in Helm via `env.RUNBOOK_SERVER_TEMPORAL_STICKY_CACHE_SIZE`. |
 
 ### RabbitMQ
 
