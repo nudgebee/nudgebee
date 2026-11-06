@@ -142,6 +142,10 @@ describe('permissionCatalog', () => {
     // only in runbook-server.
     'bees_update_modes',
     'bees_check_install',
+    // Connecting the tenant's own bee repository decides which bees its admins
+    // can install: tenant-admin only in runbook-server.
+    'bees_upsert_source',
+    'bees_delete_source',
     // Reloads the shared system templates for every tenant.
     'workflow_sync_templates',
     // Trace aggregates whose tables have no tenant column.

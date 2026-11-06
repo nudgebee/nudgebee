@@ -119,7 +119,7 @@ jest.mock('@components/tickets/TicketCreatePopupForm', () => ({
       <div data-testid='ticket-modal'>
         <div data-testid='ticket-subject'>{ticketData.subject}</div>
         <div data-testid='ticket-desc'>{ticketData.description}</div>
-        <button data-testid='ticket-success' onClick={onSuccess}>
+        <button data-testid='ticket-success' onClick={() => onSuccess({ ticketId: 'T-NEW', url: 'https://t/new' })}>
           Success
         </button>
         <button data-testid='ticket-failure' onClick={() => onFailure('Bad')}>
@@ -354,7 +354,7 @@ describe('KubernetesClusterUpgradeRecommendation (integration)', () => {
     expect(desc).toMatch(/\*\*Fixed Api Kind\*\*: PodSecurity/);
   });
 
-  it('refetches after ticket success', async () => {
+  it('shows the new ticket on its row after ticket success, without refetching', async () => {
     render(<KubernetesClusterUpgradeRecommendation kubernetes={{ id: 'acc-1', version: 'v1.28' }} />);
     await waitFor(() => expect(screen.getByTestId('menu-Create Ticket-r-1')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('menu-Create Ticket-r-1'));
@@ -362,7 +362,9 @@ describe('KubernetesClusterUpgradeRecommendation (integration)', () => {
 
     fireEvent.click(screen.getByTestId('ticket-success'));
 
-    await waitFor(() => expect(recommendationApi.getK8sRecommendation).toHaveBeenCalled());
+    expect(await screen.findByText('T-NEW')).toBeInTheDocument();
+    expect(screen.getByTestId('menu-Create Ticket-r-1')).toBeDisabled();
+    expect(recommendationApi.getK8sRecommendation).not.toHaveBeenCalled();
   });
 
   it('snackbar error on ticket failure', async () => {

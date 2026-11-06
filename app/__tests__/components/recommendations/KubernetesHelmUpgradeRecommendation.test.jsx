@@ -117,7 +117,7 @@ jest.mock('@components/tickets/TicketCreatePopupForm', () => ({
       <div data-testid='ticket-modal'>
         <div data-testid='ticket-subject'>{ticketData.subject}</div>
         <div data-testid='ticket-desc'>{ticketData.description}</div>
-        <button data-testid='ticket-success' onClick={onSuccess}>
+        <button data-testid='ticket-success' onClick={() => onSuccess({ ticketId: 'T-NEW', url: 'https://t/new' })}>
           Success
         </button>
         <button data-testid='ticket-failure' onClick={() => onFailure('Bad')}>
@@ -240,8 +240,9 @@ const sampleRecs = [
   },
 ];
 
+// Copied per call: the component writes new tickets into this array.
 const mockResponse = (items = sampleRecs) => ({
-  data: { recommendation: items, recommendation_aggregate: { aggregate: { count: items.length } } },
+  data: { recommendation: [...items], recommendation_aggregate: { aggregate: { count: items.length } } },
 });
 
 describe('KubernetesHelmUpgradeRecommendation (integration)', () => {
@@ -325,7 +326,7 @@ describe('KubernetesHelmUpgradeRecommendation (integration)', () => {
     expect(screen.getByTestId('ticket-desc').textContent).toMatch(/\*\*Latest Version\*\*: 1\.5\.0/);
   });
 
-  it('refetches list after ticket success', async () => {
+  it('shows the new ticket on its row after ticket success, without refetching', async () => {
     render(<KubernetesHelmUpgradeRecommendation accountId='acc-1' />);
     await waitFor(() => expect(screen.getByTestId('menu-Create Ticket-r-1')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('menu-Create Ticket-r-1'));
@@ -333,7 +334,9 @@ describe('KubernetesHelmUpgradeRecommendation (integration)', () => {
 
     fireEvent.click(screen.getByTestId('ticket-success'));
 
-    await waitFor(() => expect(recommendationApi.getK8sRecommendation).toHaveBeenCalled());
+    expect(await screen.findByText('T-NEW')).toHaveAttribute('href', 'https://t/new');
+    expect(screen.getByTestId('menu-Create Ticket-r-1')).toBeDisabled();
+    expect(recommendationApi.getK8sRecommendation).not.toHaveBeenCalled();
   });
 
   it('snackbar error on ticket failure', async () => {
