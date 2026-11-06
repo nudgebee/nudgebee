@@ -1478,7 +1478,7 @@ func TestSourceMarkdown(t *testing.T) {
 	cited := RemediationAction{Action: "Check consumers", Kind: RemediationKindFix, ExecuteCommand: "kubectl get pods",
 		Source: &PlanSource{Document: "Queue runbook", Step: "Step 3", Url: "https://wiki.example.com/q"}}
 	const line = "From runbook [Queue runbook](https://wiki.example.com/q): Step 3"
-	assert.Contains(t, optionText(cited, 0, -1), line, "the alert's thread")
+	assert.Contains(t, optionText(cited, 0, -1, ""), line, "the alert's thread")
 	assert.Contains(t, planMarkdown(RemediationPlan{Actions: []RemediationAction{cited}}), line, "the conversation")
 }
 

@@ -520,7 +520,11 @@ func optionsPost(view alertThreadView) threadPost {
 		if i < len(after) {
 			runsAfter = after[i]
 		}
-		section := threadSection{Text: optionText(a, i, runsAfter)}
+		repo := ""
+		if view.Loop != nil {
+			repo = optionRepoOf(view.Loop.OptionRepos, i+1).Repo
+		}
+		section := threadSection{Text: optionText(a, i, runsAfter, repo)}
 		if picking {
 			var repos []optionRepo
 			if view.Loop != nil {
@@ -579,8 +583,9 @@ func optionKind(a RemediationAction) string {
 }
 
 // optionText is one option of the plan, numbered from 1: "N · title" with its kind (and the option it runs after),
-// then one short line on what it changes, with its trade-off when the plan names one.
-func optionText(a RemediationAction, index, after int) string {
+// then one short line on what it changes (in repo, the option's known repository, when there is one), with its
+// trade-off when the plan names one.
+func optionText(a RemediationAction, index, after int, repo string) string {
 	text := fmt.Sprintf("**%d · %s** · _%s_", index+1, firstLine(optionTitle(a)), optionKind(a))
 	if after >= 0 {
 		text += fmt.Sprintf(" · after option %d", after+1)
@@ -596,7 +601,7 @@ func optionText(a RemediationAction, index, after int) string {
 		if t := strings.TrimSpace(rc.Target); t != "" {
 			line += " in " + t
 		}
-		if repo := strings.TrimSpace(rc.Repo); repo != "" {
+		if repo != "" {
 			line += " (" + repo + ")"
 		}
 		line = firstLine(line)

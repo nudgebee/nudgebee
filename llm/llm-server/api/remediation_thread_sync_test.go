@@ -92,7 +92,7 @@ func TestThreadOptionsWhilePicking(t *testing.T) {
 	assert.Equal(t, "### Fix options · v2\n**Root cause:** bad image tag", options.Text, "the cause in one line; the options are sections")
 	require.Len(t, options.Sections, 3, "one section per option")
 	assert.Equal(t, "**1 · Roll back the image** · _fix_\n`kubectl rollout undo deployment/web -n shop`", options.Sections[0].Text)
-	assert.Equal(t, "**2 · Pin the tag** · _code_\npin the tag in chart/values.yaml (example/web)", options.Sections[1].Text)
+	assert.Equal(t, "**2 · Pin the tag** · _code_\npin the tag in chart/values.yaml (https://github.com/example/web)", options.Sections[1].Text)
 	assert.Equal(t, "**3 · Raise the quota** · _infrastructure change_\nraise it in the project quota", options.Sections[2].Text)
 	assert.Equal(t, threadButton{Kind: "pick", Label: "Use this fix", Option: 1, Style: "primary"}, *options.Sections[0].Button)
 	assert.Equal(t, threadButton{Kind: "pr", Label: "Raise a PR", Option: 2}, *options.Sections[1].Button)

@@ -1706,7 +1706,7 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
     expect(row).toHaveTextContent('Code fix');
     const change = screen.getByTestId('remediation-loop-option-change-1');
     expect(change).toHaveTextContent('worker/fetch.go');
-    expect(change).toHaveTextContent('repo example-org/worker');
+    expect(change).toHaveTextContent('repo https://github.com/example-org/worker');
     expect(change).toHaveTextContent('Set a bounded MaxOutputSize on FetchOptions');
     expect(change).toHaveTextContent('Why: Unbounded output buffering exhausts the container memory');
     expect(screen.queryByTestId('remediation-loop-ask-option-1')).toBeNull();
@@ -1728,7 +1728,7 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
     expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalledWith(
       expect.objectContaining({
         session_id: 'event-fp1',
-        query: `Raise a PR for option 1 of plan v3: Set a bounded MaxOutputSize on FetchOptions in worker/fetch.go (repo example-org/worker). Root cause: The fetch worker buffers command output without a limit. ${PR_REPLY_ASK}`,
+        query: `Raise a PR for option 1 of plan v3: Set a bounded MaxOutputSize on FetchOptions in worker/fetch.go (repo https://github.com/example-org/worker). Root cause: The fetch worker buffers command output without a limit. ${PR_REPLY_ASK}`,
       })
     );
     await act(async () => resolveSend(sentOk));
@@ -1802,14 +1802,14 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
   it('a code fix whose repository the workload is not known to come from: Raise a PR…, not one click', () => {
     renderPanel({
       ...codePlan,
-      loop: { ...codePlan.loop, option_repos: [{ option: 1, repo: 'https://github.com/example-org/worker', known: 'integration' }] },
+      loop: { ...codePlan.loop, option_repos: [{ option: 1 }] },
     });
     expect(screen.queryByTestId('remediation-loop-raise-pr-1')).toBeNull();
     expect(screen.getByTestId('remediation-loop-pick-repo-1')).toHaveTextContent('Raise a PR…');
     expect(headline()).toHaveTextContent('Cause is in code — fix needs a change');
   });
 
-  it('picking a repository: the connected guess is selected, a code repository is saved on the workload, and the pick names it', async () => {
+  it('picking a repository: none is selected until the person picks one (#42887), a code repository is saved on the workload, and the pick names it', async () => {
     apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
     apiKubernetes.upsertResourceAttributes.mockResolvedValue({});
     apiTickets.listGitIntegrations.mockResolvedValue([
@@ -1827,13 +1827,17 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
     ]);
     const unknown = {
       ...codePlan,
-      loop: { ...codePlan.loop, option_repos: [{ option: 1, repo: 'https://github.com/example-org/worker', known: 'integration' }] },
+      loop: { ...codePlan.loop, option_repos: [{ option: 1 }] },
     };
     renderPanel(unknown);
     fireEvent.click(screen.getByTestId('remediation-loop-pick-repo-1'));
-    await screen.findByTestId('remediation-loop-repo-picker');
-    await waitFor(() => expect(screen.getByTestId('remediation-loop-repo-raise')).not.toBeDisabled());
-    expect(screen.getByTestId('remediation-loop-repo-picker')).toHaveTextContent('saved as this workload’s code repository');
+    const picker = await screen.findByTestId('remediation-loop-repo-picker');
+    const trigger = await within(picker).findByLabelText('Connected repositories', { selector: 'button' });
+    expect(screen.getByTestId('remediation-loop-repo-raise')).toBeDisabled();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByText('GitHub: org / worker'));
+    expect(screen.getByTestId('remediation-loop-repo-raise')).not.toBeDisabled();
+    expect(picker).toHaveTextContent('saved as this workload’s code repository');
     fireEvent.click(screen.getByTestId('remediation-loop-repo-raise'));
     await waitFor(() =>
       expect(apiKubernetes.upsertResourceAttributes).toHaveBeenCalledWith('res-worker', 'acc-1', [
@@ -1867,11 +1871,13 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
     ]);
     renderPanel({
       ...codePlan,
-      loop: { ...codePlan.loop, option_repos: [{ option: 1, repo: 'https://github.com/example-org/worker', known: 'integration' }] },
+      loop: { ...codePlan.loop, option_repos: [{ option: 1 }] },
     });
     fireEvent.click(screen.getByTestId('remediation-loop-pick-repo-1'));
-    await screen.findByTestId('remediation-loop-repo-picker');
-    await waitFor(() => expect(screen.getByTestId('remediation-loop-repo-raise')).not.toBeDisabled());
+    const picker = await screen.findByTestId('remediation-loop-repo-picker');
+    const trigger = await within(picker).findByLabelText('Connected repositories', { selector: 'button' });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByText('GitHub: org / worker'));
     fireEvent.click(screen.getByTestId('remediation-loop-repo-raise'));
     await waitFor(() => expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByTestId('remediation-loop-repo-picker')).toBeNull());

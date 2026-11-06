@@ -121,9 +121,13 @@ describe('C1 run records', () => {
 describe('Raise a PR request', () => {
   it('asks for the PR link first, in the same words as the server', () => {
     const action = { action: 'x', required_change: { where: 'code', target: 't', change: 'c', repo: 'example-org/web' } };
-    expect(prRequestText({ index: 1, res: { version: 2 }, action })).toBe(
-      `Raise a PR for option 1 of plan v2: c in t (repo example-org/web). ${PR_REPLY_ASK}`
+    expect(prRequestText({ index: 1, res: { version: 2 }, action, repo: 'https://github.com/example-org/web' })).toBe(
+      `Raise a PR for option 1 of plan v2: c in t (repo https://github.com/example-org/web). ${PR_REPLY_ASK}`
     );
+  });
+  it('names only the repository the PR goes to, never the one the plan wrote (#42887)', () => {
+    const action = { action: 'x', required_change: { where: 'code', target: 't', change: 'c', repo: 'example-org/unrelated' } };
+    expect(prRequestText({ index: 1, res: { version: 2 }, action })).toBe(`Raise a PR for option 1 of plan v2: c in t. ${PR_REPLY_ASK}`);
   });
 });
 
@@ -139,10 +143,7 @@ describe('how an option is carried out (llm-server pickMode and optionRepos)', (
   });
   it('one click only for the workload’s own repository', () => {
     const loop = {
-      option_repos: [
-        { option: 1, repo: 'https://github.com/org/web', known: 'workload' },
-        { option: 2, repo: 'org/infra', known: 'integration' },
-      ],
+      option_repos: [{ option: 1, repo: 'https://github.com/org/web', known: 'workload' }],
     };
     expect(optionMode(change('code', 'org/web'), optionRepoOf(loop, 1))).toBe('pr');
     expect(optionMode(change('deployment_source', 'org/infra'), optionRepoOf(loop, 2))).toBe('pr_pick');

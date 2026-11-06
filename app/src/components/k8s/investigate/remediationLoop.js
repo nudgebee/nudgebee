@@ -353,9 +353,9 @@ export function repoChangeOf(action) {
 }
 
 // optionRepoOf is how option n's repository is known (loop.option_repos, llm-server optionRepos): {repo, known} with
-// known 'workload' (the workload comes from it), 'integration' (a connected repository) or '' (none known). When the
-// server read that repository's files: targetMissing (the target is in none of them, on branch targetRef) and
-// otherEnvs (the same file for another environment, also in the repository).
+// known 'workload' (the workload comes from it) or '' (none known). When the server read that repository's files:
+// targetMissing (the target is in none of them, on branch targetRef) and otherEnvs (the same file for another
+// environment, also in the repository).
 export function optionRepoOf(loop, n) {
   const found = (Array.isArray(loop?.option_repos) ? loop.option_repos : []).find((r) => Number(r?.option) === n);
   return {
@@ -409,7 +409,7 @@ export function prRequestText({ index, res, action, repo }) {
   const rc = requiredChangeOf(action) || {};
   const version = Number.isInteger(res?.version) && res.version > 0 ? ` of plan v${res.version}` : '';
   const cause = firstLine(res?.root_cause);
-  const where = trimmed(repo) || rc.repo;
+  const where = trimmed(repo);
   return `Raise a PR for option ${index}${version}: ${rc.change}${rc.target ? ` in ${rc.target}` : ''}${where ? ` (repo ${where})` : ''}.${
     cause ? ` Root cause: ${cause}` : ''
   } ${PR_REPLY_ASK}`;

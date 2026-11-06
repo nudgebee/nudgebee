@@ -105,12 +105,12 @@ func TestSourceFixIsKeptAsAFix(t *testing.T) {
 	assert.NoError(t, firingPlanRefusal(context.Background(), "acct", "evt-worker-oom", plan), "a fix and a mitigation: stored")
 }
 
-// The cards and get_remediation_plan say what a source step is, like the tab: the change, where and in which repo,
-// made in source and then marked done; not "a person makes this change".
+// The cards and get_remediation_plan say what a source step is, like the tab: the change and where, never the model's
+// repository (#42887), made in source and then marked done; not "a person makes this change".
 func TestSourceStepTextAgreesWithTheTab(t *testing.T) {
 	code := RemediationAction{Action: "Bound fetch output", Kind: RemediationKindFix, Delivery: DeliverySource,
 		RequiredChange: &RequiredChange{Where: "code", Target: "worker/fetch.go", Change: "set MaxOutputSize", Repo: "example/worker"}}
-	assert.Equal(t, "Code fix in worker/fetch.go (example/worker): set MaxOutputSize", sourceChangeText(code))
+	assert.Equal(t, "Code fix in worker/fetch.go: set MaxOutputSize", sourceChangeText(code))
 	deploy := leakSourceFixOnly().Actions[0]
 	assert.Equal(t, "Change in the deployment source in Deployment demo/leaky-app container command script: bound the cache to 10000 entries with LRU eviction",
 		sourceChangeText(deploy))
@@ -122,7 +122,7 @@ func TestSourceStepTextAgreesWithTheTab(t *testing.T) {
 	assert.NotContains(t, decision, "a person makes this change")
 
 	// The Slack thread's fix options say the same, and offer no Run for it.
-	last := optionText(deploy, 0, -1)
+	last := optionText(deploy, 0, -1, "")
 	assert.Contains(t, last, "_change in the deployment source_")
 	assert.Contains(t, last, "bound the cache to 10000 entries with LRU eviction in Deployment demo/leaky-app")
 	assert.NotContains(t, last, "A person makes this change")
@@ -135,7 +135,6 @@ func TestSourceStepTextAgreesWithTheTab(t *testing.T) {
 	config.Config.BaseUrl = "https://app.example.com"
 	choose := optionButton(deploy, 0, nil, "e1")
 	assert.Equal(t, threadButton{Kind: "link", Label: "Choose the repo in NudgeBee", Option: 1, Url: "https://app.example.com/investigate?id=e1"}, choose)
-	assert.Equal(t, choose, optionButton(deploy, 0, []optionRepo{{Option: 1, Repo: "acme/infra", Known: repoKnownIntegration}}, "e1"), "a connected guess is confirmed on the tab")
 	assert.Equal(t, threadButton{Kind: "pr", Label: "Raise a PR", Option: 1},
 		optionButton(deploy, 0, []optionRepo{{Option: 1, Repo: "https://github.com/acme/infra", Known: repoKnownWorkload}}, "e1"))
 

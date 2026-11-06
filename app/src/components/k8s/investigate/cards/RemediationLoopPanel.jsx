@@ -170,23 +170,10 @@ function CommandBlock({ command }) {
 
 CommandBlock.propTypes = { command: PropTypes.string.isRequired };
 
-// repoPath is a repository's host-less path in lower case ("org/repo"), from a URL, a git remote or a bare path.
-const repoPath = (value) =>
-  trimmed(value)
-    .toLowerCase()
-    .replace(/^git@([^:]+):/, '$1/')
-    .replace(/^[a-z]+:\/\//, '')
-    .replace(/\.git$/, '')
-    .replace(/\/+$/, '');
-const sameRepo = (a, b) => {
-  const [x, y] = [repoPath(a), repoPath(b)];
-  return Boolean(x && y) && (x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`));
-};
-
 // RepoPicker asks which of the account's connected repositories (its GitHub and GitLab integrations) a pull request
-// goes to, with the plan's own guess selected when it is one of them. saves: a code repository is then saved on the
-// workload.
-function RepoPicker({ guess, saves, onPick, onClose }) {
+// goes to, none selected: a repository the plan names is not evidence (#42887). saves: a code repository is then saved
+// on the workload.
+function RepoPicker({ saves, onPick, onClose }) {
   const [integrations, setIntegrations] = useState(null);
   const [chosen, setChosen] = useState('');
   useEffect(() => {
@@ -198,7 +185,7 @@ function RepoPicker({ guess, saves, onPick, onClose }) {
   const options = (integrations || []).flatMap((i) =>
     (i.projects || []).map((p) => ({ label: `${i.label} / ${p.name || p.key}`, url: `${i.url}/${p.key}` }))
   );
-  const url = chosen || options.find((o) => sameRepo(o.url, guess))?.url || '';
+  const url = chosen;
   return (
     <Modal
       open
@@ -240,7 +227,6 @@ function RepoPicker({ guess, saves, onPick, onClose }) {
 }
 
 RepoPicker.propTypes = {
-  guess: PropTypes.string,
   saves: PropTypes.bool,
   onPick: PropTypes.func.isRequired,
   onClose: PropTypes.func.isRequired,
@@ -365,7 +351,7 @@ function OptionRow({
               <Box component='code' sx={{ fontFamily: 'var(--ds-font-mono)' }}>
                 {change.target}
               </Box>
-              {change.repo ? <Box component='span' sx={{ color: 'var(--ds-gray-600)' }}>{` · repo ${change.repo}`}</Box> : null}
+              {repo?.repo ? <Box component='span' sx={{ color: 'var(--ds-gray-600)' }}>{` · repo ${repo.repo}`}</Box> : null}
             </Box>
           ) : null}
           {/* What the server found when it read the repository's files: said as a check, the person decides. */}
@@ -1346,7 +1332,7 @@ const RemediationLoopPanel = ({
   // A code fix with a repository: the alert's chat raises the PR (the assistant's own code-change flow).
   const raisePr = async (n, action, repo = '') => {
     const at = new Date().toISOString();
-    if (await sendPick(n, prRequestText({ index: n, res: remediation, action, repo }), { pr: true, repo })) {
+    if (await sendPick(n, prRequestText({ index: n, res: remediation, action, repo: repo || optionRepoOf(loop, n).repo }), { pr: true, repo })) {
       setPrPick({ option: n, planVersion: trimmed(remediation?.plan_version), at, title: optionTitle(action) });
       return true;
     }
@@ -2486,7 +2472,6 @@ const RemediationLoopPanel = ({
       )}
       {repoPicker ? (
         <RepoPicker
-          guess={optionRepoOf(loop, repoPicker.option).repo || requiredChangeOf(repoPicker.action)?.repo || ''}
           saves={requiredChangeOf(repoPicker.action)?.where === 'code' && Boolean(trimmed(loop.workload_resource_id)) && canAct}
           onPick={(url) => pickRepoAndRaise(repoPicker.option, repoPicker.action, url)}
           onClose={() => setRepoPicker(null)}

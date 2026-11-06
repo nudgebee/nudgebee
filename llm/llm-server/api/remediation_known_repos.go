@@ -17,16 +17,14 @@ import (
 
 // Raise a PR (#40734). A plan option's repository is written by the model, so it is checked when the plan is read,
 // not trusted: "workload" when the alert's workload is known to come from it (its source or deployment annotations,
-// a repository a person saved on the workload, or a VM service's linked repository), one click; "integration" when
-// it is one of the account's connected repositories, which the person confirms; otherwise the person picks one.
-// The stored plan keeps what the model wrote.
-const (
-	repoKnownWorkload    = "workload"
-	repoKnownIntegration = "integration"
-)
+// a repository a person saved on the workload, a VM service's linked repository, or the repository a CI alert is
+// about), one click; otherwise the person picks one. A connected repository the model names is not evidence: on dev
+// it named one from an unrelated alert for a workload applied with kubectl (#42887). The stored plan keeps what the
+// model wrote.
+const repoKnownWorkload = "workload"
 
 // optionRepo is how a plan option that changes a repository is raised: Option numbers it from 1; Repo is the known
-// repository, else the model's guess ("" for none); Known is repoKnownWorkload, repoKnownIntegration or "".
+// repository ("" for none); Known is repoKnownWorkload or "".
 //
 // When the known repository's file list could be read (agents.RepoTreeOf), the option's target is checked against
 // it: TargetFound is false, with the branch read (TargetRef), only when the full list was read and nothing matched;
@@ -98,6 +96,9 @@ var workloadRepos = func(ctx *security.RequestContext, accountId, eventId string
 	if link := vmServiceCodeLink(ctx, eventId, labels); link.Repo != "" {
 		facts.Repos = append(facts.Repos, link.Repo)
 	}
+	if event.SubjectType == "repository" && event.SubjectNamespace != "" {
+		facts.Repos = append(facts.Repos, event.SubjectNamespace)
+	}
 	if raw, err := json.Marshal(facts); err == nil {
 		_ = common.CacheSet(workloadReposCacheNS, key, raw)
 	}
@@ -142,12 +143,10 @@ func optionRepos(ctx *security.RequestContext, accountId, eventId string, plan R
 		if !repoChange(a) {
 			continue
 		}
-		o := optionRepo{Option: i + 1, Repo: strings.TrimSpace(a.RequiredChange.Repo)}
-		if o.Repo != "" {
-			if known := matchingRepo(o.Repo, workload.Repos); known != "" {
+		o := optionRepo{Option: i + 1}
+		if repo := strings.TrimSpace(a.RequiredChange.Repo); repo != "" {
+			if known := matchingRepo(repo, workload.Repos); known != "" {
 				o.Repo, o.Known = known, repoKnownWorkload
-			} else if listed := integrationRepo(ctx, accountId, o.Repo); listed != "" {
-				o.Repo, o.Known = listed, repoKnownIntegration
 			}
 		}
 		if target := singlePath(a.RequiredChange.Target); o.Known != "" && target != "" {

@@ -77,16 +77,12 @@ var sourceWhereLabels = map[string]string{"code": "Code fix", "deployment_source
 	"infrastructure": "Infrastructure change", "dependency": "Dependency change", "process": "Process change"}
 
 // sourceChangeText describes a step whose fix is a change in source, as the cards and get_remediation_plan show it:
-// "Code fix in <target> (<repo>): <change>"; "" for a step with a command or without a usable required change.
+// "Code fix in <target>: <change>"; "" for a step with a command or without a usable required change.
 func sourceChangeText(a RemediationAction) string {
 	rc := a.RequiredChange
 	if strings.TrimSpace(a.ExecuteCommand) != "" || !rc.actionable() {
 		return ""
 	}
 	label := firstNonEmpty(sourceWhereLabels[strings.ToLower(strings.TrimSpace(rc.Where))], "Change in source")
-	text := label + " in " + strings.TrimSpace(rc.Target)
-	if repo := strings.TrimSpace(rc.Repo); repo != "" {
-		text += " (" + repo + ")"
-	}
-	return text + ": " + strings.TrimSpace(rc.Change)
+	return label + " in " + strings.TrimSpace(rc.Target) + ": " + strings.TrimSpace(rc.Change)
 }

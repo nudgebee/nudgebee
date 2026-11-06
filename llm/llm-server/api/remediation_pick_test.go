@@ -50,8 +50,8 @@ func TestPickRefusal(t *testing.T) {
 		{"code fix as a PR, its repository the workload's", remediationPickRequest{PlanVersion: "v-hash", Option: 2, Kind: pickKindPR}, "", func(f *pickFacts) {
 			f.Repos = []optionRepo{{Option: 2, Repo: "https://github.com/acme/api", Known: repoKnownWorkload}}
 		}, 0, ""},
-		{"a connected repository is confirmed by the person", remediationPickRequest{PlanVersion: "v-hash", Option: 2, Kind: pickKindPR}, "", func(f *pickFacts) {
-			f.Repos = []optionRepo{{Option: 2, Repo: "https://github.com/acme/api", Known: repoKnownIntegration}}
+		{"no repository known for the option", remediationPickRequest{PlanVersion: "v-hash", Option: 2, Kind: pickKindPR}, "", func(f *pickFacts) {
+			f.Repos = []optionRepo{{Option: 2}}
 		}, http.StatusConflict, "pick the repository"},
 		{"a repository the person picked", remediationPickRequest{PlanVersion: "v-hash", Option: 2, Kind: pickKindPR, Repo: "acme/api"}, "", func(f *pickFacts) {
 			f.PickedRepo = "https://github.com/acme/api"
