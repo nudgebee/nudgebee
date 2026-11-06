@@ -40,6 +40,9 @@ jest.mock('src/utils/common', () => ({
     }
   },
   snakeToTitleCase: (s) => s,
+  // Pulled in by formatModuleName (PermissionMatrix.jsx -> integrationProviderGrants.ts),
+  // which the Roles cell's effective-permissions tooltip now uses.
+  getCloudProviderLabel: (p) => p,
 }));
 
 jest.mock('@shared/format/Text', () => ({

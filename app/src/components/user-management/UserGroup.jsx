@@ -6,7 +6,10 @@ import { EditIcon } from '@assets';
 import GroupModal from './modal/GroupModal';
 import { canManage, canReadCustomRoles } from '@lib/auth';
 import useAdminAction from './useAdminAction';
-import { listCustomRoles } from '@api1/roles';
+import { listCustomRoles, getPermissionCatalog } from '@api1/roles';
+import Tooltip from '@ui/Tooltip';
+import Chip from '@ui/Chip';
+import EffectivePermissionsList, { groupEffectivePermissions } from './EffectivePermissionsList';
 import UserGroupUsers from './UserGroupUsers';
 import Datetime from '@shared/format/Datetime';
 import Text from '@shared/format/Text';
@@ -18,6 +21,7 @@ import { safeJSONParse, snakeToTitleCase } from 'src/utils/common';
 import PropTypes from 'prop-types';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from 'src/utils/colors';
+import { formatModuleName } from '@shared/settings/PermissionMatrix';
 
 function UserGroup({ groupNames = [], onUserUpdate }) {
   const [groupModalVisible, setGroupModalVisible] = React.useState(false);
@@ -36,6 +40,9 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
   // returns — so a group whose only role is a custom one rendered an empty
   // Roles cell until this was joined in client-side.
   const [customRoles, setCustomRoles] = useState([]);
+  // Built-in roles' derived grant sets, for the Roles cell's consolidated
+  // effective-permissions tooltip (same idea as AllUsers.jsx's Role cell).
+  const [systemRoles, setSystemRoles] = useState([]);
 
   const handleEditGroupModal = (event, groupData) => {
     event.stopPropagation();
@@ -97,7 +104,24 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
       .catch((err) => {
         console.error('Failed to load custom roles for the groups list:', err);
       });
+    getPermissionCatalog()
+      .then((res) => setSystemRoles(res?.systemRoles ?? []))
+      .catch((err) => {
+        console.error('Failed to load the permission catalog for the groups list:', err);
+      });
   }, []);
+
+  // Built-in system role key → its "<module>:<class>" grant set.
+  const systemRolePermsByKey = useMemo(() => {
+    const map = new Map();
+    for (const role of systemRoles) {
+      map.set(
+        role.systemKey,
+        (role.permissions ?? []).map((p) => `${p.module}:${p.class}`)
+      );
+    }
+    return map;
+  }, [systemRoles]);
 
   useEffect(() => {
     fetchCustomRoles();
@@ -224,6 +248,7 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
       if (!ug[0].drilldownQuery?.group_roles) {
         return ug;
       }
+      const groupId = ug[0]?.drilldownQuery?.group_id;
       const groupRoles = ug[0].drilldownQuery.group_roles;
       const namespacePermission = groupRoles.filter((np) => np.entity_type === 'k8s_namespace');
       const accountPermission = groupRoles.filter((np) => np.entity_type === 'account');
@@ -288,7 +313,7 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
           />
         </ListItem>
       ));
-      const customList = renderPermissionList(customRolesByGroup.get(ug[0].drilldownQuery.group_id) ?? [], 'Custom Roles', (h) => (
+      const customList = renderPermissionList(customRolesByGroup.get(groupId) ?? [], 'Custom Roles', (h) => (
         <ListItem key={`${h.roleId}:${h.accountId ?? 'tenant'}`} sx={userGroupStyle.listItem}>
           <ListItemText
             sx={userGroupStyle.listItemText}
@@ -303,9 +328,57 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
           />
         </ListItem>
       ));
+      // Union of every grant the group holds — built-in roles (namespace,
+      // account, tenant) plus every bound custom role's grants — as
+      // "<module>:<class>" keys. Shown on hover so an admin can read the
+      // group's effective access without reconstructing it from the role list
+      // by hand (same idea as AllUsers.jsx's Role cell).
+      const effectivePermissions = (() => {
+        const grants = new Set();
+        for (const p of [...namespacePermission, ...accountPermission, ...tenantPermission]) {
+          for (const g of systemRolePermsByKey.get(p.role) ?? []) grants.add(g);
+        }
+        for (const entry of customRolesByGroup.get(groupId) ?? []) {
+          const role = customRoles.find((r) => r.id === entry.roleId);
+          for (const p of role?.permissions ?? []) grants.add(`${p.module}:${p.class}`);
+        }
+        return groupEffectivePermissions(grants);
+      })();
+      const totalGrants = effectivePermissions.reduce((sum, p) => sum + p.classes.length, 0);
+      const permissionsSummary = effectivePermissions.length > 0 && (
+        <Tooltip
+          variant='explainer'
+          title={`Effective permissions — ${totalGrants} ${totalGrants === 1 ? 'grant' : 'grants'}`}
+          // The list's module names + up to 3 chips + a copy icon need more room
+          // than the default auto-width, which can't measure text inside Text/Chip
+          // (it only walks JSX children, not the `value` prop) and falls back to
+          // 300px. minWidth keeps a short grant list from rendering narrower than
+          // the chip row needs; maxWidth caps a long module name.
+          tooltipStyle={{ minWidth: '380px', maxWidth: '440px' }}
+          desc={
+            // stopPropagation: MUI portals the tooltip content to document.body,
+            // but React still bubbles the click through the component tree
+            // rather than the DOM tree — without this, clicking inside the
+            // list (or typing in its search box) also toggled the table row's
+            // expand/collapse underneath it. Scrolling is
+            // EffectivePermissionsList's own concern.
+            <Box onClick={(e) => e.stopPropagation()}>
+              <EffectivePermissionsList permissions={effectivePermissions} formatLabel={formatModuleName} />
+            </Box>
+          }
+        >
+          {/* Anchor on a span: Tooltip clones its child with a ref, which Chip doesn't forward. */}
+          <Box component='span' sx={{ display: 'inline-flex', mb: 'var(--ds-space-1)' }} data-testid={`group-permissions-${groupId}`}>
+            <Chip variant='tag' size='xs' tone='neutral'>
+              Permissions · {effectivePermissions.length}
+            </Chip>
+          </Box>
+        </Tooltip>
+      );
       ug[4] = {
         component: (
           <>
+            {permissionsSummary}
             {namespaceList}
             {accountList}
             {tenantList}
@@ -317,7 +390,7 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
     });
 
     setUserGroupList(updatedUserGroupList);
-  }, [accounts, groupFdqn, customRolesByGroup]);
+  }, [accounts, groupFdqn, customRolesByGroup, customRoles, systemRolePermsByKey]);
 
   const userGroupTableHeaders = [
     { name: 'Group Name', width: '15%' },

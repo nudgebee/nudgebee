@@ -7,7 +7,7 @@ import apiUserManagement from '@api1/user';
 import { useSession } from 'next-auth/react';
 import { canManage, isTenantWideRole, hasPermission, canReadCustomRoles } from '@lib/auth';
 import useAdminAction from './useAdminAction';
-import { listCustomRoles } from '@api1/roles';
+import { listCustomRoles, getPermissionCatalog } from '@api1/roles';
 import UserModal from './modal/UserModal';
 import { Label } from '@ui/Label';
 import Chip from '@ui/Chip';
@@ -22,31 +22,71 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import CustomTable2 from '@shared/tables/CustomTable2';
 import { getUsersByTenant } from '@lib/UserService';
 import UserGroup from './UserGroup';
+import EffectivePermissionsList, { groupEffectivePermissions } from './EffectivePermissionsList';
 import IntegrationProfiles from './IntegrationProfiles';
 import { toast as snackbar } from '@ui/Toast';
 import { safeJSONParse } from 'src/utils/common';
 import { ds } from 'src/utils/colors';
+import { formatModuleName } from '@shared/settings/PermissionMatrix';
 
 // The Role cell: the built-in role on the first line, any directly-assigned
 // custom roles under it. Custom roles were previously only visible by opening
 // the Edit User modal, so the list read as "this user has one role" when they
 // could hold several.
-function UserRoleCell({ user, customRoleNames }) {
+//
+// Hovering shows the union of every grant the user holds (built-in role +
+// custom roles), as "<module>:<class>" keys — the same vocabulary the gateway
+// enforces — so a support/debugging session can read a user's effective access
+// without reconstructing it from the role list by hand.
+function UserRoleCell({ user, customRoleNames, effectivePermissions }) {
   const builtIn = user?.user_roles?.[0]?.role_display_name || user?.user_roles?.[0]?.role || '-';
-  if (!customRoleNames.length) {
-    return <Text value={builtIn} />;
-  }
-  return (
+  const content = !customRoleNames.length ? (
+    <Text value={builtIn} />
+  ) : (
     <Box sx={{ display: 'flex', flexDirection: 'column' }}>
       <Text value={builtIn} />
       <Text value={`Custom: ${customRoleNames.join(', ')}`} sx={{ color: ds.gray[600] }} />
     </Box>
+  );
+  if (!effectivePermissions.length) {
+    return content;
+  }
+  const totalGrants = effectivePermissions.reduce((sum, p) => sum + p.classes.length, 0);
+  return (
+    <Tooltip
+      variant='explainer'
+      title={`Effective permissions — ${totalGrants} ${totalGrants === 1 ? 'grant' : 'grants'}`}
+      // The list's module names + up to 3 chips + a copy icon need more room
+      // than the default auto-width, which can't measure text inside Text/Chip
+      // (it only walks JSX children, not the `value` prop) and falls back to
+      // 300px. minWidth keeps a short grant list from rendering narrower than
+      // the chip row needs; maxWidth caps a long module name.
+      tooltipStyle={{ minWidth: '380px', maxWidth: '440px' }}
+      desc={
+        // stopPropagation: MUI portals the tooltip content to document.body, but
+        // React still bubbles the click through the component tree rather than
+        // the DOM tree — without this, clicking inside the list (or typing in
+        // its search box) also toggled the table row's expand/collapse
+        // underneath it. Scrolling is EffectivePermissionsList's own concern.
+        <Box onClick={(e) => e.stopPropagation()}>
+          <EffectivePermissionsList permissions={effectivePermissions} formatLabel={formatModuleName} />
+        </Box>
+      }
+    >
+      {/* Anchor on a span: Tooltip clones its child with a ref, which the cell content doesn't forward. */}
+      <Box component='span' sx={{ display: 'inline-flex' }} data-testid={`user-permissions-${user.id}`}>
+        {content}
+      </Box>
+    </Tooltip>
   );
 }
 
 UserRoleCell.propTypes = {
   user: PropTypes.object.isRequired,
   customRoleNames: PropTypes.arrayOf(PropTypes.string).isRequired,
+  effectivePermissions: PropTypes.arrayOf(
+    PropTypes.shape({ module: PropTypes.string.isRequired, classes: PropTypes.arrayOf(PropTypes.string).isRequired })
+  ).isRequired,
 };
 
 const MAX_VISIBLE_GROUPS = 2;
@@ -134,6 +174,10 @@ const AllUsers = () => {
   // late custom-roles response from needing a second users fetch to show up.
   const [users, setUsers] = useState([]);
   const [customRoles, setCustomRoles] = useState([]);
+  // Built-in roles' derived grant sets, for the Role cell's effective-permissions
+  // tooltip. Loaded alongside customRoles, same gate (canReadCustomRoles) — the
+  // catalog endpoint requires the same permission.
+  const [systemRoles, setSystemRoles] = useState([]);
   const [totalCount, setTotalCount] = useState(0);
   const [currentPage, setCurrentPage] = useState(0);
   const [editUserModalVisible, setEditUserModalVisible] = useState(false);
@@ -267,6 +311,14 @@ const AllUsers = () => {
       .catch((err) => {
         console.error('Failed to load custom roles for the users list:', err);
       });
+    // Built-in roles' grant sets, for the Role cell's effective-permissions
+    // tooltip (see UserRoleCell). getPermissionCatalog is gated the same way as
+    // listCustomRoles (customroles:Read/tenant admin), so it's fetched here too.
+    getPermissionCatalog()
+      .then((res) => setSystemRoles(res?.systemRoles ?? []))
+      .catch((err) => {
+        console.error('Failed to load the permission catalog for the users list:', err);
+      });
   }, []);
 
   useEffect(() => {
@@ -287,6 +339,44 @@ const AllUsers = () => {
     }
     return map;
   }, [customRoles]);
+
+  // Built-in system role key → its "<module>:<class>" grant set, for the
+  // consolidated-permissions lookup below.
+  const systemRolePermsByKey = useMemo(() => {
+    const map = new Map();
+    for (const role of systemRoles) {
+      map.set(
+        role.systemKey,
+        (role.permissions ?? []).map((p) => `${p.module}:${p.class}`)
+      );
+    }
+    return map;
+  }, [systemRoles]);
+
+  // user id → the union of every grant they hold: their built-in role's derived
+  // grants plus every directly-assigned custom role's grants. Shown on hover in
+  // the Role cell so an admin can read a user's effective access without
+  // reconstructing it from the role list by hand.
+  const effectivePermissionsByUser = useMemo(() => {
+    // Pre-build user id → their custom-role grants first, rather than scanning
+    // every role for every user (O(users × roles) got noticeably slow once
+    // both lists grew).
+    const customGrantsByUserId = new Map();
+    for (const role of customRoles) {
+      const perms = (role.permissions ?? []).map((p) => `${p.module}:${p.class}`);
+      for (const userId of role.user_ids ?? []) {
+        if (!customGrantsByUserId.has(userId)) customGrantsByUserId.set(userId, []);
+        customGrantsByUserId.get(userId).push(...perms);
+      }
+    }
+    const map = new Map();
+    for (const user of users) {
+      const grants = new Set(systemRolePermsByKey.get(user.user_roles?.[0]?.role) ?? []);
+      for (const g of customGrantsByUserId.get(user.id) ?? []) grants.add(g);
+      map.set(user.id, groupEffectivePermissions(grants));
+    }
+    return map;
+  }, [users, customRoles, systemRolePermsByKey]);
 
   const allUserTableData = useMemo(
     () =>
@@ -310,7 +400,13 @@ const AllUsers = () => {
           component: <Label margin='auto' text={user.status} />,
         },
         {
-          component: <UserRoleCell user={user} customRoleNames={customRoleNamesByUser.get(user.id) ?? []} />,
+          component: (
+            <UserRoleCell
+              user={user}
+              customRoleNames={customRoleNamesByUser.get(user.id) ?? []}
+              effectivePermissions={effectivePermissionsByUser.get(user.id) ?? []}
+            />
+          ),
         },
         {
           component: <Text value={user.username} />,
@@ -350,7 +446,7 @@ const AllUsers = () => {
         },
       ]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [users, customRoleNamesByUser, currentUser]
+    [users, customRoleNamesByUser, effectivePermissionsByUser, currentUser]
   );
 
   const handleEditUserModalClose = (updated) => {
