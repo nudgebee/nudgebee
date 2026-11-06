@@ -1,5 +1,6 @@
 import json
 import logging
+import threading
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -1269,7 +1270,11 @@ RECOVERY_STABLE_WINDOW = timedelta(minutes=10)
 RECOVERY_STABLE_WINDOW_AFTER_OOM = timedelta(minutes=60)
 
 
-def close_events_for_recovered_workloads(cloud_account_id: str, workloads: List[Any]):
+def close_events_for_recovered_workloads(
+    cloud_account_id: str,
+    workloads: List[Any],
+    stable_at: Optional[datetime] = None,
+):
     """Close the agent's open events for workloads whose pods are all ready again.
 
     This is the only recovery signal the agent's own findings have. Matchers like
@@ -1356,7 +1361,10 @@ def close_events_for_recovered_workloads(cloud_account_id: str, workloads: List[
         )
         return
 
-    unstable = _workloads_not_yet_stable(cloud_account_id, recovered, observed_at)
+    at = stable_at or observed_at
+    unstable = _workloads_not_yet_stable(cloud_account_id, recovered, at)
+    held = [w for w in recovered if (w.namespace, w.name) in unstable]
+    _recheck_when_stable(cloud_account_id, held, unstable, observed_at, at)
     recovered = [w for w in recovered if (w.namespace, w.name) not in unstable]
     if not recovered:
         return
@@ -1373,6 +1381,81 @@ def close_events_for_recovered_workloads(cloud_account_id: str, workloads: List[
         closing_reason="workload_recovered",
         metadata={"method": "discovery", "trigger": "all_pods_ready"},
     )
+
+
+# One pending re-check per (account, workload resource id); see _recheck_when_stable.
+_pending_rechecks: set = set()
+_pending_rechecks_lock = threading.Lock()
+RECOVERY_RECHECK_SLACK = timedelta(seconds=30)
+
+
+def _recheck_when_stable(
+    cloud_account_id: str,
+    held: List[Any],
+    stable_from: Dict[Any, Optional[datetime]],
+    observed_at: datetime,
+    at: datetime,
+):
+    """Run the recovery close again for each workload in `held` when its pods' window ends.
+
+    The report that says "all pods ready" always comes inside the stable window: it is
+    too new to pass, and a healthy workload sends nothing more, so without this its
+    alert stayed open until the next snapshot: 10-40 minutes after the pods were
+    ready, 60-90 after an OOM kill (#42892).
+
+    Only workloads with an open event to close get a re-check, at most one pending
+    each. It runs when the stored pod rows say the window ends (`stable_from`, the
+    latest pod's), or RECOVERY_STABLE_WINDOW later when they cannot say (a pod not
+    ready yet, or not stored yet). A re-check that still holds schedules the next one
+    the same way, so a pod that restarted, or a Ready report that arrived during a
+    rollout before the real one, moves the re-check instead of ending it. Every time is
+    on the agent's clock: `at` plus the time waited, never this process's clock. The
+    event cutoff stays at `observed_at` (only events that started before the agent saw
+    the workload ready can close), and no re-check runs later than the OOM window
+    plus one stable window after it, so a workload that never settles goes back to
+    waiting for the next report.
+    """
+    if not held:
+        return
+    rows = database.run_query(
+        "SELECT DISTINCT cloud_resource_id::text FROM events WHERE cloud_account_id = %s "
+        "AND cloud_resource_id = ANY(%s::uuid[]) AND source = 'kubernetes_api_server' "
+        "AND finding_type = 'issue' AND status != 'CLOSED' AND starts_at < %s",
+        [cloud_account_id, [w.cloud_resource_id for w in held], observed_at],
+    )
+    with_events = {r[0] for r in rows or []}
+    last = observed_at + RECOVERY_STABLE_WINDOW_AFTER_OOM + RECOVERY_STABLE_WINDOW + RECOVERY_RECHECK_SLACK
+    for w in held:
+        when = stable_from.get((w.namespace, w.name)) or at + RECOVERY_STABLE_WINDOW
+        when += RECOVERY_RECHECK_SLACK
+        key = (cloud_account_id, str(w.cloud_resource_id))
+        if key[1] not in with_events or when > last:
+            continue
+        with _pending_rechecks_lock:
+            if key in _pending_rechecks:
+                continue
+            _pending_rechecks.add(key)
+
+        def recheck(w=w, key=key, when=when):
+            # Released first, so a re-check that still holds can schedule the next one.
+            with _pending_rechecks_lock:
+                _pending_rechecks.discard(key)
+            try:
+                close_events_for_recovered_workloads(cloud_account_id, [w], stable_at=when)
+            except Exception:
+                logging.exception("Recovery re-check failed for %s", cloud_account_id)
+
+        # In-process timer, lost on restart (falls back to the next snapshot) and it reads
+        # "no newer pod row" as "still up", so a lost pod report can close a workload that restarted in
+        # the window. Upgrade path: the agent sends its own RESOLVED when its recovery predicate passes.
+        timer = threading.Timer((when - at).total_seconds(), recheck)
+        timer.daemon = True
+        try:
+            timer.start()
+        except Exception:
+            with _pending_rechecks_lock:
+                _pending_rechecks.discard(key)
+            logging.exception("Recovery re-check not scheduled for %s", cloud_account_id)
 
 
 def _naive_utc(value: Any) -> Optional[datetime]:
@@ -1402,6 +1485,16 @@ def _pod_is_stable(status_info: Any, observed_at: datetime) -> Optional[bool]:
     True when it has, False when a container is not ready, not running, or started
     inside the window, None when the stored status cannot answer -- no container list
     or an unreadable start time.
+    """
+    stable_from = _pod_stable_from(status_info)
+    return None if stable_from is None else stable_from <= observed_at
+
+
+def _pod_stable_from(status_info: Any) -> Optional[datetime]:
+    """When every container of a pod will have run, ready, for the whole stable window.
+
+    datetime.max when a container is not ready or not running, None when the stored
+    status cannot answer (see _pod_is_stable).
 
     The window is RECOVERY_STABLE_WINDOW, or RECOVERY_STABLE_WINDOW_AFTER_OOM for a
     container whose last exit was an OOM kill. Init containers are not inspected,
@@ -1418,15 +1511,16 @@ def _pod_is_stable(status_info: Any, observed_at: datetime) -> Optional[bool]:
     statuses = status_info.get("containerStatuses") or status_info.get("container_statuses")
     if not isinstance(statuses, list) or not statuses:
         return None
+    stable_from = datetime.min
     for status in statuses:
         if not isinstance(status, dict):
             return None
         if status.get("ready") is not True:
-            return False
+            return datetime.max
         state = status.get("state")
         running = state.get("running") if isinstance(state, dict) else None
         if not isinstance(running, dict):
-            return False
+            return datetime.max
         started = _naive_utc(running.get("startedAt") or running.get("started_at"))
         if started is None:
             return None
@@ -1434,13 +1528,16 @@ def _pod_is_stable(status_info: Any, observed_at: datetime) -> Optional[bool]:
         terminated = last_state.get("terminated") if isinstance(last_state, dict) else None
         oom = isinstance(terminated, dict) and terminated.get("reason") == "OOMKilled"
         window = RECOVERY_STABLE_WINDOW_AFTER_OOM if oom else RECOVERY_STABLE_WINDOW
-        if started > observed_at - window:
-            return False
-    return True
+        stable_from = max(stable_from, started + window)
+    return stable_from
 
 
-def _workloads_not_yet_stable(cloud_account_id: str, workloads: List[Any], observed_at: datetime) -> set:
-    """(namespace, name) of the given workloads that have not been stable for long enough.
+def _workloads_not_yet_stable(
+    cloud_account_id: str, workloads: List[Any], observed_at: datetime
+) -> Dict[Any, Optional[datetime]]:
+    """(namespace, name) of the given workloads that have not been stable for long enough,
+    each mapped to when its stored pods will be (None when they cannot say: a pod not
+    ready, unreadable, or no stored pod).
 
     A workload is held when any of its live pods fails _pod_is_stable at the time the
     agent observed the workload ready, cannot answer, or when it has no stored pod.
@@ -1474,21 +1571,22 @@ def _workloads_not_yet_stable(cloud_account_id: str, workloads: List[Any], obser
             list({name for _, name in wanted}),
         ],
     )
-    held: set = set()
+    stable_from: Dict[Any, datetime] = {}
     unknown: set = set()
-    with_pods: set = set()
     for namespace, workload_name, status_info in rows or []:
         key = (namespace, workload_name)
         if key not in wanted:
             continue
-        with_pods.add(key)
-        stable = _pod_is_stable(status_info, observed_at)
-        if stable is None:
+        pod = _pod_stable_from(status_info)
+        if pod is None:
             unknown.add(key)
-        elif not stable:
-            held.add(key)
-    unknown |= wanted - with_pods
-    held |= unknown
+        else:
+            stable_from[key] = max(stable_from.get(key, datetime.min), pod)
+    unknown |= wanted - stable_from.keys()
+    held: Dict[Any, Optional[datetime]] = {
+        key: (None if when == datetime.max else when) for key, when in stable_from.items() if when > observed_at
+    }
+    held.update(dict.fromkeys(unknown))
     if unknown:
         logging.warning(
             "Holding recovery close for %s: %d workloads have a pod with no usable container status stored, "

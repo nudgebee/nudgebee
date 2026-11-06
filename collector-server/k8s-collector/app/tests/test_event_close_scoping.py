@@ -265,10 +265,16 @@ class TestWorkloadRecoveryClose(unittest.TestCase):
         enabled.start()
         self.addCleanup(enabled.stop)
         self.unready_rows = []
+        # Resource ids with an open event, for the re-check (#42892).
+        self.open_event_rows = []
         # None = every queried workload has one long-running pod.
         self.pod_rows = None
+        dh._pending_rechecks.clear()
+        self.addCleanup(dh._pending_rechecks.clear)
 
         def _query(query, params=None, *_, **__):
+            if "FROM events" in query:
+                return self.open_event_rows
             if "status_info" in query:
                 if self.pod_rows is not None:
                     return self.pod_rows
@@ -398,6 +404,90 @@ class TestWorkloadRecoveryClose(unittest.TestCase):
         with mock.patch.object(dh, "close_events_with_history") as closer:
             dh.close_events_for_recovered_workloads(ACCOUNT, [self._workload(LIVE_RESOURCE, 1, 1)])
         closer.assert_not_called()
+
+    def _held_once(self, status, timer):
+        self.pod_rows = [("default", "web", status)]
+        self.open_event_rows = [(str(LIVE_RESOURCE),)]
+        workload = self._workload(LIVE_RESOURCE, 1, 1)
+        dh.close_events_for_recovered_workloads(ACCOUNT, [workload])
+        return workload
+
+    def _fire(self, timer):
+        delay, recheck = timer.call_args.args
+        recheck()
+        return timedelta(seconds=delay)
+
+    def test_fresh_pod_is_rechecked_once_its_window_has_passed(self):
+        """#42892: the Ready report is too early, and a healthy workload reports nothing more."""
+        with mock.patch.object(dh, "close_events_with_history") as closer, mock.patch.object(
+            dh.threading, "Timer"
+        ) as timer:
+            workload = self._held_once(_go_status(_go_container(timedelta(minutes=2))), timer)
+            dh.close_events_for_recovered_workloads(ACCOUNT, [workload])
+            closer.assert_not_called()
+            timer.assert_called_once()  # one pending re-check per workload
+            # When the stored pod's window ends: started 2 min before the report.
+            self.assertEqual(self._fire(timer), timedelta(minutes=8) + dh.RECOVERY_RECHECK_SLACK)
+        closer.assert_called_once()
+        # The cutoff stays at the agent's Ready report, not the re-check's time.
+        self.assertEqual(closer.call_args.kwargs["params"], [[LIVE_RESOURCE], self.OBSERVED_AT])
+        self.assertFalse(dh._pending_rechecks)
+
+    def test_a_pod_that_restarted_in_the_window_holds_and_is_rechecked_at_its_new_window(self):
+        with mock.patch.object(dh, "close_events_with_history") as closer, mock.patch.object(
+            dh.threading, "Timer"
+        ) as timer:
+            self._held_once(_go_status(_go_container(timedelta(minutes=2))), timer)
+            # Restarted 5 min after the report: stable 15 min after it.
+            self.pod_rows = [("default", "web", _go_status(_go_container(-timedelta(minutes=5), last_reason="Error")))]
+            first = self._fire(timer)
+            closer.assert_not_called()
+            self.assertEqual(timer.call_count, 2)
+            self.assertEqual(
+                first + timedelta(seconds=timer.call_args.args[0]), timedelta(minutes=15) + dh.RECOVERY_RECHECK_SLACK
+            )
+            self._fire(timer)
+        closer.assert_called_once()
+
+    def test_a_ready_report_during_a_rollout_does_not_end_the_rechecks(self):
+        """The 08:57 OOM run on dev: a 1/1 report while the pod was still being replaced
+        started the re-check, the real Ready report was a duplicate of it, and the
+        re-check that came at the first pod's window found the second one 22 s short."""
+        with mock.patch.object(dh, "close_events_with_history") as closer, mock.patch.object(
+            dh.threading, "Timer"
+        ) as timer:
+            workload = self._held_once(_go_status(_go_container(timedelta(minutes=1), last_reason="OOMKilled")), timer)
+            self.pod_rows = [
+                (
+                    "default",
+                    "web",
+                    _go_status(_go_container(-timedelta(minutes=1, seconds=30), last_reason="OOMKilled")),
+                )
+            ]
+            dh.close_events_for_recovered_workloads(ACCOUNT, [workload])  # the real Ready report
+            timer.assert_called_once()
+            self.assertEqual(self._fire(timer), timedelta(minutes=59) + dh.RECOVERY_RECHECK_SLACK)
+            closer.assert_not_called()  # 22 s short, as on dev
+            self._fire(timer)
+        closer.assert_called_once()
+        self.assertFalse(dh._pending_rechecks)
+
+    def test_rechecks_stop_after_the_oom_window(self):
+        """A workload whose pods never say they are stable is not re-checked forever."""
+        with mock.patch.object(dh, "close_events_with_history") as closer, mock.patch.object(
+            dh.threading, "Timer"
+        ) as timer, self.assertLogs(level="WARNING"):
+            self._held_once(None, timer)
+            waited = timedelta(0)
+            for _ in range(20):
+                count = timer.call_count
+                waited += self._fire(timer)
+                if timer.call_count == count:
+                    break
+        closer.assert_not_called()
+        self.assertLessEqual(waited, dh.RECOVERY_STABLE_WINDOW_AFTER_OOM + dh.RECOVERY_STABLE_WINDOW * 2)
+        self.assertEqual(timer.call_count, 6)  # every 10.5 min, none past 70.5
+        self.assertFalse(dh._pending_rechecks)
 
     def test_one_crashlooping_replica_holds_the_workload(self):
         self.pod_rows = [("default", "web", STABLE), ("default", "web", CRASHLOOPING), ("default", "web", STABLE)]
