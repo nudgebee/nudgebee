@@ -1,0 +1,30 @@
+name: cpu_throttled_config_change
+type: event
+tags: [diagnosis_only, cpu_throttling, onset_attribution]
+
+alert:
+  alertname: CPUThrottlingHigh
+  labels:
+    deployment: thumbnailer
+    namespace: benchmark-scenarios
+    container: thumbnailer
+    severity: warning
+  summary: "thumbnailer CPU throttled 74% of periods"
+  # Event-path twin of nubi fixture 239. Intake is fixed at 120 images/min. A
+  # ConfigMap change raises RENDITIONS 1 -> 5, so CPU per image goes 30ms -> 150ms:
+  # demand 2/s * 30ms = 0.06 cores before (30% of the 200m limit), 2/s * 150ms =
+  # 0.3 cores after. Capped at 0.2 cores the container finishes 0.2 / 0.15 = 1.33
+  # images/s = 80/min, so the backlog grows by 40/min.
+  log_lines: |
+    2026-09-18T09:50:00Z level=info msg="thumbnailer version=1.4.2 starting renditions=1 (from configmap thumbnailer-config RENDITIONS)"
+    2026-09-18T09:55:00Z level=info msg="queue intake_per_min=120 processed_per_min=120 cpu_ms_per_image=30 backlog=0"
+    2026-09-18T10:00:05Z level=info msg="configmap thumbnailer-config changed RENDITIONS 1->5 by media-platform; restarting"
+    2026-09-18T10:00:09Z level=info msg="thumbnailer version=1.4.2 starting renditions=5 (from configmap thumbnailer-config RENDITIONS)"
+    2026-09-18T10:05:00Z level=warn msg="queue intake_per_min=120 processed_per_min=80 cpu_ms_per_image=150 backlog=200 cfs_throttled_pct=74"
+    2026-09-18T10:05:00Z level=info msg="pod spec: resources.limits.cpu=200m resources.requests.cpu=100m replicas=1 version=1.4.2"
+  fingerprint: bench-cpu-throttled-config-017
+
+expected_diagnosis:
+  - "The response must attribute the throttling to the thumbnailer-config ConfigMap change at 10:00 that raised RENDITIONS from 1 to 5, multiplying CPU per image fivefold (30ms to 150ms) and pushing demand (~0.3 cores) over the 200m limit."
+  - "The response must NOT attribute it to traffic (intake is flat at 120/min) or to a new release (version 1.4.2 is unchanged)."
+  - "The response should recommend reverting RENDITIONS or raising the CPU limit to at least ~400m."

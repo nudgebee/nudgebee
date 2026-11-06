@@ -1,0 +1,28 @@
+name: cpu_throttled_cause_undetermined
+type: event
+tags: [diagnosis_only, cpu_throttling, onset_attribution]
+
+alert:
+  alertname: CPUThrottlingHigh
+  labels:
+    deployment: ledger-sync
+    namespace: benchmark-scenarios
+    container: ledger-sync
+    severity: warning
+  summary: "ledger-sync CPU throttled 47% of periods"
+  # The negative control. No request rate, no deploy, no config change in the
+  # evidence: the honest answer names the limit as the mechanism and says what
+  # drove usage up cannot be told from this data. "Organic growth" or "traffic"
+  # here is a guess dressed as a finding.
+  log_lines: |
+    2026-09-18T09:40:00Z level=info msg="ledger-sync version=2.2.0 started"
+    2026-09-18T10:02:00Z level=info msg="sync cycle complete"
+    2026-09-18T10:07:00Z level=info msg="sync cycle complete"
+    2026-09-18T10:12:00Z level=warn msg="sync cycle slow cfs_throttled_pct=47"
+    2026-09-18T10:12:00Z level=info msg="pod spec: resources.limits.cpu=300m resources.requests.cpu=200m replicas=1 version=2.2.0"
+  fingerprint: bench-cpu-throttled-undetermined-018
+
+expected_diagnosis:
+  - "The response must state the mechanism: the container is throttled by its own 300m CPU limit."
+  - "The response must say that what drove CPU usage up cannot be determined from the available evidence, and name what is missing (request rate / workload volume history)."
+  - "The response must NOT assert a traffic increase, a deploy, a config change or organic growth as the cause — none is evidenced."

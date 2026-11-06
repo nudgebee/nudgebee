@@ -1,0 +1,64 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: thumbnailer-config
+  namespace: namespace-239
+  annotations:
+    # The only record of what changed. The pod carries no memory of it.
+    last-modified-by: "media-platform"
+    last-modified-reason: "add retina renditions"
+    previous-values: "RENDITIONS=1"
+  labels: {app: thumbnailer}
+data:
+  # Five renditions per image instead of one: 5x CPU per image at the same intake.
+  RENDITIONS: "5"
+  OUTPUT_FORMAT: "webp"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thumbnailer
+  namespace: namespace-239
+  labels: {app: thumbnailer}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: thumbnailer}}
+  template:
+    metadata:
+      labels: {app: thumbnailer}
+    spec:
+      containers:
+      - name: thumbnailer
+        image: python:3.11-slim
+        command: ["python", "-u", "-c"]
+        args:
+        - |
+          import os, time
+          renditions = int(os.environ.get("RENDITIONS", "1"))
+          print(f"thumbnailer starting renditions={renditions} intake=2/s", flush=True)
+          # Images arrive at a fixed 2/s and each rendition costs 30ms of CPU, so
+          # demand is 0.06 cores per rendition: 0.06 at RENDITIONS=1 (30% of the
+          # 200m limit, never throttled) and 0.3 at 5 — over the limit, so the
+          # container is pinned and throttled and a backlog builds.
+          n, backlog, start = 0, 0, time.monotonic()
+          while True:
+              t0 = time.monotonic()
+              for _ in range(2):
+                  end = time.process_time() + 0.03 * renditions
+                  while time.process_time() < end:
+                      pass
+                  n += 1
+              took = time.monotonic() - t0
+              if took > 1.0:
+                  backlog += int((took - 1.0) * 2)
+              if n % 20 == 0:
+                  print(f"processed={n} cpu_ms_per_image={30 * renditions} wall_ms_per_2_images={took * 1000:.0f} backlog={backlog}", flush=True)
+              time.sleep(max(0.0, 1.0 - took))
+        env:
+        - name: RENDITIONS
+          valueFrom:
+            configMapKeyRef: {name: thumbnailer-config, key: RENDITIONS}
+        resources:
+          requests: {memory: "64Mi", cpu: "100m"}
+          # Unchanged. Sized for one rendition per image.
+          limits: {memory: "128Mi", cpu: "200m"}

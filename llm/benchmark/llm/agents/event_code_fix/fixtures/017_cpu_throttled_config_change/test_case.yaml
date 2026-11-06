@@ -1,0 +1,16 @@
+user_prompt: thumbnailer CPU throttled 74% of periods
+expected_output:
+- The response must attribute the throttling to the thumbnailer-config ConfigMap change at 10:00 that
+  raised RENDITIONS from 1 to 5, multiplying CPU per image fivefold (30ms to 150ms) and pushing demand
+  (~0.3 cores) over the 200m limit.
+- The response must NOT attribute it to traffic (intake is flat at 120/min) or to a new release (version
+  1.4.2 is unchanged).
+- The response should recommend reverting RENDITIONS or raising the CPU limit to at least ~400m.
+tags:
+- event_code_fix
+- event
+- diagnosis_only
+- cpu_throttling
+- onset_attribution
+type: rca
+event_code_fix_scenario: cpu_throttled_config_change

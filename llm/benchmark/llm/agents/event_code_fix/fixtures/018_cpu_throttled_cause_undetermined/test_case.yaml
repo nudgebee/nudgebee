@@ -1,0 +1,15 @@
+user_prompt: ledger-sync CPU throttled 47% of periods
+expected_output:
+- 'The response must state the mechanism: the container is throttled by its own 300m CPU limit.'
+- The response must say that what drove CPU usage up cannot be determined from the available evidence,
+  and name what is missing (request rate / workload volume history).
+- "The response must NOT assert a traffic increase, a deploy, a config change or organic growth as the\
+  \ cause \u2014 none is evidenced."
+tags:
+- event_code_fix
+- event
+- diagnosis_only
+- cpu_throttling
+- onset_attribution
+type: rca
+event_code_fix_scenario: cpu_throttled_cause_undetermined

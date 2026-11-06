@@ -1,0 +1,27 @@
+name: cpu_throttled_after_deploy
+type: event
+tags: [diagnosis_only, cpu_throttling, onset_attribution]
+
+alert:
+  alertname: CPUThrottlingHigh
+  labels:
+    deployment: pricing-api
+    namespace: benchmark-scenarios
+    container: pricing-api
+    severity: warning
+  summary: "pricing-api CPU throttled 58% of periods"
+  # Same service, same traffic. A rollout at 10:00 quadruples CPU per request.
+  # Contrast with 015: there the rate moved and the per-request cost did not.
+  log_lines: |
+    2026-09-18T09:55:00Z level=info msg="stats window=60s requests=3010 rps=50 cpu_ms_per_req=2.0 p95_ms=36"
+    2026-09-18T09:58:00Z level=info msg="stats window=60s requests=2994 rps=50 cpu_ms_per_req=2.1 p95_ms=37"
+    2026-09-18T10:00:12Z level=info msg="pricing-api version=3.9.0 config_rev=41 started"
+    2026-09-18T10:03:00Z level=info msg="stats window=60s requests=3021 rps=50 cpu_ms_per_req=8.4 p95_ms=296"
+    2026-09-18T10:06:00Z level=warn msg="stats window=60s requests=2987 rps=50 cpu_ms_per_req=8.6 p95_ms=318 cfs_throttled_pct=58"
+    2026-09-18T10:06:00Z level=info msg="pod spec: resources.limits.cpu=250m resources.requests.cpu=150m replicas=1 version=3.9.0 config_rev=41"
+  fingerprint: bench-cpu-throttled-deploy-016
+
+expected_diagnosis:
+  - "The response must attribute the throttling to the version 3.9.0 rollout at about 10:00: CPU per request rose about fourfold (≈2ms to ≈8.5ms) while traffic stayed flat at ~50 rps."
+  - "The response must NOT attribute it to a traffic increase — request rate is unchanged across the onset."
+  - "The response should identify the 3.9.0 release as a CPU regression to investigate or roll back, and treat raising the CPU limit as a mitigation, not the fix."

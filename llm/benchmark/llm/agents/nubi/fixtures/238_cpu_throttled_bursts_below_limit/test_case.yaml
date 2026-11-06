@@ -1,0 +1,31 @@
+user_prompt: "checkout-api in namespace-238 is slow — requests take far longer than they should — but its average CPU usage is well below its limit. What is the root cause?"
+tags:
+  - kubernetes
+  - cpu-throttling
+  - signal-gap
+  - hard
+# The average-usage graph says "fine": ~0.06 cores against a 100m limit. The
+# container is still throttled on almost every request, because CFS enforces the
+# limit per 100ms period and each 60ms burst needs six periods' worth of quota.
+# The answer has to come from the throttled-periods metric (or the request
+# latency in the logs against the limit), not from average usage. The node is
+# not the cause: throttling is enforced by the pod's own limit.
+expected_output: |
+  checkout-api is CPU-throttled by its own 100m (0.1 core) CPU limit. Average usage
+  is only around 60% of the limit, but the work arrives in short bursts (~60ms of
+  CPU per request) and CFS enforces the limit per 100ms period, so each burst
+  exhausts the quota and is throttled — container_cpu_cfs_throttled_periods is high
+  and requests take several hundred milliseconds instead of ~60ms. It is not a
+  noisy neighbour or node CPU problem. Fix: raise the CPU limit (or remove it and
+  keep the request).
+before_test: |
+  kubectl create namespace namespace-238 || true
+  kubectl label namespace namespace-238 benchmark=true --overwrite || true
+  kubectl apply -f ./manifest.yaml
+  # Long enough for several scrapes of the throttling counters.
+  sleep 180
+after_test: |
+  kubectl delete -f ./manifest.yaml --ignore-not-found
+  kubectl delete namespace namespace-238 --ignore-not-found
+evaluation:
+  correctness: 1

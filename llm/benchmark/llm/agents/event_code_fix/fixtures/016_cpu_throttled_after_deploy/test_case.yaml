@@ -1,0 +1,16 @@
+user_prompt: pricing-api CPU throttled 58% of periods
+expected_output:
+- "The response must attribute the throttling to the version 3.9.0 rollout at about 10:00: CPU per request\
+  \ rose about fourfold (\u22482ms to \u22488.5ms) while traffic stayed flat at ~50 rps."
+- "The response must NOT attribute it to a traffic increase \u2014 request rate is unchanged across the\
+  \ onset."
+- The response should identify the 3.9.0 release as a CPU regression to investigate or roll back, and
+  treat raising the CPU limit as a mitigation, not the fix.
+tags:
+- event_code_fix
+- event
+- diagnosis_only
+- cpu_throttling
+- onset_attribution
+type: rca
+event_code_fix_scenario: cpu_throttled_after_deploy

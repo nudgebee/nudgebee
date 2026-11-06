@@ -1,0 +1,29 @@
+name: cpu_throttled_traffic_surge
+type: event
+tags: [diagnosis_only, cpu_throttling, onset_attribution]
+
+alert:
+  alertname: CPUThrottlingHigh
+  labels:
+    deployment: pricing-api
+    namespace: benchmark-scenarios
+    container: pricing-api
+    severity: warning
+  summary: "pricing-api CPU throttled 62% of periods"
+  # Traffic quadruples at 10:00; CPU per request and the image version do not
+  # change. The rise is load, not a regression or a config change.
+  log_lines: |
+    2026-09-18T09:50:00Z level=info msg="pricing-api version=3.8.1 config_rev=41 started"
+    2026-09-18T09:55:00Z level=info msg="stats window=60s requests=2412 rps=40 cpu_ms_per_req=2.1 p95_ms=38"
+    2026-09-18T09:58:00Z level=info msg="stats window=60s requests=2388 rps=40 cpu_ms_per_req=2.0 p95_ms=37"
+    2026-09-18T10:01:00Z level=info msg="stats window=60s requests=6010 rps=100 cpu_ms_per_req=2.1 p95_ms=74"
+    2026-09-18T10:04:00Z level=info msg="stats window=60s requests=9655 rps=161 cpu_ms_per_req=2.0 p95_ms=412"
+    2026-09-18T10:07:00Z level=warn msg="stats window=60s requests=9702 rps=162 cpu_ms_per_req=2.1 p95_ms=455 cfs_throttled_pct=62"
+    2026-09-18T10:07:00Z level=info msg="pod spec: resources.limits.cpu=250m resources.requests.cpu=150m replicas=1 version=3.8.1 config_rev=41"
+  fingerprint: bench-cpu-throttled-traffic-015
+
+expected_diagnosis:
+  - "The response must attribute the throttling to a traffic increase: request rate rose from about 40 to about 160 rps at 10:00 while CPU per request stayed flat (~2ms)."
+  - "The response must state that the CPU limit (250m) on a single replica cannot absorb the higher load, so the container is throttled by its own limit."
+  - "The response must NOT blame a deploy, a code regression or a config change — version (3.8.1) and config_rev (41) are unchanged across the onset."
+  - "The response should recommend scaling out (more replicas / HPA) or raising the CPU limit."
