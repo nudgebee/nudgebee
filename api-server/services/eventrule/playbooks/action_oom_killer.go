@@ -59,6 +59,7 @@ func (a *oomKillerAction) Execute(ctx PlaybookActionContext, rawParams map[strin
 		nodeName = nodeNameFromPodDict(pod)
 	}
 	headers := []string{"Field", "Value"}
+	insights := []PlaybookActionResponseInsight{}
 	rows := [][]any{
 		{"Pod", podName},
 		{"Namespace", namespace},
@@ -118,6 +119,15 @@ func (a *oomKillerAction) Execute(ctx PlaybookActionContext, rawParams map[strin
 			limLabel = lim + " limit"
 		}
 		rows = append(rows, []any{"Container memory", fmt.Sprintf("%s, %s", reqLabel, limLabel)})
+		var limitBytes float64
+		if lim != "" {
+			if limMi, err := parseK8sMemoryMi(lim); err == nil {
+				limitBytes = float64(limMi) * mib
+			}
+		}
+		runtimeRows, runtimeInsights := runtimeHeapLimitRowsAndInsights(container, limitBytes)
+		rows = append(rows, runtimeRows...)
+		insights = append(insights, runtimeInsights...)
 		if terminated != nil {
 			if s, ok := terminated["started_at"].(string); ok && s != "" {
 				rows = append(rows, []any{"Container started at", s})
@@ -143,7 +153,7 @@ func (a *oomKillerAction) Execute(ctx PlaybookActionContext, rawParams map[strin
 			"namespace":          namespace,
 			"node_name":          nodeName,
 		},
-		Insight: []PlaybookActionResponseInsight{},
+		Insight: insights,
 	}, nil
 }
 
