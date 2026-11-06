@@ -384,6 +384,10 @@ class RedisSettings(BaseSettings):
         1440,
         validation_alias=AliasChoices("CONVERSATION_CACHE_EXPIRATION_MINUTES", "conversation_cache_expiration_minutes"),
     )
+    # Images normally leave Redis on the next LLM call. This bounds the ones whose account picker is never answered.
+    chat_images_expiration_minutes: int = Field(
+        60, validation_alias=AliasChoices("CHAT_IMAGES_EXPIRATION_MINUTES", "chat_images_expiration_minutes")
+    )
 
     model_config = SettingsConfigDict(env_prefix="", env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -652,6 +656,9 @@ class NotificationSettings(BaseSettings):
         500,
         validation_alias=AliasChoices("CHANNEL_INGEST_MAX_MESSAGES_PER_HOUR", "channel_ingest_max_messages_per_hour"),
     )
+    watched_channel_reseed_seconds: int = Field(
+        60, validation_alias=AliasChoices("WATCHED_CHANNEL_RESEED_SECONDS", "watched_channel_reseed_seconds")
+    )
     channel_retention_sweep_minutes: int = Field(
         60, validation_alias=AliasChoices("CHANNEL_RETENTION_SWEEP_MINUTES", "channel_retention_sweep_minutes")
     )
@@ -722,6 +729,10 @@ class NotificationSettings(BaseSettings):
     )
     grouped_redis_ttl_seconds: int = Field(
         3900, validation_alias=AliasChoices("GROUPED_REDIS_TTL_SECONDS", "grouped_redis_ttl_seconds")
+    )
+    # Per tenant and digest type. Past this, new alerts stay out of the digest, so a storm can't fill Redis.
+    grouped_max_queued_items: int = Field(
+        1000, validation_alias=AliasChoices("GROUPED_MAX_QUEUED_ITEMS", "grouped_max_queued_items")
     )
     # Shorter than the hourly window, so a recovered channel isn't a full cycle behind the others.
     grouped_flush_retry_delay_seconds: int = Field(

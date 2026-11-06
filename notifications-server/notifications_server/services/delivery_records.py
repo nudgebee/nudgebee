@@ -351,7 +351,7 @@ def _row_for(dispatch: Dispatch, result) -> Optional[SentNotifications]:
     elif status == "suppressed" or status in _DECIDED:
         row_status, reason = NOT_SENT, _not_sent_reason(status, dispatch.stopped_by)
     elif status == "ignored":
-        # The grouped digest could not take the message (no Redis), so it was dropped.
+        # The grouped digest could not take the message (no Redis, or it is full), so it was dropped.
         row_status, reason, error_code = FAILED, INTERNAL_ERROR, "grouping_unavailable"
     else:
         return None  # an internal no-op, such as a resolved reply already sent

@@ -18,6 +18,7 @@ Fix: ``remove_event_keys`` deletes the keys outright. These tests pin:
 import json
 import sys
 import types
+from unittest.mock import MagicMock
 
 # Bypass the heavy notifications_server/__init__.py (slack_bolt, Postgres
 # engine on import); we only need the Cache class for these unit tests.
@@ -26,6 +27,7 @@ if _ROOT not in sys.modules:
     sys.modules[_ROOT] = types.ModuleType(_ROOT)
     sys.modules[_ROOT].__path__ = [f"{__file__.rsplit('/', 2)[0]}/{_ROOT}"]  # noqa: SLF001
 
+from notifications_server.configs.settings import settings  # noqa: E402
 from notifications_server.services.cache import Cache  # noqa: E402
 
 THREAD_TS = "C0AT6G26LUX-1779952241.483549"
@@ -138,3 +140,16 @@ def test_remove_event_keys_no_entry_returns_false():
     cache.redis_client = _FakeRedis()
     cache._ensure_connection = lambda: cache.redis_client  # noqa: SLF001
     assert cache.remove_event_keys(THREAD_TS, PENDING_KEYS) is False
+
+
+def test_chat_images_expire_sooner_than_the_conversation():
+    cache = Cache()
+    cache.redis_client = MagicMock()
+    cache._ensure_connection = lambda: cache.redis_client  # noqa: SLF001 - skip real connection
+
+    cache.cache_thread_images(THREAD_TS, [{"data": "x"}])
+
+    pipe = cache.redis_client.pipeline.return_value.__enter__.return_value
+    ttl = settings.redis.chat_images_expiration_minutes * 60
+    pipe.expire.assert_called_once_with(f"chat_images:{THREAD_TS}", ttl)
+    assert ttl < settings.redis.conversation_cache_expiration_minutes * 60

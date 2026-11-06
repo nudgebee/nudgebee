@@ -851,6 +851,10 @@ def rule_category(type_, payload):
         return (payload or {}).get("source")
 
 
+# A storm refuses alerts by the thousand, so only every this-many-th refusal is logged.
+REFUSED_LOG_EVERY = 100
+
+
 def grouped_unit(index, group_type, item):
     """(key, message type, payload) to match one queued alert of a group. An
     anomaly is queued as its finding, so it is matched as the finding it is.
@@ -885,8 +889,17 @@ class GroupedMessageHandler:
             if not redis_client:
                 return {"status": "ignored"}
 
-            await run_in_cache_thread(redis_client.lpush, key, json.dumps(payload, default=str))
-            await run_in_cache_thread(redis_client.expire, key, settings.notifications.grouped_redis_ttl_seconds)
+            def _push():
+                if redis_client.llen(key) >= settings.notifications.grouped_max_queued_items:
+                    return False
+                with redis_client.pipeline() as pipe:
+                    pipe.lpush(key, json.dumps(payload, default=str))
+                    pipe.expire(key, settings.notifications.grouped_redis_ttl_seconds)
+                    pipe.execute()
+                return True
+
+            if not await run_in_cache_thread(_push):
+                return await self._refuse_over_cap(key)
 
             delay_seconds = settings.notifications.grouped_flush_delay_seconds
             # nx=True: only the alert that creates this key sets its due time,
@@ -919,6 +932,22 @@ class GroupedMessageHandler:
             return {"status": "queued"}
         except Exception as e:
             LOG.error(f"failed to cache messages for grouping due to {e}")
+
+    async def _refuse_over_cap(self, key):
+        """The alerts already queued are kept and this one stays out of the digest. "ignored", not "failed":
+        delivery history still records it, and a retry would only add to the storm."""
+        redis_client = self.cache.redis_client
+
+        def _count():
+            with redis_client.pipeline() as pipe:
+                pipe.incr(f"{key}:refused")
+                pipe.expire(f"{key}:refused", settings.notifications.grouped_redis_ttl_seconds)
+                return pipe.execute()[0]
+
+        refused = await run_in_cache_thread(_count)
+        if refused % REFUSED_LOG_EVERY == 1:
+            LOG.warning("Digest %s is full: refused %d alert(s) so far", key, refused)
+        return {"status": "ignored"}
 
     async def _delayed_flush(self, key, delay_seconds):
         try:
@@ -980,9 +1009,18 @@ class GroupedMessageHandler:
                 redis_client.set, lease_key, now_ts, ex=settings.notifications.grouped_redis_ttl_seconds
             )
 
+        def _rename():
+            # RENAME keeps the list's TTL, which can be shorter than the wait before a stale claim is resumed.
+            # Only here, not on a resume: the TTL is what ends a batch that fails on every attempt.
+            with redis_client.pipeline() as pipe:
+                pipe.rename(key, claim_key)
+                pipe.expire(claim_key, settings.notifications.grouped_redis_ttl_seconds)
+                pipe.delete(f"{key}:refused")  # the list is empty again, so the next storm logs from its first refusal
+                pipe.execute()
+
         if not await run_in_cache_thread(redis_client.exists, claim_key):
             try:
-                await run_in_cache_thread(redis_client.rename, key, claim_key)
+                await run_in_cache_thread(_rename)
             except redis.exceptions.ResponseError:
                 if await run_in_cache_thread(redis_client.exists, claim_key):
                     return None  # another pod's rename won; its lease, leave it

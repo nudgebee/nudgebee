@@ -1,9 +1,10 @@
 import logging
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from notifications_server.configs.settings import settings
 from notifications_server.models.db_base import BaseDB
-from notifications_server.repositories import channel_message_repository
+from notifications_server.repositories import channel_message_repository, channel_watch_repository
 from notifications_server.services import channel_analysis
 from notifications_server.services.cache import Cache
 from notifications_server.utils.secret_redaction import redact_secrets
@@ -205,3 +206,15 @@ class ChannelIngestService:
     def sweep_expired(self):
         """Delete messages past their channel's retention window."""
         return channel_message_repository.delete_expired_messages(self.session)
+
+    def reseed_watched_channels(self):
+        """Put every enabled watch back in the Redis mirror. Only adds: a disabled channel left in the mirror is
+        harmless, since ingest asks the DB before storing, and a delete could race a watch being enabled."""
+        by_workspace = defaultdict(list)
+        for platform, team_id, channel_id in channel_watch_repository.list_enabled_watches(self.session):
+            by_workspace[(platform, team_id)].append(channel_id)
+        return sum(
+            len(channel_ids)
+            for (platform, team_id), channel_ids in by_workspace.items()
+            if cache.add_watched_channels(platform, team_id, channel_ids)
+        )

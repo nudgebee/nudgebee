@@ -47,6 +47,17 @@ def list_channel_watches(session: Session, tenant_id) -> Optional[List[dict]]:
         return None
 
 
+def list_enabled_watches(session: Session) -> List[tuple]:
+    """Every enabled watch as (platform, team_id, channel_id), across all tenants."""
+    rows = (
+        session.query(MessagingChannelWatch.platform, MessagingChannelWatch.team_id, MessagingChannelWatch.channel_id)
+        .filter(MessagingChannelWatch.enabled.is_(True))
+        .distinct()
+        .all()
+    )
+    return [tuple(row) for row in rows]
+
+
 def upsert_channel_watch(
     session: Session,
     *,

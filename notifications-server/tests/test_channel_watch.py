@@ -1,9 +1,12 @@
+from types import SimpleNamespace
+
 import pytest
 from slack_sdk.errors import SlackApiError
 
 from notifications_server.configs.settings import settings
-from notifications_server.services import channel_watch as cw
+from notifications_server.services import channel_ingest, channel_watch as cw
 from notifications_server.services.cache import Cache
+from notifications_server.services.channel_ingest import ChannelIngestService
 
 
 class _Install:
@@ -340,32 +343,6 @@ def test_enable_rejects_team_id_outside_tenant(monkeypatch, svc, fake_cache):
     assert not client.info_calls
 
 
-class _FakePipe:
-    def __init__(self, store):
-        self.store = store
-        self.ops = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-    def delete(self, key):
-        self.ops.append(("delete", key))
-
-    def sadd(self, key, *members):
-        self.ops.append(("sadd", key, members))
-
-    def execute(self):
-        for op in self.ops:
-            if op[0] == "delete":
-                self.store.sets.pop(op[1], None)
-            else:
-                self.store.sets.setdefault(op[1], set()).update(op[2])
-        self.ops = []
-
-
 class _FakeRedis:
     def __init__(self):
         self.sets = {}
@@ -381,9 +358,6 @@ class _FakeRedis:
     def sismember(self, key, member):
         return member in self.sets.get(key, set())
 
-    def pipeline(self):
-        return _FakePipe(self)
-
 
 def test_cache_watched_set_roundtrip():
     cache = Cache.__new__(Cache)
@@ -396,13 +370,6 @@ def test_cache_watched_set_roundtrip():
     assert cache.remove_watched_channel("slack", "T1", "C1") is True
     assert cache.is_channel_watched("slack", "T1", "C1") is False
 
-    assert cache.rebuild_watched_channels("slack", "T1", ["C7", "C8"]) is True
-    assert cache.is_channel_watched("slack", "T1", "C7") is True
-    assert cache.is_channel_watched("slack", "T1", "C8") is True
-
-    assert cache.rebuild_watched_channels("slack", "T1", []) is True
-    assert cache.is_channel_watched("slack", "T1", "C7") is False
-
 
 def test_cache_watched_set_unavailable_returns_none():
     cache = Cache.__new__(Cache)
@@ -412,3 +379,36 @@ def test_cache_watched_set_unavailable_returns_none():
 
     assert cache.is_channel_watched("slack", "T1", "C1") is None
     assert cache.add_watched_channel("slack", "T1", "C1") is False
+
+
+def test_reseed_puts_a_wiped_watch_back_and_leaves_other_entries(monkeypatch):
+    cache = Cache.__new__(Cache)
+    cache.redis_client = _FakeRedis()
+    cache.add_watched_channel("slack", "T1", "C_DISABLED_SINCE")
+    monkeypatch.setattr(channel_ingest, "cache", cache)
+    monkeypatch.setattr(
+        channel_ingest.channel_watch_repository,
+        "list_enabled_watches",
+        lambda _session: [("slack", "T1", "C1"), ("slack", "T1", "C3"), ("slack", "T2", "C2")],
+    )
+    service = ChannelIngestService.__new__(ChannelIngestService)
+    service.session = None
+
+    assert service.reseed_watched_channels() == 3
+
+    assert cache.is_channel_watched("slack", "T1", "C1") is True
+    assert cache.is_channel_watched("slack", "T1", "C3") is True
+    assert cache.is_channel_watched("slack", "T2", "C2") is True
+    assert cache.is_channel_watched("slack", "T1", "C_DISABLED_SINCE") is True
+
+
+def test_reseed_counts_only_the_watches_redis_took(monkeypatch):
+    fake_cache = SimpleNamespace(add_watched_channels=lambda *_args: False)
+    monkeypatch.setattr(channel_ingest, "cache", fake_cache)
+    monkeypatch.setattr(
+        channel_ingest.channel_watch_repository, "list_enabled_watches", lambda _session: [("slack", "T1", "C1")]
+    )
+    service = ChannelIngestService.__new__(ChannelIngestService)
+    service.session = None
+
+    assert service.reseed_watched_channels() == 0
