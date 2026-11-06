@@ -80,9 +80,14 @@ func fetchOpenObserveFallbackRounds(
 		for _, r := range res.Results {
 			// A later round replaces an earlier one only when it actually found
 			// samples, so for a key every alternative missed the caller still sees
-			// the first attempt's query text and error rather than the last one's.
+			// the first attempt's query text and the first failure, whichever round
+			// hit it. An alternative that failed was never answered, so an empty
+			// earlier round does not make the key empty.
 			if prev, ok := resolved[r.QueryKey]; ok && !queryResultHasSamples(r) && !queryResultHasSamples(prev) {
-				continue
+				if r.Error == nil || prev.Error != nil {
+					continue
+				}
+				r.Query = prev.Query
 			}
 			resolved[r.QueryKey] = r
 		}

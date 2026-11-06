@@ -250,8 +250,25 @@ func (s *ChronosphereMetricSource) FetchMetricsQuery(
 	output.Results = append(output.Results, buildFailures...)
 	for queryKey, query := range externalAppMap {
 		switch q := query.(type) {
-		case map[string]any: // Range query
-			if seriesListResult, ok := q["series_list_result"].([]any); ok {
+		case map[string]any: // Range query, or the agent reporting that this key failed
+			if resultType, _ := q["result_type"].(string); resultType == "error" {
+				errorMsg, _ := q["string_result"].(string)
+				// Callers test for a non-empty Error, so a failure with no message
+				// would read as a key with no series.
+				if errorMsg == "" {
+					errorMsg = "Chronosphere query failed with no error message"
+				}
+				ctx.GetLogger().Error("Chronosphere query error",
+					"query_key", queryKey,
+					"error", errorMsg,
+					"account_id", req.AccountId)
+				output.Results = append(output.Results, QueryResult{
+					QueryKey: queryKey,
+					Payload:  []Result{},
+					Error:    &errorMsg,
+					Query:    req.Queries[queryKey],
+				})
+			} else if seriesListResult, ok := q["series_list_result"].([]any); ok {
 				results := make([]Result, 0, len(seriesListResult))
 				for _, seriesAny := range seriesListResult {
 					seriesMap, ok := seriesAny.(map[string]any)
