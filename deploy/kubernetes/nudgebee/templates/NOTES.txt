@@ -11,6 +11,24 @@ Thank you for installing {{ .Chart.Name | title }} {{ .Chart.AppVersion }}
 
 Visit the web UI at: {{ .Values.nudgebee_secret.BASE_URL}}
 
+{{- $ds := include "nudgebee.datastorePasswords" . | fromJson }}
+{{- $weak := list }}
+{{- if and .Values.postgresql.enabled (eq $ds.postgres "password") }}{{ $weak = append $weak "PostgreSQL (POSTGRES_PASSWORD)" }}{{ end }}
+{{- if and .Values.redis.enabled (eq $ds.redis "password") }}{{ $weak = append $weak "Redis (REDIS_USER_PASSWORD)" }}{{ end }}
+{{- if and .Values.rabbitmq.enabled (eq $ds.rabbitmq "password") }}{{ $weak = append $weak "RabbitMQ (RABBIT_MQ_PASSWORD)" }}{{ end }}
+{{- if and .Values.rabbitmq.enabled (eq $ds.erlangCookie "Q1nAboy8GxEgOjEfOb9tvsBGRZamqMRd") }}{{ $weak = append $weak "RabbitMQ Erlang cookie (RABBIT_MQ_ERLANG_COOKIE)" }}{{ end }}
+{{- if and .Values.clickhouse.enabled (eq $ds.clickhouse "default") }}{{ $weak = append $weak "ClickHouse (CLICKHOUSE_PASSWORD)" }}{{ end }}
+{{- if $weak }}
+
+WARNING: these datastores still use the chart's old built-in password, which
+is published in the chart. Anything that can reach them inside the cluster can
+log in and read or change cached permissions, sessions and queued work:
+{{- range $weak }}
+  - {{ . }}
+{{- end }}
+Rotate them: deploy/kubernetes/README.md, "Datastore passwords".
+{{ end }}
+
 {{- if contains "localhost" .Values.nudgebee_secret.BASE_URL }}
 {{- $port := regexFind "[0-9]+$" .Values.nudgebee_secret.BASE_URL }}
 To access locally, run:
