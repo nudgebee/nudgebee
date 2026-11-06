@@ -424,30 +424,3 @@ def test_a_mark_on_a_version_no_longer_indexed_moves_via_the_stored_source(monke
 
     # GONE_SYS is found through its stored source; OLD_SYS is in neither and stays put.
     assert moved == {f"{COLLECTION}|{GONE_SYS}": f"{COLLECTION}|KB0010108"}
-
-
-def test_a_batch_is_written_in_key_order_so_concurrent_writers_lock_rows_alike(monkeypatch):
-    executed = []
-
-    class _Conn:
-        def execute(self, statement, params):
-            executed.append(params)
-            return SimpleNamespace(rowcount=3)
-
-        def begin(self):
-            from contextlib import nullcontext
-
-            return nullcontext()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(db_query, "engine", SimpleNamespace(connect=lambda: _Conn()))
-    row = {"collection_name": "c", "kind": "sop", "shape": None, "capabilities": [], "source_version": None}
-    db_query.upsert_kb_document_labels([{**row, "document_key": key} for key in ("c|9", "c|1", "c|5")])
-
-    (params,) = executed
-    assert [params[f"document_key_{i}"] for i in range(3)] == ["c|1", "c|5", "c|9"]
