@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,8 @@ const (
 	SL1TLSSkipVerifyKey  = "tls_skip_verify"
 	SL1ConnectionModeKey = "connection_mode"
 	SL1DatasourceKey     = "datasource_key"
+	SL1OwnerAccountKey   = "owner_account_id"
+	SL1OrgMappingKey     = "organization_account_mapping"
 
 	SL1ConnectionModeDirect  = "direct"
 	SL1ConnectionModeVMAgent = "vm_agent"
@@ -38,10 +42,15 @@ const (
 // (Skylar One) performance data. Alerts arrive separately, through the
 // sciencelogic_webhook integration.
 //
-// It is in the metrics category but is not yet a selectable metrics provider: it
-// declares no DefaultMetricsProvider and observability has no metrics source for
-// it, so provider resolution never picks it. Today it feeds the sl1_device_metrics
-// auto-action, which attaches the alerting device's recent metrics to an SL1 alert.
+// One SL1 serves a service provider's many customers (SL1 organizations), so one
+// row is linked to the provider's own account (owner_account_id, which sees every
+// organization) and to each customer account that opts in. A customer account
+// sees only the organizations organization_account_mapping lists for it.
+//
+// It feeds the sl1_device_metrics auto-action and is a metrics provider. It is
+// never chosen as an account's default on its own (explicitDefaultOnly in
+// observability), and its default flag is set per linked account only
+// (PerAccountOnly), so turning it on for one account never moves another.
 type ScienceLogic struct{}
 
 func (m ScienceLogic) Name() string { return IntegrationScienceLogic }
@@ -68,10 +77,36 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 				AutoGenerateFunc: "listAccounts",
 				Priority:         95,
 			},
+			SL1OwnerAccountKey: {
+				Type:             core.ToolSchemaTypeArray,
+				DisplayName:      "Service provider account",
+				Description:      "Your own account. It sees every SL1 organization; through a forager, requests go through this account's forager. It must also be selected above.",
+				Default:          "",
+				AutoGenerateFunc: "listAccounts",
+				SingleSelect:     true,
+				Priority:         94,
+			},
+			SL1OrgMappingKey: {
+				Type:        core.ToolSchemaTypeString,
+				DisplayName: "Organization access",
+				Description: "Which SL1 organizations each customer account may read, as JSON: " +
+					`[{"account_id":"<account id>","organization_ids":["4"]}]. ` +
+					"A linked account without an entry reads nothing. The service provider account reads every organization.",
+				Default:   "",
+				Multiline: true,
+				Priority:  93,
+			},
+			core.DefaultMetricsProvider: {
+				Type:           core.ToolSchemaTypeBoolean,
+				DisplayName:    "Metrics",
+				Description:    "Use ScienceLogic SL1 as this account's metrics provider",
+				Hidden:         true,
+				PerAccountOnly: true,
+			},
 			SL1ConnectionModeKey: {
 				Type: core.ToolSchemaTypeString,
 				Description: "How Nudgebee reaches SL1: directly, or (beta) through a forager in your network. " +
-					"Through a forager the request goes through the forager of the account this integration is linked to.",
+					"Through a forager the request goes through the service provider account's forager.",
 				Default:    SL1ConnectionModeDirect,
 				Enum:       []any{SL1ConnectionModeDirect, SL1ConnectionModeVMAgent},
 				Priority:   92,
@@ -159,6 +194,17 @@ func (m ScienceLogic) ValidateConfig(_ *security.SecurityContext, config []core.
 		errs = append(errs, fmt.Errorf("%s must be %s or %s", SL1AuthTypeKey, sl1client.AuthBasic, sl1client.AuthAPIKey))
 	}
 
+	owner := strings.TrimSpace(values[SL1OwnerAccountKey])
+	if owner != "" && !sl1UUID.MatchString(owner) {
+		errs = append(errs, fmt.Errorf("%s must be an account id", SL1OwnerAccountKey))
+	}
+	if owner == "" && values[SL1ConnectionModeKey] == SL1ConnectionModeVMAgent {
+		errs = append(errs, fmt.Errorf("%s is required through a forager: requests go through that account's forager", SL1OwnerAccountKey))
+	}
+	if _, err := ParseSL1OrgMapping(values[SL1OrgMappingKey]); err != nil {
+		errs = append(errs, err)
+	}
+
 	rawURL := strings.TrimSpace(values[SL1URLKey])
 	if _, err := sl1client.ParseBaseURL(rawURL); err != nil {
 		errs = append(errs, fmt.Errorf("%s %w", SL1URLKey, err))
@@ -179,6 +225,59 @@ func (m ScienceLogic) ValidateConfig(_ *security.SecurityContext, config []core.
 		return []error{err}
 	}
 	return nil
+}
+
+// SL1OrgEntry lists the SL1 organizations one linked account may read.
+type SL1OrgEntry struct {
+	AccountID       string   `json:"account_id"`
+	OrganizationIDs []string `json:"organization_ids"`
+}
+
+const sl1MaxOrgsPerAccount = 50
+
+var (
+	sl1UUID   = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	sl1Digits = regexp.MustCompile(`^[0-9]+$`)
+)
+
+// ParseSL1OrgMapping reads organization_account_mapping. It checks shape only:
+// whether an account is linked is decided when a query runs, so an entry for an
+// account that is later unlinked simply stops applying.
+func ParseSL1OrgMapping(raw string) ([]SL1OrgEntry, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var entries []SL1OrgEntry
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil, fmt.Errorf(`%s must be a JSON list like [{"account_id":"<account id>","organization_ids":["4"]}]`, SL1OrgMappingKey)
+	}
+	seen := map[string]bool{}
+	for i, e := range entries {
+		e.AccountID = strings.TrimSpace(e.AccountID)
+		if !sl1UUID.MatchString(e.AccountID) {
+			return nil, fmt.Errorf("%s entry %d: account_id must be an account id", SL1OrgMappingKey, i+1)
+		}
+		if seen[strings.ToLower(e.AccountID)] {
+			return nil, fmt.Errorf("%s lists account %s twice", SL1OrgMappingKey, e.AccountID)
+		}
+		seen[strings.ToLower(e.AccountID)] = true
+		if len(e.OrganizationIDs) == 0 {
+			return nil, fmt.Errorf("%s entry %d: organization_ids is empty", SL1OrgMappingKey, i+1)
+		}
+		if len(e.OrganizationIDs) > sl1MaxOrgsPerAccount {
+			return nil, fmt.Errorf("%s entry %d: at most %d organizations per account", SL1OrgMappingKey, i+1, sl1MaxOrgsPerAccount)
+		}
+		for j, id := range e.OrganizationIDs {
+			id = strings.TrimSpace(id)
+			if !sl1Digits.MatchString(id) {
+				return nil, fmt.Errorf("%s entry %d: organization id %q is not an SL1 organization number", SL1OrgMappingKey, i+1, id)
+			}
+			e.OrganizationIDs[j] = id
+		}
+		entries[i] = e
+	}
+	return entries, nil
 }
 
 // NewSL1Config builds a client config from stored (decrypted) values. The forager

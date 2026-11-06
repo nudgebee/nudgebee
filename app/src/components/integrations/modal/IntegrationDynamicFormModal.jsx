@@ -25,6 +25,7 @@ import {
   buildProbeConfigValues as sharedBuildProbeConfigValues,
   hasSavedConfigValue,
   isKeptSecret,
+  omitPerAccountOnly,
 } from '@components/integrations/form/schemaForm';
 import { ds } from 'src/utils/colors';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -49,6 +50,7 @@ import useLogFieldOptions, { fieldOptionsKey, indexForAccount } from './useLogFi
 import DefaultFiltersCard, { emptyFilterCard, hasCardMissingAccount, parseDefaultFilters, serializeDefaultFilters } from './DefaultFiltersCard';
 import { TRACE_LABEL_ADVANCED_FIELDS, TRACE_LABEL_FIELDS } from '@components/common/settings/labelMapperFields';
 import { buildAgentProviderTogglePayload } from './agentProviderToggle';
+import ScienceLogicAccountsPanel from './ScienceLogicAccountsPanel';
 
 // Array-typed config fields travel as one comma-joined string in
 // integration_config_values; chips may be plain values or {label, value}.
@@ -525,6 +527,9 @@ const IntegrationDynamicFormModal = ({
           'es',
           'chronosphere',
           'jaeger',
+          // One SL1 serves a service provider's customers, whose accounts are VMs
+          // and cloud accounts as often as clusters.
+          'sciencelogic',
         ];
         const isWebhook = configs.category === 'incident_webhook' || (integrationName || '').toLowerCase().includes('webhook');
         // The VM agent (forager) is the exception to the !isAgentSource rule above.
@@ -1699,7 +1704,7 @@ const IntegrationDynamicFormModal = ({
       return;
     }
 
-    const { account_id, integration_config_name, account_mapping: _, ...restFormValues } = formValues;
+    const { account_id, integration_config_name, account_mapping: _, ...restFormValues } = omitPerAccountOnly(config, formValues);
     const transformedValues = Object.entries(restFormValues).map(([key, value]) => {
       const field = config.properties?.[key];
       const fieldType = field?.type;
@@ -3057,6 +3062,17 @@ const IntegrationDynamicFormModal = ({
                               </Box>
                             </Box>
                           ))}
+                          {integrationName === 'sciencelogic' && (
+                            <ScienceLogicAccountsPanel
+                              editData={editData}
+                              integrationName={integrationName}
+                              formValues={formValues}
+                              accountOptions={accountOptions}
+                              isSubmitting={isSubmitting}
+                              setIsSubmitting={setIsSubmitting}
+                              onSaved={() => editData?.id && listIntegrationConfigurationById?.(editData.id)}
+                            />
+                          )}
                           {advancedKeys.length > 0 && (
                             <Box sx={{ mt: ds.space[6] }}>
                               {renderAdvancedToggle()}

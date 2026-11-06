@@ -142,6 +142,15 @@ type IntegrationSchemaProperty struct {
 	// multi-select. Used for integrations that bind 1:1 to an account (e.g.
 	// workflow_webhook, which is bound to one workflow per row).
 	SingleSelect bool `json:"single_select,omitempty"`
+	// PerAccountOnly, on a default-provider flag, means the flag is only ever set
+	// for one linked account at a time: a save must send a per-account JSON map
+	// ({"<account id>":"true"}), and a single value, which the save would apply to
+	// every linked account, is refused. For an integration shared by many accounts
+	// (one ScienceLogic SL1 serving a service provider's customers), where making
+	// it every linked account's default by accident would move each customer's
+	// pages onto it. Such a property must not declare a Default either, or
+	// applySchemaDefaults would inject that single value on every save.
+	PerAccountOnly bool `json:"per_account_only,omitempty"`
 	// Advanced moves the field into the form's collapsed "Advanced Settings"
 	// section, for options most users never touch. The field is still part of
 	// the schema and is validated and stored like any other.

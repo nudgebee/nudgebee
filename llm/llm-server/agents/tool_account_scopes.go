@@ -12,7 +12,7 @@ import toolcore "nudgebee/llm/tools/core"
 // conversation's account and is refused for a call about another account.
 func init() {
 	toolcore.DeclareAccountScope(toolcore.AccountScopeFollowsTarget,
-		"prometheus", "promql_query", "elastic_search_metrics", "splunk_enterprise_metrics",
+		"prometheus", "promql_query", "elastic_search_metrics", "splunk_enterprise_metrics", "sciencelogic_metrics",
 		"aws_observability", "delegate_agent", "event_summary", "events", "fetch_logs_direct", "finops",
 		"clickhouse", "logs", "metrics", "mssql", "mysql", "nudgebee", "oracle", "postgres", "security",
 		"service_dependency_graph", "traces",

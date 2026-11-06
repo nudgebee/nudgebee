@@ -246,6 +246,11 @@ func CreateIntegrationConfig(
 		}
 	}
 
+	// Before defaults are injected, so the check sees only what the caller sent.
+	if err := validatePerAccountOnly(integrationConfigSchema, integrationConfigValues); err != nil {
+		return IntegrationDto{}, err
+	}
+
 	// Inject schema defaults that the frontend doesn't send (e.g. hidden
 	// connection_mode=vm_agent).  Without this, proxy routing breaks for
 	// user-created integrations.
@@ -2094,6 +2099,23 @@ func applySchemaDefaults(integration Integration, configValues []IntegrationConf
 		})
 	}
 	return configValues
+}
+
+// validatePerAccountOnly refuses a single value for a PerAccountOnly property: the
+// save would write it to every linked account (see the per-account map handling
+// below), which is exactly what the property exists to prevent.
+func validatePerAccountOnly(schema IntegrationSchema, values []IntegrationConfigValue) error {
+	for _, v := range values {
+		prop, ok := schema.Properties[strings.TrimSpace(v.Name)]
+		if !ok || !prop.PerAccountOnly {
+			continue
+		}
+		perAccount := map[string]string{}
+		if err := common.UnmarshalJson([]byte(strings.TrimSpace(v.Value)), &perAccount); err != nil {
+			return fmt.Errorf("integrations: %s is set per linked account; send it as {\"<account id>\":\"true\"}, not one value for every account", v.Name)
+		}
+	}
+	return nil
 }
 
 // ConnectionNotesForIntegration returns advisory notes for a SAVED integration —

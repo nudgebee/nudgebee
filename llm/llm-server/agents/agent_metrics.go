@@ -49,6 +49,12 @@ func newMetricsAgent(ctx *security.RequestContext, accountId string, provider se
 		} else {
 			slog.Warn("metrics: splunk enterprise metrics agent not found, falling back to prometheus", "accountId", accountId)
 		}
+	case "sciencelogic":
+		if sl1Agent, ok := core.GetNBAgent(ctx, ScienceLogicMetricsAgentName, accountId, ""); ok {
+			primaryAgent = sl1Agent
+		} else {
+			slog.Warn("metrics: sciencelogic metrics agent not found, falling back to prometheus", "accountId", accountId)
+		}
 	case "aws":
 		// Cloud-only AWS account with no first-class metrics provider — read CloudWatch
 		// metrics via the aws CLI.
@@ -180,6 +186,10 @@ func newMetricsQueryAgent(ctx *security.RequestContext, accountId, requestedInde
 		} else {
 			slog.Warn("metrics_query: datadog metrics query agent not found", "accountId", accountId)
 		}
+	case "sciencelogic":
+		// SL1's selector names one device's presentation, which only discovery
+		// against that device can supply; there is nothing to generate.
+		return nil, fmt.Errorf("AI query generation is not supported for ScienceLogic SL1 — write an sl1{device=\"…\", presentation=\"…\"} selector")
 	case "aws", "gcp", "azure":
 		// Cloud-only accounts read metrics through a CLI agent (aws/gcloud/az). There
 		// is no query language behind the metrics editor for them, so generating one

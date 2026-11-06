@@ -241,6 +241,8 @@ func toReporting(agents []vmAgent) []VMReportingAgent {
 // The store is queried first: a query that answers proves the store is reachable, so the
 // connection test (a second round trip through a forager) only runs when the query fails, to
 // give the clearer error.
+const sl1VMUtilisationNotYet = "ScienceLogic SL1 VM utilisation is not available yet; the AI investigation can still read SL1 device metrics"
+
 func CheckVMMetricsStatus(ctx *security.RequestContext, accountId string) (VMMetricsStatus, error) {
 	if accountId == "" {
 		return VMMetricsStatus{}, fmt.Errorf("observability: account_id is required")
@@ -265,6 +267,15 @@ func CheckVMMetricsStatus(ctx *security.RequestContext, accountId string) (VMMet
 	status.Provider = provider
 	status.IntegrationId = integration.Id
 	status.IntegrationName = integration.Name
+
+	// ScienceLogic SL1 cannot run the node-agent queries below (it answers only
+	// sl1{…} selectors), and its VM keys are not built yet, so say that rather
+	// than report a connection the VM page cannot use.
+	if provider == "sciencelogic" {
+		status.State = VMMetricsCheckFailed
+		status.Error = sl1VMUtilisationNotYet
+		return status, nil
+	}
 
 	agents, queryErr := fetchVMAgents(ctx, accountId, provider, source)
 	if queryErr != nil {

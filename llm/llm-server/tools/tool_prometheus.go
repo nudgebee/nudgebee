@@ -1997,6 +1997,26 @@ func filterAndCapLabelValues(raw []core.ObservabilityMetricsLabelValue, filter s
 	return values, matched, false
 }
 
+// labelValuesProviderParams builds the provider request for metrics_label_values:
+// ES takes its index pattern as metric_name, others the metric. ScienceLogic SL1
+// can hold thousands of devices, more than the value cap: the filter has to be
+// applied on SL1, or a device past the cap could never be found. The local filter
+// that follows then sees only matches.
+func labelValuesProviderParams(provider, metric, filter, esIndex string) map[string]any {
+	params := map[string]any{}
+	if strings.EqualFold(provider, "ES") {
+		if esIndex != "" {
+			params["metric_name"] = esIndex
+		}
+	} else if metric != "" {
+		params["metric_name"] = metric
+	}
+	if strings.EqualFold(provider, "sciencelogic") && filter != "" {
+		params["filter"] = filter
+	}
+	return params
+}
+
 func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
 	originAccountID := nbRequestContext.AccountId
 	nbRequestContext = nbRequestContext.ForTarget()
@@ -2064,13 +2084,14 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 	// `index_not_found_exception: no such index [aws.rds.cpu.total.pct]`. Reproduced
 	// on dev account 25f42d26 on 2026-08-26. ListMetricsLabelsTool already resolves
 	// this the same way; this tool was the outlier.
-	var extraRequest []map[string]any
+	esIndex := ""
 	if strings.EqualFold(provider, "ES") {
-		if idxPattern := getESMetricIndexPattern(nbRequestContext, m.DefaultIndex); idxPattern != "" {
-			extraRequest = append(extraRequest, map[string]any{"request": map[string]any{"metric_name": idxPattern}})
-		}
-	} else if metric != "" {
-		extraRequest = append(extraRequest, map[string]any{"request": map[string]any{"metric_name": metric}})
+		esIndex = getESMetricIndexPattern(nbRequestContext, m.DefaultIndex)
+	}
+	providerParams := labelValuesProviderParams(provider, metric, filter, esIndex)
+	var extraRequest []map[string]any
+	if len(providerParams) > 0 {
+		extraRequest = append(extraRequest, map[string]any{"request": providerParams})
 	}
 
 	valuesResponse, err := services_server.ListMetricsSeriesLabelValues(

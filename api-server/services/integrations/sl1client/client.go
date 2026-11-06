@@ -25,6 +25,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -38,15 +39,30 @@ const (
 	AuthAPIKey = "api_key"
 
 	defaultTimeout = 30 * time.Second
-	// MaxConcurrentPerIntegration caps requests in flight to one SL1 from one
-	// process. Every customer of a service provider shares that SL1 (and, in
-	// vm_agent mode, the owner account's forager), so alert storms must not fan
-	// out unbounded. API and worker are separate processes, so the cluster-wide
-	// worst case is this times the number of processes.
-	MaxConcurrentPerIntegration = 4
 	// maxResponseBytes bounds one response read into memory.
 	maxResponseBytes = 8 << 20
 )
+
+// MaxConcurrentPerIntegration caps requests in flight to one SL1 from one process
+// (SL1_MAX_CONCURRENT_REQUESTS, default 4). Every customer of a service provider
+// shares that SL1 (and, in vm_agent mode, the owner account's forager), so alert
+// storms and investigations must not fan out unbounded. API and worker are
+// separate processes, so the cluster-wide worst case is this times the number of
+// processes.
+var MaxConcurrentPerIntegration = concurrencyFromEnv(os.Getenv("SL1_MAX_CONCURRENT_REQUESTS"))
+
+func concurrencyFromEnv(raw string) int {
+	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 && n <= 64 {
+		return n
+	}
+	return 4
+}
+
+// ErrSlotWait means a request never left Nudgebee: every slot for this SL1 stayed
+// busy until the caller's deadline. It says nothing about SL1's health, so it must
+// never open a circuit breaker; it deliberately does not wrap the context error,
+// which a breaker would read as a timeout talking to SL1.
+var ErrSlotWait = errors.New("sl1: Nudgebee is rate-limiting calls to SL1 and no request slot freed up in time")
 
 // Same transport reuse as orionclient: one per TLS stance, a fresh Client per call.
 var (
@@ -272,7 +288,7 @@ func (c Config) get(ctx context.Context, path string, query url.Values) ([]byte,
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
 	case <-ctx.Done():
-		return nil, fmt.Errorf("sl1: waiting for a request slot: %w", ctx.Err())
+		return nil, ErrSlotWait
 	}
 
 	relPath := path

@@ -189,7 +189,11 @@ func notifyProviderTransitions(ctx *security.RequestContext, acc providerStatusA
 	failing, recovered := applyAlertState(prev, statuses, providerAlertNow(), providerAlertEnabled())
 
 	for _, alert := range failing {
-		if err := publishProviderAlert(ctx, integrationHealthMessage(acc, alert, false)); err != nil {
+		message, ok := providerAlertMessage(ctx, acc, alert, false)
+		if !ok {
+			continue
+		}
+		if err := publishProviderAlert(ctx, message); err != nil {
 			logger.Error("provider status: failed to publish failure alert", "integration_id", alert.IntegrationId, "error", err)
 			// Only the signals this alert announced: another signal of the same
 			// integration may have been announced on an earlier run.
@@ -203,7 +207,11 @@ func notifyProviderTransitions(ctx *security.RequestContext, acc providerStatusA
 		logger.Info("provider status: integration failing, alert published", "integration_id", alert.IntegrationId, "signals", alert.Signals)
 	}
 	for _, alert := range recovered {
-		if err := publishProviderAlert(ctx, integrationHealthMessage(acc, alert, true)); err != nil {
+		message, ok := providerAlertMessage(ctx, acc, alert, true)
+		if !ok {
+			continue
+		}
+		if err := publishProviderAlert(ctx, message); err != nil {
 			logger.Error("provider status: failed to publish recovery alert", "integration_id", alert.IntegrationId, "error", err)
 			// Keep the announced failure on the stamp, or the next run sees a healthy
 			// integration with nothing to recover and the recovery is never sent.
@@ -221,6 +229,46 @@ func notifyProviderTransitions(ctx *security.RequestContext, acc providerStatusA
 
 // integrationHealthMessage builds the notifications-server message for one
 // integration's change of state.
+// providerAlertMessage is the notification for one alert and whether to send it.
+// A ScienceLogic SL1 is shared by a service provider's customers, so its notice
+// goes to the service provider's own account (owner_account_id), naming the
+// cluster it failed for; a customer account is never paged about it. With no
+// owner set, nobody is told.
+func providerAlertMessage(ctx *security.RequestContext, acc providerStatusAccount, alert providerAlert, recovered bool) (map[string]any, bool) {
+	message := integrationHealthMessage(acc, alert, recovered)
+	if alert.Provider != "sciencelogic" {
+		return message, true
+	}
+	owner, err := providerAlertOwner(ctx, alert.IntegrationId)
+	if err != nil || owner == "" {
+		ctx.GetLogger().Warn("provider status: ScienceLogic SL1 alert not sent, no service provider account to tell",
+			"integration_id", alert.IntegrationId, "account_id", acc.AccountId, "error", err)
+		return nil, false
+	}
+	message["parameters"].(map[string]any)["account_id"] = owner
+	return message, true
+}
+
+// providerAlertOwner is the linked service provider account of a ScienceLogic SL1
+// integration, or "". Indirected for tests.
+var providerAlertOwner = func(ctx *security.RequestContext, integrationID string) (string, error) {
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return "", err
+	}
+	var owner string
+	err = dbms.Db.QueryRowxContext(ctx.GetContext(), `
+		SELECT ica.cloud_account_id::text
+		FROM integration_config_values v
+		JOIN integrations_cloud_accounts ica ON ica.integration_id = v.integration_id AND ica.cloud_account_id::text = v.value
+		WHERE v.integration_id = $1 AND v.name = 'owner_account_id'
+		LIMIT 1`, integrationID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return owner, err
+}
+
 func integrationHealthMessage(acc providerStatusAccount, alert providerAlert, recovered bool) map[string]any {
 	cluster := acc.AccountName
 	if cluster == "" {

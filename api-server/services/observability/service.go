@@ -538,6 +538,8 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 		return &OpenObserveMetricSource{}, nil
 	case provider == "signoz" && integrationSource == "user":
 		return &SignozMetricSource{}, nil
+	case provider == "sciencelogic" && integrationSource == "user":
+		return &SL1MetricSource{}, nil
 	default:
 		return nil, fmt.Errorf(
 			"unsupported metric provider/source combination: provider=%s, integrationSource=%s",
@@ -552,8 +554,12 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 // nothing about where an account's metrics live: picking it by elimination would
 // move charts and new alert rules onto it for every account whose own Prometheus
 // is down or absent.
+//
+// ScienceLogic SL1 is linked to every customer account of a service provider that
+// opts in, and answers only sl1{…} selectors: picked by elimination it would move
+// an account's pages onto a source that cannot run their queries.
 var explicitDefaultOnly = map[string]map[string]bool{
-	"metrics": {"signoz": true},
+	"metrics": {"signoz": true, "sciencelogic": true},
 }
 
 // servesOnlyAsExplicitDefault reports whether provider must be the marked default
@@ -2508,6 +2514,14 @@ var allProviderCaps = map[string]providerStaticCaps{
 		SupportsTraceGrouping: false,
 		SupportsHeatmap:       false,
 	},
+	// ScienceLogic SL1: metrics only. Raw query is on: an sl1{…} selector is what a
+	// person writes in the Code tab.
+	"sciencelogic": {
+		SupportsServiceMap:    false,
+		SupportsRawQuery:      true,
+		SupportsTraceGrouping: false,
+		SupportsHeatmap:       false,
+	},
 	"azure_app_insights": {
 		SupportsServiceMap: true,
 		// QueryTracesHeatmap and QueryGroupedTraces both return "not implemented"
@@ -4103,6 +4117,12 @@ func FetchMetricUtilisation(ctx *security.RequestContext, req GetUtilisationTren
 		case "vm_fleet":
 			queries = buildOrionVMFleetQueries(meta.RequestedMetrics)
 		}
+
+	// ScienceLogic SL1 answers no utilisation key yet (its VM and Kubernetes keys
+	// are a later change), so every key gets a stated note instead of an empty
+	// chart, and no PromQL builder ever runs against it.
+	case "sciencelogic":
+		return OutputMetricQuery{Results: completeUtilisationResults(nil, meta.RequestedMetrics, nil, metricsProvider, esUtilisationScope(meta))}, nil
 
 	case "newrelic":
 		if meta.Kind == "node" {

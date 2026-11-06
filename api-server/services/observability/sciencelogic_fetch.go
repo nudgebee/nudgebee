@@ -2,8 +2,10 @@ package observability
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -72,6 +74,84 @@ const (
 	// Up to this many indexes become one series each; more reduce.
 	sl1MaxIndexSeries = 4
 )
+
+// sl1BreakScope is how far one failure's circuit breaker reaches.
+type sl1BreakScope int
+
+const (
+	sl1NoBreak sl1BreakScope = iota
+	// sl1BreakIntegration: SL1 refused the credential, which fails every account's
+	// calls the same way.
+	sl1BreakIntegration
+	// sl1BreakAccount: SL1 could not be reached or was too slow for this caller.
+	// Scoped to the account, so one account's slow requests cannot stop every
+	// other account's alert evidence and queries.
+	sl1BreakAccount
+)
+
+const sl1BreakerHold = 5 * time.Minute
+
+// sl1BreakerScope classifies a failure. A request that waited for a slot never
+// reached SL1, and an SL1 answer such as 404, 429 or 5xx is about that one call,
+// so neither opens a breaker.
+func sl1BreakerScope(err error) sl1BreakScope {
+	if err == nil || errors.Is(err, sl1client.ErrSlotWait) {
+		return sl1NoBreak
+	}
+	var httpErr *sl1client.HTTPError
+	if errors.As(err, &httpErr) {
+		if httpErr.Status == 401 || httpErr.Status == 403 {
+			return sl1BreakIntegration
+		}
+		return sl1NoBreak
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "cannot reach") {
+		return sl1BreakAccount
+	}
+	return sl1NoBreak
+}
+
+// sl1BreakerSet holds the open breakers of this process, shared by the alert
+// action and the metrics provider.
+type sl1BreakerSet struct {
+	mu   sync.Mutex
+	open map[string]time.Time
+}
+
+var sl1Breakers = &sl1BreakerSet{open: map[string]time.Time{}}
+
+func (b *sl1BreakerSet) isOpen(integration, account string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, k := range []string{integration, integration + "|" + account} {
+		if until, ok := b.open[k]; ok && now.Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
+// record opens the breaker a failure calls for, if any.
+func (b *sl1BreakerSet) record(err error, integration, account string, now time.Time) {
+	var key string
+	switch sl1BreakerScope(err) {
+	case sl1BreakIntegration:
+		key = integration
+	case sl1BreakAccount:
+		key = integration + "|" + account
+	default:
+		return
+	}
+	b.mu.Lock()
+	b.open[key] = now.Add(sl1BreakerHold)
+	b.mu.Unlock()
+}
+
+// sl1BreakerOpenError is what a caller sees while a breaker is open.
+func sl1BreakerOpenError() error {
+	return errors.New("sl1: Nudgebee paused calls to ScienceLogic SL1 for a few minutes after it rejected the credentials or could not be reached; try again shortly")
+}
 
 // sl1Source is what the fetch layer needs from SL1; sl1client.Config satisfies it.
 type sl1Source interface {

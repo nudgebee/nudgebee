@@ -254,3 +254,21 @@ func TestVMAgentQueries_AreValidPromQL(t *testing.T) {
 		require.NoError(t, err, name)
 	}
 }
+
+// SL1 cannot run the node-agent queries, so the status says its VM utilisation
+// is not available yet instead of querying it or reporting it connected.
+func TestCheckVMMetricsStatus_ScienceLogicIsHonestlyNotYet(t *testing.T) {
+	stubVMStatus(t,
+		func(*security.RequestContext, string, string, string, string) (string, string, *core.IntegrationDto, error) {
+			return "sciencelogic", "user", &core.IntegrationDto{Id: "sl1-int", Name: "sl1"}, nil
+		}, noProbe(t),
+		func(*security.RequestContext, string, string, string) ([]vmAgent, error) {
+			t.Fatal("must not run node-agent queries against SL1")
+			return nil, nil
+		}, nil)
+	st, err := CheckVMMetricsStatus(nil, "acc")
+	require.NoError(t, err)
+	assert.Equal(t, VMMetricsCheckFailed, st.State)
+	assert.Equal(t, "sciencelogic", st.Provider)
+	assert.Contains(t, st.Error, "not available yet")
+}

@@ -73,14 +73,43 @@ Labels carry `sl1_organization_id` and `sl1_organization`. The existing webhook 
 
 When a firing `sciencelogic_webhook` event carries `sl1_device_id`, the `sl1_device_metrics` auto-action reads that device's recent metrics from SL1 and stores one evidence card: charts in the UI, and in the investigation prompt up to four summary lines ("SL1 CPU Overall Usage % on web-01: latest 81.0%, avg 71.0%, max 92.0% (17:40–17:50 UTC)") plus each series' first / min / max / last.
 
-**Credentials.** A separate `sciencelogic` integration (Observability → ScienceLogic SL1): URL, user + password or API key, TLS skip, and connection mode. It is in the metrics category but is **not** a selectable metrics provider yet (no "default metrics provider" option). The action reads it tenant-wide, so it can stay linked only to the service provider's own account.
+**Credentials.** A separate `sciencelogic` integration (Observability → ScienceLogic SL1): URL, user + password or API key, TLS skip, and connection mode. The action reads it tenant-wide, so it works for every account an SL1 alert reaches, linked or not. (Since 2b-1 it is also a metrics provider; see below.)
 
 **Who may see which device.** The action reads only the device the alert names. The alert is already in the account (routed there by the webhook's account mapping), which is the permission; no organization list is consulted.
 
 **What is read.** Device performance index, then at most 8 presentations from a fixed catalog (Linux, Windows Server, VMware VM, Kubernetes node and workload, AWS EC2), over the alert start − 60 min → now (at most 6 h), raw 5-minute data. Units SL1 does not report are converted only where verified (Linux and VMware memory KB → bytes; Kubernetes node "CPU Cores" millicores → cores); others are labelled "as reported by SL1". Up to 4 indexes (cores, disks, interfaces) are charted separately; more reduce to avg + max (percentages) or a sum.
 
-**Load on a shared SL1.** One index call and at most 8 data calls per alert, 10 s each, 4 at once; the whole action ≤ 20 s and within the enrichment budget. A second alert on the same device within 2 minutes reuses the card. A credential, reachability or timeout failure stops calls to that SL1 for 5 minutes (a device SL1 does not know does not). At most 4 requests are in flight to one SL1 per process; with the API and worker deployments that is 4 × processes cluster-wide.
+**Load on a shared SL1.** One index call and at most 8 data calls per alert, 10 s each, 4 at once; the whole action ≤ 20 s and within the enrichment budget. A second alert on the same device within 2 minutes reuses the card. A rejected credential (401/403) stops calls to that SL1 for 5 minutes for every account; an unreachable SL1 or a timeout stops them for 5 minutes for the account that hit it. Any other SL1 answer (404, 429, 5xx), and a request that waited for a slot and never left Nudgebee, stop nothing. At most 4 requests are in flight to one SL1 per process (`SL1_MAX_CONCURRENT_REQUESTS`); with the API and worker deployments that is 4 × processes cluster-wide.
 
-**On-prem SL1 (beta).** In `vm_agent` mode requests go through the forager of the one account the integration is linked to, for every alert, whichever account the alert is in. The forager defines the SL1 datasource locally (as for Orion); nothing is pushed. It stays beta until a forager run proves it forwards the per-request `Authorization` header.
+**On-prem SL1 (beta).** In `vm_agent` mode requests go through the forager of the service provider account (`owner_account_id`; for an integration saved before that field existed, its one linked account), for every alert and every query, whichever account asks. The forager defines the SL1 datasource locally (as for Orion); nothing is pushed. It stays beta until a forager run proves it forwards the per-request `Authorization` header.
 
 **When there is no card, or a notice instead.** No `sciencelogic` integration → no card. Non-device entities (business services) → no card. SL1 unreachable, credentials rejected, or no catalog metric with data → a short notice card saying which.
+
+## SL1 as a metrics provider (PR 2b-1)
+
+An account can use ScienceLogic SL1 as its metrics provider. The AI investigation then reads any device the account may see, not only an alerting one.
+
+**Linking and the default.** The one `sciencelogic` integration is linked to the service provider's own account and to each customer account that opts in. SL1 is never chosen as an account's metrics provider on its own (`explicitDefaultOnly`): an admin turns it on per account in the SL1 dialog ("Metrics provider per account"). The flag is `PerAccountOnly`: the save refuses one value for every linked account, and the form never sends it, so turning SL1 on for one account never moves another.
+
+**Who may see which device.** `owner_account_id` (the service provider's account, which must be linked) reads every organization. `organization_account_mapping` lists the SL1 organizations each customer account may read: `[{"account_id":"…","organization_ids":["4"]}]`. A linked account with no entry reads nothing and is told so; an entry for an account that is not linked does nothing. Device lookups ask SL1 for the account's organizations, and Nudgebee then compares every returned device's own organization exactly; SL1's filter is never the check. A device the account may not see is reported exactly like one that does not exist.
+
+**Query language.** One selector, PromQL-shaped so the existing tools carry it, with no functions:
+
+```
+sl1{device="web-01", app="Linux: CPU Performance", presentation="CPU Overall Usage %"}
+```
+
+`device` (exact SL1 name) and `presentation` are required; `app` separates a presentation name several Dynamic Applications share. At most 4 selectors per request; raw data, clipped to the last 24 h. Label values list the account's devices (filtered on SL1, at most 500), or one device's apps and presentations with their units. Ordinary PromQL, aggregates and label matchers are refused by name.
+
+**Where it is used.** llm-server's `sciencelogic_metrics` agent (discover the device's presentations, then query), reached through the `metrics` agent for any account whose provider is SL1, and from the VM orchestrator for VM accounts whose provider is SL1 (no other VM account's tools or prompt change).
+
+**Pages and jobs.** Nudgebee's VM and Kubernetes pages and the Kubernetes alert metrics card ask for utilisation keys. SL1 answers none yet (PR 2c adds its VM and Kubernetes keys), so each key shows "sciencelogic does not answer utilisation key …" and the VM status says SL1 VM utilisation is not available yet. Rightsizing, KRR scans and volume analysis refuse an SL1 account with a stated reason (SL1 has no per-pod or per-container series), and CPU forecasts already refuse providers they do not support. No request is ever routed to another metrics store.
+
+**Health.** SL1 is checked like every other metrics provider: the provider-status cron probes a Kubernetes account's default provider every 10 minutes through `TestIntegrationConnection`, which runs SL1's `ValidateConfig` (its probe is cached for a minute per configuration, so many accounts cost one call). The result shows in the provider-status view and the integration's Health column. One difference: a failing or recovered notice for SL1 goes to the service provider account (`owner_account_id`), naming the cluster it failed for, never to the customer's account; with no owner set, nobody is notified. Accounts that are not Kubernetes clusters get no SL1 status, as for every provider, and through a forager the check is the URL shape only.
+
+**Rollback.** There is no feature flag. To back 2b-1 out, revert it and clear the SL1 default flags, or the accounts that had SL1 as default will have no metrics provider:
+
+```sql
+UPDATE integrations_cloud_accounts ica SET default_metrics_provider = false
+FROM integrations i WHERE i.id = ica.integration_id AND i.type = 'sciencelogic' AND ica.default_metrics_provider;
+```

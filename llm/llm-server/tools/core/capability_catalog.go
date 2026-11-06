@@ -330,6 +330,7 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"oracle":                     CapabilityScopePassThrough,
 	"postgres":                   CapabilityScopePassThrough,
 	"prompt_refinement":          CapabilityScopePassThrough,
+	"sciencelogic_metrics":       CapabilityScopePassThrough,
 	"security":                   CapabilityScopePassThrough,
 	"server":                     CapabilityScopePassThrough,
 	"signoz_logs":                CapabilityScopePassThrough,

@@ -952,6 +952,9 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 				PersistRecommendation: true,
 				MetricsProvider:       mp,
 			}
+			if refuseErr := observability.RightsizingUnsupported(mp); refuseErr != nil {
+				return RecommendationJobCreateResponse{}, refuseErr
+			}
 			if mp == "datadog" {
 				if _, _, _, ddErr := integrations.GetDatadogConfigs(ctx, query.AccountId); ddErr != nil {
 					ctx.GetLogger().Error("volume_analyzer: error getting datadog configs", "error", ddErr, "account_id", query.AccountId)
@@ -992,6 +995,9 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 					ctx.GetLogger().Error("krr_scan: error getting elasticsearch config", "error", esErr, "account_id", query.AccountId)
 					return RecommendationJobCreateResponse{}, esErr
 				}
+			}
+			if refuseErr := observability.RightsizingUnsupported(mp); refuseErr != nil {
+				return RecommendationJobCreateResponse{}, refuseErr
 			}
 			if _, err := ml.TriggerVerticalRightsizing(ctx, req); err != nil {
 				ctx.GetLogger().Error("krr_scan: error triggering ml-k8s-server", "error", err, "account_id", query.AccountId, "metrics_provider", mp)

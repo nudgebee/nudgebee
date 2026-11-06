@@ -912,6 +912,12 @@ func triggerVerticalRightsizing(ctx *security.RequestContext, accountIds []strin
 			}
 		}
 
+		if refuseErr := observability.RightsizingUnsupported(metricsProvider); refuseErr != nil {
+			tenantCtx.GetLogger().Info("vertical rightsizing skipped",
+				"account_id", acc.AccountId, "tenant_id", acc.TenantId, "reason", refuseErr.Error())
+			continue
+		}
+
 		_, err := ml.TriggerVerticalRightsizing(tenantCtx, request)
 		if err != nil {
 			tenantCtx.GetLogger().Error("vertical rightsizing: error triggering for account",

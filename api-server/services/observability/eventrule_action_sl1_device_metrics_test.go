@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -75,7 +75,7 @@ type sl1Harness struct {
 func useSL1(t *testing.T, src sl1Source, cfgErr error) *sl1Harness {
 	t.Helper()
 	h := &sl1Harness{}
-	origGet, origSrc, origNow, origState, origReq := sl1GetConfig, sl1NewSource, sl1Now, sl1Shared, sl1Requests
+	origGet, origSrc, origNow, origState, origReq, origBreakers := sl1GetConfig, sl1NewSource, sl1Now, sl1Shared, sl1Requests, sl1Breakers
 	sl1Requests = func(playbooks.PlaybookActionContext) *security.RequestContext { return nil }
 	sl1GetConfig = func(*security.RequestContext) (sl1client.Config, error) {
 		h.cfgCalls++
@@ -84,9 +84,10 @@ func useSL1(t *testing.T, src sl1Source, cfgErr error) *sl1Harness {
 	sl1NewSource = func(sl1client.Config) sl1Source { return src }
 	now := time.Unix(1793642200, 0)
 	sl1Now = func() time.Time { return now }
-	sl1Shared = &sl1State{configs: map[string]sl1ConfigEntry{}, cards: map[string]sl1CardEntry{}, broken: map[string]time.Time{}}
+	sl1Shared = &sl1State{configs: map[string]sl1ConfigEntry{}, cards: map[string]sl1CardEntry{}}
+	sl1Breakers = &sl1BreakerSet{open: map[string]time.Time{}}
 	t.Cleanup(func() {
-		sl1GetConfig, sl1NewSource, sl1Now, sl1Shared, sl1Requests = origGet, origSrc, origNow, origState, origReq
+		sl1GetConfig, sl1NewSource, sl1Now, sl1Shared, sl1Requests, sl1Breakers = origGet, origSrc, origNow, origState, origReq, origBreakers
 	})
 	return h
 }
@@ -181,6 +182,11 @@ func TestSL1DeviceMetrics_CooldownReusesCard(t *testing.T) {
 	_, err = a.AutoExecute(sl1Event(func(e *playbooks.PlaybookEvent) { e.EventId = "ev-2" }))
 	require.NoError(t, err)
 	assert.Equal(t, calls, src.dataCalls, "a second alert on the device within the cooldown reuses the card")
+
+	other := playbooks.NewPlaybookActionContext("tenant-1", "acct-2", slog.Default(), sl1Event(func(e *playbooks.PlaybookEvent) { e.EventId = "ev-3" }).GetEvent())
+	_, err = a.AutoExecute(other)
+	require.NoError(t, err)
+	assert.Greater(t, src.dataCalls, calls, "another account's alert never gets this account's card")
 }
 
 func TestSL1DeviceMetrics_FailuresBecomeNoticesAndAuthTripsBreaker(t *testing.T) {
@@ -196,12 +202,34 @@ func TestSL1DeviceMetrics_FailuresBecomeNoticesAndAuthTripsBreaker(t *testing.T)
 	assert.False(t, a.CanAutoExecute(sl1Event(func(e *playbooks.PlaybookEvent) { e.Labels["sl1_device_id"] = "77" })),
 		"a credential failure stops other devices too")
 
-	src2 := &fakeSL1{indexErr: &sl1client.HTTPError{Status: 404, Msg: "SL1 returned 404."}}
-	useSL1(t, src2, nil)
-	_, err = a.AutoExecute(sl1Event(nil))
+	for _, status := range []int{404, 429, 503} {
+		src2 := &fakeSL1{indexErr: &sl1client.HTTPError{Status: status, Msg: "SL1 returned an error."}}
+		useSL1(t, src2, nil)
+		_, err = a.AutoExecute(sl1Event(nil))
+		require.NoError(t, err)
+		assert.True(t, a.CanAutoExecute(sl1Event(func(e *playbooks.PlaybookEvent) { e.Labels["sl1_device_id"] = "77" })),
+			"HTTP %d is about that one call and does not open the breaker", status)
+	}
+}
+
+// A timeout reaching SL1 pauses only the account that hit it.
+func TestSL1DeviceMetrics_TransportFailurePausesOnlyThatAccount(t *testing.T) {
+	useSL1(t, &fakeSL1{indexErr: fmt.Errorf("sl1: cannot reach sl1.example.com: %w", context.DeadlineExceeded)}, nil)
+	a := &sl1DeviceMetricsAction{}
+	_, err := a.AutoExecute(sl1Event(nil))
 	require.NoError(t, err)
-	assert.True(t, a.CanAutoExecute(sl1Event(func(e *playbooks.PlaybookEvent) { e.Labels["sl1_device_id"] = "77" })),
-		"an unknown device does not open the breaker")
+	assert.False(t, a.CanAutoExecute(sl1Event(nil)))
+	other := playbooks.NewPlaybookActionContext("tenant-1", "acct-2", slog.Default(), sl1Event(nil).GetEvent())
+	assert.True(t, a.CanAutoExecute(other))
+}
+
+// Run by hand, the action reads the event's own device and ignores a supplied one.
+func TestSL1DeviceMetrics_ManualRunIgnoresASuppliedDevice(t *testing.T) {
+	useSL1(t, linuxDevice(), nil)
+	a := &sl1DeviceMetricsAction{}
+	_, err := a.Execute(sl1Event(func(e *playbooks.PlaybookEvent) { delete(e.Labels, "sl1_device_id") }),
+		map[string]any{"sl1_device_id": "1294"})
+	assert.Error(t, err)
 }
 
 func TestSL1DeviceMetrics_NoDataIsANotice(t *testing.T) {
@@ -247,13 +275,33 @@ func TestReduceSL1Series(t *testing.T) {
 		"Kubernetes node CPU Cores is millicores")
 }
 
-func TestSL1BreakerWorthy(t *testing.T) {
-	assert.True(t, sl1BreakerWorthy(&sl1client.HTTPError{Status: 403}))
-	assert.True(t, sl1BreakerWorthy(&sl1client.HTTPError{Status: 503}))
-	assert.False(t, sl1BreakerWorthy(&sl1client.HTTPError{Status: 404}))
-	assert.True(t, sl1BreakerWorthy(context.DeadlineExceeded))
-	assert.False(t, sl1BreakerWorthy(errors.New("sl1: device 1294 performance index is not the expected JSON list")))
-	assert.True(t, strings.Contains("sl1: cannot reach https://x: dial tcp", "cannot reach"))
+func TestSL1BreakerScope(t *testing.T) {
+	assert.Equal(t, sl1BreakIntegration, sl1BreakerScope(&sl1client.HTTPError{Status: 401}))
+	assert.Equal(t, sl1BreakIntegration, sl1BreakerScope(&sl1client.HTTPError{Status: 403}))
+	assert.Equal(t, sl1BreakIntegration, sl1BreakerScope(errors.Join(&sl1client.HTTPError{Status: 401}, errors.New("sl1: reading response"))))
+	for _, status := range []int{404, 429, 500, 503} {
+		assert.Equal(t, sl1NoBreak, sl1BreakerScope(&sl1client.HTTPError{Status: status}), status)
+	}
+	assert.Equal(t, sl1BreakAccount, sl1BreakerScope(context.DeadlineExceeded))
+	assert.Equal(t, sl1BreakAccount, sl1BreakerScope(errors.New("sl1: cannot reach sl1.example.com: dial tcp")))
+	assert.Equal(t, sl1NoBreak, sl1BreakerScope(sl1client.ErrSlotWait), "a slot wait never reached SL1")
+	assert.Equal(t, sl1NoBreak, sl1BreakerScope(errors.New("sl1: device 1294 performance index is not the expected JSON list")))
+	assert.Equal(t, sl1NoBreak, sl1BreakerScope(nil))
+}
+
+// One account filling every slot makes another account wait, which must not open
+// that other account's breaker (it never reached SL1).
+func TestSL1Breakers_SlotStarvationDoesNotTripAnotherAccount(t *testing.T) {
+	b := &sl1BreakerSet{open: map[string]time.Time{}}
+	now := time.Unix(1793642200, 0)
+	b.record(sl1client.ErrSlotWait, "int-1", "acct-2", now)
+	assert.False(t, b.isOpen("int-1", "acct-2", now))
+	b.record(context.DeadlineExceeded, "int-1", "acct-1", now)
+	assert.True(t, b.isOpen("int-1", "acct-1", now))
+	assert.False(t, b.isOpen("int-1", "acct-2", now))
+	assert.False(t, b.isOpen("int-1", "acct-1", now.Add(sl1BreakerHold)))
+	b.record(&sl1client.HTTPError{Status: 401}, "int-1", "acct-1", now)
+	assert.True(t, b.isOpen("int-1", "acct-2", now), "a rejected credential pauses every account")
 }
 
 func TestSL1InsightOrder_FlatZeroLast(t *testing.T) {

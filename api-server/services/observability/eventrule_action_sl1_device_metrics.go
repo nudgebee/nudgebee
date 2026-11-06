@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +35,6 @@ const (
 	sl1ActionTimeout = 20 * time.Second
 	sl1MinBudget     = 8 * time.Second
 	sl1Cooldown      = 2 * time.Minute
-	sl1Breaker       = 5 * time.Minute
 	sl1ConfigTTL     = 60 * time.Second
 	sl1MaxInsights   = 4
 )
@@ -63,16 +61,15 @@ type sl1CardEntry struct {
 	at   time.Time
 }
 
-// sl1State holds the per-process caches: config per tenant, the last card per
-// device, and a breaker per integration.
+// sl1State holds the per-process caches: config per tenant and the last card per
+// device. The circuit breakers are shared with the metrics provider (sl1Breakers).
 type sl1State struct {
 	mu      sync.Mutex
 	configs map[string]sl1ConfigEntry
 	cards   map[string]sl1CardEntry
-	broken  map[string]time.Time
 }
 
-var sl1Shared = &sl1State{configs: map[string]sl1ConfigEntry{}, cards: map[string]sl1CardEntry{}, broken: map[string]time.Time{}}
+var sl1Shared = &sl1State{configs: map[string]sl1ConfigEntry{}, cards: map[string]sl1CardEntry{}}
 
 // config builds the request context only on a cache miss: it costs a lookup.
 func (s *sl1State) config(ctx playbooks.PlaybookActionContext, now time.Time) (sl1client.Config, error) {
@@ -88,19 +85,6 @@ func (s *sl1State) config(ctx playbooks.PlaybookActionContext, now time.Time) (s
 	s.configs[tenantID] = sl1ConfigEntry{cfg: cfg, err: err, at: now}
 	s.mu.Unlock()
 	return cfg, err
-}
-
-func (s *sl1State) isBroken(key string, now time.Time) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	until, ok := s.broken[key]
-	return ok && now.Before(until)
-}
-
-func (s *sl1State) trip(key string, now time.Time) {
-	s.mu.Lock()
-	s.broken[key] = now.Add(sl1Breaker)
-	s.mu.Unlock()
 }
 
 func (s *sl1State) recent(key string, now time.Time) (playbooks.PlaybookActionResponse, bool) {
@@ -168,22 +152,20 @@ func (a *sl1DeviceMetricsAction) CanAutoExecute(ctx playbooks.PlaybookActionCont
 		}
 		return false
 	}
-	return !sl1Shared.isBroken(cfg.Key, now)
+	return !sl1Breakers.isOpen(cfg.Key, ctx.GetAccountId(), now)
 }
 
 func (a *sl1DeviceMetricsAction) AutoExecute(ctx playbooks.PlaybookActionContext) (playbooks.PlaybookActionResponse, error) {
 	return a.Execute(ctx, map[string]any{})
 }
 
-// Execute reads the device from the event, or from an `sl1_device_id` param when
-// run by hand. Every outcome that says something about the device is a card;
-// only a missing device id is an error.
-func (a *sl1DeviceMetricsAction) Execute(ctx playbooks.PlaybookActionContext, rawParams map[string]any) (playbooks.PlaybookActionResponse, error) {
+// Execute reads the event's own device, also when run by hand: the alert being in
+// the account is what lets the account see this device, so no caller-supplied
+// device is accepted. Every outcome that says something about the device is a
+// card; only a missing device id is an error.
+func (a *sl1DeviceMetricsAction) Execute(ctx playbooks.PlaybookActionContext, _ map[string]any) (playbooks.PlaybookActionResponse, error) {
 	ev := ctx.GetEvent()
 	deviceID := sl1DeviceID(ev.Labels)
-	if p, ok := rawParams["sl1_device_id"].(string); ok && deviceID == "" {
-		deviceID = sl1DeviceID(map[string]string{"sl1_device_id": p})
-	}
 	if deviceID == "" {
 		return nil, errors.New("sl1_device_metrics: no numeric sl1_device_id on the event")
 	}
@@ -197,7 +179,8 @@ func (a *sl1DeviceMetricsAction) Execute(ctx playbooks.PlaybookActionContext, ra
 	if err != nil {
 		return newSL1NoticeCard(fmt.Sprintf("SL1 metrics not collected for %s: %s.", device, err.Error())), nil
 	}
-	cacheKey := cfg.Key + "|" + deviceID
+	// Per account too: a card is never served to another account.
+	cacheKey := cfg.Key + "|" + ctx.GetAccountId() + "|" + deviceID
 	if card, ok := sl1Shared.recent(cacheKey, now); ok {
 		return card, nil
 	}
@@ -225,9 +208,7 @@ func (a *sl1DeviceMetricsAction) Execute(ctx playbooks.PlaybookActionContext, ra
 
 	output, stats, err := fetchSL1DeviceMetrics(runCtx, sl1NewSource(cfg), deviceID, device, begin, end)
 	if err != nil {
-		if sl1BreakerWorthy(err) {
-			sl1Shared.trip(cfg.Key, now)
-		}
+		sl1Breakers.record(err, cfg.Key, ctx.GetAccountId(), now)
 		ctx.GetLogger().Warn("sl1_device_metrics: fetch failed", "device_id", deviceID, "error", err)
 		card := newSL1NoticeCard(fmt.Sprintf("SL1 metrics not collected for %s: %s", device, err.Error()))
 		sl1Shared.remember(cacheKey, card, now)
@@ -243,20 +224,6 @@ func (a *sl1DeviceMetricsAction) Execute(ctx playbooks.PlaybookActionContext, ra
 	}
 	sl1Shared.remember(cacheKey, card, now)
 	return card, nil
-}
-
-// sl1BreakerWorthy is a failure that would repeat for every device: credentials,
-// reachability, timeouts. A device SL1 does not know (404) is not.
-func sl1BreakerWorthy(err error) bool {
-	var httpErr *sl1client.HTTPError
-	if errors.As(err, &httpErr) {
-		return httpErr.Status == 401 || httpErr.Status == 403 || httpErr.Status >= 500
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	return strings.Contains(err.Error(), "cannot reach")
 }
 
 func newSL1MetricsCard(output OutputMetricQuery, stats []sl1Stat, device, deviceID string, begin, end time.Time) playbooks.PlaybookActionResponse {
