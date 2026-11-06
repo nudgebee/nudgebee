@@ -126,8 +126,8 @@ class Consumer:
         await self.setup_dlq_queue()
 
     async def setup_dlq_queue(self):
-        # Parks messages that exhausted their retry attempts, for inspection/replay.
-        # Not TTL'd, so it never loses messages on its own.
+        # Parks messages that exhausted their retry attempts, for inspection. Nothing
+        # consumes it; the broker policy nb-notifications-dlq bounds it by age and size.
         LOG.info(f"Declaring DLQ queue {self.dlq_queue}")
         await self._channel.declare_queue(self.dlq_queue, durable=True)
         await self.start_consuming()

@@ -520,6 +520,26 @@ def test_grouped_anomalies_are_matched_as_troubleshooting_findings_one_by_one(mo
     assert all(notification_type == "grouped_anomaly" for notification_type, *_ in service.sent)
 
 
+def test_each_digest_row_carries_the_attempt_of_the_alerts_it_sent(monkeypatch):
+    service = _service({PROD: [_deliver(OPS)]}, monkeypatch)
+    recorded = []
+    cards = []
+
+    async def record_results(_engine, dispatch, responses):
+        recorded.append(dispatch.attempt)
+
+    async def save_cards(_session, dispatch, _responses):
+        cards.append(dispatch.attempt)
+
+    monkeypatch.setattr(message_module.delivery_records, "record_results", record_results)
+    monkeypatch.setattr(MessageService, "_save_stored_cards", staticmethod(save_cards))
+
+    _flush(service, [{"payload": _anomaly(PROD, "cpu"), "attempts": 3}, _anomaly(STAGE, "disk")])
+
+    assert sorted(recorded) == [1, 4]
+    assert cards == [4]
+
+
 def test_grouped_alerts_all_stopped_clear_the_group(monkeypatch):
     service = _service({PROD: [_stop()]}, monkeypatch)
 

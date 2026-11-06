@@ -1047,8 +1047,8 @@ class GroupedMessageHandler:
 
     async def _send_batch(self, session, tenant_id, orig_type, batch, routes, installed_platforms, dispatch):
         """Returns (attempted indexes, {index: still-pending platforms}, raw
-        responses, [(title, that route's responses), ...] to record once the
-        session this ran in has closed)."""
+        responses, [(title, attempt, that route's responses), ...] to record once
+        the session this ran in has closed)."""
         attempted_indexes = set()
         failed_platforms_by_index = defaultdict(set)
         platform_responses = []
@@ -1081,7 +1081,9 @@ class GroupedMessageHandler:
                 or []
             )
             dispatch.title = delivery_records.title_of(dispatch.kind, params)
-            sent.append((dispatch.title, responses))
+            attempt = max(batch[i][2] for i in effective_indexes) + 1
+            dispatch.attempt = max(dispatch.attempt, attempt)
+            sent.append((dispatch.title, attempt, responses))
             platform_responses.extend(responses)
             if any(isinstance(r, dict) and r.get("status") == "failed" for r in responses):
                 for i in effective_indexes:
@@ -1222,8 +1224,8 @@ class GroupedMessageHandler:
                     )
 
                 # Recorded once the session is closed, so recording never holds a second connection.
-                for title, route_responses in sent:
-                    dispatch.title = title
+                for title, attempt, route_responses in sent:
+                    dispatch.title, dispatch.attempt = title, attempt
                     await delivery_records.record_results(
                         getattr(self.message_service, "engine", None), dispatch, route_responses
                     )
