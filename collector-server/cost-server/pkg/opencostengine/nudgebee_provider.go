@@ -1,7 +1,9 @@
 package opencostengine
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -60,7 +62,8 @@ func NewNudgebeeProvider(db *DB, clusterID string) (*NudgebeeProvider, error) {
 	}, nil
 }
 
-// DownloadPricingData loads pricing from cloud_resource_details table.
+// DownloadPricingData loads pricing from cloud_resource_details table. An error
+// means the load failed; default prices stay in place for anything it did not load.
 func (np *NudgebeeProvider) DownloadPricingData() error {
 	np.DownloadPricingDataLock.Lock()
 	defer np.DownloadPricingDataLock.Unlock()
@@ -71,19 +74,15 @@ func (np *NudgebeeProvider) DownloadPricingData() error {
 
 	// Get cloud provider name for this cluster
 	var cloudProviderName string
-	err := np.db.Connection().QueryRow(
+	lookupErr := np.db.Connection().QueryRow(
 		"SELECT cloud_provider FROM cloud_accounts WHERE id = $1 AND status = 'active'",
 		np.clusterID,
 	).Scan(&cloudProviderName)
-	if err != nil {
-		log.Warnf("NudgebeeProvider: could not get cloud provider for cluster %s: %s", np.clusterID, err)
-		cloudProviderName = ""
-	}
 	cloudProviderName = strings.ToLower(cloudProviderName)
 
 	// K8s clusters store "K8s" as provider; detect actual cloud from node labels
 	if cloudProviderName == "k8s" {
-		cloudProviderName = np.detectCloudFromNodes()
+		cloudProviderName, lookupErr = np.detectCloudFromNodes()
 	}
 	np.CloudProvider = cloudProviderName
 
@@ -95,6 +94,9 @@ func (np *NudgebeeProvider) DownloadPricingData() error {
 	np.Pricing["default,spot"] = &provider.NodePrice{CPU: dp.SpotCPU, RAM: dp.SpotRAM}
 	np.Pricing["default,gpu"] = &provider.NodePrice{CPU: dp.CPU, RAM: dp.RAM, GPU: dp.GPU}
 
+	if lookupErr != nil {
+		return fmt.Errorf("resolve cloud provider: %w", lookupErr)
+	}
 	if cloudProviderName == "" {
 		log.Infof("NudgebeeProvider: no cloud provider for cluster %s, using default pricing", np.clusterID)
 		return nil
@@ -109,8 +111,7 @@ func (np *NudgebeeProvider) DownloadPricingData() error {
 		  AND resource_cost > 0
 	`, cloudProviderName)
 	if err != nil {
-		log.Errorf("NudgebeeProvider: error querying pricing: %s", err)
-		return nil // fall back to defaults
+		return fmt.Errorf("query %s pricing: %w", cloudProviderName, err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -171,7 +172,7 @@ func (np *NudgebeeProvider) DownloadPricingData() error {
 		count++
 	}
 	if err := rows.Err(); err != nil {
-		log.Errorf("NudgebeeProvider: error iterating pricing rows: %s", err)
+		return fmt.Errorf("read %s pricing after %d entries: %w", cloudProviderName, count, err)
 	}
 
 	log.Infof("NudgebeeProvider: loaded %d pricing entries for %s", count, cloudProviderName)
@@ -222,28 +223,32 @@ func parseJSONNumber(raw json.RawMessage) float64 {
 	return 0
 }
 
-// detectCloudFromNodes checks k8s_nodes labels to determine the actual cloud provider.
-func (np *NudgebeeProvider) detectCloudFromNodes() string {
+// detectCloudFromNodes checks k8s_nodes labels to determine the actual cloud
+// provider. A cluster with no active nodes is unknown, not a failure.
+func (np *NudgebeeProvider) detectCloudFromNodes() (string, error) {
 	var labels []byte
 	err := np.db.Connection().QueryRow(
 		"SELECT labels FROM k8s_nodes WHERE cloud_account_id = $1 AND is_active = true LIMIT 1",
 		np.clusterID,
 	).Scan(&labels)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", err
 	}
 	labelsStr := string(labels)
 	switch {
 	case strings.Contains(labelsStr, "eks.amazonaws.com") || strings.Contains(labelsStr, "karpenter.sh"):
-		return "aws"
+		return "aws", nil
 	case strings.Contains(labelsStr, "cloud.google.com"):
-		return "gcp"
+		return "gcp", nil
 	case strings.Contains(labelsStr, "kubernetes.azure.com"):
-		return "azure"
+		return "azure", nil
 	case strings.Contains(labelsStr, "civo.com"):
-		return "civo"
+		return "civo", nil
 	}
-	return ""
+	return "", nil
 }
 
 // splitCost splits total hourly cost into per-vCPU and per-GiB costs using default ratios.

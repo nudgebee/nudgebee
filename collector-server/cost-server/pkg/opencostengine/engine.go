@@ -299,7 +299,7 @@ func buildAccess(clusterID string) (*costmodel.Accesses, error) {
 	}
 	if err := cloudProvider.DownloadPricingData(); err != nil {
 		// Non-fatal: matches the fork (pricing falls back to defaults).
-		_ = err
+		log.Warnf("opencostengine: pricing load failed for cluster %s, default prices apply where pricing is missing: %s", clusterID, err)
 	}
 
 	clusterMap := dataSource.ClusterMap()
