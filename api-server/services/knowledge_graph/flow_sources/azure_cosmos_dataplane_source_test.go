@@ -441,6 +441,8 @@ func TestCosmosCallers_ClaimAndBackoff(t *testing.T) {
 	cosmos := cosmosNode(acctProd, "cosmos1", nil)
 	nodes := []*core.DbNode{cosmos}
 	h := newCosmosHarness()
+	// Rows, so the account runs on the normal interval (no rows → 23 h).
+	h.rows[lowerResourceID(cosmos)] = []cloud.LogMessage{callerRow("106.219.123.138", 3)}
 
 	h.build(t, nodes)
 	h.build(t, nodes)
@@ -566,5 +568,23 @@ func TestCosmosCallers_SeveralIPsOneCallerSummed(t *testing.T) {
 	}
 	if ips, _ := p["client_ips"].([]string); len(ips) != 2 {
 		t.Errorf("client_ips = %v", p["client_ips"])
+	}
+}
+
+// A Cosmos account whose query finds nothing (logs off) is queried again a day
+// later, not every build.
+func TestCosmosCallers_NoRowsQueriedDaily(t *testing.T) {
+	cosmos := cosmosNode(acctProd, "cosmos-logs-off", nil)
+	h := newCosmosHarness()
+	h.build(t, []*core.DbNode{cosmos})
+	h.clock = h.clock.Add(2 * time.Hour)
+	h.build(t, []*core.DbNode{cosmos})
+	if h.queries != 1 {
+		t.Fatalf("queries = %d two hours later, want 1", h.queries)
+	}
+	h.clock = h.clock.Add(21 * time.Hour)
+	h.build(t, []*core.DbNode{cosmos})
+	if h.queries != 2 {
+		t.Errorf("queries = %d after 23 h, want 2", h.queries)
 	}
 }

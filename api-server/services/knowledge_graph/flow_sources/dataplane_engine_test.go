@@ -13,13 +13,14 @@ import (
 // fakeClaimStore mirrors pgClaimStore's semantics in memory.
 type fakeClaimStore struct {
 	rows     map[string]claimRow
+	outcomes map[string]string // last_outcome by key
 	loadErr  error
 	writeErr error           // Succeed / Fail fail with this
 	deny     map[string]bool // resource ids another replica holds
 }
 
 func newFakeClaimStore() *fakeClaimStore {
-	return &fakeClaimStore{rows: map[string]claimRow{}, deny: map[string]bool{}}
+	return &fakeClaimStore{rows: map[string]claimRow{}, outcomes: map[string]string{}, deny: map[string]bool{}}
 }
 
 func fakeKey(tenant, source, id string) string { return tenant + "|" + source + "|" + id }
@@ -52,11 +53,12 @@ func (f *fakeClaimStore) Claim(_ context.Context, tenant, source, id string, now
 	return true, nil
 }
 
-func (f *fakeClaimStore) Succeed(_ context.Context, tenant, source, id string, _, next time.Time) error {
+func (f *fakeClaimStore) Succeed(_ context.Context, tenant, source, id string, _, next time.Time, outcome string) error {
 	if f.writeErr != nil {
 		return f.writeErr
 	}
 	f.rows[fakeKey(tenant, source, id)] = claimRow{ResourceID: id, NextRunAt: next}
+	f.outcomes[fakeKey(tenant, source, id)] = outcome
 	return nil
 }
 
@@ -83,7 +85,7 @@ type engineHarness struct {
 
 func newEngineHarness(budget time.Duration, maxPer int) *engineHarness {
 	h := &engineHarness{store: newFakeClaimStore(), clock: time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)}
-	h.engine = newDataPlaneEngine(h.store, func() time.Time { return h.clock })
+	h.engine = newDataPlaneEngine(h.store, func() time.Time { return h.clock }, 24*time.Hour)
 	h.engine.budget, h.engine.maxPer = budget, maxPer
 	return h
 }
@@ -120,9 +122,9 @@ func TestDataPlaneEngine_NeverQueriedFirst(t *testing.T) {
 	h.store.rows[fakeKey("tenant-1", "t-order", res[0].ID)] = claimRow{ResourceID: res[0].ID, NextRunAt: h.clock.Add(-time.Minute)}
 	h.store.rows[fakeKey("tenant-1", "t-order", res[1].ID)] = claimRow{ResourceID: res[1].ID, NextRunAt: h.clock.Add(-time.Hour)}
 	var got []string
-	_, err := h.engine.run(context.Background(), testBuildReq("t-order"), "t-order", res, func(r dataPlaneResource) error {
+	_, err := h.engine.run(context.Background(), testBuildReq("t-order"), "t-order", res, func(r dataPlaneResource) dataPlaneOutcome {
 		got = append(got, r.ID)
-		return nil
+		return outcomeOK
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -138,9 +140,9 @@ func TestDataPlaneEngine_BudgetAndFloor(t *testing.T) {
 	h := newEngineHarness(5*time.Second, 1000)
 	res := resourcesN("a", 20)
 	registerTestTarget(t, "t-budget", res)
-	stats, err := h.engine.run(context.Background(), testBuildReq("t-budget"), "t-budget", res, func(dataPlaneResource) error {
+	stats, err := h.engine.run(context.Background(), testBuildReq("t-budget"), "t-budget", res, func(dataPlaneResource) dataPlaneOutcome {
 		h.clock = h.clock.Add(time.Second)
-		return nil
+		return outcomeOK
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -151,9 +153,9 @@ func TestDataPlaneEngine_BudgetAndFloor(t *testing.T) {
 
 	h2 := newEngineHarness(time.Nanosecond, 1000)
 	registerTestTarget(t, "t-floor", res)
-	stats, _ = h2.engine.run(context.Background(), testBuildReq("t-floor"), "t-floor", res, func(dataPlaneResource) error {
+	stats, _ = h2.engine.run(context.Background(), testBuildReq("t-floor"), "t-floor", res, func(dataPlaneResource) dataPlaneOutcome {
 		h2.clock = h2.clock.Add(30 * time.Second)
-		return nil
+		return outcomeOK
 	})
 	if stats.Queried != 1 {
 		t.Errorf("queried %d with a near-zero budget, want the floor of 1", stats.Queried)
@@ -166,17 +168,17 @@ func TestDataPlaneEngine_CapAndRotation(t *testing.T) {
 	res := resourcesN("a", 10)
 	registerTestTarget(t, "t-cap", res)
 	var first, second []string
-	stats, _ := h.engine.run(context.Background(), testBuildReq("t-cap"), "t-cap", res, func(r dataPlaneResource) error {
+	stats, _ := h.engine.run(context.Background(), testBuildReq("t-cap"), "t-cap", res, func(r dataPlaneResource) dataPlaneOutcome {
 		first = append(first, r.ID)
-		return nil
+		return outcomeOK
 	})
 	if stats.Queried != 4 || stats.SkippedCap != 6 {
 		t.Fatalf("queried %d skipped %d, want 4 and 6", stats.Queried, stats.SkippedCap)
 	}
 	h.clock = h.clock.Add(time.Minute) // a new build, before the interval
-	_, _ = h.engine.run(context.Background(), testBuildReq("t-cap"), "t-cap", res, func(r dataPlaneResource) error {
+	_, _ = h.engine.run(context.Background(), testBuildReq("t-cap"), "t-cap", res, func(r dataPlaneResource) dataPlaneOutcome {
 		second = append(second, r.ID)
-		return nil
+		return outcomeOK
 	})
 	for _, id := range second {
 		for _, done := range first {
@@ -190,8 +192,9 @@ func TestDataPlaneEngine_CapAndRotation(t *testing.T) {
 	}
 }
 
-// Three consecutive failures stop the account for the rest of the build, in
-// this source and the next; its row backs it off; a success later clears it.
+// Three consecutive credential failures stop the account for the rest of the
+// build, in this source and the next; its row backs it off; a success later
+// clears it.
 func TestDataPlaneEngine_AccountStop(t *testing.T) {
 	h := newEngineHarness(time.Hour, 1000)
 	bad := resourcesN("bad", 10)
@@ -199,11 +202,11 @@ func TestDataPlaneEngine_AccountStop(t *testing.T) {
 	registerTestTarget(t, "t-acct-1", append(append([]dataPlaneResource{}, bad...), good...))
 	registerTestTarget(t, "t-acct-2", bad)
 	req := testBuildReq("t-acct-1", "t-acct-2")
-	failBad := func(r dataPlaneResource) error {
+	failBad := func(r dataPlaneResource) dataPlaneOutcome {
 		if r.AccountID == "bad" {
-			return errors.New("AuthorizationFailed")
+			return outcomeFailedAccount // e.g. an expired client secret
 		}
-		return nil
+		return outcomeOK
 	}
 	s1, err := h.engine.run(context.Background(), req, "t-acct-1", append(append([]dataPlaneResource{}, bad...), good...), failBad)
 	if err != nil {
@@ -228,7 +231,7 @@ func TestDataPlaneEngine_AccountStop(t *testing.T) {
 	}
 	// After it, a success clears the account row.
 	h.clock = h.clock.Add(2 * time.Hour)
-	_, _ = h.engine.run(context.Background(), testBuildReq("t-acct-1"), "t-acct-1", bad, func(dataPlaneResource) error { return nil })
+	_, _ = h.engine.run(context.Background(), testBuildReq("t-acct-1"), "t-acct-1", bad, func(dataPlaneResource) dataPlaneOutcome { return outcomeOK })
 	if r := h.store.rows[fakeKey("tenant-1", "t-acct-1", accountClaimPrefix+"bad")]; r.Failures != 0 {
 		t.Errorf("account failures = %d after a success, want 0", r.Failures)
 	}
@@ -245,21 +248,22 @@ func TestDataPlaneEngine_SharesAndPool(t *testing.T) {
 	registerTestTarget(t, "t-off", resourcesN("c", 600)) // registered, not participating
 	req := testBuildReq("t-small", "t-big")
 
-	sSmall, _ := h.engine.run(context.Background(), req, "t-small", small, func(dataPlaneResource) error {
+	sSmall, _ := h.engine.run(context.Background(), req, "t-small", small, func(dataPlaneResource) dataPlaneOutcome {
 		h.clock = h.clock.Add(time.Second)
-		return nil
+		return outcomeOK
 	})
 	if sSmall.Queried != 1 {
 		t.Errorf("small target queried %d, want 1 (floor)", sSmall.Queried)
 	}
-	sBig, _ := h.engine.run(context.Background(), req, "t-big", big, func(dataPlaneResource) error {
+	sBig, _ := h.engine.run(context.Background(), req, "t-big", big, func(dataPlaneResource) dataPlaneOutcome {
 		h.clock = h.clock.Add(time.Second)
-		return nil
+		return outcomeOK
 	})
-	// t-off took no share: the big target's allowance is its 399/400 share plus
-	// the small one's unused remainder (0.25 s share − 1 s used → nothing left).
-	if sBig.Allowance < 99*time.Second || sBig.Allowance > 100*time.Second {
-		t.Errorf("big allowance = %s, want ~99.75 s", sBig.Allowance)
+	// t-off took no share.
+	// Floors: small min(50 s, 30 s) = 30 s, big 50 s; the 20 s remainder goes to big
+	// (its unmet need); small used 1 s of its 30 s, so 29 s flows on: 99 s.
+	if sBig.Allowance < 98*time.Second || sBig.Allowance > 100*time.Second {
+		t.Errorf("big allowance = %s, want ~99 s", sBig.Allowance)
 	}
 }
 
@@ -269,12 +273,12 @@ func TestDataPlaneEngine_ClaimedElsewhereAndStoreError(t *testing.T) {
 	res := resourcesN("a", 2)
 	registerTestTarget(t, "t-claim", res)
 	h.store.deny[res[0].ID] = true
-	stats, err := h.engine.run(context.Background(), testBuildReq("t-claim"), "t-claim", res, func(dataPlaneResource) error { return nil })
+	stats, err := h.engine.run(context.Background(), testBuildReq("t-claim"), "t-claim", res, func(dataPlaneResource) dataPlaneOutcome { return outcomeOK })
 	if err != nil || stats.ClaimedElsewhere != 1 || stats.Queried != 1 {
 		t.Errorf("stats %+v err %v, want 1 claimed elsewhere and 1 queried", stats, err)
 	}
 	h.store.loadErr = errors.New("relation does not exist")
-	if _, err := h.engine.run(context.Background(), testBuildReq("t-claim"), "t-claim", res, func(dataPlaneResource) error { return nil }); err == nil {
+	if _, err := h.engine.run(context.Background(), testBuildReq("t-claim"), "t-claim", res, func(dataPlaneResource) dataPlaneOutcome { return outcomeOK }); err == nil {
 		t.Error("missing table did not surface as an error")
 	}
 }
@@ -287,14 +291,86 @@ func TestDataPlaneEngine_WriteErrorIsNotFatal(t *testing.T) {
 	registerTestTarget(t, "t-write", res)
 	h.store.writeErr = errors.New("connection reset")
 	ran := 0
-	stats, err := h.engine.run(context.Background(), testBuildReq("t-write"), "t-write", res, func(dataPlaneResource) error {
+	stats, err := h.engine.run(context.Background(), testBuildReq("t-write"), "t-write", res, func(dataPlaneResource) dataPlaneOutcome {
 		ran++
-		return nil
+		return outcomeOK
 	})
 	if err != nil {
 		t.Fatalf("run returned %v, want nil", err)
 	}
 	if ran != 3 || stats.WriteErrors != 3 {
 		t.Errorf("ran %d write errors %d, want 3 and 3", ran, stats.WriteErrors)
+	}
+}
+
+// Resource-level failures (a 403 on one resource, a timeout) back off that
+// resource only: three of them in a row don't stop the account.
+func TestDataPlaneEngine_ResourceFailuresDontStopTheAccount(t *testing.T) {
+	h := newEngineHarness(time.Hour, 1000)
+	res := resourcesN("a", 6)
+	registerTestTarget(t, "t-res-fail", res)
+	stats, err := h.engine.run(context.Background(), testBuildReq("t-res-fail"), "t-res-fail", res, func(r dataPlaneResource) dataPlaneOutcome {
+		if r.ID <= res[2].ID {
+			return outcomeFailedResource
+		}
+		return outcomeOK
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Queried != 6 || stats.Failed != 3 || len(stats.AccountsStopped) != 0 {
+		t.Errorf("queried %d failed %d stopped %v, want 6, 3, none", stats.Queried, stats.Failed, stats.AccountsStopped)
+	}
+	if _, ok := h.store.rows[fakeKey("tenant-1", "t-res-fail", accountClaimPrefix+"a")]; ok {
+		t.Error("resource failures wrote an account backoff row")
+	}
+}
+
+// A query that finds nothing is re-queried after window − 1 h, recorded as no_rows.
+func TestDataPlaneEngine_NoRowsInterval(t *testing.T) {
+	h := newEngineHarness(time.Hour, 100)
+	res := resourcesN("a", 1)
+	registerTestTarget(t, "t-norows", res)
+	stats, _ := h.engine.run(context.Background(), testBuildReq("t-norows"), "t-norows", res, func(dataPlaneResource) dataPlaneOutcome { return outcomeNoRows })
+	k := fakeKey("tenant-1", "t-norows", res[0].ID)
+	if stats.NoRows != 1 || h.store.outcomes[k] != "no_rows" {
+		t.Fatalf("no_rows %d outcome %q", stats.NoRows, h.store.outcomes[k])
+	}
+	if got := h.store.rows[k].NextRunAt.Sub(h.clock); got != 23*time.Hour {
+		t.Errorf("next run in %s, want 23h", got)
+	}
+	// A window under 1 h + interval falls back to the normal interval.
+	short := newDataPlaneEngine(h.store, func() time.Time { return h.clock }, time.Hour)
+	if short.noRows != defaultDataPlaneRunPerHour {
+		t.Errorf("noRows = %s for a 1 h window, want %s", short.noRows, defaultDataPlaneRunPerHour)
+	}
+}
+
+// Bounded floors: 3 Cosmos + 300 Storage due, 300 s, cap 200 → Cosmos gets all 3
+// queries and a 90 s slice; Storage the rest, split by unmet due.
+func TestDataPlaneEngine_BoundedFloors(t *testing.T) {
+	h := newEngineHarness(300*time.Second, 200)
+	cosmos := resourcesN("c", 3)
+	storage := resourcesN("s", 300)
+	registerTestTarget(t, "t-floor-cosmos", cosmos)
+	registerTestTarget(t, "t-floor-storage", storage)
+	req := testBuildReq("t-floor-cosmos", "t-floor-storage")
+	b := dataPlaneBuildFor(req)
+	if err := h.engine.prepare(context.Background(), b, req, "t-floor-cosmos"); err != nil {
+		t.Fatal(err)
+	}
+	if b.caps["t-floor-cosmos"] != 3 || b.shares["t-floor-cosmos"] != 90*time.Second {
+		t.Errorf("cosmos cap %d share %s, want 3 and 90s", b.caps["t-floor-cosmos"], b.shares["t-floor-cosmos"])
+	}
+	if b.caps["t-floor-storage"] < 196 || b.shares["t-floor-storage"] < 209*time.Second {
+		t.Errorf("storage cap %d share %s, want ≥ 196 and ≥ 209s", b.caps["t-floor-storage"], b.shares["t-floor-storage"])
+	}
+	// All three Cosmos accounts run in this build.
+	stats, _ := h.engine.run(context.Background(), req, "t-floor-cosmos", cosmos, func(dataPlaneResource) dataPlaneOutcome {
+		h.clock = h.clock.Add(time.Second)
+		return outcomeOK
+	})
+	if stats.Queried != 3 {
+		t.Errorf("cosmos queried %d, want 3", stats.Queried)
 	}
 }

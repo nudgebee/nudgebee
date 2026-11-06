@@ -18,13 +18,18 @@ import (
 //   - the schedule: one query per resource per interval, persisted in
 //     knowledge_graph_flow_source_claims, with backoff 1 h → 24 h on failure;
 //   - one wall-clock budget and resource cap per build, split across the
-//     data-plane sources running in that build by how many resources each has
-//     due, so run order doesn't decide who gets time. Every participating source
-//     may run at least one query (the floor); its time is charged to the budget,
-//     so a build overruns by at most (sources − 1) × one query timeout (30 s);
-//   - fairness at the unit that fails: three consecutive failures for one cloud
-//     account stop that account for the rest of the build, across sources, and
-//     back it off on its own row.
+//     data-plane sources running in that build: each gets a floor of
+//     min(budget/S, due × query timeout) and min(cap/S, due), and the remainder
+//     goes by what the floors left unmet, so a service with many resources can't starve one with
+//     few, and run order doesn't decide who gets time. Every participating source
+//     may also run at least one query; its time is charged to the budget, so a
+//     build overruns by at most (sources − 1) × one query timeout (30 s);
+//   - a resource whose query finds no rows (logs off, or a quiet window) is
+//     queried again after window − 1 h, not every build;
+//   - fairness at the unit that fails: three consecutive credential failures for
+//     one cloud account stop that account for the rest of the build, across
+//     sources, and back it off on its own row. Other failures (403 on one
+//     resource, timeouts, unsupported tables) back off that resource only.
 //
 // Within a source, never-queried resources go first, then the oldest due.
 
@@ -34,6 +39,18 @@ const (
 	defaultDataPlaneMaxPerRun  = 200
 	accountFailuresBeforeStop  = 3
 	defaultDataPlaneRunPerHour = 45 * time.Minute // under the hourly build cadence
+	dataPlaneQueryTimeout      = 30 * time.Second // the api-server's QueryLogs client timeout
+)
+
+// dataPlaneOutcome is what a source reports for one resource's query. The
+// source classifies; the engine never inspects error text.
+type dataPlaneOutcome int
+
+const (
+	outcomeOK             dataPlaneOutcome = iota // rows came back
+	outcomeNoRows                                 // the query succeeded and found nothing
+	outcomeFailedResource                         // this resource failed (403, timeout, unsupported table, …)
+	outcomeFailedAccount                          // the account's credentials failed: counts toward the stop
 )
 
 // dataPlaneResource is one queryable resource of a target.
@@ -84,9 +101,13 @@ type dataPlaneEngine struct {
 	budget   time.Duration
 	maxPer   int
 	interval time.Duration
+	noRows   time.Duration // next run after a query that found nothing
 }
 
-func newDataPlaneEngine(store claimStore, now func() time.Time) *dataPlaneEngine {
+// newDataPlaneEngine builds the engine for a source whose queries look back
+// window; a no-rows result is re-queried after window − 1 h (at least the
+// normal interval).
+func newDataPlaneEngine(store claimStore, now func() time.Time, window time.Duration) *dataPlaneEngine {
 	budget := defaultDataPlaneBudget
 	if s := config.Config.KGAzureDataplaneBudgetSeconds; s > 0 {
 		budget = time.Duration(s) * time.Second
@@ -95,7 +116,11 @@ func newDataPlaneEngine(store claimStore, now func() time.Time) *dataPlaneEngine
 	if m := config.Config.KGAzureDataplaneMaxResourcesPerBuild; m > 0 {
 		maxPer = m
 	}
-	return &dataPlaneEngine{store: store, now: now, budget: budget, maxPer: maxPer, interval: defaultDataPlaneRunPerHour}
+	noRows := window - time.Hour
+	if noRows < defaultDataPlaneRunPerHour {
+		noRows = defaultDataPlaneRunPerHour
+	}
+	return &dataPlaneEngine{store: store, now: now, budget: budget, maxPer: maxPer, interval: defaultDataPlaneRunPerHour, noRows: noRows}
 }
 
 // dataPlaneRunStats is what one target's run logs.
@@ -104,6 +129,7 @@ type dataPlaneRunStats struct {
 	Due              int
 	Queried          int
 	Failed           int
+	NoRows           int
 	SkippedBudget    int
 	SkippedCap       int
 	SkippedAccount   int
@@ -153,12 +179,47 @@ func (e *dataPlaneEngine) prepare(ctx context.Context, b *dataPlaneBuild, req *c
 		due[source] = n
 		total += n
 	}
+	if total == 0 {
+		b.ready = true
+		return nil
+	}
+	// Floors first: an equal slice, but never more than the source can use
+	// (due × one query timeout, due queries).
+	active := 0
+	for _, n := range due {
+		if n > 0 {
+			active++
+		}
+	}
+	timeLeft, capLeft := e.budget, e.maxPer
+	unmetTime := map[string]time.Duration{}
+	unmetCap := map[string]int{}
+	var totalUnmetTime time.Duration
+	totalUnmetCap := 0
 	for source, n := range due {
-		if total == 0 {
+		if n == 0 {
 			continue
 		}
-		b.shares[source] = time.Duration(int64(e.budget) * int64(n) / int64(total))
-		b.caps[source] = e.maxPer * n / total
+		need := time.Duration(n) * dataPlaneQueryTimeout
+		tf := minDuration(e.budget/time.Duration(active), need)
+		cf := min(e.maxPer/active, n)
+		b.shares[source], b.caps[source] = tf, cf
+		timeLeft -= tf
+		capLeft -= cf
+		unmetTime[source], unmetCap[source] = need-tf, n-cf
+		totalUnmetTime += need - tf
+		totalUnmetCap += n - cf
+	}
+	// The remainder goes by unmet need: time by the time the floor didn't cover
+	// (due × query timeout − floor), queries by the due the floor didn't cover.
+	for source := range due {
+		if totalUnmetTime > 0 {
+			// float64: the product of two durations in ns overflows int64.
+			b.shares[source] += time.Duration(float64(timeLeft) * float64(unmetTime[source]) / float64(totalUnmetTime))
+		}
+		if totalUnmetCap > 0 {
+			b.caps[source] += capLeft * unmetCap[source] / totalUnmetCap
+		}
 	}
 	b.ready = true
 	return nil
@@ -167,7 +228,7 @@ func (e *dataPlaneEngine) prepare(ctx context.Context, b *dataPlaneBuild, req *c
 // run executes one target: every due resource in order, within the target's
 // share (plus whatever earlier targets left unused), calling query for each.
 func (e *dataPlaneEngine) run(ctx context.Context, req *core.FlowSourceBuildRequest, source string, resources []dataPlaneResource,
-	query func(r dataPlaneResource) error) (dataPlaneRunStats, error) {
+	query func(r dataPlaneResource) dataPlaneOutcome) (dataPlaneRunStats, error) {
 	stats := dataPlaneRunStats{Resources: len(resources)}
 	b := dataPlaneBuildFor(req)
 	if err := e.prepare(ctx, b, req, source); err != nil {
@@ -235,10 +296,17 @@ func (e *dataPlaneEngine) run(ctx context.Context, req *core.FlowSourceBuildRequ
 		// From here on a write failure is recorded, not fatal: the query already
 		// ran, and its edges are worth keeping. The claim already pushed the
 		// resource's next run out, so nothing re-queries it in a loop.
-		if qerr := query(r); qerr != nil {
+		outcome := query(r)
+		if outcome == outcomeFailedResource || outcome == outcomeFailedAccount {
 			stats.Failed++
 			if _, err := e.store.Fail(ctx, req.TenantID, source, r.ID, e.now()); err != nil {
 				stats.WriteErrors++
+			}
+			if outcome == outcomeFailedResource {
+				// This resource backs off alone. It neither adds to nor resets the
+				// account's credential-failure count: a timeout proves nothing
+				// about the credential either way.
+				continue
 			}
 			consecutive[r.AccountID]++
 			if consecutive[r.AccountID] >= accountFailuresBeforeStop {
@@ -254,12 +322,17 @@ func (e *dataPlaneEngine) run(ctx context.Context, req *core.FlowSourceBuildRequ
 		}
 		consecutive[r.AccountID] = 0
 		done := e.now()
-		if err := e.store.Succeed(ctx, req.TenantID, source, r.ID, done, done.Add(e.interval)); err != nil {
+		next, label := done.Add(e.interval), "ok"
+		if outcome == outcomeNoRows {
+			stats.NoRows++
+			next, label = done.Add(e.noRows), "no_rows"
+		}
+		if err := e.store.Succeed(ctx, req.TenantID, source, r.ID, done, next, label); err != nil {
 			stats.WriteErrors++
 		}
 		if acct, ok := rows[accountClaimPrefix+r.AccountID]; ok && acct.Failures > 0 {
-			// One success clears the account's backoff.
-			if err := e.store.Succeed(ctx, req.TenantID, source, accountClaimPrefix+r.AccountID, done, done); err != nil {
+			// One success (rows or not) clears the account's backoff.
+			if err := e.store.Succeed(ctx, req.TenantID, source, accountClaimPrefix+r.AccountID, done, done, "ok"); err != nil {
 				stats.WriteErrors++
 			}
 			delete(rows, accountClaimPrefix+r.AccountID)
@@ -272,4 +345,11 @@ func (e *dataPlaneEngine) run(ctx context.Context, req *core.FlowSourceBuildRequ
 		b.mu.Unlock()
 	}
 	return stats, nil
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
 }

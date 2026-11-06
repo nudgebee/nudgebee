@@ -173,18 +173,21 @@ func (s *AzureCosmosDataPlaneSource) BuildFlowRelationships(
 	if reqCtx != nil {
 		ctx = reqCtx.GetContext()
 	}
-	engine := newDataPlaneEngine(store, s.now)
-	run, err := engine.run(ctx, req, azureCosmosDataPlaneSourceName, cosmosResources(req), func(r dataPlaneResource) error {
+	engine := newDataPlaneEngine(store, s.now, s.window)
+	run, err := engine.run(ctx, req, azureCosmosDataPlaneSourceName, cosmosResources(req), func(r dataPlaneResource) dataPlaneOutcome {
 		cosmos := byID[r.ID]
 		end := s.now()
 		rows, qerr := s.queryLogs(reqCtx, r.AccountID, r.ID, cosmosCallerQuery, end.Add(-s.window), end)
 		if qerr != nil {
 			s.IncrementErrorCount()
+			outcome := classifyAzureQueryError(qerr)
 			s.logger.Warn("azure cosmos caller query failed",
-				"tenant_id", req.TenantID, "cloud_account_id", r.AccountID, "cosmos_account", r.ID, "error", qerr)
-			return qerr
+				"tenant_id", req.TenantID, "cloud_account_id", r.AccountID, "cosmos_account", r.ID,
+				"account_level", outcome == outcomeFailedAccount, "error", qerr)
+			return outcome
 		}
-		accountEdges, stats := s.resolveAccount(req.TenantID, idx, cosmos, parseCosmosCallers(rows))
+		callers := parseCosmosCallers(rows)
+		accountEdges, stats := s.resolveAccount(req.TenantID, idx, cosmos, callers)
 		edges = append(edges, accountEdges...)
 		s.logger.Info("azure cosmos callers",
 			"tenant_id", req.TenantID, "cloud_account_id", r.AccountID,
@@ -194,11 +197,16 @@ func (s *AzureCosmosDataPlaneSource) BuildFlowRelationships(
 			// Reach is built from the accounts in this build: the tenant's KG
 			// filter intersected with onboarded accounts.
 			"reach_scope", "accounts_in_build")
-		return nil
+		// Raw rows, not parsed callers: rows the parser drops are a bug to see
+		// hourly, not a quiet account to skip for a day.
+		if len(rows) == 0 {
+			return outcomeNoRows
+		}
+		return outcomeOK
 	})
 	s.logger.Info("azure data-plane run",
 		"tenant_id", req.TenantID, "flow_source", azureCosmosDataPlaneSourceName,
-		"resources", run.Resources, "due", run.Due, "queried", run.Queried, "failed", run.Failed,
+		"resources", run.Resources, "due", run.Due, "queried", run.Queried, "failed", run.Failed, "no_rows", run.NoRows,
 		"skipped_budget", run.SkippedBudget, "skipped_cap", run.SkippedCap, "skipped_account", run.SkippedAccount,
 		"claimed_elsewhere", run.ClaimedElsewhere, "write_errors", run.WriteErrors,
 		"allowance", run.Allowance.String(), "accounts_stopped", run.AccountsStopped)

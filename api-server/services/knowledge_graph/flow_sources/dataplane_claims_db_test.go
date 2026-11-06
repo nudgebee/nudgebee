@@ -126,7 +126,7 @@ func TestFlowSourceClaims_OneWinner_DB(t *testing.T) {
 
 // Backoff doubles per failure up to 24 h; a success resets it.
 func TestFlowSourceClaims_BackoffLadder_DB(t *testing.T) {
-	store, _ := claimsTestStore(t)
+	store, db := claimsTestStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
 	for i, want := range []time.Duration{1, 2, 4, 8, 16, 24, 24} {
@@ -148,12 +148,20 @@ func TestFlowSourceClaims_BackoffLadder_DB(t *testing.T) {
 			t.Errorf("failure %d: backoff %s, want 24h", i+1, got)
 		}
 	}
-	if err := store.Succeed(ctx, claimsTestTenant, "src", "account:a1", now, now); err != nil {
+	if err := store.Succeed(ctx, claimsTestTenant, "src", "account:a1", now, now, "ok"); err != nil {
 		t.Fatal(err)
 	}
 	rows, _ := store.Load(ctx, claimsTestTenant, "src")
 	if rows["account:a1"].Failures != 0 {
 		t.Errorf("failures = %d after success, want 0", rows["account:a1"].Failures)
+	}
+	// A no-rows success is recorded as such.
+	if err := store.Succeed(ctx, claimsTestTenant, "src", "logs-off", now, now.Add(23*time.Hour), "no_rows"); err != nil {
+		t.Fatal(err)
+	}
+	var outcome string
+	if err := db.QueryRowx(`SELECT last_outcome FROM knowledge_graph_flow_source_claims WHERE resource_id = 'logs-off'`).Scan(&outcome); err != nil || outcome != "no_rows" {
+		t.Errorf("last_outcome = %q, %v; want no_rows", outcome, err)
 	}
 	// Rows are scoped by tenant and source.
 	if other, _ := store.Load(ctx, claimsTestTenant, "other-src"); len(other) != 0 {

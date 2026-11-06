@@ -39,8 +39,10 @@ type claimStore interface {
 	// Claim reserves a resource until next, if it is due at now (no row, or
 	// next_run_at <= now). It reports whether this caller got it.
 	Claim(ctx context.Context, tenantID, source, resourceID string, now, next time.Time) (bool, error)
-	// Succeed records a successful run: failures reset, next run at next.
-	Succeed(ctx context.Context, tenantID, source, resourceID string, now, next time.Time) error
+	// Succeed records a successful run: failures reset, next run at next, and
+	// outcome ("ok", or "no_rows" for a query that found nothing) kept as
+	// last_outcome so logs-off resources can be told from healthy ones.
+	Succeed(ctx context.Context, tenantID, source, resourceID string, now, next time.Time, outcome string) error
 	// Fail records a failed run and returns how long the resource backs off:
 	// 1 h, 2 h, 4 h … capped at 24 h.
 	Fail(ctx context.Context, tenantID, source, resourceID string, now time.Time) (time.Duration, error)
@@ -94,13 +96,13 @@ func (s *pgClaimStore) Claim(ctx context.Context, tenantID, source, resourceID s
 	return true, nil
 }
 
-func (s *pgClaimStore) Succeed(ctx context.Context, tenantID, source, resourceID string, now, next time.Time) error {
+func (s *pgClaimStore) Succeed(ctx context.Context, tenantID, source, resourceID string, now, next time.Time, outcome string) error {
 	q := fmt.Sprintf(`
 		INSERT INTO %[1]s AS c (tenant_id, source, resource_id, next_run_at, failures, last_outcome, updated_at)
-		VALUES ($1, $2, $3, $5, 0, 'ok', $4)
+		VALUES ($1, $2, $3, $5, 0, $6, $4)
 		ON CONFLICT (tenant_id, source, resource_id) DO UPDATE
-			SET next_run_at = EXCLUDED.next_run_at, failures = 0, last_outcome = 'ok', updated_at = EXCLUDED.updated_at`, s.table)
-	if _, err := s.db.ExecContext(ctx, q, tenantID, source, resourceID, now, next); err != nil {
+			SET next_run_at = EXCLUDED.next_run_at, failures = 0, last_outcome = EXCLUDED.last_outcome, updated_at = EXCLUDED.updated_at`, s.table)
+	if _, err := s.db.ExecContext(ctx, q, tenantID, source, resourceID, now, next, outcome); err != nil {
 		return fmt.Errorf("record flow source success: %w", err)
 	}
 	return nil
