@@ -18,6 +18,16 @@ import (
 // acctProd / acctDev are shared with resolver_account_scoping_test.go.
 const cosmosTestTenant = "tenant-1"
 
+// The near-miss reason codes the Cosmos source writes.
+const (
+	cosmosIPUnresolved           = "cosmos_" + ipUnresolved
+	cosmosIPAmbiguous            = "cosmos_" + ipAmbiguous
+	cosmosIPPublic               = "cosmos_" + ipPublic
+	cosmosIPUnreachableCandidate = "cosmos_" + ipUnreachableCandidate
+	cosmosIPForeignAccount       = "cosmos_" + ipForeignAccount
+	cosmosIPOutsideKnownPaths    = "cosmos_" + ipOutsideKnownPaths
+)
+
 func azNode(t core.NodeType, specific, account, id string, props map[string]interface{}) *core.DbNode {
 	p := map[string]interface{}{"resource_id": id, "name": id[strings.LastIndex(id, "/")+1:]}
 	for k, v := range props {
@@ -58,8 +68,9 @@ func callerRow(ip string, n int) cloud.LogMessage {
 	}}
 }
 
+// cosmosHarness drives any caller source (Storage's tests use it too).
 type cosmosHarness struct {
-	src     *AzureCosmosDataPlaneSource
+	src     *azureCallerSource
 	misses  []core.UncertainClassificationCandidate
 	queries int
 	rows    map[string][]cloud.LogMessage
@@ -69,8 +80,12 @@ type cosmosHarness struct {
 }
 
 func newCosmosHarness() *cosmosHarness {
+	return newCallerHarness(NewAzureCosmosDataPlaneSource(slog.Default()).azureCallerSource)
+}
+
+func newCallerHarness(src *azureCallerSource) *cosmosHarness {
 	h := &cosmosHarness{rows: map[string][]cloud.LogMessage{}, clock: time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)}
-	h.src = NewAzureCosmosDataPlaneSource(slog.Default())
+	h.src = src
 	h.src.now = func() time.Time { return h.clock }
 	h.store = newFakeClaimStore()
 	h.src.claims = func() (claimStore, error) { return h.store, nil }
@@ -132,7 +147,7 @@ func TestCosmosCallers_TestBedShape(t *testing.T) {
 	if e.SourceNodeID != app.ID || e.DestinationNodeID != cosmos.ID || e.RelationshipType != core.RelationshipCalls {
 		t.Fatalf("edge = %s -%s-> %s", e.SourceNodeID, e.RelationshipType, e.DestinationNodeID)
 	}
-	if e.Properties["reach"] != cosmosReachServiceEndpointSubnet || e.Properties["request_count"] != int64(249) ||
+	if e.Properties["reach"] != reachServiceEndpointSubnet || e.Properties["request_count"] != int64(249) ||
 		e.Properties["failed_request_count"] != int64(2) || e.Properties["connection_type"] != "cosmos_data_plane" {
 		t.Errorf("edge props = %v", e.Properties)
 	}
@@ -177,7 +192,7 @@ func TestCosmosCallers_AllowedSubnet(t *testing.T) {
 	h.rows[lowerResourceID(cosmos)] = []cloud.LogMessage{callerRow("10.20.2.254", 10)}
 
 	e := edgeFrom(h.build(t, []*core.DbNode{subnet, app, cosmos}), app)
-	if e == nil || e.Properties["reach"] != cosmosReachAllowedSubnet {
+	if e == nil || e.Properties["reach"] != reachAllowedSubnet {
 		t.Fatalf("edge = %+v, want allowed_subnet edge", e)
 	}
 }
@@ -336,7 +351,7 @@ func TestCosmosCallers_PrivateEndpointTransitCaller(t *testing.T) {
 		if (e != nil) != tc.wantEdge {
 			t.Fatalf("account %s: edge = %v, want %v", tc.account, e != nil, tc.wantEdge)
 		}
-		if e != nil && e.Properties["reach"] != cosmosReachOutsideKnownPaths {
+		if e != nil && e.Properties["reach"] != reachOutsideKnownPaths {
 			t.Errorf("reach = %v", e.Properties["reach"])
 		}
 		if m := h.missFor("10.2.0.10"); m == nil || m.ReasonCode != tc.wantCode {
@@ -359,7 +374,7 @@ func TestCosmosCallers_UnresolvedPrivateEndpointNoVeto(t *testing.T) {
 	if e == nil {
 		t.Fatal("no edge: an incomplete reach must not veto")
 	}
-	if m := h.missFor("10.20.2.254"); m == nil || m.Evidence["reach_mode"] != cosmosReachModeIncomplete {
+	if m := h.missFor("10.20.2.254"); m == nil || m.Evidence["reach_mode"] != reachModeIncomplete {
 		t.Errorf("near-miss = %+v, want reach_mode reach_incomplete", m)
 	}
 }
@@ -430,8 +445,8 @@ func TestCosmosCallers_PublicNearMissesCapped(t *testing.T) {
 	}
 	h.rows[lowerResourceID(cosmos)] = rows
 	h.build(t, []*core.DbNode{cosmos})
-	if len(h.misses) != cosmosPublicNearMissLimit {
-		t.Errorf("near-misses = %d, want %d", len(h.misses), cosmosPublicNearMissLimit)
+	if len(h.misses) != publicNearMissLimit {
+		t.Errorf("near-misses = %d, want %d", len(h.misses), publicNearMissLimit)
 	}
 }
 
@@ -485,7 +500,7 @@ func TestCosmosCallers_AccountFilter(t *testing.T) {
 }
 
 func TestCosmosCallers_ParseRows(t *testing.T) {
-	got := parseCosmosCallers([]cloud.LogMessage{
+	got := parseDataPlaneCallers([]cloud.LogMessage{
 		{Labels: []cloud.LogLabel{{Label: "ip", Value: "10.0.0.1"}, {Label: "request_count", Value: "249"}, {Label: "failed_request_count", Value: "3"}}},
 		{Labels: []cloud.LogLabel{{Label: "ip", Value: ""}}},
 	})
@@ -527,15 +542,17 @@ func TestEdgePriorityTablesAgreeForCalls(t *testing.T) {
 	}
 }
 
-// Every node property the source reads is in cosmosCallerNodeProperties, the
-// projection contract named in the decision log.
-func TestCosmosCallers_NodePropertyContract(t *testing.T) {
+// Every node property the caller sources read is in
+// dataPlaneCallerNodeProperties, the projection contract named in the decision
+// log.
+func TestDataPlaneCallers_NodePropertyContract(t *testing.T) {
 	declared := map[string]bool{}
-	for _, p := range cosmosCallerNodeProperties {
+	for _, p := range dataPlaneCallerNodeProperties {
 		declared[p] = true
 	}
 	re := regexp.MustCompile(`(?:stringProp|stringSliceProp)\([a-zA-Z]+, "([a-z_]+)"\)|Properties\["([a-z_]+)"\]`)
-	for _, file := range []string{"azure_cosmos_callers_resolver.go", "azure_cosmos_dataplane_source.go"} {
+	for _, file := range []string{"azure_dataplane_callers_resolver.go", "azure_dataplane_caller_source.go",
+		"azure_cosmos_dataplane_source.go", "azure_storage_dataplane_source.go"} {
 		src, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
@@ -543,7 +560,7 @@ func TestCosmosCallers_NodePropertyContract(t *testing.T) {
 		for _, m := range re.FindAllStringSubmatch(string(src), -1) {
 			key := m[1] + m[2]
 			if !declared[key] {
-				t.Errorf("%s reads node property %q, not in cosmosCallerNodeProperties", file, key)
+				t.Errorf("%s reads node property %q, not in dataPlaneCallerNodeProperties", file, key)
 			}
 		}
 	}

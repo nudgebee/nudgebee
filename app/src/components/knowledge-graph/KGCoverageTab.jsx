@@ -34,6 +34,7 @@ const FLOW_SOURCES = [
   { id: 'elastic-apm', label: 'Elastic APM' },
   { id: 'newrelic-apm', label: 'New Relic APM' },
   { id: 'azure-cosmos-dataplane', label: 'Azure Cosmos DB logs' },
+  { id: 'azure-storage-dataplane', label: 'Azure Storage logs' },
 ];
 
 // Flow-log sources, switched on or off per tenant (switchableFlowSources in

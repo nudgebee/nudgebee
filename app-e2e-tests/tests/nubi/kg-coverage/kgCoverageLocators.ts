@@ -7,7 +7,7 @@ import { KgManualDependenciesLocators } from "../kg-manual-dependencies/kgManual
 // `grep -c data-testid` returns 0 for KGCoverageTab.jsx and KGSettings.jsx, so nothing here is reachable at rung 1.
 
 // KGCoverageTab's FLOW_SOURCES labels, in render order.
-export const FLOW_SOURCE_LABELS = ["eBPF", "Traces", "Datadog APM", "Elastic APM", "New Relic APM", "Azure Cosmos DB logs"] as const;
+export const FLOW_SOURCE_LABELS = ["eBPF", "Traces", "Datadog APM", "Elastic APM", "New Relic APM", "Azure Cosmos DB logs", "Azure Storage logs"] as const;
 
 function exactText(label: string): RegExp {
   return new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
@@ -49,7 +49,9 @@ export class KgCoverageLocators extends KgManualDependenciesLocators {
 
     // ds/Checkbox wraps a native checkbox in a <label>, so role + name works and checked state is native.
     this.accountCheckboxes = this.accountsColumn.getByRole("checkbox").or(this.accountsColumn.locator('input[type="checkbox"]'));
-    this.flowSourceCheckboxes = this.flowSourcesColumn.getByRole("checkbox").or(this.flowSourcesColumn.locator('input[type="checkbox"]'));
+    // The column also holds the "Network flow logs" switches, so the list is the heading's next sibling, not the column.
+    const flowSourcesList = this.settingsDialog.getByText("Flow sources", { exact: true }).locator("xpath=following-sibling::*[1]");
+    this.flowSourceCheckboxes = flowSourcesList.getByRole("checkbox").or(flowSourcesList.locator('input[type="checkbox"]'));
 
     // Status copy has no role or id, so rung 4 scoped to the accounts column is the highest rung available.
     this.accountsLoading = this.accountsColumn.getByText("Loading…", { exact: true }).first();

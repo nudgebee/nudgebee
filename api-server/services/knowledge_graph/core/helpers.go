@@ -333,6 +333,10 @@ var edgeTypePriorities = map[RelationshipType]map[string]EdgeSourcePriority{
 		// private endpoint); at equal priority the second merges in as a
 		// contributor, so neither loses data.
 		"azure-cosmos-dataplane": EdgePriority9,
+		// Storage request logs: the same evidence class as Cosmos. An app whose
+		// settings name the account also gets an app_config edge; on a pair
+		// with both, this observed edge wins and the config edge contributes.
+		"azure-storage-dataplane": EdgePriority9,
 	},
 	RelationshipResolvesTo: {
 		"k8s":              EdgePriority1, // K8s DNS resolution

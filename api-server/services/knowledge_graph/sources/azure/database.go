@@ -166,6 +166,15 @@ func extractCosmosNetworkMetadata(properties map[string]interface{}, metaMap map
 	if len(subnets) > 0 {
 		properties["allowed_subnet_ids"] = subnets
 	}
+	if endpoints := approvedPrivateEndpointIDs(metaMap); len(endpoints) > 0 {
+		properties["private_endpoint_ids"] = endpoints
+	}
+}
+
+// approvedPrivateEndpointIDs lists a resource's approved private endpoint
+// connections (metaMap is its `properties`), lowercased. A pending or rejected
+// connection carries no traffic.
+func approvedPrivateEndpointIDs(metaMap map[string]interface{}) []string {
 	var endpoints []string
 	connections, _ := metaMap["privateEndpointConnections"].([]interface{})
 	for _, raw := range connections {
@@ -180,9 +189,7 @@ func extractCosmosNetworkMetadata(properties map[string]interface{}, metaMap map
 			endpoints = append(endpoints, strings.ToLower(id))
 		}
 	}
-	if len(endpoints) > 0 {
-		properties["private_endpoint_ids"] = endpoints
-	}
+	return endpoints
 }
 
 // azureDatabaseLabel tells a Cosmos DB account from a SQL one. Both arrive as
