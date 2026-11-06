@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const expectedBundledCount = 23
+const expectedBundledCount = 24
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
