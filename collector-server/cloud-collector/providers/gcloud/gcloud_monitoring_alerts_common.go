@@ -588,10 +588,26 @@ func fetchAlertPoliciesOnce(ctx providers.CloudProviderContext, account provider
 	return allPolicies, nil
 }
 
+// attachListedAlertPolicies records the outcome of the account's policy listing on
+// its resources. After a failed listing Meta["AlertPolicies"] stays unset, so the
+// resources read as unknown (ErrAlertPoliciesUnknown) rather than as having no
+// alarms, which would recommend every alarm for every one of them.
+func attachListedAlertPolicies(ctx providers.CloudProviderContext, resources []providers.Resource, allPolicies []*monitoringpb.AlertPolicy, listErr error) {
+	if listErr != nil {
+		ctx.GetLogger().Warn("failed to fetch alert policies, alarm recommendations are not evaluated until the next sync", "error", listErr)
+		return
+	}
+	if err := attachAlertPoliciesToResourcesWithCache(ctx, resources, allPolicies); err != nil {
+		ctx.GetLogger().Warn("failed to attach alert policies to resources", "error", err)
+	}
+}
+
 // attachAlertPoliciesToResourcesWithCache attaches pre-fetched alert policies to matching resources
-// This is the cached version that accepts policies as a parameter to avoid repeated API calls
+// This is the cached version that accepts policies as a parameter to avoid repeated API calls.
+// Every resource gets Meta["AlertPolicies"], empty when no policy matches: the key's
+// presence is what says the listing succeeded.
 func attachAlertPoliciesToResourcesWithCache(ctx providers.CloudProviderContext, resources []providers.Resource, allPolicies []*monitoringpb.AlertPolicy) error {
-	if len(resources) == 0 || len(allPolicies) == 0 {
+	if len(resources) == 0 {
 		return nil
 	}
 
@@ -601,7 +617,7 @@ func attachAlertPoliciesToResourcesWithCache(ctx providers.CloudProviderContext,
 	attachedCount := 0
 	for i := range resources {
 		resource := &resources[i]
-		var matchingPolicies []interface{}
+		matchingPolicies := []interface{}{}
 
 		for _, policy := range allPolicies {
 			if policyMatchesResource(policy, resource) {
@@ -620,11 +636,11 @@ func attachAlertPoliciesToResourcesWithCache(ctx providers.CloudProviderContext,
 			}
 		}
 
+		if resource.Meta == nil {
+			resource.Meta = make(map[string]interface{})
+		}
+		resource.Meta["AlertPolicies"] = matchingPolicies
 		if len(matchingPolicies) > 0 {
-			if resource.Meta == nil {
-				resource.Meta = make(map[string]interface{})
-			}
-			resource.Meta["AlertPolicies"] = matchingPolicies
 			attachedCount++
 			ctx.GetLogger().Debug("attached alert policies to resource", "resourceId", resource.Id, "resourceName", resource.Name, "policyCount", len(matchingPolicies))
 		}

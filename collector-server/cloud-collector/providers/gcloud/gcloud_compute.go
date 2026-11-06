@@ -2,6 +2,7 @@ package gcloud
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/providers"
@@ -252,6 +253,10 @@ func (s *computeEngineService) GetRecommendations(ctx providers.CloudProviderCon
 			// GCP uses numeric instance_id (not the instance name) for gce_instance resources
 			resourceFilter := fmt.Sprintf("resource.type=\"gce_instance\" AND resource.labels.instance_id=\"%s\"", resource.Id)
 			isMissing, err := IsAlarmMissing(resource, template, resourceFilter)
+			if errors.Is(err, ErrAlertPoliciesUnknown) {
+				recommendations = append(recommendations, providers.UnevaluatedRecommendation(template.Name, providers.RecommendationCategoryConfiguration, resource))
+				continue
+			}
 			if err != nil {
 				ctx.GetLogger().Warn("Failed to check if alarm is missing", "error", err, "template", template.Name)
 				continue

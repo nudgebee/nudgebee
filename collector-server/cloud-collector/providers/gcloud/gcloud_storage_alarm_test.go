@@ -43,8 +43,9 @@ func storageTestBucket(name string) providers.Resource {
 		Region:      "us-central1",
 		Tags:        map[string][]string{"team": {"payments"}},
 		Meta: map[string]interface{}{
-			"StorageClass": "STANDARD",
-			"selfLink":     "projects/acme-project/buckets/" + name,
+			"AlertPolicies": []interface{}{},
+			"StorageClass":  "STANDARD",
+			"selfLink":      "projects/acme-project/buckets/" + name,
 		},
 	}
 }

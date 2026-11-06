@@ -1,6 +1,7 @@
 package gcloud
 
 import (
+	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/providers"
 	"nudgebee/collector/cloud/providers/constants"
@@ -177,6 +178,10 @@ func (s *gkeService) GetRecommendations(ctx providers.CloudProviderContext, acco
 			// Check if alarm is missing
 			resourceFilter := fmt.Sprintf("resource.type=\"k8s_cluster\" AND resource.labels.cluster_name=\"%s\"", resource.Name)
 			isMissing, err := IsAlarmMissing(resource, template, resourceFilter)
+			if errors.Is(err, ErrAlertPoliciesUnknown) {
+				recommendations = append(recommendations, providers.UnevaluatedRecommendation(template.Name, providers.RecommendationCategoryConfiguration, resource))
+				continue
+			}
 			if err != nil {
 				ctx.GetLogger().Warn("Failed to check if alarm is missing", "error", err, "template", template.Name)
 				continue

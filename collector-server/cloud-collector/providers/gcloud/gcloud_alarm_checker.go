@@ -1,6 +1,7 @@
 package gcloud
 
 import (
+	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/providers"
@@ -27,11 +28,18 @@ type AlarmCheckResult struct {
 	AlarmState  string
 }
 
-// IsAlarmMissing checks if alarm matching template exists for resource
+// ErrAlertPoliciesUnknown means the resource carries no alert policy listing:
+// the sync that stored it could not list the project's policies, or predates
+// the listing being stored for every resource. Whether the alarm exists is then
+// unknown, not missing.
+var ErrAlertPoliciesUnknown = errors.New("alert policies unknown")
+
+// IsAlarmMissing checks if alarm matching template exists for resource. It
+// returns ErrAlertPoliciesUnknown when the resource has no listing to check.
 func IsAlarmMissing(resource providers.Resource, template providers.AlarmTemplate, resourceFilter string) (bool, error) {
 	alertDetails, ok := resource.Meta["AlertPolicies"]
-	if !ok {
-		return true, nil
+	if !ok || alertDetails == nil {
+		return false, ErrAlertPoliciesUnknown
 	}
 
 	alertArray, ok := alertDetails.([]interface{})

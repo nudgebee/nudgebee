@@ -53,6 +53,7 @@ func pubsubTestSubscription(name, deadLetterTopic string) providers.Resource {
 		Region:      "global",
 		Tags:        map[string][]string{"team": {"payments"}},
 		Meta: map[string]interface{}{
+			"AlertPolicies":      []interface{}{},
 			"topic":              "orders",
 			"dead_letter_topic":  deadLetterTopic,
 			"retention_duration": "24h0m0s",

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	_ "nudgebee/collector/cloud/providers/aws"
-	_ "nudgebee/collector/cloud/providers/gcloud"
+	"nudgebee/collector/cloud/providers/gcloud"
 
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
@@ -256,6 +256,38 @@ func TestSplitUnevaluatedRecommendations(t *testing.T) {
 		require.Len(t, keys, 2)
 		assert.NotEqual(t, keys[0], keys[1])
 	})
+}
+
+// A GCP resource stored by a sync that could not list alert policies: nothing is
+// opened for it, and the rows its alarm rules raised earlier stay out of the archive.
+func TestSplitKeepsGcpAlarmFindingsOnFailedPolicyList(t *testing.T) {
+	account := providers.Account{CloudProvider: "GCP", AccountNumber: "acme-project"}
+	service, ok := gcloud.GetGcloudService(gcloud.ServiceNameSQL)
+	require.True(t, ok)
+	resource := func(meta map[string]any) providers.Resource {
+		return providers.Resource{Id: "acme-project:orders-pg", Name: "orders-pg", Type: "instance", ServiceName: gcloud.ServiceNameSQL, Region: "us-central1", Meta: meta}
+	}
+	ctx := security.NewRequestContextForTenantAdmin("tenant-1")
+	sync := func(meta map[string]any) []providers.Recommendation {
+		response, err := service.GetRecommendations(ctx, account, providers.ListRecommendationsRequest{}, []providers.Resource{resource(meta)})
+		require.NoError(t, err)
+		return response
+	}
+
+	var storedRows []string
+	for _, r := range sync(map[string]any{"AlertPolicies": []any{}}) {
+		if _, ok := r.Data["alarm_config"]; ok {
+			storedRows = append(storedRows, r.RuleName+unevaluatedKeySeparator+buildExternalResourceId(account.CloudProvider, account.AccountNumber, r.ResourceRegion, r.ResourceServiceName, r.ResourceType, r.ResourceId, ""))
+		}
+	}
+	require.NotEmpty(t, storedRows)
+
+	toStore, protectedKeys, _ := splitUnevaluatedRecommendations(account, sync(map[string]any{}))
+
+	assert.ElementsMatch(t, storedRows, protectedKeys)
+	for _, r := range toStore {
+		assert.NotContains(t, r.Data, "alarm_config", "rule %s", r.RuleName)
+	}
 }
 
 func TestArchiveOpenRecommendationsQuery(t *testing.T) {

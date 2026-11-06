@@ -160,11 +160,8 @@ func (a *gcloudProvider) ListResources(ctx providers.CloudProviderContext, accou
 
 	// Fetch alert policies once upfront to avoid N API calls (one per service)
 	// This is cached for the duration of this ListResources call
-	alertPolicies, err := fetchAlertPoliciesOnce(ctx, account)
-	if err != nil {
-		ctx.GetLogger().Warn("failed to fetch alert policies, resources will be returned without policies attached", "error", err)
-		// Continue without alert policies rather than failing the entire operation
-	}
+	// A failed listing does not fail the operation; see attachListedAlertPolicies
+	alertPolicies, alertPoliciesErr := fetchAlertPoliciesOnce(ctx, account)
 
 	// Track seen resources to avoid duplicates across regions
 	// GCP has global resources (Storage, BigQuery, Gemini, Vertex AI) that return the same resource for every region
@@ -212,12 +209,7 @@ func (a *gcloudProvider) ListResources(ctx providers.CloudProviderContext, accou
 	}
 
 	// Attach alert policies to resources using the pre-fetched policies
-	if len(resources) > 0 && len(alertPolicies) > 0 {
-		if err := attachAlertPoliciesToResourcesWithCache(ctx, resources, alertPolicies); err != nil {
-			ctx.GetLogger().Warn("failed to attach alert policies to resources", "error", err, "service", serviceName)
-			// Don't fail the entire operation if alert policy attachment fails
-		}
-	}
+	attachListedAlertPolicies(ctx, resources, alertPolicies, alertPoliciesErr)
 
 	return providers.ListResourcesResponse{
 		Items: resources,

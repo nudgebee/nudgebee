@@ -1,6 +1,7 @@
 package gcloud
 
 import (
+	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/providers"
 	"nudgebee/collector/cloud/providers/constants"
@@ -164,6 +165,10 @@ func (s *cloudSQLService) GetRecommendations(ctx providers.CloudProviderContext,
 			resourceFilter := fmt.Sprintf("resource.type=\"cloudsql_database\" AND resource.labels.database_id=\"%s:%s\"",
 				account.AccountNumber, resource.Name)
 			isMissing, err := IsAlarmMissing(resource, template, resourceFilter)
+			if errors.Is(err, ErrAlertPoliciesUnknown) {
+				recommendations = append(recommendations, providers.UnevaluatedRecommendation(template.Name, providers.RecommendationCategoryConfiguration, resource))
+				continue
+			}
 			if err != nil {
 				ctx.GetLogger().Warn("Failed to check if alarm is missing", "error", err, "template", template.Name)
 				continue

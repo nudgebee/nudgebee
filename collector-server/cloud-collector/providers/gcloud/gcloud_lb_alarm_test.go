@@ -69,6 +69,7 @@ func lbTestForwardingRule(name, target string) providers.Resource {
 		Region:      "global",
 		Tags:        map[string][]string{"team": {"payments"}},
 		Meta: map[string]interface{}{
+			"AlertPolicies":         []interface{}{},
 			"target":                target,
 			"load_balancing_scheme": "EXTERNAL_MANAGED",
 		},
