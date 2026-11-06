@@ -1853,9 +1853,14 @@ func workspaceOutcome(execErr error, raw string) (stdout, stderr string, exitCod
 // unwrapCliRecoveryEnvelope returns the original CLI output from the JSON the cloud tools wrap a
 // failure in. That envelope's error_hint is written to steer the model ("read the error before
 // switching commands"); showing it in an operator's Output pane is showing them someone else's
-// instructions instead of what their command printed.
+// instructions instead of what their command printed. A tool's call answer puts its target's "[account: name]" line
+// first (cloudTargetProvenance); that line is kept.
 func unwrapCliRecoveryEnvelope(raw string) string {
 	trimmed := strings.TrimSpace(raw)
+	head := ""
+	if first, rest, found := strings.Cut(trimmed, "\n"); found && strings.HasPrefix(first, "[") && strings.HasSuffix(first, "]") {
+		head, trimmed = first+"\n", strings.TrimSpace(rest)
+	}
 	if !strings.HasPrefix(trimmed, "{") {
 		return raw
 	}
@@ -1866,7 +1871,7 @@ func unwrapCliRecoveryEnvelope(raw string) string {
 	if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil || envelope.ErrorHint == "" {
 		return raw
 	}
-	return envelope.OriginalError
+	return head + envelope.OriginalError
 }
 
 // describeRemediationAccount states the facts a runnable command needs and the investigation prose

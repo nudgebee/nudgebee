@@ -117,7 +117,8 @@ func TestLoopOn_StagesRunInTheAlertConversation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(src), "parentConversationId := events.SessionIdPrefixEvent + eventFingerprint")
 	assert.NotContains(t, string(src), "event-inv-")
-	// Every stage call in the alert's conversation names its run (request.stageConfig), so its turn is told apart.
+	// Every stage call in the alert's conversation names its run (request.stageConfig), so its turn is told apart,
+	// and a note the app shows instead of the turn's prompt as a person's message (#42891).
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || !isSelector(call.Fun, "core", "HandleConversationSessionRequest") {
@@ -135,6 +136,11 @@ func TestLoopOn_StagesRunInTheAlertConversation(t *testing.T) {
 			if inner, ok := option.Args[0].(*ast.CallExpr); ok {
 				if sel, ok := inner.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "stageConfig" {
 					staged = true
+					var note *ast.BasicLit
+					if len(inner.Args) == 2 {
+						note, _ = inner.Args[1].(*ast.BasicLit)
+					}
+					assert.True(t, note != nil && note.Kind == token.STRING && len(note.Value) > 2, "a stage call at %v has no note", call.Pos())
 				}
 			}
 		}
@@ -209,7 +215,7 @@ func TestLoopOff_NoRunNoGate(t *testing.T) {
 	reason, err := investigationBlocked(f.ctx().GetContext(), f.db, f.account, "fp-1")
 	require.NoError(t, err)
 	assert.Empty(t, reason)
-	assert.Empty(t, EventAnalysisRequest{}.stageConfig(toolcore.NBQueryConfig{EventId: "e"}).InvestigationRunId)
+	assert.Empty(t, EventAnalysisRequest{}.stageConfig(toolcore.NBQueryConfig{EventId: "e"}, "").InvestigationRunId)
 	assert.False(t, conversationHeld(core.ErrConversationPendingFollowup, false), "loop off: a waiting follow-up is not a reason to wait")
 	assert.True(t, conversationHeld(core.ErrConversationInProgress, false))
 	key, mayStart := pipelineHoldKey(f.db, f.account, "fp-1", slog.Default())

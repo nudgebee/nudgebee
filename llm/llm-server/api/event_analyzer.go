@@ -3304,7 +3304,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 			if directBrief {
 				summaryQuery = buildDirectEventBriefQuery(ctx, request, eventData.Id, parsedLabels)
 			}
-			summaryResp, err := core.HandleConversationSessionRequest(ctx, eventSummaryAgent, request.UserId, request.AccountId, parentConversationId, summaryQuery, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithEnableCritique(false), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels})), core.ConversationSessionRequestWithoutConversationHistory())
+			summaryResp, err := core.HandleConversationSessionRequest(ctx, eventSummaryAgent, request.UserId, request.AccountId, parentConversationId, summaryQuery, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithEnableCritique(false), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels}, "Nubi wrote the alert's brief")), core.ConversationSessionRequestWithoutConversationHistory())
 			if err != nil {
 				if conversationHeld(err, loopOn || flagErr != nil) {
 					ctx.GetLogger().Info("analyzer: summary already in progress via conversation", "session_id", parentConversationId)
@@ -3483,7 +3483,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				"named_repo", namedRepo,
 				"prompt_offers_code_analyzer", strings.Contains(eventAnalsysisPrompt, "`code_analyzer` is available"),
 				"prompt_bytes", len(eventAnalsysisPrompt))
-			rootcauseAnalysis, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rootcauseAgent, request.UserId, request.AccountId, parentConversationId, eventAnalsysisPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels, EventId: request.EventId, KnowledgeHints: eventKnowledgeHints(eventData), Namespace: workloadNamespace, Workload: workloadName, GitRepo: namedRepo})), core.ConversationSessionRequestWitAdditionalSystemPrompt(accountPrompt), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithoutConversationHistory())
+			rootcauseAnalysis, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rootcauseAgent, request.UserId, request.AccountId, parentConversationId, eventAnalsysisPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels, EventId: request.EventId, KnowledgeHints: eventKnowledgeHints(eventData), Namespace: workloadNamespace, Workload: workloadName, GitRepo: namedRepo}, "Nubi investigated the alert")), core.ConversationSessionRequestWitAdditionalSystemPrompt(accountPrompt), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithoutConversationHistory())
 
 			if err != nil {
 				if conversationHeld(err, loopOn || flagErr != nil) {
@@ -3549,13 +3549,15 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 			// yet; it is stored so its specificity and re-runnability can be
 			// measured on real investigations.
 			check := recordConfirmingCheck(ctx, dbManager, investigationResponse, investigationMessageId, request.EventId, request.AccountId, workloadNamespace, workloadName, eventData.Title)
-			cleaned := stripConfirmingCheckBlock(stripChangePlanBlock(investigationResponse))
-			cleaned = withOutlookLine(cleaned, joinOutlookLines(fallbackCriticalLine(cleaned, criticalLine), eventOutlookLine(ctx, eventAnalysisRepo, request.AccountId, eventData, time.Now())))
+			stripped := stripConfirmingCheckBlock(stripChangePlanBlock(investigationResponse))
+			cleaned := withOutlookLine(stripped, joinOutlookLines(fallbackCriticalLine(stripped, criticalLine), eventOutlookLine(ctx, eventAnalysisRepo, request.AccountId, eventData, time.Now())))
 			response.Summary = cleaned
 			investigationText = cleaned
 			err = eventAnalysisRepo.UpsertEventAnalysis(ctx, request.EventId, marshalInvestigationAnalysis(changePlan, check), cleaned, string(events.AnalysisStatusCompleted), eventData.Fingerprint, request.AccountId, eventData.AggregationKey, events.AnalysisTypeInvestigation)
 			if err != nil {
 				ctx.GetLogger().Error("unable to update status after root-cause", "error", err, "eventId", request.EventId)
+			} else {
+				stripInvestigationMessage(ctx, investigationMessageId, investigationResponse, stripped)
 			}
 		}
 	}
@@ -3968,6 +3970,18 @@ func staleEvidenceReason(startsAt *time.Time, now time.Time, maxAge time.Duratio
 		return ""
 	}
 	return fmt.Sprintf("skipped - event fired %d days ago; its stored evidence is too old to base a code change on", int(now.Sub(*startsAt).Hours()/24))
+}
+
+// stripInvestigationMessage saves stripped over the investigation's chat message (#42891), which still holds the
+// blocks the analyzer parsed out of it. Called once the analysis row holds what they said: the recovery that re-reads
+// the message only runs while that row is unfinished. No-op when nothing was stripped or the message is unknown.
+func stripInvestigationMessage(ctx *security.RequestContext, messageId, response, stripped string) {
+	if messageId == "" || stripped == strings.TrimRight(response, " \t\r\n") {
+		return
+	}
+	if err := core.GetConversationDao().UpdateConversationMessage(messageId, stripped, core.ConversationStatusCompleted); err != nil {
+		ctx.GetLogger().Warn("analyzer: investigation message not stripped", "error", err, "message_id", messageId)
+	}
 }
 
 // stripChangePlanBlock removes the <change_plan> block (and trailing blank
@@ -4457,7 +4471,7 @@ func runCodeFixStage(ctx *security.RequestContext, request EventAnalysisRequest,
 			ctx, llm, request.UserId, request.AccountId, parentConversationId, string(llmParamsJSON),
 			core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation),
 			core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)),
-			core.ConversationSessionRequestWithConfig(request.stageConfig(eventConfig)),
+			core.ConversationSessionRequestWithConfig(request.stageConfig(eventConfig, "Nubi drafted the code fix")),
 			core.ConversationSessionRequestWithEnableCritique(true),
 			core.ConversationSessionRequestWithoutConversationHistory(),
 		)

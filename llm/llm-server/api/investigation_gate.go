@@ -130,9 +130,11 @@ func heldReason(ctx *security.RequestContext, accountId, alert string, err error
 }
 
 // stageConfig is cfg for one of the investigation's stage turns: with the loop on it names the run
-// (InvestigationRunId), which the turn's message (and any follow-up it raises) is saved with.
-func (r EventAnalysisRequest) stageConfig(cfg toolcore.NBQueryConfig) toolcore.NBQueryConfig {
+// (InvestigationRunId), which the turn's message (and any follow-up it raises) is saved with. note is the line the
+// app shows for the turn's message instead of its prompt as a person's (#42891).
+func (r EventAnalysisRequest) stageConfig(cfg toolcore.NBQueryConfig, note string) toolcore.NBQueryConfig {
 	cfg.InvestigationRunId = r.run.Id
+	cfg.SystemNote = note
 	return cfg
 }
 

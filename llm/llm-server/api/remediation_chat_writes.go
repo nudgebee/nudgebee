@@ -500,7 +500,7 @@ func chatWriteOutcome(write chatWrite, resp toolcore.NBToolResponse, callErr err
 		}
 		status, notRun = settleStatus(sent, notRun)
 	}
-	output := resp.Data
+	output := unwrapCliRecoveryEnvelope(resp.Data)
 	patch = map[string]any{
 		"success":            status == events.RunStatusSuccess,
 		"exit_code_reported": sent.ExitCodeReported,
