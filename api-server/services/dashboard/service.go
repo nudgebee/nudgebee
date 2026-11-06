@@ -142,9 +142,15 @@ func ValidateDefinition(def Definition) error {
 			return fmt.Errorf("panel %q: unsupported datasource %q", p.Title, p.Datasource)
 		}
 		// A command datasource returns a snapshot of text, not a series, so the
-		// chart visualisations have nothing to plot. An entity query returns rows,
-		// which is the same story.
-		if (IsCommandDatasource(p.Datasource) || IsEntityDatasource(p.Datasource) || p.Datasource == DatasourceLogs) && p.Type != VizTable {
+		// chart visualisations have nothing to plot; logs and traces are rows of
+		// the same kind. The platform's own tables return rows the browser turns
+		// into a number or one series per group, so they can be a stat, gauge,
+		// time series or bar chart as well as a table.
+		if p.Datasource == DatasourceNudgebee {
+			if !entityPanelTypes[p.Type] {
+				return fmt.Errorf("panel %q: a %s panel can be a table, stat, gauge, time series or bar chart", p.Title, p.Datasource)
+			}
+		} else if (IsCommandDatasource(p.Datasource) || IsEntityDatasource(p.Datasource) || p.Datasource == DatasourceLogs) && p.Type != VizTable {
 			return fmt.Errorf("panel %q: a %s panel renders a table", p.Title, p.Datasource)
 		}
 		// Without accounts the provider lookup has nothing to resolve, so the
@@ -198,6 +204,13 @@ func ValidateDefinition(def Definition) error {
 				// refused at save rather than on every viewer's screen.
 				if err := ValidateEntityQuery(p.Datasource, t.Query); err != nil {
 					return fmt.Errorf("panel %q: %w", p.Title, err)
+				}
+				// Saved through the API or an import as well as the editor, so the
+				// levels rule is checked here and not only where the panel renders.
+				if p.Type != VizTable {
+					if err := checkSnapshotBucket(p.Datasource, t.Query); err != nil {
+						return fmt.Errorf("panel %q: %w", p.Title, err)
+					}
 				}
 			} else if strings.TrimSpace(t.Expr) == "" {
 				return fmt.Errorf("panel %q: %s targets require an expression", p.Title, p.Datasource)

@@ -21,6 +21,8 @@ import {
   operatorTakesValue,
   operatorsFor,
   selectableColumns,
+  BUCKET_UNITS,
+  type BucketUnit,
   type EntityQuery,
   type EntityQueryDraft,
   type EntityTable,
@@ -32,6 +34,8 @@ interface Props {
   tables: EntityTable[];
   onChange: (draft: EntityQueryDraft, query: EntityQuery, timeColumn: string) => void;
 }
+
+const BUCKET_LABEL: Record<BucketUnit, string> = { hour: 'Per hour', day: 'Per day', week: 'Per week', month: 'Per month' };
 
 /** What the value box asks for: nothing, a list, a regex, or a literal. */
 function valuePlaceholder(operator: string): string {
@@ -135,11 +139,18 @@ const EntityQueryBuilder: React.FC<Props> = ({ draft, tables, onChange }) => {
       </Form.Field>
 
       <Form.Row ratio={[1, 1]}>
-        <Form.Field label='Sort by'>
-          <Select value={draft.sortColumn} options={columnOptions} onChange={(v: string) => patch({ sortColumn: v })} />
+        {/* A bucketed query is read newest period first, whatever is chosen here. */}
+        <Form.Field label='Sort by' helperText={draft.bucket ? 'Sorted by period, newest first, while a bucket is set.' : undefined}>
+          <Select
+            value={draft.sortColumn}
+            options={columnOptions}
+            onChange={(v: string) => patch({ sortColumn: v })}
+            disabled={Boolean(draft.bucket)}
+          />
         </Form.Field>
         <Form.Field label='Order'>
           <Select
+            disabled={Boolean(draft.bucket)}
             value={draft.sortDesc ? 'desc' : 'asc'}
             options={[
               { label: 'Newest / highest first', value: 'desc' },
@@ -152,15 +163,37 @@ const EntityQueryBuilder: React.FC<Props> = ({ draft, tables, onChange }) => {
 
       {/* A row query has no inherent time axis. Without this the panel would
           quietly ignore the dashboard's time picker. */}
-      <Form.Row ratio={[1, 1]}>
+      <Form.Row ratio={[1, 1, 1]}>
         <Form.Field label='Time column'>
           <Select
             value={draft.timeColumn}
             options={table.timeColumns.map((name) => ({ label: table.columns.find((c) => c.name === name)?.label || name, value: name }))}
             onChange={(v: string) => patch({ timeColumn: v })}
-            disabled={!draft.applyTimeRange}
+            // The bucket reads this column too, with or without the time range.
+            disabled={!draft.applyTimeRange && !draft.bucket}
           />
         </Form.Field>
+        {table.datasource === 'nudgebee' && table.timeColumns.length > 0 && (
+          <Form.Field
+            label='Bucket'
+            helperText={
+              table.snapshot
+                ? `This table holds levels as of each ${table.snapshot.unit}, so it is read per ${table.snapshot.unit}; a stat shows the latest one (UTC).`
+                : 'With a bucket, a stat shows the value in the latest period (UTC). That suits levels; for counts per period, leave it off to get a total, since the current period is partial.'
+            }
+          >
+            <Select
+              value={draft.bucket}
+              options={
+                table.snapshot
+                  ? [{ label: BUCKET_LABEL[table.snapshot.unit], value: table.snapshot.unit }]
+                  : [{ label: 'None', value: '' }, ...BUCKET_UNITS.map((u) => ({ label: BUCKET_LABEL[u], value: u }))]
+              }
+              onChange={(v: string) => patch({ bucket: v as BucketUnit | '' })}
+              id='entity-bucket-select'
+            />
+          </Form.Field>
+        )}
         <Form.Field label="Use the dashboard's time range">
           {/* Switch reports (event, checked) — the second argument is the state. */}
           <Switch checked={draft.applyTimeRange} onChange={(_e: any, checked: boolean) => patch({ applyTimeRange: checked })} />

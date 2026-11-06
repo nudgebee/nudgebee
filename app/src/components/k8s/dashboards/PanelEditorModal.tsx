@@ -616,10 +616,13 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
       const keepCombine = showsOneNumber(next);
       // Drill-down links are a timeseries-only facet; any other type strands them.
       const keepDataLinks = next === 'timeseries';
+      // Link and hidden columns describe a table's columns; save refuses them on anything else.
+      const keepColumns = next === 'table';
       if (
         (keepThresholds || !prev.options?.thresholds) &&
         (keepCombine || prev.options?.combine === undefined) &&
-        (keepDataLinks || prev.options?.data_links === undefined)
+        (keepDataLinks || prev.options?.data_links === undefined) &&
+        (keepColumns || prev.options?.columns === undefined)
       ) {
         return { ...prev, type: next };
       }
@@ -627,6 +630,7 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
       if (!keepThresholds) delete options.thresholds;
       if (!keepCombine) delete options.combine;
       if (!keepDataLinks) delete options.data_links;
+      if (!keepColumns) delete options.columns;
       return { ...prev, type: next, options };
     });
 
@@ -1265,7 +1269,14 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
                   >
                     <Select
                       value={draft.type}
-                      options={commandHelp || isEntity || isLogs ? PANEL_TYPES.filter((t) => t.value === 'table') : PANEL_TYPES}
+                      options={
+                        // The platform's own tables can be a number or a chart too; pie and histogram have nothing to draw from their rows.
+                        draft.datasource === 'nudgebee'
+                          ? PANEL_TYPES.filter((t) => !['pie', 'histogram'].includes(t.value))
+                          : commandHelp || isEntity || isLogs
+                          ? PANEL_TYPES.filter((t) => t.value === 'table')
+                          : PANEL_TYPES
+                      }
                       onChange={(v: string) => changeType(v as PanelType)}
                     />
                   </Form.Field>

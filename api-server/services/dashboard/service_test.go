@@ -241,10 +241,18 @@ func TestValidateDefinition_NudgebeePanelNeedsQueryNotExpr(t *testing.T) {
 	}}}
 	assert.NoError(t, ValidateDefinition(Definition{Panels: []Panel{p}}))
 
-	// A chart visualisation is refused even with a valid query.
-	chart := p
-	chart.Type = VizTimeseries
-	assert.Error(t, ValidateDefinition(Definition{Panels: []Panel{chart}}), "a nudgebee panel renders a table")
+	// The browser builds a number or series from the rows, so these are allowed.
+	for _, viz := range []string{VizStat, VizGauge, VizTimeseries, VizBar} {
+		chart := p
+		chart.Type = viz
+		assert.NoError(t, ValidateDefinition(Definition{Panels: []Panel{chart}}), viz)
+	}
+	// A pie or histogram has nothing to draw from these rows.
+	for _, viz := range []string{VizPie, VizHistogram} {
+		chart := p
+		chart.Type = viz
+		assert.ErrorContains(t, ValidateDefinition(Definition{Panels: []Panel{chart}}), "can be a table, stat, gauge, time series or bar chart", viz)
+	}
 }
 
 // Dashboards authored before a panel could name several accounts stored a

@@ -95,7 +95,18 @@ type ColumnDefinition struct {
 	NumericCompareDef string
 }
 
+// SnapshotColumn marks a table whose rows are states as of a period (levels
+// such as open items or $/month), not things that happened in it. Its values
+// may never be added across periods, so a chart or stat on it must bucket
+// Column by exactly Unit.
+type SnapshotColumn struct {
+	Column string
+	Unit   string
+}
+
 type TableDefinition struct {
+	// Snapshot is set on a table of levels per period; see SnapshotColumn.
+	Snapshot            *SnapshotColumn
 	Columns             map[string]ColumnDefinition
 	Type                TableType
 	Source              database.DatabaseManagerType

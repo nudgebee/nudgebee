@@ -94,6 +94,13 @@ export interface EntityTable {
    * many days, ending where the range ends — see panelQueryWindow.
    */
   minWindowDays?: number;
+  /**
+   * Each row is a state as of a period (a level such as open items or $/month),
+   * not something that happened in it. Such values may never be added across
+   * periods: a panel on this table must bucket `column` by `unit`, and a stat
+   * shows the latest period. See entityPanelData.
+   */
+  snapshot?: { column: string; unit: BucketUnit };
   defaultColumns: string[];
   defaultSort: string;
 }
@@ -803,11 +810,21 @@ export interface EntityFilter {
   value: string;
 }
 
+/** The periods a time column can be bucketed into; the server accepts only these. */
+export type BucketUnit = 'hour' | 'day' | 'week' | 'month';
+export const BUCKET_UNITS: BucketUnit[] = ['hour', 'day', 'week', 'month'];
+
 export interface EntityQueryDraft {
   table: string;
   columns: string[];
   filters: EntityFilter[];
   timeColumn: string;
+  /**
+   * Buckets `timeColumn` by this period ('' = no bucket): one row per period
+   * and group, for a stat or a chart. Stored as the column's `date_unit`
+   * expression, so it survives a save and reopen.
+   */
+  bucket: BucketUnit | '';
   /** False leaves the panel unfiltered by the dashboard's time picker. */
   applyTimeRange: boolean;
   sortColumn: string;
@@ -818,7 +835,7 @@ export interface EntityQueryDraft {
 /** The stored shape — a query-engine QueryRequest, minus account and time. */
 export interface EntityQuery {
   table: string;
-  columns: { name: string }[];
+  columns: { name: string; expr?: string; args?: string[] }[];
   where?: Record<string, unknown>;
   /**
    * Filters on the GROUP BY's own output (count, sum, max). Named `having` to
@@ -894,7 +911,9 @@ export function defaultDraft(tableOrDatasource = ENTITY_TABLES[0].value): Entity
     // with a switch that is on and filtering against nothing. So does a table
     // of standing state: on the dashboard's default hour, "open recommendations"
     // would be the handful raised in that hour.
-    timeColumn: table.timeColumns[0] || '',
+    timeColumn: table.snapshot?.column || table.timeColumns[0] || '',
+    // A table of levels is always read per period; see EntityTable.snapshot.
+    bucket: table.snapshot?.unit || '',
     applyTimeRange: table.timeColumns.length > 0 && !table.standing,
     sortColumn: table.defaultSort,
     sortDesc: true,
@@ -913,10 +932,16 @@ export function defaultDraft(tableOrDatasource = ENTITY_TABLES[0].value): Entity
 export function buildEntityQuery(draft: EntityQueryDraft): EntityQuery {
   const table = findTable(draft.table);
   const columns = draft.columns.filter((name) => findColumn(table, name));
+  // A bucketed time column leads the select, as `date_unit` so the engine groups by the period.
+  const bucket = draft.bucket && findColumn(table, draft.timeColumn) ? draft.timeColumn : '';
   const query: EntityQuery = {
     table: table.value,
-    columns: columns.map((name) => ({ name })),
-    limit: draft.limit > 0 ? draft.limit : 100,
+    columns: [
+      ...(bucket ? [{ name: bucket, expr: 'date_unit', args: [draft.bucket] }] : []),
+      ...columns.filter((name) => name !== bucket).map((name) => ({ name })),
+    ],
+    // A bucketed query is a series: the most it can carry, so a long range is not cut short.
+    limit: bucket ? MAX_ENTITY_LIMIT : draft.limit > 0 ? draft.limit : 100,
   };
 
   const rows = draft.filters.filter((f) => f.column && f.operator && (operatorTakesValue(f.operator) ? f.value.trim() !== '' : true));
@@ -929,11 +954,18 @@ export function buildEntityQuery(draft: EntityQueryDraft): EntityQuery {
   if (where.length > 0) query.where = { _and: where };
   if (having.length > 0) query.having = { _and: having };
 
-  if (draft.sortColumn) {
+  if (bucket) {
+    // Newest period first, so a capped result drops the OLDEST periods, never the
+    // latest one a stat reads; the chart puts them back in order.
+    query.order_by = [{ column: bucket, order: 'desc' }];
+  } else if (draft.sortColumn) {
     query.order_by = [{ column: draft.sortColumn, order: draft.sortDesc ? 'desc' : 'asc' }];
   }
   return query;
 }
+
+/** The server's cap on one entity query's rows (dashboard/entity_query.go maxEntityQueryLimit). */
+export const MAX_ENTITY_LIMIT = 500;
 
 /**
  * Coerces the typed-in value to what the operator expects. `_in` takes a list,
@@ -1081,6 +1113,8 @@ export function draftFromQuery(stored: unknown, timeColumn?: string): EntityQuer
   if (!query.table) return base;
 
   const columns = (query.columns || []).map((c) => c.name).filter((name) => findColumn(table, name));
+  const bucketed = (query.columns || []).find((c) => c.expr === 'date_unit' && findColumn(table, c.name));
+  const unit = bucketed?.args?.[0];
   // Both halves, since an aggregate filter was stored under `having`. They come
   // back in where-then-having order rather than the order they were authored in
   // — the stored form does not keep it.
@@ -1100,10 +1134,12 @@ export function draftFromQuery(stored: unknown, timeColumn?: string): EntityQuer
     ...base,
     // The stored column as it is, so an edit elsewhere in the builder writes back what was there.
     ...(timeColumn === undefined ? {} : { applyTimeRange: timeColumn !== '', timeColumn: timeColumn || base.timeColumn }),
+    // The bucket names its own column, whatever the panel's time range uses.
+    ...(bucketed && BUCKET_UNITS.includes(unit as BucketUnit) ? { bucket: unit as BucketUnit, timeColumn: bucketed.name } : {}),
     table: table.value,
     columns: columns.length > 0 ? columns : base.columns,
     filters,
-    sortColumn: query.order_by?.[0]?.column || base.sortColumn,
+    sortColumn: (!bucketed && query.order_by?.[0]?.column) || base.sortColumn,
     sortDesc: (query.order_by?.[0]?.order || 'desc') === 'desc',
     limit: query.limit || base.limit,
   };
