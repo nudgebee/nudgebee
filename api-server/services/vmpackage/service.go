@@ -135,6 +135,14 @@ type scanResult struct {
 func runScan(ctx *security.RequestContext, accountID, tenantID, cloudResourceID string, target discoveryTarget) (scanResult, error) {
 	logger := ctx.GetLogger().With("account_id", accountID, "cloud_resource_id", cloudResourceID)
 
+	// Identity first, and best effort: it does not depend on the package scan
+	// succeeding, and a failure here must not fail a scan that is otherwise fine.
+	if found, err := recordMachineID(tenantID, accountID, cloudResourceID, target.Collectors); err != nil {
+		logger.Warn("vmpackage: could not record machine id", "host", target.Host, "error", err)
+	} else if !found {
+		logger.Info("vmpackage: discovery_inventory returned no usable machine-id; alerts labelled only by machine id cannot attach to this VM", "host", target.Host)
+	}
+
 	osReleaseRaw, ok := target.Collectors["os-release"]
 	if !ok {
 		return scanResult{}, fmt.Errorf("discovery_inventory: target %q missing os-release collector", target.Host)
