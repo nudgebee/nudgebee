@@ -218,6 +218,23 @@ func TestAgentPlanRefusesWhenTheCurrentValueIsNotKnown(t *testing.T) {
 	assert.Contains(t, err.Error(), "current value is not known")
 }
 
+// Sent empty, the agent would clear what the workload runs with.
+func TestAgentPlanRefusesAnOmittedValueItCannotRead(t *testing.T) {
+	for name, data := range map[string]map[string]any{
+		"resource left out":      {"app": map[string]any{"memory": map[string]any{"request": "512Mi"}}},
+		"request beside a limit": {"app": map[string]any{"cpu": map[string]any{"limit": "1"}, "memory": map[string]any{"request": "512Mi"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubHold(t, newHold(t, "", `[{"name": "other"}]`))
+
+			_, err := buildPodRightSizingPlan(&testAccountAdapterContext{}, holdRequest(t, data))
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "not known yet")
+		})
+	}
+}
+
 func TestApplyRefusesWhenEveryResourceIsHeld(t *testing.T) {
 	stubHold(t, cpuHold(t))
 	request := holdRequest(t, map[string]any{"app": map[string]any{"cpu": map[string]any{"request": 0.2}}})

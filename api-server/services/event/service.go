@@ -19,6 +19,7 @@ import (
 	eventtypes "nudgebee/services/event/types"
 	"nudgebee/services/eventrule"
 	"nudgebee/services/eventrule/playbooks"
+	"nudgebee/services/hpa"
 	integrationcore "nudgebee/services/integrations/core"
 	"nudgebee/services/internal/annotations"
 	"nudgebee/services/internal/database"
@@ -727,29 +728,11 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 				if containerName == "" {
 					return EventRecommendationApplyResponse{}, fmt.Errorf("resolution: container name cannot be empty; the workload has no single container with a CPU limit")
 				}
-				recommendationRequest = adapter.ApplyRecommendationRequest{
-					Data: query.Data.(map[string]any),
-					Recommendation: models.Recommendation{
-						Category:       "EventResolution",
-						RuleName:       *r.AggregationKey,
-						Id:             r.Id,
-						CloudAccountId: *r.CloudAccountId,
-						TenantId:       *r.Tenant,
-						Recommendation: models.NewJsonObject(map[string]any{
-							"account_id":  *r.CloudAccountId,
-							"action_name": "rightsizing_resource",
-							"action_params": map[string]any{
-								"name":       r.SubjectOwner,
-								"namespace":  r.SubjectNamespace,
-								"kind":       workloadKindName(r.SubjectOwnerKind),
-								"containers": []map[string]any{{"cpu_limit": size, "container_name": containerName}},
-							},
-						}),
-						AccountObjectId: &query.EventId,
-					},
-					Resource:       cr,
-					ProviderConfig: query.ProviderConfig,
+				limitRequest, err := limitFixRequest(ctx, r, cr, query, containerName, "cpu", size)
+				if err != nil {
+					return EventRecommendationApplyResponse{}, err
 				}
+				recommendationRequest = limitRequest
 			} else if increaseReplicas != "" {
 				recommendationRequest = adapter.ApplyRecommendationRequest{
 					Data: query.Data.(map[string]any),
@@ -851,29 +834,11 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 				if containerName == "" {
 					return EventRecommendationApplyResponse{}, fmt.Errorf("resolution: container name cannot be empty; the workload has no single container with a memory limit")
 				}
-				recommendationRequest = adapter.ApplyRecommendationRequest{
-					Data: query.Data.(map[string]any),
-					Recommendation: models.Recommendation{
-						Category:       "EventResolution",
-						RuleName:       *r.AggregationKey,
-						Id:             r.Id,
-						CloudAccountId: *r.CloudAccountId,
-						TenantId:       *r.Tenant,
-						Recommendation: models.NewJsonObject(map[string]any{
-							"account_id":  *r.CloudAccountId,
-							"action_name": "rightsizing_resource",
-							"action_params": map[string]any{
-								"name":       r.SubjectOwner,
-								"namespace":  r.SubjectNamespace,
-								"kind":       workloadKindName(r.SubjectOwnerKind),
-								"containers": []map[string]any{{"memory_limit": size, "container_name": containerName}},
-							},
-						}),
-						AccountObjectId: &query.EventId,
-					},
-					Resource:       cr,
-					ProviderConfig: query.ProviderConfig,
+				limitRequest, err := limitFixRequest(ctx, r, cr, query, containerName, "memory", size)
+				if err != nil {
+					return EventRecommendationApplyResponse{}, err
 				}
+				recommendationRequest = limitRequest
 			} else if increaseReplicas != "" {
 				recommendationRequest = adapter.ApplyRecommendationRequest{
 					Data: query.Data.(map[string]any),
@@ -1385,6 +1350,48 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 		Status:     models.RecommendationStatus(string(recommendationStatus)),
 	}, nil
 
+}
+
+// loadWorkloadHold reads the workload row a limit fix takes its current values from.
+var loadWorkloadHold = hpa.LoadHold
+
+// limitFixRequest is the apply request for the fix that changes one limit on one
+// container of the event's workload.
+func limitFixRequest(ctx *security.RequestContext, r models.Event, cr models.Resource, query EventRecommendationApplyRequest, containerName, resource, size string) (adapter.ApplyRecommendationRequest, error) {
+	if cr.Id == "" {
+		return adapter.ApplyRecommendationRequest{}, common.ErrorBadRequest("resolution: this alert is not linked to its workload, so the workload's other requests and limits can't be read and kept")
+	}
+	hold, err := loadWorkloadHold(ctx.GetContext(), *r.Tenant, *r.CloudAccountId, cr.Id)
+	if err != nil {
+		return adapter.ApplyRecommendationRequest{}, err
+	}
+	container, err := adapter.LimitChange(hold, containerName, resource, size)
+	if err != nil {
+		return adapter.ApplyRecommendationRequest{}, err
+	}
+	return adapter.ApplyRecommendationRequest{
+		Data: query.Data.(map[string]any),
+		Recommendation: models.Recommendation{
+			Category:       "EventResolution",
+			RuleName:       *r.AggregationKey,
+			Id:             r.Id,
+			CloudAccountId: *r.CloudAccountId,
+			TenantId:       *r.Tenant,
+			Recommendation: models.NewJsonObject(map[string]any{
+				"account_id":  *r.CloudAccountId,
+				"action_name": "rightsizing_resource",
+				"action_params": map[string]any{
+					"name":       r.SubjectOwner,
+					"namespace":  r.SubjectNamespace,
+					"kind":       workloadKindName(r.SubjectOwnerKind),
+					"containers": []map[string]any{container},
+				},
+			}),
+			AccountObjectId: &query.EventId,
+		},
+		Resource:       cr,
+		ProviderConfig: query.ProviderConfig,
+	}, nil
 }
 
 // restartActionFor decides how "Restart" is carried out for an event.

@@ -91,6 +91,7 @@ func TestPrecheckApplyRefusesWhatTheApplyWould(t *testing.T) {
 		},
 		"request above limit": {
 			data: map[string]any{"app": map[string]any{
+				"cpu":    map[string]any{"request": "100m"},
 				"memory": map[string]any{"request": "2Gi", "limit": "1Gi"},
 			}},
 			want: "is above memory_limit",

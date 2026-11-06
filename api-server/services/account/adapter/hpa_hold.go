@@ -207,15 +207,39 @@ func keepOmitted(hold hpa.Hold, container, resource string, submitted map[string
 
 // currentValues is what a resource left out of the payload goes to the agent as.
 // The agent clears any value it is sent empty, so the only way to leave a resource
-// alone is to send what the workload runs with now. A held resource must not reach
-// the agent without it; for the rest, not knowing changes nothing from before.
+// alone is to send what the workload runs with now, and nothing reaches the agent
+// without it.
 func currentValues(hold hpa.Hold, container, resource string) (request, limit any, err error) {
 	request, limit, known := hold.Current(container, resource)
-	if !known && hold.Held(container, resource) {
+	if known {
+		return request, limit, nil
+	}
+	if hold.Held(container, resource) {
 		return nil, nil, fmt.Errorf("recommendation apply rejected: %s on %s is held by HPA %s, and its current value is not known yet, so it can't be kept as it is",
 			resourceLabel(resource), container, hold.HPAName())
 	}
-	return request, limit, nil
+	return nil, nil, fmt.Errorf("recommendation apply rejected: the current %s values on %s are not known yet, so they can't be kept as they are; trigger a sync for the account and retry",
+		resourceLabel(resource), container)
+}
+
+// LimitChange is the agent's entry for a container that changes one limit. The agent
+// reads an entry as the whole desired state, so every other value goes at what the
+// workload runs with now. Keeping the request also means a limit below it would fail
+// at the agent, so that is refused here, before an attempt is recorded.
+func LimitChange(hold hpa.Hold, container, resource, limit string) (map[string]any, error) {
+	entry := map[string]any{"container_name": container}
+	for _, r := range heldResources {
+		currentRequest, currentLimit, err := currentValues(hold, container, r)
+		if err != nil {
+			return nil, err
+		}
+		entry[r+"_request"], entry[r+"_limit"] = currentRequest, currentLimit
+	}
+	entry[resource+"_limit"] = limit
+	if err := validateContainerResources([]any{entry}); err != nil {
+		return nil, fmt.Errorf("recommendation apply rejected: %w", err)
+	}
+	return entry, nil
 }
 
 var checkReplicaWrite = func(ctx AccountAdapterContext, accountId string, target hpa.Target, replicas int) error {
