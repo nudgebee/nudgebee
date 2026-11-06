@@ -28,7 +28,7 @@ import TicketFormSection from '@components/tickets/TicketFormSection';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { autoOptimizeNotice } from '@components/optimise-new/applyReadiness';
 import { getEndDateError } from './endDateValidation';
-import { goLiveNotice, isDryRun } from '@components/autopilot/dryRunStatus';
+import { goLiveNotice, isDryRun, needsApproval } from '@components/autopilot/dryRunStatus';
 import { Banner } from '@ui/Banner';
 
 interface TimeHeaderProps {
@@ -152,7 +152,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
     endDate: autoOptimizeData?.end_at ? dayjs(autoOptimizeData?.end_at) : null,
   });
   const [dryRunData, setDryRunData] = useState(isDryRun(autoOptimizeData));
-  const [requireApproval, setRequireApproval] = useState(autoOptimizeData?.attributes?.require_approval ?? false);
+  const [requireApproval, setRequireApproval] = useState(needsApproval(autoOptimizeData));
   const [githubRepoName, setGithubRepoName] = useState(autoOptimizeData?.attributes?.git_ops_config?.repository_name ?? '');
   const [notificationData, setNotificationData] = useState({
     email: autoOptimizeData?.notification?.email?.enabled || false,
@@ -1024,6 +1024,8 @@ const VerticalAutoOptimizeSingleConfiguration = ({
     }
   };
 
+  const afterGoLive = goLiveNotice({ ...autoOptimizeData, status: 'Active', attributes: { require_approval: requireApproval } });
+
   const handleChildComponentChange = (value: any, type: string) => {
     switch (type) {
       case 'applications':
@@ -1513,7 +1515,12 @@ const VerticalAutoOptimizeSingleConfiguration = ({
             <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
               <Switch
                 checked={dryRunData}
-                onChange={(event) => setDryRunData(event.target.checked)}
+                onChange={(event) => {
+                  setDryRunData(event.target.checked);
+                  if (event.target.checked) {
+                    setRequireApproval(false);
+                  }
+                }}
                 name='dryRun'
                 size='md'
                 disabled={reviewAutoOptimize}
@@ -1525,11 +1532,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
               Instead of applying Recommendations, Log changes
             </Typography>
             {autoOptimizeData?.status === 'Dryrun' && !dryRunData && (
-              <Banner
-                tone={goLiveNotice({ ...autoOptimizeData, attributes: { require_approval: requireApproval } }).tone as 'info' | 'warning'}
-                message={goLiveNotice({ ...autoOptimizeData, attributes: { require_approval: requireApproval } }).message}
-                surface='section'
-              />
+              <Banner tone={afterGoLive.tone as 'info' | 'warning'} message={afterGoLive.message} surface='section' />
             )}
           </Box>
           <Box
@@ -1542,7 +1545,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
           >
             <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
               <Switch
-                checked={requireApproval && !dryRunData}
+                checked={requireApproval}
                 onChange={(event) => setRequireApproval(event.target.checked)}
                 name='requireApproval'
                 size='md'

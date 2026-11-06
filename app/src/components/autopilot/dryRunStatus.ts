@@ -8,7 +8,9 @@ export const isDryRun = (rule: Rule) => rule?.status === 'Dryrun' || (rule?.stat
 export const displayStatus = (rule: Rule) => (rule?.status === 'Dryrun' ? 'Active' : rule?.status);
 
 // Continuous rightsizing is decided by the agent at apply time, so it has no plan to approve.
-export const needsApproval = (rule: Rule) => rule?.attributes?.require_approval === true && rule?.category !== 'continuous_rightsize';
+// A rule in Dry Run has no gate either: runbook-server drops any stored value when it goes live.
+export const needsApproval = (rule: Rule) =>
+  rule?.attributes?.require_approval === true && rule?.category !== 'continuous_rightsize' && !isDryRun(rule);
 
 export const goLiveNotice = (rule: Rule) =>
   needsApproval(rule)

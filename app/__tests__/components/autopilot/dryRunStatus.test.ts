@@ -40,6 +40,15 @@ describe('needsApproval', () => {
   ])('%s with approval %s is %s', (category, require_approval, expected) => {
     expect(needsApproval({ category, attributes: { require_approval } })).toBe(expected);
   });
+
+  it.each([
+    ['Active', {}, true],
+    ['Disabled', {}, true],
+    ['Dryrun', {}, false],
+    ['Disabled', { dry_run: true }, false],
+  ])('%s with %j and a stored value is %s', (status, attributes, expected) => {
+    expect(needsApproval({ status, attributes: { ...attributes, require_approval: true } })).toBe(expected);
+  });
 });
 
 describe('goLiveNotice', () => {
@@ -52,5 +61,9 @@ describe('goLiveNotice', () => {
 
   it('says changes wait for approval when they do', () => {
     expect(goLiveNotice({ attributes: { require_approval: true } }).message).toContain('Nothing is applied until an account editor approves');
+  });
+
+  it('warns on a Dry Run rule whatever value it stores, since going live drops it', () => {
+    expect(goLiveNotice({ status: 'Dryrun', attributes: { require_approval: true } }).tone).toBe('warning');
   });
 });

@@ -13,7 +13,7 @@ import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
 import { Switch } from '@ui/Switch';
 import { getPvcThresholdError } from './thresholdValidation';
-import { isDryRun } from '@components/autopilot/dryRunStatus';
+import { isDryRun, needsApproval } from '@components/autopilot/dryRunStatus';
 
 const NUMERIC_FIELD_WIDTH = 160;
 
@@ -40,7 +40,7 @@ const PVAutoOptimizeSingleConfiguration = ({
   const selectedCluster = accountOptions.find((option) => option.value === selectedAccountId) || null;
 
   const [activeButton, setActiveButton] = useState('');
-  const [requireApproval, setRequireApproval] = useState(autoOptimizeData?.attributes?.require_approval ?? false);
+  const [requireApproval, setRequireApproval] = useState(needsApproval(autoOptimizeData));
   const [notificationData, setNotificationData] = useState({
     email: autoOptimizeData?.notification?.email?.enabled || false,
     slack: autoOptimizeData?.notification?.slack?.enabled || false,
@@ -418,7 +418,7 @@ const PVAutoOptimizeSingleConfiguration = ({
                 onChange={(event) => setRequireApproval(event.target.checked)}
                 name='requireApproval'
                 size='md'
-                disabled={reviewAutoOptimize}
+                disabled={reviewAutoOptimize || isDryRun(autoOptimizeData)}
                 aria-label='Require approval'
               />
               <Typography sx={{ color: ds.brand[500], fontSize: 'var(--ds-text-title)', fontWeight: ds.weight.semibold }}>
@@ -426,7 +426,9 @@ const PVAutoOptimizeSingleConfiguration = ({
               </Typography>
             </Box>
             <Typography sx={{ color: ds.gray[400], fontSize: 'var(--ds-text-small)', fontWeight: ds.weight.regular }}>
-              Each run lists its planned changes under Approvals and applies them only after an account editor approves.
+              {isDryRun(autoOptimizeData)
+                ? 'Not needed for a dry run, which applies nothing.'
+                : 'Each run lists its planned changes under Approvals and applies them only after an account editor approves.'}
             </Typography>
           </Box>
           <NotificationForm

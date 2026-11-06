@@ -72,17 +72,72 @@ func (f *dryRunFixture) assertConflictChecked(t *testing.T, want bool) {
 
 func (f *dryRunFixture) update(t *testing.T, dryRun bool) {
 	t.Helper()
+	f.updateApproval(t, dryRun, nil)
+}
+
+func (f *dryRunFixture) updateApproval(t *testing.T, dryRun bool, approval *bool) {
+	t.Helper()
 	f.repo.On("CancelPendingAutoOptimizeApprovals", mock.Anything, f.ao.ID, mock.Anything, mock.Anything).Return([]model.AutoOptimizeApproval{}, nil).Maybe()
 	f.repo.On("DeleteResourceFilters", mock.Anything, f.ao.ID).Return(nil)
 	f.repo.On("SaveResourceFilters", mock.Anything, mock.Anything).Return(nil)
 	f.handle.On("Update", mock.Anything, mock.Anything).Return(nil)
 	f.expectConflictCheck().Maybe()
 	_, err := f.svc.UpdateAutoOptimize(context.Background(), f.sc, f.ao.AccountID, model.AutoOptimizeRequestModel{
-		ID:       &f.ao.ID,
-		Category: f.ao.Category,
-		DryRun:   dryRun,
+		ID:              &f.ao.ID,
+		Category:        f.ao.Category,
+		DryRun:          dryRun,
+		RequireApproval: approval,
 	})
 	require.NoError(t, err)
+}
+
+func (f *dryRunFixture) changeStatus(t *testing.T, status model.AutoOptimizeStatus, goLive bool) {
+	t.Helper()
+	f.expectDisable()
+	f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil)
+	f.repo.On("GetFiltersForAutoOptimize", mock.Anything, f.ao.ID).Return([]model.AutoOptimizeResourceFilter{}, nil).Maybe()
+	f.expectConflictCheck().Maybe()
+	now := time.Now()
+	f.ao.NextScheduleTime = &now
+	require.NoError(t, f.svc.ChangeStatus(context.Background(), f.sc, f.ao.AccountID, f.ao.ID, status, goLive))
+}
+
+// runParks plays one scheduled run of the saved rule and reports whether it
+// stopped for approval. The run always plans a task, so false means it applied.
+func runParks(t *testing.T, saved model.AutoOptimize) bool {
+	t.Helper()
+	ctx := context.Background()
+	repo := new(MockOptimizerRepository)
+	svc := &optimizerService{dao: repo, factory: NewExecutorFactory()}
+	svc.factory.Register("vertical_rightsize", &VerticalRightsizeGenerator{})
+
+	saved.ResourceFilters = gatedAutoOptimize().ResourceFilters
+	content := map[string]any{"cart": []any{map[string]any{
+		"resource": "cpu", "allocated": map[string]any{"request": 0.5}, "recommended": map[string]any{"request": 0.25},
+		"metric": map[string]any{"p99": 0.21},
+	}}}
+	repo.On("GetAutoOptimize", ctx, saved.ID).Return(&saved, nil)
+	repo.On("GetAgent", ctx, saved.AccountID).Return(&model.Agent{Status: "Connected"}, nil)
+	repo.expectNoApprovals(saved.ID)
+	repo.On("GetFullRecommendationsForOptimizerCategory", ctx, saved.AccountID, "vertical_rightsize").
+		Return([]model.RecommendationWithResource{{
+			Recommendation:     model.Recommendation{ID: uuid.New(), Recommendation: content},
+			ResourceIdentifier: "shop/Deployment/cart",
+		}}, nil)
+	repo.On("GetActiveTasksForRecommendations", ctx, mock.Anything).Return(map[uuid.UUID]model.AutoOptimizeTask{}, nil)
+	repo.On("GetRecommendationsSettledInPlace", ctx, mock.Anything, mock.Anything, mock.Anything).Return(map[uuid.UUID]struct{}{}, nil)
+	repo.On("GetActiveResolutionsForRecommendations", ctx, mock.Anything).Return(map[uuid.UUID][]model.RecommendationResolution{}, nil)
+	repo.On("GetWorkloadFiltersForNamespace", ctx, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return([]model.AutoOptimizeResourceFilter{}, nil).Maybe()
+	repo.On("SaveAutoOptimize", ctx, mock.Anything).Return(nil)
+	repo.On("SaveAutoOptimizeTasks", ctx, mock.Anything).Return(nil).Maybe()
+
+	parked := false
+	repo.On("ParkAutoOptimizeRun", ctx, mock.Anything, mock.Anything).Run(func(mock.Arguments) { parked = true }).Return(nil).Maybe()
+
+	tasks, err := svc.GenerateTasks(ctx, saved.ID)
+	require.NoError(t, err)
+	require.True(t, parked || len(tasks) > 0, "the run planned nothing, so it proves nothing about the gate")
+	return parked
 }
 
 func TestIsDryRun(t *testing.T) {
@@ -313,6 +368,173 @@ func TestCreate_ConflictCheckOnlyWhenRuleStartsLive(t *testing.T) {
 		})
 		require.NoError(t, err)
 		f.assertConflictChecked(t, !dryRun)
+	}
+}
+
+// Every fixture rule stores require_approval true, so a Dry Run one here is what
+// an earlier save left behind.
+func TestUpdate_DryRunSaveClearsApproval(t *testing.T) {
+	on := true
+	cases := []struct {
+		name       string
+		status     model.AutoOptimizeStatus
+		remembered bool
+		approval   *bool
+	}{
+		{"live to dry run", model.AutoOptimizeStatusActive, false, nil},
+		{"live to dry run, request still on", model.AutoOptimizeStatusActive, false, &on},
+		{"stale dry run stays dry run", model.AutoOptimizeStatusDryrun, false, nil},
+		{"dry run, request on", model.AutoOptimizeStatusDryrun, false, &on},
+		{"disabled rule turned to dry run", model.AutoOptimizeStatusDisabled, false, nil},
+		{"stale disabled rule remembering dry run", model.AutoOptimizeStatusDisabled, true, nil},
+		{"disabled rule remembering dry run, request on", model.AutoOptimizeStatusDisabled, true, &on},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDryRunFixture(c.status, c.remembered)
+			f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil).Maybe()
+			f.updateApproval(t, true, c.approval)
+			assert.True(t, f.saved.IsDryRun())
+			assert.False(t, f.saved.Attributes.RequireApproval)
+		})
+	}
+}
+
+func TestUpdate_LeavingDryRunKeepsOnlyWhatTheFormSent(t *testing.T) {
+	on, off := true, false
+	cases := []struct {
+		name       string
+		status     model.AutoOptimizeStatus
+		remembered bool
+		approval   *bool
+		want       bool
+	}{
+		{"stale rule goes live, field omitted", model.AutoOptimizeStatusDryrun, false, nil, false},
+		{"stale rule goes live, form showed off", model.AutoOptimizeStatusDryrun, false, &off, false},
+		{"goes live with approval turned on", model.AutoOptimizeStatusDryrun, false, &on, true},
+		{"stale disabled rule leaves dry run, field omitted", model.AutoOptimizeStatusDisabled, true, nil, false},
+		{"disabled rule leaves dry run with approval turned on", model.AutoOptimizeStatusDisabled, true, &on, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDryRunFixture(c.status, c.remembered)
+			f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil).Maybe()
+			f.updateApproval(t, false, c.approval)
+			assert.False(t, f.saved.IsDryRun())
+			assert.Equal(t, c.want, f.saved.Attributes.RequireApproval)
+		})
+	}
+}
+
+func TestUpdate_LiveRuleKeepsApprovalWhenOmitted(t *testing.T) {
+	for _, status := range []model.AutoOptimizeStatus{model.AutoOptimizeStatusActive, model.AutoOptimizeStatusDisabled} {
+		f := newDryRunFixture(status, false)
+		f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil).Maybe()
+		f.update(t, false)
+		assert.True(t, f.saved.Attributes.RequireApproval, status)
+	}
+}
+
+func TestChangeStatus_DropsApprovalKeptThroughDryRun(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     model.AutoOptimizeStatus
+		remembered bool
+		to         model.AutoOptimizeStatus
+		goLive     bool
+		want       model.AutoOptimizeStatus
+	}{
+		{"go live", model.AutoOptimizeStatusDryrun, false, model.AutoOptimizeStatusActive, true, model.AutoOptimizeStatusActive},
+		{"enable live from a remembered dry run", model.AutoOptimizeStatusDisabled, true, model.AutoOptimizeStatusActive, true, model.AutoOptimizeStatusActive},
+		{"enable resumes a remembered dry run", model.AutoOptimizeStatusDisabled, true, model.AutoOptimizeStatusActive, false, model.AutoOptimizeStatusDryrun},
+		{"enable a live rule in dry run", model.AutoOptimizeStatusDisabled, false, model.AutoOptimizeStatusDryrun, false, model.AutoOptimizeStatusDryrun},
+		{"disable a dry run", model.AutoOptimizeStatusDryrun, false, model.AutoOptimizeStatusDisabled, false, model.AutoOptimizeStatusDisabled},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDryRunFixture(c.status, c.remembered)
+			f.changeStatus(t, c.to, c.goLive)
+			assert.Equal(t, c.want, f.saved.Status)
+			assert.False(t, f.saved.Attributes.RequireApproval)
+		})
+	}
+}
+
+func TestChangeStatus_LiveRuleKeepsApproval(t *testing.T) {
+	cases := []struct {
+		name   string
+		status model.AutoOptimizeStatus
+		to     model.AutoOptimizeStatus
+		goLive bool
+	}{
+		{"enable live", model.AutoOptimizeStatusDisabled, model.AutoOptimizeStatusActive, true},
+		{"disable", model.AutoOptimizeStatusActive, model.AutoOptimizeStatusDisabled, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDryRunFixture(c.status, false)
+			f.changeStatus(t, c.to, c.goLive)
+			assert.Equal(t, c.to, f.saved.Status)
+			assert.True(t, f.saved.Attributes.RequireApproval)
+		})
+	}
+}
+
+func TestCreate_DryRunStoresNoApproval(t *testing.T) {
+	on := true
+	for _, dryRun := range []bool{true, false} {
+		f := newDryRunFixture(model.AutoOptimizeStatusActive, false)
+		f.expectConflictCheck().Maybe()
+		f.repo.On("SaveResourceFilters", mock.Anything, mock.Anything).Return(nil)
+		_, err := f.svc.CreateAutoOptimize(context.Background(), f.sc, f.ao.AccountID, model.AutoOptimizeRequestModel{
+			Category:        f.ao.Category,
+			DryRun:          dryRun,
+			RequireApproval: &on,
+			Schedule:        model.ScheduleConfig{Frequency: "0 * * * *"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, !dryRun, f.saved.Attributes.RequireApproval)
+	}
+}
+
+func TestRun_ParksOnlyWhenApprovalWasShownOn(t *testing.T) {
+	on := true
+	cases := []struct {
+		name       string
+		status     model.AutoOptimizeStatus
+		remembered bool
+		act        func(t *testing.T, f *dryRunFixture)
+		want       bool
+	}{
+		{"go live on a stale rule", model.AutoOptimizeStatusDryrun, false, func(t *testing.T, f *dryRunFixture) {
+			f.changeStatus(t, model.AutoOptimizeStatusActive, true)
+		}, false},
+		{"enable live on a stale disabled rule", model.AutoOptimizeStatusDisabled, true, func(t *testing.T, f *dryRunFixture) {
+			f.changeStatus(t, model.AutoOptimizeStatusActive, true)
+		}, false},
+		{"edit a stale rule live", model.AutoOptimizeStatusDryrun, false, func(t *testing.T, f *dryRunFixture) {
+			f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil)
+			f.update(t, false)
+		}, false},
+		{"edit a rule live with approval turned on", model.AutoOptimizeStatusDryrun, false, func(t *testing.T, f *dryRunFixture) {
+			f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil)
+			f.updateApproval(t, false, &on)
+		}, true},
+		{"enable a disabled live rule", model.AutoOptimizeStatusDisabled, false, func(t *testing.T, f *dryRunFixture) {
+			f.changeStatus(t, model.AutoOptimizeStatusActive, true)
+		}, true},
+		{"edit a live rule", model.AutoOptimizeStatusActive, false, func(t *testing.T, f *dryRunFixture) {
+			f.handle.On("Unpause", mock.Anything, mock.Anything).Return(nil)
+			f.update(t, false)
+		}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDryRunFixture(c.status, c.remembered)
+			c.act(t, f)
+			require.Equal(t, model.AutoOptimizeStatusActive, f.saved.Status)
+			assert.Equal(t, c.want, runParks(t, *f.saved))
+		})
 	}
 }
 

@@ -49,6 +49,17 @@ describe('AutoOptimizeStatusDialog', () => {
     expect(await screen.findByText('Changes are applied after approval')).toBeInTheDocument();
   });
 
+  it('does not promise approval on a remembered Dry Run that stores a stale value', async () => {
+    open({ rule: rule('Disabled', { dry_run: true, require_approval: true }) });
+    expect(await screen.findByText('Changes real workloads')).toBeInTheDocument();
+    expect(screen.queryByText('Changes are applied after approval')).not.toBeInTheDocument();
+  });
+
+  it('warns that going live applies changes on a Dry Run rule that stores a stale value', async () => {
+    open({ rule: rule('Dryrun', { require_approval: true }), goLive: true });
+    expect(await screen.findByText('This rule will start changing real workloads on its next run.')).toBeInTheDocument();
+  });
+
   it('asks before going live and sends the explicit request', async () => {
     open({ rule: rule('Dryrun'), goLive: true });
     expect(await screen.findByText('This rule will start changing real workloads on its next run.')).toBeInTheDocument();

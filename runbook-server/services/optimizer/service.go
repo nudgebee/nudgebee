@@ -445,6 +445,8 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 	}
 
 	ao := *oldAO
+	// Only the request can carry approval out of Dry Run: a value kept through it was never shown.
+	ao.ClearDryRunApproval()
 	// Preserve existing rule if the request omits one, so a client that ships an
 	// empty auto_optimize_config cannot silently wipe the saved configuration.
 	if len(req.AutoOptimizeConfig) > 0 {
@@ -478,6 +480,7 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 	if req.RequireApproval != nil {
 		ao.Attributes.RequireApproval = *req.RequireApproval
 	}
+	ao.ClearDryRunApproval()
 	ao.ResourceFilters = req.ResourceFilter
 
 	err = s.dao.SaveAutoOptimize(ctx, ao)
@@ -597,6 +600,7 @@ func (s *optimizerService) CreateAutoOptimize(ctx context.Context, sc *security.
 	if req.RequireApproval != nil {
 		ao.Attributes.RequireApproval = *req.RequireApproval
 	}
+	ao.ClearDryRunApproval()
 
 	err = s.dao.SaveAutoOptimize(ctx, ao)
 	if err != nil {
@@ -654,6 +658,9 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 		return common.ErrorBadRequest("Only a disabled rule can be enabled in Dry Run.")
 	}
 
+	// Before the move as well as after it: going live must not revive a value kept through Dry Run.
+	ao.ClearDryRunApproval()
+
 	switch status {
 	case model.AutoOptimizeStatusActive:
 		filters, err := s.dao.GetFiltersForAutoOptimize(ctx, autoOptimizeID)
@@ -695,6 +702,7 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 	}
 
 	ao.Status = status
+	ao.ClearDryRunApproval()
 	ao.UpdateDate = time.Now().UTC()
 
 	return s.dao.SaveAutoOptimize(ctx, *ao)

@@ -503,7 +503,8 @@ type AutoOptimizeRequestModel struct {
 	GitOps             GitOpsConfig                 `json:"gitops"`
 	Ticket             TicketConfig                 `json:"ticket_config"`
 	// RequireApproval is a pointer so an update that omits it keeps the stored
-	// value instead of switching the approval gate off.
+	// value instead of switching the approval gate off. A rule in Dry Run has no
+	// gate to keep: see ClearDryRunApproval.
 	RequireApproval *bool `json:"require_approval,omitempty"`
 }
 
@@ -567,6 +568,15 @@ func (m *AutoOptimizeRequestModel) GetAutoOptimizeName() string {
 func (ao AutoOptimize) IsDryRun() bool {
 	return ao.Status == AutoOptimizeStatusDryrun ||
 		(ao.Status == AutoOptimizeStatusDisabled && ao.Attributes.DryRun)
+}
+
+// ClearDryRunApproval drops the approval gate from a rule in Dry Run. A dry run
+// applies nothing, so the app shows the gate as off, and a value kept through Dry
+// Run would start parking runs on going live that nobody saw as gated.
+func (ao *AutoOptimize) ClearDryRunApproval() {
+	if ao.IsDryRun() {
+		ao.Attributes.RequireApproval = false
+	}
 }
 
 // RequiresApproval reports whether a run of this automation must be approved
