@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nudgebee/services/internal/database"
+	"nudgebee/services/internal/testenv"
 )
 
 // Every region spelling seen on dev and test (2026-11). AWS, GCP and self-hosted
@@ -136,4 +137,66 @@ func TestBuildNodeFilterSQL_RegionUnderEitherSpelling(t *testing.T) {
 	assert.Contains(t, sql, "(query_attributes @> $2::jsonb OR query_attributes @> $3::jsonb)")
 	assert.Contains(t, sql, "ontology_attributes @> $4::jsonb")
 	assert.Equal(t, []interface{}{`{"region":"East US"}`, `{"region":"eastus"}`, `{"name":"Orders-API"}`}, args)
+}
+
+// The attribute dropdown offers every stored value as text, so a picked boolean or
+// number has to find rows holding the JSON scalar as well as the string.
+func TestBuildNodeFilterSQL_NonStringStoredValues_DB(t *testing.T) {
+	dbm := testenv.RequireMetastore(t)
+	s := &Service{}
+
+	cases := []struct {
+		name   string
+		stored string
+		key    string
+		wanted string
+		match  bool
+	}{
+		{"boolean true", `{"encrypted":true}`, "encrypted", "true", true},
+		{"boolean false", `{"is_default":false}`, "is_default", "false", true},
+		{"boolean stored as a string", `{"encrypted":"true"}`, "encrypted", "true", true},
+		{"other boolean", `{"encrypted":false}`, "encrypted", "true", false},
+		{"number", `{"port":8080}`, "port", "8080", true},
+		{"number stored as a string", `{"port":"8080"}`, "port", "8080", true},
+		{"other number", `{"port":443}`, "port", "8080", false},
+		{"string", `{"state":"available"}`, "state", "available", true},
+		{"key missing", `{"state":"available"}`, "encrypted", "true", false},
+		{"region under its display name", `{"region":"eastus"}`, "region", "East US", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			filters := &GraphFilters{Attributes: map[string]string{tc.key: tc.wanted}}
+			where, args, err := buildNodeFilterSQL(filters, nil, 2)
+			require.NoError(t, err)
+
+			var count int
+			query := `SELECT count(*) FROM (SELECT $1::jsonb AS query_attributes) AS node WHERE true` + where
+			require.NoError(t, dbm.Db.Get(&count, query, append([]interface{}{tc.stored}, args...)...))
+			assert.Equal(t, tc.match, count == 1, "SQL filter")
+
+			var attrs map[string]interface{}
+			require.NoError(t, json.Unmarshal([]byte(tc.stored), &attrs))
+			assert.Equal(t, tc.match, s.matchesFilters(&DbNode{QueryAttributes: attrs}, filters), "in-memory filter")
+		})
+	}
+}
+
+// Runs without a database: a boolean or number is sent as both the string and the scalar.
+func TestBuildNodeFilterSQL_ScalarVariants(t *testing.T) {
+	for value, scalar := range map[string]string{"true": `{"k":true}`, "false": `{"k":false}`, "8080": `{"k":8080}`} {
+		sql, args, err := buildNodeFilterSQL(&GraphFilters{Attributes: map[string]string{"k": value}}, nil, 2)
+		require.NoError(t, err)
+		assert.Equal(t, " AND (query_attributes @> $2::jsonb OR query_attributes @> $3::jsonb)", sql)
+		assert.Equal(t, []interface{}{`{"k":"` + value + `"}`, scalar}, args)
+	}
+}
+
+// A value that only looks like a scalar stays a plain string match.
+func TestBuildNodeFilterSQL_ScalarVariantOnlyForJSONScalars(t *testing.T) {
+	for _, value := range []string{"True", "null", "0x10", "NaN", "Infinity", "1_000", "[1]", `{"a":1}`, ""} {
+		sql, args, err := buildNodeFilterSQL(&GraphFilters{Attributes: map[string]string{"k": value}}, nil, 2)
+		require.NoError(t, err)
+		assert.Equal(t, " AND query_attributes @> $2::jsonb", sql, "value %q", value)
+		assert.Len(t, args, 1, "value %q", value)
+	}
 }

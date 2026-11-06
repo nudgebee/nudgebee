@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -42,19 +43,43 @@ func filterValueVariants(key, value string) []string {
 	return []string{value}
 }
 
+// isJSONScalar reports whether a filter value is the text of a JSON boolean or number.
+func isJSONScalar(value string) bool {
+	var parsed interface{}
+	if err := json.Unmarshal([]byte(value), &parsed); err != nil {
+		return false
+	}
+	switch parsed.(type) {
+	case bool, float64:
+		return true
+	}
+	return false
+}
+
 // jsonbContainsVariants is the SQL condition "column holds key=value under any of
-// its spellings", with its args; placeholders start at $argCounter.
+// its spellings", with its args; placeholders start at $argCounter. Filter values
+// are always text, so a boolean or number is tried as the JSON scalar too: jsonb
+// containment never equates true with "true".
 func jsonbContainsVariants(column, key, value string, argCounter int) (string, []interface{}, error) {
-	variants := filterValueVariants(key, value)
-	conds := make([]string, len(variants))
-	args := make([]interface{}, len(variants))
-	for i, v := range variants {
+	var conds []string
+	var args []interface{}
+	add := func(filterJSON string) {
+		conds = append(conds, fmt.Sprintf("%s @> $%d::jsonb", column, argCounter+len(args)))
+		args = append(args, filterJSON)
+	}
+	for _, v := range filterValueVariants(key, value) {
 		filterJSON, err := marshalSingleKeyValue(key, v)
 		if err != nil {
 			return "", nil, err
 		}
-		conds[i] = fmt.Sprintf("%s @> $%d::jsonb", column, argCounter+i)
-		args[i] = filterJSON
+		add(filterJSON)
+		if isJSONScalar(v) {
+			scalarJSON, err := json.Marshal(map[string]json.RawMessage{key: json.RawMessage(v)})
+			if err != nil {
+				return "", nil, err
+			}
+			add(string(scalarJSON))
+		}
 	}
 	if len(conds) == 1 {
 		return conds[0], args, nil
