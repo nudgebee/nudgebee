@@ -2,11 +2,13 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -58,6 +60,106 @@ func TestValidateFreshdeskMetadata_BadCredentialsIsFatal(t *testing.T) {
 	cfg := models.TicketConfigurations{URL: stub.URL, Password: "bad", Tool: "freshdesk"}
 	if _, err := validateFreshdeskConfigurationAndReturnMetadata(context.Background(), cfg); err == nil {
 		t.Fatal("expected an error when the ticket connectivity check returns 401")
+	}
+}
+
+func freshdeskGroupsStub(t *testing.T, total, failPage, failStatus int) models.TicketConfigurations {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v2/tickets", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	})
+	mux.HandleFunc("/api/v2/groups", func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page == failPage {
+			w.WriteHeader(failStatus)
+			return
+		}
+		rows := []map[string]any{}
+		for i := (page - 1) * 100; i < min(page*100, total); i++ {
+			rows = append(rows, map[string]any{"id": i + 1, "name": fmt.Sprintf("group %d", i+1)})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	})
+	stub := httptest.NewServer(mux)
+	t.Cleanup(stub.Close)
+	return models.TicketConfigurations{URL: stub.URL, Password: "api-key-123", Tool: "freshdesk"}
+}
+
+func TestValidateFreshdeskMetadata_StoresEveryGroup(t *testing.T) {
+	meta, err := validateFreshdeskConfigurationAndReturnMetadata(context.Background(), freshdeskGroupsStub(t, 230, 0, 0))
+	if err != nil {
+		t.Fatalf("validate error = %v", err)
+	}
+	projects, ok := meta[0]["projects"].([]models.Project)
+	if !ok || len(projects) != 230 {
+		t.Fatalf("projects = %d (ok=%v), want 230", len(projects), ok)
+	}
+}
+
+// Returning metadata here is what overwrites the stored projects, so any
+// failure short of the read-only key's 403 must return an error instead. It
+// must also read as transient, or SyncConfigurations disables the integration.
+func TestValidateFreshdeskMetadata_GroupFailureKeepsStoredProjects(t *testing.T) {
+	cases := map[string]struct{ failPage, failStatus int }{
+		"first page 500": {failPage: 1, failStatus: http.StatusInternalServerError},
+		"later page 500": {failPage: 2, failStatus: http.StatusInternalServerError},
+		"later page 403": {failPage: 2, failStatus: http.StatusForbidden},
+		"later page 401": {failPage: 2, failStatus: http.StatusUnauthorized},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			meta, err := validateFreshdeskConfigurationAndReturnMetadata(context.Background(), freshdeskGroupsStub(t, 230, tc.failPage, tc.failStatus))
+			if err == nil {
+				t.Fatalf("expected an error, got metadata %#v", meta)
+			}
+			if meta != nil {
+				t.Errorf("metadata = %#v, want nil so nothing is stored", meta)
+			}
+			if isAuthFailure(err) {
+				t.Errorf("isAuthFailure(%v) = true, want a transient failure", err)
+			}
+		})
+	}
+}
+
+func pagerDutyServicesStub(t *testing.T, total, failAtOffset int) models.TicketConfigurations {
+	t.Helper()
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if offset == failAtOffset {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		rows := []map[string]string{}
+		for i := offset; i < min(offset+limit, total); i++ {
+			rows = append(rows, map[string]string{"id": fmt.Sprintf("P%d", i), "name": fmt.Sprintf("service %d", i)})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"services": rows, "limit": limit, "offset": offset, "more": offset+limit < total})
+	}))
+	t.Cleanup(stub.Close)
+	return models.TicketConfigurations{URL: stub.URL, Password: "pd-token", Tool: "pagerduty"}
+}
+
+func TestValidatePagerDutyMetadata_StoresEveryService(t *testing.T) {
+	meta, err := validatePagerDutyConfigurationAndReturnMetadata(context.Background(), pagerDutyServicesStub(t, 230, -1))
+	if err != nil {
+		t.Fatalf("validate error = %v", err)
+	}
+	projects, ok := meta[0]["projects"].([]models.Project)
+	if !ok || len(projects) != 230 {
+		t.Fatalf("projects = %d (ok=%v), want 230", len(projects), ok)
+	}
+}
+
+func TestValidatePagerDutyMetadata_MidPagingFailureKeepsStoredProjects(t *testing.T) {
+	meta, err := validatePagerDutyConfigurationAndReturnMetadata(context.Background(), pagerDutyServicesStub(t, 230, 100))
+	if err == nil {
+		t.Fatalf("expected an error, got metadata %#v", meta)
+	}
+	if meta != nil {
+		t.Errorf("metadata = %#v, want nil so nothing is stored", meta)
 	}
 }
 

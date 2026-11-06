@@ -23,6 +23,14 @@ import (
 	pagerduty "github.com/PagerDuty/go-pagerduty"
 )
 
+const (
+	// pagerDutyPageSize is the largest limit PagerDuty's list endpoints accept.
+	pagerDutyPageSize = 100
+	// pagerDutyMaxPages matches PagerDuty's own ceiling: offset+limit above
+	// 10000 is rejected with a 400.
+	pagerDutyMaxPages = 100
+)
+
 type PagerDutyService struct{}
 
 var _ ticket.IncidentManager = (*PagerDutyService)(nil)
@@ -449,8 +457,10 @@ func (s *PagerDutyService) Transition(ctx *gin.Context, config models.TicketConf
 
 // List retrieves incidents from PagerDuty with filtering and pagination.
 func (s *PagerDutyService) List(ctx *gin.Context, config models.TicketConfigurations, params models.ListParams) (*models.ListResult, error) {
-	client := clients.CreatePagerdutyClient(config.Password)
+	return listPagerDutyIncidents(ctx, clients.CreatePagerdutyClient(config.Password), params)
+}
 
+func listPagerDutyIncidents(ctx context.Context, client *pagerduty.Client, params models.ListParams) (*models.ListResult, error) {
 	opts := pagerduty.ListIncidentsOptions{
 		Limit:  uint(params.Limit),
 		Offset: uint(params.Offset),
@@ -511,6 +521,7 @@ func (s *PagerDutyService) List(ctx *gin.Context, config models.TicketConfigurat
 		Total:   total,
 		Limit:   params.Limit,
 		Offset:  params.Offset,
+		HasMore: response.More,
 	}, nil
 }
 
@@ -575,17 +586,63 @@ func CreatePagerDutyIncident(ctx *gin.Context, configuration models.TicketConfig
 
 // FetchPagerDutyIncidentCreateMeta fetches and formats the PagerDuty incident creation metadata.
 func FetchPagerDutyIncidentCreateMeta(ctx *gin.Context, configuration models.TicketConfigurations, serviceID string) (any, error) {
-	client := clients.CreatePagerdutyClient(configuration.Password)
+	return pagerDutyCreateMeta(ctx, clients.CreatePagerdutyClient(configuration.Password))
+}
 
+// listPagerDutyPages walks an offset-paged list. A failed page, an empty page
+// that still claims more rows, or reaching pagerDutyMaxPages is an error, never
+// a short list, so the result can be stored or shown as complete.
+func listPagerDutyPages[T any](fetch func(offset uint) (rows []T, more bool, err error)) ([]T, error) {
+	var all []T
+	var offset uint
+	for page := 0; page < pagerDutyMaxPages; page++ {
+		rows, more, err := fetch(offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+		if !more {
+			return all, nil
+		}
+		if len(rows) == 0 {
+			return nil, fmt.Errorf("pagerduty list returned an empty page at offset %d but claims more results", offset)
+		}
+		offset += uint(len(rows))
+	}
+	return nil, fmt.Errorf("pagerduty list still has more results after %d pages", pagerDutyMaxPages)
+}
+
+// ListPagerDutyServices returns every service the token can read.
+func ListPagerDutyServices(ctx context.Context, client *pagerduty.Client) ([]pagerduty.Service, error) {
+	return listPagerDutyPages(func(offset uint) ([]pagerduty.Service, bool, error) {
+		resp, err := client.ListServicesWithContext(ctx, pagerduty.ListServiceOptions{Limit: pagerDutyPageSize, Offset: offset})
+		if err != nil {
+			return nil, false, err
+		}
+		return resp.Services, resp.More, nil
+	})
+}
+
+func listPagerDutyUsers(ctx context.Context, client *pagerduty.Client) ([]pagerduty.User, error) {
+	return listPagerDutyPages(func(offset uint) ([]pagerduty.User, bool, error) {
+		resp, err := client.ListUsersWithContext(ctx, pagerduty.ListUsersOptions{Limit: pagerDutyPageSize, Offset: offset})
+		if err != nil {
+			return nil, false, err
+		}
+		return resp.Users, resp.More, nil
+	})
+}
+
+func pagerDutyCreateMeta(ctx context.Context, client *pagerduty.Client) (any, error) {
 	// Fetch users for possible assignees
-	users, err := client.ListUsersWithContext(ctx, pagerduty.ListUsersOptions{})
+	users, err := listPagerDutyUsers(ctx, client)
 	if err != nil {
 		slog.Error("Error fetching PagerDuty users:", "error", slog.AnyValue(err))
 		return nil, err
 	}
 
-	assigneeValues := make([]interface{}, len(users.Users))
-	for i, user := range users.Users {
+	assigneeValues := make([]interface{}, len(users))
+	for i, user := range users {
 		assigneeValues[i] = map[string]interface{}{
 			"id":    user.ID,
 			"name":  user.Name,
@@ -594,13 +651,13 @@ func FetchPagerDutyIncidentCreateMeta(ctx *gin.Context, configuration models.Tic
 	}
 
 	// Fetch services
-	services, err := client.ListServicesWithContext(ctx, pagerduty.ListServiceOptions{})
+	services, err := ListPagerDutyServices(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 
-	serviceValues := make([]interface{}, len(services.Services))
-	for i, service := range services.Services {
+	serviceValues := make([]interface{}, len(services))
+	for i, service := range services {
 		serviceValues[i] = map[string]interface{}{
 			"id":    service.ID,
 			"name":  service.Name,

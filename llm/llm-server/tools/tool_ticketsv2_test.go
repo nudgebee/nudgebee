@@ -2,7 +2,11 @@ package tools
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
+	"nudgebee/llm/security"
 	"strings"
 	"testing"
 
@@ -1116,6 +1120,58 @@ func TestWriteFieldInfo(t *testing.T) {
 		assert.Contains(t, result, "Option1")
 		assert.Contains(t, result, "Option2")
 	})
+}
+
+// --- handleV2ListTickets paging hint ---
+
+// PagerDuty and Freshdesk's plain listing send no usable total, so has_more alone
+// has to tell Nubi that the rows it got are not the whole list.
+func TestHandleV2ListTickets_NextPageHint(t *testing.T) {
+	const row = `{"ticket_id":"T1","title":"Disk full"}`
+	tests := []struct {
+		name     string
+		response string
+		wantHint string
+	}{
+		{
+			name:     "has_more with no total",
+			response: `{"tickets":[` + row + `],"total":0,"offset":25,"has_more":true}`,
+			wantHint: "Use offset=26",
+		},
+		{
+			name:     "total beyond this page",
+			response: `{"tickets":[` + row + `],"total":40,"offset":0,"has_more":false}`,
+			wantHint: "Use offset=1",
+		},
+		{
+			name:     "last page",
+			response: `{"tickets":[` + row + `],"total":0,"offset":25,"has_more":false}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.response))
+			}))
+			defer stub.Close()
+			prev := config.Config.TicketServerUrl
+			config.Config.TicketServerUrl = stub.URL
+			defer func() { config.Config.TicketServerUrl = prev }()
+
+			ctx := core.NbToolContext{
+				AccountId: "acc-001",
+				Ctx:       security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{"acc-001"}),
+			}
+			got, err := handleV2ListTickets(ctx, TicketV2OperationRequest{IntegrationID: "intg-001", ProjectKey: "PROJ"})
+			assert.NoError(t, err)
+			assert.Contains(t, got, "T1")
+			if tt.wantHint == "" {
+				assert.NotContains(t, got, "next page")
+			} else {
+				assert.Contains(t, got, tt.wantHint)
+			}
+		})
+	}
 }
 
 // --- ticketServerListRequest / ticketServerListResponse type tests ---

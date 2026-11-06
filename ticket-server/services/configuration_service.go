@@ -758,14 +758,14 @@ func validateServiceNowConfigurationAndReturnMetadata(ctx context.Context, confi
 func validatePagerDutyConfigurationAndReturnMetadata(ctx context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
 	client := clients.CreatePagerdutyClientWithURL(configuration.Password, configuration.URL)
 
-	services, err := client.ListServicesWithContext(ctx, pagerduty.ListServiceOptions{})
+	services, err := tools.ListPagerDutyServices(ctx, client)
 	if err != nil {
 		slog.Error("Failed to fetch PagerDuty services", "error", err)
 		return nil, err
 	}
 
 	var projects []models.Project
-	for _, s := range services.Services {
+	for _, s := range services {
 		projects = append(projects, models.Project{Name: s.Name, Key: s.ID})
 	}
 
@@ -823,18 +823,21 @@ func validateZenDutyConfigurationAndReturnMetadata(ctx context.Context, configur
 // so this is the authoritative validity gate — an invalid URL/key fails here and
 // the caller (SyncConfigurations) correctly disables the integration. Listing
 // groups is create-ticket metadata only and requires an admin-scoped key (a
-// ticket-read-only key gets 403), so a group-list failure is treated as
-// non-fatal: the integration stays enabled for read/RCA use with empty projects,
-// instead of being disabled for lacking group permission.
+// ticket-read-only key gets 403), so that 403 is treated as non-fatal: the
+// integration stays enabled for read/RCA use with empty projects, instead of
+// being disabled for lacking group permission. Any other group-list failure is
+// returned, because storing empty projects would wipe a good list.
 func validateFreshdeskConfigurationAndReturnMetadata(ctx context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
 	if err := tools.QuickValidateFreshdesk(ctx, configuration); err != nil {
 		return nil, err
 	}
 
 	projects, err := tools.FetchFreshdeskGroups(ctx, configuration)
-	if err != nil {
+	if errors.Is(err, tools.ErrFreshdeskForbidden) {
 		slog.Warn("Freshdesk: could not list groups; create-ticket metadata unavailable, continuing with read-only capability", "error", err)
 		projects = []models.Project{}
+	} else if err != nil {
+		return nil, err
 	}
 
 	priorities := []models.Priority{

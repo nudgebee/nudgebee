@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -33,8 +34,13 @@ const (
 	freshdeskMaxRetryWait = 30 * time.Second
 	// freshdeskListPageSize is the per_page value for list/group/agent calls (Freshdesk max is 100).
 	freshdeskListPageSize = 100
+	// freshdeskMaxListPages bounds an agent or group walk in case Freshdesk keeps
+	// returning full pages.
+	freshdeskMaxListPages = 100
 	// freshdeskSearchPageSize is Freshdesk's fixed page size for /search/tickets.
 	freshdeskSearchPageSize = 30
+	// freshdeskSearchMaxPages is the last page /search/tickets serves.
+	freshdeskSearchMaxPages = 10
 	// freshdeskAdminListPageSize is the per_page value for the admin-config list
 	// endpoints added for Ticket Forms (/ticket-forms, /ticket_fields). Their max
 	// is 50, not the 100 every other list endpoint in this file allows - confirmed
@@ -42,6 +48,9 @@ const (
 	// Integer less than or equal to 50").
 	freshdeskAdminListPageSize = 50
 )
+
+// ErrFreshdeskForbidden marks a 403: the key is valid but lacks the permission.
+var ErrFreshdeskForbidden = errors.New("API key lacks permission")
 
 type FreshdeskService struct{}
 
@@ -250,7 +259,7 @@ func freshdeskStatusError(op string, statusCode int, body []byte) error {
 	case http.StatusUnauthorized:
 		return fmt.Errorf("freshdesk %s failed: authentication failed (invalid API key)", op)
 	case http.StatusForbidden:
-		return fmt.Errorf("freshdesk %s failed: API key lacks permission", op)
+		return fmt.Errorf("freshdesk %s failed: %w", op, ErrFreshdeskForbidden)
 	case http.StatusNotFound:
 		return fmt.Errorf("freshdesk %s failed: not found: %w", op, ticket.ErrNotFound)
 	case http.StatusTooManyRequests:
@@ -955,11 +964,13 @@ func (s *FreshdeskService) listViaTickets(ctx *gin.Context, config models.Ticket
 		tickets = append(tickets, freshdeskTicketToModel(config, ft, nil, agentNames))
 	}
 
+	// /tickets returns no count, so Total stays 0 and a full page is the only
+	// sign of more rows.
 	return &models.ListResult{
 		Tickets: tickets,
-		Total:   params.Offset + len(tickets), // /tickets has no total; estimate like other adapters
 		Limit:   limit,
 		Offset:  params.Offset,
+		HasMore: len(raw) == limit,
 	}, nil
 }
 
@@ -998,33 +1009,31 @@ func (s *FreshdeskService) listViaSearch(ctx *gin.Context, config models.TicketC
 	}
 
 	query := strings.Join(clauses, " AND ")
-	page := params.Offset/freshdeskSearchPageSize + 1
 
-	q := url.Values{}
-	q.Set("query", `"`+query+`"`)
-	q.Set("page", strconv.Itoa(page))
-
-	body, statusCode, err := freshdeskRequest(ctx, config, http.MethodGet, "/search/tickets?"+q.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	if statusCode != http.StatusOK {
-		return nil, freshdeskStatusError("search tickets", statusCode, body)
+	offset := normalizeOffset(params.Offset)
+	const reachable = freshdeskSearchMaxPages * freshdeskSearchPageSize
+	if offset >= reachable {
+		return nil, fmt.Errorf("freshdesk search only reaches the first %d results, narrow the filters", reachable)
 	}
 
-	var searchResp struct {
-		Results []freshdeskTicket `json:"results"`
-		Total   int               `json:"total"`
+	// Pages are a fixed size, so the requested window can start mid-page and span
+	// several. A failed page fails the call rather than leaving a hole in it.
+	skip := offset % freshdeskSearchPageSize
+	var results []freshdeskTicket
+	total := 0
+	for page := offset/freshdeskSearchPageSize + 1; page <= freshdeskSearchMaxPages && len(results) < skip+limit; page++ {
+		rows, pageTotal, err := fetchFreshdeskSearchPage(ctx, config, query, page)
+		if err != nil {
+			return nil, err
+		}
+		total = pageTotal
+		results = append(results, rows...)
+		if len(rows) < freshdeskSearchPageSize {
+			break
+		}
 	}
-	if err := json.Unmarshal(body, &searchResp); err != nil {
-		return nil, fmt.Errorf("freshdesk: unmarshal search results: %w", err)
-	}
+	results = results[min(skip, len(results)):min(skip+limit, len(results))]
 
-	// Freshdesk search returns up to 30 results/page. Trim to the requested limit.
-	results := searchResp.Results
-	if len(results) > limit {
-		results = results[:limit]
-	}
 	agentNames := freshdeskResolveAssigneeNames(ctx, config, results)
 	tickets := make([]models.Ticket, 0, len(results))
 	for _, ft := range results {
@@ -1033,10 +1042,34 @@ func (s *FreshdeskService) listViaSearch(ctx *gin.Context, config models.TicketC
 
 	return &models.ListResult{
 		Tickets: tickets,
-		Total:   searchResp.Total,
+		Total:   total,
 		Limit:   limit,
 		Offset:  params.Offset,
+		HasMore: offset+len(tickets) < min(total, reachable),
 	}, nil
+}
+
+func fetchFreshdeskSearchPage(ctx context.Context, config models.TicketConfigurations, query string, page int) ([]freshdeskTicket, int, error) {
+	q := url.Values{}
+	q.Set("query", `"`+query+`"`)
+	q.Set("page", strconv.Itoa(page))
+
+	body, statusCode, err := freshdeskRequest(ctx, config, http.MethodGet, "/search/tickets?"+q.Encode(), nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	if statusCode != http.StatusOK {
+		return nil, 0, freshdeskStatusError("search tickets", statusCode, body)
+	}
+
+	var searchResp struct {
+		Results []freshdeskTicket `json:"results"`
+		Total   int               `json:"total"`
+	}
+	if err := json.Unmarshal(body, &searchResp); err != nil {
+		return nil, 0, fmt.Errorf("freshdesk: unmarshal search results: %w", err)
+	}
+	return searchResp.Results, searchResp.Total, nil
 }
 
 // GetCreateMeta returns one create-ticket Template per Freshdesk Ticket Form
@@ -1458,33 +1491,55 @@ func freshdeskPriorityAllowedValues() []interface{} {
 
 // freshdeskAgent is a parsed /agents row, shared by the create-meta option list
 // (fetchFreshdeskAgents, order-sensitive) and the Assignee-name resolver
-// (freshdeskAgentNames) so both are built from a single HTTP call.
+// (freshdeskAgentNames).
 type freshdeskAgent struct {
 	ID   int64
 	Name string
 }
 
-// fetchFreshdeskAgentList fetches assignable Freshdesk agents in API order
-// (display name falls back to email, then the stringified id, when Freshdesk's
-// contact name is empty). Best-effort: on error it logs and returns nil.
-func fetchFreshdeskAgentList(ctx context.Context, config models.TicketConfigurations) []freshdeskAgent {
-	body, statusCode, err := freshdeskRequest(ctx, config, http.MethodGet, fmt.Sprintf("/agents?per_page=%d", freshdeskListPageSize), nil)
-	if err != nil || statusCode != http.StatusOK {
-		slog.Warn("Freshdesk: failed to fetch agents", "status", statusCode, "error", err)
-		return nil
+// freshdeskListAll walks a per_page/page list endpoint until a short page. On
+// failure it returns the rows read so far with the error, so a caller must not
+// treat them as complete. A failure after page 1 is reported without the status
+// wording of freshdeskStatusError: the key has already read this list, so it is
+// not an auth verdict.
+func freshdeskListAll[T any](ctx context.Context, config models.TicketConfigurations, path, op string) ([]T, error) {
+	var all []T
+	for page := 1; page <= freshdeskMaxListPages; page++ {
+		body, statusCode, err := freshdeskRequest(ctx, config, http.MethodGet,
+			fmt.Sprintf("%s?per_page=%d&page=%d", path, freshdeskListPageSize, page), nil)
+		if err != nil {
+			return all, err
+		}
+		if statusCode != http.StatusOK {
+			if page > 1 {
+				return all, fmt.Errorf("freshdesk %s failed on page %d (HTTP %d)", op, page, statusCode)
+			}
+			return all, freshdeskStatusError(op, statusCode, body)
+		}
+		var rows []T
+		if err := json.Unmarshal(body, &rows); err != nil {
+			return all, fmt.Errorf("freshdesk: unmarshal %s: %w", op, err)
+		}
+		all = append(all, rows...)
+		if len(rows) < freshdeskListPageSize {
+			return all, nil
+		}
 	}
+	return all, fmt.Errorf("freshdesk %s: still more results after %d pages", op, freshdeskMaxListPages)
+}
 
-	var raw []struct {
+// listFreshdeskAgents fetches assignable Freshdesk agents in API order (display
+// name falls back to email, then the stringified id, when Freshdesk's contact
+// name is empty). On error it also returns the agents read before the failure.
+func listFreshdeskAgents(ctx context.Context, config models.TicketConfigurations) ([]freshdeskAgent, error) {
+	type agentRow struct {
 		ID      int64 `json:"id"`
 		Contact struct {
 			Name  string `json:"name"`
 			Email string `json:"email"`
 		} `json:"contact"`
 	}
-	if err := json.Unmarshal(body, &raw); err != nil {
-		slog.Warn("Freshdesk: failed to unmarshal agents", "error", err)
-		return nil
-	}
+	raw, err := freshdeskListAll[agentRow](ctx, config, "/agents", "list agents")
 
 	agents := make([]freshdeskAgent, 0, len(raw))
 	for _, a := range raw {
@@ -1497,13 +1552,28 @@ func fetchFreshdeskAgentList(ctx context.Context, config models.TicketConfigurat
 		}
 		agents = append(agents, freshdeskAgent{ID: a.ID, Name: name})
 	}
+	return agents, err
+}
+
+// fetchFreshdeskAgentList is the best-effort form for resolving names: an agent
+// on a page that failed keeps its raw id, and the others still resolve.
+func fetchFreshdeskAgentList(ctx context.Context, config models.TicketConfigurations) []freshdeskAgent {
+	agents, err := listFreshdeskAgents(ctx, config)
+	if err != nil {
+		slog.Warn("Freshdesk: failed to fetch agents", "read", len(agents), "error", err)
+	}
 	return agents
 }
 
 // fetchFreshdeskAgents fetches assignable Freshdesk agents as create-meta options
-// ({id, name, value: agent_id}), in API order.
+// ({id, name, value: agent_id}), in API order. All or nothing: a partial list
+// would look complete in the dropdown.
 func fetchFreshdeskAgents(ctx context.Context, config models.TicketConfigurations) []interface{} {
-	agents := fetchFreshdeskAgentList(ctx, config)
+	agents, err := listFreshdeskAgents(ctx, config)
+	if err != nil {
+		slog.Warn("Freshdesk: failed to fetch agents", "error", err)
+		return []interface{}{}
+	}
 	vals := make([]interface{}, 0, len(agents))
 	for _, a := range agents {
 		idStr := strconv.FormatInt(a.ID, 10)
@@ -1545,20 +1615,13 @@ func freshdeskResolveAssigneeNames(ctx context.Context, config models.TicketConf
 // Project.Key is the numeric group_id. Shared by the create-meta builder and the
 // api-side configuration validator so both surface the same list.
 func FetchFreshdeskGroups(ctx context.Context, config models.TicketConfigurations) ([]models.Project, error) {
-	body, statusCode, err := freshdeskRequest(ctx, config, http.MethodGet, fmt.Sprintf("/groups?per_page=%d", freshdeskListPageSize), nil)
-	if err != nil {
-		return nil, err
-	}
-	if statusCode != http.StatusOK {
-		return nil, freshdeskStatusError("list groups", statusCode, body)
-	}
-
-	var groups []struct {
+	type groupRow struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(body, &groups); err != nil {
-		return nil, fmt.Errorf("freshdesk: unmarshal groups: %w", err)
+	groups, err := freshdeskListAll[groupRow](ctx, config, "/groups", "list groups")
+	if err != nil {
+		return nil, err
 	}
 
 	projects := make([]models.Project, 0, len(groups))
