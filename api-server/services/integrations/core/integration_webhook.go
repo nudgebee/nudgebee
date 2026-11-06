@@ -123,6 +123,7 @@ var eventAnalysisSources = map[string]bool{
 	"signoz_webhook":                  true,
 	"event_webhook":                   true,
 	"orion_webhook":                   true,
+	"sciencelogic_webhook":            true,
 }
 
 const (

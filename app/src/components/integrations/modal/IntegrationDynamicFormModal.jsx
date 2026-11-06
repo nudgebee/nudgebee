@@ -39,7 +39,7 @@ import cache from '@lib/cache';
 import VmAgentCredentialsDialog from './VmAgentCredentialsDialog';
 import k8sApi from '@api1/kubernetes';
 import { clustersCollectingClickHouseLogs, showsAgentProviderToggle } from './clickHouseLogsToggle';
-import { buildAlertmanagerReceiverSnippet, buildWebhookBaseUrl, buildWebhookUrl } from '@lib/webhookUrl';
+import { buildAlertmanagerReceiverSnippet, buildScienceLogicSnippet, buildWebhookBaseUrl, buildWebhookUrl } from '@lib/webhookUrl';
 import { docsUrl } from '@lib/externalUrls';
 import ModelAliasList from '@components/common/forms/ModelAliasList';
 import McpWriteToolsField from '@components/common/forms/McpWriteToolsField';
@@ -2121,6 +2121,15 @@ const IntegrationDynamicFormModal = ({
       template: ORION_WEBHOOK_BODY,
       templateMessage:
         'Paste this body into the alert\'s Trigger action. Add the same action under Reset Actions with "status": "resolved". Every value is an Orion variable, so the body is the same for every alert. A request with a missing field is rejected with the reason.',
+    },
+    sciencelogic_webhook: {
+      endpoint: 'sciencelogic',
+      message: 'In ScienceLogic SL1, create two Run Book actions of type "Snippet" with the code below, and align each to an automation policy',
+      // SL1 posts from Python, so the token goes in the Authorization header rather
+      // than the URL.
+      buildTemplate: (token) => buildScienceLogicSnippet(buildWebhookBaseUrl('sciencelogic_webhook'), token),
+      templateMessage:
+        "Use this Snippet as is on an Active Events automation policy, and a copy with STATUS = \"resolved\" on a Cleared Events policy. Set the policies' minimum severity to the same level as this integration's. Every value is a run-book variable, so the Snippet is the same for every event. A request with a missing field is rejected with the reason, which appears in the action's output.",
     },
     cubeapm_webhook: {
       endpoint: 'cubeapm',

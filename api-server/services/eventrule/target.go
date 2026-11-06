@@ -202,6 +202,8 @@ var muteEventSources = map[string][]string{
 	"pagerduty_webhook": promMuteSources,
 	// Orion events carry the alert name as aggregation_key, as the rule does.
 	"orion_webhook": {"orion_webhook"},
+	// ScienceLogic events carry the event policy name as aggregation_key.
+	"sciencelogic_webhook": {"sciencelogic_webhook"},
 }
 
 // MuteEventSources returns the event sources a mute of this rule source covers,

@@ -326,6 +326,7 @@ export const integrationProviders: string[] = [
   'SIGNOZ_WEBHOOK',
   'EVENT_WEBHOOK',
   'ORION_WEBHOOK',
+  'SCIENCELOGIC_WEBHOOK',
   // database
   'POSTGRES',
   'MYSQL',

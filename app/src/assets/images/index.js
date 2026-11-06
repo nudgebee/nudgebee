@@ -670,6 +670,7 @@ export * as WorkflowWebhookIcon from '@assets/workflow_webhook.svg';
 export * as JaegerIcon from '@assets/jaeger_tracing.svg';
 export * as SplunkIcon from '@assets/splunk.svg';
 export * as SolarWindsIcon from '@assets/solarwinds.svg';
+export * as ScienceLogicIcon from '@assets/sciencelogic.svg';
 export * as GitLabIcon from '@assets/gitlab.svg';
 export * as GrafanaTempoIcon from '@assets/grafana-tempo.svg';
 export * as BitBucketIcon from '@assets/bit_bucket.svg';

@@ -62,3 +62,49 @@ receivers:
             type: Bearer
             credentials: '${token}'`;
 };
+
+// Python for a ScienceLogic SL1 Run Book "Snippet" action. The same Snippet goes on
+// two actions: one aligned to an Active Events automation policy (STATUS "firing")
+// and one to a Cleared Events policy (STATUS "resolved"). Every value is a run-book
+// variable, so it is the same for every event. The token travels in the
+// Authorization header. Contract: api-server/services/integrations/sciencelogic_webhook.go.
+export const buildScienceLogicSnippet = (url: string, token: string): string => {
+  return `import requests
+
+STATUS = "firing"  # "resolved" in the action on the Cleared Events policy
+URL = "${url}"
+TOKEN = "${token}"
+
+
+def v(key):
+    value = EM7_VALUES.get(key)
+    return "" if value is None else str(value).strip()
+
+
+body = {
+    "status": STATUS,
+    "event_id": v("%e"),
+    "policy_id": v("%3"),
+    "policy_name": v("%_event_policy_name"),
+    "policy_external_id": v("%E"),
+    "organization_id": v("%o"),
+    "organization": v("%O"),
+    "entity_type": v("%1"),
+    "entity_id": v("%x"),
+    "entity_name": v("%X"),
+    "sub_entity_id": v("%y"),
+    "sub_entity_name": v("%Y"),
+    "ip": v("%a"),
+    "severity": v("%s"),
+    "severity_text": v("%S"),
+    "message": v("%M"),
+    "url": v("%H"),
+    "counter": v("%c"),
+    "first_seen": v("%D"),
+    "last_seen": v("%d"),
+    "cleared_at": v("%5"),
+    "cleared_by": v("%4"),
+}
+r = requests.post(URL, json=body, headers={"Authorization": "Bearer " + TOKEN}, timeout=15)
+EM7_RESULT = "HTTP %s %s" % (r.status_code, r.text[:300])`;
+};

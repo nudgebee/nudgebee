@@ -231,6 +231,14 @@ var webhookAggregationKeyCases = map[string][]aggregationKeyCase{
 			},
 		},
 	},
+	IntegrationScienceLogicWebhook: {
+		{
+			name: "event policy name",
+			want: aggregationKeyStable,
+			deliveries: parsePair(ScienceLogicWebhook{}, sl1Settings(),
+				sl1Body(map[string]string{"event_id": "941756"}), sl1Body(map[string]string{"event_id": "941799"})),
+		},
+	},
 	IntegrationOrionWebhook: {
 		{
 			name: "alert name",

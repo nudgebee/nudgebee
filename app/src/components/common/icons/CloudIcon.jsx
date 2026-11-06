@@ -48,6 +48,7 @@ import {
   JaegerIcon,
   SplunkIcon,
   SolarWindsIcon,
+  ScienceLogicIcon,
   GitLabIcon,
   BitBucketIcon,
   GrafanaTempoIcon,
@@ -185,6 +186,8 @@ const CloudProviderIcon = ({ cloud_provider, width, height, sx = {} }) => {
     cloud_provider.toUpperCase() === 'ORION'
   ) {
     Icon = SolarWindsIcon;
+  } else if (cloud_provider.toUpperCase() === 'SCIENCELOGIC_WEBHOOK') {
+    Icon = ScienceLogicIcon;
   } else if (cloud_provider.toUpperCase() === 'BITBUCKET') {
     Icon = BitBucketIcon;
   } else if (cloud_provider.toUpperCase() === 'GITLAB') {

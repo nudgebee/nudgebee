@@ -45,6 +45,7 @@ var webhookFiringIdentity = map[string]firingIdentity{
 	IntegrationElasticsearchWebhook:          {firingKeyMode, "alert.uuid ({{alert.uuid}}, Kibana 8.8+); a body without it has no per-firing key"},
 	IntegrationSigNozWebhook:                 {firingKeyMode, "startsAt"},
 	IntegrationOrionWebhook:                  {firingKeyMode, "alert_active_id (${N=Alerting;M=AlertActiveID}), the same on a trigger and its reset (verified on Orion 2026.4.0); empty under Orion's Test"},
+	IntegrationScienceLogicWebhook:           {firingKeyMode, "event_id (%e): the same on every repeat and on its clear; a firing after a clear gets a new id (verified through the SL1 12.3.14 REST API)"},
 
 	IntegrationZendutyWebhook:       {perFiringEventId, "incident unique_id"},
 	IntegrationPagerdutyWebhook:     {perFiringEventId, "incident id"},
@@ -148,6 +149,9 @@ var firingKeyParsers = map[string]firingKeySequence{
 type firingIdSequence func(status, firingId string) (core.EventIncomingWebhook, error)
 
 var firingIdParsers = map[string]firingIdSequence{
+	IntegrationScienceLogicWebhook: func(status, firingId string) (core.EventIncomingWebhook, error) {
+		return singleEvent(processSL1(sl1Settings(), sl1Body(map[string]string{"status": status, "event_id": firingId})))
+	},
 	IntegrationOrionWebhook: func(status, firingId string) (core.EventIncomingWebhook, error) {
 		sc := security.NewRequestContextForSuperAdmin(nil, nil, nil)
 		return singleEvent(OrionWebhook{}.ProcessEventWebook(sc, orionSettings(), "acct-1",

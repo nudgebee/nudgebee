@@ -65,6 +65,7 @@ export const INTEGRATION_DESCRIPTIONS: Record<string, string> = {
   SOLARWINDS_WEBHOOK: 'Receive SolarWinds Observability alerts as events through a webhook.',
   CUBEAPM_WEBHOOK: 'Receive CubeAPM alerts as events through an inbound webhook.',
   ORION_WEBHOOK: 'Receive alerts from self-hosted SolarWinds Platform (Orion) as events from an alert action.',
+  SCIENCELOGIC_WEBHOOK: 'Receive ScienceLogic SL1 (Skylar One) events as events from a Run Book action.',
   ELASTICSEARCH_WEBHOOK: 'Receive Elasticsearch Watcher alerts as events through a webhook.',
   OPENOBSERVE_WEBHOOK: 'Receive OpenObserve alerts as events through an inbound webhook.',
   SIGNOZ_WEBHOOK: 'Receive SigNoz alerts as events through a webhook notification channel.',
