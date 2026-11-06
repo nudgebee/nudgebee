@@ -135,3 +135,16 @@ func TestCPUThrottlingVerdictsAgreeWithTheRoundedFigures(t *testing.T) {
 	assert.Contains(t, insights[1].Message, "85% of capacity")
 	assert.Contains(t, insights[1].Message, "contention")
 }
+
+// Node capacity without any container usage is not a reading: NodeCPUUsed is a sum
+// over nothing, and reporting it as 0% would clear the neighbours on no evidence.
+func TestCPUThrottlingNodeCapacityWithoutUsageDrawsNoNodeConclusion(t *testing.T) {
+	insights := cpuThrottlingInsights(&noisyNeighbourData{
+		CPUThrottling:   true,
+		CPUMeasured:     true,
+		NodeCPUCapacity: 4,
+	})
+	require.Len(t, insights, 1)
+	assert.Contains(t, insights[0].Message, "cannot say how close it ran")
+	assert.NotContains(t, insights[0].Message, "no sign of neighbours")
+}

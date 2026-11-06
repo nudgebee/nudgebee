@@ -176,12 +176,22 @@ func (a *noisyNeighboursAction) Execute(ctx playbooks.PlaybookActionContext, raw
 	// killed between two scrapes has no sample to rank, and one that landed on the
 	// node moments before the kill has no history there at all — which is exactly
 	// what hid the second victim in the case this was reported for. The events
-	// table is the only record that it happened. See #39083.
-	data.CoKilled = coLocatedOOMKills(ctx, nodeName, podName, end)
+	// table is the only record that it happened. See #39083. A throttling card is
+	// about CPU and never shows them, so it skips the query.
+	data.CPUThrottling = ctx.GetEvent().AggregationKey == cpuThrottlingAggKey
+	if !data.CPUThrottling {
+		data.CoKilled = coLocatedOOMKills(ctx, nodeName, podName, end)
+	}
 	if isCoLocatedOOMKey(ctx.GetEvent().AggregationKey) {
+		kill, err := lookupKernelOOMKill(ctx, nodeName, end)
+		if err != nil {
+			ctx.GetLogger().Info("noisy_neighbours_enricher: kernel OOM lookup failed; verdict uses metrics only",
+				"node", nodeName, "pod", podName, "error", err)
+			kill = nil
+		}
+		data.KernelKill = kill
 		data.OOMCause = oomCause(data)
 	}
-	data.CPUThrottling = ctx.GetEvent().AggregationKey == cpuThrottlingAggKey
 	data.SubjectContainer = ctx.GetEvent().Labels["container"]
 
 	return noisyNeighboursResponse(podName, namespace, rawParams, data)
@@ -201,6 +211,11 @@ func (a *noisyNeighboursAction) Execute(ctx playbooks.PlaybookActionContext, raw
 // this verdict to decide whether those kills are one incident, so the verdict
 // cannot be derived from them.
 func oomCause(d *noisyNeighbourData) string {
+	// The kernel's reading at the kill comes first: it is the allocation that
+	// triggered the kill, which the last scrape before it can miss.
+	if _, pct, ok := kernelKillAgainstLimit(d); ok && pct >= subjectAtOwnLimitPct {
+		return oomCauseOwnLimit
+	}
 	if _, pct, ok := subjectNearestItsLimit(d); ok && pct >= subjectAtOwnLimitPct {
 		return oomCauseOwnLimit
 	}
@@ -284,6 +299,10 @@ type noisyNeighbourData struct {
 
 	// OOMCause is oomCause's verdict, set only for OOM-kill events.
 	OOMCause string
+
+	// KernelKill is the node's kernel record of this pod's kill, when exactly one
+	// matched. See eventrule_noisy_neighbours_kernel_kill.go.
+	KernelKill *kernelOOMKill
 
 	// CPUThrottling marks a CPU-throttling event. Its insights are about CPU: the
 	// memory reading talks about a kill that did not happen.
@@ -690,7 +709,14 @@ func noisyNeighboursInsights(d *noisyNeighbourData) []playbooks.PlaybookActionRe
 	// figures alone, so a pod killed at its own limit on a busy node was told the
 	// node was to blame — and on-call went to the neighbours instead of the limit.
 	ownLimit := d.OOMCause == oomCauseOwnLimit
-	if ownLimit {
+	if kernelRow, kernelPct, ok := kernelKillAgainstLimit(d); ownLimit && ok && kernelPct >= subjectAtOwnLimitPct {
+		limit, _ := kernelRow["memory_limit"].(float64)
+		insights = append(insights, playbooks.PlaybookActionResponseInsight{
+			Message: fmt.Sprintf("This pod reached its own memory limit: the kernel killed process %q holding %s of container %v's %s limit (%.0f%%). The limit stopped it, not the node — raise the limit or find what grew.",
+				d.KernelKill.Process, formatBytes(d.KernelKill.RSS), kernelRow["name"], formatBytes(limit), kernelPct),
+			Severity: "HIGH",
+		})
+	} else if ownLimit {
 		row, pct, _ := subjectNearestItsLimit(d)
 		used, _ := row["memory_used"].(float64)
 		limit, _ := row["memory_limit"].(float64)
@@ -840,7 +866,9 @@ func cpuThrottlingInsights(d *noisyNeighbourData) []playbooks.PlaybookActionResp
 		})
 	}
 
-	if d.NodeCPUCapacity > 0 {
+	// Node capacity alone is not a reading: with no container usage behind it,
+	// NodeCPUUsed is a sum over nothing and would read as "CPU to spare".
+	if d.NodeCPUCapacity > 0 && len(d.CPUNeighbours) > 0 {
 		usedPct := d.NodeCPUUsed / d.NodeCPUCapacity * 100
 		if math.Round(usedPct) >= nodeCPUBusyPct {
 			message := fmt.Sprintf("Node CPU also averaged %.0f%% of capacity (%.2f of %.2f cores).", usedPct, d.NodeCPUUsed, d.NodeCPUCapacity)
