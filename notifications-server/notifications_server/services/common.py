@@ -64,6 +64,9 @@ USER_LIST_RATE_LIMITED = "Slack is limiting how often users can be listed. Try a
 USER_LIST_UNAVAILABLE = "Unable to list users"
 USER_LIST_RECONNECT = "Slack access was revoked or lacks the users:read scope. Reconnect Slack in Integrations."
 # Slack errors a retry can't fix: the token or its scopes need a reconnect.
+CHANNEL_LIST_UNAVAILABLE = "Unable to list channels"
+CHANNEL_LIST_RECONNECT = "Slack access was revoked or lacks a required scope. Reconnect Slack in Integrations."
+
 SLACK_RECONNECT_ERRORS = {"invalid_auth", "not_authed", "token_revoked", "account_inactive", "missing_scope"}
 # After a 429, users.list is not called again for this tenant+team until Retry-After
 # passes (per pod). (tenant, team_id) -> epoch seconds.
@@ -197,14 +200,22 @@ class CommonService:
             elif platform == "discord":
                 return self.get_discord_channels(messaging_platform)
             return {}
+        except SlackApiError as e:
+            self.session.rollback()
+            LOG.error("Slack channel list failed for tenant %s: %s", tenant, e)
+            error_code = e.response.get("error") if hasattr(e.response, "get") else None
+            if error_code in SLACK_RECONNECT_ERRORS:
+                return {"error": {"code": "reconnect_required", "message": CHANNEL_LIST_RECONNECT}}
+            return {"error": {"code": "provider_error", "message": CHANNEL_LIST_UNAVAILABLE}}
         except Exception as e:
             self.session.rollback()
             LOG.critical("Unable to get channel list for %s, %s", platform, e)
-            return {}
+            return {"error": {"code": "internal_error", "message": CHANNEL_LIST_UNAVAILABLE}}
 
     def get_slack_channels(self, messaging_platform):
         channels = []
         next_cursor = None
+        rate_limited = False
 
         while True:
             try:
@@ -216,6 +227,7 @@ class CommonService:
                     LOG.warning(
                         "Slack rate limited during channel list, returning %d channels fetched so far", len(channels)
                     )
+                    rate_limited = True
                     break
                 raise
 
@@ -229,6 +241,8 @@ class CommonService:
             else:
                 break
 
+        if rate_limited:
+            return {"data": channels, "hint": "partial"}
         return {"data": channels}
 
     def get_discord_channels(self, messaging_platform):

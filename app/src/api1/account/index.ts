@@ -1,4 +1,6 @@
 import { gqlStringify, queryGraphQL } from '@lib/HttpService';
+import { isAccessDenied } from '@lib/accessDenied';
+import { snackbar } from '@shared/snackbarService';
 import apiIntegrations from '@api1/integrations';
 
 interface CreateAccount {
@@ -308,17 +310,42 @@ mutation AzureBulkOnboard($object: AzureBulkOnboardInput!) {
 }
 `;
 
+const CHANNEL_LIST_FAILED = 'Unable to list channels. Try again in a minute.';
+const CHANNEL_LIST_PARTIAL = 'Slack is limiting requests, so some channels may be missing. Try again in a minute.';
+const CHANNEL_LIST_TOAST_SUPPRESS_MS = 8000;
+const channelListToastAt = new Map<string, number>();
+
+// One page can list several platforms at once, so the same message is shown once.
+function toastChannelList(severity: 'error' | 'warning', message: string) {
+  const last = channelListToastAt.get(message);
+  if (last !== undefined && Date.now() - last < CHANNEL_LIST_TOAST_SUPPRESS_MS) return;
+  channelListToastAt.set(message, Date.now());
+  snackbar[severity](message);
+}
+
 const apiAccount = {
   getNotificationChannelList: async function (platform: string) {
     try {
       const response = await queryGraphQL(GET_NOTIFICATION_CHANNEL_LIST, 'GetChannelList', {
         platform: platform,
       });
+      const result = response?.data?.data?.notifications_list_channels;
+      // Every picker reads a failed list as an empty one, so the failure is reported here.
+      if (result?.error) {
+        toastChannelList('error', result.error.message || CHANNEL_LIST_FAILED);
+      } else if (response?.data?.errors?.length && !isAccessDenied(response)) {
+        toastChannelList('error', CHANNEL_LIST_FAILED);
+      } else if (result?.hint === 'partial') {
+        toastChannelList('warning', CHANNEL_LIST_PARTIAL);
+      }
       return {
-        data: response?.data?.data?.notifications_list_channels || [],
+        data: result || [],
       };
     } catch (err) {
       console.log('Your Error is', err);
+      if (!isAccessDenied(err)) {
+        toastChannelList('error', CHANNEL_LIST_FAILED);
+      }
       return err;
     }
   },
