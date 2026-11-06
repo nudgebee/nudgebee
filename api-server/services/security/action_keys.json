@@ -487,7 +487,6 @@
   "slo_report_v2": "slo:Read",
   "spend_currency_v2": "spend:Read",
   "spend_groupings_v2": "spend:Read",
-  "spend_summary_windows_v2": "spend:Read",
   "spend_tag_keys_v2": "spend:Read",
   "spend_tag_resources_v2": "spend:Read",
   "spend_tag_values_v2": "spend:Read",

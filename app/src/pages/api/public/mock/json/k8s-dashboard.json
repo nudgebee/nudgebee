@@ -66,13 +66,6 @@
           }
         }
       },
-      "yearly_spends_aggregate": {
-        "aggregate": {
-          "sum": {
-            "amount": 676.1279400000041
-          }
-        }
-      },
       "workload_replicaSet": {
         "aggregate": {
           "count": 98

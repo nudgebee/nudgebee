@@ -123,7 +123,7 @@ Mechanics:
 
 - Filter columns (`tag_key`, `resource_service_name`) are declared **without** a `Def`, as
   `spend_windows_v2` declares its service column. The outer WHERE renders a `Def` against the
-  derived alias, which is why `spend_summary_windows_v2` must strip its `Def` column.
+  derived alias, so a table that declares one must strip it before the outer query runs.
 - Required filters are read from the `_and` chain (top level or nested, as `extractFilterSQL`
   finds them), applied in the inner scan before any limit, and spliced as quoted literals through
   `QuoteLiteral`, the engine's norm, as `account_id` is. A required filter that is missing, is not

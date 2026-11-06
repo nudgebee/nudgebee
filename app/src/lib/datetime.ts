@@ -64,13 +64,6 @@ export function getEndOfDay(d?: Date): Date {
   return new Date(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime() - 1);
 }
 
-// Returns a Date object representing the start of the previous month
-// Example: getStartOfLastMonth(new Date(2023, 1, 15)) -> Feb 1, 2023 00:00:00
-export function getStartOfLastMonth(d?: Date): Date {
-  d = d || new Date();
-  return new Date(d.getFullYear(), d.getMonth() - 1, 1, 0, 0, 0, 0);
-}
-
 // Returns a Date object representing the end of the previous month
 // Example: getEndOfLastMonth(new Date(2023, 1, 15)) -> Jan 31, 2023 00:00:00
 export function getEndOfLastMonth(d?: Date): Date {

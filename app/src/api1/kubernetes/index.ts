@@ -2,8 +2,8 @@ import { queryGraphQL, gqlStringify, unwrapGraphQL } from '@lib/HttpService';
 import { isAccessDenied } from '@lib/accessDenied';
 import { eventLabelsClause, eventSearchClause } from '@lib/eventSearch';
 
-import { getStartOfDay, getEndOfDay, getStartOfMonth, getEndOfMonth, getStartOfLastMonth, getYesterday, formatDateTime } from '@lib/datetime';
-import { getBudgetExpectedMonthlyExpense, getExpectedYearlyExpense } from '@lib/budget';
+import { getStartOfDay, getEndOfDay, getStartOfMonth, getEndOfMonth, getYesterday, formatDateTime } from '@lib/datetime';
+import { getBudgetExpectedMonthlyExpense } from '@lib/budget';
 import { parseHttpResponseBodyMessage, safeJSONParse, ALERT_STATUS_OPTIONS, deriveGroupAlertStatus } from 'src/utils/common';
 import getMockData from '@api1/mock';
 import apiSpendWindows, { primarySpendWindow } from '@api1/spend-windows';
@@ -1406,7 +1406,6 @@ const apiKubernetes = {
 
   async getk8ClusterData(accountId: string) {
     const currentDate = new Date();
-    const lastMonthStart = getStartOfLastMonth(currentDate);
     if (accountId == 'demo') {
       const dashboardDemo = await getMockData('k8s-dashboard');
       return {
@@ -1437,14 +1436,6 @@ const apiKubernetes = {
           ),
           recommended_saving: dashboardDemo.cluster_data.data.recommendation_aggregate?.aggregate?.sum?.estimated_savings || 0,
           yearly_recommendation_saving: (dashboardDemo.cluster_data.data.recommendation_aggregate?.aggregate?.sum?.estimated_savings || 0) * 12,
-          current_month_avg_daily_cost: (dashboardDemo.cluster_data.data.spends_aggregate?.aggregate?.sum?.amount || 0) / currentDate.getDate(),
-          last_month_avg_daily_cost:
-            (dashboardDemo.cluster_data.data.lm_spends_aggregate?.aggregate?.sum?.amount || 0) / getEndOfMonth(lastMonthStart).getDate(),
-          current_year_spend: dashboardDemo.cluster_data.data.yearly_spends_aggregate?.aggregate?.sum?.amount || 0,
-          current_year_projected_spend: getExpectedYearlyExpense(
-            getBudgetExpectedMonthlyExpense(dashboardDemo.cluster_data.data.spends_aggregate?.aggregate?.sum?.amount || 0),
-            dashboardDemo.cluster_data.data.yearly_spends_aggregate?.aggregate?.sum?.amount || 0
-          ),
           total_recommendations: dashboardDemo.cluster_data.data.recommendation_aggregate?.count || 0,
         },
       };

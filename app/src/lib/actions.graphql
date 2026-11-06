@@ -2378,13 +2378,6 @@ type Query {
 }
 
 type Query {
-  spend_summary_windows_v2(
-    where: SpendGroupingsWhereRequest
-    columns: [String]
-  ): SpendSummaryWindowsResponse
-}
-
-type Query {
   spend_windows_v2(
     where: SpendWindowsWhereRequest
     limit: Int
@@ -7721,25 +7714,6 @@ type SpendTagResourcesRowResponse {
   resource_id: String
   resource_name: String
   mtd_spend: Float
-}
-
-type SpendSummaryWindowsResponse {
-  rows: [SpendSummaryWindowsRowResponse]
-}
-
-type SpendSummaryWindowsRowResponse {
-  tenant_id: String
-  account_id: String
-  currency_type: String
-  cm_net: Float
-  cm_gross: Float
-  cm_credits: Float
-  lm_net: Float
-  lm_gross: Float
-  lm_credits: Float
-  yr_net: Float
-  yr_gross: Float
-  yr_credits: Float
 }
 
 type SpendGroupingsRowResponse {

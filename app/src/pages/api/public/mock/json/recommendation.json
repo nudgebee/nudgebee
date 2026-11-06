@@ -1305,20 +1305,6 @@
               "estimated_savings": 0
             }
           }
-        },
-        "spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": 65.3803400000037
-            }
-          }
-        },
-        "yesterday_spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": null
-            }
-          }
         }
       }
     }
@@ -7107,20 +7093,6 @@
               "estimated_savings": 0
             }
           }
-        },
-        "spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": 65.3803400000037
-            }
-          }
-        },
-        "yesterday_spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": null
-            }
-          }
         }
       }
     },
@@ -8814,20 +8786,6 @@
               "estimated_savings": 34.4
             }
           }
-        },
-        "spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": 65.3803400000037
-            }
-          }
-        },
-        "yesterday_spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": null
-            }
-          }
         }
       }
     }
@@ -8980,20 +8938,6 @@
             "count": 1,
             "sum": {
               "estimated_savings": 0
-            }
-          }
-        },
-        "spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": 65.3803400000037
-            }
-          }
-        },
-        "yesterday_spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": null
             }
           }
         }
@@ -10863,20 +10807,6 @@
               "estimated_savings": 0
             }
           }
-        },
-        "spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": 65.3803400000037
-            }
-          }
-        },
-        "yesterday_spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": null
-            }
-          }
         }
       }
     }
@@ -12050,20 +11980,6 @@
             "count": 10,
             "sum": {
               "estimated_savings": 213.6999999999957
-            }
-          }
-        },
-        "spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": 65.3803400000037
-            }
-          }
-        },
-        "yesterday_spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": null
             }
           }
         }
@@ -14314,20 +14230,6 @@
             "count": 10,
             "sum": {
               "estimated_savings": 55.426884558823524
-            }
-          }
-        },
-        "spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": 65.3803400000037
-            }
-          }
-        },
-        "yesterday_spends_aggregate": {
-          "aggregate": {
-            "sum": {
-              "amount": null
             }
           }
         }

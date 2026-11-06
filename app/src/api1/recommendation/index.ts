@@ -3,7 +3,6 @@ import { GraphQLReadError, throwOnGraphQLErrors } from '@lib/accessDenied';
 import { getGraphqlErrorMessage, mapUpstreamError } from '@lib/errorMessages';
 export const RECOMMENDATION_STATUS = ['Open', 'Archive', 'Closed', 'Dismissed', 'Assigned', 'InProgress'];
 export const RECOMMENDATION_SERVERITY = ['Critical', 'High', 'Medium', 'Low', 'Info'];
-import { getStartOfDay, getEndOfDay } from '@lib/datetime';
 import ticketsApi from '@api1/tickets';
 import { recommendationDetails } from './data';
 import getMockData from '@api1/mock';
@@ -144,11 +143,6 @@ query k8s_recommendation_summary {
     rows{
       count
       sum_estimated_savings
-    }
-  }
-  yesterday_spends_aggregate: spend_groupings_v2(where: __WHERE4__){
-    rows{
-      spend_amount
     }
   }
 }`;
@@ -1079,9 +1073,6 @@ const apiRecommendations = {
     }
 
     try {
-      const yeserdayStartDay = getStartOfDay(new Date());
-      yeserdayStartDay.setDate(yeserdayStartDay.getDate() - 1);
-
       const gqlQuery: any = {};
       if (accountId) {
         gqlQuery['account_id'] = { _eq: accountId };
@@ -1145,20 +1136,12 @@ const apiRecommendations = {
         status: { _in: ['Open', 'InProgress'] },
         estimated_savings: { _lt: 0 },
       };
-      const where4: any = {
-        ...(accountId ? { account_id: { _eq: accountId } } : {}),
-        spend_date: { _gt: yeserdayStartDay.toISOString(), _lt: getEndOfDay(yeserdayStartDay).toISOString() },
-        exclude_aggregate: { _eq: false },
-      };
-      const query = LIST_k8_RECOMMENDATION_SUMMARY.replace('__WHERE4__', gqlStringify(where4))
-        .replace('__WHERE2__', gqlStringify(where2))
-        .replace('__WHERE__', gqlStringify(gqlQuery));
+      const query = LIST_k8_RECOMMENDATION_SUMMARY.replace('__WHERE2__', gqlStringify(where2)).replace('__WHERE__', gqlStringify(gqlQuery));
 
       const response = await queryGraphQL(query, 'k8s_recommendation_summary', {});
 
       return {
         data: {
-          yesterday_spends_aggregate: { aggregate: { sum: { amount: response?.data?.data?.yesterday_spends_aggregate?.rows?.[0]?.spend_amount } } },
           recommendation_aggregate: {
             aggregate: {
               count: response?.data?.data?.recommendation_aggregate?.rows?.[0]?.count,
