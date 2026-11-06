@@ -117,6 +117,22 @@ export const credentialAccountIds = (credential) =>
     .map((a) => a?.cloud_account_id)
     .filter(Boolean);
 
+// Whether the credential is the stored default for none, all, or only some of
+// the given accounts (its own links by default; the flag lives per link, so an
+// account not yet linked is never a default).
+export const accountDefaultState = (credential, accountIds = credentialAccountIds(credential)) => {
+  const marked = new Set(
+    (Array.isArray(credential?.integrations_cloud_accounts) ? credential.integrations_cloud_accounts : [])
+      .filter((a) => a?.cloud_account_id && a.default_llm_provider === true)
+      .map((a) => a.cloud_account_id)
+  );
+  const count = accountIds.filter((id) => marked.has(id)).length;
+  if (accountIds.length === 0 || count === 0) {
+    return 'none';
+  }
+  return count === accountIds.length ? 'all' : 'mixed';
+};
+
 export const modelUpdatePayload = (credential, modelRows) => ({
   integration_id: credential.id,
   integration_name: 'llm',
@@ -125,6 +141,18 @@ export const modelUpdatePayload = (credential, modelRows) => ({
   source: 'user',
   skip_validation: true,
   integration_config_values: [{ name: 'llm_provider', value: configValue(credential, 'llm_provider') || '' }, ...modelRows],
+});
+
+// The update payload for changing ONLY a credential's account scope and
+// defaults. Same partial-update shape as modelUpdatePayload; the ticks travel
+// as top-level save fields. llm_account_default is sent only when given — an
+// omitted tick leaves every link's flag as it is (api-server treats nil as
+// "unchanged"), which is what keeps a mixed per-account state intact.
+export const accountsUpdatePayload = (credential, accountIds, tenantDefault, accountDefault) => ({
+  ...modelUpdatePayload(credential, []),
+  account_ids: accountIds,
+  llm_tenant_default: !!tenantDefault,
+  ...(accountDefault !== undefined && { llm_account_default: !!accountDefault }),
 });
 
 // The credential-level, non-secret keys a model probe needs next to the model

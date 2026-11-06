@@ -10,6 +10,8 @@ import {
   modelProbeValues,
   credentialAccountIds,
   hasStoredValue,
+  accountDefaultState,
+  accountsUpdatePayload,
 } from '../providerRows';
 
 // Build an integration row shaped the way parseIntegrationItem leaves it:
@@ -183,5 +185,62 @@ describe('hasStoredValue', () => {
     expect(hasStoredValue(item, 'llm_provider_api_version')).toBe(false);
     expect(hasStoredValue(item, 'missing')).toBe(false);
     expect(hasStoredValue(null, 'llm_provider_api_key')).toBe(false);
+  });
+});
+
+describe('accountDefaultState', () => {
+  const withLinks = (links) => ({ integrations_cloud_accounts: links });
+  it('is none / all / mixed from the per-link default flags', () => {
+    expect(accountDefaultState(withLinks([]))).toBe('none');
+    expect(accountDefaultState(withLinks([{ cloud_account_id: 'a' }, { cloud_account_id: 'b', default_llm_provider: false }]))).toBe('none');
+    expect(
+      accountDefaultState(
+        withLinks([
+          { cloud_account_id: 'a', default_llm_provider: true },
+          { cloud_account_id: 'b', default_llm_provider: true },
+        ])
+      )
+    ).toBe('all');
+    expect(accountDefaultState(withLinks([{ cloud_account_id: 'a', default_llm_provider: true }, { cloud_account_id: 'b' }]))).toBe('mixed');
+    // A link without an account id is not a link.
+    expect(accountDefaultState(withLinks([{ cloud_account_name: 'ghost', default_llm_provider: true }]))).toBe('none');
+    expect(accountDefaultState({})).toBe('none');
+  });
+});
+
+describe('accountsUpdatePayload', () => {
+  const cred = {
+    ...integ('c1', 'bedrock-us', { llm_provider: 'bedrock', llm_provider_access_key: 'AKIA' }),
+    integrations_cloud_accounts: [{ cloud_account_id: 'acc-1', default_llm_provider: true }],
+  };
+
+  it('is a partial update: the chosen accounts, both ticks top-level, only the llm_provider row', () => {
+    expect(accountsUpdatePayload(cred, ['acc-1', 'acc-2'], true, false)).toEqual({
+      integration_id: 'c1',
+      integration_name: 'llm',
+      integration_config_name: 'bedrock-us',
+      account_ids: ['acc-1', 'acc-2'],
+      source: 'user',
+      skip_validation: true,
+      integration_config_values: [{ name: 'llm_provider', value: 'bedrock' }],
+      llm_tenant_default: true,
+      llm_account_default: false,
+    });
+  });
+
+  it('omits the account tick when it was not touched, so per-link defaults stay as they are', () => {
+    const payload = accountsUpdatePayload(cred, ['acc-1', 'acc-2'], false, undefined);
+    expect(payload).not.toHaveProperty('llm_account_default');
+    expect(payload.llm_tenant_default).toBe(false);
+  });
+});
+
+describe('accountDefaultState for a selection', () => {
+  it('counts only stored default links among the given accounts', () => {
+    const c = { integrations_cloud_accounts: [{ cloud_account_id: 'a', default_llm_provider: true }] };
+    expect(accountDefaultState(c, ['a'])).toBe('all');
+    expect(accountDefaultState(c, ['a', 'b'])).toBe('mixed');
+    expect(accountDefaultState(c, ['b'])).toBe('none');
+    expect(accountDefaultState(c, [])).toBe('none');
   });
 });

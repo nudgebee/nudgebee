@@ -17,6 +17,8 @@ import AddLLMConfigModal from '@components/llm/AddLLMConfigModal';
 import CustomProviderStepper from './CustomProviderStepper';
 import AddCredentialsModal from './AddCredentialsModal';
 import AddModelModal from './AddModelModal';
+import CredentialAccountsModal from './CredentialAccountsModal';
+import DeleteCredentialDialog from './DeleteCredentialDialog';
 import {
   buildProviderRows,
   credentialModels,
@@ -79,10 +81,42 @@ export const CredentialModelsCell = ({ credential, onRemoveModel }) => {
   );
 };
 
-// Add model / Edit / Delete for one credential. Add model is passed only for
-// known providers (a custom provider carries a single model and no fallbacks).
-// Exported for render tests (the Add model affordance is internal to the table).
-export const CredentialActions = ({ credential, onEdit, onDelete, onAddModel }) => {
+// Which accounts can use the credential: its links, or "All accounts" when it
+// has none (tenant-wide). Computed from the raw links, not the named chips, so
+// a link to a since-deleted account never reads as tenant-wide. A link that
+// carries the account default is marked.
+export const CredentialAccountsCell = ({ credential }) => {
+  const links = (Array.isArray(credential?.integrations_cloud_accounts) ? credential.integrations_cloud_accounts : []).filter(
+    (a) => a?.cloud_account_id
+  );
+  if (links.length === 0) {
+    return <Box sx={{ color: ds.gray[600] }}>All accounts</Box>;
+  }
+  return (
+    <Stack direction='row' spacing={0.5} useFlexGap flexWrap='wrap'>
+      {links.map((acc) =>
+        acc.default_llm_provider === true ? (
+          <Tooltip key={acc.cloud_account_id} title='Default for this account' placement='top'>
+            <span>
+              <Chip size='sm' variant='tag' tone='success'>
+                {acc.cloud_account_name || acc.cloud_account_id}
+              </Chip>
+            </span>
+          </Tooltip>
+        ) : (
+          <Chip key={acc.cloud_account_id} size='sm' variant='tag' tone='neutral'>
+            {acc.cloud_account_name || acc.cloud_account_id}
+          </Chip>
+        )
+      )}
+    </Stack>
+  );
+};
+
+// Add model / Accounts / Edit / Delete for one credential. Add model is passed
+// only for known providers (a custom provider carries a single model and no
+// fallbacks). Exported for render tests.
+export const CredentialActions = ({ credential, onEdit, onDelete, onAddModel, onAccounts }) => {
   const addModelLabel = credentialModels(credential).some((m) => m.role === 'primary') ? 'Add fallback model' : 'Add model';
   return (
     <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'inline-flex', alignItems: 'center', gap: ds.space[1] }}>
@@ -94,6 +128,11 @@ export const CredentialActions = ({ credential, onEdit, onDelete, onAddModel }) 
           aria-label={`${addModelLabel} to ${credential.name || 'credential'}`}
         >
           {addModelLabel}
+        </Button>
+      )}
+      {onAccounts && (
+        <Button tone='secondary' size='xs' onClick={() => onAccounts(credential)} aria-label={`Accounts for ${credential.name || 'credential'}`}>
+          Accounts
         </Button>
       )}
       <Tooltip title='Edit' placement='top'>
@@ -125,9 +164,9 @@ export const CredentialActions = ({ credential, onEdit, onDelete, onAddModel }) 
 };
 
 // Middle level: the credentials under one provider. Each row shows its models
-// inline and carries Add model (known providers only) / Edit / Delete actions.
+// inline and carries Add model (known providers only) / Accounts / Edit / Delete actions.
 // Add credentials lives on the provider row in the main table, not here.
-export const ProviderCredentials = ({ provider, onEdit, onDelete, onAddModel, onRemoveModel }) => {
+export const ProviderCredentials = ({ provider, onEdit, onDelete, onAddModel, onRemoveModel, onAccounts }) => {
   const credentials = provider?.credentials || [];
   const isKnown = provider?.kind === 'known';
 
@@ -149,22 +188,18 @@ export const ProviderCredentials = ({ provider, onEdit, onDelete, onAddModel, on
       ),
     },
     { component: <CredentialModelsCell credential={item} onRemoveModel={isKnown ? onRemoveModel : undefined} /> },
-    {
-      component: (
-        <Stack direction='row' spacing={0.5} useFlexGap flexWrap='wrap'>
-          {(Array.isArray(item?.integrations_cloud_accounts) ? item.integrations_cloud_accounts : [])
-            .filter((d) => d?.cloud_account_name)
-            .map((acc, i) => (
-              <Chip key={`${acc.cloud_account_name}-${i}`} size='sm' variant='tag' tone='neutral'>
-                {acc.cloud_account_name}
-              </Chip>
-            ))}
-        </Stack>
-      ),
-    },
+    { component: <CredentialAccountsCell credential={item} /> },
     { component: <Label text={hasProviderSecret(item) ? 'Configured' : 'Not configured'} tone={hasProviderSecret(item) ? 'success' : 'warning'} /> },
     {
-      component: <CredentialActions credential={item} onEdit={onEdit} onDelete={onDelete} onAddModel={isKnown ? onAddModel : undefined} />,
+      component: (
+        <CredentialActions
+          credential={item}
+          onEdit={onEdit}
+          onDelete={onDelete}
+          onAddModel={isKnown ? onAddModel : undefined}
+          onAccounts={onAccounts}
+        />
+      ),
     },
   ]);
 
@@ -180,10 +215,10 @@ export const ProviderCredentials = ({ provider, onEdit, onDelete, onAddModel, on
  * the eval-tested catalog or typed, with its own Test) / remove-model on their
  * credentials; each custom connection is its own row, created whole by the
  * stepper. Edit opens the credentials form (connection + auth; a custom
- * provider's model too); its "Advanced…" hands off to the classic
- * AddLLMConfigModal, which remains the only editor for account mapping, the
- * tenant default and tier/agent/fallback routing until the mapping editor
- * ships.
+ * provider's model too); Accounts opens the account scope + defaults form;
+ * Delete checks what the removal does to each account first. The credentials
+ * form's "Advanced…" hands off to the classic AddLLMConfigModal, which remains
+ * the editor for tier/agent/fallback routing.
  *
  * Model pricing is not shown here — it lives on the dedicated Model Pricing
  * tab; this screen is about which providers, credentials and models a tenant
@@ -196,7 +231,7 @@ const ProvidersTable = ({ stickyTable = false }) => {
   // The classic modal, reached from the credentials form's "Advanced…".
   const [advancedTarget, setAdvancedTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
-  const [deleting, setDeleting] = useState(false);
+  const [accountsTarget, setAccountsTarget] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
   const [addCredsProvider, setAddCredsProvider] = useState(null);
   const [addModelCredential, setAddModelCredential] = useState(null);
@@ -233,6 +268,7 @@ const ProvidersTable = ({ stickyTable = false }) => {
 
   const onEdit = useCallback((credential) => setEditTarget(credential), []);
   const onDelete = useCallback((credential) => setDeleteTarget(credential), []);
+  const onAccounts = useCallback((credential) => setAccountsTarget(credential), []);
   const onAddCredentials = useCallback((provider) => setAddCredsProvider(provider), []);
   const onAddModel = useCallback((credential) => setAddModelCredential(credential), []);
 
@@ -269,26 +305,6 @@ const ProvidersTable = ({ stickyTable = false }) => {
       .catch(() => snackbar.error(`Failed to remove "${model.name}"`))
       .finally(() => setRemovingModel(false));
   }, [removeModelTarget, fetchAll]);
-
-  const handleDeleteConfirm = useCallback(() => {
-    if (!deleteTarget?.name) {
-      return;
-    }
-    setDeleting(true);
-    apiIntegrations
-      .deleteIntegrations({ integration_config_name: deleteTarget.name, integration_name: 'llm', source: 'user' })
-      .then((res) => {
-        if (res?.data?.data?.integrations_delete_config?.status === 'success') {
-          snackbar.success(`Deleted "${deleteTarget.name}"`);
-          setDeleteTarget(null);
-          fetchAll();
-        } else {
-          snackbar.error(res?.data?.errors?.[0]?.message || `Failed to delete "${deleteTarget.name}"`);
-        }
-      })
-      .catch(() => snackbar.error(`Failed to delete "${deleteTarget.name}"`))
-      .finally(() => setDeleting(false));
-  }, [deleteTarget, fetchAll]);
 
   const providerRows = useMemo(() => buildProviderRows(integrations), [integrations]);
   const byKey = useMemo(() => new Map(providerRows.map((p) => [p.key, p])), [providerRows]);
@@ -349,12 +365,13 @@ const ProvidersTable = ({ stickyTable = false }) => {
               onDelete={onDelete}
               onAddModel={onAddModel}
               onRemoveModel={onRemoveModel}
+              onAccounts={onAccounts}
             />
           ),
         },
       ],
     }),
-    [byKey, onEdit, onDelete, onAddModel, onRemoveModel]
+    [byKey, onEdit, onDelete, onAddModel, onRemoveModel, onAccounts]
   );
 
   // AddLLMConfigModal takes an accountId as context for the per-agent tier
@@ -416,30 +433,26 @@ const ProvidersTable = ({ stickyTable = false }) => {
         />
       )}
 
-      <Modal
-        open={!!deleteTarget}
-        handleClose={deleting ? () => {} : () => setDeleteTarget(null)}
-        title='Delete LLM credential'
-        width='md'
-        loader={deleting}
-        actionButtons={
-          <>
-            <Button tone='secondary' onClick={() => setDeleteTarget(null)} disabled={deleting}>
-              Cancel
-            </Button>
-            <Button tone='danger' loading={deleting} onClick={handleDeleteConfirm}>
-              Delete
-            </Button>
-          </>
-        }
-      >
-        {`Are you sure you want to delete "${deleteTarget?.name || ''}"? This action cannot be undone.`}
-        {deleteTarget && isTenantDefault(deleteTarget) && (
-          <Box sx={{ mt: ds.space[2], color: ds.gray[600] }}>
-            This credential is the tenant default — after deleting it, resolution falls back to the environment default until another is chosen.
-          </Box>
-        )}
-      </Modal>
+      {deleteTarget && (
+        <DeleteCredentialDialog
+          credential={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={() => {
+            setDeleteTarget(null);
+            fetchAll();
+          }}
+        />
+      )}
+
+      <CredentialAccountsModal
+        open={!!accountsTarget}
+        credential={accountsTarget}
+        onClose={() => setAccountsTarget(null)}
+        onSaved={() => {
+          setAccountsTarget(null);
+          fetchAll();
+        }}
+      />
 
       <CustomProviderStepper open={addOpen} onClose={() => setAddOpen(false)} onCreated={fetchAll} />
 

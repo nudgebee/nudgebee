@@ -5,10 +5,9 @@ import { ds } from '@utils/colors';
 import ProvidersTable from './ProvidersTable';
 
 /**
- * LLM configuration v2 (LLM_CONFIG_V2 flag) — Phase 1 shows the
- * provider-grouped read-only view; the account-mapping step arrives with
- * Phase 2, which is why step 2 renders muted. Editing still happens on
- * Admin → Integrations → LLM until the new forms land.
+ * LLM configuration v2 (LLM_CONFIG_V2 flag): the provider-grouped view with
+ * in-place add / edit / delete of credentials and models (step 1) and each
+ * credential's account scope and defaults (step 2, the Accounts action).
  */
 const LLMConfigurationScreen = ({ stickyTable = false }) => (
   <Box>
@@ -19,8 +18,8 @@ const LLMConfigurationScreen = ({ stickyTable = false }) => (
       <Box component='span' sx={{ color: ds.gray[500] }}>
         →
       </Box>
-      <Chip size='sm' variant='tag' tone='neutral'>
-        2 · Map the relevant models to your account (coming soon)
+      <Chip size='sm' variant='tag' tone='info'>
+        2 · Map credentials to your accounts
       </Chip>
     </Stack>
     <ProvidersTable stickyTable={stickyTable} />

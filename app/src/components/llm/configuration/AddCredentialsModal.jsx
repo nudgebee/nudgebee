@@ -265,7 +265,7 @@ const AddCredentialsModal = ({ open, providerType, providerLabel, credential, on
       title={`${isEdit ? 'Edit' : 'Add'} ${providerLabel || 'provider'} credentials`}
       subtitle={
         isEdit
-          ? 'Connection and authentication. Accounts, the tenant default and advanced routing are under Advanced.'
+          ? 'Connection and authentication. Accounts and defaults are under Accounts; advanced routing is under Advanced.'
           : 'Connection and authentication only — add models to this credential afterwards.'
       }
       width='md'
