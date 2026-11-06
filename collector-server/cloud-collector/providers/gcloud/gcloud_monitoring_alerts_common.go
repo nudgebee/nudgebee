@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/providers"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -632,7 +634,12 @@ func attachAlertPoliciesToResourcesWithCache(ctx providers.CloudProviderContext,
 	return nil
 }
 
-// policyMatchesResource checks if an alert policy applies to a specific resource
+// filterEqualsSpacing matches the spacing, and the closing quote of a quoted
+// label key, that can surround `=` in a filter.
+var filterEqualsSpacing = regexp.MustCompile(`"?\s*=\s*`)
+
+// policyMatchesResource is a loose pre-filter that keeps resource meta small.
+// matchCondition decides whether a policy actually covers the resource.
 func policyMatchesResource(policy *monitoringpb.AlertPolicy, resource *providers.Resource) bool {
 	if len(policy.Conditions) == 0 {
 		return false
@@ -656,6 +663,7 @@ func policyMatchesResource(policy *monitoringpb.AlertPolicy, resource *providers
 		if filter == "" {
 			continue
 		}
+		filter = filterEqualsSpacing.ReplaceAllString(filter, "=")
 
 		// Extract resource type from filter
 		expectedResourceType := extractResourceTypeFromPolicy(filter)
@@ -676,7 +684,9 @@ func policyMatchesResource(policy *monitoringpb.AlertPolicy, resource *providers
 				strings.Contains(filter, "service_name") ||
 				strings.Contains(filter, "cluster_name") ||
 				strings.Contains(filter, "function_name") ||
-				strings.Contains(filter, "bucket_name")
+				strings.Contains(filter, "bucket_name") ||
+				strings.Contains(filter, "forwarding_rule_name") ||
+				strings.Contains(filter, "subscription_id")
 
 			// If no specific resource is mentioned, policy applies to all resources of this type
 			if !hasSpecificResourceFilter {
@@ -702,6 +712,25 @@ func extractResourceTypeFromPolicy(filter string) string {
 	return ""
 }
 
+var gkeClusterTypes = []string{"container.googleapis.com/Cluster", "container.googleapis.com/Cluster/Autopilot"}
+
+// alertResourceTypes maps a monitored resource type to our resource types.
+var alertResourceTypes = map[string][]string{
+	"gce_instance":        {"compute.googleapis.com/Instance"},
+	"cloudsql_database":   {"sqladmin.googleapis.com/Instance"},
+	"cloud_run_revision":  {"run.googleapis.com/Service"},
+	"k8s_cluster":         gkeClusterTypes,
+	"k8s_node":            gkeClusterTypes,
+	"k8s_container":       gkeClusterTypes,
+	"gcs_bucket":          {"storage.googleapis.com/Bucket"},
+	"cloud_function":      {"cloudfunctions.googleapis.com/Function"},
+	"https_lb_rule":       {"forwarding-rule"},
+	"pubsub_topic":        {"pubsub.googleapis.com/Topic"},
+	"pubsub_subscription": {"pubsub.googleapis.com/Subscription"},
+	"redis_instance":      {"memorystore"},
+	"bigquery_dataset":    {"bigquery.googleapis.com/Dataset"},
+}
+
 // matchesResourceType checks if resource type matches the policy's expected type
 func matchesResourceType(policyResourceType, resourceType string) bool {
 	// Direct match
@@ -710,23 +739,7 @@ func matchesResourceType(policyResourceType, resourceType string) bool {
 	}
 
 	// Map GCP resource types to our resource types
-	typeMapping := map[string]string{
-		"gce_instance":       "compute.googleapis.com/Instance",
-		"cloudsql_database":  "sqladmin.googleapis.com/Instance",
-		"cloud_run_revision": "run.googleapis.com/Service",
-		"k8s_cluster":        "container.googleapis.com/Cluster",
-		"gcs_bucket":         "storage.googleapis.com/Bucket",
-		"cloud_function":     "cloudfunctions.googleapis.com/CloudFunction",
-		"https_lb_rule":      "compute.googleapis.com/ForwardingRule",
-		"pubsub_topic":       "pubsub.googleapis.com/Topic",
-		"bigquery_dataset":   "bigquery.googleapis.com/Dataset",
-	}
-
-	if mapped, ok := typeMapping[policyResourceType]; ok {
-		return mapped == resourceType
-	}
-
-	return false
+	return slices.Contains(alertResourceTypes[policyResourceType], resourceType)
 }
 
 // resourceMatchesFilter checks if a resource matches the filter constraints
@@ -745,6 +758,12 @@ func resourceMatchesFilter(resource *providers.Resource, filter string) bool {
 		fmt.Sprintf("cluster_name=\"%s\"", resourceName),
 		fmt.Sprintf("function_name=\"%s\"", resourceName),
 		fmt.Sprintf("bucket_name=\"%s\"", resourceName),
+		fmt.Sprintf("forwarding_rule_name=\"%s\"", resourceName),
+		fmt.Sprintf("subscription_id=\"%s\"", resourceName),
+	}
+	// redis_instance's instance_id label carries the full resource path
+	if selfLink, ok := resource.Meta["selfLink"].(string); ok && selfLink != "" {
+		patterns = append(patterns, fmt.Sprintf("instance_id=\"%s\"", selfLink))
 	}
 
 	for _, pattern := range patterns {

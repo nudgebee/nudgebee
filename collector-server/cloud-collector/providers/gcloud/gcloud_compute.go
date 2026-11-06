@@ -250,13 +250,7 @@ func (s *computeEngineService) GetRecommendations(ctx providers.CloudProviderCon
 		for _, template := range computeAlarmTemplates {
 			// Check if alarm is missing
 			// GCP uses numeric instance_id (not the instance name) for gce_instance resources
-			instanceID := ""
-			if id, ok := resource.Meta["id"]; ok {
-				instanceID = fmt.Sprintf("%.0f", id)
-			} else {
-				instanceID = resource.Name
-			}
-			resourceFilter := fmt.Sprintf("resource.type=\"gce_instance\" AND resource.labels.instance_id=\"%s\"", instanceID)
+			resourceFilter := fmt.Sprintf("resource.type=\"gce_instance\" AND resource.labels.instance_id=\"%s\"", resource.Id)
 			isMissing, err := IsAlarmMissing(resource, template, resourceFilter)
 			if err != nil {
 				ctx.GetLogger().Warn("Failed to check if alarm is missing", "error", err, "template", template.Name)
@@ -273,7 +267,7 @@ func (s *computeEngineService) GetRecommendations(ctx providers.CloudProviderCon
 
 			// Build alarm configuration for the recommendation data
 			alarmConfig := buildGCPAlarmConfig(resource, template, threshold, []providers.AlarmDimension{
-				{Name: "instance_id", Value: instanceID},
+				{Name: "instance_id", Value: resource.Id},
 			})
 
 			// Create recommendation
