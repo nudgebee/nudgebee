@@ -749,36 +749,38 @@ def store_active_resources(cloud_account_id, tenant, resources, resource_type, b
     batch_id tags each row with the snapshot that wrote it so the reconcile can
     diff the live set against ONLY the completed snapshot (and GC superseded
     snapshots). NULL = legacy / incremental path.
+
+    Failures PROPAGATE on purpose: the caller records batch progress right after,
+    and a progress row means "this batch's active_resources committed". Swallowing
+    the error would let an incomplete snapshot reconcile and mark live resources
+    inactive. Raising makes the consumer retry the (idempotent) batch and DLQ it
+    if the DB stays down, leaving the snapshot incomplete (fail-closed).
     """
-    try:
-        # Prepare data for insertion
-        active_resources_data = []
-        for resource in resources:
-            active_resources_data.append(
-                {
-                    "cloud_account_id": cloud_account_id,
-                    "tenant_id": tenant,
-                    "external_resource_id": resource["external_resource_id"],
-                    "resourse_id": resource["resourse_id"],
-                    "resource_type": resource_type,
-                    "batch_id": batch_id,
-                }
-            )
+    # Prepare data for insertion
+    active_resources_data = []
+    for resource in resources:
+        active_resources_data.append(
+            {
+                "cloud_account_id": cloud_account_id,
+                "tenant_id": tenant,
+                "external_resource_id": resource["external_resource_id"],
+                "resourse_id": resource["resourse_id"],
+                "resource_type": resource_type,
+                "batch_id": batch_id,
+            }
+        )
 
-        # Use ON CONFLICT to handle duplicates (in case of retries). batch_id is
-        # refreshed so a resource still present in a newer snapshot adopts the
-        # new batch_id (and the old snapshot's rows are GC'd post-reconcile).
-        if active_resources_data:
-            on_conflict = (
-                "ON CONFLICT(cloud_account_id, tenant_id, external_resource_id, resource_type) DO UPDATE SET "
-                "updated_at = CURRENT_TIMESTAMP, batch_id = EXCLUDED.batch_id"
-            )
-            database.insert_data("active_resources", active_resources_data, on_conflict=on_conflict)
+    # Use ON CONFLICT to handle duplicates (in case of retries). batch_id is
+    # refreshed so a resource still present in a newer snapshot adopts the
+    # new batch_id (and the old snapshot's rows are GC'd post-reconcile).
+    if active_resources_data:
+        on_conflict = (
+            "ON CONFLICT(cloud_account_id, tenant_id, external_resource_id, resource_type) DO UPDATE SET "
+            "updated_at = CURRENT_TIMESTAMP, batch_id = EXCLUDED.batch_id"
+        )
+        database.insert_data("active_resources", active_resources_data, on_conflict=on_conflict)
 
-        logging.debug(f"Stored {len(active_resources_data)} active resources for {resource_type}")
-
-    except Exception:
-        logging.exception(f"Failed to store active resources for {resource_type}")
+    logging.debug(f"Stored {len(active_resources_data)} active resources for {resource_type}")
 
 
 def stage_batch_and_should_reconcile(
