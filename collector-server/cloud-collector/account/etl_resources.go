@@ -79,10 +79,24 @@ func getResourcesInternal(ctx *security.RequestContext, accountId string, reques
 	return resources, account, err
 }
 
-// this function results in deadlocks :P as its called from both cost discovery and event discovery
-// this is current workaround to avoid deadlocks,
-// i guess eventually its better to have mu based on accountId + serviceName + region to avoid unnecessary locks
-var storeResourcesMutex sync.Mutex
+// storeResourcesLocks serialises storeResourcesInsert per account. Cost
+// discovery and event discovery both store resources for the same account, and
+// their archive + upsert transactions deadlock if they overlap. Every row that
+// transaction reads or writes is scoped to one account (all unique keys on
+// cloud_resourses lead with account, and id is a random UUID), so different
+// accounts never contend and need not wait on each other. The lock stays
+// account-wide rather than per service because reconcileExternalResourceIds and
+// the (account, external_resource_id) key span services within an account.
+//
+// Entries are never removed: one small mutex per account the pod has synced.
+var storeResourcesLocks sync.Map // accountId -> *sync.Mutex
+
+func lockStoreResources(accountId string) func() {
+	mu, _ := storeResourcesLocks.LoadOrStore(accountId, &sync.Mutex{})
+	m := mu.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
 
 var providerDefaultServices = map[string][]string{
 	"aws": {
@@ -763,8 +777,8 @@ func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseMan
 	if len(resourceMap) == 0 {
 		return nil
 	}
-	storeResourcesMutex.Lock()
-	defer storeResourcesMutex.Unlock()
+	unlock := lockStoreResources(accountId)
+	defer unlock()
 
 	// Collect all unique regions from the resourceMap to handle region-specific archiving.
 	// For services flagged as global (IAM, S3, Route53, CloudFront, WAF, etc.) the API
