@@ -265,13 +265,11 @@ cases in the table above are defects that survived years of limit bumps.
 Every service keeps its own connection pool, and every pool counts against one
 Postgres `max_connections` (300 on the bundled database, set in `values.yaml` under
 `postgresql.primary.extendedConfiguration`). When the total reaches it, Postgres
-refuses every new connection and all services fail together. Dev ran out for about
-8 hours on 2026-11-02 that way (#43340).
+refuses every new connection and all services fail together.
 
 A pool cap is the most connections one pod can hold, not what it normally holds:
-idle connections close, so typical use is far lower (dev: 60-90 for the
-application services plus about 50 for Temporal). The caps are what has to fit when
-every pool is busy at once.
+idle connections close, so typical use is far lower. The caps are what has to fit
+when every pool is busy at once.
 
 | Workload | Cap per pod | Setting |
 |---|---|---|
@@ -291,7 +289,7 @@ every pool is busy at once.
 
 Sum of the caps, with llm-gateway at its autoscaling maximum:
 
-| Tier | Before #43340 | Now | Of which Temporal |
+| Tier | Before the caps | Now | Of which Temporal |
 |---|---|---|---|
 | Small | 1,040 + two uncapped pools | 590 | 200 |
 | Medium | 1,490 + two uncapped pools | 905 | 350 |
@@ -301,8 +299,8 @@ Sum of the caps, with llm-gateway at its autoscaling maximum:
 alone takes 200-400, its cap cannot differ per Temporal service, and history needs
 about 40 (measured). Raising `max_connections` to the totals would reserve memory for
 connections that are almost never open and does nothing for installs on RDS or Cloud
-SQL. The fix for that is a connection pooler (PgBouncer) in front of Postgres; it is
-the follow-up to #43340. Until then, the caps bound each pool, and the numbers above
+SQL. The fix for that is a connection pooler (PgBouncer) in front of Postgres, which
+is planned. Until then, the caps bound each pool, and the numbers above
 are what an external database needs to allow for the worst case.
 
 Before raising any cap or replica count, recompute the row and the total.
