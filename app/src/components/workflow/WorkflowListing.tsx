@@ -54,7 +54,8 @@ import {
 } from '@assets';
 import { applyFiltersOnRouter } from '@lib/router';
 import SafeIcon from '@shared/icons/SafeIcon';
-import { Refresh, StopCircleOutlined, Visibility } from '@mui/icons-material';
+import { StopCircleOutlined, Visibility } from '@mui/icons-material';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 // CodeMirror plus its JSON/YAML language packs and js-yaml only matter once this
 // modal is opened; a static import puts all of it in the listing route's bundle.
@@ -2022,16 +2023,7 @@ const WorkflowListing: React.FC = () => {
           <ListingLayout.Toolbar
             actions={
               <>
-                <DsButton
-                  id='workflow-listing-refresh-btn'
-                  tone='secondary'
-                  size='md'
-                  composition='icon-only'
-                  icon={<Refresh fontSize='small' />}
-                  aria-label='Refresh'
-                  loading={loading}
-                  onClick={handleRefresh}
-                />
+                <RefreshButton id='workflow-listing-refresh-btn' size='md' onRefresh={handleRefresh} loading={loading} />
                 <DsButton
                   id='workflow-listing-configs-btn'
                   tone='secondary'

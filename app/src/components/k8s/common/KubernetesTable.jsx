@@ -34,7 +34,6 @@ const KubernetesDeploymentHistory = dynamic(() => import('./KubernetesDeployment
 import PropTypes from 'prop-types';
 import KubernetesSecurity from '@components/recommendations/KubernetesSecurity';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
-import RefreshIcon from '@mui/icons-material/Refresh';
 import apiKubernetes1 from '@api1/kubernetes1';
 import apiTriage from '@api1/triage';
 import { SeverityIcon } from '@ui/SeverityIcon';
@@ -43,6 +42,7 @@ import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
 import Heading from '@components/common/Heading';
 import Text from '@shared/format/Text';
 import DownloadButton from '@shared/buttons/DownloadButton';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import { getNubiIconUrl, toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 import Tooltip from '@ui/Tooltip';
 const KubernetesLogs = dynamic(() => import('@components/k8s/details/KubernetesLogs'));
@@ -609,16 +609,7 @@ export const KubernetesUtilizationCharts2 = ({
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={fetchData}
-              loading={showLoading}
-            />
+            <RefreshButton id='utilization-charts-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       >
@@ -1457,16 +1448,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={() => void fetchData()}
-              loading={showLoading}
-            />
+            <RefreshButton id='network-chart-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       />
@@ -1600,16 +1582,7 @@ export const KubernetesDiskIO = ({ accountId, query }) => {
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={() => void fetchData()}
-              loading={showLoading}
-            />
+            <RefreshButton id='disk-io-chart-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       />
@@ -1737,16 +1710,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={() => void fetchData()}
-              loading={showLoading}
-            />
+            <RefreshButton id='disk-trend-chart-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       />
@@ -2065,16 +2029,7 @@ export const KubernetesRequestResponseTrend = ({ accountId, query = {}, selected
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={fetchData}
-              loading={showLoading}
-            />
+            <RefreshButton id='request-response-charts-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       >
