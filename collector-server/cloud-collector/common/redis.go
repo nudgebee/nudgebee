@@ -67,10 +67,20 @@ func GetRedisClient() *redis.Client {
 	addr := fmt.Sprintf("%s:%d", config.Config.RedisServerHost, config.Config.RedisServerPort)
 
 	for attempt := 1; attempt <= redisInitRetries; attempt++ {
+		// Bounded so a Redis that hangs, rather than refusing connections,
+		// cannot hold a sync for go-redis's defaults (5s per call). Only the
+		// background sync locks use this client, and a lock error skips the
+		// sync, so it is more tolerant than the request-path caches. #43455
 		client := redis.NewClient(&redis.Options{
-			Addr:     addr,
-			Username: config.Config.RedisUserName,
-			Password: config.Config.RedisUserPassword,
+			Addr:                  addr,
+			Username:              config.Config.RedisUserName,
+			Password:              config.Config.RedisUserPassword,
+			DialTimeout:           2 * time.Second,
+			ReadTimeout:           2 * time.Second,
+			WriteTimeout:          2 * time.Second,
+			PoolTimeout:           3 * time.Second,
+			MaxRetries:            1,
+			ContextTimeoutEnabled: true,
 		})
 		if err := client.Ping(context.Background()).Err(); err != nil {
 			slog.Warn("redis: connection attempt failed", "addr", addr, "attempt", attempt, "max_attempts", redisInitRetries, "error", err)

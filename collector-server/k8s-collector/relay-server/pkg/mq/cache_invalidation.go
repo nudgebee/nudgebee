@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"nudgebee/relay-server/pkg/cache"
 	"nudgebee/relay-server/pkg/config"
 )
 
@@ -75,11 +75,7 @@ func NewLLMCacheInvalidator(cfg *config.Config, logger *slog.Logger) LLMCacheInv
 		logger.Warn("replica broadcast: OFF (CACHE_PROVIDER is not redis); integrations the relay registers reach other services only at their cache expiry")
 		return noopLLMCacheInvalidator{}
 	}
-	client := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%d", cfg.Cache.Redis.Host, cfg.Cache.Redis.Port),
-		Username: cfg.Cache.Redis.Username,
-		Password: cfg.Cache.Redis.Password,
-	})
+	client := redis.NewClient(cache.RedisOptions(cfg))
 	return &redisLLMCacheInvalidator{client: client, sender: replicaSender(), logger: logger}
 }
 

@@ -299,7 +299,11 @@ func CacheListKeys(namespace string) ([]string, error) {
 
 	if config.Config.CacheProvider == "redis" {
 		redisClient := cacheClient.(*redis.Client)
-		keys := redisClient.Keys(context.Background(), namespace+":*").Val()
+		// A timed-out KEYS used to read as "no keys"; report it instead. #43455
+		keys, err := redisClient.Keys(context.Background(), namespace+":*").Result()
+		if err != nil {
+			return nil, fmt.Errorf("cache: listing keys of %s: %w", namespace, err)
+		}
 		keys = lo.Map(keys, func(key string, i int) string {
 			return strings.TrimPrefix(key, namespace+":")
 		})
@@ -326,10 +330,20 @@ func CacheListKeys(namespace string) ([]string, error) {
 // initRedisCacheLocked creates the shared Redis client and cache manager.
 // Caller must hold syncCacheManagers.
 func initRedisCacheLocked() {
+	// Bounded so a Redis that hangs, rather than refusing connections, costs a
+	// request about a second instead of go-redis's defaults (5s per call, 25s
+	// for a queued caller under load). A failed read is a cache miss, so the
+	// caller falls back to the source. 500ms is 5x dev's p99. #43455
 	redisClient := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%d", config.Config.CacheRedisServerHost, config.Config.CacheRedisServerPort),
-		Username: config.Config.CacheRedisUserName,
-		Password: config.Config.CacheRedisUserPassword,
+		Addr:                  fmt.Sprintf("%s:%d", config.Config.CacheRedisServerHost, config.Config.CacheRedisServerPort),
+		Username:              config.Config.CacheRedisUserName,
+		Password:              config.Config.CacheRedisUserPassword,
+		DialTimeout:           time.Second,
+		ReadTimeout:           500 * time.Millisecond,
+		WriteTimeout:          500 * time.Millisecond,
+		PoolTimeout:           time.Second,
+		MaxRetries:            1,
+		ContextTimeoutEnabled: true,
 	})
 	redisStore := redis_store.NewRedis(redisClient)
 	cacheManager = cache.New[any](redisStore)

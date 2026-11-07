@@ -14,6 +14,26 @@ import (
 	"nudgebee/relay-server/pkg/config"
 )
 
+// RedisOptions is what every relay Redis client connects with: the cache, the
+// MCP session store and the replica broadcast. Bounded so a Redis that hangs,
+// rather than refusing connections, costs a call about a second instead of
+// go-redis's defaults (5s per call, 25s for a queued caller under load); each
+// caller already falls back when Redis errors. 500ms is 5x dev's p99. Pub/sub
+// receives are read without a deadline, so subscribers are unaffected. #43455
+func RedisOptions(cfg *config.Config) *redis.Options {
+	return &redis.Options{
+		Addr:                  fmt.Sprintf("%s:%d", cfg.Cache.Redis.Host, cfg.Cache.Redis.Port),
+		Username:              cfg.Cache.Redis.Username,
+		Password:              cfg.Cache.Redis.Password,
+		DialTimeout:           time.Second,
+		ReadTimeout:           500 * time.Millisecond,
+		WriteTimeout:          500 * time.Millisecond,
+		PoolTimeout:           time.Second,
+		MaxRetries:            1,
+		ContextTimeoutEnabled: true,
+	}
+}
+
 // Cache is a simple key-value store with TTL support.
 type Cache interface {
 	Get(ctx context.Context, key string) ([]byte, bool)
@@ -27,12 +47,8 @@ func NewCache(cfg *config.Config, logger *slog.Logger) (Cache, error) {
 
 	switch provider {
 	case "redis":
-		addr := fmt.Sprintf("%s:%d", cfg.Cache.Redis.Host, cfg.Cache.Redis.Port)
-		client := redis.NewClient(&redis.Options{
-			Addr:     addr,
-			Username: cfg.Cache.Redis.Username,
-			Password: cfg.Cache.Redis.Password,
-		})
+		client := redis.NewClient(RedisOptions(cfg))
+		addr := client.Options().Addr
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := client.Ping(ctx).Err(); err != nil {

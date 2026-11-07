@@ -39,10 +39,20 @@ var (
 func initManager() {
 	initOnce.Do(func() {
 		if common.Config.CacheProvider == "redis" {
+			// Bounded so a Redis that hangs, rather than refusing connections, costs a
+			// request about a second instead of go-redis's defaults (5s per call, 25s
+			// for a queued caller under load). A failed read is a cache miss, so the
+			// caller falls back to the source. 500ms is 5x dev's p99. #43455
 			redisClient := redis.NewClient(&redis.Options{
-				Addr:     fmt.Sprintf("%s:%d", common.Config.CacheRedisServerHost, common.Config.CacheRedisServerPort),
-				Username: common.Config.CacheRedisUserName,
-				Password: common.Config.CacheRedisUserPassword,
+				Addr:                  fmt.Sprintf("%s:%d", common.Config.CacheRedisServerHost, common.Config.CacheRedisServerPort),
+				Username:              common.Config.CacheRedisUserName,
+				Password:              common.Config.CacheRedisUserPassword,
+				DialTimeout:           time.Second,
+				ReadTimeout:           500 * time.Millisecond,
+				WriteTimeout:          500 * time.Millisecond,
+				PoolTimeout:           time.Second,
+				MaxRetries:            1,
+				ContextTimeoutEnabled: true,
 			})
 			cacheManager = cache.New[any](redis_store.NewRedis(redisClient))
 			slog.Info("ticket-server cache initialized", "provider", "redis", "addr", redisClient.Options().Addr)
