@@ -140,40 +140,57 @@ func getAzureUsageReport(ctx providers.CloudProviderContext, account providers.A
 	// NextLink (with an embedded $skiptoken) when more rows exist. QueryClient.Usage
 	// does not auto-paginate, so follow NextLink manually until it is empty —
 	// otherwise large subscriptions are silently truncated at 5000 daily line items.
-	nextLink := ""
-	if result.Properties != nil && result.Properties.NextLink != nil {
-		nextLink = *result.Properties.NextLink
-	}
-	if nextLink != "" {
+	if result.Properties != nil && result.Properties.NextLink != nil && *result.Properties.NextLink != "" {
 		body, marshalErr := json.Marshal(queryDef)
 		if marshalErr != nil {
 			return providers.GetUsageReportResponse{}, fmt.Errorf("failed to marshal usage query for pagination: %w", marshalErr)
 		}
-		const maxUsagePages = 1000
-		for page := 1; nextLink != ""; page++ {
-			if page >= maxUsagePages {
-				ctx.GetLogger().Error("azure: usage report exceeded max pages, results may be truncated",
-					"subscription", session.SubscriptionID, "max_pages", maxUsagePages)
-				break
-			}
-			props, pageErr := fetchAzureUsagePage(ctx, cred, nextLink, body, session.SubscriptionID)
-			if pageErr != nil {
-				// Return the rows gathered so far rather than failing the whole
-				// report — partial (but already past the 5000 first-page cap) beats
-				// none, and never regresses the pre-pagination behaviour.
-				ctx.GetLogger().Error("azure: failed to fetch usage report page, returning partial results",
-					"error", pageErr, "page", page+1, "subscription", session.SubscriptionID, "rows_so_far", len(allItems))
-				break
-			}
-			appendRows(props)
-			nextLink = ""
-			if props != nil && props.NextLink != nil {
-				nextLink = *props.NextLink
-			}
+		fetch := func(link string) (*armcostmanagement.QueryProperties, error) {
+			return fetchAzureUsagePage(ctx, cred, link, body, session.SubscriptionID)
+		}
+		if err := followAzureUsagePages(ctx, *result.Properties.NextLink, session.SubscriptionID, fetch, appendRows); err != nil {
+			return providers.GetUsageReportResponse{}, err
 		}
 	}
 
 	return providers.GetUsageReportResponse{Items: allItems}, nil
+}
+
+// maxUsagePages bounds the NextLink walk (5,000 rows a page).
+const maxUsagePages = 1000
+
+// followAzureUsagePages fetches every page after the first and hands each to
+// appendRows. A page that cannot be fetched fails the whole report: the sync
+// replaces the month's stored rows with what a report returns, so returning
+// the pages read so far would swap a complete month for a partial one (#43333).
+// The first page was already read with the same credential, so the error is
+// marked ErrCostFetchFailedCredentialOK and the account stays connected.
+func followAzureUsagePages(
+	ctx providers.CloudProviderContext,
+	nextLink, subscriptionID string,
+	fetch func(link string) (*armcostmanagement.QueryProperties, error),
+	appendRows func(*armcostmanagement.QueryProperties),
+) error {
+	for page := 1; nextLink != ""; page++ {
+		if page >= maxUsagePages {
+			ctx.GetLogger().Error("azure: usage report exceeded max pages, results may be truncated",
+				"subscription", subscriptionID, "max_pages", maxUsagePages)
+			return nil
+		}
+		props, err := fetch(nextLink)
+		if err != nil {
+			ctx.GetLogger().Error("azure: failed to fetch usage report page, failing the report",
+				"error", err, "page", page+1, "subscription", subscriptionID)
+			return fmt.Errorf("%w: azure usage report page %d could not be fetched: %w",
+				providers.ErrCostFetchFailedCredentialOK, page+1, err)
+		}
+		appendRows(props)
+		nextLink = ""
+		if props != nil && props.NextLink != nil {
+			nextLink = *props.NextLink
+		}
+	}
+	return nil
 }
 
 // classifyAzureUsageError turns a failed cost query into the error the spend
