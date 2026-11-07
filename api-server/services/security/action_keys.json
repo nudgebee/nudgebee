@@ -189,6 +189,7 @@
   "bees_list": "workflows:Read",
   "bees_list_approvals": "workflows:Read",
   "bees_list_findings": "workflows:Read",
+  "bees_list_rule_findings": "workflows:Read",
   "bees_list_runs": "workflows:Read",
   "bees_uninstall": "",
   "bees_update_modes": "",

@@ -1036,6 +1036,32 @@ func eqOrInFilterSQL(filter map[BinaryWhereClauseType]any, sqlColumn string) str
 	return " AND " + sqlColumn + " IN (" + strings.Join(quoted, ",") + ")"
 }
 
+// PushdownFilterSQL renders the request's equality or IN filter on filterName
+// (top level or in its _and chain) as " AND sqlColumn = 'v'" or
+// " AND sqlColumn IN (...)", and leaves the filter in place for the outer
+// WHERE. It is for a DefGenerator outside this package whose subquery must
+// carry the tenant and account scope the security layer adds, such as one
+// that computes a window function before the outer filters apply. Only
+// canonical UUID values are pushed to a uuid column: comparing anything else
+// with it would fail the query. "" when there is nothing to push.
+func PushdownFilterSQL(request QueryRequest, filterName, sqlColumn string, uuidColumn bool) string {
+	filter, holder := locateBinaryFilter(&request.Where, filterName)
+	if holder == nil {
+		return ""
+	}
+	vals := eqOrInFilterValues(filter)
+	if len(vals) == 0 {
+		return ""
+	}
+	for _, v := range vals {
+		s, ok := v.(string)
+		if !ok || (uuidColumn && !isUUID(s)) {
+			return ""
+		}
+	}
+	return eqOrInFilterSQL(filter, sqlColumn)
+}
+
 // cleanEmptyAndClauses recursively prunes empty QueryWhereClause nodes from where.And.
 func cleanEmptyAndClauses(where *QueryWhereClause) {
 	if where == nil || len(where.And) == 0 {
