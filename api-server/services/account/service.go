@@ -632,6 +632,10 @@ func DeleteAccount(context *security.RequestContext, query AccountDeleteRequest)
 	if err != nil {
 		return AccountDeleteResponse{}, err
 	}
+	// Every early return must release the transaction, or its connection stays
+	// idle in transaction holding the DELETEs' row locks. A no-op after Commit
+	// or after a helper's own rollback.
+	defer func() { _ = tx.Rollback() }()
 	if err := repointNotificationRuleMirrors(context, tx, query.Id); err != nil {
 		return AccountDeleteResponse{}, err
 	}

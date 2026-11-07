@@ -344,12 +344,16 @@ def _run_background(
         add_slack_reactions=lambda *a, **k: None,
         slack_reply_in_thread=lambda ch, team, ts, msg: calls.setdefault("thread", msg),
         app_id=(context_kwargs or {}).get("app_id", "A0BMNEUDJMA"),
+        session=SimpleNamespace(close=lambda: None),
     )
     event_service = SimpleNamespace(
         cache=SimpleNamespace(cache_event_entry=lambda **k: calls.setdefault("cached", k)),
     )
     fake_service = SimpleNamespace(
-        common_service=common_service, event_service=event_service, close=lambda: calls.setdefault("closed", True)
+        common_service=common_service,
+        event_service=event_service,
+        session=SimpleNamespace(close=lambda: None),
+        close=lambda: calls.setdefault("closed", True),
     )
     monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app: fake_service)
     monkeypatch.setattr(actions_common, "validate_and_get_user_id", lambda email: "user-9")
@@ -417,6 +421,7 @@ def _run_background_with_panel(monkeypatch, *, analysis_result, poller_claims=No
         slack_reply_in_thread=lambda ch, team, ts, msg: calls["posted"].append(msg),
         slack_app=SimpleNamespace(client=slack_client),
         app_id="A0BMNEUDJMA",
+        session=SimpleNamespace(close=lambda: calls["order"].append("common_db_closed")),
     )
     marks = thread_marks if thread_marks is not None else set()
 
@@ -432,7 +437,12 @@ def _run_background_with_panel(monkeypatch, *, analysis_result, poller_claims=No
         claim_card_action=claim,
     )
     event_service = SimpleNamespace(cache=cache)
-    fake_service = SimpleNamespace(common_service=common_service, event_service=event_service, close=lambda: None)
+    fake_service = SimpleNamespace(
+        common_service=common_service,
+        event_service=event_service,
+        session=SimpleNamespace(close=lambda: calls["order"].append("service_db_closed")),
+        close=lambda: None,
+    )
     monkeypatch.setattr(actions_common, "SlackActionsBaseService", lambda engine, slack_app: fake_service)
     monkeypatch.setattr(actions_common, "validate_and_get_user_id", lambda email: "user-9")
     monkeypatch.setattr(
@@ -1237,10 +1247,36 @@ class TestEventAnalysisPoller:
         # window. It must now open first, with just the placeholder task.
         calls = _run_background_with_panel(monkeypatch, analysis_result={"status": "COMPLETED"})
 
-        assert calls["order"][0] == "start_stream"
-        assert calls["order"][1] == "call_event_analysis_api"
+        slack_and_llm = [c for c in calls["order"] if not c.endswith("_db_closed")]
+        assert slack_and_llm[0] == "start_stream"
+        assert slack_and_llm[1] == "call_event_analysis_api"
         opened_tasks = {c["id"]: c["status"] for c in calls["stream_start"]["chunks"] if c["type"] == "task_update"}
         assert opened_tasks == {actions_common._EVENT_ANALYSIS_PLACEHOLDER_TASK_ID: "in_progress"}
+
+    def test_background_ends_db_transactions_before_the_kickoff_call(self, monkeypatch):
+        # #43341: the installation read opens a transaction; left open, it sat
+        # idle across the up-to-90s kickoff, holding a connection and blocking
+        # schema changes on what it read.
+        calls = _run_background_with_panel(monkeypatch, analysis_result={"status": "COMPLETED"})
+
+        kickoff = calls["order"].index("call_event_analysis_api")
+        assert calls["order"][kickoff - 2 : kickoff] == ["service_db_closed", "common_db_closed"]
+
+    def test_background_ends_db_transactions_again_before_a_rerun(self, monkeypatch):
+        # The clarification check between the kickoff and the rerun reads the
+        # database again, so the rerun's own wait needs its own release.
+        events = []
+        end_db_transactions = actions_common._end_db_transactions
+        monkeypatch.setattr(
+            actions_common, "_end_db_transactions", lambda s: events.append("ended") or end_db_transactions(s)
+        )
+        monkeypatch.setattr(
+            actions_common, "rerun_failed_event_analysis", lambda *a: events.append("rerun") or "failed again"
+        )
+
+        _run_background_with_panel(monkeypatch, analysis_result={"status": "FAILED"})
+
+        assert events == ["ended", "ended", "rerun"]
 
     def test_background_closes_placeholder_when_already_completed_on_click(self, monkeypatch):
         # A repeat click that finds the analysis already done never had

@@ -1498,6 +1498,9 @@ def _run_event_analysis_background(engine, slack_app, context: EventAnalysisCont
             except Exception as e:
                 LOG.debug("Failed to add magnifying glass reaction: %s", e)
 
+            # The installation read above left a transaction open; the kickoff
+            # (and a rerun below) can each take up to the 90s timeout.
+            _end_db_transactions(service)
             try:
                 result = Events.call_event_analysis_api(
                     event_id=context.event_id,
@@ -1524,6 +1527,7 @@ def _run_event_analysis_background(engine, slack_app, context: EventAnalysisCont
             reason = None
             if status == "FAILED":
                 # It failed before this ask: run it again rather than report that failure.
+                _end_db_transactions(service)
                 reason = rerun_failed_event_analysis(
                     context.event_id,
                     context.account_id,
