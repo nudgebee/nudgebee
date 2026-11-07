@@ -54,3 +54,40 @@ func TestComputeWorkloadNetworkRate_EmptyWithoutErrorIsNotAFailure(t *testing.T)
 	_, _, ok := computeWorkloadNetworkRate(out)
 	assert.False(t, ok, "no data points at all also cannot produce a rate")
 }
+
+// computeWorkloadNetworkRate gives no rate for a failed read or for no data, so this is what
+// tells them apart: only a failed read may keep a workload's existing recommendations.
+func TestNetworkReadFailed(t *testing.T) {
+	noted := "no metrics provider resolved for this account"
+	tests := []struct {
+		name string
+		out  observability.OutputMetricQuery
+		want bool
+	}{
+		{"no results", observability.OutputMetricQuery{}, true},
+		{"a key failed", observability.OutputMetricQuery{Results: []observability.QueryResult{
+			{QueryKey: "network_receive_packet"},
+			{QueryKey: "network_transmit_packets", Error: errp("rate limited")},
+		}}, true},
+		{"no key was answered", observability.OutputMetricQuery{Results: []observability.QueryResult{
+			{QueryKey: "network_receive_packet", Note: noted},
+			{QueryKey: "network_transmit_packets", Note: noted},
+		}}, true},
+		{"one key was answered", observability.OutputMetricQuery{Results: []observability.QueryResult{
+			{QueryKey: "network_receive_packet", Note: noted},
+			{QueryKey: "network_transmit_packets"},
+		}}, false},
+		{"answered with no data", observability.OutputMetricQuery{Results: []observability.QueryResult{
+			{QueryKey: "network_receive_packet"},
+			{QueryKey: "network_transmit_packets"},
+		}}, false},
+		{"an empty error is not a failure", observability.OutputMetricQuery{Results: []observability.QueryResult{
+			{QueryKey: "network_receive_packet", Error: errp("")},
+		}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, networkReadFailed(tt.out))
+		})
+	}
+}

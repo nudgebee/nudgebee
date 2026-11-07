@@ -49,21 +49,40 @@ func finishAccountJob(key string) {
 	runningAccountJobsMu.Unlock()
 }
 
-func clearRecommendationData(ctx *security.RequestContext, dbms *database.DatabaseManager, accountId string, category string, ruleName string) error {
-	_, err := dbms.Db.Exec(` update recommendation
+// clearRecommendationData archives a producer's Open rows, except those whose
+// account_object_id is in keepObjectIds. IS NOT TRUE keeps a nil keep-set, or a row
+// with no object id, archivable: either makes the comparison NULL.
+func clearRecommendationData(ctx *security.RequestContext, tx *sqlx.Tx, accountId string, category string, ruleName string, keepObjectIds []string) error {
+	_, err := tx.Exec(` update recommendation
 	set
 		status = $1
 	where
 		cloud_account_id = $2
 		and category = $3
 		and rule_name = $4
-		and status = $5`, models.RecommendationStatusArchive, accountId, category, ruleName, models.RecommendationStatusOpen)
+		and status = $5
+		and (account_object_id = any($6)) is not true`, models.RecommendationStatusArchive, accountId, category, ruleName, models.RecommendationStatusOpen, pq.Array(keepObjectIds))
 	if err != nil {
 		ctx.GetLogger().Error("error clearing recommendation data", "error", err)
 		return err
 	}
 
 	return nil
+}
+
+// replaceRecommendationData swaps a producer's Open rows for a fresh scan in one
+// transaction, so a failed write leaves the old rows in place. Call it only once
+// every read has succeeded: empty data means the scan found nothing, and the rows
+// are archived. keepObjectIds names objects the scan could not read, whose rows
+// stay as they are.
+func replaceRecommendationData(ctx *security.RequestContext, dbms *database.DatabaseManager, accountId string, category string, ruleName string, data []map[string]any, keepObjectIds []string) error {
+	_, err := dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
+		if err := clearRecommendationData(ctx, tx, accountId, category, ruleName, keepObjectIds); err != nil {
+			return nil, err
+		}
+		return nil, upsertRecommendationData(ctx, tx, accountId, data)
+	})
+	return err
 }
 
 // archiveRecommendationsForInactiveResources archives Open recommendations whose
@@ -148,7 +167,7 @@ func archiveOpenRecommendationsOnDisabledAccounts(ctx context.Context, db *sqlx.
 // dismissed. clearRecommendationData tombstones Open rows only, which is the
 // other half of the same invariant; retiring user-owned rows whose resource is
 // gone belongs to archiveRecommendationsForInactiveResources, not to this path.
-func upsertRecommendationData(ctx *security.RequestContext, dbms *database.DatabaseManager, accountId string, data []map[string]any) error {
+func upsertRecommendationData(ctx *security.RequestContext, tx *sqlx.Tx, accountId string, data []map[string]any) error {
 	if len(data) == 0 {
 		return nil
 	}
@@ -159,7 +178,7 @@ func upsertRecommendationData(ctx *security.RequestContext, dbms *database.Datab
 	for _, d := range data {
 		ComputeAndSetFinOpsScoreFields(d)
 	}
-	err := pgbatch.NamedExec(dbms.Db, ` INSERT INTO recommendation
+	err := pgbatch.NamedExec(tx, ` INSERT INTO recommendation
 		(status, tenant_id, cloud_account_id, recommendation, severity, category, rule_name, estimated_savings, recommendation_action, resource_id, account_object_id, updated_at, finops_score, finops_band, finops_score_breakdown)
 		values (:status, :tenant_id, :cloud_account_id, :recommendation, :severity, :category, :rule_name, :estimated_savings, :recommendation_action, :resource_id, :account_object_id, :updated_at, :finops_score, :finops_band, :finops_score_breakdown)
 		ON CONFLICT (rule_name, cloud_account_id, resource_id, category, account_object_id)
@@ -196,16 +215,11 @@ func processAbandonedRecommendations(ctx *security.RequestContext, accountId str
 	observationPeriodDays := settings.ObservationDays
 
 	ctx.GetLogger().Info("Processing abandoned recommendations", "account_id", accountId)
-	err = clearRecommendationData(ctx, dbms, accountId, "RightSizing", recommendationName)
-	if err != nil {
-		ctx.GetLogger().Error("error clearing abandoned resource recommendations", "error", err)
-		return err
-	}
 
 	// Network traffic is fetched live from the account's configured metrics provider (Prometheus,
 	// Datadog, Chronosphere, ...) rather than read from the cloud_resource_metrics table, which is
 	// populated by a separate ETL that can silently go stale and yield false "no abandoned" results.
-	abandonedResources, err := findAbandonedWorkloads(ctx, dbms, accountId, observationPeriodDays, networkThreshold)
+	abandonedResources, unread, err := findAbandonedWorkloads(ctx, dbms, accountId, observationPeriodDays, networkThreshold)
 	if err != nil {
 		ctx.GetLogger().Error("error finding abandoned workloads", "error", err, "account_id", accountId)
 		return err
@@ -213,7 +227,6 @@ func processAbandonedRecommendations(ctx *security.RequestContext, accountId str
 
 	if len(abandonedResources) == 0 {
 		ctx.GetLogger().Info("No abandoned resources found", "account_id", accountId)
-		return nil
 	}
 
 	recommendations := make([]map[string]any, 0)
@@ -250,9 +263,9 @@ func processAbandonedRecommendations(ctx *security.RequestContext, accountId str
 		recommendations = append(recommendations, recommendation)
 	}
 
-	err = upsertRecommendationData(ctx, dbms, accountId, recommendations)
+	err = replaceRecommendationData(ctx, dbms, accountId, "RightSizing", recommendationName, recommendations, unread)
 	if err != nil {
-		ctx.GetLogger().Error("error upserting abandoned resource recommendations", "error", err)
+		ctx.GetLogger().Error("error refreshing abandoned resource recommendations", "error", err)
 		return err
 	}
 
@@ -350,12 +363,6 @@ func processSpotInstanceRecommendations(ctx *security.RequestContext, accountId 
 
 	ctx.GetLogger().Info("Processing spot recommendations", "account_id", accountId)
 
-	err := clearRecommendationData(ctx, dbms, accountId, "K8sSpotRecommendation", "Spot instance recommendation")
-	if err != nil {
-		ctx.GetLogger().Error("error clearing spot instance recommendations", "error", err)
-		return err
-	}
-
 	eligiblePods, err := getSpotEligibleWorkloads(ctx.GetContext(), dbms.Db, accountId)
 	if err != nil {
 		ctx.GetLogger().Error("error getting spot instance recommendations for pods", "error", err)
@@ -422,9 +429,9 @@ func processSpotInstanceRecommendations(ctx *security.RequestContext, accountId 
 		recommendations = append(recommendations, recommendation)
 	}
 
-	err = upsertRecommendationData(ctx, dbms, accountId, recommendations)
+	err = replaceRecommendationData(ctx, dbms, accountId, "K8sSpotRecommendation", "Spot instance recommendation", recommendations, nil)
 	if err != nil {
-		ctx.GetLogger().Error("error upserting spot instance recommendations", "error", err)
+		ctx.GetLogger().Error("error refreshing spot instance recommendations", "error", err)
 		return err
 	}
 
@@ -697,12 +704,6 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 
 	ctx.GetLogger().Info("Processing health check recommendations", "account_id", accountId)
 
-	err := clearRecommendationData(ctx, dbms, accountId, "Configuration", recommendationName)
-	if err != nil {
-		ctx.GetLogger().Error("error clearing health check recommendations", "error", err)
-		return err
-	}
-
 	rows, err := dbms.Db.Queryx(healthCheckWorkloadsQuery("events", "k8s_workloads"), accountId)
 	if err != nil {
 		ctx.GetLogger().Error("error querying workloads for health check recommendations", "error", err)
@@ -725,19 +726,14 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 		}
 		workloads = append(workloads, d)
 	}
-	// clearRecommendationData already archived this account's health-check
-	// recommendations, so a truncated read here would drop them permanently.
+	// A truncated read would archive the recommendations of every workload it missed.
 	if err := rows.Err(); err != nil {
 		ctx.GetLogger().Error("error iterating workloads for health check recommendations", "error", err)
 		return err
 	}
 
-	if len(workloads) == 0 {
-		ctx.GetLogger().Info("No workloads found for health check recommendations")
-		return nil
-	}
-
 	recommendations := make([]map[string]any, 0)
+	unread := make([]string, 0)
 	for _, row := range workloads {
 		cloudResourceId := row["cloud_resource_id"].(string)
 		workloadName := row["name"].(string)
@@ -752,6 +748,7 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 		var metaMap map[string]interface{}
 		if err := common.UnmarshalJson(meta, &metaMap); err != nil {
 			ctx.GetLogger().Error("error unmarshalling meta", "error", err)
+			unread = append(unread, cloudResourceId)
 			continue
 		}
 
@@ -802,6 +799,7 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 		jsonStr, err := common.MarshalJson(recommendationDetail)
 		if err != nil {
 			ctx.GetLogger().Error("error marshalling health check recommendation", "error", err)
+			unread = append(unread, cloudResourceId)
 			continue
 		}
 
@@ -824,12 +822,11 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 
 	if len(recommendations) == 0 {
 		ctx.GetLogger().Info("No health check recommendations to insert")
-		return nil
 	}
 
-	err = upsertRecommendationData(ctx, dbms, accountId, recommendations)
+	err = replaceRecommendationData(ctx, dbms, accountId, "Configuration", recommendationName, recommendations, unread)
 	if err != nil {
-		ctx.GetLogger().Error("error upserting health check recommendations", "error", err)
+		ctx.GetLogger().Error("error refreshing health check recommendations", "error", err)
 		return err
 	}
 
