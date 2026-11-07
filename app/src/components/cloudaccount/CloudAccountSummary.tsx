@@ -618,8 +618,6 @@ const UtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }: a
 
   const handleOptimizeClick = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('tab', '1');
-    url.searchParams.set('subtab', '0');
     url.hash = 'optimize/right-sizing';
     router.push(url.toString());
   };

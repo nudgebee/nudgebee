@@ -760,11 +760,6 @@ const apiCloudAccount = {
       } else {
         where.status = { _eq: data.status || 'Active' };
       }
-      // Filter by native cloud-provider state via meta JSON (e.g. running/stopped/deallocated).
-      // Caller supplies a pre-built JSON string (see buildStateFilter in stateFilter.ts).
-      if (data.metaStateFilter) {
-        where.meta = { _contains: data.metaStateFilter };
-      }
       if (data.metric) {
         where.metric = Array.isArray(data.metric) ? { _in: data.metric } : { _eq: data.metric };
       }
@@ -772,6 +767,18 @@ const apiCloudAccount = {
         where.region = { _eq: data.region };
       }
       const andConditions: any[] = [];
+      // Filter by native cloud-provider state via meta JSON (e.g. running/stopped/deallocated).
+      // Caller supplies a pre-built JSON string, or several when one UI category maps to more
+      // than one native state (e.g. Azure "Stopped" covers both 'stopped' and 'deallocated') —
+      // see buildStateFilter / getNativeStatesForCategory in stateFilter.ts. Multiple blobs are
+      // OR'd together (any one matching is enough), same pattern as the tag filter below.
+      if (data.metaStateFilter) {
+        if (Array.isArray(data.metaStateFilter)) {
+          andConditions.push({ _or: data.metaStateFilter.map((f: string) => ({ meta: { _contains: f } })) });
+        } else {
+          where.meta = { _contains: data.metaStateFilter };
+        }
+      }
       // Every caller passes the search box text as typed. Pasted text often
       // carries a stray space, which the substring match would otherwise treat
       // as part of the id/name and find nothing.

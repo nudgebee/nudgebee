@@ -53,6 +53,7 @@ const Tabs = ({
   behavior = 'router', // 'router' or 'filter' - determines if tabs navigate or just filter
   ariaLabel = 'basic tabs example',
   showSurface = true, // wrap tabs in a container surface (bg + border). Pass false to render naked.
+  tabScopedQueryParams = [],
 }) => {
   const tabsRootRef = useRef(null);
 
@@ -117,6 +118,12 @@ const Tabs = ({
     const searchParams = new URLSearchParams(queryString);
     searchParams.delete('tab');
     searchParams.delete('subtab');
+    // Params scoped to one sub-tab (e.g. the EC2/VM Summary deep-link's `state`)
+    // shouldn't leak into a sibling sub-tab's URL -- see AnchorComponent's
+    // getBaseUrl, which does the same for top-level tab switches.
+    for (const param of tabScopedQueryParams) {
+      searchParams.delete(param);
+    }
 
     // Ensure accountId is preserved if it exists in router query but not in URL yet
     if (router.query.accountId && !searchParams.has('accountId')) {
@@ -451,6 +458,7 @@ Tabs.propTypes = {
   behavior: PropTypes.oneOf(['router', 'filter']),
   ariaLabel: PropTypes.string,
   showSurface: PropTypes.bool,
+  tabScopedQueryParams: PropTypes.arrayOf(PropTypes.string),
 };
 
 // Each option in `options.tabOptions` may now declare a `trailingIcon`

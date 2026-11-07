@@ -1,6 +1,7 @@
 import { Box, Typography } from '@mui/material';
 import Tooltip from '@ui/Tooltip';
 import React, { useEffect, useState, type JSX } from 'react';
+import { useRouter } from 'next/router';
 import type { ICustomTableRow } from './types';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import apiCloudAccount from '@api1/cloud-account';
@@ -454,10 +455,46 @@ const InstancesView = (props: {
   const [selectedTagValue, setSelectedTagValue] = useState<string | null>(null);
   const [availableTagKeys, setAvailableTagKeys] = useState<{ label: string; value: string }[]>([]);
   const [availableTagValues, setAvailableTagValues] = useState<{ label: string; value: string }[]>([]);
-  const [selectedState, setSelectedState] = useState<string>('all');
+  // Multi-select: empty array means "all states" (same semantics as the old
+  // single-select's 'all' sentinel) — see buildStateApiParams.
+  const [selectedState, setSelectedState] = useState<string[]>([]);
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
   const [availableRegions, setAvailableRegions] = useState<{ label: string; value: string }[]>([]);
-  const stateOptions = getStateDropdownOptions(props?.serviceName);
+  // 'all' is dropped here — with multi-select, "no option checked" already means "show all".
+  const stateOptions = getStateDropdownOptions(props?.serviceName).filter((o) => o.value !== 'all');
+
+  const router = useRouter();
+
+  // Deep-link from the Summary donut/legend (ec2/Summary.tsx): a click on a state
+  // category navigates here with `?state=<native value>[,<native value>...]`.
+  // Consumed once on mount, then scrubbed from the URL so switching sub-tabs and
+  // back doesn't silently reapply a stale filter over a manual dropdown change.
+  useEffect(() => {
+    if (!router.isReady) {
+      return;
+    }
+    const stateParam = router.query?.state;
+    const stateValue = Array.isArray(stateParam) ? stateParam[0] : stateParam;
+    if (stateValue) {
+      setSelectedState(
+        stateValue
+          .split(',')
+          .map((v) => v.trim())
+          .filter(Boolean)
+      );
+      const { state: _state, ...remainingQuery } = router.query;
+      router.replace(
+        {
+          pathname: router.pathname,
+          query: remainingQuery,
+          hash: window.location.hash,
+        },
+        undefined,
+        { shallow: true }
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [router.isReady]);
 
   const currencySymbol = useCurrencySymbol(props?.accountId);
 
@@ -554,7 +591,7 @@ const InstancesView = (props: {
           tagFilterKey: selectedTagKey || undefined,
           tagFilterValue: selectedTagValue || undefined,
           region: selectedRegion || undefined,
-          ...buildStateApiParams(props?.serviceName, selectedState),
+          ...buildStateApiParams(props?.serviceName, selectedState.join(',')),
         },
         rowsPerPage,
         page * rowsPerPage
@@ -713,11 +750,12 @@ const InstancesView = (props: {
         <FilterDropdown
           id='ec2-filter-state'
           label='State'
-          value={selectedState}
+          multiple
+          value={stateOptions.filter((o) => selectedState.includes(o.value))}
           options={stateOptions}
-          onSelect={(e: any) => {
+          onSelect={(_e: any, sel: any) => {
             setPage(0);
-            setSelectedState(e.target.value || 'all');
+            setSelectedState((Array.isArray(sel) ? sel : []).map((v: any) => v.value));
           }}
         />
         <FilterDropdown

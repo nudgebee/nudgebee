@@ -765,6 +765,7 @@ const AnchorComponent = ({
               p={tabPadding}
               showGroupedTabs={showGroupedTabs}
               tooltip={tooltip}
+              tabScopedQueryParams={tabScopedQueryParams}
             />
           </Box>
         ) : (

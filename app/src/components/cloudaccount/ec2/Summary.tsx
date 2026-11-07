@@ -23,6 +23,7 @@ import { CloudRecentEvents } from '@components/cloudaccount/CloudRecentEvents';
 import { useLiveResourceMetrics } from '@components/cloudaccount/cloud-metrics/useLiveResourceMetrics';
 import { useServiceResources } from '@components/cloudaccount/cloud-metrics/useServiceResources';
 import { LiveMetricCharts } from '@components/cloudaccount/cloud-metrics/LiveMetricCharts';
+import { getNativeStatesForCategory } from '@components/cloudaccount/stateFilter';
 
 const _INSTANCE_TABLE_ID = 'INSTANCE_TABLE_ID';
 
@@ -233,9 +234,9 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
   const [showAllInstanceTypes, setShowAllInstanceTypes] = useState(false);
   const onDemandInstances = instancesCount - spotInstances;
 
-  // "View all instances" deeplink — subtab=2 + `#…/instances` hash convention
-  // shared across cloud-account Summary tabs. Populated post-mount via useEffect
-  // to avoid an SSR hydration mismatch: a render-time `window` access would emit
+  // "View all instances" deeplink — `#…/instances` hash convention shared
+  // across cloud-account Summary tabs. Populated post-mount via useEffect to
+  // avoid an SSR hydration mismatch: a render-time `window` access would emit
   // `''` on the server but a real URL on the client, breaking React hydration.
   // Click handlers route through it; CustomTable's `linkToShowAll` consumes it
   // via `window.open(linkToShowAll, '_blank')` (not an <a href>).
@@ -243,14 +244,21 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '2');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/instances';
     setInstancesUrl(url.toString());
   }, []);
 
-  const handleNavigateToInstances = () => {
-    if (instancesUrl) router.push(instancesUrl);
+  const handleNavigateToInstances = (category?: string) => {
+    if (!instancesUrl) return;
+    const nativeStates = category ? getNativeStatesForCategory(serviceName, category) : undefined;
+    if (!nativeStates || nativeStates.length === 0) {
+      router.push(instancesUrl);
+      return;
+    }
+    const url = new URL(instancesUrl);
+    url.searchParams.set('state', nativeStates.join(','));
+    router.push(url.toString());
   };
 
   useEffect(() => {
@@ -412,21 +420,41 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
             onItemClick={undefined}
           />
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[1], marginBottom: ds.space[2] }}>
-            <StateLabel color={INSTANCE_STATE_CHART_COLORS[0]} label='Pending' value={pendingInstanceCount} onClick={handleNavigateToInstances} />
-            <StateLabel color={INSTANCE_STATE_CHART_COLORS[1]} label='Running' value={runningInstanceCount} onClick={handleNavigateToInstances} />
-            <StateLabel color={INSTANCE_STATE_CHART_COLORS[2]} label='Stopping' value={stoppingInstanceCount} onClick={handleNavigateToInstances} />
-            <StateLabel color={INSTANCE_STATE_CHART_COLORS[3]} label='Stopped' value={stoppedInstanceCount} onClick={handleNavigateToInstances} />
+            <StateLabel
+              color={INSTANCE_STATE_CHART_COLORS[0]}
+              label='Pending'
+              value={pendingInstanceCount}
+              onClick={() => handleNavigateToInstances('Pending')}
+            />
+            <StateLabel
+              color={INSTANCE_STATE_CHART_COLORS[1]}
+              label='Running'
+              value={runningInstanceCount}
+              onClick={() => handleNavigateToInstances('Running')}
+            />
+            <StateLabel
+              color={INSTANCE_STATE_CHART_COLORS[2]}
+              label='Stopping'
+              value={stoppingInstanceCount}
+              onClick={() => handleNavigateToInstances('Stopping')}
+            />
+            <StateLabel
+              color={INSTANCE_STATE_CHART_COLORS[3]}
+              label='Stopped'
+              value={stoppedInstanceCount}
+              onClick={() => handleNavigateToInstances('Stopped')}
+            />
             <StateLabel
               color={INSTANCE_STATE_CHART_COLORS[4]}
               label='Shutting Down'
               value={shuttingdownInstanceCount}
-              onClick={handleNavigateToInstances}
+              onClick={() => handleNavigateToInstances('Shutting Down')}
             />
             <StateLabel
               color={INSTANCE_STATE_CHART_COLORS[5]}
               label='Terminated'
               value={terminatedInstanceCount}
-              onClick={handleNavigateToInstances}
+              onClick={() => handleNavigateToInstances('Terminated')}
             />
           </Box>
         </Box>
@@ -469,7 +497,6 @@ const EC2UtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }
 
   const handleOptimizeClick = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '1');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/optimize';
     router.push(url.toString());

@@ -640,6 +640,7 @@ const CloudAccounts = () => {
         manageRoute={true}
         options={filterOptions[selectedFilter]?.options || []}
         filterOptions={filterOptions}
+        tabScopedQueryParams={['state']}
         onChangeFilter={(val, subtab, meta) => {
           setSelectedFilter(val);
           setSelectedSubTab(subtab);

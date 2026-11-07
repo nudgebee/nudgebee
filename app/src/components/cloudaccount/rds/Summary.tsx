@@ -185,7 +185,6 @@ const ClusterSummary = ({ accountId, clusterSummary = {} }: any) => {
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '2');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/instances';
     setInstancesUrl(url.toString());
@@ -397,7 +396,6 @@ const RDSUtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }
 
   const handleOptimizeClick = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '1');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/optimize';
     router.push(url.toString());
