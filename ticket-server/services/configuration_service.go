@@ -580,6 +580,26 @@ func validateJiraConfigurationAndReturnMetadata(_ context.Context, configuration
 		return nil, err
 	}
 
+	// Data Center serves an unknown PAT as an anonymous user instead of refusing it,
+	// so the reads below would succeed and store only what anonymous users can see.
+	// myself is the call that needs an identity. Basic credentials are refused by
+	// the reads themselves.
+	if clients.IsJiraDataCenterPAT(configuration.AuthType) {
+		req, err := client.NewRequest("GET", "rest/api/2/myself", nil)
+		if err != nil {
+			return nil, err
+		}
+		var me struct{}
+		resp, err := client.Do(req, &me)
+		if err != nil {
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			slog.Warn("Jira identity check failed", "error", err)
+			return nil, fmt.Errorf("jira auth failed: %w", err)
+		}
+	}
+
 	projects, err := listJiraProjects(client)
 	if err != nil {
 		slog.Warn("Failed to fetch Jira projects", "error", err)
@@ -673,7 +693,10 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 		if repo.HasProjects != nil && *repo.HasProjects {
 			var repoUsers []string
 
-			// Try to fetch collaborators, but don't fail if permissions are insufficient
+			// A token that can't read a repository's collaborators is refused on the
+			// first page, and that repository is stored with no users. Any other
+			// failure is returned: the caller saves what this function returns, so
+			// a partial list would replace the stored users.
 			collabOpts := &github.ListCollaboratorsOptions{
 				ListOptions: github.ListOptions{PerPage: 100},
 			}
@@ -683,12 +706,12 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
-					if isGithubForbidden(err) {
+					if collabOpts.Page <= 1 && isGithubNoAccess(err) {
 						slog.Debug("Skipping GitHub collaborators, token lacks permission", "repo", *repo.Name, "error", err)
-					} else {
-						slog.Warn("Failed to fetch GitHub collaborators", "repo", *repo.Name, "error", err)
+						break
 					}
-					break
+					slog.Warn("Failed to fetch GitHub collaborators", "repo", *repo.Name, "error", err)
+					return nil, fmt.Errorf("%w for %s: %w", errGithubCollaborators, *repo.FullName, err)
 				}
 				for _, u := range collabs {
 					if u.Login != nil {
@@ -716,11 +739,20 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 	}, nil
 }
 
-// isGithubForbidden reports a plain 403 from the GitHub API. Rate-limit 403s are
-// returned as their own error types by go-github and are not matched.
-func isGithubForbidden(err error) bool {
+// errGithubCollaborators marks a failed collaborator read. The repository list
+// has just accepted the credentials, so isAuthFailure never counts it.
+var errGithubCollaborators = errors.New("github collaborator fetch failed")
+
+// isGithubNoAccess reports a plain 403 or 404 from the GitHub API. A token without
+// push access gets 403 from github.com, though the docs for listing collaborators
+// list only 404. Rate-limit 403s are returned as their own error types by go-github
+// and are not matched.
+func isGithubNoAccess(err error) bool {
 	var errResp *github.ErrorResponse
-	return errors.As(err, &errResp) && errResp.Response != nil && errResp.Response.StatusCode == http.StatusForbidden
+	if !errors.As(err, &errResp) || errResp.Response == nil {
+		return false
+	}
+	return errResp.Response.StatusCode == http.StatusForbidden || errResp.Response.StatusCode == http.StatusNotFound
 }
 
 func validateServiceNowConfigurationAndReturnMetadata(ctx context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
@@ -908,6 +940,7 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 		"users":                true,
 		"last_connected":       true,
 		"metadata_sync_status": true,
+		authFailedAtKey:        true,
 		"app_id":               true,
 		"private_key":          true,
 	}

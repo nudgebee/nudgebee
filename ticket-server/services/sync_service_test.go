@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"nudgebee/tickets-server/clients"
 	"nudgebee/tickets-server/models"
 	ticketmgr "nudgebee/tickets-server/services/ticket"
 
@@ -286,6 +290,69 @@ func TestCollectManagerUpdates_NotFoundSummaryLogLevel(t *testing.T) {
 	})
 }
 
+func jiraSearchStub(t *testing.T, search http.HandlerFunc) models.TicketConfigurations {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/rest/api/2/serverInfo", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"deploymentType":"Server"}`))
+	})
+	mux.HandleFunc("/rest/api/2/search", search)
+	stub := httptest.NewServer(mux)
+	t.Cleanup(stub.Close)
+	return models.TicketConfigurations{ID: "cfg", Tool: "jira", URL: stub.URL, Username: "user", Password: "token"}
+}
+
+// Jira leaves a missing key out of its answer without an error, so this summary
+// is the only sign of it.
+func TestSyncJiraTickets_NotFoundSummary(t *testing.T) {
+	stored := []models.Ticket{
+		{ID: "row-1", TicketID: "PROJ-1", Status: "Open"},
+		{ID: "row-2", TicketID: "PROJ-2", Status: "Open"},
+	}
+
+	t.Run("a key missing from a clean search is counted", func(t *testing.T) {
+		buf := captureSlog(t, slog.LevelInfo)
+		cfg := jiraSearchStub(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"issues":[{"key":"PROJ-1","fields":{"status":{"name":"Open"}}}]}`))
+		})
+
+		syncJiraTickets(nil, cfg, stored)
+
+		if out := buf.String(); !strings.Contains(out, "not_found_count=1") || !strings.Contains(out, "total_tickets=2") {
+			t.Fatalf("log output = %q, want a summary with not_found_count=1 total_tickets=2", out)
+		}
+	})
+
+	// Two rows can share a key, and keys in different batches then return the
+	// same issue twice.
+	t.Run("an issue returned twice is counted once", func(t *testing.T) {
+		buf := captureSlog(t, slog.LevelInfo)
+		cfg := jiraSearchStub(t, func(w http.ResponseWriter, _ *http.Request) {
+			issue := `{"key":"PROJ-1","fields":{"status":{"name":"Open"}}}`
+			_, _ = w.Write([]byte(`{"issues":[` + issue + `,` + issue + `]}`))
+		})
+
+		syncJiraTickets(nil, cfg, stored)
+
+		if out := buf.String(); !strings.Contains(out, "not_found_count=1") || !strings.Contains(out, "total_tickets=2") {
+			t.Fatalf("log output = %q, want a summary with not_found_count=1 total_tickets=2", out)
+		}
+	})
+
+	t.Run("a failed search reports no missing keys", func(t *testing.T) {
+		buf := captureSlog(t, slog.LevelInfo)
+		cfg := jiraSearchStub(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+
+		syncJiraTickets(nil, cfg, stored)
+
+		if out := buf.String(); strings.Contains(out, "not found upstream") {
+			t.Fatalf("log output = %q, want no not-found summary when the search failed", out)
+		}
+	})
+}
+
 // Jira issue keys are case-insensitive; the batch sync path matches a search
 // result back to its stored ticket by key, so a case mismatch there would
 // silently skip that ticket's update.
@@ -342,11 +409,48 @@ func TestIsAuthFailure(t *testing.T) {
 		{"dns failure", errors.New(`Get "https://jira.example.com": dial tcp: lookup jira.example.com: no such host`), false},
 		{"transient error with ticket ID containing 403", errors.New(`Get "https://jira.example.com/rest/api/2/issue/PROJ-403": dial tcp: lookup jira.example.com: no such host`), false},
 		{"nil error", nil, false},
+		{"github app token rejected", errors.New(`failed to create installation token, status: 401, body: {"message":"Bad credentials"}`), true},
+		{"github app token rate limited", errors.New(`failed to create installation token, status: 403, body: {"message":"API rate limit exceeded for installation ID 1."}`), false},
+		{"collaborator fetch rejected", fmt.Errorf("%w for acme/one: %w", errGithubCollaborators, errors.New("GET https://api.github.com/repos/acme/one/collaborators: 401 Bad credentials []")), false},
+		{"github app not installed", fmt.Errorf("%w: failed to create installation token, status: 404", clients.ErrGithubInstallationNotFound), true},
+		{"github repository list 404", errors.New("GET https://api.github.com/orgs/acme/repos: 404 Not Found []"), false},
+		{"jira html where json was expected", errors.New("invalid character '<' looking for beginning of value"), false},
+		{"zenduty revoked token", clients.ZenDutyStatusError{StatusCode: 403, Body: `{"error":"Invalid or Inactive Token","is_authenticated":"False"}`}, true},
+		{"zenduty email not in account", errors.New("zenduty user 'a@example.com' not found in this account"), false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if got := isAuthFailure(c.err); got != c.want {
 				t.Errorf("isAuthFailure(%q) = %v, want %v", c.err, got, c.want)
+			}
+		})
+	}
+}
+
+func TestNextAuthFailureStep(t *testing.T) {
+	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) *time.Time {
+		at := now.Add(-d)
+		return &at
+	}
+	cases := []struct {
+		name                  string
+		failedAt, lastConnect *time.Time
+		want                  authFailureStep
+	}{
+		{"single 401 after a healthy sync", nil, ago(2 * time.Hour), authFailureRecord},
+		{"single 401 on an integration that never connected", nil, nil, authFailureRecord},
+		{"repeated 401 on the next scheduled run", ago(2 * time.Hour), ago(4 * time.Hour), authFailureDisable},
+		{"repeated 401 with no last_connected", ago(2 * time.Hour), nil, authFailureDisable},
+		{"repeat exactly at the minimum gap", ago(authFailureMinGap), ago(4 * time.Hour), authFailureDisable},
+		{"manual re-run minutes later", ago(5 * time.Minute), ago(4 * time.Hour), authFailureWait},
+		{"re-saved since the first 401", ago(2 * time.Hour), ago(time.Hour), authFailureRecord},
+		{"connected in the same second as the first 401", ago(2 * time.Hour), ago(2 * time.Hour), authFailureRecord},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := nextAuthFailureStep(c.failedAt, c.lastConnect, now); got != c.want {
+				t.Errorf("nextAuthFailureStep() = %v, want %v", got, c.want)
 			}
 		})
 	}

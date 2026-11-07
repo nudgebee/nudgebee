@@ -460,11 +460,12 @@ const (
 // key — the per-GET pattern is exactly what Jira Cloud rate-limits under
 // load. Used by the ticket-status sync job. A 429 is retried up to
 // jiraSyncMaxRetries times honoring Retry-After instead of being treated as
-// a generic fetch failure. A batch that still fails after retries does not
+// a generic fetch failure. A key Jira no longer has is left out of the result,
+// not treated as a failure. A batch that still fails after retries does not
 // abort the rest: every batch is attempted, and the issues from the ones
 // that succeeded are returned alongside the joined errors from the ones that
-// didn't, so one bad batch (e.g. a malformed key tripping the JQL parser)
-// can't stop sync from reaching tickets in later, unrelated batches.
+// didn't, so one bad batch can't stop sync from reaching tickets in later,
+// unrelated batches.
 func FetchIssuesByKeys(ctx context.Context, jiraClient *jira.Client, keys []string) ([]jira.Issue, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -505,7 +506,9 @@ func fetchJiraIssueBatch(ctx context.Context, jiraClient *jira.Client, cloud boo
 		if cloud {
 			issues, resp, err = searchJiraIssuesJQLCloud(ctx, jiraClient, jql, len(batch))
 		} else {
-			issues, resp, err = jiraClient.Issue.SearchWithContext(ctx, jql, &jira.SearchOptions{MaxResults: len(batch)})
+			// Server and Data Center reject the whole search with a 400 if one
+			// key is missing, unless validation is off. Cloud drops the key.
+			issues, resp, err = jiraClient.Issue.SearchWithContext(ctx, jql, &jira.SearchOptions{MaxResults: len(batch), ValidateQuery: "false"})
 		}
 		if err == nil {
 			return issues, nil

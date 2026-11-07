@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/go-github/v67/github"
 )
 
 // fetchConfigurationList loads all enabled ticketing integrations with their
@@ -292,9 +293,15 @@ func syncJiraTickets(dbManager *database.DatabaseManager, configuration models.T
 		slog.Warn("Jira ticket batch sync incomplete", "configuration_id", configuration.ID, "error", slog.AnyValue(err), "fetched", len(issues), "requested", len(keys))
 	}
 
+	totalTickets := len(byKey)
 	for _, issue := range issues {
-		t, ok := byKey[normalizeJiraKey(issue.Key)]
-		if !ok || issue.Fields == nil {
+		key := normalizeJiraKey(issue.Key)
+		t, ok := byKey[key]
+		if !ok {
+			continue
+		}
+		delete(byKey, key)
+		if issue.Fields == nil {
 			continue
 		}
 
@@ -318,6 +325,12 @@ func syncJiraTickets(dbManager *database.DatabaseManager, configuration models.T
 
 		slog.Debug("Updating ticket fields", "ticketID", t.TicketID, "updateFields", updateFields)
 		applyTicketUpdate(dbManager, t.ID, updateFields)
+	}
+
+	// A failed batch also leaves keys unanswered, so only a clean fetch can say
+	// the rest are gone.
+	if err == nil {
+		logTicketsNotFound(configuration, len(byKey), totalTickets)
 	}
 }
 
@@ -409,21 +422,27 @@ func collectManagerUpdates(ctx *gin.Context, manager ticket.TicketManager, confi
 		slog.Debug("Updating ticket fields", "ticketID", t.TicketID, "tool", configuration.Tool, "updateFields", fields)
 		updates = append(updates, ticketUpdate{rowID: t.ID, fields: fields})
 	}
-	if notFoundCount > 0 {
-		// A handful of not-found tickets scattered through a large backlog is
-		// expected background noise; every ticket coming back not-found is the
-		// one shape that actually signals a real problem (wrong project/repo
-		// key, revoked access) — distinguish the two instead of relying on the
-		// per-ticket Debug line above, which production's Info log level drops.
-		level := slog.LevelInfo
-		if notFoundCount == len(tickets) {
-			level = slog.LevelWarn
-		}
-		slog.Log(context.Background(), level, "Ticket sync skipped tickets not found upstream",
-			"configuration_id", configuration.ID, "tool", configuration.Tool,
-			"not_found_count", notFoundCount, "total_tickets", len(tickets))
-	}
+	logTicketsNotFound(configuration, notFoundCount, len(tickets))
 	return updates
+}
+
+// logTicketsNotFound summarises the tickets a sync pass could not find upstream.
+// A handful scattered through a large backlog is expected background noise;
+// every ticket coming back not-found is the one shape that actually signals a
+// real problem (wrong project/repo key, revoked access) — distinguish the two
+// instead of relying on per-ticket Debug lines, which production's Info log
+// level drops.
+func logTicketsNotFound(configuration models.TicketConfigurations, notFoundCount, totalTickets int) {
+	if notFoundCount == 0 {
+		return
+	}
+	level := slog.LevelInfo
+	if notFoundCount == totalTickets {
+		level = slog.LevelWarn
+	}
+	slog.Log(context.Background(), level, "Ticket sync skipped tickets not found upstream",
+		"configuration_id", configuration.ID, "tool", configuration.Tool,
+		"not_found_count", notFoundCount, "total_tickets", totalTickets)
 }
 
 // newSafeGinContext builds a *gin.Context usable outside any HTTP request,
@@ -476,15 +495,28 @@ func applyTicketUpdate(dbManager *database.DatabaseManager, ticketRowID string, 
 // a Jira issue key (PROJ-403), a port number, or similar incidental digits.
 var authStatusRx = regexp.MustCompile(`(?i)(?:\bstatus(?:\s+code)?\s*:?\s*|:\s+)(401|403)\b`)
 
-// isAuthFailure reports whether err indicates rejected credentials or
-// insufficient permissions (HTTP 401/403) rather than a transient failure
-// (timeout, 5xx, 429, DNS, network unreachable). Freshdesk and the
-// ServiceNow wrapper (interpretServiceNowError) already rewrite 401/403 into
-// a human-readable phrase instead of a status code, so those are matched by
-// wording instead of authStatusRx.
+// isRateLimited reports a rate limit that may arrive as a 403, as GitHub's do.
+// The wording covers errors built without the SDK's types, such as the GitHub
+// App token exchange.
+func isRateLimited(err error) bool {
+	var primary *github.RateLimitError
+	var secondary *github.AbuseRateLimitError
+	return errors.As(err, &primary) || errors.As(err, &secondary) ||
+		strings.Contains(strings.ToLower(err.Error()), "rate limit")
+}
+
+// isAuthFailure reports whether err indicates rejected credentials, insufficient
+// permissions (HTTP 401/403) or a GitHub App with no installation behind it,
+// rather than a transient failure (timeout, 5xx, rate limit, DNS, network
+// unreachable). Freshdesk and the ServiceNow wrapper (interpretServiceNowError)
+// already rewrite 401/403 into a human-readable phrase instead of a status code,
+// so those are matched by wording instead of authStatusRx.
 func isAuthFailure(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, errGithubCollaborators) || isRateLimited(err) {
 		return false
+	}
+	if errors.Is(err, clients.ErrGithubInstallationNotFound) {
+		return true
 	}
 	msg := err.Error()
 	if authStatusRx.MatchString(msg) {
@@ -497,6 +529,105 @@ func isAuthFailure(err error) bool {
 		}
 	}
 	return false
+}
+
+// authFailedAtKey is the integration_config_values row holding the first
+// rejection of an integration's current streak.
+const authFailedAtKey = "auth_failed_at"
+
+// authFailureMinGap is the shortest time between two rejections that counts as
+// a repeat. It is under the 2-hour sync schedule, so consecutive scheduled runs
+// qualify and a manual re-run minutes later does not.
+const authFailureMinGap = time.Hour
+
+type authFailureStep int
+
+const (
+	authFailureRecord authFailureStep = iota
+	authFailureWait
+	authFailureDisable
+)
+
+// nextAuthFailureStep decides what a rejection means. failedAt only counts if
+// nothing has connected since: saving or testing the integration moves
+// lastConnected past it, and SyncConfigurations deletes it on any run that isn't
+// rejected.
+func nextAuthFailureStep(failedAt, lastConnected *time.Time, now time.Time) authFailureStep {
+	if failedAt == nil || (lastConnected != nil && !failedAt.After(*lastConnected)) {
+		return authFailureRecord
+	}
+	if now.Sub(*failedAt) < authFailureMinGap {
+		return authFailureWait
+	}
+	return authFailureDisable
+}
+
+// readAuthFailureState reads the values nextAuthFailureStep needs. They come from
+// the database rather than the run's configuration list, which can be older than
+// a re-save made while the run was in progress.
+func readAuthFailureState(dbManager *database.DatabaseManager, integrationID string) (failedAt, lastConnected *time.Time, err error) {
+	var rows []struct {
+		Name  string `db:"name"`
+		Value string `db:"value"`
+	}
+	if err := dbManager.Select(&rows, `
+		SELECT name, COALESCE(value, '') AS value FROM integration_config_values
+		WHERE integration_id = $1 AND name IN ($2, 'last_connected')
+	`, integrationID, authFailedAtKey); err != nil {
+		return nil, nil, err
+	}
+	for _, row := range rows {
+		parsed, parseErr := time.Parse(time.RFC3339, row.Value)
+		if parseErr != nil {
+			continue
+		}
+		if row.Name == authFailedAtKey {
+			failedAt = &parsed
+		} else {
+			lastConnected = &parsed
+		}
+	}
+	return failedAt, lastConnected, nil
+}
+
+func clearAuthFailure(dbManager *database.DatabaseManager, integrationID string) {
+	if _, err := dbManager.Exec(`
+		DELETE FROM integration_config_values WHERE integration_id = $1 AND name = $2
+	`, integrationID, authFailedAtKey); err != nil {
+		slog.Error("Unable to clear auth failure state", "error", slog.AnyValue(err), "id", integrationID)
+	}
+}
+
+// handleAuthFailure disables an integration only when consecutive sync runs are
+// rejected, so credentials that are restored between runs need no re-save.
+func handleAuthFailure(dbManager *database.DatabaseManager, configuration models.TicketConfigurations, authErr error) {
+	failedAt, lastConnected, err := readAuthFailureState(dbManager, configuration.ID)
+	if err != nil {
+		slog.Error("Unable to read auth failure state; leaving enabled", "error", slog.AnyValue(err), "id", configuration.ID)
+		return
+	}
+
+	now := time.Now()
+	switch nextAuthFailureStep(failedAt, lastConnected, now) {
+	case authFailureRecord:
+		if err := upsertConfigValue(configuration.ID, authFailedAtKey, now.Format(time.RFC3339), false, configuration.CreatedBy); err != nil {
+			slog.Error("Unable to record auth failure", "error", slog.AnyValue(err), "id", configuration.ID)
+		}
+		slog.Warn("Credentials rejected; leaving enabled until the next sync confirms it", "error", slog.AnyValue(authErr), "id", configuration.ID)
+	case authFailureWait:
+		slog.Warn("Credentials rejected again too soon to count as a repeat", "error", slog.AnyValue(authErr), "id", configuration.ID, "first_rejected_at", failedAt)
+	case authFailureDisable:
+		if _, err := dbManager.Exec(`
+			UPDATE integrations
+			SET status = $1, updated_at = NOW()
+			WHERE id = $2
+		`, "disabled", configuration.ID); err != nil {
+			slog.Error("Unable to update integration status:", "error", slog.AnyValue(err), "id", configuration.ID)
+			return
+		}
+		clearAuthFailure(dbManager, configuration.ID)
+		slog.Error("Disabling integration: credentials rejected", "error", slog.AnyValue(authErr), "id", configuration.ID, "first_rejected_at", failedAt, "last_connected", lastConnected)
+	}
 }
 
 // configSyncTimeout bounds a single configuration's metadata validation so a
@@ -538,24 +669,20 @@ func SyncConfigurations() {
 		iterCtx, cancel := context.WithTimeout(ctx, configSyncTimeout)
 		metadata, err := ValidateAndGetMetadataWithContext(iterCtx, configuration)
 		cancel()
-		if err != nil {
-			if !isAuthFailure(err) {
-				// Transient failure (timeout, 5xx, 429, DNS, unreachable host,
-				// …) — leave the integration enabled so the next sync run can
-				// self-heal instead of disabling it after one slow upstream.
-				slog.Warn("Transient failure validating configuration; leaving enabled", "error", slog.AnyValue(err), "id", configuration.ID)
-				continue
-			}
+		if isAuthFailure(err) {
+			handleAuthFailure(dbManager, configuration, err)
+			continue
+		}
 
-			_, dbErr := dbManager.Exec(`
-				UPDATE integrations
-				SET status = $1, updated_at = NOW()
-				WHERE id = $2
-			`, "disabled", configuration.ID)
-			if dbErr != nil {
-				slog.Error("Unable to update integration status:", "error", slog.AnyValue(dbErr), "id", configuration.ID)
-			}
-			slog.Error("Disabling integration: credentials rejected", "error", slog.AnyValue(err), "id", configuration.ID)
+		// Any run that isn't a rejection ends the streak, including one that
+		// fails: last_connected alone wouldn't, because only a complete sync
+		// writes it, and a large org can time out on every run.
+		clearAuthFailure(dbManager, configuration.ID)
+		if err != nil {
+			// Transient failure (timeout, 5xx, 429, DNS, unreachable host,
+			// …) — leave the integration enabled so the next sync run can
+			// self-heal instead of disabling it after one slow upstream.
+			slog.Warn("Transient failure validating configuration; leaving enabled", "error", slog.AnyValue(err), "id", configuration.ID)
 			continue
 		}
 

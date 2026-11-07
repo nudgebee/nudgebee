@@ -77,6 +77,11 @@ func CreateGithubClient(password, configuredURL string) (*github.Client, error) 
 // and its signed JWT must never be sent to another host.
 var ErrGithubAppOnEnterprise = errors.New("the Nudgebee GitHub App works only with github.com; for GitHub Enterprise Server use your own GitHub App or a personal access token")
 
+// ErrGithubInstallationNotFound means GitHub itself answered the token exchange
+// with a 404: the App has no such installation, because it was uninstalled or the
+// integration now signs as a different App.
+var ErrGithubInstallationNotFound = errors.New("github app installation not found")
+
 // GithubApp is the GitHub App an integration authenticates as. ID and
 // PrivateKeyPEM are the integration's own App; empty means Nudgebee's App,
 // whose key is configured globally and is only ever used on github.com.
@@ -115,7 +120,11 @@ func GetGithubAppInstallationToken(ctx context.Context, app GithubApp, installat
 		return "", err
 	}
 	if status != http.StatusCreated {
-		return "", fmt.Errorf("failed to create installation token, status: %d, body: %s", status, string(body))
+		err := fmt.Errorf("failed to create installation token, status: %d, body: %s", status, string(body))
+		if status == http.StatusNotFound && isGithubNotFoundBody(body) {
+			return "", fmt.Errorf("%w: %w", ErrGithubInstallationNotFound, err)
+		}
+		return "", err
 	}
 	var result struct {
 		Token string `json:"token"`
@@ -124,6 +133,15 @@ func GetGithubAppInstallationToken(ctx context.Context, app GithubApp, installat
 		return "", fmt.Errorf("failed to decode token response: %w", err)
 	}
 	return result.Token, nil
+}
+
+// isGithubNotFoundBody tells GitHub's own 404 from one served by a proxy in front
+// of an Enterprise Server, which says nothing about the installation.
+func isGithubNotFoundBody(body []byte) bool {
+	var reply struct {
+		Message string `json:"message"`
+	}
+	return json.Unmarshal(body, &reply) == nil && reply.Message == "Not Found"
 }
 
 // GithubAppInstallationID finds where the integration's own App is installed
