@@ -210,6 +210,11 @@ rabbitmq_publish_failures_total = meter.create_counter(
     description="Total number of messages that could not be published to RabbitMQ",
 )
 
+db_deadlock_retries_total = meter.create_counter(
+    "db_deadlock_retries_total",
+    description="Postgres deadlocks hit by a collector transaction, by outcome (retried, recovered, exhausted)",
+)
+
 rabbitmq_message_processing_duration_seconds = meter.create_histogram(
     "rabbitmq_message_processing_duration_seconds",
     unit="s",
@@ -395,6 +400,15 @@ def record_publish_failed(routing_key: str, reason: str):
     """
     rabbitmq_publish_failures_total.add(1, {"routing_key": routing_key, "reason": reason})
     logger.debug(f"Metrics: Publish failed to {routing_key}: {reason}")
+
+
+def record_db_deadlock_retry(operation: str, outcome: str):
+    """Record a deadlock on a collector transaction.
+
+    Writes on the discovery tables take their row locks in one order, so this
+    should stay at zero; a steady rate means a write path is missing that order.
+    """
+    db_deadlock_retries_total.add(1, {"operation": operation, "outcome": outcome})
 
 
 def record_message_dlq(queue_name: str):

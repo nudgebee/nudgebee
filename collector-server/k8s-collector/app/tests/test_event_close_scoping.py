@@ -77,7 +77,7 @@ class _Recorder:
     def __call__(self, query, values=None, cursor_factory=None):
         text = query if isinstance(query, str) else str(query)
         self.queries.append((" ".join(text.split()), values))
-        if "UPDATE cloud_resourses" in text and "RETURNING id" in text:
+        if "UPDATE cloud_resourses" in text and "RETURNING t.id" in text:
             return [(r,) for r in self.deactivated]
         return []
 
@@ -747,12 +747,12 @@ class TestDeletedResourceClose(unittest.TestCase):
         ):
             dh.process_deleted_resources(ACCOUNT, {self.GONE_ID: self.DISCOVERY_KEY}, TENANT)
 
-        updates = [(q, v) for q, v in rec.queries if "UPDATE events SET status = 'CLOSED'" in q]
+        updates = [(q, v) for q, v in rec.queries if "UPDATE events AS t SET status = 'CLOSED'" in q]
         self.assertEqual(len(updates), 1)
         statement, values = updates[0]
         self.assertIn(
             "WHERE cloud_account_id = %s AND (cloud_resource_id = ANY(%s::uuid[]) "
-            "OR service_key = ANY(%s)) AND status != 'CLOSED'",
+            "OR service_key = ANY(%s)) AND status != 'CLOSED' ORDER BY id FOR NO KEY UPDATE",
             statement,
         )
         self.assertEqual(values, [ACCOUNT, [self.GONE_ID], [self.DISCOVERY_KEY]])

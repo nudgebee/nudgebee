@@ -13,7 +13,12 @@ from apis.model.workload_details import WorkloadDetails
 from config import Configs
 from db import database, clickhouse
 from db.redis_client import acquire_discovery_lock, record_cleanup_done, should_skip_cleanup
-from handlers.batch_reconcile import claim_reconcile, gc_superseded_active_resources, record_batch_progress
+from handlers.batch_reconcile import (
+    claim_reconcile,
+    gc_superseded_active_resources,
+    record_batch_progress,
+    snapshot_started_at,
+)
 from handlers.alert_rules_handler import handle_alert_rules
 from handlers.kg_update import deletion_scope, record_deleted_nodes, record_deleted_workloads
 from psycopg2 import extras
@@ -222,14 +227,15 @@ def _clean_stale_workloads(cloud_account_id, tenant_id, workloads):
         placeholders.append("(%s, %s, %s, %s)")
         values_params.extend([w.namespace, w.name, w.kind, str(w.cloud_resource_id)])
 
-    query = (
-        "DELETE FROM k8s_workloads kw "
-        "USING (VALUES " + ", ".join(placeholders) + ") AS v(namespace, name, kind, resource_id) "
-        "WHERE kw.cloud_account_id = %s AND kw.tenant_id = %s "
-        "AND kw.namespace = v.namespace AND kw.name = v.name AND kw.kind = v.kind "
-        "AND kw.cloud_resource_id != v.resource_id::uuid"
+    query = database.ordered_delete(
+        "k8s_workloads",
+        "cloud_account_id = %s AND tenant_id = %s AND EXISTS (SELECT 1 FROM (VALUES "
+        + ", ".join(placeholders)
+        + ") AS v(namespace, name, kind, resource_id) "
+        "WHERE k8s_workloads.namespace = v.namespace AND k8s_workloads.name = v.name "
+        "AND k8s_workloads.kind = v.kind AND k8s_workloads.cloud_resource_id != v.resource_id::uuid)",
     )
-    params = values_params + [cloud_account_id, tenant_id]
+    params = [cloud_account_id, tenant_id] + values_params
     database.run_query(query, params)
 
 
@@ -275,12 +281,30 @@ def run_async_discovery_handler(content) -> None:
         )
         return
 
-    # Serialize processing per cloud_account_id to prevent PostgreSQL deadlocks
-    # on concurrent INSERT ... ON CONFLICT into cloud_resourses for the same account.
-    # Uses Redis distributed lock (works across pods); falls back to threading.Lock.
-    with acquire_discovery_lock(data["cloud_account_id"], Configs):
-        with deletion_scope(data["tenant"], data["cloud_account_id"]):
-            _process_discovery(data)
+    # Messages for one account run concurrently. Deadlocks between them are
+    # prevented by lock order (database.LOCK_ORDER: sorted upserts, ordered
+    # UPDATE/DELETE), and batched snapshots reconcile through the progress ledger
+    # (batch_reconcile.py), which does not depend on serialization. Only the
+    # legacy full load without a batch_id still needs the per-account lock: it
+    # clears active_resources on its first message and reconciles against the
+    # whole table on its last, so another full load interleaving with it would
+    # deactivate live resources. The Python agent (0.0.x) still sends that shape.
+    if _needs_account_lock(data):
+        with acquire_discovery_lock(data["cloud_account_id"], Configs):
+            with deletion_scope(data["tenant"], data["cloud_account_id"]):
+                _process_discovery(data)
+        return
+    with deletion_scope(data["tenant"], data["cloud_account_id"]):
+        _process_discovery(data)
+
+
+_BATCH_KEYS = ("batch_id", "batch_sequence", "total_batches", "is_first_batch", "is_last_batch")
+
+
+def _needs_account_lock(data) -> bool:
+    """True for a legacy full load: full_load or batch metadata, but no batch_id."""
+    is_batch_operation = data.get("full_load", False) or any(key in data for key in _BATCH_KEYS)
+    return bool(is_batch_operation) and not data.get("batch_id")
 
 
 # The message types _process_discovery acts on; any other type is a silent no-op.
@@ -302,7 +326,8 @@ DISCOVERY_TYPES = frozenset(
 
 
 def _process_discovery(data) -> None:
-    """Process discovery data. Must be called under per-account lock."""
+    """Process discovery data. Messages for one account run concurrently, except
+    legacy full loads, which hold the account lock (see _needs_account_lock)."""
     data_type = data["type"].lower()
     full_load = data.get("full_load", False)
     batch_id = data.get("batch_id")
@@ -735,7 +760,9 @@ def clear_active_resources(cloud_account_id, tenant, resource_type):
     try:
         logging.warning(f"CLEARING ACTIVE RESOURCES for {cloud_account_id}/{tenant}/{resource_type}")
         database.run_query(
-            "DELETE FROM active_resources " "WHERE cloud_account_id = %s AND tenant_id = %s AND resource_type = %s",
+            database.ordered_delete(
+                "active_resources", "cloud_account_id = %s AND tenant_id = %s AND resource_type = %s"
+            ),
             [cloud_account_id, tenant, resource_type],
         )
         logging.info(f"Successfully cleared active resources for {cloud_account_id}/{tenant}/{resource_type}")
@@ -881,6 +908,17 @@ def handle_active_resources_deletion(  # noqa: C901
 
         active_resources = database.run_query(active_resources_query, active_resources_params)
 
+        # Messages for the account are not serialized, so an incremental update
+        # for a resource created after the agent took this snapshot can land
+        # before the reconcile does. That resource is newer than the snapshot,
+        # not absent from the cluster: only rows last seen before the snapshot
+        # are deactivated. Pods, workloads and Jobs carry an agent last_seen on
+        # both tables they live in; nodes and namespaces do not, and are
+        # reactivated by their next update instead.
+        started_at = snapshot_started_at(batch_id)
+        seen_guard = " AND last_seen < %s" if started_at else ""
+        seen_params = [started_at] if started_at else []
+
         if len(active_resources) > 0:
             # Create IN clauses for resources that are active
             external_ids = [r[0] for r in active_resources]
@@ -894,97 +932,114 @@ def handle_active_resources_deletion(  # noqa: C901
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND external_resource_id != ALL(%s) "
-                        "AND is_active IS NOT FALSE AND type = 'Pod' "
-                        "RETURNING id",
-                        [cloud_account_id, external_ids],
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND external_resource_id != ALL(%s) "
+                            "AND is_active IS NOT FALSE AND type = 'Pod'" + seen_guard,
+                            returning="t.id",
+                        ),
+                        [cloud_account_id, external_ids] + seen_params,
                     )
                 ]
                 # Only update k8s_pods for Pod resources
                 # Cast text array to uuid[] so the index on cloud_resource_id (uuid) is used
                 database.run_query(
-                    "UPDATE k8s_pods "
-                    "SET is_active = false "
-                    "WHERE cloud_account_id = %s AND tenant_id = %s "
-                    "AND cloud_resource_id != ALL(%s::uuid[]) AND is_active = true",
-                    [cloud_account_id, tenant, external_ids],
+                    database.ordered_update(
+                        "k8s_pods",
+                        "is_active = false",
+                        "cloud_account_id = %s AND tenant_id = %s "
+                        "AND cloud_resource_id != ALL(%s::uuid[]) AND is_active = true" + seen_guard,
+                    ),
+                    [cloud_account_id, tenant, external_ids] + seen_params,
                 )
             elif resource_type == "workload":
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND external_resource_id != ALL(%s) "
-                        "AND is_active IS NOT FALSE "
-                        "AND type NOT IN ('Pod', 'node', 'Namespace', 'External', 'Job', 'CronJob') "
-                        "RETURNING id",
-                        [cloud_account_id, external_ids],
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND external_resource_id != ALL(%s) "
+                            "AND is_active IS NOT FALSE "
+                            "AND type NOT IN ('Pod', 'node', 'Namespace', 'External', 'Job', 'CronJob')" + seen_guard,
+                            returning="t.id",
+                        ),
+                        [cloud_account_id, external_ids] + seen_params,
                     )
                 ]
                 record_deleted_workloads(
                     database.run_query(
-                        "UPDATE k8s_workloads "
-                        "SET is_active = false "
-                        "WHERE cloud_account_id = %s AND tenant_id = %s "
-                        "AND cloud_resource_id != ALL(%s::uuid[]) AND is_active = true "
-                        "AND kind NOT IN ('Job', 'CronJob') "
-                        "RETURNING cloud_resource_id, kind",
-                        [cloud_account_id, tenant, external_ids],
+                        database.ordered_update(
+                            "k8s_workloads",
+                            "is_active = false",
+                            "cloud_account_id = %s AND tenant_id = %s "
+                            "AND cloud_resource_id != ALL(%s::uuid[]) AND is_active = true "
+                            "AND kind NOT IN ('Job', 'CronJob')" + seen_guard,
+                            returning="t.cloud_resource_id, t.kind",
+                        ),
+                        [cloud_account_id, tenant, external_ids] + seen_params,
                     )
                 )
             elif resource_type == "Job":
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND external_resource_id != ALL(%s) "
-                        "AND is_active IS NOT FALSE AND type IN ('Job', 'CronJob') "
-                        "RETURNING id",
-                        [cloud_account_id, external_ids],
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND external_resource_id != ALL(%s) "
+                            "AND is_active IS NOT FALSE AND type IN ('Job', 'CronJob')" + seen_guard,
+                            returning="t.id",
+                        ),
+                        [cloud_account_id, external_ids] + seen_params,
                     )
                 ]
                 record_deleted_workloads(
                     database.run_query(
-                        "UPDATE k8s_workloads "
-                        "SET is_active = false "
-                        "WHERE cloud_account_id = %s AND tenant_id = %s "
-                        "AND cloud_resource_id != ALL(%s::uuid[]) AND is_active = true "
-                        "AND kind IN ('Job', 'CronJob') "
-                        "RETURNING cloud_resource_id, kind",
-                        [cloud_account_id, tenant, external_ids],
+                        database.ordered_update(
+                            "k8s_workloads",
+                            "is_active = false",
+                            "cloud_account_id = %s AND tenant_id = %s "
+                            "AND cloud_resource_id != ALL(%s::uuid[]) AND is_active = true "
+                            "AND kind IN ('Job', 'CronJob')" + seen_guard,
+                            returning="t.cloud_resource_id, t.kind",
+                        ),
+                        [cloud_account_id, tenant, external_ids] + seen_params,
                     )
                 )
             elif resource_type == "Namespace":
                 database.run_query(
-                    "UPDATE k8s_namespaces "
-                    "SET is_active = false "
-                    "WHERE cloud_account_id = %s AND tenant_id = %s "
-                    "AND name != ALL(%s) AND is_active = true",
+                    database.ordered_update(
+                        "k8s_namespaces",
+                        "is_active = false",
+                        "cloud_account_id = %s AND tenant_id = %s AND name != ALL(%s) AND is_active = true",
+                    ),
                     [cloud_account_id, tenant, resource_ids],
                 )
             elif resource_type == "node":
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND external_resource_id != ALL(%s) "
-                        "AND is_active IS NOT FALSE AND type = 'node' "
-                        "RETURNING id",
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND external_resource_id != ALL(%s) "
+                            "AND is_active IS NOT FALSE AND type = 'node'",
+                            returning="t.id",
+                        ),
                         [cloud_account_id, external_ids],
                     )
                 ]
                 record_deleted_nodes(
                     database.run_query(
-                        "UPDATE k8s_nodes "
-                        "SET is_active = false "
-                        "WHERE cloud_account_id = %s AND tenant_id = %s "
-                        "AND cloud_resource_id != ALL(%s::uuid[]) AND is_active = true "
-                        "RETURNING name",
+                        database.ordered_update(
+                            "k8s_nodes",
+                            "is_active = false",
+                            "cloud_account_id = %s AND tenant_id = %s "
+                            "AND cloud_resource_id != ALL(%s::uuid[]) AND is_active = true",
+                            returning="t.name",
+                        ),
                         [cloud_account_id, tenant, external_ids],
                     )
                 )
@@ -992,11 +1047,13 @@ def handle_active_resources_deletion(  # noqa: C901
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND external_resource_id != ALL(%s) "
-                        "AND is_active IS NOT FALSE AND type != 'External' "
-                        "RETURNING id",
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND external_resource_id != ALL(%s) "
+                            "AND is_active IS NOT FALSE AND type != 'External'",
+                            returning="t.id",
+                        ),
                         [cloud_account_id, external_ids],
                     )
                 ]
@@ -1070,87 +1127,105 @@ def handle_active_resources_deletion(  # noqa: C901
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND is_active IS NOT FALSE AND type = 'Pod' "
-                        "RETURNING id",
-                        [cloud_account_id],
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND is_active IS NOT FALSE AND type = 'Pod'" + seen_guard,
+                            returning="t.id",
+                        ),
+                        [cloud_account_id] + seen_params,
                     )
                 ]
                 database.run_query(
-                    "UPDATE k8s_pods "
-                    "SET is_active = false "
-                    "WHERE cloud_account_id = %s AND tenant_id = %s AND is_active = true",
-                    [cloud_account_id, tenant],
+                    database.ordered_update(
+                        "k8s_pods",
+                        "is_active = false",
+                        "cloud_account_id = %s AND tenant_id = %s AND is_active = true" + seen_guard,
+                    ),
+                    [cloud_account_id, tenant] + seen_params,
                 )
             elif resource_type == "workload":
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND is_active IS NOT FALSE "
-                        "AND type NOT IN ('Pod', 'node', 'Namespace', 'External', 'Job', 'CronJob') "
-                        "RETURNING id",
-                        [cloud_account_id],
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND is_active IS NOT FALSE "
+                            "AND type NOT IN ('Pod', 'node', 'Namespace', 'External', 'Job', 'CronJob')" + seen_guard,
+                            returning="t.id",
+                        ),
+                        [cloud_account_id] + seen_params,
                     )
                 ]
                 record_deleted_workloads(
                     database.run_query(
-                        "UPDATE k8s_workloads "
-                        "SET is_active = false "
-                        "WHERE cloud_account_id = %s AND tenant_id = %s AND is_active = true "
-                        "AND kind NOT IN ('Job', 'CronJob') "
-                        "RETURNING cloud_resource_id, kind",
-                        [cloud_account_id, tenant],
+                        database.ordered_update(
+                            "k8s_workloads",
+                            "is_active = false",
+                            "cloud_account_id = %s AND tenant_id = %s AND is_active = true "
+                            "AND kind NOT IN ('Job', 'CronJob')" + seen_guard,
+                            returning="t.cloud_resource_id, t.kind",
+                        ),
+                        [cloud_account_id, tenant] + seen_params,
                     )
                 )
             elif resource_type == "Job":
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND is_active IS NOT FALSE AND type IN ('Job', 'CronJob') "
-                        "RETURNING id",
-                        [cloud_account_id],
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND is_active IS NOT FALSE AND type IN ('Job', 'CronJob')" + seen_guard,
+                            returning="t.id",
+                        ),
+                        [cloud_account_id] + seen_params,
                     )
                 ]
                 record_deleted_workloads(
                     database.run_query(
-                        "UPDATE k8s_workloads "
-                        "SET is_active = false "
-                        "WHERE cloud_account_id = %s AND tenant_id = %s AND is_active = true "
-                        "AND kind IN ('Job', 'CronJob') "
-                        "RETURNING cloud_resource_id, kind",
-                        [cloud_account_id, tenant],
+                        database.ordered_update(
+                            "k8s_workloads",
+                            "is_active = false",
+                            "cloud_account_id = %s AND tenant_id = %s AND is_active = true "
+                            "AND kind IN ('Job', 'CronJob')" + seen_guard,
+                            returning="t.cloud_resource_id, t.kind",
+                        ),
+                        [cloud_account_id, tenant] + seen_params,
                     )
                 )
             elif resource_type == "node":
                 deactivated_resource_ids = [
                     r[0]
                     for r in database.run_query(
-                        "UPDATE cloud_resourses "
-                        "SET is_active = false, status = 'Inactive' "
-                        "WHERE account = %s AND is_active IS NOT FALSE AND type = 'node' "
-                        "RETURNING id",
+                        database.ordered_update(
+                            "cloud_resourses",
+                            "is_active = false, status = 'Inactive'",
+                            "account = %s AND is_active IS NOT FALSE AND type = 'node'",
+                            returning="t.id",
+                        ),
                         [cloud_account_id],
                     )
                 ]
                 record_deleted_nodes(
                     database.run_query(
-                        "UPDATE k8s_nodes "
-                        "SET is_active = false "
-                        "WHERE cloud_account_id = %s AND tenant_id = %s AND is_active = true "
-                        "RETURNING name",
+                        database.ordered_update(
+                            "k8s_nodes",
+                            "is_active = false",
+                            "cloud_account_id = %s AND tenant_id = %s AND is_active = true",
+                            returning="t.name",
+                        ),
                         [cloud_account_id, tenant],
                     )
                 )
             elif resource_type == "Namespace":
                 database.run_query(
-                    "UPDATE k8s_namespaces "
-                    "SET is_active = false "
-                    "WHERE cloud_account_id = %s AND tenant_id = %s AND is_active = true",
+                    database.ordered_update(
+                        "k8s_namespaces",
+                        "is_active = false",
+                        "cloud_account_id = %s AND tenant_id = %s AND is_active = true",
+                    ),
                     [cloud_account_id, tenant],
                 )
 
@@ -1648,8 +1723,11 @@ def process_deleted_resources(cloud_account_id, deleted_resources, tenant):
         resource_ids = list(deleted_resources.keys())
 
         database.run_query(
-            "UPDATE cloud_resourses SET is_active = false, status = 'Inactive' "
-            "WHERE account = %s AND external_resource_id = ANY(%s)",
+            database.ordered_update(
+                "cloud_resourses",
+                "is_active = false, status = 'Inactive'",
+                "account = %s AND external_resource_id = ANY(%s)",
+            ),
             [cloud_account_id, resource_ids],
         )
 
@@ -1689,17 +1767,23 @@ def process_deleted_resources(cloud_account_id, deleted_resources, tenant):
         )
 
         database.run_query(
-            "UPDATE k8s_pods SET is_active = false "
-            "WHERE cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[])",
+            database.ordered_update(
+                "k8s_pods",
+                "is_active = false",
+                "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[])",
+            ),
             [cloud_account_id, tenant, resource_ids],
         )
 
         record_deleted_workloads(
             database.run_query(
-                "UPDATE k8s_workloads SET is_active = false "
-                "WHERE cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[]) "
-                "AND is_active = true "
-                "RETURNING cloud_resource_id, kind",
+                database.ordered_update(
+                    "k8s_workloads",
+                    "is_active = false",
+                    "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[]) "
+                    "AND is_active = true",
+                    returning="t.cloud_resource_id, t.kind",
+                ),
                 [cloud_account_id, tenant, resource_ids],
             )
         )
@@ -1931,10 +2015,13 @@ def extract_disabled_nodes(cloud_account_id, deleted_resources, tenant):
         resource_ids = list(deleted_resources)
         record_deleted_nodes(
             database.run_query(
-                "UPDATE k8s_nodes SET is_active = false "
-                "WHERE cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[]) "
-                "AND is_active = true "
-                "RETURNING name",
+                database.ordered_update(
+                    "k8s_nodes",
+                    "is_active = false",
+                    "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[]) "
+                    "AND is_active = true",
+                    returning="t.name",
+                ),
                 [cloud_account_id, tenant, resource_ids],
             )
         )
@@ -1944,17 +2031,22 @@ def handle_full_load_node_updates(tenant, cloud_account_id, nodes_data):
     node_ids = list(nodes_data)
     record_deleted_nodes(
         database.run_query(
-            "UPDATE k8s_nodes SET is_active = false "
-            "WHERE cloud_account_id = %s AND tenant_id = %s "
-            "AND cloud_resource_id != ALL(%s) AND is_active = true "
-            "RETURNING name",
+            database.ordered_update(
+                "k8s_nodes",
+                "is_active = false",
+                "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id != ALL(%s) AND is_active = true",
+                returning="t.name",
+            ),
             [cloud_account_id, tenant, node_ids],
         )
     )
 
     database.run_query(
-        "UPDATE cloud_resourses SET is_active = false, status = 'Inactive' "
-        "WHERE account = %s AND external_resource_id != ALL(%s) AND is_active = true",
+        database.ordered_update(
+            "cloud_resourses",
+            "is_active = false, status = 'Inactive'",
+            "account = %s AND external_resource_id != ALL(%s) AND is_active = true",
+        ),
         [cloud_account_id, node_ids],
     )
 
@@ -2048,8 +2140,11 @@ def delete_resources(cloud_account_id, deleted_resources):
     if len(deleted_resources) > 0:
         resource_ids = list(deleted_resources)
         database.run_query(
-            "UPDATE cloud_resourses SET is_active = false, status = 'Inactive' "
-            "WHERE account = %s AND external_resource_id = ANY(%s)",
+            database.ordered_update(
+                "cloud_resourses",
+                "is_active = false, status = 'Inactive'",
+                "account = %s AND external_resource_id = ANY(%s)",
+            ),
             [cloud_account_id, resource_ids],
         )
 
@@ -2204,8 +2299,11 @@ def update_jobs(
             delete_resources(cloud_account_id, deleted_resources)
             resource_ids = list(deleted_resources)
             database.run_query(
-                "UPDATE k8s_workloads SET is_active = false "
-                "WHERE cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[])",
+                database.ordered_update(
+                    "k8s_workloads",
+                    "is_active = false",
+                    "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[])",
+                ),
                 [cloud_account_id, tenant, resource_ids],
             )
 
@@ -2656,9 +2754,13 @@ def close_events_with_history(
                     # Don't fail - history is not critical, continue with closure
 
         # Now close the events
-        update_query = (
-            f"UPDATE events SET status = 'CLOSED', ends_at = now() "
-            f"WHERE cloud_account_id = %s AND {where_conditions} AND status != 'CLOSED'"
+        # Reconcile, deletions and recovered workloads close events for the same
+        # account concurrently with different predicates; locking the rows in id
+        # order keeps those closes from deadlocking each other.
+        update_query = database.ordered_update(
+            "events",
+            "status = 'CLOSED', ends_at = now()",
+            f"cloud_account_id = %s AND {where_conditions} AND status != 'CLOSED'",
         )
         database.run_query(update_query, all_params)
 
@@ -2720,8 +2822,11 @@ def run_resolved_namespace(namespace: List[str], tenant: str, cloud_account_id: 
         return
 
     database.run_query(
-        "UPDATE k8s_namespaces SET is_active = false "
-        "WHERE cloud_account_id = %s AND name = ANY(%s) AND tenant_id = %s",
+        database.ordered_update(
+            "k8s_namespaces",
+            "is_active = false",
+            "cloud_account_id = %s AND name = ANY(%s) AND tenant_id = %s",
+        ),
         [cloud_account_id, namespace, tenant],
     )
 

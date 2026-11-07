@@ -29,8 +29,37 @@ updates never reconcile.
 """
 
 import logging
+import re
+from datetime import datetime, timezone
+from typing import Optional
 
 from db import database
+
+# Agent batch_ids are "snap-<type>-<unix nanos>" (batched) or "snap-<unix nanos>"
+# (single message). The agent mints them right after listing its informer cache,
+# on the same clock that stamps every item's update_time (stored as last_seen).
+_SNAPSHOT_BATCH_ID = re.compile(r"^snap-(?:[a-z_]+-)?(\d{16,})$")
+
+
+def snapshot_started_at(batch_id: Optional[str]) -> Optional[datetime]:
+    """When the agent took the snapshot behind batch_id, as naive UTC (the type of
+    the last_seen columns), or None when the batch_id carries no time."""
+    nanos = _snapshot_nanos(batch_id)
+    if nanos is None:
+        return None
+    seconds, remainder = divmod(nanos, 1_000_000_000)
+    try:
+        started = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (ValueError, OSError, OverflowError):
+        # A digit run too long to be a real timestamp: treat as carrying no time.
+        return None
+    return started.replace(microsecond=remainder // 1000, tzinfo=None)
+
+
+def _snapshot_nanos(batch_id: Optional[str]) -> Optional[int]:
+    match = _SNAPSHOT_BATCH_ID.match(batch_id or "")
+    return int(match.group(1)) if match else None
+
 
 # Orphaned snapshots (a lost/DLQ'd middle batch, or an account that disappears
 # mid-snapshot) leave progress rows that never complete. Sweep them when a
@@ -110,12 +139,23 @@ def gc_superseded_active_resources(cloud_account_id, tenant, resource_type, curr
     the table stays bounded. NULL-tagged (legacy) rows are left alone.
     """
     try:
-        database.run_query(
-            "DELETE FROM active_resources "
-            "WHERE cloud_account_id = %s AND tenant_id = %s AND resource_type = %s "
-            "AND batch_id IS NOT NULL AND batch_id <> %s",
-            [cloud_account_id, tenant, resource_type, current_batch_id],
+        where = (
+            "cloud_account_id = %s AND tenant_id = %s AND resource_type = %s "
+            "AND batch_id IS NOT NULL AND batch_id <> %s"
         )
+        params = [cloud_account_id, tenant, resource_type, current_batch_id]
+        # Snapshots of one account are no longer processed one message at a time,
+        # so a newer snapshot can already have staged rows when an older one
+        # reconciles. Only drop rows from snapshots taken before this one; rows
+        # whose batch_id carries no time keep the old rule.
+        current_nanos = _snapshot_nanos(current_batch_id)
+        if current_nanos is not None:
+            where += (
+                " AND (substring(batch_id from '-([0-9]{16,})$') IS NULL"
+                " OR substring(batch_id from '-([0-9]{16,})$')::numeric < %s)"
+            )
+            params.append(current_nanos)
+        database.run_query(database.ordered_delete("active_resources", where), params)
     except Exception:
         logging.exception(f"Failed to GC superseded active_resources for {cloud_account_id}/{tenant}/{resource_type}")
 
