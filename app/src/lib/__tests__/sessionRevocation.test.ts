@@ -8,7 +8,7 @@ jest.mock('@lib/HttpService', () => ({ queryGraphQL: jest.fn() }));
 
 import { queryGraphQL } from '@lib/HttpService';
 import { bypassGraphQLAsServer } from '@lib/rpcGateway';
-import { isSessionRevoked } from '@lib/sessionRevocation';
+import { isSessionRevoked, revokeAllUserSessions } from '@lib/sessionRevocation';
 
 const queryGraphQLMock = queryGraphQL as jest.Mock;
 
@@ -124,6 +124,47 @@ describe('isSessionRevoked logs each skipped check', () => {
     await isSessionRevoked('u1', null, 1700000000);
 
     expect(skipLines()).toHaveLength(0);
+  });
+});
+
+// A logout whose revoke did not land looks normal to the user, so each failure
+// must leave one countable line (#43454).
+describe('revokeAllUserSessions logs each failed revoke', () => {
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    queryGraphQLMock.mockReset();
+    jest.restoreAllMocks();
+  });
+
+  const failLines = () => warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('session_revoke_failed'));
+
+  it('says "error" when the revoke comes back with an error', async () => {
+    queryGraphQLMock.mockResolvedValue({ data: { errors: [{ message: 'session revocation: recording user: timeout' }] } });
+
+    await revokeAllUserSessions('u1', 1700003600);
+
+    expect(failLines()).toEqual(['[sessionRevocation] session_revoke_failed reason=error']);
+  });
+
+  it('says "no_answer" when the gateway call itself fails', async () => {
+    queryGraphQLMock.mockResolvedValue(undefined);
+
+    await revokeAllUserSessions('u1', 1700003600);
+
+    expect(failLines()).toEqual(['[sessionRevocation] session_revoke_failed reason=no_answer']);
+  });
+
+  it('logs nothing when the revoke is recorded', async () => {
+    queryGraphQLMock.mockResolvedValue({ data: { data: { auth_delete_session: { revoked: true } } } });
+
+    await revokeAllUserSessions('u1', 1700003600);
+
+    expect(failLines()).toHaveLength(0);
   });
 });
 

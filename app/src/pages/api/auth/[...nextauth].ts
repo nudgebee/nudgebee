@@ -12,7 +12,7 @@ import AzureADB2CProvider from 'next-auth/providers/azure-ad-b2c';
 import Auth0Provider from 'next-auth/providers/auth0';
 import { Client } from 'ldapts';
 import axios from 'axios';
-import { isSessionRevoked, revokeAllUserSessions } from '@lib/sessionRevocation';
+import { isSessionRevoked, logRevokeFailed, revokeAllUserSessions } from '@lib/sessionRevocation';
 
 import {
   updateUserAccountAccessed,
@@ -1874,6 +1874,7 @@ export const authOptions: NextAuthOptions = {
           await revokeAllUserSessions(userId, expiresAtSec);
         } catch (err) {
           console.error('signOut: failed to revoke sessions for', userId, err);
+          logRevokeFailed('threw');
         }
       } else {
         console.log('signOut called without resolvable user id', message);
