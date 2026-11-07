@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"strings"
@@ -221,6 +222,62 @@ func TestLooksLikeJSONEnvelope(t *testing.T) {
 }
 
 // --- Change 6: structured error wrappers ---
+
+func TestMaskedFailureNote(t *testing.T) {
+	azFailed := "WARNING: Preview version of extension is disabled by default.\n" +
+		"ERROR: (PathNotFoundError) The requested path does not exist\n" +
+		"Code: PathNotFoundError\n" +
+		"Message: The requested path does not exist\n" +
+		"Error from tool: command exited with status 3\n"
+	cases := []struct {
+		name, output, command string
+		want                  []string // substrings; nil = expect no note
+	}{
+		{
+			name:    "a failure hidden by || true is named with its last output",
+			output:  azFailed,
+			command: `az monitor log-analytics query -w law-1 --analytics-query "Heartbeat" 2>&1 || true`,
+			want:    []string{"1 command(s)", "Message: The requested path does not exist (command exited with status 3)", "never as data such as an empty result"},
+		},
+		{
+			name:    "every failure in a script is counted",
+			output:  azFailed + "{\"items\": []}\n" + "Error from server (NotFound): pods \"x\" not found\nError from tool: command exited with status 1\n",
+			command: "az monitor log-analytics query -w law-1 --analytics-query Heartbeat; kubectl get pod x",
+			want:    []string{"2 command(s)", `pods "x" not found (command exited with status 1)`},
+		},
+		{
+			name:    "re-reading a saved output is not a failure",
+			output:  azFailed,
+			command: "cat shell_execute_1794058373.txt",
+		},
+		{
+			name:    "the marker inside a line is not the shim's",
+			output:  `{"log": "Error from tool: command exited with status 2"}`,
+			command: "kubectl get cm x -o json",
+		},
+		{
+			name:    "a clean run has no note",
+			output:  "{\"value\": []}\n",
+			command: "az monitor log-analytics query -w 1f0c --analytics-query Heartbeat",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := maskedFailureNote(tc.output, tc.command)
+			if tc.want == nil {
+				assert.Empty(t, got)
+				return
+			}
+			for _, sub := range tc.want {
+				assert.Contains(t, got, sub)
+			}
+		})
+	}
+
+	body, err := common.MarshalJson(map[string]string{"stdout": azFailed, ShellFailedCommandsKey: "note"})
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(body), `{"`+ShellFailedCommandsKey+`":`), "the note leads the output so a cut keeps it")
+}
 
 func TestShellErrorHint(t *testing.T) {
 	cases := []struct {

@@ -253,6 +253,7 @@ func TestUnwrapStdoutEnvelope(t *testing.T) {
 		{"a non-string stdout is unchanged", `{"stdout":42}`, `{"stdout":42}`},
 		{"broken JSON is unchanged", `{"stdout":"x`, `{"stdout":"x`},
 		{"an empty stderr is dropped", `{"stderr":"","stdout":"out"}`, "out"},
+		{"failed_commands is dropped from the file", `{"failed_commands":"1 command(s) failed","stdout":"out"}`, "out"},
 		{"a non-empty stderr keeps the whole result", `{"stderr":"warning: x","stdout":"out"}`, `{"stderr":"warning: x","stdout":"out"}`},
 	}
 	for _, tc := range cases {

@@ -413,6 +413,10 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 	outputformat := map[string]string{
 		"stdout": response,
 	}
+	// Keys marshal sorted, so the note leads the output and survives truncation.
+	if note := maskedFailureNote(response, originalCommand); note != "" {
+		outputformat[ShellFailedCommandsKey] = note
+	}
 	outputformatBytes, err := common.MarshalJson(outputformat)
 	if err != nil {
 		nbRequestContext.Ctx.GetLogger().Error("shell: unable to marshal response", "error", err.Error())
@@ -428,6 +432,61 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 		Type:   core.NBToolResponseTypeText,
 		Status: core.NBToolResponseStatusSuccess,
 	}, nil
+}
+
+// ShellFailedCommandsKey is the envelope key that names the commands that failed
+// inside a script that still exited 0. The planner reads it by this name.
+const ShellFailedCommandsKey = "failed_commands"
+
+// routedFailureMarker is the line the workspace shim (llm/code-analysis/cmd/shim)
+// prints to stderr when a kubectl, az, aws or gcloud call it routes fails. A script
+// that runs on after it (`|| true`, `; next`, `| head`) exits 0, and the failed
+// command's error text then reads like its result (#43627).
+var routedFailureMarker = regexp.MustCompile(`(?m)^Error from tool: (.+?)\s*$`)
+
+const (
+	maskedFailuresListed        = 3
+	maskedFailureLineMaxRunes   = 200
+	maskedFailureReasonMaxRunes = 80
+)
+
+// maskedFailureNote says which routed commands failed inside a script that exited
+// 0, quoting the last line each printed before failing; "" when none did. A
+// command that only reads files (cat, grep, jq, ...) is not checked: a saved
+// output re-read later carries the marker of the run that wrote it.
+func maskedFailureNote(output, originalCommand string) string {
+	if firstTokenIsFileReader(originalCommand) {
+		return ""
+	}
+	matches := routedFailureMarker.FindAllStringSubmatchIndex(output, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	listed := make([]string, 0, maskedFailuresListed)
+	for _, m := range matches {
+		if len(listed) == maskedFailuresListed {
+			break
+		}
+		item := truncateRunes(output[m[2]:m[3]], maskedFailureReasonMaxRunes)
+		if last := lastNonEmptyLine(output[:m[0]]); last != "" {
+			item = truncateRunes(last, maskedFailureLineMaxRunes) + " (" + item + ")"
+		}
+		listed = append(listed, item)
+	}
+	return fmt.Sprintf("%d command(s) in this script failed although the script exited 0. "+
+		"Last output before each failure: %s. That output is the failure, not a result: report each as failed with the reason it gives, "+
+		"never as data such as an empty result or 0 rows.",
+		len(matches), strings.Join(listed, "; "))
+}
+
+func lastNonEmptyLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 // directShellKubectlType classifies the kubectl argv portion of a direct shell
