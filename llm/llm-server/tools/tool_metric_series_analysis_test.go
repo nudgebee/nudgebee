@@ -468,6 +468,23 @@ func TestParseMetricSeriesFile_Shapes(t *testing.T) {
 			wantCount: 1, wantName: "memory_working_set_bytes", wantValues: []float64{100, 200},
 		},
 		{
+			// A metrics_raw_<n>.json file: the prometheus_execute result as returned,
+			// each query's series a JSON string beside the chart note (#43628).
+			name: "metrics tool raw result with series as a JSON string",
+			content: `{"__chart_note":"Chart (sum by (pod) (rate(container_cpu_usage_seconds_total…)): chart_ref \"chart_7e464e36fa88\".",` +
+				`"sum by (pod) (rate(container_cpu_usage_seconds_total{pod=\"postgres-0\"}[1m]))":` +
+				`"[{\"metric\":{\"pod\":\"postgres-0\"},\"stats\":{\"avg\":0.85,\"max\":0.99},` +
+				`\"timestamps\":[1794012224,1794012284,1794012344],\"values\":[0.78,0.99,0.84]}]"}`,
+			wantCount: 1, wantName: `sum by (pod) (rate(container_cpu_usage_seconds_total{pod="postgres-0"}[1m])){pod=postgres-0}`,
+			wantValues: []float64{0.78, 0.99, 0.84},
+		},
+		{
+			name: "a string copy beside a series is not counted twice",
+			content: `{"q":[{"metric":{"a":"b"},"timestamps":[1794012224,1794012284],"values":[1,2]}],` +
+				`"raw":"[{\"metric\":{\"a\":\"b\"},\"timestamps\":[1794012224,1794012284],\"values\":[1,2]}]"}`,
+			wantCount: 1, wantName: "q{a=b}", wantValues: []float64{1, 2},
+		},
+		{
 			name:      "prometheus matrix value pairs",
 			content:   `{"result":[{"metric":{"__name__":"up","job":"api"},"values":[[1760954460,"0"],[1760954400,"1"]]}]}`,
 			wantCount: 1, wantName: "up{job=api}", wantValues: []float64{1, 0},
