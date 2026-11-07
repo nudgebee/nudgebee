@@ -125,9 +125,8 @@ func (a *awsInspector) GetResources(ctx providers.CloudProviderContext, account 
 		},
 	})
 
-	findingCount := 0
-	for paginator.HasMorePages() && findingCount < 1000 { // Limit to 1000 findings
-		result, err := paginator.NextPage(context.TODO())
+	for paginator.HasMorePages() {
+		result, err := paginator.NextPage(ctx.GetContext())
 		if err != nil {
 			ctx.GetLogger().Error("failed to list Inspector findings", "error", err, "accountNumber", account.AccountNumber, "region", region)
 			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to list Inspector findings")
@@ -197,27 +196,34 @@ func (a *awsInspector) GetResources(ctx providers.CloudProviderContext, account 
 				Type:        getAwsServiceResourceType(ServiceNameInspector, "finding"),
 			}
 			resources = append(resources, resource)
-			findingCount++
-
-			if findingCount >= 1000 {
-				break
-			}
 		}
 	}
 
-	// Get coverage statistics
-	coverageResult, err := svc.ListCoverage(context.TODO(), &inspector2.ListCoverageInput{
+	// Get coverage statistics. ListCoverage is paged; counting only the first
+	// page under-reports coverage for any account with more than 100 resources,
+	// so a page error drops the summary rather than publishing partial counts.
+	var coveredResources []types.CoveredResource
+	var coverageErr error
+	coveragePaginator := inspector2.NewListCoveragePaginator(svc, &inspector2.ListCoverageInput{
 		MaxResults: aws.Int32(100),
 	})
-	if err != nil {
-		ctx.GetLogger().Warn("failed to get Inspector coverage", "error", err, "accountNumber", account.AccountNumber, "region", region)
+	for coveragePaginator.HasMorePages() {
+		page, err := coveragePaginator.NextPage(ctx.GetContext())
+		if err != nil {
+			coverageErr = err
+			break
+		}
+		coveredResources = append(coveredResources, page.CoveredResources...)
+	}
+	if coverageErr != nil {
+		ctx.GetLogger().Warn("failed to get Inspector coverage", "error", coverageErr, "accountNumber", account.AccountNumber, "region", region)
 	} else {
 		// Create a summary resource for coverage
 		ec2Count := 0
 		ecrCount := 0
 		lambdaCount := 0
 
-		for _, coverage := range coverageResult.CoveredResources {
+		for _, coverage := range coveredResources {
 			switch coverage.ResourceType {
 			case types.CoverageResourceTypeAwsEc2Instance:
 				ec2Count++
@@ -239,7 +245,7 @@ func (a *awsInspector) GetResources(ctx providers.CloudProviderContext, account 
 				"Ec2InstancesCovered":    ec2Count,
 				"EcrRepositoriesCovered": ecrCount,
 				"LambdaFunctionsCovered": lambdaCount,
-				"TotalResourcesCovered":  len(coverageResult.CoveredResources),
+				"TotalResourcesCovered":  len(coveredResources),
 			},
 			Arn:       "",
 			CreatedAt: time.Time{},

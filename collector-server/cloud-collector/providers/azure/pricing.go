@@ -346,48 +346,65 @@ func (pc *PricingCache) GetDiskPrice(ctx providers.CloudProviderContext, diskSKU
 	return price, nil
 }
 
+// azureRetailPricesURL is the Azure Retail Prices API endpoint; a variable so
+// tests can point fetchPrices at a local server.
+var azureRetailPricesURL = "https://prices.azure.com/api/retail/prices"
+
 // fetchPrices fetches prices from Azure Retail Prices API with pagination support
 func (pc *PricingCache) fetchPrices(ctx providers.CloudProviderContext, filter string) ([]RetailPriceItem, error) {
-	baseURL := "https://prices.azure.com/api/retail/prices"
 	params := url.Values{}
 	params.Add("$filter", filter)
 	params.Add("api-version", "2023-01-01-preview")
 
-	fetchURL := fmt.Sprintf("%s?%s", baseURL, params.Encode())
+	fetchURL := fmt.Sprintf("%s?%s", azureRetailPricesURL, params.Encode())
 
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 	}
 
 	var allItems []RetailPriceItem
-	const maxPages = 5 // Safety limit to avoid runaway pagination
+	// The meter a caller needs can be on any page, so every page is read. The
+	// limit only stops a runaway NextPageLink chain, and hitting it is an error:
+	// a partial list would price from whichever meters happened to arrive.
+	const maxPages = 100
 
-	for page := 0; page < maxPages && fetchURL != ""; page++ {
-		req, err := http.NewRequestWithContext(ctx.GetContext(), "GET", fetchURL, nil)
+	for page := 0; fetchURL != ""; page++ {
+		if page == maxPages {
+			return nil, fmt.Errorf("retail prices for filter %q still had more pages after %d", filter, maxPages)
+		}
+		priceResp, err := fetchPricesPage(ctx, client, fetchURL)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create request: %w", err)
+			return nil, err
 		}
-
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("failed to execute request: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("API returned status %d", resp.StatusCode)
-		}
-
-		var priceResp RetailPricesResponse
-		if err := json.NewDecoder(resp.Body).Decode(&priceResp); err != nil {
-			return nil, fmt.Errorf("failed to decode response: %w", err)
-		}
-
 		allItems = append(allItems, priceResp.Items...)
 		fetchURL = priceResp.NextPageLink
 	}
 
 	return allItems, nil
+}
+
+// fetchPricesPage fetches and decodes one page of the Azure Retail Prices API.
+func fetchPricesPage(ctx providers.CloudProviderContext, client *http.Client, fetchURL string) (RetailPricesResponse, error) {
+	var priceResp RetailPricesResponse
+	req, err := http.NewRequestWithContext(ctx.GetContext(), "GET", fetchURL, nil)
+	if err != nil {
+		return priceResp, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return priceResp, fmt.Errorf("failed to execute request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return priceResp, fmt.Errorf("API returned status %d", resp.StatusCode)
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&priceResp); err != nil {
+		return priceResp, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return priceResp, nil
 }
 
 // getCachedPrice retrieves a price from cache if valid

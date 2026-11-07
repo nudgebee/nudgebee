@@ -103,15 +103,12 @@ func (a *awsCostExplorer) getReservedInstanceRecommendations(ctx providers.Cloud
 	recommendations := []providers.Recommendation{}
 
 	for _, service := range ceRIServices {
-		output, err := client.GetReservationPurchaseRecommendation(ctx.GetContext(), &costexplorer.GetReservationPurchaseRecommendationInput{
-			Service:      aws.String(service),
-			AccountScope: cetypes.AccountScopeLinked,
-		})
+		riRecs, err := listReservationPurchaseRecommendations(ctx, client, service)
 		if err != nil {
 			return nil, fmt.Errorf("get RI recommendation for %s: %w", service, err)
 		}
 
-		for _, rec := range output.Recommendations {
+		for _, rec := range riRecs {
 			for i, detail := range rec.RecommendationDetails {
 				data := map[string]any{
 					"source":  "aws",
@@ -171,6 +168,31 @@ func (a *awsCostExplorer) getReservedInstanceRecommendations(ctx providers.Cloud
 	}
 
 	return recommendations, nil
+}
+
+// listReservationPurchaseRecommendations returns every page of RI purchase
+// recommendations for one service. The API pages through NextPageToken, and
+// reading only the first page drops the remaining purchases from the scan, which
+// the sync then archives as if AWS had stopped recommending them.
+func listReservationPurchaseRecommendations(ctx providers.CloudProviderContext, client *costexplorer.Client, service string) ([]cetypes.ReservationPurchaseRecommendation, error) {
+	var recs []cetypes.ReservationPurchaseRecommendation
+	var pageToken *string
+	for {
+		output, err := client.GetReservationPurchaseRecommendation(ctx.GetContext(), &costexplorer.GetReservationPurchaseRecommendationInput{
+			Service:       aws.String(service),
+			AccountScope:  cetypes.AccountScopeLinked,
+			NextPageToken: pageToken,
+		})
+		if err != nil {
+			return nil, err
+		}
+		recs = append(recs, output.Recommendations...)
+		next := aws.ToString(output.NextPageToken)
+		if next == "" || next == aws.ToString(pageToken) {
+			return recs, nil
+		}
+		pageToken = output.NextPageToken
+	}
 }
 
 // riAttributeKeys are the fields that identify which purchase a Reserved

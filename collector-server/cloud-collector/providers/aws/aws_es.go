@@ -9,6 +9,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/elasticsearchservice"
+	estypes "github.com/aws/aws-sdk-go-v2/service/elasticsearchservice/types"
+	"github.com/samber/lo"
 )
 
 type amazonES struct {
@@ -28,6 +30,9 @@ func (a *amazonES) ApplyCommand(ctx providers.CloudProviderContext, account prov
 func (a *amazonES) QueryMetrices(ctx providers.CloudProviderContext, account providers.Account, filter providers.QueryMetricsRequest) (providers.QueryMetricsResponse, error) {
 	return getAwsCloudwatchMetrics(ctx, account, filter)
 }
+
+// esDescribeDomainsBatchSize is the most domain names DescribeElasticsearchDomains accepts in one call.
+const esDescribeDomainsBatchSize = 5
 
 func (a *amazonES) GetResources(ctx providers.CloudProviderContext, account providers.Account, regionName string) ([]providers.Resource, error) {
 	cfg, err := getAwsConfigFromAccount(ctx.GetContext(), account)
@@ -58,15 +63,21 @@ func (a *amazonES) GetResources(ctx providers.CloudProviderContext, account prov
 
 	// DescribeElasticsearchDomains might be deprecated, use DescribeDomains if available/needed
 	// For simplicity with older SDKs, let's stick to DescribeElasticsearchDomains
-	describeOutput, err := svc.DescribeElasticsearchDomains(context.TODO(), &elasticsearchservice.DescribeElasticsearchDomainsInput{
-		DomainNames: domainNames,
-	})
-	if err != nil {
-		ctx.GetLogger().Error("failed to describe opensearch domains", "error", err, "accountNumber", account.AccountNumber, "region", regionName)
-		return resources, err
+	// It accepts at most 5 domain names per call, so a region with more
+	// domains fails outright unless the names are sent in batches.
+	var domainStatusList []estypes.ElasticsearchDomainStatus
+	for _, batch := range lo.Chunk(domainNames, esDescribeDomainsBatchSize) {
+		describeOutput, err := svc.DescribeElasticsearchDomains(ctx.GetContext(), &elasticsearchservice.DescribeElasticsearchDomainsInput{
+			DomainNames: batch,
+		})
+		if err != nil {
+			ctx.GetLogger().Error("failed to describe opensearch domains", "error", err, "accountNumber", account.AccountNumber, "region", regionName)
+			return resources, err
+		}
+		domainStatusList = append(domainStatusList, describeOutput.DomainStatusList...)
 	}
 
-	for _, domainStatus := range describeOutput.DomainStatusList {
+	for _, domainStatus := range domainStatusList {
 		tags := make(map[string][]string)
 
 		// Get Tags for the domain

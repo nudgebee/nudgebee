@@ -428,9 +428,8 @@ func (a *awsSystemsManager) GetResources(ctx providers.CloudProviderContext, acc
 
 	// Get Parameter Store parameters
 	paramPaginator := ssm.NewDescribeParametersPaginator(svc, &ssm.DescribeParametersInput{})
-	paramCount := 0
-	for paramPaginator.HasMorePages() && paramCount < 100 { // Limit to 100 parameters
-		result, err := paramPaginator.NextPage(context.TODO())
+	for paramPaginator.HasMorePages() {
+		result, err := paramPaginator.NextPage(ctx.GetContext())
 		if err != nil {
 			ctx.GetLogger().Error("failed to fetch SSM parameters", "error", err, "accountNumber", account.AccountNumber, "region", region)
 			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch SSM parameters")
@@ -485,11 +484,6 @@ func (a *awsSystemsManager) GetResources(ctx providers.CloudProviderContext, acc
 				Type:        getAwsServiceResourceType(ServiceNameSystemsManager, "parameter"),
 			}
 			resources = append(resources, resource)
-			paramCount++
-
-			if paramCount >= 100 {
-				break
-			}
 		}
 	}
 
@@ -556,8 +550,10 @@ func (a *awsSystemsManager) GetResources(ctx providers.CloudProviderContext, acc
 		}
 	}
 
-	// Get Patch Baselines
-	baselineResult, err := svc.DescribePatchBaselines(context.TODO(), &ssm.DescribePatchBaselinesInput{
+	// Get Patch Baselines. DescribePatchBaselines is paged, so a single call
+	// leaves out every baseline past the first page.
+	var baselines []types.PatchBaselineIdentity
+	baselinePaginator := ssm.NewDescribePatchBaselinesPaginator(svc, &ssm.DescribePatchBaselinesInput{
 		Filters: []types.PatchOrchestratorFilter{
 			{
 				Key:    aws.String("OWNER"),
@@ -565,55 +561,59 @@ func (a *awsSystemsManager) GetResources(ctx providers.CloudProviderContext, acc
 			},
 		},
 	})
-	if err != nil {
-		ctx.GetLogger().Warn("failed to fetch SSM patch baselines", "error", err, "accountNumber", account.AccountNumber, "region", region)
-	} else {
-		for _, baseline := range baselineResult.BaselineIdentities {
-			if baseline.BaselineId == nil {
-				ctx.GetLogger().Warn("Skipping SSM patch baseline due to missing ID")
-				continue
-			}
+	for baselinePaginator.HasMorePages() {
+		page, err := baselinePaginator.NextPage(ctx.GetContext())
+		if err != nil {
+			ctx.GetLogger().Warn("failed to fetch SSM patch baselines", "error", err, "accountNumber", account.AccountNumber, "region", region)
+			break
+		}
+		baselines = append(baselines, page.BaselineIdentities...)
+	}
+	for _, baseline := range baselines {
+		if baseline.BaselineId == nil {
+			ctx.GetLogger().Warn("Skipping SSM patch baseline due to missing ID")
+			continue
+		}
 
-			tags := make(map[string][]string)
+		tags := make(map[string][]string)
 
-			// Get tags for the patch baseline
-			tagsResult, err := svc.ListTagsForResource(context.TODO(), &ssm.ListTagsForResourceInput{
-				ResourceType: types.ResourceTypeForTaggingPatchBaseline,
-				ResourceId:   baseline.BaselineId,
-			})
-			if err != nil {
-				ctx.GetLogger().Warn("failed to fetch SSM patch baseline tags", "error", err, "baselineId", *baseline.BaselineId)
-			} else if tagsResult.TagList != nil {
-				for _, tag := range tagsResult.TagList {
-					if tag.Key != nil && tag.Value != nil {
-						tags[*tag.Key] = append(tags[*tag.Key], *tag.Value)
-					}
+		// Get tags for the patch baseline
+		tagsResult, err := svc.ListTagsForResource(context.TODO(), &ssm.ListTagsForResourceInput{
+			ResourceType: types.ResourceTypeForTaggingPatchBaseline,
+			ResourceId:   baseline.BaselineId,
+		})
+		if err != nil {
+			ctx.GetLogger().Warn("failed to fetch SSM patch baseline tags", "error", err, "baselineId", *baseline.BaselineId)
+		} else if tagsResult.TagList != nil {
+			for _, tag := range tagsResult.TagList {
+				if tag.Key != nil && tag.Value != nil {
+					tags[*tag.Key] = append(tags[*tag.Key], *tag.Value)
 				}
 			}
-
-			metaMap := structToMap(baseline)
-
-			baselineArn := fmt.Sprintf("arn:aws:ssm:%s:%s:patchbaseline/%s", region, account.AccountNumber, *baseline.BaselineId)
-
-			baselineName := *baseline.BaselineId
-			if baseline.BaselineName != nil {
-				baselineName = *baseline.BaselineName
-			}
-
-			resource := providers.Resource{
-				Id:          *baseline.BaselineId,
-				ServiceName: ServiceNameSystemsManager,
-				Name:        baselineName,
-				Status:      providers.ResourceStatusActive,
-				Region:      region,
-				Tags:        tags,
-				Meta:        metaMap,
-				Arn:         baselineArn,
-				CreatedAt:   time.Time{},
-				Type:        getAwsServiceResourceType(ServiceNameSystemsManager, "patchbaseline"),
-			}
-			resources = append(resources, resource)
 		}
+
+		metaMap := structToMap(baseline)
+
+		baselineArn := fmt.Sprintf("arn:aws:ssm:%s:%s:patchbaseline/%s", region, account.AccountNumber, *baseline.BaselineId)
+
+		baselineName := *baseline.BaselineId
+		if baseline.BaselineName != nil {
+			baselineName = *baseline.BaselineName
+		}
+
+		resource := providers.Resource{
+			Id:          *baseline.BaselineId,
+			ServiceName: ServiceNameSystemsManager,
+			Name:        baselineName,
+			Status:      providers.ResourceStatusActive,
+			Region:      region,
+			Tags:        tags,
+			Meta:        metaMap,
+			Arn:         baselineArn,
+			CreatedAt:   time.Time{},
+			Type:        getAwsServiceResourceType(ServiceNameSystemsManager, "patchbaseline"),
+		}
+		resources = append(resources, resource)
 	}
 
 	return resources, nil

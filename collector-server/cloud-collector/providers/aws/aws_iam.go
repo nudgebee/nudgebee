@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/iam/types"
 )
 
 // IAMRecommendationsProvider generates IAM-related security recommendations
@@ -331,16 +332,32 @@ func getIAMClient(ctx providers.CloudProviderContext, account providers.Account)
 	return &iamClientWrapper{iam.NewFromConfig(cfg)}, nil
 }
 
+// listAllIAMUsers returns every IAM user in the account. ListUsers returns at
+// most 100 users per call and flags the rest with IsTruncated, so a single call
+// silently leaves later users out of every per-user check.
+func listAllIAMUsers(ctx providers.CloudProviderContext, client IAMClientAPI) ([]types.User, error) {
+	var users []types.User
+	paginator := iam.NewListUsersPaginator(client, &iam.ListUsersInput{})
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx.GetContext())
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, page.Users...)
+	}
+	return users, nil
+}
+
 // 1. MFA enabled for users
 func checkUserMFA(client IAMClientAPI, ctx providers.CloudProviderContext, account providers.Account) ([]providers.Recommendation, error) {
 	var recs []providers.Recommendation
 
-	users, err := client.ListUsers(ctx.GetContext(), &iam.ListUsersInput{})
+	users, err := listAllIAMUsers(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, user := range users.Users {
+	for _, user := range users {
 		mfa, err := client.ListMFADevices(ctx.GetContext(), &iam.ListMFADevicesInput{
 			UserName: user.UserName,
 		})
@@ -361,12 +378,12 @@ func checkUserMFA(client IAMClientAPI, ctx providers.CloudProviderContext, accou
 func checkAccessKeyRotation(client IAMClientAPI, ctx providers.CloudProviderContext, account providers.Account) ([]providers.Recommendation, error) {
 	var recs []providers.Recommendation
 
-	users, err := client.ListUsers(ctx.GetContext(), &iam.ListUsersInput{})
+	users, err := listAllIAMUsers(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, user := range users.Users {
+	for _, user := range users {
 		keys, err := client.ListAccessKeys(ctx.GetContext(), &iam.ListAccessKeysInput{UserName: user.UserName})
 		if err != nil {
 			ctx.GetLogger().Warn("failed to list access keys", "user", *user.UserName, "error", err)
@@ -457,12 +474,12 @@ func checkRootAccountSecurity(client IAMClientAPI, ctx providers.CloudProviderCo
 func checkInactiveUsers(client IAMClientAPI, ctx providers.CloudProviderContext, account providers.Account) ([]providers.Recommendation, error) {
 	var recs []providers.Recommendation
 
-	users, err := client.ListUsers(ctx.GetContext(), &iam.ListUsersInput{})
+	users, err := listAllIAMUsers(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, user := range users.Users {
+	for _, user := range users {
 		if user.PasswordLastUsed != nil {
 			age := time.Since(*user.PasswordLastUsed)
 			if age.Hours() > 24*90 {
@@ -479,12 +496,12 @@ func checkInactiveUsers(client IAMClientAPI, ctx providers.CloudProviderContext,
 func checkAdminPolicyUsage(client IAMClientAPI, ctx providers.CloudProviderContext, account providers.Account) ([]providers.Recommendation, error) {
 	var recs []providers.Recommendation
 
-	users, err := client.ListUsers(ctx.GetContext(), &iam.ListUsersInput{})
+	users, err := listAllIAMUsers(ctx, client)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list users: %w", err)
 	}
 
-	for _, user := range users.Users {
+	for _, user := range users {
 		policies, err := client.ListAttachedUserPolicies(ctx.GetContext(), &iam.ListAttachedUserPoliciesInput{UserName: user.UserName})
 		if err != nil {
 			ctx.GetLogger().Warn("failed to list attached user policies", "user", *user.UserName, "error", err)
@@ -505,12 +522,12 @@ func checkAdminPolicyUsage(client IAMClientAPI, ctx providers.CloudProviderConte
 func checkInlinePolicies(client IAMClientAPI, ctx providers.CloudProviderContext, account providers.Account) ([]providers.Recommendation, error) {
 	var recs []providers.Recommendation
 
-	users, err := client.ListUsers(ctx.GetContext(), &iam.ListUsersInput{})
+	users, err := listAllIAMUsers(ctx, client)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list users: %w", err)
 	}
 
-	for _, user := range users.Users {
+	for _, user := range users {
 		inline, err := client.ListUserPolicies(ctx.GetContext(), &iam.ListUserPoliciesInput{UserName: user.UserName})
 		if err != nil {
 			ctx.GetLogger().Warn("failed to list inline policies", "user", *user.UserName, "error", err)
@@ -529,11 +546,11 @@ func checkInlinePolicies(client IAMClientAPI, ctx providers.CloudProviderContext
 func checkExcessiveAccessKeys(client IAMClientAPI, ctx providers.CloudProviderContext, account providers.Account) ([]providers.Recommendation, error) {
 	var recs []providers.Recommendation
 
-	users, err := client.ListUsers(ctx.GetContext(), &iam.ListUsersInput{})
+	users, err := listAllIAMUsers(ctx, client)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list users for excessive key check: %w", err)
 	}
-	for _, user := range users.Users {
+	for _, user := range users {
 		keys, err := client.ListAccessKeys(ctx.GetContext(), &iam.ListAccessKeysInput{UserName: user.UserName})
 		if err != nil {
 			ctx.GetLogger().Warn("failed to list access keys for excessive key check", "user", *user.UserName, "error", err)
@@ -552,11 +569,11 @@ func checkExcessiveAccessKeys(client IAMClientAPI, ctx providers.CloudProviderCo
 func checkUnusedAccessKeys(client IAMClientAPI, ctx providers.CloudProviderContext, account providers.Account) ([]providers.Recommendation, error) {
 	var recs []providers.Recommendation
 
-	users, err := client.ListUsers(ctx.GetContext(), &iam.ListUsersInput{})
+	users, err := listAllIAMUsers(ctx, client)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list users for unused key check: %w", err)
 	}
-	for _, user := range users.Users {
+	for _, user := range users {
 		keys, err := client.ListAccessKeys(ctx.GetContext(), &iam.ListAccessKeysInput{UserName: user.UserName})
 		if err != nil {
 			ctx.GetLogger().Warn("failed to list access keys for unused key check", "user", *user.UserName, "error", err)

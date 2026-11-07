@@ -183,8 +183,10 @@ func getECSServices(cfg aws.Config, resourceType string) []string {
 	for clustersPaginator.HasMorePages() {
 		clustersOutput, err := clustersPaginator.NextPage(context.TODO())
 		if err != nil {
-			// In a real implementation, you'd want to log this error
-			continue
+			// A failed NextPage does not advance the paginator, so retrying
+			// with continue would spin on the same page forever.
+			slog.Warn("ecs metrics: failed to list clusters", "region", cfg.Region, "error", err)
+			break
 		}
 
 		for _, clusterArn := range clustersOutput.ClusterArns {
@@ -194,8 +196,8 @@ func getECSServices(cfg aws.Config, resourceType string) []string {
 			for servicesPaginator.HasMorePages() {
 				servicesOutput, err := servicesPaginator.NextPage(context.TODO())
 				if err != nil {
-					// Log this error as well
-					continue
+					slog.Warn("ecs metrics: failed to list services", "region", cfg.Region, "cluster", clusterArn, "error", err)
+					break
 				}
 				serviceArns = append(serviceArns, servicesOutput.ServiceArns...)
 			}
