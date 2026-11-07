@@ -10359,39 +10359,29 @@ var table_metadata = map[string]TableDefinition{
 				return matched, remaining
 			}
 
-			// Extract message_search filters from WHERE and convert to EXISTS subquery
-			messageSearchColumns := []string{"message_search"}
-			messageSearchWhere, remaining := splitWhereClause(request.Where, messageSearchColumns)
-			request.Where = remaining
-
 			// Extract extract_event_ids_from_title flag from WHERE
 			extractEventIdsColumns := []string{"extract_event_ids_from_title"}
-			extractEventIdsWhere, remaining2 := splitWhereClause(remaining, extractEventIdsColumns)
+			extractEventIdsWhere, remaining2 := splitWhereClause(request.Where, extractEventIdsColumns)
 
 			// Extract event_status filter from WHERE (filters by event status of IDs in title)
 			eventStatusColumns := []string{"event_status"}
 			eventStatusWhere, remaining3 := splitWhereClause(remaining2, eventStatusColumns)
 			request.Where = remaining3
 
-			messageSearchSQL := ""
-			if hasFilters(messageSearchWhere) {
-				tempTableDef := TableDefinition{
-					Columns: map[string]ColumnDefinition{
-						"message_search": {
-							Type: ColumnDefinitionTypeString,
-							Def:  "ms.message",
-						},
-					},
-					Type:   Normal,
-					Def:    "llm_conversation_messages",
-					Name:   "llm_conversation_messages",
-					Source: database.Metastore,
-				}
-				searchWhereStr, err := generateWhereClause(messageSearchWhere, tempTableDef)
+			// message_search is not a column of the row: it matches when any of the
+			// conversation's messages does. The search box sends it OR'd with title,
+			// so it cannot be split out of the tree into its own EXISTS — that turned
+			// the OR into an AND (#43351). Instead the whole filter tree is applied in
+			// a wrapper query, structure intact, with each message_search filter
+			// rewritten to an EXISTS over the conversation's messages.
+			wrapperWhereSQL := ""
+			if whereReferencesColumns(request.Where, map[string]bool{"message_search": true}) {
+				var err error
+				wrapperWhereSQL, err = conversationListMessageSearchWhere(request.Where)
 				if err != nil {
-					return "", request, fmt.Errorf("failed to generate message search where clause: %w", err)
+					return "", request, err
 				}
-				messageSearchSQL = fmt.Sprintf(" AND EXISTS (SELECT 1 FROM llm_conversation_messages ms WHERE ms.conversation_id = c.id AND (%s))", searchWhereStr)
+				request.Where = QueryWhereClause{Binary: make(BinaryWhereClause)}
 			}
 
 			extractEventIdSQL := ""
@@ -10420,7 +10410,7 @@ var table_metadata = map[string]TableDefinition{
 				}
 			}
 
-			def := fmt.Sprintf(`(
+			def := fmt.Sprintf(`
 				SELECT
 					c.id::text as id,
 					c.updated_at,
@@ -10449,74 +10439,14 @@ var table_metadata = map[string]TableDefinition{
 					WHERE m.conversation_id = c.id
 					AND m.message_type = 'generation'
 					AND m.role = 'human'
-				)%s%s%s
-			) as llm_list_conversations`, userIdSQL, messageSearchSQL, extractEventIdSQL, eventStatusSQL)
+				)%s%s`, userIdSQL, extractEventIdSQL, eventStatusSQL)
 
-			return def, request, nil
+			if wrapperWhereSQL != "" {
+				return "(SELECT * FROM (" + def + ") lc WHERE " + wrapperWhereSQL + ") as llm_list_conversations", request, nil
+			}
+			return "(" + def + ") as llm_list_conversations", request, nil
 		},
-		Columns: map[string]ColumnDefinition{
-			"id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "id",
-			},
-			"updated_at": {
-				Type: ColumnDefinitionTypeDatetime,
-				Def:  "updated_at",
-			},
-			"status": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "status",
-			},
-			"user_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "user_id",
-			},
-			"session_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "session_id",
-			},
-			"created_at": {
-				Type: ColumnDefinitionTypeDatetime,
-				Def:  "created_at",
-			},
-			"source": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "source",
-			},
-			"title": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "title",
-			},
-			"account_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "account_id",
-			},
-			"tenant_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "tenant_id",
-			},
-			"user_display_name": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "user_display_name",
-			},
-			"user_username": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "user_username",
-			},
-			"for_status": {
-				Type: ColumnDefinitionTypeJson,
-				Def:  "for_status",
-			},
-			"is_saved": {
-				Type: ColumnDefinitionTypeBoolean,
-				Def:  "is_saved",
-			},
-			"total_count": {
-				Type:         ColumnDefinitionTypeInt,
-				Def:          "COUNT(*) OVER()",
-				IsAggregated: true,
-			},
-		},
+		Columns: llmConversationListColumns,
 	},
 	"llm_conversation_detail_v2": {
 		Type:                Derived,
@@ -11649,4 +11579,167 @@ func podContainerStatusExpr(metaColumn string) string {
 	      ORDER BY c.grp, (c.value->'state'->'waiting'->>'reason') IS NULL, c.ord
 	      LIMIT 1
 	   ) cs)`
+}
+
+// llmConversationListColumns are llm_conversation_list_v2's columns. They live
+// outside table_metadata so the table's DefGenerator can build its message
+// search wrapper against them (a map entry cannot refer to its own map).
+var llmConversationListColumns = map[string]ColumnDefinition{
+	"id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "id",
+	},
+	"updated_at": {
+		Type: ColumnDefinitionTypeDatetime,
+		Def:  "updated_at",
+	},
+	"status": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "status",
+	},
+	"user_id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "user_id",
+	},
+	"session_id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "session_id",
+	},
+	"created_at": {
+		Type: ColumnDefinitionTypeDatetime,
+		Def:  "created_at",
+	},
+	"source": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "source",
+	},
+	"title": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "title",
+	},
+	"account_id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "account_id",
+	},
+	"tenant_id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "tenant_id",
+	},
+	"user_display_name": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "user_display_name",
+	},
+	"user_username": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "user_username",
+	},
+	"for_status": {
+		Type: ColumnDefinitionTypeJson,
+		Def:  "for_status",
+	},
+	"is_saved": {
+		Type: ColumnDefinitionTypeBoolean,
+		Def:  "is_saved",
+	},
+	"total_count": {
+		Type:         ColumnDefinitionTypeInt,
+		Def:          "COUNT(*) OVER()",
+		IsAggregated: true,
+	},
+}
+
+// messageSearchMatchPrefix names the wrapper columns that carry each rewritten
+// message_search filter.
+const messageSearchMatchPrefix = "message_search_match_"
+
+// conversationMessageSearchExpr is what message_search matches: the first 1000
+// characters of each message. It must stay byte-identical to the expression of
+// idx_llm_conv_messages_message_trgm (migration V1102), or the planner cannot
+// use that index and every search reads all message text again — 140s+ on dev,
+// where machine-written investigation prompts hold ~10 GB of it (#43351). What
+// people type averages ~600 characters, so the prefix covers it.
+const conversationMessageSearchExpr = "left(ms.message, 1000)"
+
+// conversationListMessageSearchWhere renders llm_conversation_list_v2's filter
+// tree for the wrapper query (alias lc) that sits over the conversation rows.
+// Each message_search filter becomes, in the same place in the tree, a test that
+// one of the conversation's messages matches, so `_or: [{message_search},
+// {title}]` keeps its OR and `_not: {message_search}` means no message matches.
+// The test is an uncorrelated IN rather than a per-row EXISTS: the subquery runs
+// once off the trigram index and the outer rows probe its hashed result.
+func conversationListMessageSearchWhere(where QueryWhereClause) (string, error) {
+	messageDef := TableDefinition{
+		Columns: map[string]ColumnDefinition{
+			"message_search": {Type: ColumnDefinitionTypeString, Def: conversationMessageSearchExpr},
+		},
+		Type:   Normal,
+		Name:   "llm_conversation_messages",
+		Source: database.Metastore,
+	}
+	wrapperDef := TableDefinition{
+		Columns: make(map[string]ColumnDefinition, len(llmConversationListColumns)),
+		Type:    Normal,
+		Name:    "llm_conversation_list_v2",
+		Source:  database.Metastore,
+	}
+	for name, col := range llmConversationListColumns {
+		wrapperDef.Columns[name] = col
+	}
+
+	var rewrite func(w QueryWhereClause) (QueryWhereClause, error)
+	rewrite = func(w QueryWhereClause) (QueryWhereClause, error) {
+		out := QueryWhereClause{Binary: make(BinaryWhereClause, len(w.Binary))}
+		for col, clauses := range w.Binary {
+			if strings.HasPrefix(col, messageSearchMatchPrefix) {
+				return out, fmt.Errorf("column %s defined in where clause not found in table llm_conversation_list_v2", col)
+			}
+			if col != "message_search" {
+				out.Binary[col] = clauses
+				continue
+			}
+			matchSQL, err := generateWhereClause(QueryWhereClause{Binary: BinaryWhereClause{col: clauses}}, messageDef)
+			if err != nil {
+				return out, fmt.Errorf("failed to generate message search where clause: %w", err)
+			}
+			// Numbered in tree order, so the SQL is the same on every call.
+			// Requests cannot name these (rejected above), so a request key can
+			// never stand in for, or collide with, a generated EXISTS.
+			name := fmt.Sprintf("%s%d", messageSearchMatchPrefix, len(wrapperDef.Columns)-len(llmConversationListColumns))
+			wrapperDef.Columns[name] = ColumnDefinition{
+				Type: ColumnDefinitionTypeBoolean,
+				// IS NOT NULL keeps a `_not` correct: one NULL in the list
+				// would make NOT IN unknown for every row.
+				Def: "lc.id::uuid IN (SELECT ms.conversation_id FROM llm_conversation_messages ms WHERE ms.conversation_id IS NOT NULL AND (" + matchSQL + "))",
+			}
+			out.Binary[name] = map[BinaryWhereClauseType]any{Eq: true}
+		}
+		for _, c := range w.And {
+			r, err := rewrite(c)
+			if err != nil {
+				return out, err
+			}
+			out.And = append(out.And, r)
+		}
+		for _, c := range w.Or {
+			r, err := rewrite(c)
+			if err != nil {
+				return out, err
+			}
+			out.Or = append(out.Or, r)
+		}
+		if w.Not != nil {
+			r, err := rewrite(*w.Not)
+			if err != nil {
+				return out, err
+			}
+			out.Not = &r
+		}
+		return out, nil
+	}
+
+	rewritten, err := rewrite(where)
+	if err != nil {
+		return "", err
+	}
+	return generateWhereClause(rewritten, wrapperDef)
 }
