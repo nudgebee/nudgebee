@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"os"
 	"regexp"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -237,4 +239,115 @@ func TestResolveFingerprintFallbackRules(t *testing.T) {
 	assert.True(t, IsResolveByFingerprint(withFp(EventStatusClosed, "")))
 	assert.False(t, IsResolveByFingerprint(withFp(EventStatusFiring, "")))
 	assert.False(t, IsResolveByFingerprint(Event{Status: EventStatusResolved}))
+}
+
+// Issue #43642: a resolve that names no firing passes the end time it reports as
+// the bound the close compares starts_at against, so a late resolved#1 cannot close
+// firing#2. The SQL itself is exercised against Postgres in
+// TestLateResolveDoesNotCloseALaterFiring_Postgres.
+func TestInvestigateEvent_ResolveByFingerprintBoundsCloseByReportedEnd(t *testing.T) {
+	mock, notified := setupResolveTest(t)
+	endsAt := time.Date(2026, 11, 7, 10, 5, 0, 0, time.UTC)
+	e := automationEvent(EventStatusResolved, "", "calico-node:unavailable")
+	e.EndsAt = &endsAt
+
+	// firing#2 started after endsAt, so the guarded statement matches nothing.
+	mock.ExpectQuery(closeByFingerprin).
+		WithArgs(resolveTestTenant, resolveTestAccount, e.Fingerprint, "CLOSED", endsAt, "automation").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	id, err := InvestigateEvent(resolveTestContext(), e, "")
+	require.NoError(t, err)
+	assert.Empty(t, id)
+	assert.Empty(t, *notified)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestLateResolveDoesNotCloseALaterFiring_Postgres replays issue #43642 against a
+// real Postgres: firing#1, resolved#1, firing#2, then resolved#1 delivered again.
+// firing#2 must stay open; a resolve with no end time (stamped with the delivery
+// time) must still close it. Runs both fingerprint closes — the trigger_investigation
+// one and the webhook one. Skipped unless NB_TEST_PG_DSN is set:
+//
+//	docker run -d --name nb-pg-test -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=nbtest -p 5434:5432 postgres:16
+//	NB_TEST_PG_DSN='postgres://postgres:postgres@localhost:5434/nbtest?sslmode=disable' \
+//	  go test ./event/ -run TestLateResolveDoesNotCloseALaterFiring_Postgres -v
+//
+// It works on a temp table that shadows events, so it needs no schema and leaves
+// nothing behind.
+func TestLateResolveDoesNotCloseALaterFiring_Postgres(t *testing.T) {
+	dsn := os.Getenv("NB_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("NB_TEST_PG_DSN not set; skipping live Postgres check")
+	}
+	db, err := sqlx.Connect("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1) // the temp table lives on one connection
+	dbms := &database.DatabaseManager{Db: db}
+
+	// The columns the close statements read and write, typed as in production
+	// (starts_at/ends_at are timestamp without time zone since V175).
+	_, err = db.Exec(`create temp table events (
+		id text primary key, tenant uuid, cloud_account_id uuid, fingerprint text, finding_id text,
+		source text, status text, starts_at timestamp, ends_at timestamp)`)
+	require.NoError(t, err)
+
+	at := func(hhmm string) time.Time {
+		ts, err := time.Parse("2006-01-02 15:04", "2000-01-01 "+hhmm)
+		require.NoError(t, err)
+		return ts.UTC()
+	}
+	const fp = "workload:KubePodCrashLooping"
+	fire := func(id string, startsAt time.Time) {
+		_, err := db.Exec(`insert into events values ($1, $2, $3, $4, $1, 'alertmanager', 'FIRING', $5, null)`,
+			id, resolveTestTenant, resolveTestAccount, fp, startsAt)
+		require.NoError(t, err)
+	}
+	status := func(id string) (s string) {
+		require.NoError(t, db.Get(&s, `select status from events where id = $1`, id))
+		return s
+	}
+
+	closers := map[string]func(endsAt time.Time) []string{
+		"trigger_investigation": func(endsAt time.Time) []string {
+			ids, err := closeEventsByFingerprint(dbms, resolveTestTenant, resolveTestAccount, fp, "alertmanager", endsAt)
+			require.NoError(t, err)
+			return ids
+		},
+		// Through dbms.Query, as integrations/core's closeEventsByResolveKey runs it:
+		// that path renumbers each placeholder occurrence, so $5 is bound twice.
+		"webhook": func(endsAt time.Time) []string {
+			rows, err := dbms.Query(eventtypes.ResolveEventQuery, resolveTestTenant, resolveTestAccount, fp, "CLOSED", endsAt)
+			require.NoError(t, err)
+			defer func() { _ = rows.Close() }()
+			var ids []string
+			for rows.Next() {
+				var id string
+				require.NoError(t, rows.Scan(&id))
+				ids = append(ids, id)
+			}
+			require.NoError(t, rows.Err())
+			return ids
+		},
+	}
+	for name, closeByFingerprint := range closers {
+		t.Run(name, func(t *testing.T) {
+			_, err := db.Exec(`truncate events`)
+			require.NoError(t, err)
+
+			fire("firing-1", at("10:00"))
+			assert.Equal(t, []string{"firing-1"}, closeByFingerprint(at("10:05")), "resolved#1 closes firing#1")
+
+			fire("firing-2", at("10:10"))
+			assert.Empty(t, closeByFingerprint(at("10:05")), "a late resolved#1 must not close firing#2")
+			assert.Equal(t, "FIRING", status("firing-2"))
+
+			assert.Equal(t, []string{"firing-2"}, closeByFingerprint(eventtypes.ResolveEndsAt(time.Time{})),
+				"a resolve with no end time still closes a firing that started before delivery")
+			var endsAt time.Time
+			require.NoError(t, db.Get(&endsAt, `select ends_at from events where id = 'firing-2'`))
+			assert.False(t, endsAt.Before(at("10:10")), "firing#2 must not end before it started")
+		})
+	}
 }

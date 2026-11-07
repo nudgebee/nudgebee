@@ -679,6 +679,30 @@ def _forward_agent_resolve(
     return True
 
 
+def _latest_open_event_resolved_by(cloud_account_id, tenant, finding):
+    """The open event a RESOLVED finding closes: the latest one of its fingerprint
+    that started at or before the resolve ended.
+
+    Without the starts_at bound a resolve delivered late (a retry, a slow queue)
+    closed the firing that came after it: firing#1, resolved#1, firing#2, then
+    resolved#1 again closed firing#2, and an active alert read as resolved
+    (issue #43642). A finding with no usable ends_at is bounded by now, so it
+    still closes any firing that started before it arrived. Rows with no
+    starts_at stay closable. events.starts_at is a naive-UTC timestamp, hence
+    _as_naive_utc.
+    """
+    resolved_at = _as_naive_utc(finding.get("ends_at"))
+    if resolved_at is None or resolved_at.year <= 1:
+        resolved_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    return database.run_query(
+        "select * from events where cloud_account_id=%s and tenant=%s and "
+        "fingerprint=%s and status != 'CLOSED' and (starts_at is null or starts_at <= %s) "
+        "order by created_at desc limit 1",
+        [cloud_account_id, tenant, finding["fingerprint"], resolved_at],
+        cursor_factory=extras.RealDictCursor,
+    )
+
+
 def run_event_handler_async(content: str | dict) -> None:
     if isinstance(content, dict):
         data = content
@@ -725,12 +749,7 @@ def run_event_handler_async(content: str | dict) -> None:
 
     resource_key, resources_data = get_resource_info(cloud_account_id, finding, tenant)
     if "RESOLVED" in finding["title"]:
-        existing_events = database.run_query(
-            "select * from events where cloud_account_id=%s and tenant=%s and "
-            "fingerprint=%s and status != 'CLOSED' order by created_at desc limit 1",
-            [cloud_account_id, tenant, finding["fingerprint"]],
-            cursor_factory=extras.RealDictCursor,
-        )
+        existing_events = _latest_open_event_resolved_by(cloud_account_id, tenant, finding)
         if existing_events and len(existing_events) > 0:
             existing_event = existing_events[0]
             handle_existing_resolved_event(cloud_account_id, existing_event)

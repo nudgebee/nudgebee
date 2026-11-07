@@ -32,10 +32,10 @@ func TestResolveEventAlsoClosesLegacyFingerprint(t *testing.T) {
 	const tenant, account = "7a1d0c3e-0000-4000-8000-000000000001", "7a1d0c3e-0000-4000-8000-0000000000a1"
 	const groupKey, legacyKey = "8249055-issue.id:655bd304-5322-11f0-80d4-da7ad0900000", "8249055-"
 
-	// prepareQueryForIn renumbers placeholders in textual order: $4, $5, $1, $2, $3, $3, $4.
+	// prepareQueryForIn renumbers placeholders in textual order: $4, $5, $1, $2, $3, $3, $5, $4.
 	for _, key := range []string{groupKey, legacyKey} {
 		mock.ExpectQuery(`update events set status`).
-			WithArgs("CLOSED", sqlmock.AnyArg(), tenant, account, key, key, "CLOSED").
+			WithArgs("CLOSED", sqlmock.AnyArg(), tenant, account, key, key, sqlmock.AnyArg(), "CLOSED").
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	}
 
