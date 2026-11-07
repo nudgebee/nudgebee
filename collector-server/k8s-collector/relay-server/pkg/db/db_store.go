@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
 	"golang.org/x/crypto/bcrypt"
@@ -729,6 +730,15 @@ func (p *pgStore) UpsertAgentDatasources(ctx context.Context, accountID, agentTy
 
 	var errs []error
 	for _, ds := range datasources {
+		// The agent reports what the server pushed it too. A pushed
+		// datasource's id is its integration's id (see QueryProxyDatasources),
+		// so it is an integration already; registering it again would add a
+		// second, agent-owned row with the same name. Leaving it out of
+		// upsertedIDs also removes such a copy written before this check.
+		if isPushedDatasourceID(ds.ID) {
+			continue
+		}
+
 		// Map proxy type to integration type name
 		integrationType := proxyTypeToIntegrationType(ds.ProxyType, ds.Type)
 		if integrationType == "" {
@@ -841,6 +851,15 @@ func (p *pgStore) UpsertAgentDatasources(ctx context.Context, accountID, agentTy
 	}
 
 	return errors.Join(errs...)
+}
+
+// isPushedDatasourceID reports whether an inventory item is one the server
+// pushed: those carry their integration's UUID as id, while the agent's own
+// datasources are "local:<name>" and derived ones (a discovery datasource's
+// ssh access) add a suffix to their parent's id.
+func isPushedDatasourceID(id string) bool {
+	_, err := uuid.Parse(id)
+	return err == nil
 }
 
 // removeStaleAgentDatasources releases this agent's claim on every
