@@ -1500,11 +1500,7 @@ func executeSqlQuery(caller context.Context, source database.DatabaseManagerType
 		}
 	}()
 
-	// start with default initial capacity
-	if limit <= 0 {
-		limit = 1000
-	}
-	rowsMap := make([]QueryRow, 0, limit)
+	rowsMap := make([]QueryRow, 0, initialRowCapacity(limit))
 	columns, err := rows.Columns()
 	if err != nil {
 		slog.Error("sql: unable to get columns", "error", err)
