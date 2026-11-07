@@ -89,7 +89,13 @@ type FilterValueItem struct {
 type FilterResult struct {
 	FilterType EventFilterType   `json:"filter_type"`
 	Values     []FilterValueItem `json:"values"`
-	Total      int               `json:"total"`
+	// Total is the number of values returned, not the number that exist: the
+	// query stops at the request's limit. HasMore says it stopped there.
+	Total   int  `json:"total"`
+	HasMore bool `json:"has_more"`
+	// Error is set when this filter's query failed; Values is then empty because
+	// the values are unknown, not because there are none.
+	Error string `json:"error,omitempty"`
 }
 
 // GetEventFilterValuesResponse represents the response

@@ -1124,6 +1124,12 @@ func UpdateResolutionStatus(ctx *security.RequestContext) error {
 		ctx.GetLogger().Error("error reconciling settled recommendations", "error", err)
 	}
 
+	// A timed-out agent task can still report success after its resolution was
+	// settled Failed; the loop below reads only InProgress rows and never sees it.
+	if err := settleLateAgentReports(ctx, dbms); err != nil {
+		ctx.GetLogger().Error("error settling late agent reports", "error", err)
+	}
+
 	// Ticket delegations settle from the local tickets table — the poll below
 	// deliberately skips Ticket rows because no adapter can poll a ticket.
 	if err := SyncTicketResolutions(ctx); err != nil {

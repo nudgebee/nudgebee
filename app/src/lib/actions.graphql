@@ -7543,6 +7543,8 @@ type EventFilterResult {
   filter_type: String!
   values: [EventFilterValueItem!]!
   total: Int!
+  has_more: Boolean
+  error: String
 }
 
 type EventFilterValueItem {

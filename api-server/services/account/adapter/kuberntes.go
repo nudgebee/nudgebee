@@ -712,16 +712,33 @@ func agentTaskResolution(status, message string) (RecommendationResolutionStatus
 	case "FAILED":
 		return RecommendationResolutionStatusFailed, agentFailureMessage(message)
 	case "TIMEOUT":
-		// Written by CleanUpAgentTask when the agent never picked the task up (or never
-		// reported back). Without this case the task read as in progress forever.
-		return RecommendationResolutionStatusFailed, agentTaskTimeoutMessage
+		// Written by the cleanup job when the agent never picked the task up or never
+		// reported back. Without this case the task read as in progress forever.
+		if agentTaskTimedOutAfterPickup(message) {
+			return RecommendationResolutionStatusFailed, agentTaskNoReportMessage
+		}
+		return RecommendationResolutionStatusFailed, agentTaskNotPickedUpMessage
 	}
 	return RecommendationResolutionStatusInProgress, message
 }
 
-// agentTaskTimeoutMessage is shown when an agent task timed out. The task may have
-// been mid-apply when it timed out, so the user is told to check before retrying.
-const agentTaskTimeoutMessage = "Timed out waiting for the cluster agent to apply this change. Check that the agent is connected and whether the change was applied, then try again."
+// Messages for an agent task that timed out (status TIMEOUT). The cleanup job marks
+// a task the agent had already picked up with timed_out_after_pickup: that change
+// may have been applied, and a late report from the agent still settles it
+// (SettleLateAgentReports). One never picked up was not applied.
+const (
+	agentTaskNotPickedUpMessage = "The cluster agent did not pick up this change in time, so it was not applied. Check that the agent is connected, then try again."
+	agentTaskNoReportMessage    = "The cluster agent started applying this change but did not report back in time. Check whether it was applied before retrying; if the agent reports later, this status updates on its own."
+)
+
+// agentTaskTimedOutAfterPickup reports whether a TIMEOUT task's response carries
+// the cleanup job's timed_out_after_pickup marker.
+func agentTaskTimedOutAfterPickup(response string) bool {
+	var parsed struct {
+		TimedOutAfterPickup bool `json:"timed_out_after_pickup"`
+	}
+	return json.Unmarshal([]byte(response), &parsed) == nil && parsed.TimedOutAfterPickup
+}
 
 // agentFailureMessage returns the reason out of a failed agent task's response. The agent answers
 // {"msg": "...", "success": false, ...}; stored whole, every screen that says why an attempt failed

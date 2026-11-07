@@ -116,17 +116,17 @@
   {% set accounts_with_data = [] %}
   {%- for account in insights.data.cloud_accounts %}
     {%- set current_app_event_row = highlight1.data.app_events.rows | selectattr('account_id', 'equalto', account.id) | first %}
-    {%- set previous_app_event_row = highlight2.data.app_events.rows | selectattr('account_id', 'equalto', account.id) | first %}
+    {%- set previous_app_event_row = (highlight2.data.app_events.rows | selectattr('account_id', 'equalto', account.id) | first) if highlight2 else none %}
     {%- set current_app_events = current_app_event_row.event_count if current_app_event_row else 0 %}
-    {%- set previous_app_events = previous_app_event_row.event_count if previous_app_event_row else 0 %}
+    {%- set previous_app_events = previous_app_event_row.event_count if previous_app_event_row else (0 if highlight2 else none) %}
     {%- set current_node_event_row = highlight1.data.node_events.rows | selectattr('account_id', 'equalto', account.id) | first %}
-    {%- set previous_node_event_row = highlight2.data.node_events.rows | selectattr('account_id', 'equalto', account.id) | first %}
+    {%- set previous_node_event_row = (highlight2.data.node_events.rows | selectattr('account_id', 'equalto', account.id) | first) if highlight2 else none %}
     {%- set current_node_events = current_node_event_row.event_count if current_node_event_row else 0 %}
-    {%- set previous_node_events = previous_node_event_row.event_count if previous_node_event_row else 0 %}
+    {%- set previous_node_events = previous_node_event_row.event_count if previous_node_event_row else (0 if highlight2 else none) %}
     {%- set current_pod_event_row = highlight1.data.pod_events.rows | selectattr('account_id', 'equalto', account.id) | first %}
-    {%- set previous_pod_event_row = highlight2.data.pod_events.rows | selectattr('account_id', 'equalto', account.id) | first %}
+    {%- set previous_pod_event_row = (highlight2.data.pod_events.rows | selectattr('account_id', 'equalto', account.id) | first) if highlight2 else none %}
     {%- set current_pod_events = current_pod_event_row.event_count if current_pod_event_row else 0 %}
-    {%- set previous_pod_events = previous_pod_event_row.event_count if previous_pod_event_row else 0 %}
+    {%- set previous_pod_events = previous_pod_event_row.event_count if previous_pod_event_row else (0 if highlight2 else none) %}
     {%- set total_highlights = current_app_events + current_node_events + current_pod_events %}
     {%- set recommendations = highlight1.data.recommendation_groupings.rows | selectattr('account_id', 'equalto', account.id) | list %}
     {%- set total_recommendations = recommendations | length %}
@@ -284,8 +284,10 @@
       <p style="font-family:'DM Sans',Arial,sans-serif; font-size:13.5px; color:#3D3D3D; line-height:1.6; margin:0 0 4px; padding-left:16px;">
         <span style="color:#6B7280; margin-right:6px;">&#8226;</span>
         <a href="{{ base_url }}/kubernetes/details/{{ account.id }}?accountId={{ account.id }}&amp;utm=email#events/app-errors" style="color:{{ _primary_color }}; text-decoration:none;">Application Errors</a>: {{ current_app_events }}
-        {% set diff_app_events = previous_app_events - current_app_events %}
-        {% if previous_app_events == 0 %}
+        {# previous_app_events is none when yesterday's counts could not be loaded: show no comparison #}
+        {% set diff_app_events = (previous_app_events or 0) - current_app_events %}
+        {% if previous_app_events is none %}
+        {% elif previous_app_events == 0 %}
           <span style="color:#6B7280;">(none yesterday)</span>
         {% elif diff_app_events > 0 %}
           (<span style="color:#22C55E;">&#9660; {{ ((diff_app_events / previous_app_events) * 100) | round(0) }}%</span>)
@@ -300,8 +302,10 @@
       <p style="font-family:'DM Sans',Arial,sans-serif; font-size:13.5px; color:#3D3D3D; line-height:1.6; margin:0 0 4px; padding-left:16px;">
         <span style="color:#6B7280; margin-right:6px;">&#8226;</span>
         <a href="{{ base_url }}/kubernetes/details/{{ account.id }}?accountId={{ account.id }}&amp;utm=email#events/node-errors" style="color:{{ _primary_color }}; text-decoration:none;">Node Errors</a>: {{ current_node_events }}
-        {% set diff_node_events = previous_node_events - current_node_events %}
-        {% if previous_node_events == 0 %}
+        {# previous_node_events is none when yesterday's counts could not be loaded: show no comparison #}
+        {% set diff_node_events = (previous_node_events or 0) - current_node_events %}
+        {% if previous_node_events is none %}
+        {% elif previous_node_events == 0 %}
           <span style="color:#6B7280;">(none yesterday)</span>
         {% elif diff_node_events > 0 %}
           (<span style="color:#22C55E;">&#9660; {{ ((diff_node_events / previous_node_events) * 100) | round(0) }}%</span>)
@@ -316,8 +320,10 @@
       <p style="font-family:'DM Sans',Arial,sans-serif; font-size:13.5px; color:#3D3D3D; line-height:1.6; margin:0 0 4px; padding-left:16px;">
         <span style="color:#6B7280; margin-right:6px;">&#8226;</span>
         <a href="{{ base_url }}/kubernetes/details/{{ account.id }}?accountId={{ account.id }}&amp;utm=email#events/pod-errors" style="color:{{ _primary_color }}; text-decoration:none;">Pod Errors</a>: {{ current_pod_events }}
-        {% set diff_pod_events = previous_pod_events - current_pod_events %}
-        {% if previous_pod_events == 0 %}
+        {# previous_pod_events is none when yesterday's counts could not be loaded: show no comparison #}
+        {% set diff_pod_events = (previous_pod_events or 0) - current_pod_events %}
+        {% if previous_pod_events is none %}
+        {% elif previous_pod_events == 0 %}
           <span style="color:#6B7280;">(none yesterday)</span>
         {% elif diff_pod_events > 0 %}
           (<span style="color:#22C55E;">&#9660; {{ ((diff_pod_events / previous_pod_events) * 100) | round(0) }}%</span>)

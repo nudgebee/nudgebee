@@ -366,7 +366,7 @@ func GetEventFilterValues(ctx *security.RequestContext, req GetEventFilterValues
 			if err != nil {
 				// Log error but don't fail - return empty result
 				ctx.GetLogger().Error("filter query failed", "type", filterType, "error", err)
-				result = &FilterResult{FilterType: filterType, Values: []FilterValueItem{}, Total: 0}
+				result = &FilterResult{FilterType: filterType, Values: []FilterValueItem{}, Total: 0, Error: "Unable to load filter values"}
 			}
 
 			mu.Lock()
@@ -478,7 +478,7 @@ func executeFilterQuery(
 		pq.Array(accountIDs),
 		req.StartTime,
 		req.EndTime,
-		limit,
+		limit + 1, // one extra row tells us the limit cut the list short
 	}
 
 	// Select query based on filter type and whether counts are needed
@@ -586,9 +586,20 @@ func executeFilterQuery(
 		return nil, fmt.Errorf("row iteration error: %w", err)
 	}
 
+	values, hasMore := trimFilterValues(values, limit)
 	return &FilterResult{
 		FilterType: filterType,
 		Values:     values,
 		Total:      len(values),
+		HasMore:    hasMore,
 	}, nil
+}
+
+// trimFilterValues cuts values fetched with limit+1 back to limit and reports
+// whether the extra row was there, i.e. whether more values exist.
+func trimFilterValues(values []FilterValueItem, limit int) ([]FilterValueItem, bool) {
+	if len(values) > limit {
+		return values[:limit], true
+	}
+	return values, false
 }

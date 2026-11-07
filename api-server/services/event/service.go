@@ -2592,6 +2592,12 @@ func UpdateResolutionStatus(ctx *security.RequestContext) error {
 		ctx.GetLogger().Error("error failing stale workflow execution resolutions", "error", err)
 	}
 
+	// A timed-out agent task can still report success after its resolution was
+	// settled Failed; the query below reads only InProgress rows and never sees it.
+	if err := settleLateAgentReports(ctx, dbms); err != nil {
+		ctx.GetLogger().Error("error settling late agent reports", "error", err)
+	}
+
 	// only check resolutions that are in progress and are user resolutions. A remediation run
 	// (CommandExecution) is settled by llm-server, which sent it; it has no adapter here.
 	// An automation run (WorkflowExecution) is settled by runbook-server, so it is skipped too;

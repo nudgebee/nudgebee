@@ -494,9 +494,16 @@ func SendDailyHighlightEmailReport(context *security.RequestContext, request Ten
 			return err
 		})
 		g.Go(func() error {
-			var err error
-			highlight2, err = getTroubleshootHighlights(context, tenant.Id, dayBeforeFormatted, yesterdayFormatted, accountIds, own)
-			return err
+			// The day before only feeds the "vs yesterday" comparison. Without it the
+			// report is still right, so send it with no comparison (highlight2 nil:
+			// the templates then show none) rather than skip the tenant's report.
+			prev, err := getTroubleshootHighlights(context, tenant.Id, dayBeforeFormatted, yesterdayFormatted, accountIds, own)
+			if err != nil {
+				context.GetLogger().Warn("daily highlight: previous day's counts unavailable, sending without comparison", "tenant", tenant.Id, "error", err)
+				return nil
+			}
+			highlight2 = prev
+			return nil
 		})
 		g.Go(func() error {
 			var err error

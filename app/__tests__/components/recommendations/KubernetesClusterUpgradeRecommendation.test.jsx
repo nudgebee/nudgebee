@@ -447,4 +447,40 @@ describe('KubernetesClusterUpgradeRecommendation (integration)', () => {
 
     await waitFor(() => expect(screen.getByTestId('total')).toHaveTextContent('0'));
   });
+
+  // A failed load used to read as an empty list: zero deprecated APIs before an
+  // upgrade. getK8sRecommendation returns the error as its result.
+  it('shows an error, not zero, when the list fails to load', async () => {
+    recommendationApi.getK8sRecommendation.mockResolvedValue(new Error('network down'));
+
+    render(<KubernetesClusterUpgradeRecommendation kubernetes={{ id: 'acc-1', version: 'v1.28' }} />);
+
+    await waitFor(() => expect(screen.getByText("Couldn't load upgrade recommendations")).toBeInTheDocument());
+    expect(screen.getByTestId('summary-Total Recommendations')).toHaveTextContent('—');
+  });
+
+  it('retries the load from the error banner', async () => {
+    recommendationApi.getK8sRecommendation.mockResolvedValue(new Error('network down'));
+    render(<KubernetesClusterUpgradeRecommendation kubernetes={{ id: 'acc-1', version: 'v1.28' }} />);
+    await waitFor(() => expect(screen.getByText("Couldn't load upgrade recommendations")).toBeInTheDocument());
+
+    recommendationApi.getK8sRecommendation.mockResolvedValue(mockResponse());
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(screen.queryByText("Couldn't load upgrade recommendations")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('summary-Total Recommendations')).toHaveTextContent('3'));
+  });
+
+  // The page filters on the client, so it must see every row, not the first 1000.
+  it('fetches past the first 1000 recommendations', async () => {
+    const page = (n, from) => Array.from({ length: n }, (_, i) => ({ id: `p-${from + i}`, severity: 'Low', recommendation: { replacement: {} } }));
+    recommendationApi.getK8sRecommendation.mockImplementation(({ offset }) =>
+      Promise.resolve(mockResponse(offset === 0 ? page(1000, 0) : page(2, 1000)))
+    );
+
+    render(<KubernetesClusterUpgradeRecommendation kubernetes={{ id: 'acc-1' }} />);
+
+    await waitFor(() => expect(screen.getByTestId('summary-Total Recommendations')).toHaveTextContent('1,002'));
+    expect(recommendationApi.getK8sRecommendation).toHaveBeenCalledWith(expect.objectContaining({ offset: 1000, limit: 1000 }));
+  });
 });

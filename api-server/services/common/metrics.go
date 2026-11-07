@@ -73,6 +73,7 @@ var (
 	metricsSubjectResolutionTotal   metric.Int64Counter
 	metricsKGEndpointCollision      metric.Int64Counter
 	metricsKGBuildAborted           metric.Int64Counter
+	metricsCronRuns                 metric.Int64Counter
 	metricsKGRoute53Unmatched       metric.Int64Counter
 	metricsPRFollowupDispatchTotal  metric.Int64Counter
 	metricsPRFollowupOutcomeTotal   metric.Int64Counter
@@ -211,6 +212,12 @@ func InitMetrics() {
 		meter,
 		"nb_services_kg_endpoint_collision",
 		"Knowledge graph cloud-resource endpoint collisions during in-memory index build (first-write-wins)",
+	)
+
+	metricsCronRuns = mustCreateInt64Counter(
+		meter,
+		"nb_services_cron_runs",
+		"Scheduled (rpc-cron) job runs by job and outcome: ok, error (the run logged at Error level) or panic",
 	)
 
 	metricsKGBuildAborted = mustCreateInt64Counter(
@@ -637,5 +644,17 @@ func metricsReplicaBroadcast(changeType, direction string) {
 	metricsReplicaBroadcastTotal.Add(metricsCtx, 1, metric.WithAttributes(
 		attribute.String("type", changeType),
 		attribute.String("direction", direction),
+	))
+}
+
+// MetricsCronRun counts one finished run of a scheduled job. The scheduler only
+// sees the immediate 200 from /rpc-cron, so this is where a failed run shows up.
+func MetricsCronRun(ctx context.Context, job, outcome string) {
+	if metricsCronRuns == nil {
+		return
+	}
+	metricsCronRuns.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("cron_job", job),
+		attribute.String(MetricKeyOutcome, outcome),
 	))
 }

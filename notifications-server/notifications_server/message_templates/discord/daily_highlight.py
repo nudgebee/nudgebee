@@ -65,7 +65,7 @@ def _format_highlights(current: Dict[str, int], previous: Dict[str, int]) -> Lis
         count = current.get(etype, 0)
         if count > 0:
             trend = calculate_trend(count, previous.get(etype, 0))
-            event_texts.append(f"{label}: {count} {trend}")
+            event_texts.append(f"{label}: {count} {trend}".rstrip())
     if event_texts:
         lines.append("• " + ", ".join(event_texts))
     return lines
@@ -131,9 +131,9 @@ def get_discord_daily_highlight_template(params: DailyRecapParams) -> Dict[str, 
             "pod": current_pod_events.get(account_id, 0),
         }
         prev_events = {
-            "app": previous_app_events.get(account_id, 0),
-            "node": previous_node_events.get(account_id, 0),
-            "pod": previous_pod_events.get(account_id, 0),
+            "app": previous_app_events.get(account_id, 0 if previous_data else None),
+            "node": previous_node_events.get(account_id, 0 if previous_data else None),
+            "pod": previous_pod_events.get(account_id, 0 if previous_data else None),
         }
         lines.extend(_format_highlights(current_events, prev_events))
         if not lines:

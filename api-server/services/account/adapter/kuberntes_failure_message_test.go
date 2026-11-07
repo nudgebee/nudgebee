@@ -40,7 +40,8 @@ func TestAgentTaskResolution(t *testing.T) {
 	}{
 		{"COMPLETED", "", RecommendationResolutionStatusSuccess, "Recommendation applied successfully"},
 		{"FAILED", `{"msg": "deployment not found", "success": false}`, RecommendationResolutionStatusFailed, "deployment not found"},
-		{"TIMEOUT", "", RecommendationResolutionStatusFailed, agentTaskTimeoutMessage},
+		{"TIMEOUT", "", RecommendationResolutionStatusFailed, agentTaskNotPickedUpMessage},
+		{"TIMEOUT", `{"timed_out_after_pickup": true}`, RecommendationResolutionStatusFailed, agentTaskNoReportMessage},
 		{"TODO", "queued", RecommendationResolutionStatusInProgress, "queued"},
 		{"PROCESSING", "applying", RecommendationResolutionStatusInProgress, "applying"},
 	} {

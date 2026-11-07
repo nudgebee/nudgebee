@@ -24,6 +24,7 @@ import { toast as snackbar } from '@ui/Toast';
 import { hasWriteAccess } from '@lib/auth';
 import { Label } from '@ui/Label';
 import { Divider } from '@ui/Divider';
+import { Banner } from '@ui/Banner';
 
 const SEVERITY_TO_DS_LEVEL = {
   critical: 'critical',
@@ -53,6 +54,7 @@ const KubernetesClusterUpgradeRecommendation = (props) => {
   const [ticketData, setTicketData] = useState({});
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [recommendationStatus, setRecommendationStatus] = useState('Open');
   const [rowsPerPage, setRowsPerPage] = useState(apiUser.getUserPreferencesTablePageSize());
 
@@ -127,6 +129,7 @@ const KubernetesClusterUpgradeRecommendation = (props) => {
       return;
     }
     setLoading(true);
+    setLoadError(false);
     setKubernetesClusterUpgradeRecommendation([]);
 
     const parseVersion = (v) => {
@@ -149,19 +152,13 @@ const KubernetesClusterUpgradeRecommendation = (props) => {
       return rec.severity || 'Info';
     };
 
-    recommendationApi
-      .getK8sRecommendation({
-        accountId: props?.kubernetes?.id,
-        category: 'InfraUpgrade',
-        ruleName: 'k8s_api_deprecated',
-        status: recommendationStatus ? [recommendationStatus] : [],
-        recommendation: null,
-        limit: 1000,
-        offset: 0,
-        fetchTicket: true,
-      })
-      .then((res) => {
-        const all = res?.data?.recommendation || [];
+    fetchAllUpgradeRecommendations({
+      accountId: props?.kubernetes?.id,
+      status: recommendationStatus ? [recommendationStatus] : [],
+      recommendation: null,
+      fetchTicket: true,
+    })
+      .then((all) => {
         const relevant = all.filter((item) => {
           if (targetVersionNum == null) {
             return true;
@@ -261,6 +258,9 @@ const KubernetesClusterUpgradeRecommendation = (props) => {
       })
       .catch((error) => {
         console.error(error);
+        // A failed load must not read as "no deprecated APIs" before an upgrade.
+        setLoadError(true);
+        setKubernetesClusterUpgradeRecommendationCount(0);
         setLoading(false);
       });
   }, [props?.kubernetes?.id, props?.kubernetes?.version, recommendationStatus, page, rowsPerPage]);
@@ -268,27 +268,24 @@ const KubernetesClusterUpgradeRecommendation = (props) => {
     listClusterUpgradeRecommendations();
   }, [listClusterUpgradeRecommendations]);
 
-  useEffect(() => {
+  const loadTotalCount = useCallback(() => {
     if (!props?.kubernetes?.id) {
       return;
     }
 
-    recommendationApi
-      .getK8sRecommendation({
-        accountId: props?.kubernetes?.id,
-        category: 'InfraUpgrade',
-        ruleName: 'k8s_api_deprecated',
-        limit: 1000,
-        offset: 0,
-      })
-      .then((res) => {
-        const all = res?.data?.recommendation || [];
+    fetchAllUpgradeRecommendations({ accountId: props?.kubernetes?.id })
+      .then((all) => {
         setTotalKubernetesClusterUpgradeRecommendationCount(all.length);
       })
       .catch((error) => {
         console.error('Error fetching total count:', error);
+        // Unknown, not zero: the stat shows a dash.
+        setTotalKubernetesClusterUpgradeRecommendationCount(null);
       });
   }, [props?.kubernetes?.id]);
+  useEffect(() => {
+    loadTotalCount();
+  }, [loadTotalCount]);
 
   const handleTicketSuccess = () => {
     listClusterUpgradeRecommendations();
@@ -385,6 +382,23 @@ const KubernetesClusterUpgradeRecommendation = (props) => {
           />
         </ListingLayout.Toolbar>
         <ListingLayout.Body>
+          {loadError && (
+            <Banner
+              tone='critical'
+              surface='section'
+              title="Couldn't load upgrade recommendations"
+              message='The list below may be incomplete. This does not mean there are no deprecated APIs.'
+              actions={[
+                {
+                  label: 'Retry',
+                  onClick: () => {
+                    listClusterUpgradeRecommendations();
+                    loadTotalCount();
+                  },
+                },
+              ]}
+            />
+          )}
           <CustomTable
             id={kubernetesClusterUpgradeTable}
             headers={RECOMMENDATION_HEADER}
@@ -417,6 +431,35 @@ const KubernetesClusterUpgradeRecommendation = (props) => {
     </>
   );
 };
+
+// Upgrade recommendations are filtered and paged on the client, so every row is
+// needed: fetch in pages until a short page. getK8sRecommendation returns an error
+// as its result instead of throwing, so a result without a rows array is a
+// failure, not an empty list.
+const UPGRADE_PAGE_SIZE = 1000;
+const UPGRADE_MAX_PAGES = 20;
+
+export async function fetchAllUpgradeRecommendations(params) {
+  const all = [];
+  for (let pageIndex = 0; pageIndex < UPGRADE_MAX_PAGES; pageIndex++) {
+    const res = await recommendationApi.getK8sRecommendation({
+      ...params,
+      category: 'InfraUpgrade',
+      ruleName: 'k8s_api_deprecated',
+      limit: UPGRADE_PAGE_SIZE,
+      offset: pageIndex * UPGRADE_PAGE_SIZE,
+    });
+    const rows = res?.data?.recommendation;
+    if (!Array.isArray(rows)) {
+      throw res instanceof Error ? res : new Error('failed to load upgrade recommendations');
+    }
+    all.push(...rows);
+    if (rows.length < UPGRADE_PAGE_SIZE) {
+      return all;
+    }
+  }
+  throw new Error(`more than ${UPGRADE_MAX_PAGES * UPGRADE_PAGE_SIZE} upgrade recommendations; list would be incomplete`);
+}
 
 function add_api_details(item) {
   return {

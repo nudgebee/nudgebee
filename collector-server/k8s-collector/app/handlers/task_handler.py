@@ -76,10 +76,13 @@ def clean_up_task():
     )
     database.run_query(update_query, values=[TaskStatus.TIMEOUT.name, config.Configs.TASK_CLEANUP_WINDOW])
 
-    # cleanup up processing task if duration is more than 2X of taskcleanup window
+    # cleanup up processing task if duration is more than 2X of taskcleanup window.
+    # The task was picked up, so the agent may have applied it and may still report
+    # back; the marker tells api-server so (same marker as its CleanUpAgentTask).
     update_query = sql.SQL(
-        "update agent_task set status = %s where status = %s and created_at < (CURRENT_TIMESTAMP - INTERVAL '%s "
-        "seconds')"
+        "update agent_task set status = %s, "
+        "response = COALESCE(response, '{}'::jsonb) || '{\"timed_out_after_pickup\": true}'::jsonb "
+        "where status = %s and created_at < (CURRENT_TIMESTAMP - INTERVAL '%s seconds')"
     )
     database.run_query(
         update_query,

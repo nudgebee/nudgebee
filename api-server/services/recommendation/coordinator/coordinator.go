@@ -30,6 +30,11 @@ const (
 	SourcePRLifecycle Source = "pr_lifecycle"
 	SourceTicketSync  Source = "ticket_sync"
 	SourceUser        Source = "user"
+	// SourceAgentLateReport is the cluster agent reporting success for a task the
+	// cleanup job had already timed out, after its resolution was settled Failed.
+	// It is the only source allowed to move Failed to Success: the agent task's own
+	// COMPLETED status is the evidence that the change was applied.
+	SourceAgentLateReport Source = "agent_late_report"
 )
 
 // SettleResult reports what a transition request actually did. Applied=false
@@ -43,13 +48,17 @@ type SettleResult struct {
 
 // legalSettle decides whether a resolution may move from current to target.
 // Only InProgress rows settle, and only to a terminal status; everything else
-// is a recorded no-op (duplicate webhook+poll delivery) or a caller bug.
-func legalSettle(current, target models.RecommendationResolutionStatus) (bool, string) {
+// is a recorded no-op (duplicate webhook+poll delivery) or a caller bug. The one
+// exception: a late agent report may move Failed to Success.
+func legalSettle(current, target models.RecommendationResolutionStatus, source Source) (bool, string) {
 	if target != models.RecommendationResolutionStatusSuccess && target != models.RecommendationResolutionStatusFailed {
 		return false, fmt.Sprintf("target status %s is not terminal", target)
 	}
 	if current == target {
 		return false, fmt.Sprintf("already settled to %s", current)
+	}
+	if source == SourceAgentLateReport && current == models.RecommendationResolutionStatusFailed && target == models.RecommendationResolutionStatusSuccess {
+		return true, ""
 	}
 	if current != models.RecommendationResolutionStatusInProgress {
 		return false, fmt.Sprintf("cannot settle a %s resolution", current)
@@ -99,7 +108,7 @@ func SettleResolution(ctx *security.RequestContext, resolutionId string, outcome
 		return SettleResult{}, fmt.Errorf("coordinator: load resolution %s: %w", resolutionId, err)
 	}
 
-	if ok, reason := legalSettle(res.Status, outcome); !ok {
+	if ok, reason := legalSettle(res.Status, outcome, source); !ok {
 		ctx.GetLogger().Info("coordinator: settle no-op", "resolution_id", resolutionId, "outcome", outcome, "source", source, "reason", reason)
 		return SettleResult{Reason: reason}, nil
 	}

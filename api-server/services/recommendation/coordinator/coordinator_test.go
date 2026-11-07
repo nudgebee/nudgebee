@@ -18,20 +18,28 @@ func TestLegalSettle(t *testing.T) {
 		name    string
 		current models.RecommendationResolutionStatus
 		target  models.RecommendationResolutionStatus
+		source  Source
 		ok      bool
 	}{
-		{"in progress settles to success", inProgress, success, true},
-		{"in progress settles to failed", inProgress, failed, true},
-		{"duplicate success delivery is a no-op", success, success, false},
-		{"duplicate failed delivery is a no-op", failed, failed, false},
-		{"success may not flip to failed", success, failed, false},
-		{"failed may not flip to success", failed, success, false},
-		{"settling to in progress is not a settle", inProgress, inProgress, false},
-		{"settling to an unknown status is refused", inProgress, models.RecommendationResolutionStatus("Configuring"), false},
+		{"in progress settles to success", inProgress, success, "", true},
+		{"in progress settles to failed", inProgress, failed, "", true},
+		{"duplicate success delivery is a no-op", success, success, "", false},
+		{"duplicate failed delivery is a no-op", failed, failed, "", false},
+		{"success may not flip to failed", success, failed, "", false},
+		{"failed may not flip to success", failed, success, "", false},
+		{"a late agent report flips failed to success", failed, success, SourceAgentLateReport, true},
+		{"a late agent report may not flip success to failed", success, failed, SourceAgentLateReport, false},
+		{"a poll may not flip failed to success", failed, success, SourcePoll, false},
+		{"settling to in progress is not a settle", inProgress, inProgress, "", false},
+		{"settling to an unknown status is refused", inProgress, models.RecommendationResolutionStatus("Configuring"), "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ok, reason := legalSettle(tt.current, tt.target)
+			source := tt.source
+			if source == "" {
+				source = SourcePoll
+			}
+			ok, reason := legalSettle(tt.current, tt.target, source)
 			assert.Equal(t, tt.ok, ok)
 			if !tt.ok {
 				assert.NotEmpty(t, reason)
