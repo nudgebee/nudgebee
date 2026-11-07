@@ -2,7 +2,12 @@ package k8s
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"nudgebee/runbook/common"
+	"nudgebee/runbook/internal/model"
+	"sort"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -31,6 +36,242 @@ func heldByHPA(recommendation map[string]any) bool {
 	addInfo, _ := recommendation["add_info"].(map[string]any)
 	held, _ := addInfo["held_by_hpa"].(bool)
 	return held
+}
+
+// rightsizeDirection is the direction a task's params ask for, empty when they
+// name none.
+func rightsizeDirection(params map[string]any) string {
+	direction, _ := params["direction"].(string)
+	if direction == "" {
+		if scaleUp, ok := params["scale_up"].(bool); ok {
+			if scaleUp {
+				return "up"
+			}
+			return "down"
+		}
+	}
+	return strings.ToLower(direction)
+}
+
+// skipReason is the reason a task records when the rules left nothing to change.
+func skipReason(ruleErrors []string) string {
+	if len(ruleErrors) == 0 {
+		return "no changes calculated"
+	}
+	return strings.Join(ruleErrors, "\n\n")
+}
+
+// resourcePlan is one resource of one container, judged from stored allocations.
+type resourcePlan struct {
+	change  model.PlannedChange
+	errs    []string
+	changed bool
+	settled bool
+}
+
+// PlannedSkipReason predicts from a recommendation's stored allocations whether
+// a vertical rightsize task with these params would be skipped. It says so, with
+// the reason execution would give, only when the stored values settle every
+// resource. Anything they can't settle keeps the task for execution to decide.
+func PlannedSkipReason(params map[string]any) (string, bool) {
+	plans := planResources(params)
+	if len(plans) == 0 {
+		return "", false
+	}
+	var ruleErrors []string
+	for _, plan := range plans {
+		if plan.changed || !plan.settled {
+			return "", false
+		}
+		ruleErrors = append(ruleErrors, plan.errs...)
+	}
+	return skipReason(ruleErrors), true
+}
+
+// PlannedChanges predicts what a vertical rightsize task with these params would
+// do to each resource.
+func PlannedChanges(params map[string]any) []model.PlannedChange {
+	plans := planResources(params)
+	changes := make([]model.PlannedChange, 0, len(plans))
+	for _, plan := range plans {
+		changes = append(changes, plan.change)
+	}
+	return changes
+}
+
+// planResources runs the execution rules on the stored allocations. Params go
+// through JSON first, as a task's meta does before execution reads it: at planning
+// the generator's gitops and ticket configs are still Go structs.
+func planResources(params map[string]any) []resourcePlan {
+	var stored map[string]any
+	raw, err := common.MarshalJson(params)
+	if err == nil {
+		err = common.UnmarshalJson(raw, &stored)
+	}
+	if err != nil {
+		return nil
+	}
+
+	blob, _ := stored["recommendation"].(map[string]any)
+	cpuConfig, _ := stored["cpu"].(map[string]any)
+	memConfig, _ := stored["memory"].(map[string]any)
+	rules := &RightsizeRules{CPU: cpuConfig, Memory: memConfig, Direction: rightsizeDirection(stored)}
+
+	var containers []string
+	for name, val := range blob {
+		if _, ok := val.([]any); ok {
+			containers = append(containers, name)
+		}
+	}
+	sort.Strings(containers)
+
+	task := &VerticalRightsizeTask{}
+	var plans []resourcePlan
+	for _, name := range containers {
+		cpuRec, memRec := task.getContainerRecommendations(blob, name)
+		if cpuConfig != nil {
+			plans = append(plans, rules.planCPU(name, cpuRec, stored))
+		}
+		if memConfig != nil {
+			plans = append(plans, rules.planMemory(name, memRec))
+		}
+	}
+	return plans
+}
+
+func (r *RightsizeRules) planCPU(container string, recommendation, params map[string]any) resourcePlan {
+	allocated, _ := recommendation["allocated"].(map[string]any)
+	targetRequest, targetLimit := r.applyCPUAlgo(recommendation, allocated)
+	apply := func(rules *RightsizeRules) (*string, *string, []string) {
+		return rules.ApplyCPURules(container, recommendation, allocated)
+	}
+	plan := r.planResource(container, "cpu", recommendation, targetRequest, targetLimit, r.cpuSettled(recommendation, allocated), apply)
+
+	request, limit := plan.change.Request, plan.change.Limit
+	if limit.Value == nil && limit.Current != nil && removesCPULimit(r.CPU, request.Value) {
+		plan.change.Limit = plannedLimitRemoval(limit.Current, params, request.Undecided)
+	}
+	return plan
+}
+
+func (r *RightsizeRules) planMemory(container string, recommendation map[string]any) resourcePlan {
+	allocated, _ := recommendation["allocated"].(map[string]any)
+	targetRequest, targetLimit := r.applyMemoryBase(recommendation, allocated)
+	apply := func(rules *RightsizeRules) (*string, *string, []string) {
+		return rules.ApplyMemoryRules(container, recommendation, allocated)
+	}
+	return r.planResource(container, "memory", recommendation, targetRequest, targetLimit, r.memorySettled(recommendation, allocated), apply)
+}
+
+// planResource turns the rules' result into the two sides of a planned change. A
+// target is the value the rules start from, so losing one means they refused it.
+func (r *RightsizeRules) planResource(container, resource string, recommendation map[string]any, targetRequest, targetLimit *float64, settled bool, apply func(*RightsizeRules) (*string, *string, []string)) resourcePlan {
+	allocated, _ := recommendation["allocated"].(map[string]any)
+	currentRequest, currentLimit := allocated["request"], allocated["limit"]
+	noTarget := targetRequest == nil && targetLimit == nil
+
+	request, limit, errs := apply(r)
+	plan := resourcePlan{errs: errs, changed: request != nil || limit != nil, settled: settled}
+	change := model.PlannedChange{Container: container, Resource: resource}
+	switch {
+	case plan.changed:
+		change.Request = plannedSide(currentRequest, request, targetRequest != nil)
+		change.Limit = plannedSide(currentLimit, limit, targetLimit != nil)
+		change.Reason = plannedReason(errs)
+	case settled:
+		change.Request = plannedSide(currentRequest, nil, targetRequest != nil || (noTarget && currentRequest != nil))
+		change.Limit = plannedSide(currentLimit, nil, targetLimit != nil || (noTarget && currentLimit != nil))
+		change.Reason = plannedReason(errs)
+		if noTarget && !heldByHPA(recommendation) {
+			change.Reason = "No recommended value"
+		}
+	default:
+		wouldRequest, wouldLimit, _ := apply(r.withoutTriggers())
+		change.Request = undecidedSide(currentRequest, wouldRequest, targetRequest != nil || noTarget)
+		change.Limit = undecidedSide(currentLimit, wouldLimit, targetLimit != nil || noTarget)
+	}
+	plan.change = change
+	return plan
+}
+
+// withoutTriggers is these rules with the change limits off, which gives a value
+// the stored data can't measure the result it gets if the live data lets it through.
+func (r *RightsizeRules) withoutTriggers() *RightsizeRules {
+	strip := func(config map[string]any) map[string]any {
+		copied := maps.Clone(config)
+		delete(copied, "trigger")
+		return copied
+	}
+	return &RightsizeRules{CPU: strip(r.CPU), Memory: strip(r.Memory), Direction: r.Direction}
+}
+
+func plannedSide(current any, value *string, refused bool) model.PlannedSide {
+	switch {
+	case value != nil:
+		return model.PlannedSide{Current: current, Outcome: model.PlannedOutcomeApply, Value: value}
+	case refused:
+		return model.PlannedSide{Current: current, Outcome: model.PlannedOutcomeSkip}
+	}
+	return model.PlannedSide{Current: current, Outcome: model.PlannedOutcomeUnchanged}
+}
+
+func undecidedSide(current any, value *string, hasTarget bool) model.PlannedSide {
+	if !hasTarget {
+		return model.PlannedSide{Current: current, Outcome: model.PlannedOutcomeUnchanged}
+	}
+	return model.PlannedSide{Current: current, Outcome: model.PlannedOutcomeApply, Value: value, Undecided: true}
+}
+
+// plannedLimitRemoval is a CPU limit a new request takes away. A pull request or
+// ticket leaves it, and a rollout removes it where an in-place resize keeps it.
+func plannedLimitRemoval(current any, params map[string]any, requestUndecided bool) model.PlannedSide {
+	switch {
+	case configEnabled(params, "gitops_config"), configEnabled(params, "ticket_config"):
+		return model.PlannedSide{Current: current, Outcome: model.PlannedOutcomeUnchanged}
+	case inPlaceRequested(params):
+		return model.PlannedSide{Current: current, Outcome: model.PlannedOutcomeRemove, Undecided: true}
+	}
+	return model.PlannedSide{Current: current, Outcome: model.PlannedOutcomeRemove, Undecided: requestUndecided}
+}
+
+// plannedReason is the rule messages without the tag and container a row already
+// shows. Each message ends in a sentence after its last ": ".
+func plannedReason(errs []string) string {
+	sentences := make([]string, 0, len(errs))
+	for _, message := range errs {
+		sentence := strings.TrimSpace(message[strings.LastIndex(message, ": ")+1:])
+		sentences = append(sentences, strings.ToUpper(sentence[:1])+sentence[1:])
+	}
+	return strings.Join(sentences, "\n")
+}
+
+func (r *RightsizeRules) cpuSettled(recommendation, allocated map[string]any) bool {
+	request, limit := r.applyCPUAlgo(recommendation, allocated)
+	return noChangeSettled(recommendation, request, limit, r.parseToFloat(allocated["request"]), r.parseToFloat(allocated["limit"]))
+}
+
+func (r *RightsizeRules) memorySettled(recommendation, allocated map[string]any) bool {
+	request, limit := r.applyMemoryBase(recommendation, allocated)
+	return noChangeSettled(recommendation, request, limit, r.parseToFloatBytes(allocated["request"]), r.parseToFloatBytes(allocated["limit"]))
+}
+
+// noChangeSettled reports whether a resource the rules left unchanged stays that
+// way whatever the live values are. A recommendation with no target can never
+// apply, as with the "?" a scan writes when it lacks data. A target needs a stored
+// value to measure against: the change checks read an unset one as a 0% change.
+func noChangeSettled(recommendation map[string]any, request, limit, allocRequest, allocLimit *float64) bool {
+	if heldByHPA(recommendation) {
+		return true
+	}
+	if request == nil && limit == nil {
+		_, ok := recommendation["recommended"].(map[string]any)
+		return ok
+	}
+	return measurable(request, allocRequest) || measurable(limit, allocLimit)
+}
+
+func measurable(target, allocated *float64) bool {
+	return target != nil && allocated != nil && *allocated != 0
 }
 
 func (r *RightsizeRules) ApplyCPURules(containerName string, recommendation map[string]any, allocated map[string]any) (newRequest, newLimit *string, errors []string) {
@@ -177,6 +418,7 @@ func (r *RightsizeRules) checkCPUDirection(request, limit *float64, allocated ma
 		return request, limit, nil
 	}
 
+	hadRequest, hadLimit := request != nil, limit != nil
 	allocReq := r.parseToFloat(allocated["request"])
 	allocLim := r.parseToFloat(allocated["limit"])
 
@@ -199,6 +441,12 @@ func (r *RightsizeRules) checkCPUDirection(request, limit *float64, allocated ma
 
 	if request == nil && limit == nil {
 		return nil, nil, fmt.Errorf("[Container: %s] CPU change skipped: Change does not match direction '%s'", containerName, r.Direction)
+	}
+	if request == nil && hadRequest {
+		return request, limit, fmt.Errorf("[Container: %s] CPU request skipped: Change does not match direction '%s'", containerName, r.Direction)
+	}
+	if limit == nil && hadLimit {
+		return request, limit, fmt.Errorf("[Container: %s] CPU limit skipped: Change does not match direction '%s'", containerName, r.Direction)
 	}
 
 	return request, limit, nil
@@ -239,11 +487,11 @@ func (r *RightsizeRules) checkCPUMaxThreshold(request, limit *float64, container
 	}
 
 	if request != nil && *request > *maxVal {
-		errors = append(errors, fmt.Sprintf("[Container: %s] CPU request exceeds maximum threshold: Requested %.2f cores is above the maximum allowed %.2f cores. Request has been capped.", containerName, *request, *maxVal))
+		errors = append(errors, fmt.Sprintf("[Container: %s] CPU request exceeds maximum threshold: Requested %.2f cores is above the maximum allowed %.2f cores. Request left unchanged.", containerName, *request, *maxVal))
 		request = nil
 	}
 	if limit != nil && *limit > *maxVal {
-		errors = append(errors, fmt.Sprintf("[Container: %s] CPU limit exceeds maximum threshold: Requested %.2f cores is above the maximum allowed %.2f cores. Limit has been capped.", containerName, *limit, *maxVal))
+		errors = append(errors, fmt.Sprintf("[Container: %s] CPU limit exceeds maximum threshold: Requested %.2f cores is above the maximum allowed %.2f cores. Limit left unchanged.", containerName, *limit, *maxVal))
 		limit = nil
 	}
 	return request, limit, errors
@@ -342,6 +590,7 @@ func (r *RightsizeRules) checkMemoryDirection(request, limit *float64, allocated
 		return request, limit, nil
 	}
 
+	hadRequest, hadLimit := request != nil, limit != nil
 	allocReq := r.parseToFloatBytes(allocated["request"])
 	allocLim := r.parseToFloatBytes(allocated["limit"])
 
@@ -364,6 +613,12 @@ func (r *RightsizeRules) checkMemoryDirection(request, limit *float64, allocated
 
 	if request == nil && limit == nil {
 		return nil, nil, fmt.Errorf("[Container: %s] Memory change skipped: Change does not match direction '%s'", containerName, r.Direction)
+	}
+	if request == nil && hadRequest {
+		return request, limit, fmt.Errorf("[Container: %s] Memory request skipped: Change does not match direction '%s'", containerName, r.Direction)
+	}
+	if limit == nil && hadLimit {
+		return request, limit, fmt.Errorf("[Container: %s] Memory limit skipped: Change does not match direction '%s'", containerName, r.Direction)
 	}
 
 	return request, limit, nil
@@ -527,22 +782,22 @@ func (r *RightsizeRules) checkMemoryThresholds(request, limit *float64, containe
 
 	if maxVal != nil {
 		if request != nil && *request > *maxVal {
-			errors = append(errors, fmt.Sprintf("[Container: %s] Memory request exceeds maximum threshold: Requested %v is above the maximum allowed %v. Request has been capped.", containerName, r.toStringBytes(request), r.toStringBytes(maxVal)))
+			errors = append(errors, fmt.Sprintf("[Container: %s] Memory request exceeds maximum threshold: Requested %v is above the maximum allowed %v. Request left unchanged.", containerName, *r.toStringBytes(request), *r.toStringBytes(maxVal)))
 			request = nil
 		}
 		if limit != nil && *limit > *maxVal {
-			errors = append(errors, fmt.Sprintf("[Container: %s] Memory limit exceeds maximum threshold: Requested %v is above the maximum allowed %v. Limit has been capped.", containerName, r.toStringBytes(limit), r.toStringBytes(maxVal)))
+			errors = append(errors, fmt.Sprintf("[Container: %s] Memory limit exceeds maximum threshold: Requested %v is above the maximum allowed %v. Limit left unchanged.", containerName, *r.toStringBytes(limit), *r.toStringBytes(maxVal)))
 			limit = nil
 		}
 	}
 
 	if minVal != nil {
 		if request != nil && *request < *minVal {
-			errors = append(errors, fmt.Sprintf("[Container: %s] Memory request below minimum threshold: Requested %v is below the minimum required %v. Request has been set to minimum.", containerName, r.toStringBytes(request), r.toStringBytes(minVal)))
+			errors = append(errors, fmt.Sprintf("[Container: %s] Memory request below minimum threshold: Requested %v is below the minimum required %v. Request has been set to minimum.", containerName, *r.toStringBytes(request), *r.toStringBytes(minVal)))
 			request = minVal
 		}
 		if limit != nil && *limit < *minVal {
-			errors = append(errors, fmt.Sprintf("[Container: %s] Memory limit below minimum threshold: Requested %v is below the minimum required %v. Limit has been set to minimum.", containerName, r.toStringBytes(limit), r.toStringBytes(minVal)))
+			errors = append(errors, fmt.Sprintf("[Container: %s] Memory limit below minimum threshold: Requested %v is below the minimum required %v. Limit has been set to minimum.", containerName, *r.toStringBytes(limit), *r.toStringBytes(minVal)))
 			limit = minVal
 		}
 	}

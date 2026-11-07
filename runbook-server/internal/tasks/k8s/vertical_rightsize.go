@@ -123,8 +123,7 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 	patchContainers := []map[string]any{}
 	changed := false
 
-	direction, _ := params["direction"].(string)
-	scaleUpVal, scaleUpProvided := params["scale_up"].(bool)
+	direction := rightsizeDirection(params)
 	recommendationBlob, _ := params["recommendation"].(map[string]any)
 
 	resolverType := "AutoRunbook"
@@ -144,18 +143,9 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 		}
 	}
 
-	if direction == "" {
-		if scaleUpProvided {
-			if scaleUpVal {
-				direction = "up"
-			} else {
-				direction = "down"
-			}
-		} else if recommendationBlob == nil {
-			return nil, errors.New("direction or scale_up is required when recommendation is not provided")
-		}
+	if direction == "" && recommendationBlob == nil {
+		return nil, errors.New("direction or scale_up is required when recommendation is not provided")
 	}
-	direction = strings.ToLower(direction)
 	if direction != "" && direction != "up" && direction != "down" {
 		return nil, fmt.Errorf("invalid direction '%s': must be 'up' or 'down'", direction)
 	}
@@ -209,7 +199,7 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 			}
 			if newLim != nil {
 				patchLimits["cpu"] = *newLim
-			} else if hasAlgo(cpuConfig) && newReq != nil {
+			} else if removesCPULimit(cpuConfig, newReq) {
 				// If algo is used, Python logic often sets limit to nil (remove it)
 				patchLimits["cpu"] = nil
 			}
@@ -256,11 +246,7 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 	}
 
 	if !changed {
-		reason := "no changes calculated"
-		if len(allErrors) > 0 {
-			reason = strings.Join(allErrors, "\n\n")
-		}
-		return map[string]any{"status": "skipped", "reason": reason}, nil
+		return map[string]any{"status": "skipped", "reason": skipReason(allErrors)}, nil
 	}
 
 	description := t.generateTicketDescription(kind, name, namespace, richChanges)
@@ -684,6 +670,12 @@ func (t *VerticalRightsizeTask) getContainerRecommendations(blob map[string]any,
 		}
 	}
 	return
+}
+
+// removesCPULimit reports whether a new CPU request with no limit of its own takes
+// the workload's limit away. Planning shows the reviewer the same decision.
+func removesCPULimit(cpuConfig map[string]any, newRequest *string) bool {
+	return hasAlgo(cpuConfig) && newRequest != nil
 }
 
 func hasAlgo(config map[string]any) bool {

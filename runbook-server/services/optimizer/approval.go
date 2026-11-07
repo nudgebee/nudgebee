@@ -11,6 +11,7 @@ import (
 	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 	"nudgebee/runbook/internal/model"
+	"nudgebee/runbook/internal/tasks/k8s"
 	"nudgebee/runbook/internal/workflow"
 	"nudgebee/runbook/services/audit"
 	"nudgebee/runbook/services/notification"
@@ -55,13 +56,26 @@ const (
 // approvalNow is the clock used for approval windows; tests replace it.
 var approvalNow = func() time.Time { return time.Now().UTC() }
 
-// parkForApproval saves a gated run's plan and files its approval. It reports
-// false when the run planned nothing to apply, in which case the caller carries
-// on as an ordinary run.
+// parkForApproval saves a gated run's plan and files its approval. A change the
+// rule's own limits would refuse is skipped here, so the plan holds only what
+// approving can apply. It reports false when the run planned nothing to apply,
+// in which case the caller carries on as an ordinary run.
 func (s *optimizerService) parkForApproval(ctx context.Context, ao *model.AutoOptimize, tasks []model.AutoOptimizeTask, recContent map[uuid.UUID]map[string]any) (bool, error) {
-	var parked []uuid.UUID
+	var parked, skipped []uuid.UUID
 	for i := range tasks {
 		t := &tasks[i]
+		if t.Status == string(model.AutopilotTaskStatusScheduled) && ao.Category == "vertical_rightsize" {
+			if reason, skip := k8s.PlannedSkipReason(t.Meta); skip {
+				t.Status = string(model.AutopilotTaskStatusSkipped)
+				t.Reason = &reason
+			} else {
+				t.Attributes.PlannedChanges = k8s.PlannedChanges(t.Meta)
+			}
+		}
+		if t.Status == string(model.AutopilotTaskStatusSkipped) {
+			skipped = append(skipped, t.ID)
+			continue
+		}
 		if t.Status != string(model.AutopilotTaskStatusScheduled) {
 			continue
 		}
@@ -85,6 +99,7 @@ func (s *optimizerService) parkForApproval(ctx context.Context, ao *model.AutoOp
 		CreatedAt:   now,
 		Attributes: model.AutoOptimizeApprovalAttributes{
 			TaskIDs:         parked,
+			SkippedTaskIDs:  skipped,
 			ExpiresAt:       now.Add(model.AutoOptimizeApprovalWindow),
 			PlanFingerprint: ao.PlanFingerprint(),
 		},

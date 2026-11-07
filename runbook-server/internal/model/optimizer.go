@@ -135,8 +135,11 @@ const AutoOptimizeApprovalWindow = 24 * time.Hour
 
 // AutoOptimizeApprovalAttributes is the attributes column of a run's approval.
 type AutoOptimizeApprovalAttributes struct {
-	TaskIDs   []uuid.UUID `json:"task_ids"`
-	ExpiresAt time.Time   `json:"expires_at"`
+	TaskIDs []uuid.UUID `json:"task_ids"`
+	// SkippedTaskIDs are the run's tasks skipped at planning, shown beside the
+	// plan. They are not part of what the reviewer decides.
+	SkippedTaskIDs []uuid.UUID `json:"skipped_task_ids,omitempty"`
+	ExpiresAt      time.Time   `json:"expires_at"`
 	// PlanFingerprint is AutoOptimize.PlanFingerprint at planning time. Approving
 	// is refused once the automation's plan-affecting settings no longer match.
 	PlanFingerprint string `json:"plan_fingerprint"`
@@ -427,12 +430,44 @@ type AutoOptimizeTaskAttributes struct {
 	// gated run planned this task. Approving skips the task if the recommended
 	// values have moved since, rather than apply a plan the data no longer backs.
 	PlannedRecommendationHash string `json:"planned_recommendation_hash,omitempty"`
+	// PlannedChanges is what a gated run expects to do to each resource, for the
+	// reviewer. Execution never reads it.
+	PlannedChanges []PlannedChange `json:"planned_changes,omitempty"`
 	// PlanFingerprint is the rule's PlanFingerprint when this task was planned,
 	// so an in-place resize only counts as settled for the rule that made it.
 	PlanFingerprint string `json:"plan_fingerprint,omitempty"`
 	// InPlaceNewestPodAt is the creation time of the newest pod an in-place resize
 	// covered. A later pod started from the template, so it runs at the old size.
 	InPlaceNewestPodAt string `json:"in_place_newest_pod_at,omitempty"`
+}
+
+// Outcomes of one side of a planned change.
+const (
+	PlannedOutcomeApply     = "apply"
+	PlannedOutcomeRemove    = "remove"
+	PlannedOutcomeUnchanged = "unchanged"
+	PlannedOutcomeSkip      = "skip"
+)
+
+// PlannedSide is the outlook for a resource's request or limit. Undecided marks
+// an outcome only the live workload can settle; Value may then be missing.
+type PlannedSide struct {
+	Current   any     `json:"current,omitempty"`
+	Outcome   string  `json:"outcome"`
+	Value     *string `json:"value,omitempty"`
+	Undecided bool    `json:"undecided,omitempty"`
+}
+
+// PlannedChange is one resource of one container, judged from stored values.
+// Execution against the live workload stays the final word. Reason is what the
+// rules said about the resource: they judge request and limit together, so it
+// can't belong to one side.
+type PlannedChange struct {
+	Container string      `json:"container"`
+	Resource  string      `json:"resource"`
+	Request   PlannedSide `json:"request"`
+	Limit     PlannedSide `json:"limit"`
+	Reason    string      `json:"reason,omitempty"`
 }
 
 // PRAction values, mirroring the api-server's recommendation.PRAction. Only the

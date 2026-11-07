@@ -126,8 +126,8 @@ mutation decideAutoOptimizeApproval($id: uuid!, $accountId: uuid!, $status: Stri
 `;
 
 export const GET_APPROVAL_TASKS = `
-query getApprovalTasks($where: AutoPilotTaskWhereRequest) {
-  auto_pilot_task: autooptimize_list_tasks(where: $where) {
+query getApprovalTasks($where: AutoPilotTaskWhereRequest, $limit: Int) {
+  auto_pilot_task: autooptimize_list_tasks(where: $where, limit: $limit) {
     rows {
       id
       name
@@ -136,6 +136,18 @@ query getApprovalTasks($where: AutoPilotTaskWhereRequest) {
       recommendation_id
       meta
       resource_filter
+      attributes
+    }
+  }
+}
+`;
+
+export const GET_APPROVAL_TASK_OUTCOMES = `
+query getApprovalTaskOutcomes($where: AutoPilotTaskWhereRequest, $limit: Int) {
+  auto_pilot_task: autooptimize_list_tasks(where: $where, limit: $limit) {
+    rows {
+      id
+      status
       attributes
     }
   }
@@ -434,12 +446,24 @@ const apiAutoPilot = {
   },
   async getApprovalTasks(taskIds: string[]) {
     if (!taskIds?.length) return [];
-    const response = await queryGraphQL(GET_APPROVAL_TASKS, 'getApprovalTasks', { where: { id: { _in: taskIds } } });
+    const response = await queryGraphQL(GET_APPROVAL_TASKS, 'getApprovalTasks', { where: { id: { _in: taskIds } }, limit: taskIds.length });
     const rows = response?.data?.data?.auto_pilot_task?.rows || [];
     return rows.map((task: any) => ({
       ...task,
       meta: typeof task.meta === 'string' ? safeJSONParse(task.meta) : task.meta,
       resource_filter: typeof task.resource_filter === 'string' ? safeJSONParse(task.resource_filter) : task.resource_filter,
+      attributes: typeof task.attributes === 'string' ? safeJSONParse(task.attributes) : task.attributes,
+    }));
+  },
+  async getApprovalTaskOutcomes(taskIds: string[]) {
+    if (!taskIds?.length) return [];
+    const response = await queryGraphQL(GET_APPROVAL_TASK_OUTCOMES, 'getApprovalTaskOutcomes', {
+      where: { id: { _in: taskIds } },
+      limit: taskIds.length,
+    });
+    const rows = response?.data?.data?.auto_pilot_task?.rows || [];
+    return rows.map((task: any) => ({
+      ...task,
       attributes: typeof task.attributes === 'string' ? safeJSONParse(task.attributes) : task.attributes,
     }));
   },
