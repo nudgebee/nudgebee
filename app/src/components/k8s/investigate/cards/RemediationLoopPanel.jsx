@@ -55,7 +55,6 @@ import {
   plainReason,
   planExists,
   fixOptionsName,
-  planDetails,
   planOptions,
   resolvedStory,
   resultChip,
@@ -324,7 +323,7 @@ function OptionRow({
           <Box component='span' sx={headSx}>
             {label || `${index} · ${optionTitle(action)}`}
           </Box>
-          {kind ? <Label tone={kind.tone} size='sm' text={kind.text} /> : null}
+          {kind ? <Label tone={kind.tone} size='sm' text={kind.text} textTransform='none' /> : null}
           {/* Only a number the plan carries and that tells the options apart, said for what it is. */}
           {showConfidence && confidence ? (
             <Box component='span' sx={{ ...textSx, color: 'var(--ds-gray-500)' }}>{`${confidence}% likely to resolve`}</Box>
@@ -1049,7 +1048,7 @@ function TimelineList({ items, onOpenChat, onOpenEvent }) {
               icon={isOpen ? <ExpandMore /> : <ChevronRight />}
               onClick={() => setOpen((o) => ({ ...o, [a.id]: !isOpen }))}
               aria-expanded={isOpen}
-              aria-label={isOpen ? `Hide the steps of attempt ${a.k}` : `Show the steps of attempt ${a.k}`}
+              aria-label={`${isOpen ? 'Hide' : 'Show'} the steps of ${a.step ? a.title : `attempt ${a.k}`}`}
               data-testid='remediation-loop-attempt-toggle'
             />
           </Box>
@@ -1067,7 +1066,7 @@ function TimelineList({ items, onOpenChat, onOpenEvent }) {
             }}
             data-testid='remediation-loop-attempt-title'
           >
-            {`Attempt ${a.k} · ${a.title}`}
+            {a.step ? a.title : `Attempt ${a.k} · ${a.title}`}
           </Box>
           {a.result ? (
             <Box sx={{ flexShrink: 0 }}>
@@ -1196,7 +1195,6 @@ const RemediationLoopPanel = ({
   const canAct = hasWriteAccess(accountId);
   const [replanOpen, setReplanOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
-  const [planDetailsOpen, setPlanDetailsOpen] = useState(false);
   // The investigation's progress (the analysis card's): the fix is made from it once it completes.
   const investigationRunning = investigation?.state === 'running';
   const [askState, setAskState] = useState({ sending: '', message: '' });
@@ -1769,7 +1767,7 @@ const RemediationLoopPanel = ({
     where = {
       key: 'came-back',
       tone: 'warning',
-      headline: `The alert came back after attempt ${cameBack.k}`,
+      headline: `The alert came back after ${cameBack.step ? cameBack.step.toLowerCase() : `attempt ${cameBack.k}`}`,
       detail: [
         `Fired again at ${clockOnly(cameBack.firedAt)}${Number.isFinite(cameBack.minutes) ? `, ${cameBack.minutes} min after the fix` : ''}`,
         cameBack.cause,
@@ -2099,7 +2097,7 @@ const RemediationLoopPanel = ({
       headline: changeOnly(options)
         ? options.some((a) => requiredChangeOf(a)?.where === 'code')
           ? 'Cause is in code — fix needs a change'
-          : 'The fix is a change made outside the cluster'
+          : 'The fix needs a change no command can make'
         : fixOptionsName(remediation, loop),
       detail: [
         // One chain of steps is one change made in order, not options to choose from.
@@ -2199,7 +2197,7 @@ const RemediationLoopPanel = ({
                 <Box component='span' sx={headSx}>
                   {stepTitle(i + 1)}
                 </Box>
-                {chosenChip ? <Label tone={chosenChip.tone} size='sm' text={chosenChip.text} /> : null}
+                {chosenChip ? <Label tone={chosenChip.tone} size='sm' text={chosenChip.text} textTransform='none' /> : null}
               </Box>
             ) : (
               <Box key={i} sx={hintSx} data-testid={steps[i] ? 'remediation-loop-step' : 'remediation-loop-not-chosen'}>{`${stepTitle(
@@ -2289,17 +2287,6 @@ const RemediationLoopPanel = ({
               <Box component='span' sx={headSx}>
                 Fix options
               </Box>
-              {planDetails(remediation) ? (
-                <Button
-                  tone='link'
-                  size='xs'
-                  onClick={() => setPlanDetailsOpen((v) => !v)}
-                  aria-expanded={planDetailsOpen}
-                  data-testid='remediation-loop-plan-details-toggle'
-                >
-                  Details
-                </Button>
-              ) : null}
               {planTag ? (
                 <Box component='span' data-testid='remediation-loop-plan-replaced'>
                   <Label tone='neutral' size='sm' text={planTag} textTransform='none' />
@@ -2313,11 +2300,6 @@ const RemediationLoopPanel = ({
             ) : null}
           </Box>
         )}
-        {planDetailsOpen && planDetails(remediation) ? (
-          <Box sx={hintSx} data-testid='remediation-loop-plan-details'>
-            {planDetails(remediation)}
-          </Box>
-        ) : null}
         {!collapsed || planOpen ? planBody : null}
       </Box>
     ) : null;

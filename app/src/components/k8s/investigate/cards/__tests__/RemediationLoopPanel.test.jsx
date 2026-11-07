@@ -854,6 +854,13 @@ describe('Round 11: the alert came back after a fix', () => {
     expect(screen.getAllByTestId('remediation-loop-alert-fired').map((n) => n.textContent)).toEqual([`${clockOnly(T('12:20'))}Alert fired`]);
   });
 
+  it('a step of a chain that came back is named by its step, as on its timeline row', () => {
+    const chained = { ...story, actions: [story.actions[0], { ...story.actions[1], after: story.actions[0].action }] };
+    render(<RemediationLoopPanel {...baseProps()} remediation={chained} resolutions={[attempt1]} />);
+    expect(headline()).toHaveTextContent('The alert came back after step 2 of 2');
+    expect(screen.getByTestId('remediation-loop-attempt-title')).toHaveTextContent(/^Step 2 of 2 · /);
+  });
+
   it('the top card says the alert came back and offers Re-investigate, then Re-check plan; the plan is marked as older', async () => {
     apiKubernetes.askRemediationPlan.mockResolvedValue({});
     const props = baseProps();
@@ -2246,12 +2253,10 @@ describe('Round 18: the tab is the investigation’s next steps, made runnable',
     expect(screen.queryByText(/No plan yet/)).toBeNull();
   });
 
-  it('names the options by where they came from; the version is in Details; other fixes, not a replan', () => {
+  it('names the options by where they came from, never by version or hash; other fixes, not a replan', () => {
     renderPanel({ ...v6, version: 3, plan_version: 'abcdef0123456789', generated_at: Z('16:40'), revision: { kind: 'recheck' }, loop: ready });
     expect(headline()).toHaveTextContent(`Fix options · re-check at ${clockOnly(Z('16:40'))}`);
-    expect(screen.queryByText(/Plan v3/)).toBeNull();
-    fireEvent.click(screen.getByTestId('remediation-loop-plan-details-toggle'));
-    expect(screen.getByTestId('remediation-loop-plan-details')).toHaveTextContent('plan version 3, hash abcdef012345');
+    expect(screen.queryByText(/Plan v3|plan version|abcdef/)).toBeNull();
     expect(screen.getByTestId('remediation-loop-replan-open')).toHaveTextContent('None of these · ask Nubi for other fixes');
     expect(screen.getByTestId('remediation-loop-ask-option-1')).toHaveTextContent('Use this fix');
   });

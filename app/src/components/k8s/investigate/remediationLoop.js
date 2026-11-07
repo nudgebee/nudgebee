@@ -680,6 +680,7 @@ export function attemptsOf(res, rows, assistant = 'The assistant') {
       at: r.created_at || r.updated_at || '',
       row: r,
       title,
+      step,
       result: resultChip(phase.key, assistant),
       reason: phase.reason ? capitalize(phase.reason) : '',
       approver: runApprover(r),
@@ -740,19 +741,12 @@ export function planKind(res, loop) {
 
 // fixOptionsName is what the tab calls the plan: the runnable form of the investigation's next steps, named for where
 // it came from and when: "Fix options · from the investigation at 16:08", "· re-check at 16:40", "· after your note at
-// 16:52". The plan's version and hash are details, not its name.
+// 16:52".
 export function fixOptionsName(res, loop) {
   const at = clockOnly(res?.generated_at);
   const kind = planKind(res, loop);
   const from = kind === 'replan' ? 'after your note' : kind === 'recheck' ? 're-check' : 'from the investigation';
   return `Fix options · ${from}${at ? ` at ${at}` : ''}`;
-}
-
-// planDetails is the plan's version and hash, for its Details line.
-export function planDetails(res) {
-  const version = Number.isInteger(res?.version) && res.version > 0 ? `plan version ${res.version}` : '';
-  const hash = trimmed(res?.plan_version);
-  return [version, hash ? `hash ${hash.slice(0, 12)}` : ''].filter(Boolean).join(', ');
 }
 
 // planRow is the shown fix options' row in the timeline: "Fix options prepared", or "Fix options updated (re-check)"
@@ -966,8 +960,8 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
   return out;
 }
 
-// cameBackAfter is the re-fire after a recorded run, when no plan has been written since: {run, k, firedAt, minutes,
-// cause}. Null otherwise.
+// cameBackAfter is the re-fire after a recorded run, when no plan has been written since: {run, k, step, firedAt,
+// minutes, cause}. Null otherwise.
 export function cameBackAfter({ res, rows, loop }) {
   const runs = attemptRuns(rows);
   const newest = runs[runs.length - 1];
@@ -975,7 +969,10 @@ export function cameBackAfter({ res, rows, loop }) {
   if (!back) return null;
   // A plan written since the re-fire is the story now.
   if (res?.generated_at && (timeOf(res.generated_at) || 0) > (timeOf(back.firedAt) || 0)) return null;
-  return { run: newest, k: runs.length, firedAt: back.firedAt, minutes: back.minutes, cause: back.cause };
+  // Numbered as the timeline numbers it: a chain step by its step, any other run among the runs that are no step.
+  const stepOf = (r) => stepLabel(planOptions(res), runOption(res, r));
+  const k = runs.filter((r) => !stepOf(r)).length;
+  return { run: newest, k, step: stepOf(newest), firedAt: back.firedAt, minutes: back.minutes, cause: back.cause };
 }
 
 // An approval the platform closed unanswered (loop.denied_approvals[].reason): its result chip and how it ended.
@@ -1149,6 +1146,7 @@ export function timelineOf({ res, rows, labels, loop, nbStatus, pending = {}, as
       id: head.id,
       k: head.k,
       title: pickedTitle || head.title,
+      step: head.step,
       result: cameBack ? { text: 'Came back', tone: 'warning' } : head.result,
       phase: cameBack ? 'came_back' : phase.key,
       row: r,
@@ -1244,13 +1242,20 @@ export function timelineOf({ res, rows, labels, loop, nbStatus, pending = {}, as
     host.steps.splice(before < 0 ? host.steps.length : before, 0, step);
   });
   items.sort((a, b) => (timeOf(a.at) || 0) - (timeOf(b.at) || 0));
-  // Attempts are numbered in time order, runs and denied approvals alike.
+  // Attempts are numbered in time order, runs and denied approvals alike; a chain step goes by its step, and a step
+  // run again says which try it is, so the numbers don't skip.
   let attemptNo = 0;
+  const tries = {};
   items.forEach((it) => {
-    if (it.type === 'attempt') {
+    if (it.type !== 'attempt') return;
+    if (!it.step) {
       attemptNo += 1;
       it.k = attemptNo;
+      return;
     }
+    tries[it.step] = (tries[it.step] || 0) + 1;
+    it.k = tries[it.step];
+    if (it.k > 1) it.title = it.title.replace(`${it.step} · `, `${it.step} · try ${it.k} · `);
   });
   // The attempt under way that has no run yet comes last: a pick made on this tab, an approval waiting, or one just
   // approved.

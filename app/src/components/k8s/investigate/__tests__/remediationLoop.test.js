@@ -563,6 +563,24 @@ describe('steps in order (after)', () => {
     const res = { plan_version: 'pv', actions: aws };
     const row = { id: 'r1', type: 'CommandExecution', status: 'Failed', created_at: '2026-10-27T23:26:00Z', data: { option: 1, plan_version: 'pv' } };
     expect(attemptsOf(res, [row])[0].title).toBe('Step 1 of 6 · Step instance-state');
+    // The card shows a step by its number, not as "Attempt 1", which reads like a retry.
+    expect(timelineOf({ res, rows: [row], loop: {} }).find((t) => t.type === 'attempt').step).toBe('Step 1 of 6');
+  });
+
+  it('a step run again says which try it is; other attempts are numbered without the steps', () => {
+    const res = { plan_version: 'pv', actions: aws };
+    const at = (m) => `2026-10-27T23:${m}:00Z`;
+    const rows = [
+      { id: 'r1', type: 'CommandExecution', status: 'Failed', created_at: at(10), data: { option: 1, plan_version: 'pv' } },
+      { id: 'r2', type: 'CommandExecution', status: 'Success', created_at: at(20), data: { option: 1, plan_version: 'pv' } },
+      { id: 'r3', type: 'CommandExecution', status: 'Success', created_at: at(30), data: { slot: 'rollback', plan_version: 'pv' } },
+    ];
+    const attempts = timelineOf({ res, rows, loop: {} }).filter((t) => t.type === 'attempt');
+    expect(attempts.map((a) => [a.title, a.step ? '' : a.k])).toEqual([
+      ['Step 1 of 6 · Step instance-state', ''],
+      ['Step 1 of 6 · try 2 · Step instance-state', ''],
+      ['Rollback', 1],
+    ]);
   });
 });
 
