@@ -6668,90 +6668,6 @@ var table_metadata = map[string]TableDefinition{
 				"resource_status", "resource_type", "resource_region", "resource_arn", "resource_service_name", "resource_tags",
 			}
 
-			// allColumnsMatch returns true if every Binary column in the clause tree
-			// belongs to matchColumns. Used to decide if _or/_not can be safely split.
-			var allColumnsMatch func(where QueryWhereClause, matchColumns []string) bool
-			allColumnsMatch = func(where QueryWhereClause, matchColumns []string) bool {
-				for col := range where.Binary {
-					if !lo.Contains(matchColumns, col) {
-						return false
-					}
-				}
-				for _, andClause := range where.And {
-					if !allColumnsMatch(andClause, matchColumns) {
-						return false
-					}
-				}
-				for _, orClause := range where.Or {
-					if !allColumnsMatch(orClause, matchColumns) {
-						return false
-					}
-				}
-				if where.Not != nil {
-					if !allColumnsMatch(*where.Not, matchColumns) {
-						return false
-					}
-				}
-				return true
-			}
-
-			// splitWhereClause recursively separates matched columns from the rest,
-			// handling nested _and/_or/_not clauses.
-			// For _and, each child is split independently (safe because AND distributes).
-			// For _or/_not, the whole subtree is kept intact unless ALL descendants
-			// belong to matchColumns, to avoid changing OR/NOT semantics.
-			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause, matchColumns []string) (QueryWhereClause, QueryWhereClause) {
-				matched := QueryWhereClause{Binary: make(BinaryWhereClause)}
-				remaining := QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				for col, clauses := range where.Binary {
-					if lo.Contains(matchColumns, col) {
-						matched.Binary[col] = clauses
-					} else {
-						remaining.Binary[col] = clauses
-					}
-				}
-
-				for _, andClause := range where.And {
-					matchChild, restChild := splitWhereClause(andClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.And = append(matched.And, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.And = append(remaining.And, restChild)
-					}
-				}
-
-				// For OR: only split if ALL branches belong to the same family,
-				// otherwise keep the entire OR in remaining to preserve semantics
-				if len(where.Or) > 0 {
-					allMatch := true
-					for _, orClause := range where.Or {
-						if !allColumnsMatch(orClause, matchColumns) {
-							allMatch = false
-							break
-						}
-					}
-					if allMatch {
-						matched.Or = append(matched.Or, where.Or...)
-					} else {
-						remaining.Or = append(remaining.Or, where.Or...)
-					}
-				}
-
-				// For NOT: only split if all descendants belong to the same family
-				if where.Not != nil {
-					if allColumnsMatch(*where.Not, matchColumns) {
-						matched.Not = where.Not
-					} else {
-						remaining.Not = where.Not
-					}
-				}
-
-				return matched, remaining
-			}
-
 			// renameWhereColumns recursively renames column keys by stripping a prefix
 			var renameWhereColumns func(where QueryWhereClause, prefix string) QueryWhereClause
 			renameWhereColumns = func(where QueryWhereClause, prefix string) QueryWhereClause {
@@ -6815,13 +6731,13 @@ var table_metadata = map[string]TableDefinition{
 			}
 
 			// Split spend filters
-			spendWhereClause, afterSpend := splitWhereClause(request.Where, spendColumns)
+			spendWhereClause, afterSpend := splitWhereByColumns(request.Where, spendColumns)
 
 			// Split recommendation filters from the remaining
-			recommendationWhereClause, afterRec := splitWhereClause(afterSpend, recommendationColumns)
+			recommendationWhereClause, afterRec := splitWhereByColumns(afterSpend, recommendationColumns)
 
 			// Split resource filters from the remaining
-			resourcesWhereClause, remaining := splitWhereClause(afterRec, resourcesColumn)
+			resourcesWhereClause, remaining := splitWhereByColumns(afterRec, resourcesColumn)
 			// Strip "resource_" prefix from column names to match actual DB columns
 			resourcesWhereClause = renameWhereColumns(resourcesWhereClause, "resource_")
 
@@ -6832,7 +6748,7 @@ var table_metadata = map[string]TableDefinition{
 			// predicate out: the resource COUNT keeps the full (status) filter, while the
 			// spend rollup uses this status-agnostic clause. All other resource filters
 			// (service/region/tag) still apply to both.
-			_, resourcesWhereClauseNoStatus := splitWhereClause(resourcesWhereClause, []string{"status"})
+			_, resourcesWhereClauseNoStatus := splitWhereByColumns(resourcesWhereClause, []string{"status"})
 
 			// Reject if remaining contains mixed-family _or/_not filters that reference
 			// pushdown-only columns — these can't be evaluated on the outer query
@@ -9184,64 +9100,18 @@ var table_metadata = map[string]TableDefinition{
 				) r ON r.resource_id = cr.id
 			) as resource_details_v2`
 
-			// spend_date is intercepted by splitWhereClause and pushed into __spends__where__
+			// spend_date is intercepted by splitWhereByColumns and pushed into __spends__where__
 			// inside the spend subquery, so a _gte/_lte filter on spend_date controls which
 			// rows are summed and never reaches the outer WHERE. The outer SELECT exposes a
 			// constant placeholder only to satisfy the Columns definition.
 			spendColumns := []string{"spend_date"}
 
-			// splitWhereClause recursively separates spend-related filters from the rest
-			var splitWhereClause func(where QueryWhereClause) (spendWhere QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause) (QueryWhereClause, QueryWhereClause) {
-				spend := QueryWhereClause{Binary: make(BinaryWhereClause)}
-				rest := QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				// Split top-level binary clauses
-				for col, clauses := range where.Binary {
-					if lo.Contains(spendColumns, col) {
-						spend.Binary[col] = clauses
-					} else {
-						rest.Binary[col] = clauses
-					}
-				}
-
-				// Recursively split _and clauses
-				for _, andClause := range where.And {
-					spendChild, restChild := splitWhereClause(andClause)
-					if hasFilters(spendChild) {
-						spend.And = append(spend.And, spendChild)
-					}
-					if hasFilters(restChild) {
-						rest.And = append(rest.And, restChild)
-					}
-				}
-
-				// Recursively split _or clauses
-				for _, orClause := range where.Or {
-					spendChild, restChild := splitWhereClause(orClause)
-					if hasFilters(spendChild) {
-						spend.Or = append(spend.Or, spendChild)
-					}
-					if hasFilters(restChild) {
-						rest.Or = append(rest.Or, restChild)
-					}
-				}
-
-				// Recursively split _not clause
-				if where.Not != nil {
-					spendChild, restChild := splitWhereClause(*where.Not)
-					if hasFilters(spendChild) {
-						spend.Not = &spendChild
-					}
-					if hasFilters(restChild) {
-						rest.Not = &restChild
-					}
-				}
-
-				return spend, rest
+			spendWhereClause, remainingWhere := splitWhereByColumns(request.Where, spendColumns)
+			// The outer spend_date is a constant, so a spend_date filter left there by a
+			// mixed _or/_not would match against 1970-01-01 instead of the spend rows.
+			if err := rejectUnsplitColumns("resource_details_v2", remainingWhere, spendColumns...); err != nil {
+				return "", request, err
 			}
-
-			spendWhereClause, remainingWhere := splitWhereClause(request.Where)
 			request.Where = remainingWhere
 
 			var spendsWhereStr string
@@ -9397,58 +9267,17 @@ var table_metadata = map[string]TableDefinition{
 			// Columns that exist directly on cloud_resourses table and can be pushed down
 			crColumns := []string{"region", "resourse_id", "service_name", "status", "name", "id", "type", "account", "tenant", "created_at", "meta", "tags", "is_active"}
 
-			// splitWhereClause recursively separates filters into matched and remaining
-			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause) {
-				matched = QueryWhereClause{Binary: make(BinaryWhereClause)}
-				remaining = QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				for col, clauses := range where.Binary {
-					if lo.Contains(matchColumns, col) {
-						matched.Binary[col] = clauses
-					} else {
-						remaining.Binary[col] = clauses
-					}
-				}
-
-				for _, andClause := range where.And {
-					matchChild, restChild := splitWhereClause(andClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.And = append(matched.And, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.And = append(remaining.And, restChild)
-					}
-				}
-
-				for _, orClause := range where.Or {
-					matchChild, restChild := splitWhereClause(orClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Or = append(matched.Or, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.Or = append(remaining.Or, restChild)
-					}
-				}
-
-				if where.Not != nil {
-					matchChild, restChild := splitWhereClause(*where.Not, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Not = &matchChild
-					}
-					if hasFilters(restChild) {
-						remaining.Not = &restChild
-					}
-				}
-
-				return matched, remaining
+			// Split metric filters first. metric picks which metric the LATERAL join
+			// returns; it isn't a column of the outer query, so it can't sit in an
+			// _or/_not with other columns (#43351).
+			metricWhereClause, afterMetric := splitWhereByColumns(request.Where, metricColumns)
+			if err := rejectUnsplitColumns("cloud_resources_list_v2", afterMetric, metricColumns...); err != nil {
+				return "", request, err
 			}
 
-			// Split metric filters first
-			metricWhereClause, afterMetric := splitWhereClause(request.Where, metricColumns)
-
-			// Split cloud_resourses filters from the remaining
-			crWhereClause, remaining := splitWhereClause(afterMetric, crColumns)
+			// Split cloud_resourses filters from the remaining. A mixed _or/_not stays
+			// in the outer WHERE, which exposes every one of crColumns unchanged.
+			crWhereClause, remaining := splitWhereByColumns(afterMetric, crColumns)
 			request.Where = remaining
 
 			// Generate metrics WHERE
@@ -10365,61 +10194,27 @@ var table_metadata = map[string]TableDefinition{
 				userIdSQL = dialect.QuoteLiteral(userId) + "::uuid"
 			}
 
-			// splitWhereClause recursively separates filters into matched and remaining
-			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause) {
-				matched = QueryWhereClause{Binary: make(BinaryWhereClause)}
-				remaining = QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				for col, clauses := range where.Binary {
-					if lo.Contains(matchColumns, col) {
-						matched.Binary[col] = clauses
-					} else {
-						remaining.Binary[col] = clauses
-					}
-				}
-
-				for _, andClause := range where.And {
-					matchChild, restChild := splitWhereClause(andClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.And = append(matched.And, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.And = append(remaining.And, restChild)
-					}
-				}
-
-				for _, orClause := range where.Or {
-					matchChild, restChild := splitWhereClause(orClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Or = append(matched.Or, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.Or = append(remaining.Or, restChild)
-					}
-				}
-
-				if where.Not != nil {
-					matchChild, restChild := splitWhereClause(*where.Not, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Not = &matchChild
-					}
-					if hasFilters(restChild) {
-						remaining.Not = &restChild
-					}
-				}
-
-				return matched, remaining
-			}
-
 			// Extract extract_event_ids_from_title flag from WHERE
 			extractEventIdsColumns := []string{"extract_event_ids_from_title"}
-			extractEventIdsWhere, remaining2 := splitWhereClause(request.Where, extractEventIdsColumns)
+			extractEventIdsWhere, remaining2 := splitWhereByColumns(request.Where, extractEventIdsColumns)
 
 			// Extract event_status filter from WHERE (filters by event status of IDs in title)
 			eventStatusColumns := []string{"event_status"}
-			eventStatusWhere, remaining3 := splitWhereClause(remaining2, eventStatusColumns)
+			eventStatusWhere, remaining3 := splitWhereByColumns(remaining2, eventStatusColumns)
 			request.Where = remaining3
+
+			// Both flags are read only from the top-level Binary map below, and neither
+			// is a column of the outer query. Anywhere else they are rejected rather
+			// than dropped or turned into an AND (#43351).
+			if err := rejectUnsplitColumns("llm_conversation_list_v2", remaining3, "extract_event_ids_from_title", "event_status"); err != nil {
+				return "", request, err
+			}
+			if err := rejectNestedFlagColumns("llm_conversation_list_v2", extractEventIdsWhere, "extract_event_ids_from_title"); err != nil {
+				return "", request, err
+			}
+			if err := rejectNestedFlagColumns("llm_conversation_list_v2", eventStatusWhere, "event_status"); err != nil {
+				return "", request, err
+			}
 
 			// message_search is not a column of the row: it matches when any of the
 			// conversation's messages does. The search box sends it OR'd with title,
@@ -10799,66 +10594,33 @@ var table_metadata = map[string]TableDefinition{
 		Name:                "llm_conversation_groupings_v2",
 		ExtraAccountScope:   conversationTargetScope("llm_conversation_groupings_v2.id::uuid", conversationOwnerOf("llm_conversation_groupings_v2.id::uuid")),
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
-			// splitWhereClause recursively separates filters into matched and remaining
-			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause) {
-				matched = QueryWhereClause{Binary: make(BinaryWhereClause)}
-				remaining = QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				for col, clauses := range where.Binary {
-					if lo.Contains(matchColumns, col) {
-						matched.Binary[col] = clauses
-					} else {
-						remaining.Binary[col] = clauses
-					}
-				}
-
-				for _, andClause := range where.And {
-					matchChild, restChild := splitWhereClause(andClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.And = append(matched.And, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.And = append(remaining.And, restChild)
-					}
-				}
-
-				for _, orClause := range where.Or {
-					matchChild, restChild := splitWhereClause(orClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Or = append(matched.Or, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.Or = append(remaining.Or, restChild)
-					}
-				}
-
-				if where.Not != nil {
-					matchChild, restChild := splitWhereClause(*where.Not, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Not = &matchChild
-					}
-					if hasFilters(restChild) {
-						remaining.Not = &restChild
-					}
-				}
-
-				return matched, remaining
-			}
-
 			// Extract message_created_at filters from WHERE and convert to EXISTS subquery
 			messageCreatedAtColumns := []string{"message_created_at"}
-			messageCreatedAtWhere, remaining := splitWhereClause(request.Where, messageCreatedAtColumns)
+			messageCreatedAtWhere, remaining := splitWhereByColumns(request.Where, messageCreatedAtColumns)
 			request.Where = remaining
 
 			// Extract extract_event_ids_from_title flag from WHERE
 			extractEventIdsColumns := []string{"extract_event_ids_from_title"}
-			extractEventIdsWhere, remaining2 := splitWhereClause(remaining, extractEventIdsColumns)
+			extractEventIdsWhere, remaining2 := splitWhereByColumns(remaining, extractEventIdsColumns)
 
 			// Extract event_status filter from WHERE (filters by event status of IDs in title)
 			eventStatusColumns := []string{"event_status"}
-			eventStatusWhere, remaining3 := splitWhereClause(remaining2, eventStatusColumns)
+			eventStatusWhere, remaining3 := splitWhereByColumns(remaining2, eventStatusColumns)
 			request.Where = remaining3
+
+			// None of the three is a column of the outer query, and the two flags are
+			// read only from the top-level Binary map below. A filter on one of them
+			// inside a mixed _or/_not, or a flag anywhere but the top level, is rejected
+			// rather than dropped or turned into an AND (#43351).
+			if err := rejectUnsplitColumns("llm_conversation_groupings_v2", remaining3, "message_created_at", "extract_event_ids_from_title", "event_status"); err != nil {
+				return "", request, err
+			}
+			if err := rejectNestedFlagColumns("llm_conversation_groupings_v2", extractEventIdsWhere, "extract_event_ids_from_title"); err != nil {
+				return "", request, err
+			}
+			if err := rejectNestedFlagColumns("llm_conversation_groupings_v2", eventStatusWhere, "event_status"); err != nil {
+				return "", request, err
+			}
 
 			existsCondition := ""
 			if hasFilters(messageCreatedAtWhere) {
