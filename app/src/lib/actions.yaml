@@ -5517,7 +5517,20 @@ actions:
       - role: account_admin
       - role: tenant_admin
   - name: security_execute_image_candidate_scan
-    comment: Scan a newer tag of a running image and compare it with the running one. Holds the request until the scans end.
+    comment: Start a background scan of a newer tag of a running image, to compare with the running one. Returns a scan id at once; read the result with security_get_image_candidate_scan.
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: k8s_namespace_admin
+      - role: account_admin
+      - role: tenant_admin
+  - name: security_get_image_candidate_scan
+    comment: Read a candidate image scan started by security_execute_image_candidate_scan. Returns running, or the result once it ends.
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
@@ -8372,6 +8385,7 @@ custom_types:
     - name: DisableAlertRule
     - name: security_scan_image_input
     - name: security_execute_image_candidate_scan_input
+    - name: security_get_image_candidate_scan_input
     - name: security_scan_vm_input
     - name: security_update_vm_active_input
     - name: security_scan_vm_account_input
@@ -8819,6 +8833,7 @@ custom_types:
     - name: auto_optimize_recommendation_output
     - name: security_scan_image_output
     - name: security_execute_image_candidate_scan_output
+    - name: security_get_image_candidate_scan_output
     - name: security_scan_vm_output
     - name: security_update_vm_active_output
     - name: security_scan_vm_account_output

@@ -173,6 +173,28 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 
 		c.JSON(200, resp)
 		return
+	case "security_get_image_candidate_scan":
+		input := mlRequest
+		if obj, ok := mlRequest["object"].(map[string]interface{}); ok {
+			input = obj
+		}
+		scanId, _ := input["scan_id"].(string)
+		if scanId == "" {
+			RespondError(c, common.ErrorBadRequest("scan_id is required"))
+			return
+		}
+		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+		resp, err := recommendation.GetImageCandidateScan(ctx, scanId)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+		c.JSON(200, resp)
+		return
 	case "security_scan_vm":
 		var request vmpackage.ScanRequest
 		var err error

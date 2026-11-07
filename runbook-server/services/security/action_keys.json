@@ -468,6 +468,7 @@
   "resource_spend_trend_v2": "cloud:Read",
   "roles_list": "",
   "security_execute_image_candidate_scan": "security:Execute",
+  "security_get_image_candidate_scan": "security:Read",
   "security_list_vm_scan_datasources": "security:Read",
   "security_list_vm_scan_statuses": "security:Read",
   "security_scan_image": "security:Execute",

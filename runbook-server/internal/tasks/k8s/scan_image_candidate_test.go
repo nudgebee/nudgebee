@@ -15,6 +15,7 @@ func TestScanImageCandidateTask_Metadata(t *testing.T) {
 	task := &ScanImageCandidateTask{}
 	assert.Equal(t, "security.scan_image_candidate", task.GetName())
 	assert.Contains(t, task.GetDescription(), "entrypoint never runs")
+	assert.Contains(t, task.GetDescription(), "security.get_image_candidate_scan")
 
 	schema := task.InputSchema()
 	require.NotNil(t, schema)
@@ -42,4 +43,13 @@ func TestScanEndpoint(t *testing.T) {
 
 	config.Config.ServiceCronEndpoint = "http://worker:8000/"
 	assert.Equal(t, "http://worker:8000", scanEndpoint())
+}
+
+func TestGetImageCandidateScanTask_RequiresTheID(t *testing.T) {
+	task := &GetImageCandidateScanTask{}
+	assert.Equal(t, "security.get_image_candidate_scan", task.GetName())
+	assert.True(t, task.InputSchema().Properties["scan_id"].Required)
+
+	_, err := task.Execute(testutils.NewTestTaskContext("t", "a", "u", slog.Default()), map[string]any{})
+	assert.ErrorContains(t, err, "scan_id is required")
 }

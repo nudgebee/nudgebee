@@ -405,6 +405,7 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"k8s.pv_rightsize":                  CapabilityScopeNarrow,
 	"k8s.vertical_rightsize":            CapabilityScopeNarrow,
 	"security.scan_image_candidate":     CapabilityScopeNarrow,
+	"security.get_image_candidate_scan": CapabilityScopeNarrow,
 	"network.dns":                       CapabilityScopeNarrow,
 	"network.ntp":                       CapabilityScopeNarrow,
 	"network.ping":                      CapabilityScopeNarrow,

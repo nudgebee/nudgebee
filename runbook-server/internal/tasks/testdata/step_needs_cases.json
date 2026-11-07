@@ -192,6 +192,16 @@
       ]
     },
     {
+      "name": "security.get_image_candidate_scan: security:Read",
+      "task": "security.get_image_candidate_scan",
+      "want": [
+        {
+          "module": "security",
+          "class": "Read"
+        }
+      ]
+    },
+    {
       "name": "k8s.pod_delete: k8s:Execute",
       "task": "k8s.pod_delete",
       "want": [

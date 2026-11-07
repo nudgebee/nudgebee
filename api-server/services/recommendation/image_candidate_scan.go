@@ -28,7 +28,7 @@ var (
 	workloadImagesFn       = workloadImages
 	nodeArchFn             = nodeArch
 	agentProtocolFn        = agentProtocol
-	runCandidateScanFn     = scan_orchestrator.RunCandidateScan
+	queueCandidateScanFn   = queueCandidateScan
 )
 
 // runningImage is a running pod of the workload and one image it runs.
@@ -39,10 +39,12 @@ type runningImage struct {
 }
 
 // ScanImageCandidate scans an image of a repository the workload already runs,
-// and compares it with the running image when given one. It holds the request
-// until both scans end, and persists nothing, so no row reaches the Image Scan tab.
-func ScanImageCandidate(ctx *security.RequestContext, query ImageCandidateScanRequest) (scan_orchestrator.CandidateScanResult, error) {
-	var none scan_orchestrator.CandidateScanResult
+// and compares it with the running image when given one. It checks the request,
+// queues the scan for the worker and returns its id at once: the scans take
+// minutes, and a request held that long is lost when the pod serving it is
+// replaced. GetImageCandidateScan reads the result. No row reaches the Image Scan tab.
+func ScanImageCandidate(ctx *security.RequestContext, query ImageCandidateScanRequest) (ImageCandidateScanState, error) {
+	var none ImageCandidateScanState
 	if !validImageRef(query.Image) {
 		return none, common.ErrorBadRequest("image must be a repository with a tag or digest")
 	}
@@ -83,7 +85,11 @@ func ScanImageCandidate(ctx *security.RequestContext, query ImageCandidateScanRe
 		}
 		target.Arch = arch
 	}
-	return runCandidateScanFn(ctx, target), nil
+	id, err := queueCandidateScanFn(ctx, target)
+	if err != nil {
+		return none, err
+	}
+	return ImageCandidateScanState{ScanId: id, Status: candidateScanRunning}, nil
 }
 
 // candidateTarget picks the running pod the scan leans on, and refuses an image

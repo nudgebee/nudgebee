@@ -22,9 +22,9 @@ const (
 // stubCandidateScan answers the seams; asked records what reached the scanner.
 func stubCandidateScan(t *testing.T, protocol int, arch string) *[]scan_orchestrator.CandidateTarget {
 	t.Helper()
-	origAccess, origImages, origArch, origProtocol, origRun := checkImageScanAccessFn, workloadImagesFn, nodeArchFn, agentProtocolFn, runCandidateScanFn
+	origAccess, origImages, origArch, origProtocol, origRun := checkImageScanAccessFn, workloadImagesFn, nodeArchFn, agentProtocolFn, queueCandidateScanFn
 	t.Cleanup(func() {
-		checkImageScanAccessFn, workloadImagesFn, nodeArchFn, agentProtocolFn, runCandidateScanFn = origAccess, origImages, origArch, origProtocol, origRun
+		checkImageScanAccessFn, workloadImagesFn, nodeArchFn, agentProtocolFn, queueCandidateScanFn = origAccess, origImages, origArch, origProtocol, origRun
 	})
 	asked := &[]scan_orchestrator.CandidateTarget{}
 	checkImageScanAccessFn = func(*security.RequestContext, string, string) (models.Account, *database.DatabaseManager, error) {
@@ -35,9 +35,9 @@ func stubCandidateScan(t *testing.T, protocol int, arch string) *[]scan_orchestr
 	}
 	nodeArchFn = func(*database.DatabaseManager, string, string) (string, error) { return arch, nil }
 	agentProtocolFn = func(*database.DatabaseManager, string) (int, error) { return protocol, nil }
-	runCandidateScanFn = func(_ *security.RequestContext, target scan_orchestrator.CandidateTarget) scan_orchestrator.CandidateScanResult {
+	queueCandidateScanFn = func(_ *security.RequestContext, target scan_orchestrator.CandidateTarget) (string, error) {
 		*asked = append(*asked, target)
-		return scan_orchestrator.CandidateScanResult{Outcome: scan_orchestrator.CandidateScanned}
+		return "scan-1", nil
 	}
 	return asked
 }
@@ -52,7 +52,8 @@ func TestScanImageCandidate_NewTagGoesToTheScheduler(t *testing.T) {
 	got, err := ScanImageCandidate(imageScanTestCtx(), candidateRequest(nextV2, runningV1))
 
 	require.NoError(t, err)
-	assert.Equal(t, scan_orchestrator.CandidateScanned, got.Outcome)
+	assert.Equal(t, "scan-1", got.ScanId)
+	assert.Equal(t, candidateScanRunning, got.Status)
 	require.Len(t, *asked, 1)
 	target := (*asked)[0]
 	assert.Equal(t, "arm64", target.Arch)

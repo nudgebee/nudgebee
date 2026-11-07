@@ -13,12 +13,14 @@ import (
 	"nudgebee/runbook/internal/tasks/types"
 )
 
-// scanImageCandidateTimeout covers a baseline scan and a candidate scan, each with
-// its 15-minute budget and the waits at the agent's Job cap.
-const scanImageCandidateTimeout = 35 * time.Minute
+// scanImageCandidateTimeout bounds the call that starts a scan or reads one. The
+// scan itself runs in the background on services-server, so a deploy there does
+// not lose it.
+const scanImageCandidateTimeout = 2 * time.Minute
 
-// ScanImageCandidateTask scans a newer tag of an image a workload runs, with the
-// platform scanner, and returns what it fixes compared with the running image.
+// ScanImageCandidateTask starts a background scan of a newer tag of an image a
+// workload runs, with the platform scanner. It returns a scan id at once; the
+// result is read with GetImageCandidateScanTask.
 type ScanImageCandidateTask struct{}
 
 func (t *ScanImageCandidateTask) GetName() string {
@@ -26,7 +28,7 @@ func (t *ScanImageCandidateTask) GetName() string {
 }
 
 func (t *ScanImageCandidateTask) GetDescription() string {
-	return "Scan an image tag of a repository a workload already runs, and compare it with the running image. The image is pulled onto a node of the cluster and its entrypoint never runs. Nothing is stored; the result is this step's output. Can take over 30 minutes, so set the step's timeout to 35m."
+	return "Start a background scan of an image tag of a repository a workload already runs, to compare it with the running image. The image is pulled onto a node of the cluster and its entrypoint never runs. Returns scan_id and status at once; the scan can take over 30 minutes, so read its result later with security.get_image_candidate_scan. Nothing else is stored."
 }
 
 func (t *ScanImageCandidateTask) GetDisplayName() string {
@@ -48,7 +50,18 @@ func (t *ScanImageCandidateTask) Execute(taskCtx types.TaskContext, params map[s
 	if !k8sNameRegex.MatchString(namespace) {
 		return nil, fmt.Errorf("invalid namespace format: %s", namespace)
 	}
+	return callImageCandidateScanAction(taskCtx, "security_execute_image_candidate_scan", map[string]any{
+		"account_id":     accountId,
+		"namespace":      namespace,
+		"workload":       workload,
+		"image":          image,
+		"baseline_image": baseline,
+	})
+}
 
+// callImageCandidateScanAction posts one RPC action to services-server and
+// returns its JSON object.
+func callImageCandidateScanAction(taskCtx types.TaskContext, action string, object map[string]any) (map[string]any, error) {
 	requestContext := taskCtx.GetNewRequestContext()
 	resp, err := common.HttpPost(
 		scanEndpoint()+"/rpc/recommendation",
@@ -62,14 +75,8 @@ func (t *ScanImageCandidateTask) Execute(taskCtx types.TaskContext, params map[s
 			"x-user-id":      requestContext.GetSecurityContext().GetUserId(),
 		}),
 		common.HttpWithJsonBody(map[string]any{
-			"action": map[string]any{"name": "security_execute_image_candidate_scan"},
-			"input": map[string]any{"object": map[string]any{
-				"account_id":     accountId,
-				"namespace":      namespace,
-				"workload":       workload,
-				"image":          image,
-				"baseline_image": baseline,
-			}},
+			"action": map[string]any{"name": action},
+			"input":  map[string]any{"object": object},
 		}),
 	)
 	if err != nil {
@@ -86,7 +93,7 @@ func (t *ScanImageCandidateTask) Execute(taskCtx types.TaskContext, params map[s
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("image candidate scan returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("%s returned %d: %s", action, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var result map[string]any
 	if err := common.UnmarshalJson(body, &result); err != nil {
@@ -147,15 +154,55 @@ func (t *ScanImageCandidateTask) InputSchema() *types.Schema {
 func (t *ScanImageCandidateTask) OutputSchema() *types.Schema {
 	return &types.Schema{
 		Properties: map[string]types.Property{
-			"outcome":    {Type: types.PropertyTypeString},
-			"verdict":    {Type: types.PropertyTypeString},
-			"fixed":      {Type: types.PropertyTypeArray},
-			"left":       {Type: types.PropertyTypeArray},
-			"new":        {Type: types.PropertyTypeArray},
-			"counts":     {Type: types.PropertyTypeObject},
-			"scanned_at": {Type: types.PropertyTypeString},
-			"analysers":  {Type: types.PropertyTypeArray},
-			"notes":      {Type: types.PropertyTypeArray},
+			"scan_id": {Type: types.PropertyTypeString},
+			"status":  {Type: types.PropertyTypeString},
+		},
+	}
+}
+
+// GetImageCandidateScanTask reads a scan started by ScanImageCandidateTask.
+type GetImageCandidateScanTask struct{}
+
+func (t *GetImageCandidateScanTask) GetName() string {
+	return "security.get_image_candidate_scan"
+}
+
+func (t *GetImageCandidateScanTask) GetDescription() string {
+	return "Read a scan started by security.scan_image_candidate, by its scan_id. status is running until the scan ends, then done, and result holds outcome, verdict, fixed, left, new, counts, scanned_at, analysers and notes. Makes no change."
+}
+
+func (t *GetImageCandidateScanTask) GetDisplayName() string {
+	return "Get Image Candidate Scan"
+}
+
+func (t *GetImageCandidateScanTask) Execute(taskCtx types.TaskContext, params map[string]any) (any, error) {
+	scanID, _ := params["scan_id"].(string)
+	if scanID == "" {
+		return nil, errors.New("scan_id is required")
+	}
+	return callImageCandidateScanAction(taskCtx, "security_get_image_candidate_scan", map[string]any{"scan_id": scanID})
+}
+
+func (t *GetImageCandidateScanTask) InputSchema() *types.Schema {
+	return &types.Schema{
+		Properties: map[string]types.Property{
+			"scan_id": {
+				Type:        types.PropertyTypeString,
+				Required:    true,
+				Description: "The scan_id security.scan_image_candidate returned.",
+				Title:       "Scan ID",
+				Order:       1,
+			},
+		},
+	}
+}
+
+func (t *GetImageCandidateScanTask) OutputSchema() *types.Schema {
+	return &types.Schema{
+		Properties: map[string]types.Property{
+			"scan_id": {Type: types.PropertyTypeString},
+			"status":  {Type: types.PropertyTypeString},
+			"result":  {Type: types.PropertyTypeObject},
 		},
 	}
 }

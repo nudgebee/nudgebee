@@ -2288,6 +2288,10 @@ type Mutation {
   security_execute_image_candidate_scan(
     object: security_execute_image_candidate_scan_input!
   ): security_execute_image_candidate_scan_output
+
+  security_get_image_candidate_scan(
+    object: security_get_image_candidate_scan_input!
+  ): security_get_image_candidate_scan_output
 }
 
 type Mutation {
@@ -3987,6 +3991,10 @@ input security_execute_image_candidate_scan_input {
   workload: String!
   image: String!
   baseline_image: String
+}
+
+input security_get_image_candidate_scan_input {
+  scan_id: String!
 }
 
 input security_scan_vm_input {
@@ -7865,15 +7873,14 @@ type security_scan_image_output {
 }
 
 type security_execute_image_candidate_scan_output {
-  outcome: String!
-  verdict: String
-  fixed: [jsonb]!
-  left: [jsonb]!
-  new: [jsonb]!
-  counts: jsonb!
-  scanned_at: String
-  analysers: [String]!
-  notes: [String]!
+  scan_id: String!
+  status: String!
+}
+
+type security_get_image_candidate_scan_output {
+  scan_id: String!
+  status: String!
+  result: jsonb
 }
 
 type security_scan_vm_output {
