@@ -72,6 +72,10 @@ type metricSeries struct {
 // how many there are, the first few names, and when they were first seen. Their
 // numbers are what the model quoted for the wrong object, and on a rule tracking
 // many objects they filled the whole budget. Their series stay in the evidence.
+//
+// Cards from the prometheus auto action hold only the alert's object when its
+// rule aggregates by the event's labels: the action scopes the query to that
+// object before running it, so there are no other objects to note (#43354).
 func renderMetricDigest(ev events.InvestigateData) string {
 	type digestCard struct {
 		header   string

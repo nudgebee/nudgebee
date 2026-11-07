@@ -160,42 +160,77 @@ func (a *prometheusAction) AutoExecute(ctx playbooks.PlaybookActionContext) (pla
 		return nil, err
 	}
 	expr := query.expr
-
-	params := map[string]any{
-		"promql_query": expr,
-		"instant":      false,
-		"duration": map[string]any{
-			"duration_minutes": 10,
-		},
+	run := func(promql string) (playbooks.PlaybookActionResponse, error) {
+		return a.execute(ctx, map[string]any{
+			"promql_query": promql,
+			"instant":      false,
+			"duration": map[string]any{
+				"duration_minutes": 10,
+			},
+		}, query.promCfg)
 	}
 
 	querySource := "event_rules"
 	if query.promCfg != nil {
 		querySource = "grafana_rule"
 	}
+	scoped, isScoped := scopeRuleExprToEvent(expr, ctx.GetEvent().Labels)
 	ctx.GetLogger().Info("prometheus auto action: executing the alert rule's query",
-		"alert", ctx.GetEvent().Name, "query", expr, "query_source", querySource)
+		"alert", ctx.GetEvent().Name, "query", scoped, "query_source", querySource, "scoped_to_event", isScoped)
 
-	resp, err := a.execute(ctx, params, query.promCfg)
+	resp, err := run(scoped)
+	// An event label can name its object differently from the series label of the
+	// same name, and then the scoped query matches nothing. The unscoped rule costs
+	// what it always did, so fall back to it rather than show an empty card.
+	if isScoped && err == nil && seriesCount(resp) == 0 {
+		ctx.GetLogger().Info("prometheus auto action: scoped query returned no series, running the rule unscoped",
+			"alert", ctx.GetEvent().Name, "scoped_query", scoped, "query", expr)
+		isScoped = false
+		resp, err = run(expr)
+	}
 	if err != nil {
 		return resp, err
 	}
 	if promResp, ok := resp.(playbooks.PrometheusActionResponse); ok {
 		if seriesList, ok := promResp.Data["series_list_result"].([]any); ok {
-			marked := markAlertingSeries(seriesList, common.SeriesMatchLabels(ctx.GetEvent().Labels))
-			promResp.Data["series_list_result"] = marked
-			// Readers show only the marked series when there is one; without a mark
-			// they show every object, so say when that happened.
-			if len(marked) > 1 {
-				first, _ := marked[0].(map[string]any)
-				if alerting, _ := first["alerting"].(bool); !alerting {
-					ctx.GetLogger().Info("prometheus auto action: could not tell the alert's series from the rule's other objects",
-						"alert", ctx.GetEvent().Name, "series", len(marked))
+			if isScoped {
+				// Every series of a scoped result is the event's object; readers order
+				// and budget cards by this mark.
+				for _, item := range seriesList {
+					if series, ok := item.(map[string]any); ok {
+						series["alerting"] = true
+					}
+				}
+			} else {
+				marked := markAlertingSeries(seriesList, common.SeriesMatchLabels(ctx.GetEvent().Labels))
+				promResp.Data["series_list_result"] = marked
+				// Readers show only the marked series when there is one; without a mark
+				// they show every object, so say when that happened.
+				if len(marked) > 1 {
+					first, _ := marked[0].(map[string]any)
+					if alerting, _ := first["alerting"].(bool); !alerting {
+						ctx.GetLogger().Info("prometheus auto action: could not tell the alert's series from the rule's other objects",
+							"alert", ctx.GetEvent().Name, "series", len(marked))
+					}
 				}
 			}
 		}
 	}
 	return resp, nil
+}
+
+// seriesCount is the number of series a range response carries, or -1 when the
+// response is not one this action produced.
+func seriesCount(resp playbooks.PlaybookActionResponse) int {
+	promResp, ok := resp.(playbooks.PrometheusActionResponse)
+	if !ok {
+		return -1
+	}
+	seriesList, ok := promResp.Data["series_list_result"].([]any)
+	if !ok {
+		return 0
+	}
+	return len(seriesList)
 }
 
 // getValidPrometheusExpressionFromEventRules retrieves and validates a Prometheus expression from event_rules table.
