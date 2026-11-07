@@ -13,7 +13,10 @@ var Config appConfig
 type appConfig struct {
 	ServiceApiServerToken string `mapstructure:"action_api_server_token"`
 	ServiceDBUrl          string `mapstructure:"app_database_url"`
-	ServiceEndpoint       string `mapstructure:"service_api_server_url"`
+	// Pool caps (TICKET_SERVER_DB_MAX_CONNECTION / _MIN_CONNECTION).
+	ServiceDBMaxConnection int    `mapstructure:"ticket_server_db_max_connection"`
+	ServiceDBMinConnection int    `mapstructure:"ticket_server_db_min_connection"`
+	ServiceEndpoint        string `mapstructure:"service_api_server_url"`
 
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
 
@@ -58,6 +61,11 @@ func init() {
 	// viper requires default values or bind.. else Unmarshal skips fields with no default values
 	viper.SetDefault("action_api_server_token", "")
 	viper.SetDefault("app_database_url", "")
+	// Per pod. The pool had no cap, so a slow database let it open connections
+	// until Postgres refused everyone. Counts against max_connections with every
+	// other pool (docs/sizing-and-tiers.md, "Postgres connection budget").
+	viper.SetDefault("ticket_server_db_max_connection", 10)
+	viper.SetDefault("ticket_server_db_min_connection", 2)
 	viper.SetDefault("nudgebee_encryption_key", "")
 
 	viper.SetDefault("otel_exporter", "noop")

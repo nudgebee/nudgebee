@@ -1,0 +1,51 @@
+name: Helm Chart Render
+
+# Renders the on-prem umbrella chart the way an install does, for the default
+# values, every sizing tier and the monitoring overlay. A chart that fails to
+# render fails every install and upgrade, and nothing else checks this before
+# merge: a new nudgebee_secret key without its $knownKeys entry broke every
+# default install on main (#43340). The PrometheusRule check keeps the bundled
+# Postgres alerts from silently rendering empty again.
+on:
+  pull_request:
+    paths:
+      - 'deploy/kubernetes/**'
+      - '.github/workflows/helm-chart-render.yaml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  render:
+    name: Render nudgebee chart
+    runs-on: [self-hosted, X64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.14.2
+
+      - name: Build chart dependencies
+        working-directory: deploy/kubernetes/nudgebee
+        run: helm dependency build .
+
+      - name: Render default values, each tier and the monitoring overlay
+        working-directory: deploy/kubernetes/nudgebee
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/render.yaml"
+          # The two values an install must supply; placeholders only.
+          required=(--set nudgebee_secret.NUDGEBEE_LICENSE=ci --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef)
+          render() { echo "helm template $*"; helm template nudgebee . -n nudgebee "${required[@]}" "$@" > "$out"; }
+          render
+          for tier in small medium large; do render -f values.yaml -f "values-$tier.yaml"; done
+          render -f values.yaml -f values-monitoring.yaml
+          # The Postgres alerts must render as rules, not an empty list.
+          if ! grep -q 'alert: PostgresInstanceDown' "$out"; then
+            echo "::error::The postgresql PrometheusRule rendered without the Postgres alerts (postgresql.metrics.prometheusRule.rules)."
+            exit 1
+          fi
+          echo "OK: chart renders for default, small, medium, large and monitoring."

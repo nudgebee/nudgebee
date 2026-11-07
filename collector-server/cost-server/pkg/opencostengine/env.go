@@ -2,12 +2,28 @@ package opencostengine
 
 import (
 	"os"
+	"strconv"
 	"strings"
 )
 
 // GetNudgebeeDbConnectionString returns the Postgres connection string.
 func GetNudgebeeDbConnectionString() string {
 	return os.Getenv("NUDGEBEE_DB")
+}
+
+// defaultDbMaxConnections caps the pool per pod. It had no cap, so a slow
+// database let it open connections until Postgres refused everyone. Counts
+// against max_connections with every other pool (docs/sizing-and-tiers.md,
+// "Postgres connection budget").
+const defaultDbMaxConnections = 10
+
+// GetNudgebeeDbMaxConnections returns NUDGEBEE_DB_MAX_CONNECTIONS, or the
+// default when it is unset or not a positive integer.
+func GetNudgebeeDbMaxConnections() int {
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("NUDGEBEE_DB_MAX_CONNECTIONS"))); err == nil && n > 0 {
+		return n
+	}
+	return defaultDbMaxConnections
 }
 
 func GetNudgebeeRelayEndpoint() string {

@@ -260,6 +260,71 @@ cases in the table above are defects that survived years of limit bumps.
 
 ---
 
+## Postgres connection budget
+
+Every service keeps its own connection pool, and every pool counts against one
+Postgres `max_connections` (300 on the bundled database, set in `values.yaml` under
+`postgresql.primary.extendedConfiguration`). When the total reaches it, Postgres
+refuses every new connection and all services fail together. Dev ran out for about
+8 hours on 2026-11-02 that way (#43340).
+
+A pool cap is the most connections one pod can hold, not what it normally holds:
+idle connections close, so typical use is far lower (dev: 60-90 for the
+application services plus about 50 for Temporal). The caps are what has to fit when
+every pool is busy at once.
+
+| Workload | Cap per pod | Setting |
+|---|---|---|
+| services-server | 20 | `APP_DATABASE_MAX_CONNECTION` |
+| cloud-collector-server | 15 | `CLOUD_COLLECTOR_SERVER_DB_MAX_CONNECTION` |
+| cost-server | 10 | `NUDGEBEE_DB_MAX_CONNECTIONS` |
+| k8s-collector | 40 (2 gunicorn workers x 20; the pool errors instead of waiting when full) | code |
+| llm-gateway | 5, autoscaled to 20 pods | `GATEWAY_DB_MAX_CONNECTIONS` |
+| llm-server | 30 (up to 7 are held by event-analysis locks for a whole pipeline run) | `LLM_SERVER_DB_MAX_CONNECTION` |
+| ml-server | 30 (3 processes x (5+5)) | `ML_DB_POOL_SIZE`, `ML_DB_MAX_OVERFLOW` |
+| notifications | 50 (async 20+10, sync 10+10) | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_SYNC_*` |
+| rag-server | 65 (three engines, plus short-lived loader engines) | code |
+| relay-server | 10 | `RELAY_POSTGRES_MAX_OPEN_CONNS` |
+| ticket-server | 10 | `TICKET_SERVER_DB_MAX_CONNECTION` |
+| workflow-server | 10 | `RUNBOOK_SERVER_DB_MAX_CONNECTION` |
+| temporal-{frontend,history,matching,worker} | 50 each (40 main + 10 visibility; one setting for all four) | `temporal.server.config.persistence` |
+
+Sum of the caps, with llm-gateway at its autoscaling maximum:
+
+| Tier | Before #43340 | Now | Of which Temporal |
+|---|---|---|---|
+| Small | 1,040 + two uncapped pools | 590 | 200 |
+| Medium | 1,490 + two uncapped pools | 905 | 350 |
+| Large | 1,660 + two uncapped pools | 1,050 | 400 |
+
+**None of these fit under 300.** Lowering pools further does not get there: Temporal
+alone takes 200-400, its cap cannot differ per Temporal service, and history needs
+about 40 (measured). Raising `max_connections` to the totals would reserve memory for
+connections that are almost never open and does nothing for installs on RDS or Cloud
+SQL. The fix for that is a connection pooler (PgBouncer) in front of Postgres; it is
+the follow-up to #43340. Until then, the caps bound each pool, and the numbers above
+are what an external database needs to allow for the worst case.
+
+Before raising any cap or replica count, recompute the row and the total.
+
+### Seeing who holds connections
+
+Every service names its own pool's connections (`application_name`): the Go
+services add `fallback_application_name` to their own connection string, so an
+`application_name` in the URL or a `PGAPPNAME` set by an operator still wins and
+connections to customer databases are not tagged; the Python services default
+`PGAPPNAME`. Temporal's names come from `PGAPPNAME` in each service's
+`additionalEnv`, which the tier files repeat because Helm replaces lists.
+
+- Right now: `SELECT application_name, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;`
+- Over time: the PostgreSQL dashboard's **Connections by application** panel, or
+  `sum by (application_name) (pg_stat_activity_count{backend_type="client backend"})`
+  from the bundled exporter. Something must scrape the exporter: with the
+  Prometheus Operator, install with `values-monitoring.yaml`.
+- `PostgresTooManyConnections` fires at 80% of `max_connections`. Like the other
+  Postgres rules, it is installed only with `values-monitoring.yaml` (it needs the
+  Prometheus Operator).
+
 ## When a service exceeds its limit
 
 Work in this order. Do not skip to step 3.

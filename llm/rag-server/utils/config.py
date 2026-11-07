@@ -55,6 +55,10 @@ def _float_env(name: str, default: float) -> float:
 class DBConfig:
     """Database configuration."""
 
+    # Names this service's Postgres connections in pg_stat_activity so connection
+    # use can be attributed per service; libpq reads PGAPPNAME. A value already set,
+    # or an application_name in the URL, wins.
+    os.environ.setdefault("PGAPPNAME", "rag-server")
     url = os.environ.get("APP_DATABASE_URL", "")
     if not url:
         raise ValueError("APP_DATABASE_URL environment variable not set")

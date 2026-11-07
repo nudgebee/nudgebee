@@ -234,8 +234,10 @@ func Load() (*Config, error) {
 	v.SetDefault("http.write_timeout", "180s")
 	v.SetDefault("ws.max_message_bytes", DefaultWSMaxMessageBytes)
 
-	v.SetDefault("postgres.max_open_conns", 25)
-	v.SetDefault("postgres.max_idle_conns", 25)
+	// Per pod. Counts against Postgres max_connections with every other pool
+	// (docs/sizing-and-tiers.md, "Postgres connection budget").
+	v.SetDefault("postgres.max_open_conns", 10)
+	v.SetDefault("postgres.max_idle_conns", 10)
 	v.SetDefault("postgres.conn_max_lifetime", "5m")
 	v.SetDefault("postgres.driver", "postgres")
 

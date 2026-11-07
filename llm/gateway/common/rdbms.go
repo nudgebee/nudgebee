@@ -252,7 +252,7 @@ func newPostgresDatabaseManager(ctx context.Context) (*DatabaseManager, error) {
 	}
 
 	slog.Info("dbms: opening postgres connection", "url", MaskDBConnectionString(dbURL))
-	db, err := sqlx.Open("postgres", dbURL)
+	db, err := sqlx.Open("postgres", withFallbackAppName(dbURL, "llm-gateway"))
 	if err != nil {
 		slog.Error("dbms: error opening postgres", "error", err)
 		return nil, err
@@ -408,4 +408,23 @@ func Close() {
 			slog.Error("dbms: error closing database", "name", name, "error", err)
 		}
 	}
+}
+
+// withFallbackAppName names this pool's connections in pg_stat_activity
+// (application_name) so connection use can be attributed per service. It is
+// only a fallback: an application_name in the DSN, or PGAPPNAME, wins. It is
+// set on this DSN rather than through PGAPPNAME so the other Postgres
+// connections the process opens (to customer databases) are not tagged.
+func withFallbackAppName(dsn, name string) string {
+	if dsn == "" || strings.Contains(dsn, "fallback_application_name=") {
+		return dsn
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return dsn + sep + "fallback_application_name=" + url.QueryEscape(name)
+	}
+	return dsn + " fallback_application_name=" + name
 }

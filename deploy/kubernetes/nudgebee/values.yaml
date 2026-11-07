@@ -147,6 +147,9 @@ postgresql:
     # dev) and Temporal (~50 in practice under its maxConns caps below), which
     # leaves no headroom. Changing this restarts Postgres once: the StatefulSet
     # carries a checksum of the extended configuration.
+    # Every service's pool cap counts against this; the per-tier totals, and why
+    # they do not fit under 300, are in docs/sizing-and-tiers.md ("Postgres
+    # connection budget").
     extendedConfiguration: |
       max_connections = 300
     # The bundled database ran BestEffort-ish: a 256Mi request and NO limit,
@@ -233,89 +236,92 @@ postgresql:
       enabled: false
     prometheusRule:
       enabled: false
-      additionalRules:
-        - name: postgres.rules
-          groups:
-            - name: postgres.rules
-              rules:
-                - alert: PostgresInstanceDown
-                  expr: up{job="postgresql"} == 0
-                  for: 2m
-                  labels:
-                    severity: critical
-                  annotations:
-                    summary: 'PostgreSQL instance is down'
-                    description: 'No metrics received from PostgreSQL (instance: {{ $labels.instance }})'
+      # Rendered as one group by templates/postgresql/services.yaml, which reads
+      # `rules` only (like Bitnami's chart). These used to sit under an
+      # `additionalRules` key nothing reads, and selected job="postgresql" while
+      # the ServiceMonitor's job is the metrics Service's name, so no Postgres
+      # alert was ever installed. Values pass through Helm's tpl: Helm expressions
+      # scope each rule to this release, and Prometheus' own {{ $labels }} /
+      # {{ $value }} are escaped as {{ `...` }} so they reach Prometheus as written.
+      rules:
+        - alert: PostgresInstanceDown
+          expr: 'up{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}"} == 0'
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'PostgreSQL instance is down'
+            description: 'No metrics received from PostgreSQL (instance: {{ `{{ $labels.instance }}` }})'
 
-                - alert: PostgresTooManyConnections
-                  expr: pg_stat_activity_count{job="postgresql"} > 100
-                  for: 5m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: 'PostgreSQL too many connections'
-                    description: 'Instance {{ $labels.instance }} has over 100 active connections'
+        # Client connections as a share of max_connections. It used to compare
+        # each (database, state) series with a fixed 100 while max_connections
+        # is 300, so it could not fire. Every service names its connections
+        # (application_name), so the same metric summed by application_name
+        # says which service holds them.
+        - alert: PostgresTooManyConnections
+          expr: 'sum by (namespace, instance) (pg_stat_activity_count{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}", backend_type="client backend"}) / on (namespace, instance) max by (namespace, instance) (pg_settings_max_connections{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}"}) > 0.8'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'PostgreSQL is near max_connections'
+            description: '{{ `{{ $value | humanizePercentage }}` }} of max_connections in use on {{ `{{ $labels.instance }}` }}. sum by (application_name) (pg_stat_activity_count) shows which services hold them.'
 
-                # prometheus-community v0.20 renamed pg_replication_lag ->
-                # pg_replication_lag_seconds (seconds). The old expr `> 10000000`
-                # with a "> 10MB" byte-oriented description never fired against a
-                # seconds metric (10M s = 115 days); use a 300s (5 min) lag
-                # threshold. TODO(ops): confirm the desired replication-lag SLO.
-                - alert: PostgresReplicationLag
-                  expr: pg_replication_lag_seconds{job="postgresql"} > 300
-                  for: 5m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: 'PostgreSQL replication lag detected'
-                    description: 'Replication lag on {{ $labels.instance }} > 5 minutes'
+        # prometheus-community v0.20 renamed pg_replication_lag ->
+        # pg_replication_lag_seconds (seconds). The old expr `> 10000000`
+        # with a "> 10MB" byte-oriented description never fired against a
+        # seconds metric (10M s = 115 days); use a 300s (5 min) lag
+        # threshold. TODO(ops): confirm the desired replication-lag SLO.
+        - alert: PostgresReplicationLag
+          expr: 'pg_replication_lag_seconds{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}"} > 300'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'PostgreSQL replication lag detected'
+            description: 'Replication lag on {{ `{{ $labels.instance }}` }} > 5 minutes'
 
-                # prometheus-community v0.20 renamed pg_stat_activity_max_tx_duration_seconds
-                # -> pg_stat_activity_max_tx_duration (still seconds; 300 = 5 min).
-                - alert: PostgresLongRunningQuery
-                  expr: pg_stat_activity_max_tx_duration{job="postgresql"} > 300
-                  for: 5m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: 'Long-running query'
-                    description: 'A query has been running > 5 minutes on {{ $labels.instance }}'
+        # prometheus-community v0.20 renamed pg_stat_activity_max_tx_duration_seconds
+        # -> pg_stat_activity_max_tx_duration (still seconds; 300 = 5 min).
+        - alert: PostgresLongRunningQuery
+          expr: 'pg_stat_activity_max_tx_duration{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}"} > 300'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Long-running query'
+            description: 'A query has been running > 5 minutes on {{ `{{ $labels.instance }}` }}'
 
-                # Disk exhaustion is the one Postgres failure mode with no warning
-                # and no self-recovery: the instance stops accepting writes and the
-                # whole install goes down. Nothing else in this ruleset covered it,
-                # which on an unattended on-prem install is the gap that matters most.
-                #
-                # Sourced from kubelet, not the postgres exporter -- the exporter
-                # publishes no filesystem metric. So this covers the BUNDLED
-                # in-cluster Postgres only; an install pointed at an external or
-                # managed Postgres has no kubelet_volume_stats series for it and
-                # these alerts are simply inert there.
-                #
-                # The PVC name follows postgresql.fullnameOverride above
-                # (`postgresql` -> `data-postgresql-0`). Prometheus regexes are fully
-                # anchored, so this does not match other releases' volumes.
-                - alert: PostgresDiskSpaceLow
-                  expr: |
-                    kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-postgresql.*"}
-                      / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-postgresql.*"} < 0.15
-                  for: 10m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: 'PostgreSQL volume is running low on space'
-                    description: 'PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} is over 85% full. Note that VACUUM alone does not return space to the filesystem.'
+        # Disk exhaustion is the one Postgres failure mode with no warning
+        # and no self-recovery: the instance stops accepting writes and the
+        # whole install goes down. Nothing else in this ruleset covered it,
+        # which on an unattended on-prem install is the gap that matters most.
+        #
+        # Sourced from kubelet, not the postgres exporter -- the exporter
+        # publishes no filesystem metric. So this covers the BUNDLED
+        # in-cluster Postgres only; an install pointed at an external or
+        # managed Postgres has no kubelet_volume_stats series for it and
+        # these alerts are simply inert there.
+        #
+        # The PVC name follows postgresql.fullnameOverride (`postgresql` ->
+        # `data-postgresql-0`), scoped to this release's namespace.
+        - alert: PostgresDiskSpaceLow
+          expr: 'kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-{{ .Values.fullnameOverride | default "postgresql" }}-.*", namespace="{{ .Release.Namespace }}"} / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-{{ .Values.fullnameOverride | default "postgresql" }}-.*", namespace="{{ .Release.Namespace }}"} < 0.15'
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'PostgreSQL volume is running low on space'
+            description: 'PVC {{ `{{ $labels.persistentvolumeclaim }}` }} in {{ `{{ $labels.namespace }}` }} is over 85% full. Note that VACUUM alone does not return space to the filesystem.'
 
-                - alert: PostgresDiskSpaceCritical
-                  expr: |
-                    kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-postgresql.*"}
-                      / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-postgresql.*"} < 0.05
-                  for: 5m
-                  labels:
-                    severity: critical
-                  annotations:
-                    summary: 'PostgreSQL volume is nearly full'
-                    description: 'PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} is over 95% full. Postgres stops accepting writes when the volume fills; expand the PVC or reclaim space now.'
+        - alert: PostgresDiskSpaceCritical
+          expr: 'kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-{{ .Values.fullnameOverride | default "postgresql" }}-.*", namespace="{{ .Release.Namespace }}"} / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-{{ .Values.fullnameOverride | default "postgresql" }}-.*", namespace="{{ .Release.Namespace }}"} < 0.05'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'PostgreSQL volume is nearly full'
+            description: 'PVC {{ `{{ $labels.persistentvolumeclaim }}` }} in {{ `{{ $labels.namespace }}` }} is over 95% full. Postgres stops accepting writes when the volume fills; expand the PVC or reclaim space now.'
 
 clickhouse:
   enabled: false
@@ -822,6 +828,11 @@ temporal:
     # change one, change the other. The tier overlays in values-medium/large.yaml
     # carry their own GOMEMLIMIT for the same reason.
     #
+    # PGAPPNAME names each service's Postgres connections in pg_stat_activity
+    # (temporal-history, ...) so connection use can be attributed. Helm replaces
+    # a list rather than merging it, so the tier overlays repeat it too; a
+    # service list without it connects unnamed.
+    #
     # history's request is 1.5Gi, not 1Gi: a small install (oss) averages 1199Mi,
     # which a 1Gi request does not cover.
     #
@@ -848,6 +859,8 @@ temporal:
       additionalEnv:
         - name: GOMEMLIMIT
           value: '450MiB'
+        - name: PGAPPNAME
+          value: 'temporal-frontend'
     matching:
       resources:
         limits: { cpu: 500m, memory: 500Mi }
@@ -855,6 +868,8 @@ temporal:
       additionalEnv:
         - name: GOMEMLIMIT
           value: '450MiB'
+        - name: PGAPPNAME
+          value: 'temporal-matching'
     worker:
       resources:
         limits: { cpu: 500m, memory: 500Mi }
@@ -862,6 +877,8 @@ temporal:
       additionalEnv:
         - name: GOMEMLIMIT
           value: '450MiB'
+        - name: PGAPPNAME
+          value: 'temporal-worker'
     history:
       resources:
         limits: { cpu: 1000m, memory: 3Gi }
@@ -870,6 +887,8 @@ temporal:
         # 90% of the 3Gi limit above.
         - name: GOMEMLIMIT
           value: '2765MiB'
+        - name: PGAPPNAME
+          value: 'temporal-history'
     dynamicConfig:
       limit.customSearchAttributes.keyword:
         - value: 100

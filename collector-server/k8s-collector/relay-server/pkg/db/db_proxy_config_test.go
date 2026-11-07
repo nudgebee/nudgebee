@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
@@ -35,6 +37,48 @@ func TestQueryProxyDatasources_ListsHTTPProxyTypes(t *testing.T) {
 	_, err := store.QueryProxyDatasources(context.Background(), "acct-1")
 	require.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// The integration list used to stay open while each integration's config was
+// queried, so one call held two pool connections. With the pool capped, enough
+// simultaneous proxy reconnects then waited on each other forever. A pool of one
+// connection must be enough for a call that lists several integrations.
+func TestQueryProxyDatasources_UsesOneConnectionAtATime(t *testing.T) {
+	store, mock := newMockStore(t)
+	store.db.SetMaxOpenConns(1)
+	mock.ExpectQuery(`FROM integrations i`).
+		WithArgs("acct-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "name"}).
+			AddRow("int-a", "http_proxy", "a").
+			AddRow("int-b", "http_proxy", "b"))
+	for _, id := range []string{"int-a", "int-b"} {
+		mock.ExpectQuery(`FROM integration_config_values`).WithArgs(id).
+			WillReturnRows(sqlmock.NewRows([]string{"name", "value", "is_encrypted"}))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := store.QueryProxyDatasources(ctx, "acct-1")
+	require.NoError(t, err, "a second pool connection was needed while the first was held")
+	assert.Len(t, got, 2)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A broken read of the integration list must fail the call: the caller replaces
+// the agent's whole datasource list with the result, so a partial list would
+// silently remove the integrations that were not read.
+func TestQueryProxyDatasources_FailedListReadIsAnError(t *testing.T) {
+	store, mock := newMockStore(t)
+	mock.ExpectQuery(`FROM integrations i`).
+		WithArgs("acct-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "name"}).
+			AddRow("int-a", "http_proxy", "a").
+			AddRow("int-b", "http_proxy", "b").
+			RowError(1, errors.New("connection reset")))
+
+	got, err := store.QueryProxyDatasources(context.Background(), "acct-1")
+	require.Error(t, err)
+	assert.Nil(t, got)
 }
 
 func TestQueryProxyDatasources_Prometheus(t *testing.T) {

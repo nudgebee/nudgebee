@@ -882,7 +882,11 @@ func init() {
 	// inprocess since 2026-08-04 (parity on dev: 5 secrets + 7 PII, zero false-fires). NER tenants: set it to http.
 	viper.SetDefault("llm_server_egressfilter_pii_backend", "inprocess")
 	viper.SetDefault("ml_k8s_server_url", "http://ml-k8s-server:9999")
-	viper.SetDefault("llm_server_db_max_connection", 150)
+	// Per pod. Counts against Postgres max_connections with every other pool
+	// (docs/sizing-and-tiers.md, "Postgres connection budget"). Each event-analysis
+	// run pins one connection for its lock (api/event_analysis_lock.go), up to 7 a
+	// pod, so this must stay well above that.
+	viper.SetDefault("llm_server_db_max_connection", 30)
 	viper.SetDefault("llm_server_db_min_connection", 1)
 	viper.SetDefault("llm_server_db_idle_minutes", 10)
 	// 50: what the deleted ReWoo->ReAct3 upgrade set; orchestrating agents always run ReAct3 now.

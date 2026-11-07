@@ -269,7 +269,7 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 		return AgentDto{}, errors.New("auth: unauthorized")
 	}
 	if org {
-		executorType, err := validateOrgAgentTools(dbms.Db, tenantId, accountId, agent.Name, agent.Tools, agent.Visibility, agent.AccountIds)
+		executorType, err := validateOrgAgentTools(dbms.Db, directToolLookup(accountId), tenantId, accountId, agent.Name, agent.Tools, agent.Visibility, agent.AccountIds)
 		if err != nil {
 			return AgentDto{}, err
 		}
@@ -304,7 +304,7 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 		return AgentDto{}, errors.New("agent.system_prompt is required")
 	}
 	if !extensionManaged(agent.Config) {
-		if err := validateCustomAgentPrompt(agent.SystemPrompt, "", agentToolNames(accountId, agent.Tools), agent.SystemPromptVariables); err != nil {
+		if err := validateCustomAgentPrompt(agent.SystemPrompt, "", agentToolNames(directToolLookup(accountId), agent.Tools), agent.SystemPromptVariables); err != nil {
 			return AgentDto{}, err
 		}
 	}
@@ -484,7 +484,10 @@ func invalidateOrgAgentCaches(tenantId string, now []string, names ...string) {
 // or agent that only some accounts have. A selected-accounts agent instead
 // needs each custom tool/agent to reach every account the agent itself
 // reaches (agentAccountIds) — an organisation-wide one trivially does.
-func validateOrgAgentTools(q sqlx.Queryer, tenantId, accountId, selfName string, tools []string, agentVisibility string, agentAccountIds []string) (AgentPlannerType, error) {
+//
+// lookupTool resolves tools for accountId. Callers inside a transaction pass
+// one from prefetchAccountTools so no lookup takes a second pool connection.
+func validateOrgAgentTools(q sqlx.Queryer, lookupTool toolLookup, tenantId, accountId, selfName string, tools []string, agentVisibility string, agentAccountIds []string) (AgentPlannerType, error) {
 	executorType := AgentPlannerTypeReAct
 tools:
 	for _, tool := range tools {
@@ -495,7 +498,7 @@ tools:
 			return "", common.ErrorBadRequest("agent.tools cannot contain name of agent itself")
 		}
 		if toolcore.IsSystemToolName(tool) {
-			if nbTool, ok := toolcore.GetNBTool(accountId, tool); ok && nbTool.GetType() == toolcore.NBToolTypeAgent {
+			if nbTool, ok := lookupTool(tool); ok && nbTool.GetType() == toolcore.NBToolTypeAgent {
 				executorType = AgentPlannerTypeOrchestrating
 			}
 			continue
@@ -530,7 +533,7 @@ tools:
 			continue tools
 		}
 		if accountId != "" {
-			if nbTool, ok := toolcore.GetNBTool(accountId, tool); ok {
+			if nbTool, ok := lookupTool(tool); ok {
 				if nbTool.GetType() == toolcore.NBToolTypeAgent {
 					executorType = AgentPlannerTypeOrchestrating
 				}
@@ -769,6 +772,25 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 		return AgentUpdateDto{}, handleAgentError(context, err, "agent: failed to get database manager")
 	}
 
+	// Resolve the new tools before the transaction opens; see prefetchAccountTools.
+	lookupTool := directToolLookup(accountId)
+	customAgentExists := map[string]bool{}
+	if agent.Tools != nil {
+		lookupTool = prefetchAccountTools(accountId, agent.Tools)
+		if accountId != "" {
+			for _, tool := range agent.Tools {
+				if _, ok := lookupTool(tool); tool != "" && !ok {
+					_, customAgentExists[tool] = GetCustomNbAgent(context, accountId, tool, AgentStatusEnabled)
+				}
+			}
+		}
+	} else if agent.SystemPrompt != nil && accountId != "" {
+		// A prompt-only update checks tool_usage against the stored tools.
+		if stored, err := readAgentTools(dbms.Db, agent.Id); err == nil {
+			lookupTool = prefetchAccountTools(accountId, stored)
+		}
+	}
+
 	// Execute database operations in a transaction
 	var owner toolcore.OrgItemOwner
 	resultAny, err := dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
@@ -799,7 +821,7 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 						}
 					}
 				}
-				executorType, err := validateOrgAgentTools(tx, owner.TenantId, accountId, *agent.Name, agent.Tools, owner.Visibility, ownAccountIds)
+				executorType, err := validateOrgAgentTools(tx, lookupTool, owner.TenantId, accountId, *agent.Name, agent.Tools, owner.Visibility, ownAccountIds)
 				if err != nil {
 					return nil, err
 				}
@@ -825,10 +847,9 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 					if tool == "" {
 						return nil, errors.New("agent.tools cannot contain empty tool names")
 					}
-					nbTool, exists := toolcore.GetNBTool(accountId, tool)
+					nbTool, exists := lookupTool(tool)
 					if !exists {
-						_, existAgent := GetCustomNbAgent(context, accountId, tool, AgentStatusEnabled)
-						if !existAgent {
+						if !customAgentExists[tool] {
 							return nil, fmt.Errorf("agent.tools contains tool %s which does not exist", tool)
 						}
 						executorType = AgentPlannerTypeOrchestrating
@@ -881,7 +902,7 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 			if len(variables) == 0 { // an empty list leaves the stored one unchanged
 				variables = originalAgent.SystemPromptVariables
 			}
-			if err := validateCustomAgentPrompt(*agent.SystemPrompt, originalAgent.SystemPrompt, agentToolNames(accountId, tools), variables); err != nil {
+			if err := validateCustomAgentPrompt(*agent.SystemPrompt, originalAgent.SystemPrompt, agentToolNames(lookupTool, tools), variables); err != nil {
 				return AgentUpdateDto{}, err
 			}
 		}

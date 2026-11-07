@@ -172,6 +172,8 @@ temporal:
         # 90% of the 1Gi limit above.
         - name: GOMEMLIMIT
           value: '921MiB'
+        - name: PGAPPNAME
+          value: 'temporal-frontend'
     matching:
       replicaCount: 2
       resources:
@@ -181,6 +183,8 @@ temporal:
         # 90% of the 1Gi limit above.
         - name: GOMEMLIMIT
           value: '921MiB'
+        - name: PGAPPNAME
+          value: 'temporal-matching'
     worker:
       replicaCount: 2
       resources:
@@ -190,6 +194,8 @@ temporal:
         # 90% of the 1Gi limit above.
         - name: GOMEMLIMIT
           value: '921MiB'
+        - name: PGAPPNAME
+          value: 'temporal-worker'
     history:
       # 2350Mi average / 2558Mi peak measured, and still climbing at the end of
       # the window — Temporal's in-memory caches fill toward their ceiling rather
@@ -202,3 +208,5 @@ temporal:
         # 90% of the 5Gi limit above.
         - name: GOMEMLIMIT
           value: '4608MiB'
+        - name: PGAPPNAME
+          value: 'temporal-history'

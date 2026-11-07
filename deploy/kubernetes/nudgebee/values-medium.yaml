@@ -164,6 +164,8 @@ temporal:
         # 90% of the 750Mi limit above.
         - name: GOMEMLIMIT
           value: '675MiB'
+        - name: PGAPPNAME
+          value: 'temporal-frontend'
     matching:
       replicaCount: 2
       resources:
@@ -173,6 +175,8 @@ temporal:
         # 90% of the 750Mi limit above.
         - name: GOMEMLIMIT
           value: '675MiB'
+        - name: PGAPPNAME
+          value: 'temporal-matching'
     worker:
       replicaCount: 2
       resources:
@@ -182,6 +186,8 @@ temporal:
         # 90% of the 750Mi limit above.
         - name: GOMEMLIMIT
           value: '675MiB'
+        - name: PGAPPNAME
+          value: 'temporal-worker'
     history:
       # Single replica on purpose at this tier: history is a stateful shard owner
       # and adding replicas rebalances shards. Give it memory instead.
@@ -192,3 +198,5 @@ temporal:
         # 90% of the 4Gi limit above.
         - name: GOMEMLIMIT
           value: '3686MiB'
+        - name: PGAPPNAME
+          value: 'temporal-history'

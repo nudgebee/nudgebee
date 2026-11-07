@@ -218,8 +218,10 @@ func init() {
 	viper.SetDefault("nudgebee_encryption_key", "")
 
 	viper.SetDefault("cloud_collector_server_db_url", "postgresql://postgres:postgres@localhost:5432/nudgebee?sslmode=disable")
-	// Default max connections for PostgreSQL. Tune based on production load and DB server specs.
-	viper.SetDefault("cloud_collector_server_db_max_connection", 50)
+	// Per pod. Counts against Postgres max_connections with every other pool
+	// (docs/sizing-and-tiers.md, "Postgres connection budget"). About 15 goroutines
+	// hold a connection at once (4 MQ consumers, 10 EventBridge workers).
+	viper.SetDefault("cloud_collector_server_db_max_connection", 15)
 	viper.SetDefault("cloud_collector_server_db_min_connection", 1)
 	viper.SetDefault("cloud_collector_server_db_idle_minutes", 10)
 

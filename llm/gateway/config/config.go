@@ -211,7 +211,7 @@ var keyDefaults = map[string]any{
 	"gateway_huggingface_api_key":           "",
 	"gateway_allow_private_endpoints":       false,
 	"gateway_db_url":                        "",
-	"gateway_db_max_connections":            20,
+	"gateway_db_max_connections":            5, // per pod, HPA up to 20 pods; see "Postgres connection budget" in docs/sizing-and-tiers.md
 	"gateway_db_min_connections":            2,
 	"gateway_db_idle_minutes":               5,
 	"gateway_metering_sink":                 SinkPostgres,

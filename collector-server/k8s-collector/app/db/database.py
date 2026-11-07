@@ -1,4 +1,5 @@
 import json
+import os
 import random
 import re
 import threading
@@ -72,6 +73,11 @@ def create_db_connection_pool() -> psycopg2.pool.AbstractConnectionPool:
         with DB_POOL_LOCK:
             # Double-check locking to prevent race condition
             if DB_POOL is None:
+                # Names this pool's connections in pg_stat_activity so connection use
+                # can be attributed per service; libpq reads PGAPPNAME. A value already
+                # set wins.
+                mode = os.getenv("COLLECTOR_MODE", "both")
+                os.environ.setdefault("PGAPPNAME", "k8s-collector-worker" if mode == "worker" else "k8s-collector")
                 parsed_url = urlparse(Configs.COLLECTOR_DB_URL)
                 query_params = parse_qs(parsed_url.query)
                 sslmode = query_params.get("sslmode", ["require"])[0]

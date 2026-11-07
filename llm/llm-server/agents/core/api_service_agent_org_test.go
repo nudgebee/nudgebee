@@ -59,7 +59,7 @@ func TestValidateOrgAgentTools(t *testing.T) {
 				mock.ExpectQuery(`FROM integrations WHERE tenant_id`).WithArgs(tenant).WillReturnRows(mcp)
 			}
 
-			got, err := validateOrgAgentTools(sqlx.NewDb(db, "postgres"), tenant, "", "self", []string{tt.tool}, toolcore.VisibilityOrganisation, nil)
+			got, err := validateOrgAgentTools(sqlx.NewDb(db, "postgres"), directToolLookup(""), tenant, "", "self", []string{tt.tool}, toolcore.VisibilityOrganisation, nil)
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
 			} else {
@@ -72,7 +72,7 @@ func TestValidateOrgAgentTools(t *testing.T) {
 }
 
 func TestValidateOrgAgentToolsRefusesItself(t *testing.T) {
-	_, err := validateOrgAgentTools(nil, "t", "", "Triage", []string{"triage"}, toolcore.VisibilityOrganisation, nil)
+	_, err := validateOrgAgentTools(nil, directToolLookup(""), "t", "", "Triage", []string{"triage"}, toolcore.VisibilityOrganisation, nil)
 	assert.ErrorContains(t, err, "cannot contain name of agent itself")
 }
 
@@ -109,7 +109,7 @@ func TestValidateOrgAgentToolsSelectedAccounts(t *testing.T) {
 			}
 			mock.ExpectQuery(`JOIN llm_tool_account_overrides`).WithArgs(tenant, "deploy-check").WillReturnRows(rows)
 
-			got, err := validateOrgAgentTools(sqlx.NewDb(db, "postgres"), tenant, "", "self", []string{"deploy-check"},
+			got, err := validateOrgAgentTools(sqlx.NewDb(db, "postgres"), directToolLookup(""), tenant, "", "self", []string{"deploy-check"},
 				toolcore.VisibilitySelectedAccounts, tt.agentAccountIds)
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
