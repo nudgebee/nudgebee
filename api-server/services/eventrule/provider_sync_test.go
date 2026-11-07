@@ -9,17 +9,30 @@ import (
 )
 
 // event_rules.severity is FK-constrained to exactly {critical, warning}; a
-// provider or webhook reporting anything else must be clamped, not passed through, or the
+// provider or webhook reporting anything else must be narrowed, not passed through, or the
 // insert fails with 23503.
-func TestNormalizeRuleSeverity(t *testing.T) {
+func TestNarrowSeverityStaysInTheForeignKey(t *testing.T) {
 	allowed := map[string]bool{"critical": true, "warning": true}
 	for _, in := range []string{"critical", "warning", "high", "P1", "info", "", "banana"} {
-		got := normalizeRuleSeverity(in)
+		got := NarrowSeverity(in)
 		assert.True(t, allowed[got], "severity %q produced %q", in, got)
 	}
-	assert.Equal(t, "critical", normalizeRuleSeverity("critical"))
-	assert.Equal(t, "critical", normalizeRuleSeverity(" Critical "))
-	assert.Equal(t, "warning", normalizeRuleSeverity("high"))
+	assert.Equal(t, "critical", NarrowSeverity(" Critical "))
+	assert.Equal(t, "critical", NarrowSeverity("high"))
+}
+
+// What is sent to the provider is what is stored: both severity fields are
+// narrowed before the request goes out.
+func TestNarrowRequestSeverity(t *testing.T) {
+	req := EventConfig{Severity: "info"}
+	req.Labels.Severity = "Critical "
+	narrowRequestSeverity(&req)
+	assert.Equal(t, "warning", req.Severity)
+	assert.Equal(t, "critical", req.Labels.Severity)
+
+	unlabelled := EventConfig{Severity: "critical"}
+	narrowRequestSeverity(&unlabelled)
+	assert.Equal(t, "", unlabelled.Labels.Severity, "an absent label stays absent")
 }
 
 // Every syncable source must resolve to a provider pair the alertrule registry
