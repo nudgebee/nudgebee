@@ -1,6 +1,9 @@
 package types
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type EventPriority string
 
@@ -19,6 +22,38 @@ const (
 	EventStatusResolved EventStatus = "RESOLVED"
 	EventStatusClosed   EventStatus = "CLOSED"
 )
+
+// AnalysisSkippedLabel on an event says why it was stored without an AI
+// investigation. Only server code sets it: webhook ingestion strips it from
+// incoming payloads. AnalysisSkippedTooLate marks a webhook processed long after
+// it was received, such as one recovered after an outage, where an
+// investigation would read today's state instead of the alert's. It is still
+// triaged and notified. AnalysisSkippedTooOld marks one so old that it is
+// stored record-only: triaged, but not notified and not sent to workflows.
+const (
+	AnalysisSkippedLabel   = "nb_analysis_skipped"
+	AnalysisSkippedTooLate = "too_late"
+	AnalysisSkippedTooOld  = "too_old"
+)
+
+// LabelValue reads one label from an event's labels in any of the shapes the
+// post-process map carries them in: a decoded map, a string map, or JSON text.
+func LabelValue(labels any, key string) string {
+	switch l := labels.(type) {
+	case map[string]any:
+		v, _ := l[key].(string)
+		return v
+	case map[string]string:
+		return l[key]
+	case string:
+		var m map[string]any
+		if json.Unmarshal([]byte(l), &m) == nil {
+			v, _ := m[key].(string)
+			return v
+		}
+	}
+	return ""
+}
 
 type Event struct {
 	AccountId        string            `json:"account_id" db:"cloud_account_id"`

@@ -121,9 +121,10 @@ func TestScenarioReaperRecoversStuckRows(t *testing.T) {
 	assert.Equal(t, "processed", status, "the reaper must re-drive a stuck pending row")
 }
 
-// TestScenarioReaperSkipsStaleRows covers the 09-22 dev flood: months-old
-// pending rows must not be replayed into today's analysis pipeline.
-func TestScenarioReaperSkipsStaleRows(t *testing.T) {
+// TestScenarioReaperStoresStaleRows covers a backlog of months-old pending
+// rows: they are stored, never dropped, but record-only, so they are not
+// replayed into today's investigations, notifications or workflows.
+func TestScenarioReaperStoresStaleRows(t *testing.T) {
 	db, sc := scenarioSetup(t)
 
 	var rowID string
@@ -134,9 +135,13 @@ func TestScenarioReaperSkipsStaleRows(t *testing.T) {
 
 	require.NoError(t, core.RecoverStuckWebhooks(sc))
 
-	var status string
-	require.NoError(t, db.Get(&status, `SELECT processing_status FROM event_incoming_webhooks WHERE id = $1`, rowID))
-	assert.Equal(t, "skipped", status, "a row older than the max age must not be re-driven")
+	var row struct {
+		Status string `db:"processing_status"`
+		Note   string `db:"processing_error"`
+	}
+	require.NoError(t, db.Get(&row, `SELECT processing_status, COALESCE(processing_error, '') as processing_error FROM event_incoming_webhooks WHERE id = $1`, rowID))
+	assert.Equal(t, "processed", row.Status, "a row older than the max age is still processed")
+	assert.Contains(t, row.Note, "notifications and workflows skipped")
 }
 
 // TestScenarioReaperResetsStalledProcessing covers a pod that died mid-flight.

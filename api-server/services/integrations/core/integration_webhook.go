@@ -25,26 +25,29 @@ import (
 )
 
 type EventIncomingWebhook struct {
-	WebhookId             string                            `json:"webhook_id" validate:"required"`
-	EventType             string                            `json:"event_type" validate:"required"`
-	EventId               string                            `json:"event_id" validate:"required"`
-	EventUrl              string                            `json:"event_url" validate:"required"`
-	EventStatus           string                            `json:"event_status" validate:"required"`
-	EventPriority         string                            `json:"event_priority" validate:"required"`
-	EventCreatedAt        time.Time                         `json:"event_created_at" validate:"required"`
-	EventEndsAt           time.Time                         `json:"event_ends_at"`
-	EventTitle            string                            `json:"event_title" validate:"required"`
-	EventDescription      string                            `json:"event_description"`
-	EventTags             []string                          `json:"event_tags"`
-	Investigation         EventIncomingWebhookInvestigation `json:"investigation"`
-	EventSubjectName      string                            `json:"event_subject_name"`
-	EventSubjectNamespace string                            `json:"event_subject_namespace"`
-	EventSubjectKind      string                            `json:"event_subject_kind"`
-	AccountId             string                            `json:"account_id"`
-	EventSubjectOwner     string                            `json:"event_subject_owner"`
-	EventSubjectOwnerKind string                            `json:"event_subject_owner_kind"`
-	CloudResourceId       string                            `json:"cloud_resource_id"`
-	ServiceKey            string                            `json:"service_key"`
+	WebhookId        string                            `json:"webhook_id" validate:"required"`
+	EventType        string                            `json:"event_type" validate:"required"`
+	EventId          string                            `json:"event_id" validate:"required"`
+	EventUrl         string                            `json:"event_url" validate:"required"`
+	EventStatus      string                            `json:"event_status" validate:"required"`
+	EventPriority    string                            `json:"event_priority" validate:"required"`
+	EventCreatedAt   time.Time                         `json:"event_created_at" validate:"required"`
+	EventEndsAt      time.Time                         `json:"event_ends_at"`
+	EventTitle       string                            `json:"event_title" validate:"required"`
+	EventDescription string                            `json:"event_description"`
+	EventTags        []string                          `json:"event_tags"`
+	Investigation    EventIncomingWebhookInvestigation `json:"investigation"`
+	// AnalysisSkipped is set by ProcessStoredWebhook, never by a parser, and
+	// becomes the event's eventtypes.AnalysisSkippedLabel.
+	AnalysisSkipped       string `json:"-"`
+	EventSubjectName      string `json:"event_subject_name"`
+	EventSubjectNamespace string `json:"event_subject_namespace"`
+	EventSubjectKind      string `json:"event_subject_kind"`
+	AccountId             string `json:"account_id"`
+	EventSubjectOwner     string `json:"event_subject_owner"`
+	EventSubjectOwnerKind string `json:"event_subject_owner_kind"`
+	CloudResourceId       string `json:"cloud_resource_id"`
+	ServiceKey            string `json:"service_key"`
 	// FiringKey identifies one firing of the alert EventId names, for parsers whose
 	// EventId is stable across firings. Set it and each firing gets its own events
 	// row (see firingFindingIDFor); leave it empty when the source offers no such
@@ -126,6 +129,12 @@ var eventAnalysisSources = map[string]bool{
 	"sciencelogic_webhook":            true,
 }
 
+// IsWebhookAnalysisSource reports whether source is one of eventAnalysisSources,
+// whose events are built by convertWebhookEventToEvent.
+func IsWebhookAnalysisSource(source string) bool {
+	return eventAnalysisSources[source]
+}
+
 const (
 	EventIncomingWebhookInvestigationSeverityCritical EventIncomingWebhookInvestigationSeverity = "critical"
 	EventIncomingWebhookInvestigationSeverityHigh     EventIncomingWebhookInvestigationSeverity = "high"
@@ -181,6 +190,9 @@ type StoredWebhookEventData struct {
 	EventDescription string    `db:"event_description"`
 	Raw              string    `db:"raw"`
 	RequestURL       string    `db:"request_url"`
+	// How long ago the delivery was received. Read only by ProcessStoredWebhook,
+	// while event_created_at still holds the receipt time.
+	ReceivedAgeSeconds float64 `db:"received_age_seconds"`
 }
 
 func storeUnprocessedWebhook(integrationId, tenantId, accountId, integrationType, raw string) error {
@@ -532,7 +544,12 @@ func ProcessStoredWebhook(sc *security.RequestContext, webhookRowID string) erro
 	}
 
 	var row StoredWebhookEventData
-	err = dbms.Db.Get(&row, `SELECT id, tenant_id, COALESCE(account_id::text, '') as account_id, integration_id, integration_type, raw, COALESCE(request_url, '') as request_url FROM event_incoming_webhooks WHERE id = $1`, webhookRowID)
+	// event_created_at is the receipt time until this run overwrites it with the
+	// alert's own time below; the age is computed by the database for the reason
+	// given in webhook_recovery.go.
+	err = dbms.Db.Get(&row, `SELECT id, tenant_id, COALESCE(account_id::text, '') as account_id, integration_id, integration_type, raw, COALESCE(request_url, '') as request_url,
+		COALESCE(EXTRACT(EPOCH FROM (now() AT TIME ZONE 'utc') - event_created_at), 0)::float8 as received_age_seconds
+		FROM event_incoming_webhooks WHERE id = $1`, webhookRowID)
 	if err != nil {
 		err = fmt.Errorf("integrations: failed to load webhook row: %w", err)
 		updateWebhookStatus(dbms, webhookRowID, webhookProcessingStatusFailed, err)
@@ -577,6 +594,23 @@ func ProcessStoredWebhook(sc *security.RequestContext, webhookRowID string) erro
 	applyAccountMappingToEvents(webhookEvents, webhookSettings, row.AccountID, sc.GetLogger())
 	enrichEventsWithSubjectResolution(sc, webhookEvents)
 
+	// A delivery processed long after it arrived (the queue or its consumer was
+	// down) is still stored as an event, without an investigation. The note on
+	// the row tells the Activity Log why.
+	var lateNote *string
+	late := time.Duration(row.ReceivedAgeSeconds * float64(time.Second))
+	if skipped := lateAnalysisSkip(late); skipped != "" {
+		note := fmt.Sprintf("stored; investigation skipped: processed %s after it was received", late.Round(time.Minute))
+		if skipped == eventtypes.AnalysisSkippedTooOld {
+			note = fmt.Sprintf("stored; investigation, notifications and workflows skipped: processed %s after it was received", late.Round(time.Minute))
+		}
+		lateNote = &note
+		for i := range webhookEvents {
+			webhookEvents[i].AnalysisSkipped = skipped
+		}
+		sc.GetLogger().Warn("integrations: webhook processed late", "late", late.String(), "skipped", skipped)
+	}
+
 	for i, e := range webhookEvents {
 		eventAccountId := row.AccountID
 		if e.AccountId != "" {
@@ -594,10 +628,10 @@ func ProcessStoredWebhook(sc *security.RequestContext, webhookRowID string) erro
 			_, updateErr := dbms.Exec(`UPDATE event_incoming_webhooks SET
 				webhook_id = $2, event_type = $3, event_id = $4, event_url = $5,
 				event_status = $6, event_priority = $7, event_created_at = $8,
-				event_title = $9, event_description = $10, account_id = $11, processing_status = 'processed', processing_error = NULL
+				event_title = $9, event_description = $10, account_id = $11, processing_status = 'processed', processing_error = $12
 				WHERE id = $1`,
 				webhookRowID, e.WebhookId, e.EventType, e.EventId, e.EventUrl,
-				e.EventStatus, e.EventPriority, e.EventCreatedAt, e.EventTitle, e.EventDescription, nullableAccountID(eventAccountId))
+				e.EventStatus, e.EventPriority, e.EventCreatedAt, e.EventTitle, e.EventDescription, nullableAccountID(eventAccountId), lateNote)
 			if updateErr != nil {
 				sc.GetLogger().Error("integrations: failed to update webhook row", "error", updateErr)
 			}
@@ -759,8 +793,16 @@ func convertWebhookEventToEvent(e EventIncomingWebhook, tenantId, accountId, sou
 	labels := make(map[string]string, len(e.Investigation.Labels)+9)
 	labelsArray := make([][]any, 0, len(e.Investigation.Labels)+9)
 	for k, v := range e.Investigation.Labels {
+		// Only ProcessStoredWebhook may skip an investigation, not the payload.
+		if k == eventtypes.AnalysisSkippedLabel {
+			continue
+		}
 		labelsArray = append(labelsArray, []any{k, v})
 		labels[k] = v
+	}
+	if e.AnalysisSkipped != "" {
+		labelsArray = append(labelsArray, []any{eventtypes.AnalysisSkippedLabel, e.AnalysisSkipped})
+		labels[eventtypes.AnalysisSkippedLabel] = e.AnalysisSkipped
 	}
 
 	// Add additional tracking labels

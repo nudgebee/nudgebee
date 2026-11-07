@@ -344,6 +344,48 @@ func processEventsInternal(ctx *security.RequestContext, dbms *common.DatabaseMa
 	return nil
 }
 
+// eventsMaxLookback bounds how far back a poll reads after a long gap, such as
+// an account that was switched off for weeks, so one poll can't read the
+// provider's whole history.
+const eventsMaxLookback = 24 * time.Hour
+
+// eventsWindowStart is where a poll starts reading: at the end the last stored
+// poll recorded, so an outage leaves no gap, or an hour back when no end is
+// recorded. The end is recorded to the second, so starting a second later
+// could skip an event in that second; re-reading it is harmless.
+func eventsWindowStart(ctx *security.RequestContext, eventJobStatus map[string]any, now time.Time) time.Time {
+	start := now.Add(-time.Hour)
+	v, ok := eventJobStatus["end"].(string)
+	if !ok || v == "" {
+		return start
+	}
+	end, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		ctx.GetLogger().Error("unable to parse lastRun", "error", err, "endDate", v)
+		return start
+	}
+	start = end.UTC()
+	if oldest := now.Add(-eventsMaxLookback); start.Before(oldest) {
+		ctx.GetLogger().Warn("events: last stored poll is older than the lookback limit, events before it are not read",
+			"lastEnd", v, "lookback", eventsMaxLookback.String())
+		return oldest
+	}
+	return start
+}
+
+// keepWindowEnd carries the last stored poll's end into the status a failed
+// poll writes. The status replaces the whole events entry, so without it the
+// next poll would start an hour back and skip whatever the outage covered. An
+// account with no stored poll yet keeps the start this poll tried, so a new
+// account that fails for hours does not lose them either.
+func keepWindowEnd(status, eventJobStatus map[string]any, start time.Time) {
+	if end, ok := eventJobStatus["end"].(string); ok && end != "" {
+		status["end"] = end
+		return
+	}
+	status["end"] = start.Format(time.RFC3339)
+}
+
 func StoreEvents(ctx *security.RequestContext, accountId string) (StoreEventResponse, error) {
 	t0 := time.Now()
 	// get serviceNames and regions of active resources
@@ -369,15 +411,12 @@ func StoreEvents(ctx *security.RequestContext, accountId string) (StoreEventResp
 		eventJobStatus = jobStatus["events"].(map[string]any)
 	}
 
-	// get startDate and endDate
-	startDate := time.Now().Add(-1 * time.Hour).UTC()
-	if v, ok := eventJobStatus["end"]; ok {
-		startDate, err = time.Parse(time.RFC3339, v.(string))
-		startDate = startDate.Add(time.Second)
-		if err != nil {
-			ctx.GetLogger().Error("unable to parse lastRun", "error", err, "endDate", v)
-		}
-	}
+	// The window ends when this poll starts, not when its fetch returns: an event
+	// the cloud records while the fetch runs is then read again by the next poll
+	// instead of falling in the gap. Reading it twice is harmless, the store
+	// dedups on finding_id.
+	pollStart := time.Now().UTC()
+	startDate := eventsWindowStart(ctx, eventJobStatus, pollStart)
 
 	events, acc, err := getEventsInternal(ctx, accountId, providers.ListEventRequest{
 		StartDate: &startDate,
@@ -385,6 +424,7 @@ func StoreEvents(ctx *security.RequestContext, accountId string) (StoreEventResp
 
 	if err != nil {
 		eventsStatus, rejected := eventsStatusOnFailure(err, previousEventsAuthFailures(ctx, dbms, accountId), time.Now())
+		keepWindowEnd(eventsStatus, eventJobStatus, startDate)
 		_ = updateOrCreateAgentStatus(ctx, accountId, AgentStatusConnected, err.Error(), true, map[string]any{
 			"events": eventsStatus,
 		})
@@ -399,24 +439,21 @@ func StoreEvents(ctx *security.RequestContext, accountId string) (StoreEventResp
 
 	ctx.GetLogger().Info("StoreEvents: fetched events from provider", "accountId", accountId, "cloudProvider", acc.CloudProvider, "eventCount", len(events.Items), "startDate", startDate.Format(time.RFC3339))
 
-	// update agent status
-	endDate := time.Now().UTC()
 	// What this poll listed is recorded with the rest of the events status: the
 	// push path reads it to decide whether a pushed firing may be stored open.
-	// The write is not awaited. If it fails, the recorded listing goes stale and
-	// the push path falls back to storing moments.
+	// If the write fails, the recorded listing goes stale and the push path falls
+	// back to storing moments.
 	coverage := ongoingCoverageStatus(events.Ongoing)
-	// The recorded end is this poll's time. endDate is reassigned below to the
-	// newest event time, which for an alarm is when it last changed state and can
-	// be hours old; read through the closure, a late write could record that
-	// instead and pull the next poll's window (and its history read) back.
-	recordedEnd := endDate
-	go func() {
+	// Recorded only once the events are stored, so a poll whose store fails is
+	// read again by the next one instead of being skipped. The recorded end is
+	// pollStart, never endDate below, which is the newest event time and for an
+	// alarm can be hours old.
+	recordPoll := func() {
 		eventsStatus := map[string]any{
 			"count":    len(events.Items),
 			"duration": time.Since(t0).String(),
 			"start":    startDate.Format(time.RFC3339),
-			"end":      recordedEnd.Format(time.RFC3339),
+			"end":      pollStart.Format(time.RFC3339),
 			"err":      "",
 		}
 		for key, value := range coverage {
@@ -429,7 +466,7 @@ func StoreEvents(ctx *security.RequestContext, accountId string) (StoreEventResp
 		if err != nil {
 			ctx.GetLogger().Error("Failed to update agent status", "error", err.Error())
 		}
-	}()
+	}
 
 	// Before the empty-batch return: a poll that finds nothing on is exactly the
 	// one that has to end what was on.
@@ -442,6 +479,7 @@ func StoreEvents(ctx *security.RequestContext, accountId string) (StoreEventResp
 
 	if len(events.Items) == 0 {
 		ctx.GetLogger().Info("no events to process")
+		recordPoll()
 		return StoreEventResponse{
 			Count:    0,
 			Duration: time.Since(t0),
@@ -502,8 +540,14 @@ func StoreEvents(ctx *security.RequestContext, accountId string) (StoreEventResp
 	err = processEventsInternal(ctx, dbms, events.Items, acc, accountId)
 	if err != nil {
 		// Error already logged by processEventsInternal or its sub-functions
+		eventsStatus := map[string]any{"err": err.Error()}
+		keepWindowEnd(eventsStatus, eventJobStatus, startDate)
+		_ = updateOrCreateAgentStatus(ctx, accountId, AgentStatusConnected, err.Error(), true, map[string]any{
+			"events": eventsStatus,
+		})
 		return StoreEventResponse{Count: 0, Duration: time.Since(t0)}, err
 	}
+	recordPoll()
 
 	// unique values from DB
 	eventRulesInDb := []string{}
@@ -542,7 +586,7 @@ func StoreEvents(ctx *security.RequestContext, accountId string) (StoreEventResp
 
 	// Find the latest timestamp from all fetched events to ensure the window always moves forward.
 	// The API might return events from different sources (CloudTrail, CloudWatch) that are not perfectly sorted together.
-	endDate = events.Items[0].Date // Start with the first
+	endDate := events.Items[0].Date // Start with the first
 	for _, event := range events.Items {
 		if event.Date.After(endDate) {
 			endDate = event.Date

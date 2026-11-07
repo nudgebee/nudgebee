@@ -5020,11 +5020,14 @@ var recordOnlySources = map[string]bool{
 	"GCP_Metric_Alert":     true,
 }
 
-// isRecordOnly reads recordOnlyLabel from the event's labels, in any of the
-// shapes the post-process map carries them in, for an event from one of
-// recordOnlySources.
+// isRecordOnly reads recordOnlyLabel from the event's labels for an event from
+// one of recordOnlySources, and eventtypes.AnalysisSkippedTooOld for one from a
+// webhook source.
 func isRecordOnly(event map[string]any) bool {
 	source, _ := event["source"].(string)
+	if integrationcore.IsWebhookAnalysisSource(source) {
+		return analysisSkipped(event) == eventtypes.AnalysisSkippedTooOld
+	}
 	return hasRecordOnlyLabel(source, event["labels"])
 }
 
@@ -5035,20 +5038,18 @@ func hasRecordOnlyLabel(source string, labels any) bool {
 	if !recordOnlySources[source] {
 		return false
 	}
-	switch labels := labels.(type) {
-	case map[string]any:
-		v, _ := labels[recordOnlyLabel].(string)
-		return v == "true"
-	case map[string]string:
-		return labels[recordOnlyLabel] == "true"
-	case string:
-		var m map[string]any
-		if json.Unmarshal([]byte(labels), &m) == nil {
-			v, _ := m[recordOnlyLabel].(string)
-			return v == "true"
-		}
+	return eventtypes.LabelValue(labels, recordOnlyLabel) == "true"
+}
+
+// analysisSkipped is the event's eventtypes.AnalysisSkippedLabel: why a webhook
+// processed late after it arrived is not investigated. Webhook ingestion sets
+// the label and strips it from payloads; other sources' labels are the
+// customer's, so it is read only for webhook sources.
+func analysisSkipped(event map[string]any) string {
+	if source, _ := event["source"].(string); !integrationcore.IsWebhookAnalysisSource(source) {
+		return ""
 	}
-	return false
+	return eventtypes.LabelValue(event["labels"], eventtypes.AnalysisSkippedLabel)
 }
 
 // Pipeline-step / emit seams. PostProcessEvent calls these indirectly so the
@@ -5098,7 +5099,12 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 	// investigation, sets llm.EventInvestigationEnqueuedKey. event.created
 	// (below) observes that marker so pagerduty_comment defers to
 	// investigation.completed for investigated events.
-	runStep(ctx, "llm", llmStep, newEvent)
+	if skipped := analysisSkipped(newEvent); skipped != "" {
+		ctx.GetLogger().Info("event: not investigated, processed too late after it arrived",
+			"event_id", newEvent["id"], "source", newEvent["source"], eventtypes.AnalysisSkippedLabel, skipped)
+	} else {
+		runStep(ctx, "llm", llmStep, newEvent)
+	}
 
 	// event.created: the new event is classified and ready. Fans out to the
 	// created-phase hooks (notification, pagerduty-if-not-investigated) and

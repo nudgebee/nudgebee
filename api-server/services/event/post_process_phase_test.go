@@ -122,6 +122,33 @@ func TestPostProcessEvent_RecordOnlyIsTriagedButNotActedOn(t *testing.T) {
 	}
 }
 
+func TestPostProcessEvent_WebhookTooOldIsTriagedButNotActedOn(t *testing.T) {
+	called := stubPipeline(t, false)
+	PostProcessEvent(testCtx(), map[string]any{"source": "datadog_webhook",
+		"labels": `{"nb_analysis_skipped":"too_old"}`})
+	assert.Equal(t, []string{"triage"}, *called)
+}
+
+func TestPostProcessEvent_WebhookTooLateIsNotifiedButNotInvestigated(t *testing.T) {
+	called := stubPipeline(t, false)
+	PostProcessEvent(testCtx(), map[string]any{"source": "datadog_webhook",
+		"labels": map[string]any{"nb_analysis_skipped": "too_late"}})
+	assert.Equal(t, []string{"triage", "emit:" + string(lifecycle.PhaseEventCreated)}, *called)
+}
+
+func TestPostProcessEvent_AnalysisSkippedLabelFromCustomerSourceIsIgnored(t *testing.T) {
+	// The customer's own alert rule can set this label; it must neither mute the
+	// alert nor stop its investigation.
+	for _, value := range []string{"too_late", "too_old"} {
+		t.Run(value, func(t *testing.T) {
+			called := stubPipeline(t, false)
+			PostProcessEvent(testCtx(), map[string]any{"source": "prometheus",
+				"labels": map[string]any{"nb_analysis_skipped": value}})
+			assert.Equal(t, []string{"triage", "llm", "emit:" + string(lifecycle.PhaseEventCreated)}, *called)
+		})
+	}
+}
+
 func TestPostProcessEvent_OtherLabelsAreActedOn(t *testing.T) {
 	for name, event := range map[string]map[string]any{
 		"no labels":            {"source": "AWS_CloudWatch_Alarm"},
