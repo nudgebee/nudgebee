@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lib/pq"
 	"golang.org/x/sync/errgroup"
@@ -20,6 +21,10 @@ const (
 	// filterQueryConcurrency caps how many filter queries one request runs at
 	// once, and so how much of the connection pool (20 per pod) it can hold.
 	filterQueryConcurrency = 4
+
+	// maxLabelFilterWindow bounds the time window of label_key and label_value
+	// requests (see validateLabelFilterWindow).
+	maxLabelFilterWindow = 31 * 24 * time.Hour
 )
 
 // SQL query templates for each filter type - WITH COUNT (slower)
@@ -406,10 +411,42 @@ func validateFilterRequest(req GetEventFilterValuesRequest) error {
 		return fmt.Errorf("label_key is required when filter_types includes 'label_value'")
 	}
 
+	if err := validateLabelFilterWindow(req, time.Now()); err != nil {
+		return err
+	}
+
 	if req.TimeColumn != nil && *req.TimeColumn != EventFilterTimeColumnCreatedAt && *req.TimeColumn != EventFilterTimeColumnStartsAt {
 		return fmt.Errorf("invalid time_column: %s", *req.TimeColumn)
 	}
 
+	return nil
+}
+
+// validateLabelFilterWindow requires label_key and label_value requests to name a
+// time window of at most maxLabelFilterWindow. The label queries read the labels
+// jsonb of every event they match, and no index can serve them: the labels GIN
+// index is jsonb_path_ops, which supports neither jsonb_object_keys nor key
+// existence. The window is what keeps them bounded, through
+// events_tenant_cloud_created_idx. Without one, label keys took 17s on dev for one
+// tenant (#43351). No caller in this repo sends either type, so this rejects the
+// request rather than narrowing it to a default window the caller didn't ask for.
+func validateLabelFilterWindow(req GetEventFilterValuesRequest, now time.Time) error {
+	hasLabelFilter := slices.ContainsFunc(req.FilterTypes, func(ft EventFilterType) bool {
+		return ft == EventFilterTypeLabelKey || ft == EventFilterTypeLabelValue
+	})
+	if !hasLabelFilter {
+		return nil
+	}
+	if req.StartTime == nil {
+		return fmt.Errorf("start_time is required when filter_types includes 'label_key' or 'label_value'")
+	}
+	end := now
+	if req.EndTime != nil {
+		end = *req.EndTime
+	}
+	if end.Sub(*req.StartTime) > maxLabelFilterWindow {
+		return fmt.Errorf("the time window for 'label_key' and 'label_value' can be at most %d days", int(maxLabelFilterWindow.Hours()/24))
+	}
 	return nil
 }
 

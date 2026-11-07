@@ -1,4 +1,4 @@
-import { queryGraphQL, splitAndParallelQuery, gqlStringify } from '@lib/HttpService';
+import { queryGraphQL, splitAndParallelQuery, gqlStringify, escapeLikePattern } from '@lib/HttpService';
 import { GraphQLReadError, throwOnGraphQLErrors } from '@lib/accessDenied';
 import { getGraphqlErrorMessage, mapUpstreamError } from '@lib/errorMessages';
 export const RECOMMENDATION_STATUS = ['Open', 'Archive', 'Closed', 'Dismissed', 'Assigned', 'InProgress'];
@@ -825,10 +825,12 @@ const apiRecommendations = {
         gqlQuery['account_object_id'] = { _ilike: '%' + accountObjectId + '%' };
       }
       if (search && search.trim()) {
-        // Top-level _or is AND-ed with the sibling filters by the query engine.
-        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match.
-        const pattern = { _ilike: '%' + search.trim() + '%' };
-        gqlQuery['_or'] = [{ account_object_id: pattern }, { resource_name: pattern }];
+        // `search` matches account_object_id or the active resource's name, as two
+        // indexed lookups (api-server query/recommendation_search.go). The old _or on
+        // resource_name made the server join every recommendation before filtering.
+        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match;
+        // escaped so a typed % or _ is matched literally.
+        gqlQuery['search'] = { _ilike: '%' + escapeLikePattern(search.trim()) + '%' };
       }
       if (Array.isArray(category)) {
         gqlQuery['category'] = { _in: category };
@@ -1228,9 +1230,12 @@ const apiRecommendations = {
         gqlQuery['account_object_id'] = { _ilike: '%' + accountObjectId + '%' };
       }
       if (search && search.trim()) {
-        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match.
-        const pattern = { _ilike: '%' + search.trim() + '%' };
-        gqlQuery['_or'] = [{ account_object_id: pattern }, { resource_name: pattern }];
+        // `search` matches account_object_id or the active resource's name, as two
+        // indexed lookups (api-server query/recommendation_search.go). The old _or on
+        // resource_name made the server join every recommendation before filtering.
+        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match;
+        // escaped so a typed % or _ is matched literally.
+        gqlQuery['search'] = { _ilike: '%' + escapeLikePattern(search.trim()) + '%' };
       }
       if (Array.isArray(category)) {
         gqlQuery['category'] = { _in: category };
@@ -1388,9 +1393,10 @@ const apiRecommendations = {
         gqlQuery['account_object_id'] = { _ilike: '%' + accountObjectId + '%' };
       }
       if (search && search.trim()) {
-        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match.
-        const pattern = { _ilike: '%' + search.trim() + '%' };
-        gqlQuery['_or'] = [{ account_object_id: pattern }, { resource_name: pattern }];
+        // Same `search` as getK8sRecommendation, so the safety chips count the
+        // rows the table lists. Trimmed so a whitespace-only term doesn't become a
+        // near-wildcard '%  %' match; escaped so a typed % or _ is matched literally.
+        gqlQuery['search'] = { _ilike: '%' + escapeLikePattern(search.trim()) + '%' };
       }
       if (Array.isArray(category)) {
         gqlQuery['category'] = { _in: category };

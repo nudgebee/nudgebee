@@ -970,29 +970,11 @@ func locateBinaryFilter(where *QueryWhereClause, filterName string) (map[BinaryW
 // Or/Not are left in place (see locateBinaryFilter). The sqlColumn parameter is the actual
 // SQL column name to use in the generated fragment.
 func extractFilterSQL(request *QueryRequest, filterName string, sqlColumn string) string {
-	dialect := &postgresDialect{}
 	filter, holder := locateBinaryFilter(&request.Where, filterName)
 	if holder == nil {
 		return ""
 	}
-	var sql string
-	if eqVal, ok := filter[Eq]; ok {
-		sql = " AND " + sqlColumn + " = " + dialect.QuoteLiteral(eqVal)
-	} else if inVal, ok := filter[In]; ok {
-		// The security layer's account scope is a []string; a client's IN list
-		// decodes as []any.
-		vals, ok := inVal.([]any)
-		if ids, isStrings := inVal.([]string); isStrings {
-			vals, ok = lo.ToAnySlice(ids), true
-		}
-		if ok && len(vals) > 0 {
-			quoted := make([]string, len(vals))
-			for i, v := range vals {
-				quoted[i] = dialect.QuoteLiteral(v)
-			}
-			sql = " AND " + sqlColumn + " IN (" + strings.Join(quoted, ",") + ")"
-		}
-	}
+	sql := eqOrInFilterSQL(filter, sqlColumn)
 	// Only drop the filter when it came from the top-level Binary map. A filter found
 	// inside an _and clause is left in place so the outer WHERE keeps enforcing it, and
 	// the pushed-down copy acts purely as a planner hint.
@@ -1015,6 +997,43 @@ func extractFilterSQL(request *QueryRequest, filterName string, sqlColumn string
 		delete(holder, filterName)
 	}
 	return sql
+}
+
+// eqOrInFilterValues returns the values of an equality or IN filter, or nil
+// when the filter has neither operator.
+func eqOrInFilterValues(filter map[BinaryWhereClauseType]any) []any {
+	if eqVal, ok := filter[Eq]; ok {
+		return []any{eqVal}
+	}
+	inVal, ok := filter[In]
+	if !ok {
+		return nil
+	}
+	// The security layer's account scope is a []string; a client's IN list
+	// decodes as []any.
+	if ids, isStrings := inVal.([]string); isStrings {
+		return lo.ToAnySlice(ids)
+	}
+	vals, _ := inVal.([]any)
+	return vals
+}
+
+// eqOrInFilterSQL renders an equality or IN filter on sqlColumn as
+// " AND col = 'v'" or " AND col IN ('a','b')", and "" for anything else.
+func eqOrInFilterSQL(filter map[BinaryWhereClauseType]any, sqlColumn string) string {
+	dialect := &postgresDialect{}
+	if eqVal, ok := filter[Eq]; ok {
+		return " AND " + sqlColumn + " = " + dialect.QuoteLiteral(eqVal)
+	}
+	vals := eqOrInFilterValues(filter)
+	if len(vals) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(vals))
+	for i, v := range vals {
+		quoted[i] = dialect.QuoteLiteral(v)
+	}
+	return " AND " + sqlColumn + " IN (" + strings.Join(quoted, ",") + ")"
 }
 
 // cleanEmptyAndClauses recursively prunes empty QueryWhereClause nodes from where.And.
@@ -3799,6 +3818,22 @@ var table_metadata = map[string]TableDefinition{
 				pushdownFilters += " AND r.tenant_id = " + (&postgresDialect{}).QuoteLiteral(tenantId)
 			}
 
+			// The search filter (see recommendationSearchColumn) narrows the scan
+			// on the fast path. The windowed paths apply it after ranking, like
+			// status above, so it can't change which row is primary.
+			search, err := extractRecommendationSearch(&request, tenantId)
+			if err != nil {
+				return "", request, err
+			}
+			outerSearch := ""
+			if search != nil {
+				if isFastPath {
+					pushdownFilters += " AND " + search("r.id")
+				} else {
+					outerSearch = "\n\t\tWHERE " + search("a.id")
+				}
+			}
+
 			// The vulnerabilities join is its own opt-in, separate from needsJoin
 			// above: unlike cloud_resourses/cloud_accounts (needed by many common
 			// columns), it's only relevant to the 3 columns that actually read
@@ -3883,7 +3918,7 @@ var table_metadata = map[string]TableDefinition{
 				WHEN a.resource_rank = 1 THEN TRUE
 				ELSE FALSE
 			END AS is_primary_recommendation
-		FROM all_recommendations a
+		FROM all_recommendations a` + outerSearch + `
 	) as r1`
 				return def, request, nil
 			}
@@ -3963,7 +3998,7 @@ var table_metadata = map[string]TableDefinition{
 				WHEN a.resource_rank = 1 THEN TRUE
 				ELSE FALSE
 			END AS is_primary_recommendation
-		FROM all_recommendations a
+		FROM all_recommendations a` + outerSearch + `
 	) as r1`
 			return def, request, nil
 		},
@@ -5145,6 +5180,7 @@ var table_metadata = map[string]TableDefinition{
 		Type:                Normal,
 		Source:              database.Metastore,
 		Def:                 "k8s_namespaces",
+		DefGenerator:        k8sNamespacesDef,
 		Name:                "k8s_namespaces_v2",
 		AccountIdColumnName: "account_id",
 		TenantIdColumnName:  "tenant_id",
@@ -5195,13 +5231,16 @@ var table_metadata = map[string]TableDefinition{
 				Type: ColumnDefinitionTypeBoolean,
 				Def:  "is_active",
 			},
+			// Computed by k8sNamespacesDef. The k8s_namespaces table has columns
+			// of the same names, but the agent sends zeros for both
+			// (k8s-agent runner/pkg/discovery/converters.go convertNamespace).
 			"workload_count": {
 				Type: ColumnDefinitionTypeInt,
-				Def:  "(SELECT COUNT(*) FROM k8s_workloads WHERE k8s_workloads.cloud_account_id = k8s_namespaces.cloud_account_id::uuid AND k8s_workloads.tenant_id = k8s_namespaces.tenant_id::uuid AND k8s_workloads.namespace = k8s_namespaces.name AND k8s_workloads.is_active = true)",
+				Def:  "workload_count",
 			},
 			"pod_count": {
 				Type: ColumnDefinitionTypeInt,
-				Def:  "(SELECT COUNT(*) FROM k8s_pods WHERE k8s_pods.cloud_account_id = k8s_namespaces.cloud_account_id::uuid AND k8s_pods.tenant_id = k8s_namespaces.tenant_id::uuid AND k8s_pods.namespace = k8s_namespaces.name AND k8s_pods.is_active = true)",
+				Def:  "pod_count",
 			},
 			"creation_time": {
 				Type: ColumnDefinitionTypeDatetime,
@@ -5928,6 +5967,20 @@ var table_metadata = map[string]TableDefinition{
 			if tenantId != "" {
 				pushdownFilters += " AND r.tenant_id = " + (&postgresDialect{}).QuoteLiteral(tenantId)
 			}
+			// Search (see recommendationSearchColumn): narrows the scan on the
+			// lean path, applied after ranking on the windowed one.
+			search, err := extractRecommendationSearch(&request, tenantId)
+			if err != nil {
+				return "", request, err
+			}
+			outerSearch := ""
+			if search != nil {
+				if !needsWindow {
+					pushdownFilters += " AND " + search("r.id")
+				} else {
+					outerSearch = "\n\t\t\t\t\tWHERE " + search("a.id")
+				}
+			}
 			// Opt-in vulnerabilities join, gated the same way as the sibling
 			// recommendation_groupings_v2 generator above (see its comment): this
 			// table backs nearly every recommendation type in the product, so an
@@ -6028,7 +6081,7 @@ var table_metadata = map[string]TableDefinition{
 							WHEN a.resource_rank = 1 THEN TRUE
 							ELSE FALSE
 						END AS is_primary_recommendation
-					FROM all_recommendations a
+					FROM all_recommendations a` + outerSearch + `
 				) as r1`
 			return def, request, nil
 		},
