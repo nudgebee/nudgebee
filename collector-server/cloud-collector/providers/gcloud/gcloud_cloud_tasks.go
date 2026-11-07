@@ -68,7 +68,7 @@ func (s *cloudTasksService) GetResources(ctx providers.CloudProviderContext, acc
 			break
 		}
 		if err != nil {
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Cloud Tasks — API unavailable (disabled, permission, or deadline)", "error", err)
 				return resources, nil
 			}

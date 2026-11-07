@@ -52,7 +52,7 @@ func (s *memorystoreService) GetResources(ctx providers.CloudProviderContext, ac
 			break
 		}
 		if err != nil {
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Memorystore instances — API disabled, permission denied, or region unsupported", "error", err, "region", region)
 				return resources, nil
 			}

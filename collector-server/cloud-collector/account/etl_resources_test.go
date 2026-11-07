@@ -85,7 +85,7 @@ func TestStoreResourcesInsertBackfillsStaleRegionCasing(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, storeResourcesInsert(ctx, dbms, accountId, "BigQuery", resourceMap, nil))
+	require.NoError(t, storeResourcesInsert(ctx, dbms, accountId, "BigQuery", resourceMap, nil, true))
 
 	var region string
 	require.NoError(t, dbms.QueryRowAndScan(&region, `select region from cloud_resourses where account = $1 and resourse_id = 'ds1'`, accountId))

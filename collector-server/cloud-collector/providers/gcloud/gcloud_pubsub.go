@@ -51,7 +51,7 @@ func (s *pubSubService) GetResources(ctx providers.CloudProviderContext, account
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Pub/Sub topics — API disabled or permission denied", "error", err)
 				break
 			}
@@ -74,7 +74,7 @@ func (s *pubSubService) GetResources(ctx providers.CloudProviderContext, account
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Pub/Sub subscriptions — API disabled or permission denied", "error", err)
 				break
 			}

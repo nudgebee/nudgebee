@@ -91,7 +91,7 @@ func queryGcloudDeploymentDiff(ctx providers.CloudProviderContext, account provi
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				logger.Warn("skipping deployment diff — API disabled, permission denied, or service not found", "error", err, "parent", parent)
 				return providers.QueryDeploymentDiffResponse{Status: "Failed"}, err
 			}

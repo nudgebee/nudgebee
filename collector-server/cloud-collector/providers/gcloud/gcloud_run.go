@@ -58,7 +58,7 @@ func (s *cloudRunService) GetResources(ctx providers.CloudProviderContext, accou
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Cloud Run — API disabled or permission denied", "error", err)
 				break
 			}

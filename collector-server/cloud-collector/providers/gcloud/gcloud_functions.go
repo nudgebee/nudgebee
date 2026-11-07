@@ -89,7 +89,7 @@ func (s *cloudFunctionsService) GetResources(ctx providers.CloudProviderContext,
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Cloud Functions — API disabled or permission denied", "error", err)
 				break
 			}

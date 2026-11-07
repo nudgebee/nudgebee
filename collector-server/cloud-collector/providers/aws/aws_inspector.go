@@ -130,6 +130,7 @@ func (a *awsInspector) GetResources(ctx providers.CloudProviderContext, account 
 		result, err := paginator.NextPage(context.TODO())
 		if err != nil {
 			ctx.GetLogger().Error("failed to list Inspector findings", "error", err, "accountNumber", account.AccountNumber, "region", region)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to list Inspector findings")
 			break
 		}
 

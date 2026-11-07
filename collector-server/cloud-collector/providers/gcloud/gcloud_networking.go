@@ -32,7 +32,7 @@ func (s *networkingService) GetResources(ctx providers.CloudProviderContext, acc
 	vpcs, err := s.listVPCs(ctx, session.ProjectId, session.Opts)
 	if err != nil {
 		RecordGCPPermissionError(ctx, err)
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping VPCs — API disabled or permission denied", "error", err)
 		} else {
 			ctx.GetLogger().Error("failed to list VPCs", "error", err)
@@ -62,7 +62,7 @@ func (s *networkingService) GetResources(ctx providers.CloudProviderContext, acc
 	firewalls, err := s.listFirewallRules(ctx, session.ProjectId, session.Opts)
 	if err != nil {
 		RecordGCPPermissionError(ctx, err)
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping firewall rules — API disabled or permission denied", "error", err)
 		} else {
 			ctx.GetLogger().Error("failed to list firewall rules", "error", err)

@@ -243,6 +243,7 @@ func (a *awsSystemsManager) GetResources(ctx providers.CloudProviderContext, acc
 		result, err := instancePaginator.NextPage(context.TODO())
 		if err != nil {
 			ctx.GetLogger().Error("failed to fetch SSM managed instances", "error", err, "accountNumber", account.AccountNumber, "region", region)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch SSM managed instances")
 			break
 		}
 
@@ -361,6 +362,7 @@ func (a *awsSystemsManager) GetResources(ctx providers.CloudProviderContext, acc
 		result, err := docPaginator.NextPage(context.TODO())
 		if err != nil {
 			ctx.GetLogger().Error("failed to fetch SSM documents", "error", err, "accountNumber", account.AccountNumber, "region", region)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch SSM documents")
 			break
 		}
 
@@ -431,6 +433,7 @@ func (a *awsSystemsManager) GetResources(ctx providers.CloudProviderContext, acc
 		result, err := paramPaginator.NextPage(context.TODO())
 		if err != nil {
 			ctx.GetLogger().Error("failed to fetch SSM parameters", "error", err, "accountNumber", account.AccountNumber, "region", region)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch SSM parameters")
 			break
 		}
 
@@ -496,6 +499,7 @@ func (a *awsSystemsManager) GetResources(ctx providers.CloudProviderContext, acc
 		result, err := mwPaginator.NextPage(context.TODO())
 		if err != nil {
 			ctx.GetLogger().Error("failed to fetch SSM maintenance windows", "error", err, "accountNumber", account.AccountNumber, "region", region)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch SSM maintenance windows")
 			break
 		}
 

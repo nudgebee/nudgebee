@@ -87,7 +87,7 @@ func (s *iamService) GetResources(ctx providers.CloudProviderContext, account pr
 	})
 	if err != nil {
 		RecordGCPPermissionError(ctx, err)
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping IAM ServiceAccounts — API disabled or permission denied", "error", err, "project", session.ProjectId)
 			return nil, nil
 		}

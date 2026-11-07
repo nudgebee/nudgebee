@@ -65,6 +65,7 @@ func (a *amazonBedrock) GetResources(ctx providers.CloudProviderContext, account
 				break
 			}
 			ctx.GetLogger().Error("failed to fetch provisioned model throughputs", "error", err, "accountNumber", account.AccountNumber, "region", regionName)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch provisioned model throughputs")
 			break
 		}
 

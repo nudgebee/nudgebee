@@ -106,7 +106,7 @@ func listARLocations(ctx providers.CloudProviderContext, svc *artifactregistry.S
 		})
 	if err != nil {
 		RecordGCPPermissionError(ctx, err)
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping Artifact Registry — API disabled or permission denied", "error", err, "project", projectID)
 			return nil, nil
 		}
@@ -127,7 +127,7 @@ func listARRepositoriesInLocation(ctx providers.CloudProviderContext, svc *artif
 			return nil
 		})
 	if err != nil {
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			return nil, nil
 		}
 		return resources, fmt.Errorf("failed to list artifact registry repositories in %s: %w", location, err)

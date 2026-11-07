@@ -246,6 +246,7 @@ func (a *amazonEcs) GetResources(ctx providers.CloudProviderContext, account pro
 		describedClustersOutput, err := svc.DescribeClusters(ctx.GetContext(), describeClustersInput)
 		if err != nil {
 			ctx.GetLogger().Error("failed to describe ecs clusters", "error", err, "accountNumber", account.AccountNumber, "region", regionName)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to describe ecs clusters")
 			continue
 		}
 
@@ -305,6 +306,7 @@ func (a *amazonEcs) GetResources(ctx providers.CloudProviderContext, account pro
 				servicesOutput, err := servicesPaginator.NextPage(ctx.GetContext())
 				if err != nil {
 					ctx.GetLogger().Error("failed to list ecs services for cluster", "error", err, "clusterArn", *cluster.ClusterArn, "region", regionName)
+					providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to list ecs services for cluster")
 					break
 				}
 
@@ -318,6 +320,7 @@ func (a *amazonEcs) GetResources(ctx providers.CloudProviderContext, account pro
 					describedServicesOutput, err := svc.DescribeServices(ctx.GetContext(), describeServicesInput)
 					if err != nil {
 						ctx.GetLogger().Error("failed to describe ecs services", "error", err, "clusterArn", *cluster.ClusterArn, "region", regionName)
+						providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to describe ecs services")
 						continue
 					}
 
@@ -364,6 +367,7 @@ func (a *amazonEcs) GetResources(ctx providers.CloudProviderContext, account pro
 				tasksOutput, err := tasksPaginator.NextPage(ctx.GetContext())
 				if err != nil {
 					ctx.GetLogger().Error("failed to list ecs tasks for cluster", "error", err, "clusterArn", *cluster.ClusterArn, "region", regionName)
+					providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to list ecs tasks for cluster")
 					break
 				}
 
@@ -377,6 +381,7 @@ func (a *amazonEcs) GetResources(ctx providers.CloudProviderContext, account pro
 					describedTasksOutput, err := svc.DescribeTasks(ctx.GetContext(), describeTasksInput)
 					if err != nil {
 						ctx.GetLogger().Error("failed to describe ecs tasks", "error", err, "clusterArn", *cluster.ClusterArn)
+						providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to describe ecs tasks")
 						continue
 					}
 

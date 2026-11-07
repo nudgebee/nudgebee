@@ -72,7 +72,7 @@ func (s *computeEngineService) GetResources(ctx providers.CloudProviderContext, 
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Compute instances — Compute Engine API disabled or permission denied", "error", err)
 				return []providers.Resource{}, nil
 			}
@@ -123,11 +123,12 @@ zoneLoop:
 			}
 			if err != nil {
 				RecordGCPPermissionError(ctx, err)
-				if isGCPPermissionOrNotFoundError(err) {
+				if swallowGCPListError(ctx, err) {
 					ctx.GetLogger().Warn("skipping Compute instances — API disabled or permission denied", "error", err, "zone", zone)
 					break zoneLoop
 				}
 				ctx.GetLogger().Error("failed to list instances", "error", err, "zone", zone)
+				markGCPListIncomplete(ctx, err)
 				break
 			}
 

@@ -98,6 +98,7 @@ func listWafScope(ctx providers.CloudProviderContext, account providers.Account,
 			}
 			complete = false
 			ctx.GetLogger().Error("failed to fetch WAF web ACLs", "error", err, "accountNumber", account.AccountNumber, "region", region, "scope", scope)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch WAF web ACLs")
 			break
 		}
 
@@ -228,6 +229,7 @@ func listWafScope(ctx providers.CloudProviderContext, account providers.Account,
 			}
 			complete = false
 			ctx.GetLogger().Error("failed to fetch WAF IP sets", "error", err, "accountNumber", account.AccountNumber, "region", region, "scope", scope)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch WAF IP sets")
 			break
 		}
 
@@ -312,6 +314,7 @@ func listWafScope(ctx providers.CloudProviderContext, account providers.Account,
 			}
 			complete = false
 			ctx.GetLogger().Error("failed to fetch WAF regex pattern sets", "error", err, "accountNumber", account.AccountNumber, "region", region, "scope", scope)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch WAF regex pattern sets")
 			break
 		}
 

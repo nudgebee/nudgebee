@@ -38,7 +38,7 @@ func (s *cloudLoadBalancingService) GetResources(ctx providers.CloudProviderCont
 	logLBError := func(msg string, err error, keyvals ...interface{}) {
 		RecordGCPPermissionError(ctx, err)
 		args := append([]interface{}{"error", err}, keyvals...)
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping "+msg+" — API disabled or permission denied", args...)
 		} else {
 			ctx.GetLogger().Error("failed to list "+msg, args...)

@@ -139,6 +139,7 @@ func (a *amazonFargate) GetResources(ctx providers.CloudProviderContext, account
 		describedClustersOutput, err := svc.DescribeClusters(ctx.GetContext(), describeClustersInput)
 		if err != nil {
 			ctx.GetLogger().Error("failed to describe ecs clusters for fargate", "error", err, "accountNumber", account.AccountNumber, "region", regionName)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to describe ecs clusters for fargate")
 			continue
 		}
 
@@ -163,6 +164,7 @@ func (a *amazonFargate) GetResources(ctx providers.CloudProviderContext, account
 				servicesOutput, err := servicesPaginator.NextPage(ctx.GetContext())
 				if err != nil {
 					ctx.GetLogger().Error("failed to list fargate services for cluster", "error", err, "clusterArn", *cluster.ClusterArn, "region", regionName)
+					providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to list fargate services for cluster")
 					break
 				}
 
@@ -176,6 +178,7 @@ func (a *amazonFargate) GetResources(ctx providers.CloudProviderContext, account
 					describedServicesOutput, err := svc.DescribeServices(ctx.GetContext(), describeServicesInput)
 					if err != nil {
 						ctx.GetLogger().Error("failed to describe fargate services", "error", err, "clusterArn", *cluster.ClusterArn, "region", regionName)
+						providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to describe fargate services")
 						continue
 					}
 
@@ -233,6 +236,7 @@ func (a *amazonFargate) GetResources(ctx providers.CloudProviderContext, account
 				tasksOutput, err := tasksPaginator.NextPage(ctx.GetContext())
 				if err != nil {
 					ctx.GetLogger().Error("failed to list fargate tasks for cluster", "error", err, "clusterArn", *cluster.ClusterArn, "region", regionName)
+					providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to list fargate tasks for cluster")
 					break
 				}
 
@@ -246,6 +250,7 @@ func (a *amazonFargate) GetResources(ctx providers.CloudProviderContext, account
 					describedTasksOutput, err := svc.DescribeTasks(ctx.GetContext(), describeTasksInput)
 					if err != nil {
 						ctx.GetLogger().Error("failed to describe fargate tasks", "error", err, "clusterArn", *cluster.ClusterArn)
+						providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to describe fargate tasks")
 						continue
 					}
 

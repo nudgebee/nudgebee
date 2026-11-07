@@ -46,7 +46,7 @@ func getGCPAlertPolicies(ctx providers.CloudProviderContext, account providers.A
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping alert policies — API disabled or permission denied", "error", err, "projectId", session.ProjectId)
 				break
 			}

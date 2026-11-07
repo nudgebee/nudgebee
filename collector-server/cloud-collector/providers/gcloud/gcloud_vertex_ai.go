@@ -29,7 +29,7 @@ func (s *vertexAIService) GetResources(ctx providers.CloudProviderContext, accou
 	endpoints, err := s.listEndpoints(ctx, session.ProjectId, region, session.Opts)
 	if err != nil {
 		RecordGCPPermissionError(ctx, err)
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping Vertex AI endpoints — API disabled or permission denied", "error", err, "region", region)
 		} else {
 			ctx.GetLogger().Error("failed to list vertex ai endpoints", "error", err, "region", region)
@@ -42,7 +42,7 @@ func (s *vertexAIService) GetResources(ctx providers.CloudProviderContext, accou
 	models, err := s.listModels(ctx, session.ProjectId, region, session.Opts)
 	if err != nil {
 		RecordGCPPermissionError(ctx, err)
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping Vertex AI models — API disabled or permission denied", "error", err, "region", region)
 		} else {
 			ctx.GetLogger().Error("failed to list vertex ai models", "error", err, "region", region)
