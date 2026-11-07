@@ -157,7 +157,7 @@ func Init(meter metric.Meter) error {
 
 	WS_MessageErrors, err = meter.Int64Counter(
 		"nb_relay_ws_message_errors_total",
-		metric.WithDescription("Total errors encountered forwarding WebSocket messages"),
+		metric.WithDescription("Agent messages and replies the relay could not forward, by reason: over_ws_limit, over_broker_limit, publish_failed, malformed"),
 	)
 	if err != nil {
 		return err

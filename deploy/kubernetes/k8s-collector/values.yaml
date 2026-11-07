@@ -214,3 +214,11 @@ dualMode:
       #     port: 8080
       #     targetPort: 8080
       #     protocol: TCP
+
+# -- PrometheusRule alerting on agent messages the collector rejects after all
+# retries. Needs the Prometheus Operator and the collector's OTLP metrics
+# export (otel.exporter: otlp) reaching Prometheus.
+prometheusRule:
+  enabled: false
+  # -- Extra labels on the PrometheusRule, e.g. to match a ruleSelector.
+  labels: {}

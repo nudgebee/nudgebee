@@ -1,0 +1,76 @@
+# promtool unit tests for templates/prometheusrule.yaml.
+# Run with deploy/kubernetes/test-prometheus-rules.sh k8s-collector
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # The first rejection on a pod (new series) and later ones on another pod
+  # both page per queue; failed-then-retried messages alone do not.
+  - interval: 1m
+    input_series:
+      - series: 'k8s_collector_handler_processing_total{namespace="nudgebee",pod="k8s-collector-worker-a"}'
+        values: '0+10x60'
+      - series: 'rabbitmq_messages_dlq_total{namespace="nudgebee",pod="k8s-collector-worker-a",queue_name="k8s_agent_discovery"}'
+        values: '_x20 1x40'
+      - series: 'rabbitmq_messages_dlq_total{namespace="nudgebee",pod="k8s-collector-worker-b",queue_name="k8s_agent_events"}'
+        values: '3x30 5x30'
+      - series: 'rabbitmq_messages_failed_total{namespace="nudgebee",pod="k8s-collector-worker-b",queue_name="k8s_agent_events",reason="processing_error"}'
+        values: '0+2x60'
+      # Another namespace sharing the Prometheus is ignored.
+      - series: 'rabbitmq_messages_dlq_total{namespace="other-ns",pod="k8s-collector-worker-t",queue_name="k8s_agent_events"}'
+        values: '_x20 9x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: K8sCollectorMessagesRejected
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: K8sCollectorMessagesRejected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              queue_name: k8s_agent_discovery
+            exp_annotations:
+              summary: 'K8s collector rejected messages from k8s_agent_discovery'
+              description: '1 agent messages on k8s_agent_discovery failed every retry in the last 15m and were dead-lettered. Their data was not stored; the collector logs "Max message processing retries exceeded".'
+      - eval_time: 40m
+        alertname: K8sCollectorMessagesRejected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              queue_name: k8s_agent_events
+            exp_annotations:
+              summary: 'K8s collector rejected messages from k8s_agent_events'
+              description: '2 agent messages on k8s_agent_events failed every retry in the last 15m and were dead-lettered. Their data was not stored; the collector logs "Max message processing retries exceeded".'
+      - eval_time: 40m
+        alertname: K8sCollectorMetricsMissing
+        exp_alerts: []
+
+  # A 10m gap in the metrics must not read a lifetime total as new rejections.
+  - interval: 1m
+    input_series:
+      - series: 'k8s_collector_handler_processing_total{namespace="nudgebee",pod="k8s-collector-worker-a"}'
+        values: '0+10x60'
+      - series: 'rabbitmq_messages_dlq_total{namespace="nudgebee",pod="k8s-collector-worker-a",queue_name="k8s_agent_events"}'
+        values: '40x20 _x10 40x30'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: K8sCollectorMessagesRejected
+        exp_alerts: []
+
+  # No collector metrics: blind, page after 30m.
+  - interval: 1m
+    input_series:
+      - series: 'k8s_collector_handler_processing_total{namespace="other-ns",pod="k8s-collector-t"}'
+        values: '0+10x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: K8sCollectorMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: nudgebee
+            exp_annotations:
+              summary: 'K8s collector metrics are missing in nudgebee'
+              description: "No k8s_collector_handler_processing_total series for 30m. The collector rejected-message alert is blind until the collector's OTLP metrics export is back."

@@ -130,3 +130,20 @@ tolerations: []
 affinity: {}
 
 annotations: {}
+
+# -- PrometheusRule with silent-loss alerts (requests expired in queue, dropped
+# agent replies, unresponsive sessions, request errors and timeouts). Needs the
+# Prometheus Operator and the relay's OTLP metrics export reaching Prometheus.
+prometheusRule:
+  enabled: false
+  # -- Extra labels on the PrometheusRule, e.g. to match a ruleSelector.
+  labels: {}
+  # -- The per-account alert gives way to the fleet alert at this many accounts.
+  fleetAccounts: 3
+  # -- Per-account timeout alert: share of requests over 30m, and the minimum
+  # number of requests in that window for the ratio to count.
+  timeoutRatio: 0.05
+  timeoutMinRequests: 20
+  # -- Fleet timeout alert: share of all requests over 15m, and its minimum volume.
+  fleetTimeoutRatio: 0.01
+  fleetTimeoutMinRequests: 100

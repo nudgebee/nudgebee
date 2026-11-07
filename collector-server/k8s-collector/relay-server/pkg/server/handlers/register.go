@@ -566,7 +566,8 @@ func RegisterHandler(
 					// instead of leaving it to time out.
 					logger.Warn("agent message over the size limit, discarded",
 						"request_id", over.RequestID, "bytes", over.Size, "limit_bytes", maxMessageBytes)
-					metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(metrics.AttrAccount(accountID)))
+					metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
+						metrics.AttrAccount(accountID), attribute.String("reason", "over_ws_limit")))
 					if over.RequestID == "" {
 						continue
 					}
@@ -577,7 +578,8 @@ func RegisterHandler(
 					Action    string `json:"action"`
 				}
 				if err := json.Unmarshal(raw, &msg); err != nil {
-					metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(metrics.AttrAccount(accountID)))
+					metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
+						metrics.AttrAccount(accountID), attribute.String("reason", "malformed")))
 					continue
 				}
 
@@ -758,6 +760,8 @@ func RegisterHandler(
 								if fitted {
 									deliveryLogger.Warn("agent reply over the broker's message limit, replying 413 instead",
 										"bytes", replySize, "limit", cfg.RabbitMQ.MaxMessageBytes)
+									metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
+										metrics.AttrAccount(accountID), attribute.String("reason", "over_broker_limit")))
 								}
 								err := replyCh.publish(d.ReplyTo, amqp.Publishing{
 									ContentType:   "application/json",
@@ -768,7 +772,8 @@ func RegisterHandler(
 								if err != nil {
 									deliveryLogger.Error("publish failed in register", "err", err)
 									d.Nack(false, false) // nolint
-									metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(metrics.AttrAccount(accountID)))
+									metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
+										metrics.AttrAccount(accountID), attribute.String("reason", "publish_failed")))
 								} else {
 									deliveryLogger.Info("reply published successfully")
 									d.Ack(false) // nolint

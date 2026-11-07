@@ -1,0 +1,47 @@
+{{- if and .Values.prometheusRule.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+{{- $ns := printf "namespace=%q" .Release.Namespace }}
+# Alerts for agent messages the collector gives up on.
+#
+# A message that still fails after its retries is rejected without requeue
+# (dead-lettered to <queue>.dlq), so the agent's data in it is never stored.
+# That is counted per queue; the account is not known for a message that could
+# not be parsed.
+#
+# The counters are OTel counters exported per pod, and a series only exists
+# after its first increment, so `x unless max_over_time(x[1h] offset 15m)`
+# catches the first rejection on a pod that increase() would miss, without
+# reading a lifetime total as new after a short gap in the metrics.
+#
+# Needs the collector's OTLP metrics export (otel.exporter: otlp).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "k8s_collector.fullname" . }}-silent-loss
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "k8s_collector.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: k8s-collector-silent-loss
+      interval: 1m
+      rules:
+        - alert: K8sCollectorMetricsMissing
+          expr: absent(k8s_collector_handler_processing_total{ {{- $ns -}} })
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: K8s collector metrics are missing in {{ .Release.Namespace }}
+            description: No k8s_collector_handler_processing_total series for 30m. The collector rejected-message alert is blind until the collector's OTLP metrics export is back.
+
+        - alert: K8sCollectorMessagesRejected
+          expr: sum by (queue_name) (increase(rabbitmq_messages_dlq_total{ {{- $ns -}} }[15m]) > 0 or (rabbitmq_messages_dlq_total{ {{- $ns -}} } unless max_over_time(rabbitmq_messages_dlq_total{ {{- $ns -}} }[1h] offset 15m))) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `K8s collector rejected messages from {{ $labels.queue_name }}` }}'
+            description: '{{ `{{ printf "%.0f" $value }} agent messages on {{ $labels.queue_name }} failed every retry in the last 15m and were dead-lettered. Their data was not stored; the collector logs "Max message processing retries exceeded".` }}'
+{{- end }}
