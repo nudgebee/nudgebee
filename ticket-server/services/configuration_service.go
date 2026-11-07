@@ -692,11 +692,14 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 	for _, repo := range repositories {
 		if repo.HasProjects != nil && *repo.HasProjects {
 			var repoUsers []string
+			usersUnreadable := false
 
 			// A token that can't read a repository's collaborators is refused on the
-			// first page, and that repository is stored with no users. Any other
-			// failure is returned: the caller saves what this function returns, so
-			// a partial list would replace the stored users.
+			// first page, and that repository is stored with no users, marked
+			// users_unreadable so api-server's identity sync doesn't read the empty
+			// list as everyone having left it. Any other failure is returned: the
+			// caller saves what this function returns, so a partial list would
+			// replace the stored users.
 			collabOpts := &github.ListCollaboratorsOptions{
 				ListOptions: github.ListOptions{PerPage: 100},
 			}
@@ -708,6 +711,7 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 					}
 					if collabOpts.Page <= 1 && isGithubNoAccess(err) {
 						slog.Debug("Skipping GitHub collaborators, token lacks permission", "repo", *repo.Name, "error", err)
+						usersUnreadable = true
 						break
 					}
 					slog.Warn("Failed to fetch GitHub collaborators", "repo", *repo.Name, "error", err)
@@ -725,10 +729,14 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 				collabOpts.Page = resp.NextPage
 			}
 
-			users = append(users, map[string]interface{}{
+			entry := map[string]interface{}{
 				"repository": *repo.FullName,
 				"users":      repoUsers,
-			})
+			}
+			if usersUnreadable {
+				entry["users_unreadable"] = true
+			}
+			users = append(users, entry)
 			projects = append(projects, models.Project{Name: *repo.Name, Key: *repo.FullName})
 		}
 	}

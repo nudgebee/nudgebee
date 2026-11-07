@@ -56,13 +56,15 @@ func TestMapJiraUser(t *testing.T) {
 }
 
 // Cloud lists users through the bulk users/search endpoint; Server/Data Center
-// lacks it and is listed through user/search with a wildcard username.
+// lacks it and is listed through user/search with a wildcard username. That search
+// stops at a fixed total, so a Server/Data Center list is never reported complete.
 func TestJira_ListUsers_EndpointByDeployment(t *testing.T) {
 	for _, tt := range []struct {
 		name, deploymentType, wantPath, wantQuery string
+		wantIncomplete                            bool
 	}{
-		{"cloud", "Cloud", "/rest/api/2/users/search", ""},
-		{"data center", "Server", "/rest/api/2/user/search", "."},
+		{"cloud", "Cloud", "/rest/api/2/users/search", "", false},
+		{"data center", "Server", "/rest/api/2/user/search", ".", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			hits := map[string]int{}
@@ -92,7 +94,11 @@ func TestJira_ListUsers_EndpointByDeployment(t *testing.T) {
 				{Name: JiraConfigPassword, Value: "p"},
 			}
 			users, err := Jira{}.ListUsers(context.Background(), values)
-			assert.NoError(t, err)
+			if tt.wantIncomplete {
+				require.ErrorIs(t, err, core.ErrIncompleteUserList)
+			} else {
+				require.NoError(t, err)
+			}
 			assert.Equal(t, 1, hits[tt.wantPath])
 			assert.Len(t, users, 1)
 			assert.Equal(t, "jdoe@corp.com", users[0].Email)
@@ -128,4 +134,35 @@ func TestJira_ListUsers_SafetyCapIsIncomplete(t *testing.T) {
 	})
 	require.ErrorIs(t, err, core.ErrIncompleteUserList)
 	assert.Len(t, users, jiraMaxPages*jiraUserPageSize)
+}
+
+// Jira 10 Data Center returns 100 users and then empty pages, however many users
+// exist. That empty page must not be read as the end of the list.
+func TestJira_ListUsers_DataCenterCutoffIsIncomplete(t *testing.T) {
+	const cutoff = 100
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rest/api/2/serverInfo" {
+			_, _ = w.Write([]byte(`{"deploymentType":"Server"}`))
+			return
+		}
+		start, _ := strconv.Atoi(r.URL.Query().Get("startAt"))
+		rows := []string{}
+		for i := start; i < cutoff && i < start+jiraUserPageSize; i++ {
+			rows = append(rows, fmt.Sprintf(`{"name":"u%d","key":"u%d","emailAddress":"u%d@corp.com","displayName":"U","active":true}`, i, i, i))
+		}
+		_, _ = w.Write([]byte("[" + strings.Join(rows, ",") + "]"))
+	}))
+	defer ts.Close()
+	orig := http.DefaultTransport
+	http.DefaultTransport = ts.Client().Transport
+	defer func() { http.DefaultTransport = orig }()
+
+	users, err := Jira{}.ListUsers(context.Background(), []core.IntegrationConfigValue{
+		{Name: JiraConfigUrl, Value: strings.TrimPrefix(ts.URL, "https://")},
+		{Name: JiraConfigUsername, Value: "u"},
+		{Name: JiraConfigPassword, Value: "p"},
+	})
+	require.ErrorIs(t, err, core.ErrIncompleteUserList)
+	assert.Len(t, users, cutoff, "the users that were returned are still kept")
 }

@@ -428,8 +428,16 @@ func TestValidateGithubMetadata_RefusedRepositoryIsSkipped(t *testing.T) {
 			if got := users[0]["users"].([]string); len(got) != 0 {
 				t.Errorf("refused repository users = %v, want none", got)
 			}
+			// Identity sync reads this flag so the empty list isn't taken to mean
+			// every collaborator left the repository.
+			if got := users[0]["users_unreadable"]; got != true {
+				t.Errorf("refused repository users_unreadable = %v, want true", got)
+			}
 			if got := users[1]["users"].([]string); len(got) != 2 {
 				t.Errorf("readable repository users = %v, want both pages", got)
+			}
+			if _, set := users[1]["users_unreadable"]; set {
+				t.Errorf("readable repository has users_unreadable set, want it absent")
 			}
 		})
 	}

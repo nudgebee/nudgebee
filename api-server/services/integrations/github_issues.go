@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/google/go-github/v61/github"
 	"nudgebee/services/common"
@@ -172,9 +173,13 @@ func (g GithubIssues) ValidateConfig(ctx *security.SecurityContext, values []cor
 
 // githubRepoUsers mirrors one entry of the GitHub integration's "users" config:
 // a repository and the collaborator logins on it, as populated by the metadata sync.
+// UsersUnreadable is set by ticket-server when the token was refused the
+// repository's collaborators, so Users is empty for lack of access, not because
+// the repository has none.
 type githubRepoUsers struct {
-	Repository string   `json:"repository"`
-	Users      []string `json:"users"`
+	Repository      string   `json:"repository"`
+	Users           []string `json:"users"`
+	UsersUnreadable bool     `json:"users_unreadable,omitempty"`
 }
 
 // ListUsers enumerates GitHub collaborator logins from the integration's
@@ -196,7 +201,11 @@ func (g GithubIssues) ListUsers(_ context.Context, values []core.IntegrationConf
 
 	seen := make(map[string]bool)
 	var out []core.ExternalUser
+	var unreadable []string
 	for _, r := range repos {
+		if r.UsersUnreadable {
+			unreadable = append(unreadable, r.Repository)
+		}
 		for _, login := range r.Users {
 			if login == "" || seen[login] {
 				continue
@@ -204,6 +213,9 @@ func (g GithubIssues) ListUsers(_ context.Context, values []core.IntegrationConf
 			seen[login] = true
 			out = append(out, core.ExternalUser{ID: login, Username: login, DisplayName: login})
 		}
+	}
+	if len(unreadable) > 0 {
+		return out, fmt.Errorf("github: collaborators not readable for %s: %w", strings.Join(unreadable, ", "), core.ErrIncompleteUserList)
 	}
 	return out, nil
 }
