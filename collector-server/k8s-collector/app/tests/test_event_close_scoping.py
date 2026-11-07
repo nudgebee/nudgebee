@@ -700,9 +700,22 @@ class TestDeletedResourceClose(unittest.TestCase):
     # What discovery calls the resource...
     DISCOVERY_KEY = "ns/Deployment/report-worker"
 
-    def _run(self, deleted):
+    @staticmethod
+    def _deactivating(rec, ids):
+        """run_query where the cloud_resourses tombstone update deactivates `ids`."""
+
+        def run_query(query, values=None, cursor_factory=None):
+            rec(query, values)
+            if query.startswith("UPDATE cloud_resourses") and "RETURNING t.external_resource_id" in query:
+                return [(i,) for i in ids]
+            return []
+
+        return run_query
+
+    def _run(self, deleted, deactivated=None):
         rec = _Recorder([])
-        with mock.patch.object(dh.database, "run_query", side_effect=rec), mock.patch.object(
+        run_query = self._deactivating(rec, list(deleted) if deactivated is None else deactivated)
+        with mock.patch.object(dh.database, "run_query", side_effect=run_query), mock.patch.object(
             dh, "close_events_with_history"
         ) as closer:
             dh.process_deleted_resources(ACCOUNT, deleted, TENANT)
@@ -730,19 +743,37 @@ class TestDeletedResourceClose(unittest.TestCase):
         inventory_params = [
             values for stmt, values in rec.queries if "UPDATE k8s_pods" in stmt or "UPDATE k8s_workloads" in stmt
         ]
-        self.assertEqual(len(inventory_params), 2)
+        self.assertEqual(len(inventory_params), 3)
         for values in inventory_params:
-            self.assertEqual(values[-1], closer.call_args.kwargs["params"][0])
+            self.assertIn(closer.call_args.kwargs["params"][0], values)
 
     def test_nothing_deleted_touches_nothing(self):
         rec, closer = self._run({})
         closer.assert_not_called()
         self.assertEqual(rec.queries, [])
 
+    def test_stale_tombstone_closes_nothing(self):
+        """A tombstone the cloud_resourses update skipped (the row holds newer
+        state: the pod was recreated under the same name) must not close the
+        live pod's events or touch its other rows."""
+        stale = "c0000000-0000-0000-0000-0000000000a1"
+        rec, closer = self._run({self.GONE_ID: self.DISCOVERY_KEY, stale: "ns/Pod/x"}, deactivated=[self.GONE_ID])
+
+        self.assertEqual(closer.call_args.kwargs["params"], [[self.GONE_ID], [self.DISCOVERY_KEY]])
+        for statement, values in rec.queries:
+            if statement.startswith("UPDATE k8s_"):
+                self.assertNotIn(stale, str(values), statement[:40])
+
+    def test_nothing_deactivated_closes_nothing(self):
+        rec, closer = self._run({self.GONE_ID: self.DISCOVERY_KEY}, deactivated=[])
+        closer.assert_not_called()
+        self.assertEqual(rec.statements("UPDATE k8s_"), [])
+
     def test_emitted_sql_binds_params_in_predicate_order(self):
         """Guards the ordering between the two %s placeholders and params."""
         rec = _Recorder([])
-        with mock.patch.object(dh.database, "run_query", side_effect=rec), mock.patch.object(
+        run_query = self._deactivating(rec, [self.GONE_ID])
+        with mock.patch.object(dh.database, "run_query", side_effect=run_query), mock.patch.object(
             dh.database, "insert_data"
         ):
             dh.process_deleted_resources(ACCOUNT, {self.GONE_ID: self.DISCOVERY_KEY}, TENANT)

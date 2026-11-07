@@ -118,7 +118,9 @@ class TestDeletionScope(unittest.TestCase):
 class TestProcessDeletedResourcesReportsWorkloads(unittest.TestCase):
     def test_deleted_workloads_become_delete_refs(self):
         def fake_run_query(query, values=None, **_kwargs):
-            if "UPDATE k8s_workloads" in query:
+            if query.startswith("UPDATE cloud_resourses") and "RETURNING t.external_resource_id" in query:
+                return [("wl-1",), ("job-1",)]
+            if "UPDATE k8s_workloads" in query and "RETURNING" in query:
                 self.assertIn("RETURNING t.cloud_resource_id, t.kind", query)
                 self.assertIn("is_active = true", query)
                 return [("wl-1", "Deployment"), ("job-1", "Job")]

@@ -31,12 +31,30 @@ from utils.k8s_config_redaction import redact_k8s_config
 
 
 def _version_where(table_name: str) -> str:
-    """Build a WHERE clause for ON CONFLICT DO UPDATE that skips stale updates."""
+    """Build a WHERE clause for ON CONFLICT DO UPDATE that skips stale updates.
+
+    Also refuses to bring a deleted resource back with state from before its
+    deletion. A tombstone records `deleted_resource_version` (and `deleted_uid`)
+    in meta (see _apply_tombstones). A snapshot listed just before the delete
+    carries that same resource_version, so `>=` alone would let it reactivate
+    the row until the next snapshot. A same-name recreation (StatefulSet pod) has a higher
+    version and a new uid, so it passes. A successful upsert replaces meta,
+    which clears both markers.
+    """
+    t = table_name
+    resurrects_deleted = (
+        f"COALESCE({t}.is_active IS FALSE AND ("
+        f"(EXCLUDED.meta->>'uid' IS NOT NULL AND EXCLUDED.meta->>'uid' = {t}.meta->>'deleted_uid') "
+        f"OR (EXCLUDED.meta->>'resource_version' IS NOT NULL AND {t}.meta->>'deleted_resource_version' IS NOT NULL "
+        f"AND (EXCLUDED.meta->>'resource_version')::bigint <= ({t}.meta->>'deleted_resource_version')::bigint)"
+        f"), false)"
+    )
     return (
-        f"(EXCLUDED.meta->>'resource_version' IS NOT NULL AND {table_name}.meta->>'resource_version' IS NOT NULL AND "
-        f" (EXCLUDED.meta->>'resource_version')::bigint >= ({table_name}.meta->>'resource_version')::bigint) "
-        f"OR (EXCLUDED.meta->>'resource_version' IS NOT NULL AND {table_name}.meta->>'resource_version' IS NULL) "
-        f"OR (EXCLUDED.meta->>'resource_version' IS NULL AND {table_name}.meta->>'resource_version' IS NULL)"
+        f"((EXCLUDED.meta->>'resource_version' IS NOT NULL AND {t}.meta->>'resource_version' IS NOT NULL AND "
+        f" (EXCLUDED.meta->>'resource_version')::bigint >= ({t}.meta->>'resource_version')::bigint) "
+        f"OR (EXCLUDED.meta->>'resource_version' IS NOT NULL AND {t}.meta->>'resource_version' IS NULL) "
+        f"OR (EXCLUDED.meta->>'resource_version' IS NULL AND {t}.meta->>'resource_version' IS NULL)) "
+        f"AND NOT {resurrects_deleted}"
     )
 
 
@@ -245,6 +263,122 @@ def generate_uuid_from_string(my_string: str) -> str:
     return str(my_uuid)
 
 
+# A deleted:true item ("tombstone") from the agent, as rows for jsonb_to_recordset.
+# Discovery messages for one account are applied concurrently and retried out of
+# order, so a tombstone can arrive after newer state for the same row id (a pod
+# recreated under the same name), or before the first state of that row (a pod
+# created and deleted within seconds).
+_TOMBSTONES = "jsonb_to_recordset(%s::jsonb) AS d(tomb_id text, tomb_rv bigint, tomb_uid text)"
+
+
+def _tombstone(_id: str, k8s_data: Dict[str, Any]) -> Dict[str, Any]:
+    """The row id, resource_version and uid of one tombstone. A version that is
+    not an integer is treated as absent, like an agent that sends none."""
+    rv = k8s_data.get("resource_version")
+    try:
+        rv = int(rv) if rv not in (None, "") else None
+    except (TypeError, ValueError):
+        rv = None
+    return {"tomb_id": _id, "tomb_rv": rv, "tomb_uid": k8s_data.get("uid") or None}
+
+
+def _newer_tombstone(current: Optional[Dict[str, Any]], candidate: Dict[str, Any]) -> bool:
+    """Whether `candidate` should replace `current` for the same id in one batch:
+    the higher resource_version wins, so the result does not depend on item order."""
+    if current is None:
+        return True
+    return (candidate["tomb_rv"] or -1) >= (current["tomb_rv"] or -1)
+
+
+def _tombstone_rows(ids, tombstones) -> str:
+    """JSON rows for _TOMBSTONES, one per id. An id with no tombstone details is
+    applied unconditionally, which is the behaviour for agents that send neither
+    resource_version nor uid."""
+    tombstones = tombstones or {}
+    return json.dumps([tombstones.get(i) or {"tomb_id": i, "tomb_rv": None, "tomb_uid": None} for i in ids])
+
+
+def _tombstone_is_stale(meta: str) -> str:
+    """SQL, true when the row whose meta is `meta` holds newer state than tombstone
+    `d`: a higher resource_version, or, when the versions cannot be compared, a
+    different uid (the pod was recreated under the same name, so its row id is
+    the same). Never NULL."""
+    return (
+        f"((d.tomb_rv IS NOT NULL AND {meta}->>'resource_version' IS NOT NULL "
+        f"AND ({meta}->>'resource_version')::bigint > d.tomb_rv) "
+        f"OR ((d.tomb_rv IS NULL OR {meta}->>'resource_version' IS NULL) "
+        f"AND d.tomb_uid IS NOT NULL AND {meta}->>'uid' IS NOT NULL AND {meta}->>'uid' <> d.tomb_uid))"
+    )
+
+
+def _tombstone_markers(meta: Dict[str, Any], tombstone: Optional[Dict[str, Any]]) -> None:
+    """Add the markers _apply_tombstones records to a placeholder row's meta."""
+    if tombstone and tombstone["tomb_rv"] is not None:
+        meta["deleted_resource_version"] = tombstone["tomb_rv"]
+    if tombstone and tombstone["tomb_uid"]:
+        meta["deleted_uid"] = tombstone["tomb_uid"]
+
+
+def _insert_tombstone_placeholders(resources, pods, workloads) -> None:
+    """Insert an inactive row, carrying the tombstone's markers, for each deleted
+    resource that has no row yet. Without it a tombstone applied before the
+    resource's first upsert matches nothing, and the late upsert then inserts
+    the deleted resource as active. Existing rows are left alone (DO NOTHING):
+    _apply_tombstones handles those. Rows are sorted on their conflict key so the
+    inserts lock in the same order as the upserts."""
+    try:
+        if resources:
+            rows = sorted(resources, key=lambda r: r["external_resource_id"])
+            database.insert_data("cloud_resourses", rows, on_conflict="ON CONFLICT DO NOTHING")
+        if pods:
+            rows = sorted((asdict(p) for p in pods), key=lambda r: r["cloud_resource_id"])
+            database.insert_data("k8s_pods", rows, on_conflict="ON CONFLICT DO NOTHING")
+        if workloads:
+            rows = sorted((asdict(w) for w in workloads), key=lambda r: r["cloud_resource_id"])
+            database.insert_data("k8s_workloads", rows, on_conflict="ON CONFLICT DO NOTHING")
+    except Exception:
+        # The guarded deactivation below still runs for rows that exist.
+        logging.exception("Failed to insert tombstone placeholders (%d resources)", len(resources or []))
+
+
+def _apply_tombstones(table: str, where: str, params: list, id_col: str, rows: str, also_set: str = "", returning=""):
+    """Deactivate the rows `where` selects that are not newer than their tombstone,
+    and record the tombstone's resource_version and uid in meta so a stale upsert
+    cannot reactivate them (see _version_where).
+
+    Shaped like database.ordered_update -- the targets are locked FOR NO KEY
+    UPDATE in LOCK_ORDER before writing -- with the tombstone rows joined once in
+    that subselect, so each target reads its own tombstone instead of rescanning
+    the set. The staleness check is in the locked subselect, so it is rechecked
+    against the latest row version after a lock wait.
+
+    `where` is evaluated against the table's unqualified columns. deleted_uid
+    follows the highest deleted_resource_version, so the two markers always
+    describe the same pod.
+    """
+    keys, order_by = database.LOCK_ORDER[table]
+    join = " AND ".join(f"t.{k} = l.{k}" for k in keys)
+    drv = "(t.meta->>'deleted_resource_version')::bigint"
+    set_clause = (
+        f"is_active = false{also_set}, meta = COALESCE(t.meta, '{{}}'::jsonb) || "
+        f"jsonb_strip_nulls(jsonb_build_object("
+        f"'deleted_resource_version', GREATEST({drv}, l.tomb_rv), "
+        f"'deleted_uid', CASE WHEN l.tomb_rv IS NULL OR {drv} IS NULL OR l.tomb_rv >= {drv} "
+        f"THEN l.tomb_uid END))"
+    )
+    query = (
+        f"UPDATE {table} AS t SET {set_clause} "
+        f"FROM (SELECT {', '.join(keys)}, d.tomb_rv, d.tomb_uid FROM {table} "
+        f"JOIN {_TOMBSTONES} ON d.tomb_id = {id_col}::text "
+        f"WHERE {where} AND NOT {_tombstone_is_stale('meta')} "
+        f"ORDER BY {order_by} FOR NO KEY UPDATE OF {table}) AS l "
+        f"WHERE {join}"
+    )
+    if returning:
+        query += f" RETURNING {returning}"
+    return database.run_query(query, [rows, *params])
+
+
 def run_async_discovery_handler(content) -> None:
     data = content
     if isinstance(content, str):
@@ -447,6 +581,10 @@ def run_service_discovery(
     pods = []
     workloads = []
     deleted_resources = {}
+    tombstones: Dict[str, Dict[str, Any]] = {}
+    # Inactive rows for deleted resources, inserted only where no row exists yet
+    # (see _insert_tombstone_placeholders).
+    placeholders: tuple = ([], [], [])
     seen_ids = set()
     # Harvest RS -> controller owners before ReplicaSets are skipped below, so
     # pods whose ownerReference stops at the RS resolve to the real workload.
@@ -464,6 +602,8 @@ def run_service_discovery(
 
         if k8s_data["deleted"]:
             deleted_resources[_id] = service_key
+            tombstones[_id] = _tombstone(_id, k8s_data)
+            _tombstone_placeholder(_id, cloud_account_id, k8s_data, tenant, tombstones[_id], placeholders, rs_owners)
             continue
         process_service_discovery(
             _id, cloud_account_id, k8s_data, pods, resources, service_key, tenant, workloads, rs_owners
@@ -506,7 +646,34 @@ def run_service_discovery(
         is_first_batch,
         metadata,
         cleanup_batch_id,
+        tombstones,
+        placeholders,
     )
+
+
+def _tombstone_placeholder(_id, cloud_account_id, k8s_data, tenant, tombstone, placeholders, rs_owners) -> None:
+    """Build the placeholder rows for one tombstone. The agent sends the deleted
+    object in full, so they are built like an upsert's rows, then marked deleted.
+    A tombstone too sparse to build one (an agent that sends only the key) gets
+    none and is applied to existing rows only, as before."""
+    pods: List[Any] = []
+    resources: List[Dict[str, Any]] = []
+    workloads: List[Any] = []
+    try:
+        process_service_discovery(
+            _id, cloud_account_id, k8s_data, pods, resources, k8s_data["service_key"], tenant, workloads, rs_owners
+        )
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return
+    for resource in resources:
+        meta = json.loads(resource["meta"])
+        _tombstone_markers(meta, tombstone)
+        resource["meta"] = json.dumps(meta)
+    for row in pods + workloads:
+        _tombstone_markers(row.meta, tombstone)
+    placeholders[0].extend(resources)
+    placeholders[1].extend(pods)
+    placeholders[2].extend(workloads)
 
 
 def pod_container_status(status_info: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -597,6 +764,9 @@ def process_service_discovery(
         "node": k8s_data.get("node_name"),
         "status_info": k8s_data.get("status_dict"),
         "resource_version": k8s_data.get("resource_version"),
+        # Tells a pod apart from one recreated under the same name, which shares
+        # its row id (see _version_where).
+        "uid": k8s_data.get("uid"),
     }
     config = k8s_data.get("config")
     if config and "owner" in config and config["owner"] and len(config["owner"]) > 0 and config["owner"][0] is not None:
@@ -671,6 +841,8 @@ def update_resources(
     is_first_batch: bool = True,
     metadata: Dict[str, Any] = None,
     cleanup_batch_id: str = None,
+    tombstones: Optional[Dict[str, Dict[str, Any]]] = None,
+    placeholders: Optional[tuple] = None,
 ):
     try:
         logging.debug("inserting cloud_resourses for account_id {}".format(cloud_account_id))
@@ -692,7 +864,7 @@ def update_resources(
         _safe_insert_cloud_resources(deduped_list, resources_on_conflict)
 
         # Handle immediate deletions from current batch
-        process_deleted_resources(cloud_account_id, deleted_resources, tenant)
+        process_deleted_resources(cloud_account_id, deleted_resources, tenant, tombstones, placeholders)
 
         # Handle cleanup to mark deleted resources as inactive
         # Triggers on: explicit last batch OR metadata with resource counts (periodic discovery)
@@ -1716,20 +1888,45 @@ def _workloads_with_unready_pods(cloud_account_id: str, workloads: List[Any]) ->
     return {(r[0], r[1]) for r in rows or []}
 
 
-def process_deleted_resources(cloud_account_id, deleted_resources, tenant):
+def process_deleted_resources(cloud_account_id, deleted_resources, tenant, tombstones=None, placeholders=None):
+    """Apply tombstones: deactivate each deleted resource and close its events.
+
+    `tombstones` maps an id to its _tombstone() details and `placeholders` holds
+    the rows to insert for deleted resources that have no row yet. The
+    cloud_resourses update decides: only the ids it actually deactivated go on
+    to k8s_pods / k8s_workloads and to event closing. A tombstone older than the
+    stored row (applied after a recreated pod's upsert, or after a newer state)
+    therefore neither hides the live pod nor closes its events.
+    """
     if len(deleted_resources) > 0:
+        if placeholders:
+            _insert_tombstone_placeholders(*placeholders)
+        rows = _tombstone_rows(deleted_resources, tombstones)
+        applied = {
+            r[0]
+            for r in _apply_tombstones(
+                "cloud_resourses",
+                "account = %s AND external_resource_id = ANY(%s)",
+                [cloud_account_id, list(deleted_resources)],
+                "external_resource_id",
+                rows,
+                also_set=", status = 'Inactive'",
+                returning="t.external_resource_id",
+            )
+            or []
+        }
+        if len(applied) < len(deleted_resources):
+            logging.info(
+                f"Skipped {len(deleted_resources) - len(applied)} tombstones for {cloud_account_id}: "
+                f"newer state is stored, or no row exists"
+            )
+        deleted_resources = {k: v for k, v in deleted_resources.items() if k in applied}
+        if not deleted_resources:
+            return
         logging.debug(f"Deleting resources {cloud_account_id}, {len(deleted_resources)}")
         service_keys = list(deleted_resources.values())
         resource_ids = list(deleted_resources.keys())
-
-        database.run_query(
-            database.ordered_update(
-                "cloud_resourses",
-                "is_active = false, status = 'Inactive'",
-                "account = %s AND external_resource_id = ANY(%s)",
-            ),
-            [cloud_account_id, resource_ids],
-        )
+        rows = _tombstone_rows(deleted_resources, tombstones)
 
         # Close events with history tracking
         # Note: Don't store deleted_resources list in metadata to avoid TOAST bloat
@@ -1766,27 +1963,15 @@ def process_deleted_resources(cloud_account_id, deleted_resources, tenant):
             },
         )
 
-        database.run_query(
-            database.ordered_update(
-                "k8s_pods",
-                "is_active = false",
-                "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[])",
-            ),
+        _apply_tombstones(
+            "k8s_pods",
+            "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[])",
             [cloud_account_id, tenant, resource_ids],
+            "cloud_resource_id",
+            rows,
         )
 
-        record_deleted_workloads(
-            database.run_query(
-                database.ordered_update(
-                    "k8s_workloads",
-                    "is_active = false",
-                    "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[]) "
-                    "AND is_active = true",
-                    returning="t.cloud_resource_id, t.kind",
-                ),
-                [cloud_account_id, tenant, resource_ids],
-            )
-        )
+        _apply_workload_tombstones(cloud_account_id, tenant, resource_ids, rows)
 
 
 def run_node_discovery(  # noqa: C901
@@ -2136,6 +2321,26 @@ def parse_node_discovery(cloud_account_id, cloud_resource_id, k8s_data, tenant):
     return cloud_resource
 
 
+def _apply_workload_tombstones(cloud_account_id, tenant, resource_ids, rows) -> None:
+    """Apply tombstones to k8s_workloads in two passes: rows already inactive
+    (a reconcile got there first) only gain the markers, so the stale-upsert
+    guard holds here as it does in cloud_resourses; active rows are deactivated
+    and reported to the knowledge graph, which wants each deletion once."""
+    scope = "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[]) AND "
+    params = [cloud_account_id, tenant, resource_ids]
+    _apply_tombstones("k8s_workloads", scope + "is_active IS NOT TRUE", params, "cloud_resource_id", rows)
+    record_deleted_workloads(
+        _apply_tombstones(
+            "k8s_workloads",
+            scope + "is_active = true",
+            params,
+            "cloud_resource_id",
+            rows,
+            returning="t.cloud_resource_id, t.kind",
+        )
+    )
+
+
 def delete_resources(cloud_account_id, deleted_resources):
     if len(deleted_resources) > 0:
         resource_ids = list(deleted_resources)
@@ -2147,6 +2352,71 @@ def delete_resources(cloud_account_id, deleted_resources):
             ),
             [cloud_account_id, resource_ids],
         )
+
+
+def _job_rows(_id, cloud_account_id, k8s_data, tenant):
+    """The cloud_resourses row and the k8s_workloads fields for one Job item."""
+    # The agent names this value `updated_at` for Jobs and CronJobs but
+    # `update_time` for Deployments/StatefulSets/DaemonSets (jobDict vs
+    # serviceDict). Resolve it once, accept either name, and use it for both
+    # halves of the record -- they used to read different keys, so the
+    # cloud_resourses row was correct while the k8s_workloads row fell through
+    # to `or 0` and landed at 1970-01-01. On dev that was every Job (82) and
+    # every CronJob (4), while no other kind was affected. Accepting either
+    # name fixes agents that are already deployed.
+    seen_at_ms = k8s_data.get("update_time") or k8s_data.get("updated_at") or 0
+    cloud_resource = {
+        "id": _id,
+        "region": "global",
+        "arn": "k8s://" + k8s_data["service_key"],
+        "tenant": tenant,
+        "first_seen": k8s_data["created_at"],
+        "last_seen": utc_from_epoch_millis(seen_at_ms).isoformat(),
+        "resourse_id": k8s_data["service_key"],
+        "name": k8s_data["name"],
+        "account": cloud_account_id,
+        "cloud_provider": "K8s",
+        "type": k8s_data["type"],
+        "service_name": "kubernetes",
+        "external_resource_id": _id,
+    }
+
+    meta = {
+        "job_data": k8s_data["job_data"],
+        "controllerKind": k8s_data["type"],
+        "namespace": k8s_data["namespace"],
+        "resource_version": k8s_data.get("resource_version"),
+        "uid": k8s_data.get("uid"),
+    }
+    if "cpu_req" in k8s_data:
+        meta["cpu_req"] = k8s_data["cpu_req"]
+    if "mem_req" in k8s_data:
+        meta["mem_req"] = k8s_data["mem_req"]
+    if "labels" in k8s_data["job_data"]:
+        cloud_resource["tags"] = json.dumps(k8s_data["job_data"]["labels"])
+    if "status" in k8s_data:
+        meta["status"] = k8s_data["status"]
+    if "completions" in k8s_data:
+        meta["completions"] = k8s_data["completions"]
+
+    cloud_resource["is_active"] = not k8s_data["deleted"]
+    cloud_resource["meta"] = json.dumps(meta)
+
+    job = {
+        "tenant_id": tenant,
+        "cloud_account_id": cloud_account_id,
+        "cloud_resource_id": _id,
+        "external_id": k8s_data["service_key"],
+        "namespace": k8s_data["namespace"],
+        "is_active": not k8s_data.get("is_deleted", False),
+        "creation_time": k8s_data.get("created_at"),
+        "labels": k8s_data.get("config", {}).get("labels", {}),
+        "meta": meta,
+        "name": k8s_data.get("name", ""),
+        "last_seen": utc_from_epoch_millis(seen_at_ms).isoformat(),
+        "kind": k8s_data.get("type", ""),
+    }
+    return cloud_resource, job
 
 
 def run_job_discovery(
@@ -2164,73 +2434,32 @@ def run_job_discovery(
     resources = []
     metrics = []
     deleted_resources = []
+    tombstones: Dict[str, Dict[str, Any]] = {}
     jobs = []
     resources = {}
     duplicate_count = 0
+    # Placeholder rows for deleted Jobs with no row yet (see
+    # _insert_tombstone_placeholders), keyed by id.
+    placeholders: Dict[str, Any] = {}
     for k8s_data in data:
         _id = generate_uuid_from_string(k8s_data["service_key"] + cloud_account_id)
         if k8s_data["deleted"]:
-            deleted_resources.append(_id)
+            tombstone = _tombstone(_id, k8s_data)
+            if _id not in tombstones:
+                deleted_resources.append(_id)
+            if _newer_tombstone(tombstones.get(_id), tombstone):
+                tombstones[_id] = tombstone
+                try:
+                    cloud_resource, job = _job_rows(_id, cloud_account_id, k8s_data, tenant)
+                except (KeyError, TypeError, AttributeError, ValueError):
+                    # Too sparse to build a row: applied to existing rows only.
+                    continue
+                _tombstone_markers(job["meta"], tombstone)
+                cloud_resource["meta"] = json.dumps(job["meta"])
+                job["is_active"] = False
+                placeholders[_id] = (cloud_resource, WorkloadDetails(**job))
             continue
-        # The agent names this value `updated_at` for Jobs and CronJobs but
-        # `update_time` for Deployments/StatefulSets/DaemonSets (jobDict vs
-        # serviceDict). Resolve it once, accept either name, and use it for both
-        # halves of the record -- they used to read different keys, so the
-        # cloud_resourses row was correct while the k8s_workloads row fell through
-        # to `or 0` and landed at 1970-01-01. On dev that was every Job (82) and
-        # every CronJob (4), while no other kind was affected. Accepting either
-        # name fixes agents that are already deployed.
-        seen_at_ms = k8s_data.get("update_time") or k8s_data.get("updated_at") or 0
-        cloud_resource = {
-            "id": _id,
-            "region": "global",
-            "arn": "k8s://" + k8s_data["service_key"],
-            "tenant": tenant,
-            "first_seen": k8s_data["created_at"],
-            "last_seen": utc_from_epoch_millis(seen_at_ms).isoformat(),
-            "resourse_id": k8s_data["service_key"],
-            "name": k8s_data["name"],
-            "account": cloud_account_id,
-            "cloud_provider": "K8s",
-            "type": k8s_data["type"],
-            "service_name": "kubernetes",
-            "external_resource_id": _id,
-        }
-
-        meta = {
-            "job_data": k8s_data["job_data"],
-            "controllerKind": k8s_data["type"],
-            "namespace": k8s_data["namespace"],
-            "resource_version": k8s_data.get("resource_version"),
-        }
-        if "cpu_req" in k8s_data:
-            meta["cpu_req"] = k8s_data["cpu_req"]
-        if "mem_req" in k8s_data:
-            meta["mem_req"] = k8s_data["mem_req"]
-        if "labels" in k8s_data["job_data"]:
-            cloud_resource["tags"] = json.dumps(k8s_data["job_data"]["labels"])
-        if "status" in k8s_data:
-            meta["status"] = k8s_data["status"]
-        if "completions" in k8s_data:
-            meta["completions"] = k8s_data["completions"]
-
-        cloud_resource["is_active"] = not k8s_data["deleted"]
-        cloud_resource["meta"] = json.dumps(meta)
-
-        job = {
-            "tenant_id": tenant,
-            "cloud_account_id": cloud_account_id,
-            "cloud_resource_id": _id,
-            "external_id": k8s_data["service_key"],
-            "namespace": k8s_data["namespace"],
-            "is_active": not k8s_data.get("is_deleted", False),
-            "creation_time": k8s_data.get("created_at"),
-            "labels": k8s_data.get("config", {}).get("labels", {}),
-            "meta": meta,
-            "name": k8s_data.get("name", ""),
-            "last_seen": utc_from_epoch_millis(seen_at_ms).isoformat(),
-            "kind": k8s_data.get("type", ""),
-        }
+        cloud_resource, job = _job_rows(_id, cloud_account_id, k8s_data, tenant)
         if _id not in resources:
             resources[_id] = cloud_resource
             jobs.append((WorkloadDetails(**job)))
@@ -2274,6 +2503,8 @@ def run_job_discovery(
         is_first_batch,
         metadata,
         cleanup_batch_id,
+        tombstones,
+        list(placeholders.values()),
     )
 
 
@@ -2289,23 +2520,40 @@ def update_jobs(
     is_first_batch: bool = True,
     metadata: Dict[str, Any] = None,
     cleanup_batch_id: str = None,
+    tombstones: Optional[Dict[str, Dict[str, Any]]] = None,
+    placeholders: Optional[list] = None,
 ):
     try:
         logging.debug("inserting job cloud_resourses for account_id {}".format(cloud_account_id))
         _safe_insert_cloud_resources(resources, resources_on_conflict)
 
-        # Handle immediate deletions from current batch
+        # Handle immediate deletions from current batch, skipping any older than
+        # the stored row (see process_deleted_resources).
         if len(deleted_resources) > 0:
-            delete_resources(cloud_account_id, deleted_resources)
-            resource_ids = list(deleted_resources)
-            database.run_query(
-                database.ordered_update(
+            if placeholders:
+                _insert_tombstone_placeholders([r for r, _ in placeholders], [], [j for _, j in placeholders])
+            rows = _tombstone_rows(deleted_resources, tombstones)
+            resource_ids = [
+                r[0]
+                for r in _apply_tombstones(
+                    "cloud_resourses",
+                    "account = %s AND external_resource_id = ANY(%s)",
+                    [cloud_account_id, list(deleted_resources)],
+                    "external_resource_id",
+                    rows,
+                    also_set=", status = 'Inactive'",
+                    returning="t.external_resource_id",
+                )
+                or []
+            ]
+            if resource_ids:
+                _apply_tombstones(
                     "k8s_workloads",
-                    "is_active = false",
                     "cloud_account_id = %s AND tenant_id = %s AND cloud_resource_id = ANY(%s::uuid[])",
-                ),
-                [cloud_account_id, tenant, resource_ids],
-            )
+                    [cloud_account_id, tenant, resource_ids],
+                    "cloud_resource_id",
+                    _tombstone_rows(resource_ids, tombstones),
+                )
 
         # Handle cleanup to mark deleted jobs as inactive
         if should_cleanup:
