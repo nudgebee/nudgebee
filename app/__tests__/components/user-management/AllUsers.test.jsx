@@ -32,6 +32,8 @@ jest.mock('@api1/user', () => ({
   default: {
     getAllStatuses: jest.fn(),
     getUserPreferencesTablePageSize: jest.fn(() => 10),
+    // Used by the Role cell to label account-scoped custom-role assignments.
+    listAccounts: jest.fn(() => Promise.resolve([])),
   },
 }));
 

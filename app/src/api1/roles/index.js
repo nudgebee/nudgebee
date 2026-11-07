@@ -26,6 +26,10 @@ query ListCustomRoles {
       # hydrated, and clearing one could not persist because the diff had no
       # record that it was ever there.
       group_account_assignments { principal_id entity_type entity_id }
+      # Account-scoped user bindings ("User U holds this role on account X") —
+      # same reasoning as group_account_assignments, for the user modal's
+      # Account tab.
+      user_account_assignments { principal_id entity_type entity_id }
     }
   }
 }
@@ -157,6 +161,27 @@ export async function updateRoleGroupAccountAssignments(id, groupId, accountIds)
     account_ids: accountIds ?? [],
   });
   return unwrapGraphQL(response, 'Failed to update account assignments')?.customroles_update_group_account_assignments;
+}
+
+export const UPDATE_ROLE_USER_ACCOUNT_ASSIGNMENTS = `
+mutation UpdateRoleUserAccountAssignments($id: String!, $user_id: String!, $account_ids: [String!]) {
+  customroles_update_user_account_assignments(id: $id, user_id: $user_id, account_ids: $account_ids) {
+    status
+    message
+  }
+}
+`;
+
+// Replace the accounts a user holds a custom role on ("User U holds Role R on
+// these accounts"). Disjoint from updateRoleUserAssignments, which manages the
+// tenant-global bindings — the two can be saved independently.
+export async function updateRoleUserAccountAssignments(id, userId, accountIds) {
+  const response = await queryGraphQL(UPDATE_ROLE_USER_ACCOUNT_ASSIGNMENTS, 'UpdateRoleUserAccountAssignments', {
+    id,
+    user_id: userId,
+    account_ids: accountIds ?? [],
+  });
+  return unwrapGraphQL(response, 'Failed to update account assignments')?.customroles_update_user_account_assignments;
 }
 
 // The permission matrix the role editor renders + the built-in roles' grant

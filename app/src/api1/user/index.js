@@ -169,6 +169,14 @@ mutation UpsertUserGroupAccountRoles($data:auth_account_group_roles_upsert_one_i
 }
 `;
 
+export const UPSERT_USER_ACCOUNT_ROLES = `
+mutation UpsertUserAccountRoles($data:auth_account_user_roles_upsert_one_input!) {
+  userroles_upsert_account_user(role:$data) {
+    status
+  }
+}
+`;
+
 export const UPSERT_USER_GROUP_ACCOUNT_NAMESPACE_ROLES = `
 mutation UpsertUserGroupAccountNamespaceRoles($data:auth_k8saccount_namespace_group_roles_upsert_one_input!) {
   userroles_upsert_k8s_namespace_group(role:$data) {
@@ -474,6 +482,13 @@ const apiUser = {
   },
   upsertGroupAccountRoles: async function (data) {
     const response = await queryGraphQL(UPSERT_USER_GROUP_ACCOUNT_ROLES, 'UpsertUserGroupAccountRoles', { data: data });
+    unwrapGraphQL(response, 'Failed to update account roles');
+    return { data: response.data };
+  },
+  // data: { user_id, account_roles: [{ account_id, role }] } — replace-all, same
+  // shape as upsertGroupAccountRoles but for an individual user.
+  upsertUserAccountRoles: async function (data) {
+    const response = await queryGraphQL(UPSERT_USER_ACCOUNT_ROLES, 'UpsertUserAccountRoles', { data: data });
     unwrapGraphQL(response, 'Failed to update account roles');
     return { data: response.data };
   },

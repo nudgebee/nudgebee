@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import apiUserManagement from '@api1/user';
 import CustomTable from '@shared/tables/CustomTable2';
-import { Box, Typography, List, ListItem, ListItemText } from '@mui/material';
+import { Box } from '@mui/material';
 import { EditIcon } from '@assets';
 import GroupModal from './modal/GroupModal';
 import { canManage, canReadCustomRoles } from '@lib/auth';
@@ -10,6 +10,7 @@ import { listCustomRoles, getPermissionCatalog } from '@api1/roles';
 import Tooltip from '@ui/Tooltip';
 import Chip from '@ui/Chip';
 import EffectivePermissionsList, { groupEffectivePermissions } from './EffectivePermissionsList';
+import RoleChip from './RoleChip';
 import UserGroupUsers from './UserGroupUsers';
 import Datetime from '@shared/format/Datetime';
 import Text from '@shared/format/Text';
@@ -22,6 +23,8 @@ import PropTypes from 'prop-types';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from 'src/utils/colors';
 import { formatModuleName } from '@shared/settings/PermissionMatrix';
+
+const MAX_VISIBLE_CUSTOM_ROLES = 2;
 
 function UserGroup({ groupNames = [], onUserUpdate }) {
   const [groupModalVisible, setGroupModalVisible] = React.useState(false);
@@ -206,15 +209,6 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
       });
   };
 
-  const userGroupStyle = {
-    listItem: {
-      p: 'var(--ds-space-1) 0 0 var(--ds-space-2)',
-    },
-    listItemText: {
-      m: '0',
-    },
-  };
-
   // group id → the custom roles bound to it. A role reaches a group either
   // tenant-globally (`group_ids`) or bound to specific accounts
   // (`group_account_assignments`); both are shown, the latter named with its
@@ -261,73 +255,43 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
           entity_namespace: value,
         };
       });
-      const renderPermissionList = (permissions, title, formatter) => {
-        if (!permissions.length) {
-          return null;
+      // Built-in roles, one chip per distinct role — account/namespace-scoped
+      // roles grouped so a role bound to several accounts (or account/
+      // namespace pairs) renders once with a "+N" badge instead of being
+      // repeated per scope. Same shape as AllUsers.jsx's Role cell.
+      const builtinTenantRole = tenantPermission[0] ? snakeToTitleCase(tenantPermission[0].role) : '';
+      const groupByRole = (items, accountNameFor) => {
+        const byRole = new Map();
+        for (const item of items) {
+          if (!byRole.has(item.role)) byRole.set(item.role, { label: snakeToTitleCase(item.role), accountNames: [] });
+          byRole.get(item.role).accountNames.push(accountNameFor(item));
         }
-        return (
-          <Box sx={{ mb: 'var(--ds-space-1)' }}>
-            <Typography sx={{ fontWeight: 'var(--ds-font-weight-medium)', fontSize: 'var(--ds-text-body-lg)', color: ds.gray[700] }}>
-              {title}
-            </Typography>
-            <List sx={{ p: 'var(--ds-space-1) 0px ' }}>{permissions.map(formatter)}</List>
-          </Box>
-        );
+        return [...byRole.values()];
       };
-      const namespaceList = renderPermissionList(namespaceAccountMap, 'Namespace Permission', (h) => (
-        <ListItem key={h.entity_id} sx={userGroupStyle.listItem}>
-          <ListItemText
-            sx={userGroupStyle.listItemText}
-            primary={
-              <Box>
-                <Typography sx={{ fontSize: 'var(--ds-text-small)', fontWeight: 'var(--ds-font-weight-medium)', color: ds.gray[700] }}>
-                  Account: {h.entity_name}
-                </Typography>
-                <Typography sx={{ fontSize: 'var(--ds-text-small)', fontWeight: 'var(--ds-font-weight-medium)' }}>
-                  Namespace: {h.entity_namespace}
-                </Typography>
-              </Box>
+      const builtinAccountRoles = groupByRole(accountPermission, (p) => accounts[p.entity_id] || p.entity_id);
+      const builtinNamespaceRoles = groupByRole(namespaceAccountMap, (item) => `${item.entity_name} / ${item.entity_namespace}`);
+      // Custom roles, one chip per role — tenant-global (accountNames: null)
+      // or account-scoped (accountNames: the bound accounts), same grouping
+      // idea as the built-in roles above.
+      const customRoleEntries = (() => {
+        const byRole = new Map();
+        for (const h of customRolesByGroup.get(groupId) ?? []) {
+          if (!byRole.has(h.roleId)) {
+            byRole.set(h.roleId, { name: h.name, accountNames: h.accountId ? [accounts[h.accountId] || h.accountId] : null });
+          } else {
+            const entry = byRole.get(h.roleId);
+            if (!h.accountId) {
+              entry.accountNames = null;
+            } else if (entry.accountNames) {
+              entry.accountNames.push(accounts[h.accountId] || h.accountId);
             }
-            secondary={<Typography sx={{ fontSize: 'var(--ds-text-body-lg)', color: ds.gray[600] }}>Role: {snakeToTitleCase(h?.role)}</Typography>}
-          />
-        </ListItem>
-      ));
-      const accountList = renderPermissionList(accountPermission, 'Account Permission', (h) => (
-        <ListItem key={h.entity_id} sx={{ ...userGroupStyle.listItem, display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-          <ListItemText
-            sx={{ ...userGroupStyle.listItemText, width: '100%' }}
-            primary={
-              <Typography sx={{ fontSize: 'var(--ds-text-small)', fontWeight: 'var(--ds-font-weight-medium)', color: ds.gray[700] }}>
-                Account: {accounts[h.entity_id] || h.entity_id}
-              </Typography>
-            }
-            secondary={<Typography sx={{ fontSize: 'var(--ds-text-body-lg)', color: ds.gray[600] }}>Role: {snakeToTitleCase(h?.role)} </Typography>}
-          />
-        </ListItem>
-      ));
-      const tenantList = renderPermissionList(tenantPermission, 'Tenant Permission', (h) => (
-        <ListItem key={h.entity_id} sx={userGroupStyle.listItem}>
-          <ListItemText
-            sx={userGroupStyle.listItemText}
-            secondary={<Typography sx={{ fontSize: 'var(--ds-text-body-lg)', color: ds.gray[600] }}>Role: {snakeToTitleCase(h?.role)} </Typography>}
-          />
-        </ListItem>
-      ));
-      const customList = renderPermissionList(customRolesByGroup.get(groupId) ?? [], 'Custom Roles', (h) => (
-        <ListItem key={`${h.roleId}:${h.accountId ?? 'tenant'}`} sx={userGroupStyle.listItem}>
-          <ListItemText
-            sx={userGroupStyle.listItemText}
-            primary={
-              h.accountId ? (
-                <Typography sx={{ fontSize: 'var(--ds-text-small)', fontWeight: 'var(--ds-font-weight-medium)', color: ds.gray[700] }}>
-                  Account: {accounts[h.accountId] || h.accountId}
-                </Typography>
-              ) : null
-            }
-            secondary={<Typography sx={{ fontSize: 'var(--ds-text-body-lg)', color: ds.gray[600] }}>Role: {h.name}</Typography>}
-          />
-        </ListItem>
-      ));
+          }
+        }
+        return [...byRole.values()];
+      })();
+      const visibleCustomRoleEntries = customRoleEntries.slice(0, MAX_VISIBLE_CUSTOM_ROLES);
+      const hiddenCustomRoleEntries = customRoleEntries.slice(MAX_VISIBLE_CUSTOM_ROLES);
+      const hasAnyRole = !!builtinTenantRole || builtinAccountRoles.length > 0 || builtinNamespaceRoles.length > 0 || customRoleEntries.length > 0;
       // Union of every grant the group holds — built-in roles (namespace,
       // account, tenant) plus every bound custom role's grants — as
       // "<module>:<class>" keys. Shown on hover so an admin can read the
@@ -368,22 +332,70 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
           }
         >
           {/* Anchor on a span: Tooltip clones its child with a ref, which Chip doesn't forward. */}
-          <Box component='span' sx={{ display: 'inline-flex', mb: 'var(--ds-space-1)' }} data-testid={`group-permissions-${groupId}`}>
-            <Chip variant='tag' size='xs' tone='neutral'>
-              Permissions · {effectivePermissions.length}
+          <Box component='span' sx={{ display: 'inline-flex' }} data-testid={`group-permissions-${groupId}`}>
+            <Chip variant='tag' size='xs' tone='agent'>
+              Permissions · {totalGrants}
             </Chip>
           </Box>
         </Tooltip>
       );
       ug[4] = {
         component: (
-          <>
+          // Every role gets its own line — a shared row read the built-in
+          // and custom roles as one mixed list rather than separate grants.
+          // Same layout as AllUsers.jsx's Role cell.
+          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[1] }}>
             {permissionsSummary}
-            {namespaceList}
-            {accountList}
-            {tenantList}
-            {customList}
-          </>
+            {builtinTenantRole && <RoleChip label={builtinTenantRole} tone='info' testId={`group-builtin-role-${groupId}`} />}
+            {builtinAccountRoles.map((r, index) => (
+              <RoleChip
+                key={`builtin-account-${index}`}
+                label={r.label}
+                tone='info'
+                accountNames={r.accountNames}
+                testId={`group-builtin-account-role-${groupId}-${index}`}
+              />
+            ))}
+            {builtinNamespaceRoles.map((r, index) => (
+              <RoleChip
+                key={`builtin-namespace-${index}`}
+                label={r.label}
+                tone='info'
+                accountNames={r.accountNames}
+                testId={`group-builtin-namespace-role-${groupId}-${index}`}
+              />
+            ))}
+            {visibleCustomRoleEntries.map((entry, index) => (
+              <RoleChip
+                key={`custom-${index}`}
+                label={entry.name}
+                tone='neutral'
+                accountNames={entry.accountNames}
+                testId={`group-custom-role-${groupId}-${index}`}
+              />
+            ))}
+            {hiddenCustomRoleEntries.length > 0 && (
+              <Tooltip
+                title={
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[1], p: ds.space[1], maxHeight: 240, overflowY: 'auto' }}>
+                    {hiddenCustomRoleEntries.map((entry, index) => (
+                      <Box component='span' key={`hidden-${index}`} sx={{ wordBreak: 'break-all' }}>
+                        {entry.accountNames?.length ? `${entry.name} (${entry.accountNames.join(', ')})` : entry.name}
+                      </Box>
+                    ))}
+                  </Box>
+                }
+                arrow
+              >
+                <span data-testid={`group-custom-roles-overflow-${groupId}`}>
+                  <Chip variant='count' size='xs' tone='neutral'>
+                    +{hiddenCustomRoleEntries.length} more
+                  </Chip>
+                </span>
+              </Tooltip>
+            )}
+            {!hasAnyRole && <Text value='-' />}
+          </Box>
         ),
       };
       return ug;

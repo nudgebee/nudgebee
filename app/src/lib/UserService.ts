@@ -151,6 +151,7 @@ query GetUsersByTenant($offset: Int, $limit: Int) {
       created_at
       last_accessed_at
       user_roles
+      user_account_roles
       user_groups
     }
   }

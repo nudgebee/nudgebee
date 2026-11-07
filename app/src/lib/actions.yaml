@@ -2722,6 +2722,17 @@ actions:
           value_from_env: ACTION_API_SERVER_TOKEN
     permissions:
       - role: tenant_admin
+  - name: userroles_upsert_account_user
+    comment: Assign or update an account-scoped role for a user
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/tenant'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
   - name: userroles_upsert_k8s_namespace_group
     comment: Assign or update a namespace-scoped role for a group
     definition:

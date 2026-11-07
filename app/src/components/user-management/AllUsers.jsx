@@ -23,67 +23,126 @@ import CustomTable2 from '@shared/tables/CustomTable2';
 import { getUsersByTenant } from '@lib/UserService';
 import UserGroup from './UserGroup';
 import EffectivePermissionsList, { groupEffectivePermissions } from './EffectivePermissionsList';
+import RoleChip from './RoleChip';
 import IntegrationProfiles from './IntegrationProfiles';
 import { toast as snackbar } from '@ui/Toast';
 import { safeJSONParse } from 'src/utils/common';
 import { ds } from 'src/utils/colors';
 import { formatModuleName } from '@shared/settings/PermissionMatrix';
 
-// The Role cell: the built-in role on the first line, any directly-assigned
-// custom roles under it. Custom roles were previously only visible by opening
-// the Edit User modal, so the list read as "this user has one role" when they
-// could hold several.
-//
-// Hovering shows the union of every grant the user holds (built-in role +
-// custom roles), as "<module>:<class>" keys — the same vocabulary the gateway
-// enforces — so a support/debugging session can read a user's effective access
-// without reconstructing it from the role list by hand.
-function UserRoleCell({ user, customRoleNames, effectivePermissions }) {
-  const builtIn = user?.user_roles?.[0]?.role_display_name || user?.user_roles?.[0]?.role || '-';
-  const content = !customRoleNames.length ? (
-    <Text value={builtIn} />
-  ) : (
-    <Box sx={{ display: 'flex', flexDirection: 'column' }}>
-      <Text value={builtIn} />
-      <Text value={`Custom: ${customRoleNames.join(', ')}`} sx={{ color: ds.gray[600] }} />
-    </Box>
-  );
-  if (!effectivePermissions.length) {
-    return content;
-  }
+const MAX_VISIBLE_CUSTOM_ROLES = 2;
+
+// The Role cell: a standalone "Permissions · N" chip (hover shows the union
+// of every grant the user holds — built-in roles + custom roles — as
+// "<module>:<class>" keys, the same vocabulary the gateway enforces, so a
+// support/debugging session can read a user's effective access without
+// reconstructing it from the role list by hand) stacked above every role the
+// user holds, each as a chip: the tenant-wide built-in role and any
+// built-in/custom account-scoped roles (blue for built-in, gray for custom),
+// an account-scoped role carrying a "+N" accounts badge instead of
+// repeating the role name per account. Custom roles are capped at
+// MAX_VISIBLE_CUSTOM_ROLES with a "+N more" chip that lists the rest on
+// hover. Same layout as the Groups tab's Roles cell (UserGroup.jsx).
+function UserRoleCell({ user, builtinAccountRoles, customRoleEntries, effectivePermissions }) {
+  const builtIn = user?.user_roles?.[0]?.role_display_name || user?.user_roles?.[0]?.role || '';
+  const visibleCustomRoles = customRoleEntries.slice(0, MAX_VISIBLE_CUSTOM_ROLES);
+  const hiddenCustomRoles = customRoleEntries.slice(MAX_VISIBLE_CUSTOM_ROLES);
   const totalGrants = effectivePermissions.reduce((sum, p) => sum + p.classes.length, 0);
+  const hasAnyRole = !!builtIn || builtinAccountRoles.length > 0 || customRoleEntries.length > 0;
+
   return (
-    <Tooltip
-      variant='explainer'
-      title={`Effective permissions — ${totalGrants} ${totalGrants === 1 ? 'grant' : 'grants'}`}
-      // The list's module names + up to 3 chips + a copy icon need more room
-      // than the default auto-width, which can't measure text inside Text/Chip
-      // (it only walks JSX children, not the `value` prop) and falls back to
-      // 300px. minWidth keeps a short grant list from rendering narrower than
-      // the chip row needs; maxWidth caps a long module name.
-      tooltipStyle={{ minWidth: '380px', maxWidth: '440px' }}
-      desc={
-        // stopPropagation: MUI portals the tooltip content to document.body, but
-        // React still bubbles the click through the component tree rather than
-        // the DOM tree — without this, clicking inside the list (or typing in
-        // its search box) also toggled the table row's expand/collapse
-        // underneath it. Scrolling is EffectivePermissionsList's own concern.
-        <Box onClick={(e) => e.stopPropagation()}>
-          <EffectivePermissionsList permissions={effectivePermissions} formatLabel={formatModuleName} />
-        </Box>
-      }
-    >
-      {/* Anchor on a span: Tooltip clones its child with a ref, which the cell content doesn't forward. */}
-      <Box component='span' sx={{ display: 'inline-flex' }} data-testid={`user-permissions-${user.id}`}>
-        {content}
-      </Box>
-    </Tooltip>
+    <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[1] }}>
+      {effectivePermissions.length > 0 && (
+        <Tooltip
+          variant='explainer'
+          title={`Effective permissions — ${totalGrants} ${totalGrants === 1 ? 'grant' : 'grants'}`}
+          // The list's module names + up to 3 chips + a copy icon need more room
+          // than the default auto-width, which can't measure text inside Text/Chip
+          // (it only walks JSX children, not the `value` prop) and falls back to
+          // 300px. minWidth keeps a short grant list from rendering narrower than
+          // the chip row needs; maxWidth caps a long module name.
+          tooltipStyle={{ minWidth: '380px', maxWidth: '440px' }}
+          desc={
+            // stopPropagation: MUI portals the tooltip content to document.body, but
+            // React still bubbles the click through the component tree rather than
+            // the DOM tree — without this, clicking inside the list (or typing in
+            // its search box) also toggled the table row's expand/collapse
+            // underneath it. Scrolling is EffectivePermissionsList's own concern.
+            <Box onClick={(e) => e.stopPropagation()}>
+              <EffectivePermissionsList permissions={effectivePermissions} formatLabel={formatModuleName} />
+            </Box>
+          }
+        >
+          {/* Anchor on a span: Tooltip clones its child with a ref, which Chip doesn't forward. */}
+          <Box component='span' sx={{ display: 'inline-flex' }} data-testid={`user-permissions-${user.id}`}>
+            <Chip variant='tag' size='xs' tone='agent'>
+              Permissions · {totalGrants}
+            </Chip>
+          </Box>
+        </Tooltip>
+      )}
+      {/* Every role gets its own line — a shared row read the built-in and
+          custom roles as one mixed list rather than separate grants. */}
+      {builtIn && <RoleChip label={builtIn} tone='info' testId={`user-builtin-role-${user.id}`} />}
+      {builtinAccountRoles.map((r, index) => (
+        <RoleChip
+          key={`builtin-account-${index}`}
+          label={r.label}
+          tone='info'
+          accountNames={r.accountNames}
+          testId={`user-builtin-account-role-${user.id}-${index}`}
+        />
+      ))}
+      {visibleCustomRoles.map((entry, index) => (
+        <RoleChip
+          key={`custom-${index}`}
+          label={entry.name}
+          tone='neutral'
+          accountNames={entry.accountNames}
+          testId={`user-custom-role-${user.id}-${index}`}
+        />
+      ))}
+      {hiddenCustomRoles.length > 0 && (
+        <Tooltip
+          title={
+            <Box
+              sx={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: ds.space[1],
+                p: ds.space[1],
+                maxHeight: 240,
+                overflowY: 'auto',
+              }}
+            >
+              {hiddenCustomRoles.map((entry, index) => (
+                <Box component='span' key={`hidden-${index}`} sx={{ wordBreak: 'break-all' }}>
+                  {entry.accountNames?.length ? `${entry.name} (${entry.accountNames.join(', ')})` : entry.name}
+                </Box>
+              ))}
+            </Box>
+          }
+          arrow
+        >
+          <span data-testid='user-custom-roles-overflow'>
+            <Chip variant='count' size='xs' tone='neutral'>
+              +{hiddenCustomRoles.length} more
+            </Chip>
+          </span>
+        </Tooltip>
+      )}
+      {!hasAnyRole && <Text value='-' />}
+    </Box>
   );
 }
 
 UserRoleCell.propTypes = {
   user: PropTypes.object.isRequired,
-  customRoleNames: PropTypes.arrayOf(PropTypes.string).isRequired,
+  builtinAccountRoles: PropTypes.arrayOf(
+    PropTypes.shape({ label: PropTypes.string.isRequired, accountNames: PropTypes.arrayOf(PropTypes.string).isRequired })
+  ).isRequired,
+  customRoleEntries: PropTypes.arrayOf(PropTypes.shape({ name: PropTypes.string.isRequired, accountNames: PropTypes.arrayOf(PropTypes.string) }))
+    .isRequired,
   effectivePermissions: PropTypes.arrayOf(
     PropTypes.shape({ module: PropTypes.string.isRequired, classes: PropTypes.arrayOf(PropTypes.string).isRequired })
   ).isRequired,
@@ -246,6 +305,18 @@ const AllUsers = () => {
   const capitalizeFirstLetter = (text) => {
     return text.charAt(0).toUpperCase() + text.slice(1, text.length);
   };
+
+  // Account names for the Role cell's account-scoped custom-role labels
+  // ("my-testing-role (k8s-dev)"). Same list the Edit User modal's Account
+  // tab fetches; harmless to fetch again here since listAccounts caches.
+  const [accounts, setAccounts] = useState([]);
+  useEffect(() => {
+    apiUserManagement.listAccounts().then((res) => {
+      if (Array.isArray(res)) setAccounts(res);
+    });
+  }, []);
+  const accountNameById = useMemo(() => new Map(accounts.map((a) => [a.id, a.account_name || a.id])), [accounts]);
+
   useEffect(() => {
     apiUserManagement.getAllStatuses().then((res) => {
       let responseStatusList = res?.data?.user_status_type || [];
@@ -281,6 +352,7 @@ const AllUsers = () => {
         for (let user of result) {
           user.user_groups = safeJSONParse(user.user_groups) || [];
           user.user_roles = safeJSONParse(user.user_roles) || [];
+          user.user_account_roles = safeJSONParse(user.user_account_roles) || [];
         }
         setUsers(result);
         setTotalCount(res?.users_aggregate_by_tenant?.rows?.[0]?.count ?? 0);
@@ -325,20 +397,51 @@ const AllUsers = () => {
     fetchCustomRoles();
   }, [fetchCustomRoles]);
 
-  // user id → names of the custom roles assigned directly to them. Group-derived
-  // custom roles are deliberately NOT folded in: they belong to the group and
-  // are shown on the Groups tab, and merging them here would read as a direct
-  // assignment that the Edit User modal doesn't show.
-  const customRoleNamesByUser = useMemo(() => {
+  // user id → the custom roles assigned directly to them, one entry per role
+  // — tenant-global (role.user_ids, accountNames: null) or account-scoped
+  // (role.user_account_assignments grouped by account, accountNames: the
+  // bound accounts) so a role bound to several accounts renders as one chip
+  // with a "+N" accounts badge instead of being repeated per account.
+  // Group-derived custom roles are deliberately NOT folded in: they belong to
+  // the group and are shown on the Groups tab, and merging them here would
+  // read as a direct assignment that the Edit User modal doesn't show.
+  const customRoleEntriesByUser = useMemo(() => {
     const map = new Map();
+    const add = (userId, entry) => {
+      if (!map.has(userId)) map.set(userId, []);
+      map.get(userId).push(entry);
+    };
     for (const role of customRoles) {
       for (const userId of role.user_ids ?? []) {
-        if (!map.has(userId)) map.set(userId, []);
-        map.get(userId).push(role.name);
+        add(userId, { name: role.name, accountNames: null });
+      }
+      const accountsByUser = new Map();
+      for (const assignment of role.user_account_assignments ?? []) {
+        if (!accountsByUser.has(assignment.principal_id)) accountsByUser.set(assignment.principal_id, []);
+        accountsByUser.get(assignment.principal_id).push(accountNameById.get(assignment.entity_id) ?? assignment.entity_id);
+      }
+      for (const [userId, accountNames] of accountsByUser) {
+        add(userId, { name: role.name, accountNames });
       }
     }
     return map;
-  }, [customRoles]);
+  }, [customRoles, accountNameById]);
+
+  // user id → built-in account-scoped role bindings, grouped by role so e.g.
+  // three "Account Admin" bindings across different accounts render as one
+  // chip with a "+3" accounts badge instead of three repeated chips.
+  const builtinAccountRolesByUser = useMemo(() => {
+    const map = new Map();
+    for (const user of users) {
+      const byRole = new Map();
+      for (const r of user.user_account_roles ?? []) {
+        if (!byRole.has(r.role)) byRole.set(r.role, { label: r.role_display_name || r.role, accountNames: [] });
+        byRole.get(r.role).accountNames.push(accountNameById.get(r.entity_id) ?? r.entity_id);
+      }
+      map.set(user.id, [...byRole.values()]);
+    }
+    return map;
+  }, [users, accountNameById]);
 
   // Built-in system role key → its "<module>:<class>" grant set, for the
   // consolidated-permissions lookup below.
@@ -403,7 +506,8 @@ const AllUsers = () => {
           component: (
             <UserRoleCell
               user={user}
-              customRoleNames={customRoleNamesByUser.get(user.id) ?? []}
+              builtinAccountRoles={builtinAccountRolesByUser.get(user.id) ?? []}
+              customRoleEntries={customRoleEntriesByUser.get(user.id) ?? []}
               effectivePermissions={effectivePermissionsByUser.get(user.id) ?? []}
             />
           ),
@@ -446,7 +550,7 @@ const AllUsers = () => {
         },
       ]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [users, customRoleNamesByUser, effectivePermissionsByUser, currentUser]
+    [users, builtinAccountRolesByUser, customRoleEntriesByUser, effectivePermissionsByUser, currentUser]
   );
 
   const handleEditUserModalClose = (updated) => {

@@ -924,6 +924,12 @@ type Mutation {
 }
 
 type Mutation {
+  userroles_upsert_account_user(
+    role: auth_account_user_roles_upsert_one_input!
+  ): auth_account_user_roles_upsert_one_output
+}
+
+type Mutation {
   userroles_upsert_k8s_namespace_group(
     role: auth_k8saccount_namespace_group_roles_upsert_one_input!
   ): auth_k8saccount_namespace_group_roles_upsert_one_output

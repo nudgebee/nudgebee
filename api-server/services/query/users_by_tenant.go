@@ -48,6 +48,19 @@ func usersByTenantTable(name string, includeBees bool) TableDefinition {
 				) as user_roles,
 				COALESCE(
 					(SELECT json_agg(json_build_object(
+						'id', ur.id,
+						'role', ur.role,
+						'entity_type', ur.entity_type,
+						'entity_id', ur.entity_id,
+						'role_display_name', COALESCE(r.display_name, ur.role)
+					))
+					FROM user_roles ur
+					LEFT JOIN roles r ON r.value = ur.role
+					WHERE ur.user_id = u.id AND ur.entity_type = 'account'),
+					'[]'::json
+				) as user_account_roles,
+				COALESCE(
+					(SELECT json_agg(json_build_object(
 						'name', ug.name,
 						'id', ug.id,
 						'group_roles', COALESCE(
@@ -102,6 +115,10 @@ func usersByTenantTable(name string, includeBees bool) TableDefinition {
 			"user_roles": {
 				Type: ColumnDefinitionTypeJson,
 				Def:  "user_roles",
+			},
+			"user_account_roles": {
+				Type: ColumnDefinitionTypeJson,
+				Def:  "user_account_roles",
 			},
 			"user_groups": {
 				Type: ColumnDefinitionTypeJson,

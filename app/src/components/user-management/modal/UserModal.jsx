@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form';
 import { useRouter } from 'next/router';
 import PropTypes from 'prop-types';
 import apiUserManagement from '@api1/user';
-import { listCustomRoles, updateRoleUserAssignments } from '@api1/roles';
+import { listCustomRoles, updateRoleUserAssignments, updateRoleUserAccountAssignments } from '@api1/roles';
 import { isCustomRolesEnabled, isTenantAdmin } from '@lib/auth';
 import { textValidation, emailValidation } from '@lib/validation';
 import { Modal } from '@ui/Modal';
@@ -15,7 +15,42 @@ import { ds } from 'src/utils/colors';
 import { toast as snackbar } from '@ui/Toast';
 import { Card } from '@ui/Card';
 import { ToggleGroup } from '@ui/ToggleGroup';
+import Tabs from '@shared/navigation/Tabs';
+import CustomTable from '@shared/tables/CustomTable';
+import Text from '@shared/format/Text';
+import SafeIcon from '@shared/icons/SafeIcon';
+import CloudProviderIcon from '@shared/icons/CloudIcon';
+import { DeleteIconRed as DeleteIcon } from '@assets';
 import IntegrationProfiles from '../IntegrationProfiles';
+
+const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
+
+// Built-in account-scoped roles — mirrors GroupModal's ACCOUNT_ROLE_OPTIONS.
+// Backed by the same user_roles table (entity_type='account') the group path
+// already uses, via the userroles_upsert_account_user action.
+const ACCOUNT_ROLE_OPTIONS = [
+  { label: 'Admin', value: 'account_admin' },
+  { label: 'ReadOnly Admin', value: 'account_admin_readonly' },
+];
+const ACCOUNT_BUILTIN_ROLES = new Set(ACCOUNT_ROLE_OPTIONS.map((o) => o.value));
+const isBuiltinAccountRole = (role) => ACCOUNT_BUILTIN_ROLES.has(role);
+
+const ACCESS_TABS = {
+  tabOptions: [
+    { value: 'tenant', text: 'Tenant' },
+    { value: 'account', text: 'Account' },
+  ],
+};
+
+// Mirrors GroupModal's tableWrapperSx: forces the account-roles table to
+// respect the modal width rather than triggering MUI TableContainer's own
+// horizontal scroll on a long account/role name.
+const tableWrapperSx = {
+  width: '100%',
+  '& table': { tableLayout: 'fixed', width: '100% !important' },
+  '& td, & th': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  '& .MuiTableContainer-root': { overflowX: 'hidden' },
+};
 
 function CardHeader({ title, description }) {
   return (
@@ -69,6 +104,15 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
   // and the ids currently picked in the multi-select.
   const [customRolesList, setCustomRolesList] = useState([]);
   const [selectedCustomRoles, setSelectedCustomRoles] = useState([]);
+  // Account-scoped role assignment ("Role R on Account A for this user") —
+  // the Access card's Account tab. A row's roleId is either a built-in
+  // account role string (ACCOUNT_ROLE_OPTIONS) or a custom role id.
+  const [accessTab, setAccessTab] = useState('tenant');
+  const [accounts, setAccounts] = useState([]);
+  const [accountOptions, setAccountOptions] = useState([]);
+  const [selectedAccounts, setSelectedAccounts] = useState([]);
+  const [selectedAccountRole, setSelectedAccountRole] = useState('');
+  const [showSelectedAccounts, setShowSelectedAccounts] = useState([]);
   const [groupList, setGroupList] = useState([]);
   const [userGroups, setUserGroups] = useState([]);
   const [userStatus, setUserStatus] = useState('active');
@@ -85,6 +129,10 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     setEmailValue('');
     setUserRole('');
     setSelectedCustomRoles([]);
+    setAccessTab('tenant');
+    setSelectedAccounts([]);
+    setSelectedAccountRole('');
+    setShowSelectedAccounts([]);
     setUserGroups([]);
     setUserStatus('active');
     setValidationError({});
@@ -125,6 +173,72 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     }
   }, [open, isEditMode, isAddMode, userData]);
 
+  // Accounts for the Access card's Account tab, fetched once per open
+  // (accounts/showSelectedAccounts are reset on close — see handleModalClose).
+  // Not gated on isCustomRolesEnabled: built-in account roles use this tab too.
+  useEffect(() => {
+    if (open && accounts.length === 0) {
+      apiUserManagement.listAccounts().then((res) => {
+        // listAccounts catches internally and resolves with the Error object
+        // on failure rather than rejecting, so a .catch() here would never
+        // fire — this is the actual failure branch.
+        if (!Array.isArray(res)) {
+          console.error('Failed to load accounts for the Account tab:', res);
+          handleSnackBarData({ message: 'Failed to load accounts', severity: 'error' });
+          return;
+        }
+        setAccounts(res);
+        setAccountOptions(
+          res.map((a) => ({ label: a.account_name, value: a.id, cloud_provider: a.cloud_provider, group: a.cloud_provider || 'Other' }))
+        );
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Hydrates the Account tab's table from this user's existing account-scoped
+  // bindings — built-in (userData.user_account_roles, from the users-list
+  // query) and custom (customRolesList's user_account_assignments) — once
+  // both the role list and the account list have resolved. Re-runs whenever
+  // customRolesList/accounts get a fresh reference (i.e. once per open — both
+  // are reset on close), so it never clobbers an edit made later in the same
+  // session. Skips a custom role already picked tenant-wide
+  // (selectedCustomRoles) — the backend drops that scoped row on save anyway
+  // (see applyCustomRoleAssignments), so showing it here would be a stale,
+  // about-to-vanish row.
+  useEffect(() => {
+    if (!open || !isEditMode || !userData?.id || accounts.length === 0) return;
+    const builtinRows = (userData.user_account_roles ?? []).map((r) => ({
+      roleId: r.role,
+      roleName: ACCOUNT_ROLE_OPTIONS.find((o) => o.value === r.role)?.label || r.role_display_name || r.role,
+      accountId: r.entity_id,
+      accountName: accounts.find((acc) => acc.id === r.entity_id)?.account_name || r.entity_id,
+    }));
+    const customRows = customRolesList
+      .filter((r) => !selectedCustomRoles.includes(r.id))
+      .flatMap((r) =>
+        (r.user_account_assignments ?? [])
+          .filter((a) => a.principal_id === userData.id)
+          .map((a) => ({
+            roleId: r.id,
+            roleName: r.name,
+            accountId: a.entity_id,
+            accountName: accounts.find((acc) => acc.id === a.entity_id)?.account_name || a.entity_id,
+          }))
+      );
+    setShowSelectedAccounts([...builtinRows, ...customRows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customRolesList, accounts, isEditMode, userData?.id, open]);
+
+  // If a custom role becomes tenant-wide (picked on the Tenant tab) while the
+  // Account tab already has a pending scoped row for it — whether from
+  // hydration above or an edit made earlier in this session — drop that row
+  // rather than let it sit there and get silently dropped on save with no
+  // visible explanation.
+  useEffect(() => {
+    setShowSelectedAccounts((prev) => prev.filter((row) => !selectedCustomRoles.includes(row.roleId)));
+  }, [selectedCustomRoles]);
+
   useEffect(() => {
     if (open && isAddMode) {
       setLoading(true);
@@ -160,6 +274,60 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
   const handleGroupChange = (next) => {
     setUserGroups(next);
   };
+
+  // Adds the selected accounts × role to the Account tab's table. One
+  // BUILT-IN role per account — adding one REPLACES an existing built-in row
+  // for that account rather than stacking a second one, mirroring the group
+  // modal. Custom roles match on the exact role, so several can coexist
+  // alongside each other and alongside the built-in row.
+  function handleAccountRoleAdd() {
+    if (!selectedAccounts.length || !selectedAccountRole) return;
+    const builtin = isBuiltinAccountRole(selectedAccountRole);
+    const option = builtin
+      ? ACCOUNT_ROLE_OPTIONS.find((r) => r.value === selectedAccountRole)
+      : customRolesList.find((r) => r.id === selectedAccountRole);
+    if (!option) return;
+    const roleName = builtin ? option.label : option.name;
+
+    const alreadyExactCount = selectedAccounts.filter((accountId) =>
+      showSelectedAccounts.some((row) => row.accountId === accountId && row.roleId === selectedAccountRole)
+    ).length;
+    if (alreadyExactCount === selectedAccounts.length) {
+      handleSnackBarData({ message: 'Selected account(s) already have this role assigned.', severity: 'warning' });
+      return;
+    }
+    const replacedCount = builtin
+      ? selectedAccounts.filter((accountId) =>
+          showSelectedAccounts.some((row) => row.accountId === accountId && isBuiltinAccountRole(row.roleId) && row.roleId !== selectedAccountRole)
+        ).length
+      : 0;
+
+    setShowSelectedAccounts((prev) => {
+      let next = prev;
+      for (const accountId of selectedAccounts) {
+        const accountName = accounts.find((a) => a.id === accountId)?.account_name || accountId;
+        const existingIdx = builtin
+          ? next.findIndex((row) => row.accountId === accountId && isBuiltinAccountRole(row.roleId))
+          : next.findIndex((row) => row.accountId === accountId && row.roleId === selectedAccountRole);
+        if (existingIdx !== -1 && next[existingIdx].roleId === selectedAccountRole) continue; // same role already set
+        const newRow = { roleId: selectedAccountRole, roleName, accountId, accountName };
+        next = existingIdx !== -1 ? next.map((row, i) => (i === existingIdx ? newRow : row)) : [...next, newRow];
+      }
+      return next;
+    });
+
+    if (replacedCount > 0) {
+      handleSnackBarData({ message: `Replaced the existing role for ${replacedCount} account${replacedCount > 1 ? 's' : ''}.`, severity: 'info' });
+    } else if (alreadyExactCount > 0) {
+      handleSnackBarData({ message: 'Some accounts already had this role and were skipped.', severity: 'warning' });
+    }
+    setSelectedAccounts([]);
+    setSelectedAccountRole('');
+  }
+
+  function handleAccountRoleDelete(accountId, roleId) {
+    setShowSelectedAccounts((prev) => prev.filter((row) => !(row.accountId === accountId && row.roleId === roleId)));
+  }
 
   const handleKeyDown = (event) => {
     if (event.key === 'Enter') {
@@ -292,12 +460,75 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     }
   }
 
+  // Apply account-scoped custom-role assignments ("Role R on Account A for
+  // this user"). Same read-modify-write shape as applyCustomRoleAssignments:
+  // the backend write (customroles_update_user_account_assignments) is
+  // role-side replace-all for this user's account set, so only the roles whose
+  // account set changed — including ones cleared to empty — get rewritten.
+  async function applyAccountRoleAssignments(userId) {
+    if (!userId) return true;
+    try {
+      // A role this save is also granting tenant-wide (see
+      // applyCustomRoleAssignments, which runs first) makes any of its
+      // account-scoped rows for this user redundant — the backend clears
+      // them, and excluding it here keeps this call from immediately
+      // re-writing the stale row from showSelectedAccounts over that.
+      const tenantWideRoleIds = new Set(selectedCustomRoles);
+      const desiredByRole = new Map();
+      for (const row of showSelectedAccounts) {
+        if (isBuiltinAccountRole(row.roleId) || tenantWideRoleIds.has(row.roleId)) continue;
+        const list = desiredByRole.get(row.roleId) ?? [];
+        list.push(row.accountId);
+        desiredByRole.set(row.roleId, list);
+      }
+      const initiallyScoped = new Set(
+        customRolesList.filter((r) => (r.user_account_assignments ?? []).some((a) => a.principal_id === userId)).map((r) => r.id)
+      );
+      const roleIds = [...new Set([...desiredByRole.keys(), ...initiallyScoped])];
+      if (roleIds.length > 0) {
+        await Promise.all(roleIds.map((roleId) => updateRoleUserAccountAssignments(roleId, userId, desiredByRole.get(roleId) ?? [])));
+      }
+      return true;
+    } catch {
+      handleSnackBarData({ message: 'Failed to update account-scoped roles', severity: 'error' });
+      return false;
+    }
+  }
+
+  // Apply built-in account-scoped role assignments ("Admin/ReadOnly Admin on
+  // Account A for this user"), via userroles_upsert_account_user. Unlike
+  // applyAccountRoleAssignments this is a single replace-all for the user's
+  // whole account-role set (mirrors the backend: UpsertAccountUserRole
+  // deletes every entity_type='account' row for the user, then reinserts from
+  // account_roles), so it's always called with the table's current built-in
+  // rows — including empty, to persist a removal.
+  async function applyAccountBuiltinRoleAssignments(userId) {
+    if (!userId) return true;
+    try {
+      const accountRoles = showSelectedAccounts
+        .filter((row) => isBuiltinAccountRole(row.roleId))
+        .map((row) => ({ account_id: row.accountId, role: row.roleId }));
+      await apiUserManagement.upsertUserAccountRoles({ user_id: userId, account_roles: accountRoles });
+      return true;
+    } catch {
+      handleSnackBarData({ message: 'Failed to update account roles', severity: 'error' });
+      return false;
+    }
+  }
+
   // Assigning roles — built-in or custom — is privilege administration, and both
   // write paths (users_create / users_update_profile's role sync, and
   // customroles_update_user_assignments) are tenant-admin-only on purpose. A
   // users:Write grant admits everything else in this modal, so show the picker
   // read-only for those callers rather than letting them submit a guaranteed 403.
   const canAssignRoles = isTenantAdmin();
+  // A role already picked tenant-wide on the Tenant tab already covers every
+  // account, so offering it again here would just create a redundant binding
+  // the backend immediately clears on save (see applyCustomRoleAssignments).
+  const accountScopableRoles = useMemo(
+    () => customRolesList.filter((r) => !selectedCustomRoles.includes(r.id)),
+    [customRolesList, selectedCustomRoles]
+  );
 
   const submitForm = async (data) => {
     setLoading(true);
@@ -341,8 +572,17 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
             );
             await Promise.all(groupPromises);
           }
-          const rolesOk = await applyCustomRoleAssignments(res?.data?.users_create?.id);
+          const newUserId = res?.data?.users_create?.id;
+          const rolesOk = await applyCustomRoleAssignments(newUserId);
           if (!rolesOk) {
+            setLoading(false);
+            return;
+          }
+          if (!(await applyAccountRoleAssignments(newUserId))) {
+            setLoading(false);
+            return;
+          }
+          if (!(await applyAccountBuiltinRoleAssignments(newUserId))) {
             setLoading(false);
             return;
           }
@@ -366,6 +606,14 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
         if (updateResult?.status === 'success') {
           if (await handleGroupChanges()) {
             if (!(await applyCustomRoleAssignments(userData?.id))) {
+              setLoading(false);
+              return;
+            }
+            if (!(await applyAccountRoleAssignments(userData?.id))) {
+              setLoading(false);
+              return;
+            }
+            if (!(await applyAccountBuiltinRoleAssignments(userData?.id))) {
               setLoading(false);
               return;
             }
@@ -407,6 +655,15 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     } else {
       resetForm();
     }
+    // Reset regardless of mode so the next open refetches accounts and
+    // re-hydrates the Account tab from scratch rather than showing a stale
+    // previous user's rows (resetForm only covers the add-mode branch above).
+    setAccessTab('tenant');
+    setAccounts([]);
+    setAccountOptions([]);
+    setSelectedAccounts([]);
+    setSelectedAccountRole('');
+    setShowSelectedAccounts([]);
     handleClose();
   };
 
@@ -532,7 +789,9 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
         {(rolesList.length > 0 || isEditMode || customRolesList.length > 0) && (
           <Card variant='outlined' elevation='flat' header={<CardHeader title='Access' />}>
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
-              {(rolesList.length > 0 || customRolesList.length > 0) && (
+              <Tabs options={ACCESS_TABS} value={accessTab} onChange={setAccessTab} behavior='filter' ariaLabel='Role scope' smallSize />
+
+              {accessTab === 'tenant' && (rolesList.length > 0 || customRolesList.length > 0) && (
                 <Box data-testid='user-modal-role'>
                   <Select
                     multiple
@@ -567,6 +826,89 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
                   />
                 </Box>
               )}
+
+              {accessTab === 'account' && (
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-2)' }} data-testid='user-modal-account-roles'>
+                  <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 'var(--ds-space-2)' }}>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      {fieldLabel('Accounts')}
+                      <Select
+                        id='user-modal-account'
+                        multiple
+                        value={selectedAccounts}
+                        options={accountOptions}
+                        grouped
+                        groupIcon={renderAccountGroupIcon}
+                        onChange={setSelectedAccounts}
+                        placeholder='Select accounts'
+                        minWidth='100%'
+                        maxChips={2}
+                        disabled={!canAssignRoles}
+                      />
+                    </Box>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      {fieldLabel('Role')}
+                      <Select
+                        id='user-modal-account-role'
+                        value={selectedAccountRole || ''}
+                        options={[...ACCOUNT_ROLE_OPTIONS, ...accountScopableRoles.map((r) => ({ value: r.id, label: r.name }))]}
+                        onChange={setSelectedAccountRole}
+                        placeholder='Select role'
+                        minWidth='100%'
+                        disabled={!canAssignRoles}
+                      />
+                    </Box>
+                    <Box sx={{ flexShrink: 0 }}>
+                      <Button
+                        type='button'
+                        size='md'
+                        onClick={handleAccountRoleAdd}
+                        disabled={!canAssignRoles || selectedAccounts.length === 0 || !selectedAccountRole}
+                      >
+                        Add
+                      </Button>
+                    </Box>
+                  </Box>
+                  {showSelectedAccounts.length > 0 && (
+                    <Box sx={tableWrapperSx}>
+                      <CustomTable
+                        id='user-account-roles'
+                        headers={[
+                          { name: 'Account', width: '45%' },
+                          { name: 'Role', width: '40%' },
+                          { name: '', width: '15%' },
+                        ]}
+                        tableData={showSelectedAccounts.map((row) => [
+                          { component: <Text value={row.accountName} /> },
+                          { component: <Text value={row.roleName} /> },
+                          {
+                            component: (
+                              <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+                                <Button
+                                  tone='ghost'
+                                  size='md'
+                                  composition='icon-only'
+                                  aria-label='Remove account role'
+                                  icon={<SafeIcon alt='delete icon' src={DeleteIcon} height='20' width='20' />}
+                                  onClick={() => handleAccountRoleDelete(row.accountId, row.roleId)}
+                                  disabled={!canAssignRoles}
+                                />
+                              </Box>
+                            ),
+                          },
+                        ])}
+                        showExpandable={false}
+                        showEmptyStateText={true}
+                      />
+                    </Box>
+                  )}
+                  <Box sx={{ font: "400 11.5px/1.4 'Roboto'", color: ds.gray[400] }}>
+                    Built-in roles grant access to the selected accounts; custom roles add extra action permissions, scoped to the selected accounts
+                    only.
+                  </Box>
+                </Box>
+              )}
+
               {isEditMode && (
                 <Box data-testid='user-modal-status'>
                   {fieldLabel('Status', true)}
