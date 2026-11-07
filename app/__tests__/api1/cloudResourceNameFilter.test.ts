@@ -4,6 +4,7 @@ import { queryGraphQL } from '@lib/HttpService';
 jest.mock('@lib/HttpService', () => ({
   queryGraphQL: jest.fn(),
   gqlStringify: jest.requireActual('@lib/HttpService').gqlStringify,
+  escapeLikePattern: jest.requireActual('@lib/HttpService').escapeLikePattern,
 }));
 
 const mockQuery = queryGraphQL as jest.Mock;
