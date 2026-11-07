@@ -29,6 +29,7 @@ import CustomTable from '@shared/tables/CustomTable';
 import { Button as DsButton } from '@ui/Button';
 import { DropdownMenu as DsDropdownMenu } from '@ui/DropdownMenu';
 import { ScanRefreshButton } from './ScanRefreshButton';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import FilterDropdown from '@ui/FilterDropdown';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
@@ -614,6 +615,7 @@ const KubernetesSpotRecommendation = ({ enabledSummary = true, enabledFilters = 
                   />
                 }
               />
+              {!isOptimisePage && <RefreshButton id='spot-refresh' onRefresh={listSpotRecommendation} loading={loading} />}
             </>
           }
         >

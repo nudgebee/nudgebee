@@ -42,6 +42,7 @@ import CustomTable from '@shared/tables/CustomTable';
 import { Button as DsButton } from '@ui/Button';
 import { DropdownMenu as DsDropdownMenu } from '@ui/DropdownMenu';
 import { ScanRefreshButton } from './ScanRefreshButton';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import FilterDropdown from '@ui/FilterDropdown';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { Comparison as DsComparison, ComparisonGroup as DsComparisonGroup } from '@ui/Comparison';
@@ -637,6 +638,7 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
                   }
                 />
               )}
+              {!isOptimisePage && <RefreshButton id='rs-refresh' onRefresh={listRecommendations} loading={loading} />}
             </>
           }
         >

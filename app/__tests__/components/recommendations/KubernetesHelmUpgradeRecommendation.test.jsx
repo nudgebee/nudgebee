@@ -69,8 +69,9 @@ jest.mock('@ui/ThreeDotsMenu', () => ({
   ),
 }));
 
-// ds/Button — id > children > aria-label for testid generation, since the
-// source uses both `id='triggerRecommendation'` and icon-only `aria-label='Refresh'`.
+// ds/Button — id > children > aria-label for testid generation. The refresh
+// control now comes from @shared/buttons/RefreshButton, which always supplies an
+// id, so it resolves by id rather than by its aria-label.
 jest.mock('@ui/Button', () => ({
   __esModule: true,
   Button: ({ children, onClick, disabled, id, ['aria-label']: ariaLabel }) => (
@@ -376,7 +377,7 @@ describe('KubernetesHelmUpgradeRecommendation (integration)', () => {
     await waitFor(() => expect(recommendationApi.getK8sRecommendation).toHaveBeenCalled());
     recommendationApi.getK8sRecommendation.mockClear();
 
-    fireEvent.click(screen.getByTestId('btn-Refresh'));
+    fireEvent.click(screen.getByTestId('btn-helm-upgrade-refresh'));
 
     await waitFor(() => expect(recommendationApi.getK8sRecommendation).toHaveBeenCalled());
   });
