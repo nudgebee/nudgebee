@@ -41,6 +41,9 @@ ES_PEAK_WINDOW_MINUTES = 7 * 24 * 60
 ES_MAX_NAMESPACES = 1000
 ES_MAX_PVCS = 1000
 
+# One relay call; also sent as timeout_seconds so the agent stops when we do.
+RELAY_REQUEST_TIMEOUT_SECONDS = 60
+
 
 @dataclass
 class VolumeUsageData:
@@ -380,6 +383,8 @@ class VolumeRightsizingService:
             payload = json.dumps(
                 {
                     "no_sinks": True,
+                    # Lets the relay, and through it the agent, stop when we do.
+                    "timeout_seconds": RELAY_REQUEST_TIMEOUT_SECONDS,
                     "body": {
                         "account_id": str(self.account_id),
                         "action_name": "get_resource",
@@ -390,7 +395,11 @@ class VolumeRightsizingService:
             )
 
             response = get_http_session_with_retry().request(
-                "POST", self.prometheus_url, headers=headers_with_context, data=payload, timeout=60
+                "POST",
+                self.prometheus_url,
+                headers=headers_with_context,
+                data=payload,
+                timeout=RELAY_REQUEST_TIMEOUT_SECONDS,
             )
 
             if response.status_code != 200:
@@ -532,6 +541,8 @@ class VolumeRightsizingService:
             payload = json.dumps(
                 {
                     "no_sinks": True,
+                    # Lets the relay, and through it the agent, stop when we do.
+                    "timeout_seconds": RELAY_REQUEST_TIMEOUT_SECONDS,
                     "body": {
                         "account_id": str(self.account_id),
                         "action_name": "get_resource",
@@ -546,7 +557,7 @@ class VolumeRightsizingService:
                 }
             )
             response = get_http_session_with_retry().request(
-                "POST", self.prometheus_url, headers=headers, data=payload, timeout=60
+                "POST", self.prometheus_url, headers=headers, data=payload, timeout=RELAY_REQUEST_TIMEOUT_SECONDS
             )
             if response.status_code != 200:
                 logger.warning(f"storageclasses fetch failed: {response.status_code}: {response.text[:200]}")

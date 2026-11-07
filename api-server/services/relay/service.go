@@ -516,6 +516,15 @@ func ExecuteContext(ctx context.Context, relayRequest RelayExecuteRequest) (map[
 	}
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
+		// Tell the relay (and through it the agent) when this attempt stops
+		// waiting: the HTTP timeout, or ctx's deadline when that comes first.
+		wait := timeout
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < wait {
+			wait = time.Until(dl)
+		}
+		// At least 1: 0 would read as "no timeout" at the relay.
+		relayRequest.TimeoutSeconds = max(1, int(math.Ceil(wait.Seconds())))
+
 		// Create body fresh each attempt — bytes.Reader is consumed after first read
 		reqBody := common.HttpWithJsonBody(relayRequest)
 		headers := map[string]string{

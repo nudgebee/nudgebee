@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -970,6 +971,11 @@ func (s OtelClickhouseTraceSource) executeClickhouseQueryRaw(ctx context.Context
 				"query": clickhouseQuery,
 			},
 		},
+	}
+	// Lets the relay, and through it the agent, stop when ctx does.
+	if dl, ok := ctx.Deadline(); ok {
+		// Kept positive: 0 or less would read as "no timeout" at the relay.
+		requestData["timeout_seconds"] = math.Max(time.Until(dl).Seconds(), 0.001)
 	}
 
 	requestBody, err := common.MarshalJson(requestData)

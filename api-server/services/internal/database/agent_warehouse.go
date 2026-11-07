@@ -44,13 +44,17 @@ func (s agentWarehouseStmt) executeChronosphereRequestWithRetry(requestData map[
 		baseDelay  = 1 * time.Second
 	)
 
+	const attemptTimeout = 30 * time.Second
+	// Lets the relay, and through it the agent, stop when this attempt does.
+	requestData["timeout_seconds"] = attemptTimeout.Seconds()
+
 	requestBody, err := common.MarshalJson(requestData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %v", err)
 	}
 
 	var lastErr error
-	httpClient := &http.Client{Transport: common.HttpClient().Transport, Timeout: 30 * time.Second}
+	httpClient := &http.Client{Transport: common.HttpClient().Transport, Timeout: attemptTimeout}
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		// Bail out if the request context is already done. A pooled connection can

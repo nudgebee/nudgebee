@@ -45,7 +45,7 @@ func NewNudgebeeClusterCache(db *DB, clusterId string, relayEndpoint, relayAuthT
 		relayEndpoint:  relayEndpoint,
 		// Reused across every relay call so connections are pooled instead of a
 		// fresh client (and socket) per request.
-		httpClient: &http.Client{Timeout: 20 * time.Second},
+		httpClient: &http.Client{Timeout: relayCallTimeout},
 	}, nil
 }
 
@@ -55,6 +55,10 @@ func (pcc *NudgebeeClusterCache) Run() {}
 // Stop is a no-op for the PostgresClusterCache.
 func (pcc *NudgebeeClusterCache) Stop() {}
 
+// relayCallTimeout bounds one relay call. It is also sent to the relay as
+// timeout_seconds so the agent stops working when this client stops waiting.
+const relayCallTimeout = 20 * time.Second
+
 // execute relay api-calls for k8s apis
 func (pcc *NudgebeeClusterCache) executeK8sApi(resourceType, apiVersion, apiGroup string, allNamespaces bool) (string, error) {
 	if pcc.clusterID == "" {
@@ -62,8 +66,9 @@ func (pcc *NudgebeeClusterCache) executeK8sApi(resourceType, apiVersion, apiGrou
 	}
 	requestEndpoint := pcc.relayEndpoint + "/request"
 	requestPayload := map[string]any{
-		"cache":    false,
-		"no_sinks": true,
+		"cache":           false,
+		"no_sinks":        true,
+		"timeout_seconds": relayCallTimeout.Seconds(),
 		"body": map[string]any{
 			"account_id":  pcc.clusterID,
 			"action_name": "get_resource",

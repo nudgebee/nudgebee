@@ -15,4 +15,7 @@ type RelayExecuteRequest struct {
 	Body    ActionExecuteBody `json:"body" validate:"required"`
 	NoSinks bool              `json:"no_sinks,omitempty"`
 	Cache   bool              `json:"cache,omitempty"`
+	// TimeoutSeconds tells the relay, and through it the agent, when this
+	// caller stops waiting, so the agent does not keep working after that.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }

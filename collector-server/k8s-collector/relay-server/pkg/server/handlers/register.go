@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -708,8 +709,9 @@ func RegisterHandler(
 							ch, release := replies.register(d.CorrelationId)
 							defer release()
 
-							// forward to WebSocket
-							safeSend(d.Body)
+							// forward to WebSocket, telling the agent how long
+							// we will wait so it stops work nobody is waiting for
+							safeSend(withRelayTimeout(d.Body, budget))
 							deliveryLogger.Debug("awaiting reply")
 
 							// When the caller is in this process, it closes this
@@ -1116,4 +1118,20 @@ func advertisesDiscoverySweep(meta map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// withRelayTimeout adds relay_timeout_ms — how much longer the relay will wait
+// for this request's reply — to the message sent to the agent. A duration, not
+// a timestamp, because the agent runs on the customer's clock. It is added
+// after signing and is safe to: the k8s signature covers only the `body`
+// bytes, which sjson leaves untouched, and the proxy signature covers named
+// fields. Agents that predate the field ignore it. On failure the message goes
+// out unchanged, which only means the agent falls back to its own timeout.
+func withRelayTimeout(msg []byte, budget time.Duration) []byte {
+	ms := max(budget.Milliseconds(), 1)
+	out, err := sjson.SetBytes(msg, "relay_timeout_ms", ms)
+	if err != nil {
+		return msg
+	}
+	return out
 }

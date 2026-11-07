@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"strings"
@@ -80,6 +81,14 @@ func Execute(ctx context.Context, body ActionExecuteBody) (map[string]any, error
 	if body.Timeout > 0 {
 		timeout = body.Timeout
 	}
+	// Tell the relay (and through it the agent) when we stop waiting: the
+	// HTTP timeout, or ctx's deadline when that comes first.
+	wait := timeout
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < wait {
+		wait = time.Until(dl)
+	}
+	// At least 1: 0 would read as "no timeout" at the relay.
+	relayRequest.TimeoutSeconds = max(1, int(math.Ceil(wait.Seconds())))
 
 	headers := map[string]string{
 		"Content-Type": "application/json",

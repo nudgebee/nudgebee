@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 	"strings"
@@ -43,6 +44,7 @@ func ExecuteRelay(body ActionExecuteBody) (map[string]any, error) {
 	if body.Timeout > 0 {
 		timeout = body.Timeout
 	}
+	relayRequest.TimeoutSeconds = int(math.Ceil(timeout.Seconds()))
 
 	headers := map[string]string{
 		"Content-Type": "application/json",
