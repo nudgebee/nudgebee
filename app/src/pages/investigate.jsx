@@ -903,6 +903,10 @@ const Investigate = () => {
       }
     }
 
+    // Same batch as setRow, so no commit shows the row with the loading flag off. Only when the
+    // event changes: the card effect keys on row.id, so a same-id reload (Update event) would set
+    // the flag with nothing to clear it.
+    if (data.id && data.id !== row?.id) setIsGeneratingCards(true);
     setRow(data);
 
     if (result) {
@@ -1156,9 +1160,21 @@ const Investigate = () => {
 
   useEffect(() => {
     const { isCancelled: isGenCancelled, trackTimeout, safeSetState, safeDelay } = startGeneration();
+    // The flag drives the Evidence tab's count and loader, so it must clear even when a
+    // request in buildEvidenceCards throws: try/finally, not a reset at the end of the body.
     async function renderEvidenceCardAndRecommendations() {
       setIsGeneratingCards(true);
-      const result = row?.evidences.filter((g) => g != null) || [];
+      try {
+        await buildEvidenceCards();
+      } finally {
+        trackTimeout(() => {
+          safeSetState(setCurrentInvestigation, null);
+          safeSetState(setIsGeneratingCards, false);
+        }, 1);
+      }
+    }
+    async function buildEvidenceCards() {
+      const result = (row?.evidences ?? []).filter((g) => g != null);
       const repeatedChanges = foldRepeatedChanges(result);
       const criticalCards = [];
       const highCards = [];
@@ -1536,15 +1552,10 @@ const Investigate = () => {
           safeSetState(setCurrentInvestigation, null);
         }
       }
-
-      trackTimeout(() => {
-        safeSetState(setCurrentInvestigation, null);
-        safeSetState(setIsGeneratingCards, false);
-      }, 1);
     }
 
     if (isRenderInvestigationCard && row?.id) {
-      renderEvidenceCardAndRecommendations();
+      renderEvidenceCardAndRecommendations().catch(console.error);
     }
     return () => {
       cancelGeneration();
@@ -1698,6 +1709,7 @@ const Investigate = () => {
     setLoading(false);
     setMatchedOptions([]);
     setCurrentInvestigation(null);
+    setIsGeneratingCards(false);
     setOpenCardKey(null);
     setCollapsedObj({});
     setGenerateRcaVisible(false);
@@ -2511,12 +2523,15 @@ const Investigate = () => {
                                       cards. Nothing in it is a task, and the honest name frees "Remediation"
                                       for the tab that actually acts on the event. */}
                                   Evidence
-                                  <Box
-                                    component='span'
-                                    sx={{ fontWeight: 'var(--ds-font-weight-regular)', color: ds.gray[600], fontSize: 'var(--ds-text-small)' }}
-                                  >
-                                    ({matchedOptions.filter((option) => option?.id !== 'AskAiCard' && option?.id !== 'RCACard').length})
-                                  </Box>
+                                  {/* Hidden until the cards are built: a partial count climbs from 0. */}
+                                  {!isGeneratingCards && row?.id && (
+                                    <Box
+                                      component='span'
+                                      sx={{ fontWeight: 'var(--ds-font-weight-regular)', color: ds.gray[600], fontSize: 'var(--ds-text-small)' }}
+                                    >
+                                      ({matchedOptions.filter((option) => option?.id !== 'AskAiCard' && option?.id !== 'RCACard').length})
+                                    </Box>
+                                  )}
                                 </Box>
                               }
                               {...a11yProps(1)}
@@ -3433,9 +3448,11 @@ const Investigate = () => {
                                   />
                                 </div>
                               ))}
-                            {currentInvestigation?.text && (
+                            {(currentInvestigation?.text || isGeneratingCards) && (
                               <Card elevation='flat' sx={{ textAlign: 'center' }}>
-                                <ConversationLoader label={`Loading ${currentInvestigation.text}`} />
+                                <ConversationLoader
+                                  label={currentInvestigation?.text ? `Loading ${currentInvestigation.text}` : 'Loading evidence'}
+                                />
                               </Card>
                             )}
                           </Box>

@@ -101,6 +101,8 @@ test(
     });
 
     await test.step("The tab label carries the number of task cards behind it", async () => {
+      // The count is hidden while the cards build, so wait for it instead of reading the label once.
+      await expect(investigate.tab(InvestigateTabs.tasks)).toHaveText(/\(\d+\)/, { timeout: 60000 });
       const label = (await investigate.tab(InvestigateTabs.tasks).textContent()) ?? "";
       const count = parseTaskCount(label);
       expect(count, `Tasks tab label "${label}" carried no count`).not.toBeNull();
