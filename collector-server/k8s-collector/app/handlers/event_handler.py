@@ -685,11 +685,10 @@ def _latest_open_event_resolved_by(cloud_account_id, tenant, finding):
 
     Without the starts_at bound a resolve delivered late (a retry, a slow queue)
     closed the firing that came after it: firing#1, resolved#1, firing#2, then
-    resolved#1 again closed firing#2, and an active alert read as resolved
-    (issue #43642). A finding with no usable ends_at is bounded by now, so it
-    still closes any firing that started before it arrived. Rows with no
-    starts_at stay closable. events.starts_at is a naive-UTC timestamp, hence
-    _as_naive_utc.
+    resolved#1 again closed firing#2, and an active alert read as resolved. A
+    finding with no usable ends_at is bounded by now, so it still closes any
+    firing that started before it arrived. Rows with no starts_at stay
+    closable. events.starts_at is a naive-UTC timestamp, hence _as_naive_utc.
     """
     resolved_at = _as_naive_utc(finding.get("ends_at"))
     if resolved_at is None or resolved_at.year <= 1:

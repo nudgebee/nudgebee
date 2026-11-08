@@ -2958,6 +2958,16 @@ func isPointInTime(findingType string, startsAt, endsAt *time.Time) bool {
 	return startsAt != nil && endsAt != nil && !endsAt.After(*startsAt)
 }
 
+// dbTimePtr is eventtypes.DBTime for an optional time. It returns a new pointer
+// so the caller's value is left as it was.
+func dbTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := eventtypes.DBTime(*t)
+	return &u
+}
+
 func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 	var cfg insertConfig
 	for _, o := range opts {
@@ -3081,6 +3091,11 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		t0 := time.Now().UTC()
 		event.CreatedAt = &t0
 	}
+	// Stored in UTC whatever offset the sender used, so a resolve's end time and
+	// every other stored start compare on one clock (eventtypes.DBTime).
+	event.StartsAt = dbTimePtr(event.StartsAt)
+	event.EndsAt = dbTimePtr(event.EndsAt)
+	event.CreatedAt = dbTimePtr(event.CreatedAt)
 
 	// Default urgency to LOW if not specified
 	if event.Urgency == "" {

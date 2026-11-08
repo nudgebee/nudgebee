@@ -1,6 +1,6 @@
 """A RESOLVED finding must not close a firing that started after it ended.
 
-Issue #43642: the "RESOLVED in title" path closed the latest open event of the
+The "RESOLVED in title" path closed the latest open event of the
 fingerprint, whenever it started. A resolve delivered late -- firing#1,
 resolved#1, firing#2, then resolved#1 again -- closed firing#2, and an active
 alert read as resolved. The lookup is now bounded by the resolve's end time.

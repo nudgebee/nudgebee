@@ -16,8 +16,8 @@ import (
 
 // sameWallClock matches a time.Time argument on its wall clock and offset, not
 // just the instant. starts_at is `timestamp without time zone` and lib/pq drops
-// the offset on write, so the lookup range only lines up with the stored value
-// if it carries the same offset the insert did.
+// the offset on write, so a range with the wrong offset misses the stored value
+// even when it names the same instant.
 type sameWallClock struct{ want time.Time }
 
 func (m sameWallClock) Match(v driver.Value) bool {
@@ -85,6 +85,7 @@ func TestFiringFindingIDFor_ReusesFoundRow(t *testing.T) {
 
 	mock.ExpectQuery("SELECT finding_id FROM events").
 		WithArgs("fp1", "acct-1", "tenant-1", "prometheus_alertmanager_webhook",
+			sameWallClock{start.Truncate(time.Second)}, sameWallClock{start.Truncate(time.Second).Add(time.Second)},
 			sameWallClock{start.Truncate(time.Second)}, sameWallClock{start.Truncate(time.Second).Add(time.Second)}).
 		WillReturnRows(sqlmock.NewRows([]string{"finding_id"}).AddRow("fp1"))
 
@@ -108,15 +109,17 @@ func TestFiringFindingIDFor_MintsForNewFiring(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-// A payload with an offset is stored as its own wall clock, so the lookup range
-// must keep that offset rather than normalising to UTC.
-func TestFiringFindingIDFor_KeepsPayloadOffsetInRange(t *testing.T) {
+// starts_at is stored in UTC, so the lookup range for a payload with an offset is
+// that start in UTC. Rows written before then hold the payload's wall clock, so
+// the second range keeps the offset to still find them.
+func TestFiringFindingIDFor_LooksUpUTCAndLegacyWallClock(t *testing.T) {
 	dbms, mock := mockDB(t)
 	ist := time.FixedZone("IST", 5*3600+1800)
 	start := time.Date(2026, 6, 1, 15, 30, 0, 250_000_000, ist)
 
 	mock.ExpectQuery("SELECT finding_id FROM events").
 		WithArgs("fp1", "acct-1", "tenant-1", "grafana_webhook",
+			sameWallClock{time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)}, sameWallClock{time.Date(2026, 6, 1, 10, 0, 1, 0, time.UTC)},
 			sameWallClock{time.Date(2026, 6, 1, 15, 30, 0, 0, ist)}, sameWallClock{time.Date(2026, 6, 1, 15, 30, 1, 0, ist)}).
 		WillReturnRows(sqlmock.NewRows([]string{"finding_id"}))
 

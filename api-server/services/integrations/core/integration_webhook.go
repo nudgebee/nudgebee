@@ -977,6 +977,20 @@ func resolveEvent(sc *security.RequestContext, tenantId, accountId string, sourc
 	if err != nil {
 		return err
 	}
+	// A source with per-firing ids names the firing this resolve ends, so close
+	// that row by its finding_id too. The key above usually matches it only
+	// through the fingerprint, whose starts_at guard compares clocks: a row
+	// written before starts_at was stored in UTC holds the payload's wall clock,
+	// and a sender ahead of UTC would never get it closed that way.
+	if event.FiringKey != "" {
+		if firingId := FiringFindingID(event.EventId, event.FiringKey); firingId != fingerPrint {
+			firingIds, err := closeEventsByResolveKey(dbms, tenantId, accountId, firingId, event.EventEndsAt)
+			if err != nil {
+				return err
+			}
+			resolvedIds = append(resolvedIds, firingIds...)
+		}
+	}
 	// Events stored before the parser changed fingerprint format match nothing
 	// under the new key. Closing them here as well keeps them from staying open for
 	// good. A failure only logs, so the events closed above still notify.

@@ -241,7 +241,7 @@ func TestResolveFingerprintFallbackRules(t *testing.T) {
 	assert.False(t, IsResolveByFingerprint(Event{Status: EventStatusResolved}))
 }
 
-// Issue #43642: a resolve that names no firing passes the end time it reports as
+// A resolve that names no firing passes the end time it reports as
 // the bound the close compares starts_at against, so a late resolved#1 cannot close
 // firing#2. The SQL itself is exercised against Postgres in
 // TestLateResolveDoesNotCloseALaterFiring_Postgres.
@@ -263,7 +263,7 @@ func TestInvestigateEvent_ResolveByFingerprintBoundsCloseByReportedEnd(t *testin
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-// TestLateResolveDoesNotCloseALaterFiring_Postgres replays issue #43642 against a
+// TestLateResolveDoesNotCloseALaterFiring_Postgres replays a late resolve against a
 // real Postgres: firing#1, resolved#1, firing#2, then resolved#1 delivered again.
 // firing#2 must stay open; a resolve with no end time (stamped with the delivery
 // time) must still close it. Runs both fingerprint closes — the trigger_investigation
@@ -348,6 +348,50 @@ func TestLateResolveDoesNotCloseALaterFiring_Postgres(t *testing.T) {
 			var endsAt time.Time
 			require.NoError(t, db.Get(&endsAt, `select ends_at from events where id = 'firing-2'`))
 			assert.False(t, endsAt.Before(at("10:10")), "firing#2 must not end before it started")
+
+			// A sender at +05:30 that fired ten minutes ago, then a resolve with no
+			// end time. Stored as the sender's wall clock, its start would read as
+			// 5h20m from now and the close would skip it.
+			ist := time.FixedZone("IST", 5*3600+1800)
+			fire("firing-ist", eventtypes.DBTime(time.Now().In(ist).Add(-10*time.Minute)))
+			assert.Equal(t, []string{"firing-ist"}, closeByFingerprint(eventtypes.ResolveEndsAt(time.Time{})),
+				"a resolve with no end time closes a firing from a sender ahead of UTC")
 		})
 	}
+}
+
+// A webhook resolve that matches by finding_id names the one firing it ends, so it
+// closes that firing even when the stored start is later than the end time, as when
+// the sender's clock runs a little ahead of this server's.
+func TestResolveByFindingIdIgnoresStartsAt_Postgres(t *testing.T) {
+	dsn := os.Getenv("NB_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("NB_TEST_PG_DSN not set; skipping live Postgres check")
+	}
+	db, err := sqlx.Connect("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	dbms := &database.DatabaseManager{Db: db}
+	_, err = db.Exec(`create temp table events (
+		id text primary key, tenant uuid, cloud_account_id uuid, fingerprint text, finding_id text,
+		source text, status text, starts_at timestamp, ends_at timestamp)`)
+	require.NoError(t, err)
+
+	start := eventtypes.DBTime(time.Now().Add(30 * time.Second))
+	_, err = db.Exec(`insert into events values ('incident', $1, $2, 'dedup-key', 'PINC123', 'pagerduty', 'FIRING', $3, null)`,
+		resolveTestTenant, resolveTestAccount, start)
+	require.NoError(t, err)
+
+	rows, err := dbms.Query(eventtypes.ResolveEventQuery, resolveTestTenant, resolveTestAccount, "PINC123", "CLOSED", eventtypes.ResolveEndsAt(time.Time{}))
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []string{"incident"}, ids)
 }

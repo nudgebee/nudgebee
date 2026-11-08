@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	eventtypes "nudgebee/services/event/types"
 	"nudgebee/services/internal/database"
 )
 
@@ -47,12 +48,13 @@ func FiringFindingID(eventId, firingKey string) string {
 // still firing, lands on that row and only updates it. It also catches rows written
 // before per-firing ids existed, whose finding_id is the bare EventId.
 //
-// starts_at is `timestamp without time zone`, and lib/pq drops the offset when it
-// writes one, so the column holds the payload's wall-clock. The range is therefore
-// bound to the same time.Time the insert writes, never rebuilt from the unix key.
+// starts_at is stored in UTC (eventtypes.DBTime), so $5/$6 are the start second
+// in UTC. Rows written before that held the payload's wall clock instead, which
+// $7/$8 match, so a late repeat of a firing closed before the change still finds
+// its row. For a payload already in UTC the two ranges are the same.
 const firingRowQuery = `SELECT finding_id FROM events
 	WHERE fingerprint = $1 AND cloud_account_id = $2 AND tenant = $3 AND source = $4
-	  AND (status = 'FIRING' OR (starts_at >= $5 AND starts_at < $6))
+	  AND (status = 'FIRING' OR (starts_at >= $5 AND starts_at < $6) OR (starts_at >= $7 AND starts_at < $8))
 	ORDER BY (status = 'FIRING') DESC, starts_at DESC
 	LIMIT 1`
 
@@ -69,9 +71,11 @@ func firingFindingIDFor(dbms *database.DatabaseManager, tenantId, accountId, sou
 		return e.EventId, nil
 	}
 	minted := FiringFindingID(e.EventId, e.FiringKey)
-	start := e.EventCreatedAt.Truncate(time.Second)
+	wallStart := e.EventCreatedAt.Truncate(time.Second) // lib/pq writes its wall clock
+	start := eventtypes.DBTime(wallStart)
 	var findingId string
-	err := dbms.Db.QueryRowx(firingRowQuery, e.Investigation.Fingerprint, accountId, tenantId, source, start, start.Add(time.Second)).Scan(&findingId)
+	err := dbms.Db.QueryRowx(firingRowQuery, e.Investigation.Fingerprint, accountId, tenantId, source,
+		start, start.Add(time.Second), wallStart, wallStart.Add(time.Second)).Scan(&findingId)
 	switch {
 	case err == nil:
 		return findingId, nil

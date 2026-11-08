@@ -26,7 +26,7 @@ func TestResolveEventQuery_MatchesFindingIdAndFingerprint(t *testing.T) {
 	// satisfy it. A second id placeholder would mean the ids had drifted apart.
 	// ($5 is the resolve's end time; the WHERE clause uses it only for the
 	// starts_at guard, which TestFingerprintCloseQueries_OnlyCloseFiringsThatStartedBeforeTheResolve pins.)
-	assert.Contains(t, q, "(fingerprint = $3 or finding_id = $3)", "the two id predicates must share a single parameter")
+	assert.Contains(t, q, "(finding_id = $3 or (fingerprint = $3 and", "the two id predicates must share a single parameter")
 	assert.NotRegexp(t, `(fingerprint|finding_id) = \$[^3]`, q, "the two id predicates must share a single parameter")
 }
 
@@ -100,11 +100,11 @@ func TestCloseEventsByFingerprintQuery_IsTenantAndAccountScoped(t *testing.T) {
 	assert.NotContains(t, q, "finding_id", "a fingerprint close must not also match by finding_id")
 }
 
-// Issue #43642: a fingerprint names every firing of an alert, so a resolve
-// delivered late (a retry, a slow queue) closed the firing that came after it —
-// firing#1, resolved#1, firing#2, then resolved#1 again closed firing#2 with an
-// end time before its own start. Both fingerprint closes must only touch firings
-// that started at or before the end time they stamp, and the guard must compare
+// A fingerprint names every firing of an alert, so a resolve delivered late (a
+// retry, a slow queue) closed the firing that came after it — firing#1,
+// resolved#1, firing#2, then resolved#1 again closed firing#2 with an end time
+// before its own start. Both fingerprint closes must only touch firings that
+// started at or before the end time they stamp, and the guard must compare
 // against that same parameter so a resolve with no reported end (stamped with
 // the delivery time) still closes everything that started before it arrived.
 // Rows with no starts_at stay closable.
@@ -122,4 +122,13 @@ func TestFingerprintCloseQueries_OnlyCloseFiringsThatStartedBeforeTheResolve(t *
 				"a resolve must not close a firing that started after it ended")
 		})
 	}
+}
+
+// A webhook resolve that matches by finding_id names the one firing it ends, as
+// CloseEventByIdQuery does, so the starts_at guard applies to the fingerprint
+// match only. Guarding the id match too would leave that firing open whenever
+// its sender's clock runs ahead of the resolve's end.
+func TestResolveEventQuery_GuardsOnlyTheFingerprintMatch(t *testing.T) {
+	q := strings.ToLower(ResolveEventQuery)
+	assert.Contains(t, q, "(finding_id = $3 or (fingerprint = $3 and (starts_at is null or starts_at <= $5)))")
 }
