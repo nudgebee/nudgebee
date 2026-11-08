@@ -541,7 +541,16 @@ export async function forwardAction(opts: ForwardOptions): Promise<ForwardResult
   }
 
   if (!upstream.ok) {
-    return { ok: false, error: { kind: 'upstream_error', method: opts.method, url: upstreamUrl, status: upstream.status, payload } };
+    return {
+      ok: false,
+      error: {
+        kind: 'upstream_error',
+        method: opts.method,
+        url: upstreamUrl,
+        status: upstream.status,
+        payload: sanitizeUpstreamErrorPayload(payload, opts.requestId),
+      },
+    };
   }
   return { ok: true, payload };
 }
@@ -845,6 +854,64 @@ export function bypassGraphQLAsServer(opts: {
 export function traceIdFromTraceparent(traceparent: string | undefined): string {
   const traceId = traceparent?.split('-')[1] ?? '';
   return /^[0-9a-f]{32}$/.test(traceId) ? traceId : '';
+}
+
+// Database-driver error signatures. A raw driver error (from any of the many
+// Go handlers that return err.Error() on a DB failure) leaks schema, SQL and
+// sometimes row data back to the browser. We redact a message to a generic one
+// ONLY when it carries one of these signatures, so ordinary validation
+// messages ("account_id is required") are left untouched.
+const DB_ERROR_SIGNATURES: RegExp[] = [
+  /\bpq:/i, // lib/pq, e.g. "pq: duplicate key value violates ..."
+  /\bpgx\b/i, // pgx driver
+  /\bSQLSTATE\b/i, // Postgres SQLSTATE codes
+  /\bsql:\s/i, // Go database/sql, e.g. "sql: no rows in result set"
+  /\bDB::Exception\b/, // ClickHouse
+  /\bCode:\s*\d+\b[\s\S]*\bException\b/, // ClickHouse "Code: 47. DB::Exception"
+  /\bduplicate key value violates\b/i,
+  /\bviolates (foreign key|unique|not-null|check) constraint\b/i,
+  /\b(relation|column|table) "[^"]+" does not exist\b/i,
+  /\bsyntax error at or near\b/i,
+];
+
+function looksLikeDbError(message: string): boolean {
+  return DB_ERROR_SIGNATURES.some((re) => re.test(message));
+}
+
+// sanitizeErrorMessage replaces a database-driver error with a generic message,
+// keeping the request ref so support can find the real detail in the logs. A
+// message with no driver signature is returned unchanged.
+export function sanitizeErrorMessage(message: string, ref?: string): string {
+  if (typeof message !== 'string' || !looksLikeDbError(message)) return message;
+  return ref ? `A database error occurred on the server (ref: ${ref}).` : 'A database error occurred on the server.';
+}
+
+function sanitizeErrorEnvelopeItem(item: unknown, ref?: string): unknown {
+  if (typeof item === 'string') return sanitizeErrorMessage(item, ref);
+  if (!item || typeof item !== 'object') return item;
+  const obj = item as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...obj };
+  if (typeof out.message === 'string') out.message = sanitizeErrorMessage(out.message, ref);
+  if (typeof out.error === 'string') out.error = sanitizeErrorMessage(out.error, ref);
+  if (Array.isArray(out.errors)) {
+    out.errors = out.errors.map((e) =>
+      e && typeof e === 'object' && typeof (e as { message?: unknown }).message === 'string'
+        ? { ...(e as object), message: sanitizeErrorMessage((e as { message: string }).message, ref) }
+        : e
+    );
+  }
+  return out;
+}
+
+// sanitizeUpstreamErrorPayload walks the error envelopes our Go services emit
+// (`{message}`, `{error}`, `{errors:[{message}]}`, `[{message}]`, or a bare
+// string) and redacts any database-driver detail. It is applied once, where
+// forwardAction captures an upstream error body, so every consumer — the
+// JSON-RPC `data.payload`, the GraphQL `extensions.upstream.body`, and the
+// message extractUpstreamErrorDetail pulls out — sees the redacted form.
+export function sanitizeUpstreamErrorPayload(payload: unknown, ref?: string): unknown {
+  if (Array.isArray(payload)) return payload.map((item) => sanitizeErrorEnvelopeItem(item, ref));
+  return sanitizeErrorEnvelopeItem(payload, ref);
 }
 
 function forwardErrorMessage(err: ForwardError): string {
