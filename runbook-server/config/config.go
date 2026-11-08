@@ -154,6 +154,14 @@ type appConfig struct {
 	// stay open (activities retrying against a dependency that is down) can hold
 	// that memory until the cache evicts them. <= 0 keeps the SDK default.
 	TemporalStickyCacheSize int `mapstructure:"runbook_server_temporal_sticky_cache_size"`
+	// PprofAddress is where this process serves net/http/pprof. The default is
+	// loopback-only: the application profiler reaches it from inside the pod's
+	// network namespace, and nothing outside the pod can, so the heap (which
+	// holds the secrets of runs in flight) is not readable across the cluster.
+	// The API port cannot serve it: every route there takes the service token.
+	// "off" disables it (an empty environment variable falls back to this
+	// default, so it cannot).
+	PprofAddress string `mapstructure:"runbook_server_pprof_address"`
 	// MatrixMaxCombinations caps the cartesian product a single matrix task may
 	// expand to before it is rejected. <= 0 disables the cap.
 	MatrixMaxCombinations int `mapstructure:"runbook_server_matrix_max_combinations"`
@@ -199,6 +207,7 @@ func init() {
 	viper.SetDefault("runbook_server_optimization_poll_interval_seconds", 180)
 	viper.SetDefault("runbook_server_optimization_startup_lookback_seconds", 3600)
 	viper.SetDefault("webhook_max_body_size_mb", 5)
+	viper.SetDefault("runbook_server_pprof_address", "127.0.0.1:6060")
 	viper.SetDefault("runbook_server_bee_approval_timeout_minutes", 240)
 
 	viper.SetDefault("nudgebee_encryption_key", "")

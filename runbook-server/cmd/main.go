@@ -219,6 +219,7 @@ func main() {
 		worker.SetStickyWorkflowCacheSize(size)
 		slog.Info("temporal sticky workflow cache size set", "size", size)
 	}
+	startPprofServer(config.Config.PprofAddress)
 	executor, err := workflow.NewWorkflowExecutor(dbStore, configService, temporalClient, dc)
 	if err != nil {
 		slog.Error("unable to create workflow executor", "error", err)
