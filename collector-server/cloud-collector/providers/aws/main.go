@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/config"
 	"nudgebee/collector/cloud/providers"
@@ -1248,60 +1249,83 @@ func (a *awsProvider) ListEvents(ctx providers.CloudProviderContext, account pro
 	// check for alarm events across all active regions
 	var ongoing *providers.OngoingSnapshot
 	if config.Config.CloudCollectorServerEventCloudWatchAlarmEnabled {
+		// A poll that could not look at any region has failed, it has not found
+		// zero alarms: reported as a success it would show the account healthy and
+		// move the events window past what it never read (#43657). With CloudTrail
+		// on, its read above already succeeded, so the credential works and the
+		// poll did read something: the CloudTrail events are kept, as before, rather
+		// than thrown away with every poll until alarms can be read.
+		alarmsUnread := func(err error) (providers.ListEventResponse, error) {
+			err = explainAssumeRoleRefusal(account, err)
+			if !config.Config.CloudCollectorServerEventCloudTrailEnabled {
+				return providers.ListEventResponse{}, err
+			}
+			ctx.GetLogger().Error("cloudwatch alarms could not be read; keeping the cloudtrail events this poll read", "error", err, "accountNumber", account.AccountNumber)
+			return providers.ListEventResponse{Items: eventList, Summary: eventSummary}, nil
+		}
 		regions, err := a.getRegions(ctx, account)
 		if err != nil {
 			ctx.GetLogger().Error("failed to fetch regions for cloudwatch alarms", "error", err, "accountNumber", account.AccountNumber)
-		} else {
-			// A region joins the snapshot only when its whole listing succeeded:
-			// the store ends stored firings that the snapshot no longer shows, and a
-			// region it could not read must not look like a region with no alarms.
-			ongoing = newAlarmSnapshot(time.Now().UTC())
-			historySince := clearedFiringWindowStart(query.StartDate, time.Now().UTC())
-			var alarmsMu sync.Mutex
-			var alarmsWg sync.WaitGroup
-			alarmsSem := semaphore.NewWeighted(5)
+			return alarmsUnread(fmt.Errorf("cloudwatch alarms: unable to list the account's regions: %w", err))
+		}
+		// A region joins the snapshot only when its whole listing succeeded:
+		// the store ends stored firings that the snapshot no longer shows, and a
+		// region it could not read must not look like a region with no alarms.
+		ongoing = newAlarmSnapshot(time.Now().UTC())
+		historySince := clearedFiringWindowStart(query.StartDate, time.Now().UTC())
+		var alarmsMu sync.Mutex
+		var alarmsWg sync.WaitGroup
+		alarmsSem := semaphore.NewWeighted(5)
+		regionsRead := 0
+		regionErrors := map[string]error{}
 
-			for _, region := range regions {
-				alarmsWg.Add(1)
-				go func(region string) {
-					defer alarmsWg.Done()
-					if err := alarmsSem.Acquire(ctx.GetContext(), 1); err != nil {
-						return
-					}
-					defer alarmsSem.Release(1)
+		for _, region := range regions {
+			alarmsWg.Add(1)
+			go func(region string) {
+				defer alarmsWg.Done()
+				if err := alarmsSem.Acquire(ctx.GetContext(), 1); err != nil {
+					return
+				}
+				defer alarmsSem.Release(1)
 
-					// A region this account could not reach on recent polls is set
-					// aside for a while instead of timing out again every cycle.
-					if alarmPollBackoff.shouldSkip(account.AccountNumber, region) {
-						ctx.GetLogger().Debug("skipping cloudwatch alarm poll for recently unreachable region", "accountNumber", account.AccountNumber, "region", region)
-						return
-					}
-					alarms, err := getAwsCloudwatchAlarms(ctx, account, AlarmsFilter{
-						Status:       AlarmStatusAlarm,
-						Region:       region,
-						HistorySince: historySince,
-					})
-					if err != nil {
-						// A skipped region stays out of the snapshot below, so the
-						// firings stored for it are kept rather than ended.
-						if kind := classifyRegionSkip(err); kind != regionSkipNone {
-							if kind == regionSkipUnreachable {
-								alarmPollBackoff.recordUnreachable(account.AccountNumber, region)
-							}
-							logRegionSkip(ctx.GetLogger(), kind, err, region, "service", "cloudwatch alarms", "accountNumber", account.AccountNumber)
-							return
-						}
-						ctx.GetLogger().Error("failed to fetch cloudwatch alarms", "error", err, "accountNumber", account.AccountNumber, "region", region)
-						return
-					}
-					alarmPollBackoff.recordSuccess(account.AccountNumber, region)
+				// A region this account could not reach on recent polls is set
+				// aside for a while instead of timing out again every cycle.
+				if alarmPollBackoff.shouldSkip(account.AccountNumber, region) {
+					ctx.GetLogger().Debug("skipping cloudwatch alarm poll for recently unreachable region", "accountNumber", account.AccountNumber, "region", region)
+					return
+				}
+				alarms, err := getAwsCloudwatchAlarms(ctx, account, AlarmsFilter{
+					Status:       AlarmStatusAlarm,
+					Region:       region,
+					HistorySince: historySince,
+				})
+				if err != nil {
 					alarmsMu.Lock()
-					eventList = append(eventList, alarms.Items...)
-					mergeAlarmRegion(ongoing, alarms.Ongoing)
+					regionErrors[region] = err
 					alarmsMu.Unlock()
-				}(region)
-			}
-			alarmsWg.Wait()
+					// A skipped region stays out of the snapshot below, so the
+					// firings stored for it are kept rather than ended.
+					if kind := classifyRegionSkip(err); kind != regionSkipNone {
+						if kind == regionSkipUnreachable {
+							alarmPollBackoff.recordUnreachable(account.AccountNumber, region)
+						}
+						logRegionSkip(ctx.GetLogger(), kind, err, region, "service", "cloudwatch alarms", "accountNumber", account.AccountNumber)
+						return
+					}
+					ctx.GetLogger().Error("failed to fetch cloudwatch alarms", "error", err, "accountNumber", account.AccountNumber, "region", region)
+					return
+				}
+				alarmPollBackoff.recordSuccess(account.AccountNumber, region)
+				alarmsMu.Lock()
+				regionsRead++
+				eventList = append(eventList, alarms.Items...)
+				mergeAlarmRegion(ongoing, alarms.Ongoing)
+				alarmsMu.Unlock()
+			}(region)
+		}
+		alarmsWg.Wait()
+		if err := noAlarmRegionReadError(len(regions), regionsRead, regionErrors); err != nil {
+			return alarmsUnread(err)
 		}
 	}
 
@@ -1310,6 +1334,35 @@ func (a *awsProvider) ListEvents(ctx providers.CloudProviderContext, account pro
 		Summary: eventSummary,
 		Ongoing: ongoing,
 	}, nil
+}
+
+// noAlarmRegionReadError is the error for an alarm poll that read none of the
+// account's regions, or nil when at least one was read. One region that answered
+// is enough: an account whose policy denies some regions keeps its alarms from
+// the rest, as before.
+//
+// A region's error is kept wrapped so callers can still tell what it was, such
+// as a refused sts:AssumeRole. It is a region whose failure was not a skip (a
+// refused credential or permission) when there is one, since that is the error
+// someone has to act on, and otherwise the first region by name.
+func noAlarmRegionReadError(regionCount, regionsRead int, regionErrors map[string]error) error {
+	if regionCount == 0 || regionsRead > 0 {
+		return nil
+	}
+	failed := slices.Sorted(maps.Keys(regionErrors))
+	if len(failed) == 0 {
+		// Every region was set aside after repeated connection failures
+		// (alarmPollBackoff), or the poll stopped before any region started.
+		return fmt.Errorf("cloudwatch alarms could not be read in any of the account's %d region(s): every region was set aside after recent connection failures, or the poll was cancelled", regionCount)
+	}
+	region := failed[0]
+	for _, r := range failed {
+		if classifyRegionSkip(regionErrors[r]) == regionSkipNone {
+			region = r
+			break
+		}
+	}
+	return fmt.Errorf("cloudwatch alarms could not be read in any of the account's %d region(s); %s failed: %w", regionCount, region, regionErrors[region])
 }
 
 func (a *awsProvider) ApplyRecommendation(ctx providers.CloudProviderContext, account providers.Account, recommendation providers.Recommendation) error {
