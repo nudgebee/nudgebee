@@ -750,12 +750,18 @@ func newClickhouseDatabaseManager() (*DatabaseManager, error) {
 	}, nil
 }
 
-func newPostgresDatabaseManager() (*DatabaseManager, error) {
+// metastoreAppName is the application_name metastore pools fall back to, so
+// pg_stat_activity shows which server role opened a connection.
+func metastoreAppName() string {
 	appName := "services-server"
 	if config.Config.ServerRole != "" && config.Config.ServerRole != config.ServerRoleAll {
 		appName += "-" + config.Config.ServerRole
 	}
-	db, err := sqlx.Open("postgres", withFallbackAppName(config.Config.ServiceDBUrl, appName))
+	return appName
+}
+
+func newPostgresDatabaseManager() (*DatabaseManager, error) {
+	db, err := sqlx.Open("postgres", withFallbackAppName(config.Config.ServiceDBUrl, metastoreAppName()))
 	if err != nil {
 		slog.Error("error connecting to postgres", "error", err)
 		return nil, err
@@ -786,8 +792,12 @@ var databaseManagerMu sync.RWMutex
 type DatabaseManagerType string
 
 const (
-	Warehouse                  DatabaseManagerType = "warehouse"
-	Metastore                  DatabaseManagerType = "metastore"
+	Warehouse DatabaseManagerType = "warehouse"
+	Metastore DatabaseManagerType = "metastore"
+	// MetastoreReadOnly is the metastore for queries that must not write: every
+	// query runs as one statement in a read-only transaction, and Exec, Prepare and
+	// Begin are refused. See readOnlyConnector.
+	MetastoreReadOnly          DatabaseManagerType = "metastore_readonly"
 	AgentWarehouse             DatabaseManagerType = "agent_warehouse"
 	AgentWarehouseBigQuery     DatabaseManagerType = "agent_warehouse_bigquery"
 	AgentMetrices              DatabaseManagerType = "cloud_collector_metrices"
@@ -842,6 +852,14 @@ func GetDatabaseManager(name DatabaseManagerType) (*DatabaseManager, error) {
 
 	case Metastore:
 		manager, err := newPostgresDatabaseManager()
+		if err != nil {
+			return nil, err
+		}
+		databaseManager[name] = manager
+		return manager, nil
+
+	case MetastoreReadOnly:
+		manager, err := newReadOnlyMetastoreDatabaseManager()
 		if err != nil {
 			return nil, err
 		}

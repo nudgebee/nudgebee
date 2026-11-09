@@ -273,7 +273,7 @@ when every pool is busy at once.
 
 | Workload | Cap per pod | Setting |
 |---|---|---|
-| services-server | 20 | `APP_DATABASE_MAX_CONNECTION` |
+| services-server | 30 (20 main + 10 read-only for dashboard table queries, opened on first use) | `APP_DATABASE_MAX_CONNECTION`, `APP_DATABASE_READONLY_MAX_CONNECTION` |
 | cloud-collector-server | 15 | `CLOUD_COLLECTOR_SERVER_DB_MAX_CONNECTION` |
 | cost-server | 10 | `NUDGEBEE_DB_MAX_CONNECTIONS` |
 | k8s-collector | 40 (2 gunicorn workers x 20; the pool errors instead of waiting when full) | code |
@@ -291,9 +291,9 @@ Sum of the caps, with llm-gateway at its autoscaling maximum:
 
 | Tier | Before the caps | Now | Of which Temporal |
 |---|---|---|---|
-| Small | 1,040 + two uncapped pools | 590 | 200 |
-| Medium | 1,490 + two uncapped pools | 905 | 350 |
-| Large | 1,660 + two uncapped pools | 1,050 | 400 |
+| Small | 1,040 + two uncapped pools | 600 | 200 |
+| Medium | 1,490 + two uncapped pools | 925 | 350 |
+| Large | 1,660 + two uncapped pools | 1,080 | 400 |
 
 **None of these fit under 300.** Lowering pools further does not get there: Temporal
 alone takes 200-400, its cap cannot differ per Temporal service, and history needs

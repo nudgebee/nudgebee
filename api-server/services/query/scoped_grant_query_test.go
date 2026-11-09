@@ -39,7 +39,7 @@ func TestExecuteQuery_ScopedGrantAppliesAccountFilter(t *testing.T) {
 	})))
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
-	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
+	useMetastoreHook(t, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
 	})
 	mock.ExpectQuery("").WillReturnRows(sqlmock.NewRows([]string{"account_id"}))
@@ -67,7 +67,7 @@ func TestExecuteQuery_ScopedGrantForOtherModuleDenied(t *testing.T) {
 	db, _, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
-	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
+	useMetastoreHook(t, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
 	})
 

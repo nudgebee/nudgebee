@@ -66,6 +66,7 @@ type appConfig struct {
 	ServiceApiServerTokenHeader     string `mapstructure:"action_api_server_token_header"`
 	ServiceDBUrl                    string `mapstructure:"app_database_url"`
 	ServiceDBMaxConnection          int    `mapstructure:"app_database_max_connection"`
+	ServiceDBReadOnlyMaxConnection  int    `mapstructure:"app_database_readonly_max_connection"`
 	ServiceDBMinConnection          int    `mapstructure:"app_database_min_connection"`
 	ServiceDBIdleMinutes            int    `mapstructure:"app_database_idle_minutes"`
 	ServiceDBConnMaxLifetimeMinutes int    `mapstructure:"app_database_conn_max_lifetime_minutes"`
@@ -666,6 +667,7 @@ func init() {
 	viper.SetDefault("app_database_url", "")
 	viper.SetDefault("nudgebee_license", "")
 	viper.SetDefault("app_database_max_connection", "20")
+	viper.SetDefault("app_database_readonly_max_connection", "10")
 	viper.SetDefault("app_database_min_connection", "5")
 	viper.SetDefault("app_database_idle_minutes", "5")
 	viper.SetDefault("app_database_conn_max_lifetime_minutes", "15")

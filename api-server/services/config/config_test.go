@@ -175,3 +175,18 @@ func TestAnomalyStableCloseIsOffByDefaultAndReadFromTheEnvironment(t *testing.T)
 		t.Error("default feature_anomaly_stable_close_enabled = true, want false")
 	}
 }
+
+// The read-only metastore pool (database.MetastoreReadOnly) is capped separately
+// from the metastore pool; docs/sizing-and-tiers.md counts both in the connection
+// budget.
+func TestReadOnlyMetastorePoolIsCappedAtTenAndReadFromTheEnvironment(t *testing.T) {
+	if !slices.Contains(viper.AllKeys(), "app_database_readonly_max_connection") {
+		t.Error("app_database_readonly_max_connection has no viper default, so APP_DATABASE_READONLY_MAX_CONNECTION is ignored")
+	}
+	if v, ok := os.LookupEnv("APP_DATABASE_READONLY_MAX_CONNECTION"); ok {
+		t.Skipf("APP_DATABASE_READONLY_MAX_CONNECTION=%q is set in the environment; the compiled-in default is not observable here", v)
+	}
+	if Config.ServiceDBReadOnlyMaxConnection != 10 {
+		t.Errorf("default app_database_readonly_max_connection = %d, want 10", Config.ServiceDBReadOnlyMaxConnection)
+	}
+}

@@ -44,7 +44,7 @@ func stubMetastore(t *testing.T) *int {
 	for i := 0; i < 50; i++ {
 		mock.ExpectQuery("").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	}
-	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
+	useMetastoreHook(t, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
 	})
 	return &executed

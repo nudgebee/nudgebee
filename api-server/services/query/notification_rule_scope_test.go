@@ -28,7 +28,7 @@ func captureRulesSQL(t *testing.T, ctx *security.RequestContext, request QueryRe
 	})))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
+	useMetastoreHook(t, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
 	})
 	mock.ExpectQuery("").WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -178,7 +178,7 @@ func TestNotificationRuleScope_DB(t *testing.T) {
 			mustExec(`INSERT INTO notification_rule_accounts VALUES ($1, $2, $3)`, id, a, tenant)
 		}
 	}
-	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
+	useMetastoreHook(t, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: db}, nil
 	})
 	ids := func(resp QueryResponse) []string {
