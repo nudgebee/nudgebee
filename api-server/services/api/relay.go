@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"nudgebee/services/common"
@@ -328,15 +327,16 @@ func forwardRelayRequest(c *gin.Context, action string, reqPayload *relayProxyRe
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
+	// Streamed, not read whole: an agent reply can be tens of megabytes, and
+	// this pod serves every other API besides. A read that fails part-way can
+	// only cut the response short, since its status is already sent.
+	errsBefore := len(c.Errors)
+	c.DataFromReader(resp.StatusCode, resp.ContentLength, "application/json", resp.Body, nil)
+	if len(c.Errors) > errsBefore {
+		err := c.Errors.Last()
 		common.MetricsApiRequestsFailedTotal(reqCtx.GetContext(), metricName, "relay_read_failed")
-		reqCtx.GetLogger().Error("relay: failed to read relay response", "error", err)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to read relay response"})
-		return
+		reqCtx.GetLogger().Error("relay: failed to stream relay response", "error", err)
 	}
-
-	c.Data(resp.StatusCode, "application/json", respBody)
 }
 
 func handleRelayApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {

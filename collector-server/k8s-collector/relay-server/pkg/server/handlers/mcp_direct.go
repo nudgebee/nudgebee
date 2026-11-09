@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"nudgebee/relay-server/pkg/config"
 	"nudgebee/relay-server/pkg/safehttp"
 	"nudgebee/relay-server/pkg/server/metrics"
 	"strings"
@@ -100,6 +102,11 @@ func handleDirectMCP(c *gin.Context, rawBody []byte, logger *slog.Logger, start 
 
 	// Execute the actual MCP request
 	responseData, statusCode, err := doMCPRequest(c.Request.Context(), key, integrationID, mcpBody, sessionID, rawBody, logger)
+	if errors.Is(err, errMCPResponseTooLarge) {
+		logger.Warn("direct MCP response over the size limit", "url", mcpURL, "limit_bytes", mcpMaxResponseBytes)
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": err.Error()})
+		return true
+	}
 	if err != nil {
 		logger.Debug("direct MCP request failed", "url", mcpURL, "error", err)
 		c.JSON(502, gin.H{"error": fmt.Sprintf("MCP server request failed: %v", err)})
@@ -207,6 +214,13 @@ func doMCPRequest(ctx context.Context, key mcpSessionKey, integrationID string, 
 	return responseData, statusCode, nil
 }
 
+// mcpMaxResponseBytes caps an MCP server's response, read whole into the
+// relay. It is the same cap agent replies get: the caller (llm-server) refuses
+// a relay reply larger than that anyway.
+const mcpMaxResponseBytes = config.DefaultWSMaxMessageBytes
+
+var errMCPResponseTooLarge = fmt.Errorf("MCP server response over the relay's %d MiB limit; ask the tool for less data", mcpMaxResponseBytes>>20)
+
 // executeMCPHTTP performs a single MCP HTTP POST with optional session ID and SSE parsing.
 func executeMCPHTTP(ctx context.Context, mcpURL string, mcpBody []byte, sessionID string, rawBody []byte) (string, int, error) {
 	req, err := http.NewRequestWithContext(ctx, "POST", mcpURL, bytes.NewReader(mcpBody))
@@ -228,9 +242,19 @@ func executeMCPHTTP(ctx context.Context, mcpURL string, mcpBody []byte, sessionI
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", 0, fmt.Errorf("reading response: %w", err)
+	// An error status says more than a failed or oversized read would: keep
+	// it, with as much of the body as was read up to the cap.
+	var respBody []byte
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		respBody, _ = io.ReadAll(io.LimitReader(resp.Body, mcpMaxResponseBytes))
+	} else {
+		respBody, err = io.ReadAll(io.LimitReader(resp.Body, mcpMaxResponseBytes+1))
+		if err != nil {
+			return "", 0, fmt.Errorf("reading response: %w", err)
+		}
+		if int64(len(respBody)) > mcpMaxResponseBytes {
+			return "", 0, errMCPResponseTooLarge
+		}
 	}
 
 	// Auto-detect SSE: if the server returned text/event-stream, parse data lines

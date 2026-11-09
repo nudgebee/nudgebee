@@ -3,7 +3,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -16,7 +15,6 @@ import (
 
 	"nudgebee/relay-server/pkg/config"
 	"nudgebee/relay-server/pkg/db"
-	"nudgebee/relay-server/pkg/models"
 	"nudgebee/relay-server/pkg/mq"
 	"nudgebee/relay-server/pkg/signing"
 	"nudgebee/relay-server/pkg/utils"
@@ -33,7 +31,6 @@ func NewPrometheusHandler(
 	rootLogger *slog.Logger,
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		w := c.Writer
 		// 1) Extract account ID
 		acct := c.GetHeader("X-NB-ACCOUNT-ID")
 		if acct == "" {
@@ -125,44 +122,17 @@ func NewPrometheusHandler(
 			return
 		}
 
-		// 7) Unwrap AgentResponse → HTTPResponse
-		var ar models.AgentResponse
-		if err := json.Unmarshal(respBytes, &ar); err != nil {
-			logger.Error("failed to unmarshal AgentResponse", "err", err)
-			c.JSON(http.StatusInternalServerError, utils.BuildError(500, "invalid agent response"))
-			return
-		}
-		if writeRelayErrorReply(c, ar) {
+		// Unwrap AgentResponse → HTTPResponse and write it out.
+		ar, err := writeProxiedReply(c, respBytes)
+		switch {
+		case errors.Is(err, errProxyBodyWrite):
+			logger.Error("failed to write Prometheus proxy response", "request_id", reqID, "err", err)
+		case err != nil:
+			logger.Error("failed to unwrap Prometheus proxy reply", "request_id", reqID, "err", err)
+		case ar.Action == "error":
 			logger.Warn("relay error reply", "request_id", ar.RequestID, "status", ar.StatusCode, "reason", ar.Data)
-			return
-		}
-		var hrResp models.HTTPResponse
-		if err := json.Unmarshal([]byte(ar.Data), &hrResp); err != nil {
-			logger.Error("failed to unmarshal HTTPResponse", "err", err)
-			c.JSON(http.StatusInternalServerError, utils.BuildError(500, "invalid HTTP response"))
-			return
-		}
-
-		// 8) Propagate headers with support for multi-value headers
-		// HTTPResponse.Header is now map[string][]string to properly support multiple header values
-		// (e.g., Set-Cookie, Accept, etc.) which is required for HTTP compliance
-		for k, values := range hrResp.Header {
-			for _, v := range values {
-				c.Header(k, v)
-			}
-		}
-
-		// 9) Decode and write body
-		bodyBytes, err := base64.StdEncoding.DecodeString(hrResp.Body)
-		if err != nil {
-			logger.Error("failed to decode response body", "err", err)
-			c.JSON(http.StatusInternalServerError, utils.BuildError(500, "invalid body encoding"))
-			return
-		}
-		logger.Info("writing Prometheus proxy response", "status", ar.StatusCode, "request_id", ar.RequestID)
-		_, err = w.Write(bodyBytes)
-		if err != nil {
-			logger.Error("failed to write response", "err", err)
+		default:
+			logger.Info("wrote Prometheus proxy response", "request_id", reqID, "status", c.Writer.Status(), "bytes", c.Writer.Size())
 		}
 	}
 }

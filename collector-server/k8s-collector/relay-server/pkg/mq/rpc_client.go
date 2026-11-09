@@ -69,9 +69,14 @@ type RPCClient interface {
 
 // replyPrefetchCount bounds how many agent replies the broker may have in
 // flight to this process at once. Replies are the large payloads in this
-// system — tens of megabytes for a wide prometheus query — so this, not CPU,
-// is what sets the relay's peak memory.
-const replyPrefetchCount = 20
+// system — tens of megabytes for a wide prometheus query — and the relay
+// cannot refuse one it has been pushed, so this times the broker's message
+// cap is memory a burst can claim before anything else runs.
+//
+// It is not a limit on concurrent callers: dispatchLoop acks each reply as
+// soon as it is handed to its waiting Call, so a slot is held for one loop
+// iteration, not for the caller's handling of the reply.
+const replyPrefetchCount = 4
 
 // ErrUnroutable indicates an AMQP message was returned because no queue was bound to the routing key.
 var ErrUnroutable = errors.New("message unroutable")
