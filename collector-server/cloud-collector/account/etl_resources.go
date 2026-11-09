@@ -187,6 +187,10 @@ var providerDefaultServices = map[string][]string{
 		"microsoft.cdn/profiles",
 		"microsoft.network/networksecuritygroups",
 		"microsoft.network/networkinterfaces",
+		// Private endpoints place a PaaS resource's private callers on a subnet:
+		// the KG's private-endpoint edges and the data-plane caller sources need
+		// them as nodes (#43472).
+		"microsoft.network/privateendpoints",
 		"microsoft.recoveryservices/vaults",
 		"microsoft.web/serverfarms",
 		"microsoft.network/networkwatchers",

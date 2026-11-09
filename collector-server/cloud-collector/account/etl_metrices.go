@@ -35,9 +35,8 @@ type CloudAccountMetricsJob struct {
 // calls per run. Service names are matched case-insensitively. This mirrors the
 // "no topology value" governance/observability-config denylist the knowledge
 // graph already maintains (DefaultAzureServiceTypeFilter). It deliberately does
-// NOT include types that DO expose metrics (e.g. microsoft.insights/components,
-// microsoft.network/privateendpoints) — those are missing-mapping gaps, not
-// metricless services.
+// NOT include types that DO expose metrics (e.g. microsoft.insights/components)
+// — those are missing-mapping gaps, not metricless services.
 var metriclessServiceNames = map[string]struct{}{
 	// Azure governance / IAM / policy — control plane, no metrics
 	"microsoft.authorization/policyassignments":    {},
