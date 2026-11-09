@@ -1,6 +1,7 @@
 package database
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -97,4 +98,50 @@ func TestBuildInClause_Postgres(t *testing.T) {
 	// Postgres doesn't need backslash escaping (assuming standard conforming strings)
 	// So expect: '\''
 	assert.Equal(t, `'\'`, result)
+}
+
+// Every branch that wraps a value in quotes must escape it, not only the one for
+// plain strings. sql.NullString and types without a case of their own (a named
+// string type, say) used to be quoted as they were.
+func TestBuildInClause_EscapesEveryQuotedValue(t *testing.T) {
+	type status string
+	payload := `x'); DROP TABLE users; --`
+	values := []struct {
+		name  string
+		value any
+	}{
+		{"string", payload},
+		{"sql.NullString", sql.NullString{String: payload, Valid: true}},
+		{"a type with no case of its own", status(payload)},
+	}
+
+	postgres := &DatabaseManager{}
+	clickhouse := newTestDatabaseManager(t, "clickhouse")
+	for _, v := range values {
+		t.Run(v.name, func(t *testing.T) {
+			assert.Equal(t, `'x''); DROP TABLE users; --'`, postgres.BuildInClause(v.value))
+			assert.Equal(t, `'x''); DROP TABLE users; --'`, clickhouse.BuildInClause(v.value))
+		})
+	}
+
+	t.Run("backslashes are escaped for ClickHouse in every branch", func(t *testing.T) {
+		assert.Equal(t, `'\\'`, clickhouse.BuildInClause(sql.NullString{String: `\`, Valid: true}))
+		assert.Equal(t, `'\\'`, clickhouse.BuildInClause(status(`\`)))
+	})
+
+	t.Run("values without quotes come out as before", func(t *testing.T) {
+		assert.Equal(t, "NULL", postgres.BuildInClause(sql.NullString{}))
+		assert.Equal(t, "'7'", postgres.BuildInClause(int32(7)))
+		assert.Equal(t, "'ok'", postgres.BuildInClause(status("ok")))
+	})
+}
+
+func newTestDatabaseManager(t *testing.T, driver string) *DatabaseManager {
+	t.Helper()
+	db, _, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("unable to open a stub database: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return &DatabaseManager{Db: sqlx.NewDb(db, driver)}
 }

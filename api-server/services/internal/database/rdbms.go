@@ -569,17 +569,7 @@ func (d *DatabaseManager) BuildInClause(values ...any) string {
 		case float32:
 			return fmt.Sprintf("%f", v)
 		case string:
-			strVal := v
-			if d.Db != nil {
-				driver := d.Db.DriverName()
-				if driver == "clickhouse" || driver == "bigquery" {
-					strVal = strings.ReplaceAll(strVal, "\\", "\\\\")
-				}
-			}
-			// Prevent SQL Injection by escaping single quotes.
-			// Standard SQL uses doubling of single quotes.
-			// This works for Postgres, BigQuery, and ClickHouse (which also supports standard SQL escaping).
-			return fmt.Sprintf("'%s'", strings.ReplaceAll(strVal, "'", "''"))
+			return d.quoteString(v)
 		case uuid.UUID:
 			return fmt.Sprintf("'%s'", v.String())
 		case bool:
@@ -597,7 +587,7 @@ func (d *DatabaseManager) BuildInClause(values ...any) string {
 			return "NULL"
 		case sql.NullString:
 			if v.Valid {
-				return fmt.Sprintf("'%s'", v.String)
+				return d.quoteString(v.String)
 			}
 			return "NULL"
 		case sql.NullBool:
@@ -630,10 +620,26 @@ func (d *DatabaseManager) BuildInClause(values ...any) string {
 			}
 			return "NULL"
 		default:
-			return fmt.Sprintf("'%v'", v)
+			return d.quoteString(fmt.Sprint(v))
 		}
 	})
 	return strings.Join(valueStr, ",")
+}
+
+// quoteString makes s a string literal for this database. It is the only way
+// BuildInClause quotes text a caller supplied, so no branch can quote a value
+// without escaping it.
+func (d *DatabaseManager) quoteString(s string) string {
+	if d.Db != nil {
+		driver := d.Db.DriverName()
+		if driver == "clickhouse" || driver == "bigquery" {
+			s = strings.ReplaceAll(s, "\\", "\\\\")
+		}
+	}
+	// Prevent SQL Injection by escaping single quotes.
+	// Standard SQL uses doubling of single quotes.
+	// This works for Postgres, BigQuery, and ClickHouse (which also supports standard SQL escaping).
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 // applyPoolBounds caps a pool explicitly. Without it database/sql defaults
