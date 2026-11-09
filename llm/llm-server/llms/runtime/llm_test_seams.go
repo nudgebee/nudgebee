@@ -8,10 +8,7 @@ import "time"
 // cannot reach the cache; production code must not call it.
 func SeedIntegrationConfigForTest(accountId string, cfg map[string]string) (remove func()) {
 	llmIntegrationConfigCacheMutex.Lock()
-	llmIntegrationConfigCache[accountId] = struct {
-		config map[string]string
-		ts     time.Time
-	}{config: cfg, ts: time.Now()}
+	llmIntegrationConfigCache[accountId] = llmConfigCacheEntry{config: cfg, ts: time.Now()}
 	llmIntegrationConfigCacheMutex.Unlock()
 	return func() {
 		llmIntegrationConfigCacheMutex.Lock()

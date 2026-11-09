@@ -254,6 +254,10 @@ var (
 		"no vertex credential is configured",
 		"credential is configured for your organization",
 		"environment variable is not set",
+		// Our own checks when a config names a provider but not its endpoint or
+		// key (llm_config.go, e.g. Azure or a custom OpenAI-compatible provider).
+		"requires llm_provider_api_endpoint",
+		"requires llm_provider_api_key",
 	}
 	unknownModelMarkers = []string{
 		"unexpected model name format",
@@ -352,8 +356,9 @@ func isCustomerLLMConfig(res *LLMConfigResolution) bool {
 }
 
 // newLLMFailure wraps the final error of a model call. The lookup of the
-// config's name only runs on failure.
-func newLLMFailure(ctx *security.RequestContext, err error, accountId, provider, model string, res *LLMConfigResolution) error {
+// config's name only runs on failure. otherCredentialTried is true when a
+// fallback on another credential ran, so the error may not be the primary's.
+func newLLMFailure(ctx *security.RequestContext, err error, accountId, agentName, provider, model string, res *LLMConfigResolution, otherCredentialTried bool) error {
 	if err == nil {
 		return nil
 	}
@@ -377,6 +382,7 @@ func newLLMFailure(ctx *security.RequestContext, err error, accountId, provider,
 	}
 	logger.Error("llm call failed", "kind", string(f.Kind), "customer_config", f.CustomerConfig,
 		"provider", provider, "model", model, "error", safeError(err))
+	recordLLMIntegrationFailure(f, res, accountId, agentName, otherCredentialTried)
 	return f
 }
 
@@ -393,6 +399,10 @@ func llmConfigName(ctx *security.RequestContext, accountId string, res *LLMConfi
 	integrationId := ""
 	if parsed, perr := ParseConfigSourceId(res.PinnedConfigSource); perr == nil && parsed != nil && parsed.Layer == "db" {
 		integrationId = parsed.IntegrationUuid
+	} else if res.integrationID != "" {
+		// The integration the config was read from, not whatever the account
+		// resolves to now.
+		integrationId = res.integrationID
 	} else if accountId != "" && ctx != nil {
 		integrationId, _ = selectAccountLLMIntegration(ctx, dbManager, accountId)
 	}
@@ -433,6 +443,9 @@ func isAffordableWithFewerTokens(err error) bool {
 // the same way, and reports the primary model's failure if nothing works.
 func handleSettingsFixError(rc *retryContext, fallbackModels []FallbackModel, kind LLMFailureKind) (*llms.ContentResponse, *LLMCallMetadata, error) {
 	primaryErr := rc.lastErr
+	// The error returned below is the one this function started with, so its
+	// attribution is the one it started with too, whatever the fallbacks tried.
+	primaryOtherCredentialTried := rc.otherCredentialTried
 	for i, fb := range fallbackModels {
 		if rc.triedModels[fb.key()] {
 			continue
@@ -446,6 +459,7 @@ func handleSettingsFixError(rc *retryContext, fallbackModels []FallbackModel, ki
 		}
 	}
 	rc.lastErr = primaryErr
+	rc.otherCredentialTried = primaryOtherCredentialTried
 	return nil, buildCallMetadata(rc, false), ErrLlmUnableToGenerate(primaryErr)
 }
 

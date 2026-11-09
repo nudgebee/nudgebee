@@ -63,6 +63,9 @@ const (
 	reasonProbeFailed       = "The last automatic connection check failed."
 	reasonNoVisibleAccounts = "Not linked to an account you can see."
 	reasonUnavailable       = "Health could not be read right now."
+	reasonLLMNotChecked     = "Checked when AI calls use it. None has failed recently."
+	reasonLLMLastFailureOld = "The last failed AI call was more than a day ago."
+	reasonLLMFailing        = "AI calls through this integration are failing."
 )
 
 // IntegrationHealthScope is one scope's verdict.
@@ -92,6 +95,10 @@ type integrationHealthSource string
 const (
 	// healthFromMCPVerdict: integrations.health, written by llm-server (#40994).
 	healthFromMCPVerdict integrationHealthSource = "mcp_verdict"
+	// healthFromLLMVerdict: the "*" entry of integrations.health that llm-server
+	// writes when AI calls through the tenant's own LLM integration fail because
+	// of its credentials or config (#43662). It records failures only.
+	healthFromLLMVerdict integrationHealthSource = "llm_verdict"
 	// healthFromProviderStatus: the provider check the observability cron stamps
 	// on each account's agent row, for a non-agent default provider.
 	healthFromProviderStatus integrationHealthSource = "provider_status"
@@ -184,6 +191,8 @@ func integrationHealthSourceFor(in integrationHealthInputs) integrationHealthSou
 	switch {
 	case in.Type == "mcp":
 		return healthFromMCPVerdict
+	case in.Type == "llm":
+		return healthFromLLMVerdict
 	case in.Source == "agent" && in.Name == in.Type && in.ConnectionMode != "vm_agent":
 		if _, ok := agentProviderHealthFlags[in.Type]; ok {
 			return healthFromAgentFlag
@@ -201,14 +210,20 @@ func integrationHealthSourceFor(in integrationHealthInputs) integrationHealthSou
 // integrationHealthInputs is what the integration_health column carries out of
 // SQL, before enrichment.
 type integrationHealthInputs struct {
-	Id             string                      `json:"id"`
-	Type           string                      `json:"type"`
-	Name           string                      `json:"name"`
-	Source         string                      `json:"source"`
-	Status         string                      `json:"status"`
-	ConnectionMode string                      `json:"connection_mode"`
-	MCP            map[string]mcpStoredVerdict `json:"mcp"`
-	AccountIds     []string                    `json:"account_ids"`
+	Id             string `json:"id"`
+	Type           string `json:"type"`
+	Name           string `json:"name"`
+	Source         string `json:"source"`
+	Status         string `json:"status"`
+	ConnectionMode string `json:"connection_mode"`
+	// Health is the integrations.health column for every row; the verdict a
+	// type is read from is picked in Go (parseIntegrationHealthInputs), not
+	// with a CASE per type in SQL.
+	Health     json.RawMessage `json:"health"`
+	AccountIds []string        `json:"account_ids"`
+
+	MCP map[string]mcpStoredVerdict `json:"-"` // type mcp: every scope
+	LLM *llmStoredVerdict           `json:"-"` // type llm: the "*" scope
 }
 
 // mcpStoredVerdict is one scope of integrations.health as llm-server writes it.
@@ -218,6 +233,26 @@ type mcpStoredVerdict struct {
 	LastCheckedAt string `json:"last_checked_at"`
 	FailingSince  string `json:"failing_since"`
 }
+
+// llmStoredVerdict is the "*" entry llm-server writes for an LLM integration,
+// in the shape of the integrationhealth worker's entries.
+type llmStoredVerdict struct {
+	Status            string `json:"status"`
+	Reason            string `json:"reason"`
+	Source            string `json:"source"`
+	LastCheckedAt     string `json:"last_checked_at"`
+	FailingSince      string `json:"failing_since"`
+	StaleAfterSeconds int    `json:"stale_after_seconds"`
+}
+
+// What llm-server writes for an LLM integration. The reason is shown only when
+// it carries llm-server's fixed wording, so no provider text can reach the page.
+const (
+	llmVerdictSource       = "llm_call"
+	llmVerdictReasonPrefix = "AI calls are failing: "
+	llmVerdictReasonMax    = 200
+	llmVerdictStaleAfter   = 24 * time.Hour // when the entry carries none
+)
 
 // agentHealthState is one account's agent row, as far as health needs it.
 type agentHealthState struct {
@@ -234,7 +269,7 @@ const integrationHealthInputsSQL = `json_build_object(
 					'name', i.name,
 					'source', i.source::text,
 					'status', i.status::text,
-					'mcp', CASE WHEN i.type = 'mcp' THEN i.health END,
+					'health', i.health,
 					'connection_mode', (
 						SELECT icv_mode.value FROM integration_config_values icv_mode
 						WHERE icv_mode.integration_id = i.id AND icv_mode.name = 'connection_mode'
@@ -342,6 +377,28 @@ func parseIntegrationHealthInputs(raw any) (integrationHealthInputs, error) {
 	if err := json.Unmarshal(b, &in); err != nil {
 		return integrationHealthInputs{}, fmt.Errorf("query: decode integration health inputs: %w", err)
 	}
+	if len(in.Health) == 0 || string(in.Health) == "null" {
+		return in, nil
+	}
+	switch in.Type {
+	case "mcp":
+		if err := json.Unmarshal(in.Health, &in.MCP); err != nil {
+			return integrationHealthInputs{}, fmt.Errorf("query: decode mcp health: %w", err)
+		}
+	case "llm":
+		// Only the "*" entry is llm-server's; the other keys belong to other
+		// writers and are not read for an LLM integration.
+		var scopes map[string]json.RawMessage
+		if err := json.Unmarshal(in.Health, &scopes); err != nil {
+			return integrationHealthInputs{}, fmt.Errorf("query: decode llm health: %w", err)
+		}
+		if raw, ok := scopes[IntegrationHealthAllScopes]; ok {
+			var v llmStoredVerdict
+			if json.Unmarshal(raw, &v) == nil {
+				in.LLM = &v
+			}
+		}
+	}
 	return in, nil
 }
 
@@ -436,7 +493,8 @@ func computeIntegrationHealth(in integrationHealthInputs, agents map[string]agen
 	// The scopes an integration answers for: one per linked account, except a
 	// direct MCP server, which the relay calls itself and has one verdict.
 	keys := in.AccountIds
-	if src == healthFromMCPVerdict && in.ConnectionMode != "vm_agent" {
+	if (src == healthFromMCPVerdict && in.ConnectionMode != "vm_agent") || src == healthFromLLMVerdict {
+		// An LLM integration's credentials are the same for every account it serves.
 		keys = []string{IntegrationHealthAllScopes}
 	} else if len(keys) == 0 {
 		keys = []string{IntegrationHealthAllScopes}
@@ -453,6 +511,8 @@ func computeIntegrationHealth(in integrationHealthInputs, agents map[string]agen
 		switch src {
 		case healthFromMCPVerdict:
 			scopes[key] = mcpScopeHealth(in.MCP, key)
+		case healthFromLLMVerdict:
+			scopes[key] = llmScopeHealth(in.LLM, now)
 		case healthFromAgentFlag:
 			scopes[key] = agentFlagScopeHealth(in.Type, agentForScope(agents, key), now)
 		case healthFromProviderStatus:
@@ -500,6 +560,32 @@ func mcpScopeHealth(stored map[string]mcpStoredVerdict, key string) IntegrationH
 	default:
 		scope.Status = IntegrationHealthUnknown
 		scope.Reason = reasonMCPNotChecked
+	}
+	return scope
+}
+
+// llmScopeHealth reads llm-server's failure verdict for an LLM integration.
+// Nothing marks an LLM integration healthy: with no recent failure it is
+// unknown, and a failure older than the entry's stale_after_seconds no longer
+// counts (the integration may since have recovered, or no longer be used).
+func llmScopeHealth(v *llmStoredVerdict, now time.Time) IntegrationHealthScope {
+	if v == nil || v.Source != llmVerdictSource || v.Status != "error" {
+		return IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: reasonLLMNotChecked}
+	}
+	scope := IntegrationHealthScope{LastCheckedAt: v.LastCheckedAt, FailingSince: v.FailingSince}
+	staleAfter := time.Duration(v.StaleAfterSeconds) * time.Second
+	if staleAfter <= 0 {
+		staleAfter = llmVerdictStaleAfter
+	}
+	checked, err := time.Parse(time.RFC3339, v.LastCheckedAt)
+	if err != nil || now.Sub(checked) > staleAfter {
+		scope.Status, scope.Reason = IntegrationHealthUnknown, reasonLLMLastFailureOld
+		return scope
+	}
+	scope.Status = IntegrationHealthUnhealthy
+	scope.Reason = reasonLLMFailing
+	if strings.HasPrefix(v.Reason, llmVerdictReasonPrefix) && len(v.Reason) <= llmVerdictReasonMax {
+		scope.Reason = v.Reason
 	}
 	return scope
 }

@@ -117,10 +117,7 @@ func setEnvKey(t *testing.T, key, value string) {
 func seedDBConfig(t *testing.T, accountId string, cfg map[string]string) {
 	t.Helper()
 	llmIntegrationConfigCacheMutex.Lock()
-	llmIntegrationConfigCache[accountId] = struct {
-		config map[string]string
-		ts     time.Time
-	}{config: cfg, ts: time.Now()}
+	llmIntegrationConfigCache[accountId] = llmConfigCacheEntry{config: cfg, ts: time.Now()}
 	llmIntegrationConfigCacheMutex.Unlock()
 	t.Cleanup(func() {
 		llmIntegrationConfigCacheMutex.Lock()

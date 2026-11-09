@@ -24,10 +24,7 @@ import (
 func seedLLMIntegrations(t *testing.T, accountId string, integrations ...LLMIntegration) {
 	t.Helper()
 	llmIntegrationsCacheMutex.Lock()
-	llmIntegrationsCache[accountId] = struct {
-		integrations []LLMIntegration
-		ts           time.Time
-	}{integrations: integrations, ts: time.Now()}
+	llmIntegrationsCache[accountId] = llmIntegrationsCacheEntry{integrations: integrations, ts: time.Now()}
 	llmIntegrationsCacheMutex.Unlock()
 	t.Cleanup(func() {
 		llmIntegrationsCacheMutex.Lock()

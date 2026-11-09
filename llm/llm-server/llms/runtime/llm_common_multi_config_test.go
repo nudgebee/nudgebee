@@ -33,9 +33,9 @@ func expectSelect(mock sqlmock.Sqlmock, candidates ...[4]any) {
 
 // expectConfig queues the config-value query (step 2) for a single integration.
 func expectConfig(mock sqlmock.Sqlmock, integrationId string, kv ...[2]string) {
-	rows := sqlmock.NewRows([]string{"id", "name", "value", "is_encrypted"})
+	rows := sqlmock.NewRows([]string{"id", "name", "value", "is_encrypted", "version"})
 	for _, pair := range kv {
-		rows.AddRow(integrationId, pair[0], pair[1], false)
+		rows.AddRow(integrationId, pair[0], pair[1], false, "2026-11-01 10:00:00.123456")
 	}
 	mock.ExpectQuery("integration_config_values").WillReturnRows(rows)
 }
@@ -175,17 +175,17 @@ func TestFetchLLMIntegrationConfigByAccount_NoIntegrations(t *testing.T) {
 func TestExecLLMIntegrationConfigQuery_RefusesToBlendTwoIntegrations(t *testing.T) {
 	dbManager, mock := mockLLMConfigDB(t)
 
-	rows := sqlmock.NewRows([]string{"id", "name", "value", "is_encrypted"}).
-		AddRow("int-a", "llm_provider", "googleai", false).
-		AddRow("int-a", "llm_provider_api_key", "key-google", false).
-		AddRow("int-b", "llm_provider", "huggingface", false).
-		AddRow("int-b", "llm_provider_api_endpoint", "https://example.endpoints.huggingface.cloud", false)
+	rows := sqlmock.NewRows([]string{"id", "name", "value", "is_encrypted", "version"}).
+		AddRow("int-a", "llm_provider", "googleai", false, "").
+		AddRow("int-a", "llm_provider_api_key", "key-google", false, "").
+		AddRow("int-b", "llm_provider", "huggingface", false, "").
+		AddRow("int-b", "llm_provider_api_endpoint", "https://example.endpoints.huggingface.cloud", false, "")
 	mock.ExpectQuery("integration_config_values").WillReturnRows(rows)
 
 	// Mirrors the real reader's query. sqlmock never parses this, but a query
 	// that wouldn't run against Postgres would misrepresent what is under test.
-	cfg, err := execLLMIntegrationConfigQuery(nil, dbManager,
-		`SELECT i.id, icv.name, icv.value, icv.is_encrypted FROM integrations i
+	cfg, _, err := execLLMIntegrationConfigQuery(nil, dbManager,
+		`SELECT i.id, icv.name, icv.value, icv.is_encrypted, COALESCE(i.updated_at::text, '') FROM integrations i
 		 JOIN integration_config_values icv ON i.id = icv.integration_id`,
 		map[string]any{}, "acct-blend")
 

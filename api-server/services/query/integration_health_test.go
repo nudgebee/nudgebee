@@ -28,6 +28,7 @@ func TestIntegrationHealthSourceFor(t *testing.T) {
 	}{
 		{"mcp", integrationHealthInputs{Type: "mcp", Source: "user"}, healthFromMCPVerdict},
 		{"mcp registered by an agent", integrationHealthInputs{Type: "mcp", Source: "agent", Name: "x"}, healthFromMCPVerdict},
+		{"tenant's own llm", integrationHealthInputs{Type: "llm", Source: "user", Name: "Azure-OpenAi"}, healthFromLLMVerdict},
 		{"agent's own prometheus", integrationHealthInputs{Type: "prometheus", Source: "agent", Name: "prometheus"}, healthFromAgentFlag},
 		{"agent's own loki", integrationHealthInputs{Type: "loki", Source: "agent", Name: "loki"}, healthFromAgentFlag},
 		{"agent's own type without a flag", integrationHealthInputs{Type: "jaeger", Source: "agent", Name: "jaeger"}, healthNotTracked},
@@ -63,6 +64,70 @@ func TestComputeIntegrationHealth_MCP(t *testing.T) {
 	assert.Len(t, h.Scopes, 2, "accounts no longer linked are not reported")
 	assert.Equal(t, IntegrationHealthUnhealthy, h.Overall.Status)
 	assert.Equal(t, "1 of 2 accounts: "+reasonMCPUnreachable, h.Overall.Reason, "the stored reason, which can name a host, never goes out")
+}
+
+func TestComputeIntegrationHealth_LLM(t *testing.T) {
+	failing := func(checkedAt time.Time, reason string) *llmStoredVerdict {
+		return &llmStoredVerdict{Status: "error", Reason: reason, Source: "llm_call",
+			LastCheckedAt: checkedAt.Format(time.RFC3339), FailingSince: "2026-10-29T08:00:00Z", StaleAfterSeconds: 86400}
+	}
+	const rejected = "AI calls are failing: the provider rejected the API key for the main model."
+	in := integrationHealthInputs{Type: "llm", Source: "user", Status: "enabled", AccountIds: []string{"acc-1", "acc-2"},
+		LLM: failing(testNow.Add(-time.Hour), rejected)}
+
+	h := computeIntegrationHealth(in, nil, allVisible, testNow)
+	require.Len(t, h.Scopes, 1, "one verdict for every account the integration serves")
+	assert.Equal(t, IntegrationHealthScope{Status: IntegrationHealthUnhealthy, Reason: rejected,
+		LastCheckedAt: testNow.Add(-time.Hour).Format(time.RFC3339), FailingSince: "2026-10-29T08:00:00Z"}, h.Scopes["*"])
+	assert.Equal(t, IntegrationHealthUnhealthy, h.Overall.Status)
+
+	in.LLM = failing(testNow.Add(-25*time.Hour), rejected)
+	assert.Equal(t, IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: reasonLLMLastFailureOld,
+		LastCheckedAt: testNow.Add(-25 * time.Hour).Format(time.RFC3339), FailingSince: "2026-10-29T08:00:00Z"},
+		computeIntegrationHealth(in, nil, allVisible, testNow).Scopes["*"], "a failure older than a day no longer counts")
+
+	in.LLM = failing(testNow.Add(-time.Hour), "dial tcp 10.1.2.3:443: connection refused")
+	assert.Equal(t, reasonLLMFailing, computeIntegrationHealth(in, nil, allVisible, testNow).Scopes["*"].Reason,
+		"text without llm-server's fixed wording never goes out")
+
+	in.LLM = nil
+	assert.Equal(t, IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: reasonLLMNotChecked},
+		computeIntegrationHealth(in, nil, allVisible, testNow).Scopes["*"])
+
+	in.LLM = &llmStoredVerdict{Status: "error", Source: "provider_check", LastCheckedAt: testNow.Format(time.RFC3339)}
+	assert.Equal(t, IntegrationHealthUnknown, computeIntegrationHealth(in, nil, allVisible, testNow).Overall.Status,
+		"only llm-server's entry counts")
+
+	in.LLM = failing(testNow.Add(-time.Hour), rejected)
+	in.Status = "disabled"
+	assert.Equal(t, reasonDisabled, computeIntegrationHealth(in, nil, allVisible, testNow).Scopes["*"].Reason)
+}
+
+func TestParseIntegrationHealthInputs_PicksTheVerdictByType(t *testing.T) {
+	llm, err := parseIntegrationHealthInputs(`{"type":"llm","status":"enabled","health":{
+		"*":{"status":"error","reason":"AI calls are failing: x","source":"llm_call","last_checked_at":"2026-10-30T09:00:00Z"},
+		"acc-1":{"status":"connected","source":"provider_check"}}}`)
+	require.NoError(t, err)
+	require.NotNil(t, llm.LLM)
+	assert.Equal(t, "AI calls are failing: x", llm.LLM.Reason)
+	assert.Nil(t, llm.MCP)
+
+	mcp, err := parseIntegrationHealthInputs(`{"type":"mcp","health":{"*":{"status":"connected"}}}`)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]mcpStoredVerdict{"*": {Status: "connected"}}, mcp.MCP)
+	assert.Nil(t, mcp.LLM)
+
+	none, err := parseIntegrationHealthInputs(`{"type":"llm","health":null}`)
+	require.NoError(t, err)
+	assert.Nil(t, none.LLM)
+
+	other, err := parseIntegrationHealthInputs(`{"type":"datadog","health":{"acc-1":{"status":"error"}}}`)
+	require.NoError(t, err)
+	assert.Nil(t, other.MCP)
+	assert.Nil(t, other.LLM)
+
+	_, err = parseIntegrationHealthInputs(`{"type":"mcp","health":"not an object"}`)
+	assert.Error(t, err)
 }
 
 func TestComputeIntegrationHealth_AgentFlag(t *testing.T) {
@@ -190,7 +255,7 @@ func TestEnrichIntegrationHealth_ReplacesInputsWithoutDatabase(t *testing.T) {
 	// No agent-backed source, so no agent read: the inputs become the verdict.
 	ctx := scopedCtx(t, `{"TenantId":"t1","UserId":"u1","Roles":["tenant_admin"],"AccountIds":["acc-1"]}`)
 	rows := []QueryRow{
-		{"id": "1", integrationHealthColumn: `{"id":"1","type":"mcp","source":"user","name":"m","status":"enabled","mcp":{"*":{"status":"connected","last_checked_at":"t"}},"account_ids":[]}`},
+		{"id": "1", integrationHealthColumn: `{"id":"1","type":"mcp","source":"user","name":"m","status":"enabled","health":{"*":{"status":"connected","last_checked_at":"t"}},"account_ids":[]}`},
 		{"id": "2", integrationHealthColumn: []byte(`{"id":"2","type":"postgresql","source":"agent","name":"db","status":"enabled","account_ids":["acc-1"]}`)},
 		{"id": "3"},
 		{"id": "4", integrationHealthColumn: `not json`},

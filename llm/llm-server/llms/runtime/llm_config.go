@@ -786,9 +786,40 @@ func readDBTierCredential(tier ModelTier, provider, dbKeyFormat string, dbConfig
 
 func getLLMApiKey(accountId, provider, agentName string, appendAgentName bool, resolution ...*LLMConfigResolution) string {
 	slog.Debug("Getting LLM API key", "accountId", accountId, "provider", provider, "agentName", agentName, "appendAgentName", appendAgentName)
+	apiKey, configSource := resolveLLMApiKey(accountId, provider, agentName, appendAgentName, resolution...)
+	if configSource == llmKeySourcePinned {
+		return apiKey
+	}
+	slog.Debug("LLM API key configuration selected", "source", configSource, "hasKey", apiKey != "", "provider", provider, "agentName", agentName)
+	if configSource == llmKeySourceNone {
+		// No API key was located in any layer for the resolved provider. Letting this
+		// through produces an opaque "401 invalid x-api-key" from the SDK; a Warn here
+		// surfaces the misconfig at the source.
+		slog.Warn("getLLMApiKey: no API key configured for provider — call will likely 401",
+			"accountId", accountId,
+			"provider", provider,
+			"agentName", agentName)
+	}
+	return apiKey
+}
 
+// Where resolveLLMApiKey found the API key. The DB values mean the tenant's
+// own LLM config supplied it; the ENV values mean our environment did.
+const (
+	llmKeySourceNone     = "none"
+	llmKeySourcePinned   = "pinned"
+	llmKeySourceDBGlobal = "DB-global"
+	llmKeySourceDBTier   = "DB-tier-specific"
+	llmKeySourceDBAgent  = "DB-agent-specific"
+)
+
+// resolveLLMApiKey is getLLMApiKey's layered lookup, also returning the layer
+// the key came from (an llmKeySource* value, or "ENV-…"). It does not log the
+// outcome, so the failure path can ask which layer a call used without warning
+// twice.
+func resolveLLMApiKey(accountId, provider, agentName string, appendAgentName bool, resolution ...*LLMConfigResolution) (string, string) {
 	if len(resolution) > 0 && resolution[0] != nil && resolution[0].PinnedConfigSource != "" {
-		return resolution[0].PinnedApiKey
+		return resolution[0].PinnedApiKey, llmKeySourcePinned
 	}
 
 	var dbConfig map[string]string
@@ -802,7 +833,7 @@ func getLLMApiKey(accountId, provider, agentName string, appendAgentName bool, r
 	// DB block on top. DB always beats ENV — see package-level docstring.
 
 	apiKey := ""
-	configSource := "none"
+	configSource := llmKeySourceNone
 
 	// L1 ENV-global (only if provider matches)
 	if config.Config.LlmProvider == provider {
@@ -839,7 +870,7 @@ func getLLMApiKey(accountId, provider, agentName string, appendAgentName bool, r
 			if val, ok := dbConfig["llm_provider"]; ok && val != "" && val == provider {
 				if val, ok := dbConfig["llm_provider_api_key"]; ok && val != "" {
 					apiKey = val
-					configSource = "DB-global"
+					configSource = llmKeySourceDBGlobal
 					slog.Debug("Found global API key from DB config", "hasKey", val != "")
 				}
 			}
@@ -851,7 +882,7 @@ func getLLMApiKey(accountId, provider, agentName string, appendAgentName bool, r
 	// L5 DB-tier (only fires when the tier's DB provider matches)
 	if v := readDBTierCredential(tier, provider, LlmTierApiKeyFormat, dbConfig); v != "" {
 		apiKey = v
-		configSource = "DB-tier-specific"
+		configSource = llmKeySourceDBTier
 		slog.Debug("Found tier-specific API key from DB config", "tier", string(tier), "hasKey", true)
 	}
 
@@ -863,24 +894,14 @@ func getLLMApiKey(accountId, provider, agentName string, appendAgentName bool, r
 				apiKeyKey := fmt.Sprintf(llmProviderApiKeyFormat, agentName)
 				if val, ok := dbConfig[apiKeyKey]; ok && val != "" {
 					apiKey = val
-					configSource = "DB-agent-specific"
+					configSource = llmKeySourceDBAgent
 					slog.Debug("Found agent-specific API key from DB config (highest priority)", "apiKeyKey", apiKeyKey, "hasKey", val != "")
 				}
 			}
 		}
 	}
 
-	slog.Debug("LLM API key configuration selected", "source", configSource, "hasKey", apiKey != "", "provider", provider, "agentName", agentName)
-	if configSource == "none" {
-		// No API key was located in any layer for the resolved provider. Letting this
-		// through produces an opaque "401 invalid x-api-key" from the SDK; a Warn here
-		// surfaces the misconfig at the source.
-		slog.Warn("getLLMApiKey: no API key configured for provider — call will likely 401",
-			"accountId", accountId,
-			"provider", provider,
-			"agentName", agentName)
-	}
-	return apiKey
+	return apiKey, configSource
 }
 
 func getLLMApiEndpoint(accountId, provider, agentName string, appendAgentName bool, resolution ...*LLMConfigResolution) string {
@@ -2068,6 +2089,12 @@ type LLMConfigResolution struct {
 	AccountId    string            `json:"-"`                     // Account the resolution ran for; lets downstream catalog lookups see tenant rows
 	Hierarchy    []LLMConfigLayer  `json:"hierarchy"`             // Full resolution chain
 	dbConfig     map[string]string // unexported cache for optimized downstream lookups
+	// integrationID and integrationVersion say which integration the DB config
+	// came from and its updated_at as read with it: captured where the config is
+	// read, so a failure is attributed to the integration whose credentials were
+	// actually used, not to whatever the account resolves to by the time it fails.
+	integrationID      string
+	integrationVersion string
 	// chosenConfigSource is the whole-config source id (env:all, db:<uuid>:all)
 	// the call resolved through, recorded for usage attribution.
 	chosenConfigSource string
@@ -2380,7 +2407,7 @@ func ResolveLLMConfig(ctx *security.RequestContext, accountId, agentName string,
 		result.chosenConfigSource = whole.source
 	} else if accountId != "" {
 		dbFetchStart := time.Now()
-		result.dbConfig, _ = GetLLMIntegrationConfig(ctx, accountId)
+		result.dbConfig, result.integrationID, result.integrationVersion, _ = getLLMIntegrationConfigWithSource(ctx, accountId)
 		slog.Debug("Fetched LLM integration config from DB", "duration", time.Since(dbFetchStart).String(), "accountId", accountId)
 	}
 	dbConfig = result.dbConfig
@@ -3374,10 +3401,11 @@ func readPinnedSlot(ctx *security.RequestContext, sourceId string, parsed *Parse
 			return nil, nil, nil, err
 		}
 	case "db":
-		pinConfig, err = IntegrationConfigForPin(ctx, accountId, tenantId, parsed.IntegrationUuid)
+		pinConfig, res.integrationVersion, err = integrationConfigAndVersionForPin(ctx, accountId, tenantId, parsed.IntegrationUuid)
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		res.integrationID = parsed.IntegrationUuid
 		if parsed.Scope == "all" {
 			parsed = slotForWholeConfig(parsed, tier, func(t string) bool {
 				return pinConfig[fmt.Sprintf(LlmTierModelFormat, t)] != ""
@@ -3398,30 +3426,37 @@ func readPinnedSlot(ctx *security.RequestContext, sourceId string, parsed *Parse
 // credentials. With no account, only tenantId's organisation-wide configs are
 // visible.
 func IntegrationConfigForPin(ctx *security.RequestContext, accountId, tenantId, integrationUuid string) (map[string]string, error) {
+	cfg, _, err := integrationConfigAndVersionForPin(ctx, accountId, tenantId, integrationUuid)
+	return cfg, err
+}
+
+// integrationConfigAndVersionForPin is IntegrationConfigForPin that also
+// returns the integration's version (see LLMIntegration.version).
+func integrationConfigAndVersionForPin(ctx *security.RequestContext, accountId, tenantId, integrationUuid string) (map[string]string, string, error) {
 	var integrations []LLMIntegration
 	var err error
 	if accountId == "" {
 		if tenantId == "" {
-			return nil, fmt.Errorf("llm_config_source db:%s requires an account context", integrationUuid)
+			return nil, "", fmt.Errorf("llm_config_source db:%s requires an account context", integrationUuid)
 		}
 		integrations, err = tenantWideLLMIntegrations(ctx, tenantId)
 	} else {
 		integrations, err = GetLLMIntegrationsForAccount(ctx, accountId)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("llm_config_source db:%s: unable to load LLM integrations: %w", integrationUuid, err)
+		return nil, "", fmt.Errorf("llm_config_source db:%s: unable to load LLM integrations: %w", integrationUuid, err)
 	}
 	for _, integ := range integrations {
 		if integ.Id == integrationUuid {
 			// Safe to hand out: GetLLMIntegrationsForAccount already returns a
 			// deep copy, so this map is not the cached one.
-			return integ.Config, nil
+			return integ.Config, integ.version, nil
 		}
 	}
 	if accountId == "" {
-		return nil, fmt.Errorf("llm_config_source db:%s is not an LLM integration available to every account in the tenant", integrationUuid)
+		return nil, "", fmt.Errorf("llm_config_source db:%s is not an LLM integration available to every account in the tenant", integrationUuid)
 	}
-	return nil, fmt.Errorf("llm_config_source db:%s is not an LLM integration available to this account — refresh model list and re-pick", integrationUuid)
+	return nil, "", fmt.Errorf("llm_config_source db:%s is not an LLM integration available to this account — refresh model list and re-pick", integrationUuid)
 }
 
 // contextString extracts a string-typed value from ctx by key; returns "" for a
