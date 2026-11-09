@@ -46,6 +46,10 @@ func (s *sqlDatabaseService) GetResources(ctx providers.CloudProviderContext, ac
 			return nil, fmt.Errorf("failed to create sql databases client: %w", err)
 		}
 
+		// A rules client error doesn't fail the sync: every row of this
+		// subscription then carries virtual_network_rules_error.
+		rulesClient, rulesClientErr := armsql.NewVirtualNetworkRulesClient(subID, cred, getAzureAuditOpts(ctx))
+
 		serversPager := serversClient.NewListPager(nil)
 		for serversPager.More() {
 			serversPage, err := serversPager.NextPage(ctx.GetContext())
@@ -59,6 +63,17 @@ func (s *sqlDatabaseService) GetResources(ctx providers.CloudProviderContext, ac
 				if err != nil {
 					return nil, err
 				}
+
+				rules, rulesErr := cachedSQLServerRules(sqlServerRulesCacheKey(account.ID, *server.ID), time.Now(), func() ([]map[string]any, error) {
+					if rulesClientErr != nil {
+						return nil, rulesClientErr
+					}
+					return listSQLServerVNetRules(ctx.GetContext(), rulesClient, resourceGroup, *server.Name)
+				})
+				if rulesErr != nil {
+					ctx.GetLogger().Warn("azure sql: listing server VNet rules failed; rows flag it", "server", *server.ID, "error", rulesErr)
+				}
+				serverNetwork := sqlServerNetwork(*server.ID, structToMap(server), rules, rulesErr)
 
 				databasesPager := databasesClient.NewListByServerPager(resourceGroup, *server.Name, nil)
 				for databasesPager.More() {
@@ -77,13 +92,17 @@ func (s *sqlDatabaseService) GetResources(ctx providers.CloudProviderContext, ac
 						if db.Properties.CreationDate != nil {
 							createdAt = *db.Properties.CreationDate
 						}
+						meta := structToMap(db)
+						if meta != nil {
+							meta[nbServerNetworkKey] = serverNetwork
+						}
 						allResources = append(allResources, providers.Resource{
 							Id:          *db.ID,
 							Name:        *db.Name,
 							Type:        *db.Type,
 							Region:      *db.Location,
 							Tags:        toAzureTags(db.Tags),
-							Meta:        structToMap(db),
+							Meta:        meta,
 							Status:      status,
 							CreatedAt:   createdAt,
 							Arn:         *db.ID,
