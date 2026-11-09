@@ -460,6 +460,11 @@ const processChartData = (podGroupings, cpuLimit, memLimit, cpuReq, memReq, diff
   return { cpuData, memData, diskData };
 };
 
+// The account a chart queries. Callers supply it either as the accountId prop (Knowledge
+// Graph) or inside query (Workloads, Namespace, Pod pages, /grouping), so an undefined prop
+// must not override the query's account: the gateway rejects a request without one (502).
+const chartAccountId = (accountId, query) => accountId || query?.accountId || query?.account_id;
+
 export const KubernetesUtilizationCharts = ({ accountId, query = {}, selectedDateRange, memLimit, cpuLimit }) => {
   return (
     <>
@@ -553,7 +558,7 @@ export const KubernetesUtilizationCharts2 = ({
     try {
       const res = await k8sApi.getK8sPodGroupings2(1000, {
         ...query,
-        accountId: accountId,
+        accountId: chartAccountId(accountId, query),
         startDate: new Date(dateTimeRange.startDate),
         endDate: new Date(dateTimeRange.endDate),
       });
@@ -1376,7 +1381,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
     try {
       const response = await apiKubernetes1.utilisationApi({
         ...query,
-        accountId,
+        accountId: chartAccountId(accountId, query),
         startDate: dateTimeRange.startDate,
         endDate: dateTimeRange.endDate,
         metrics: ['network_receive_packet', 'network_transmit_packets'],
@@ -1510,7 +1515,7 @@ export const KubernetesDiskIO = ({ accountId, query }) => {
     try {
       const response = await apiKubernetes1.utilisationApi({
         ...query,
-        accountId,
+        accountId: chartAccountId(accountId, query),
         startDate: dateTimeRange.startDate,
         endDate: dateTimeRange.endDate,
         metrics: ['disk_read_bytes', 'disk_write_bytes'],
@@ -1638,7 +1643,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
     try {
       const response = await apiKubernetes1.utilisationApi({
         ...query,
-        accountId,
+        accountId: chartAccountId(accountId, query),
         startDate: dateTimeRange.startDate,
         endDate: dateTimeRange.endDate,
         metrics: ['disk_used', 'disk_total'],
@@ -1971,6 +1976,7 @@ export const KubernetesRequestResponseTrend = ({ accountId, query = {}, selected
     try {
       const response = await apiKubernetes1.utilisationApi({
         ...query,
+        accountId: chartAccountId(accountId, query),
         startDate: dateTimeRange.startDate,
         endDate: dateTimeRange.endDate,
         metrics: ['http_status', 'http_max_response_time'],
