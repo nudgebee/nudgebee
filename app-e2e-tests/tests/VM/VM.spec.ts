@@ -68,7 +68,7 @@ test("Virtual Machines tab lists the fleet inventory with its toolbar", { tag: [
 
   await expect(vm.inventoryRoot).toBeVisible();
   await expect(vm.inventorySearch).toBeVisible();
-  await expect(vm.inventorySearch).toHaveAttribute("placeholder", "Search By Name Or Resource ID");
+  await expect(vm.inventorySearch).toHaveAttribute("placeholder", "Search By Name, IP Or Resource ID");
 
   const rows = await vm.rowCount(INVENTORY_TABLE, vm.inventoryRoot);
 
