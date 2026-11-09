@@ -6,20 +6,20 @@ authors = [{ name = "Nudgebee", email = "dev@nudgebee.com" }]
 requires-python = ">=3.11,<4"
 dependencies = [
     "python-dotenv>=1.2.2,<2",
-    "fastapi==0.141.1",
+    "fastapi==0.162.0",
     "slack-bolt==1.30.0",
     # Direct dep: webhook_auth.py uses slack_sdk.signature.SignatureVerifier for the
     # inbound Slack HMAC gate. Pinned explicitly (not just transitively via slack-bolt)
     # so the security boundary can't break under a slack-bolt resolution change.
-    "slack-sdk==3.45.0",
+    "slack-sdk==3.46.0",
     "sqlalchemy[asyncio]>=2.0.48,<3",
-    "aio_pika==10.1.1",
+    "aio_pika==10.2.1",
     "uvicorn>=0.34.2,<0.55.0",
     "psycopg2-binary>=2.9.11,<3",
     "asyncpg>=0.31,<0.33",
     "requests==2.34.2",
     "python-json-logger==4.2.0",
-    "pydantic==2.14.1",
+    "pydantic==2.14.2",
     "pydantic-settings>=2.13.1,<3",
     "markdown2>=2.5.5,<3",
     "tabulate==0.10.0",
@@ -55,9 +55,9 @@ dependencies = [
 dev = [
     "pre-commit==4.7.0",
     "black>=26.3.1,<27",
-    "mypy==2.4.0",
-    "flake8==7.4.1",
-    "sqlglot==30.24.0",
+    "mypy==2.4.1",
+    "flake8==7.5.0",
+    "sqlglot==30.27.0",
     "pytest>=8.3,<10.0",
     "pypdf>=6.15.0,<7",
     "aiosqlite>=0.22.1,<0.23",
