@@ -351,6 +351,19 @@ type appConfig struct {
 
 	NBAnomalyTrainingDays    int `mapstructure:"nb_anomaly_training_days"`
 	NBAnomalyEvaluationHours int `mapstructure:"nb_anomaly_evaluation_hours"`
+	// NBAnomalyHourlyBudget is how many anomaly checks one hourly run enqueues
+	// in total. It is split fairly across tenants; a tenant with more work than
+	// its share gets a window that moves each hour, so all of its apps are still
+	// checked. Set it to what the consumers drain inside the deadline (pods x
+	// concurrency x deadline / seconds per check). 0 (the default) means no
+	// cap, so deploying this caps nothing until an environment sets it. A
+	// manual trigger for one account is never capped.
+	NBAnomalyHourlyBudget int `mapstructure:"nb_anomaly_hourly_budget"`
+	// NBAnomalyWorkItemDeadlineMinutes is how long a queued anomaly check stays
+	// worth running. Kept under the hourly run so one run's leftovers don't
+	// overlap the next. A check consumed after it is skipped and logged as
+	// expired; the broker's 1-hour TTL stays as the backstop. 0 means no deadline.
+	NBAnomalyWorkItemDeadlineMinutes int `mapstructure:"nb_anomaly_work_item_deadline_minutes"`
 	// When true, a Kubernetes anomaly is resolved only once its latest
 	// anomalous detection is NBAnomalyCloseStableHours old and a later run
 	// found it clean, so one that flaps hour to hour stays open instead of
@@ -781,6 +794,8 @@ func init() {
 
 	viper.SetDefault("nb_anomaly_training_days", 7)
 	viper.SetDefault("nb_anomaly_evaluation_hours", 1)
+	viper.SetDefault("nb_anomaly_hourly_budget", 0)
+	viper.SetDefault("nb_anomaly_work_item_deadline_minutes", 55)
 	viper.SetDefault("feature_anomaly_stable_close_enabled", false)
 	viper.SetDefault("nb_anomaly_close_stable_hours", 3)
 	viper.SetDefault("feature_conversation_target_visibility_enabled", false)
