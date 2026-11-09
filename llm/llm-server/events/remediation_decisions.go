@@ -13,6 +13,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 )
 
@@ -166,6 +167,8 @@ func (r *EventAnalysisRepository) ClaimRemediationDecision(ctx *security.Request
 	if d.StepKey != "" {
 		data["step_key"] = d.StepKey
 	}
+	// The process that holds the claim, as nb_workers names it: a run it never settles is reaped once it is gone.
+	data["worker_type"], data["worker"] = config.SERVICE_NAME, config.Config.ServerName
 	dataJSON, err := json.Marshal(data)
 	if err != nil {
 		return "", nil, fmt.Errorf("ClaimRemediationDecision: marshal: %w", err)
@@ -279,8 +282,9 @@ func claimDecisionInTx(goCtx context.Context, tx *sqlx.Tx, d RemediationDecision
 	return id, nil, nil
 }
 
-// SettleRemediationRun records how a claimed run ended, only if still InProgress (first writer wins vs the reaper),
-// and reports whether it did. Under ctx: a stalled database fails at the deadline; the reaper later marks it Unknown.
+// SettleRemediationRun records how a claimed run ended, if still InProgress or reaped Unknown (a worker counted dead
+// after a heartbeat gap may still finish its send), and reports whether it did. Under ctx: a stalled database fails
+// at the deadline; the reaper later marks it Unknown.
 func (r *EventAnalysisRepository) SettleRemediationRun(ctx *security.RequestContext, runId, status string, patch map[string]any, statusMessage string) (bool, error) {
 	if patch == nil {
 		patch = map[string]any{} // jsonb || 'null' would turn the row's data into an array
@@ -290,8 +294,9 @@ func (r *EventAnalysisRepository) SettleRemediationRun(ctx *security.RequestCont
 		return false, fmt.Errorf("SettleRemediationRun: marshal: %w", err)
 	}
 	res, err := r.dbManager.Db.ExecContext(ctx.GetContext(), `UPDATE event_resolution
-		    SET status = $2, data = COALESCE(NULLIF(data, 'null'::jsonb), '{}'::jsonb) || $3::jsonb, status_message = $4, updated_at = NOW()
-		  WHERE id = $1 AND type = 'CommandExecution' AND status = 'InProgress'`, runId, status, string(patchJSON), statusMessage)
+		    SET status = $2, data = (COALESCE(NULLIF(data, 'null'::jsonb), '{}'::jsonb) - 'reaped') || $3::jsonb, status_message = $4, updated_at = NOW()
+		  WHERE id = $1 AND type = 'CommandExecution'
+		    AND (status = 'InProgress' OR (status = 'Unknown' AND COALESCE(data->>'reaped', '') = 'true'))`, runId, status, string(patchJSON), statusMessage)
 	if err != nil {
 		return false, fmt.Errorf("SettleRemediationRun: %w", err)
 	}
@@ -302,16 +307,25 @@ func (r *EventAnalysisRepository) SettleRemediationRun(ctx *security.RequestCont
 	return n == 1, nil
 }
 
-// ReapRemediationRuns marks Unknown every run still InProgress UnknownRerunWait after it was claimed: its
-// settle never happened (the process died, the database was down). It returns how many it marked. An automation run
-// whose wait was set up is not one: its watch's end settles it (AutomationRunsToSettle), however long it runs.
-func ReapRemediationRuns(ctx context.Context, db *sqlx.DB) (int64, error) {
+// ReapRemediationRuns marks Unknown every run still InProgress whose settle will not come: claimed UnknownRerunWait
+// ago (the database was down), or by a worker whose nb_workers row is gone (the leader removes it after a heartbeat
+// gap; a new process writes its row only at its first heartbeat, so the claim must be older than the heartbeat
+// timeout), or by this very process before it started (uptime; an OOMKilled container or a docker restart keeps its
+// worker name, so its row never goes away). It returns how many it marked. An automation run whose wait was set up
+// is not one: its watch's end settles it (AutomationRunsToSettle), however long it runs.
+func ReapRemediationRuns(ctx context.Context, db *sqlx.DB, uptime time.Duration) (int64, error) {
 	n, err := affected(db.ExecContext(ctx, `UPDATE event_resolution
 		    SET status = 'Unknown', data = COALESCE(NULLIF(data, 'null'::jsonb), '{}'::jsonb) || '{"reaped": true}'::jsonb,
 		        status_message = 'No result was recorded. The command may have run.', updated_at = NOW()
-		  WHERE type = 'CommandExecution' AND status = 'InProgress' AND created_at < LOCALTIMESTAMP - $1::interval
+		  WHERE type = 'CommandExecution' AND status = 'InProgress'
+		    AND (created_at < LOCALTIMESTAMP - $1::interval
+		         OR (NULLIF(data->>'worker', '') IS NOT NULL AND created_at < LOCALTIMESTAMP - make_interval(secs => $5)
+		             AND NOT EXISTS (SELECT 1 FROM nb_workers w
+		                 WHERE w.worker_type = data->>'worker_type' AND w.worker_name = data->>'worker'))
+		         OR (data->>'worker_type' = $2 AND data->>'worker' = $3 AND created_at < LOCALTIMESTAMP - make_interval(secs => $4)))
 		    AND NOT (COALESCE(data->>'kind', '') = 'automation' AND COALESCE(data->>'automation_watch_id', '') <> '')`,
-		fmt.Sprintf("%d seconds", int(UnknownRerunWait.Seconds()))))
+		fmt.Sprintf("%d seconds", int(UnknownRerunWait.Seconds())), config.SERVICE_NAME, config.Config.ServerName,
+		uptime.Seconds(), config.Config.ServerHeartBeatTimeoutSecond))
 	if err != nil {
 		return 0, fmt.Errorf("ReapRemediationRuns: %w", err)
 	}

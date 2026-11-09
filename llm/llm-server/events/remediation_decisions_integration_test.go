@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 )
 
@@ -43,7 +44,13 @@ func decisionsDB(t *testing.T) (*EventAnalysisRepository, *sqlx.DB) {
 	t.Cleanup(func() { _ = db.Close(); _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE"); _ = admin.Close() })
 	_, err = db.Exec(`CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
 		CREATE TABLE event_log_analysis (LIKE public.event_log_analysis INCLUDING ALL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL)`)
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL);
+		CREATE TABLE nb_workers (LIKE public.nb_workers INCLUDING ALL)`)
+	require.NoError(t, err)
+	// This process is a live worker: its claims are reaped only by time (ReapRemediationRuns).
+	config.Config.ServerName = "worker-under-test"
+	config.Config.ServerHeartBeatTimeoutSecond = 30
+	_, err = db.Exec(`INSERT INTO nb_workers (worker_type, worker_name) VALUES ($1, $2)`, config.SERVICE_NAME, config.Config.ServerName)
 	require.NoError(t, err)
 	return NewEventAnalysisRepository(&common.DatabaseManager{Db: db}), db
 }
@@ -399,7 +406,7 @@ func TestReaperMarksAbandonedRunsUnknown(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reaped, err := ReapRemediationRuns(context.Background(), f.db)
+			reaped, err := ReapRemediationRuns(context.Background(), f.db, time.Hour)
 			require.NoError(t, err)
 			counts <- reaped
 		}()
@@ -418,10 +425,55 @@ func TestReaperMarksAbandonedRunsUnknown(t *testing.T) {
 	require.NoError(t, f.db.Get(&status, `SELECT status FROM event_resolution WHERE id = $1`, young))
 	require.Equal(t, RunStatusInProgress, status)
 
-	// A settle arriving after the reaper changes nothing.
+	// A settle arriving after the reaper records the real outcome: the run may have been counted lost while its
+	// worker was only slow (#42888).
 	settled, err := f.repo.SettleRemediationRun(f.ctx, old, RunStatusSuccess, map[string]any{"exit_code": 0}, "late")
 	require.NoError(t, err)
+	require.True(t, settled)
+	var reaped bool
+	require.NoError(t, f.db.Get(&status, `SELECT status FROM event_resolution WHERE id = $1`, old))
+	require.NoError(t, f.db.Get(&reaped, `SELECT COALESCE(data->>'reaped', '') = 'true' FROM event_resolution WHERE id = $1`, old))
+	require.Equal(t, RunStatusSuccess, status)
+	require.False(t, reaped)
+	// But a settled run is settled: a second settle changes nothing.
+	settled, err = f.repo.SettleRemediationRun(f.ctx, old, RunStatusFailed, nil, "later")
+	require.NoError(t, err)
 	require.False(t, settled)
+}
+
+// A run whose claimer will never settle it is Unknown within a minute, not UnknownRerunWait later (#42888): the
+// worker's nb_workers row is gone (the leader removed it after a heartbeat gap), or this process claimed it before it
+// last started (a restart under the same worker name). A live worker's young run is left alone, and so is a run
+// claimed within the heartbeat timeout: a new process has no nb_workers row until its first heartbeat.
+func TestReaperMarksRunsOfGoneWorkersUnknown(t *testing.T) {
+	f := newDecisionFixture(t)
+	live, c := f.decide(f.event(), RunStatusInProgress, restart)
+	require.Nil(t, c)
+	gone, c := f.decide(f.event(), RunStatusInProgress, "kubectl rollout restart deployment/web -n shop")
+	require.Nil(t, c)
+	newPod, c := f.decide(f.event(), RunStatusInProgress, "kubectl rollout restart deployment/cache -n shop")
+	require.Nil(t, c)
+	for id, worker := range map[string]string{gone: "llm-server-old-pod", newPod: "llm-server-new-pod"} {
+		_, err := f.db.Exec(`UPDATE event_resolution SET data = data || jsonb_build_object('worker', $2::text) WHERE id = $1`, id, worker)
+		require.NoError(t, err)
+	}
+	f.age(gone, "40 seconds")
+	before, c := f.decide(f.event(), RunStatusInProgress, "kubectl rollout restart deployment/db -n shop")
+	require.Nil(t, c)
+	f.age(before, "90 seconds")
+
+	reaped, err := ReapRemediationRuns(context.Background(), f.db, time.Minute)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, reaped)
+	require.NoError(t, f.db.Get(new(string), `SELECT status FROM event_resolution WHERE id = $1 AND status = 'InProgress'`, newPod),
+		"a run claimed within the heartbeat timeout by a worker with no row yet is still running")
+	var status string
+	require.NoError(t, f.db.Get(&status, `SELECT status FROM event_resolution WHERE id = $1`, live))
+	require.Equal(t, RunStatusInProgress, status)
+	require.NoError(t, f.db.Get(&status, `SELECT status FROM event_resolution WHERE id = $1`, gone))
+	require.Equal(t, RunStatusUnknown, status, "its worker is not in nb_workers")
+	require.NoError(t, f.db.Get(&status, `SELECT status FROM event_resolution WHERE id = $1`, before))
+	require.Equal(t, RunStatusUnknown, status, "claimed by this worker before it started")
 }
 
 // A claim that cannot get its lock or its database gives up at its deadline and records nothing, so
@@ -547,7 +599,7 @@ func TestAutomationRunSettlesFromItsWatch(t *testing.T) {
 	stuck := run(watchRow("ACTIVE", "-1 hour", `{"status":"RUNNING","ended":false}`))
 	noWait := run("")
 
-	reaped, err := ReapRemediationRuns(context.Background(), f.db)
+	reaped, err := ReapRemediationRuns(context.Background(), f.db, time.Hour)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, reaped, "only the run whose wait was never set up")
 	var status string

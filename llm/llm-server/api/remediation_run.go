@@ -478,8 +478,10 @@ func checkRejection(ctx *security.RequestContext, accountId, provider, command s
 // runNotSettledMessage answers a run whose result could not be confirmed as saved.
 const runNotSettledMessage = "This run's outcome could not be confirmed: saving its result failed or could not be verified, so its recorded state may not match what happened. Check the cluster, and do not run this step again until its recorded state is reconciled."
 
-// RegisterRemediationRunReaper starts the leader job that marks Unknown every run still InProgress
-// events.UnknownRerunWait after it was claimed: the process that claimed it died, or its settle failed.
+// RegisterRemediationRunReaper starts the leader job that marks Unknown every run still InProgress whose settle
+// will not come (events.ReapRemediationRuns): claimed UnknownRerunWait ago, or by a worker that is gone. The
+// restart sweeps (conversation_sync.go) run the same reap before they re-run a turn, so the turn reads the run as
+// unknown, not as running.
 func RegisterRemediationRunReaper() error {
 	return common.NewLeaderIntervalJob("remediation_run_reaper", reapRemediationRuns, time.Minute)
 }
@@ -491,7 +493,7 @@ func reapRemediationRuns() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), decisionDBTimeout)
 	defer cancel()
-	reaped, err := events.ReapRemediationRuns(ctx, dbManager.Db)
+	reaped, err := events.ReapRemediationRuns(ctx, dbManager.Db, time.Since(processStartedAt))
 	if err != nil {
 		return fmt.Errorf("remediation_run_reaper: %w", err)
 	}

@@ -603,3 +603,24 @@ describe('an alert re-sent while it keeps firing (#44095)', () => {
     expect(fired.text).toBe(`Alert fired · still firing, 10 alerts ${clockOnly(spread[0].starts_at)}–${clockOnly(spread[9].starts_at)}`);
   });
 });
+
+describe('a run with no recorded result (#42888)', () => {
+  const res = { plan_version: 'pv1', actions: [{ action: 'Raise the timeout', execute_command: 'gcloud run services update api --timeout 60' }] };
+  const row = {
+    id: 'r1',
+    type: 'CommandExecution',
+    status: 'Unknown',
+    status_message: 'No result was recorded. The command may have run.',
+    created_at: '2026-10-30T07:53:02Z',
+    updated_at: '2026-10-30T08:08:33Z',
+    data: { command: 'gcloud run services update api --timeout 60', option: 1, plan_version: 'pv1', step: '0:apply', reaped: true },
+  };
+  it('reads "Outcome unknown" at the approval time, never "Ran" when the server gave up on it', () => {
+    const ran = timelineOf({ res, rows: [row], loop: {}, assistant: 'Nubi' })
+      .flatMap((it) => it.steps || [])
+      .find((st) => st.key === 'ran');
+    expect(ran.text).toMatch(/^Outcome unknown /);
+    expect(ran.detail).toBe('No result was recorded. The command may have run.');
+    expect(ran.at).toBe('2026-10-30T07:53:02Z');
+  });
+});

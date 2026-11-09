@@ -1063,7 +1063,18 @@ export function timelineOf({ res, rows, labels, loop, nbStatus, pending = {}, as
         detail: trimmed(data.refused_reason) || errorFirstLine(data.error),
         at: r.updated_at || r.created_at || '',
       });
-    } else if (r.status === 'Success' || r.status === 'Unknown') {
+    } else if (r.status === 'Unknown') {
+      // No result was recorded (the process that sent it is gone, or nothing came back): it may have run. Dated by
+      // the approval, not by when the server gave up on it.
+      steps.push({
+        key: 'ran',
+        icon: 'ran',
+        text: ranText('Outcome unknown'),
+        command: full,
+        detail: trimmed(r.status_message),
+        at: r.created_at || '',
+      });
+    } else if (r.status === 'Success') {
       steps.push({
         key: 'ran',
         icon: 'ran',

@@ -166,8 +166,22 @@ func syncDeadWorkerMessages() error {
 	})
 
 	slog.Info("sync: restarting conversation messages for dead workers", "count", len(messages))
+	reapRunsBeforeRestart(messages)
 	restartMessages(dao, messages)
 	return nil
+}
+
+// reapRunsBeforeRestart marks Unknown the runs whose claimer is gone before its turns are re-run, so a restarted
+// turn reads "outcome unknown" and does not act on "running now" (#42888). Listed first, reaped second: a worker
+// row removed between the two reads only enlarges what is reaped, never what is restarted. A failed reap still
+// restarts: the run reaper's next tick catches it.
+func reapRunsBeforeRestart(messages []core.ConversationMessage) {
+	if len(messages) == 0 {
+		return
+	}
+	if err := reapRemediationRuns(); err != nil {
+		slog.Error("sync: runs of dead workers not reaped before restart", "error", err)
+	}
 }
 
 // syncOwnOrphanMessages restarts the in-progress messages this worker owns. It runs
@@ -194,6 +208,11 @@ func syncOwnOrphanMessages() error {
 		return isOwnOrphanRecoverable(message, cutoff)
 	})
 
+	// Every boot reaps the runs this process claimed before it restarted (#42888), whether or not a turn was
+	// orphaned with them: a run from the panel or Slack has no turn, and the leader's reaper only knows its own name.
+	if err := reapRemediationRuns(); err != nil {
+		slog.Error("sync: own runs not reaped at boot", "error", err)
+	}
 	if len(messages) == 0 {
 		return nil
 	}
