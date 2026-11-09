@@ -124,7 +124,7 @@
     "jest": "^30.5.2",
     "jest-environment-jsdom": "^30.5.2",
     "jsonwebtoken": "^9.0.2",
-    "oxlint": "^1.85.0",
+    "oxlint": "^1.90.0",
     "postcss": "^8.5.31",
     "prettier": "^2.3.2",
     "sass": "^1.105.2",
