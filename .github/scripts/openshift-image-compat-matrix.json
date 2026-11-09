@@ -64,5 +64,12 @@
     "smoke": "ls /licenses",
     "immutable_workdir": true,
     "writable": "/var/lib/vulnerability/db"
+  },
+  {
+    "name": "postgres-client",
+    "context": "deploy/containers/postgres-client",
+    "enforced": true,
+    "smoke": "pg_isready --version",
+    "immutable_workdir": true
   }
 ]

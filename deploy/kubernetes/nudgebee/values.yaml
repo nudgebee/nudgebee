@@ -10,7 +10,8 @@ global:
     # Registry for the names below. Empty uses global.image.registry. A value
     # with a path, such as registry.example.com/postgres:16, is used as is.
     registry: ''
-    # UBI 9 image with the PostgreSQL client tools (pg_isready).
+    # UBI 9 image with the PostgreSQL client tools (pg_isready), built from
+    # deploy/containers/postgres-client; bump its VERSION and this tag together.
     postgres: 'postgres-client:ubi9-nb1'
     curl: 'curl:8.23.0'
   # `helm test` connection pods only (each service chart's
