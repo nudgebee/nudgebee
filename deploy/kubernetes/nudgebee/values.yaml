@@ -3,8 +3,8 @@ global:
     registry: 'ghcr.io/nudgebee'
   imagePullSecrets: []
   initImages:
-    # -nb1 rebuilds gosu on a patched Go (clears 1C/14H Go-stdlib CVEs); fully clean.
-    postgres: 'ghcr.io/nudgebee/postgres:16.15-alpine-nb1'
+    # UBI 9 image with the PostgreSQL client tools (pg_isready).
+    postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
     curl: 'ghcr.io/nudgebee/curl:8.23.0'
   # `helm test` connection pods only (each service chart's
   # templates/tests/test-connection.yaml). A full ref, like initImages above,
