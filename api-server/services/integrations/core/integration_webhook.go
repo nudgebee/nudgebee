@@ -599,7 +599,7 @@ func ProcessStoredWebhook(sc *security.RequestContext, webhookRowID string) erro
 	// the row tells the Activity Log why.
 	var lateNote *string
 	late := time.Duration(row.ReceivedAgeSeconds * float64(time.Second))
-	if skipped := lateAnalysisSkip(late); skipped != "" {
+	if skipped := LateAnalysisSkip(late); skipped != "" {
 		note := fmt.Sprintf("stored; investigation skipped: processed %s after it was received", late.Round(time.Minute))
 		if skipped == eventtypes.AnalysisSkippedTooOld {
 			note = fmt.Sprintf("stored; investigation, notifications and workflows skipped: processed %s after it was received", late.Round(time.Minute))

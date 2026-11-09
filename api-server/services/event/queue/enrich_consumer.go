@@ -175,7 +175,13 @@ func processEventEnrichment(msgCtx context.Context, data []byte) error {
 // post-process pipeline. Published rather than called directly so triage and the
 // LLM step keep running on their own queue's workers instead of occupying an
 // enrichment slot.
+//
+// The event is marked ready first: until then the recovery sweep leaves it to
+// enrichment, and from then on a lost publish is re-driven like any other.
 func publishPostProcessForEnrichedEvent(msgCtx context.Context, msg eventtypes.EventEnrichmentMessage, logger *slog.Logger) {
+	if err := event.MarkPostProcessReady(msgCtx, msg.EventID); err != nil {
+		logger.Error("event_enrich_queue: failed to mark event ready for post-process", "error", err)
+	}
 	err := common.MqPublish(
 		config.Config.RabbitMqEventPostProcessExchange,
 		config.Config.RabbitMqEventPostProcessQueue,

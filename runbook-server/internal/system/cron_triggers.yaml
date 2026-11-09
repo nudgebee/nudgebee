@@ -501,6 +501,17 @@
     num_retries: 0
     timeout_seconds: 300
   comment: Re-drive webhook deliveries the queue never processed, every 5 minutes
+- name: Event Post-Process Recovery
+  webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
+  schedule: '*/5 * * * *'
+  payload: {}
+  headers:
+    - name: X-ACTION-TOKEN
+      value_from_env: ACTION_API_SERVER_TOKEN
+  retry_conf:
+    num_retries: 0
+    timeout_seconds: 300
+  comment: Re-drive new events whose triage and notification the queue lost, every 5 minutes
 - name: Security recommendation refresh
   webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
   schedule: '30 */2 * * *'

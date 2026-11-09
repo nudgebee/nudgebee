@@ -34,9 +34,11 @@ const (
 	stuckWebhookRecordOnlyAge = 24 * time.Hour
 )
 
-// lateAnalysisSkip is the eventtypes.AnalysisSkippedLabel value for a delivery
-// processed late after it was received, or "" when it may be investigated.
-func lateAnalysisSkip(late time.Duration) string {
+// LateAnalysisSkip is the eventtypes.AnalysisSkippedLabel value for work done
+// this long after it was due, or "" when it may be investigated. Used for a
+// delivery processed late after it was received, and by the event post-process
+// consumer for an event post-processed late after it was ready.
+func LateAnalysisSkip(late time.Duration) string {
 	maxAge := stuckWebhookMaxAge()
 	switch {
 	case maxAge <= 0 || late <= maxAge:
@@ -50,7 +52,7 @@ func lateAnalysisSkip(late time.Duration) string {
 
 // stuckWebhookMaxAge is how long after receipt a delivery may still be
 // investigated. One processed later, by recovery or by a backed-up queue, is
-// stored as an event without an investigation (see lateAnalysisSkip). 0
+// stored as an event without an investigation (see LateAnalysisSkip). 0
 // investigates every delivery however late.
 func stuckWebhookMaxAge() time.Duration {
 	return time.Duration(config.Config.StuckWebhookRecoveryMaxAgeMinutes) * time.Minute

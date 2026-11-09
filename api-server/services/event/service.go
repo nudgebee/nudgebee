@@ -3031,7 +3031,13 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		}
 	}
 
-	query := `INSERT INTO events ("id", "finding_id", "title", "description", "source", "aggregation_key", "priority", "subject_type", "subject_name", "subject_namespace", "subject_node", "service_key", "fingerprint", "evidences", "tenant", "cloud_account_id", "status", "finding_type","cluster", "starts_at", "labels", "updated_at", "ends_at", "cloud_resource_id", "category", "created_at", "urgency", "subject_owner", "subject_owner_kind", "nb_status")
+	// The state row is written by the same statement as the event (#43441), so an
+	// event can never be stored without the record that its post-processing is
+	// owed. Only a genuine insert gets one: an update has been through the
+	// pipeline already. A deferred (asynchronously enriched) event is not ready
+	// until the enrichment consumer says so.
+	query := `WITH ev AS (
+			INSERT INTO events ("id", "finding_id", "title", "description", "source", "aggregation_key", "priority", "subject_type", "subject_name", "subject_namespace", "subject_node", "service_key", "fingerprint", "evidences", "tenant", "cloud_account_id", "status", "finding_type","cluster", "starts_at", "labels", "updated_at", "ends_at", "cloud_resource_id", "category", "created_at", "urgency", "subject_owner", "subject_owner_kind", "nb_status")
 			 VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
 			 ON CONFLICT (tenant, cloud_account_id, finding_id)
 			 DO UPDATE SET
@@ -3059,7 +3065,13 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 				, urgency = EXCLUDED.urgency
 				, subject_owner = EXCLUDED.subject_owner
 				, subject_owner_kind = EXCLUDED.subject_owner_kind
-			 RETURNING id, (xmax = 0) AS is_insert`
+			 RETURNING id, (xmax = 0) AS is_insert
+		), state AS (
+			INSERT INTO event_post_process_state (event_id, ready_at)
+			SELECT id, CASE WHEN $31 THEN NULL ELSE now() END FROM ev WHERE is_insert
+			ON CONFLICT (event_id) DO NOTHING
+		)
+		SELECT id, is_insert FROM ev`
 
 	if id == "" {
 		id = common.GenerateUUID()
@@ -3112,7 +3124,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 	// otherwise be handed, and publish, an id that names no event (#40181).
 	var storedId string
 	var isInsert bool
-	err = dbms.Db.QueryRow(query, id, event.FindingId, event.Title, event.Description, event.Source, event.AggregationKey, event.Priority, event.SubjectType, event.SubjectName, event.SubjectNamespace, event.SubjectNode, event.ServiceKey, event.Fingerprint, evidences, event.Tenant, event.AccountId, event.Status, event.FindingType, event.Cluster, event.StartsAt, labels, time.Now().UTC(), event.EndsAt, nullableCloudResourceId, event.Category, event.CreatedAt, event.Urgency, event.SubjectOwner, event.SubjectOwnerKind, nbStatus).Scan(&storedId, &isInsert)
+	err = dbms.Db.QueryRow(query, id, event.FindingId, event.Title, event.Description, event.Source, event.AggregationKey, event.Priority, event.SubjectType, event.SubjectName, event.SubjectNamespace, event.SubjectNode, event.ServiceKey, event.Fingerprint, evidences, event.Tenant, event.AccountId, event.Status, event.FindingType, event.Cluster, event.StartsAt, labels, time.Now().UTC(), event.EndsAt, nullableCloudResourceId, event.Category, event.CreatedAt, event.Urgency, event.SubjectOwner, event.SubjectOwnerKind, nbStatus, cfg.deferPostProcess != nil).Scan(&storedId, &isInsert)
 	if err != nil {
 		slog.Error("event: failed to insert event", "error", err)
 		return id, err
@@ -4821,17 +4833,18 @@ func processTriage(ctx *security.RequestContext, newEvent map[string]any) error 
 	}
 
 	// Fetch the full event from database
+	// Failing to read the event stops the pipeline (ErrEventUnavailable): an
+	// event must not be notified without triage, and the post-process consumer
+	// leaves it for the recovery sweep to run again.
 	event, err := GetEvent(ctx, eventId)
 	if err != nil {
-		ctx.GetLogger().Error("triage: failed to fetch event", "error", err, "event_id", eventId)
-		return nil // Don't fail the entire pipeline
+		return fmt.Errorf("%w: triage: failed to fetch event: %w", ErrEventUnavailable, err)
 	}
 
 	// Get database connection
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
-		ctx.GetLogger().Error("triage: failed to get database manager", "error", err)
-		return nil
+		return fmt.Errorf("%w: triage: failed to get database manager: %w", ErrEventUnavailable, err)
 	}
 
 	// Process triage
@@ -5035,14 +5048,15 @@ var recordOnlySources = map[string]bool{
 	"GCP_Metric_Alert":     true,
 }
 
-// isRecordOnly reads recordOnlyLabel from the event's labels for an event from
-// one of recordOnlySources, and eventtypes.AnalysisSkippedTooOld for one from a
-// webhook source.
+// isRecordOnly is true for an event too old to act on
+// (eventtypes.AnalysisSkippedTooOld, see analysisSkipped), and reads
+// recordOnlyLabel from the event's labels for an event from one of
+// recordOnlySources.
 func isRecordOnly(event map[string]any) bool {
-	source, _ := event["source"].(string)
-	if integrationcore.IsWebhookAnalysisSource(source) {
-		return analysisSkipped(event) == eventtypes.AnalysisSkippedTooOld
+	if analysisSkipped(event) == eventtypes.AnalysisSkippedTooOld {
+		return true
 	}
+	source, _ := event["source"].(string)
 	return hasRecordOnlyLabel(source, event["labels"])
 }
 
@@ -5050,21 +5064,34 @@ func isRecordOnly(event map[string]any) bool {
 // the post-process map carries them in, for an event from one of
 // recordOnlySources.
 func hasRecordOnlyLabel(source string, labels any) bool {
-	if !recordOnlySources[source] {
+	if integrationcore.IsWebhookAnalysisSource(source) || !recordOnlySources[source] {
 		return false
 	}
 	return eventtypes.LabelValue(labels, recordOnlyLabel) == "true"
 }
 
-// analysisSkipped is the event's eventtypes.AnalysisSkippedLabel: why a webhook
-// processed late after it arrived is not investigated. Webhook ingestion sets
-// the label and strips it from payloads; other sources' labels are the
-// customer's, so it is read only for webhook sources.
+// PostProcessLateKey is set on the event map by the post-process consumer, to
+// an eventtypes.AnalysisSkipped* value, when the event is post-processed late
+// after it became ready (#43441). An in-memory key, not a label, so no payload
+// can set it.
+const PostProcessLateKey = "_post_process_late"
+
+// analysisSkipped is why the event is not investigated, or "": the
+// PostProcessLateKey the consumer set, or the eventtypes.AnalysisSkippedLabel of
+// a webhook processed late after it arrived. Webhook ingestion sets the label
+// and strips it from payloads; other sources' labels are the customer's, so the
+// label is read only for webhook sources. AnalysisSkippedTooOld wins over
+// AnalysisSkippedTooLate.
 func analysisSkipped(event map[string]any) string {
-	if source, _ := event["source"].(string); !integrationcore.IsWebhookAnalysisSource(source) {
-		return ""
+	late, _ := event[PostProcessLateKey].(string)
+	var label string
+	if source, _ := event["source"].(string); integrationcore.IsWebhookAnalysisSource(source) {
+		label = eventtypes.LabelValue(event["labels"], eventtypes.AnalysisSkippedLabel)
 	}
-	return eventtypes.LabelValue(event["labels"], eventtypes.AnalysisSkippedLabel)
+	if late == eventtypes.AnalysisSkippedTooOld || label == "" {
+		return late
+	}
+	return label
 }
 
 // Pipeline-step / emit seams. PostProcessEvent calls these indirectly so the
@@ -5077,7 +5104,10 @@ var (
 	emitWorkflowOnly = lifecycle.PublishToWorkflows
 )
 
-func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
+// PostProcessEvent returns ErrEventUnavailable, having run nothing after
+// triage, when triage could not read the event. Every other step's error is
+// logged and the pipeline continues.
+func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) error {
 
 	if newEvent["priority"] == nil {
 		newEvent["priority"] = EventPriorityInfo
@@ -5096,7 +5126,11 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 	// before any hook or workflow sees it: downstream gates such as
 	// notification's priority/suppressed check and llm's suppressed-skip depend
 	// on it. triage produces the classification carried by event.created.
-	runStep(ctx, "triage", triageStep, newEvent)
+	if err := triageStep(ctx, newEvent); errors.Is(err, ErrEventUnavailable) {
+		return err
+	} else if err != nil {
+		ctx.GetLogger().Error("Error processing event by", "processor", "triage", "error", err)
+	}
 
 	// A record-only event is history, not an alert: the cloud collector sends an
 	// alarm firing that started and cleared between two of its polls this way,
@@ -5107,7 +5141,7 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 	if isRecordOnly(newEvent) {
 		ctx.GetLogger().Info("event: record-only, not investigated or notified",
 			"event_id", newEvent["id"], "source", newEvent["source"], recordOnlyLabel, "true")
-		return
+		return nil
 	}
 
 	// llm runs next: it decides eligibility and, when it enqueues an
@@ -5125,6 +5159,7 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 	// created-phase hooks (notification, pagerduty-if-not-investigated) and
 	// publishes to the runbook exchange for on=event.created workflows.
 	emitLifecycle(ctx, lifecycle.PhaseEventCreated, newEvent, nil)
+	return nil
 }
 
 // ReEmitForWorkflows re-delivers an already-post-processed event to the runbook

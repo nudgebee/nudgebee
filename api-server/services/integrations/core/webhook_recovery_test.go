@@ -111,7 +111,7 @@ func TestLateAnalysisSkip(t *testing.T) {
 		60 * 24 * time.Hour: eventtypes.AnalysisSkippedTooOld,
 	}
 	for late, want := range cases {
-		assert.Equal(t, want, lateAnalysisSkip(late), "late %s", late)
+		assert.Equal(t, want, LateAnalysisSkip(late), "late %s", late)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestLateAnalysisSkipZeroMaxAgeInvestigatesEverything(t *testing.T) {
 	t.Cleanup(func() { config.Config.StuckWebhookRecoveryMaxAgeMinutes = previous })
 
 	config.Config.StuckWebhookRecoveryMaxAgeMinutes = 0
-	assert.Equal(t, "", lateAnalysisSkip(30*24*time.Hour))
+	assert.Equal(t, "", LateAnalysisSkip(30*24*time.Hour))
 }
 
 func TestConvertWebhookEventToEventAnalysisSkippedLabel(t *testing.T) {

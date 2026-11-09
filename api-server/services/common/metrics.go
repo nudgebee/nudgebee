@@ -67,6 +67,7 @@ var (
 	metricsEventProcessingFailed    metric.Int64Counter
 	metricsEventEnrichmentDuration  metric.Float64Histogram
 	metricsPlaybookBudgetExhausted  metric.Int64Counter
+	metricsEventPostProcessState    metric.Int64Counter
 	metricsPlaybookActionDuration   metric.Float64Histogram
 	metricsPlaybookActionTotal      metric.Int64Counter
 	metricsPlaybookActionFailed     metric.Int64Counter
@@ -168,6 +169,11 @@ func InitMetrics() {
 		meter,
 		"nb_services_playbook_budget_exhausted",
 		"Playbook runs that hit their deadline and returned partial evidence",
+	)
+	metricsEventPostProcessState = mustCreateInt64Counter(
+		meter,
+		"nb_services_event_post_process_state",
+		"Event post-processing outside the normal path, by outcome: redriven (re-published by the recovery sweep), late (run too late to investigate), gave_up (claim limit reached), untracked (no state row)",
 	)
 
 	metricsEventProcessingFailed = mustCreateInt64Counter(
@@ -470,6 +476,15 @@ func MetricsPlaybookBudgetExhausted(ctx context.Context) {
 		return
 	}
 	metricsPlaybookBudgetExhausted.Add(ctx, 1)
+}
+
+// MetricsEventPostProcessState counts n events post-processed outside the
+// normal path, by outcome (see the metric's description).
+func MetricsEventPostProcessState(ctx context.Context, outcome string, n int64) {
+	if metricsEventPostProcessState == nil || n == 0 {
+		return
+	}
+	metricsEventPostProcessState.Add(ctx, n, metric.WithAttributes(attribute.String("outcome", outcome)))
 }
 
 func MetricsEventProcessingTotal(ctx context.Context, eventSource, tenantId, accountId, status string) {

@@ -772,6 +772,18 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				}
 			})
 			c.JSON(200, gin.H{"status": "ok"})
+		case "Event Post-Process Recovery":
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
+				defer func() {
+					if r := recover(); r != nil {
+						ctx.GetLogger().Error("cron: panic in event post-process recovery", "panic", r)
+					}
+				}()
+				if err := event.RecoverPostProcess(ctx); err != nil {
+					ctx.GetLogger().Error("cron: failed to recover event post-processing", "error", err)
+				}
+			})
+			c.JSON(200, gin.H{"status": "ok"})
 		case "pr-lifecycle-check":
 			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				if err := account.CheckAndFollowupOpenPRs(ctx); err != nil {

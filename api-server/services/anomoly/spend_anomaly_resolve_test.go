@@ -22,8 +22,9 @@ const (
 )
 
 // Positions of the columns under test in InsertEvent's VALUES list ($1-based).
+// The last argument (31) says whether the post-process state row starts deferred.
 const (
-	eventsArgCount    = 30
+	eventsArgCount    = 31
 	eventsArgStatus   = 17
 	eventsArgStartsAt = 20
 	eventsArgEndsAt   = 23

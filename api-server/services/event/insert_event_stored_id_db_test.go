@@ -28,6 +28,8 @@ func insertEventTestDB(t *testing.T) *sqlx.DB {
 		subject_owner text, subject_owner_kind text, nb_status text, principal text,
 		UNIQUE (tenant, cloud_account_id, finding_id))`)
 	require.NoError(t, err)
+	_, err = db.Exec(postProcessStateTestDDL)
+	require.NoError(t, err)
 	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: db}, nil
 	})

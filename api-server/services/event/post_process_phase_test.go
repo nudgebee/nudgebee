@@ -1,10 +1,13 @@
 package event
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 
 	"nudgebee/services/event/lifecycle"
+	eventtypes "nudgebee/services/event/types"
 	"nudgebee/services/llm"
 	"nudgebee/services/security"
 
@@ -45,7 +48,7 @@ func testCtx() *security.RequestContext {
 
 func TestPostProcessEvent_TriageThenLLMThenEmitCreated(t *testing.T) {
 	called := stubPipeline(t, false)
-	PostProcessEvent(testCtx(), map[string]any{})
+	assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{}))
 
 	// triage must run first, llm second, then the event.created emit — the
 	// ordering downstream gates (notification suppressed/priority, llm
@@ -55,7 +58,7 @@ func TestPostProcessEvent_TriageThenLLMThenEmitCreated(t *testing.T) {
 
 func TestPostProcessEvent_EmitsCreatedEvenWhenInvestigationEnqueued(t *testing.T) {
 	called := stubPipeline(t, true)
-	PostProcessEvent(testCtx(), map[string]any{})
+	assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{}))
 
 	// The primary event.created emit fires regardless of whether an
 	// investigation was enqueued — notification (a created-phase hook) is never
@@ -108,7 +111,7 @@ func TestPostProcessEvent_RecordOnlyIsTriagedButNotActedOn(t *testing.T) {
 	for name, labels := range shapes {
 		t.Run(name, func(t *testing.T) {
 			called := stubPipeline(t, false)
-			PostProcessEvent(testCtx(), map[string]any{"source": "AWS_CloudWatch_Alarm", "labels": labels})
+			assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{"source": "AWS_CloudWatch_Alarm", "labels": labels}))
 			// Triage still counts it; no investigation, notification or workflow.
 			assert.Equal(t, []string{"triage"}, *called)
 		})
@@ -116,7 +119,7 @@ func TestPostProcessEvent_RecordOnlyIsTriagedButNotActedOn(t *testing.T) {
 	for _, source := range []string{"Azure_Monitor_Alert", "GCP_Metric_Alert"} {
 		t.Run(source, func(t *testing.T) {
 			called := stubPipeline(t, false)
-			PostProcessEvent(testCtx(), map[string]any{"source": source, "labels": map[string]any{recordOnlyLabel: "true"}})
+			assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{"source": source, "labels": map[string]any{recordOnlyLabel: "true"}}))
 			assert.Equal(t, []string{"triage"}, *called)
 		})
 	}
@@ -124,15 +127,15 @@ func TestPostProcessEvent_RecordOnlyIsTriagedButNotActedOn(t *testing.T) {
 
 func TestPostProcessEvent_WebhookTooOldIsTriagedButNotActedOn(t *testing.T) {
 	called := stubPipeline(t, false)
-	PostProcessEvent(testCtx(), map[string]any{"source": "datadog_webhook",
-		"labels": `{"nb_analysis_skipped":"too_old"}`})
+	assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{"source": "datadog_webhook",
+		"labels": `{"nb_analysis_skipped":"too_old"}`}))
 	assert.Equal(t, []string{"triage"}, *called)
 }
 
 func TestPostProcessEvent_WebhookTooLateIsNotifiedButNotInvestigated(t *testing.T) {
 	called := stubPipeline(t, false)
-	PostProcessEvent(testCtx(), map[string]any{"source": "datadog_webhook",
-		"labels": map[string]any{"nb_analysis_skipped": "too_late"}})
+	assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{"source": "datadog_webhook",
+		"labels": map[string]any{"nb_analysis_skipped": "too_late"}}))
 	assert.Equal(t, []string{"triage", "emit:" + string(lifecycle.PhaseEventCreated)}, *called)
 }
 
@@ -142,8 +145,8 @@ func TestPostProcessEvent_AnalysisSkippedLabelFromCustomerSourceIsIgnored(t *tes
 	for _, value := range []string{"too_late", "too_old"} {
 		t.Run(value, func(t *testing.T) {
 			called := stubPipeline(t, false)
-			PostProcessEvent(testCtx(), map[string]any{"source": "prometheus",
-				"labels": map[string]any{"nb_analysis_skipped": value}})
+			assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{"source": "prometheus",
+				"labels": map[string]any{"nb_analysis_skipped": value}}))
 			assert.Equal(t, []string{"triage", "llm", "emit:" + string(lifecycle.PhaseEventCreated)}, *called)
 		})
 	}
@@ -160,8 +163,71 @@ func TestPostProcessEvent_OtherLabelsAreActedOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			called := stubPipeline(t, false)
-			PostProcessEvent(testCtx(), event)
+			assert.NoError(t, PostProcessEvent(testCtx(), event))
 			assert.Equal(t, []string{"triage", "llm", "emit:event.created"}, *called)
 		})
 	}
+}
+
+// An event post-processed late after it became ready (#43441) is triaged and
+// notified but not investigated; over a day late it is record-only. This holds
+// for every source, since the consumer sets an in-memory key, not a label.
+func TestPostProcessEvent_LateKeyAppliesToEverySource(t *testing.T) {
+	for _, source := range []string{"prometheus", "anomaly", "datadog_webhook"} {
+		t.Run(source+" too late", func(t *testing.T) {
+			called := stubPipeline(t, false)
+			assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{"source": source,
+				PostProcessLateKey: eventtypes.AnalysisSkippedTooLate}))
+			assert.Equal(t, []string{"triage", "emit:" + string(lifecycle.PhaseEventCreated)}, *called)
+		})
+		t.Run(source+" too old", func(t *testing.T) {
+			called := stubPipeline(t, false)
+			assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{"source": source,
+				PostProcessLateKey: eventtypes.AnalysisSkippedTooOld}))
+			assert.Equal(t, []string{"triage"}, *called)
+		})
+	}
+}
+
+// The more severe of the webhook's ingestion lateness and the consumer's wins.
+func TestAnalysisSkipped_TooOldWins(t *testing.T) {
+	webhook := func(label, key string) map[string]any {
+		e := map[string]any{"source": "datadog_webhook", "labels": map[string]any{eventtypes.AnalysisSkippedLabel: label}}
+		if key != "" {
+			e[PostProcessLateKey] = key
+		}
+		return e
+	}
+	assert.Equal(t, eventtypes.AnalysisSkippedTooOld, analysisSkipped(webhook(eventtypes.AnalysisSkippedTooLate, eventtypes.AnalysisSkippedTooOld)))
+	assert.Equal(t, eventtypes.AnalysisSkippedTooOld, analysisSkipped(webhook(eventtypes.AnalysisSkippedTooOld, eventtypes.AnalysisSkippedTooLate)))
+	assert.Equal(t, eventtypes.AnalysisSkippedTooLate, analysisSkipped(webhook(eventtypes.AnalysisSkippedTooLate, "")))
+	assert.Equal(t, eventtypes.AnalysisSkippedTooLate, analysisSkipped(webhook("", eventtypes.AnalysisSkippedTooLate)))
+}
+
+// When triage cannot read the event nothing after it runs: an event must not be
+// notified untriaged. The error tells the consumer to leave it for the sweep.
+func TestPostProcessEvent_UnreadableEventStopsAfterTriage(t *testing.T) {
+	called := stubPipeline(t, false)
+	triageStep = func(_ *security.RequestContext, _ map[string]any) error {
+		*called = append(*called, "triage")
+		return fmt.Errorf("%w: connection refused", ErrEventUnavailable)
+	}
+
+	err := PostProcessEvent(testCtx(), map[string]any{"source": "prometheus"})
+
+	assert.ErrorIs(t, err, ErrEventUnavailable)
+	assert.Equal(t, []string{"triage"}, *called)
+}
+
+// Any other triage failure is logged and the event is still investigated and
+// notified, as before.
+func TestPostProcessEvent_OtherTriageErrorsContinue(t *testing.T) {
+	called := stubPipeline(t, false)
+	triageStep = func(_ *security.RequestContext, _ map[string]any) error {
+		*called = append(*called, "triage")
+		return errors.New("rule evaluation failed")
+	}
+
+	assert.NoError(t, PostProcessEvent(testCtx(), map[string]any{"source": "prometheus"}))
+	assert.Equal(t, []string{"triage", "llm", "emit:event.created"}, *called)
 }
