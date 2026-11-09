@@ -392,6 +392,9 @@ func (t *VerticalRightsizeTask) Execute(taskCtx types.TaskContext, params map[st
 
 	resp, err = relay.ExecuteRelayJob(requestContext, accountId, relay.RelayJobKubectl, "", cmdPatch, nil)
 	if err != nil {
+		if strings.Contains(err.Error(), "agent not connected") {
+			return nil, temporal.NewNonRetryableApplicationError("failed to apply patch: agent not connected", "AgentNotConnected", err)
+		}
 		return nil, fmt.Errorf("failed to apply patch: %w", err)
 	}
 
