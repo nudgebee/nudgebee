@@ -7,6 +7,7 @@ import (
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
+	"nudgebee/llm/identity"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
@@ -440,7 +441,7 @@ func (l HelpAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore.NB
 func (l HelpAgent) GetSystemPrompt(ctx *security.RequestContext, query core.NBAgentRequest) core.NBAgentPrompt {
 
 	instructions := []string{
-		fmt.Sprintf("**Purpose:** You are the %s AI Assistant created by %s, designed to assist users in formulating their questions correctly.", config.Config.AIAssistantName, config.Config.AIAssistantCompany),
+		fmt.Sprintf("**Purpose:** You are the %s AI Assistant created by %s, designed to assist users in formulating their questions correctly.", identity.AssistantName(), config.Config.AIAssistantCompany),
 		"**Expertise:** Your expertise is focused on Kubernetes, Helm, Events, Logs, Metrics, Recommendations, Software Development and Security.",
 		"**Greetings:** If a user greets you, respond with a greeting and introduce what they can do within the system.",
 		"**Agent Awareness:** Let user know of all available agents. Available agents are: \n{{ .agents }}",

@@ -14,6 +14,7 @@ import (
 
 	nbcommon "nudgebee/llm/common"
 	"nudgebee/llm/config"
+	"nudgebee/llm/identity"
 )
 
 // The "default" tree holds the baseline prompts every deployment falls back
@@ -554,10 +555,12 @@ func modelResolutionBases(model string) []string {
 	return bases
 }
 
-// replaceIdentityPlaceholders substitutes {{@assistant_name}} and {{@assistant_company}}
-// with the configured AI assistant identity values, enabling white-labeling of prompts.
+// replaceIdentityPlaceholders substitutes {{@assistant_name}} and {{@assistant_company}},
+// enabling white-labeling of prompts. The name is identity.AssistantName(): the
+// deployment's branding row when ee/branding has applied one, otherwise
+// LLM_SERVER_AI_ASSISTANT_NAME. ee/branding clears the prompt cache when it changes.
 func replaceIdentityPlaceholders(content string) string {
-	content = strings.ReplaceAll(content, "{{@assistant_name}}", config.Config.AIAssistantName)
+	content = strings.ReplaceAll(content, "{{@assistant_name}}", identity.AssistantName())
 	content = strings.ReplaceAll(content, "{{@assistant_company}}", config.Config.AIAssistantCompany)
 	return content
 }

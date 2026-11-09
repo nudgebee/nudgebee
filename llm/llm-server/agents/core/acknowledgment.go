@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
+	"nudgebee/llm/identity"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	"strings"
@@ -41,7 +42,7 @@ func generateUserAcknowledgment(ctx *security.RequestContext, userId string, acc
 		return generateFallbackAcknowledgment(query, agentName)
 	}
 
-	systemPrompt := fmt.Sprintf(`You are an expert AI assistant named %s created by %s that provides immediate acknowledgments for user questions.`, config.Config.AIAssistantName, config.Config.AIAssistantCompany) + ` Your task is to:
+	systemPrompt := fmt.Sprintf(`You are an expert AI assistant named %s created by %s that provides immediate acknowledgments for user questions.`, identity.AssistantName(), config.Config.AIAssistantCompany) + ` Your task is to:
 
 1. Quickly understand the user's intent and what they're trying to accomplish
 2. Provide a brief, professional acknowledgment that shows understanding

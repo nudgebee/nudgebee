@@ -26,6 +26,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/historyscrub"
+	"nudgebee/llm/identity"
 	"nudgebee/llm/memory"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
@@ -292,6 +293,8 @@ func main() {
 	// and never shrinks. The cleanup walks the map once a minute and
 	// drops expired entries.
 	egressfilter.StartTenantConfigCacheCleanup(syncCtx)
+	// EE: name the assistant after this deployment's branding row. No-op on OSS.
+	identity.StartBrandingRefreshFn(syncCtx)
 	go knowledge.StartIntegrationKBSync(syncCtx)
 	slog.Info("main: started integration KB sync background thread")
 
