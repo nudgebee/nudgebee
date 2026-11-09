@@ -56,7 +56,7 @@ func usersByTenantTable(name string, includeBees bool) TableDefinition {
 					))
 					FROM user_roles ur
 					LEFT JOIN roles r ON r.value = ur.role
-					WHERE ur.user_id = u.id AND ur.entity_type = 'account'),
+					WHERE ur.user_id = u.id AND ur.entity_type = 'account' AND ur.tenant_id = tu.tenant),
 					'[]'::json
 				) as user_account_roles,
 				COALESCE(
