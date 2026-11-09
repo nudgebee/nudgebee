@@ -249,7 +249,7 @@ Before flipping production traffic onto the install:
 - [ ] **Observability sidecars** (Datadog / NewRelic agents / Prometheus exporters) wired in if you run them — Nudgebee already exposes Prometheus metrics on each service's `/metrics`.
 - [ ] **HPA / KEDA** (optional) — bundled charts don't add autoscalers by default.
 - [ ] **Image registry mirrored**, if you don't want to fetch from `ghcr.io/nudgebee` at deploy time.
-- [ ] **For GitOps (Argo CD / Flux):** explicitly set `NEXTAUTH_SECRET`, `ACTION_API_SERVER_TOKEN`, `CLOUD_COLLECTOR_SERVER_TOKEN`, `LLM_SERVER_TOKEN`, `LLM_SERVER_JWT_SECRET`, `WORKFLOW_SERVER_TOKEN` and the [datastore passwords](#datastore-passwords), or reference an external shared Secret containing them — offline rendering can't use the chart's lookup-or-generate fallback.
+- [ ] **For GitOps (Argo CD / Flux):** explicitly set `NEXTAUTH_SECRET`, `ACTION_API_SERVER_TOKEN`, `CLOUD_COLLECTOR_SERVER_TOKEN`, `LLM_SERVER_TOKEN`, `LLM_SERVER_JWT_SECRET`, `WORKFLOW_SERVER_TOKEN` and the [datastore passwords](#datastore-passwords), or reference an external shared Secret containing them — offline rendering can't use the chart's lookup-or-generate fallback, so on Argo CD unset datastore passwords stay on the old built-in values.
 - [ ] **No datastore is on the old built-in password.** `helm upgrade` prints a warning listing any that are; rotate them per [Datastore passwords](#datastore-passwords).
 
 ## Datastore passwords
@@ -268,13 +268,14 @@ The bundled Postgres, Redis, RabbitMQ and ClickHouse need passwords, and RabbitM
 Leave them unset and the chart:
 
 - keeps the value already in the cluster's Secret — including the old built-in one, so an upgrade never changes a password under a running datastore;
-- generates a random 32-character value for a datastore that doesn't exist yet (fresh install, or one you enable later);
-- stops with an error naming the value to set when the datastore exists but its Secret doesn't — a deleted Secret, or a reinstall after `helm uninstall`, which keeps the Postgres and RabbitMQ volumes. Set the old value, or delete the volume if the data isn't needed.
+- generates a random 32-character value for a datastore that doesn't exist yet (fresh install, or one you enable later), when it can read the cluster (`helm install`, `helm upgrade`, `--dry-run=server`);
+- falls back to the old built-in value when it can't read the cluster (`helm template`, Argo CD, `--dry-run=client`; Flux runs a real `helm upgrade`, so it can), because a random value there would change on every render while the datastore keeps the one it started with;
+- when it can read the cluster, stops with an error naming the value to set when the datastore exists but its Secret doesn't — a deleted Secret, or a reinstall after `helm uninstall`, which keeps the Postgres and RabbitMQ volumes. Set the old value, or delete the volume if the data isn't needed.
 
 Set them explicitly when:
 
 - **the datastore is external** — the chart can't know its password;
-- **you use GitOps (Argo CD, Flux)** — offline rendering can't read the cluster, so the chart would generate new values on every sync and the services would lose their connections. **Existing GitOps installs: before upgrading to this chart, set every value above to what your cluster has now** (`kubectl get secret redis -n nudgebee -o jsonpath='{.data.redis-password}' | base64 -d`, and so on);
+- **you render offline (Argo CD)** — the chart can't read the cluster, so unset values stay on the old built-in ones, which are public. Set every value above: for an existing install, to what your cluster has now (`kubectl get secret redis -n nudgebee -o jsonpath='{.data.redis-password}' | base64 -d`, and so on), then rotate per [Rotating a password](#rotating-a-password); for a new install, to values you generate (`openssl rand -hex 16`) before the first sync. One exception: if Postgres or RabbitMQ was **first started** by an offline render of a chart from 2026-11-06 to this fix, it was initialised with a random value that later syncs replaced, and no Secret holds it any more. Delete its data volume (`data-postgresql-0`, `data-rabbitmq-0`) if the data isn't needed, or reset the password inside the datastore (`ALTER ROLE postgres PASSWORD '…'`, `rabbitmqctl change_password user '…'`) to the value you set. Redis re-reads its password on restart and needs neither;
 - **you manage the `nudgebee` Secret yourself (`existingSecretName`)** — it must carry the same values the datastores get.
 
 ### Rotating a password
@@ -323,7 +324,7 @@ To pin a specific chart version, add `--version <X.Y.Z>`. `helm history nudgebee
 
 ### Upgrading to the release with generated datastore passwords
 
-Helm upgrades keep each datastore's current password and print a warning if it is still the old built-in one. **Argo CD / Flux:** set the datastore passwords in your values before you sync this release — see [Datastore passwords](#datastore-passwords).
+Helm upgrades keep each datastore's current password and print a warning if it is still the old built-in one. **Argo CD:** an unset datastore password renders as the old built-in value, as before, so a sync doesn't change it; set them in your values and rotate — see [Datastore passwords](#datastore-passwords).
 
 ### Upgrading from 1.12 or older
 

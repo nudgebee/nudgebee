@@ -9,11 +9,12 @@ can read in this repo (#43462). Each value now resolves in this order:
   1. the value set in nudgebee_secret;
   2. the value already in the cluster, read with `lookup`, so an upgrade keeps
      whatever the datastore was initialised with, even the old default;
-  3. a random value, when the chart owns the Secret and the datastore does not
-     exist yet (no StatefulSet, no data volume);
-  4. otherwise the render stops with instructions.
+  3. a random value, when the chart owns the Secret, can read the cluster, and
+     the datastore does not exist yet (no StatefulSet, no data volume);
+  4. offline (the render cannot read the cluster): the old default;
+  5. otherwise the render stops with instructions.
 
-Step 4 exists because Postgres and RabbitMQ store their password in the data
+Step 5 exists because Postgres and RabbitMQ store their password in the data
 volume when it is created, and Redis only re-reads its own on restart. A new
 value in the Secret would not reach the datastore, so the services would stop
 being able to connect. That covers an upgrade whose Secret was deleted and a
@@ -21,9 +22,23 @@ reinstall onto volumes a previous release left behind. A datastore the chart
 does not own (disabled, or an existingSecret you manage) is never generated
 for: its password is whatever you set.
 
-Offline renders (Argo CD, Flux, `helm template`) cannot `lookup`, so they see
-neither the Secret nor the datastore and step 3 picks a new value on every
-reconcile. GitOps installs must set these values explicitly.
+Step 4 is for offline renders (Argo CD, `helm template`, `--dry-run=client`;
+Flux's helm-controller runs a real install and can read the cluster).
+`lookup` returns empty there, so they see neither the Secret nor the
+datastore, and a random value would be a new one on every reconcile: the
+Secret changes, the datastore keeps the password it started with, and the
+services are locked out on every sync after the first. The old default is
+what such an install ran on before #43462, so it is never worse than that.
+Argo CD installs should set these values explicitly.
+
+"Can read the cluster" is checked only when a value would be generated, so an
+install that sets every value never makes the check. It reads the release
+namespace's `default` ServiceAccount, which every namespace gets and which
+needs no more access than the Secret lookups above. A fresh
+`helm install --create-namespace` renders before it creates the namespace, so
+when that lookup is empty the kube-system Namespace decides. `lookup` fails
+the render on Forbidden, so an installer that may create namespaces but not
+read kube-system must set the values explicitly.
 
 The Secrets that carry a value are rendered from different templates, and
 randAlphaNum returns something new on every call. The result is computed once
@@ -36,6 +51,20 @@ per render and kept on .Values so every template reads the same value.
 {{- if and $s.data (index $s.data .key) -}}
 {{- index $s.data .key | b64dec -}}
 {{- end -}}
+{{- end -}}
+
+{{/* "true" when this render can read the cluster, else empty; see the top of this file. Checked once per render. */}}
+{{- define "nudgebee.datastore.online" -}}
+{{- if not (hasKey .Values "__nbDatastoreOnline") -}}
+{{- $online := false -}}
+{{- if lookup "v1" "ServiceAccount" .Release.Namespace "default" -}}
+{{- $online = true -}}
+{{- else if lookup "v1" "Namespace" "" "kube-system" -}}
+{{- $online = true -}}
+{{- end -}}
+{{- $_ := set .Values "__nbDatastoreOnline" $online -}}
+{{- end -}}
+{{- if index .Values "__nbDatastoreOnline" }}true{{ end -}}
 {{- end -}}
 
 {{/*
@@ -59,7 +88,9 @@ Resolve one password. Arguments (dict):
     {{- $v = include "nudgebee.datastore.lookupKey" (dict "ns" $ns "name" (index . 0) "key" (index . 1)) -}}
   {{- end -}}
 {{- end -}}
-{{- if and (not $v) .generate -}}
+{{- if and (not $v) .generate (not (include "nudgebee.datastore.online" .root)) -}}
+  {{- $v = .legacy -}}
+{{- else if and (not $v) .generate -}}
   {{- $sts := lookup "apps/v1" "StatefulSet" $ns .sts -}}
   {{- $pvc := lookup "v1" "PersistentVolumeClaim" $ns .pvc -}}
   {{- if or $sts $pvc -}}

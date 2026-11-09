@@ -57,7 +57,9 @@ nudgebee_secret:
   # REDIS_USER_PASSWORD, RABBIT_MQ_PASSWORD, RABBIT_MQ_ERLANG_COOKIE and
   # CLICKHOUSE_PASSWORD. Leave them unset: a fresh install generates random
   # ones and upgrades keep what is in the cluster. Set them for an external
-  # datastore, and for GitOps (Argo CD, Flux), which cannot read the cluster.
+  # datastore, and for offline renders (Argo CD, `helm template`), which cannot
+  # read the cluster, so unset values fall back to the old public defaults
+  # ("password", "default", a fixed Erlang cookie) instead of being generated.
   # See deploy/kubernetes/README.md, "Datastore passwords".
   # NUDGEBEE_ENCRYPTION_KEY encrypts DB-stored integration credentials and similar
   # at-rest secrets. MUST be set per install (the chart fails if empty or left as
