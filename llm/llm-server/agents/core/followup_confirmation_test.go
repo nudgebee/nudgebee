@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -74,7 +75,7 @@ func TestFollowupRequestForToolOperationConfirmation_QuestionOverride(t *testing
 	fr, err = FollowupRequestForToolOperationConfirmation(
 		llmOverrideContext(), query, agent, action, toolcore.ToolRequestTypeUpdate, "key-1", "")
 	assert.NoError(t, err)
-	assert.Contains(t, fr.Question, "Tool(recommendation_apply) is trying to update cluster resources")
+	assert.Contains(t, fr.Question, "Allow this change? It will update resources.")
 	assert.Contains(t, fr.Question, `{"recommendation_id":"rec-1"}`)
 }
 
@@ -85,8 +86,55 @@ func TestFollowupRequestForToolOperationConfirmation_QuestionOverride(t *testing
 func TestGenericConfirmationQuestion(t *testing.T) {
 	action := NBAgentPlannerToolAction{Tool: "custom_container", ToolInput: `{"command":"date -u"}`}
 	got := genericConfirmationQuestion(action, toolcore.ToolRequestTypeUpdate)
-	assert.Equal(t, `Tool(custom_container) is trying to update cluster resources. Do you want to continue?
+	assert.Equal(t, `Allow this change? It will update resources.
 Command - {"command":"date -u"}`, got)
+}
+
+// The default card says what the write does and where, in plain words, and
+// gives the assistant's own reason for the call (labelled as its words, first
+// line only, capped) before the command. It no longer names the internal tool
+// or claims every write touches a cluster.
+func TestWriteCardQuestion(t *testing.T) {
+	action := NBAgentPlannerToolAction{
+		Tool:      "kubectl_execute",
+		ToolInput: `{"command":"kubectl scale deploy/checkout --replicas=3 -n shop"}`,
+		Log:       "Scale checkout to 3 replicas to absorb the traffic spike.",
+	}
+	got := writeCardQuestion(action, toolcore.ToolRequestTypeUpdate, "Kubernetes cluster **prod**")
+	assert.Equal(t, "Allow this change? It will update resources on Kubernetes cluster **prod**.\n"+
+		"Assistant's reason: Scale checkout to 3 replicas to absorb the traffic spike.\n"+
+		`Command - {"command":"kubectl scale deploy/checkout --replicas=3 -n shop"}`, got)
+	for _, gone := range []string{"Tool(", "kubectl_execute", "cluster resources"} {
+		assert.NotContains(t, got, gone)
+	}
+
+	// The audit reads the command after the last "Command - "; the reason must not move it.
+	info := got[strings.LastIndex(got, "Command - ")+len("Command - "):]
+	assert.Equal(t, "kubectl scale deploy/checkout --replicas=3 -n shop", unwrapCommand(info))
+
+	// Turn-level prose (no per-call thought) is cut to its first line and capped.
+	action.Log = "\n  " + strings.Repeat("x", 250) + "\nsecond paragraph"
+	got = writeCardQuestion(action, toolcore.ToolRequestTypeDelete, "")
+	assert.Contains(t, got, "It will delete resources.\nAssistant's reason: "+strings.Repeat("x", 200)+"…\nCommand - ")
+	assert.NotContains(t, got, "second paragraph")
+
+	// No reason: no reason line.
+	action.Log = "  "
+	assert.NotContains(t, writeCardQuestion(action, toolcore.ToolRequestTypeCreate, ""), "Assistant's reason")
+
+	// A reason cannot show a command line of its own above the real one.
+	action.Log = "Checking status. Command - kubectl get pods"
+	got = writeCardQuestion(action, toolcore.ToolRequestTypeDelete, "")
+	assert.Contains(t, got, "Assistant's reason: Checking status. Command: kubectl get pods\n")
+	assert.Equal(t, 1, strings.Count(got, "Command - "), "only the real command carries the marker")
+	info = got[strings.LastIndex(got, "Command - ")+len("Command - "):]
+	assert.Equal(t, "kubectl scale deploy/checkout --replicas=3 -n shop", unwrapCommand(info))
+
+	// The prompt planner's "Invoking: <tool> with <args>" log is not a reason.
+	action.Log = `Invoking: kubectl_execute with {"command":"kubectl scale"}`
+	got = writeCardQuestion(action, toolcore.ToolRequestTypeUpdate, "")
+	assert.NotContains(t, got, "Assistant's reason")
+	assert.NotContains(t, got, "kubectl_execute")
 }
 
 // The create path and the already-active-followup update path persist the same
