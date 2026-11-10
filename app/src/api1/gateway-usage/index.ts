@@ -48,6 +48,8 @@ export interface GatewayGroupRow {
   avg_latency_seconds: number;
   /** What prompt caching saved for this bucket (provider / model breakdowns only). */
   cache_savings_usd?: number;
+  /** Requests stored at $0 despite tokens (no price for the model). Absent on an older gateway. */
+  unpriced_requests?: number;
 }
 
 /** One (bucket, key) cell of the over-time series. */

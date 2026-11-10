@@ -58,6 +58,8 @@ type GroupRow struct {
 	CacheHitRatePct   float64 `json:"cache_hit_rate_pct"`
 	AvgLatencySeconds float64 `json:"avg_latency_seconds"`
 	CacheSavingsUsd   float64 `json:"cache_savings_usd"`
+	// UnpricedRequests counts requests stored at $0 with tokens: the model had no price (or a 0 seed row).
+	UnpricedRequests int64 `json:"unpriced_requests"`
 }
 
 // TimeSeriesRow is one point of the overall time series.
@@ -208,6 +210,7 @@ type pmRow struct {
 	LatencySum int64   `db:"latency_ms_sum"`
 	Cost       float64 `db:"cost_usd"`
 	Savings    float64 `db:"cache_savings_usd"`
+	Unpriced   int64   `db:"unpriced_requests"`
 }
 
 type tsRow struct {
@@ -252,7 +255,8 @@ func Aggregate(ctx context.Context, db *common.DatabaseManager, req Request) (*M
 		       COALESCE(sum(cache_write_tokens),0) AS cache_write_tokens,
 		       COALESCE(sum(latency_ms),0) AS latency_ms_sum,
 		       COALESCE(sum(cost_usd),0) AS cost_usd,
-		       COALESCE(sum(cache_savings_usd),0) AS cache_savings_usd
+		       COALESCE(sum(cache_savings_usd),0) AS cache_savings_usd,
+		       count(*) FILTER (WHERE cost_usd = 0 AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens > 0) AS unpriced_requests
 		FROM llm_gateway_usage
 		WHERE ` + aggWindow + `
 		GROUP BY provider, model`
@@ -318,6 +322,7 @@ func rollUp(m *Metrics, pm []pmRow) {
 			}
 			g.CostUsd += r.Cost
 			g.CacheSavingsUsd += r.Savings
+			g.UnpricedRequests += r.Unpriced
 			g.Requests += r.Requests
 			g.InputTokens += r.Input
 			g.OutputTokens += r.Output
