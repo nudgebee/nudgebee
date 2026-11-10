@@ -1,5 +1,10 @@
 import { unwrapTypedValueString } from '@utils/common';
 
+// A followup question shown as plain text (step row, history, one-line preview):
+// drops paired markdown bold such as the card's **account name**, but keeps a lone
+// `**` such as a recursive glob, which is part of what was approved.
+export const plainFollowupText = (text) => String(text ?? '').replace(/\*\*([^*\n]+)\*\*/g, '$1');
+
 // Mirrors the llm-server approval check (executor_planner.go): only these answers
 // (trimmed, case-insensitive) let the write run; anything else is a rejection.
 const APPROVAL_ANSWERS = ['ok', 'yes', 'true'];
@@ -100,6 +105,7 @@ export const describeFollowup = (task) => {
       question = question.slice(0, idx).trim();
     }
   }
+  question = plainFollowupText(question);
 
   const answer = asString(response.text).trim();
   const status = response.status;

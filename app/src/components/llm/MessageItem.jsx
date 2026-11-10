@@ -10,6 +10,7 @@ import KubernetesLLMRequestResponse from './KubernetesLLMRequestResponseV2';
 import { AskNudgebeeErrorIcon, AskNudgebeeInProgressIcon, AskNudgebeeSkipIcon, AskNudgebeeSuccessIcon, RunningIcon } from '@assets';
 import capitalize from 'lodash/capitalize';
 import { unwrapTypedValueString } from '@utils/common';
+import { plainFollowupText } from './utils/followupRecord';
 import { ds } from '@utils/colors';
 import { Button } from '@ui/Button';
 import ReferencesPopover from './common/ReferencesModal';
@@ -78,7 +79,7 @@ const getCardTitle = (data, { indented = false } = {}) => {
       }
       answerSuffix = ' → ' + answer;
     }
-    response = 'Followup Question: ' + unwrapTypedValueString(data.text) + answerSuffix;
+    response = 'Followup Question: ' + plainFollowupText(unwrapTypedValueString(data.text)) + answerSuffix;
   } else if (isInProgress) {
     response = data.query || '';
   } else {

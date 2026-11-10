@@ -17,6 +17,7 @@ import MarkDowns from '@shared/viewers/MarkDowns';
 import { getNubiIconUrl, getAssistantName } from '@hooks/useTenantBranding';
 import { ds } from '@utils/colors';
 import { unwrapTypedValueString } from '@utils/common';
+import { plainFollowupText } from '@components/llm/utils/followupRecord';
 import { getGraphqlErrorMessage } from '@lib/errorMessages';
 
 const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
@@ -160,7 +161,7 @@ const FollowupSheet = ({ followup, accountId, conversationId, selectedModel, pop
     if (!isLongQuestion) {
       return '';
     }
-    const firstLine = question.split('\n').find((l) => l.trim()) || question;
+    const firstLine = plainFollowupText(question.split('\n').find((l) => l.trim()) || question);
     return firstLine.length > 100 ? firstLine.slice(0, 100).trim() + '…' : firstLine.trim();
   }, [isLongQuestion, question]);
 

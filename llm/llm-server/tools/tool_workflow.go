@@ -640,31 +640,33 @@ func compactWorkflowResponse(resp []byte, link string) string {
 // --- Workflow Trigger Tool ---
 
 type WorkflowTriggerTool struct {
-	// accountId is only for naming the automation on the approval card; Call
-	// runs against the account in its context.
+	// accountId is only for telling another account apart (RequestedAccountID);
+	// Call runs against the account in its context.
 	accountId string
 }
 
 func (t WorkflowTriggerTool) Name() string { return ToolWorkflowTrigger }
 
-// ConfirmationQuestion names the automation behind the id on the approval
-// card. An id that is not among the account's AI-invocable automations (or
-// whose list could not be loaded) is shown as the id, in the same plain words.
-func (t WorkflowTriggerTool) ConfirmationQuestion(toolInput string) string {
+// ConfirmationQuestionFor names the automation behind the id on the approval
+// card. The cached AI-invocable list misses exactly the automations the
+// assistant reaches through workflow_trigger rather than their own tool (one
+// just made or enabled, #39838), so a miss reads the automation as the asking
+// user; only when that fails too is the id shown, in the same plain words.
+func (t WorkflowTriggerTool) ConfirmationQuestionFor(accountId, userId, toolInput string) string {
 	args := confirmationArgs(toolInput)
 	id, _ := args["id"].(string)
 	if id = strings.TrimSpace(id); id == "" {
 		return ""
 	}
 	inputs, _ := args["inputs"].(map[string]any)
-	accountId := t.accountId
-	if other := requestedWorkflowAccount(args, t.accountId); other != "" {
+	if other := requestedWorkflowAccount(args, accountId); other != "" {
 		accountId = other
 	}
 	if automation, ok := automationForConfirmation(accountId, id); ok {
 		return automationRunQuestion(automation.name, id, automation.description, inputs, "")
 	}
-	return automationRunQuestion("", id, "", inputs, "")
+	name, description := automationDetails(accountId, userId, id)
+	return automationRunQuestion(name, id, description, inputs, "")
 }
 
 // InferToolRequestType classifies triggering a live run as create so the executor
@@ -2361,28 +2363,64 @@ var automationNameTimeout = 5 * time.Second
 // automationName reads the automation's name as userId, or "" when unreadable.
 // The AI-invocable list (automationForConfirmation) omits paused automations.
 func automationName(accountId, userId, id string) string {
+	name, _ := readAutomationForCard(accountId, userId, id, false)
+	return name
+}
+
+// automationDetails reads the automation's name and the AI-assistant
+// description of its LIVE version as userId. The live version is what a run
+// executes and what the AI-invocable list shows; workflows/{id} returns the
+// draft, which can say something the run will not do. No live version (or an
+// unreadable one): no description.
+func automationDetails(accountId, userId, id string) (name, description string) {
+	return readAutomationForCard(accountId, userId, id, true)
+}
+
+func readAutomationForCard(accountId, userId, id string, withLiveDescription bool) (name, description string) {
 	if accountId == "" || userId == "" {
-		return ""
+		return "", ""
 	}
+	log := slog.With("account_id", accountId, "workflow_id", id)
 	tenantId, err := resolveTenantForAccount(accountId)
 	if err != nil || tenantId == "" {
-		return ""
+		log.Warn("workflow: tenant for the approval card not resolved, showing the automation's id", "error", err)
+		return "", ""
 	}
-	// Bounded: the shared client has no timeout, and the card waits on this read.
+	// Bounded: the shared client has no timeout, and the card waits on these reads.
 	reqCtx, cancel := context.WithTimeout(context.Background(), automationNameTimeout)
 	defer cancel()
 	raw, err := DoRunbookRequestWithContext(reqCtx, "GET", "workflows/"+url.PathEscape(id), nil, accountId, tenantId, userId)
 	if err != nil {
-		slog.Warn("workflow: automation name for the approval card not read, showing its id", "account_id", accountId, "workflow_id", id, "error", err)
-		return ""
+		log.Warn("workflow: automation name for the approval card not read, showing its id", "error", err)
+		return "", ""
 	}
 	var workflow struct {
-		Name string `json:"name"`
+		Name              string `json:"name"`
+		LiveVersionNumber *int   `json:"live_version_number"`
 	}
-	if json.Unmarshal(raw, &workflow) != nil {
-		return ""
+	if err := json.Unmarshal(raw, &workflow); err != nil {
+		log.Warn("workflow: automation for the approval card not decoded, showing its id", "error", err)
+		return "", ""
 	}
-	return strings.TrimSpace(workflow.Name)
+	name = strings.TrimSpace(workflow.Name)
+	if !withLiveDescription || workflow.LiveVersionNumber == nil {
+		return name, ""
+	}
+	raw, err = DoRunbookRequestWithContext(reqCtx, "GET", fmt.Sprintf("workflows/%s/versions/%d", url.PathEscape(id), *workflow.LiveVersionNumber), nil, accountId, tenantId, userId)
+	if err != nil {
+		log.Warn("workflow: live version for the approval card not read, showing the name only", "error", err)
+		return name, ""
+	}
+	var version struct {
+		Definition struct {
+			LLMDescription string `json:"llm_description"`
+		} `json:"definition"`
+	}
+	if err := json.Unmarshal(raw, &version); err != nil {
+		log.Warn("workflow: live version for the approval card not decoded, showing the name only", "error", err)
+		return name, ""
+	}
+	return name, strings.TrimSpace(version.Definition.LLMDescription)
 }
 func (t WorkflowResumeTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{

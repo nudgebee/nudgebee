@@ -39,6 +39,7 @@ import ListAgents from './ListAgents';
 import ListTools from './ListTools';
 import Tooltip from '@ui/Tooltip';
 import { isConversationActivelyExecuting } from './utils/conversationStatus';
+import { plainFollowupText } from './utils/followupRecord';
 
 const KubernetesLLMResponseGenerator = ({ accountId, query = '', popup = false, sessionId = '' }) => {
   const router = useRouter();
@@ -664,7 +665,7 @@ const KubernetesLLMResponseGenerator = ({ accountId, query = '', popup = false, 
     } else if (data.text.indexOf(': ') == 0) {
       return data.text.replace(': ', '');
     } else if (data.type == 'followup-question') {
-      return 'Followup Question: ' + data.text;
+      return 'Followup Question: ' + plainFollowupText(data.text);
     }
     return data.text;
   };
