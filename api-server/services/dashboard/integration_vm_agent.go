@@ -65,6 +65,11 @@ func executeVMAgentQuery(ctx *security.RequestContext, req ExecuteQueryRequest, 
 		return proxyRowsResult(resp), nil
 	case DatasourceRedis:
 		fields := strings.Fields(command)
+		// ExecuteQuery has already refused an empty command; checked again so this
+		// function does not rely on its caller to keep fields[0] in range.
+		if len(fields) == 0 {
+			return nil, fmt.Errorf("a %s panel needs a command", req.Datasource)
+		}
 		args := make([]any, 0, len(fields)-1)
 		for _, f := range fields[1:] {
 			args = append(args, f)

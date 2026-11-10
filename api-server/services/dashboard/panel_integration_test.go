@@ -275,3 +275,13 @@ func TestValidateDefinition_IntegrationId(t *testing.T) {
 	})), "kubectl has no integration to pin")
 	assert.NoError(t, ValidateDefinition(build(func(p *Panel) { p.IntegrationId = "" })), "no pin is always fine")
 }
+
+func TestExecuteVMAgentQuery_EmptyRedisCommandIsRefused(t *testing.T) {
+	calls := stubIntegrations(t, "acc-1", nil, map[string]any{})
+	vm := PanelIntegration{Id: "redis-1", VMAgent: true, DatasourceKey: "redis-1"}
+	for _, cmd := range []string{"", "   ", "\t\n"} {
+		_, err := executeVMAgentQuery(panelCtx(), ExecuteQueryRequest{AccountId: "acc-1", Datasource: DatasourceRedis, Command: cmd}, vm)
+		require.Error(t, err, "%q", cmd)
+	}
+	assert.Empty(t, *calls)
+}
