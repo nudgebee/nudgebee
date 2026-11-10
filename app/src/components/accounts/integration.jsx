@@ -27,6 +27,8 @@ import {
   TroubleshootIconBlue,
 } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
+import RefreshButton from '@shared/buttons/RefreshButton';
+import useRefresh from '@hooks/useRefresh';
 
 // --- CONFIGURATION ---
 // Exported so navSearchPages.ts's hand-synced `integrationProviders` list can
@@ -690,6 +692,7 @@ const Integrations = () => {
   const router = useRouter();
   const [sectionsData, setSectionsData] = useState([]);
   const [loading, setLoading] = useState(false);
+  const { refreshKey, refresh } = useRefresh();
   const [selectedTab, setSelectedTab] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -800,7 +803,7 @@ const Integrations = () => {
       }
     };
     fetchAllData();
-  }, []);
+  }, [refreshKey]);
 
   // --- FILTERING & SORTING LOGIC ---
 
@@ -927,7 +930,7 @@ const Integrations = () => {
         <Tabs value={selectedTab} onChange={handleTabChange} options={tabOptions} variant='secondary' behavior='filter' p='0px' />
       </Box>
       <ListingLayout>
-        <ListingLayout.Toolbar>
+        <ListingLayout.Toolbar actions={<RefreshButton id='integrations-overview-refresh' onRefresh={refresh} loading={loading} />}>
           <Box sx={{ display: 'flex', justifyContent: 'flex-start', width: '100%' }}>
             <SearchInput
               value={searchQuery}

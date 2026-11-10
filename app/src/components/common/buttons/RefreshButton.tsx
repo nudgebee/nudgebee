@@ -15,10 +15,11 @@
  *
  *   <RefreshButton id='events-refresh' onRefresh={fetchEvents} loading={loading} />
  *
- * `loading` is optional but recommended: 127 screens already hold a `loading`
- * state, and passing it keeps the spinner tied to the real fetch. Omit it only
- * when `onRefresh` returns a Promise that settles with the fetch, in which
- * case the button tracks that instead.
+ * `loading` is optional. Pass the screen's own flag when it has one and it
+ * really toggles per request; the button spins while that is true OR while an
+ * `onRefresh` promise is pending, whichever applies. It does not have to be
+ * one or the other — a flag that only marks the first load is common here, and
+ * relying on it alone would leave refresh with no spinner at all.
  */
 import * as React from 'react';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -43,7 +44,6 @@ export interface RefreshButtonProps {
 }
 
 export default function RefreshButton({ onRefresh, loading, id, size = 'sm', disabled = false }: RefreshButtonProps) {
-  const controlled = loading !== undefined;
   const [selfBusy, setSelfBusy] = React.useState(false);
   const [displayBusy, setDisplayBusy] = React.useState(false);
   const inFlight = React.useRef(false);
@@ -57,7 +57,11 @@ export default function RefreshButton({ onRefresh, loading, id, size = 'sm', dis
     };
   }, []);
 
-  const busy = controlled ? (loading as boolean) : selfBusy;
+  // OR, not either/or. Plenty of screens hold a `loading` that is only an
+  // initial-load flag — it never goes true again — so trusting it alone leaves
+  // the button silently spinner-less on every refresh. Tracking the promise as
+  // well costs nothing when the screen's flag is accurate.
+  const busy = Boolean(loading) || selfBusy;
 
   React.useEffect(() => {
     if (busy) {
@@ -78,7 +82,7 @@ export default function RefreshButton({ onRefresh, loading, id, size = 'sm', dis
   const handleClick = async () => {
     if (inFlight.current || busy || disabled) return;
     inFlight.current = true;
-    if (!controlled) setSelfBusy(true);
+    setSelfBusy(true);
     try {
       await onRefresh();
     } catch {
@@ -87,7 +91,7 @@ export default function RefreshButton({ onRefresh, loading, id, size = 'sm', dis
       // double-report on 100+ screens.
     } finally {
       inFlight.current = false;
-      if (mounted.current && !controlled) setSelfBusy(false);
+      if (mounted.current) setSelfBusy(false);
     }
   };
 

@@ -100,6 +100,27 @@ describe('RefreshButton', () => {
     expect(button()).not.toHaveAttribute('aria-busy');
   });
 
+  // Many screens hold a `loading` that only marks the first load and never goes
+  // true again. Trusting it alone left refresh with no spinner at all.
+  it('still spins when the screen passes a loading flag that never goes true', async () => {
+    jest.useFakeTimers();
+    let settle: () => void = () => {};
+    const onRefresh = jest.fn(() => new Promise<void>((res) => (settle = res)));
+    render(<RefreshButton id='r' onRefresh={onRefresh} loading={false} />);
+
+    fireEvent.click(button());
+    await act(async () => {});
+    expect(button()).toHaveAttribute('aria-busy', 'true');
+
+    await act(async () => {
+      settle();
+    });
+    act(() => {
+      jest.advanceTimersByTime(MIN_SPIN_MS);
+    });
+    expect(button()).not.toHaveAttribute('aria-busy');
+  });
+
   it('survives a refresh that resolves after the screen unmounted', async () => {
     let settle: () => void = () => {};
     const onRefresh = jest.fn(() => new Promise<void>((res) => (settle = res)));

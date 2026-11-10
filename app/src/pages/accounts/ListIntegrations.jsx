@@ -41,6 +41,7 @@ import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { summarizeIntegrationHealth } from '@components/integrations/integrationHealth';
 import { parseHttpResponseBodyMessage, safeJSONParse, snakeToTitleCase, toKebabCase } from 'src/utils/common';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 dayjs.extend(relativeTime);
 
@@ -1314,7 +1315,7 @@ const ListIntegrations = ({ integrationName }) => {
           </ListingLayout.Body>
         ) : (
           <>
-            <ListingLayout.Toolbar>
+            <ListingLayout.Toolbar actions={<RefreshButton id={'integrations-refresh'} onRefresh={listIntegrationConfiguration} loading={loading} />}>
               {(() => {
                 const statusOptions = [
                   { label: 'Enabled', value: 'enabled' },

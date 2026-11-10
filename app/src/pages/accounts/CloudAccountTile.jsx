@@ -45,6 +45,7 @@ import { getIntegrationDescription } from '@lib/integrationDescriptions';
 import { EmptyState } from '@ui/EmptyState';
 import AddIcon from '@mui/icons-material/Add';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const EVENTGRID_INSTRUCTIONS = `### Enable Real-Time Resource Events
   ### Step 1. Copy the values below
@@ -1926,7 +1927,11 @@ const CloudAccountTile = ({ cloudProvider, title, AddAccountModalComponent, addA
           </ListingLayout.Body>
         ) : (
           <>
-            <ListingLayout.Toolbar>
+            <ListingLayout.Toolbar
+              actions={
+                <RefreshButton id={`${cloudProvider?.toLowerCase()}-accounts-refresh`} onRefresh={() => listCloudAccounts()} loading={loading} />
+              }
+            >
               <FilterDropdown
                 id={`${cloudProvider?.toLowerCase()}-status-filter`}
                 label='Status'

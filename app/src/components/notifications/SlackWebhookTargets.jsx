@@ -14,6 +14,7 @@ import apiIntegrations from '@api1/integrations';
 import { canManage } from '@lib/auth';
 import { action } from 'src/utils/actionStyles';
 import { ds } from 'src/utils/colors';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const WEBHOOK_TYPE = 'slack_webhook';
 
@@ -273,11 +274,14 @@ export default function SlackWebhookTargets() {
       <ListingLayout id='slack-webhook-targets'>
         <ListingLayout.Toolbar
           actions={
-            userCanManage ? (
-              <DsButton id='create-slack-webhook-btn' tone='primary' size='md' onClick={openCreate}>
-                Create webhook
-              </DsButton>
-            ) : undefined
+            <>
+              <RefreshButton id='slack-webhook-refresh' onRefresh={loadTargets} loading={loading} />
+              {userCanManage ? (
+                <DsButton id='create-slack-webhook-btn' tone='primary' size='md' onClick={openCreate}>
+                  Create webhook
+                </DsButton>
+              ) : undefined}
+            </>
           }
         >
           <Box display='flex' flexDirection='column'>

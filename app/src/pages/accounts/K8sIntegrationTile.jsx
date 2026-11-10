@@ -68,6 +68,7 @@ import CopyButton from '@shared/buttons/CopyButton';
 import AccountEnvToggle, { accountEnvTooltip, DEFAULT_ACCOUNT_ENV } from '@shared/forms/AccountEnvToggle';
 import AccountEnvText from '@shared/format/AccountEnvText';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import { EmptyState } from '@ui/EmptyState';
 import AddIcon from '@mui/icons-material/Add';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
@@ -1061,7 +1062,7 @@ const K8sIntegrationTile = () => {
           </ListingLayout.Body>
         ) : (
           <>
-            <ListingLayout.Toolbar>
+            <ListingLayout.Toolbar actions={<RefreshButton id={'k8s-accounts-refresh'} onRefresh={() => listK8sCloudAccount()} loading={loading} />}>
               <FilterDropdown
                 id='k8s-status-filter'
                 label='Status'

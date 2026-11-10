@@ -31,6 +31,7 @@ import RuleEditorModal, { EditorRequest, RuleAccount } from './rules/RuleEditorM
 import FallbackModal from './rules/FallbackModal';
 import TestNotificationModal from './rules/TestNotificationModal';
 import OnlySomeAccountsModal from './rules/OnlySomeAccountsModal';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const NOTIFICATIONS_TABLE_ID = 'Notifications';
 const HEADERS = [
@@ -378,6 +379,7 @@ const Notifications = () => {
                   }}
                 />
               </Box>
+              <RefreshButton id='notification-rules-refresh' size='md' onRefresh={load} loading={loading} />
               <DsButton id='test-notification' tone='secondary' size='md' onClick={() => setTestOpen(true)}>
                 Check where it goes
               </DsButton>

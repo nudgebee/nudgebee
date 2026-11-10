@@ -14,6 +14,7 @@ import { Modal } from '@ui/Modal';
 import { CopyIconBlue } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { hasWriteAccess } from '@lib/auth';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const STATUS_TONES = {
   active: 'success',
@@ -209,6 +210,7 @@ const AwsOrgDashboard = () => {
         <ListingLayout.Toolbar
           actions={
             <Stack direction='row' spacing={1}>
+              <RefreshButton id='aws-org-refresh' size='md' onRefresh={fetchOrgStatus} loading={loading} />
               {hasWriteAccess() && (
                 <Button tone='primary' size='md' loading={isRefreshing} onClick={handleRefreshToken} data-testid='regenerate-token-btn'>
                   Regenerate Token

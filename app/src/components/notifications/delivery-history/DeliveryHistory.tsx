@@ -16,6 +16,7 @@ import { useData } from '@context/DataContext';
 import { ds } from '@utils/colors';
 import DeliveryDetail from './DeliveryDetail';
 import FailingDestinations from './FailingDestinations';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import {
   PLATFORM_FILTERS,
   STATUS_FILTERS,
@@ -256,9 +257,12 @@ const DeliveryHistory = () => {
       </Box>
       <ListingLayout.Toolbar
         actions={
-          <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600] }}>
-            {`${total === 1 ? '1 delivery' : `${total} deliveries`} · newest first · kept 7 days`}
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
+            <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600] }}>
+              {`${total === 1 ? '1 delivery' : `${total} deliveries`} · newest first · kept 7 days`}
+            </Typography>
+            <RefreshButton id='delivery-history-refresh' onRefresh={() => setReload((n) => n + 1)} loading={loading} />
+          </Box>
         }
       >
         <FilterDropdown
