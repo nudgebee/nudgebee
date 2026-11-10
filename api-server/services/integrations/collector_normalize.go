@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/security"
 	"time"
@@ -51,7 +52,7 @@ func normalizeByCollector(sc *security.RequestContext, endpoint, accountId, webh
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return collectorNormalizedEvent{}, fmt.Errorf("failed to call collector-server: %w", err)
+		return collectorNormalizedEvent{}, common.PeerTransportError(sc.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -60,7 +61,7 @@ func normalizeByCollector(sc *security.RequestContext, endpoint, accountId, webh
 		return collectorNormalizedEvent{}, fmt.Errorf("failed to read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return collectorNormalizedEvent{}, fmt.Errorf("collector-server returned %d: %s", resp.StatusCode, string(respBody))
+		return collectorNormalizedEvent{}, common.PeerResponseError(sc.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var apiResponse struct {

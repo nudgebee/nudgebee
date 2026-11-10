@@ -1563,7 +1563,7 @@ func CloudUpdateCloudformationPermissions(context *security.RequestContext, req 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return CloudUpdateCloudformationPermissionsResponse{}, fmt.Errorf("failed to call cloud-collector: %w", err)
+		return CloudUpdateCloudformationPermissionsResponse{}, common.PeerTransportError(context.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1573,7 +1573,7 @@ func CloudUpdateCloudformationPermissions(context *security.RequestContext, req 
 	}
 
 	if resp.StatusCode != 200 {
-		return CloudUpdateCloudformationPermissionsResponse{}, fmt.Errorf("cloud-collector returned status %d: %s", resp.StatusCode, string(respBody))
+		return CloudUpdateCloudformationPermissionsResponse{}, common.PeerResponseError(context.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var stackInfo struct {
@@ -1889,7 +1889,7 @@ func SetupGCPMonitoringWebhook(ctx *security.RequestContext, req GcpMonitoringWe
 	client := &http.Client{Timeout: 120 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return GcpMonitoringWebhookSetupResponse{}, fmt.Errorf("failed to call collector-server: %w", err)
+		return GcpMonitoringWebhookSetupResponse{}, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1899,7 +1899,7 @@ func SetupGCPMonitoringWebhook(ctx *security.RequestContext, req GcpMonitoringWe
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return GcpMonitoringWebhookSetupResponse{}, fmt.Errorf("collector-server returned %d: %s", resp.StatusCode, string(respBody))
+		return GcpMonitoringWebhookSetupResponse{}, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var apiResponse struct {
@@ -1953,7 +1953,7 @@ func CheckGCPMonitoringPermission(ctx *security.RequestContext, req GcpCheckMoni
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return GcpCheckMonitoringPermissionResponse{}, fmt.Errorf("failed to call collector-server: %w", err)
+		return GcpCheckMonitoringPermissionResponse{}, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1963,7 +1963,7 @@ func CheckGCPMonitoringPermission(ctx *security.RequestContext, req GcpCheckMoni
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return GcpCheckMonitoringPermissionResponse{}, fmt.Errorf("collector-server returned %d: %s", resp.StatusCode, string(respBody))
+		return GcpCheckMonitoringPermissionResponse{}, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var apiResponse struct {

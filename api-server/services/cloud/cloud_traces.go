@@ -88,7 +88,7 @@ func QueryTraces(ctx *security.RequestContext, req QueryTracesRequest) (QueryTra
 		common.HttpWithJsonBody(map[string]any{"account_id": req.AccountId, "query": req.Query}))
 	if err != nil {
 		slog.Error("unable to access cloud server", "error", err)
-		return out, fmt.Errorf("unable to access cloud server %v", err)
+		return out, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	defer func() {
 		if cerr := resp.Body.Close(); cerr != nil {
@@ -102,7 +102,7 @@ func QueryTraces(ctx *security.RequestContext, req QueryTracesRequest) (QueryTra
 	}
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("failed to fetch traces from cloud", "status", resp.StatusCode, "account_id", req.AccountId, "data", string(body))
-		return out, fmt.Errorf("cloud collector returned status %d: %s", resp.StatusCode, string(body))
+		return out, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, body)
 	}
 	wrap := queryTracesResponseWrap{}
 	if err := json.Unmarshal(body, &wrap); err != nil {

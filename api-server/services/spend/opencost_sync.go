@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"nudgebee/services/common"
 	"strings"
 	"sync"
 	"time"
@@ -412,7 +413,7 @@ func fetchOpenCostWindow(ctx *security.RequestContext, client *http.Client, acco
 	setCollectorAuth(req, accountId)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", err
+		return "", "", common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
@@ -420,7 +421,7 @@ func fetchOpenCostWindow(ctx *security.RequestContext, client *http.Client, acco
 		return "", "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("collector attributes returned %d: %s", resp.StatusCode, string(body))
+		return "", "", common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, body)
 	}
 	var parsed struct {
 		Data struct {
@@ -456,7 +457,7 @@ func fetchAllocation(ctx *security.RequestContext, client *http.Client, accountI
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
@@ -464,7 +465,7 @@ func fetchAllocation(ctx *security.RequestContext, client *http.Client, accountI
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("opencost %s returned %d: %s", aggregate, resp.StatusCode, truncate(body, 512))
+		return nil, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, body)
 	}
 	var parsed struct {
 		Code int             `json:"code"`
@@ -543,7 +544,7 @@ func postOpenCostData(ctx *security.RequestContext, client *http.Client, account
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("collector data returned %d: %s", resp.StatusCode, truncate(body, 512))
+		return common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, body)
 	}
 	return nil
 }

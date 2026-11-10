@@ -100,7 +100,7 @@ func ExecuteCliWithRetry(ctx *security.RequestContext, cloudCliRequest CloudExec
 				continue
 			}
 			slog.Error("unable to access cloud server after retries", "error", err, "attempts", attempt+1)
-			return data, fmt.Errorf("unable to access cloud server after %d attempts: %v", attempt+1, err)
+			return data, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 		}
 
 		jsonBody, err := io.ReadAll(resp.Body)
@@ -139,7 +139,7 @@ func ExecuteCliWithRetry(ctx *security.RequestContext, cloudCliRequest CloudExec
 				"account_id", cloudCliRequest.AccountID,
 				"command", truncateForLog(cloudCliRequest.Command, 200),
 				"data", string(jsonBody))
-			return responseData, fmt.Errorf("cloud collector returned status %d: %s", resp.StatusCode, string(jsonBody))
+			return responseData, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, jsonBody)
 		}
 
 		return responseData, nil
@@ -277,7 +277,7 @@ func QueryMetrics(ctx *security.RequestContext, metricRequest QueryMetricsReques
 	}
 
 	if resp.StatusCode != 200 {
-		return response, fmt.Errorf("error while fetching metrics - %s", string(bodyData))
+		return response, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, bodyData)
 	}
 
 	response2 := queryMetricsResponse{}
@@ -323,7 +323,7 @@ func ListMetrics(ctx *security.RequestContext, accountId string, request ListMet
 	}
 
 	if resp.StatusCode != 200 {
-		return ListMetricsResponse{}, fmt.Errorf("error while listing metrics - %s", string(bodyData))
+		return ListMetricsResponse{}, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, bodyData)
 	}
 
 	response2 := listMetricsApiResponse{}
@@ -402,7 +402,7 @@ func ListNotificationTargets(ctx *security.RequestContext, request ListNotificat
 	}
 
 	if resp.StatusCode != 200 {
-		return ListNotificationTargetsResponse{}, fmt.Errorf("error while listing notification targets - %s", string(bodyData))
+		return ListNotificationTargetsResponse{}, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, bodyData)
 	}
 
 	response2 := listNotificationTargetsApiResponse{}
@@ -456,7 +456,7 @@ func QueryResources(ctx *security.RequestContext, resourceRequest QueryResourceR
 
 	if err != nil {
 		slog.Error("unable to access cloud server", "error", err)
-		return queryResponse, fmt.Errorf("unable to access cloud server %v", err)
+		return queryResponse, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 
 	defer func() {
@@ -481,7 +481,7 @@ func QueryResources(ctx *security.RequestContext, resourceRequest QueryResourceR
 			"status", resp.StatusCode,
 			"account_id", resourceRequest.AccountId,
 			"data", string(jsonBody))
-		return queryResponse, fmt.Errorf("cloud collector returned status %d: %s", resp.StatusCode, string(jsonBody))
+		return queryResponse, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, jsonBody)
 	}
 
 	return queryRespone2.Data, nil
@@ -555,7 +555,7 @@ func QueryLogs(ctx *security.RequestContext, logsRequest QueryLogsRequest) (Quer
 
 	if err != nil {
 		slog.Error("unable to access cloud server", "error", err)
-		return queryResponse, fmt.Errorf("unable to access cloud server %v", err)
+		return queryResponse, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 
 	defer func() {
@@ -574,7 +574,7 @@ func QueryLogs(ctx *security.RequestContext, logsRequest QueryLogsRequest) (Quer
 			"status", resp.StatusCode,
 			"account_id", logsRequest.AccountId,
 			"data", string(jsonBody))
-		return queryResponse, fmt.Errorf("cloud collector returned status %d: %s", resp.StatusCode, string(jsonBody))
+		return queryResponse, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, jsonBody)
 	}
 
 	logResponse2 := queryLogResponse{}
@@ -625,7 +625,7 @@ func QueryDeploymentDiff(ctx *security.RequestContext, req QueryDeploymentDiffRe
 	}))
 	if err != nil {
 		slog.Error("unable to access cloud server", "error", err)
-		return queryResponse, fmt.Errorf("unable to access cloud server %v", err)
+		return queryResponse, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 
 	defer func() {
@@ -644,7 +644,7 @@ func QueryDeploymentDiff(ctx *security.RequestContext, req QueryDeploymentDiffRe
 			"status", resp.StatusCode,
 			"account_id", req.AccountId,
 			"data", string(jsonBody))
-		return queryResponse, fmt.Errorf("cloud collector returned status %d: %s", resp.StatusCode, string(jsonBody))
+		return queryResponse, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, jsonBody)
 	}
 
 	out := queryDeploymentDiffResponse{}
@@ -698,7 +698,7 @@ func QueryServiceMap(ctx *security.RequestContext, serviceMapRequest QueryServic
 
 	if err != nil {
 		slog.Error("unable to access cloud server", "error", err)
-		return queryResponse, fmt.Errorf("unable to access cloud server %v", err)
+		return queryResponse, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 
 	defer func() {
@@ -723,7 +723,7 @@ func QueryServiceMap(ctx *security.RequestContext, serviceMapRequest QueryServic
 			"status", resp.StatusCode,
 			"account_id", serviceMapRequest.AccountId,
 			"data", string(jsonBody))
-		return queryResponse, fmt.Errorf("cloud collector returned status %d: %s", resp.StatusCode, string(jsonBody))
+		return queryResponse, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, jsonBody)
 	}
 
 	return serviceMapResponse.Data, nil
@@ -814,7 +814,7 @@ func QueryDatabasePerformance(ctx *security.RequestContext, perfRequest QueryDat
 
 	if err != nil {
 		slog.Error("unable to access cloud collector server for database performance insights", "error", err)
-		return queryResponse, fmt.Errorf("unable to access cloud collector server: %v", err)
+		return queryResponse, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 
 	defer func() {
@@ -838,7 +838,7 @@ func QueryDatabasePerformance(ctx *security.RequestContext, perfRequest QueryDat
 
 	if resp.StatusCode != 200 {
 		slog.Error("failed to fetch database performance from cloud", "status", resp.StatusCode, "data", string(jsonBody))
-		return queryResponse, fmt.Errorf("server returned status %d: %s", resp.StatusCode, string(jsonBody))
+		return queryResponse, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, jsonBody)
 	}
 
 	return perfResponse.Data, nil
@@ -893,7 +893,7 @@ func TriggerCloudAccountSync(ctx *security.RequestContext, accountId string) (Tr
 				usageErr = fmt.Errorf("store_usage returned %d (failed to read body: %w)", usageResp.StatusCode, readErr)
 				return
 			}
-			usageErr = fmt.Errorf("store_usage returned %d: %s", usageResp.StatusCode, string(body))
+			usageErr = common.PeerResponseError(ctx.GetContext(), "cloud collector", usageResp.StatusCode, body)
 		}
 	}()
 
@@ -920,7 +920,7 @@ func TriggerCloudAccountSync(ctx *security.RequestContext, accountId string) (Tr
 				eventsErr = fmt.Errorf("store_events returned %d (failed to read body: %w)", eventsResp.StatusCode, readErr)
 				return
 			}
-			eventsErr = fmt.Errorf("store_events returned %d: %s", eventsResp.StatusCode, string(body))
+			eventsErr = common.PeerResponseError(ctx.GetContext(), "cloud collector", eventsResp.StatusCode, body)
 		}
 	}()
 
@@ -986,7 +986,7 @@ func SyncCloudService(ctx *security.RequestContext, accountId, serviceName strin
 		common.HttpWithHeaders(headers),
 	)
 	if err != nil {
-		return CloudServiceSyncResponse{}, fmt.Errorf("store_resources: %w", err)
+		return CloudServiceSyncResponse{}, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	if resp.Body != nil {
 		defer func() { _ = resp.Body.Close() }()

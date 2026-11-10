@@ -103,7 +103,7 @@ func (s agentWarehouseStmt) executeChronosphereRequestWithRetry(requestData map[
 
 		// Handle HTTP error status codes (retry only on 503)
 		if resp.StatusCode == http.StatusServiceUnavailable {
-			lastErr = fmt.Errorf("service unavailable (503): %s", string(response))
+			lastErr = common.PeerResponseError(s.ctx, "Nudgebee agent", resp.StatusCode, response)
 			slog.Warn("Chronosphere API returned 503 Service Unavailable",
 				"request_type", requestType,
 				"attempt", attempt+1,
@@ -112,7 +112,7 @@ func (s agentWarehouseStmt) executeChronosphereRequestWithRetry(requestData map[
 		}
 
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("HTTP error (status %d): %s", resp.StatusCode, string(response))
+			return nil, common.PeerResponseError(s.ctx, "Nudgebee agent", resp.StatusCode, response)
 		}
 
 		// Parse JSON response

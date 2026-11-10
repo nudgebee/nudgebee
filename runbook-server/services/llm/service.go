@@ -264,7 +264,7 @@ func StartChat(ctx *security.RequestContext, request LLMRequest) (string, error)
 		common.HttpWithContext(ctx.GetContext()))
 
 	if err != nil {
-		return "", err
+		return "", common.PeerTransportError(ctx.GetContext(), peerName, err)
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -275,7 +275,7 @@ func StartChat(ctx *security.RequestContext, request LLMRequest) (string, error)
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 202 {
-		return "", fmt.Errorf("llm: unable to process request %s", string(body))
+		return "", common.PeerResponseError(ctx.GetContext(), peerName, resp.StatusCode, body)
 	}
 
 	chatResponse := llmChatResponse{}
@@ -315,12 +315,12 @@ func StopChat(ctx *security.RequestContext, conversationID, accountID string) er
 		common.HttpWithJsonBody(req),
 		common.HttpWithContext(ctx.GetContext()))
 	if err != nil {
-		return err
+		return common.PeerTransportError(ctx.GetContext(), peerName, err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("llm: chat_stop returned %d: %s", resp.StatusCode, string(body))
+		return common.PeerResponseError(ctx.GetContext(), peerName, resp.StatusCode, body)
 	}
 	return nil
 }
@@ -364,7 +364,8 @@ func pollChat(ctx *security.RequestContext, convId, accountId string, backoff ti
 		}
 
 		if refusalEnds && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			return LLMResponse{}, fmt.Errorf("%w (%d): %s", ErrChatRefused, resp.StatusCode, strings.TrimSpace(string(body)))
+			ctx.GetLogger().Error("llm: chat_get refused", "status", resp.StatusCode, "body", string(body))
+			return LLMResponse{}, fmt.Errorf("%w (%d)", ErrChatRefused, resp.StatusCode)
 		}
 		if resp.StatusCode != 200 {
 			ctx.GetLogger().Warn("llm: chat_get returned non-200", "status", resp.StatusCode, "body", string(body))
@@ -405,6 +406,9 @@ func pollChat(ctx *security.RequestContext, convId, accountId string, backoff ti
 }
 
 // ErrChatStillRunning: polling stopped before the conversation finished.
+// peerName names llm-server in an error a user may read.
+const peerName = "AI service"
+
 var ErrChatStillRunning = errors.New("llm: max retry attempts reached")
 
 // ErrChatRefused: llm-server refused to show the conversation to the caller.

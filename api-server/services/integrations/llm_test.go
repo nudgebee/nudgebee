@@ -478,7 +478,7 @@ func TestLLMTestConnection(t *testing.T) {
 			name:       "transport error from llm-server",
 			status:     http.StatusInternalServerError,
 			body:       map[string]string{"error": "boom"},
-			wantErrSub: "HTTP 500",
+			wantErrSub: "boom", // llm-server's message, unwrapped from its envelope
 		},
 	}
 

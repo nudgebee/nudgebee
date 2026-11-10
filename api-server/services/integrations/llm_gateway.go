@@ -504,13 +504,13 @@ func (m LLMGateway) TestConnection(rc *security.RequestContext, values []core.In
 		common.HttpWithTimeout(30*time.Second),
 	)
 	if err != nil {
-		return fmt.Errorf("could not reach the gateway: %w", err)
+		return common.PeerTransportError(reqCtx, "AI gateway", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("connectivity test failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return common.PeerResponseError(reqCtx, "AI gateway", resp.StatusCode, body)
 	}
 
 	var parsed struct {

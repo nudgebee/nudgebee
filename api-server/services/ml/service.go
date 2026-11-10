@@ -26,7 +26,7 @@ func GetRecommendation(context *security.RequestContext, query RecommendationReq
 	}), common.HttpWithJsonBody(query))
 
 	if err != nil {
-		return RecommendationResponse{}, err
+		return RecommendationResponse{}, common.PeerTransportError(context.GetContext(), "ML service", err)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -76,7 +76,7 @@ func GetNodeRecommendation(context *security.RequestContext, query NodeRecommend
 	}), common.HttpWithJsonBody(query))
 
 	if err != nil {
-		return NodeRecommendationResponse{}, err
+		return NodeRecommendationResponse{}, common.PeerTransportError(context.GetContext(), "ML service", err)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -126,7 +126,7 @@ func GetMetrics(query MetricsRequest, context *security.RequestContext) (Metrics
 	}), common.HttpWithJsonBody(query))
 
 	if err != nil {
-		return MetricsResponse{}, err
+		return MetricsResponse{}, common.PeerTransportError(context.GetContext(), "ML service", err)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -194,7 +194,7 @@ func GetAnomaly(context *security.RequestContext, anomalyRequest AnomalyRequest)
 	}), common.HttpWithJsonBody(anomalyRequestMap))
 
 	if err != nil {
-		return []AnomalyResponse{}, err
+		return []AnomalyResponse{}, common.PeerTransportError(context.GetContext(), "ML service", err)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -237,7 +237,7 @@ func DetectMetricAnomaly(context *security.RequestContext, request MetricAnomaly
 	}), common.HttpWithJsonBody(request))
 
 	if err != nil {
-		return []MetricAnomalyDetectResponse{}, err
+		return []MetricAnomalyDetectResponse{}, common.PeerTransportError(context.GetContext(), "ML service", err)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -277,7 +277,7 @@ func TriggerVerticalRightsizing(context *security.RequestContext, request Vertic
 	}), common.HttpWithJsonBody(request))
 
 	if err != nil {
-		return VerticalRightsizingResponse{}, err
+		return VerticalRightsizingResponse{}, common.PeerTransportError(context.GetContext(), "ML service", err)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -324,7 +324,7 @@ func TriggerVolumeRightsizing(context *security.RequestContext, request VolumeRi
 	}), common.HttpWithJsonBody(request))
 
 	if err != nil {
-		return VolumeRightsizingResponse{}, err
+		return VolumeRightsizingResponse{}, common.PeerTransportError(context.GetContext(), "ML service", err)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {

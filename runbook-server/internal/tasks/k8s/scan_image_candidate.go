@@ -80,7 +80,7 @@ func callImageCandidateScanAction(taskCtx types.TaskContext, action string, obje
 		}),
 	)
 	if err != nil {
-		return nil, err
+		return nil, common.PeerTransportError(taskCtx.GetContext(), "Nudgebee API", err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -93,7 +93,7 @@ func callImageCandidateScanAction(taskCtx types.TaskContext, action string, obje
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s returned %d: %s", action, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, common.PeerResponseError(taskCtx.GetContext(), "Nudgebee API", resp.StatusCode, body)
 	}
 	var result map[string]any
 	if err := common.UnmarshalJson(body, &result); err != nil {

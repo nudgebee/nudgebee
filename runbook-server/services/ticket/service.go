@@ -1,6 +1,7 @@
 package ticket
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"nudgebee/runbook/common"
@@ -36,6 +37,13 @@ type CreateTicketResponse struct {
 	Status      string `json:"status" mapstructure:"status"`
 }
 
+// ticketPeer names ticket-server in an error a user may read.
+const ticketPeer = "ticket service"
+
+// errTicketAnswerUnreadable is a ticket-server answer that could not be
+// decoded; the body is in the log next to it.
+var errTicketAnswerUnreadable = errors.New("the ticket service sent an answer that could not be read")
+
 func CreateTicket(ctx *security.RequestContext, request CreateTicketRequest) (CreateTicketResponse, error) {
 	if request.Source == "" {
 		request.Source = "runbook"
@@ -48,7 +56,7 @@ func CreateTicket(ctx *security.RequestContext, request CreateTicketRequest) (Cr
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/create-ticket", common.HttpWithHeaders(headers), common.HttpWithJsonBody(request))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process request", "error", err)
-		return CreateTicketResponse{}, err
+		return CreateTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -60,14 +68,14 @@ func CreateTicket(ctx *security.RequestContext, request CreateTicketRequest) (Cr
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to create ticket", "status", resp.StatusCode, "body", string(body))
-		return CreateTicketResponse{}, fmt.Errorf("tickets: unable to create - %s", string(body))
+		return CreateTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	responseBody := map[string]any{}
 	err = common.UnmarshalJson(body, &responseBody)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to read body", "status", resp.StatusCode, "body", string(body))
-		return CreateTicketResponse{}, fmt.Errorf("tickets: unable to create - %s", string(body))
+		return CreateTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	if ticketDataBody, ok := responseBody["data"]; ok {
@@ -208,7 +216,7 @@ func GetTicket(ctx *security.RequestContext, request GetTicketRequest) (GetTicke
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/get-ticket", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process get ticket request", "error", err)
-		return GetTicketResponse{}, err
+		return GetTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -220,14 +228,14 @@ func GetTicket(ctx *security.RequestContext, request GetTicketRequest) (GetTicke
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to get ticket", "status", resp.StatusCode, "body", string(body))
-		return GetTicketResponse{}, fmt.Errorf("tickets: unable to get ticket - %s", string(body))
+		return GetTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var responseBody map[string]any
 	err = common.UnmarshalJson(body, &responseBody)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal response body", "body", string(body))
-		return GetTicketResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return GetTicketResponse{}, errTicketAnswerUnreadable
 	}
 
 	if dataBody, ok := responseBody["data"]; ok {
@@ -284,7 +292,7 @@ func SearchTickets(ctx *security.RequestContext, request SearchTicketsRequest) (
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/search", common.HttpWithHeaders(headers), common.HttpWithJsonBody(request))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process search request", "error", err)
-		return SearchTicketsResponse{}, err
+		return SearchTicketsResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -296,14 +304,14 @@ func SearchTickets(ctx *security.RequestContext, request SearchTicketsRequest) (
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to search tickets", "status", resp.StatusCode, "body", string(body))
-		return SearchTicketsResponse{}, fmt.Errorf("tickets: unable to search - %s", string(body))
+		return SearchTicketsResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var tickets []TicketSummary
 	err = common.UnmarshalJson(body, &tickets)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal search response", "body", string(body))
-		return SearchTicketsResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return SearchTicketsResponse{}, errTicketAnswerUnreadable
 	}
 
 	return SearchTicketsResponse{Tickets: tickets}, nil
@@ -353,7 +361,7 @@ func GetTicketComments(ctx *security.RequestContext, request GetTicketCommentsRe
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/get-comments", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process get comments request", "error", err)
-		return GetTicketCommentsResponse{}, err
+		return GetTicketCommentsResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -365,14 +373,14 @@ func GetTicketComments(ctx *security.RequestContext, request GetTicketCommentsRe
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to get comments", "status", resp.StatusCode, "body", string(body))
-		return GetTicketCommentsResponse{}, fmt.Errorf("tickets: unable to get comments - %s", string(body))
+		return GetTicketCommentsResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var response GetTicketCommentsResponse
 	err = common.UnmarshalJson(body, &response)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal comments response", "body", string(body))
-		return GetTicketCommentsResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return GetTicketCommentsResponse{}, errTicketAnswerUnreadable
 	}
 
 	if response.Error != "" {
@@ -425,7 +433,7 @@ func AcknowledgeTicket(ctx *security.RequestContext, request AcknowledgeTicketRe
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/acknowledge", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process acknowledge request", "error", err)
-		return AcknowledgeTicketResponse{}, err
+		return AcknowledgeTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -437,14 +445,14 @@ func AcknowledgeTicket(ctx *security.RequestContext, request AcknowledgeTicketRe
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to acknowledge ticket", "status", resp.StatusCode, "body", string(body))
-		return AcknowledgeTicketResponse{}, fmt.Errorf("tickets: unable to acknowledge - %s", string(body))
+		return AcknowledgeTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var response AcknowledgeTicketResponse
 	err = common.UnmarshalJson(body, &response)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal response", "body", string(body))
-		return AcknowledgeTicketResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return AcknowledgeTicketResponse{}, errTicketAnswerUnreadable
 	}
 
 	if response.Error != "" {
@@ -502,7 +510,7 @@ func EscalateTicket(ctx *security.RequestContext, request EscalateTicketRequest)
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/escalate", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process escalate request", "error", err)
-		return EscalateTicketResponse{}, err
+		return EscalateTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -514,14 +522,14 @@ func EscalateTicket(ctx *security.RequestContext, request EscalateTicketRequest)
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to escalate ticket", "status", resp.StatusCode, "body", string(body))
-		return EscalateTicketResponse{}, fmt.Errorf("tickets: unable to escalate - %s", string(body))
+		return EscalateTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var response EscalateTicketResponse
 	err = common.UnmarshalJson(body, &response)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal response", "body", string(body))
-		return EscalateTicketResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return EscalateTicketResponse{}, errTicketAnswerUnreadable
 	}
 
 	if response.Error != "" {
@@ -624,7 +632,7 @@ func UpdateTicket(ctx *security.RequestContext, request UpdateTicketRequest) (Up
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/update", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process update request", "error", err)
-		return UpdateTicketResponse{}, err
+		return UpdateTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -636,14 +644,14 @@ func UpdateTicket(ctx *security.RequestContext, request UpdateTicketRequest) (Up
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to update ticket", "status", resp.StatusCode, "body", string(body))
-		return UpdateTicketResponse{}, fmt.Errorf("tickets: unable to update - %s", string(body))
+		return UpdateTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var response UpdateTicketResponse
 	err = common.UnmarshalJson(body, &response)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal response", "body", string(body))
-		return UpdateTicketResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return UpdateTicketResponse{}, errTicketAnswerUnreadable
 	}
 
 	if response.Error != "" {
@@ -703,7 +711,7 @@ func TransitionTicket(ctx *security.RequestContext, request TransitionTicketRequ
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/transition", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process transition request", "error", err)
-		return TransitionTicketResponse{}, err
+		return TransitionTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -715,14 +723,14 @@ func TransitionTicket(ctx *security.RequestContext, request TransitionTicketRequ
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to transition ticket", "status", resp.StatusCode, "body", string(body))
-		return TransitionTicketResponse{}, fmt.Errorf("tickets: unable to transition - %s", string(body))
+		return TransitionTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var response TransitionTicketResponse
 	err = common.UnmarshalJson(body, &response)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal response", "body", string(body))
-		return TransitionTicketResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return TransitionTicketResponse{}, errTicketAnswerUnreadable
 	}
 
 	if response.Error != "" {
@@ -782,7 +790,7 @@ func AssignTicket(ctx *security.RequestContext, request AssignTicketRequest) (As
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/assign", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process assign request", "error", err)
-		return AssignTicketResponse{}, err
+		return AssignTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -794,14 +802,14 @@ func AssignTicket(ctx *security.RequestContext, request AssignTicketRequest) (As
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to assign ticket", "status", resp.StatusCode, "body", string(body))
-		return AssignTicketResponse{}, fmt.Errorf("tickets: unable to assign - %s", string(body))
+		return AssignTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var response AssignTicketResponse
 	err = common.UnmarshalJson(body, &response)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal response", "body", string(body))
-		return AssignTicketResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return AssignTicketResponse{}, errTicketAnswerUnreadable
 	}
 
 	if response.Error != "" {
@@ -839,7 +847,7 @@ func ResolveTicket(ctx *security.RequestContext, request ResolveTicketRequest) (
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/resolve", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process resolve request", "error", err)
-		return ResolveTicketResponse{}, err
+		return ResolveTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -851,14 +859,14 @@ func ResolveTicket(ctx *security.RequestContext, request ResolveTicketRequest) (
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to resolve ticket", "status", resp.StatusCode, "body", string(body))
-		return ResolveTicketResponse{}, fmt.Errorf("tickets: unable to resolve - %s", string(body))
+		return ResolveTicketResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var response ResolveTicketResponse
 	err = common.UnmarshalJson(body, &response)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal response", "body", string(body))
-		return ResolveTicketResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return ResolveTicketResponse{}, errTicketAnswerUnreadable
 	}
 
 	if response.Error != "" {
@@ -898,7 +906,7 @@ func AddTicketComment(ctx *security.RequestContext, request AddTicketCommentRequ
 	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/add-comment", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process add comment request", "error", err)
-		return AddTicketCommentResponse{}, err
+		return AddTicketCommentResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -910,14 +918,14 @@ func AddTicketComment(ctx *security.RequestContext, request AddTicketCommentRequ
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("tickets: unable to add comment", "status", resp.StatusCode, "body", string(body))
-		return AddTicketCommentResponse{}, fmt.Errorf("tickets: unable to add comment - %s", string(body))
+		return AddTicketCommentResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	var response AddTicketCommentResponse
 	err = common.UnmarshalJson(body, &response)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to unmarshal response body", "status", resp.StatusCode, "body", string(body))
-		return AddTicketCommentResponse{}, fmt.Errorf("tickets: unable to parse response - %s", string(body))
+		return AddTicketCommentResponse{}, common.PeerResponseError(ctx.GetContext(), ticketPeer, resp.StatusCode, body)
 	}
 
 	if response.Error != "" {

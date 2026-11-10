@@ -1,6 +1,7 @@
 package playbooks
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,13 +101,13 @@ func (a *nubiEnricherAction) Execute(ctx PlaybookActionContext, rawParams map[st
 		common.HttpWithTimeout(300*time.Second),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("nubi_enricher: post: %w", err)
+		return nil, common.PeerTransportError(context.Background(), "AI service", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("nubi_enricher: HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, common.PeerResponseError(context.Background(), "AI service", resp.StatusCode, body)
 	}
 
 	llmResp := parseNubiLLMResponse(body)

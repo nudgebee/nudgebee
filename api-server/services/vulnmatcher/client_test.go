@@ -90,7 +90,8 @@ func TestMatch_UnexpectedStatus(t *testing.T) {
 
 	_, err := Match(MatchRequest{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "status 500")
+	// A short plain-text answer is the message.
+	assert.Equal(t, "boom", err.Error())
 }
 
 func TestCapabilities_Success(t *testing.T) {

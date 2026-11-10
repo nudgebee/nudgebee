@@ -440,7 +440,7 @@ func TestWaitForChat_RefusalEndsTheWait(t *testing.T) {
 		_, err := WaitForChat(reqCtx, "conv-1", "acc-1", time.Now().Add(time.Minute), time.Millisecond, nil)
 		done()
 		assert.ErrorIs(t, err, ErrChatRefused, status)
-		assert.Contains(t, err.Error(), "user does not have access")
+		assert.NotContains(t, err.Error(), "user does not have access", "llm-server's answer stays in the log")
 		assert.Equal(t, 1, *polls, status)
 	}
 }

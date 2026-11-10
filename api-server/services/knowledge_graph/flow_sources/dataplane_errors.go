@@ -1,6 +1,10 @@
 package flow_sources
 
-import "strings"
+import (
+	"strings"
+
+	"nudgebee/services/common"
+)
 
 // credentialFailureMarkers identify a query failure caused by the cloud
 // account's credentials rather than by one resource. They are matched against
@@ -24,7 +28,9 @@ func classifyAzureQueryError(err error) dataPlaneOutcome {
 	if err == nil {
 		return outcomeOK
 	}
-	msg := err.Error()
+	// The collector's whole message: Error() shortens it and drops it on a
+	// 401/403, and the marker can sit past a long resource id.
+	msg := common.PeerMessageOf(err) + " " + err.Error()
 	for _, marker := range credentialFailureMarkers {
 		if strings.Contains(msg, marker) {
 			return outcomeFailedAccount

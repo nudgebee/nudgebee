@@ -2,11 +2,13 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 	"nudgebee/runbook/services/integrations"
@@ -40,7 +42,7 @@ func GetResourceID(ctx *security.RequestContext, accountID, namespace, workloadN
 	}), common.HttpWithJsonBody(request))
 
 	if err != nil {
-		return "", fmt.Errorf("services: get_resource_id, unable to process request: %v", err)
+		return "", common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -57,7 +59,7 @@ func GetResourceID(ctx *security.RequestContext, accountID, namespace, workloadN
 
 	if resp.StatusCode != 200 {
 		ctx.GetLogger().Error("services: get_resource_id failed with status", "status", resp.StatusCode, "body", string(jsonBody))
-		return "", fmt.Errorf("services: get_resource_id failed with status %d: %s", resp.StatusCode, string(jsonBody))
+		return "", common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	var responseData map[string]any
@@ -103,7 +105,7 @@ func GetCloudResourceField(ctx *security.RequestContext, accountID, name, resour
 	}), common.HttpWithJsonBody(request))
 
 	if err != nil {
-		return "", fmt.Errorf("services: get_cloud_resource_field, unable to process request: %v", err)
+		return "", common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -119,7 +121,7 @@ func GetCloudResourceField(ctx *security.RequestContext, accountID, name, resour
 	}
 
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("services: get_cloud_resource_field failed with status %d: %s", resp.StatusCode, string(jsonBody))
+		return "", common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	var responseData map[string]any
@@ -148,15 +150,15 @@ func ExecuteQuery(ctx *security.RequestContext, serviceRequest ServicesQueryRequ
 	}), common.HttpWithJsonBody(serviceRequest))
 
 	if err != nil {
-		return response, fmt.Errorf("services: executequery, unable to process request: %v", err)
+		return response, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 
 	if resp.StatusCode == 401 {
-		return response, fmt.Errorf("unauthorized: %v", resp.Body)
+		return response, peerFailure(ctx.GetContext(), resp)
 	}
 
 	if resp.StatusCode == 500 {
-		return response, fmt.Errorf("internal Server Error from Services Server, %v", resp.Body)
+		return response, peerFailure(ctx.GetContext(), resp)
 	}
 
 	defer func() {
@@ -228,15 +230,15 @@ func ExecuteScanImageQuery(ctx *security.RequestContext, scanImageRequest ScanIm
 	}), common.HttpWithJsonBody(scanImageRequest))
 
 	if err != nil {
-		return response, fmt.Errorf("services: scanimage, unable to process request: %v", err)
+		return response, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 
 	if resp.StatusCode == 401 {
-		return response, fmt.Errorf("unauthorized: %v", resp.Body)
+		return response, peerFailure(ctx.GetContext(), resp)
 	}
 
 	if resp.StatusCode == 500 {
-		return response, fmt.Errorf("internal Server Error from Services Server, %v", resp.Body)
+		return response, peerFailure(ctx.GetContext(), resp)
 	}
 
 	defer func() {
@@ -274,15 +276,15 @@ func ExecuteScanCisQuery(ctx *security.RequestContext, scanCisRequest ScanCisSer
 	}), common.HttpWithJsonBody(scanCisRequest))
 
 	if err != nil {
-		return response, fmt.Errorf("services: scancis, unable to process request: %v", err)
+		return response, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 
 	if resp.StatusCode == 401 {
-		return response, fmt.Errorf("unauthorized: %v", resp.Body)
+		return response, peerFailure(ctx.GetContext(), resp)
 	}
 
 	if resp.StatusCode == 500 {
-		return response, fmt.Errorf("internal Server Error from Services Server, %v", resp.Body)
+		return response, peerFailure(ctx.GetContext(), resp)
 	}
 
 	defer func() {
@@ -352,7 +354,7 @@ func QueryLogs(ctx *security.RequestContext, request ObservabilityLogQueryReques
 	}), common.HttpWithJsonBody(queryPayload))
 
 	if err != nil {
-		return observabilityResp, fmt.Errorf("services: logs, unable to process request: %v", err)
+		return observabilityResp, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -368,7 +370,7 @@ func QueryLogs(ctx *security.RequestContext, request ObservabilityLogQueryReques
 	}
 
 	if resp.StatusCode != 200 {
-		return observabilityResp, fmt.Errorf("logs query failed (status %d): %s", resp.StatusCode, string(jsonBody))
+		return observabilityResp, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	// Success: the services server returns {logs, query, provider}. Carry the
@@ -438,7 +440,7 @@ func QueryTraces(ctx *security.RequestContext, request ObservabilityTracesV3Requ
 	}), jsonBodyTemp)
 
 	if err != nil {
-		return observabilityResp, fmt.Errorf("services: traces, unable to process request: %v", err)
+		return observabilityResp, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -454,7 +456,7 @@ func QueryTraces(ctx *security.RequestContext, request ObservabilityTracesV3Requ
 	}
 
 	if resp.StatusCode != 200 {
-		return observabilityResp, fmt.Errorf("traces query failed (status %d): %s", resp.StatusCode, string(jsonBody))
+		return observabilityResp, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	// API may return a JSON error object (e.g. {"message":"..."}) with 200 status
@@ -520,7 +522,7 @@ func QueryLogLabels(ctx *security.RequestContext, accountId string, provider Obs
 	}), common.HttpWithJsonBody(queryPayload))
 
 	if err != nil {
-		return ObservabilityLogLabelResponse{}, fmt.Errorf("services: loglabels, unable to process request: %v", err)
+		return ObservabilityLogLabelResponse{}, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -536,11 +538,11 @@ func QueryLogLabels(ctx *security.RequestContext, accountId string, provider Obs
 	}
 
 	if resp.StatusCode == 401 {
-		return ObservabilityLogLabelResponse{}, fmt.Errorf("unauthorized: %v", string(jsonBody))
+		return ObservabilityLogLabelResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	if resp.StatusCode == 500 {
-		return ObservabilityLogLabelResponse{}, fmt.Errorf("internal Server Error from Services Server, %v", string(jsonBody))
+		return ObservabilityLogLabelResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	response := make([]ObservabilityLogLabel, 0, 100)
@@ -591,7 +593,7 @@ func GetObservabilityProvider(ctx *security.RequestContext, accountId, provider 
 		"x-tenant-id":    tenant,
 	}), common.HttpWithJsonBody(queryPayload))
 	if err != nil {
-		return ObservabilityProvider{}, fmt.Errorf("services: GetObservabilityProvider unable to process request: %v", err)
+		return ObservabilityProvider{}, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -607,10 +609,10 @@ func GetObservabilityProvider(ctx *security.RequestContext, accountId, provider 
 	}
 
 	if resp.StatusCode == 401 {
-		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider unauthorized: %v", string(jsonBody))
+		return ObservabilityProvider{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 	if resp.StatusCode == 500 {
-		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider internal Server Error from Services Server, %v", string(jsonBody))
+		return ObservabilityProvider{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 	var response ObservabilityProvider
 	if err := common.UnmarshalJson(jsonBody, &response); err != nil {
@@ -633,7 +635,7 @@ func CreateIntegrationConfig(ctx *security.RequestContext, serviceRequest Integr
 		common.HttpWithJsonBody(serviceRequest),
 	)
 	if err != nil {
-		return response, fmt.Errorf("services: integrations, unable to process request: %v", err)
+		return response, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if cerr := resp.Body.Close(); cerr != nil {
@@ -647,10 +649,10 @@ func CreateIntegrationConfig(ctx *security.RequestContext, serviceRequest Integr
 	}
 
 	if resp.StatusCode == 401 {
-		return response, fmt.Errorf("unauthorized: %s", string(jsonBody))
+		return response, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 	if resp.StatusCode == 500 {
-		return response, fmt.Errorf("internal server error from services server: %s", string(jsonBody))
+		return response, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	var responseData map[string]any
@@ -688,7 +690,7 @@ func CreatePullRequest(ctx *security.RequestContext, input GitPullRequest) (map[
 	)
 
 	if err != nil {
-		return response, fmt.Errorf("services: create_pull_request, unable to process request: %v", err)
+		return response, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 
 	defer func() {
@@ -703,10 +705,10 @@ func CreatePullRequest(ctx *security.RequestContext, input GitPullRequest) (map[
 	}
 
 	if resp.StatusCode == 401 {
-		return response, fmt.Errorf("unauthorized: %s", string(jsonBody))
+		return response, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 	if resp.StatusCode == 500 {
-		return response, fmt.Errorf("internal server error from services server: %s", string(jsonBody))
+		return response, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	if err := common.UnmarshalJson(jsonBody, &response); err != nil {
@@ -751,7 +753,7 @@ func RaisePR(ctx *security.RequestContext, input GitPushRequest) (string, error)
 	)
 
 	if err != nil {
-		return "", fmt.Errorf("services: pr_raise, unable to process request: %v", err)
+		return "", common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 
 	defer func() {
@@ -766,7 +768,7 @@ func RaisePR(ctx *security.RequestContext, input GitPushRequest) (string, error)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("pr_raise failed with status %d: %s", resp.StatusCode, string(jsonBody))
+		return "", common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	var response PushRequestResponse
@@ -802,7 +804,7 @@ func RecommendationResolve(ctx *security.RequestContext, input RecommendationRes
 	)
 
 	if err != nil {
-		return RecommendationResolveResult{}, fmt.Errorf("services: push_request_recommendation, unable to process request: %w", err)
+		return RecommendationResolveResult{}, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 
 	defer func() {
@@ -817,10 +819,10 @@ func RecommendationResolve(ctx *security.RequestContext, input RecommendationRes
 	}
 
 	if resp.StatusCode == 401 {
-		return RecommendationResolveResult{}, fmt.Errorf("unauthorized: %s", string(jsonBody))
+		return RecommendationResolveResult{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 	if resp.StatusCode != 200 {
-		return RecommendationResolveResult{}, fmt.Errorf("service server error status %d: %s", resp.StatusCode, string(jsonBody))
+		return RecommendationResolveResult{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	var response struct {
@@ -881,7 +883,7 @@ func ExecuteVerticalRightsizing(ctx *security.RequestContext, input VerticalRigh
 		common.HttpWithTimeout(timeout),
 	)
 	if err != nil {
-		return fmt.Errorf("services: execute_vertical_rightsizing, unable to process request: %w", err)
+		return common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if cerr := resp.Body.Close(); cerr != nil {
@@ -896,7 +898,7 @@ func ExecuteVerticalRightsizing(ctx *security.RequestContext, input VerticalRigh
 	if err != nil {
 		return fmt.Errorf("services: execute_vertical_rightsizing, status %d: %w", resp.StatusCode, err)
 	}
-	return fmt.Errorf("services: execute_vertical_rightsizing, status %d: %s", resp.StatusCode, string(jsonBody))
+	return common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 }
 
 func ListMetricsSeries(ctx *security.RequestContext, accountId, provider string) (ObservabilityMetricsSeriesResponse, error) {
@@ -934,7 +936,7 @@ func ListMetricsSeries(ctx *security.RequestContext, accountId, provider string)
 	}), common.HttpWithJsonBody(queryPayload))
 
 	if err != nil {
-		return ObservabilityMetricsSeriesResponse{}, fmt.Errorf("services: list_metrics_series, unable to process request: %v", err)
+		return ObservabilityMetricsSeriesResponse{}, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -950,11 +952,11 @@ func ListMetricsSeries(ctx *security.RequestContext, accountId, provider string)
 	}
 
 	if resp.StatusCode == 401 {
-		return ObservabilityMetricsSeriesResponse{}, fmt.Errorf("unauthorized: %v", string(jsonBody))
+		return ObservabilityMetricsSeriesResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	if resp.StatusCode == 500 {
-		return ObservabilityMetricsSeriesResponse{}, fmt.Errorf("internal Server Error from Services Server, %v", string(jsonBody))
+		return ObservabilityMetricsSeriesResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	response := make([]ObservabilityMetricsSeries, 0, 100)
@@ -1003,7 +1005,7 @@ func ListMetricsSeriesLabels(ctx *security.RequestContext, accountId, provider, 
 	}), common.HttpWithJsonBody(queryPayload))
 
 	if err != nil {
-		return ObservabilityMetricsSeriesLabelsResponse{}, fmt.Errorf("services: loglabels, unable to process request: %v", err)
+		return ObservabilityMetricsSeriesLabelsResponse{}, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -1019,11 +1021,11 @@ func ListMetricsSeriesLabels(ctx *security.RequestContext, accountId, provider, 
 	}
 
 	if resp.StatusCode == 401 {
-		return ObservabilityMetricsSeriesLabelsResponse{}, fmt.Errorf("unauthorized: %v", string(jsonBody))
+		return ObservabilityMetricsSeriesLabelsResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	if resp.StatusCode == 500 {
-		return ObservabilityMetricsSeriesLabelsResponse{}, fmt.Errorf("internal Server Error from Services Server, %v", string(jsonBody))
+		return ObservabilityMetricsSeriesLabelsResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	response := make([]ObservabilityMetricsSeriesLabel, 0, 100)
@@ -1072,7 +1074,7 @@ func ListMetricsSeriesLabelValues(ctx *security.RequestContext, accountId, provi
 	}), common.HttpWithJsonBody(queryPayload))
 
 	if err != nil {
-		return ObservabilityMetricsLabelValuesResponse{}, fmt.Errorf("services: loglabels, unable to process request: %v", err)
+		return ObservabilityMetricsLabelValuesResponse{}, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -1088,11 +1090,11 @@ func ListMetricsSeriesLabelValues(ctx *security.RequestContext, accountId, provi
 	}
 
 	if resp.StatusCode == 401 {
-		return ObservabilityMetricsLabelValuesResponse{}, fmt.Errorf("unauthorized: %v", string(jsonBody))
+		return ObservabilityMetricsLabelValuesResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	if resp.StatusCode == 500 {
-		return ObservabilityMetricsLabelValuesResponse{}, fmt.Errorf("internal Server Error from Services Server, %v", string(jsonBody))
+		return ObservabilityMetricsLabelValuesResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	response := make([]ObservabilityMetricsLabelValue, 0, 100)
@@ -1140,7 +1142,7 @@ func QueryMetrics(ctx *security.RequestContext, request ObservabilityMetricsQuer
 	}), jsonBodyTemp)
 
 	if err != nil {
-		return observabilityResp, fmt.Errorf("services: traces, unable to process request: %v", err)
+		return observabilityResp, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -1156,7 +1158,7 @@ func QueryMetrics(ctx *security.RequestContext, request ObservabilityMetricsQuer
 	}
 
 	if resp.StatusCode != 200 {
-		return observabilityResp, fmt.Errorf("metrics query failed (status %d): %s", resp.StatusCode, string(jsonBody))
+		return observabilityResp, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	err = common.UnmarshalJson(jsonBody, &observabilityResp)
@@ -1192,7 +1194,7 @@ func InvestigateEvent(tenantId string, events []Event) ([]string, error) {
 	}), common.HttpWithJsonBody(serviceRequest))
 
 	if err != nil {
-		return nil, fmt.Errorf("unable to process events: %v", err)
+		return nil, common.PeerTransportError(context.Background(), servicesPeer, err)
 	}
 
 	defer func() {
@@ -1209,7 +1211,7 @@ func InvestigateEvent(tenantId string, events []Event) ([]string, error) {
 	}
 
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("unable to process events: %v", string(jsonBody))
+		return nil, common.PeerResponseError(context.Background(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	var responseData map[string]any
@@ -1339,7 +1341,7 @@ func postEventEvidence(tenantId string, input map[string]any, source EvidenceSou
 		"x-tenant-id":    tenantId,
 	}), common.HttpWithJsonBody(serviceRequest))
 	if err != nil {
-		return fmt.Errorf("unable to add event evidence: %v", err)
+		return common.PeerTransportError(context.Background(), servicesPeer, err)
 	}
 
 	defer func() {
@@ -1355,7 +1357,7 @@ func postEventEvidence(tenantId string, input map[string]any, source EvidenceSou
 		return err
 	}
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("unable to add event evidence: %v", string(jsonBody))
+		return common.PeerResponseError(context.Background(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 	return nil
 }
@@ -1396,7 +1398,7 @@ func FetchLogGroup(ctx *security.RequestContext, request ObservabilityLogGroupQu
 		"x-user-id":      ctx.GetSecurityContext().GetUserId(),
 	}), common.HttpWithJsonBody(queryPayload))
 	if err != nil {
-		return ObservabilityLogGroupQueryResponse{}, fmt.Errorf("services: log_group, unable to process request: %v", err)
+		return ObservabilityLogGroupQueryResponse{}, common.PeerTransportError(ctx.GetContext(), servicesPeer, err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -1412,7 +1414,7 @@ func FetchLogGroup(ctx *security.RequestContext, request ObservabilityLogGroupQu
 	}
 
 	if resp.StatusCode != 200 {
-		return ObservabilityLogGroupQueryResponse{}, fmt.Errorf("log_group query failed (status %d): %s", resp.StatusCode, string(jsonBody))
+		return ObservabilityLogGroupQueryResponse{}, common.PeerResponseError(ctx.GetContext(), servicesPeer, resp.StatusCode, jsonBody)
 	}
 
 	var response ObservabilityLogGroupQueryResponse
@@ -1420,4 +1422,14 @@ func FetchLogGroup(ctx *security.RequestContext, request ObservabilityLogGroupQu
 		return ObservabilityLogGroupQueryResponse{}, err
 	}
 	return response, nil
+}
+
+// servicesPeer names services-server in an error a user may read.
+const servicesPeer = "Nudgebee API"
+
+// peerFailure is the error for a non-2xx answer whose body was not read yet.
+func peerFailure(ctx context.Context, resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	return common.PeerResponseError(ctx, servicesPeer, resp.StatusCode, body)
 }

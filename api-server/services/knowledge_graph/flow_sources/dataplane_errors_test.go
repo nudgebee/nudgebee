@@ -1,8 +1,13 @@
 package flow_sources
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+
+	"nudgebee/services/common"
 )
 
 // The error texts a source really sees: the collector's JSON error body wrapped
@@ -30,5 +35,20 @@ func TestClassifyAzureQueryError(t *testing.T) {
 	}
 	if classifyAzureQueryError(nil) != outcomeOK {
 		t.Error("nil error not OK")
+	}
+}
+
+// The error as cloud.QueryLogs now builds it: the collector's message can be
+// shortened in the text (a long resource id) or left out of it (a 401), and
+// the credential marker must still be seen.
+func TestClassifyAzureQueryErrorFromPeerError(t *testing.T) {
+	longID := "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/" + strings.Repeat("rg", 60) + "/providers/Microsoft.Web/sites/app"
+	msg := "resource-scoped query failed for " + longID + ": resource query failed: ClientSecretCredential authentication failed"
+	body := []byte(`{"data":null,"errors":[{"message":"` + msg + `"}]}`)
+	for _, status := range []int{500, 401} {
+		err := fmt.Errorf("query logs: %w", common.PeerResponseError(context.Background(), "cloud collector", status, body))
+		if got := classifyAzureQueryError(err); got != outcomeFailedAccount {
+			t.Fatalf("status %d: outcome %v, want account failure (text %q)", status, got, err.Error())
+		}
 	}
 }

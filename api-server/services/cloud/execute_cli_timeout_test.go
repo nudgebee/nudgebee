@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -76,9 +77,16 @@ func TestExecuteCliStillRetriesAConnectionFailure(t *testing.T) {
 	address := listener.Addr().String()
 	require.NoError(t, listener.Close()) // nothing listens there now
 	ctx := useCollector(t, "http://"+address, time.Second)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	_, err = ExecuteCliWithRetry(ctx, CloudExecuteCliCommandRequest{AccountID: "acc-1", Command: "aws sts get-caller-identity"}, 1)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "after 2 attempts")
+	assert.Contains(t, logs.String(), "attempts=2")
+	// The collector's address stays in the log, out of the error a user reads.
+	assert.Equal(t, "the cloud collector could not complete the request", err.Error())
+	assert.NotContains(t, err.Error(), address)
 }

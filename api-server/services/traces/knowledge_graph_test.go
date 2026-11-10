@@ -203,7 +203,7 @@ func TestCloudLBResolve(t *testing.T) {
 	if err != nil {
 		// Skip test if cloud collector is not available
 		if strings.Contains(err.Error(), "cloud collector server url not set") ||
-			strings.Contains(err.Error(), "unable to access cloud server") ||
+			strings.Contains(err.Error(), "could not complete the request") ||
 			strings.Contains(err.Error(), "unexpected end of JSON input") {
 			t.Skipf("Skipping test: cloud collector not available - %v", err)
 		}

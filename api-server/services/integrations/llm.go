@@ -712,13 +712,13 @@ func (m LLM) testConnection(rc *security.RequestContext, values []core.Integrati
 		common.HttpWithTimeout(90*time.Second),
 	)
 	if err != nil {
-		return fmt.Errorf("could not reach llm-server: %w", err)
+		return common.PeerTransportError(reqCtx, "AI service", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("connectivity test failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return common.PeerResponseError(reqCtx, "AI service", resp.StatusCode, body)
 	}
 
 	var parsed struct {

@@ -1020,22 +1020,9 @@ func (s OtelClickhouseTraceSource) executeClickhouseQueryRaw(ctx context.Context
 			return RawTraceResult{}, fmt.Errorf("unable to execute query (status %d)", resp.StatusCode)
 		}
 
-		// Try to parse error response as JSON to get detailed message
-		var errorResponse map[string]any
-		if err := json.Unmarshal(response, &errorResponse); err == nil {
-			slog.Error("agent: query failed with detailed error", "status_code", resp.StatusCode, "error_response", errorResponse)
-
-			// Extract error message if available
-			if message, hasMsg := errorResponse["message"]; hasMsg {
-				return RawTraceResult{}, fmt.Errorf("clickhouse query error (status %d): %v", resp.StatusCode, message)
-			} else if errorData, hasError := errorResponse["error"]; hasError {
-				return RawTraceResult{}, fmt.Errorf("clickhouse query error (status %d): %v", resp.StatusCode, errorData)
-			}
-		}
-
-		// Fallback: return response body as text
-		slog.Error("agent: unable to execute query", "status_code", resp.StatusCode, "response_body", string(response))
-		return RawTraceResult{}, fmt.Errorf("clickhouse query error (status %d): %s", resp.StatusCode, string(response))
+		// The query error the agent relays is unwrapped from its envelope;
+		// the body is logged.
+		return RawTraceResult{}, common.PeerResponseError(ctx, "Nudgebee agent", resp.StatusCode, response)
 	}
 	defer func() {
 		err := resp.Body.Close()

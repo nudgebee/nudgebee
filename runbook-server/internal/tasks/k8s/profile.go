@@ -415,7 +415,7 @@ func callProfileAction(taskCtx types.TaskContext, action string, request map[str
 		}),
 	)
 	if err != nil {
-		return nil, err
+		return nil, common.PeerTransportError(taskCtx.GetContext(), "Nudgebee API", err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -430,7 +430,7 @@ func callProfileAction(taskCtx types.TaskContext, action string, request map[str
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("%s returned %d: %s", action, resp.StatusCode, strings.TrimSpace(string(jsonBody)))
+		return nil, common.PeerResponseError(taskCtx.GetContext(), "Nudgebee API", resp.StatusCode, jsonBody)
 	}
 
 	var body map[string]any
@@ -443,7 +443,8 @@ func callProfileAction(taskCtx types.TaskContext, action string, request map[str
 	}
 	data, ok := body["data"].(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("unexpected response from %s: %s", action, strings.TrimSpace(string(jsonBody)))
+		taskCtx.GetLogger().Error("profile: unexpected answer", "action", action, "body", string(jsonBody))
+		return nil, fmt.Errorf("the Nudgebee API sent an unexpected answer to %s", action)
 	}
 	return data, nil
 }

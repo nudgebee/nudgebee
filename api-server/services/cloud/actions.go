@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -2492,7 +2493,7 @@ func (a *cloudPerformanceInsightsAction) Execute(ctx playbooks.PlaybookActionCon
 	}
 
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("performance insights request failed with status %d: %s", resp.StatusCode, string(bodyData))
+		return nil, common.PeerResponseError(context.Background(), "cloud collector", resp.StatusCode, bodyData)
 	}
 
 	var piResponse map[string]any

@@ -32,7 +32,7 @@ func ExecuteCli(ctx *security.RequestContext, cloudCliRequest CloudExecuteCliCom
 
 	if err != nil {
 		slog.Error("unable to access cloud server", "error", err)
-		return "", fmt.Errorf("unable to access cloud server %v", err)
+		return "", common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 
 	defer func() {

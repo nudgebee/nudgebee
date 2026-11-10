@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"strings"
 	"time"
@@ -314,7 +315,7 @@ func listAzureSubscriptionsInternal(ctx context.Context, tenantID, clientID, cli
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("collector-server returned %d: %s", resp.StatusCode, string(respBody))
+		return nil, common.PeerResponseError(ctx, "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var apiResponse struct {
@@ -364,7 +365,7 @@ func listGCPProjectsInternal(ctx context.Context, credentialsJSON string) ([]Gcp
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("collector-server returned %d: %s", resp.StatusCode, string(respBody))
+		return nil, common.PeerResponseError(ctx, "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var apiResponse struct {
