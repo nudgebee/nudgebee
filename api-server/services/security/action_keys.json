@@ -245,6 +245,7 @@
   "dashboards_get": "dashboards:Read",
   "dashboards_list": "dashboards:Read",
   "dashboards_list_contextual": "dashboards:Read",
+  "dashboards_list_integrations": "dashboards:Read",
   "dashboards_list_versions": "dashboards:Read",
   "dashboards_update": "dashboards:Write",
   "database_performance_insights": "database:Read",

@@ -32,6 +32,7 @@ jest.mock('@api1/dashboards', () => ({
   default: { updateDashboard: jest.fn(), createDashboard: jest.fn() },
   EMPTY_DEFINITION: { panels: [] },
   isCommandDatasource: () => false,
+  isIntegrationDatasource: () => false,
   isKubernetesOnlyDatasource: () => false,
   KUBERNETES_ACCOUNT_KIND: 'kubernetes',
 }));

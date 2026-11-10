@@ -316,6 +316,33 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 		c.JSON(200, resp)
 		return
 
+	// Lists the integrations a redis / rabbitmq / postgresql panel on one
+	// account can run against, for the editor's Integration picker. Gated like
+	// dashboards_execute_query — `integrations_list` is admin-only, and a panel
+	// author who may run a panel on an account may see which databases it can
+	// reach. Names and connection modes only; no config values leave here.
+	case "dashboards_list_integrations":
+		var req dashboard.ListIntegrationsRequest
+		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
+			RespondError(c, err)
+			return
+		}
+		if err := common.ValidateStruct(req); err != nil {
+			RespondError(c, err)
+			return
+		}
+		if !ctx.GetSecurityContext().CanAccessAccount(req.AccountId, security.SecurityAccessTypeRead) {
+			c.JSON(403, common.ErrorActionForbidden("access denied for account: "+req.AccountId))
+			return
+		}
+		resp, err := dashboard.ListPanelIntegrations(ctx, req)
+		if err != nil {
+			dashboardError(c, err)
+			return
+		}
+		c.JSON(200, resp)
+		return
+
 	// Runs a `nudgebee` panel against the internal query engine. The engine
 	// applies its own tenant / account / namespace scoping per table, and the
 	// account check below is the same one every other account-touching action

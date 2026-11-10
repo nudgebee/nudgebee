@@ -175,6 +175,17 @@ func ValidateDefinition(def Definition) error {
 		if strings.TrimSpace(p.ProviderIndex) != "" && strings.TrimSpace(p.Provider) == "" {
 			return fmt.Errorf("panel %q: an index needs a provider to belong to", p.Title)
 		}
+		// An integration is linked to specific accounts, so pinning one only
+		// means something on a panel that names exactly one account — on a wider
+		// panel it would fail every other account at render.
+		if strings.TrimSpace(p.IntegrationId) != "" {
+			if !IsIntegrationDatasource(p.Datasource) {
+				return fmt.Errorf("panel %q: a %s panel has no integration to pin", p.Title, p.Datasource)
+			}
+			if hasType || len(nonEmptyStrings(p.AccountIds)) != 1 {
+				return fmt.Errorf("panel %q: an integration can be chosen only on a panel scoped to exactly one account", p.Title)
+			}
+		}
 		if len(p.Targets) == 0 {
 			return fmt.Errorf("panel %q: at least one target is required", p.Title)
 		}

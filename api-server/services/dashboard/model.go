@@ -45,6 +45,13 @@ func IsCommandDatasource(datasource string) bool {
 		datasource == DatasourcePostgres || datasource == DatasourceKubectl
 }
 
+// IsIntegrationDatasource reports whether a panel runs against one of the
+// account's integrations — the only datasources on which Panel.IntegrationId
+// means anything. kubectl runs on the account's own agent instead.
+func IsIntegrationDatasource(datasource string) bool {
+	return datasource == DatasourceRedis || datasource == DatasourceRabbitMQ || datasource == DatasourcePostgres
+}
+
 // Panel visualisation types supported by the renderer. Kept deliberately small —
 // every entry here must have a matching branch in the frontend panel registry,
 // so adding one is a two-sided change.
@@ -145,7 +152,16 @@ type Panel struct {
 	// {metrics,log,trace}_index, exactly as every panel resolved before this
 	// field. Only meaningful alongside Provider: without one, each account is on
 	// its own default provider and forcing one index across them is nonsense.
-	ProviderIndex string        `json:"provider_index,omitempty"`
+	ProviderIndex string `json:"provider_index,omitempty"`
+	// IntegrationId pins which of the account's integrations a postgresql /
+	// redis / rabbitmq panel runs against, when the account has several.
+	//
+	// Only on a panel scoped to exactly ONE account: an integration is linked to
+	// specific accounts, so one id on a panel fanning out to many would fail
+	// every account it is not linked to. Empty means the account's automatic
+	// choice (see automaticIntegration) — what every panel written before this
+	// field did, so it needs no migration.
+	IntegrationId string        `json:"integration_id,omitempty"`
 	Targets       []PanelTarget `json:"targets,omitempty"`
 	Unit          string        `json:"unit,omitempty"`
 	// Content backs the `text` panel type.
@@ -271,6 +287,17 @@ type ExecuteQueryRequest struct {
 	AccountId  string `json:"account_id" validate:"required"`
 	Datasource string `json:"datasource" validate:"required"`
 	Command    string `json:"command" validate:"required"`
+	// IntegrationId is the panel's pinned integration; empty for the account's
+	// automatic one. Checked against the account's own integrations, so an id
+	// from another account or tenant reaches nothing.
+	IntegrationId string `json:"integration_id,omitempty"`
+}
+
+// ListIntegrationsRequest asks which integrations a command panel on one
+// account can run against.
+type ListIntegrationsRequest struct {
+	AccountId  string `json:"account_id" validate:"required"`
+	Datasource string `json:"datasource" validate:"required"`
 }
 
 // QueryResult is the tabulated output of a command datasource. Strings, not

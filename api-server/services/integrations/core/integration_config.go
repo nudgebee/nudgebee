@@ -2665,6 +2665,93 @@ func ListActiveIntegrationsForAccount(
 	return integrations, nil
 }
 
+// ListActiveIntegrationsByTypeWithConfigs returns the active integrations of one
+// type linked to an account, oldest first, each carrying only the config values
+// named in configNames — in ONE query, so a caller deciding how to reach every
+// candidate (k8s secret or VM agent) pays one round trip rather than one per
+// value per row. Values are returned as stored; encrypted ones stay encrypted.
+func ListActiveIntegrationsByTypeWithConfigs(
+	context *security.RequestContext,
+	accountId string,
+	integrationType string,
+	configNames []string,
+) ([]IntegrationDto, error) {
+	integrations := []IntegrationDto{}
+	if accountId == "" || integrationType == "" {
+		return integrations, errors.New("integrations: accountId and integrationType are required")
+	}
+	tenantId := context.GetSecurityContext().GetTenantId()
+	if tenantId == "" {
+		return integrations, errors.New("integrations: tenant id is required")
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return integrations, err
+	}
+
+	// A config filter that matches nothing keeps the LEFT JOIN's shape when no
+	// names are asked for. BuildInClause, as elsewhere in this file, to avoid
+	// lib/pq unnamed prepared-statement collisions under concurrent goroutines.
+	names := make([]any, 0, len(configNames))
+	for _, n := range configNames {
+		names = append(names, n)
+	}
+	nameFilter := "false"
+	if len(names) > 0 {
+		nameFilter = "icv.name IN (" + dbms.BuildInClause(names...) + ")"
+	}
+	rows, err := dbms.Db.Queryx(fmt.Sprintf(`
+		SELECT i.id::text, i.name::text, i.source::text, i.type::text,
+		       COALESCE(icv.name, '')::text, COALESCE(icv.value, '')::text, COALESCE(icv.is_encrypted, false)
+		FROM integrations i
+		JOIN integrations_cloud_accounts ica
+			ON i.id = ica.integration_id
+		LEFT JOIN integration_config_values icv
+			ON icv.integration_id = i.id AND %s
+		WHERE ica.cloud_account_id = %s
+		  AND i.type = %s
+		  AND i.tenant_id = %s
+		  AND i.status != 'disabled'
+		ORDER BY i.created_at, i.id
+	`, nameFilter, dbms.BuildInClause(accountId), dbms.BuildInClause(integrationType), dbms.BuildInClause(tenantId)))
+	if err != nil {
+		context.GetLogger().Error("integrations: failed to list integrations with configs", "error", err)
+		return integrations, err
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			context.GetLogger().Error("integrations: failed to close integrations with configs result", "error", cerr)
+		}
+	}()
+
+	// One row per (integration, config value); an integration linked to the
+	// account under two link roles arrives twice, so both are folded by id.
+	index := map[string]int{}
+	seenConfig := map[string]bool{}
+	for rows.Next() {
+		var id, name, source, iType, cfgName, cfgValue string
+		var encrypted bool
+		if err := rows.Scan(&id, &name, &source, &iType, &cfgName, &cfgValue, &encrypted); err != nil {
+			return integrations, err
+		}
+		pos, ok := index[id]
+		if !ok {
+			pos = len(integrations)
+			index[id] = pos
+			integrations = append(integrations, IntegrationDto{
+				Id: id, Name: name, Source: source, Type: iType,
+				Configs: []IntegrationConfigValue{}, Tags: map[string]any{},
+			})
+		}
+		if cfgName == "" || seenConfig[id+"\x00"+cfgName] {
+			continue
+		}
+		seenConfig[id+"\x00"+cfgName] = true
+		integrations[pos].Configs = append(integrations[pos].Configs, IntegrationConfigValue{Name: cfgName, Value: cfgValue, IsEncrypted: encrypted})
+	}
+	return integrations, rows.Err()
+}
+
 // cachedIntegrationByType reads the shared by-type cache, evicting an expired
 // entry as it goes. Both by-type lookups use it so InvalidateIntegrationCache
 // keeps clearing every variant after an integration is created or edited.

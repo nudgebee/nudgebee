@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"nudgebee/services/account"
-	"nudgebee/services/integrations/core"
 	"nudgebee/services/relay"
 	"nudgebee/services/security"
 )
@@ -484,28 +483,25 @@ func ExecuteQuery(ctx *security.RequestContext, req ExecuteQueryRequest) (*Query
 		return executeKubectlQuery(ctx, req)
 	}
 
-	integration, err := core.GetIntegrationByType(ctx, req.AccountId, req.Datasource)
+	candidates, err := listPanelIntegrations(ctx, req.AccountId, req.Datasource)
 	if err != nil {
 		return nil, err
 	}
-	if integration == nil {
-		return nil, fmt.Errorf("no %s integration is connected to this account", req.Datasource)
+	integration, err := resolvePanelIntegration(candidates, req.Datasource, strings.TrimSpace(req.IntegrationId))
+	if err != nil {
+		return nil, err
+	}
+
+	// A VM-agent integration is reached through forager, which holds the
+	// credentials and runs the statement itself — there is no pod and no shell.
+	if integration.VMAgent {
+		return executeVMAgentQuery(ctx, req, integration)
 	}
 
 	// The relay executes inside the cluster and reads credentials from the k8s
 	// secret the integration names, so the secret never leaves the cluster and
 	// this service never handles the password.
-	secretName, err := core.GetIntegrationConfigValueByName(ctx, integration.Id, "k8s_secret")
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(secretName) == "" {
-		// Redis and Postgres also offer a vm_agent connection mode, which has no
-		// k8s secret and no relay command path.
-		return nil, fmt.Errorf("the %s integration for this account is not configured with a Kubernetes secret, which is the only mode dashboards can query", req.Datasource)
-	}
-
-	resp, err := relay.CommandExecutor(req.AccountId, buildShellCommand(req.Datasource, strings.TrimSpace(req.Command)), secretName, map[string]string{})
+	resp, err := relay.CommandExecutor(req.AccountId, buildShellCommand(req.Datasource, strings.TrimSpace(req.Command)), integration.K8sSecret, map[string]string{})
 	if err != nil {
 		return nil, err
 	}

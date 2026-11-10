@@ -474,7 +474,16 @@ export function usePanelData({
 
       Promise.allSettled(
         resolved.map((account) =>
-          apiDashboards.executePanelQuery({ account_id: account.value, datasource: panel.datasource, command }, controller.signal)
+          apiDashboards.executePanelQuery(
+            {
+              account_id: account.value,
+              datasource: panel.datasource,
+              command,
+              // Omitted, not sent empty, for the account's automatic choice.
+              ...(panel.integration_id ? { integration_id: panel.integration_id } : {}),
+            },
+            controller.signal
+          )
         )
       )
         .then((settled) => {
@@ -625,6 +634,8 @@ export function usePanelData({
     // provider's answer under the new provider's name.
     panel.provider,
     panel.provider_index,
+    // Same for the integration: a new pin is a different database.
+    panel.integration_id,
     targetsKey,
     viewerFiltersKey,
     startTime,
