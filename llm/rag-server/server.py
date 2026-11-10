@@ -38,8 +38,8 @@ RAG_SERVER_PORT = int(os.environ.get("RAGSERVER_PORT", 9999))
 # Per-service bearer token gating every non-health route. Loaded at
 # module import. Enforcement is OPTIONAL: when RAG_SERVER_TOKEN is set,
 # the middleware requires a matching X-ACTION-TOKEN header on every
-# non-health route; when it is empty (not configured), auth is skipped
-# and requests pass through. This mirrors the llm-server caller, which
+# non-health route; when it is empty (not configured), the middleware
+# fails closed and rejects every non-health request (#43750). The caller
 # only attaches the header when its own token is set. The header on the
 # wire is X-ACTION-TOKEN (same convention as every other backend), but
 # the *value* is rag-server-specific so a leak of one backend's token
@@ -51,6 +51,12 @@ RAG_AUTH_EXEMPT_PATHS = {"/health"}
 # Setup logging
 setup_logger()
 logger = logging.getLogger(__name__)
+
+if not RAG_SERVER_TOKEN:
+    logger.warning(
+        "RAG_SERVER_TOKEN is empty — the auth middleware will reject every "
+        "non-health request until it is set (chart nudgebee_secret / .env)."
+    )
 
 lock_dir = "./.locks"
 
@@ -260,10 +266,16 @@ def create_app() -> FastAPI:
         path = raw_path.rstrip("/") if raw_path != "/" else "/"
         if path in RAG_AUTH_EXEMPT_PATHS:
             return await call_next(request)
-        # Optional enforcement: with no token configured, auth is disabled
-        # and the request passes through unauthenticated.
+        # Fail closed: with no token configured, reject every non-exempt
+        # request rather than letting it through. The chart always provisions
+        # RAG_SERVER_TOKEN, so this only trips a misconfigured deployment.
+        # The empty-token state is logged once at startup, so don't log per
+        # request here — a scanned endpoint would otherwise flood the logs.
         if not RAG_SERVER_TOKEN:
-            return await call_next(request)
+            return JSONResponse(
+                status_code=401,
+                content={"error": "RAG_SERVER_TOKEN not configured"},
+            )
         provided = request.headers.get("X-ACTION-TOKEN", "")
         if not hmac.compare_digest(provided, RAG_SERVER_TOKEN):
             return JSONResponse(

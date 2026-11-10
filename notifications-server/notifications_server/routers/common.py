@@ -64,24 +64,32 @@ ERROR_TENANT_NOT_FOUND = "Tenant id not found"
 
 ACTION_TOKEN_HEADER = "X-ACTION-TOKEN"
 
+if not settings.notification_server_token:
+    logging.getLogger(__name__).warning(
+        "NOTIFICATION_SERVER_TOKEN is empty — RPC endpoints will reject every "
+        "request until it is set (chart nudgebee_secret / .env)."
+    )
 
-def _match_configured_token(token: Optional[str]) -> Optional[bool]:
-    """None if NOTIFICATION_SERVER_TOKEN is unset (verification disabled), True on
-    match, False on a missing/wrong token. Uses secrets.compare_digest for
-    constant-time matching (CWE-208)."""
+
+def _match_configured_token(token: Optional[str]) -> bool:
+    """True only when NOTIFICATION_SERVER_TOKEN is set and the request's token
+    matches it. Fails closed: an unset server token, or a missing/wrong request
+    token, returns False. Uses secrets.compare_digest for constant-time matching
+    (CWE-208)."""
     expected = settings.notification_server_token
     if not expected:
-        return None
+        return False
     if not token:
         return False
     return secrets.compare_digest(token.encode(), expected.encode())
 
 
 def verify_action_token(request: Request):
-    """Optional X-ACTION-TOKEN check for every RPC endpoint (not webhooks/OAuth
-    callbacks). Disabled when NOTIFICATION_SERVER_TOKEN is unset; when set, a
-    missing or wrong token is rejected with 401."""
-    if _match_configured_token(request.headers.get(ACTION_TOKEN_HEADER)) is False:
+    """X-ACTION-TOKEN check for every RPC endpoint (not webhooks/OAuth callbacks).
+    Fails closed (#43750): a missing or wrong token, or an unset
+    NOTIFICATION_SERVER_TOKEN, is rejected with 401. The chart always provisions
+    the token, so an unset token means a misconfigured deployment, not open access."""
+    if not _match_configured_token(request.headers.get(ACTION_TOKEN_HEADER)):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
