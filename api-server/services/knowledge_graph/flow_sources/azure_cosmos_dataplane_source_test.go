@@ -552,7 +552,7 @@ func TestDataPlaneCallers_NodePropertyContract(t *testing.T) {
 	}
 	re := regexp.MustCompile(`(?:stringProp|stringSliceProp)\([a-zA-Z]+, "([a-z_]+)"\)|Properties\["([a-z_]+)"\]`)
 	for _, file := range []string{"azure_dataplane_callers_resolver.go", "azure_dataplane_caller_source.go",
-		"azure_cosmos_dataplane_source.go", "azure_storage_dataplane_source.go"} {
+		"azure_cosmos_dataplane_source.go", "azure_storage_dataplane_source.go", "azure_sql_dataplane_source.go"} {
 		src, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

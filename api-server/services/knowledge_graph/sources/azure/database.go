@@ -64,10 +64,22 @@ var azureCosmosDBParityProps = []core.PropertyDef{
 	{Name: "max_interval_in_seconds"},   // consistency_policy.max_interval_in_seconds
 }
 
+// azureSQLDatabaseNetworkProps are the database's server network settings
+// (extractSQLServerNetwork). The SQL caller flow source resolves private client
+// IPs inside them.
+var azureSQLDatabaseNetworkProps = []core.PropertyDef{
+	{Name: "sql_server_id"},
+	{Name: "allowed_subnet_ids"},
+	{Name: "private_endpoint_ids"},
+	{Name: "public_network_access"},
+	{Name: "server_network_incomplete"},
+}
+
 var azureSQLDatabaseSchema = core.SpecificTypeSchema{
 	SpecificType: "AzureSQLDatabase",
 	NodeType:     core.NodeTypeDatabase,
-	Properties:   append(append([]core.PropertyDef{}, databaseProperties...), azureSQLDatabaseParityProps...),
+	Properties: append(append(append([]core.PropertyDef{}, databaseProperties...),
+		azureSQLDatabaseNetworkProps...), azureSQLDatabaseParityProps...),
 }
 
 // azureCosmosDBNetworkProps say which networks can reach a Cosmos account
@@ -167,6 +179,53 @@ func extractCosmosNetworkMetadata(properties map[string]interface{}, metaMap map
 		properties["allowed_subnet_ids"] = subnets
 	}
 	if endpoints := approvedPrivateEndpointIDs(metaMap); len(endpoints) > 0 {
+		properties["private_endpoint_ids"] = endpoints
+	}
+}
+
+// nbServerNetworkKey is the top-level meta key the collector puts an Azure SQL
+// database's server network settings under (collector azure_sql_server_network.go).
+const nbServerNetworkKey = "nb_server_network"
+
+// extractSQLServerNetwork reads an Azure SQL database's server network
+// settings: the VNet rules in state Ready (or with no state), the approved
+// private endpoints, public network access, and the server id that groups the
+// server's databases. A failed rules listing marks the reach incomplete, so the
+// caller source treats it as unknown rather than "no rule". A row without the
+// key (an older collector, a billing-only row) gets none of these properties.
+func extractSQLServerNetwork(properties map[string]interface{}, raw interface{}) {
+	network, ok := raw.(map[string]interface{})
+	if !ok {
+		return
+	}
+	serverID, _ := network["server_id"].(string)
+	if serverID == "" {
+		return
+	}
+	properties["sql_server_id"] = strings.ToLower(serverID)
+	if access, _ := network["public_network_access"].(string); access != "" {
+		properties["public_network_access"] = access
+	}
+	if failed, _ := network["virtual_network_rules_error"].(bool); failed {
+		properties["server_network_incomplete"] = true
+	}
+	var subnets []string
+	rules, _ := network["virtual_network_rules"].([]interface{})
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]interface{})
+		if state, _ := rule["state"].(string); state != "" && !strings.EqualFold(state, "Ready") {
+			continue
+		}
+		if id, _ := rule["subnet_id"].(string); id != "" {
+			subnets = append(subnets, strings.ToLower(id))
+		}
+	}
+	if len(subnets) > 0 {
+		properties["allowed_subnet_ids"] = subnets
+	}
+	if endpoints := approvedPrivateEndpointIDs(map[string]interface{}{
+		"privateEndpointConnections": network["private_endpoint_connections"],
+	}); len(endpoints) > 0 {
 		properties["private_endpoint_ids"] = endpoints
 	}
 }

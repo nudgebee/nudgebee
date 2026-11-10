@@ -51,7 +51,8 @@ var dataPlaneCallerNodeProperties = []string{
 	"private_ip", "attached_vm_id", // NICs
 	"allowed_subnet_ids", "private_endpoint_ids", // targets
 	"is_virtual_network_filter_enabled",               // Cosmos
-	"network_default_action", "public_network_access", // Storage
+	"network_default_action", "public_network_access", // Storage (and SQL)
+	"sql_server_id", "server_network_incomplete", // SQL
 }
 
 // Reach modes and edge reach values.
@@ -96,6 +97,11 @@ type reachSpec struct {
 	privateEndpointIDs []string
 	publicDisabled     bool   // public network access off: private endpoints only
 	region             string // normalised (core.NormalizeRegion)
+	// incomplete: the target's network settings couldn't be read in full (SQL:
+	// the server's VNet rules listing failed). Reach is unknown, so nothing is
+	// vetoed: a lone candidate gets an edge with an audit row, like an
+	// unresolved private endpoint.
+	incomplete bool
 }
 
 type callerSubnet struct {
@@ -276,6 +282,9 @@ func (idx *callerIndex) reachFor(target callerTarget, spec reachSpec) callerReac
 		r.allowed[strings.ToLower(id)] = true
 	}
 	if len(spec.privateEndpointIDs) == 0 {
+		if spec.incomplete {
+			r.mode = reachModeIncomplete
+		}
 		return r
 	}
 	r.mode = reachModePrivateEndpoint
@@ -293,7 +302,7 @@ func (idx *callerIndex) reachFor(target callerTarget, spec reachSpec) callerReac
 			r.peVNets[peer] = true
 		}
 	}
-	if r.unresolvedPEs > 0 {
+	if r.unresolvedPEs > 0 || spec.incomplete {
 		r.mode = reachModeIncomplete
 	}
 	return r

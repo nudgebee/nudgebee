@@ -40,20 +40,36 @@ type callerService struct {
 	label          string // "Cosmos DB": near-miss text
 	connectionType string // edge connection_type
 	target         callerTarget
-	// query must return one row per (target, client IP) with the columns ip,
-	// request_count, failed_request_count, last_seen and user_agent.
+	// query must return one row per (target, client IP) with the columns rid
+	// (the target's lowercased id), ip, request_count, failed_request_count,
+	// last_seen and user_agent.
 	query     string
 	isTarget  func(n *core.DbNode) bool
 	reachSpec func(n *core.DbNode) reachSpec
+	// unitOf, when set, names the resource a target is queried through (SQL:
+	// its server, whose scope is the only one that returns server-level audit
+	// rows). The engine schedules, claims and backs off units; one query feeds
+	// every target of the unit, routed by the rid column. Unset (Cosmos,
+	// Storage): the unit is the target itself and every row is its own.
+	unitOf func(n *core.DbNode) string
 }
 
-// resources lists the service's targets a build covers.
+// unitID is the query unit of a target.
+func (svc callerService) unitID(n *core.DbNode) string {
+	if svc.unitOf != nil {
+		return strings.ToLower(svc.unitOf(n))
+	}
+	return lowerResourceID(n)
+}
+
+// resources lists the query units a build covers, one per unit.
 func (svc callerService) resources(req *core.FlowSourceBuildRequest) []dataPlaneResource {
 	filter := make(map[string]bool, len(req.CloudAccountIDs))
 	for _, id := range req.CloudAccountIDs {
 		filter[id] = true
 	}
 	var out []dataPlaneResource
+	seen := make(map[string]bool)
 	for _, n := range req.ExistingNodes {
 		if !azureNode(n) || !svc.isTarget(n) {
 			continue
@@ -61,7 +77,8 @@ func (svc callerService) resources(req *core.FlowSourceBuildRequest) []dataPlane
 		if len(filter) > 0 && !filter[n.CloudAccountID] {
 			continue
 		}
-		if id := lowerResourceID(n); id != "" {
+		if id := svc.unitID(n); id != "" && !seen[id] {
+			seen[id] = true
 			out = append(out, dataPlaneResource{ID: id, AccountID: n.CloudAccountID})
 		}
 	}
@@ -102,6 +119,7 @@ func defaultClaimStore() (claimStore, error) {
 
 // dataPlaneCaller is one (target, client IP) row of a query.
 type dataPlaneCaller struct {
+	RID                string // the target's lowercased id (routes rows when a unit has several targets)
 	IP                 string
 	RequestCount       int64
 	FailedRequestCount int64
@@ -160,10 +178,11 @@ func (s *azureCallerSource) BuildFlowRelationships(
 	}
 	idx := newCallerIndex(req.ExistingNodes)
 	resources := s.svc.resources(req)
-	byID := make(map[string]*core.DbNode, len(resources))
+	targetsByUnit := make(map[string][]*core.DbNode, len(resources))
 	for _, n := range req.ExistingNodes {
 		if azureNode(n) && s.svc.isTarget(n) {
-			byID[lowerResourceID(n)] = n
+			unit := s.svc.unitID(n)
+			targetsByUnit[unit] = append(targetsByUnit[unit], n)
 		}
 	}
 	edges := make([]*core.DbEdge, 0)
@@ -173,7 +192,7 @@ func (s *azureCallerSource) BuildFlowRelationships(
 	}
 	engine := newDataPlaneEngine(store, s.now, s.window)
 	run, err := engine.run(ctx, req, s.svc.source, resources, func(r dataPlaneResource) dataPlaneOutcome {
-		target := byID[r.ID]
+		targets := targetsByUnit[r.ID]
 		end := s.now()
 		rows, qerr := s.queryLogs(reqCtx, r.AccountID, r.ID, s.svc.query, end.Add(-s.window), end)
 		elapsed := s.now().Sub(end)
@@ -185,14 +204,30 @@ func (s *azureCallerSource) BuildFlowRelationships(
 				"account_level", outcome == outcomeFailedAccount, "elapsed", elapsed.String(), "error", qerr)
 			return outcome
 		}
-		callers := parseDataPlaneCallers(rows)
-		targetEdges, stats := s.resolveTarget(req.TenantID, idx, target, callers)
-		edges = append(edges, targetEdges...)
+		groups, dropped := s.routeRows(targets, parseDataPlaneCallers(rows))
+		misses := newUnitMisses(r.ID, s.svc.unitOf != nil)
+		stats := callerTargetStats{Outcome: "read_ok", NearMisses: map[string]int{}}
+		for i, target := range targets {
+			targetEdges, ts := s.resolveTarget(req.TenantID, idx, target, groups[i], misses)
+			edges = append(edges, targetEdges...)
+			stats.Rows += ts.Rows
+			stats.Edges += ts.Edges
+			if i == 0 { // a unit's targets share one network setting
+				stats.ReachMode, stats.UnresolvedPEs = ts.ReachMode, ts.UnresolvedPEs
+			}
+		}
+		for code, n := range misses.flush(s.recordMiss) {
+			stats.NearMisses[code] = n
+		}
+		if stats.Rows == 0 {
+			stats.Outcome = "no_rows"
+		}
 		s.logger.Info("azure "+prefix+" callers",
 			"tenant_id", req.TenantID, "cloud_account_id", r.AccountID,
 			prefix+"_account", r.ID, "outcome", stats.Outcome, "reach_mode", stats.ReachMode,
 			"unresolved_private_endpoints", stats.UnresolvedPEs, "rows", stats.Rows, "edges", stats.Edges,
 			"near_misses", stats.NearMisses, "elapsed", elapsed.String(),
+			"targets", len(targets), "rows_dropped", dropped,
 			// Reach is built from the accounts in this build: the tenant's KG
 			// filter intersected with onboarded accounts.
 			"reach_scope", "accounts_in_build")
@@ -222,9 +257,9 @@ func (s *azureCallerSource) BuildFlowRelationships(
 }
 
 // resolveTarget turns one target's callers into edges and near-misses.
-func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, target *core.DbNode, callers []dataPlaneCaller) ([]*core.DbEdge, callerTargetStats) {
+func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, target *core.DbNode, callers []dataPlaneCaller, misses *unitMisses) ([]*core.DbEdge, callerTargetStats) {
 	reach := idx.reachFor(s.svc.target, s.svc.reachSpec(target))
-	stats := callerTargetStats{Outcome: "read_ok", ReachMode: reach.mode, UnresolvedPEs: reach.unresolvedPEs, Rows: len(callers), NearMisses: map[string]int{}}
+	stats := callerTargetStats{Outcome: "read_ok", ReachMode: reach.mode, UnresolvedPEs: reach.unresolvedPEs, Rows: len(callers)}
 	if len(callers) == 0 {
 		stats.Outcome = "no_rows"
 	}
@@ -241,7 +276,6 @@ func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, tar
 	}
 	totals := make(map[string]*callerTotal)
 	var order []string
-	publicRecorded := 0
 	for _, c := range callers {
 		res := idx.resolve(target, reach, c.IP)
 		if res.caller != nil {
@@ -261,15 +295,7 @@ func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, tar
 		if res.reason == "" {
 			continue
 		}
-		if res.reason == ipPublic {
-			if publicRecorded >= publicNearMissLimit {
-				continue
-			}
-			publicRecorded++
-		}
-		code := s.svc.target.prefix + "_" + res.reason
-		stats.NearMisses[code]++
-		s.recordMiss(s.nearMiss(tenantID, target, c, res, code))
+		misses.add(s, tenantID, target, c, res, s.svc.target.prefix+"_"+res.reason)
 	}
 
 	edges := make([]*core.DbEdge, 0, len(order))
@@ -293,6 +319,95 @@ func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, tar
 	}
 	stats.Edges = len(edges)
 	return edges, stats
+}
+
+// routeRows splits a unit's rows across its targets (same order as targets).
+// With no unitOf every row belongs to the one target. Otherwise a row goes to
+// the target its rid names; a row naming no target in the build (master, a
+// database outside the build) is dropped and counted.
+func (s *azureCallerSource) routeRows(targets []*core.DbNode, callers []dataPlaneCaller) ([][]dataPlaneCaller, int) {
+	groups := make([][]dataPlaneCaller, len(targets))
+	if len(targets) == 0 {
+		return groups, len(callers)
+	}
+	if s.svc.unitOf == nil {
+		groups[0] = callers
+		return groups, 0
+	}
+	pos := make(map[string]int, len(targets))
+	for i, t := range targets {
+		pos[lowerResourceID(t)] = i
+	}
+	dropped := 0
+	for _, c := range callers {
+		i, ok := pos[c.RID]
+		if !ok {
+			dropped++
+			continue
+		}
+		groups[i] = append(groups[i], c)
+	}
+	return groups, dropped
+}
+
+// unitMisses collects a unit's near-miss rows: one per (IP, reason) however
+// many of the unit's targets saw it, and at most publicNearMissLimit public
+// ones. With several targets per unit the row is filed under the unit and lists
+// the targets in its evidence.
+type unitMisses struct {
+	unit           string
+	multi          bool
+	publicRecorded int
+	byKey          map[string]*core.UncertainClassificationCandidate
+	order          []string
+}
+
+func newUnitMisses(unit string, multi bool) *unitMisses {
+	return &unitMisses{unit: unit, multi: multi, byKey: make(map[string]*core.UncertainClassificationCandidate)}
+}
+
+func (m *unitMisses) add(s *azureCallerSource, tenantID string, target *core.DbNode, c dataPlaneCaller, res callerResolution, code string) {
+	// Single-target units keep every row, as before units existed.
+	key := strconv.Itoa(len(m.order))
+	if m.multi {
+		key = c.IP + "|" + code
+		if e := m.byKey[key]; e != nil {
+			if e.Evidence == nil {
+				e.Evidence = map[string]interface{}{}
+			}
+			targets, _ := e.Evidence["targets"].([]string)
+			e.Evidence["targets"] = append(targets, lowerResourceID(target))
+			return
+		}
+	}
+	if res.reason == ipPublic {
+		if m.publicRecorded >= publicNearMissLimit {
+			return
+		}
+		m.publicRecorded++
+	}
+	cand := s.nearMiss(tenantID, target, c, res, code)
+	if m.multi {
+		cand.CandidateNamespace = m.unit
+		if cand.Evidence == nil {
+			cand.Evidence = map[string]interface{}{}
+		}
+		cand.Evidence["targets"] = []string{lowerResourceID(target)}
+	}
+	m.byKey[key] = &cand
+	m.order = append(m.order, key)
+}
+
+// flush records the collected rows in the order first seen and returns the
+// count per reason code.
+func (m *unitMisses) flush(record func(core.UncertainClassificationCandidate)) map[string]int {
+	counts := make(map[string]int)
+	for _, key := range m.order {
+		c := m.byKey[key]
+		counts[c.ReasonCode]++
+		record(*c)
+	}
+	return counts
 }
 
 func (s *azureCallerSource) nearMiss(tenantID string, target *core.DbNode, c dataPlaneCaller, res callerResolution, code string) core.UncertainClassificationCandidate {
@@ -341,6 +456,8 @@ func parseDataPlaneCallers(rows []cloud.LogMessage) []dataPlaneCaller {
 		var c dataPlaneCaller
 		for _, l := range row.Labels {
 			switch l.Label {
+			case "rid":
+				c.RID = strings.ToLower(strings.TrimSpace(l.Value))
 			case "ip":
 				c.IP = strings.TrimSpace(l.Value)
 			case "request_count":

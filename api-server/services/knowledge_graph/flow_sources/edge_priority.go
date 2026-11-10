@@ -72,6 +72,8 @@ var EdgeTypePriorities = map[core.RelationshipType]map[string]EdgeSourcePriority
 		// settings name the account also gets an app_config edge; on a pair
 		// with both, this observed edge wins and the config edge contributes.
 		"azure-storage-dataplane": EdgePriority9,
+		// Azure SQL auditing logs: the same evidence class as Cosmos and Storage.
+		"azure-sql-dataplane": EdgePriority9,
 	},
 	core.RelationshipResolvesTo: {
 		"k8s":              EdgePriority1, // K8s DNS resolution

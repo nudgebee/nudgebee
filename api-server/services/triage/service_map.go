@@ -151,6 +151,8 @@ var observedSourcesForWeighting = map[string]bool{
 	"azure-cosmos-dataplane": true,
 	// Storage request logs: requests observed by the storage account itself.
 	"azure-storage-dataplane": true,
+	// Azure SQL auditing logs: connections observed by the database itself.
+	"azure-sql-dataplane": true,
 }
 
 // unresolvedVPCAddressSubtype is the subtype of the node the VPC flow source

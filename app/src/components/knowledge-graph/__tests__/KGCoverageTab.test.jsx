@@ -162,6 +162,14 @@ it('ticks Azure Cosmos DB logs when every source is selected', async () => {
   expect(screen.getByRole('checkbox', { name: /Azure Cosmos DB logs/ })).toBeChecked();
 });
 
+// #43477: and for Azure SQL.
+it('offers Azure SQL logs, unticked for a saved selection that predates it', async () => {
+  mockLoad({ account_ids: [], flow_sources: ['ebpf', 'azure-storage-dataplane'] });
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure SQL logs/ })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /Azure Storage logs/ })).toBeChecked();
+});
+
 // #43474: same rule for the Storage source.
 it('offers Azure Storage logs, unticked for a saved selection that predates it', async () => {
   mockLoad({ account_ids: [], flow_sources: ['ebpf', 'azure-cosmos-dataplane'] });

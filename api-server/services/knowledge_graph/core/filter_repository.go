@@ -694,7 +694,7 @@ func FilterSwitchedOnFlowSources(f *kgmodels.KnowledgeGraphTenantFilter) []strin
 // (= "all") flow_sources filter into its concrete members when computing what a save
 // removed. Keep in sync with the UI list and the registered flow sources in
 // knowledge_graph/flow_sources/.
-var toggleableFlowSources = []string{"azure-cosmos-dataplane", "azure-storage-dataplane", "datadog-apm", "ebpf", "elastic-apm", "newrelic-apm", "traces"}
+var toggleableFlowSources = []string{"azure-cosmos-dataplane", "azure-sql-dataplane", "azure-storage-dataplane", "datadog-apm", "ebpf", "elastic-apm", "newrelic-apm", "traces"}
 
 // ToggleableFlowSources returns a copy of the flow source names the Coverage tab
 // offers as checkboxes.

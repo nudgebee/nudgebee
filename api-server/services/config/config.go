@@ -323,6 +323,13 @@ type appConfig struct {
 	// source: Storage account request logs → CALLS edges (#43474). On by
 	// default; read when the source is created.
 	KGAzureStorageCallersEnabled bool `mapstructure:"kg_azure_storage_callers_enabled"`
+	// KGAzureSQLCallersEnabled turns on the azure-sql-dataplane flow source:
+	// Azure SQL auditing logs → CALLS edges (#43477). On by default; read when
+	// the source is created. KGAzureSQLCallersWindowHours is how far back each
+	// query looks (default 6: audit logs a row per statement). It wins over
+	// kg_azure_dataplane_window_hours for SQL.
+	KGAzureSQLCallersEnabled     bool `mapstructure:"kg_azure_sql_callers_enabled"`
+	KGAzureSQLCallersWindowHours int  `mapstructure:"kg_azure_sql_callers_window_hours"`
 
 	// Shared by the Azure data-plane caller sources (#43473): how far back each
 	// query looks (wins over the Cosmos key when set), the wall-clock budget per
@@ -771,6 +778,8 @@ func init() {
 	viper.SetDefault("kg_azure_cosmos_callers_enabled", true)
 	viper.SetDefault("kg_azure_cosmos_callers_window_hours", 24)
 	viper.SetDefault("kg_azure_storage_callers_enabled", true)
+	viper.SetDefault("kg_azure_sql_callers_enabled", true)
+	viper.SetDefault("kg_azure_sql_callers_window_hours", 6)
 	viper.SetDefault("kg_azure_dataplane_window_hours", 0)
 	viper.SetDefault("kg_azure_dataplane_budget_seconds", 300)
 	viper.SetDefault("kg_azure_dataplane_max_resources_per_build", 200)

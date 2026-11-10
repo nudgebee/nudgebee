@@ -137,6 +137,13 @@ func (s *AzureSource) extractMetadataForKind(properties map[string]interface{}, 
 		}
 	}
 
+	// The collector copies an Azure SQL database's server network settings onto
+	// the database row at the top level (#43476): VNet rules, private endpoints
+	// and public access are set on the server.
+	if properties["specific_type"] == "AzureSQLDatabase" {
+		extractSQLServerNetwork(properties, metaMap[nbServerNetworkKey])
+	}
+
 	if kind.Extract != nil {
 		kind.Extract(s, properties, propsMap)
 	}
