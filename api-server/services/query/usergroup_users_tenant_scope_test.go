@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"nudgebee/services/internal/database"
@@ -72,8 +73,25 @@ func TestUsergroupUsersUserGroupsScopedToTenant_DB(t *testing.T) {
 		('00000000-0000-0000-0000-0000000000f2', $2, $4),
 		('00000000-0000-0000-0000-0000000000f3', $3, $4)`, groupA1, groupA2, groupB1, person)
 
+	// Query-engine SQL runs on the read-only metastore, which runs DISCARD ALL
+	// after every query; a search_path in the DSN survives that, a SET does not.
+	sep := "?"
+	if strings.Contains(url, "?") {
+		sep = "&"
+	}
+	readOnly, err := database.OpenReadOnlyMetastore(url + sep + "search_path=" + schema)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = readOnly.Db.Close() })
+
 	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: db}, nil
+	})
+	database.RegisterDatabaseManagerHook(database.MetastoreReadOnly, func() (*database.DatabaseManager, error) {
+		return readOnly, nil
+	})
+	t.Cleanup(func() {
+		database.RegisterDatabaseManagerHook(database.Metastore, nil)
+		database.RegisterDatabaseManagerHook(database.MetastoreReadOnly, nil)
 	})
 
 	tenantAdmin := scopedCtx(t, fmt.Sprintf(`{"TenantId":%q,"UserId":"u1","Roles":[%q]}`, tenantA, security.AUTH_TENANT_ADMIN_ROLE))
