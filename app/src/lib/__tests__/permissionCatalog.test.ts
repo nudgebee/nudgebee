@@ -69,19 +69,22 @@ describe('permissionCatalog', () => {
     'roles_list',
     'userroles_sync',
     'userroles_upsert_account_group',
+    'userroles_upsert_account_user',
     'userroles_upsert_group',
     'userroles_upsert_k8s_namespace_group',
     // customroles WRITES: authoring a role and assigning it are the same
     // privilege administration as the userroles_* actions above — a
     // customroles:Write grant would let its holder tick every module on the very
-    // role that carries it. Excluded by NAME so the module stays grantable at
-    // Read, which IS honoured (canReadCustomRoles) and gives a read-only Roles tab.
+    // role that carries it. Refused by class (READ_ONLY_GRANTABLE_MODULES) so the
+    // module stays grantable at Read, which IS honoured (canReadCustomRoles) and
+    // gives a read-only Roles tab.
     'customroles_create',
     'customroles_update',
     'customroles_delete',
     'customroles_update_user_assignments',
     'customroles_update_group_assignments',
     'customroles_update_group_account_assignments',
+    'customroles_update_user_account_assignments',
     // tenant_list_all: cross-tenant enumeration, super-admin only. Excluded by
     // name (its module `tenants` stays grantable for tenant-scoped reads).
     'tenant_list_all',
@@ -191,6 +194,9 @@ describe('permissionCatalog', () => {
       'customroles_update_user_assignments',
       'customroles_update_group_assignments',
       'customroles_update_group_account_assignments',
+      'customroles_update_user_account_assignments',
+      // A write added later is refused by its class, not by being listed.
+      'customroles_create_something_new',
     ]) {
       expect(classifyAction(write)).toBeNull();
     }

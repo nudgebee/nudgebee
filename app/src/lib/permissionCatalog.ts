@@ -266,7 +266,7 @@ const MODULE_OVERRIDES: Record<string, string> = {
 //               tenant-wide or custom role, which is how they would otherwise mint
 //               themselves an admin. Assigning a role TO a group stays here in the
 //               non-grantable `userroles` module. `customroles` stays grantable at READ only;
-//               its write actions are excluded by name (NON_GRANTABLE_ACTIONS).
+//               every other class of it is refused by READ_ONLY_GRANTABLE_MODULES.
 //   roles      — the read-only built-in role catalog shares the privilege-admin
 //               surface; nothing here is meant to be delegated.
 //   relay      — the default (fail-closed) module for any future `relay_*` action.
@@ -553,7 +553,20 @@ export function isTokenScopeBlockedAction(name: string): boolean {
 
 // Classify an action name into a (module, class) permission. Returns null when
 // the action cannot be confidently classified (gate fails closed).
+// Modules whose writes are privilege administration, so only their reads are
+// grantable. `customroles`: authoring a role or assigning one is how a holder
+// would grant themselves every module (see NON_GRANTABLE_ACTIONS), and listing
+// each write by name let customroles_update_user_account_assignments ship as a
+// grantable customroles:Write. Refusing by class keeps the next new write closed.
+const READ_ONLY_GRANTABLE_MODULES = new Set<string>(['customroles']);
+
 export function classifyAction(name: string): Classification | null {
+  const c = classifyActionByName(name);
+  if (c && c.class !== 'Read' && READ_ONLY_GRANTABLE_MODULES.has(c.module)) return null;
+  return c;
+}
+
+function classifyActionByName(name: string): Classification | null {
   if (!name) return null;
   // Never grantable by name, whatever its module would classify to.
   if (NON_GRANTABLE_ACTIONS.has(name)) return null;
