@@ -331,6 +331,37 @@ type AgentReference struct {
 	Metadata    map[string]any     `json:"metadata,omitempty"`
 }
 
+// FollowedProcedureTitles returns the titles of the procedures (SOPs, runbooks)
+// an agent loaded with load_skills, in load order, without repeats. Search hits
+// and pre-step menu entries are offered to the agent, not followed, so only
+// loaded knowledge counts. refs arrive newest first, as ListAgentReferences
+// returns them.
+func FollowedProcedureTitles(refs []ConversationReference) []string {
+	loaded, _ := splitProcedureRefs(refs)
+	var titles []string
+	seen := map[string]bool{}
+	for _, p := range loaded {
+		title := strings.TrimSpace(p.Name)
+		// Several documents of one runbook can carry the same title; name it once.
+		if title == "" || seen[strings.ToLower(title)] {
+			continue
+		}
+		seen[strings.ToLower(title)] = true
+		titles = append(titles, title)
+	}
+	return titles
+}
+
+// ListFollowedProcedures names the procedures one run loaded, across all of its
+// agents.
+func ListFollowedProcedures(accountId, conversationId, messageId string) ([]string, error) {
+	refs, err := GetConversationDao().ListAgentReferences(accountId, conversationId, []string{messageId}, "", 200)
+	if err != nil {
+		return nil, fmt.Errorf("conversation_dao: list followed procedures: %w", err)
+	}
+	return FollowedProcedureTitles(refs), nil
+}
+
 type ConversationReference struct {
 	ID             uuid.UUID          `json:"id" db:"id"`
 	AccountID      string             `json:"account_id" db:"account_id"`

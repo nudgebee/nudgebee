@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"regexp"
@@ -141,6 +142,7 @@ func TestLoadSkillsTool_LoadDiscoveredKnowledgeCandidateWithoutDB(t *testing.T) 
 		Source:  "confluence",
 		URL:     "https://example.atlassian.net/wiki/checkout-logs",
 		Content: "Use service_name rather than service when querying checkout logs.",
+		Purpose: knowledge.KnowledgePurposeProcedure,
 	}))
 
 	resp, err := (LoadSkillsTool{}).Call(core.NbToolContext{
@@ -156,6 +158,9 @@ func TestLoadSkillsTool_LoadDiscoveredKnowledgeCandidateWithoutDB(t *testing.T) 
 	assert.Contains(t, resp.Data, "confluence")
 	require.Len(t, resp.References, 1)
 	assert.Equal(t, candidateID, resp.References[0].Url)
+	// The reference names the page and keeps its purpose, not the knowledge: handle.
+	assert.Equal(t, "Checkout log fields", resp.References[0].Text)
+	assert.Equal(t, "procedure", resp.References[0].Purpose)
 }
 
 func TestLoadSkillsTool_ExpiredKnowledgeCandidateDoesNotRequireDB(t *testing.T) {
@@ -471,4 +476,119 @@ func TestSearchSkillsOverflowNote(t *testing.T) {
 	manual := searchSkillsOverflowNote(0, true)
 	assert.Contains(t, manual, fmt.Sprintf("more manual knowledge bases matched than the %d listed", manualKBSearchLimit))
 	assert.NotContains(t, manual, "knowledge-base matches")
+}
+
+func retrievedProcedureCandidate(id string) knowledge.KnowledgeCandidate {
+	return knowledge.KnowledgeCandidate{
+		ID:          id,
+		Title:       "SOP-02",
+		Content:     "## Step 1",
+		Purpose:     knowledge.KnowledgePurposeProcedure,
+		ReferenceID: "kb-conf:abc",
+		SourceKBID:  "kb-conf",
+		DocumentID:  "doc-1",
+	}
+}
+
+func TestLoadSkillsTool_ReferenceCarriesTheIdentityOfARetrievedDocument(t *testing.T) {
+	useLegacySkillLoading(t)
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "identity-account", ConversationId: "conversation", MessageId: "message"}
+	const handle = "knowledge:0123456789abcdef"
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, retrievedProcedureCandidate(handle)))
+
+	resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": handle}})
+
+	require.NoError(t, err)
+	require.Len(t, resp.References, 1)
+	ref := resp.References[0]
+	assert.Equal(t, "knowledge_base", ref.Type)
+	assert.Equal(t, "kb-conf:abc", ref.Url)
+	assert.Equal(t, "kb-conf", ref.KBID)
+	assert.Equal(t, "doc-1", ref.DocumentID)
+	assert.Equal(t, "procedure", ref.Purpose)
+}
+
+func TestKnowledgeDocumentReference_CarriesTheIdentityOfARetrievedDocument(t *testing.T) {
+	ref := knowledgeDocumentReference(retrievedProcedureCandidate("knowledge:1"), "read text")
+
+	assert.Equal(t, "knowledge_base", ref.Type)
+	assert.Equal(t, "SOP-02", ref.Text)
+	assert.Equal(t, "kb-conf:abc", ref.Url)
+	assert.Equal(t, "read text", ref.Snippet)
+	assert.Equal(t, "kb-conf", ref.KBID)
+	assert.Equal(t, "doc-1", ref.DocumentID)
+	assert.Equal(t, "procedure", ref.Purpose)
+	assert.Equal(t, knowledge.KnowledgePurposeGuidance(knowledge.KnowledgePurposeProcedure), ref.Description)
+}
+
+func TestKnowledgeDocumentReference_ManualKnowledgeBaseIsItsOwnDocument(t *testing.T) {
+	c := knowledge.KnowledgeCandidate{ID: "knowledge:2", Title: "postgres_performance_tuning", Purpose: knowledge.KnowledgePurposeProcedure, KBID: "kb-manual"}
+
+	ref := knowledgeDocumentReference(c, "")
+
+	assert.Equal(t, "kb-manual", ref.KBID)
+	assert.Equal(t, "kb-manual", ref.DocumentID)
+}
+
+func TestCacheSearchKnowledgeCandidates_RecordsTheOwningKnowledgeBase(t *testing.T) {
+	old := resolveSourceKBIDFn
+	resolveSourceKBIDFn = func(_ context.Context, accountID, collection string) string {
+		if accountID == "identity-account" && collection == "int-1_knowledge_base" {
+			return "kb-conf"
+		}
+		return ""
+	}
+	t.Cleanup(func() { resolveSourceKBIDFn = old })
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "identity-account", ConversationId: "conversation", MessageId: "message"}
+	doc := knowledge.RAGSearchResult{Document: "## Step 1", Metadata: map[string]any{
+		"title": "SOP-02", "collection": "int-1_knowledge_base", "retrieval_id": "doc-1", "url": "https://example.test/sop-02",
+	}}
+
+	menu := cacheSearchKnowledgeCandidates(ctx, knowledge.RAGSearchResults{doc})
+
+	require.Len(t, menu, 1)
+	id := regexp.MustCompile(`id="(knowledge:[0-9a-f]+)"`).FindStringSubmatch(menu[0])
+	require.Len(t, id, 2)
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id[1])
+	require.True(t, found)
+	assert.Equal(t, "kb-conf", c.SourceKBID)
+	assert.Equal(t, "doc-1", c.DocumentID)
+}
+
+// The owning knowledge base is what lets the "Runbook followed" footer name a runbook found by
+// search_skills. The lookup reads no flag, so it is resolved once per collection.
+func TestCacheSearchKnowledgeCandidates_ResolvesTheOwnerOncePerCollection(t *testing.T) {
+	old := resolveSourceKBIDFn
+	calls := 0
+	resolveSourceKBIDFn = func(context.Context, string, string) string { calls++; return "kb-conf" }
+	t.Cleanup(func() { resolveSourceKBIDFn = old })
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "identity-account", ConversationId: "conversation", MessageId: "message-off"}
+	hit := func(id, title string) knowledge.RAGSearchResult {
+		return knowledge.RAGSearchResult{Document: "## Step 1 " + id, Metadata: map[string]any{
+			"title": title, "collection": "int-1_knowledge_base", "retrieval_id": id, "url": "https://example.test/" + id,
+		}}
+	}
+
+	menu := cacheSearchKnowledgeCandidates(ctx, knowledge.RAGSearchResults{hit("doc-1", "SOP-02"), hit("doc-2", "SOP-03")})
+
+	require.Len(t, menu, 2)
+	assert.Equal(t, 1, calls, "one lookup for two hits in one collection")
+	id := regexp.MustCompile(`id="(knowledge:[0-9a-f]+)"`).FindStringSubmatch(menu[0])
+	require.Len(t, id, 2)
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id[1])
+	require.True(t, found)
+	assert.Equal(t, "kb-conf", c.SourceKBID)
+}
+
+// The workspace read path records the same identity as the legacy one, plus the handle and link
+// the remediation step cites.
+func TestKnowledgeDocumentReference_KeepsTheHandleAndLinkForTheWorkspacePath(t *testing.T) {
+	c := retrievedProcedureCandidate("knowledge:large")
+	c.URL = "https://example.test/sop-02"
+
+	ref := knowledgeDocumentReference(c, "page")
+
+	assert.Equal(t, "knowledge:large", ref.Handle)
+	assert.Equal(t, "https://example.test/sop-02", ref.SourceUrl)
+	assert.Equal(t, "procedure", ref.Purpose)
 }

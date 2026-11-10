@@ -438,3 +438,46 @@ func TestKBDocumentJSONExposesTheLabelsForTheClient(t *testing.T) {
 	assert.Contains(t, string(out), `"capabilities":["events"]`)
 	assert.Contains(t, string(out), `"shape":null`)
 }
+
+func TestResolveSourceKBID(t *testing.T) {
+	oldVisible := VisibleOrgKnowledgebaseIDs
+	VisibleOrgKnowledgebaseIDs = func(context.Context, string) []string { return nil }
+	t.Cleanup(func() { VisibleOrgKnowledgebaseIDs = oldVisible })
+
+	t.Run("a manual collection names its knowledge base", func(t *testing.T) {
+		assert.Equal(t, "kb-9", ResolveSourceKBID(context.Background(), "account-a", "kb_kb-9"))
+	})
+	t.Run("a collection that belongs to no knowledge base resolves to nothing", func(t *testing.T) {
+		assert.Equal(t, "", ResolveSourceKBID(context.Background(), "account-a", "nudgebee_docs"))
+		assert.Equal(t, "", ResolveSourceKBID(context.Background(), "", "int-1_knowledge_base"))
+	})
+	t.Run("an integration collection finds the integration's knowledge base", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		oldDatabase := knowledgeDatabase
+		knowledgeDatabase = func(common.DatabaseManagerType) (*common.DatabaseManager, error) {
+			return &common.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
+		}
+		t.Cleanup(func() { knowledgeDatabase = oldDatabase })
+		mock.ExpectQuery(`SELECT id FROM llm_knowledgebases WHERE integration_id = \$1`).
+			WithArgs("int-1", "account-a").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("kb-conf"))
+
+		assert.Equal(t, "kb-conf", ResolveSourceKBID(context.Background(), "account-a", "int-1_knowledge_base"))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+	t.Run("a lookup that finds nothing resolves to nothing", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		oldDatabase := knowledgeDatabase
+		knowledgeDatabase = func(common.DatabaseManagerType) (*common.DatabaseManager, error) {
+			return &common.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
+		}
+		t.Cleanup(func() { knowledgeDatabase = oldDatabase })
+		mock.ExpectQuery(`SELECT id FROM llm_knowledgebases`).WillReturnError(sql.ErrNoRows)
+
+		assert.Equal(t, "", ResolveSourceKBID(context.Background(), "account-a", "int-1_knowledge_base"))
+	})
+}

@@ -512,6 +512,7 @@ func buildKnowledgeCandidateMenuCollect(ctx *security.RequestContext, request NB
 		}
 		if i < len(refs) {
 			candidate.ReferenceID = refs[i].ReferenceID
+			candidate.SourceKBID, _ = refs[i].Metadata["kb_id"].(string)
 		}
 		knowledge.SetKnowledgeDocumentHandle(&candidate, doc)
 		candidate.KBID = knowledge.ManualKnowledgeID(doc)
@@ -929,6 +930,8 @@ func attributeKBReferences(ctx *security.RequestContext, accountId string, docs 
 			"kb_id":     kb.Id,
 			"via":       "kb_prestep",
 			"kb_status": kb.Status,
+			// rank is the document's position in the retrieval order (0 is the best match).
+			"rank": len(refs),
 			// kb_type/kb_source let the panel say WHERE a knowledge base's
 			// content came from — a synced Confluence space reads differently to
 			// a hand-written KB, and "Knowledge Base" alone hides that.
@@ -940,6 +943,12 @@ func attributeKBReferences(ctx *security.RequestContext, accountId string, docs 
 		if url, ok := doc.Metadata["url"].(string); ok && strings.TrimSpace(url) != "" {
 			metadata["url"] = url
 		}
+		// document_id and purpose let a later reader (follow-up suggestions) fetch the whole
+		// document and know whether it is a procedure, once the turn-scoped handle is gone.
+		if id, ok := doc.Metadata["retrieval_id"].(string); ok && strings.TrimSpace(id) != "" {
+			metadata["document_id"] = id
+		}
+		metadata["purpose"] = string(knowledge.KnowledgeDocumentPurpose(doc))
 		// Subject: the document's own identity — its title when the source
 		// provides one, else its first line — so the row names the page that
 		// was used, not just the KB it came from.

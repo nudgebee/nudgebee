@@ -33,12 +33,15 @@ type KnowledgeCandidate struct {
 	FileSHA256  string                  `json:"file_sha256,omitempty"`
 	ExcerptOnly bool                    `json:"excerpt_only,omitempty"`
 	KBID        string                  `json:"kb_id,omitempty"`
-	ReferenceID string                  `json:"reference_id,omitempty"`
-	Title       string                  `json:"title"`
-	Source      string                  `json:"source"`
-	URL         string                  `json:"url,omitempty"`
-	Snippet     string                  `json:"snippet,omitempty"`
-	Content     string                  `json:"content"`
+	// SourceKBID is the knowledge base that owns a retrieved integration document. KBID,
+	// by contrast, marks a manual knowledge base and is empty for integration documents.
+	SourceKBID  string `json:"source_kb_id,omitempty"`
+	ReferenceID string `json:"reference_id,omitempty"`
+	Title       string `json:"title"`
+	Source      string `json:"source"`
+	URL         string `json:"url,omitempty"`
+	Snippet     string `json:"snippet,omitempty"`
+	Content     string `json:"content"`
 	// MarkKey is the document's per-document mark key (DocumentKey), so a
 	// cached handle can be refused once the document is excluded.
 	MarkKey string `json:"mark_key,omitempty"`

@@ -35,6 +35,11 @@ type skillData struct {
 	KBSource      *string                           `json:"kb_source"`
 	IntegrationID *string                           `json:"integration_id,omitempty"`
 	ReferenceType string                            `json:"reference_type,omitempty"`
+	SourceKBID    string                            `json:"source_kb_id,omitempty"`
+	DocumentID    string                            `json:"document_id,omitempty"`
+	// Title names the page a candidate handle stands for, so the reference row
+	// carries a readable name instead of the "knowledge:..." handle.
+	Title string `json:"title,omitempty"`
 }
 
 const ragSkillTopK = 5
@@ -230,12 +235,16 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 					referenceID = candidate.ID
 				}
 				results[strings.ToLower(name)] = skillData{
+					Title:         candidate.Title,
 					ID:            referenceID,
 					Data:          candidate.Content,
 					Description:   description,
 					KBType:        "retrieved",
 					ReferenceType: "knowledge_base",
 					ExcerptOnly:   candidate.ExcerptOnly,
+					Purpose:       candidate.Purpose,
+					SourceKBID:    candidate.SourceKBID,
+					DocumentID:    candidate.DocumentID,
 				}
 			}
 			// Candidate IDs are turn-scoped and never name DB rows. An expired or
@@ -257,7 +266,7 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 			title, _ := doc.Metadata["kb_name"].(string)
 			for alias, kbID := range manualCandidates {
 				if kbID == id {
-					results[alias] = skillData{Purpose: knowledge.KnowledgeDocumentPurpose(doc), ID: id, ExcerptOnly: len(doc.Document) > knowledge.KnowledgeExcerptBytes, Data: common.TruncateHead(doc.Document, knowledge.KnowledgeExcerptBytes), Description: title, KBType: "manual", ReferenceType: "skill"}
+					results[alias] = skillData{Purpose: knowledge.KnowledgeDocumentPurpose(doc), ID: id, ExcerptOnly: len(doc.Document) > knowledge.KnowledgeExcerptBytes, Data: common.TruncateHead(doc.Document, knowledge.KnowledgeExcerptBytes), Description: title, KBType: "manual", ReferenceType: "skill", SourceKBID: id, DocumentID: id}
 				}
 			}
 		}
@@ -330,11 +339,18 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 		if referenceType == "" {
 			referenceType = "skill"
 		}
+		refText := name
+		if strings.TrimSpace(skill.Title) != "" {
+			refText = skill.Title
+		}
 		skillRefs = append(skillRefs, core.NBToolResponseReference{
-			Text:        name,
+			Text:        refText,
 			Type:        referenceType,
 			Url:         skill.ID,
 			Description: skill.Description,
+			KBID:        skill.SourceKBID,
+			DocumentID:  skill.DocumentID,
+			Purpose:     string(skill.Purpose),
 		})
 		loadedCount++
 	}
@@ -466,6 +482,9 @@ func (m LoadSkillsTool) fetchSkillsBatch(ctx core.NbToolContext, dbms *common.Da
 // resolveDocumentCategoriesFn is swapped out in tests.
 var resolveDocumentCategoriesFn = knowledge.ResolveDocumentCategories
 
+// resolveSourceKBIDFn is swapped out in tests.
+var resolveSourceKBIDFn = knowledge.ResolveSourceKBID
+
 // cacheSearchKnowledgeCandidates exposes exact, turn-scoped identities instead
 // of asking the loader to search again using a guessed article title.
 //
@@ -476,6 +495,8 @@ var resolveDocumentCategoriesFn = knowledge.ResolveDocumentCategories
 func cacheSearchKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSearchResults) []string {
 	docs = resolveDocumentCategoriesFn(ctx.Ctx, ctx.AccountId, docs)
 	var results []string
+	// One lookup per collection per call: a search returns several hits from one knowledge base.
+	ownerByCollection := map[string]string{}
 	for _, doc := range docs {
 		content := strings.TrimSpace(doc.Document)
 		if content == "" || len(results) >= ragSkillTopK {
@@ -508,6 +529,15 @@ func cacheSearchKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSe
 		if candidate.KBID != "" {
 			candidate.Content = ""
 			candidate.ReferenceID = candidate.KBID
+		} else if candidate.Collection != "" {
+			// The footer and follow-ups both read this back to name the runbook, so it is
+			// resolved whether or not follow-up suggestions are on.
+			owner, seen := ownerByCollection[candidate.Collection]
+			if !seen {
+				owner = resolveSourceKBIDFn(ctx.Ctx.GetContext(), ctx.AccountId, candidate.Collection)
+				ownerByCollection[candidate.Collection] = owner
+			}
+			candidate.SourceKBID = owner
 		}
 		if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, candidate); err != nil {
 			ctx.Ctx.GetLogger().Warn("search_skills: unable to cache candidate", "error", err)

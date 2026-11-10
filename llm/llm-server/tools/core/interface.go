@@ -249,6 +249,12 @@ type NBToolResponseReference struct {
 	// back from the saved reference along with Snippet.
 	Handle    string `json:"handle,omitempty"`
 	SourceUrl string `json:"source_url,omitempty"`
+	// KBID, DocumentID and Purpose identify a retrieved knowledge document well
+	// enough to read it again after the turn-scoped candidate handle that loaded it
+	// has expired. Set only for retrieved knowledge-base documents.
+	KBID       string `json:"kb_id,omitempty"`
+	DocumentID string `json:"document_id,omitempty"`
+	Purpose    string `json:"purpose,omitempty"`
 }
 
 type NBToolResponse struct {

@@ -716,6 +716,10 @@ type appConfig struct {
 	// contains one of the words as a whole word and none of the exclusion phrases.
 	KBTitleSOPWords      string `mapstructure:"llm_kb_title_sop_words"`
 	KBTitleSOPExclusions string `mapstructure:"llm_kb_title_sop_exclusions"`
+	// ConversationSuggestionProcedureEnabled gives the follow-up suggestion call the outline of
+	// the procedure (runbook or SOP) the answer used, so the first suggestions continue it.
+	// Default off. Fail-open: any problem reading a procedure leaves the prompt unchanged.
+	ConversationSuggestionProcedureEnabled bool `mapstructure:"llm_conversation_suggestion_procedure_enabled"`
 	// KBRerankMinScore: below this best-candidate score insert nothing (177/300 prod questions had no answer in the
 	// corpus). Not tuned yet, set from traced traffic. 0 = insert any candidate.
 	KBRerankMinScore float64 `mapstructure:"llm_kb_rerank_min_score"`
@@ -1246,6 +1250,7 @@ func init() {
 	viper.SetDefault("llm_kb_title_sop_rule_enabled", true)
 	viper.SetDefault("llm_kb_title_sop_words", DefaultKBTitleSOPWords)
 	viper.SetDefault("llm_kb_title_sop_exclusions", DefaultKBTitleSOPExclusions)
+	viper.SetDefault("llm_conversation_suggestion_procedure_enabled", false)
 	viper.SetDefault("llm_kb_rerank_min_score", 0.0)
 	viper.SetDefault("llm_kb_rerank_max_kept", 3)
 	// Weights favour query match (similarity+relevancy) over decay, renormalized per row.

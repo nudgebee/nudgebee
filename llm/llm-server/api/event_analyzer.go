@@ -1428,6 +1428,54 @@ func getAgentResponseFromConversation(ctx *security.RequestContext, sessionId st
 	return latestAgentGenerationResponse(messagesForEvent(messagesOfRun(messages, run), eventId), agentName)
 }
 
+// followedProceduresFromConversation names the procedures the stored investigation for this
+// event loaded, for a report built from a reused or recovered investigation that has no run
+// of its own to ask. It reads the same message getAgentResponseFromConversation returns.
+func followedProceduresFromConversation(ctx *security.RequestContext, sessionId, accountId, agentName, eventId string, run events.EventRun) []string {
+	dao := core.GetConversationDao()
+	if dao == nil {
+		return nil
+	}
+	conv, err := dao.GetConversationBySession(accountId, sessionId)
+	if err != nil || conv.ID == uuid.Nil {
+		return nil
+	}
+	messages, err := dao.ListConversationMessages("", "", conv.ID.String(), false)
+	if err != nil {
+		return nil
+	}
+	msg, ok := latestAgentGenerationMessage(messagesForEvent(messagesOfRun(messages, run), eventId), agentName)
+	if !ok {
+		return nil
+	}
+	titles, err := core.ListFollowedProcedures(accountId, conv.ID.String(), msg.ID.String())
+	if err != nil {
+		ctx.GetLogger().Warn("analyzer: unable to list followed procedures", "error", err, "session_id", sessionId)
+		return nil
+	}
+	return titles
+}
+
+// reusedInvestigationSource is the event, and its run, whose messages hold a reused investigation.
+// GetEventAnalysis falls back to the fingerprint's latest row, so the report can come from an earlier
+// firing; that firing's messages quote its own id and carry its own run, and looking them up by this
+// event's id and run finds nothing. runOf is called only with the remediation loop on (run set); when
+// it fails or finds no run (an empty run would read the whole conversation), ok is false and the
+// report gets no footer rather than one read from the wrong turn.
+func reusedInvestigationSource(eventId string, run events.EventRun, reportEventId string, runOf func(eventId string) (events.EventRun, error)) (string, events.EventRun, bool) {
+	if reportEventId == "" || reportEventId == eventId {
+		return eventId, run, true
+	}
+	if run.Id == "" {
+		return reportEventId, events.EventRun{}, true
+	}
+	reportRun, err := runOf(reportEventId)
+	if err != nil || reportRun.Id == "" {
+		return "", events.EventRun{}, false
+	}
+	return reportEventId, reportRun, true
+}
+
 // messagesForEvent drops the messages written before this event's run began.
 // The event-analysis conversation is shared by every firing of a fingerprint,
 // and each stage row is marked IN_PROGRESS before its agent runs, which makes
@@ -1461,6 +1509,12 @@ func messagesForEvent(messages []core.ConversationMessage, eventId string) []cor
 // first — that is how event a1ffed9c stored "yes" as its whole investigation and
 // synthesised a "root cause undetermined" report on top of a completed RCA.
 func latestAgentGenerationResponse(messages []core.ConversationMessage, agentName string) (string, bool) {
+	msg, ok := latestAgentGenerationMessage(messages, agentName)
+	return msg.Response, ok
+}
+
+// latestAgentGenerationMessage is latestAgentGenerationResponse returning the whole message.
+func latestAgentGenerationMessage(messages []core.ConversationMessage, agentName string) (core.ConversationMessage, bool) {
 	for i := len(messages) - 1; i >= 0; i-- {
 		msg := messages[i]
 		if msg.MessageType != string(core.MessageTypeGeneration) {
@@ -1470,11 +1524,11 @@ func latestAgentGenerationResponse(messages []core.ConversationMessage, agentNam
 			continue
 		}
 		if msg.Status != core.ConversationStatusCompleted || strings.TrimSpace(msg.Response) == "" {
-			return "", false
+			return core.ConversationMessage{}, false
 		}
-		return msg.Response, true
+		return msg, true
 	}
-	return "", false
+	return core.ConversationMessage{}, false
 }
 
 // shouldRecoverStageFromConversation limits conversation-history recovery to
@@ -2829,6 +2883,17 @@ func appendRunbookReference(detailed string, ref *tools.RunbookRef) string {
 	return strings.TrimRight(detailed, "\n") + "\n\n---\n\n**📖 Runbook reference" + src + ":** [" + label + "](" + ref.URL + ")\n"
 }
 
+// appendFollowedProcedures names the knowledge-base procedures (SOPs, runbooks)
+// the investigation loaded, from what the run recorded rather than from the
+// model's own prose, so the answer names them even when the model forgets.
+// No-op when none was loaded.
+func appendFollowedProcedures(detailed string, titles []string) string {
+	if len(titles) == 0 {
+		return detailed
+	}
+	return strings.TrimRight(detailed, "\n") + "\n\n**📖 Runbook followed:** " + strings.Join(titles, ", ") + "\n"
+}
+
 // buildEventSummaryQuery is the step-1 prompt of the automatic analysis pipeline.
 //
 // It is framed as an on-call brief on purpose. Step 1 is the only stage that runs
@@ -3390,6 +3455,9 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 	// an actionable code change (#37005); it is lifted out of the investigation
 	// text here and drives Step 3.
 	var investigationText string
+	// followedProcedures are the SOPs/runbooks the investigation loaded from the
+	// knowledge base; Step 4 names them in the report.
+	var followedProcedures []string
 	var changePlan *codeChangePlan
 	var criticalLine string
 	existingInvestigation, _ := eventAnalysisRepo.GetEventAnalysis(ctx, request.EventId, eventFingerprint, eventAggregationKey, request.AccountId, events.AnalysisTypeInvestigation)
@@ -3416,6 +3484,20 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 			response.RelatedEventId = existingInvestigation.RelatedEventId
 		}
 		ctx.GetLogger().Info("analyzer: using existing investigation", "event_id", request.EventId)
+		if agentName := agents.GetDebugAgentName(request.AccountId); agentName != "" {
+			if rootcauseAgent, ok := core.GetNBAgent(ctx, agentName, request.AccountId, core.AgentStatusEnabled); ok && rootcauseAgent != nil {
+				sourceEventId, sourceRun, ok := reusedInvestigationSource(request.EventId, request.run, existingInvestigation.RelatedEventId, func(eventId string) (events.EventRun, error) {
+					run, err := events.RunOfEvent(ctx.GetContext(), dbManager.Db, request.AccountId, eventId)
+					if err != nil {
+						ctx.GetLogger().Warn("analyzer: reused investigation's run not read; report has no runbook footer", "error", err, "event_id", request.EventId, "report_event_id", eventId)
+					}
+					return run, err
+				})
+				if ok {
+					followedProcedures = followedProceduresFromConversation(ctx, parentConversationId, request.AccountId, rootcauseAgent.GetName(), sourceEventId, sourceRun)
+				}
+			}
+		}
 	} else {
 		// This run's investigation gets its own row before anything is written
 		// about it, and its pause/failure writes below target that row only.
@@ -3444,6 +3526,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 
 		if hasInvestigation {
 			ctx.GetLogger().Info("analyzer: recovered investigation from conversation history", "session_id", parentConversationId)
+			followedProcedures = followedProceduresFromConversation(ctx, parentConversationId, request.AccountId, rootcauseAgentName, request.EventId, request.run)
 		} else {
 			// When the collected log evidence is too large to inline, persist
 			// it to the analysis conversation's workspace so the agent can
@@ -3506,6 +3589,11 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				// as a context reference (Additional Contexts panel), mirroring
 				// the prose footer appendRunbookReference adds to the text.
 				saveEventRunbookReference(ctx, request.AccountId, rootcauseAnalysis, runbookRef)
+				if titles, listErr := core.ListFollowedProcedures(request.AccountId, rootcauseAnalysis.ConversationId, rootcauseAnalysis.MessageId); listErr != nil {
+					ctx.GetLogger().Warn("analyzer: unable to list followed procedures", "error", listErr, "conversation_id", rootcauseAnalysis.ConversationId)
+				} else {
+					followedProcedures = titles
+				}
 				// #37005: record whether the debug agent reached code_analyzer to
 				// localise the change (the gate in Step 3 depends on it).
 				logInvestigationToolUsage(ctx, dbManager, rootcauseAnalysis.ConversationId, request.EventId)
@@ -3669,7 +3757,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 	// #38925: composed in Go from the investigation, the Step 3 code findings
 	// and the event's own columns — no second LLM pass. Cite the resolved
 	// runbook so its source stays visible in the UI.
-	detailedResponse := appendRunbookReference(composeDetailedResponse(investigationText, initialSummary, codeFixText, eventData), runbookRef)
+	detailedResponse := appendFollowedProcedures(appendRunbookReference(composeDetailedResponse(investigationText, initialSummary, codeFixText, eventData), runbookRef), followedProcedures)
 	if err := eventAnalysisRepo.UpsertEventAnalysis(ctx, response.EventId, "", detailedResponse, string(events.AnalysisStatusCompleted), eventFingerprint, request.AccountId, eventAggregationKey, events.AnalysisTypeDetailedResponse); err != nil {
 		return response, fmt.Errorf("%w: save report for event %s: %w", errEventReportPersistence, request.EventId, err)
 	}

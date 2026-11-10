@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
@@ -113,6 +114,32 @@ func kbDocumentsCollection(sc *security.RequestContext, accountId, kbId string) 
 		return "", "", fmt.Errorf("kb: failed to fetch knowledgebase: %w", err)
 	}
 	return kbMeta.Name, kbCollectionName(kbMeta.KBType, kbMeta.IntegrationID, kbId), nil
+}
+
+// ResolveSourceKBID returns the knowledge base that owns a search hit from collection, or ""
+// when it cannot be told. A manual knowledge base is named by its collection ("kb_<id>"); an
+// integration's is found by the integration the collection belongs to, preferring the active
+// row because retired rows for the same integration can remain.
+func ResolveSourceKBID(ctx context.Context, accountId, collection string) string {
+	if id, ok := strings.CutPrefix(collection, "kb_"); ok {
+		return id
+	}
+	integrationID, ok := strings.CutSuffix(collection, "_knowledge_base")
+	if !ok || integrationID == "" || accountId == "" {
+		return ""
+	}
+	dbms, err := knowledgeDatabase(common.Metastore)
+	if err != nil {
+		return ""
+	}
+	scope, scopeArgs := KBAccountScope("", 2, 3, VisibleOrgKnowledgebaseIDs(ctx, accountId))
+	var kbID string
+	err = dbms.Db.GetContext(ctx, &kbID, "SELECT id FROM llm_knowledgebases WHERE integration_id = $1 AND "+scope+
+		" ORDER BY (status = 'active') DESC, updated_at DESC LIMIT 1", append([]any{integrationID, accountId}, scopeArgs...)...)
+	if err != nil {
+		return ""
+	}
+	return kbID
 }
 
 // kbManualKB returns a knowledge base someone created by hand: its title, its
