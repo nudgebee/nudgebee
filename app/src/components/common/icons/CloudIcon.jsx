@@ -64,7 +64,8 @@ import { Box } from '@mui/material';
 import PropTypes from 'prop-types';
 import SafeIcon from './SafeIcon';
 
-const CloudProviderIcon = ({ cloud_provider, width, height, sx = {} }) => {
+// The logo the integrations page shows for a provider, or null when it has none.
+export const getCloudProviderIcon = (cloud_provider) => {
   let Icon = null;
 
   if (cloud_provider == null) {
@@ -203,10 +204,11 @@ const CloudProviderIcon = ({ cloud_provider, width, height, sx = {} }) => {
   } else if (cloud_provider.toUpperCase() === 'LAST9') {
     Icon = Last9Icon;
   }
+  return Icon;
+};
 
-  if (!Icon) {
-    Icon = cloudBlackIcon;
-  }
+const CloudProviderIcon = ({ cloud_provider, width, height, sx = {} }) => {
+  const Icon = getCloudProviderIcon(cloud_provider) || cloudBlackIcon;
   return (
     <Box
       sx={{

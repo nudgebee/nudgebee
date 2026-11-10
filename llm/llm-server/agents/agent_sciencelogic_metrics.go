@@ -152,7 +152,7 @@ func scienceLogicMetricsPrompt() core.NBAgentPrompt {
 
 func (a ScienceLogicMetricsAgent) GetSupportedTools(_ *security.RequestContext) []toolcore.NBTool {
 	return []toolcore.NBTool{
-		tools.PrometheusExecuteTool{},
+		tools.PrometheusExecuteTool{Provider: scienceLogicProvider},
 		tools.ListMetricsLabelsTool{Provider: scienceLogicProvider},
 		tools.ListMetricsLabelValuesTool{Provider: scienceLogicProvider},
 	}

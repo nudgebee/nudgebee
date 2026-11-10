@@ -298,3 +298,18 @@ func TestWithUserSuppliedQuery(t *testing.T) {
 	assert.True(t, strings.HasSuffix(obj, `{"size":0}`), obj)
 
 }
+
+// The metrics step records the configured integration that answered, for the app's
+// step logo. The agent-backed default is left out: it reads "prometheus" even on an
+// account with no Prometheus.
+func TestWithMetricsProvider(t *testing.T) {
+	in := map[string]any{"iterations_used": 3}
+	out := withMetricsProvider(in, services_server.ObservabilityProvider{Provider: "sciencelogic", IntegrationSource: "user"})
+	assert.Equal(t, "sciencelogic", out["metrics_provider"])
+	assert.Equal(t, 3, out["iterations_used"])
+	assert.NotContains(t, in, "metrics_provider", "the caller's map is not mutated")
+
+	assert.Equal(t, "metrics_provider", MetricsProviderMetadataKey, "the app reads this literal")
+	assert.Nil(t, withMetricsProvider(nil, services_server.ObservabilityProvider{Provider: "prometheus", IntegrationSource: "agent"}))
+	assert.Equal(t, in, withMetricsProvider(in, services_server.ObservabilityProvider{IntegrationSource: "user"}))
+}

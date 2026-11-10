@@ -41,10 +41,45 @@ import {
   GraphOutlineIcon,
   WorkflowIconBlue,
 } from '@assets';
+import { getCloudProviderIcon } from '@components/common/icons/CloudIcon';
 
-export const getIcon = (toolName: string) => {
+// A metrics step that can name its store shows that store's logo from the
+// integrations page. The generic `metrics` step carries the configured provider in
+// its metadata (llm-server's MetricsProviderMetadataKey); a provider's own step is
+// named "<integration>_metrics" or "<integration>_metrics_query", except two older
+// names. A name whose prefix is no integration keeps the generic icon.
+const METRICS_PROVIDER_KEY = 'metrics_provider';
+const METRICS_STEP_ALIASES: Record<string, string> = {
+  elastic_search_metrics: 'ES',
+  splunk_metrics_query: 'SPLUNK_ENTERPRISE',
+};
+
+const metricsProviderOf = (metadata: unknown): string | undefined => {
+  let parsed = metadata;
+  if (typeof metadata === 'string') {
+    try {
+      parsed = JSON.parse(metadata);
+    } catch {
+      return undefined;
+    }
+  }
+  const provider = (parsed as Record<string, unknown> | null)?.[METRICS_PROVIDER_KEY];
+  return typeof provider === 'string' && provider ? provider : undefined;
+};
+
+const metricsStoreIcon = (toolName: string, metadata: unknown) => {
+  const store = metricsProviderOf(metadata) ?? METRICS_STEP_ALIASES[toolName] ?? toolName.match(/^(.+)_metrics(?:_query)?$/)?.[1];
+  return store ? getCloudProviderIcon(store) : null;
+};
+
+// metadata: the step's saved metadata (object or JSON string), where callers have it.
+export const getIcon = (toolName: string, metadata?: unknown) => {
   if (!toolName) return undefined;
   toolName = toolName.toLowerCase();
+  const storeIcon = metricsStoreIcon(toolName, metadata);
+  if (storeIcon) {
+    return storeIcon;
+  }
   if (toolName === 'react_critique' || toolName.includes('critique')) {
     return LlmIcon;
   } else if (toolName.includes('compression')) {

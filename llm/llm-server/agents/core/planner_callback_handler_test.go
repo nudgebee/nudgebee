@@ -458,3 +458,11 @@ func TestBeforeToolCall_SQLInputParameters(t *testing.T) {
 		})
 	}
 }
+
+// The metrics step's provider (agents.MetricsProviderMetadataKey; core cannot import
+// agents) must survive into the saved metadata, where the app reads it for the logo.
+func TestMergeToolResponseMetadata_KeepsMetricsProvider(t *testing.T) {
+	out, err := mergeToolResponseMetadata(nil, map[string]any{"metrics_provider": "sciencelogic"})
+	assert.NoError(t, err)
+	assert.JSONEq(t, `{"metrics_provider":"sciencelogic"}`, string(out))
+}

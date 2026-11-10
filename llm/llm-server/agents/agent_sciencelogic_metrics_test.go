@@ -31,14 +31,17 @@ func TestNewMetricsQueryAgentRefusesScienceLogic(t *testing.T) {
 	assert.Contains(t, err.Error(), "not supported for ScienceLogic SL1")
 }
 
-// The execute tool carries the selector unchanged; the discovery tools are pinned
-// to the sciencelogic provider so they list SL1 devices, not Prometheus labels.
+// The execute tool carries the selector unchanged and is pinned only so its answer
+// is not credited to Prometheus; the discovery tools are pinned to the sciencelogic
+// provider so they list SL1 devices, not Prometheus labels.
 func TestScienceLogicMetricsAgent_Tools(t *testing.T) {
 	agent := ScienceLogicMetricsAgent{accountId: "acct"}
 	var names []string
 	for _, tool := range agent.GetSupportedTools(nil) {
 		names = append(names, tool.Name())
 		switch tl := tool.(type) {
+		case tools.PrometheusExecuteTool:
+			assert.Equal(t, scienceLogicProvider, tl.Provider)
 		case tools.ListMetricsLabelsTool:
 			assert.Equal(t, scienceLogicProvider, tl.Provider)
 		case tools.ListMetricsLabelValuesTool:

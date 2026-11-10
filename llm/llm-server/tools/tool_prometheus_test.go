@@ -1250,3 +1250,29 @@ func TestLabelValuesProviderParams(t *testing.T) {
 	assert.Equal(t, map[string]any{"metric_name": "metrics-*"}, labelValuesProviderParams("ES", "ignored", "x", "metrics-*"))
 	assert.Empty(t, labelValuesProviderParams("prometheus", "", "node", ""))
 }
+
+// The source link keeps Prometheus's and Datadog's names, reads "Query Metrics" for
+// every other store, and is left out where the Query Metrics tab cannot run what it
+// would carry: an SL1 selector, or the search word Elasticsearch / Splunk Enterprise
+// discovery passes in.
+func TestMetricsQueryReferences(t *testing.T) {
+	ctx := core.NbToolContext{AccountId: "acct"}
+	cases := []struct {
+		provider, label string
+	}{
+		{"", "Query Prometheus"},
+		{"prometheus", "Query Prometheus"},
+		{"Datadog", "Query Datadog Metrics"},
+		{"cubeapm", "Query Metrics"},
+		{" openobserve ", "Query Metrics"},
+	}
+	for _, c := range cases {
+		refs := metricsQueryReferences(ctx, c.provider, "up")
+		require.Len(t, refs, 1, c.provider)
+		assert.Equal(t, c.label, refs[0].Text, c.provider)
+		assert.Contains(t, refs[0].Url, "/kubernetes/details/acct", c.provider)
+	}
+	for _, p := range []string{"sciencelogic", " ScienceLogic ", "ES", "elasticsearch", "opensearch", "splunk_enterprise"} {
+		assert.Empty(t, metricsQueryReferences(ctx, p, "cpu"), p)
+	}
+}

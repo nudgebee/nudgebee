@@ -78,8 +78,10 @@ const maxPrometheusMetricsInResponse = 100
 const maxPrometheusLabelValuesInResponse = 100
 
 func init() {
+	// Execution resolves the provider itself; this only names the store in the answer's
+	// source link (an agent taking the tool from the registry is not pinned).
 	core.RegisterNBToolFactory(ToolQueryPrometheus, func(accountId string) (core.NBTool, error) {
-		return PrometheusExecuteTool{}, nil
+		return PrometheusExecuteTool{Provider: MetricsDiscoveryProvider(accountId)}, nil
 	})
 	// Provider resolved the same way the agents resolve it. An agent that takes these
 	// from the registry rather than through GetSupportedTools would otherwise fall back
@@ -189,6 +191,10 @@ func resolvePromStep(requested, window time.Duration) (int, string) {
 
 type PrometheusExecuteTool struct {
 	core.ReadOnlyTool
+	// Provider names the store an agent pinned this tool to, for the answer's source
+	// link only (metricsQueryReferences). It does not route: execution resolves the
+	// account's provider on the services-server.
+	Provider string
 }
 
 func (m PrometheusExecuteTool) Name() string {
@@ -704,7 +710,7 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 		return core.NBToolResponse{
 			Data:       prometheusNoDataMessage(input.Command),
 			Status:     core.NBToolResponseStatusSuccess,
-			References: []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, "Query Prometheus", map[string]string{"tab": "4", "subtab": "2"}, input.Command)},
+			References: metricsQueryReferences(nbRequestContext, m.Provider, input.Command),
 		}, nil
 	}
 
@@ -746,9 +752,30 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 		Data:       string(dataResponse),
 		Type:       core.NBToolResponseTypeJson,
 		Status:     core.NBToolResponseStatusSuccess,
-		References: append(refs, core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, "Query Prometheus", map[string]string{"tab": "4", "subtab": "2"}, input.Command)),
+		References: append(refs, metricsQueryReferences(nbRequestContext, m.Provider, input.Command)...),
 		Metadata:   core.MetricChartMetadata(charts),
 	}, nil
+}
+
+// metricsQueryReferences is the source link a metrics tool adds to its answer: the
+// cluster page's Query Metrics tab, which runs the query against the account's own
+// provider. Prometheus (also the default) and Datadog keep their names; every other
+// store reads "Query Metrics", the tab's own name, rather than claiming to be
+// Prometheus. No link where that tab cannot run what the link carries: an SL1
+// selector (no Nudgebee page runs one; on a VM account the link lands on the VM
+// summary), or the search word Elasticsearch and Splunk Enterprise discovery passes
+// here, which is not a query in their language.
+func metricsQueryReferences(ctx core.NbToolContext, provider, query string) []core.NBToolResponseReference {
+	label := "Query Metrics"
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "sciencelogic", "es", "elasticsearch", "opensearch", "splunk_enterprise":
+		return nil
+	case "", "prometheus":
+		label = "Query Prometheus"
+	case "datadog":
+		label = "Query Datadog Metrics"
+	}
+	return []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(ctx, []string{"monitoring", "query"}, label, map[string]string{"tab": "4", "subtab": "2"}, query)}
 }
 
 func (m PrometheusExecuteTool) executePromQl(nbRequestContext core.NbToolContext, query string, accountId string, configs map[string]any) ([]any, error) {
@@ -1458,11 +1485,7 @@ func (m MetricsListTool) Call(nbRequestContext core.NbToolContext, input core.NB
 	// Only add a reference if there are results to show
 	var refs []core.NBToolResponseReference
 	if len(deduped) > 0 {
-		refLabel := "Query Prometheus"
-		if strings.EqualFold(provider, "datadog") {
-			refLabel = "Query Datadog Metrics"
-		}
-		refs = []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, refLabel, map[string]string{"tab": "4", "subtab": "2"}, query)}
+		refs = metricsQueryReferences(nbRequestContext, provider, query)
 	}
 
 	result := core.NBToolResponse{
@@ -1866,11 +1889,7 @@ func (m ListMetricsLabelsTool) Call(nbRequestContext core.NbToolContext, input c
 	// Only add a reference if there are labels to show
 	var labelRefs []core.NBToolResponseReference
 	if len(labelsResponse.Labels) > 0 {
-		refLabel := "Query Prometheus"
-		if strings.EqualFold(provider, "datadog") {
-			refLabel = "Query Datadog Metrics"
-		}
-		labelRefs = []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, refLabel, map[string]string{"tab": "4", "subtab": "2"}, query)}
+		labelRefs = metricsQueryReferences(nbRequestContext, provider, query)
 	}
 
 	return core.NBToolResponse{

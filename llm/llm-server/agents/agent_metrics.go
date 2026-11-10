@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"nudgebee/llm/agents/aws"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
@@ -466,7 +467,32 @@ func (m MetricsAgentTool) PrepareDelegatedTargetInput(target *toolcore.Execution
 	return tools.AddDelegatedTargetObject(input, target)
 }
 
-func (m MetricsAgentTool) Call(nbRequestContext toolcore.NbToolContext, input toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
+// MetricsProviderMetadataKey names, in the metrics step's saved metadata, the
+// configured integration that answered, so the app can show that store's logo on
+// the step. The app reads the same literal.
+const MetricsProviderMetadataKey = "metrics_provider"
+
+// withMetricsProvider records the answering provider on the step. Only a configured
+// integration counts: the agent-backed default is "prometheus" even on an account
+// with no Prometheus, and the step should not claim a store that may not exist.
+func withMetricsProvider(details map[string]any, provider services_server.ObservabilityProvider) map[string]any {
+	if !strings.EqualFold(provider.IntegrationSource, "user") || strings.TrimSpace(provider.Provider) == "" {
+		return details
+	}
+	out := make(map[string]any, len(details)+1)
+	maps.Copy(out, details)
+	out[MetricsProviderMetadataKey] = strings.TrimSpace(provider.Provider)
+	return out
+}
+
+func (m MetricsAgentTool) Call(nbRequestContext toolcore.NbToolContext, input toolcore.NBToolCallRequest) (resp toolcore.NBToolResponse, err error) {
+	// Set on every return, failures included: a failed step is the one people open.
+	var provider services_server.ObservabilityProvider
+	defer func() { resp.AdditionalDetails = withMetricsProvider(resp.AdditionalDetails, provider) }()
+	return m.call(nbRequestContext, input, &provider)
+}
+
+func (m MetricsAgentTool) call(nbRequestContext toolcore.NbToolContext, input toolcore.NBToolCallRequest, answering *services_server.ObservabilityProvider) (toolcore.NBToolResponse, error) {
 	target, queryAccountId, err := tools.ResolveObservabilityTarget(nbRequestContext, input)
 	if err != nil {
 		return toolcore.NBToolResponse{
@@ -484,6 +510,9 @@ func (m MetricsAgentTool) Call(nbRequestContext toolcore.NbToolContext, input to
 	input.Command = withUserSuppliedQuery(input.Command, input.Arguments)
 
 	provider, err := tools.GetMetricsProvider(queryAccountId)
+	if err == nil {
+		*answering = provider
+	}
 	if target != nil {
 		if err != nil || provider.Provider == "" {
 			return toolcore.NBToolResponse{

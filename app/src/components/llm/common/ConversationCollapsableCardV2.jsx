@@ -102,7 +102,7 @@ function ConversationCollapsableCard({
           >
             {(toolData.tool || toolData.type) !== 'question' && (toolData.tool || toolData.type) !== 'response' && (
               <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: ds.space[1], flexShrink: 0 }}>
-                {getIcon(toolData.tool || toolData.type) ? (
+                {getIcon(toolData.tool || toolData.type, toolData.metadata) ? (
                   <Tooltip title={toolData.tool || toolData.type} placement='top'>
                     <Box component='span' sx={{ display: 'inline-flex', lineHeight: 0 }}>
                       <SafeIcon
@@ -112,7 +112,7 @@ function ConversationCollapsableCard({
                           height: ds.space.mul(1, 5),
                           objectFit: 'contain',
                         }}
-                        src={getIcon(toolData.tool || toolData.type)}
+                        src={getIcon(toolData.tool || toolData.type, toolData.metadata)}
                         alt={toolData.tool || toolData.type}
                         className='icon'
                         width={24}

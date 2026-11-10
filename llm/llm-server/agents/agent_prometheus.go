@@ -327,7 +327,7 @@ func (p PrometheusAgent) GetSupportedTools(ctx *security.RequestContext) []toolc
 	metricsProvider := tools.MetricsDiscoveryProvider(p.accountId)
 
 	toolList := []toolcore.NBTool{
-		tools.PrometheusExecuteTool{},
+		tools.PrometheusExecuteTool{Provider: metricsProvider},
 		tools.SearchMetricsTool{},
 		tools.MetricsListTool{Provider: metricsProvider},
 		tools.ListMetricsLabelsTool{Provider: metricsProvider},
