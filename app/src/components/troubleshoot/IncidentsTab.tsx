@@ -230,7 +230,13 @@ function incidentRow(incident: IncidentSummary, accountName: string) {
         <Box>
           <Text value={incident.title} showAutoEllipsis sx={{ fontWeight: ds.weight.semibold }} />
           <Text value={where} secondaryText showAutoEllipsis />
-          {driver && incident.members.length > 1 && <Text value={`Priority from ${memberLabel(driver)}`} secondaryText showAutoEllipsis />}
+          {driver && incident.members.length > 1 && (
+            <Text
+              value={`Priority from ${memberLabel(driver)}${incident.priority_basis === 'proven' ? ' (proven part of this problem)' : ''}`}
+              secondaryText
+              showAutoEllipsis
+            />
+          )}
         </Box>
       ),
     },

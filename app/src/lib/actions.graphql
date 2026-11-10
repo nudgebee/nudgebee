@@ -13905,6 +13905,7 @@ type IncidentSummary {
   score: Int
   priority: String!
   priority_member_key: String!
+  priority_basis: String!
   workload: String!
   namespace: String!
   last_seen_at: String

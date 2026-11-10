@@ -60,6 +60,7 @@ const incident: any = {
   score: 72,
   priority: 'P1',
   priority_member_key: 'kubepodnotready|nudgebee|notifications',
+  priority_basis: 'members',
   workload: 'notifications',
   namespace: 'nudgebee',
   last_seen_at: '2026-10-31T14:00:00Z',
@@ -110,6 +111,12 @@ describe('IncidentsTab', () => {
     await waitFor(() => expect(screen.getByText('notifications · acc: prod-cluster · ns: nudgebee')).toBeTruthy());
     expect(screen.getByText('View Analysis').closest('a')?.getAttribute('href')).toBe('/investigate?id=e1&accountId=a1');
     expect(screen.getByText('All 1')).toBeTruthy();
+  });
+
+  it('says when the priority comes from an alert the analysis proved part of the problem', async () => {
+    listIncidents.mockResolvedValue(listed([{ ...incident, priority_basis: 'proven' }]));
+    render(<IncidentsTab />);
+    expect(await screen.findByText('Priority from Pod has been in a non-ready state on notifications (proven part of this problem)')).toBeTruthy();
   });
 
   it('filters by status from the toggle', async () => {

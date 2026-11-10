@@ -450,12 +450,16 @@ type IncidentSummary struct {
 	StartedAt      time.Time        `db:"started_at" json:"started_at"`
 	ClosedAt       *time.Time       `db:"closed_at" json:"closed_at"`
 	Analysis       *json.RawMessage `db:"analysis" json:"analysis"`
-	// Priority is the highest of the non-chronic members', and PriorityMemberKey names
-	// the member that sets it. Empty when no such member has a score. Workload and
-	// Namespace are that member's, or the first member's when none is scored.
+	// Priority is the highest of the non-chronic members the analysis proved part of
+	// this problem, or of all non-chronic members when it proved none (or has not run):
+	// an alert the analysis did not tie to the problem must not raise it. PriorityBasis
+	// says which, and PriorityMemberKey names the member that sets it. All three are
+	// empty when no such member has a score. Workload and Namespace are that member's,
+	// or the first member's when none is scored.
 	Score             *int             `db:"-" json:"score"`
 	Priority          string           `db:"-" json:"priority"`
 	PriorityMemberKey string           `db:"-" json:"priority_member_key"`
+	PriorityBasis     string           `db:"-" json:"priority_basis"`
 	Workload          string           `db:"-" json:"workload"`
 	Namespace         string           `db:"-" json:"namespace"`
 	LastSeenAt        *time.Time       `db:"-" json:"last_seen_at"`
@@ -463,6 +467,12 @@ type IncidentSummary struct {
 	// MergedFrom names the incidents an agent found to be this same problem.
 	MergedFrom []IncidentMergedFrom `db:"-" json:"merged_from"`
 }
+
+// Values of IncidentSummary.PriorityBasis.
+const (
+	IncidentPriorityFromProven  = "proven"
+	IncidentPriorityFromMembers = "members"
+)
 
 // IncidentMergedFrom is one incident merged into another, and why.
 type IncidentMergedFrom struct {
@@ -625,17 +635,60 @@ func attachIncidentMembers(ctx context.Context, db sqlx.ExtContext, incidents []
 			seen := m.LastSeenAt
 			inc.LastSeenAt = &seen
 		}
-		if m.Score != nil && !m.IsChronic && (inc.Score == nil || *m.Score > *inc.Score) {
-			inc.Score, inc.Priority, inc.PriorityMemberKey = m.Score, m.Priority, m.MemberKey
-			inc.Workload, inc.Namespace = m.Workload, m.Namespace
-		}
 	}
 	for i := range incidents {
-		if inc := &incidents[i]; inc.PriorityMemberKey == "" && len(inc.Members) > 0 {
-			inc.Workload, inc.Namespace = inc.Members[0].Workload, inc.Members[0].Namespace
+		inc := &incidents[i]
+		proven := provenMemberKeys(inc.Analysis)
+		inc.PriorityBasis = IncidentPriorityFromMembers
+		if hasScoredMember(inc.Members, proven) {
+			inc.PriorityBasis = IncidentPriorityFromProven
+		}
+		for _, m := range inc.Members {
+			if m.Score == nil || m.IsChronic || (inc.PriorityBasis == IncidentPriorityFromProven && !proven[m.MemberKey]) {
+				continue
+			}
+			if inc.Score == nil || *m.Score > *inc.Score {
+				inc.Score, inc.Priority, inc.PriorityMemberKey = m.Score, m.Priority, m.MemberKey
+				inc.Workload, inc.Namespace = m.Workload, m.Namespace
+			}
+		}
+		if inc.PriorityMemberKey == "" {
+			inc.PriorityBasis = ""
+			if len(inc.Members) > 0 {
+				inc.Workload, inc.Namespace = inc.Members[0].Workload, inc.Members[0].Namespace
+			}
 		}
 	}
 	return nil
+}
+
+// provenMemberKeys names the members the incident's analysis found to be this problem.
+func provenMemberKeys(raw *json.RawMessage) map[string]bool {
+	if raw == nil {
+		return nil
+	}
+	var a IncidentAnalysis
+	if json.Unmarshal(*raw, &a) != nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, m := range a.Members {
+		if m.Verdict == incidentVerdictProven {
+			out[m.MemberKey] = true
+		}
+	}
+	return out
+}
+
+// hasScoredMember reports whether one of keys is a scored, non-chronic member, i.e.
+// whether those members alone can set a priority.
+func hasScoredMember(members []IncidentMember, keys map[string]bool) bool {
+	for _, m := range members {
+		if keys[m.MemberKey] && m.Score != nil && !m.IsChronic {
+			return true
+		}
+	}
+	return false
 }
 
 // utcPtr gives a window bound as the UTC wall time the incident columns store.

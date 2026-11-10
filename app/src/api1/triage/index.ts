@@ -333,6 +333,8 @@ export interface IncidentSummary {
   score: number | null;
   priority: string;
   priority_member_key: string;
+  /** 'proven': set by a member the analysis proved part of the problem; 'members': by any member. */
+  priority_basis: '' | 'proven' | 'members';
   workload: string;
   namespace: string;
   last_seen_at: string | null;
@@ -396,6 +398,7 @@ mutation IncidentsList(
       score
       priority
       priority_member_key
+      priority_basis
       workload
       namespace
       last_seen_at

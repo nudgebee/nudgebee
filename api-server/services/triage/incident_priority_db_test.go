@@ -217,3 +217,58 @@ func TestIncidentList_MemberDetails(t *testing.T) {
 		assert.False(t, m.Investigated)
 	}
 }
+
+func (f incidentFixture) setVerdicts(t *testing.T, incidentID string, verdicts map[string]string) {
+	t.Helper()
+	a := IncidentAnalysis{Members: []IncidentAnalysisMember{}}
+	for key, v := range verdicts {
+		a.Members = append(a.Members, IncidentAnalysisMember{MemberKey: key, Verdict: v})
+	}
+	raw, err := json.Marshal(a)
+	require.NoError(t, err)
+	_, err = f.db.Exec(`UPDATE incidents SET analysis = $2 WHERE id = $1`, incidentID, raw)
+	require.NoError(t, err)
+}
+
+func TestIncidentPriority_OnlyProvenMembersSetItOnceJudged(t *testing.T) {
+	f := newIncidentFixture(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	head := f.event(t, "PodCrash", "api", start)
+	other := f.event(t, "HighLatency", "billing", start.Add(time.Minute))
+	f.scored(t, head, 45, nil)
+	f.scored(t, other, 79, nil)
+	f.record(t, other, head.Id, "", nil)
+
+	got := f.list(t)
+	require.Len(t, got, 1)
+	assert.Equal(t, "P1", got[0].Priority, "before any analysis every member counts")
+	assert.Equal(t, IncidentPriorityFromMembers, got[0].PriorityBasis)
+
+	headKey, otherKey := incidentMemberKey(head), incidentMemberKey(other)
+	f.setVerdicts(t, got[0].ID, map[string]string{headKey: incidentVerdictProven, otherKey: incidentVerdictPossible})
+	got = f.list(t)
+	assert.Equal(t, "P2", got[0].Priority, "an alert the analysis did not prove part of it does not raise it")
+	assert.Equal(t, headKey, got[0].PriorityMemberKey)
+	assert.Equal(t, IncidentPriorityFromProven, got[0].PriorityBasis)
+
+	// Proving nothing leaves the rule as it was.
+	f.setVerdicts(t, got[0].ID, map[string]string{headKey: incidentVerdictPossible, otherKey: incidentVerdictNotPart})
+	got = f.list(t)
+	assert.Equal(t, "P1", got[0].Priority)
+	assert.Equal(t, IncidentPriorityFromMembers, got[0].PriorityBasis)
+}
+
+func TestIncidentPriority_UnscoredProvenMemberFallsBack(t *testing.T) {
+	f := newIncidentFixture(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	head := f.event(t, "PodCrash", "api", start)
+	other := f.event(t, "HighLatency", "billing", start.Add(time.Minute))
+	f.scored(t, other, 79, nil)
+	f.record(t, other, head.Id, "", nil)
+
+	id := f.list(t)[0].ID
+	f.setVerdicts(t, id, map[string]string{incidentMemberKey(head): incidentVerdictProven})
+	got := f.list(t)
+	assert.Equal(t, "P1", got[0].Priority, "a proven member with no score cannot set it, so all members do")
+	assert.Equal(t, IncidentPriorityFromMembers, got[0].PriorityBasis)
+}
