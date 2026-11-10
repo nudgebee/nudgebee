@@ -1000,6 +1000,10 @@ const ServiceMapContent = ({ cardElevation, height }) => {
   const [draftAttributeFilters, setDraftAttributeFilters] = useState('');
   const [filterHistory, setFilterHistory] = useState([]);
   const [filterFuture, setFilterFuture] = useState([]);
+  // Bumped to remount a property filter: text typed but not yet a chip lives inside
+  // LogQueryBuilderAutocomplete, so clearing the chips alone leaves it in the field (#42911).
+  const [labelFilterResetKey, setLabelFilterResetKey] = useState(0);
+  const [attributeFilterResetKey, setAttributeFilterResetKey] = useState(0);
 
   // Pin / search / focus mode state
   const [pinnedNodeId, setPinnedNodeId] = useState(null);
@@ -2340,6 +2344,8 @@ const ServiceMapContent = ({ cardElevation, height }) => {
     setDraftAttributeFilters('');
     setQueryItems([]);
     setQueryItemsLabel([]);
+    setLabelFilterResetKey((k) => k + 1);
+    setAttributeFilterResetKey((k) => k + 1);
     setAppliedQueryItems([]);
     setAppliedQueryItemsLabel([]);
     setSelectedAccountIds([]);
@@ -2412,6 +2418,8 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       setDraftAttributeFilters('');
       setQueryItems([]);
       setQueryItemsLabel([]);
+      setLabelFilterResetKey((k) => k + 1);
+      setAttributeFilterResetKey((k) => k + 1);
       setAppliedQueryItems([]);
       setAppliedQueryItemsLabel([]);
 
@@ -2710,6 +2718,8 @@ const ServiceMapContent = ({ cardElevation, height }) => {
                       setDraftAttributeFilters('');
                       setQueryItems([]);
                       setQueryItemsLabel([]);
+                      setLabelFilterResetKey((k) => k + 1);
+                      setAttributeFilterResetKey((k) => k + 1);
                     }
                   }}
                   multiple
@@ -2756,10 +2766,12 @@ const ServiceMapContent = ({ cardElevation, height }) => {
                   onClear={() => {
                     setQueryItemsLabel([]);
                     setDraftLabelFilters('');
+                    setLabelFilterResetKey((k) => k + 1);
                   }}
                   info={<PropertyFilterHelp heading='Label' />}
                 />
                 <LogQueryBuilderAutocomplete
+                  key={labelFilterResetKey}
                   logProvider='knowledge_graph'
                   accountId={''}
                   onQueryChange={(e) => setDraftLabelFilters(e?.query ?? '')}
@@ -2779,10 +2791,12 @@ const ServiceMapContent = ({ cardElevation, height }) => {
                   onClear={() => {
                     setQueryItems([]);
                     setDraftAttributeFilters('');
+                    setAttributeFilterResetKey((k) => k + 1);
                   }}
                   info={<PropertyFilterHelp heading='Attribute' />}
                 />
                 <LogQueryBuilderAutocomplete
+                  key={attributeFilterResetKey}
                   logProvider='knowledge_graph'
                   accountId={''}
                   onQueryChange={(e) => setDraftAttributeFilters(e?.query ?? '')}

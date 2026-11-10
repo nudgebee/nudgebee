@@ -1445,6 +1445,9 @@ const LogQueryBuilderAutocomplete = ({
   // Clear input state when switching blocks. `labels` is cleared too — it's one
   // shared array (not scoped per block), so without this the new block's field
   // would flash the previous block's labels until its own fetch resolves.
+  // Prop-fed labels are not per block and nothing refetches them, and this also runs
+  // on mount — after the effect that loads them — so clearing would leave a builder
+  // mounted with labels already in hand with an empty dropdown (#42911).
   useEffect(() => {
     setInputValue('');
     setPendingChip({ label: '', operator: '', value: '' });
@@ -1452,7 +1455,7 @@ const LogQueryBuilderAutocomplete = ({
     setShowSuggestions(false);
     setSuggestions([]);
     setSelectedIndex(-1);
-    setLabels([]);
+    if (logProvider != 'service_map' && logProvider != 'knowledge_graph') setLabels([]);
   }, [activeBlockId]);
 
   // `handleInputFocus` only takes a one-time snapshot of `labels` when the field
