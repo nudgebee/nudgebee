@@ -622,6 +622,10 @@ func CreateIntegrationConfig(
 		if excludeId == "" {
 			excludeId = "00000000-0000-0000-0000-000000000000"
 		}
+		// Siblings in vm_agent mode are separate forager datasources, not the
+		// account's provider, so a non-proxy save of the same type must not
+		// take them over: without the account link the relay stops pushing
+		// them and the forager drops the datasource.
 		deleteQuery, deleteArgs, buildErr := sqlx.In(`
 			DELETE FROM integrations_cloud_accounts
 			WHERE integration_id IN (
@@ -630,6 +634,12 @@ func CreateIntegrationConfig(
 				  AND i.tenant_id = ?
 				  AND i.source = ?
 				  AND i.id::text != ?
+				  AND NOT EXISTS (
+					SELECT 1 FROM integration_config_values v
+					WHERE v.integration_id = i.id
+					  AND v.name = 'connection_mode'
+					  AND v.value = 'vm_agent'
+				  )
 			)
 			AND cloud_account_id IN (?)
 		`, intgerationType, ctx.GetSecurityContext().GetTenantId(), effectiveSource,
