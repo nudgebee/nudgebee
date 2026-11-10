@@ -120,6 +120,8 @@ Work through these in order. Each later pass matters less than the one before it
 
 **For PRs over ~100 non-test lines, or that touch shared types, API contracts, DB schema, or cross-service behavior**, spawn the `plan-alternative` agent in the background at the start of this step. Give it the Goal from Step 2 (not the PR's framing) and a one-paragraph summary of the PR's approach, and ask it to design the simplest thing that meets the goal in this codebase and say whether it materially dominates. Use its answer in 5.3; do not paste it verbatim.
 
+**For every PR with runtime surface**, also start the security pass from [`security-checklist.md`](security-checklist.md) in the background at the start of this step: a fresh-context subagent traces each changed entry point source → sink. Use its findings in 5.9.
+
 ### 5.1 Premise — is the problem real, and does the fix reach it?
 
 - Does the code path the fix lives on actually run for the case in the ticket? (A link that needs a field the producer never sets; a gate keyed on a signal that also matches the cases it should allow.)
@@ -183,7 +185,7 @@ Work through these in order. Each later pass matters less than the one before it
 - For each new action: its roles in `app/src/lib/actions.yaml` **and** the server-side check. Can a narrower role (account / namespace admin, read-only) reach a tenant-wide effect? Is it in the non-grantable list when it should be?
 - Can a restricted caller reach the same effect another way: path traversal (`..`), case-variant JSON keys, model in body vs path, a different HTTP method, a different provider prefix?
 - Does a response return other accounts' or tenants' data to a lower role, even if the UI filters it?
-- Injection, secrets, input validation at boundaries — the usual list, applied to the new surface.
+- Fold in the security-pass findings (tenant isolation, injection, sessions/tokens, secrets, AI/agent exec, SSRF/files). Verify each `high`/`medium` by reading the path yourself before posting it with the Security icons; drop what doesn't survive. Record what the pass covered in "Checked and fine" — or that it was skipped because the diff has no runtime surface.
 
 ### 5.10 Cross-service consumers and claims
 

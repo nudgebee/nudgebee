@@ -1,6 +1,6 @@
 ---
 name: ship
-description: Intent-anchored ship pipeline — capture intent, then run challenge → validate → verify → code-review → docs-gap → create-pr, then watch CI and triage review comments, as gated stages that pause only on findings needing a human decision. A nudgebee-native take on the "no-mistakes" pipeline.
+description: Intent-anchored ship pipeline — capture intent, then run challenge → validate → verify → code-review → security → docs-gap → create-pr, then watch CI and triage review comments, as gated stages that pause only on findings needing a human decision. A nudgebee-native take on the "no-mistakes" pipeline.
 user-invocable: true
 allowed-tools:
   - Bash
@@ -16,7 +16,7 @@ allowed-tools:
 Orchestrate the existing nudgebee skills into one intent-anchored pipeline that takes a
 change from committed-on-a-branch to PR-ready. This is a thin driver — it does **not**
 re-implement service detection, validation, review, or PR formatting. It invokes the
-skills that already own those (`/challenge`, `/validate`, `/code-review`,
+skills that already own those (`/challenge`, `/validate`, `/code-review`, the `/review-pr` security pass,
 `/create-pr`, `/pr-comments`) and adds the two ideas worth borrowing from the `no-mistakes`
 tool: an explicit **intent** that every stage is judged against, and a **gate taxonomy** so
 the agent only stops the user for decisions that are genuinely theirs.
@@ -112,7 +112,25 @@ Cross-check every finding against the **intent** from Step 1 — a change that r
 unexplained but the intent justifies is a `no-op`; a change the intent does *not* justify is
 scope creep and an `ask-user` finding.
 
-## Step 7: Docs-gap check
+## Step 7: Security review
+
+Run the security pass defined in
+[`../review-pr/security-checklist.md`](../review-pr/security-checklist.md) on the branch diff
+(`git diff $(git merge-base origin/<base> HEAD)`): a fresh-context subagent traces each changed
+entry point source → sink, and you verify each `high`/`medium` finding by reading the path.
+Skip only when the diff has no runtime surface, and say so.
+
+Route through the Step 2 gate model:
+
+- Verified `high` or `medium` finding → **ask-user**, always. A security fix changes behavior
+  someone relies on; never apply one silently or ship past it.
+- `low` (hardening) → **no-op**: list it in the final report so the user can ticket it.
+- Finding that didn't survive verification → drop it; don't report it.
+
+Report security findings to the user only — never put exploit detail in the PR body or a
+commit message (this code is published to a public repo).
+
+## Step 8: Docs-gap check
 
 A code change often obsoletes or requires a doc. Map the changed paths to their likely doc
 targets and check each for a gap:
@@ -134,7 +152,7 @@ Route findings through the Step 2 gate model:
 - No doc affected → **no-op**. Do not invent docs for changes that don't need them; this repo's
   principles are surgical-changes and simplicity-first.
 
-## Step 8: Open the PR
+## Step 9: Open the PR
 
 Only reached when the prior steps left no open `ask-user` gate. Invoke the `create-pr` skill with
 the target base branch (`$ARGUMENTS`, default `main`). It already handles the issue-link
@@ -152,7 +170,7 @@ than dressing up the commands you ran as a test plan.
 
 Capture the PR number/URL from `create-pr` for the next step.
 
-## Step 9: Post-PR checks (CI + review comments)
+## Step 10: Post-PR checks (CI + review comments)
 
 Once the PR exists, watch it settle instead of declaring victory at "PR opened."
 
@@ -188,13 +206,13 @@ triage them. Apply `auto-fix`-class comments (obvious, unambiguous corrections) 
 follow-up commit; collect judgment-class comments as `ask-user` items to present to the user.
 If the PR is fresh and has no reviews yet, note that and move on — don't wait for a reviewer.
 
-## Step 10: Final report
+## Step 11: Final report
 
 Emit a compact summary:
 
 - **Intent** — the confirmed one-liner.
-- **Stages** — challenge verdict, validate result, verify evidence, review + docs result
-  (counts per gate bucket).
+- **Stages** — challenge verdict, validate result, verify evidence, review + security + docs
+  result (counts per gate bucket).
 - **Auto-fixed** — bullet list of what the agent changed on its own.
 - **Escalated** — any `ask-user` gate that stopped the run (if it stopped early).
 - **CI** — final check status, and any follow-up commit pushed to fix it.
