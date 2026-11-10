@@ -125,6 +125,9 @@ type dataPlaneCaller struct {
 	FailedRequestCount int64
 	LastSeen           string
 	UserAgent          string
+	// CountKind, when a service's query emits it, says what request_count
+	// counts (MySQL: connections, or audit_events when query rows were seen).
+	CountKind string
 }
 
 // azureCallerSource turns one service's data-plane logs into CALLS edges.
@@ -154,12 +157,13 @@ func newAzureCallerSource(svc callerService, enabled bool, window time.Duration,
 
 // callerTargetStats is what one target's run logs.
 type callerTargetStats struct {
-	Outcome       string // read_ok | no_rows
-	ReachMode     string
-	UnresolvedPEs int
-	Rows          int
-	Edges         int
-	NearMisses    map[string]int
+	Outcome                string // read_ok | no_rows
+	ReachMode              string
+	UnresolvedPEs          int
+	UnresolvedPrivateVNets int
+	Rows                   int
+	Edges                  int
+	NearMisses             map[string]int
 }
 
 // BuildFlowRelationships is the FlowSourceInterface entry point.
@@ -213,7 +217,7 @@ func (s *azureCallerSource) BuildFlowRelationships(
 			stats.Rows += ts.Rows
 			stats.Edges += ts.Edges
 			if i == 0 { // a unit's targets share one network setting
-				stats.ReachMode, stats.UnresolvedPEs = ts.ReachMode, ts.UnresolvedPEs
+				stats.ReachMode, stats.UnresolvedPEs, stats.UnresolvedPrivateVNets = ts.ReachMode, ts.UnresolvedPEs, ts.UnresolvedPrivateVNets
 			}
 		}
 		for code, n := range misses.flush(s.recordMiss) {
@@ -225,7 +229,7 @@ func (s *azureCallerSource) BuildFlowRelationships(
 		s.logger.Info("azure "+prefix+" callers",
 			"tenant_id", req.TenantID, "cloud_account_id", r.AccountID,
 			prefix+"_account", r.ID, "outcome", stats.Outcome, "reach_mode", stats.ReachMode,
-			"unresolved_private_endpoints", stats.UnresolvedPEs, "rows", stats.Rows, "edges", stats.Edges,
+			"unresolved_private_endpoints", stats.UnresolvedPEs, "unresolved_private_vnets", stats.UnresolvedPrivateVNets, "rows", stats.Rows, "edges", stats.Edges,
 			"near_misses", stats.NearMisses, "elapsed", elapsed.String(),
 			"targets", len(targets), "rows_dropped", dropped,
 			// Reach is built from the accounts in this build: the tenant's KG
@@ -259,7 +263,8 @@ func (s *azureCallerSource) BuildFlowRelationships(
 // resolveTarget turns one target's callers into edges and near-misses.
 func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, target *core.DbNode, callers []dataPlaneCaller, misses *unitMisses) ([]*core.DbEdge, callerTargetStats) {
 	reach := idx.reachFor(s.svc.target, s.svc.reachSpec(target))
-	stats := callerTargetStats{Outcome: "read_ok", ReachMode: reach.mode, UnresolvedPEs: reach.unresolvedPEs, Rows: len(callers)}
+	stats := callerTargetStats{Outcome: "read_ok", ReachMode: reach.mode, UnresolvedPEs: reach.unresolvedPEs,
+		UnresolvedPrivateVNets: reach.unresolvedPrivateVNets, Rows: len(callers)}
 	if len(callers) == 0 {
 		stats.Outcome = "no_rows"
 	}
@@ -287,6 +292,9 @@ func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, tar
 			}
 			t.total.RequestCount += c.RequestCount
 			t.total.FailedRequestCount += c.FailedRequestCount
+			if c.CountKind != "" && t.total.CountKind != countKindAuditEvents {
+				t.total.CountKind = c.CountKind // audit_events wins over connections
+			}
 			if c.LastSeen > t.total.LastSeen { // RFC 3339 UTC strings sort by time
 				t.total.LastSeen = c.LastSeen
 			}
@@ -305,7 +313,7 @@ func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, tar
 		if accountID == "" {
 			accountID = target.CloudAccountID
 		}
-		edges = append(edges, s.CreateEdge(t.caller, target, core.RelationshipCalls, map[string]interface{}{
+		props := map[string]interface{}{
 			"connection_type":      s.svc.connectionType,
 			"request_count":        t.total.RequestCount,
 			"failed_request_count": t.total.FailedRequestCount,
@@ -315,11 +323,18 @@ func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, tar
 			"user_agent":           t.top.UserAgent,
 			"window_hours":         int(s.window / time.Hour),
 			"reach":                t.reach,
-		}, tenantID, accountID))
+		}
+		if t.total.CountKind != "" { // only services whose query reports it
+			props["count_kind"] = t.total.CountKind
+		}
+		edges = append(edges, s.CreateEdge(t.caller, target, core.RelationshipCalls, props, tenantID, accountID))
 	}
 	stats.Edges = len(edges)
 	return edges, stats
 }
+
+// countKindAuditEvents is the broader of the count kinds a query can report.
+const countKindAuditEvents = "audit_events"
 
 // routeRows splits a unit's rows across its targets (same order as targets).
 // With no unitOf every row belongs to the one target. Otherwise a row goes to
@@ -425,6 +440,9 @@ func (s *azureCallerSource) nearMiss(tenantID string, target *core.DbNode, c dat
 		"user_agent":           c.UserAgent,
 		"reach_mode":           res.reachMode,
 	}
+	if c.CountKind != "" {
+		evidence["count_kind"] = c.CountKind
+	}
 	if len(res.candidates) > 0 {
 		evidence["candidate_ids"] = candidateIDs(res.candidates)
 		if plans := serverFarmIDs(res.candidates); len(plans) > 0 {
@@ -468,6 +486,8 @@ func parseDataPlaneCallers(rows []cloud.LogMessage) []dataPlaneCaller {
 				c.LastSeen = l.Value
 			case "user_agent":
 				c.UserAgent = l.Value
+			case "count_kind":
+				c.CountKind = l.Value
 			}
 		}
 		if c.IP != "" {

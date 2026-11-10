@@ -36,6 +36,7 @@ const FLOW_SOURCES = [
   { id: 'azure-cosmos-dataplane', label: 'Azure Cosmos DB logs' },
   { id: 'azure-storage-dataplane', label: 'Azure Storage logs' },
   { id: 'azure-sql-dataplane', label: 'Azure SQL logs' },
+  { id: 'azure-mysql-dataplane', label: 'Azure MySQL logs' },
 ];
 
 // Flow-log sources, switched on or off per tenant (switchableFlowSources in

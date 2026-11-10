@@ -153,6 +153,8 @@ var observedSourcesForWeighting = map[string]bool{
 	"azure-storage-dataplane": true,
 	// Azure SQL auditing logs: connections observed by the database itself.
 	"azure-sql-dataplane": true,
+	// MySQL flexible server audit logs: connections observed by the server itself.
+	"azure-mysql-dataplane": true,
 }
 
 // unresolvedVPCAddressSubtype is the subtype of the node the VPC flow source

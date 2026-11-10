@@ -53,6 +53,8 @@ var dataPlaneCallerNodeProperties = []string{
 	"is_virtual_network_filter_enabled",               // Cosmos
 	"network_default_action", "public_network_access", // Storage (and SQL)
 	"sql_server_id", "server_network_incomplete", // SQL
+	"delegated_subnet_id",     // MySQL
+	"private_link_target_ids", // private endpoints (reverse lookup)
 }
 
 // Reach modes and edge reach values.
@@ -60,11 +62,13 @@ const (
 	reachModeServiceEndpoint = "service_endpoint"
 	reachModePrivateEndpoint = "private_endpoint"
 	reachModeIncomplete      = "reach_incomplete"
+	reachModePrivateAccess   = "private_access"
 
 	reachAllowedSubnet              = "allowed_subnet"
 	reachServiceEndpointSubnet      = "service_endpoint_subnet"
 	reachServiceEndpointCrossRegion = "service_endpoint_cross_region"
 	reachPrivateEndpointVNet        = "private_endpoint_vnet"
+	reachDelegatedVNet              = "delegated_vnet"
 	reachOutsideKnownPaths          = "outside_known_paths"
 )
 
@@ -102,6 +106,20 @@ type reachSpec struct {
 	// vetoed: a lone candidate gets an edge with an audit row, like an
 	// unresolved private endpoint.
 	incomplete bool
+	// injectedSubnetIDs: subnets the target itself lives in (MySQL private
+	// access). Their VNets and peers reach it (delegated_vnet); a caller in
+	// another cloud account is accepted when the subnet's own account is
+	// it, the hub/spoke shape. A subnet with no node in the build makes reach
+	// incomplete.
+	injectedSubnetIDs []string
+	// privateLinkTargetID opts a service into finding its private endpoints
+	// from the endpoint side: PE nodes whose private_link_target_ids name it.
+	// For targets whose own meta doesn't list them (MySQL flexible).
+	privateLinkTargetID string
+	// noPathIsUnknown: the service has no service endpoints, so a private client
+	// IP proves a private path exists. With none found in the build, reach is
+	// incomplete (never a veto) rather than "nothing reaches it".
+	noPathIsUnknown bool
 }
 
 type callerSubnet struct {
@@ -123,6 +141,7 @@ type callerIndex struct {
 	nodeByID     map[string]*core.DbNode // lowercased resource id → node
 	vnetPeers    map[string][]string
 	vnetPrefixes []netip.Prefix
+	peByTarget   map[string][]string // lowercased target id → ids of PEs approved for it
 }
 
 // callerResolution is the outcome for one (target, client IP).
@@ -163,6 +182,7 @@ func newCallerIndex(nodes []*core.DbNode) *callerIndex {
 		subnetByID: make(map[string]*callerSubnet),
 		nodeByID:   make(map[string]*core.DbNode),
 		vnetPeers:  make(map[string][]string),
+		peByTarget: make(map[string][]string),
 	}
 	for _, n := range nodes {
 		if !azureNode(n) {
@@ -201,6 +221,12 @@ func newCallerIndex(nodes []*core.DbNode) *callerIndex {
 			}
 			idx.subnets = append(idx.subnets, sn)
 			idx.subnetByID[id] = sn
+		case core.NodeTypePrivateEndpoint:
+			id := lowerResourceID(n)
+			for _, target := range stringSliceProp(n, "private_link_target_ids") {
+				lowerTarget := strings.ToLower(target)
+				idx.peByTarget[lowerTarget] = append(idx.peByTarget[lowerTarget], id)
+			}
 		case core.NodeTypeVPC:
 			id := lowerResourceID(n)
 			for _, peer := range stringSliceProp(n, "peered_vnet_ids") {
@@ -265,30 +291,59 @@ type callerReach struct {
 	peVNets        map[string]bool // endpoint VNets and their peers
 	peAccounts     map[string]bool
 	unresolvedPEs  int
+	// The target's own VNets (injectedSubnetIDs) and their peers, and the cloud
+	// accounts whose callers they admit across accounts.
+	privateVNets           map[string]bool
+	privateAccounts        map[string]bool
+	unresolvedPrivateVNets int
 }
 
 func (idx *callerIndex) reachFor(target callerTarget, spec reachSpec) callerReach {
 	r := callerReach{
-		target:         target,
-		mode:           reachModeServiceEndpoint,
-		filterOn:       spec.filterOn,
-		publicDisabled: spec.publicDisabled,
-		region:         spec.region,
-		allowed:        make(map[string]bool),
-		peVNets:        make(map[string]bool),
-		peAccounts:     make(map[string]bool),
+		target:          target,
+		mode:            reachModeServiceEndpoint,
+		filterOn:        spec.filterOn,
+		publicDisabled:  spec.publicDisabled,
+		region:          spec.region,
+		allowed:         make(map[string]bool),
+		peVNets:         make(map[string]bool),
+		peAccounts:      make(map[string]bool),
+		privateVNets:    make(map[string]bool),
+		privateAccounts: make(map[string]bool),
 	}
 	for _, id := range spec.allowedSubnetIDs {
 		r.allowed[strings.ToLower(id)] = true
 	}
-	if len(spec.privateEndpointIDs) == 0 {
-		if spec.incomplete {
+	for _, id := range spec.injectedSubnetIDs {
+		sn := idx.subnetByID[strings.ToLower(id)]
+		if sn == nil || sn.vnetID == "" {
+			r.unresolvedPrivateVNets++
+			continue
+		}
+		r.privateVNets[sn.vnetID] = true
+		for _, peer := range idx.vnetPeers[sn.vnetID] {
+			r.privateVNets[peer] = true
+		}
+		for account := range sn.cloudAccountIDs {
+			r.privateAccounts[account] = true
+		}
+	}
+	peIDs := spec.privateEndpointIDs
+	if spec.privateLinkTargetID != "" {
+		peIDs = mergeIDs(peIDs, idx.peByTarget[strings.ToLower(spec.privateLinkTargetID)])
+	}
+	if len(peIDs) == 0 {
+		if len(r.privateVNets) > 0 {
+			r.mode = reachModePrivateAccess
+		}
+		noPath := spec.noPathIsUnknown && len(r.privateVNets) == 0
+		if spec.incomplete || r.unresolvedPrivateVNets > 0 || noPath {
 			r.mode = reachModeIncomplete
 		}
 		return r
 	}
 	r.mode = reachModePrivateEndpoint
-	for _, peID := range spec.privateEndpointIDs {
+	for _, peID := range peIDs {
 		pe := idx.nodeByID[strings.ToLower(peID)]
 		subnetID := strings.ToLower(stringProp(pe, "subnet_id"))
 		sn := idx.subnetByID[subnetID]
@@ -302,10 +357,28 @@ func (idx *callerIndex) reachFor(target callerTarget, spec reachSpec) callerReac
 			r.peVNets[peer] = true
 		}
 	}
-	if r.unresolvedPEs > 0 || spec.incomplete {
+	if r.unresolvedPEs > 0 || r.unresolvedPrivateVNets > 0 || spec.incomplete {
 		r.mode = reachModeIncomplete
 	}
 	return r
+}
+
+// mergeIDs appends the ids of b not already in a (case-insensitive).
+func mergeIDs(a, b []string) []string {
+	seen := make(map[string]bool, len(a))
+	out := make([]string, 0, len(a)+len(b))
+	for _, id := range a {
+		seen[strings.ToLower(id)] = true
+		out = append(out, id)
+	}
+	for _, id := range b {
+		lowerID := strings.ToLower(id)
+		if !seen[lowerID] {
+			seen[lowerID] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // serviceEndpoint says whether a subnet's service endpoints reach the target:
@@ -342,6 +415,9 @@ func (r callerReach) subnetReach(sn *callerSubnet) string {
 	}
 	if r.peVNets[sn.vnetID] {
 		return reachPrivateEndpointVNet
+	}
+	if r.privateVNets[sn.vnetID] {
+		return reachDelegatedVNet
 	}
 	return ""
 }
@@ -488,9 +564,13 @@ func (idx *callerIndex) singleSubnet(target *core.DbNode, reach callerReach, sn 
 	// "can reach some account of this service", not this one.
 	if caller.CloudAccountID != target.CloudAccountID {
 		explicit := how == reachAllowedSubnet ||
-			(how == reachPrivateEndpointVNet && reach.peAccounts[caller.CloudAccountID])
+			(how == reachPrivateEndpointVNet && reach.peAccounts[caller.CloudAccountID]) ||
+			(how == reachDelegatedVNet && reach.privateAccounts[caller.CloudAccountID])
 		if how == reachOutsideKnownPaths {
-			explicit = reach.peAccounts[caller.CloudAccountID]
+			// A lone caller outside every known path is accepted across accounts
+			// only from an account that owns one of the target's private paths:
+			// a resolved endpoint's, or the subnet the target lives in.
+			explicit = reach.peAccounts[caller.CloudAccountID] || reach.privateAccounts[caller.CloudAccountID]
 		}
 		if !explicit {
 			res.reason = ipForeignAccount

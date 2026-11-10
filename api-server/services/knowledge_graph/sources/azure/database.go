@@ -68,6 +68,9 @@ var azureCosmosDBParityProps = []core.PropertyDef{
 // (extractSQLServerNetwork). The SQL caller flow source resolves private client
 // IPs inside them.
 var azureSQLDatabaseNetworkProps = []core.PropertyDef{
+	// MySQL flexible servers, labelled AzureSQLDatabase today: the delegated
+	// subnet of a private-access server.
+	{Name: "delegated_subnet_id"},
 	{Name: "sql_server_id"},
 	{Name: "allowed_subnet_ids"},
 	{Name: "private_endpoint_ids"},
@@ -156,6 +159,19 @@ func (s *AzureSource) extractDatabaseMetadata(properties map[string]interface{},
 	if properties["specific_type"] == "AzureCosmosDB" {
 		extractCosmosNetworkMetadata(properties, metaMap)
 	}
+	// A MySQL flexible server with private access lives in a delegated subnet
+	// (properties.network); the MySQL caller source reaches it from that VNet.
+	if strings.EqualFold(stringValue(properties["service_name"]), "microsoft.dbformysql/flexibleservers") {
+		network, _ := metaMap["network"].(map[string]interface{})
+		if id, _ := network["delegatedSubnetResourceId"].(string); id != "" {
+			properties["delegated_subnet_id"] = strings.ToLower(id)
+		}
+	}
+}
+
+func stringValue(v interface{}) string {
+	s, _ := v.(string)
+	return s
 }
 
 // extractCosmosNetworkMetadata reads a Cosmos account's network access (metaMap

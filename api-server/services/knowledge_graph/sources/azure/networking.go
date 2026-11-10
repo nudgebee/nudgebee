@@ -193,6 +193,10 @@ var azurePrivateEndpointSchema = core.SpecificTypeSchema{
 		{Name: "vnet_id", Indexed: true},
 		{Name: "resource_group", Indexed: true},
 		{Name: "subnet_id"},
+		// The resources the endpoint's approved connections point at
+		// (extractPrivateEndpointMetadata), for caller sources whose target's
+		// own meta doesn't list its private endpoints.
+		{Name: "private_link_target_ids"},
 	},
 }
 
@@ -386,6 +390,34 @@ func (s *AzureSource) extractPrivateEndpointMetadata(properties map[string]inter
 	if id, _ := subnet["id"].(string); id != "" {
 		properties["subnet_id"] = strings.ToLower(id)
 	}
+	if targets := approvedPrivateLinkTargets(metaMap); len(targets) > 0 {
+		properties["private_link_target_ids"] = targets
+	}
+}
+
+// approvedPrivateLinkTargets lists the resources a private endpoint's approved
+// connections (automatic and manual) point at, lowercased. A pending or rejected
+// connection carries no traffic.
+func approvedPrivateLinkTargets(metaMap map[string]interface{}) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, key := range []string{"privateLinkServiceConnections", "manualPrivateLinkServiceConnections"} {
+		conns, _ := metaMap[key].([]interface{})
+		for _, raw := range conns {
+			conn, _ := raw.(map[string]interface{})
+			props, _ := conn["properties"].(map[string]interface{})
+			state, _ := props["privateLinkServiceConnectionState"].(map[string]interface{})
+			if status, _ := state["status"].(string); !strings.EqualFold(status, "Approved") {
+				continue
+			}
+			id, _ := props["privateLinkServiceId"].(string)
+			if id = strings.ToLower(id); id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out
 }
 
 // extractNICMetadata reads a NIC's network placement from its ARM properties

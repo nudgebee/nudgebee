@@ -339,6 +339,8 @@ var edgeTypePriorities = map[RelationshipType]map[string]EdgeSourcePriority{
 		"azure-storage-dataplane": EdgePriority9,
 		// Azure SQL auditing logs: the same evidence class as Cosmos and Storage.
 		"azure-sql-dataplane": EdgePriority9,
+		// MySQL flexible server audit logs: the same evidence class.
+		"azure-mysql-dataplane": EdgePriority9,
 	},
 	RelationshipResolvesTo: {
 		"k8s":              EdgePriority1, // K8s DNS resolution

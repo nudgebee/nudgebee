@@ -7,7 +7,7 @@ import { KgManualDependenciesLocators } from "../kg-manual-dependencies/kgManual
 // `grep -c data-testid` returns 0 for KGCoverageTab.jsx and KGSettings.jsx, so nothing here is reachable at rung 1.
 
 // KGCoverageTab's FLOW_SOURCES labels, in render order.
-export const FLOW_SOURCE_LABELS = ["eBPF", "Traces", "Datadog APM", "Elastic APM", "New Relic APM", "Azure Cosmos DB logs", "Azure Storage logs", "Azure SQL logs"] as const;
+export const FLOW_SOURCE_LABELS = ["eBPF", "Traces", "Datadog APM", "Elastic APM", "New Relic APM", "Azure Cosmos DB logs", "Azure Storage logs", "Azure SQL logs", "Azure MySQL logs"] as const;
 
 function exactText(label: string): RegExp {
   return new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
