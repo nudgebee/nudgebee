@@ -205,6 +205,21 @@ rabbitmq_messages_dropped_disabled_total = meter.create_counter(
     description="Total number of messages dropped because their cloud account is disabled",
 )
 
+rabbitmq_messages_dropped_total = meter.create_counter(
+    "rabbitmq_messages_dropped_total",
+    description="Messages discarded with no dead-letter queue to keep them, by queue and reason",
+)
+
+rabbitmq_dead_letters_recorded_total = meter.create_counter(
+    "rabbitmq_dead_letters_recorded_total",
+    description="Dead-lettered messages read from a .dlq and recorded in Postgres, by queue and reason",
+)
+
+rabbitmq_dead_letter_record_failures_total = meter.create_counter(
+    "rabbitmq_dead_letter_record_failures_total",
+    description="Dead-lettered messages that could not be recorded and were put back on the .dlq",
+)
+
 rabbitmq_publish_failures_total = meter.create_counter(
     "rabbitmq_publish_failures_total",
     description="Total number of messages that could not be published to RabbitMQ",
@@ -415,6 +430,21 @@ def record_message_dlq(queue_name: str):
     """Record message sent to DLQ"""
     rabbitmq_messages_dlq_total.add(1, {"queue_name": queue_name})
     logger.debug(f"Metrics: Message sent to DLQ from {queue_name}")
+
+
+def record_message_dropped(queue_name: str, reason: str):
+    """Record a message discarded on a queue that keeps no dead letters."""
+    rabbitmq_messages_dropped_total.add(1, {"queue_name": queue_name, "reason": reason})
+
+
+def record_dead_letter_recorded(queue_name: str, reason: str):
+    """Record a dead-lettered message written to Postgres and acked."""
+    rabbitmq_dead_letters_recorded_total.add(1, {"queue_name": queue_name, "reason": reason})
+
+
+def record_dead_letter_record_failure(queue_name: str):
+    """Record a dead-lettered message that could not be written and was requeued."""
+    rabbitmq_dead_letter_record_failures_total.add(1, {"queue_name": queue_name})
 
 
 def record_message_dropped_disabled(queue_name: str, account_id: str):

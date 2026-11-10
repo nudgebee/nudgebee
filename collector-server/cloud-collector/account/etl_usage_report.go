@@ -30,43 +30,10 @@ type CloudAccountCostReportJob struct {
 	// for the available historical billing periods after processing this month.
 	// Only set at new-account onboarding; fanned-out historical jobs have it false.
 	Backfill bool `json:"backfill"`
-}
-
-type CloudAccountCostReportDLQMessage struct {
-	OriginalMessage []byte `json:"original_message"`
-	ErrorType       string `json:"error_type"`
-	ErrorMessage    string `json:"error_message"`
-	Timestamp       string `json:"timestamp"`
-}
-
-// sendToDLQ sends a failed message to the Dead Letter Queue
-func sendToDLQ(ctx *security.RequestContext, originalMessage []byte, errorType string, err error) {
-	sendToDLQWithConfig(ctx, originalMessage, errorType, err,
-		config.Config.RabbitMqCloudAccountCostReportDLQExchange,
-		config.Config.RabbitMqCloudAccountCostReportDLQQueue,
-	)
-}
-
-// sendToDLQWithConfig sends a failed message to the specified Dead Letter Queue
-func sendToDLQWithConfig(ctx *security.RequestContext, originalMessage []byte, errorType string, err error, dlqExchange string, dlqQueue string) {
-	if dlqExchange == "" || dlqQueue == "" {
-		ctx.GetLogger().Warn("DLQ not configured, skipping DLQ publish", "errorType", errorType)
-		return
-	}
-
-	dlqMessage := CloudAccountCostReportDLQMessage{
-		OriginalMessage: originalMessage,
-		ErrorType:       errorType,
-		ErrorMessage:    err.Error(),
-		Timestamp:       time.Now().UTC().Format(time.RFC3339),
-	}
-
-	publishErr := common.MqPublish(dlqExchange, dlqQueue, dlqMessage, common.MqPublishWithContext(ctx.GetContext()))
-	if publishErr != nil {
-		ctx.GetLogger().Error("failed to publish to DLQ", "error", publishErr, "originalError", err)
-	} else {
-		ctx.GetLogger().Info("message sent to DLQ", "errorType", errorType)
-	}
+	// Resend marks a failed month re-sent by the daily run. It waits for the
+	// account's sync lock instead of skipping, so it runs after the account's
+	// regular job rather than racing it.
+	Resend bool `json:"resend,omitempty"`
 }
 
 func StoreDailyUsageReportForAllAccounts(ctx *security.RequestContext) {
@@ -141,7 +108,52 @@ func StoreDailyUsageReportForAllAccounts(ctx *security.RequestContext) {
 		}
 	}
 
-	ctx.GetLogger().Info("usagereport: finished enqueuing daily usage report jobs", "total_time", time.Since(t0).String(), "published", publishedCount, "failed", failedCount)
+	// Re-sends only on days the run sends one job per account. Early in the
+	// month it also sends the previous month, and a re-send waiting on the lock
+	// would take it ahead of that job, which skips; a failed month loses nothing
+	// by waiting until the 9th.
+	resent, resendFailed := 0, 0
+	if !publishPreviousMonth {
+		resent, resendFailed = resendFailedCostReportMonths(ctx, dbms, t0)
+	}
+	publishedCount += resent
+	failedCount += resendFailed
+
+	ctx.GetLogger().Info("usagereport: finished enqueuing daily usage report jobs", "total_time", time.Since(t0).String(), "published", publishedCount, "failed", failedCount, "resent_failed_months", resent)
+}
+
+// resendFailedCostReportMonths re-enqueues the billing months whose last run
+// failed and that still have attempts left -- in practice backfill months and
+// a previous month that kept failing, which nothing else sends again. The
+// current month is skipped: this run's own job covers it. Called after the
+// regular jobs are published, so each re-send queues behind its account's job
+// and waits for its lock (Resend).
+func resendFailedCostReportMonths(ctx *security.RequestContext, dbms *common.DatabaseManager, t0 time.Time) (published, failed int) {
+	months, err := failedCostReportMonths(dbms)
+	if err != nil {
+		ctx.GetLogger().Error("usagereport: unable to list failed cost report months", "error", err)
+		return 0, 0
+	}
+	for _, m := range months {
+		if m.Year == t0.Year() && m.Month == t0.Month() {
+			continue
+		}
+		job := CloudAccountCostReportJob{
+			JobId:     uuid.New().String(),
+			AccountId: m.AccountId,
+			TenantId:  m.TenantId,
+			Month:     int(m.Month),
+			Year:      m.Year,
+			Resend:    true,
+		}
+		if err := common.MqPublish(config.Config.RabbitMqCloudAccountCostReportExchange, config.Config.RabbitMqCloudAccountCostReportQueue, job, common.MqPublishWithContext(ctx.GetContext())); err != nil {
+			ctx.GetLogger().Error("usagereport: failed to re-send failed month", "error", err, "accountId", m.AccountId, "month", m.Month, "year", m.Year)
+			failed++
+			continue
+		}
+		published++
+	}
+	return published, failed
 }
 
 // ConsumeCloudAccountCostReportJobs starts a RabbitMQ consumer that processes cloud account cost report jobs
@@ -159,10 +171,11 @@ func ConsumeCloudAccountCostReportJobs(ctx *security.RequestContext, concurrency
 		var job CloudAccountCostReportJob
 		err := common.UnmarshalJson(data, &job)
 		if err != nil {
-			// Permanent error - malformed message. Send to DLQ instead of retrying.
-			ctx.GetLogger().Error("usagereport: failed to unmarshal job - sending to DLQ", "error", err, "data", string(data))
-			sendToDLQ(ctx, data, "unmarshal_error", err)
-			return nil // Return nil to ACK and remove from main queue
+			// Malformed: no retry can fix it, and there is no account to record a
+			// status against. Count and ACK.
+			ctx.GetLogger().Error("usagereport: failed to unmarshal job - dropping", "error", err, "data", string(data))
+			common.RecordMessageDropped(config.Config.RabbitMqCloudAccountCostReportQueue, common.DropReasonMalformed)
+			return nil
 		}
 
 		// Create a new request context for this specific account. msgCtx carries
@@ -174,12 +187,22 @@ func ConsumeCloudAccountCostReportJobs(ctx *security.RequestContext, concurrency
 		logger.Info("usagereport: processing cost report job")
 
 		// Execute StoreUsage logic
-		_, err = StoreUsage(jobCtx, job.AccountId, time.Month(job.Month), job.Year)
+		var lockWait time.Duration
+		if job.Resend {
+			lockWait = costResendLockWait
+		}
+		_, err = storeUsage(jobCtx, job.AccountId, time.Month(job.Month), job.Year, lockWait)
+		if errors.Is(err, errCostSyncSkipped) {
+			// Another sync for this account is running. Leave the month's
+			// status as it is: a failed month stays due for its re-send.
+			return nil
+		}
+		// Not retried here: the month's status is what the daily enqueuer
+		// re-sends from (failedCostReportMonths), up to costReportMaxAttempts.
+		recordCostReportStatus(jobCtx, job.AccountId, job.TenantId, time.Month(job.Month), job.Year, err)
 		if err != nil {
-			// Send to DLQ instead of retrying indefinitely
-			logger.Error("usagereport: failed to store usage report - sending to DLQ", "error", err)
-			sendToDLQ(jobCtx, data, "processing_error", err)
-			return nil // Return nil to ACK and remove from main queue
+			logger.Error("usagereport: failed to store usage report", "error", err)
+			return nil
 		}
 
 		// For onboarding jobs, also backfill the historical billing periods that
@@ -304,7 +327,14 @@ func runHistoricalBackfill(ctx *security.RequestContext, accountId, tenantId str
 			ctx.GetLogger().Warn("usagereport: backfill stopped before completion", "error", err, "accountId", accountId, "processed", processed)
 			return
 		}
-		if _, err := StoreUsage(ctx, accountId, p.Month, p.Year); err != nil {
+		_, err := storeUsage(ctx, accountId, p.Month, p.Year, 0)
+		if errors.Is(err, errCostSyncSkipped) {
+			continue
+		}
+		// A backfill month is never enqueued again by the daily run, so its
+		// status is the only thing that brings a failed one back.
+		recordCostReportStatus(ctx, accountId, tenantId, p.Month, p.Year, err)
+		if err != nil {
 			ctx.GetLogger().Error("usagereport: backfill month failed", "error", err, "accountId", accountId, "month", p.Month, "year", p.Year)
 			continue
 		}
@@ -362,7 +392,49 @@ func agentStatusForUsageSync(err error) AgentStatus {
 	return AgentStatusConnected
 }
 
+// acquireCostSyncLock takes the account's sync lock: immediately or not at all
+// when wait is 0, otherwise waiting up to wait. Not getting it is
+// errCostSyncSkipped.
+func acquireCostSyncLock(ctx *security.RequestContext, accountId string, wait time.Duration) (func(context.Context), error) {
+	if wait > 0 {
+		release, err := common.AcquireSyncLockBlocking(ctx.GetContext(), accountId, wait)
+		if errors.Is(err, common.ErrLockTimeout) {
+			return nil, errCostSyncSkipped
+		}
+		return release, err
+	}
+	acquired, release, err := common.TryAcquireSyncLock(ctx.GetContext(), accountId)
+	if err != nil {
+		return nil, err
+	}
+	if !acquired {
+		return nil, errCostSyncSkipped
+	}
+	return release, nil
+}
+
+// errCostSyncSkipped is storeUsage's answer when another sync holds the
+// account's lock and nothing was processed. StoreUsage keeps reporting that as
+// success to its HTTP caller; the queue paths must not record the month as ok.
+var errCostSyncSkipped = errors.New("cost sync skipped: another sync holds the account lock")
+
 func StoreUsage(ctx *security.RequestContext, accountId string, month time.Month, year int) (StoreUsageReportResponse, error) {
+	resp, err := storeUsage(ctx, accountId, month, year, 0)
+	if errors.Is(err, errCostSyncSkipped) {
+		return resp, nil
+	}
+	return resp, err
+}
+
+// costResendLockWait bounds how long a re-sent month waits for the account's
+// regular cost sync to finish. Kept well under the broker's consumer_timeout
+// (30m) so the wait plus the sync itself does not get the job redelivered.
+const costResendLockWait = 8 * time.Minute
+
+// storeUsage runs one month's cost sync. lockWait 0 skips (errCostSyncSkipped)
+// when another sync holds the account's lock; lockWait > 0 waits up to that
+// long for it first.
+func storeUsage(ctx *security.RequestContext, accountId string, month time.Month, year int, lockWait time.Duration) (StoreUsageReportResponse, error) {
 	// Capture month-of-call before any defers so the post-report publish is
 	// stable across mid-run month rollovers. UTC to match the billing data
 	// and report dates this is compared against elsewhere in this file.
@@ -382,14 +454,14 @@ func StoreUsage(ctx *security.RequestContext, accountId string, month time.Month
 		}
 	}()
 
-	acquired, release, lockErr := common.TryAcquireSyncLock(ctx.GetContext(), accountId)
+	release, lockErr := acquireCostSyncLock(ctx, accountId, lockWait)
 	if lockErr != nil {
-		ctx.GetLogger().Error("usagereport: failed to acquire sync lock", "accountId", accountId, "error", lockErr)
+		if errors.Is(lockErr, errCostSyncSkipped) {
+			ctx.GetLogger().Info("usagereport: sync already in progress, skipping", "accountId", accountId)
+		} else {
+			ctx.GetLogger().Error("usagereport: failed to acquire sync lock", "accountId", accountId, "error", lockErr)
+		}
 		return StoreUsageReportResponse{}, lockErr
-	}
-	if !acquired {
-		ctx.GetLogger().Info("usagereport: sync already in progress, skipping", "accountId", accountId)
-		return StoreUsageReportResponse{}, nil
 	}
 	defer release(context.Background())
 
@@ -926,6 +998,7 @@ func ConsumeCloudAccountPostReportJobs(ctx *security.RequestContext, concurrency
 		err := common.UnmarshalJson(data, &job)
 		if err != nil {
 			ctx.GetLogger().Error("postreport: failed to unmarshal job - dropping message", "error", err, "data", string(data))
+			common.RecordMessageDropped(config.Config.RabbitMqCloudAccountPostReportQueue, common.DropReasonMalformed)
 			return nil // ACK to prevent poison message loop
 		}
 

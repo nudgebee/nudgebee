@@ -443,7 +443,6 @@ func pollConnection(now time.Time) {
 			slog.Info("rbmq: connection re-established", "down_for", now.Sub(time.Unix(0, downSince)).String())
 			restartConsumersCreatedBefore(time.Unix(0, downSince), "connection re-established")
 		}
-		go redeclareDLQs()
 		return
 	}
 
@@ -824,7 +823,8 @@ func processMessageAndDetermineAction(d rabbitmq.Delivery, processorFunc func(ct
 			slog.Error("rbmq: poison message detected - discarding after repeated crash redeliveries",
 				"queue", queueName, "exchange", exchangeName, "delivery_tag", d.DeliveryTag,
 				"crash_count", crashCount, "body_size", len(d.Body))
-			publishToPoisonDLQ(exchangeName, queueName, d.Body, d.Headers, crashCount)
+			logPoisonMessage(exchangeName, queueName, d.Body, crashCount)
+			RecordMessageDropped(queueName, DropReasonPoison)
 			return rabbitmq.NackDiscard
 		}
 
@@ -890,12 +890,14 @@ func processMessageAndDetermineAction(d rabbitmq.Delivery, processorFunc func(ct
 		var permErr *PermanentError
 		if errors.As(err, &permErr) {
 			logger.Warn("mq: permanent error processing message, discarding", "error", err, "queue", queueName, "exchange", exchangeName, "delivery_tag", d.DeliveryTag)
+			RecordMessageDropped(queueName, DropReasonPermanentError)
 			return rabbitmq.NackDiscard
 		}
 
 		// Check if we've exceeded max retries
 		if retryCount >= int64(maxRetryCount) {
 			logger.Error("mq: max retries exceeded, discarding message", "error", err, "queue", queueName, "exchange", exchangeName, "delivery_tag", d.DeliveryTag, "retry_count", retryCount)
+			RecordMessageDropped(queueName, DropReasonMaxRetries)
 			return rabbitmq.NackDiscard
 		}
 
@@ -1010,13 +1012,12 @@ func republishDirect(exchangeName string, routingKey string, body []byte, header
 	)
 }
 
-// publishToPoisonDLQ publishes a poison message to a dead letter queue for inspection.
-// Uses convention-based naming: exchange → {exchange}_dlx, queue → {queue}.dlq
-// This is best-effort; failures are logged but do not affect message handling.
-// The message body is always logged (truncated) so operators can inspect it even if
-// the DLQ queue is not set up in RabbitMQ.
-func publishToPoisonDLQ(exchangeName string, queueName string, body []byte, originalHeaders map[string]any, crashCount int64) {
-	// Always log the poison message body so it can be recovered even without a DLQ
+// logPoisonMessage logs a message dropped after repeated crash redeliveries,
+// with its body (truncated) so it can be recovered by hand. There is no
+// dead-letter queue behind this: cloud-collector jobs are re-enqueued by their
+// schedules, so the next run replaces a dropped one; the drop is counted by
+// RecordMessageDropped.
+func logPoisonMessage(exchangeName string, queueName string, body []byte, crashCount int64) {
 	bodyPreview := string(body)
 	if len(bodyPreview) > 1000 {
 		bodyPreview = bodyPreview[:1000] + "...(truncated)"
@@ -1024,97 +1025,6 @@ func publishToPoisonDLQ(exchangeName string, queueName string, body []byte, orig
 	slog.Error("rbmq: poison message body for recovery",
 		"queue", queueName, "exchange", exchangeName, "crash_count", crashCount,
 		"body", bodyPreview)
-
-	dlqExchange := exchangeName + "_dlx"
-	dlqQueue := queueName + ".dlq"
-
-	dlqHeaders := make(map[string]any)
-	for k, v := range originalHeaders {
-		dlqHeaders[k] = v
-	}
-	dlqHeaders["x-nb-poison-reason"] = "max_crash_redeliveries_exceeded"
-	dlqHeaders["x-nb-original-queue"] = queueName
-	dlqHeaders["x-nb-original-exchange"] = exchangeName
-	dlqHeaders[crashCountHeader] = crashCount
-
-	if err := MqPublish(dlqExchange, dlqQueue, body, MqPublishWithHeaders(dlqHeaders)); err != nil {
-		slog.Warn("rbmq: failed to publish poison message to DLQ (DLQ may not be set up)",
-			"error", err, "queue", queueName, "dlq_exchange", dlqExchange, "dlq_queue", dlqQueue)
-	} else {
-		slog.Info("rbmq: poison message published to DLQ for inspection",
-			"dlq_exchange", dlqExchange, "dlq_queue", dlqQueue, "crash_count", crashCount)
-	}
-}
-
-// MqDeclareDLQ declares a durable dead-letter exchange and queue and binds them
-// together (routing key == queue name). DLQ targets are published to via MqPublish
-// (see sendToDLQWithConfig / publishToPoisonDLQ), which declares only the exchange.
-// RabbitMQ silently discards messages published to an exchange with no bound queue,
-// so without this declaration DLQ messages are lost. Call once at consumer startup.
-// The declaration is idempotent: re-declaring with the same parameters is a no-op.
-// The DLQ is also re-declared on every connection re-establishment (redeclareDLQs), so a
-// broker that was down at startup or came back without its data still gets it.
-func MqDeclareDLQ(exchangeName string, queueName string) error {
-	if exchangeName == "" || queueName == "" {
-		slog.Warn("rbmq: DLQ not configured, skipping DLQ declaration", "dlq_exchange", exchangeName, "dlq_queue", queueName)
-		return nil
-	}
-	rbmqDLQsMux.Lock()
-	rbmqDLQs[exchangeName] = queueName
-	rbmqDLQsMux.Unlock()
-	return declareDLQ(exchangeName, queueName)
-}
-
-var (
-	rbmqDLQsMux sync.Mutex
-	rbmqDLQs    = make(map[string]string) // DLQ exchange -> queue, from MqDeclareDLQ
-)
-
-// redeclareDLQs re-declares every DLQ registered through MqDeclareDLQ.
-func redeclareDLQs() {
-	rbmqDLQsMux.Lock()
-	dlqs := make(map[string]string, len(rbmqDLQs))
-	for exchange, queue := range rbmqDLQs {
-		dlqs[exchange] = queue
-	}
-	rbmqDLQsMux.Unlock()
-	for exchange, queue := range dlqs {
-		if err := declareDLQ(exchange, queue); err != nil {
-			slog.Error("rbmq: failed to re-declare DLQ", "dlq_exchange", exchange, "dlq_queue", queue, "error", err)
-		}
-	}
-}
-
-func declareDLQ(exchangeName string, queueName string) error {
-	url := fmt.Sprintf("amqp://%s:%s@%s:%d", config.Config.RabbitMqUsername, config.Config.RabbitMqPassword, config.Config.RabbitMqHost, config.Config.RabbitMqPort)
-	// Use a bounded dial timeout so a slow/unreachable broker can't hang consumer startup.
-	conn, err := amqp.DialConfig(url, amqp.Config{Dial: amqp.DefaultDial(10 * time.Second)})
-	if err != nil {
-		return fmt.Errorf("rbmq: dlq dial failed: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	ch, err := conn.Channel()
-	if err != nil {
-		return fmt.Errorf("rbmq: dlq channel open failed: %w", err)
-	}
-	defer func() { _ = ch.Close() }()
-
-	// Durable direct exchange to match how MqPublish declares exchanges.
-	if err := ch.ExchangeDeclare(exchangeName, amqp.ExchangeDirect, true, false, false, false, nil); err != nil {
-		return fmt.Errorf("rbmq: dlq exchange declare failed: %w", err)
-	}
-	if _, err := ch.QueueDeclare(queueName, true, false, false, false, nil); err != nil {
-		return fmt.Errorf("rbmq: dlq queue declare failed: %w", err)
-	}
-	// Bind with routing key == queue name, matching the routing key used by
-	// sendToDLQWithConfig / publishToPoisonDLQ when publishing to the DLQ.
-	if err := ch.QueueBind(queueName, queueName, exchangeName, false, nil); err != nil {
-		return fmt.Errorf("rbmq: dlq queue bind failed: %w", err)
-	}
-
-	slog.Info("rbmq: dead-letter queue declared and bound", "dlq_exchange", exchangeName, "dlq_queue", queueName)
-	return nil
 }
 
 func MqPublish(exchangeName string, routingKey string, message any, opts ...MqPublishOption) error {

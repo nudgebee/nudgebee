@@ -11,9 +11,11 @@ from config import Configs
 from handlers.account_status import is_account_disabled
 from handlers.discovery_handler import DISCOVERY_TYPES, run_async_discovery_handler
 from handlers.event_handler import REPORT_HANDLERS, run_event_handler_async
+from handlers import failed_agent_events
 from handlers.spend_handler import process_spend
 from metrics import otel_metrics
-from rabbitmq.rabbitmq_client import consume_message
+from rabbitmq.dead_letter_recorder import DeadLetterRecorder
+from rabbitmq.rabbitmq_client import consume_message, consumer_manager
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,8 @@ def register_all_consumers():
         Configs.RABBIT_MQ_DISCOVERY_QUEUE,
         _discovery_callback,
         max_workers=max_workers,
+        # The agent re-sends its inventory every cycle; a lost one is replaced.
+        keep_dead_letters=False,
     )
     logger.info("Registered discovery consumer")
 
@@ -142,6 +146,18 @@ def register_all_consumers():
     )
     logger.info("Registered event consumer")
 
+    # An event is pushed once, so a dead-lettered one is the only copy: record it.
+    consumer_manager.start(
+        f"{Configs.RABBIT_MQ_EVENT_QUEUE}.dlq",
+        lambda: DeadLetterRecorder(
+            source_exchange=Configs.RABBIT_MQ_EVENT_EXCHANGE,
+            source_queue=Configs.RABBIT_MQ_EVENT_QUEUE,
+            routing_key=Configs.RABBIT_MQ_EVENT_QUEUE,
+            record=failed_agent_events.record,
+        ),
+    )
+    logger.info("Registered event dead-letter recorder")
+
     # Spend consumer
     consume_message(
         Configs.RABBIT_MQ_EVENT_EXCHANGE,
@@ -149,6 +165,8 @@ def register_all_consumers():
         Configs.RABBIT_MQ_SPEND_QUEUE,
         _spend_callback,
         max_workers=max_workers,
+        # Spend is re-sent every cycle, like discovery.
+        keep_dead_letters=False,
     )
     logger.info("Registered spend consumer")
 

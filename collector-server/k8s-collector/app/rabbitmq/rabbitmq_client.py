@@ -165,7 +165,14 @@ class RabbitConsumer(ConsumerMixin):
         message_max_retries: int = 3,  # Only for message processing failures
         retry_delay: float = 5.0,
         max_workers: int = 5,  # Max concurrent message processing threads
+        keep_dead_letters: bool = True,
     ):
+        """keep_dead_letters: declare ``{queue}.dlq`` so rejected, expired and
+        overflowed messages are parked for a reader. Only for queues whose
+        message is the only copy; for the rest the next push replaces the data,
+        so a drop is counted and the broker discards it (the main queue keeps its
+        dead-letter exchange either way -- see _queue_arguments).
+        """
         self.exchange_name = exchange_name
         self.queue_name = queue_name
         self.routing_key = routing_key
@@ -175,6 +182,7 @@ class RabbitConsumer(ConsumerMixin):
         self.message_max_retries = message_max_retries
         self.retry_delay = retry_delay
         self.max_workers = max_workers
+        self.keep_dead_letters = keep_dead_letters
         self._should_stop = threading.Event()
         # Set by run() when the drain loop has exited. stop() waits on this
         # before tearing the executor down.
@@ -220,15 +228,24 @@ class RabbitConsumer(ConsumerMixin):
             heartbeat=Configs.K8S_COLLECTOR_CONSUMER_HEARTBEAT,
         )
 
+    def _dead_letter_exchange(self) -> Optional[str]:
+        """Where this consumer's main queue sends rejected/expired messages."""
+        return f"{self.exchange_name}_dlx"
+
     def _queue_arguments(self) -> dict[str, Any]:
         """The x-arguments this consumer's main queue is created with.
 
         Only used when the queue does not exist yet; see _ensure_main_queue.
+        The dead-letter exchange stays even when keep_dead_letters is off: it
+        must match the queues already on every broker (and the
+        `nb-collector-agent-queues` policy), and with no .dlq bound to it the
+        broker simply discards what reaches it.
         """
-        args: dict[str, Any] = {
-            "x-dead-letter-exchange": f"{self.exchange_name}_dlx",
-            "x-dead-letter-routing-key": self.routing_key,
-        }
+        args: dict[str, Any] = {}
+        dlx = self._dead_letter_exchange()
+        if dlx:
+            args["x-dead-letter-exchange"] = dlx
+            args["x-dead-letter-routing-key"] = self.routing_key
         if self.message_ttl:
             args["x-message-ttl"] = self.message_ttl
         return args
@@ -301,20 +318,21 @@ class RabbitConsumer(ConsumerMixin):
                     main_ex = Exchange(self.exchange_name, type=self.exchange_type, durable=True, auto_delete=False)
                     main_ex.declare(channel=channel)
 
-                    # Dead-letter exchange
-                    dlx_name = f"{self.exchange_name}_dlx"
-                    dlx_ex = Exchange(dlx_name, type="direct", durable=True, auto_delete=False)
-                    dlx_ex.declare(channel=channel)
+                    dlx_name = self._dead_letter_exchange()
+                    if dlx_name:
+                        dlx_ex = Exchange(dlx_name, type="direct", durable=True, auto_delete=False)
+                        dlx_ex.declare(channel=channel)
 
-                    dlq = Queue(
-                        name=f"{self.queue_name}.dlq",
-                        exchange=dlx_ex,
-                        routing_key=self.routing_key,
-                        durable=True,
-                        exclusive=False,
-                        auto_delete=False,
-                    )
-                    dlq.declare(channel=channel)
+                        if self.keep_dead_letters:
+                            dlq = Queue(
+                                name=f"{self.queue_name}.dlq",
+                                exchange=dlx_ex,
+                                routing_key=self.routing_key,
+                                durable=True,
+                                exclusive=False,
+                                auto_delete=False,
+                            )
+                            dlq.declare(channel=channel)
 
                     self._ensure_main_queue(conn, channel, main_ex)
                 finally:
@@ -518,7 +536,10 @@ class RabbitConsumer(ConsumerMixin):
                         logger.error("Max message processing retries exceeded (rejecting message)")
                         try:
                             if self._settle(message, epoch, reject=True):
-                                otel_metrics.record_message_dlq(self.queue_name)
+                                if self.keep_dead_letters:
+                                    otel_metrics.record_message_dlq(self.queue_name)
+                                else:
+                                    otel_metrics.record_message_dropped(self.queue_name, "max_retries")
                                 otel_metrics.record_nack(self.queue_name, requeue=False)
                         except Exception:
                             logger.warning(
@@ -708,15 +729,12 @@ class ConsumerManager:
         message_ttl: Optional[int] = None,
         message_max_retries: int = 3,
         max_workers: int = 5,
+        keep_dead_letters: bool = True,
     ) -> None:
         """Start a consumer in a managed thread"""
-
-        with self._lock:
-            if consumer_id in self.consumers:
-                logger.warning("Consumer %s already exists", consumer_id)
-                return
-
-            consumer = RabbitConsumer(
+        self.start(
+            consumer_id,
+            lambda: RabbitConsumer(
                 exchange_name=exchange_name,
                 queue_name=queue_name,
                 routing_key=routing_key,
@@ -725,7 +743,18 @@ class ConsumerManager:
                 message_ttl=message_ttl,
                 message_max_retries=message_max_retries,
                 max_workers=max_workers,
-            )
+                keep_dead_letters=keep_dead_letters,
+            ),
+        )
+
+    def start(self, consumer_id: str, factory: Callable[[], "RabbitConsumer"]) -> None:
+        """Build a consumer with ``factory`` and run it in a managed thread."""
+        with self._lock:
+            if consumer_id in self.consumers:
+                logger.warning("Consumer %s already exists", consumer_id)
+                return
+
+            consumer = factory()
 
             # Non-daemon so the thread doesn't die mid-message with the main
             # process -- _stop_consumers_at_exit() is what lets the interpreter
@@ -776,6 +805,7 @@ def consume_message(
     message_max_retries: int = 1,  # Only for message processing failures
     consumer_id: Optional[str] = None,
     max_workers: int = 5,  # Max concurrent message processing threads
+    keep_dead_letters: bool = True,
 ) -> str:
     """
     Start a consumer using the global manager.
@@ -790,6 +820,7 @@ def consume_message(
         message_max_retries: Max retries for message processing failures only
         consumer_id: Unique identifier for the consumer
         max_workers: Maximum number of concurrent worker threads for processing messages
+        keep_dead_letters: Park failed messages in ``{queue}.dlq`` (see RabbitConsumer)
 
     Returns:
         Consumer ID for management
@@ -807,6 +838,7 @@ def consume_message(
         message_ttl=message_ttl,
         message_max_retries=message_max_retries,
         max_workers=max_workers,
+        keep_dead_letters=keep_dead_letters,
     )
 
     return consumer_id

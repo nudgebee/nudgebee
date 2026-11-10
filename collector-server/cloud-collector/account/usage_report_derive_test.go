@@ -52,6 +52,11 @@ CREATE TABLE spends (
 	id uuid PRIMARY KEY, date timestamp, amount double precision, unit text, business_unit uuid, tenant uuid,
 	cloud_account uuid, cloud_resource_id uuid REFERENCES cloud_resourses (id), exclude_aggregate boolean, tags jsonb);
 CREATE UNIQUE INDEX spends_tenant_cloud_account_cloud_resource_id_date_key ON spends (tenant, cloud_account, cloud_resource_id, date);
+CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid, status text, cloud_provider text);
+CREATE TABLE cloud_account_cost_report_status (
+	account_id uuid NOT NULL, tenant_id uuid NOT NULL, year integer NOT NULL, month integer NOT NULL,
+	status text NOT NULL CHECK (status IN ('ok', 'failed')), attempts integer NOT NULL DEFAULT 0, error text NULL,
+	updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (account_id, year, month));
 `
 
 func deriveTestDatabase(t *testing.T) *common.DatabaseManager {

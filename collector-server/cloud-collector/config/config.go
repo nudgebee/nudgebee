@@ -56,25 +56,17 @@ type appConfig struct {
 	RabbitMqNotificationsQueue    string `mapstructure:"rabbit_mq_notifications_queue"`
 	RabbitMqNotificationsExchange string `mapstructure:"rabbit_mq_notifications_exchange"`
 
-	RabbitMqCloudAccountCostReportQueue       string `mapstructure:"rabbit_mq_cloud_account_cost_report_queue"`
-	RabbitMqCloudAccountCostReportExchange    string `mapstructure:"rabbit_mq_cloud_account_cost_report_exchange"`
-	RabbitMqCloudAccountCostReportDLQQueue    string `mapstructure:"rabbit_mq_cloud_account_cost_report_dlq_queue"`
-	RabbitMqCloudAccountCostReportDLQExchange string `mapstructure:"rabbit_mq_cloud_account_cost_report_dlq_exchange"`
+	RabbitMqCloudAccountCostReportQueue    string `mapstructure:"rabbit_mq_cloud_account_cost_report_queue"`
+	RabbitMqCloudAccountCostReportExchange string `mapstructure:"rabbit_mq_cloud_account_cost_report_exchange"`
 
-	RabbitMqCloudAccountMetricsQueue       string `mapstructure:"rabbit_mq_cloud_account_metrics_queue"`
-	RabbitMqCloudAccountMetricsExchange    string `mapstructure:"rabbit_mq_cloud_account_metrics_exchange"`
-	RabbitMqCloudAccountMetricsDLQQueue    string `mapstructure:"rabbit_mq_cloud_account_metrics_dlq_queue"`
-	RabbitMqCloudAccountMetricsDLQExchange string `mapstructure:"rabbit_mq_cloud_account_metrics_dlq_exchange"`
+	RabbitMqCloudAccountMetricsQueue    string `mapstructure:"rabbit_mq_cloud_account_metrics_queue"`
+	RabbitMqCloudAccountMetricsExchange string `mapstructure:"rabbit_mq_cloud_account_metrics_exchange"`
 
-	RabbitMqCloudAccountEventsQueue       string `mapstructure:"rabbit_mq_cloud_account_events_queue"`
-	RabbitMqCloudAccountEventsExchange    string `mapstructure:"rabbit_mq_cloud_account_events_exchange"`
-	RabbitMqCloudAccountEventsDLQQueue    string `mapstructure:"rabbit_mq_cloud_account_events_dlq_queue"`
-	RabbitMqCloudAccountEventsDLQExchange string `mapstructure:"rabbit_mq_cloud_account_events_dlq_exchange"`
+	RabbitMqCloudAccountEventsQueue    string `mapstructure:"rabbit_mq_cloud_account_events_queue"`
+	RabbitMqCloudAccountEventsExchange string `mapstructure:"rabbit_mq_cloud_account_events_exchange"`
 
-	RabbitMqCloudAccountPostReportQueue       string `mapstructure:"rabbit_mq_cloud_account_post_report_queue"`
-	RabbitMqCloudAccountPostReportExchange    string `mapstructure:"rabbit_mq_cloud_account_post_report_exchange"`
-	RabbitMqCloudAccountPostReportDLQQueue    string `mapstructure:"rabbit_mq_cloud_account_post_report_dlq_queue"`
-	RabbitMqCloudAccountPostReportDLQExchange string `mapstructure:"rabbit_mq_cloud_account_post_report_dlq_exchange"`
+	RabbitMqCloudAccountPostReportQueue    string `mapstructure:"rabbit_mq_cloud_account_post_report_queue"`
+	RabbitMqCloudAccountPostReportExchange string `mapstructure:"rabbit_mq_cloud_account_post_report_exchange"`
 
 	RabbitMqKGUpdateExchange string `mapstructure:"rabbit_mq_kg_update_exchange"`
 	// KGUpdateNotificationsEnabled gates every knowledge-graph update this
@@ -240,18 +232,12 @@ func init() {
 
 	viper.SetDefault("rabbit_mq_cloud_account_metrics_queue", "cloud_account_metrics")
 	viper.SetDefault("rabbit_mq_cloud_account_metrics_exchange", "cloud_account_metrics_exchange")
-	viper.SetDefault("rabbit_mq_cloud_account_metrics_dlq_queue", "cloud_account_metrics_dlq")
-	viper.SetDefault("rabbit_mq_cloud_account_metrics_dlq_exchange", "cloud_account_metrics_dlq_exchange")
 
 	viper.SetDefault("rabbit_mq_cloud_account_events_queue", "cloud_account_events")
 	viper.SetDefault("rabbit_mq_cloud_account_events_exchange", "cloud_account_events_exchange")
-	viper.SetDefault("rabbit_mq_cloud_account_events_dlq_queue", "cloud_account_events.dlq")
-	viper.SetDefault("rabbit_mq_cloud_account_events_dlq_exchange", "cloud_account_events_exchange_dlx")
 
 	viper.SetDefault("rabbit_mq_cloud_account_post_report_queue", "cloud_account_post_report")
 	viper.SetDefault("rabbit_mq_cloud_account_post_report_exchange", "cloud_account_post_report_exchange")
-	viper.SetDefault("rabbit_mq_cloud_account_post_report_dlq_queue", "cloud_account_post_report.dlq")
-	viper.SetDefault("rabbit_mq_cloud_account_post_report_dlq_exchange", "cloud_account_post_report_exchange_dlx")
 
 	viper.SetDefault("rabbit_mq_kg_update_exchange", "kg_update_exchange")
 	viper.SetDefault("kg_update_notifications_enabled", false)
