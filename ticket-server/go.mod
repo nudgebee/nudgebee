@@ -9,8 +9,8 @@ require (
 	github.com/andygrunwald/go-jira v1.17.0
 	github.com/eko/gocache/lib/v4 v4.4.0
 	github.com/eko/gocache/store/bigcache/v4 v4.2.10
-	github.com/eko/gocache/store/redis/v4 v4.2.12
-	github.com/gin-contrib/pprof v1.5.6
+	github.com/eko/gocache/store/redis/v4 v4.2.13
+	github.com/gin-contrib/pprof v1.5.7
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-logr/stdr v1.2.2
 	github.com/golang-jwt/jwt/v4 v4.5.2
@@ -38,7 +38,7 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/oauth2 v0.37.0
+	golang.org/x/oauth2 v0.38.0
 	google.golang.org/grpc v1.85.0
 )
 
