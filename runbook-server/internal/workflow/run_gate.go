@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"nudgebee/runbook/common"
@@ -97,7 +98,9 @@ func (s *Service) SetRunGate(g RunGate) {
 // RunFinishedFunc is told, from the activity that records a run's last status,
 // that the execution of a bound automation (its Temporal run id) ended with
 // status and message. It runs on whichever worker records the status, so it
-// may not rely on state the run's starter held.
+// may not rely on state the run's starter held. A run that ends without that
+// activity (a terminated one) is told by tellRunFinished instead, so the
+// function may be told twice of one run.
 type RunFinishedFunc func(ctx context.Context, wf model.Workflow, executionID string, status model.WorkflowExecutionStatus, message string) error
 
 var runFinished RunFinishedFunc
@@ -106,6 +109,32 @@ var runFinished RunFinishedFunc
 // ends. Call it from an init().
 func RegisterRunFinished(f RunFinishedFunc) {
 	runFinished = f
+}
+
+// tellRunFinished tells the run-finished function of a bound automation's run
+// that ended where its own status activity never ran: one this service
+// terminated, or one found closed when a person tried to answer it. A failure
+// is logged; what the caller was doing stands.
+func tellRunFinished(ctx context.Context, wf *model.Workflow, executionID string, status model.WorkflowExecutionStatus, message string) {
+	if runFinished == nil || wf == nil || !wf.Binding.IsAutomation() || !isTerminalStatus(status) {
+		return
+	}
+	if err := runFinished(ctx, *wf, executionID, status, message); err != nil {
+		slog.Error("could not record the end of a bound automation's run", "workflow_id", wf.ID, "execution_id", executionID, "status", status, "error", err)
+	}
+}
+
+// tellRunEnded is tellRunFinished for a caller that has only the workflow's id.
+func (s *Service) tellRunEnded(ctx context.Context, tenantID, accountID, workflowID, executionID string, status model.WorkflowExecutionStatus, message string) {
+	if runFinished == nil {
+		return
+	}
+	wf, err := s.store.Find(ctx, tenantID, accountID, workflowID)
+	if err != nil {
+		slog.Warn("could not read the workflow to record the end of its run", "workflow_id", workflowID, "execution_id", executionID, "error", err)
+		return
+	}
+	tellRunFinished(ctx, wf, executionID, status, message)
 }
 
 // errBoundAutomationUnavailable refuses a bound automation when no gate is

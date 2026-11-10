@@ -2947,7 +2947,9 @@ func (s *Service) DeleteWorkflow(ctx *security.RequestContext, accountId, id str
 			if err != nil {
 				// Log the error but continue with other terminations
 				fmt.Printf("Failed to terminate workflow execution %s (run %s): %v\n", exec.TemporalWorkflowID, exec.ID, err)
+				continue
 			}
+			tellRunFinished(ctx.GetContext(), wf, exec.ID, model.WorkflowExecutionStatusTerminated, "Workflow deleted by user")
 		}
 	}
 
@@ -3826,6 +3828,9 @@ func (s *Service) CompleteApprovalTaskFromUI(ctx *security.RequestContext, accou
 		return fmt.Errorf("describe workflow execution: %w", err)
 	}
 	if status := mapTemporalStatusToModelStatus(describeResp.GetWorkflowExecutionInfo().GetStatus()); status != model.WorkflowExecutionStatusRunning {
+		// A run terminated outside the app never told its automation's agent
+		// that it ended, so its approval still shows; tell it now.
+		s.tellRunEnded(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountID, workflowID, executionID, status, "")
 		return common.Error{Code: 409, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", status)}
 	}
 
@@ -4001,6 +4006,9 @@ func (s *Service) CancelWorkflowExecution(ctx *security.RequestContext, accountI
 	var terminateErr error
 	if !s.awaitExecutionClosed(stopCtx, temporalId, executionId) {
 		terminateErr = s.temporalClient.TerminateWorkflow(stopCtx, temporalId, executionId, "Canceled by user")
+		if terminateErr == nil {
+			s.tellRunEnded(stopCtx, ctx.GetSecurityContext().GetTenantId(), accountId, workflowId, executionId, model.WorkflowExecutionStatusTerminated, "Canceled by user")
+		}
 	}
 
 	// The listing reads last_execution_status off the workflow row, and a
