@@ -1237,8 +1237,10 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       });
   }, []);
 
-  useEffect(() => {
+  const fetchFilterOptions = useCallback(() => {
     setIsFilterLoading(true);
+    setGraphLoadError(false);
+    setIsGraphLoading(true);
     apiKubernetes1
       .knowledgeGraphFilterOptions()
       .then((res) => {
@@ -1249,6 +1251,7 @@ const ServiceMapContent = ({ cardElevation, height }) => {
           snackbar.error('Failed to load filter options.');
           setGraphLoadError(true);
           setIsFilterLoading(false);
+          setIsGraphLoading(false);
           return;
         }
         // The payload is columnar (v2); decode it back into the maps the UI consumes.
@@ -1276,8 +1279,13 @@ const ServiceMapContent = ({ cardElevation, height }) => {
         snackbar.error('Failed to load filter options.');
         setGraphLoadError(true);
         setIsFilterLoading(false);
+        setIsGraphLoading(false);
       });
   }, []);
+
+  useEffect(() => {
+    fetchFilterOptions();
+  }, [fetchFilterOptions]);
 
   // Cascading filter effect: re-fetch filter options live as draft account/node type selections change
   // (only refreshes dropdown options, does not rebuild the graph)
