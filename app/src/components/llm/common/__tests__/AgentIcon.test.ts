@@ -33,3 +33,11 @@ describe('getIcon', () => {
     expect(getIcon('metrics', 'not json')).toBe('icon:MarticsPromQLIcon');
   });
 });
+
+describe('a prometheus_execute step that recorded its store', () => {
+  it('shows that store’s logo', () => {
+    expect(getIcon('prometheus_execute', { metrics_provider: 'sciencelogic' })).toBe('icon:ScienceLogicIcon');
+    expect(getIcon('prometheus_execute', { metrics_provider: 'prometheus' })).toBe('icon:PrometheusIcon');
+    expect(getIcon('prometheus_execute')).toBe('icon:PrometheusIcon');
+  });
+});

@@ -211,6 +211,7 @@ func (m SplunkMetricsQueryTool) Call(nbRequestContext core.NbToolContext, input 
 	}
 
 	summarized, refs, metadata := inlineESResponse(nbRequestContext, response, "splunk_metrics_query", "Splunk")
+	refs = append(refs, core.MetricsQueryStepReference(spl))
 	if note := WidenedWindowNote(requestedStart, requestedEnd, startTime, endTime); note != "" {
 		summarized["window_note"] = note
 	}

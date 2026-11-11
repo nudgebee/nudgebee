@@ -6,8 +6,18 @@ import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import apiAskNudgebee from '@api1/ask-nudgebee';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
+import { isStepReference, referenceKey, uniqueReferences } from '@components/llm/utils/stepReferences';
 
-const ReferencesPopover = ({ anchorEl, open, onClose, references = [], accountId, conversationId }) => {
+// A query step's source shows the query it ran, cut to one readable line.
+const STEP_QUERY_PREVIEW = 90;
+const stepQueryPreview = (query) => {
+  const oneLine = String(query || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return oneLine.length > STEP_QUERY_PREVIEW ? `${oneLine.slice(0, STEP_QUERY_PREVIEW - 1)}…` : oneLine;
+};
+
+const ReferencesPopover = ({ anchorEl, open, onClose, references = [], accountId, conversationId, onOpenStep }) => {
   const closeTimeoutRef = useRef(null);
   const isMouseInsidePopoverRef = useRef(false);
 
@@ -64,16 +74,7 @@ const ReferencesPopover = ({ anchorEl, open, onClose, references = [], accountId
     onClose();
   };
 
-  // Deduplicate references by URL
-  const uniqueRefs = [];
-  const seenUrls = new Set();
-
-  references.forEach((ref) => {
-    if (!seenUrls.has(ref.url)) {
-      seenUrls.add(ref.url);
-      uniqueRefs.push(ref);
-    }
-  });
+  const uniqueRefs = uniqueReferences(references);
 
   const [downloadingUrl, setDownloadingUrl] = useState(null);
 
@@ -192,9 +193,9 @@ const ReferencesPopover = ({ anchorEl, open, onClose, references = [], accountId
           References ({uniqueRefs.length})
         </Typography>
         <List sx={{ p: 0, maxHeight: ds.space.mul(1, 75), overflowY: 'auto' }}>
-          {uniqueRefs.map((ref) => (
+          {uniqueRefs.map((ref, index) => (
             <ListItem
-              key={ref.url}
+              key={referenceKey(ref) ?? index}
               sx={{
                 p: 0,
                 mb: ds.space[2],
@@ -204,7 +205,43 @@ const ReferencesPopover = ({ anchorEl, open, onClose, references = [], accountId
                 },
               }}
             >
-              {ref.type === 'file' ? (
+              {isStepReference(ref) ? (
+                <Box
+                  component={onOpenStep && ref.rowId ? 'button' : 'div'}
+                  type={onOpenStep && ref.rowId ? 'button' : undefined}
+                  onClick={
+                    onOpenStep && ref.rowId
+                      ? (e) => {
+                          e.stopPropagation();
+                          onClose();
+                          onOpenStep(ref.rowId);
+                        }
+                      : undefined
+                  }
+                  sx={{
+                    display: 'block',
+                    width: '100%',
+                    p: 0,
+                    border: 'none',
+                    background: 'none',
+                    textAlign: 'left',
+                    cursor: onOpenStep && ref.rowId ? 'pointer' : 'default',
+                    color: 'var(--ds-gray-700)',
+                    fontSize: 'var(--ds-text-body)',
+                    lineHeight: '1.5',
+                    wordBreak: 'break-word',
+                    fontFamily: ds.font.display,
+                    '&:hover, &:focus-visible': onOpenStep && ref.rowId ? { textDecoration: 'underline' } : undefined,
+                  }}
+                >
+                  • {ref.text || 'Query step'}
+                  {ref.query ? (
+                    <Box component='span' sx={{ display: 'block', pl: ds.space[3], fontFamily: ds.font.mono, color: 'var(--ds-gray-500)' }}>
+                      {stepQueryPreview(ref.query)}
+                    </Box>
+                  ) : null}
+                </Box>
+              ) : ref.type === 'file' ? (
                 <Box
                   sx={{
                     display: 'flex',
@@ -270,6 +307,8 @@ ReferencesPopover.propTypes = {
   references: PropTypes.array,
   accountId: PropTypes.string,
   conversationId: PropTypes.string,
+  // Opens a query step's Tool Details; without it a step source is plain text.
+  onOpenStep: PropTypes.func,
 };
 
 export default ReferencesPopover;

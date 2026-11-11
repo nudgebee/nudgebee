@@ -145,12 +145,8 @@ func (m DatadogMetricsExecuteTool) Call(nbRequestContext core.NbToolContext, inp
 		nbRequestContext.Ctx.GetLogger().Error("datadog: unable to serialize json after adding stats", "error", err.Error())
 		return core.NBToolResponse{Data: "", Status: core.NBToolResponseStatusError}, err
 	}
-	// Add reference with the executed query so it shows in the UI
-	var refs []core.NBToolResponseReference
-	if seriesData, ok := responseMap["series"].([]any); ok && len(seriesData) > 0 {
-		refs = []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, "Query Datadog Metrics", map[string]string{"tab": "4", "subtab": "2"}, finalQuery)}
-	}
-
+	// The step is the source: the Query Metrics tab does not run a linked Datadog query.
+	refs := []core.NBToolResponseReference{core.MetricsQueryStepReference(finalQuery)}
 	return core.NBToolResponse{Data: string(data), Type: core.NBToolResponseTypeJson, Status: core.NBToolResponseStatusSuccess, References: refs}, nil
 }
 

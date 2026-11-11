@@ -719,9 +719,10 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 	if allEmpty {
 		slog.Info("prometheus: all queries returned empty data", "query", input.Command, "parentAgentId", nbRequestContext.ParentAgentId)
 		return core.NBToolResponse{
-			Data:       prometheusNoDataMessage(input.Command),
-			Status:     core.NBToolResponseStatusSuccess,
-			References: metricsQueryReferences(nbRequestContext, m.Provider, input.Command),
+			Data:              prometheusNoDataMessage(input.Command),
+			Status:            core.NBToolResponseStatusSuccess,
+			References:        metricsQueryReferences(convCtx, m.Provider, input.Command),
+			AdditionalDetails: metricsStepDetails(convCtx, m.Provider),
 		}, nil
 	}
 
@@ -760,33 +761,56 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 		}, err
 	}
 	return core.NBToolResponse{
-		Data:       string(dataResponse),
-		Type:       core.NBToolResponseTypeJson,
-		Status:     core.NBToolResponseStatusSuccess,
-		References: append(refs, metricsQueryReferences(nbRequestContext, m.Provider, input.Command)...),
-		Metadata:   core.MetricChartMetadata(charts),
+		Data:              string(dataResponse),
+		Type:              core.NBToolResponseTypeJson,
+		Status:            core.NBToolResponseStatusSuccess,
+		References:        append(refs, metricsQueryReferences(convCtx, m.Provider, input.Command)...),
+		AdditionalDetails: metricsStepDetails(convCtx, m.Provider),
+		Metadata:          core.MetricChartMetadata(charts),
 	}, nil
 }
 
-// metricsQueryReferences is the source link a metrics tool adds to its answer: the
-// cluster page's Query Metrics tab, which runs the query against the account's own
-// provider. Prometheus (also the default) and Datadog keep their names; every other
-// store reads "Query Metrics", the tab's own name, rather than claiming to be
-// Prometheus. No link where that tab cannot run what the link carries: an SL1
-// selector (no Nudgebee page runs one; on a VM account the link lands on the VM
-// summary), or the search word Elasticsearch and Splunk Enterprise discovery passes
-// here, which is not a query in their language.
+// metricsQueryReferences are the sources prometheus_execute adds for a query: the step
+// itself, which opens the query and what it returned for every provider, and a link to
+// the cluster's Query Metrics tab where that tab can re-run it. It only runs a linked
+// query for Prometheus (QueryMetrics.tsx), and against the conversation's account, so
+// the link is left out for every other store and for a query that ran on another
+// account (a delegated target).
 func metricsQueryReferences(ctx core.NbToolContext, provider, query string) []core.NBToolResponseReference {
-	label := "Query Metrics"
+	refs := []core.NBToolResponseReference{core.MetricsQueryStepReference(query)}
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "sciencelogic", "es", "elasticsearch", "opensearch", "splunk_enterprise":
-		return nil
 	case "", "prometheus":
-		label = "Query Prometheus"
-	case "datadog":
-		label = "Query Datadog Metrics"
+	default:
+		return refs
 	}
-	return []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(ctx, []string{"monitoring", "query"}, label, map[string]string{"tab": "4", "subtab": "2"}, query)}
+	if !ranOnOwnAccount(ctx) {
+		return refs
+	}
+	return append(refs, core.GetNudgebeeUIReferenceForClusterDetails(ctx, []string{"monitoring", "query"}, "Query Prometheus", map[string]string{"tab": "4", "subtab": "2"}, query))
+}
+
+// ranOnOwnAccount reports whether the query ran on the account the tool context names,
+// not on a delegated target in another account. It needs the context as it was before
+// ForTarget: ForTarget moves AccountId to the target and drops DelegatedTarget, after
+// which every query looks like it ran on its own account.
+func ranOnOwnAccount(ctx core.NbToolContext) bool {
+	if ctx.DataAccountID() != ctx.AccountId {
+		return false
+	}
+	target := ctx.QueryConfig.DelegatedTarget
+	return target == nil || target.AccountID == "" || target.AccountID == ctx.AccountId
+}
+
+// metricsStepDetails records on the step which store prometheus_execute queried, so
+// the app names and badges the step after that store (ScienceLogic SL1, Dynatrace, ...)
+// rather than after the shared tool. Left out when the provider is unknown or the
+// query ran on another account, whose store this tool was not pinned to.
+func metricsStepDetails(ctx core.NbToolContext, provider string) map[string]any {
+	provider = strings.TrimSpace(provider)
+	if provider == "" || !ranOnOwnAccount(ctx) {
+		return nil
+	}
+	return map[string]any{core.MetricsProviderMetadataKey: provider}
 }
 
 func (m PrometheusExecuteTool) executePromQl(nbRequestContext core.NbToolContext, query string, accountId string, configs map[string]any) ([]any, error) {
@@ -1471,17 +1495,12 @@ func (m MetricsListTool) Call(nbRequestContext core.NbToolContext, input core.NB
 		responseData = fmt.Sprintf("Note: Showing %d of %d metric families. Use a more specific keyword to narrow results.\n\n%s", maxPrometheusMetricsInResponse, totalFamilies, responseData)
 	}
 
-	// Only add a reference if there are results to show
-	var refs []core.NBToolResponseReference
-	if len(deduped) > 0 {
-		refs = metricsQueryReferences(nbRequestContext, provider, query)
-	}
-
+	// No source: a list of metric names is not a query anyone can re-run, and its
+	// search word made a link that ran nothing.
 	result := core.NBToolResponse{
-		Data:       responseData,
-		Type:       core.NBToolResponseTypeJson,
-		Status:     core.NBToolResponseStatusSuccess,
-		References: refs,
+		Data:   responseData,
+		Type:   core.NBToolResponseTypeJson,
+		Status: core.NBToolResponseStatusSuccess,
 	}
 	metricsListCache.Store(cacheKey, metricsListCacheEntry{response: result, expiry: time.Now().Add(metricsListCacheTTL())})
 	return result, nil
@@ -1904,17 +1923,11 @@ func (m ListMetricsLabelsTool) Call(nbRequestContext core.NbToolContext, input c
 		}, err
 	}
 
-	// Only add a reference if there are labels to show
-	var labelRefs []core.NBToolResponseReference
-	if len(labelsResponse.Labels) > 0 {
-		labelRefs = metricsQueryReferences(nbRequestContext, provider, query)
-	}
-
+	// No source: a label list is not a query anyone can re-run (see MetricsListTool).
 	return core.NBToolResponse{
-		Data:       string(dataResponse),
-		Type:       core.NBToolResponseTypeJson,
-		Status:     core.NBToolResponseStatusSuccess,
-		References: labelRefs,
+		Data:   string(dataResponse),
+		Type:   core.NBToolResponseTypeJson,
+		Status: core.NBToolResponseStatusSuccess,
 	}, nil
 }
 

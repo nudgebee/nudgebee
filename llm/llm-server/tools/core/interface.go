@@ -236,7 +236,7 @@ const (
 type NBToolResponseReference struct {
 	Text        string `json:"text"`
 	Url         string `json:"url"`
-	Type        string `json:"type"` // "link", "file", "k8s_resource", "citation"
+	Type        string `json:"type"` // "link", "file", "k8s_resource", "citation", "step"
 	Query       string `json:"query"`
 	Description string `json:"description"`
 	// Snippet is the retrieved text this reference stands for. Description

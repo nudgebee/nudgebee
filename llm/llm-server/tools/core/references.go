@@ -7,6 +7,21 @@ import (
 	"strings"
 )
 
+// ReferenceTypeStep marks a source that stands for the step that produced it. It has no
+// URL: the app knows which step row each source came from and opens that step's Tool
+// Details (the query, its chart and the raw response), which works for every provider
+// and account type, where a page link does not.
+const ReferenceTypeStep = "step"
+
+// MetricsProviderMetadataKey names, in a metrics step's saved metadata, the store the
+// step queried. The app reads the same literal to show that store's logo and name.
+const MetricsProviderMetadataKey = "metrics_provider"
+
+// MetricsQueryStepReference is the source a metrics query tool adds for the query it ran.
+func MetricsQueryStepReference(query string) NBToolResponseReference {
+	return NBToolResponseReference{Text: "Query step", Type: ReferenceTypeStep, Query: query}
+}
+
 func GetNudgebeeUIReferenceForClusterDetails(
 	ctx NbToolContext,
 	modules []string,

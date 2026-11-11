@@ -11,6 +11,7 @@ import { getUpstreamStatus, mapUpstreamError } from '@lib/errorMessages';
 import { collectAutoApprovals } from '@components/llm/utils/followupRecord';
 import { buildMessagePlan } from '@components/llm/plan/planState';
 import { systemNoteOf } from '@components/llm/utils/systemNote';
+import { withStepRowIds } from '@components/llm/utils/stepReferences';
 
 // metadata arrives as a JSON string or an already-parsed object.
 const parseMessageMetadata = (metadata) => {
@@ -143,8 +144,8 @@ export const buildDrawerTasks = (agents, message) => {
     const spawner = spawnerToolByChildAgent.get(String(agent.id));
     const spawnerTool = spawner?.toolCall;
     const agentReferences = toolCalls
-      .flatMap((t) => parseReferences(t.references))
-      .concat(parseReferences(agent.references), parseReferences(spawnerTool?.references));
+      .flatMap((t) => withStepRowIds(parseReferences(t.references), t.id))
+      .concat(parseReferences(agent.references), withStepRowIds(parseReferences(spawnerTool?.references), spawnerTool?.id));
     const parentAgentId = agent.parent_agent_id && agent.parent_agent_id !== NULL_AGENT_ID ? String(agent.parent_agent_id) : null;
     const parentId = spawner?.parentAgentId || forwardedParentByAgent.get(String(agent.id)) || parentAgentId;
     const isRootAgent = !parentId; // the top-level orchestrator — the drawer renders it as a container header
@@ -209,7 +210,7 @@ export const buildDrawerTasks = (agents, message) => {
       if (!t.id || parentToolCallId(t) || spawnerToolIds.has(String(t.id))) {
         return; // sub-steps render under their parent, not as their own task
       }
-      const toolRefs = parseReferences(t.references);
+      const toolRefs = withStepRowIds(parseReferences(t.references), t.id);
       tasks.push({
         id: t.id,
         tool_id: t.id,
@@ -485,7 +486,7 @@ const parseConversationMessages = (conversationMessages, accountId) => {
                 tool_id: t.id,
                 type: 'tool_call',
                 toolParameters: t.parameters,
-                references: t.references,
+                references: withStepRowIds(parseReferences(t.references), t.id),
                 created_at: t.created_at,
                 updated_at: t.updated_at,
                 response: { type: 'tool_call_response', text: t.response },
@@ -522,14 +523,16 @@ const parseConversationMessages = (conversationMessages, accountId) => {
             if (typeof t.references === 'string') {
               const parsed = safeJSONParse(t.references);
               if (Array.isArray(parsed)) {
-                responseReferences.push(...parsed);
-                agentReferences.push(...parsed);
+                const stamped = withStepRowIds(parsed, t.id);
+                responseReferences.push(...stamped);
+                agentReferences.push(...stamped);
               } else {
                 console.warn('Failed to parse references for tool call:', t.tool_id);
               }
             } else if (Array.isArray(t.references)) {
-              responseReferences.push(...t.references);
-              agentReferences.push(...t.references);
+              const stamped = withStepRowIds(t.references, t.id);
+              responseReferences.push(...stamped);
+              agentReferences.push(...stamped);
             }
           }
         });

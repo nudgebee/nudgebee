@@ -1453,32 +1453,6 @@ func TestPrometheusCall_InstantSkipsWindowNotes(t *testing.T) {
 	assert.Zero(t, f.request.StepInterval)
 }
 
-// The source link keeps Prometheus's and Datadog's names, reads "Query Metrics" for
-// every other store, and is left out where the Query Metrics tab cannot run what it
-// would carry: an SL1 selector, or the search word Elasticsearch / Splunk Enterprise
-// discovery passes in.
-func TestMetricsQueryReferences(t *testing.T) {
-	ctx := core.NbToolContext{AccountId: "acct"}
-	cases := []struct {
-		provider, label string
-	}{
-		{"", "Query Prometheus"},
-		{"prometheus", "Query Prometheus"},
-		{"Datadog", "Query Datadog Metrics"},
-		{"cubeapm", "Query Metrics"},
-		{" openobserve ", "Query Metrics"},
-	}
-	for _, c := range cases {
-		refs := metricsQueryReferences(ctx, c.provider, "up")
-		require.Len(t, refs, 1, c.provider)
-		assert.Equal(t, c.label, refs[0].Text, c.provider)
-		assert.Contains(t, refs[0].Url, "/kubernetes/details/acct", c.provider)
-	}
-	for _, p := range []string{"sciencelogic", " ScienceLogic ", "ES", "elasticsearch", "opensearch", "splunk_enterprise"} {
-		assert.Empty(t, metricsQueryReferences(ctx, p, "cpu"), p)
-	}
-}
-
 // #42990: "connect" matched 87 families in alphabetical order and the old cap of 30
 // dropped nudgebee_agent_relay_* before the agent saw it.
 func TestCapMetricFamiliesKeepsLateAlphabeticalFamilies(t *testing.T) {
@@ -1503,4 +1477,111 @@ func TestCapMetricFamiliesKeepsLateAlphabeticalFamilies(t *testing.T) {
 	kept, total = capMetricFamilies(series)
 	assert.Equal(t, 137, total)
 	assert.Len(t, kept, maxPrometheusMetricsInResponse)
+}
+
+// ScienceLogic SL1 can hold more devices than the value cap: the filter is applied
+// on SL1, so a device past the cap can still be found. Other providers keep
+// filtering locally only.
+func TestListMetricsLabelValuesTool_ScienceLogicFiltersOnTheServer(t *testing.T) {
+	reqs := stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("FL1-Linux-02"), nil
+	})
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "sciencelogic"}, map[string]any{"label": "device", "filter": "Linux"})
+	require.Len(t, *reqs, 1)
+	params, _ := (*reqs)[0]["request"].(map[string]any)
+	assert.Equal(t, "Linux", params["filter"])
+	assert.Equal(t, []any{"FL1-Linux-02"}, out["values"])
+
+	reqs = stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("node-1"), nil
+	})
+	callLabelValues(t, ListMetricsLabelValuesTool{Provider: "prometheus"}, map[string]any{"label": "instance", "filter": "node"})
+	params, _ = (*reqs)[0]["request"].(map[string]any)
+	assert.NotContains(t, params, "filter")
+
+	reqs = stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("CPU Overall Usage %"), nil
+	})
+	callLabelValues(t, ListMetricsLabelValuesTool{Provider: "sciencelogic"}, map[string]any{"label": "presentation", "metric": `sl1{device="FL1-Linux-02"}`})
+	params, _ = (*reqs)[0]["request"].(map[string]any)
+	assert.Equal(t, `sl1{device="FL1-Linux-02"}`, params["metric_name"], "the device selector reaches SL1 intact")
+}
+
+// Every query gets a step source, which opens the query and what it returned for every
+// provider. Only Prometheus on the conversation's own account also gets the Query Metrics
+// link: that tab re-runs a linked query only for Prometheus, against that account.
+func TestMetricsQueryReferences(t *testing.T) {
+	ctx := core.NbToolContext{AccountId: "acct"}
+	stepOnly := func(provider string, c core.NbToolContext) {
+		refs := metricsQueryReferences(c, provider, "up")
+		require.Len(t, refs, 1, provider)
+		assert.Equal(t, core.ReferenceTypeStep, refs[0].Type, provider)
+		assert.Equal(t, "up", refs[0].Query, provider)
+		assert.Empty(t, refs[0].Url, provider)
+	}
+	for _, p := range []string{"", "prometheus", " Prometheus "} {
+		refs := metricsQueryReferences(ctx, p, "up")
+		require.Len(t, refs, 2, p)
+		assert.Equal(t, core.ReferenceTypeStep, refs[0].Type, p)
+		assert.Equal(t, "Query Prometheus", refs[1].Text, p)
+		assert.Contains(t, refs[1].Url, "/kubernetes/details/acct", p)
+	}
+	for _, p := range []string{"cubeapm", "openobserve", "victoria-metrics", "datadog", "sciencelogic", "ES", "splunk_enterprise"} {
+		stepOnly(p, ctx)
+	}
+
+	delegated := ctx
+	delegated.QueryConfig.DelegatedTarget = &core.ExecutionTarget{AccountID: "other"}
+	stepOnly("prometheus", delegated)
+	sameAccount := ctx
+	sameAccount.QueryConfig.DelegatedTarget = &core.ExecutionTarget{AccountID: "acct"}
+	assert.Len(t, metricsQueryReferences(sameAccount, "prometheus", "up"), 2, "a target on the conversation's own account keeps the link")
+}
+
+// prometheus_execute records the store it queried, so the app names the step after it;
+// not for a query that ran on another account's cluster.
+func TestMetricsStepDetails(t *testing.T) {
+	ctx := core.NbToolContext{AccountId: "acct"}
+	assert.Equal(t, map[string]any{core.MetricsProviderMetadataKey: "sciencelogic"}, metricsStepDetails(ctx, " sciencelogic "))
+	assert.Nil(t, metricsStepDetails(ctx, ""))
+	delegated := ctx
+	delegated.QueryConfig.DelegatedTarget = &core.ExecutionTarget{AccountID: "other"}
+	assert.Nil(t, metricsStepDetails(delegated, "sciencelogic"))
+}
+
+// Through Call: prometheus_execute switches to the target's account before it builds
+// its sources, so the own-account guard must read the context from before that switch.
+func TestPrometheusExecuteTool_DelegatedQueryGetsOnlyTheStep(t *testing.T) {
+	orig := promQueryMetrics
+	promQueryMetrics = func(_ security.RequestContext, r core.ObservabilityMetricsQueryRequest) (core.ObservabilityMetricsQueryResponse, error) {
+		series := core.ObservabilityMetricsQuerySeries{Metric: map[string]string{"pod": "web-1"}, Timestamps: []int64{1, 2}, Values: []float64{0.2, 0.3}}
+		return core.ObservabilityMetricsQueryResponse{Results: []core.ObservabilityMetricsQueryResult{{QueryKey: "query", Payload: []core.ObservabilityMetricsQuerySeries{series}}}}, nil
+	}
+	t.Cleanup(func() { promQueryMetrics = orig })
+
+	call := func(ctx core.NbToolContext) core.NBToolResponse {
+		resp, err := PrometheusExecuteTool{Provider: "prometheus"}.Call(ctx, core.NBToolCallRequest{Command: "up"})
+		require.NoError(t, err)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		return resp
+	}
+	links := func(resp core.NBToolResponse) (n int) {
+		for _, r := range resp.References {
+			if r.Url != "" && r.Type != core.ReferenceTypeStep {
+				n++
+			}
+		}
+		return n
+	}
+
+	own := call(newTriageToolContext("conv"))
+	assert.Equal(t, "prometheus", own.AdditionalDetails[core.MetricsProviderMetadataKey])
+	assert.Equal(t, 1, links(own), "own account keeps the Query Prometheus link")
+
+	delegated := newTriageToolContext("conv")
+	delegated.TargetAccountId = "target"
+	delegated.QueryConfig.DelegatedTarget = &core.ExecutionTarget{AccountID: "target"}
+	resp := call(delegated)
+	assert.NotContains(t, resp.AdditionalDetails, core.MetricsProviderMetadataKey)
+	assert.Zero(t, links(resp), "a query on another account gets only its step")
 }

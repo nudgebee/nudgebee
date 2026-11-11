@@ -28,6 +28,7 @@ import { LogDate } from '@components/k8s/common/LogDate';
 import { AgentTokenUsage } from './common/TokenUsageDisplay';
 import { Button } from '@ui/Button';
 import ReferencesPopover from './common/ReferencesModal';
+import { uniqueReferences } from '@components/llm/utils/stepReferences';
 import SavedMemoryLine from './common/SavedMemoryLine';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import CheckIcon from '@mui/icons-material/Check';
@@ -1063,7 +1064,7 @@ const KubernetesLLMRequestResponse = (props) => {
   }
 
   // Helper function to get unique references count
-  const parsedReferences = React.useMemo(() => {
+  const rawReferences = React.useMemo(() => {
     if (!props.toolCall.references) {
       return [];
     }
@@ -1076,17 +1077,13 @@ const KubernetesLLMRequestResponse = (props) => {
     }
     return Array.isArray(props.toolCall.references) ? props.toolCall.references : [];
   }, [props.toolCall.references]);
+  // The answer's sources include every query step it ran; each opens that step.
+  const parsedReferences = rawReferences;
+  const openStep = props.onNavigateToTask
+    ? (rowId) => props.onNavigateToTask(props.groupIndex, null, { rowId: String(rowId).toLowerCase() })
+    : undefined;
 
-  const getUniqueReferencesCount = (references) => {
-    if (!references || references.length === 0) {
-      return 0;
-    }
-    const seenUrls = new Set();
-    references.forEach((ref) => {
-      seenUrls.add(ref.url);
-    });
-    return seenUrls.size;
-  };
+  const getUniqueReferencesCount = (references) => uniqueReferences(references).length;
 
   const aiCreateFeedback = async (createFeedbackObject) => {
     if (props.toolCall.id) {
@@ -1421,6 +1418,7 @@ const KubernetesLLMRequestResponse = (props) => {
           references={parsedReferences}
           accountId={props.accountId}
           conversationId={props.conversationId}
+          onOpenStep={openStep}
         />
       )}
     </Grid>

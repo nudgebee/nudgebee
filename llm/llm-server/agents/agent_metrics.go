@@ -469,8 +469,8 @@ func (m MetricsAgentTool) PrepareDelegatedTargetInput(target *toolcore.Execution
 
 // MetricsProviderMetadataKey names, in the metrics step's saved metadata, the
 // configured integration that answered, so the app can show that store's logo on
-// the step. The app reads the same literal.
-const MetricsProviderMetadataKey = "metrics_provider"
+// the step. Query steps record the same key (toolcore.MetricsProviderMetadataKey).
+const MetricsProviderMetadataKey = toolcore.MetricsProviderMetadataKey
 
 // withMetricsProvider records the answering provider on the step. Only a configured
 // integration counts: the agent-backed default is "prometheus" even on an account
