@@ -7,9 +7,11 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/relay"
 	"nudgebee/llm/security"
+	"reflect"
 	"strings"
 
 	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // nbCustomContainerTool represents a custom tool executed within a container.
@@ -143,49 +145,9 @@ func (c nbCustomContainerTool) Call(nbRequestContext NbToolContext, input NBTool
 	log.Info("customcontainer: executing custom container tool", "input", input)
 	input = normalizeContainerCallRequest(input)
 
-	// 1. Determine Image
-	containerImage, ok := c.tool.Config["image"].(string)
-	if !ok || containerImage == "" {
-		log.Error("customcontainer: Container tool configured without a valid 'image' in tool.Config")
-		return NBToolResponse{Status: NBToolResponseStatusError, Data: "Tool configuration error: base image not found."}, errors.New("tool configuration error: base image not found")
-	}
-
-	if overrideImage, present := input.Arguments["image"].(string); present && overrideImage != "" {
-		containerImage = overrideImage
-		log.Info("customcontainer: Overriding container image with input argument", "newImage", containerImage)
-	}
-
-	// 2. Determine Command
-	commandString := resolveContainerCommand(log, input, c.tool.Config)
-
-	// 3. Determine Environment Variables
-	envVars := make(map[string]string)
-	if defaultEnvsPayload, ok := c.tool.Config["env_vars"].(map[string]any); ok {
-		for k, v := range defaultEnvsPayload {
-			if vStr, isStr := v.(string); isStr {
-				envVars[k] = vStr
-			}
-		}
-	}
-	if envOverridePayload, present := input.Arguments["env_vars"].(map[string]any); present {
-		for key, value := range envOverridePayload {
-			if valueStr, isStr := value.(string); isStr {
-				envVars[key] = valueStr
-				log.Info("customcontainer: applying env_vars", "key", key)
-			} else {
-				log.Warn("customcontainer: invalid type for env_vars value", "key", key, "value", value)
-			}
-		}
-	}
-
-	// 4. Prepare actionParams for pod_script_run_enricher
-	actionParams := map[string]any{
-		"image":    containerImage,
-		"command":  commandString,
-		"pod_name": "nb-llm-ct-" + uuid.NewString(),
-	}
-	if len(envVars) > 0 {
-		actionParams["env_variables"] = envVars
+	actionParams, err := containerActionParams(log, c.tool.Config, input)
+	if err != nil {
+		return NBToolResponse{Status: NBToolResponseStatusError, Data: "Tool configuration error: base image not found."}, err
 	}
 
 	// 5. Create relay.ActionExecuteBody
@@ -218,6 +180,73 @@ func (c nbCustomContainerTool) Call(nbRequestContext NbToolContext, input NBTool
 	}
 
 	return NBToolResponse{Data: response, Type: NBToolResponseTypeText, Status: NBToolResponseStatusSuccess}, nil
+}
+
+// containerActionParams builds the pod_script_run_enricher parameters for a
+// call of the container tool configured by config.
+func containerActionParams(log *slog.Logger, config map[string]any, input NBToolCallRequest) (map[string]any, error) {
+	// 1. Determine Image
+	containerImage, ok := config["image"].(string)
+	if !ok || containerImage == "" {
+		log.Error("customcontainer: Container tool configured without a valid 'image' in tool.Config")
+		return nil, errors.New("tool configuration error: base image not found")
+	}
+
+	// A tool that mounts a secret runs only its configured image and command:
+	// a call that picked them could print the secret.
+	secretNamespace, secretName := containerToolSecret(config)
+	if secretName != "" {
+		log.Info("customcontainer: tool mounts a secret, ignoring the call's image, command and env_vars")
+		input = NBToolCallRequest{Context: input.Context}
+	}
+
+	if overrideImage, present := input.Arguments["image"].(string); present && overrideImage != "" {
+		containerImage = overrideImage
+		log.Info("customcontainer: Overriding container image with input argument", "newImage", containerImage)
+	}
+
+	// 2. Determine Command
+	commandString := resolveContainerCommand(log, input, config)
+
+	// 3. Determine Environment Variables
+	envVars := make(map[string]string)
+	if defaultEnvsPayload, ok := config["env_vars"].(map[string]any); ok {
+		for k, v := range defaultEnvsPayload {
+			if vStr, isStr := v.(string); isStr {
+				envVars[k] = vStr
+			}
+		}
+	}
+	if envOverridePayload, present := input.Arguments["env_vars"].(map[string]any); present {
+		for key, value := range envOverridePayload {
+			if valueStr, isStr := value.(string); isStr {
+				envVars[key] = valueStr
+				log.Info("customcontainer: applying env_vars", "key", key)
+			} else {
+				log.Warn("customcontainer: invalid type for env_vars value", "key", key, "value", value)
+			}
+		}
+	}
+
+	// 4. Prepare actionParams for pod_script_run_enricher
+	actionParams := map[string]any{
+		"image":    containerImage,
+		"command":  commandString,
+		"pod_name": "nb-llm-ct-" + uuid.NewString(),
+	}
+	if len(envVars) > 0 {
+		actionParams["env_variables"] = envVars
+	}
+	// The enricher adds the secret's keys to the pod's environment, as for a
+	// workspace integration's k8s_secret.
+	if secretName != "" {
+		actionParams["secret"] = secretName
+		if secretNamespace != "" {
+			actionParams["namespace"] = secretNamespace
+		}
+	}
+
+	return actionParams, nil
 }
 
 // normalizeContainerCallRequest unpacks a Command that is itself the tool's
@@ -284,34 +313,6 @@ func (c nbCustomContainerTool) GetType() NBToolType {
 		return c.tool.NBToolType
 	}
 	return NBToolTypeTool
-}
-
-// customToolContainerValidateConfigAndReturnSchema validates the tool's configuration
-// for container executor type and returns its schema.
-func customToolContainerValidateConfigAndReturnSchema(config map[string]any, accountId string) (ToolSchema, error) {
-	if config["image"] == nil || config["image"] == "" {
-		return ToolSchema{}, errors.New("tools: config 'image' (default image) is required for container tool")
-	}
-	slog.Debug("customcontainer: validating container tool config", "config", config)
-
-	return ToolSchema{
-		Type: ToolSchemaTypeObject,
-		Properties: map[string]ToolSchemaProperty{
-			"image": {
-				Type:        ToolSchemaTypeString,
-				Description: "OPTIONAL: Override the default container image.",
-			},
-			"command": {
-				Type:        ToolSchemaTypeArray,
-				Items:       map[string]any{"type": "string"},
-				Description: "OPTIONAL: Override the default command for the container.",
-			},
-			"env_vars": {
-				Type:        ToolSchemaTypeObject,
-				Description: "OPTIONAL: Key-value pairs for environment variables. These will be merged with (and override) any default environment variables from the tool's configuration.",
-			},
-		},
-	}, nil
 }
 
 func parsePodScriptRunEnricherResponse(log *slog.Logger, relayResponse map[string]any) (map[string]any, error) {
@@ -381,4 +382,58 @@ func parsePodScriptRunEnricherResponse(log *slog.Logger, relayResponse map[strin
 		return map[string]any{"response": finalDataStr}, nil // Treat as raw stdout
 	}
 	return commandOutput, nil
+}
+
+// containerToolSecret returns the Kubernetes secret a container tool mounts,
+// from config k8s_secret: "name" or "namespace/name", the form a workspace
+// integration's k8s_secret takes. name is empty when none is set.
+func containerToolSecret(config map[string]any) (namespace, name string) {
+	ref, _ := config["k8s_secret"].(string)
+	if ns, n, found := strings.Cut(ref, "/"); found {
+		return ns, n
+	}
+	return "", ref
+}
+
+// checkContainerToolSecret refuses a k8s_secret that is not a secret name or
+// namespace/name.
+func checkContainerToolSecret(config map[string]any) error {
+	raw, present := config["k8s_secret"]
+	if !present || raw == nil || raw == "" {
+		return nil
+	}
+	ref, ok := raw.(string)
+	if !ok {
+		return common.ErrorBadRequest("tool: k8s_secret must be a secret name or namespace/name")
+	}
+	// Not trimmed: what is checked is what is stored and compared.
+	ns, name, scoped := strings.Cut(ref, "/")
+	if !scoped {
+		ns, name = "", ns
+	}
+	problems := validation.IsDNS1123Subdomain(name)
+	if scoped {
+		problems = append(problems, validation.IsDNS1123Label(ns)...)
+	}
+	if len(problems) > 0 {
+		return common.ErrorBadRequest(fmt.Sprintf("tool: k8s_secret %q is not a secret name or namespace/name: %s", ref, strings.Join(problems, "; ")))
+	}
+	return nil
+}
+
+// containerSecretNeedsTenantAdmin reports whether saving next over previous
+// (nil on create) needs a tenant admin or super admin: next mounts a secret
+// and the secret, image, command or env_vars differ. Whoever picks those can
+// read the secret or send it elsewhere (a proxy or endpoint variable), and
+// only a tenant admin may set a workspace integration's k8s_secret.
+func containerSecretNeedsTenantAdmin(previous, next map[string]any) bool {
+	if _, name := containerToolSecret(next); name == "" {
+		return false
+	}
+	for _, key := range []string{"k8s_secret", "image", "command", "env_vars"} {
+		if !reflect.DeepEqual(previous[key], next[key]) {
+			return true
+		}
+	}
+	return false
 }

@@ -1,21 +1,10 @@
 
 import { test, expect } from "@playwright/test";
 import {
-  ARIA_DELETE_TOOL,
   BADGE_SYSTEM_WORD,
   BADGE_USER_CREATED,
-  BUTTON_DELETE,
   CREATED_BY_SYSTEM,
   CREATED_BY_USER,
-  CRUD_TIMEOUT_MS,
-  CRUD_TOOL_IMAGE,
-  ERROR_CONTAINER_IMAGE_EMPTY,
-  ERROR_DESCRIPTION_EMPTY,
-  ERROR_NAME_MUST_START_WITH_LETTER,
-  ERROR_NAME_REQUIRED,
-  FIELD_CONTAINER_IMAGE,
-  FIELD_DESCRIPTION,
-  FIELD_NAME,
   FILTER_SETTLE_MS,
   HEADER_ACCOUNT,
   HEADER_ACTIONS,
@@ -31,17 +20,12 @@ import {
   MCP_STATUS_ENABLED,
   MCP_REFETCH_TIMEOUT_MS,
   SPEC_TIMEOUT_MS,
-  TOAST_CREATED,
 } from "./toolsAndMcpConstants";
 import {
-  deleteToolIfPresent,
   firstAccountLabel,
-  findToolByStoredName,
   firstSearchableToolWord,
   openToolsAndMcp,
-  reloadToolsAndMcp,
   searchTools,
-  uniqueToolName,
   visibleMcpStatuses,
   visibleToolNameCells,
   visibleToolStatuses,
@@ -53,20 +37,14 @@ import {
 //
 // The tab opens tenant-wide: ToolsAndMCPAdminTab starts with accountId '', which
 // puts ListTools in its isTenantWide branch — an Account column instead of
-// NB Tool Type. Create Tool stays available there for a tenant admin (it opens
-// the organisation-scoped form), but hides for a non-admin until an account is
-// picked. Picking an account in the header filter is what swaps the mount, so
-// several cases below turn on that difference.
+// NB Tool Type. Picking an account in the header filter is what swaps the
+// mount, so several cases below turn on that difference.
 //
-// This runs against a shared tenant, so exactly one case writes: it registers a
-// container tool under a name unique to the run and deletes it again in the same
-// test, with a finally arm that cleans up if an assertion fails part-way. Every
-// other case either reads, or stops at a client-side guard in CreateTool's
-// validateForm that returns before apiAskNudgebee.createTool is ever called.
+// This runs against a shared tenant, and every case only reads.
 
 test.describe("Admin AI & Tools - Tools & MCP", () => {
   test(
-    "Tools & MCP sanity - deep-link to Admin AI & Tools Tools & MCP, verify the Tools toggle is selected and the tenant-wide listing renders Name, Description, Status and Account columns with Actions and the Create Tool control available to the tenant admin",
+    "Tools & MCP sanity - deep-link to Admin AI & Tools Tools & MCP, verify the Tools toggle is selected and the tenant-wide listing renders Name, Description, Status and Account columns with Actions",
     { tag: ["@dev", "@test", "@sanity", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
@@ -89,9 +67,6 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
       await expect(locators.toolsHeader(HEADER_NB_TOOL_TYPE)).toHaveCount(0);
       // Tenant-wide rows keep Edit / Delete (run against the row's own account), so Actions stays.
       await expect(locators.toolsHeader(HEADER_ACTIONS)).toBeVisible();
-      // ListTools.jsx shows Create Tool in the tenant-wide mount too, for a
-      // tenant admin — it opens the organisation-scoped form (nb-41073).
-      await expect(locators.createToolBtn).toBeVisible({ timeout: 30000 });
     }
   );
 
@@ -250,7 +225,7 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
   );
 
   test(
-    "Tools & MCP - narrow the account filter from All accounts to a single account, verify the listing swaps the Account column for NB Tool Type and Actions and reveals the Create Tool control",
+    "Tools & MCP - narrow the account filter from All accounts to a single account, verify the listing swaps the Account column for NB Tool Type and Actions",
     { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] },
     async ({ page }) => {
       test.setTimeout(SPEC_TIMEOUT_MS);
@@ -269,176 +244,6 @@ test.describe("Admin AI & Tools - Tools & MCP", () => {
       await expect(locators.toolsHeader(HEADER_NB_TOOL_TYPE)).toBeVisible({ timeout: 60000 });
       await expect(locators.toolsHeader(HEADER_ACTIONS)).toBeVisible();
       await expect(locators.toolsHeader(HEADER_ACCOUNT)).toHaveCount(0);
-      await expect(locators.createToolBtn).toBeVisible({ timeout: 30000 });
-    }
-  );
-
-  test(
-    "Tools & MCP - open Create Tool and submit it empty, verify the Name, Description and Container Image rejections, that the dialog stays open and that no tool created toast appears",
-    { tag: ["@dev", "@test", "@regression", "@negative", "@validation", "@oss"] },
-    async ({ page }) => {
-      test.setTimeout(SPEC_TIMEOUT_MS);
-      const locators = await openToolsAndMcp(page);
-
-      const account = await firstAccountLabel(locators);
-      expect(account, "the account filter offered no account beyond the All accounts entry").not.toBe("");
-      await locators.chooseAccount(account);
-      await locators.waitForToolsBody();
-      await locators.openCreateDialog();
-
-      await locators.dialogSubmitBtn.click();
-
-      // validateForm runs all three guards and returns false before
-      // apiAskNudgebee.createTool is reached, so all three messages are expected
-      // together rather than one at a time.
-      await expect(locators.dialogError(ERROR_NAME_REQUIRED)).toBeVisible({ timeout: 30000 });
-      await expect(locators.dialogError(ERROR_DESCRIPTION_EMPTY)).toBeVisible({ timeout: 30000 });
-      await expect(locators.dialogError(ERROR_CONTAINER_IMAGE_EMPTY)).toBeVisible({ timeout: 30000 });
-
-      await expect(locators.createDialog).toBeVisible();
-      // The guard returns before the create call, so the absence of the success
-      // toast is what proves nothing was written.
-      await expect(locators.toastWithText(TOAST_CREATED)).toHaveCount(0);
-    }
-  );
-
-  test(
-    "Tools & MCP - open Create Tool and enter a name that starts with a digit, verify the name must start with a letter rejection and that Description and Container Image are not blamed",
-    { tag: ["@dev", "@test", "@regression", "@negative", "@validation", "@oss"] },
-    async ({ page }) => {
-      test.setTimeout(SPEC_TIMEOUT_MS);
-      const locators = await openToolsAndMcp(page);
-
-      const account = await firstAccountLabel(locators);
-      expect(account, "the account filter offered no account beyond the All accounts entry").not.toBe("");
-      await locators.chooseAccount(account);
-      await locators.waitForToolsBody();
-      await locators.openCreateDialog();
-
-      // getLlmIdentifierValidationMessage checks the leading character before the
-      // length and character-set rules, so this input names exactly one failure.
-      await locators.dialogField(FIELD_NAME).fill("9invalid_name");
-      await locators.dialogField(FIELD_DESCRIPTION).fill("Rejected before any network call");
-      await locators.dialogField(FIELD_CONTAINER_IMAGE).fill(CRUD_TOOL_IMAGE);
-
-      await expect(locators.dialogError(ERROR_NAME_MUST_START_WITH_LETTER)).toBeVisible({ timeout: 30000 });
-      // The name error is raised on change, so the other two fields being clean
-      // is what separates a targeted rejection from a blanket one.
-      await expect(locators.dialogError(ERROR_DESCRIPTION_EMPTY)).toHaveCount(0);
-      await expect(locators.dialogError(ERROR_CONTAINER_IMAGE_EMPTY)).toHaveCount(0);
-
-      await locators.dialogSubmitBtn.click();
-      await expect(locators.createDialog).toBeVisible();
-      await expect(locators.toastWithText(TOAST_CREATED)).toHaveCount(0);
-    }
-  );
-
-  test(
-    "Tools & MCP - open Create Tool, fill the name and image, cancel the dialog, reopen it and verify the form is back to empty with no tool created toast",
-    { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] },
-    async ({ page }) => {
-      test.setTimeout(SPEC_TIMEOUT_MS);
-      const locators = await openToolsAndMcp(page);
-
-      const account = await firstAccountLabel(locators);
-      expect(account, "the account filter offered no account beyond the All accounts entry").not.toBe("");
-      await locators.chooseAccount(account);
-      await locators.waitForToolsBody();
-      await locators.openCreateDialog();
-
-      const abandoned = uniqueToolName();
-      await locators.dialogField(FIELD_NAME).fill(abandoned);
-      await locators.dialogField(FIELD_CONTAINER_IMAGE).fill(CRUD_TOOL_IMAGE);
-      await expect(locators.dialogField(FIELD_NAME)).toHaveValue(abandoned);
-
-      await locators.dialogCancelBtn.click();
-      await locators.createDialog.waitFor({ state: "detached", timeout: 30000 });
-      // Cancel never calls apiAskNudgebee.createTool, so the absent toast and the
-      // absent row are the two halves of "no side effect".
-      await expect(locators.toastWithText(TOAST_CREATED)).toHaveCount(0);
-      // Searched by the stored name through the app's own matcher, so this is a
-      // real absence check rather than one against a display name this suite
-      // guessed at — snakeToTitleCase uppercases parts like "mcp", so a
-      // hand-rolled label would make the assertion vacuously true.
-      await findToolByStoredName(locators, abandoned);
-      await expect(locators.toolsRows).toHaveCount(0, { timeout: 30000 });
-      await expect(locators.toolsEmptyState).toBeVisible({ timeout: 30000 });
-      await searchTools(locators, "");
-
-      await locators.openCreateDialog();
-      // CreateTool's Cancel resets its own state before closing, so the reopened
-      // form has to come up empty rather than carrying the abandoned draft.
-      await expect(locators.dialogField(FIELD_NAME)).toHaveValue("");
-      await expect(locators.dialogField(FIELD_CONTAINER_IMAGE)).toHaveValue("");
-    }
-  );
-
-  test(
-    "Tools & MCP - create a container tool under an account, reload the page and verify the tool is listed with its User Created badge, then delete it and verify the row is gone",
-    { tag: ["@dev", "@test", "@regression", "@crud", "@oss"] },
-    async ({ page }) => {
-      test.setTimeout(CRUD_TIMEOUT_MS);
-      const locators = await openToolsAndMcp(page);
-
-      const account = await firstAccountLabel(locators);
-      expect(account, "the account filter offered no account beyond the All accounts entry").not.toBe("");
-      await locators.chooseAccount(account);
-      await locators.waitForToolsBody();
-
-      const storedName = uniqueToolName();
-      let created = false;
-
-      try {
-        await locators.openCreateDialog();
-        await locators.dialogField(FIELD_NAME).fill(storedName);
-        await locators.dialogField(FIELD_DESCRIPTION).fill("Created by the automated e2e coverage pass");
-        await locators.dialogField(FIELD_CONTAINER_IMAGE).fill(CRUD_TOOL_IMAGE);
-        await locators.dialogSubmitBtn.click();
-
-        await expect(locators.toastWithText(TOAST_CREATED)).toBeVisible({ timeout: 60000 });
-        created = true;
-        await locators.createDialog.waitFor({ state: "detached", timeout: 60000 });
-
-        // The reload is what separates a persisted tool from one still sitting in
-        // React state: listTools refetches on mount, and the hash survives the
-        // reload so the sub-tab resolves again. The account filter does not
-        // survive it, so the row is looked for in the tenant-wide read, where a
-        // custom tool is still listed.
-        const reloaded = await reloadToolsAndMcp(page);
-        // Found through the app's own search on the stored snake_case name rather
-        // than by a reproduced display label: ListTools renders the name through
-        // snakeToTitleCase, which uppercases whole parts listed in
-        // UPPERCASE_ACRONYMS — "mcp" among them — so this suite must not try to
-        // reproduce it.
-        await findToolByStoredName(reloaded, storedName);
-        await expect(reloaded.toolsRows).toHaveCount(1, { timeout: 60000 });
-        // The badge is what proves this is the custom record just written rather
-        // than a system tool that happens to share the name. Matched
-        // case-insensitively: OwnerTypeBadge is text-transform: uppercase, and
-        // innerText applies CSS transforms.
-        await expect(reloaded.toolNameCell(0)).toContainText(BADGE_USER_CREATED, { timeout: 30000 });
-
-        // Delete is per-account, so the account has to be picked again before the
-        // row carries its action buttons. Choosing an account refetches, which
-        // rebuilds originalData and re-runs the filter, so the search is
-        // re-applied afterwards rather than assumed to have survived.
-        await reloaded.chooseAccount(account);
-        await reloaded.waitForToolsBody();
-        await findToolByStoredName(reloaded, storedName);
-        await expect(reloaded.toolsRows).toHaveCount(1, { timeout: 60000 });
-        await reloaded.toolsRows.first().getByRole("button", { name: ARIA_DELETE_TOOL }).click();
-
-        await expect(reloaded.deleteDialog()).toBeVisible({ timeout: 30000 });
-        await reloaded.deleteDialog().getByRole("button", { name: BUTTON_DELETE, exact: true }).click();
-        // The search is still applied, so an emptied listing is proof this row is
-        // gone rather than merely scrolled out of a long catalogue.
-        await expect(reloaded.toolsRows).toHaveCount(0, { timeout: 60000 });
-        created = false;
-      } finally {
-        // Leaves the shared tenant as it was found when an assertion above fired
-        // between the create and the delete.
-        if (created) await deleteToolIfPresent(locators, storedName);
-      }
     }
   );
 

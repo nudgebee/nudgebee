@@ -31,6 +31,7 @@ import apiKnowledgeGraph from '@api1/knowledge-graph';
 import { humanizeType } from './ManualNodesTable';
 import { resetNodeRoleVocabulary, useNodeRoles } from './nodeRoles';
 import NodeRolePicker from './NodeRolePicker';
+import KeyValueEditor from '@shared/forms/KeyValueEditor';
 import { ds } from 'src/utils/colors';
 
 // The schema's place for "outside any connected account" has no account id.
@@ -716,41 +717,6 @@ EditManualNodeDialog.propTypes = {
   onSaved: PropTypes.func.isRequired,
   // Offered when the resource is already in the graph (from the dependency flow).
   onUseExisting: PropTypes.func,
-};
-
-// Key/value rows: a node's labels, or a map property such as annotations.
-const KeyValueEditor = ({ title, addLabel, rows, onChange }) => {
-  const update = (i, field) => (next) => onChange(rows.map((l, j) => (j === i ? { ...l, [field]: next } : l)));
-  return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
-      <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.gray[500] }}>{title}</Typography>
-      {rows.map((l, i) => (
-        <Box key={i} sx={{ display: 'flex', gap: ds.space[2], alignItems: 'center' }}>
-          <Box sx={{ flex: '1 1 0', minWidth: 0 }}>
-            <Input size='sm' value={l.k} onChange={update(i, 'k')} placeholder='key' />
-          </Box>
-          <Box sx={{ flex: '1 1 0', minWidth: 0 }}>
-            <Input size='sm' value={l.v} onChange={update(i, 'v')} placeholder='value' />
-          </Box>
-          <Button tone='ghost' size='xs' onClick={() => onChange(rows.filter((_, j) => j !== i))}>
-            Remove
-          </Button>
-        </Box>
-      ))}
-      <Box>
-        <Button tone='secondary' size='xs' onClick={() => onChange([...rows, { k: '', v: '' }])}>
-          {addLabel}
-        </Button>
-      </Box>
-    </Box>
-  );
-};
-
-KeyValueEditor.propTypes = {
-  title: PropTypes.string.isRequired,
-  addLabel: PropTypes.string.isRequired,
-  rows: PropTypes.array.isRequired,
-  onChange: PropTypes.func.isRequired,
 };
 
 export default EditManualNodeDialog;

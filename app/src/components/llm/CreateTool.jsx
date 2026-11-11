@@ -11,6 +11,7 @@ import { isSuperAdmin, isTenantAdmin } from '@lib/auth';
 import { toast as snackbar } from '@ui/Toast';
 import { getLlmIdentifierValidationMessage, parseHttpResponseBodyMessage } from 'src/utils/common';
 import { ds } from '@utils/colors';
+import KeyValueEditor from '@shared/forms/KeyValueEditor';
 import OrgScopeField, { isOrgScope, SCOPE_SELECTED_ACCOUNTS } from './OrgScopeField';
 
 const STATUS_OPTIONS = [
@@ -33,11 +34,28 @@ const CreateTool = ({ accountId, handleClose, allTools, editMode = false, toolDa
   const savedAsWrite = editMode && toolData?.config?.read_only === false;
   const [readOnly, setReadOnly] = React.useState(!savedAsWrite);
   const canMarkReadOnly = isTenantAdmin() || isSuperAdmin();
-  const [containerCommand, setContainerCommand] = React.useState(
+  // Environment variables are plain settings, shown and edited as they are.
+  // Credentials come from a Kubernetes secret instead, which only a tenant
+  // admin can set; the image, command and environment of a tool that mounts
+  // one are theirs too (the server enforces the same).
+  const savedConfig = (editMode && toolData?.config) || {};
+  const [envRows, setEnvRowsState] = React.useState(() =>
+    Object.entries(savedConfig.env_vars || {}).map(([k, v]) => ({ k, v: typeof v === 'string' ? v : String(v) }))
+  );
+  const [envEdited, setEnvEdited] = React.useState(false);
+  const setEnvRows = (rows) => {
+    setEnvRowsState(rows);
+    setEnvEdited(true);
+  };
+  const savedSecret = savedConfig.k8s_secret || '';
+  const [k8sSecret, setK8sSecret] = React.useState(savedSecret);
+  const canSetSecret = canMarkReadOnly;
+  const lockedBySecret = Boolean(savedSecret) && !canSetSecret;
+  const savedCommand =
     editMode && toolData && (toolData.executor_type || '').toLowerCase() === 'container' && toolData.config?.command?.length
       ? toolData.config.command[0]
-      : ''
-  );
+      : '';
+  const [containerCommand, setContainerCommand] = React.useState(savedCommand);
   // "Who can use it" — tenant admins creating a tool (#41073); edits change it
   // from the list's "Who can use it" action instead.
   const showScope = !editMode && Array.isArray(scopeOptions) && scopeOptions.length > 0;
@@ -112,13 +130,21 @@ const CreateTool = ({ accountId, handleClose, allTools, editMode = false, toolDa
 
     if (toolType === 'container') {
       executorType = 'container';
-      specificToolConfig = {
-        config: {
-          image: containerImage,
-          command: containerCommand ? [containerCommand.trim()] : [],
-          read_only: readOnly,
-        },
-      };
+      // Start from the saved config, so settings this form doesn't show, and
+      // a command or environment left as it was, are saved unchanged.
+      const config = { ...savedConfig, image: containerImage, read_only: readOnly };
+      if (!editMode || containerCommand !== savedCommand) {
+        config.command = containerCommand.trim() ? [containerCommand.trim()] : [];
+      }
+      if (!editMode || envEdited) {
+        config.env_vars = Object.fromEntries(envRows.filter((row) => row.k.trim()).map((row) => [row.k.trim(), row.v]));
+      }
+      if (k8sSecret.trim()) {
+        config.k8s_secret = k8sSecret.trim();
+      } else {
+        delete config.k8s_secret;
+      }
+      specificToolConfig = { config };
     }
 
     const toOrg = showScope && isOrgScope(visibility);
@@ -220,12 +246,34 @@ const CreateTool = ({ accountId, handleClose, allTools, editMode = false, toolDa
               }}
               placeholder='e.g., alpine:latest or myrepo/myimage:tag'
               error={errors.containerImage || undefined}
+              disabled={lockedBySecret}
             />
             <Input
               label='Container Command (Optional)'
               value={containerCommand}
               onChange={(next) => setContainerCommand(next)}
               placeholder='e.g., /bin/sh or printenv (overrides image ENTRYPOINT)'
+              disabled={lockedBySecret}
+              help={
+                lockedBySecret
+                  ? 'This tool mounts a Kubernetes secret, so only a tenant admin can change its image, command or environment variables.'
+                  : undefined
+              }
+            />
+            <Box data-testid='tool-env-vars-field'>
+              <KeyValueEditor title='Environment variables' addLabel='Add variable' rows={envRows} onChange={setEnvRows} disabled={lockedBySecret} />
+            </Box>
+            <Input
+              label='Kubernetes secret (Optional)'
+              value={k8sSecret}
+              onChange={(next) => setK8sSecret(next)}
+              placeholder='e.g., my-secret or my-namespace/my-secret'
+              disabled={!canSetSecret}
+              help={
+                canSetSecret
+                  ? "The secret's keys are added to the container's environment. Put credentials here, not in environment variables. With a secret set, the tool always runs its own image and command."
+                  : 'Only a tenant admin can set the Kubernetes secret.'
+              }
             />
             <Box data-testid='tool-read-only-field'>
               <Switch

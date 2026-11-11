@@ -21,14 +21,7 @@ jest.mock('@hooks/useTenantBranding', () => ({
 jest.mock('@components/llm/ScopeChip', () => ({ __esModule: true, default: () => null, HybridScopeChips: () => null }));
 jest.mock('@components/llm/CreateTool', () => ({
   __esModule: true,
-  default: ({ accountId, scopeOptions, initialVisibility }) => (
-    <div
-      data-testid='create-tool-form'
-      data-account-id={accountId}
-      data-scopes={(scopeOptions || []).map((o) => o.value).join(',')}
-      data-initial-visibility={initialVisibility}
-    />
-  ),
+  default: ({ accountId }) => <div data-testid='create-tool-form' data-account-id={accountId} />,
 }));
 jest.mock('@components/llm/KnowledgeBaseSharingModal', () => ({
   __esModule: true,
@@ -219,20 +212,11 @@ describe('ListTools organisation tools', () => {
     expect(await screen.findByTestId('create-tool-form')).toHaveAttribute('data-account-id', '');
   });
 
-  it('hides Create in the tenant-wide view from non-tenant-admins', async () => {
+  // Container tools are deprecated: nobody gets Create, tenant admins included.
+  it.each([false, true])('offers no Create Tool (tenant admin: %s)', async (admin) => {
+    isTenantAdmin.mockReturnValue(admin);
     renderList('');
     await screen.findByTestId('row-my_tool');
     expect(screen.queryByRole('button', { name: /Create Tool/ })).not.toBeInTheDocument();
-  });
-
-  it('gives a tenant admin Create in the tenant-wide view with the organisation scopes only', async () => {
-    isTenantAdmin.mockReturnValue(true);
-    renderList('');
-    await screen.findByTestId('row-my_tool');
-
-    fireEvent.click(screen.getByRole('button', { name: /Create Tool/ }));
-    const form = await screen.findByTestId('create-tool-form');
-    expect(form).toHaveAttribute('data-scopes', 'organisation,selected_accounts');
-    expect(form).toHaveAttribute('data-initial-visibility', 'organisation');
   });
 });

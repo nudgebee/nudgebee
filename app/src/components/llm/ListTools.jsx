@@ -13,7 +13,7 @@ import CreateTool from './CreateTool';
 import OwnerTypeBadge from './common/OwnerTypeBadge';
 import { Modal } from '@ui/Modal';
 import { hasWriteAccess, isTenantAdmin } from '@lib/auth';
-import { PlusIcon, EditIcon, ErrorIcon, DeleteIconRed } from '@assets';
+import { EditIcon, ErrorIcon, DeleteIconRed } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { parseHttpResponseBodyMessage, snakeToTitleCase } from 'src/utils/common';
 import { toast as snackbar } from '@ui/Toast';
@@ -26,7 +26,7 @@ import { HybridScopeChips } from '@components/llm/ScopeChip';
 import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline';
 import KnowledgeBaseSharingModal from '@components/llm/KnowledgeBaseSharingModal';
 import OrgAccountSwitch from '@components/llm/OrgAccountSwitch';
-import { getScopeOptions, isOrgItem, ORG_SCOPE_DESCRIPTIONS } from '@components/llm/OrgScopeField';
+import { isOrgItem, ORG_SCOPE_DESCRIPTIONS } from '@components/llm/OrgScopeField';
 
 // "Created By" is a binary distinction on tool.type — the backend only ever
 // emits 'system' or 'custom', so the options are fixed (not derived from data).
@@ -334,7 +334,7 @@ const ListTools = ({ accountId, stickyTable = false }) => {
           setEditMode(false);
           setSelectedTool(null);
         }}
-        title={editMode ? 'Edit Tool' : 'Add Tool'}
+        title='Edit Tool'
       >
         <CreateTool
           accountId={toolAccountId(selectedTool)}
@@ -349,8 +349,6 @@ const ListTools = ({ accountId, stickyTable = false }) => {
           allTools={allTools}
           editMode={editMode}
           toolData={selectedTool}
-          scopeOptions={getScopeOptions(tenantAdmin, accountId)}
-          initialVisibility={tenantAdmin ? 'organisation' : 'account'}
         />
       </Modal>
       <KnowledgeBaseSharingModal
@@ -426,33 +424,6 @@ const ListTools = ({ accountId, stickyTable = false }) => {
               >
                 Integration
               </Button>
-              {/* Tenant admins can also add organisation tools from the tenant-wide view. */}
-              {((!isTenantWide && hasWriteAccess(accountId)) || (isTenantWide && tenantAdmin)) && (
-                <Button
-                  tone='primary'
-                  size='sm'
-                  id='create-tool'
-                  onClick={() => {
-                    setEditMode(false);
-                    setSelectedTool(null);
-                    setCreateToolModal(true);
-                  }}
-                >
-                  <Box
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: ds.space[2],
-                      fontFamily: ds.font.sans,
-                      fontSize: ds.text.small,
-                      fontWeight: ds.weight.medium,
-                    }}
-                  >
-                    <SafeIcon src={PlusIcon} alt='plus' />
-                    Create Tool
-                  </Box>
-                </Button>
-              )}
             </>
           }
         >

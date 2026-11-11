@@ -47,6 +47,11 @@ func SetCustomToolVisibility(context *security.RequestContext, toolId, visibilit
 				if err := CheckOrgToolSecrets(cfg); err != nil {
 					return nil, err
 				}
+				// Shared, the tool mounts its secret in every account's cluster.
+				sc := context.GetSecurityContext()
+				if _, secret := containerToolSecret(cfg); secret != "" && !sc.IsTenantAdmin() && !sc.IsSuperAdmin() {
+					return nil, errors.New(errSecretNeedsTenantAdmin)
+				}
 			}
 		}
 		return nil, SetOrgItemVisibility(tx, OrgToolKind, owner, visibility, accountIds, targetAccountId, context.GetSecurityContext().GetUserId())
