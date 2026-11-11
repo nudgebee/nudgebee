@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -10,12 +12,23 @@ import (
 	"nudgebee/llm/common"
 )
 
+// leftoverNamedParam finds a ":name" left in a query after sqlx has bound the
+// named parameters. sqlx reads "::" as an escaped ":", so a Postgres "::text"
+// cast reaches the database as ":text" and fails there.
+var leftoverNamedParam = regexp.MustCompile(`(?:^|[^:])(:[A-Za-z_]\w*)`)
+
 // mockLLMConfigDB returns a DatabaseManager backed by sqlmock so the LLM
-// integration-config queries run against canned rows. The default sqlmock
-// matcher is regexp, so query expectations match on substrings.
+// integration-config queries run against canned rows. Expectations match on
+// substrings (regexp), and a query Postgres would reject for a leftover
+// ":name" fails the test.
 func mockLLMConfigDB(t *testing.T) (*common.DatabaseManager, sqlmock.Sqlmock) {
 	t.Helper()
-	db, mock, err := sqlmock.New()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+		if m := leftoverNamedParam.FindStringSubmatch(actual); m != nil {
+			return fmt.Errorf("query reaches the database with an unbound %q: %s", m[1], actual)
+		}
+		return sqlmock.QueryMatcherRegexp.Match(expected, actual)
+	})))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	return &common.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, mock
@@ -185,7 +198,7 @@ func TestExecLLMIntegrationConfigQuery_RefusesToBlendTwoIntegrations(t *testing.
 	// Mirrors the real reader's query. sqlmock never parses this, but a query
 	// that wouldn't run against Postgres would misrepresent what is under test.
 	cfg, _, err := execLLMIntegrationConfigQuery(nil, dbManager,
-		`SELECT i.id, icv.name, icv.value, icv.is_encrypted, COALESCE(i.updated_at::text, '') FROM integrations i
+		`SELECT i.id, icv.name, icv.value, icv.is_encrypted, COALESCE(CAST(i.updated_at AS text), '') FROM integrations i
 		 JOIN integration_config_values icv ON i.id = icv.integration_id`,
 		map[string]any{}, "acct-blend")
 

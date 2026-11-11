@@ -4238,7 +4238,7 @@ func GetLLMIntegrationsForAccount(ctx *security.RequestContext, accountId string
 // i.name and icv.name are aliased apart: the scan is positional, but two
 // columns called "name" is a trap worth removing.
 const llmIntegrationRowsSelect = `SELECT i.id AS integration_id, i.name AS integration_name,
-					 COALESCE(i.updated_at::text, '') AS integration_version,
+					 COALESCE(CAST(i.updated_at AS text), '') AS integration_version,
 					 icv.name AS config_key, icv.value AS config_value, icv.is_encrypted,
 					 EXISTS (SELECT 1 FROM integrations_cloud_accounts ia
 							 WHERE ia.integration_id = i.id AND ia.cloud_account_id = :ac_id) AS linked,
@@ -4360,7 +4360,7 @@ func fetchLLMIntegrationConfigAndIDByAccount(ctx *security.RequestContext, dbMan
 	if err != nil || integrationId == "" {
 		return nil, "", "", err
 	}
-	query := `SELECT i.id, icv.name, icv.value, icv.is_encrypted, COALESCE(i.updated_at::text, '') FROM integrations i
+	query := `SELECT i.id, icv.name, icv.value, icv.is_encrypted, COALESCE(CAST(i.updated_at AS text), '') FROM integrations i
 			  JOIN integration_config_values icv ON i.id = icv.integration_id
 			  WHERE i.id = :integration_id`
 	cfg, version, err := execLLMIntegrationConfigQuery(ctx, dbManager, query, map[string]any{"integration_id": integrationId}, accountId)
