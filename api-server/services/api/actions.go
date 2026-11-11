@@ -362,6 +362,17 @@ func handleApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logger
 		handleInsights(&actionPayload, c, tracer, meter, logger)
 	})
 
+	groupV2.POST("/reports", func(c *gin.Context) {
+		common.MetricsApiRequestsTotal(c.Request.Context(), "reports")
+		var actionPayload ActionRequest
+		if err := c.ShouldBindJSON(&actionPayload); err != nil {
+			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "reports", "invalid_json")
+			RespondError(c, err)
+			return
+		}
+		handleReportsAction(&actionPayload, c, tracer, meter, logger)
+	})
+
 	groupV2.POST("/product_updates", func(c *gin.Context) {
 		common.MetricsApiRequestsTotal(c.Request.Context(), "product_updates")
 		var actionPayload ActionRequest

@@ -188,9 +188,9 @@
     timeout_seconds: 180
     tolerance_seconds: 21600
   comment: Proactive nudge for Priority recommendations every 6 hours
-- name: daily-highlight-report
+- name: daily-email-dispatch
   webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
-  schedule: '0 5 * * *'
+  schedule: '0 * * * *'
   payload: {}
   headers:
     - name: X-ACTION-TOKEN
@@ -200,7 +200,7 @@
     retry_interval_seconds: 10
     timeout_seconds: 180
     tolerance_seconds: 21600
-  comment: Daily highlight email report at 5 AM UTC
+  comment: Hourly; sends the three daily emails to each tenant whose chosen hour has come (05:00 UTC unless changed)
 - name: Agent Status Check
   webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
   schedule: '*/5 * * * *'

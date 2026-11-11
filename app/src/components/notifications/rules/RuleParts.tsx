@@ -25,11 +25,22 @@ export const ChannelBadges: React.FC<{ mappings: RuleMapping[] }> = ({ mappings 
   </>
 );
 
-// The rule as one sentence: what, from where, and what happens to it.
-export const RuleSentence: React.FC<{ rule: Rule; accountName: (id: string) => string }> = ({ rule, accountName }) => {
+// The rule as one sentence: what, from where, and what happens to it. A daily
+// email rule ends with its send time, after the channel badges so a truncated
+// badge never hides it.
+export const RuleSentence: React.FC<{ rule: Rule; accountName: (id: string) => string; dailyTime?: string }> = ({ rule, accountName, dailyTime }) => {
   const head = `${whatText(rule)} from ${whoText(rule, accountName)} `;
   const now = Date.now();
   if (rule.action === 'send') {
+    const when =
+      dailyTime && rule.types !== 'all' && rule.types.includes('daily_recap') ? (
+        <>
+          ,{' '}
+          <Box component='span' sx={verb}>
+            every day at {dailyTime}
+          </Box>
+        </>
+      ) : null;
     const channels = rule.mappings.length ? (
       <>
         <Box component='span' sx={verb}>
@@ -50,6 +61,7 @@ export const RuleSentence: React.FC<{ rule: Rule; accountName: (id: string) => s
             are not sent until {formatWhen(rule.until!)}
           </Box>
           , then {channels}
+          {when}
           {rule.batch ? ', as one message per hour' : ''}.
         </span>
       );
@@ -58,6 +70,7 @@ export const RuleSentence: React.FC<{ rule: Rule; accountName: (id: string) => s
       <span>
         {head}
         {channels}
+        {when}
         {rule.batch ? ', as one message per hour' : ''}.
       </span>
     );

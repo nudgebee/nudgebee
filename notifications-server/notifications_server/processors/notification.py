@@ -15,6 +15,8 @@ from notifications_server.services.rules import NotificationRulesService
 
 LOG = logging.getLogger(__name__)
 
+DAILY_RECAP_SOURCE = "daily_recap"
+
 
 class NotificationSendFailed(RuntimeError):
     """A notification send failed on at least one destination with an error
@@ -64,6 +66,12 @@ class NotificationProcessor:
         source = kwargs.get("source", "")
         if not source:
             return [], [], True
+        # A daily email sent on demand from the app: "only me" goes to the
+        # caller alone, and a manual send still goes out when a rule stops the
+        # scheduled one, to the task's own list (the tenant's users).
+        sent_now = source == DAILY_RECAP_SOURCE and kwargs.get("manual") is True
+        if sent_now and kwargs.get("only_me") is True:
+            return [], [], True
 
         try:
             async with BaseDB.async_session(self.engine)() as session:
@@ -72,6 +80,8 @@ class NotificationProcessor:
             default_policy = await self._rules_service.get_default_policy(tenant_id, source)
             outcome = resolve_outcome(matched_rules, source=source, honour_batch=False, default_policy=default_policy)
             if outcome.response is not None:
+                if sent_now:
+                    return [], [], True
                 if stop is not None:
                     stop.update(delivery_records.stopped(outcome, matched_rules))
                 return None

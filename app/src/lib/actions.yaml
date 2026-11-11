@@ -5292,6 +5292,41 @@ actions:
           value_from_env: NOTIFICATION_SERVER_TOKEN
     permissions:
       - role: tenant_admin
+  - name: notifications_get_daily_email_settings
+    comment: Read this tenant's daily email send hour (UTC) and subject prefix, or the 05:00 default
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/reports'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+  - name: notifications_upsert_daily_email_settings
+    comment: Set this tenant's daily email send hour (UTC, 0-23) and subject prefix (up to 20 characters)
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/reports'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+  - name: notifications_execute_daily_email
+    comment: Send this tenant's three daily emails now, to their usual recipients or to the caller alone (only_me); works even when a rule stops the scheduled send, at most once every 5 minutes
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/reports'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+      timeout: 120
+    permissions:
+      - role: tenant_admin
   - name: notifications_list_default_policies
     comment: List what happens to notifications no rule matches, for all types and per type
     definition:

@@ -135,34 +135,19 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				ctx.GetLogger().Info("cron: proactive nudges done", "duration", time.Since(t0))
 			})
 			c.JSON(200, gin.H{"status": "ok"})
-		case "daily-highlight-report":
-			reportRequest := reports.TenantReportRequest{}
-			err := common.UnmarshalMapToStruct(actionPayload.Payload, &reportRequest)
-			if err != nil {
-				common.MetricsApiRequestsFailedTotal(c.Request.Context(), "rpc_cron", "unmarshal_payload_failed")
-				RespondError(c, err)
-				return
-			}
-
+		// daily-highlight-report is the old once-a-day trigger: a runbook-server
+		// rolled back to it still sends, and the send record keeps it to once.
+		case "daily-email-dispatch", "daily-highlight-report":
+			// The hour is taken once, here, so a slow run cannot cross into the
+			// next hour's tenants.
+			now := time.Now()
 			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				t0 := time.Now()
-				err = reports.SendDailyHighlightEmailReport(ctx, reportRequest)
-				if err != nil {
-					ctx.GetLogger().Error("cron: Daily highlight report failed", "error", err)
+				if err := reports.RunDailyEmailDispatch(ctx, now); err != nil {
+					ctx.GetLogger().Error("cron: daily email dispatch failed", "error", err)
 				}
-				ctx.GetLogger().Info("cron: Daily highlight report sent", "duration", time.Since(t0))
-				err = reports.SendDailyAgentStatusEmail(ctx, reportRequest)
-				if err != nil {
-					ctx.GetLogger().Error("cron: Daily agent status report failed", "error", err)
-				}
-				ctx.GetLogger().Info("cron: Daily agent status report sent", "duration", time.Since(t0))
-				err = reports.SendDailyEventsSummaryReport(ctx, reportRequest)
-				if err != nil {
-					ctx.GetLogger().Error("cron: Daily event summary report failed", "error", err)
-				}
-				ctx.GetLogger().Info("cron: Daily event summary report sent", "duration", time.Since(t0))
+				ctx.GetLogger().Info("cron: daily email dispatch done", "duration", time.Since(t0))
 			})
-
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Insight refresh":
 			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {

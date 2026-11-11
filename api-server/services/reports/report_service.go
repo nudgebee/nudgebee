@@ -15,7 +15,6 @@ import (
 	"nudgebee/services/query"
 	"nudgebee/services/security"
 	"nudgebee/services/tenant"
-	"nudgebee/services/user"
 	"slices"
 	"sort"
 	"strconv"
@@ -437,136 +436,119 @@ func getTroubleshootHighlights(context *security.RequestContext, tenantId string
 	return map[string]interface{}{"data": data}, nil
 }
 
-func SendDailyHighlightEmailReport(context *security.RequestContext, request TenantReportRequest) error {
-	startTime := time.Now()
-
-	tenants, err := tenant.ListTenantsWithActiveAccounts(context, false)
+// sendDailyHighlights queues the daily highlights email for one tenant.
+func sendDailyHighlights(context *security.RequestContext, tenant models.Tenant, opts dailyEmailOptions) (DailyEmailOutcome, error) {
+	accounts, err := account.ListActiveAccountsWithConnectedAgents(context, tenant.Id, false)
 	if err != nil {
-		context.GetLogger().Error("error sending daily_highlight_report slack notification", "error", err)
-		return err
+		return DailyEmailOutcome{}, fmt.Errorf("listing connected accounts: %w", err)
+	}
+	if len(accounts) == 0 {
+		return skippedEmail(ReportDailyHighlights, skipNoConnectedClusters), nil
 	}
 
-	for _, tenant := range tenants {
+	accountIds := make([]string, len(accounts))
+	for i, acc := range accounts {
+		accountIds[i] = acc.Id
+	}
 
-		accounts, err := account.ListActiveAccountsWithConnectedAgents(context, tenant.Id, false)
+	emails, skip, err := dailyEmailRecipients(context, tenant.Id, opts)
+	if err != nil {
+		return DailyEmailOutcome{}, err
+	}
+	if skip != "" {
+		return skippedEmail(ReportDailyHighlights, skip), nil
+	}
+
+	dateNow := time.Now().Truncate(time.Minute)
+	yesterday := dateNow.AddDate(0, 0, -1)
+
+	dateNowFormatted := dateNow.Format("2006-01-02 15:04:05-07:00")
+	yesterdayFormatted := yesterday.Format("2006-01-02 15:04:05-07:00")
+	dayBeforeFormatted := yesterday.AddDate(0, 0, -1).Format("2006-01-02 15:04:05-07:00")
+
+	// Run independent queries concurrently
+	var (
+		highlight1           map[string]interface{}
+		highlight2           map[string]interface{}
+		insights             common.GqlResponse
+		totalOpportunityLost float64
+	)
+
+	own := ownNamespacesForReport(context, tenant.Id)
+	g, _ := errgroup.WithContext(context.GetContext())
+	g.Go(func() error {
+		var err error
+		highlight1, err = getTroubleshootHighlights(context, tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
+		return err
+	})
+	g.Go(func() error {
+		// The day before only feeds the "vs yesterday" comparison. Without it the
+		// report is still right, so send it with no comparison (highlight2 nil:
+		// the templates then show none) rather than skip the tenant's report.
+		prev, err := getTroubleshootHighlights(context, tenant.Id, dayBeforeFormatted, yesterdayFormatted, accountIds, own)
 		if err != nil {
-			context.GetLogger().Error("error getting agent status by tenant", "error", err)
-			continue
-		}
-		if len(accounts) == 0 {
-			context.GetLogger().Warn("no active account found for tenant", "tenant", tenant.Id)
-			continue
-		}
-
-		accountIds := make([]string, len(accounts))
-		for i, acc := range accounts {
-			accountIds[i] = acc.Id
-		}
-
-		users, err := user.GetUserByTenant(context, tenant.Id)
-		if err != nil || len(users) == 0 {
-			context.GetLogger().Error("error getting users by tenant or no users found in tenant", "error", err)
-			continue
-		}
-
-		emails := getEmailsFromUsers(users)
-
-		dateNow := time.Now().Truncate(time.Minute)
-		yesterday := dateNow.AddDate(0, 0, -1)
-
-		dateNowFormatted := dateNow.Format("2006-01-02 15:04:05-07:00")
-		yesterdayFormatted := yesterday.Format("2006-01-02 15:04:05-07:00")
-		dayBeforeFormatted := yesterday.AddDate(0, 0, -1).Format("2006-01-02 15:04:05-07:00")
-
-		// Run independent queries concurrently
-		var (
-			highlight1           map[string]interface{}
-			highlight2           map[string]interface{}
-			insights             common.GqlResponse
-			totalOpportunityLost float64
-		)
-
-		own := ownNamespacesForReport(context, tenant.Id)
-		g, _ := errgroup.WithContext(context.GetContext())
-		g.Go(func() error {
-			var err error
-			highlight1, err = getTroubleshootHighlights(context, tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
-			return err
-		})
-		g.Go(func() error {
-			// The day before only feeds the "vs yesterday" comparison. Without it the
-			// report is still right, so send it with no comparison (highlight2 nil:
-			// the templates then show none) rather than skip the tenant's report.
-			prev, err := getTroubleshootHighlights(context, tenant.Id, dayBeforeFormatted, yesterdayFormatted, accountIds, own)
-			if err != nil {
-				context.GetLogger().Warn("daily highlight: previous day's counts unavailable, sending without comparison", "tenant", tenant.Id, "error", err)
-				return nil
-			}
-			highlight2 = prev
+			context.GetLogger().Warn("daily highlight: previous day's counts unavailable, sending without comparison", "tenant", tenant.Id, "error", err)
 			return nil
-		})
-		g.Go(func() error {
-			var err error
-			insights, err = fetchDailyK8sInsights(tenant.Id)
-			return err
-		})
-		g.Go(func() error {
-			val, err := calculateOpportunityLost(context, tenant.Id, accountIds)
-			if err != nil {
-				context.GetLogger().Warn("error calculating opportunity lost, defaulting to 0", "error", err)
-				return nil // non-fatal, default to 0
-			}
-			totalOpportunityLost = val
-			return nil
-		})
-
-		if err := g.Wait(); err != nil {
-			context.GetLogger().Error("error running parallel queries", "error", err)
-			continue
 		}
+		highlight2 = prev
+		return nil
+	})
+	g.Go(func() error {
+		var err error
+		insights, err = fetchDailyK8sInsights(tenant.Id)
+		return err
+	})
+	g.Go(func() error {
+		val, err := calculateOpportunityLost(context, tenant.Id, accountIds)
+		if err != nil {
+			context.GetLogger().Warn("error calculating opportunity lost, defaulting to 0", "error", err)
+			return nil // non-fatal, default to 0
+		}
+		totalOpportunityLost = val
+		return nil
+	})
 
-		// Filter cloud_accounts to only include accounts with connected agents
-		if cloudAccounts, ok := insights.Data["cloud_accounts"].([]interface{}); ok {
-			accountIdSet := make(map[string]struct{}, len(accountIds))
-			for _, id := range accountIds {
-				accountIdSet[id] = struct{}{}
-			}
-			filtered := make([]interface{}, 0, len(cloudAccounts))
-			for _, acc := range cloudAccounts {
-				if accMap, ok := acc.(map[string]interface{}); ok {
-					if id, ok := accMap["id"].(string); ok {
-						if _, exists := accountIdSet[id]; exists {
-							filtered = append(filtered, acc)
-						}
+	if err := g.Wait(); err != nil {
+		return DailyEmailOutcome{}, fmt.Errorf("running highlight queries: %w", err)
+	}
+
+	// Filter cloud_accounts to only include accounts with connected agents
+	if cloudAccounts, ok := insights.Data["cloud_accounts"].([]interface{}); ok {
+		accountIdSet := make(map[string]struct{}, len(accountIds))
+		for _, id := range accountIds {
+			accountIdSet[id] = struct{}{}
+		}
+		filtered := make([]interface{}, 0, len(cloudAccounts))
+		for _, acc := range cloudAccounts {
+			if accMap, ok := acc.(map[string]interface{}); ok {
+				if id, ok := accMap["id"].(string); ok {
+					if _, exists := accountIdSet[id]; exists {
+						filtered = append(filtered, acc)
 					}
 				}
 			}
-			insights.Data["cloud_accounts"] = filtered
 		}
-
-		if isPayloadEmpty(insights) {
-			context.GetLogger().Info("Skipping message publish due to empty payload", "tenant", tenant.Id)
-			continue
-		}
-
-		h1Data, _ := highlight1["data"].(map[string]interface{})
-		recommendationGroupings, _ := h1Data["recommendation_groupings"].(map[string]interface{})
-		totalPotentialSavings := calculateTotalPotentialSavings(recommendationGroupings)
-
-		context.GetLogger().Info("preparing daily_highlight_report email to ", "users", slog.AnyValue(emails), "tenant", tenant.Id)
-		insights.Data["recommendation_security_groupings_v2"] = map[string]interface{}{"rows": []interface{}{}}
-		clusterCount, attentionCount := computeDailySummaryStats(insights, highlight1)
-		message := prepareEmailMessage(emails, totalPotentialSavings, totalOpportunityLost, highlight1, highlight2, insights, tenant, clusterCount, attentionCount)
-		context.GetLogger().Debug("Payload", "Payload", message)
-		err = common.MqPublishNotification(context.GetContext(), message)
-		if err != nil {
-			context.GetLogger().Error("error sending daily_highlight_report email", "error", err)
-			continue
-		}
+		insights.Data["cloud_accounts"] = filtered
 	}
 
-	context.GetLogger().Info("time taken to send report email", "time", time.Since(startTime).String())
-	return nil
+	if isPayloadEmpty(insights) {
+		return skippedEmail(ReportDailyHighlights, skipNoOpenInsights), nil
+	}
+
+	h1Data, _ := highlight1["data"].(map[string]interface{})
+	recommendationGroupings, _ := h1Data["recommendation_groupings"].(map[string]interface{})
+	totalPotentialSavings := calculateTotalPotentialSavings(recommendationGroupings)
+
+	context.GetLogger().Info("preparing daily_highlight_report email to ", "users", slog.AnyValue(emails), "tenant", tenant.Id)
+	insights.Data["recommendation_security_groupings_v2"] = map[string]interface{}{"rows": []interface{}{}}
+	clusterCount, attentionCount := computeDailySummaryStats(insights, highlight1)
+	message := prepareEmailMessage(emails, totalPotentialSavings, totalOpportunityLost, highlight1, highlight2, insights, tenant, clusterCount, attentionCount)
+	opts.apply(message)
+	context.GetLogger().Debug("Payload", "Payload", message)
+	if err := common.MqPublishNotification(context.GetContext(), message); err != nil {
+		return DailyEmailOutcome{}, fmt.Errorf("queueing daily highlights email: %w", err)
+	}
+	return queuedEmail(ReportDailyHighlights), nil
 }
 
 func isPayloadEmpty(insights common.GqlResponse) bool {
@@ -590,90 +572,70 @@ func calculateTotalPotentialSavings(data map[string]interface{}) float64 {
 	return totalSavings
 }
 
-func SendDailyAgentStatusEmail(context *security.RequestContext, query TenantReportRequest) error {
-	startTime := time.Now()
-
-	tenants, err := tenant.ListTenantsWithActiveAccounts(context, false)
+// sendDailyAgentStatus queues the daily agent status email for one tenant.
+func sendDailyAgentStatus(context *security.RequestContext, tenant models.Tenant, opts dailyEmailOptions) (DailyEmailOutcome, error) {
+	accounts, err := account.ListActiveAccountsWithConnectedAgents(context, tenant.Id, false)
 	if err != nil {
-		context.GetLogger().Error("Error listing tenants", "error", err)
-		return err
+		return DailyEmailOutcome{}, fmt.Errorf("listing connected accounts: %w", err)
+	}
+	if len(accounts) == 0 {
+		return skippedEmail(ReportDailyAgentStatus, skipNoConnectedClusters), nil
 	}
 
-	for _, tenant := range tenants {
+	emails, skip, err := dailyEmailRecipients(context, tenant.Id, opts)
+	if err != nil {
+		return DailyEmailOutcome{}, err
+	}
+	if skip != "" {
+		return skippedEmail(ReportDailyAgentStatus, skip), nil
+	}
 
-		accounts, err := account.ListActiveAccountsWithConnectedAgents(context, tenant.Id, false)
-		if err != nil {
-			context.GetLogger().Error("Error listing active accounts with connected agents for tenant", "tenant", tenant.Id, "error", err)
-			continue
-		}
-		if len(accounts) == 0 {
-			context.GetLogger().Warn("No active accounts found for tenant", "tenant", tenant.Id)
-			continue
-		}
+	accountIds := make([]string, len(accounts))
+	for i, acc := range accounts {
+		accountIds[i] = acc.Id
+	}
 
-		users, err := user.GetUserByTenant(context, tenant.Id)
-		if err != nil {
-			context.GetLogger().Error("Error getting users for tenant", "tenant", tenant.Id, "error", err)
-			continue
-		}
-		if len(users) == 0 {
-			context.GetLogger().Warn("No users found for tenant", "tenant", tenant.Id)
-			continue
-		}
+	// Batch query: fetch all agents for all accounts in one call
+	batchedAgentStatus, err := fetchBatchedAgentStatus(accountIds, "k8s")
+	if err != nil {
+		return DailyEmailOutcome{}, fmt.Errorf("fetching agent status: %w", err)
+	}
 
-		emails := getEmailsFromUsers(users)
-
-		accountIds := make([]string, len(accounts))
-		for i, acc := range accounts {
-			accountIds[i] = acc.Id
-		}
-
-		// Batch query: fetch all agents for all accounts in one call
-		batchedAgentStatus, err := fetchBatchedAgentStatus(accountIds, "k8s")
-		if err != nil {
-			context.GetLogger().Error("Error executing batched DB query for agent status", "tenant", tenant.Id, "error", err)
-			continue
-		}
-
-		// Group agent results by cloud_account_id
-		agentsByAccount := make(map[string][]interface{})
-		if agents, ok := batchedAgentStatus.Data["agent"].([]interface{}); ok {
-			for _, agent := range agents {
-				if agentMap, ok := agent.(map[string]interface{}); ok {
-					if accID, ok := agentMap["cloud_account_id"].(string); ok {
-						agentsByAccount[accID] = append(agentsByAccount[accID], agent)
-					}
+	// Group agent results by cloud_account_id
+	agentsByAccount := make(map[string][]interface{})
+	if agents, ok := batchedAgentStatus.Data["agent"].([]interface{}); ok {
+		for _, agent := range agents {
+			if agentMap, ok := agent.(map[string]interface{}); ok {
+				if accID, ok := agentMap["cloud_account_id"].(string); ok {
+					agentsByAccount[accID] = append(agentsByAccount[accID], agent)
 				}
 			}
 		}
-
-		var accountAgentStatus []map[string]interface{}
-		for _, act := range accounts {
-			agentDetails := agentsByAccount[act.Id]
-			accountAgentDetails := map[string]interface{}{
-				"account_name": act.AccountName,
-				"account_id":   act.Id,
-				"agent_details": common.GqlResponse{
-					Data: map[string]any{"agent": agentDetails},
-				},
-			}
-			accountAgentStatus = append(accountAgentStatus, accountAgentDetails)
-		}
-
-		context.GetLogger().Info("Preparing daily_agent_status report email", "users", emails, "tenant", tenant.Id)
-
-		total, disconnected, partial := computeAgentStatusStats(accounts, agentsByAccount)
-		message := prepareAgentEmailMessage(emails, accountAgentStatus, tenant, total, disconnected, partial)
-		context.GetLogger().Debug("Message payload prepared", "payload", message)
-		err = common.MqPublishNotification(context.GetContext(), message)
-		if err != nil {
-			context.GetLogger().Error("Error publishing message to RabbitMQ", "error", err)
-			continue
-		}
 	}
 
-	context.GetLogger().Info("Time taken to send daily agent status email", "duration", time.Since(startTime).String())
-	return nil
+	var accountAgentStatus []map[string]interface{}
+	for _, act := range accounts {
+		agentDetails := agentsByAccount[act.Id]
+		accountAgentDetails := map[string]interface{}{
+			"account_name": act.AccountName,
+			"account_id":   act.Id,
+			"agent_details": common.GqlResponse{
+				Data: map[string]any{"agent": agentDetails},
+			},
+		}
+		accountAgentStatus = append(accountAgentStatus, accountAgentDetails)
+	}
+
+	context.GetLogger().Info("Preparing daily_agent_status report email", "users", emails, "tenant", tenant.Id)
+
+	total, disconnected, partial := computeAgentStatusStats(accounts, agentsByAccount)
+	message := prepareAgentEmailMessage(emails, accountAgentStatus, tenant, total, disconnected, partial)
+	opts.apply(message)
+	context.GetLogger().Debug("Message payload prepared", "payload", message)
+	if err := common.MqPublishNotification(context.GetContext(), message); err != nil {
+		return DailyEmailOutcome{}, fmt.Errorf("queueing daily agent status email: %w", err)
+	}
+	return queuedEmail(ReportDailyAgentStatus), nil
 }
 
 func prepareAgentEmailMessage(emails []string, accountAgentStatus any, tenant models.Tenant, total, disconnected, partial int) map[string]interface{} {
@@ -857,108 +819,89 @@ func prepareTroubleshootSummaryQuery(tenant, startDate, endDate string, accountI
 	}
 }
 
-func SendDailyEventsSummaryReport(context *security.RequestContext, request TenantReportRequest) error {
-	startTime := time.Now()
-
-	tenants, err := tenant.ListTenantsWithActiveAccounts(context, false)
+// sendDailyEventsSummary queues the daily events summary email for one tenant.
+func sendDailyEventsSummary(context *security.RequestContext, tenant models.Tenant, opts dailyEmailOptions) (DailyEmailOutcome, error) {
+	accounts, err := account.ListActiveAccountsWithConnectedAgents(context, tenant.Id, false)
 	if err != nil {
-		context.GetLogger().Error("error sending events summary notification", "error", err)
-		return err
+		return DailyEmailOutcome{}, fmt.Errorf("listing connected accounts: %w", err)
+	}
+	if len(accounts) == 0 {
+		return skippedEmail(ReportDailyEventsSummary, skipNoConnectedClusters), nil
 	}
 
-	for _, tenant := range tenants {
-
-		accounts, err := account.ListActiveAccountsWithConnectedAgents(context, tenant.Id, false)
-		if err != nil {
-			context.GetLogger().Error("error getting agent status by tenant", "error", err)
-			continue
-		}
-		if len(accounts) == 0 {
-			context.GetLogger().Warn("no active account found for tenant", "tenant", tenant.Id)
-			continue
-		}
-
-		accountIds := make([]string, len(accounts))
-		for i, acc := range accounts {
-			accountIds[i] = acc.Id
-		}
-
-		users, err := user.GetUserByTenant(context, tenant.Id)
-		if err != nil || len(users) == 0 {
-			context.GetLogger().Error("error getting users by tenant or no users found in tenant", "error", err)
-			continue
-		}
-
-		emails := getEmailsFromUsers(users)
-
-		dateNow := time.Now().Truncate(time.Minute)
-		yesterday := dateNow.AddDate(0, 0, -1)
-
-		dateNowFormatted := dateNow.Format("2006-01-02 15:04:05-07:00")
-		yesterdayFormatted := yesterday.Format("2006-01-02 15:04:05-07:00")
-
-		own := ownNamespacesForReport(context, tenant.Id)
-		queryRequest := prepareDailyTroubleshootCountsQuery(tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
-		response, err := executeReportQuery(context, queryRequest)
-		if err != nil {
-			context.GetLogger().Error("Error executing query", "error", err)
-			continue
-		}
-
-		dailyEventCounts := map[string]interface{}{
-			"data": map[string]interface{}{
-				"event_groupings": map[string]interface{}{
-					"rows": response.Rows,
-				},
-			},
-		}
-
-		queryRequest = prepareTroubleshootSummaryQuery(tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
-		response, err = executeReportQuery(context, queryRequest)
-		if err != nil {
-			context.GetLogger().Error("Error executing query", "error", err)
-			continue
-		}
-		dailyEventSummarised := map[string]interface{}{
-			"data": map[string]interface{}{
-				"event_groupings": map[string]interface{}{
-					"rows": response.Rows,
-				},
-			},
-		}
-
-		accountList, err := fetchK8sAccountList(tenant.Id)
-		if err != nil {
-			context.GetLogger().Error("Error executing query", "error", err)
-			continue
-		}
-
-		totalEvents, totalHigh, accountCount := computeEventsSummaryStats(accountList, dailyEventCounts)
-		message := prepareEventsSummaryEmailMessage(emails, dailyEventCounts, dailyEventSummarised, accountList, tenant, totalEvents, totalHigh, accountCount)
-		eventCountRows, err := ExtractEventsSummarisedRows(message, "parameters")
-		if err != nil {
-			context.GetLogger().Warn("could not extract summarized rows", "error", err)
-			continue
-		}
-		eventSummarizedRows, err := ExtractEventCountRows(message, "parameters")
-		if err != nil {
-			context.GetLogger().Warn("could not extract rows", "error", err)
-			continue
-		}
-		if len(eventCountRows) == 0 || len(eventSummarizedRows) == 0 {
-			context.GetLogger().Warn("no events to send, skipping publish")
-			continue
-		}
-		context.GetLogger().Debug("Message payload prepared", "payload", message)
-		err = common.MqPublishNotification(context.GetContext(), message)
-		if err != nil {
-			context.GetLogger().Error("Error publishing message to RabbitMQ", "error", err)
-			continue
-		}
+	accountIds := make([]string, len(accounts))
+	for i, acc := range accounts {
+		accountIds[i] = acc.Id
 	}
 
-	context.GetLogger().Info("time taken to send report email", "time", time.Since(startTime).String())
-	return nil
+	emails, skip, err := dailyEmailRecipients(context, tenant.Id, opts)
+	if err != nil {
+		return DailyEmailOutcome{}, err
+	}
+	if skip != "" {
+		return skippedEmail(ReportDailyEventsSummary, skip), nil
+	}
+
+	dateNow := time.Now().Truncate(time.Minute)
+	yesterday := dateNow.AddDate(0, 0, -1)
+
+	dateNowFormatted := dateNow.Format("2006-01-02 15:04:05-07:00")
+	yesterdayFormatted := yesterday.Format("2006-01-02 15:04:05-07:00")
+
+	own := ownNamespacesForReport(context, tenant.Id)
+	queryRequest := prepareDailyTroubleshootCountsQuery(tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
+	response, err := executeReportQuery(context, queryRequest)
+	if err != nil {
+		return DailyEmailOutcome{}, fmt.Errorf("querying event counts: %w", err)
+	}
+
+	dailyEventCounts := map[string]interface{}{
+		"data": map[string]interface{}{
+			"event_groupings": map[string]interface{}{
+				"rows": response.Rows,
+			},
+		},
+	}
+
+	queryRequest = prepareTroubleshootSummaryQuery(tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
+	response, err = executeReportQuery(context, queryRequest)
+	if err != nil {
+		return DailyEmailOutcome{}, fmt.Errorf("querying event summary: %w", err)
+	}
+	dailyEventSummarised := map[string]interface{}{
+		"data": map[string]interface{}{
+			"event_groupings": map[string]interface{}{
+				"rows": response.Rows,
+			},
+		},
+	}
+
+	accountList, err := fetchK8sAccountList(tenant.Id)
+	if err != nil {
+		return DailyEmailOutcome{}, fmt.Errorf("listing accounts: %w", err)
+	}
+
+	totalEvents, totalHigh, accountCount := computeEventsSummaryStats(accountList, dailyEventCounts)
+	message := prepareEventsSummaryEmailMessage(emails, dailyEventCounts, dailyEventSummarised, accountList, tenant, totalEvents, totalHigh, accountCount)
+	// The extractors fail only on the shape of the message built above, which a
+	// retry cannot change, so a failure counts as nothing to send.
+	eventCountRows, err := ExtractEventsSummarisedRows(message, "parameters")
+	if err != nil {
+		context.GetLogger().Warn("could not extract summarised rows", "tenant", tenant.Id, "error", err)
+	}
+	eventSummarizedRows, err := ExtractEventCountRows(message, "parameters")
+	if err != nil {
+		context.GetLogger().Warn("could not extract event count rows", "tenant", tenant.Id, "error", err)
+	}
+	if len(eventCountRows) == 0 || len(eventSummarizedRows) == 0 {
+		return skippedEmail(ReportDailyEventsSummary, skipNoEvents), nil
+	}
+	opts.apply(message)
+	context.GetLogger().Debug("Message payload prepared", "payload", message)
+	if err := common.MqPublishNotification(context.GetContext(), message); err != nil {
+		return DailyEmailOutcome{}, fmt.Errorf("queueing daily events summary email: %w", err)
+	}
+	return queuedEmail(ReportDailyEventsSummary), nil
 }
 
 func prepareEventsSummaryEmailMessage(emails []string, dailyEventCounts any, dailyEventSummarised any, accountList any, tenant models.Tenant, totalEvents, totalHigh int64, accountCount int) map[string]interface{} {

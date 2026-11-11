@@ -61,6 +61,8 @@ interface Props {
   rules: Rule[];
   accounts: RuleAccount[];
   destinations: Destination[];
+  // The daily email's send time, shown at the end of a daily email rule's sentence.
+  dailyTime?: string;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -81,7 +83,7 @@ const Hint: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600] }}>{children}</Typography>
 );
 
-const RuleEditorModal: React.FC<Props> = ({ request, rules, accounts, destinations, onClose, onSaved }) => {
+const RuleEditorModal: React.FC<Props> = ({ request, rules, accounts, destinations, dailyTime, onClose, onSaved }) => {
   const open = !!request;
   const [draft, setDraft] = useState<Rule | null>(null);
   const [named, setNamed] = useState(false);
@@ -364,7 +366,7 @@ const RuleEditorModal: React.FC<Props> = ({ request, rules, accounts, destinatio
             <RuleStatusLabel rule={preview} />
           </Box>
           <Box sx={{ fontSize: ds.text.body, lineHeight: 1.6, color: ds.gray[700] }}>
-            <RuleSentence rule={preview} accountName={accountName} />
+            <RuleSentence rule={preview} accountName={accountName} dailyTime={dailyTime} />
           </Box>
         </Card>
         {issues.map((issue) => (
