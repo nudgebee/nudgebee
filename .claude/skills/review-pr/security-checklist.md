@@ -12,15 +12,44 @@ on a public PR.
 2. Spawn a **fresh-context subagent** (Task/Agent tool). Give it: the diff, the list of changed
    files (readable at their full paths), and this file. Not your own review notes — it should
    form its own read.
+   - Tell it to load the [`security-audit`](../security-audit/SKILL.md) skill in **guidance
+     mode**. That means no output directory and no six-phase run. Have it apply that skill's
+     core principles: the candidate gate (lower-trust principal, input, control, crossed
+     boundary, concrete result), "defense-in-depth gaps are not vulnerabilities", and the
+     severity anchors.
+   - Have it read only the domain file(s) for areas the diff actually touches, and none
+     otherwise:
+     - [`DATA-ISOLATION-AND-LIFECYCLE.md`](../security-audit/DATA-ISOLATION-AND-LIFECYCLE.md) for tenant or account scoping
+     - [`PROTOCOLS-RPC-AND-MESSAGING.md`](../security-audit/PROTOCOLS-RPC-AND-MESSAGING.md) for RPC actions, the relay, webhooks or queues
+     - [`AI-AND-LLM.md`](../security-audit/AI-AND-LLM.md) for agent tools or LLM output reaching a command or query
+     - [`WEB-PROTOCOL-AND-AUTH.md`](../security-audit/WEB-PROTOCOL-AND-AUTH.md) for sessions, the gateway or OAuth
+     - [`CLOUD-AND-DEPLOYMENT.md`](../security-audit/CLOUD-AND-DEPLOYMENT.md) for Helm, RBAC or IAM templates
+     - [`SUPPLY-CHAIN-AND-RELEASE.md`](../security-audit/SUPPLY-CHAIN-AND-RELEASE.md) for CI, dependencies or images
+   - If `docs/ee/security-review-context.md` exists, have it read that first. It holds this
+     codebase's threat model, guard locations and accepted decisions.
 3. Ask it to trace each changed entry point **source → sink** (request/event/LLM output →
    query, command, URL fetch, file path, outbound call, log line) and report only findings it
    can point to with `file:line` and a concrete input that triggers them. "Consider validating
-   input" with no path is not a finding.
-4. Each finding carries: severity (`high` = cross-tenant access, privilege escalation, RCE,
-   secret exposure, auth bypass; `medium` = needs another condition or a privileged actor;
-   `low` = hardening), the triggering input, and the fix.
+   input" with no path is not a finding. A lead that depends on a fact outside the source
+   (deployed config, ingress, provider policy) is `needs_validation` with that exact fact. It
+   gets no severity. Post it as a question to the author, not as a severity-badged finding.
+4. Each finding carries: severity, the triggering input, and the fix. Use the skill's severity
+   anchors and map them to this pass's three levels:
+   - `critical` or `high` → `high`: cross-tenant access, privilege escalation, RCE, secret
+     exposure, auth bypass.
+   - `medium` → `medium`: needs another condition or a privileged actor.
+   - `low` or `informational` → `low`: hardening.
 5. Verify every `high`/`medium` yourself by reading the code path before reporting it. Drop
    what doesn't survive.
+
+## Full audits
+
+This pass covers a diff. For a whole service or the whole repo (periodic audits, or after an
+incident), run the `security-audit` skill in **full audit mode** instead. Ask explicitly ("full
+security audit of `runbook-server`"), pick a profile (`quick` / `standard` / `deep`), and keep
+its output directory outside the repo (the default is `~/security-audit-skill/...`). Audit the
+current `origin/main`, not a local branch that may be weeks behind, and state whether each
+finding is also on the production branch.
 
 ## What to check
 
