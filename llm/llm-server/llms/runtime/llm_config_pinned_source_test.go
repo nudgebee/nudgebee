@@ -1242,7 +1242,7 @@ func ctxWithWholePin(source string, tier ModelTier) *security.RequestContext {
 // fallback and a second config (int-chosen) with a fallback, a tier and an agent override.
 func seedChosenAndDefault(t *testing.T, acct string) {
 	t.Helper()
-	seedDBConfig(t, acct, map[string]string{
+	seedDBConfigFrom(t, acct, "int-default", "v1", map[string]string{
 		"llm_provider": "openai", "llm_model_name": "gpt-default", "llm_provider_api_key": "default-key",
 	})
 	seedLLMIntegrations(t, acct,
@@ -1272,6 +1272,7 @@ func TestResolveLLMConfig_WholeConfig_UsesThatConfigsFallback(t *testing.T) {
 	assert.False(t, res.IsOverridden, "a whole config must not switch off fallbacks and retries")
 	assert.Equal(t, "gemini-2.5-flash", res.Model)
 	assert.Equal(t, "chosen-key", getLLMApiKey("acct-whole", "googleai", "", false, res))
+	assert.Equal(t, "int-chosen", res.integrationID)
 	assert.Equal(t, "db:int-chosen:all", configSourceOf(res))
 
 	fb, err := configuredFallback(ctx, "acct-whole", res)
@@ -1313,6 +1314,7 @@ func TestResolveLLMConfig_WholeEnvConfig_IgnoresTheAccountsConfig(t *testing.T) 
 	res, err := ResolveLLMConfig(ctxWithWholePin("env:all", ""), "acct-whole-env", "", "")
 	require.NoError(t, err)
 	assert.Equal(t, "gemini-3-flash-preview", res.Model, "System must not pick up the account's own config")
+	assert.Empty(t, res.integrationID)
 	fb, err := configuredFallback(nil, "acct-whole-env", res)
 	require.NoError(t, err)
 	assert.Nil(t, fb)

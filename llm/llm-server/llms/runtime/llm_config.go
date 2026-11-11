@@ -2403,7 +2403,7 @@ func ResolveLLMConfig(ctx *security.RequestContext, accountId, agentName string,
 	// Fetch DB config ONCE for the entire resolution process
 	var dbConfig map[string]string
 	if whole != nil {
-		result.dbConfig = whole.dbConfig
+		result.dbConfig, result.integrationID, result.integrationVersion = whole.dbConfig, whole.integrationID, whole.integrationVersion
 		result.chosenConfigSource = whole.source
 	} else if accountId != "" {
 		dbFetchStart := time.Now()
@@ -3228,8 +3228,10 @@ func ParseConfigSourceId(sourceId string) (*ParsedConfigSource, error) {
 // wholeConfigChoice is the config a whole-config source (env:all, db:<uuid>:all)
 // names, read in place of the account's own config.
 type wholeConfigChoice struct {
-	source   string
-	dbConfig map[string]string // empty, not nil, for env:all so the account's config is never read
+	source             string
+	dbConfig           map[string]string // empty, not nil, for env:all so the account's config is never read
+	integrationID      string
+	integrationVersion string
 }
 
 // wholeConfigChoiceFor returns the whole config sourceId chooses, or nil when the
@@ -3252,13 +3254,14 @@ func wholeConfigChoiceFor(ctx *security.RequestContext, sourceId, pinnedModel, a
 	}
 	choice := &wholeConfigChoice{source: sourceId, dbConfig: map[string]string{}}
 	if parsed.Layer == "db" {
-		cfg, err := IntegrationConfigForPin(ctx, accountId, "", parsed.IntegrationUuid)
+		cfg, version, err := integrationConfigAndVersionForPin(ctx, accountId, "", parsed.IntegrationUuid)
 		if err != nil {
 			return nil, err
 		}
 		if cfg != nil {
 			choice.dbConfig = cfg
 		}
+		choice.integrationID, choice.integrationVersion = parsed.IntegrationUuid, version
 	}
 	return choice, nil
 }
