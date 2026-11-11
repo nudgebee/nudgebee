@@ -80,7 +80,7 @@ func (c *UniqueKeyComponents) Validate() error {
 // ParseUniqueKey parses a unique key string into components
 // Expected format: {cloud_provider}:{account}:{location}:{NodeType}:{hierarchy}:{name}
 func ParseUniqueKey(uniqueKey string) (*UniqueKeyComponents, error) {
-	parts := strings.Split(uniqueKey, ":")
+	parts := strings.SplitN(uniqueKey, ":", UniqueKeyPartCount)
 	if len(parts) != UniqueKeyPartCount {
 		return nil, fmt.Errorf("invalid unique key format: expected %d parts, got %d", UniqueKeyPartCount, len(parts))
 	}
@@ -142,7 +142,7 @@ func GetHierarchy(uniqueKey string) string {
 
 // GetName extracts the name from a unique key (sixth component)
 func GetName(uniqueKey string) string {
-	parts := strings.Split(uniqueKey, ":")
+	parts := strings.SplitN(uniqueKey, ":", UniqueKeyPartCount)
 	if len(parts) > 5 {
 		return parts[5]
 	}
@@ -151,7 +151,7 @@ func GetName(uniqueKey string) string {
 
 // IsValidUniqueKey checks if a unique key has the correct format
 func IsValidUniqueKey(uniqueKey string) bool {
-	parts := strings.Split(uniqueKey, ":")
+	parts := strings.SplitN(uniqueKey, ":", UniqueKeyPartCount)
 	return len(parts) == UniqueKeyPartCount
 }
 

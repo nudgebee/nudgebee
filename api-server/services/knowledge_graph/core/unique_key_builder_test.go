@@ -136,3 +136,23 @@ func TestExternalServiceCrossFlowSource(t *testing.T) {
 		t.Errorf("expected identical external-service keys: ebpf=%q traces=%q", ebpfKey, tracesKey)
 	}
 }
+
+func TestParseUniqueKeyWithColonsInName(t *testing.T) {
+	key := "k8s:acctA:us-central1:ContainerImage:gke-release/acs_agent:sha256:2c2c1234"
+	parsed, err := ParseUniqueKey(key)
+	if err != nil {
+		t.Fatalf("unexpected error parsing key: %v", err)
+	}
+	if parsed.Name != "sha256:2c2c1234" {
+		t.Errorf("got name %q, want %q", parsed.Name, "sha256:2c2c1234")
+	}
+	if parsed.NodeType != NodeTypeContainerImage {
+		t.Errorf("got nodeType %q, want %q", parsed.NodeType, NodeTypeContainerImage)
+	}
+	if name := GetName(key); name != "sha256:2c2c1234" {
+		t.Errorf("GetName() = %q, want %q", name, "sha256:2c2c1234")
+	}
+	if !IsValidUniqueKey(key) {
+		t.Errorf("IsValidUniqueKey(%q) = false, want true", key)
+	}
+}

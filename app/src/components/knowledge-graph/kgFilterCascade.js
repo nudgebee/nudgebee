@@ -83,8 +83,9 @@ export function buildNodeTypeOptions(nodeTypes, specificTypesByNodeType) {
 export const parseUniqueKey = (key) => {
   if (typeof key !== 'string') return null;
   const parts = key.split(':');
-  if (parts.length !== 6) return null;
-  const [provider, account, location, nodeType, hierarchy, name] = parts;
+  if (parts.length < 6) return null;
+  const [provider, account, location, nodeType, hierarchy] = parts;
+  const name = parts.slice(5).join(':');
   return { provider, account, location, nodeType, hierarchy, name };
 };
 

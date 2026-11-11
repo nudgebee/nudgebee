@@ -69,6 +69,16 @@ describe('parseUniqueKey', () => {
       name: 'dep1',
     });
   });
+  it('handles keys with more than 6 colon-separated parts (e.g. sha256 digests)', () => {
+    expect(parseUniqueKey('k8s:acctA:us-central1:ContainerImage:gke-release/acs_agent:sha256:2c2c1234')).toEqual({
+      provider: 'k8s',
+      account: 'acctA',
+      location: 'us-central1',
+      nodeType: 'ContainerImage',
+      hierarchy: 'gke-release/acs_agent',
+      name: 'sha256:2c2c1234',
+    });
+  });
   it('returns null for non-canonical keys', () => {
     expect(parseUniqueKey('legacy:flow:key')).toBeNull();
     expect(parseUniqueKey(undefined)).toBeNull();

@@ -4933,7 +4933,7 @@ func (s *Service) computeFilterOptions(tenantID string, filters *GraphFilters, n
 		result := make(map[string]string, len(src))
 		hasUnmapped := false
 		for uniqueKey, nodeID := range src {
-			parts := strings.Split(uniqueKey, ":")
+			parts := strings.SplitN(uniqueKey, ":", UniqueKeyPartCount)
 			if len(parts) == UniqueKeyPartCount {
 				accountID := parts[1]
 				if accountID != "" {
@@ -5062,7 +5062,7 @@ func (s *Service) computeFilterOptions(tenantID string, filters *GraphFilters, n
 		// bucket for this node (node_type is parts[3] of the unique_key). Ship the id per
 		// node so the client never has to recompute it (no Go/JS sort-order dependency).
 		ntIdx := -1
-		if parts := strings.Split(uk, ":"); len(parts) == UniqueKeyPartCount {
+		if parts := strings.SplitN(uk, ":", UniqueKeyPartCount); len(parts) == UniqueKeyPartCount {
 			if i, ok := nodeTypeIndex[parts[3]]; ok {
 				ntIdx = i
 			}
