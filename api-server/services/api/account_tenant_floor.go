@@ -151,6 +151,9 @@ var isTenantAccount = func(tenantId, accountId string) (bool, error) {
 	if _, err := uuid.Parse(tenantId); err != nil {
 		return false, nil // not a tenant id: nothing it names can be its account
 	}
+	if tenantId == accountId {
+		return true, nil
+	}
 	cached, ok := common.CacheGet(tenantAccountIdsNS, tenantId)
 	if ok {
 		var ids []string
