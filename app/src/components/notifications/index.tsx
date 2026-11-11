@@ -246,15 +246,17 @@ const Notifications = () => {
                 />
               }
               items={[
-                ...(rule.active
-                  ? []
-                  : [
-                      {
-                        id: `${rule.name}-turn-on`,
-                        label: 'Turn on',
-                        onSelect: () => saveRule({ ...rule }, `“${rule.name}” is on`, { is_active: true }),
-                      },
-                    ]),
+                rule.active
+                  ? {
+                      id: `${rule.name}-turn-off`,
+                      label: 'Turn off',
+                      onSelect: () => saveRule({ ...rule }, `“${rule.name}” is off`, { is_active: false }),
+                    }
+                  : {
+                      id: `${rule.name}-turn-on`,
+                      label: 'Turn on',
+                      onSelect: () => saveRule({ ...rule }, `“${rule.name}” is on`, { is_active: true }),
+                    },
                 {
                   id: `${rule.name}-duplicate`,
                   label: 'Duplicate',
