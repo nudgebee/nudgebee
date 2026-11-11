@@ -13,6 +13,7 @@ jest.mock('@api1/knowledge-graph', () => ({
     createManualNode: jest.fn(),
     updateManualNode: jest.fn(),
     getFilterOptions: jest.fn(),
+    getFilterOptionLabelValues: jest.fn(),
     listNodeRoles: jest.fn(),
     setNodeRole: jest.fn(),
     removeNodeRole: jest.fn(),
@@ -77,6 +78,7 @@ const renderDialog = (props = {}) => render(<EditManualNodeDialog open schema={S
 beforeEach(() => {
   jest.clearAllMocks();
   apiKnowledgeGraph.getFilterOptions.mockResolvedValue({ data: { data: { kg_get_filter_options: { data: { node_keys: [], node_ids: [] } } } } });
+  apiKnowledgeGraph.getFilterOptionLabelValues.mockResolvedValue({ data: { data: { kg_get_filter_values: { data: { values: [] } } } } });
 });
 
 it('keeps Declare disabled until a type and its compulsory fields are filled', () => {
@@ -175,6 +177,60 @@ it('shows a Kubernetes declaration with its namespace as a locked key field', ()
   expect(screen.getByTestId('manual-node-namespace')).toHaveValue('payments');
   expect(screen.getByTestId('manual-node-namespace')).toBeDisabled();
   expect(screen.queryByTestId('manual-node-region')).not.toBeInTheDocument();
+});
+
+const declareKubernetesDeployment = () => {
+  fireEvent.click(document.querySelector('#manual-node-place'));
+  // Account groups start collapsed.
+  fireEvent.click(screen.getByText('K8s'));
+  fireEvent.click(screen.getByText('prod-cluster'));
+  fireEvent.click(document.querySelector('#manual-node-type'));
+  fireEvent.click(screen.getByText('Kubernetes Deployment'));
+  fireEvent.change(screen.getByTestId('manual-node-name'), { target: { value: 'checkout' } });
+};
+
+it('offers the account’s namespaces already in the graph as a pick-list', async () => {
+  apiKnowledgeGraph.getFilterOptionLabelValues.mockResolvedValue({
+    data: { data: { kg_get_filter_values: { data: { values: ['default', 'payments'] } } } },
+  });
+  apiKnowledgeGraph.createManualNode.mockResolvedValue({ data: { data: { kg_create_manual_node: { data: { id: 5 } } } } });
+  renderDialog();
+  declareKubernetesDeployment();
+
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.getFilterOptionLabelValues).toHaveBeenCalledWith({
+      filterType: 'attribute',
+      filterKey: 'namespace',
+      accountIds: ['k8s-1'],
+    })
+  );
+  fireEvent.click(document.querySelector('#manual-node-namespace'));
+  fireEvent.click(await screen.findByText('payments'));
+  fireEvent.click(screen.getByRole('button', { name: 'Declare' }));
+
+  await waitFor(() => expect(apiKnowledgeGraph.createManualNode).toHaveBeenCalled());
+  expect(apiKnowledgeGraph.createManualNode.mock.calls[0][0]).toMatchObject({ cloud_account_id: 'k8s-1', name: 'checkout', namespace: 'payments' });
+});
+
+// Types a value the picker does not list, adds it with Enter and closes the popup.
+const typeInPicker = async (id, value) => {
+  fireEvent.click(document.getElementById(id));
+  const search = await screen.findByPlaceholderText('Search…');
+  fireEvent.change(search, { target: { value } });
+  fireEvent.keyDown(search, { key: 'Enter' });
+  fireEvent.keyDown(search, { key: 'Escape' });
+};
+
+it('accepts a namespace the graph does not have yet', async () => {
+  apiKnowledgeGraph.createManualNode.mockResolvedValue({ data: { data: { kg_create_manual_node: { data: { id: 6 } } } } });
+  renderDialog();
+  declareKubernetesDeployment();
+
+  await typeInPicker('manual-node-namespace', 'billing');
+  fireEvent.click(screen.getByRole('button', { name: 'Declare' }));
+
+  await waitFor(() => expect(apiKnowledgeGraph.createManualNode).toHaveBeenCalled());
+  expect(apiKnowledgeGraph.createManualNode.mock.calls[0][0]).toMatchObject({ namespace: 'billing' });
 });
 
 it('edits map and list properties in the shape the collector stores them', async () => {
@@ -490,10 +546,10 @@ it('sends every key field the type declares, including an Azure resource group',
   fireEvent.click(await screen.findByText(/SQL Database/));
 
   fireEvent.change(screen.getByTestId('manual-node-name'), { target: { value: 'sqlsrv1/orders' } });
-  fireEvent.change(screen.getByTestId('manual-node-region'), { target: { value: 'eastus' } });
+  await typeInPicker('manual-node-region', 'eastus');
   const declare = screen.getByRole('button', { name: 'Declare' });
   expect(declare).toBeDisabled(); // resource group still empty
-  fireEvent.change(screen.getByTestId('manual-node-resource_group'), { target: { value: ' rg-shop ' } });
+  await typeInPicker('manual-node-resource_group', ' rg-shop ');
   fireEvent.click(declare);
 
   await waitFor(() =>
@@ -507,6 +563,24 @@ it('sends every key field the type declares, including an Azure resource group',
       })
     )
   );
+});
+
+it('still offers the other fields’ values when one lookup fails', async () => {
+  apiKnowledgeGraph.getFilterOptionLabelValues.mockImplementation(({ filterKey }) =>
+    filterKey === 'region'
+      ? Promise.reject(new Error('boom'))
+      : Promise.resolve({ data: { data: { kg_get_filter_values: { data: { values: ['rg-shop'] } } } } })
+  );
+  renderDialog({ schema: AZURE_SCHEMA });
+
+  fireEvent.click(document.getElementById('manual-node-place'));
+  fireEvent.click(await screen.findByText('Prod Azure'));
+  fireEvent.click(document.getElementById('manual-node-type'));
+  fireEvent.click(await screen.findByText(/SQL Database/));
+
+  await waitFor(() => expect(apiKnowledgeGraph.getFilterOptionLabelValues).toHaveBeenCalledTimes(2));
+  fireEvent.click(document.getElementById('manual-node-resource_group'));
+  expect(await screen.findByText('rg-shop')).toBeInTheDocument();
 });
 
 it('shows an Azure declaration with its resource group as a locked key field', () => {

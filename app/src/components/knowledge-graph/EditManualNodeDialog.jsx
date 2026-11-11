@@ -40,6 +40,14 @@ const placeValue = (place) => place.cloud_account_id || OUTSIDE_ACCOUNTS;
 
 const EMPTY_KEYS = { name: '', region: '', namespace: '', resource_group: '', network: '' };
 
+// Key fields offered as a pick-list of the values already in the graph (scoped
+// to the account). A new value can still be typed: the resource is not
+// collected yet, so its namespace, region or resource group may not be either.
+const SUGGESTED_KEY_FIELDS = ['namespace', 'region', 'resource_group'];
+
+// The current value stays selectable even when the graph does not have it.
+const withCurrent = (options, value) => (value && !options.some((o) => o.value === value) ? [{ value, label: value }, ...options] : options);
+
 // The type picker's entry for introducing a kind the tenant does not use yet.
 export const NEW_KIND = '__new_kind__';
 
@@ -187,6 +195,8 @@ const EditManualNodeDialog = ({ open, row, initial, schema, onClose, onSaved, on
   const [labels, setLabels] = useState([]);
   const [networks, setNetworks] = useState([]);
   const [loadingNetworks, setLoadingNetworks] = useState(false);
+  const [keyOptions, setKeyOptions] = useState({});
+  const [loadingKeyOptions, setLoadingKeyOptions] = useState(false);
   const [existingNodeId, setExistingNodeId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   // What the node acts as (kg_node_roles): sent with a new declaration, and set
@@ -349,6 +359,42 @@ const EditManualNodeDialog = ({ open, row, initial, schema, onClose, onSaved, on
       cancelled = true;
     };
   }, [open, place, isOutside, networkField?.pick_node_type]);
+
+  // Values the graph already holds for the type's namespace / region / resource
+  // group, read from the nodes' query attributes. Editing locks the key fields,
+  // so only on declare.
+  const suggestedFields = (kind?.key_fields ?? []).filter((f) => SUGGESTED_KEY_FIELDS.includes(f.name)).map((f) => f.name);
+  const suggestedFieldsKey = suggestedFields.join(',');
+  useEffect(() => {
+    setKeyOptions({});
+    setLoadingKeyOptions(false);
+    if (!open || isEdit || !suggestedFieldsKey) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingKeyOptions(true);
+    const accountIds = isOutside ? undefined : [place];
+    // One field's failed lookup leaves only that list empty; typing still works.
+    Promise.all(
+      suggestedFieldsKey.split(',').map((filterKey) =>
+        apiKnowledgeGraph
+          .getFilterOptionLabelValues({ filterType: 'attribute', filterKey, accountIds })
+          .then((res) => {
+            const values = res?.data?.data?.kg_get_filter_values?.data?.values ?? [];
+            return [filterKey, values.map((v) => ({ value: v, label: v }))];
+          })
+          .catch((err) => {
+            console.error(`Failed to load ${filterKey} values:`, err);
+            return [filterKey, []];
+          })
+      )
+    )
+      .then((entries) => !cancelled && setKeyOptions(Object.fromEntries(entries)))
+      .finally(() => !cancelled && setLoadingKeyOptions(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isEdit, place, isOutside, suggestedFieldsKey]);
 
   const handlePlaceChange = (next) => {
     setPlace(next || OUTSIDE_ACCOUNTS);
@@ -611,6 +657,17 @@ const EditManualNodeDialog = ({ open, row, initial, schema, onClose, onSaved, on
                         placeholder={networks.length || loadingNetworks ? 'Pick a VPC' : 'No VPCs in this account’s graph'}
                         disabled={isEdit}
                         id='manual-node-network'
+                      />
+                    ) : SUGGESTED_KEY_FIELDS.includes(f.name) && !isEdit ? (
+                      <Select
+                        size='sm'
+                        options={withCurrent(keyOptions[f.name] ?? [], keys[f.name])}
+                        value={keys[f.name] || null}
+                        onChange={(next) => setKey(f.name)(next || '')}
+                        onCreateOption={(next) => setKey(f.name)(next)}
+                        loading={loadingKeyOptions}
+                        placeholder={`Pick or type a ${f.label.toLowerCase()}`}
+                        id={`manual-node-${f.name}`}
                       />
                     ) : (
                       <Input size='sm' value={keys[f.name] || ''} onChange={setKey(f.name)} disabled={isEdit} data-testid={`manual-node-${f.name}`} />
