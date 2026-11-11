@@ -55,64 +55,83 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
   // the failure toast on a form that never populated.
   const [loaded, setLoaded] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [error, setError] = useState(null);
+
+  const loadSettings = async () => {
+    setLoading(true);
+    setError(null);
+    setSearchTerm('');
+    setConfirmOpen(false);
+    setLoaded(false);
+
+    try {
+      const [accountsRes, filterRes] = await Promise.all([
+        apiKnowledgeGraph.getCloudAccounts(),
+        apiKnowledgeGraph.getTenantFilter(),
+      ]);
+
+      const accountsErr = accountsRes?.data?.errors;
+      const filterErr = filterRes?.data?.errors;
+      if (accountsErr?.length || filterErr?.length) {
+        const msg = accountsErr?.[0]?.message || filterErr?.[0]?.message || 'Failed to load Knowledge Graph settings.';
+        setError(msg);
+        setSelectedAccountIds(new Set());
+        setSelectedFlowSources(new Set());
+        setBaselineAccountIds(new Set());
+        setBaselineFlowSources(new Set());
+        setLoaded(false);
+        snackbar.error('Failed to load Knowledge Graph settings.');
+        return;
+      }
+
+      const rows = accountsRes?.data?.data?.cloud_accounts?.rows ?? [];
+      // Newest-first; rows without created_at sink to the bottom so they
+      // don't masquerade as recent.
+      const accounts = [...rows].sort((a, b) => {
+        const ta = a.created_at ? Date.parse(a.created_at) : 0;
+        const tb = b.created_at ? Date.parse(b.created_at) : 0;
+        return tb - ta;
+      });
+      const filter = filterRes?.data?.data?.kg_get_tenant_filter ?? null;
+
+      setCloudAccounts(accounts);
+
+      // An empty (or missing) account_ids / flow_sources list means "all" — that's
+      // exactly how the backend resolves the filter at build time: an empty list
+      // expands to every active account / every enabled flow source. The hourly
+      // cron also pre-creates a default row with empty arrays for every tenant, so
+      // `exists` is almost always true with empty lists. Mirror the backend here:
+      // empty => pre-select everything, so the UI reflects what the graph actually
+      // builds instead of showing every box unchecked (which read as "nothing on").
+      const savedAccountIds = filter?.account_ids ?? [];
+      const savedFlowSources = filter?.flow_sources ?? [];
+      const activeAccountIds = savedAccountIds.length > 0 ? new Set(savedAccountIds) : new Set(accounts.map((a) => a.id));
+      const activeFlowSources = savedFlowSources.length > 0 ? new Set(savedFlowSources) : new Set(FLOW_SOURCES.map((f) => f.id));
+      setSelectedAccountIds(activeAccountIds);
+      setSelectedFlowSources(activeFlowSources);
+      setBaselineAccountIds(activeAccountIds);
+      setBaselineFlowSources(activeFlowSources);
+      setError(null);
+      setLoaded(true);
+    } catch (err) {
+      console.error('Failed to load KG settings:', err);
+      setError(err?.message || 'Failed to load Knowledge Graph settings.');
+      setSelectedAccountIds(new Set());
+      setSelectedFlowSources(new Set());
+      setBaselineAccountIds(new Set());
+      setBaselineFlowSources(new Set());
+      setLoaded(false);
+      snackbar.error('Failed to load Knowledge Graph settings.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) {
       return undefined;
     }
-    let cancelled = false;
-    setLoading(true);
-    setSearchTerm('');
-    setConfirmOpen(false);
-    setLoaded(false);
-
-    Promise.all([apiKnowledgeGraph.getCloudAccounts(), apiKnowledgeGraph.getTenantFilter()])
-      .then(([accountsRes, filterRes]) => {
-        if (cancelled) {
-          return;
-        }
-        const rows = accountsRes?.data?.data?.cloud_accounts?.rows ?? [];
-        // Newest-first; rows without created_at sink to the bottom so they
-        // don't masquerade as recent.
-        const accounts = [...rows].sort((a, b) => {
-          const ta = a.created_at ? Date.parse(a.created_at) : 0;
-          const tb = b.created_at ? Date.parse(b.created_at) : 0;
-          return tb - ta;
-        });
-        const filter = filterRes?.data?.data?.kg_get_tenant_filter ?? null;
-
-        setCloudAccounts(accounts);
-
-        // An empty (or missing) account_ids / flow_sources list means "all" — that's
-        // exactly how the backend resolves the filter at build time: an empty list
-        // expands to every active account / every enabled flow source. The hourly
-        // cron also pre-creates a default row with empty arrays for every tenant, so
-        // `exists` is almost always true with empty lists. Mirror the backend here:
-        // empty => pre-select everything, so the UI reflects what the graph actually
-        // builds instead of showing every box unchecked (which read as "nothing on").
-        const savedAccountIds = filter?.account_ids ?? [];
-        const savedFlowSources = filter?.flow_sources ?? [];
-        const activeAccountIds = savedAccountIds.length > 0 ? new Set(savedAccountIds) : new Set(accounts.map((a) => a.id));
-        const activeFlowSources = savedFlowSources.length > 0 ? new Set(savedFlowSources) : new Set(FLOW_SOURCES.map((f) => f.id));
-        setSelectedAccountIds(activeAccountIds);
-        setSelectedFlowSources(activeFlowSources);
-        setBaselineAccountIds(activeAccountIds);
-        setBaselineFlowSources(activeFlowSources);
-        setLoaded(true);
-      })
-      .catch((err) => {
-        console.error('Failed to load KG settings:', err);
-        snackbar.error('Failed to load Knowledge Graph settings.');
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    loadSettings();
   }, [open]);
 
   const filteredAccounts = useMemo(() => {
@@ -232,6 +251,9 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
   // each hour). It was nightly until #33263 changed the schedule; re-check that
   // file before restating the cadence to users.
   const handleSave = () => {
+    if (error || !loaded) {
+      return;
+    }
     if (hasRemovals) {
       setConfirmOpen(true);
       return;
@@ -336,10 +358,26 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
         </Box>
       </Box>
 
+      {error && (
+        <Banner
+          tone='critical'
+          surface='section'
+          title='Failed to load Knowledge Graph settings'
+          message={typeof error === 'string' ? error : 'There was an error loading settings. Please try again.'}
+          actions={[
+            {
+              label: 'Retry',
+              onClick: loadSettings,
+              tone: 'primary',
+            },
+          ]}
+        />
+      )}
+
       {/* Live warning for the destructive half of this form. One Banner only
           (per DS spec, warnings don't stack), so when an untick both removes
           coverage AND empties a section, both facts go in the same message. */}
-      {loaded && (hasRemovals || emptySections.length > 0) && (
+      {loaded && !error && (hasRemovals || emptySections.length > 0) && (
         <Banner
           tone='warning'
           surface='section'
@@ -378,7 +416,13 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
         <Button tone='secondary' size='md' onClick={onClose} disabled={saving}>
           Cancel
         </Button>
-        <Button tone={hasRemovals ? 'danger' : 'primary'} size='md' onClick={handleSave} disabled={saving || loading} loading={saving}>
+        <Button
+          tone={hasRemovals ? 'danger' : 'primary'}
+          size='md'
+          onClick={handleSave}
+          disabled={saving || loading || !!error || !loaded}
+          loading={saving}
+        >
           Save
         </Button>
       </Box>
