@@ -2206,6 +2206,31 @@ func shellTargetUnresolved(owner toolcore.NBTool, action NBAgentPlannerToolActio
 	return err != nil || requested == ""
 }
 
+// isEmptyToolInput reports a tool input that carries no value: blank, or a JSON
+// object whose every value is null or a blank string.
+func isEmptyToolInput(input string) bool {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return true
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return false
+	}
+	for _, v := range parsed {
+		if v == nil {
+			continue
+		}
+		if s, ok := v.(string); !ok || strings.TrimSpace(s) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // recordRefusedCall writes the tool-call row for a call refused before it ran
 // (no target named in an unattended run, an ambiguous or unsupported target, a
 // run-policy refusal). The planner sees the refusal as an observation; without
@@ -2636,6 +2661,22 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			Observation: observation,
 			Status:      ToolStatusFailure,
 		}, nil, nil
+	}
+
+	// A call with nothing in it cannot be judged as a read or a write, and the
+	// unknown-type fallback would ask a person to approve an empty command
+	// (#37692). Send it back to the model instead. Tools that never ask for
+	// approval keep running: some read empty input as "list everything".
+	if tool.GetType() == toolcore.NBToolTypeTool && toolcore.ApprovalMode(tool) != toolcore.ToolApprovalNever && len(tool.InputSchema().Required) > 0 && isEmptyToolInput(action.ToolInput) {
+		e.ctx.GetLogger().Warn("plannerexecutor: tool called with empty input", "tool", action.Tool, "toolId", action.ToolID)
+		common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), toolName, "fail_validation", accountID)
+		step := NBAgentPlannerToolActionStep{
+			Action:      action,
+			Observation: fmt.Sprintf("%s was called with empty input, so nothing was run. Call it again with %s filled in.", action.Tool, strings.Join(tool.InputSchema().Required, ", ")),
+			Status:      ToolStatusFailure,
+		}
+		e.recordRefusedCall(step)
+		return step, nil, nil
 	}
 
 	var targetErr error
