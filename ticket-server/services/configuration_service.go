@@ -250,6 +250,26 @@ func ShouldRehydrateCredentials(id, password, authType, privateKey string) bool 
 	return id != "" && (password == "" || authType == "" || (authType == "application" && privateKey == ""))
 }
 
+// configValue is one integration_config_values row written by SaveTicketConfiguration.
+type configValue struct {
+	value       string
+	isEncrypted bool
+}
+
+// valuesToUpdate drops blank values from an edit, so a field the request left
+// blank keeps its stored value. A blank password or private key therefore keeps
+// the saved secret, even when the edit matched the integration by name and the
+// stored secret was never rehydrated into the request.
+func valuesToUpdate(values map[string]configValue) map[string]configValue {
+	kept := make(map[string]configValue, len(values))
+	for name, cv := range values {
+		if cv.value != "" {
+			kept[name] = cv
+		}
+	}
+	return kept
+}
+
 // duplicateNameError maps a Postgres unique-violation on the integration name to a
 // user-facing "already exists" message; returns nil for any other error.
 func duplicateNameError(err error, name, tool string) error {
@@ -1139,10 +1159,7 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 		}
 
 		// Upsert config values
-		configValues := map[string]struct {
-			value       string
-			isEncrypted bool
-		}{
+		configValues := map[string]configValue{
 			"url":            {config.URL, false},
 			"username":       {config.Username, false},
 			"password":       {encryptedPassword, true},
@@ -1155,10 +1172,7 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 			"private_key":    {encryptedAppKey, true},
 		}
 
-		for name, cv := range configValues {
-			if cv.value == "" && name != "password" {
-				continue
-			}
+		for name, cv := range valuesToUpdate(configValues) {
 			_, err := dbManager.Exec(`
 				INSERT INTO integration_config_values (
 					id, integration_id, name, value, is_encrypted,

@@ -590,6 +590,33 @@ func TestShouldRehydrateCredentials(t *testing.T) {
 	}
 }
 
+// TestValuesToUpdate: an edit with no id is matched by name and skips
+// rehydration, so its password arrives blank. A blank secret must keep the
+// stored one, not overwrite it with an empty value.
+func TestValuesToUpdate(t *testing.T) {
+	got := valuesToUpdate(map[string]configValue{
+		"url":         {"https://example.atlassian.net", false},
+		"username":    {"user@example.com", false},
+		"password":    {"", true},
+		"private_key": {"", true},
+		"auth_type":   {"", false},
+	})
+
+	for _, name := range []string{"password", "private_key", "auth_type"} {
+		if _, ok := got[name]; ok {
+			t.Errorf("blank %s would overwrite the stored value", name)
+		}
+	}
+	if got["url"].value != "https://example.atlassian.net" || got["username"].value != "user@example.com" {
+		t.Errorf("non-blank values must be written, got %v", got)
+	}
+
+	withSecret := valuesToUpdate(map[string]configValue{"password": {"enc:new", true}})
+	if cv, ok := withSecret["password"]; !ok || cv.value != "enc:new" || !cv.isEncrypted {
+		t.Errorf("a re-entered password must be written encrypted, got %+v (present=%v)", cv, ok)
+	}
+}
+
 // TestDuplicateNameError: a 23505 becomes a friendly name-bearing message; every
 // other error passes through as nil.
 func TestDuplicateNameError(t *testing.T) {
