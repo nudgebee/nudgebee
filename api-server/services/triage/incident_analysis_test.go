@@ -115,6 +115,24 @@ func TestApplyIncidentRules_RefsBecomeAlertNames(t *testing.T) {
 	assert.Equal(t, []string{"Report PullFailed on api blames the proxy"}, got.Conflicts)
 }
 
+func TestApplyIncidentRules_OtherProblemsAreOwnAlerts(t *testing.T) {
+	input := []incidentInputMember{{Ref: "M1", Key: "a", AlertName: "OOMKilled", Subject: "api"}, {Ref: "M2", Key: "b", AlertName: "DiskFull", Subject: "db"}}
+	type problem = struct {
+		Title string   `json:"title"`
+		Refs  []string `json:"refs"`
+	}
+	out := &incidentAgentOutput{Cause: "c"}
+	out.OtherProblems = append(out.OtherProblems,
+		problem{"Disk filled on M2", []string{"M2"}},
+		problem{"Token disabled", []string{"I96d40fa1"}}, // an incident it chose not to merge
+		problem{"Pod not ready", []string{"A45b94330"}},  // a lone alert it chose not to attach
+		problem{"Mixed", []string{"M1", "I96d40fa1"}},
+		problem{"No alerts named", nil},
+		problem{"Made-up alert", []string{"M9"}},
+	)
+	assert.Equal(t, []string{"Disk filled on DiskFull on db"}, applyIncidentRules(out, input, nil).OtherProblems)
+}
+
 func TestApplyIncidentRules_OneReportCannotProveACause(t *testing.T) {
 	input := []incidentInputMember{{Ref: "M1", Key: "a", OwnReport: true}, {Ref: "M2", Key: "b", OwnReport: true}}
 	member := func(ref string) struct {

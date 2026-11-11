@@ -441,8 +441,10 @@ func applyIncidentRules(out *incidentAgentOutput, input []incidentInputMember, o
 	if result.Confidence == "proven" && proven < 2 {
 		result.Confidence = "likely"
 	}
+	// Another problem is a set of this incident's own alerts. The model also lists the
+	// incidents and lone alerts it chose not to merge, which are not part of this one.
 	for _, p := range out.OtherProblems {
-		if t := strings.TrimSpace(p.Title); t != "" {
+		if t := strings.TrimSpace(p.Title); t != "" && allMemberRefs(p.Refs, byRef) {
 			result.OtherProblems = append(result.OtherProblems, readable.Replace(t))
 		}
 	}
@@ -452,6 +454,16 @@ func applyIncidentRules(out *incidentAgentOutput, input []incidentInputMember, o
 		}
 	}
 	return result
+}
+
+// allMemberRefs reports whether refs name at least one alert and only alerts of this incident.
+func allMemberRefs(refs []string, members map[string]incidentInputMember) bool {
+	for _, r := range refs {
+		if _, ok := members[r]; !ok {
+			return false
+		}
+	}
+	return len(refs) > 0
 }
 
 // validIncidentTitle gates what may replace the title: report text reaches this field
