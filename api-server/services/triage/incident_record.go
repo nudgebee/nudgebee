@@ -394,30 +394,98 @@ func sweepAccountIncidents(ctx context.Context, tx *sqlx.Tx, account string, qui
 // stillFiringMemberKeys returns the keys of open members that have an alert still firing,
 // started within incidentStillFiringCap and not silenced. Such a member counts as seen
 // even when its source has not delivered it again.
+//
+// Only the newest row of each fingerprint can be still firing: a resolve lands on the
+// newest row, and older rows and duplicate copies are never updated, so they read FIRING
+// forever. A member spans several fingerprints (one per pod), and any one live is enough.
+// An alert type its source never resolves is a one-off report, not an ongoing condition:
+// it counts only through its firings (the quiet window), not as still firing.
 func stillFiringMemberKeys(ctx context.Context, tx *sqlx.Tx, account string) ([]string, error) {
-	var rows []models.Event
+	var rows []struct {
+		models.Event
+		OneOff bool `db:"one_off"`
+	}
 	if err := sqlx.SelectContext(ctx, tx, &rows, `
-		SELECT e.aggregation_key, e.subject_name, e.subject_namespace, e.subject_owner
-		FROM events e
-		WHERE e.cloud_account_id = $1
-		  AND e.tenant IN (SELECT tenant FROM incidents WHERE cloud_account_id = $1 AND status NOT IN ('closed', 'merged'))
-		  AND e.starts_at >= now() - make_interval(secs => $2)
-		  AND e.status = 'FIRING' AND e.ends_at IS NULL
-		  AND coalesce(e.nb_status, '') <> ALL($3)
-		  AND lower(trim(e.aggregation_key)) IN (SELECT lower(trim(alert_name)) FROM incident_members
-		                                         WHERE cloud_account_id = $1 AND is_open AND NOT is_chronic)`,
+		WITH open_alerts AS (
+			SELECT DISTINCT lower(trim(alert_name)) AS alert FROM incident_members
+			WHERE cloud_account_id = $1 AND is_open AND NOT is_chronic
+		), one_off AS MATERIALIZED (`+oneOffAlertTypesSQL+`
+		), newest AS (
+			SELECT DISTINCT ON (coalesce(e.fingerprint, e.id::text)) e.source, e.aggregation_key, e.subject_name, e.subject_namespace,
+			       e.subject_owner, e.status, e.ends_at, e.nb_status
+			FROM events e
+			WHERE e.cloud_account_id = $1
+			  AND e.tenant IN (SELECT tenant FROM incidents WHERE cloud_account_id = $1 AND status NOT IN ('closed', 'merged'))
+			  AND e.starts_at >= now() - make_interval(secs => $2)
+			  AND lower(trim(e.aggregation_key)) IN (SELECT alert FROM open_alerts)
+			ORDER BY coalesce(e.fingerprint, e.id::text), e.starts_at DESC, e.created_at DESC
+		)
+		SELECT n.source, n.aggregation_key, n.subject_name, n.subject_namespace, n.subject_owner,
+		       EXISTS (SELECT 1 FROM one_off o
+		               WHERE o.source IS NOT DISTINCT FROM n.source AND o.alert = lower(trim(n.aggregation_key))) AS one_off
+		FROM newest n
+		WHERE n.status = 'FIRING' AND n.ends_at IS NULL
+		  AND coalesce(n.nb_status, '') <> ALL($3)`,
 		account, incidentStillFiringCap.Seconds(),
-		pq.Array([]string{NBStatusSuppressed, NBStatusDropped, NBStatusSnoozed, NBStatusResolved})); err != nil {
+		pq.Array([]string{NBStatusSuppressed, NBStatusDropped, NBStatusSnoozed, NBStatusResolved}),
+		incidentOneOffLookback.Seconds(), incidentOneOffMinFirings, pq.Array(nonSourceCloseReasons)); err != nil {
 		return nil, fmt.Errorf("failed to load still firing alerts: %w", err)
 	}
 	keys := make([]string, 0, len(rows))
+	oneOff := map[string]bool{}
 	for i := range rows {
-		if key := incidentMemberKey(&rows[i]); key != "" {
-			keys = append(keys, key)
+		key := incidentMemberKey(&rows[i].Event)
+		if key == "" {
+			continue
 		}
+		if rows[i].OneOff {
+			oneOff[deref(rows[i].Source)+"/"+deref(rows[i].AggregationKey)] = true
+			continue
+		}
+		keys = append(keys, key)
+	}
+	if len(oneOff) > 0 {
+		types := make([]string, 0, len(oneOff))
+		for t := range oneOff {
+			types = append(types, t)
+		}
+		sort.Strings(types)
+		slog.InfoContext(ctx, "Incident sweep: firing rows of alert types their source never resolves do not hold incidents open",
+			"account_id", account, "alert_types", types)
 	}
 	return keys, nil
 }
+
+// An alert type is a one-off report when, in this account over incidentOneOffLookback, it
+// fired at least incidentOneOffMinFirings times and its source resolved none of them. Only
+// firings older than incidentStillFiringCap count: they had the full hold to resolve, so a
+// burst of alerts that are all still firing is not taken for a one-off. Too few firings to
+// tell, and it keeps counting as an ongoing alert, as before.
+const (
+	incidentOneOffLookback   = 14 * 24 * time.Hour
+	incidentOneOffMinFirings = 20
+)
+
+// nonSourceCloseReasons are event_history reasons for closes that do not come from the
+// alert's source: the alert was closed because its resource went away, or by a person.
+// They say nothing about whether the source resolves the alert type.
+var nonSourceCloseReasons = []string{"resource_inactive_sweep", "resource_inactive", "resource_deleted", "manual_close"}
+
+// oneOffAlertTypesSQL lists the one-off alert types among open_alerts as (source, alert).
+// It reads $1 (account), $2 (still-firing cap seconds), $4 (lookback seconds), $5 (minimum
+// firings) and $6 (non-source reasons).
+const oneOffAlertTypesSQL = `
+	SELECT e.source, lower(trim(e.aggregation_key)) AS alert
+	FROM events e
+	WHERE e.cloud_account_id = $1 AND e.created_at >= now() - make_interval(secs => $4)
+	  AND e.starts_at < now() - make_interval(secs => $2)
+	  AND lower(trim(e.aggregation_key)) IN (SELECT alert FROM open_alerts)
+	GROUP BY 1, 2
+	HAVING count(*) >= $5
+	   AND count(*) FILTER (WHERE (e.ends_at IS NOT NULL OR e.status IN ('CLOSED', 'RESOLVED'))
+	                          AND NOT EXISTS (SELECT 1 FROM event_history h
+	                                          WHERE h.event_id = e.id AND h.change_type = 'status'
+	                                            AND h.change_reason = ANY($6))) = 0`
 
 // IncidentMember is one alert in an incident, as the Incidents tab shows it.
 type IncidentMember struct {

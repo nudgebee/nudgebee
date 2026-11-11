@@ -2,6 +2,7 @@ package triage
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -447,4 +448,122 @@ func TestIncidentAnalysis_StaleClaimResumesConversation(t *testing.T) {
 	assert.Equal(t, "conv-1", waited)
 	assert.Zero(t, *calls, "a submitted run is never submitted again")
 	assert.Equal(t, 1, f.count(t, `SELECT count(*) FROM incidents WHERE cloud_account_id = $1 AND analysis->>'cause' = 'resumed'`))
+}
+
+// sweptStatus runs one sweep over the fixture's account and returns its incident's status.
+func (f incidentFixture) sweptStatus(t *testing.T) string {
+	t.Helper()
+	tx := f.db.MustBegin()
+	require.NoError(t, sweepAccountIncidents(context.Background(), tx, f.account, time.Hour))
+	require.NoError(t, tx.Commit())
+	var status string
+	require.NoError(t, f.db.Get(&status, `SELECT status FROM incidents WHERE cloud_account_id = $1`, f.account))
+	return status
+}
+
+// quietLoneIncident opens a lone incident on ev whose member last fired three hours ago,
+// so only a still-firing alert can keep it open.
+func (f incidentFixture) quietLoneIncident(t *testing.T, ev *models.Event) {
+	t.Helper()
+	require.NoError(t, openLoneIncident(context.Background(), f.db, ev, "P1"))
+	_, err := f.db.Exec(`UPDATE incident_members SET last_seen_at = now() - interval '3 hours' WHERE cloud_account_id = $1`, f.account)
+	require.NoError(t, err)
+}
+
+// firingWithFingerprint stores a FIRING row of alert on subject with the given fingerprint.
+func (f incidentFixture) firingWithFingerprint(t *testing.T, alert, subject, fp, source string, start time.Time) string {
+	t.Helper()
+	id := uuid.NewString()
+	_, err := f.db.Exec(`INSERT INTO events (id, aggregation_key, title, subject_name, subject_namespace, fingerprint, starts_at, tenant, cloud_account_id, status, nb_status, source)
+		VALUES ($1, $2, $2, $3, 'prod', $4, $5, $6, $7, 'FIRING', 'OPEN', nullif($8, ''))`, id, alert, subject, fp, start, f.tenant, f.account, source)
+	require.NoError(t, err)
+	return id
+}
+
+func (f incidentFixture) resolve(t *testing.T, id string, at time.Time) {
+	t.Helper()
+	_, err := f.db.Exec(`UPDATE events SET status = 'CLOSED', ends_at = $2 WHERE id = $1`, id, at)
+	require.NoError(t, err)
+}
+
+func TestSweepIncidents_OnlyTheNewestRowOfAFingerprintIsStillFiring(t *testing.T) {
+	f := newIncidentFixture(t)
+	now := time.Now().UTC()
+	ev := f.firing(t, f.event(t, "DBDown", "orders-db", now.Add(-4*time.Hour)))
+	f.quietLoneIncident(t, ev)
+	// A repeat on the same fingerprint, then resolved: the first row stays FIRING forever.
+	repeat := f.firingWithFingerprint(t, "DBDown", "orders-db", *ev.Fingerprint, "", now.Add(-3*time.Hour))
+	f.resolve(t, repeat, now.Add(-150*time.Minute))
+	assert.Equal(t, "closed", f.sweptStatus(t), "the old FIRING copy no longer holds it open")
+}
+
+func TestSweepIncidents_AnyLivePodHoldsTheMember(t *testing.T) {
+	f := newIncidentFixture(t)
+	now := time.Now().UTC()
+	ev := f.firing(t, f.event(t, "PodCrash", "api-7d9f-abcde", now.Add(-4*time.Hour)))
+	f.quietLoneIncident(t, ev)
+	// Another pod of the same workload resolved; this pod is still firing.
+	other := f.firingWithFingerprint(t, "PodCrash", "api-7d9f-fghij", uuid.NewString(), "", now.Add(-3*time.Hour))
+	f.resolve(t, other, now.Add(-150*time.Minute))
+	assert.Equal(t, "active", f.sweptStatus(t))
+}
+
+func TestSweepIncidents_AlertTypeItsSourceNeverResolvesDoesNotHold(t *testing.T) {
+	f := newIncidentFixture(t)
+	now := time.Now().UTC()
+	// The type fired 20 times in two weeks; its only closes came from a resource going away.
+	for i := 0; i < incidentOneOffMinFirings; i++ {
+		id := f.firingWithFingerprint(t, "ci_failure", fmt.Sprintf("repo-%d", i), uuid.NewString(), "automation", now.Add(-time.Duration(i+25)*time.Hour))
+		if i == 0 {
+			f.resolve(t, id, now.Add(-4*time.Hour))
+			_, err := f.db.Exec(`INSERT INTO event_history (event_id, tenant_id, cloud_account_id, change_type, new_value, change_reason)
+				VALUES ($1, $2, $3, 'status', '"CLOSED"', 'resource_deleted')`, id, f.tenant, f.account)
+			require.NoError(t, err)
+		}
+	}
+	id := f.firingWithFingerprint(t, "ci_failure", "repo-x", uuid.NewString(), "automation", now.Add(-4*time.Hour))
+	var ev models.Event
+	require.NoError(t, f.db.Get(&ev, `SELECT id, aggregation_key, title, subject_name, subject_namespace, fingerprint, starts_at, tenant, cloud_account_id, source FROM events WHERE id = $1`, id))
+	f.quietLoneIncident(t, &ev)
+	assert.Equal(t, "closed", f.sweptStatus(t))
+
+	// One resolve from the source itself makes it an ongoing alert again.
+	g := newIncidentFixture(t)
+	for i := 0; i < incidentOneOffMinFirings; i++ {
+		id := g.firingWithFingerprint(t, "ci_failure", fmt.Sprintf("repo-%d", i), uuid.NewString(), "automation", now.Add(-time.Duration(i+25)*time.Hour))
+		if i == 0 {
+			g.resolve(t, id, now.Add(-4*time.Hour))
+		}
+	}
+	id = g.firingWithFingerprint(t, "ci_failure", "repo-x", uuid.NewString(), "automation", now.Add(-4*time.Hour))
+	require.NoError(t, g.db.Get(&ev, `SELECT id, aggregation_key, title, subject_name, subject_namespace, fingerprint, starts_at, tenant, cloud_account_id, source FROM events WHERE id = $1`, id))
+	g.quietLoneIncident(t, &ev)
+	assert.Equal(t, "active", g.sweptStatus(t))
+}
+
+func TestSweepIncidents_TooFewFiringsToTellStillHolds(t *testing.T) {
+	f := newIncidentFixture(t)
+	now := time.Now().UTC()
+	for i := 0; i < incidentOneOffMinFirings-2; i++ {
+		f.firingWithFingerprint(t, "NewAlert", fmt.Sprintf("svc-%d", i), uuid.NewString(), "prometheus", now.Add(-time.Duration(i+25)*time.Hour))
+	}
+	id := f.firingWithFingerprint(t, "NewAlert", "svc-x", uuid.NewString(), "prometheus", now.Add(-4*time.Hour))
+	var ev models.Event
+	require.NoError(t, f.db.Get(&ev, `SELECT id, aggregation_key, title, subject_name, subject_namespace, fingerprint, starts_at, tenant, cloud_account_id, source FROM events WHERE id = $1`, id))
+	f.quietLoneIncident(t, &ev)
+	assert.Equal(t, "active", f.sweptStatus(t), "an alert type with no history is treated as ongoing, as before")
+}
+
+func TestSweepIncidents_BurstOfLiveFiringsIsNotAOneOff(t *testing.T) {
+	f := newIncidentFixture(t)
+	now := time.Now().UTC()
+	// Twenty pods started failing in the last few hours and none has resolved yet.
+	for i := 0; i < incidentOneOffMinFirings; i++ {
+		f.firingWithFingerprint(t, "PodCrash", fmt.Sprintf("api-%d", i), uuid.NewString(), "prometheus", now.Add(-time.Duration(i+5)*time.Minute))
+	}
+	id := f.firingWithFingerprint(t, "PodCrash", "web", uuid.NewString(), "prometheus", now.Add(-4*time.Hour))
+	var ev models.Event
+	require.NoError(t, f.db.Get(&ev, `SELECT id, aggregation_key, title, subject_name, subject_namespace, fingerprint, starts_at, tenant, cloud_account_id, source FROM events WHERE id = $1`, id))
+	f.quietLoneIncident(t, &ev)
+	assert.Equal(t, "active", f.sweptStatus(t), "firings that have not had the full hold to resolve are no evidence")
 }
