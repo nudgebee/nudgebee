@@ -12,6 +12,10 @@ global:
   # third-party image, so a private-registry install has to mirror it under
   # whatever name that registry uses.
   testImage: 'ghcr.io/nudgebee/busybox:1.37.0'
+  # Program and flags the test pods run before the URL. Empty means `wget`,
+  # which the busybox image above has. An image without wget (Red Hat's
+  # ubi-minimal) sets e.g. ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30'].
+  testCommand: []
   # StorageClass for every PVC the stack creates: postgresql, redis, rabbitmq,
   # clickhouse (bitnami subcharts read this global directly) and qdrant. The
   # bundled nudgebee-agent reads the same global with the same precedence, so
@@ -394,6 +398,9 @@ rabbitmq:
     # (nudgebee-mirrors/clone-third-party.sh); 0 Critical/High in Grype.
     repository: rabbitmq
     tag: 4.2.9-management-alpine
+    # `redhat` for Red Hat's hi/rabbitmq: it has no wget, so the probes use the
+    # CLI instead of the management API. Everything else is the same.
+    flavor: official
   extraConfiguration: |-
     consumer_timeout = 3600000
   # Ready = the AMQP listener accepts connections (the check the RabbitMQ

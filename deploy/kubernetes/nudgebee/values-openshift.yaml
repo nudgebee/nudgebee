@@ -1,0 +1,66 @@
+# OpenShift overlay for the nudgebee umbrella chart.
+#
+# Points the bundled third-party components at Red Hat's own images, which are
+# already in the Red Hat catalog (Red Hat chart certification needs every image
+# in the chart to be). Use in addition to values.yaml:
+#
+#   helm install nudgebee ./nudgebee \
+#     -f nudgebee/values.yaml -f nudgebee/values-openshift.yaml \
+#     --set nudgebee_secret.NUDGEBEE_LICENSE=<license-key> ...
+#
+# Pulling from registry.redhat.io needs credentials. An OpenShift cluster has
+# them in its global pull secret, so nothing to add there. On any other cluster
+# create a pull secret from a Red Hat registry service account and list it in
+# global.imagePullSecrets.
+#
+# Fixed uids (rabbitmq 1001, temporal 1000, the agent forwarder 1000) are
+# dropped as well, so restricted-v2 can assign the namespace's uid range. An
+# existing install with volumes owned by uid 1001 needs a chown, or the matching
+# rabbitmq uid/fsGroup overrides below removed.
+#
+# Not covered yet: the nudgebee-built and mirrored images (qdrant, temporal,
+# postgres-exporter), which have no Red Hat catalog entry yet.
+
+global:
+  # `helm test` pods. ubi-minimal has curl but no wget.
+  testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
+  testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
+
+# rag-server's one-time StatefulSet-to-Deployment migration hooks (pre/post-upgrade
+# Jobs, never run on a fresh install) need a shell and kubectl. Red Hat's ose-cli
+# has both; hi/kubectl has no /bin/sh. registry.redhat.io needs the cluster's
+# global pull secret (or global.imagePullSecrets elsewhere), like the PostgreSQL
+# and Redis images. ose-cli is kubectl 1.35: the hooks only use get/delete/rollout
+# status on core/apps objects.
+rag-server:
+  migrationHookImage: 'registry.redhat.io/openshift4/ose-cli-rhel9:v4.22.0-202611031655.p2.ga726d94.assembly.stream.el9'
+
+# Drop the fixed uids (rabbitmq 1001, temporal 1000) so OpenShift's default
+# restricted-v2 policy can assign the namespace's uid range. Temporal is not on
+# a Red Hat image yet.
+rabbitmq:
+  image:
+    registry: 'registry.access.redhat.com'
+    repository: hi/rabbitmq
+    tag: '4.2.9-1794278677'
+    # No wget in this image, so the probes use the CLI.
+    flavor: redhat
+  # Only the fixed ids go; runAsNonRoot, drop ALL and seccomp stay.
+  podSecurityContext:
+    fsGroup: null
+  containerSecurityContext:
+    runAsUser: null
+
+temporal:
+  server:
+    # false, not null: the chart guards the block with `with`, and older Helm
+    # (3.14) does not delete a subchart's default key on null.
+    securityContext: false
+
+# The bundled agent's forwarder: do not pin uid 1000. The agent chart already
+# omits it when the cluster has the SecurityContextConstraints API, so on a real
+# OpenShift cluster this is redundant; only an offline `helm template` (no
+# cluster) shows uid 1000 here, and older Helm (3.14) ignores the null as well.
+nudgebee-agent:
+  kubewatch:
+    runAsUser: ~
