@@ -326,6 +326,7 @@ func responsesUsage(resp *schemas.BifrostResponsesResponse) *schemas.BifrostPass
 		PromptTokens:     u.InputTokens,
 		CompletionTokens: u.OutputTokens,
 		TotalTokens:      u.TotalTokens,
+		Cost:             u.Cost,
 	}
 	if d := u.InputTokensDetails; d != nil {
 		llm.PromptTokensDetails = &schemas.ChatPromptTokensDetails{

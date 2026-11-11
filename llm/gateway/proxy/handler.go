@@ -624,6 +624,10 @@ func (h *handler) meter(ctx context.Context, rm *reqMeta, status int, headers ma
 		ev.CostUsd = h.pricer.CostUSD(ev.TenantID, ev.Model, ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens)
 		ev.CacheSavingsUsd = h.pricer.CacheSavingsUSD(ev.TenantID, ev.Model, ev.CacheReadTokens, ev.CacheWriteTokens)
 	}
+	// No catalog price: fall back to the cost the provider billed (OpenRouter sends usage.cost).
+	if h.pricer == nil || !h.pricer.Priced(ev.TenantID, ev.Model) {
+		ev.CostUsd = reportedCostUSD(usage)
+	}
 	// Skip recording non-inference admin calls (cache/list/countTokens) unless enabled
 	// — they have no model and 0 tokens, so they'd only clutter the dashboard. The
 	// quota reconcile below still runs (those calls do consume provider quota).
@@ -926,4 +930,16 @@ func upstreamErrorCode(status int) string {
 
 func writeJSONError(c *gin.Context, status int, typ, msg string) {
 	c.JSON(status, gin.H{"error": gin.H{"type": typ, "message": msg}})
+}
+
+// reportedCostUSD is the cost the provider itself put on the response, or 0 when it sent none.
+func reportedCostUSD(u *schemas.BifrostPassthroughUsage) float64 {
+	if u == nil || u.LLMUsage == nil || u.LLMUsage.Cost == nil {
+		return 0
+	}
+	c := u.LLMUsage.Cost
+	if c.TotalCost > 0 {
+		return c.TotalCost
+	}
+	return c.InputTokensCost + c.OutputTokensCost + c.ReasoningTokensCost + c.CitationTokensCost + c.SearchQueriesCost + c.RequestCost
 }

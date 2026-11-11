@@ -94,3 +94,21 @@ func TestCacheSavingsUSD(t *testing.T) {
 	assert.Zero(t, p.CacheSavingsUSD("", "unknown", 1_000_000, 0))
 	assert.Zero(t, p.CacheSavingsUSD("", "m", 0, 0))
 }
+
+func TestPriced_ZeroRateRowCountsAsPriced(t *testing.T) {
+	p := &Pricer{}
+	assert.False(t, p.Priced("tenant-A", "m"), "no catalog loaded")
+	p.cur.Store(&catalog{
+		builtin:  map[string]modelPrice{"free-model": {}},
+		byTenant: map[string]map[string]modelPrice{"tenant-A": {"internal": {}}},
+	})
+	assert.True(t, p.Priced("", "free-model"), "a $0 built-in row is still a price")
+	assert.True(t, p.Priced("tenant-A", "internal"))
+	assert.False(t, p.Priced("tenant-B", "internal"), "another tenant's override does not apply")
+	assert.False(t, p.Priced("tenant-A", "unknown"))
+}
+
+func TestPriced_NilPricerIsUnpriced(t *testing.T) {
+	var p *Pricer
+	assert.False(t, p.Priced("t", "m"))
+}
