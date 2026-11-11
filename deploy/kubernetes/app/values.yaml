@@ -225,11 +225,19 @@ webhookRouting:
 
 nginx:
   image:
-    # Override registry for enterprise via values-enterprise.yaml (e.g.
-    # `registry: registry.nudgebee.com`). Community default is GHCR.
-    registry: 'ghcr.io/nudgebee'
-    repository: nginx
-    tag: stable-alpine3.24-slim-nb1
+    # Red Hat's UBI nginx: runs as any non-root uid, so it also fits OpenShift's
+    # restricted SCC. Bump the tag when Red Hat publishes a rebuild. This chart
+    # does not read global.image.registry. An
+    # air-gapped or mirror install must mirror ubi9/nginx-126 at this tag and set
+    # app.nginx.image.registry (and repository, if the mirror path differs): a
+    # registry-only override pulls the same repository and tag from the mirror.
+    # Size: 116 MB compressed (amd64), about 20x the 5.8 MB Alpine slim image it
+    # replaces, so a UI pod on a cold node pulls that much more before it serves.
+    # Any other nginx image works too, since the chart supplies the whole
+    # nginx.conf (listening on 8080) and the command.
+    registry: 'registry.access.redhat.com'
+    repository: ubi9/nginx-126
+    tag: '1-1793639981'
     pullPolicy: IfNotPresent
   # The sidecar was BestEffort (no requests, no limits), so it was first in line
   # for eviction under node pressure — and it fronts the whole UI. Measured
