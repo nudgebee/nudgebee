@@ -17,11 +17,11 @@ import { Modal } from '@ui/Modal';
 import { canManage, isCustomRolesEnabled, isTenantAdmin } from '@lib/auth';
 import { textValidation } from '@lib/validation';
 import { ds } from 'src/utils/colors';
-import { DeleteIconRed as DeleteIcon, modalerror, AWSIcon, AzureIcon, GCPIcon, ouK8s as KubernetesIcon } from '@assets';
+import { DeleteIconRed as DeleteIcon, modalerror } from '@assets';
 import { Label } from '@ui/Label';
 import { Card } from '@ui/Card';
 import { sameIdSet } from '@utils/common';
-import CloudProviderIcon from '@shared/icons/CloudIcon';
+import CloudProviderIcon, { getCloudProviderIcon } from '@shared/icons/CloudIcon';
 
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
@@ -54,13 +54,6 @@ const MEMBER_FILTER_TABS = [
   { value: 'inactive', label: 'Inactive' },
   { value: 'suspended', label: 'Suspended' },
 ];
-
-const PROVIDER_ICON_MAP = {
-  AWS: AWSIcon,
-  Azure: AzureIcon,
-  GCP: GCPIcon,
-  K8s: KubernetesIcon,
-};
 
 // Forces tables inside RBAC/members surfaces to respect modal width.
 // Without this, long emails / role names (`some.user@example.com`,
@@ -196,7 +189,8 @@ SectionSave.propTypes = {
 };
 
 function ProviderTag({ provider }) {
-  const icon = PROVIDER_ICON_MAP[provider];
+  // getCloudProviderIcon maps a missing provider to the AWS logo, so guard it here.
+  const icon = provider ? getCloudProviderIcon(provider) : null;
   if (!icon) return null;
   return <SafeIcon src={icon} alt={provider} width={20} height={20} />;
 }
