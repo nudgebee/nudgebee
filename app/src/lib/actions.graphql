@@ -2522,6 +2522,7 @@ type Query {
 type Mutation {
   ticket_integration_create_config(
     object: ticket_integration_create_config_input!
+    github_user_token: String
   ): ticket_integration_create_config_output!
 }
 

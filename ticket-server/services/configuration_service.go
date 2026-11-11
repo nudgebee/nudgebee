@@ -168,6 +168,79 @@ func ResolveGithubAppInstallation(ctx context.Context, configuration *models.Tic
 	return nil
 }
 
+// ErrGithubInstallationNotAccessible refuses linking an installation of
+// Nudgebee's GitHub App that the authorizing GitHub user cannot access.
+var ErrGithubInstallationNotAccessible = errors.New("the GitHub user who authorized this connection has no access to that GitHub App installation")
+
+// signsWithNudgebeeGithubApp reports whether tokens for this GitHub config are
+// minted with Nudgebee's App key: the same rule clients.githubAppJWT applies.
+func signsWithNudgebeeGithubApp(tool, authType, appID, privateKey string) bool {
+	return tool == "github" && authType == "application" && !(clients.GithubApp{ID: appID, PrivateKeyPEM: privateKey}).Own()
+}
+
+// githubLinkNeedsProof reports whether saving configuration would point
+// Nudgebee's App at an installation this integration was not already using
+// with Nudgebee's App. It compares the row as it will be saved, so changing
+// auth_type, app_id or private_key around an unchanged id needs proof too.
+func githubLinkNeedsProof(configuration models.TicketConfigurations, existing ExistingConfig) bool {
+	if !signsWithNudgebeeGithubApp(configuration.Tool, configuration.AuthType, configuration.AppID, configuration.PrivateKey) {
+		return false
+	}
+	alreadyLinked := existing.Found &&
+		signsWithNudgebeeGithubApp(configuration.Tool, existing.AuthType, existing.AppID, existing.PrivateKey) &&
+		existing.Password == configuration.Password
+	return !alreadyLinked
+}
+
+// asSaved is the GitHub auth SaveTicketConfiguration will store: it keeps the
+// stored auth_type, app_id and private_key when the request leaves them empty.
+func asSaved(configuration models.TicketConfigurations, existing ExistingConfig) models.TicketConfigurations {
+	if !existing.Found {
+		return configuration
+	}
+	if configuration.AuthType == "" {
+		configuration.AuthType = existing.AuthType
+	}
+	if configuration.AppID == "" {
+		configuration.AppID = existing.AppID
+	}
+	if configuration.PrivateKey == "" {
+		configuration.PrivateKey = existing.PrivateKey
+	}
+	return configuration
+}
+
+// VerifyNudgebeeGithubAppLink lets an installation of Nudgebee's GitHub App be
+// linked only when the GitHub user behind userToken has access to it. Call it
+// after rehydration, on the configuration as it will be saved.
+func VerifyNudgebeeGithubAppLink(ctx context.Context, configuration models.TicketConfigurations, userToken string) error {
+	if configuration.Tool != "github" {
+		return nil
+	}
+	existing, err := LoadExistingConfig(configuration.ID, configuration.Tenant, configuration.Name, configuration.Tool)
+	if err != nil {
+		return fmt.Errorf("load existing integration: %w", err)
+	}
+	configuration = asSaved(configuration, existing)
+	if !githubLinkNeedsProof(configuration, existing) {
+		return nil
+	}
+	installationID, err := strconv.ParseInt(configuration.Password, 10, 64)
+	if err != nil || installationID <= 0 {
+		return fmt.Errorf("invalid github app installation ID")
+	}
+	ok, err := clients.GithubUserCanAccessInstallation(ctx, userToken, installationID)
+	if err != nil {
+		slog.Warn("GitHub installation access check failed", "tenant", configuration.Tenant, "installation_id", installationID, "error", err)
+		return ErrGithubInstallationNotAccessible
+	}
+	if !ok {
+		slog.Warn("GitHub installation not accessible to the authorizing user", "tenant", configuration.Tenant, "installation_id", installationID)
+		return ErrGithubInstallationNotAccessible
+	}
+	return nil
+}
+
 // ShouldRehydrateCredentials reports whether an edit should reload the password/
 // auth_type the frontend left blank. Gated on an id: a create is validated as
 // submitted, so a user-token GitHub config can't inherit a same-named App

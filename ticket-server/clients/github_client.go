@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"nudgebee/tickets-server/common"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,6 +143,56 @@ func isGithubNotFoundBody(body []byte) bool {
 		Message string `json:"message"`
 	}
 	return json.Unmarshal(body, &reply) == nil && reply.Message == "Not Found"
+}
+
+// githubPublicAPI is public GitHub's REST root, where Nudgebee's App lives.
+var githubPublicAPI = "https://api.github.com"
+
+// maxUserInstallationPages bounds the walk over a user's installations.
+const maxUserInstallationPages = 10
+
+// GithubUserCanAccessInstallation reports whether the GitHub user behind
+// userToken, a user access token of Nudgebee's App, has access to that App's
+// installationID. This is GitHub's check for an installation_id that arrived
+// through a browser redirect.
+func GithubUserCanAccessInstallation(ctx context.Context, userToken string, installationID int64) (bool, error) {
+	if userToken == "" {
+		return false, errors.New("a GitHub user access token is required")
+	}
+	if common.Config.GithubAppID == "" {
+		return false, errors.New("GITHUB_APP_ID environment variable is not set")
+	}
+	appID, err := strconv.ParseInt(common.Config.GithubAppID, 10, 64)
+	if err != nil {
+		return false, fmt.Errorf("invalid GITHUB_APP_ID: %w", err)
+	}
+	for page := 1; page <= maxUserInstallationPages; page++ {
+		body, status, err := githubAppRequest(ctx, http.MethodGet, fmt.Sprintf("%s/user/installations?per_page=100&page=%d", githubPublicAPI, page), userToken)
+		if err != nil {
+			return false, err
+		}
+		if status != http.StatusOK {
+			return false, fmt.Errorf("GitHub user installations lookup returned %d", status)
+		}
+		var reply struct {
+			Installations []struct {
+				ID    int64 `json:"id"`
+				AppID int64 `json:"app_id"`
+			} `json:"installations"`
+		}
+		if err := json.Unmarshal(body, &reply); err != nil {
+			return false, fmt.Errorf("failed to decode user installations: %w", err)
+		}
+		for _, installation := range reply.Installations {
+			if installation.ID == installationID && installation.AppID == appID {
+				return true, nil
+			}
+		}
+		if len(reply.Installations) < 100 {
+			return false, nil
+		}
+	}
+	return false, nil
 }
 
 // GithubAppInstallationID finds where the integration's own App is installed

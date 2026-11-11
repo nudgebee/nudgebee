@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -72,6 +73,14 @@ func AddTicketConfiguration(ctx *gin.Context) {
 	}
 	if err := services.ResolveGithubAppInstallation(ctx, &configuration); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+	if err := services.VerifyNudgebeeGithubAppLink(ctx, configuration, configurationRequest.Input.GithubUserToken); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, services.ErrGithubInstallationNotAccessible) {
+			status = http.StatusForbidden
+		}
+		ctx.JSON(status, gin.H{"message": err.Error()})
 		return
 	}
 
@@ -725,6 +734,10 @@ func TestConnectionByConfig(ctx *gin.Context) {
 		}
 	}
 	if err := services.ResolveGithubAppInstallation(ctx, &configuration); err != nil {
+		ctx.JSON(http.StatusOK, models.TestConnectionResponse{Success: false, Tool: configuration.Tool, Error: err.Error()})
+		return
+	}
+	if err := services.VerifyNudgebeeGithubAppLink(ctx, configuration, req.Input.GithubUserToken); err != nil {
 		ctx.JSON(http.StatusOK, models.TestConnectionResponse{Success: false, Tool: configuration.Tool, Error: err.Error()})
 		return
 	}

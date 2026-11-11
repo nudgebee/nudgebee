@@ -394,6 +394,12 @@ func CreateIntegrationConfig(
 		}
 	}
 
+	// Not skippable: skipValidation must not let this path link Nudgebee's GitHub App.
+	// Runs on the trimmed values with schema defaults applied, as they will be saved.
+	if err := refuseUnverifiedGithubAppLink(ctx, integration.Name(), integrationId, integrationConfigValues); err != nil {
+		return IntegrationDto{}, err
+	}
+
 	// validate required config fields (skip when skipValidation is true,
 	// e.g. agent-managed integrations toggling default provider)
 	if !skipValidation && len(integrationConfigSchema.Required) > 0 {

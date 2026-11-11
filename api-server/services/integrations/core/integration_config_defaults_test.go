@@ -95,6 +95,7 @@ func TestCreateIntegrationConfig_PartialUpdateKeepsStoredValuesOverSchemaDefault
 		return rows
 	}
 	expectUpdateUpTo := func(stored *sqlmock.Rows) {
+		pkgMock.ExpectQuery(`SELECT type FROM integrations WHERE id`).WithArgs(integrationId, testTenant).WillReturnRows(sqlmock.NewRows([]string{"type"}).AddRow("llm"))
 		pkgMock.ExpectQuery(`SELECT icv\.name::text`).WithArgs(integrationId, testTenant).WillReturnRows(stored)
 		pkgMock.ExpectBegin()
 		pkgMock.ExpectExec(`pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 0))
