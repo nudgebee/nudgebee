@@ -54,6 +54,8 @@ jobs:
           render() { echo "helm template $*"; helm template nudgebee . -n nudgebee "${required[@]}" "$@" > "$out"; }
           render
           for tier in small medium large; do render -f values.yaml -f "values-$tier.yaml"; done
+          render -f values.yaml -f values-openshift.yaml
+          # Keep the monitoring render last: the check below reads its output.
           render -f values.yaml -f values-monitoring.yaml
           # The Postgres alerts must render as rules, not an empty list.
           if ! grep -q 'alert: PostgresInstanceDown' "$out"; then
@@ -64,7 +66,7 @@ jobs:
             echo "::error::The redis PrometheusRule rendered without the Redis alerts (redis.metrics.prometheusRule.rules)."
             exit 1
           fi
-          echo "OK: chart renders for default, small, medium, large and monitoring."
+          echo "OK: chart renders for default, small, medium, large, monitoring and openshift."
 
       - name: Set up Python
         uses: actions/setup-python@v5
