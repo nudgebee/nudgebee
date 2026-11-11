@@ -156,3 +156,53 @@ func TestSchemaValidation(t *testing.T) {
 		assert.Contains(t, err.Error(), "invalid type for parameter 'url'")
 	})
 }
+
+func TestSchemaValidateOptions(t *testing.T) {
+	schema := &Schema{Properties: map[string]Property{
+		"mode":    {Type: PropertyTypeString, Options: []string{"kubernetes", "ssh"}},
+		"stats":   {Type: PropertyTypeArray, Options: []string{"Average", "Sum"}},
+		"free":    {Type: PropertyTypeString},
+		"dynamic": {Type: PropertyTypeString, Options: []string{"a"}, OptionsSource: &OptionsSource{Type: "live"}},
+		"event": {Type: PropertyTypeObject, Schema: &Schema{Properties: map[string]Property{
+			"priority": {Type: PropertyTypeString, Options: []string{"LOW", "HIGH"}},
+		}}},
+	}}
+
+	cases := []struct {
+		name    string
+		params  map[string]any
+		wantErr string
+	}{
+		{name: "allowed option", params: map[string]any{"mode": "ssh"}},
+		{name: "allowed option, other case and spacing", params: map[string]any{"mode": " SSH "}},
+		{name: "templated value", params: map[string]any{"mode": "{{ inputs.mode }}"}},
+		{name: "templated block", params: map[string]any{"mode": "{% if x %}ssh{% endif %}"}},
+		{name: "free text field", params: map[string]any{"free": "anything"}},
+		{name: "options fetched live are not fixed", params: map[string]any{"dynamic": "b"}},
+		{name: "empty value is unset", params: map[string]any{"mode": ""}},
+		{name: "array of allowed options", params: map[string]any{"stats": []any{"Average", "sum"}}},
+		{name: "nested allowed option", params: map[string]any{"event": map[string]any{"priority": "high"}}},
+		{name: "invalid option", params: map[string]any{"mode": "local"}, wantErr: `invalid value for parameter 'mode': "local" is not one of the allowed values [kubernetes, ssh]`},
+		{name: "invalid array element", params: map[string]any{"stats": []any{"Average", "p99"}}, wantErr: `"p99" is not one of the allowed values [Average, Sum]`},
+		{name: "invalid []string element", params: map[string]any{"stats": []string{"Max"}}, wantErr: `"Max"`},
+		{name: "non-string array element", params: map[string]any{"stats": []any{"Average", 123}}, wantErr: `"123" is not one of the allowed values`},
+		{name: "invalid nested option", params: map[string]any{"event": map[string]any{"priority": "urgent"}}, wantErr: `event.invalid value for parameter 'priority'`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := schema.Validate(tc.params)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				assert.Empty(t, schema.OptionViolations(tc.params))
+				return
+			}
+			assert.ErrorContains(t, err, tc.wantErr)
+			assert.NotEmpty(t, schema.OptionViolations(tc.params))
+		})
+	}
+
+	t.Run("violations name nested params, not values", func(t *testing.T) {
+		got := schema.OptionViolations(map[string]any{"mode": "local", "event": map[string]any{"priority": "urgent"}})
+		assert.ElementsMatch(t, []string{"mode", "event.priority"}, got)
+	})
+}

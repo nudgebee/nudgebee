@@ -145,6 +145,76 @@ func (s *Schema) Process(params map[string]any) error {
 	return nil
 }
 
+// outsideOptions reports the first value of a fixed-option parameter that is
+// not one of its declared Options. The builder only offers those values; this
+// holds the JSON editor, imports and AI-written automations to the same set.
+// A template ({{ … }}) resolves at run time and is not checked, nor is a field
+// without Options (free text) or with an OptionsSource (options fetched live).
+// Matching ignores case and surrounding space, as the tasks do when they read
+// these values. An array is checked element by element (multi-select).
+func outsideOptions(prop Property, value any) (string, bool) {
+	if len(prop.Options) == 0 || prop.OptionsSource != nil {
+		return "", false
+	}
+	allowed := func(s string) bool {
+		if isTemplateString(s) {
+			return true
+		}
+		for _, o := range prop.Options {
+			if strings.EqualFold(strings.TrimSpace(s), o) {
+				return true
+			}
+		}
+		return false
+	}
+	switch v := value.(type) {
+	case string:
+		if !allowed(v) {
+			return v, true
+		}
+	case []string:
+		for _, e := range v {
+			if !allowed(e) {
+				return e, true
+			}
+		}
+	case []any:
+		for _, e := range v {
+			s, ok := e.(string)
+			if !ok {
+				return fmt.Sprint(e), true
+			}
+			if !allowed(s) {
+				return s, true
+			}
+		}
+	}
+	return "", false
+}
+
+// OptionViolations lists the parameters (dotted for nested objects) whose value
+// is outside the declared Options. It is for run time, where an automation
+// saved before Validate checked options must keep running: the caller logs the
+// names, never the values, which may have been rendered from secrets.
+func (s *Schema) OptionViolations(params map[string]any) []string {
+	var out []string
+	for name, prop := range s.Properties {
+		value, ok := params[name]
+		if !ok || value == nil || value == "" {
+			continue
+		}
+		if _, bad := outsideOptions(prop, value); bad {
+			out = append(out, name)
+		}
+		if nested, ok := value.(map[string]any); ok && prop.Schema != nil {
+			for _, n := range prop.Schema.OptionViolations(nested) {
+				out = append(out, name+"."+n)
+			}
+		}
+	}
+	return out
+}
+
 // Validate checks if the given parameters map conforms to the schema.
 func (s *Schema) Validate(params map[string]any) error {
 	// UI shows defaults as selected without writing them (e.g. nested event.priority); fill before the loop so RequiredWhen sees them regardless of map order.
@@ -186,6 +256,10 @@ func (s *Schema) Validate(params map[string]any) error {
 		}
 
 		if exists && !isMissing {
+			if bad, ok := outsideOptions(prop, value); ok {
+				return fmt.Errorf("invalid value for parameter '%s': %q is not one of the allowed values [%s]", name, bad, strings.Join(prop.Options, ", "))
+			}
+
 			expectedType := prop.Type
 			actualType := reflect.TypeOf(value)
 

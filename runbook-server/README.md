@@ -178,6 +178,8 @@ Full details: [`docs/TRIGGERS.md`](docs/TRIGGERS.md).
 
 You can **dry-run** a definition (see the [Glossary](#glossary) — it really executes on Temporal, only the persistence and a handful of dry-run-aware tasks short-circuit), **retrigger** an old execution with new inputs, **cancel** a running one, and **pause / resume** scheduled workflows.
 
+Saving, validating or dry-running a definition checks each step's params against its task's input schema (`Schema.Validate`), including hooks and nested steps. A param whose schema declares fixed `options` must hold one of them (case and surrounding space ignored), whether the definition came from the builder, the JSON editor, an import or an AI author; a template (`{{ … }}`) is left to run time. A workflow saved before this check keeps running: the step logs a warning naming the offending params, and the next save refuses it until they are fixed.
+
 ### Multi-tenancy
 
 Every record carries `TenantID` and `AccountID`. Every API call must supply them via headers (see [Authentication](#authentication)). The server never returns data across tenants.

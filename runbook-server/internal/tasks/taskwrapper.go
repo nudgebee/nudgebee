@@ -132,6 +132,12 @@ func (tw *TaskWrapper) Execute(ctx context.Context, params map[string]any) (any,
 		if err := schema.Process(params); err != nil {
 			return nil, scrubError(err, secrets)
 		}
+		// Saving refuses a value outside a parameter's options; an automation
+		// saved before that check keeps running, and is reported here instead.
+		if bad := schema.OptionViolations(params); len(bad) > 0 {
+			logger.Warn("step parameters outside their allowed values; saving this automation again will be refused",
+				"task", tw.Task.GetName(), "params", bad, "workflow_id", workflowID)
+		}
 	}
 
 	// The run's own approval gate only waits for an answer: it needs no right
