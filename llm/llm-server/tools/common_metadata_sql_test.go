@@ -644,7 +644,7 @@ func TestSqlToolCallDisclosesRowCap(t *testing.T) {
 // model reads. So no tool view casts a column to a non-text type, except the
 // output columns listed here, which are computed only on rows already filtered.
 var sqlToolViewReviewedCasts = map[string]bool{
-	"r.estimated_savings::numeric":                                                    true,
+	"r.estimated_savings::numeric": true,
 	"(r.finops_score_breakdown -> 'impact_summary' ->> 'dependent_count')::int":       true,
 	"(r.finops_score_breakdown -> 'impact_summary' ->> 'production_dependents')::int": true,
 }
