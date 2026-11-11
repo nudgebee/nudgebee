@@ -341,7 +341,7 @@ export default function UserManagement() {
     // isSelectedDisabled below) rather than silently swapping to another
     // sub-tab. Only a missing/unmatched fragment falls back to the first
     // enabled sub-tab.
-    const requested = subFragment ? tab.tabOptions.find((opt) => opt.fragment === subFragment) : null;
+    const requested = subFragment ? tab.tabOptions.find((opt) => opt.fragment === subFragment || opt.id === subFragment) : null;
     if (requested) return requested.value;
     const firstEnabledSub = tab.tabOptions.find((opt) => !opt.disabled);
     return firstEnabledSub ? firstEnabledSub.value : 0;
@@ -349,43 +349,51 @@ export default function UserManagement() {
 
   useEffect(() => {
     if (!filterOptions.length) return;
-    const hashFragment = router.asPath.split('#')[1];
-    // AnchorComponent's own 2-level hash shape is `parentFragment/childFragment`
-    // (see its getInitialState) — split the same way here so a deep link into a
-    // merged tab's sub-tab (e.g. `#groups/ownership`) still matches its parent
-    // by fragment, instead of failing to match `groups/ownership` against `groups`.
-    const [fragment, subFragment] = (hashFragment || '').split('/');
-    // A tab named directly in the hash wins even when disabled -- it still
-    // highlights and settles here, and its content area renders a
-    // permission-denied placeholder (isSelectedDisabled, see the render below)
-    // instead of this effect silently steering the user elsewhere. Only a
-    // hash that matches nothing at all falls through to the "steer to the
-    // first reachable tab" branch below.
-    const current = filterOptions.find((opt) => opt.fragment == fragment);
-    if (current) {
-      setSelectedFilter(current.value);
-      setSelectedSubFilter(resolveSubFilter(current, subFragment));
-      return;
-    }
-    // No hash, or a fragment that matches nothing: steer to the first section
-    // the user can actually open (e.g. an Audit-Read-only user lands on Audit
-    // Log, not a disabled default) and sync the hash, so AnchorComponent's
-    // highlight follows the body instead of sitting on the disabled default.
-    const firstEnabled = filterOptions.find((opt) => !opt.disabled);
-    if (!firstEnabled) {
-      setSelectedFilter(0);
-      setSelectedSubFilter(0);
-      return;
-    }
-    setSelectedFilter(firstEnabled.value);
-    setSelectedSubFilter(resolveSubFilter(firstEnabled, undefined));
-    if (firstEnabled.fragment && fragment !== firstEnabled.fragment) {
-      const [pathWithQuery] = router.asPath.split('#');
-      // Swallow the "Cancel rendering route" rejection Next.js emits when this
-      // hash-only replace is superseded (e.g. dev strict-mode double-invoke) —
-      // it's benign, the latest navigation still lands.
-      router.replace(`${pathWithQuery}#${firstEnabled.fragment}`, undefined, { shallow: true }).catch(() => {});
-    }
+    const syncFromHash = () => {
+      const hashRaw =
+        (typeof window !== 'undefined' && window.location.hash) || (router.asPath.includes('#') ? `#${router.asPath.split('#')[1]}` : '');
+      const hashFragment = hashRaw.replace(/^#/, '');
+      // AnchorComponent's own 2-level hash shape is `parentFragment/childFragment`
+      // (see its getInitialState) — split the same way here so a deep link into a
+      // merged tab's sub-tab (e.g. `#groups/ownership`) still matches its parent
+      // by fragment, instead of failing to match `groups/ownership` against `groups`.
+      const [fragment, subFragment] = (hashFragment || '').split('/');
+      // A tab named directly in the hash wins even when disabled -- it still
+      // highlights and settles here, and its content area renders a
+      // permission-denied placeholder (isSelectedDisabled, see the render below)
+      // instead of this effect silently steering the user elsewhere. Only a
+      // hash that matches nothing at all falls through to the "steer to the
+      // first reachable tab" branch below.
+      const current = filterOptions.find((opt) => opt.fragment === fragment);
+      if (current) {
+        setSelectedFilter(current.value);
+        setSelectedSubFilter(resolveSubFilter(current, subFragment));
+        return;
+      }
+      // No hash, or a fragment that matches nothing: steer to the first section
+      // the user can actually open (e.g. an Audit-Read-only user lands on Audit
+      // Log, not a disabled default) and sync the hash, so AnchorComponent's
+      // highlight follows the body instead of sitting on the disabled default.
+      const firstEnabled = filterOptions.find((opt) => !opt.disabled);
+      if (!firstEnabled) {
+        setSelectedFilter(0);
+        setSelectedSubFilter(0);
+        return;
+      }
+      setSelectedFilter(firstEnabled.value);
+      setSelectedSubFilter(resolveSubFilter(firstEnabled, undefined));
+      if (firstEnabled.fragment && fragment !== firstEnabled.fragment) {
+        const [pathWithQuery] = router.asPath.split('#');
+        // Swallow the "Cancel rendering route" rejection Next.js emits when this
+        // hash-only replace is superseded (e.g. dev strict-mode double-invoke) —
+        // it's benign, the latest navigation still lands.
+        router.replace(`${pathWithQuery}#${firstEnabled.fragment}`, undefined, { shallow: true }).catch(() => {});
+      }
+    };
+
+    syncFromHash();
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
   }, [filterOptions, router.asPath]);
 
   // Same gate the sidebar's own "Admin" nav item uses (layout/index.jsx) — a
