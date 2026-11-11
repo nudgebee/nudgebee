@@ -67,7 +67,6 @@ const StyledTooltip = styled(
       borderRadius: 'var(--ds-radius-lg)',
       padding: getPadding(),
       fontSize: 'var(--ds-text-small)',
-      margin: 'var(--ds-space-6)',
       fontWeight: 'var(--ds-font-weight-regular)',
       lineHeight: '1.5',
       maxWidth: maxWidth ?? '250px',
@@ -280,8 +279,6 @@ const CustomTooltip = React.forwardRef<HTMLDivElement, CustomTooltipProps>(
     },
     ref
   ) => {
-    const [open, setOpen] = useState(false);
-
     if (!React.isValidElement(children)) {
       return null;
     }
@@ -290,15 +287,9 @@ const CustomTooltip = React.forwardRef<HTMLDivElement, CustomTooltipProps>(
       return <>{children}</>;
     }
 
-    // For interactive tooltips, we need to keep them open when hovering over the tooltip itself
-    const isInteractive = variant === 'interactive';
-
     const tooltipContent = <TooltipContent variant={variant} title={title} desc={desc} linkUrl={linkUrl} linkText={linkText} />;
 
     const resolvedMaxWidth = (tooltipStyle.maxWidth as string) ?? getAutoMaxWidth(title, desc);
-
-    const handleOpen = () => setOpen(true);
-    const handleClose = () => setOpen(false);
 
     const tooltipProps: any = {
       placement,
@@ -332,26 +323,6 @@ const CustomTooltip = React.forwardRef<HTMLDivElement, CustomTooltipProps>(
       ...rest,
     };
 
-    if (isInteractive) {
-      // For interactive tooltips, control open state manually
-      tooltipProps.open = open;
-      tooltipProps.onOpen = handleOpen;
-      tooltipProps.onClose = handleClose;
-      tooltipProps.disableFocusListener = false;
-      tooltipProps.disableHoverListener = false;
-      tooltipProps.disableTouchListener = false;
-      // Allow interaction with tooltip content
-      tooltipProps.componentsProps = {
-        tooltip: {
-          sx: {
-            pointerEvents: 'auto',
-          },
-          onMouseEnter: handleOpen,
-          onMouseLeave: handleClose,
-        },
-      };
-    }
-
     // MUI's Tooltip names its child `aria-label={title}` when `title` is a string
     // (Tooltip.js, describeChild=false). We always hand MUI a JSX wrapper, so that
     // naming never fires and an icon-only trigger is left with no accessible name.
@@ -364,10 +335,6 @@ const CustomTooltip = React.forwardRef<HTMLDivElement, CustomTooltipProps>(
         {React.cloneElement(children as ReactElement<any>, {
           ...(ref != null && { ref }),
           ...(needsAccessibleName && { 'aria-label': title }),
-          ...(isInteractive && {
-            onMouseEnter: handleOpen,
-            onMouseLeave: handleClose,
-          }),
         })}
       </StyledTooltip>
     );
