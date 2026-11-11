@@ -2687,8 +2687,7 @@ func CleanUpAgentTask(ctx *security.RequestContext) error {
 	}
 
 	// A PROCESSING task was picked up, so the agent may have applied it and may still
-	// report back. The marker lets readers say so (adapter.agentTaskResolution); the
-	// collector's clean_up_task writes the same one.
+	// report back. The marker lets readers say so (adapter.agentTaskResolution).
 	_, err = databaseManager.Db.Exec(fmt.Sprintf(`update agent_task set status = 'TIMEOUT', response = COALESCE(response, '{}'::jsonb) || '{"timed_out_after_pickup": true}'::jsonb where status = 'PROCESSING' and created_at < (CURRENT_TIMESTAMP - INTERVAL '%d seconds')`, taskCleanupDuration*2))
 	if err != nil {
 		return err

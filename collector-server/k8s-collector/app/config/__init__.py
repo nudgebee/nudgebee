@@ -1,7 +1,4 @@
 from pydantic_settings import BaseSettings
-import logging.config
-import json
-import os
 from typing import ClassVar, Dict, List
 from dotenv import load_dotenv
 
@@ -20,12 +17,8 @@ class Settings(BaseSettings):
     RABBIT_MQ_EVENT_EXCHANGE: str = "k8s_agent_exchange"
     RABBIT_MQ_EVENT_QUEUE: str = "k8s_agent_events"
 
-    NOTIFICATION_QUEUE: str = "notifications"
-    NOTIFICATION_EXCHANGE: str = "notifications_exchange"
-
     RABBIT_MQ_DISCOVERY_EXCHANGE: str = "k8s_agent_exchange"
     RABBIT_MQ_DISCOVERY_QUEUE: str = "k8s_agent_discovery"
-    RABBIT_MQ_SPEND_QUEUE: str = "k8s_agent_spend"
 
     RABBIT_MQ_KG_UPDATE_EXCHANGE: str = "kg_update_exchange"
     RABBIT_MQ_KG_UPDATE_QUEUE: str = "kg_update"
@@ -46,9 +39,7 @@ class Settings(BaseSettings):
     CLICKHOUSE_USER: str
     CLICKHOUSE_DATABASE: str = "nudgebee"
     CLICKHOUSE_ENABLED: bool = False
-    TASK_CLEANUP_WINDOW: int = 1800
     TASK_BATCH_LIMIT: int = 50
-    AUTO_PILOT_URL: str = "http://localhost:9988"
     ACTION_API_SERVER_TOKEN: str
     SERVICE_API_SERVER_URL: str = "http://services-server:8000"
     COLLECTOR_MESSAGE_SIZE_THRESHOLD_MB: int = 100
@@ -90,60 +81,6 @@ class Settings(BaseSettings):
     # enrichment path (which calls back to that account's agent over the relay).
     # Set false only to rule this gate out while debugging missing ingestion.
     DROP_DISABLED_ACCOUNT_MESSAGES: bool = True
-    LLM_SERVER_ENDPOINT: str = "http://llm-server:8000"
-    # Sent as X-ACTION-TOKEN; llm-server refuses requests without it once its LLM_SERVER_TOKEN is set.
-    LLM_SERVER_TOKEN: str = ""
-    EKS_VERSIONS_SUPPORT: ClassVar[Dict[str, Dict[str, str]]] = {
-        "1.32": {
-            "upstream_release": "2024-12-11",
-            "eks_release": "2025-01-23",
-            "end_of_standard_support": "2026-03-23",
-            "end_of_extended_support": "2027-03-23",
-        },
-        "1.31": {
-            "upstream_release": "2024-08-13",
-            "eks_release": "2024-09-26",
-            "end_of_standard_support": "2025-11-26",
-            "end_of_extended_support": "2026-11-26",
-        },
-        "1.30": {
-            "upstream_release": "2024-04-17",
-            "eks_release": "2024-05-23",
-            "end_of_standard_support": "2025-07-23",
-            "end_of_extended_support": "2026-07-23",
-        },
-        "1.29": {
-            "upstream_release": "2023-12-13",
-            "eks_release": "2024-01-23",
-            "end_of_standard_support": "2025-03-23",
-            "end_of_extended_support": "2026-03-23",
-        },
-        "1.28": {
-            "upstream_release": "2023-08-15",
-            "eks_release": "2023-09-26",
-            "end_of_standard_support": "2024-11-26",
-            "end_of_extended_support": "2025-11-26",
-        },
-        "1.27": {
-            "upstream_release": "2023-04-11",
-            "eks_release": "2023-05-24",
-            "end_of_standard_support": "2024-07-24",
-            "end_of_extended_support": "2025-07-24",
-        },
-        "1.26": {
-            "upstream_release": "2022-12-09",
-            "eks_release": "2023-04-11",
-            "end_of_standard_support": "2024-06-11",
-            "end_of_extended_support": "2025-06-11",
-        },
-        "1.25": {
-            "upstream_release": "2022-08-23",
-            "eks_release": "2023-02-22",
-            "end_of_standard_support": "2024-05-01",
-            "end_of_extended_support": "2025-05-01",
-        },
-    }
-
     CORE_DNS_COMPATIBILITY: ClassVar[Dict[str, List[str]]] = {
         "1.33": ["v1.12.2"],
         "1.32": ["v1.11.4"],
@@ -411,17 +348,6 @@ class Settings(BaseSettings):
             "v1.11.5",
         ],
     }
-
-
-def setup_logger() -> None:
-    basedir = os.path.abspath(os.path.dirname(__file__))
-    config_file = os.path.join(basedir, "logging.json")
-    with open(config_file, "rt") as f:
-        config = json.load(f)
-        logging.config.dictConfig(config)
-    # Logged after dictConfig so it routes through the configured logging
-    # rather than the pre-config last-resort handler (which would drop INFO).
-    logging.getLogger(__name__).info("loaded logging config from %s", config_file)
 
 
 Configs = Settings()

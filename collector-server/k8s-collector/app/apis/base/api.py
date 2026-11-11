@@ -32,16 +32,6 @@ class BaseApi(Resource):
         self
 
     @staticmethod
-    def build_single_response(data, status_code=200, headers=None) -> tuple:
-        body = {"data": data}
-        lambda_headers = {
-            "Content-Type": "application/json",
-        }
-        if headers is not None:
-            lambda_headers.update(**headers)
-        return (body, status_code, lambda_headers)
-
-    @staticmethod
     def build_response(data, status_code=200, headers=None) -> tuple:
         body = {
             "data": data,
@@ -53,21 +43,6 @@ class BaseApi(Resource):
         if headers is not None:
             lambda_headers.update(**headers)
         return (body, status_code, lambda_headers)
-
-    @staticmethod
-    def build_errors(data, status_code=500, errors="", headers=None) -> tuple:
-        errors = data
-        body = {"data": None, "errors": errors}
-        lambda_headers = {
-            "Content-Type": "application/json",
-        }
-        if headers is not None:
-            lambda_headers.update(**headers)
-        return (body, status_code, lambda_headers)
-
-    def initialize(self, config):
-        self._config = config
-        self._controller = None
 
     @property
     def controller(self):

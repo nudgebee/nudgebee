@@ -70,11 +70,11 @@ class TestHandlerMetrics(unittest.TestCase):
             self.assertEqual(self._recorded()[3], "alert")
 
     def test_failing_handler_records_error_and_still_raises(self):
-        with mock.patch.object(consumers, "process_spend", side_effect=ValueError("bad row")):
+        with mock.patch.object(consumers, "run_async_discovery_handler", side_effect=ValueError("bad row")):
             with self.assertRaises(ValueError):
-                consumers._spend_callback(_message())
-        self.assertEqual(self._recorded(), ("spend", TENANT, ACCOUNT, "spend", False))
-        self.error.assert_called_once_with("spend", TENANT, ACCOUNT, "ValueError")
+                consumers._discovery_callback(_message(type="node"))
+        self.assertEqual(self._recorded(), ("discovery", TENANT, ACCOUNT, "node", False))
+        self.error.assert_called_once_with("discovery", TENANT, ACCOUNT, "ValueError")
 
     def test_telemetry_post_is_tracked(self):
         with mock.patch.object(telemetry_controller, "handle_telemetry"):

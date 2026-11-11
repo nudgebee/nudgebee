@@ -131,7 +131,7 @@ curl -s localhost:8889/metrics          # re-exported, for diffing
 
 Metrics only move when messages flow. Publish a test message through the RabbitMQ
 management UI (`localhost:15672`, guest/guest) to exchange `k8s_agent_exchange`
-with routing key `k8s_agent_spend`; `docker restart` on the rabbitmq container
+with routing key `k8s_agent_discovery`; `docker restart` on the rabbitmq container
 exercises the connection and consumer-health gauges.
 
 ## Development

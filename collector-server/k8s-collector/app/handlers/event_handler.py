@@ -1,4 +1,3 @@
-import dataclasses
 import hashlib
 import json
 import logging
@@ -7,7 +6,6 @@ import os
 import re
 import threading
 import uuid
-from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import List, Dict, Any, Union, Optional, Tuple
@@ -19,7 +17,6 @@ from urllib3.util.retry import Retry
 from psycopg2 import sql, extras
 from psycopg2.extras import RealDictCursor
 
-from apis.model.runbook import ExecuteRunbookActionSubmitResponse, LLMActionResponse
 from config import Configs
 from db import database, clickhouse
 from handlers.storage_pricing import get_k8s_provider, resolve_storage_pricing
@@ -459,42 +456,6 @@ popeye_rules_path = os.path.join(event_handler_dir, "..", "config", "popeye-rule
 with open(popeye_rules_path) as f:
     POPEYE_RULES_MAP = json.load(f)
 
-RULE_DESCRIPTION = {
-    "pod_right_sizing": (
-        "Right sizing recommendations are generated based on the resource utilization of the "
-        "pods. It gathers pod usage data and recommends requests and limits for CPU "
-        "and memory. This reduces costs and improves performance."
-    ),
-    "image_scan": (
-        "Image scanner recommendations are generated based on the vulnerabilities found in the "
-        "images. It scans the images and recommends the images that need to be updated."
-    ),
-    "CIS": (
-        "Security recommendations are generated based on the CIS Kubernetes Benchmark."
-        " It scans the cluster and recommends the security best practices."
-    ),
-    "certificate_expiry": (
-        "Certificate scanner recommendations are generated based on the certificates found in the "
-        "cluster. It scans the certificates and recommends the certificates that need to be updated."
-    ),
-    "k8s_api_deleted": (
-        "K8s version upgrade recommendations are pre upgrade checks to validate deleted "
-        "APIs from the current version to the next version."
-    ),
-    "k8s_api_deprecated": (
-        "K8s version upgrade recommendations are pre upgrade checks to validate deleted "
-        "APIs from the current version to the next version."
-    ),
-    "unused_pvc": (
-        "Abandoned PV recommendations are generated based on the persistent volumes that are not "
-        "associated with any PVC. It recommends the PVs that can be deleted."
-    ),
-    "pv_rightsize": (
-        "Volume size analyzer recommendations are generated based on the volume size of the "
-        "persistent volumes. It recommends the volumes that can be resized to save costs."
-    ),
-}
-
 DEFAULT_COST = {
     "provider": "custom",
     "description": "Default prices based on GCP us-central1",
@@ -756,7 +717,6 @@ def run_event_handler_async(content: str | dict) -> None:
     config_change_event = []
     config_change_event = get_last_config_change(config_change_event, data, finding)
     evidence = format_evidence(data["evidence"], config_change_event, finding["aggregation_key"])
-    handle_triggers(tenant, cloud_account_id, evidence, finding)
     resources_map = {}
     for r in resources_data:
         resources_map[r[1]] = r
@@ -1456,99 +1416,6 @@ def get_recommendation_diff(
     return new, archived
 
 
-def trigger_notification(
-    new_recommendation: list[dict], archived_recommendation: list[dict], account_name: str
-) -> None:
-    if len(new_recommendation) == 0:
-        return
-    sorted_recommendations = sorted(
-        new_recommendation,
-        key=lambda x: (x["estimated_savings"] if "estimated_savings" in x else float("inf"), x["severity"]),
-        reverse=True,
-    )
-    # filter sorted_recommendation if rule name is CIS and sorted_recommendation["recommendation"]["type"] is manual
-    # or sorted_recommendation["recommendation"]["status"] is pass
-    filtered_recommendations = []
-    for rec in sorted_recommendations:
-        if rec["rule_name"] != RuleName.CIS.value:
-            filtered_recommendations.append(rec)
-            continue
-        # Parse once instead of 3x per record — avoids redundant JSON deserialization
-        parsed = _parse_recommendation_field(rec["recommendation"])
-        if (
-            isinstance(parsed, dict)
-            and parsed.get("type") != "manual"
-            and parsed.get("status") != "PASS"
-            and "Manual" not in parsed.get("test_desc", "")
-        ):
-            filtered_recommendations.append(rec)
-    sorted_recommendations = filtered_recommendations
-
-    if len(sorted_recommendations) == 0:
-        return
-
-    top_5_recommendations = sorted_recommendations[:5]
-
-    affected_resource_count = len(set(rec.get("resource_id", "") for rec in new_recommendation))
-
-    top_5_recommendation_objects = [
-        {
-            "id": rec.get("id"),
-            "summary": generate_recommendation_summary(rec),
-            "status": rec["status"],
-            "savings": round(rec.get("estimated_savings", 0)),
-            "severity": rec.get("severity"),
-        }
-        for rec in top_5_recommendations
-    ]
-    total_saving = round(sum(rec.get("estimated_savings", 0) for rec in new_recommendation))  # type: float
-
-    recommendation_parameters = {
-        "account_id": new_recommendation[0]["cloud_account_id"],
-        "account_name": account_name,
-        "category": new_recommendation[0]["category"],
-        "rule_name": new_recommendation[0]["rule_name"],
-        "rule_description": RULE_DESCRIPTION.get(new_recommendation[0]["rule_name"]),
-        "recommendations": top_5_recommendation_objects,
-        "total_estimated_savings": total_saving,
-        "total_new": len(new_recommendation),
-        "total_archived": len(archived_recommendation),
-        "total_affected_resources": affected_resource_count,
-    }
-    recommendation_details = {
-        "kind": "notification",
-        "source": "optimize",
-        "type": "k8s_recommendation",
-        "tenant_id": new_recommendation[0]["tenant_id"],
-        "parameters": recommendation_parameters,
-    }
-    logging.info(f"Sending recommendation notification {json.dumps(recommendation_details)}")
-    rabbitmq_client.publish_message(Configs.NOTIFICATION_EXCHANGE, Configs.NOTIFICATION_QUEUE, recommendation_details)
-
-
-def generate_recommendation_summary(recommendation: dict):
-    if recommendation["rule_name"] == "pod_right_sizing":
-        keys = recommendation["account_object_id"].split("/")
-        return f"Rightsize the workload {keys[2]} in namespace {keys[0]}"
-    if recommendation["rule_name"] == RuleName.UNUSED_PVC.value:
-        return f"Delete the unused PV {recommendation['account_object_id']}"
-    if recommendation["rule_name"] == RuleName.PV_RIGHTSIZE.value:
-        rec = json.loads(recommendation["recommendation"])
-        capacity = parse_size_to_gb(str(rec["recommendation"]["capacity"]))
-        recommend_size = rec["recommendation"]["recommend_size"]
-        return f"Resize the volume {recommendation['account_object_id']} from {capacity}GB to {recommend_size}GB"
-    if recommendation["rule_name"] == RuleName.IMAGE_SCAN.value:
-        rec = json.loads(recommendation["recommendation"])
-        image = rec["image_name"]
-        pkg = rec["PkgID"]
-        cve = rec["VulnerabilityID"]
-        return f"Found vulnerability {cve} for package {pkg} in the image {image}"
-    if recommendation["rule_name"] == RuleName.CIS.value:
-        rec = json.loads(recommendation["recommendation"])
-        description = rec["test_desc"]
-        return f"CIS-{recommendation['account_object_id']} {description}"
-
-
 def _has_allocated_request(entry):
     """True iff this KRR content entry carries a real allocated request.
 
@@ -2206,13 +2073,6 @@ def format_evidence(evidence, config_change_event: List, aggregation_key: str):
         if "data" in data and isinstance(data["data"], str):
             data = json.loads(data["data"])
         for item in data:
-            action_name = ""
-            if (
-                "additional_info" in item
-                and isinstance(item["additional_info"], dict)
-                and "action_name" in item.get("additional_info")
-            ):
-                action_name = item["additional_info"]["action_name"]
             insights: List[Dict[str, Any]] = []
             if item["type"] == "json" and "data" in item:
                 event_data = item["data"]
@@ -2234,8 +2094,6 @@ def format_evidence(evidence, config_change_event: List, aggregation_key: str):
                             "severity": insight.get("severity"),
                         }
                     )
-            if action_name == "service_map_enricher":
-                check_neighboring_workload_health(item, {})
             item["insight"] = insights
     formatted_evidence.extend(_fold_config_changes(config_change_event, aggregation_key))
     return formatted_evidence
@@ -2558,10 +2416,6 @@ def handle_evidence_formatting(event_data) -> List[Dict[str, Any]]:
     if "name" in event_data and event_data["name"] == "api_traces_enricher":
         insights.extend(handle_traces_insight(event_data))
     return insights
-
-
-def is_increasing(arr):
-    return all(float(arr[i]) >= float(arr[i - 1]) for i in range(1, len(arr)))
 
 
 def handle_events(event_data) -> List[Dict[str, Any]]:
@@ -2939,14 +2793,6 @@ def archive_existing_with_rules(cloud_account_id, tenant, category, rule_names):
         f" category = %s and rule_name in ({placeholders}) and status = 'Open'"
     )
     database.run_query(update_to_archieve, ["Archive", tenant, cloud_account_id, category] + list(rule_names))
-
-
-def archive_existing_with_object_id(cloud_account_id, tenant, category, account_object_id):
-    update_to_archieve = (
-        "update recommendation set status = %s where tenant_id = %s and cloud_account_id = %s and category = %s and "
-        "account_object_id = %s"
-    )
-    database.run_query(update_to_archieve, ["Archive", tenant, cloud_account_id, category, account_object_id])
 
 
 def archive_image_scan_recommendations(cloud_account_id, tenant, image_name):
@@ -3499,459 +3345,8 @@ def store_pod_profile(tenant: str, cloud_account_id: str, evidence, event):
         logging.exception("Failed to insert row")
 
 
-def parse_json_safe(s):
-    try:
-        return json.loads(s)
-    except (TypeError, json.JSONDecodeError):
-        return None
-
-
-# Extensible Trigger System
-
-# Trigger type constants
-RUNBOOK_TRIGGER_ACTION_NAME = "nudgebee_runbook_trigger_enricher"
-LLM_TRIGGER_ACTION_NAME = "nubi_enricher"
-
-
-class TriggerContext:
-    """Context object containing all necessary data for trigger processing"""
-
-    def __init__(
-        self,
-        tenant_id: str,
-        cloud_account_id: str,
-        evidence: List[Dict[str, Any]],
-        finding: Optional[Dict[str, Any]] = None,
-    ):
-        self.tenant_id = tenant_id
-        self.cloud_account_id = cloud_account_id
-        self.evidence = evidence
-        self.finding = finding
-
-
-class BaseTriggerHandler(ABC):
-    """Abstract base class for all trigger handlers"""
-
-    @abstractmethod
-    def can_handle(self, entry: Dict[str, Any]) -> bool:
-        """Check if this handler can process the given entry"""
-        pass
-
-    @abstractmethod
-    def process_entry(self, entry: Dict[str, Any], context: TriggerContext) -> None:
-        """Process a single evidence entry"""
-        pass
-
-    @abstractmethod
-    def get_trigger_type(self) -> str:
-        """Return the type of trigger this handler manages"""
-        pass
-
-
-class RunbookTriggerHandler(BaseTriggerHandler):
-    """Handler for runbook triggers"""
-
-    def can_handle(self, entry: Dict[str, Any]) -> bool:
-        additional_info = entry.get("additional_info", {})
-        if not additional_info:
-            return False
-        return bool(additional_info.get("actual_action_name") == RUNBOOK_TRIGGER_ACTION_NAME)
-
-    def process_entry(self, entry: Dict[str, Any], context: TriggerContext) -> None:
-        inner_data = entry
-        if not isinstance(entry, dict):
-            inner_data = parse_json_safe(entry.get("data"))
-
-        if not isinstance(inner_data, dict):
-            return
-
-        logging.info(f"Processing runbook trigger for tenant {context.tenant_id}, account {context.cloud_account_id}")
-
-        runbook_id = inner_data.get("runbook_id")
-        if not runbook_id:
-            logging.warning(f"Runbook ID is missing in entry: {entry}")
-            return
-
-        response = self._execute_runbook_action(context.tenant_id, runbook_id)
-        inner_data["execution_info"] = dataclasses.asdict(response)
-        entry["data"] = json.dumps(inner_data)
-
-    def get_trigger_type(self) -> str:
-        return "runbook"
-
-    def _execute_runbook_action(self, tenant_id: str, runbook_id: str) -> ExecuteRunbookActionSubmitResponse:
-        """Execute runbook action"""
-        self._validate_inputs(tenant_id, runbook_id)
-
-        url = self._build_runbook_url()
-        payload = self._build_payload(tenant_id, runbook_id)
-
-        try:
-            response = self._send_runbook_request(url, payload)
-        except Exception as e:
-            return ExecuteRunbookActionSubmitResponse(error=str(e))
-
-        return self._parse_runbook_response(response)
-
-    def _validate_inputs(self, tenant_id: str, runbook_id: str):
-        """Validate runbook inputs"""
-        if not tenant_id:
-            raise ValueError("runbook: tenant id is required")
-        if not runbook_id:
-            raise ValueError("runbook: runbook id is required")
-
-    def _build_runbook_url(self) -> str:
-        """Build runbook URL"""
-        url = Configs.AUTO_PILOT_URL
-        if not url.endswith("/"):
-            url += "/"
-        return url + "runbook/execute"
-
-    def _build_payload(self, tenant_id: str, runbook_id: str) -> Dict[str, Any]:
-        """Build runbook request payload"""
-        return {
-            "session_variables": {
-                "user_id": "00000000-0000-0000-0000-000000000000",
-                "tenant_id": tenant_id,
-            },
-            "input": {
-                "runbook_execute_request": {
-                    "id": runbook_id,
-                }
-            },
-        }
-
-    def _send_runbook_request(self, url: str, payload: Dict[str, Any]):
-        """Send runbook request"""
-        headers = {"X-ACTION-TOKEN": Configs.ACTION_API_SERVER_TOKEN, "Content-Type": "application/json"}
-
-        try:
-            response = requests.post(url, json=payload, headers=headers, timeout=30)
-            response.raise_for_status()
-        except requests.RequestException as e:
-            logging.info("runbook: failed to send request or got error response", exc_info=e)
-            raise e
-
-        return response
-
-    def _parse_runbook_response(self, response) -> ExecuteRunbookActionSubmitResponse:
-        """Parse runbook response"""
-        try:
-            resp_json = response.json()
-        except Exception as e:
-            logging.info("runbook: failed to decode response JSON", exc_info=e)
-            raise e
-
-        return ExecuteRunbookActionSubmitResponse(
-            status=resp_json.get("status", ""),
-            created_tasks=resp_json.get("created_tasks", []),
-        )
-
-
-class LLMTriggerHandler(BaseTriggerHandler):
-    """Handler for LLM triggers"""
-
-    def can_handle(self, entry: Dict[str, Any]) -> bool:
-        additional_info = entry.get("additional_info", {})
-        if not additional_info:
-            return False
-        return bool(additional_info.get("actual_action_name") == LLM_TRIGGER_ACTION_NAME)
-
-    def process_entry(self, entry: Dict[str, Any], context: TriggerContext) -> None:
-        inner_data = entry
-        if not isinstance(entry, dict):
-            inner_data = parse_json_safe(entry.get("data"))
-
-        logging.info(f"Processing LLM trigger for tenant {context.tenant_id}, account {context.cloud_account_id}")
-
-        query = inner_data.get("data", "")
-        user_id = inner_data.get("user_id", "00000000-0000-0000-0000-000000000000")
-
-        finding_id = context.finding.get("id", uuid.uuid4()) if context.finding else uuid.uuid4()
-        response = self._execute_llm_action(context.tenant_id, context.cloud_account_id, query, user_id, finding_id)
-        inner_data["llm_response"] = dataclasses.asdict(response)
-        entry["data"] = json.dumps(inner_data)
-
-    def get_trigger_type(self) -> str:
-        return "llm"
-
-    def _execute_llm_action(
-        self, tenant_id: str, account_id: str, query: str, user_id: str, finding_id: str
-    ) -> LLMActionResponse:
-        """Execute LLM action"""
-        self._validate_llm_inputs(tenant_id, query)
-
-        url = self._build_llm_url()
-        payload = self._build_llm_payload(tenant_id, account_id, query, user_id, finding_id)
-        headers = self._build_llm_headers(tenant_id, user_id)
-
-        try:
-            response = self._send_llm_request(url, payload, headers)
-        except Exception as e:
-            return LLMActionResponse(error=str(e))
-
-        return self._parse_llm_response(response)
-
-    def _validate_llm_inputs(self, tenant_id: str, query: str):
-        """Validate LLM inputs"""
-        if not tenant_id:
-            raise ValueError("llm: tenant id is required")
-        if not query:
-            raise ValueError("llm: query is required")
-
-    def _build_llm_url(self) -> str:
-        """Build LLM URL"""
-        url = Configs.LLM_SERVER_ENDPOINT
-        if not url.endswith("/"):
-            url += "/"
-        return url + "v1/completions/chat"
-
-    def _build_llm_payload(self, tenant_id: str, account_id: str, query: str, user_id: str, finding_id: str) -> str:
-        """Build LLM request payload"""
-        payload_dict = {
-            "query": query,
-            "account_id": account_id,
-            "tenant_id": tenant_id,
-            "user_id": user_id,
-            "async": True,
-            "source": "Investigation",
-            "session_id": finding_id,
-        }
-        return json.dumps(payload_dict)
-
-    @staticmethod
-    def _build_llm_headers(tenant_id: str, user_id: str) -> Dict[str, str]:
-        """Build LLM request headers"""
-        headers = {
-            "x-tenant-id": tenant_id,
-            "x-user-id": user_id,
-            "Content-Type": "application/json",
-        }
-        if Configs.LLM_SERVER_TOKEN:
-            headers["X-ACTION-TOKEN"] = Configs.LLM_SERVER_TOKEN
-        return headers
-
-    def _send_llm_request(self, url: str, payload: str, headers: Dict[str, str]):
-        """Send LLM request"""
-        try:
-            response = requests.post(url, data=payload, headers=headers, timeout=300)
-            response.raise_for_status()
-        except requests.RequestException as e:
-            logging.info("llm: failed to send request or got error response", exc_info=e)
-            raise e
-
-        return response
-
-    def _parse_llm_response(self, response) -> LLMActionResponse:
-        """Parse LLM response"""
-        try:
-            resp_json = response.json()
-        except Exception as e:
-            logging.info("llm: failed to decode response JSON", exc_info=e)
-            raise e
-
-        if "data" in resp_json:
-            resp_json = resp_json.get("data")
-
-        return LLMActionResponse(
-            response=resp_json.get("response", []),
-            chain_name=resp_json.get("chain_name", ""),
-            conversation_id=resp_json.get("conversation_id"),
-            message_id=resp_json.get("message_id"),
-            session_id=resp_json.get("session_id"),
-        )
-
-
-class TriggerHandlerFactory:
-    """Factory class for managing trigger handlers"""
-
-    def __init__(self):
-        self._handlers: List[BaseTriggerHandler] = []
-        self._register_default_handlers()
-
-    def _register_default_handlers(self):
-        """Register the default handlers"""
-        self.register_handler(RunbookTriggerHandler())
-        self.register_handler(LLMTriggerHandler())
-
-    def register_handler(self, handler: BaseTriggerHandler):
-        """Register a new trigger handler"""
-        self._handlers.append(handler)
-        logging.info(f"Registered {handler.get_trigger_type()} trigger handler")
-
-    def get_handler_for_entry(self, entry: Dict[str, Any]) -> Optional[BaseTriggerHandler]:
-        """Get the appropriate handler for an entry"""
-        for handler in self._handlers:
-            if handler.can_handle(entry):
-                return handler
-        return None
-
-    def get_all_handlers(self) -> List[BaseTriggerHandler]:
-        """Get all registered handlers"""
-        return self._handlers.copy()
-
-
-# Global factory instance
-_trigger_factory = TriggerHandlerFactory()
-
-
-def handle_triggers(
-    tenant_id: str, cloud_account_id: str, evidence: List[Dict[str, Any]], finding: Optional[Dict[str, Any]] = None
-):
-    """Unified trigger handler using the extensible system"""
-    context = TriggerContext(tenant_id, cloud_account_id, evidence, finding)
-
-    for entry in evidence:
-        handler = _trigger_factory.get_handler_for_entry(entry)
-        if handler:
-            try:
-                handler.process_entry(entry, context)
-            except Exception as e:
-                logging.error(f"Error processing {handler.get_trigger_type()} trigger: {e}", exc_info=True)
-
-
 # Severity escalation functions moved to Go service
 # See: api-server/services/event/severity_calculator.go
-
-
-def _extract_workload_identity(workload: Dict[str, Any]) -> Optional[tuple]:
-    """Extract namespace, name, and kind from workload Id."""
-    id_obj = workload.get("Id")
-    if not isinstance(id_obj, dict):
-        return None
-
-    name = id_obj.get("name")
-    if not isinstance(name, str) or not name:
-        return None
-
-    ns = id_obj.get("namespace")
-    if not isinstance(ns, str):
-        return None
-
-    kind = id_obj.get("kind")
-    if not isinstance(kind, str):
-        return None
-
-    return ns, name, kind
-
-
-def _should_skip_workload(ns: str, name: str, config: Dict[str, str]) -> bool:
-    """Check if workload should be skipped based on namespace and name."""
-    return not ns or ns == "external" or (ns == config.get("Namespace") and name == config.get("WorkloadName"))
-
-
-def _extract_upstream_services(workload: Dict[str, Any]) -> set:
-    """Extract upstream service IDs from workload."""
-    upstream_services = set()
-    upstream_links = workload.get("Upstreams")
-    if not isinstance(upstream_links, list):
-        return upstream_services
-
-    for link in upstream_links:
-        if isinstance(link, dict):
-            upstream_link_id = link.get("Id")
-            if isinstance(upstream_link_id, str):
-                upstream_services.add(upstream_link_id)
-
-    return upstream_services
-
-
-def _find_target_workload_upstreams(raw_data: List[Dict[str, Any]], config: Dict[str, str]) -> set:
-    """Find upstream services for the target workload."""
-    for workload in raw_data:
-        identity = _extract_workload_identity(workload)
-        if not identity:
-            continue
-
-        ns, name, _ = identity
-        if ns == config.get("Namespace") and name == config.get("WorkloadName"):
-            return _extract_upstream_services(workload)
-
-    return set()
-
-
-def _create_insight(ns: str, name: str, reason: str, is_upstream: bool) -> Dict[str, str]:
-    """Create insight message for unhealthy workload."""
-    if is_upstream:
-        message = (
-            f"Critical upstream service {name} in {ns} is unhealthy, reason: {reason}."
-            f" This may directly impact the current workload."
-        )
-        severity = "Critical"
-    else:
-        message = f"Found {name} in {ns} as unhealthy, reason: {reason}"
-        severity = "Info"
-
-    return {"message": message, "severity": severity}
-
-
-def _validate_and_parse_evidence(evidence: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Validate and parse evidence data, return list of workloads."""
-    if evidence.get("data") is None:
-        return []
-
-    service_map_data = json.loads(evidence.get("data"))
-    if "data" not in service_map_data:
-        return []
-
-    service_map = service_map_data.get("data")
-    if not isinstance(service_map, list):
-        logging.warning(f"evidence does not contain a valid 'data' list: {service_map}")
-        return []
-
-    return [item for item in service_map if isinstance(item, dict)]
-
-
-def _process_unhealthy_workload(workload: Dict[str, Any], upstream_services_set: set) -> Optional[Dict[str, str]]:
-    """Process a single workload and return insight if unhealthy."""
-    identity = _extract_workload_identity(workload)
-    if not identity:
-        return None
-
-    ns, name, kind = identity
-
-    is_healthy = workload.get("IsHealthy")
-    if not isinstance(is_healthy, bool) or is_healthy:
-        return None
-
-    reason = workload.get("HealthReason", "unknown")
-    if not isinstance(reason, str):
-        reason = "unknown"
-
-    expected_upstream_id = f"{ns}:{kind}:{name}"
-    is_upstream = len(upstream_services_set) > 0 and expected_upstream_id in upstream_services_set
-
-    return _create_insight(ns, name, reason, is_upstream)
-
-
-def _get_relevant_workloads(raw_data: List[Dict[str, Any]], config: Dict[str, str]) -> List[Dict[str, Any]]:
-    """Filter workloads to only include relevant ones for analysis."""
-    relevant_workloads = []
-    for workload in raw_data:
-        identity = _extract_workload_identity(workload)
-        if identity:
-            ns, name, _ = identity
-            if not _should_skip_workload(ns, name, config):
-                relevant_workloads.append(workload)
-    return relevant_workloads
-
-
-def check_neighboring_workload_health(evidence: Dict[str, Any], config: Dict[str, str]) -> List[Dict[str, str]]:
-    """Check health of neighboring workloads and generate insights."""
-    raw_data = _validate_and_parse_evidence(evidence)
-    if not raw_data:
-        return []
-
-    upstream_services_set = _find_target_workload_upstreams(raw_data, config)
-    relevant_workloads = _get_relevant_workloads(raw_data, config)
-
-    insights = []
-    for workload in relevant_workloads:
-        insight = _process_unhealthy_workload(workload, upstream_services_set)
-        if insight:
-            insights.append(insight)
-
-    return insights
 
 
 # Report findings dispatched to a dedicated handler instead of the alert path.

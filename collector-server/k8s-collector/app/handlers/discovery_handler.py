@@ -2746,36 +2746,6 @@ def get_active_resources(tenant: str, cloud_account_id: str, filter_params: Dict
     return active_resource
 
 
-def generate_service(d, meta):
-    config = {}
-    ready_pods = 0
-    total_pods = 0
-    restart_count = 0
-    status = None
-    if "config" in meta:
-        config = meta["config"]
-    if "ready_pods" in meta:
-        ready_pods = meta["ready_pods"]
-    if "total_pods" in meta:
-        total_pods = meta["total_pods"]
-    if "status" in meta:
-        status = meta["status"]
-    if "restart_count" in meta:
-        restart_count = meta["restart_count"]
-    t = {
-        "name": d[0],
-        "type": d[1],
-        "namespace": meta["namespace"],
-        "config": config,
-        "ready_pods": ready_pods,
-        "total_pods": total_pods,
-        "service_key": d[5],
-        "status": status,
-        "restart_count": restart_count,
-    }
-    return t
-
-
 def generate_node_type(name, meta):
     t = {
         "name": name,
@@ -2807,21 +2777,6 @@ def generate_node_type(name, meta):
         t["cpu_allocated"] = meta["cpu_allocated"]
     if "pods_count" in meta:
         t["pods_count"] = meta["pods_count"]
-    return t
-
-
-def generate_job_type(name, service_key, meta):
-    t = {"name": name, "service_key": service_key, "namespace": meta["namespace"]}
-    if "job_data" in meta:
-        t["job_data"] = meta["job_data"]
-    if "cpu_req" in meta:
-        t["cpu_req"] = meta["cpu_req"]
-    if "mem_req" in meta:
-        t["mem_req"] = meta["mem_req"]
-    if "status" in meta:
-        t["status"] = meta["status"]
-    if "completions" in meta:
-        t["completions"] = meta["completions"]
     return t
 
 

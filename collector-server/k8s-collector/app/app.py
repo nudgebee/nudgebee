@@ -212,17 +212,6 @@ def start_worker_mode():
         sys.exit(0)
 
 
-def start_server_mode():
-    """Start server mode - HTTP server only, no message consumption"""
-    logging.info("Starting server mode - HTTP server only")
-
-    flask_app = create_app()
-    flask_app.run(
-        host=flask_app.config.get("HOST", "0.0.0.0"),
-        port=flask_app.config.get("PORT", 5000),
-    )
-
-
 def create_server_app():
     """Create app instance for server mode (used by gunicorn)"""
     return create_app()

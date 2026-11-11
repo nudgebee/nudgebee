@@ -147,8 +147,6 @@ class TestRunEventHandlerResolvedAlert(unittest.TestCase):
         with mock.patch.object(eh.database, "select_data", return_value=[("acct-1", "cluster-1")]), mock.patch.object(
             eh.database, "run_query", return_value=[]
         ), mock.patch.object(eh, "_call_trigger_investigation") as trigger, mock.patch.object(
-            eh, "handle_triggers"
-        ) as handle_triggers, mock.patch.object(
             eh, "get_last_config_change", return_value=[]
         ), mock.patch.object(
             eh, "store_pod_profile"
@@ -158,10 +156,10 @@ class TestRunEventHandlerResolvedAlert(unittest.TestCase):
             eh, "_write_events_to_clickhouse"
         ) as clickhouse:
             eh.run_event_handler_async(message)
-        return trigger, handle_triggers, close_by_title, clickhouse
+        return trigger, close_by_title, clickhouse
 
     def test_resolved_alert_closes_and_stores_nothing(self):
-        trigger, handle_triggers, close_by_title, clickhouse = self._run(_agent_message("resolved", _ENDS_AT))
+        trigger, close_by_title, clickhouse = self._run(_agent_message("resolved", _ENDS_AT))
 
         trigger.assert_called_once()
         tenant, events = trigger.call_args[0]
@@ -179,13 +177,12 @@ class TestRunEventHandlerResolvedAlert(unittest.TestCase):
             self.assertTrue(event[required], required)
         self.assertEqual(event["subject_name"], "postgres")
 
-        # A resolve is not a new occurrence: no triggers, no stored copy.
-        handle_triggers.assert_not_called()
+        # A resolve is not a new occurrence: no stored copy.
         clickhouse.assert_not_called()
         close_by_title.assert_not_called()
 
     def test_resolved_alert_without_end_time_omits_ends_at(self):
-        trigger, _, _, _ = self._run(_agent_message("resolved", _ZERO_TIME))
+        trigger, _, _ = self._run(_agent_message("resolved", _ZERO_TIME))
         event = trigger.call_args[0][1][0]
         self.assertEqual(event["status"], "RESOLVED")
         self.assertNotIn("ends_at", event)
@@ -193,17 +190,16 @@ class TestRunEventHandlerResolvedAlert(unittest.TestCase):
     def test_resolved_alert_without_fingerprint_is_dropped(self):
         message = _agent_message("resolved", _ENDS_AT)
         message["finding"]["fingerprint"] = ""
-        trigger, _, _, _ = self._run(message)
+        trigger, _, _ = self._run(message)
         trigger.assert_not_called()
 
     def test_firing_alert_is_still_stored_as_firing(self):
-        trigger, handle_triggers, _, _ = self._run(_agent_message("firing"))
+        trigger, _, _ = self._run(_agent_message("firing"))
 
         trigger.assert_called_once()
         event = trigger.call_args[0][1][0]
         self.assertEqual(event["status"], "FIRING")
         self.assertEqual(event["fingerprint"], _FINGERPRINT)
-        handle_triggers.assert_called_once()
 
     def test_title_marked_resolve_keeps_its_own_path(self):
         message = _agent_message("firing")

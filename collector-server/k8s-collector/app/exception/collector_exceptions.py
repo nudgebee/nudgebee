@@ -1,11 +1,6 @@
 from werkzeug.exceptions import HTTPException
 
 
-class NotFoundError(HTTPException):
-    code = 404
-    name = "NotFound"
-
-
 class UnauthorizedError(HTTPException):
     code = 401
     name = "Unauthorized"

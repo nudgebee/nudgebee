@@ -66,25 +66,3 @@ def save_task_status(tenant_id: str, cloud_account_id: str, agent_id: str, task_
         status = TaskStatus.FAILED.name
     update_query = sql.SQL("update agent_task set status = %s , response = %s where id = %s")
     database.run_query(update_query, values=[status, json.dumps(data), task_id])
-
-
-def clean_up_task():
-
-    update_query = sql.SQL(
-        "update agent_task set status = %s where status in ('TODO') and "
-        "created_at < (CURRENT_TIMESTAMP - INTERVAL '%s seconds')"
-    )
-    database.run_query(update_query, values=[TaskStatus.TIMEOUT.name, config.Configs.TASK_CLEANUP_WINDOW])
-
-    # cleanup up processing task if duration is more than 2X of taskcleanup window.
-    # The task was picked up, so the agent may have applied it and may still report
-    # back; the marker tells api-server so (same marker as its CleanUpAgentTask).
-    update_query = sql.SQL(
-        "update agent_task set status = %s, "
-        "response = COALESCE(response, '{}'::jsonb) || '{\"timed_out_after_pickup\": true}'::jsonb "
-        "where status = %s and created_at < (CURRENT_TIMESTAMP - INTERVAL '%s seconds')"
-    )
-    database.run_query(
-        update_query,
-        values=[TaskStatus.TIMEOUT.name, TaskStatus.PROCESSING.name, config.Configs.TASK_CLEANUP_WINDOW * 2],
-    )

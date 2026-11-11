@@ -3,9 +3,9 @@
 * k8s_agent_events keeps its .dlq, and DeadLetterRecorder reads it: each
   message is folded into an hourly Postgres row, then acked. A failed write
   waits and puts the message back -- the .dlq has nowhere further to send it.
-* k8s_agent_discovery and k8s_agent_spend no longer declare a .dlq: the agent
-  re-sends both every cycle. Their main queues keep the dead-letter exchange
-  (it must match the queues already on every broker); drops are counted.
+* k8s_agent_discovery no longer declares a .dlq: the agent re-sends it every
+  cycle. Its main queue keeps the dead-letter exchange (it must match the
+  queue already on every broker); drops are counted.
 
 Runs offline: heavy deps are stubbed before importing app code, same as
 test_queue_declaration_arguments.py.
@@ -139,7 +139,7 @@ class TestWhichQueuesKeepDeadLetters(unittest.TestCase):
             rabbitmq_consumers.register_all_consumers()
 
         keeps = {c.args[1]: c.kwargs.get("keep_dead_letters", True) for c in consume.call_args_list}
-        self.assertEqual(keeps, {"k8s_agent_discovery": False, "k8s_agent_events": True, "k8s_agent_spend": False})
+        self.assertEqual(keeps, {"k8s_agent_discovery": False, "k8s_agent_events": True})
         start.assert_called_once()
         self.assertEqual(start.call_args.args[0], "k8s_agent_events.dlq")
 
