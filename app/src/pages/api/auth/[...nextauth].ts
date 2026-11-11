@@ -102,6 +102,12 @@ export interface NudgebeeSession extends Session {
   // self-gate at render time — needed when the EE bundle is present in
   // the monorepo build but the deployment is configured as a non-saas tier.
   tier?: LicenseTier;
+  // True for a short window right after a real sign-in (token.signedInAt,
+  // set only in the jwt callback's `if (user)` branch). Lets the
+  // account-tenant gate auto-switch tenants silently only immediately after
+  // login — any later read (refresh, a new tab, a stale session) is false,
+  // so a mismatched accountId always prompts instead of switching unasked.
+  justSignedIn?: boolean;
   // Deployment-level UI toggles (UI_ENABLE_*), surfaced so client code that
   // isn't a page can gate on them. The pages that own these surfaces read the
   // same env vars in their own getServerSideProps; this carries the values to
@@ -132,6 +138,10 @@ export interface UiFeatureFlags {
 
 const _userAccessUpdateCache = new Map<string, number>();
 const USER_ACCESS_THROTTLE_MS = 5 * 60 * 1000;
+// How long after a real sign-in session.justSignedIn stays true. Generous
+// enough to cover redirect + first page load + the account-tenant gate's own
+// lookup, short enough that a refresh or a new tab minutes later reads false.
+const JUST_SIGNED_IN_WINDOW_MS = 15 * 1000;
 
 function cleanupUserAccessCache() {
   if (_userAccessUpdateCache.size < 1000) return;
@@ -1525,6 +1535,13 @@ export const authOptions: NextAuthOptions = {
           token.namespacedReadOnlyAccountIds = token.namespacedReadOnlyAccountIds ?? (user as NudgebeeUser).namespacedReadOnlyAccountIds;
           token.k8sNamespaces = token.k8sNamespaces ?? (user as NudgebeeUser).k8sNamespaces;
           token.hasMultipleTenantAccess = (user as NudgebeeUser).hasMultipleTenantAccess;
+          // `user` is only set on the request that completes a sign-in (see
+          // the audit-log comment below), so this timestamp marks a real,
+          // server-verified authentication — not a client-supplied flag.
+          // session()'s justSignedIn exposes a short window after it, read
+          // once by the account-tenant gate to allow a silent tenant switch
+          // only right after login, never for an already-open session.
+          token.signedInAt = Date.now();
 
           // Optional deployment-side token enrichment (registered via
           // registerTokenEnricher; default is a no-op).
@@ -1616,6 +1633,7 @@ export const authOptions: NextAuthOptions = {
             nudgeBeeSession.k8sNamespaces = token.k8sNamespaces;
           }
           nudgeBeeSession.hasMultipleTenantAccess = !!token.hasMultipleTenantAccess;
+          nudgeBeeSession.justSignedIn = typeof token.signedInAt === 'number' && Date.now() - token.signedInAt < JUST_SIGNED_IN_WINDOW_MS;
           nudgeBeeSession.permissions = (token.permissions as string[]) ?? [];
           nudgeBeeSession.customRolesEnabled = !!token.customRolesEnabled;
           nudgeBeeSession.boundGrants = {};

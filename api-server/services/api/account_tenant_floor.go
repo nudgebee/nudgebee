@@ -49,6 +49,21 @@ func isAccountIdKey(key string) bool {
 	return accountIdKeys[strings.ReplaceAll(strings.ToLower(key), "_", "")]
 }
 
+// floorExemptActions are handlers whose entire job is to accept an
+// account_id that may legitimately belong to another tenant and answer
+// safely about it — the floor's "must belong to the request's tenant" rule
+// doesn't apply to them, it defeats them. Each exempted handler is
+// responsible for its own cross-tenant safety (see its own doc comment).
+var floorExemptActions = map[string]bool{
+	// CheckAccountTenantAccess (account/tenant_access.go): resolves which
+	// tenant owns account_id and whether the caller is a member of it, for
+	// the "this account belongs to tenant X" switch-tenant prompt. Already
+	// returns the same no-information response for "doesn't exist" and
+	// "belongs to a tenant you're not a member of" — safe to receive a
+	// foreign account_id, that's the point of the call.
+	"accounts_check_tenant_access": true,
+}
+
 func init() {
 	common.CacheCreateNamespace(tenantAccountIdsNS, common.CacheNamespaceWithExpiration(tenantAccountIdsTTL))
 }
@@ -79,6 +94,12 @@ func AccountTenantFloor() gin.HandlerFunc {
 		if dec.Decode(&payload) != nil {
 			c.Next()
 			return
+		}
+		if action, _ := payload["action"].(map[string]any); action != nil {
+			if name, _ := action["name"].(string); floorExemptActions[name] {
+				c.Next()
+				return
+			}
 		}
 		sessionVars, _ := payload["session_variables"].(map[string]any)
 		tenantId := c.GetHeader("x-tenant-id")

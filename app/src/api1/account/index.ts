@@ -187,6 +187,16 @@ mutation AwsOnboardStatus($object: AwsOnboardStatusInput!) {
 }
 `;
 
+export const ACCOUNT_TENANT_ACCESS = `
+mutation AccountTenantAccess($object: AccountTenantAccessInput!) {
+  accounts_check_tenant_access(object: $object) {
+    has_access
+    tenant_id
+    tenant_name
+  }
+}
+`;
+
 export const ADD_TICKET_CONFIGURATION_ACCOUNT = `
 mutation AddJiraAccount($bodyData: ticket_integration_create_config_input!) {
   ticket_integration_create_config(object: $bodyData) {
@@ -922,6 +932,14 @@ const apiAccount = {
       console.log('awsOnboardStatus error:', err);
       throw err;
     }
+  },
+  // Resolves which tenant owns accountId and whether the calling user is a
+  // member of it. Backs the "this account belongs to tenant X" switch prompt.
+  checkAccountTenantAccess: async function (accountId: string) {
+    const response = await queryGraphQL(ACCOUNT_TENANT_ACCESS, 'AccountTenantAccess', {
+      object: { account_id: accountId },
+    });
+    return response?.data?.data?.accounts_check_tenant_access;
   },
   listAzureSubscriptions: async function (tenantId: string, clientId: string, clientSecret: string) {
     try {

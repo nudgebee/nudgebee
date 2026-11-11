@@ -2,7 +2,7 @@ import { AI_TOOLS_MODULES } from '@components/llm/admin/aiToolsModules';
 import { useSession } from 'next-auth/react';
 import { useCallback, useEffect, useRef } from 'react';
 import { queryGraphQL } from '@lib/HttpService';
-import { pinTabTenant, reportSessionTenant, type TenantRef } from '@lib/tabTenant';
+import { getTabTenantId, pinTabTenant, reportSessionTenant, type TenantRef } from '@lib/tabTenant';
 import Loader from '@shared/Loader';
 import { providerGrantModule } from '@lib/integrationProviderGrants';
 
@@ -179,7 +179,15 @@ export function withAuth(Component: React.ComponentType<any | string>) {
       return <Loader />;
     }
 
-    userData = data;
+    // Once this tab has a pin, a session refetch landing on a DIFFERENT tenant
+    // means another tab switched (see @lib/tabTenant) — TabTenantBanner is
+    // telling the user to reload before anything changes, so every reader of
+    // getUserSession()/getCurrentTenant() must keep seeing the pinned tenant's
+    // data until that reload happens, not silently repaint to the new one.
+    const pinned = getTabTenantId();
+    if (!pinned || !sessionTenantId || sessionTenantId === pinned) {
+      userData = data;
+    }
     // Pinned during render, not in an effect: children's effects run before
     // ours, and their first requests must already carry the pin. Set-once.
     pinTabTenant(sessionTenantId);

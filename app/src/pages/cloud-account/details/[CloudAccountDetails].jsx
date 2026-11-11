@@ -5,6 +5,7 @@ import { withAccountGuard } from '@shared/AccountGuard';
 import ErrorBoundary from '@shared/ErrorBoundary';
 import { Box } from '@mui/material';
 import { Banner } from '@ui/Banner';
+import { setTenantSwitchRedirectTarget } from '@lib/tenantSwitch';
 import { ToggleGroup } from '@ui/ToggleGroup';
 import CloudOptimizeRecommendationsTable from '@components/cloudaccount/CloudOptimizeRecommendationsTable';
 import CloudAccountSummary from '@components/cloudaccount/CloudAccountSummary';
@@ -134,6 +135,17 @@ const CloudAccounts = () => {
       setAccountId(newAccountId);
     }
   }, [router.query.CloudAccountDetails, router.query.accountId]);
+
+  // This page's own canonical URL — set explicitly rather than left to be
+  // read from window.location at tenant-switch time, since accountId here
+  // may have arrived via the `?accountId=` alias rather than the path
+  // segment. See @lib/tenantSwitch.
+  useEffect(() => {
+    if (!accountId) return undefined;
+    const hash = window.location.hash;
+    setTenantSwitchRedirectTarget(`/cloud-account/details/${accountId}${hash}`);
+    return () => setTenantSwitchRedirectTarget(null);
+  }, [accountId]);
 
   // This route renders cloud-provider accounts only -- redirect a VM/K8s account
   // to its own page instead of mislabeling its resources as cloud services (#40325).

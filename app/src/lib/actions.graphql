@@ -1010,6 +1010,12 @@ type Mutation {
 }
 
 type Mutation {
+  accounts_check_tenant_access(
+    object: AccountTenantAccessInput!
+  ): AccountTenantAccessOutput
+}
+
+type Mutation {
   accounts_create_aws_org(
     object: AwsOrgOnboardInput!
   ): AwsOrgOnboardOutput
@@ -6470,6 +6476,10 @@ input AwsOnboardStatusInput {
   external_id: String!
 }
 
+input AccountTenantAccessInput {
+  account_id: String!
+}
+
 input AwsEventBridgeOnboardInput {
   account_id: String!
 }
@@ -7157,6 +7167,12 @@ type AwsOnboardStatusOutput {
   account_name: String
   account_number: String
   is_reconnected: Boolean
+}
+
+type AccountTenantAccessOutput {
+  has_access: Boolean!
+  tenant_id: String
+  tenant_name: String
 }
 
 type AwsEventBridgeOnboardOutput {

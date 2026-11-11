@@ -2886,6 +2886,20 @@ actions:
       - role: tenant_admin
       - role: account_admin
     comment: Check AWS single-account onboarding status via SNS callback
+  - name: accounts_check_tenant_access
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: tenant_admin_readonly
+      - role: account_admin
+      - role: account_admin_readonly
+    comment: Check whether the calling user belongs to the tenant that owns a given account id
   - name: accounts_create_aws_org
     definition:
       kind: synchronous

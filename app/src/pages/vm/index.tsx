@@ -28,6 +28,8 @@ import {
   QueryLogIcon,
 } from '@assets';
 import { ds } from '@utils/colors';
+import { setTenantSwitchRedirectTarget } from '@lib/tenantSwitch';
+import { withAccountGuard } from '@shared/AccountGuard';
 
 /**
  * Self-hosted VM fleets — the Infra → VM tab.
@@ -174,6 +176,17 @@ const VmPage = () => {
     router.replace({ pathname: '/vm', query: { ...router.query, accountId }, hash }, undefined, { shallow: true });
   }, [router.isReady, accountId]);
 
+  // This page's own canonical URL — set explicitly rather than left to be
+  // read from window.location at tenant-switch time, since the shallow
+  // router.replace above means a live read there could reflect an older
+  // accountId. See @lib/tenantSwitch.
+  useEffect(() => {
+    if (!accountId) return undefined;
+    const hash = window.location.hash;
+    setTenantSwitchRedirectTarget(`/vm?accountId=${accountId}${hash}`);
+    return () => setTenantSwitchRedirectTarget(null);
+  }, [accountId]);
+
   useEffect(() => {
     // window.location.hash rather than router.asPath — on a statically optimized
     // page asPath can still be the server-rendered value on mount, which would
@@ -271,4 +284,4 @@ const VmPage = () => {
   );
 };
 
-export default VmPage;
+export default withAccountGuard(VmPage, { hideContent: true });

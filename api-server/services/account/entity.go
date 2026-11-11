@@ -117,6 +117,20 @@ type AwsOnboardStatusResponse struct {
 	IsReconnected bool   `json:"is_reconnected,omitempty"`
 }
 
+type AccountTenantAccessRequest struct {
+	AccountId string `json:"account_id" mapstructure:"account_id" validate:"required"`
+}
+
+// AccountTenantAccessResponse deliberately carries no tenant info when
+// HasAccess is false: "account_id doesn't exist" and "account_id belongs to a
+// tenant you're not a member of" must look identical to the caller, so this
+// can't be used to enumerate other tenants' accounts. See CheckAccountTenantAccess.
+type AccountTenantAccessResponse struct {
+	HasAccess  bool   `json:"has_access"`
+	TenantId   string `json:"tenant_id,omitempty"`
+	TenantName string `json:"tenant_name,omitempty"`
+}
+
 type AgentRegenerateKeyResponse struct {
 	AccountId    string `json:"account_id" mapstructure:"account_id" validate:"required"`
 	AccessKey    string `json:"access_key" mapstructure:"access_key" validate:"required"`

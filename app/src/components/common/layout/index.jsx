@@ -371,6 +371,9 @@ const PageLayout = ({ children }) => {
   // State
   const [anchorElUser, setAnchorElUser] = useState(null);
   const [openSwitchAccount, setOpenSwitchAccount] = useState(false);
+  // Set by tenantSwitcher.open(name) — e.g. AccountGuard's resolved foreign
+  // tenant — so the modal can pre-select it instead of the current tenant.
+  const [switchAccountRecommendedTenant, setSwitchAccountRecommendedTenant] = useState(undefined);
   // Count of mounted tab strips that render the pending-agent reminder themselves.
   const [bannerClaims, setBannerClaims] = useState(0);
   const bannerHost = useMemo(
@@ -393,7 +396,10 @@ const PageLayout = ({ children }) => {
   // switcher open without prop-drilling. subscribe() returns its unsubscribe
   // fn, which becomes the effect cleanup.
   useEffect(() => {
-    return tenantSwitcher.subscribe(() => setOpenSwitchAccount(true));
+    return tenantSwitcher.subscribe((recommendedTenantName) => {
+      setSwitchAccountRecommendedTenant(recommendedTenantName);
+      setOpenSwitchAccount(true);
+    });
   }, []);
 
   // A pending close must not fire after unmount (or navigation away).
@@ -890,7 +896,10 @@ const PageLayout = ({ children }) => {
   const homeUrl = useMemo(() => getDynamicPath('/ask-nudgebee', router), [router]);
 
   // Handlers
-  const handleSwitchAccountClose = () => setOpenSwitchAccount(false);
+  const handleSwitchAccountClose = () => {
+    setOpenSwitchAccount(false);
+    setSwitchAccountRecommendedTenant(undefined);
+  };
 
   const openFlyout = (item, anchorEl) => {
     clearTimeout(flyoutCloseTimer.current);
@@ -961,7 +970,12 @@ const PageLayout = ({ children }) => {
           </Head>
           {/* Mounted here too so the AccountGuard "Switch Tenant" CTA works
               on plain-layout pages (e.g. the workflow builder). */}
-          <LayoutHeaderActionSlot open={openSwitchAccount} title={'Switch Tenant'} onClose={handleSwitchAccountClose} />
+          <LayoutHeaderActionSlot
+            open={openSwitchAccount}
+            title={'Switch Tenant'}
+            onClose={handleSwitchAccountClose}
+            recommendedTenantName={switchAccountRecommendedTenant}
+          />
           {children}
         </>
       ) : (
@@ -977,7 +991,12 @@ const PageLayout = ({ children }) => {
           {renderSlot('LayoutHeadExtras')}
 
           <ApiTokens open={openApiTokens} title={'API Tokens'} onClose={() => setOpenApiTokens(false)} />
-          <LayoutHeaderActionSlot open={openSwitchAccount} title={'Switch Tenant'} onClose={handleSwitchAccountClose} />
+          <LayoutHeaderActionSlot
+            open={openSwitchAccount}
+            title={'Switch Tenant'}
+            onClose={handleSwitchAccountClose}
+            recommendedTenantName={switchAccountRecommendedTenant}
+          />
 
           <Box sx={{ display: 'flex', alignItems: 'stretch', justifyContent: 'center' }}>
             {!isRenderedInIframe() && !pageFlags.isWorkflow && (
