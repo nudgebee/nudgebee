@@ -111,3 +111,20 @@ func TestEventInvestigationPrompt_MarkersInAlertTextAreInert(t *testing.T) {
 	}
 	assert.Equal(t, offPlain, restored)
 }
+
+// #42314: an alert for a pod on a cluster the account is not connected to was
+// confirmed with a same-named workload in another namespace of the connected
+// cluster. Rule 11 applies only when kubectl finds nothing, so the name match
+// switched it off, and rule 4 let the name match stand as "same workload".
+func TestEventInvestigationPrompt_SameNameIsNotTheAlertsWorkload(t *testing.T) {
+	rendered := GetPromptForTest(PromptEventInvestigation, eventPromptArgs()...)
+
+	for phrase, why := range map[string]string{
+		"A workload with the same name in another namespace is not the alert's workload by default":                     "rule 12 must exist",
+		"rule 11 applies, and the same-named workload's pods, logs, metrics and alerts are not evidence for this alert": "on an unconnected cluster the same-named workload must not be evidence",
+		"the alert's namespace label may be wrong":                                                                      "a wrong namespace label on a connected cluster must not be read as another cluster",
+		"a candidate with the same name in another namespace is a different workload":                                   "rule 4 must not confirm a related alert on a name match",
+	} {
+		assert.Contains(t, rendered, phrase, why)
+	}
+}
