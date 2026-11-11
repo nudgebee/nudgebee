@@ -202,7 +202,7 @@ func loadLoneAlerts(ctx context.Context, db sqlx.ExtContext, c incidentClaim, in
 			WHERE tenant = $1 AND cloud_account_id = $2
 			  AND starts_at >= $3 AND starts_at <= $4
 			  AND aggregation_key IS NOT NULL
-			  AND lower(coalesce(finding_type, '')) NOT IN ('slo', 'anomaly')
+			  AND lower(coalesce(finding_type, '')) NOT IN ('slo', 'anomaly', 'configuration_change')
 			GROUP BY 1, 2, 3
 			ORDER BY last_start DESC
 			LIMIT $6

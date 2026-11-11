@@ -90,13 +90,25 @@ type incidentRow struct {
 	SubjectOwner     *string    `db:"subject_owner"`
 	Fingerprint      *string    `db:"fingerprint"`
 	StartsAt         *time.Time `db:"starts_at"`
+	FindingType      *string    `db:"finding_type"`
 }
 
 func (r incidentRow) event() *models.Event {
 	return &models.Event{
 		Id: r.ID, AggregationKey: r.AggregationKey, SubjectName: r.SubjectName,
-		SubjectNamespace: r.SubjectNamespace, SubjectOwner: r.SubjectOwner,
+		SubjectNamespace: r.SubjectNamespace, SubjectOwner: r.SubjectOwner, FindingType: r.FindingType,
 	}
+}
+
+// firstAlert is the first row of want that is not a configuration change, the seed
+// when there is none. A group led by a deploy is named by what went wrong after it.
+func firstAlert(want []string, byID map[string]incidentRow, seed incidentRow) incidentRow {
+	for _, id := range want {
+		if r, ok := byID[id]; ok && !isConfigurationChange(r.event()) {
+			return r
+		}
+	}
+	return seed
 }
 
 // recordIncident files a group decision in the incident record, inside the grouping
@@ -128,7 +140,7 @@ func recordIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head,
 // over, or a re-score of a row that had its incident opens nothing. If the alert is
 // already in an open incident, writeIncident keeps it there.
 func openLoneIncident(ctx context.Context, db sqlx.ExtContext, event *models.Event, priority string) error {
-	if (priority != "P0" && priority != "P1") || !incidentRecordEnabled(event) {
+	if (priority != "P0" && priority != "P1") || !incidentRecordEnabled(event) || isConfigurationChange(event) {
 		return nil
 	}
 	stats, err := LoadChronicStats(ctx, db, event)
@@ -174,7 +186,7 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 	want := append([]string{head, event.Id}, rows...)
 	var loaded []incidentRow
 	if err := sqlx.SelectContext(ctx, tx, &loaded, `
-		SELECT id, aggregation_key, title, subject_name, subject_namespace, subject_owner, fingerprint, starts_at
+		SELECT id, aggregation_key, title, subject_name, subject_namespace, subject_owner, fingerprint, starts_at, finding_type
 		FROM events WHERE id = ANY($1)`, pq.Array(want)); err != nil {
 		return fmt.Errorf("failed to load incident rows: %w", err)
 	}
@@ -199,12 +211,14 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 
 	// The keys this decision would file. A new incident needs one that is not chronic,
 	// and one that no open incident already holds: otherwise a group that only repeats
-	// known alerts opens an incident with no members of its own.
+	// known alerts opens an incident with no members of its own. A configuration change
+	// is never a member: it is context for the problem, shown on its timeline, and a
+	// rollout touches many workloads that have nothing wrong with them.
 	keys := make([]string, 0, len(want))
 	real := false
 	for _, id := range want {
 		r, ok := byID[id]
-		if !ok {
+		if !ok || isConfigurationChange(r.event()) {
 			continue
 		}
 		if key := incidentMemberKey(r.event()); key != "" {
@@ -242,8 +256,8 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 			first = seed
 			want = append([]string{event.Id}, rows...)
 		}
-		if first.ID == "" {
-			first = seed
+		if first.ID == "" || isConfigurationChange(first.event()) {
+			first = firstAlert(want, byID, seed)
 		}
 		if err := tx.GetContext(ctx, &incidentID, `
 			INSERT INTO incidents (tenant, cloud_account_id, title, first_alert_name, first_subject, group_head_event_id, started_at)
@@ -257,7 +271,7 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 	seen := make(map[string]bool, len(want))
 	for _, id := range want {
 		r, ok := byID[id]
-		if !ok || seen[id] || r.StartsAt == nil {
+		if !ok || seen[id] || r.StartsAt == nil || isConfigurationChange(r.event()) {
 			continue
 		}
 		seen[id] = true

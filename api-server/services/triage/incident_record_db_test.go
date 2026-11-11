@@ -567,3 +567,40 @@ func TestSweepIncidents_BurstOfLiveFiringsIsNotAOneOff(t *testing.T) {
 	f.quietLoneIncident(t, &ev)
 	assert.Equal(t, "active", f.sweptStatus(t), "firings that have not had the full hold to resolve are no evidence")
 }
+
+func (f incidentFixture) change(t *testing.T, subject string, start time.Time) *models.Event {
+	t.Helper()
+	ev := f.event(t, "ConfigurationChange/KubernetesResource/Change", subject, start)
+	ft := "configuration_change"
+	_, err := f.db.Exec(`UPDATE events SET finding_type = $2 WHERE id = $1`, ev.Id, ft)
+	require.NoError(t, err)
+	ev.FindingType = &ft
+	return ev
+}
+
+func TestIncidentRecord_ConfigChangeIsNeverAMember(t *testing.T) {
+	f := newIncidentFixture(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	deploy := f.change(t, "api", start)
+	crash := f.event(t, "PodCrash", "api", start.Add(2*time.Minute))
+	other := f.change(t, "web", start.Add(3*time.Minute))
+	f.record(t, crash, deploy.Id, "", nil, other.Id)
+
+	assert.Equal(t, 1, f.count(t, `SELECT count(*) FROM incident_members WHERE cloud_account_id = $1`), "only the alert is a member")
+	assert.Equal(t, 0, f.count(t, `SELECT count(*) FROM incident_members WHERE cloud_account_id = $1 AND alert_name LIKE 'ConfigurationChange%'`))
+	var title string
+	require.NoError(t, f.db.Get(&title, `SELECT title FROM incidents WHERE cloud_account_id = $1`, f.account))
+	assert.Contains(t, title, "PodCrash", "a deploy-led group is named by what went wrong")
+}
+
+func TestIncidentRecord_GroupOfOnlyChangesOpensNothing(t *testing.T) {
+	f := newIncidentFixture(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	a := f.change(t, "api", start)
+	b := f.change(t, "web", start.Add(time.Minute))
+	f.record(t, b, a.Id, "", nil)
+	assert.Equal(t, 0, f.count(t, `SELECT count(*) FROM incidents WHERE cloud_account_id = $1`))
+	// A P1 change on its own opens nothing either.
+	require.NoError(t, openLoneIncident(context.Background(), f.db, f.firing(t, b), "P1"))
+	assert.Equal(t, 0, f.count(t, `SELECT count(*) FROM incidents WHERE cloud_account_id = $1`))
+}
