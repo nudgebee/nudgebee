@@ -74,12 +74,13 @@ var mysqlCallerService = callerService{
 	query:          mysqlCallerQuery,
 	// Today these nodes are labelled AzureSQLDatabase; the id is the stable test.
 	isTarget:  func(n *core.DbNode) bool { return mysqlServerID.MatchString(lowerResourceID(n)) },
-	reachSpec: mysqlReachSpec,
+	reachSpec: flexibleServerReachSpec,
 }
 
-// mysqlReachSpec: a delegated subnet (private access) or private endpoints found
+// flexibleServerReachSpec is the reach of an Azure Database flexible server (MySQL and
+// PostgreSQL): a delegated subnet (private access) or private endpoints found
 // from the endpoint side; neither → incomplete.
-func mysqlReachSpec(n *core.DbNode) reachSpec {
+func flexibleServerReachSpec(n *core.DbNode) reachSpec {
 	spec := reachSpec{
 		filterOn:            true, // no service endpoints exist for MySQL
 		privateLinkTargetID: lowerResourceID(n),

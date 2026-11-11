@@ -82,6 +82,9 @@ const (
 	ipForeignAccount       = "ip_foreign_account"
 	ipOutsideKnownPaths    = "ip_outside_known_paths"
 	ipCrossRegion          = "ip_service_endpoint_cross_region"
+	// ipLoopback: a loopback client is a pooler on the target itself (PostgreSQL's
+	// built-in PgBouncer), which hides the real caller.
+	ipLoopback = "ip_loopback"
 )
 
 // callerTarget is what differs per service in resolving its callers.
@@ -91,6 +94,10 @@ type callerTarget struct {
 	// region, regional ones only in the target's own region.
 	globalEndpoints   []string
 	regionalEndpoints []string
+	// loopbackIsPooler: a loopback client is a connection pooler on the target
+	// itself (PostgreSQL's built-in PgBouncer), reported as ip_loopback. Other
+	// services keep treating loopback like any non-VNet address.
+	loopbackIsPooler bool
 }
 
 // reachSpec is one target's network settings, read by its source from the
@@ -471,6 +478,10 @@ func (idx *callerIndex) resolve(target *core.DbNode, reach callerReach, ip strin
 		return res
 	}
 	addr = addr.Unmap()
+	if reach.target.loopbackIsPooler && addr.IsLoopback() {
+		res.reason = ipLoopback
+		return res
+	}
 	if !idx.inKnownRange(addr) {
 		if addr.IsPrivate() || cgnatPrefix.Contains(addr) {
 			res.reason = ipUnresolved

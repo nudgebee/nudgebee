@@ -156,9 +156,9 @@ func TestMySQLCallers_PrivateEndpointFromEndpointSide(t *testing.T) {
 	}
 }
 
-// The endpoint-side lookup is opt-in: a Cosmos account doesn't pick up an
+// The endpoint-side lookup is opt-in (MySQL and PostgreSQL flexible servers): a Cosmos account doesn't pick up an
 // endpoint its own meta doesn't list, and its edges carry no count_kind.
-func TestDataPlaneCallers_EndpointSideLookupIsMySQLOnly(t *testing.T) {
+func TestDataPlaneCallers_EndpointSideLookupIsFlexibleServersOnly(t *testing.T) {
 	peSubnet := subnetID("s", "rg", "vnet-spoke", "snet-pe")
 	appSubnet := subnetID("s", "rg", "vnet-spoke", "snet-app")
 	cosmos := cosmosNode(acctProd, "cosmos1", nil)

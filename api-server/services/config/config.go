@@ -334,6 +334,13 @@ type appConfig struct {
 	// MySQL flexible server audit logs → CALLS edges (#43478). On by default;
 	// read when the source is created.
 	KGAzureMySQLCallersEnabled bool `mapstructure:"kg_azure_mysql_callers_enabled"`
+	// KGAzurePostgresCallersEnabled turns on the azure-postgres-dataplane flow
+	// source: PostgreSQL flexible server connection logs → CALLS edges (#43479).
+	// On by default. KGAzurePostgresCallersWindowHours is how far back each query
+	// looks (default 6: a busy server logs a line per connection); it wins over
+	// kg_azure_dataplane_window_hours for PostgreSQL.
+	KGAzurePostgresCallersEnabled     bool `mapstructure:"kg_azure_postgres_callers_enabled"`
+	KGAzurePostgresCallersWindowHours int  `mapstructure:"kg_azure_postgres_callers_window_hours"`
 
 	// Shared by the Azure data-plane caller sources (#43473): how far back each
 	// query looks (wins over the Cosmos key when set), the wall-clock budget per
@@ -785,6 +792,8 @@ func init() {
 	viper.SetDefault("kg_azure_sql_callers_enabled", true)
 	viper.SetDefault("kg_azure_sql_callers_window_hours", 6)
 	viper.SetDefault("kg_azure_mysql_callers_enabled", true)
+	viper.SetDefault("kg_azure_postgres_callers_enabled", true)
+	viper.SetDefault("kg_azure_postgres_callers_window_hours", 6)
 	viper.SetDefault("kg_azure_dataplane_window_hours", 0)
 	viper.SetDefault("kg_azure_dataplane_budget_seconds", 300)
 	viper.SetDefault("kg_azure_dataplane_max_resources_per_build", 200)

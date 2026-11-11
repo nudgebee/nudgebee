@@ -76,6 +76,8 @@ var EdgeTypePriorities = map[core.RelationshipType]map[string]EdgeSourcePriority
 		"azure-sql-dataplane": EdgePriority9,
 		// MySQL flexible server audit logs: the same evidence class.
 		"azure-mysql-dataplane": EdgePriority9,
+		// PostgreSQL flexible server connection logs: the same evidence class.
+		"azure-postgres-dataplane": EdgePriority9,
 	},
 	core.RelationshipResolvesTo: {
 		"k8s":              EdgePriority1, // K8s DNS resolution

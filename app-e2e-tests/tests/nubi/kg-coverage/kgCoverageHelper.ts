@@ -130,7 +130,7 @@ export function expectedAccountChecked(load: CoverageLoad, account: CloudAccount
 }
 
 // KGCoverageTab's FLOW_SOURCES ids; the backend expands an empty flow_sources list to exactly these.
-export const TOGGLEABLE_FLOW_SOURCE_IDS = ["ebpf", "traces", "datadog-apm", "elastic-apm", "newrelic-apm", "azure-cosmos-dataplane", "azure-storage-dataplane", "azure-sql-dataplane", "azure-mysql-dataplane"];
+export const TOGGLEABLE_FLOW_SOURCE_IDS = ["ebpf", "traces", "datadog-apm", "elastic-apm", "newrelic-apm", "azure-cosmos-dataplane", "azure-storage-dataplane", "azure-sql-dataplane", "azure-mysql-dataplane", "azure-postgres-dataplane"];
 
 // Why an unchanged Save would still remove something, or null when it is a true no-op.
 // A saved id the tab cannot show (an inactive account, a non-toggleable flow source) is dropped when a full selection collapses to [].
@@ -154,6 +154,7 @@ export function expectedFlowSourcesChecked(load: CoverageLoad): Record<string, b
     "Azure Storage logs": "azure-storage-dataplane",
     "Azure SQL logs": "azure-sql-dataplane",
     "Azure MySQL logs": "azure-mysql-dataplane",
+    "Azure PostgreSQL logs": "azure-postgres-dataplane",
   };
   const saved = load.filter?.flow_sources ?? [];
   const result: Record<string, boolean> = {};

@@ -9,8 +9,8 @@ import (
 	"nudgebee/services/knowledge_graph/sources"
 )
 
-// The node properties the azure-mysql-dataplane flow source resolves callers
-// with: a private-access server's delegated subnet, and the targets of private
+// The node properties the azure-mysql-dataplane and azure-postgres-dataplane
+// flow sources resolve callers with: a private-access server's delegated subnet, and the targets of private
 // endpoints (read from the endpoint side, approved connections only).
 func TestAzureMySQLCallerProperties(t *testing.T) {
 	delegated := testSubPrefix + "/Microsoft.Network/virtualNetworks/vnet-db/subnets/snet-mysql"
@@ -23,7 +23,11 @@ func TestAzureMySQLCallerProperties(t *testing.T) {
 			"privateLinkServiceConnectionState": map[string]interface{}{"status": status},
 		}}
 	}
+	pgDelegated := testSubPrefix + "/Microsoft.Network/virtualNetworks/vnet-db/subnets/snet-postgres"
 	rows := []sources.CloudResourceRow{
+		armRow(t, testSubPrefix+"/Microsoft.DBforPostgreSQL/flexibleServers/pgdb", "Microsoft.DBforPostgreSQL/flexibleServers", "pgdb", map[string]interface{}{
+			"network": map[string]interface{}{"delegatedSubnetResourceId": pgDelegated},
+		}),
 		armRow(t, serverID, "Microsoft.DBforMySQL/flexibleServers", "shopdb", map[string]interface{}{
 			"network": map[string]interface{}{"delegatedSubnetResourceId": delegated, "publicNetworkAccess": "Disabled"},
 		}),
@@ -45,6 +49,9 @@ func TestAzureMySQLCallerProperties(t *testing.T) {
 
 	if got := byName["shopdb"].Properties["delegated_subnet_id"]; got != strings.ToLower(delegated) {
 		t.Errorf("shopdb delegated_subnet_id = %v", got)
+	}
+	if got := byName["pgdb"].Properties["delegated_subnet_id"]; got != strings.ToLower(pgDelegated) {
+		t.Errorf("pgdb (PostgreSQL) delegated_subnet_id = %v", got)
 	}
 	if _, ok := byName["publicdb"].Properties["delegated_subnet_id"]; ok {
 		t.Error("a public-access server got delegated_subnet_id")

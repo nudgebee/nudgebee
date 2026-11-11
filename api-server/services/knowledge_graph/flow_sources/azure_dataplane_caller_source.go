@@ -292,8 +292,8 @@ func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, tar
 			}
 			t.total.RequestCount += c.RequestCount
 			t.total.FailedRequestCount += c.FailedRequestCount
-			if c.CountKind != "" && t.total.CountKind != countKindAuditEvents {
-				t.total.CountKind = c.CountKind // audit_events wins over connections
+			if countKindRank(c.CountKind) > countKindRank(t.total.CountKind) {
+				t.total.CountKind = c.CountKind
 			}
 			if c.LastSeen > t.total.LastSeen { // RFC 3339 UTC strings sort by time
 				t.total.LastSeen = c.LastSeen
@@ -333,8 +333,21 @@ func (s *azureCallerSource) resolveTarget(tenantID string, idx *callerIndex, tar
 	return edges, stats
 }
 
-// countKindAuditEvents is the broader of the count kinds a query can report.
-const countKindAuditEvents = "audit_events"
+// countKindRank orders the count kinds a query can report when one caller's
+// rows disagree: the weakest guarantee wins, so the edge never overstates what
+// was counted (attempts may include failures; connections exclude statements).
+func countKindRank(kind string) int {
+	switch kind {
+	case "connections":
+		return 1
+	case "audit_events":
+		return 2
+	case "connection_attempts":
+		return 3
+	default:
+		return 0
+	}
+}
 
 // routeRows splits a unit's rows across its targets (same order as targets).
 // With no unitOf every row belongs to the one target. Otherwise a row goes to
@@ -427,8 +440,11 @@ func (m *unitMisses) flush(record func(core.UncertainClassificationCandidate)) m
 
 func (s *azureCallerSource) nearMiss(tenantID string, target *core.DbNode, c dataPlaneCaller, res callerResolution, code string) core.UncertainClassificationCandidate {
 	candidateType := "private_ip"
-	if res.reason == ipPublic {
+	switch res.reason {
+	case ipPublic:
 		candidateType = "public_ip"
+	case ipLoopback:
+		candidateType = "loopback"
 	}
 	prefix := s.svc.target.prefix
 	evidence := map[string]interface{}{

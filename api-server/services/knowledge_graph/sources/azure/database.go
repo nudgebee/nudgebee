@@ -159,9 +159,11 @@ func (s *AzureSource) extractDatabaseMetadata(properties map[string]interface{},
 	if properties["specific_type"] == "AzureCosmosDB" {
 		extractCosmosNetworkMetadata(properties, metaMap)
 	}
-	// A MySQL flexible server with private access lives in a delegated subnet
-	// (properties.network); the MySQL caller source reaches it from that VNet.
-	if strings.EqualFold(stringValue(properties["service_name"]), "microsoft.dbformysql/flexibleservers") {
+	// A MySQL or PostgreSQL flexible server with private access lives in a
+	// delegated subnet (properties.network); their caller sources reach it from
+	// that VNet.
+	if svc := strings.ToLower(stringValue(properties["service_name"])); svc == "microsoft.dbformysql/flexibleservers" ||
+		svc == "microsoft.dbforpostgresql/flexibleservers" {
 		network, _ := metaMap["network"].(map[string]interface{})
 		if id, _ := network["delegatedSubnetResourceId"].(string); id != "" {
 			properties["delegated_subnet_id"] = strings.ToLower(id)
