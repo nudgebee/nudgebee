@@ -1,6 +1,6 @@
 import { test, expect, Page } from "@playwright/test";
 import { MonitoringTabLocator } from "../Monitoring/MonitoringTabLocator";
-import { ensureLokiDefaultLogProvider } from "../../admin/Integrations/util";
+import { LoginPage } from "../../../pages/LoginPage";
 import {
   expandLogRow,
   readLogRowField,
@@ -157,32 +157,6 @@ function flipCase(value: string): string {
   return flipped === value ? value : flipped;
 }
 
-// Module-scoped so afterEach (below) can reach whatever Step 0 sets it to —
-// it must run there, not in the test body's own finally: a finally shares
-// the test's timeout budget, and a live run proved that budget can already
-// be exhausted by the time cleanup starts, killing the restore mid-flight
-// and leaving Loki stuck as the account's default log provider for every
-// test that ran after (broke GCP integration + Alert Manager assertions
-// downstream). afterEach gets its own separate timeout reserved after the
-// test function ends, regardless of pass/fail/timeout — restore always
-// gets a full, un-eaten-into window to complete.
-let restoreLokiDefault: () => Promise<void> = async () => {};
-
-test.afterEach(async () => {
-  try {
-    await restoreLokiDefault();
-  } finally {
-    // Reset to a no-op regardless of outcome: a bare try/catch here would
-    // silently swallow a real restore failure (the same "nobody notices"
-    // problem this whole fix exists to remove, just moved one level) —
-    // letting it propagate instead fails this test's own run visibly, which
-    // is the correct signal. The reset also stops a stale closure from a
-    // retried attempt's earlier failure from being invoked again if the next
-    // attempt fails before Step 0 re-assigns this.
-    restoreLokiDefault = async () => {};
-  }
-});
-
 test(
   "Query Logs - verify every operator Loki offers returns semantically correct results, in both Builder and Code, across multiple filters, a date-range change and download",
   { tag: ["@dev", "@test", "@functional", "@regression", "@negative", "@oss"] },
@@ -199,33 +173,13 @@ test(
     let namespaceValue = "";
 
     try {
-      await test.step("Step 0 - Loki is the account's default log provider (fixed if not), Query Log open on Loki", async () => {
-        const accountName = process.env.CLUSTER_NAME || process.env.CLUSTER || "";
-        const defaultProvider = await ensureLokiDefaultLogProvider(page, { accountName });
-        restoreLokiDefault = defaultProvider.restore;
-        record(
-          "Precondition: Loki default log provider",
-          true,
-          defaultProvider.wasAlreadyDefault ? "was already the default" : "turned on for this run, will restore after"
-        );
-
+      await test.step("Step 0 - Query Log open on Loki, picked in the page's provider switcher", async () => {
+        // The switcher sends Loki as a per-request override, so the account's default log
+        // provider is never changed. Making Loki the default instead took it away from
+        // whatever the account had chosen, and the restore could not give it back.
+        await new LoginPage(page).doFullLogin();
         locators = new MonitoringTabLocator(page);
-        // ensureLokiDefaultLogProvider ran its own separate login (Admin ->
-        // Integrations), which resolves the cluster independently of the
-        // sidenav-driven re-navigation navigateToMonitoringTab does here — live
-        // runs twice landed on a different, similarly-named cluster right after
-        // that detour. Retried rather than fixed inside ClusterDetailsLocators
-        // itself, which every other spec in this suite also depends on.
-        for (let attempt = 1; attempt <= 3; attempt++) {
-          try {
-            await locators.navigateToMonitoringTab();
-            break;
-          } catch (err) {
-            if (attempt === 3) throw err;
-            console.log(`navigateToMonitoringTab attempt ${attempt}/3 failed, retrying: ${err}`);
-            await page.waitForTimeout(1000);
-          }
-        }
+        await locators.navigateToMonitoringTab();
         await locators.clickTab(locators.MonitoringDropdownQueryLogs);
 
         const onLoki = await locators.selectLogProvider(PROVIDER);
@@ -630,8 +584,6 @@ test(
         await clearAllLogFilterChips(page);
       });
     } finally {
-      // Loki restore itself now lives in afterEach (see top of file) — kept
-      // out of this finally so a test-timeout can't cut it off mid-cleanup.
       printSummary(results, knownLimitations);
     }
 
