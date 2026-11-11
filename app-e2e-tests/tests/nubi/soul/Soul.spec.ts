@@ -22,7 +22,7 @@ import {
 test.describe("Nubi Soul Tab", () => {
   test(
     "Nubi Soul sanity - open b-Cortex, select the Soul tab, verify the personal style-profile header, the provenance chip and the Personal scope render",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openSoulTab(page);
@@ -41,7 +41,7 @@ test.describe("Nubi Soul Tab", () => {
 
   test(
     "Nubi Soul sanity - open the Soul tab, verify the Tone & verbosity, Format preferences and Domain shorthand sections each render their own controls",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openSoulTab(page);
@@ -64,7 +64,7 @@ test.describe("Nubi Soul Tab", () => {
 
   test(
     "Nubi Soul - add a unique alias line to Domain shorthand, save, leave the Soul tab and return, verify the alias persisted",
-    { tag: ["@dev", "@regression", "@crud"] },
+    { tag: ["@dev", "@test", "@regression", "@crud"] },
     async ({ page }) => {
       test.setTimeout(300000);
       const locators = await openSoulTab(page);
@@ -90,7 +90,7 @@ test.describe("Nubi Soul Tab", () => {
 
   test(
     "Nubi Soul - edit Domain shorthand, click Reset, verify the field returns to its saved text and the edit was never written",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSoulTab(page);
@@ -110,7 +110,7 @@ test.describe("Nubi Soul Tab", () => {
 
   test(
     "Nubi Soul - type into Domain shorthand, leave the Soul tab without saving and return, verify the edit was discarded and never persisted",
-    { tag: ["@dev", "@regression", "@negative"] },
+    { tag: ["@dev", "@test", "@regression", "@negative"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSoulTab(page);
@@ -130,7 +130,7 @@ test.describe("Nubi Soul Tab", () => {
 
   test(
     "Nubi Soul - type an alias into Domain shorthand, open the expand editor and switch to Preview, verify the preview renders the unsaved alias",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSoulTab(page);
@@ -160,7 +160,7 @@ test.describe("Nubi Soul Tab", () => {
 
   test(
     "Nubi Soul - open the expand editor, replace the shorthand inside it, click Done, verify the inline field carries the edit and Reset drops it",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSoulTab(page);
@@ -186,8 +186,8 @@ test.describe("Nubi Soul Tab", () => {
   );
 
   test(
-    "Nubi Soul - switch the scope toggle to Global and back to Personal, verify the header follows the selected scope",
-    { tag: ["@dev", "@regression", "@functional"] },
+    "Nubi Soul - switch the scope toggle to Global (Team on the new memory UI) and back to Personal, verify the header follows the selected scope",
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSoulTab(page);

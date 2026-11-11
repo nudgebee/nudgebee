@@ -19,8 +19,8 @@ import {
 
 test.describe("Nubi Preferences Tab", () => {
   test(
-    "Nubi Preferences sanity - open b-Cortex, select Preferences > Typed, verify the durable-facts header, the Explicit provenance chip and the Personal scope render",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    "Nubi Preferences sanity - open b-Cortex, open the Preferences form (Preferences > Typed, or Soul on the new memory UI), verify the personal header, the Explicit provenance chip and the Personal scope render",
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openPreferencesTab(page);
@@ -39,7 +39,7 @@ test.describe("Nubi Preferences Tab", () => {
 
   test(
     "Nubi Preferences sanity - open the Preferences tab, verify the Working context, manual inputs and Notifications sections each render their own controls",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openPreferencesTab(page);
@@ -61,7 +61,7 @@ test.describe("Nubi Preferences Tab", () => {
 
   test(
     "Nubi Preferences - open the Preferences tab, type into manual inputs, verify Save and Reset are disabled until the edit and enabled after it",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openPreferencesTab(page);
@@ -83,7 +83,7 @@ test.describe("Nubi Preferences Tab", () => {
 
   test(
     "Nubi Preferences - edit both the timezone and manual inputs, click Reset, verify both fields return to their saved values and Save goes disabled",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openPreferencesTab(page);
@@ -106,7 +106,7 @@ test.describe("Nubi Preferences Tab", () => {
 
   test(
     "Nubi Preferences - type a unique note into manual inputs, save, leave the tab and return, verify the note persisted",
-    { tag: ["@dev", "@regression", "@crud"] },
+    { tag: ["@dev", "@test", "@regression", "@crud"] },
     async ({ page }) => {
       test.setTimeout(210000);
       const locators = await openPreferencesTab(page);
@@ -129,7 +129,7 @@ test.describe("Nubi Preferences Tab", () => {
 
   test(
     "Nubi Preferences - change the timezone, save, leave the tab and return, verify the new timezone persisted",
-    { tag: ["@dev", "@regression", "@crud"] },
+    { tag: ["@dev", "@test", "@regression", "@crud"] },
     async ({ page }) => {
       test.setTimeout(210000);
       const locators = await openPreferencesTab(page);
@@ -152,7 +152,7 @@ test.describe("Nubi Preferences Tab", () => {
 
   test(
     "Nubi Preferences - type into manual inputs, leave the tab without saving and return, verify the edit was discarded and never persisted",
-    { tag: ["@dev", "@regression", "@negative"] },
+    { tag: ["@dev", "@test", "@regression", "@negative"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openPreferencesTab(page);
@@ -172,8 +172,8 @@ test.describe("Nubi Preferences Tab", () => {
   );
 
   test(
-    "Nubi Preferences - switch the scope toggle to Global and back to Personal, verify the header follows the selected scope",
-    { tag: ["@dev", "@regression", "@functional"] },
+    "Nubi Preferences - switch the scope toggle to Global (Team on the new memory UI) and back to Personal, verify the header follows the selected scope",
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openPreferencesTab(page);

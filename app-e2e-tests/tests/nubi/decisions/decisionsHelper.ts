@@ -2,6 +2,8 @@
 import { Page, expect } from "@playwright/test";
 import { LoginPage } from "../../../pages/LoginPage";
 import { NubiLocators } from "../nubiLocators";
+import { memoryGql } from "../memoryFixtures";
+import { closeSeeAllModal, isMemoryUiV2, openBCortexMemory, openSeeAllModal } from "../memoryUi";
 import { DecisionsLocators } from "./decisionsLocators";
 import { CONTROL_TIMEOUT, LOAD_TIMEOUT, MOUNT_TIMEOUT } from "./decisionsConstants";
 
@@ -18,21 +20,48 @@ export async function waitForPersonalDecisionsLoaded(locators: DecisionsLocators
   await expect(locators.editBtns.first().or(locators.emptyState)).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-// Logs in, opens the Nubi panel and lands on b-Cortex > Memory > Decisions. Memory
-// is b-Cortex's default landing group (BCortexModal.jsx DEFAULT_TAB_STATE), so
-// Decisions is a real, clickable tab as soon as the modal opens — no separate
-// top-level-group click first. The modal is opened through NubiLocators.openBCortex
-// rather than a bare rail click: that helper retries the click and the tab wait as a
-// pair, which is what keeps the open from failing on CI while passing locally.
+// Current (non-superseded) personal decisions, the same read the v2 overview counts for its "See all" button.
+async function currentPersonalDecisions(page: Page): Promise<any[]> {
+  const data = await memoryGql(page, "ai_memory_list", { layer: "decisions", scope: "user", user_id: "", limit: 100, include_superseded: false });
+  return data?.entries ?? [];
+}
+
+let seededDecisionId: string | null = null;
+
+// v2 only renders "See the decision" when the user has one, so a user with none gets one disposable row.
+async function ensureDecisionForSeeAll(page: Page): Promise<void> {
+  if ((await currentPersonalDecisions(page)).length > 0) return;
+  const subject = `E2E fixture - Decisions ${Date.now()}`;
+  await memoryGql(page, "ai_memory_create_decision", { user_id: "", decision_type: "investigation_result", subject, rationale: "Automated e2e fixture, removed after the case." });
+  const row = (await currentPersonalDecisions(page)).find((r) => r?.subject === subject);
+  if (!row?.id) throw new Error(`recorded the decision fixture "${subject}" but it is not listed in the personal decisions`);
+  seededDecisionId = row.id;
+}
+
+// Deletes the row ensureDecisionForSeeAll recorded, if any; called from afterEach.
+export async function cleanupSeededDecision(page: Page): Promise<void> {
+  if (!seededDecisionId) return;
+  const id = seededDecisionId;
+  seededDecisionId = null;
+  await memoryGql(page, "ai_memory_delete", { layer: "decisions", scope: "user", user_id: "", id });
+}
+
+// Logs in, opens b-Cortex and lands on Decisions: the Memory sub-tab in v1, the "See all" modal in v2.
 export async function openDecisionsTab(page: Page): Promise<DecisionsLocators> {
   const loginPage = new LoginPage(page);
   const nubi = new NubiLocators(page);
-  const locators = new DecisionsLocators(page);
 
   await loginPage.doFullLogin();
+  if (await isMemoryUiV2(page)) await ensureDecisionForSeeAll(page);
   await nubi.openPanel();
-  await nubi.openBCortex(locators.decisionsTab);
-  await locators.decisionsTab.click();
+  const ui = await openBCortexMemory(page);
+  let locators: DecisionsLocators;
+  if (ui === "v2") {
+    locators = new DecisionsLocators(page, ui, await openSeeAllModal(page, "decisions"));
+  } else {
+    locators = new DecisionsLocators(page, ui);
+    await locators.decisionsTab.click();
+  }
 
   // A tenant with the b-Cortex module off renders the placeholder instead of the tab,
   // which would otherwise surface as every control below being absent. Raced rather
@@ -64,15 +93,17 @@ export async function toggleHistory(locators: DecisionsLocators, expectedLabel: 
   await expect(locators.historyToggleBtn).toHaveText(expectedLabel, { timeout: CONTROL_TIMEOUT });
 }
 
-// Leaves the tab for Patterns and comes back, which unmounts DecisionsTabContent and
-// makes it refetch — the only way to tell reloaded state from state still held in
-// React. The unmount is waited on via the tab's own description rather than a header:
-// the header text names the current scope, so a case that switched to Global would
-// find the personal header already detached and never wait for anything.
-export async function remountDecisionsTab(locators: DecisionsLocators): Promise<void> {
-  await locators.patternsTab.click();
-  await locators.immutabilityDescription.waitFor({ state: "detached", timeout: MOUNT_TIMEOUT });
-  await locators.decisionsTab.click();
+// Remounts DecisionsTabContent so it refetches: v1 leaves for Patterns, v2 closes and reopens the "See all" modal.
+export async function remountDecisionsTab(page: Page, locators: DecisionsLocators): Promise<void> {
+  if (locators.ui === "v2") {
+    await closeSeeAllModal(page, locators.bCortexDialog);
+    await locators.immutabilityDescription.waitFor({ state: "detached", timeout: MOUNT_TIMEOUT });
+    await openSeeAllModal(page, "decisions");
+  } else {
+    await locators.patternsTab.click();
+    await locators.immutabilityDescription.waitFor({ state: "detached", timeout: MOUNT_TIMEOUT });
+    await locators.decisionsTab.click();
+  }
   await locators.immutabilityDescription.waitFor({ state: "visible", timeout: LOAD_TIMEOUT });
   await waitForPersonalDecisionsLoaded(locators);
 }

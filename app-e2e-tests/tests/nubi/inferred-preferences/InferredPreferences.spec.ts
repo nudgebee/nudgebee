@@ -6,14 +6,23 @@ import {
   CONTROL_TIMEOUT,
   LOAD_TIMEOUT,
   MOUNT_TIMEOUT,
+  createSentencePref,
+  deletePrefIfPresent,
+  listPrefs,
   openInferredTab,
+  openReviewQueue,
+  pickUnkeptGuess,
+  prefExists,
+  prefText,
   readRowValue,
   remountInferredTab,
   requireInferredRows,
   requireUnkeptRow,
+  restorePrefUnkept,
   restoreUnkept,
   waitForInferredLoaded,
 } from "./inferredPreferencesHelper";
+import { findRowByText, landOnMemories, readCardCount, waitForOverviewLoaded } from "../memoryOverviewHelper";
 
 // Nubi > b-Cortex > Preferences > Inferred (app/src/ee/components/memory2/InferredPreferencesTab.jsx).
 //
@@ -27,13 +36,24 @@ import {
 //
 // The first seven cases hold whether the queue is empty or populated, which is what the second one
 // pins down explicitly.
+// Under MEMORY_UI_V2 guesses are Memories rows behind "Needs your review", and Typed moved into Soul.
 test.describe("Nubi Inferred Preferences Tab", () => {
   test(
     "Nubi Inferred Preferences sanity - open b-Cortex, select the Preferences group, verify it lands on Inferred with the inferred-from-chats header and the Keep and Unkeep description",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+
+      if (locators.ui === "v2") {
+        const v2 = locators.v2;
+        await expect(v2.personalHeader).toBeVisible({ timeout: MOUNT_TIMEOUT });
+        await expect(v2.reviewCard).toBeVisible({ timeout: CONTROL_TIMEOUT });
+        await expect(v2.reviewCardNote).toBeVisible({ timeout: CONTROL_TIMEOUT });
+        // The v2 statement of the guess contract: guesses expire unless kept.
+        await expect(v2.guessFreshnessLine).toBeVisible({ timeout: CONTROL_TIMEOUT });
+        return;
+      }
 
       await expect(locators.tabHeaderTitle).toBeVisible({ timeout: MOUNT_TIMEOUT });
       // The description is the tab's whole contract — a Keep is reversible — and it interpolates
@@ -44,10 +64,29 @@ test.describe("Nubi Inferred Preferences Tab", () => {
 
   test(
     "Nubi Inferred Preferences sanity - open the Inferred tab, verify the queue settles into either preference rows or the No inferred preferences yet empty state and never both",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+
+      if (locators.ui === "v2") {
+        const v2 = locators.v2;
+        const reviewCount = await readCardCount(v2, v2.reviewCard);
+        await openReviewQueue(locators);
+        const guesses = await v2.guessRows.count();
+        const hasEmpty = (await v2.nothingHereMessage.count()) === 1;
+        expect(guesses > 0).toBe(!hasEmpty);
+        // The card count is the queue length, and under this filter every listed row is a guess.
+        expect(guesses).toBe(reviewCount);
+        await expect(v2.rows).toHaveCount(guesses, { timeout: CONTROL_TIMEOUT });
+        if (guesses > 0) {
+          await expect(v2.guessChip).toHaveAttribute("aria-pressed", "true", { timeout: CONTROL_TIMEOUT });
+          // Every guess offers Keep and Forget.
+          await expect(v2.keepBtns).toHaveCount(guesses, { timeout: CONTROL_TIMEOUT });
+          await expect(v2.forgetBtns).toHaveCount(guesses, { timeout: CONTROL_TIMEOUT });
+        }
+        return;
+      }
 
       // InferredPreferencesTab renders the row card and the empty state out of one ternary, so
       // exactly one of the two has to be on screen once the fetch has settled. Which one depends
@@ -73,10 +112,23 @@ test.describe("Nubi Inferred Preferences Tab", () => {
 
   test(
     "Nubi Inferred Preferences sanity - select the Preferences group, verify its sub-tab strip offers Inferred and Typed with Inferred selected and Memory's Patterns tab withdrawn",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+
+      if (locators.ui === "v2") {
+        const v2 = locators.v2;
+        // v2 folds the Preferences group into Memory: Memories / Soul / Privacy only.
+        await expect(locators.preferencesGroupTab).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        await expect(v2.memoriesTab).toHaveAttribute("aria-selected", "true", { timeout: CONTROL_TIMEOUT });
+        await expect(v2.soulTab).toHaveAttribute("aria-selected", "false", { timeout: CONTROL_TIMEOUT });
+        await expect(v2.privacyTab).toHaveAttribute("aria-selected", "false", { timeout: CONTROL_TIMEOUT });
+        await expect(locators.inferredTab).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        await expect(locators.typedTab).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        await expect(locators.patternsTab).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        return;
+      }
 
       // Inferred and Typed stay two separate sub-tabs rather than one merged screen, because they
       // hold genuinely different data shapes (BCortexModal.jsx, docs/ia-consolidation-plan.md
@@ -90,10 +142,29 @@ test.describe("Nubi Inferred Preferences Tab", () => {
 
   test(
     "Nubi Inferred Preferences - switch to the Typed sibling, verify Save, Reset and the Memory scope toggle render there, switch back to Inferred, verify all three are withdrawn",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+
+      if (locators.ui === "v2") {
+        const v2 = locators.v2;
+        // The Typed form lives under Soul in v2, so Memories carries none of its furniture.
+        await expect(v2.typedSaveBtn).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        await expect(v2.typedResetBtn).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        await expect(v2.memoryScopeToggle).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+
+        await v2.soulTab.click();
+        await expect(v2.typedSaveBtn).toBeVisible({ timeout: LOAD_TIMEOUT });
+        await expect(v2.typedResetBtn).toBeVisible({ timeout: CONTROL_TIMEOUT });
+        await expect(v2.memoryScopeToggle).toBeVisible({ timeout: CONTROL_TIMEOUT });
+
+        await landOnMemories(v2);
+        await expect(v2.typedSaveBtn).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        await expect(v2.typedResetBtn).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        await expect(v2.memoryScopeToggle).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        return;
+      }
 
       // Inferred is a review queue — each row commits on its own button — so it carries none of
       // the form furniture its Typed sibling needs. Asserted against Typed in the same case rather
@@ -117,10 +188,24 @@ test.describe("Nubi Inferred Preferences Tab", () => {
 
   test(
     "Nubi Inferred Preferences - select Memory > Decisions, verify the account picker renders, return to the Preferences group, verify the picker is withdrawn on Inferred",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+
+      if (locators.ui === "v2") {
+        // No v2 Memory sub-tab carries usesAccount; Knowledge Base does, so it proves the selector.
+        await expect(locators.accountSelect).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+
+        await locators.knowledgeGroupTab.click();
+        await locators.knowledgeBaseTab.click();
+        await expect(locators.accountSelect).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+        await locators.memoryGroupTab.click();
+        await landOnMemories(locators.v2);
+        await expect(locators.accountSelect).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        return;
+      }
 
       // BCortexModal resolves the account picker from the active sub-tab's own `usesAccount` flag,
       // and it computes that flag for the Memory, Knowledge and Insights groups only — neither
@@ -140,10 +225,24 @@ test.describe("Nubi Inferred Preferences Tab", () => {
 
   test(
     "Nubi Inferred Preferences - leave the Inferred tab for Typed and come back, verify the review queue refetches and settles into the shape it started in",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+
+      if (locators.ui === "v2") {
+        const v2 = locators.v2;
+        await openReviewQueue(locators);
+        const guessesBefore = await v2.guessRows.count();
+        const emptyV2Before = await v2.nothingHereMessage.count();
+
+        // The remount resets the filter, so the review queue is reopened before comparing.
+        await remountInferredTab(locators);
+        await openReviewQueue(locators);
+        await expect(v2.guessRows).toHaveCount(guessesBefore, { timeout: LOAD_TIMEOUT });
+        await expect(v2.nothingHereMessage).toHaveCount(emptyV2Before, { timeout: CONTROL_TIMEOUT });
+        return;
+      }
 
       const rowsBefore = await locators.rowActionButtons.count();
       const emptyBefore = await locators.emptyState.count();
@@ -160,7 +259,7 @@ test.describe("Nubi Inferred Preferences Tab", () => {
 
   test(
     "Nubi Inferred Preferences sanity - close b-Cortex from the Inferred tab, verify the dialog is gone and the Nubi chat box takes a message again",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
@@ -182,10 +281,36 @@ test.describe("Nubi Inferred Preferences Tab", () => {
 
   test(
     "Nubi Inferred Preferences - open the Keep dialog on the first unkept preference, confirm it, leave the tab and come back, verify the preference is badged Kept and offers Unkeep after the refetch",
-    { tag: ["@dev", "@regression", "@crud", "@snackbar"] },
+    { tag: ["@dev", "@test", "@regression", "@crud", "@snackbar"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+
+      if (locators.ui === "v2") {
+        const v2 = locators.v2;
+        const pref = await pickUnkeptGuess(page);
+        const text = prefText(pref);
+        try {
+          const row = await findRowByText(v2, text);
+          await expect(v2.rowTag(row)).toHaveText(/^.+ guessed$/, { timeout: CONTROL_TIMEOUT });
+          // v2 Keep commits on the click, no confirm dialog.
+          await v2.keepIn(row).click();
+          await expect(v2.keptToast).toBeVisible({ timeout: LOAD_TIMEOUT });
+          await waitForOverviewLoaded(v2);
+          await expect(v2.rowTag(row)).toHaveText("You kept", { timeout: LOAD_TIMEOUT });
+          await expect(v2.keepIn(row)).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+
+          // The remount refetches, so the row still kept afterwards comes from the stored preference.
+          await remountInferredTab(locators);
+          const after = await findRowByText(v2, text);
+          await expect(v2.rowTag(after)).toHaveText("You kept", { timeout: LOAD_TIMEOUT });
+          await expect(v2.keepIn(after)).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        } finally {
+          await restorePrefUnkept(page, pref);
+        }
+        return;
+      }
+
       await requireInferredRows(locators, 1);
       await requireUnkeptRow(locators);
 
@@ -219,11 +344,37 @@ test.describe("Nubi Inferred Preferences Tab", () => {
   );
 
   test(
-    "Nubi Inferred Preferences - open the Keep dialog on the first unkept preference, verify it quotes that preference and explains the reliance, cancel, verify the row still offers Keep",
-    { tag: ["@dev", "@regression", "@negative"] },
+    "Nubi Inferred Preferences - open the Keep dialog on the first unkept preference, verify it quotes that preference and explains the reliance, cancel, verify the row still offers Keep (on the new memory UI: open Edit on a guessed row, verify the draft quotes it, cancel, verify nothing was saved)",
+    { tag: ["@dev", "@test", "@regression", "@negative"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+      if (locators.ui === "v2") {
+        const v2 = locators.v2;
+        const pref = await pickUnkeptGuess(page);
+        const text = prefText(pref);
+        const row = await findRowByText(v2, text);
+        await expect(v2.rowTag(row)).toHaveText(/^.+ guessed$/, { timeout: CONTROL_TIMEOUT });
+
+        await v2.editIn(row).click();
+        await expect(v2.editTextarea).toBeVisible({ timeout: MOUNT_TIMEOUT });
+        expect((await v2.editTextarea.inputValue()).trim()).toBe(text);
+        const discarded = `nb_e2e_discarded_pref_${Date.now()}`;
+        await v2.editTextarea.fill(discarded);
+        await expect(v2.editTextarea).toHaveValue(discarded, { timeout: CONTROL_TIMEOUT });
+
+        await v2.editCancelBtn.click();
+        await expect(v2.editDialog).toHaveCount(0, { timeout: MOUNT_TIMEOUT });
+        const same = v2.rowWithText(text);
+        await expect(same).toBeVisible({ timeout: MOUNT_TIMEOUT });
+        await expect(v2.rowTag(same)).toHaveText(/^.+ guessed$/, { timeout: CONTROL_TIMEOUT });
+        await expect(v2.overviewText(discarded)).toHaveCount(0, { timeout: CONTROL_TIMEOUT });
+        // The stored row is untouched: same text, still unkept.
+        const stored = (await listPrefs(page)).find((p) => p.id === pref.id);
+        expect(stored ? prefText(stored) : null).toBe(text);
+        expect(stored?.confirmed_at || null).toBeNull();
+        return;
+      }
       await requireInferredRows(locators, 1);
       await requireUnkeptRow(locators);
 
@@ -251,11 +402,30 @@ test.describe("Nubi Inferred Preferences Tab", () => {
   );
 
   test(
-    "Nubi Inferred Preferences - open the Discard dialog on the first preference, verify it warns the preference may be re-detected, cancel, verify the preference is still listed",
-    { tag: ["@dev", "@regression", "@negative"] },
+    "Nubi Inferred Preferences - open the Discard dialog on the first preference, verify it warns the preference may be re-detected, cancel, verify the preference is still listed (on the new memory UI: create a preference, Forget it, verify it is gone from the page and the API)",
+    { tag: ["@dev", "@test", "@regression", "@negative"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openInferredTab(page);
+      if (locators.ui === "v2") {
+        const v2 = locators.v2;
+        const text = `nb_e2e_forget_pref_${Date.now()}`;
+        const pref = await createSentencePref(page, text);
+        try {
+          // The page loaded before the create, so it is remounted to fetch the new row.
+          await remountInferredTab(locators);
+          const row = await findRowByText(v2, text);
+          await expect(v2.rowTag(row)).toHaveText(/^You told .+$/, { timeout: CONTROL_TIMEOUT });
+
+          await v2.forgetIn(row).click();
+          await expect(v2.rowWithText(text)).toHaveCount(0, { timeout: LOAD_TIMEOUT });
+          await expect(v2.noMatchMessage).toBeVisible({ timeout: CONTROL_TIMEOUT });
+          await expect.poll(() => prefExists(page, pref.key), { timeout: LOAD_TIMEOUT }).toBe(false);
+        } finally {
+          await deletePrefIfPresent(page, pref.key);
+        }
+        return;
+      }
       const rowsBefore = await requireInferredRows(locators, 1);
 
       const target = locators.discardButtons.first();

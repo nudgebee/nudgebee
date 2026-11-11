@@ -1,6 +1,8 @@
 // Not for OSS
 import { Page, Locator } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
+import { MemoryOverviewLocators } from "../memoryOverviewLocators";
+import { MemoryUi } from "../memoryUi";
 
 // Nubi > b-Cortex > Preferences > Inferred (app/src/ee/components/memory2/InferredPreferencesTab.jsx).
 // `grep -c data-testid` returns 0 for that file and for shared.jsx (TabHeader), ds/Button,
@@ -44,9 +46,18 @@ export class InferredPreferencesLocators extends CommonLocators {
   readonly discardDialogCancelBtn: Locator;
   readonly bCortexDisabledPanel: Locator;
   readonly notificationsRegion: Locator;
+  readonly knowledgeGroupTab: Locator;
+  readonly knowledgeBaseTab: Locator;
+  // Set by openInferredTab from the MEMORY_UI_V2 flag; v2 reviews guesses on the Memories page instead.
+  ui: MemoryUi = "v1";
+  readonly v2: MemoryOverviewLocators;
 
   constructor(page: Page) {
     super(page);
+    this.v2 = new MemoryOverviewLocators(page);
+    // Knowledge Base carries usesAccount, so it proves the account picker selector under v2.
+    this.knowledgeGroupTab = page.getByRole("tab", { name: "Knowledge", exact: true });
+    this.knowledgeBaseTab = page.getByRole("tab", { name: "Knowledge Base", exact: true });
 
     // The Nubi panel entry point and its "b-Cortex" rail button are not redeclared here —
     // tests/nubi/nubiLocators.ts owns them and openInferredTab() drives it.

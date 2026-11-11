@@ -1,6 +1,8 @@
 // Not for OSS
 import { Page, Locator } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
+import { MemoryOverviewLocators } from "../memoryOverviewLocators";
+import { MemoryUi } from "../memoryUi";
 
 // Nubi > b-Cortex > Memory > Patterns (app/src/ee/components/memory2/PatternsTab.jsx).
 // `grep -c data-testid` returns 0 for that file and for everything it composes —
@@ -33,9 +35,13 @@ export class PatternsLocators extends CommonLocators {
   readonly editCancelBtn: Locator;
   readonly closeDialogBtn: Locator;
   readonly bCortexDisabledPanel: Locator;
+  // Set by openPatternsTab from the MEMORY_UI_V2 flag; v2 drives the Memories page instead of this tab.
+  ui: MemoryUi = "v1";
+  readonly v2: MemoryOverviewLocators;
 
   constructor(page: Page) {
     super(page);
+    this.v2 = new MemoryOverviewLocators(page);
 
     // The Nubi panel entry point and its "b-Cortex" rail button are not
     // redeclared — tests/nubi/nubiLocators.ts owns them and openPatternsTab()

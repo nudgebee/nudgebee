@@ -3,6 +3,7 @@ import { Page, expect } from "@playwright/test";
 import { LoginPage } from "../../../pages/LoginPage";
 import { NubiLocators } from "../nubiLocators";
 import { ensureSessions } from "../memoryFixtures";
+import { closeSeeAllModal, openBCortexMemory, openSeeAllModal } from "../memoryUi";
 import { SessionsLocators } from "./sessionsLocators";
 
 // The three type labels the tab can filter by. SESSION_FILTERS in
@@ -18,21 +19,23 @@ export async function waitForSessionsLoaded(locators: SessionsLocators): Promise
   await expect(locators.rowToggles.first().or(locators.emptyState)).toBeVisible({ timeout: 30000 });
 }
 
-// Logs in, opens the Nubi panel and lands on b-Cortex > Memory > Sessions. Memory is
-// b-Cortex's default landing group, so Sessions is a real, clickable tab as soon as
-// the modal opens — no separate top-level-group click first.
+// Logs in, opens b-Cortex and lands on Sessions: the Memory sub-tab in v1, the "See all past chats" modal in v2.
 export async function openSessionsTab(page: Page): Promise<SessionsLocators> {
   const loginPage = new LoginPage(page);
   const nubi = new NubiLocators(page);
-  const locators = new SessionsLocators(page);
 
   await loginPage.doFullLogin();
   // Two, because one case compares two rows; a tenant that already has them is not asked anything.
   await ensureSessions(page, 2);
   await nubi.openPanel();
-  await nubi.bcortexBtn.click();
-  await locators.sessionsTab.waitFor({ state: "visible", timeout: 20000 });
-  await locators.sessionsTab.click();
+  const ui = await openBCortexMemory(page);
+  let locators: SessionsLocators;
+  if (ui === "v2") {
+    locators = new SessionsLocators(page, ui, await openSeeAllModal(page, "sessions"));
+  } else {
+    locators = new SessionsLocators(page, ui);
+    await locators.sessionsTab.click();
+  }
 
   // A tenant with the b-Cortex module off renders the placeholder instead of the tab,
   // which would otherwise surface as every control below being absent. Raced rather
@@ -46,11 +49,17 @@ export async function openSessionsTab(page: Page): Promise<SessionsLocators> {
 }
 
 // Leaves the tab and comes back, which unmounts SessionsTabContent and makes it
-// refetch — the only way to tell reloaded state from state still held in React.
-export async function remountSessionsTab(locators: SessionsLocators): Promise<void> {
-  await locators.patternsTab.click();
-  await locators.recentActivityHeader.waitFor({ state: "detached", timeout: 20000 });
-  await locators.sessionsTab.click();
+// refetch — v1 via the Patterns tab, v2 by closing and reopening the "See all" modal.
+export async function remountSessionsTab(page: Page, locators: SessionsLocators): Promise<void> {
+  if (locators.ui === "v2") {
+    await closeSeeAllModal(page, locators.bCortexDialog);
+    await locators.recentActivityHeader.waitFor({ state: "detached", timeout: 20000 });
+    await openSeeAllModal(page, "sessions");
+  } else {
+    await locators.patternsTab.click();
+    await locators.recentActivityHeader.waitFor({ state: "detached", timeout: 20000 });
+    await locators.sessionsTab.click();
+  }
   await locators.recentActivityHeader.waitFor({ state: "visible", timeout: 30000 });
   await waitForSessionsLoaded(locators);
 }

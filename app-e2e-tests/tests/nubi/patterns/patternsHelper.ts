@@ -1,8 +1,10 @@
 // Not for OSS
 import { Locator, Page, expect } from "@playwright/test";
-import { skipWhenMissing } from "../memoryFixtures";
+import { memoryGql, skipWhenMissing } from "../memoryFixtures";
 import { LoginPage } from "../../../pages/LoginPage";
 import { NubiLocators } from "../nubiLocators";
+import { openBCortexMemory } from "../memoryUi";
+import { landOnMemories, remountOverview } from "../memoryOverviewHelper";
 import { PatternsLocators } from "./patternsLocators";
 
 // The five filter chips PatternsTab renders, in the order PATTERN_FILTERS
@@ -39,7 +41,11 @@ export async function openPatternsTab(page: Page): Promise<PatternsLocators> {
 
   await loginPage.doFullLogin();
   await nubi.openPanel();
-  await nubi.openBCortex(locators.patternsTab);
+  locators.ui = await openBCortexMemory(page);
+  if (locators.ui === "v2") {
+    await landOnMemories(locators.v2);
+    return locators;
+  }
   await locators.patternsTab.click();
 
   // A tenant with the b-Cortex module off renders the placeholder instead of the
@@ -60,6 +66,10 @@ export async function openPatternsTab(page: Page): Promise<PatternsLocators> {
 // unmount is waited on via the tab's own header rather than via a row: a sibling
 // tab renders rows of its own, so a row locator would never detach.
 export async function remountPatternsTab(locators: PatternsLocators): Promise<void> {
+  if (locators.ui === "v2") {
+    await remountOverview(locators.v2);
+    return;
+  }
   await locators.sessionsTab.click();
   await locators.tabHeaderTitle.waitFor({ state: "detached", timeout: 20000 });
   await locators.patternsTab.click();
@@ -155,5 +165,64 @@ export async function restoreUnpinned(locators: PatternsLocators, description: s
     await expect(pinBtn).toBeVisible({ timeout: 20000 });
   } catch (error) {
     console.warn(`[cleanup] the pattern this test pinned could not be put back to unpinned: ${error}`);
+  }
+}
+
+// v2: patterns are the "Your habit" rows of the Memories page (memoryOverviewModel.js buildOverview).
+export interface PatternEntry {
+  id: string;
+  subject: string;
+  description?: string;
+  pinned: boolean;
+  decay_state?: string;
+}
+
+export async function listPatterns(page: Page): Promise<PatternEntry[]> {
+  const data = await memoryGql(page, "ai_memory_list", { layer: "patterns", scope: "user", user_id: "", limit: 100 });
+  return data?.entries ?? [];
+}
+
+// The text the Memories page renders for a pattern.
+export function patternText(p: PatternEntry): string {
+  return (p.description?.trim() || p.subject || "").trim();
+}
+
+// Kept or active patterns are listed under "Looked up when relevant"; the rest under "No longer used".
+export function isHabitInUse(p: PatternEntry): boolean {
+  return p.pinned || !p.decay_state || p.decay_state === "active";
+}
+
+export async function countHabitsInUse(page: Page): Promise<number> {
+  return (await listPatterns(page)).filter(isHabitInUse).length;
+}
+
+export async function requireHabitsInUse(page: Page, minimum: number): Promise<number> {
+  const n = await countHabitsInUse(page);
+  skipWhenMissing(n, minimum, "active or kept pattern(s) on b-Cortex > Memory > Memories");
+  return n;
+}
+
+// An unkept active pattern whose text no other pattern shares, so the row found by search is this one.
+export async function pickUnkeptHabit(page: Page): Promise<PatternEntry> {
+  const all = await listPatterns(page);
+  const candidates = all.filter((p) => !p.pinned && isHabitInUse(p) && patternText(p) && all.filter((o) => patternText(o) === patternText(p)).length === 1);
+  skipWhenMissing(candidates.length, 1, "active pattern that is not kept yet on b-Cortex > Memory > Memories");
+  return candidates[0];
+}
+
+// v2 has no Unpin control, so a Keep the case made is undone through the same action the app uses.
+export async function restorePatternUnpinned(page: Page, id: string): Promise<void> {
+  try {
+    const row = (await listPatterns(page)).find((p) => p.id === id);
+    if (!row?.pinned) {
+      return;
+    }
+    await memoryGql(page, "ai_memory_update_pattern", { user_id: "", id, pinned: false });
+    const after = (await listPatterns(page)).find((p) => p.id === id);
+    if (after?.pinned) {
+      throw new Error("pattern still pinned after ai_memory_update_pattern");
+    }
+  } catch (error) {
+    console.warn(`[cleanup] the pattern this test kept could not be put back to unpinned: ${error}`);
   }
 }

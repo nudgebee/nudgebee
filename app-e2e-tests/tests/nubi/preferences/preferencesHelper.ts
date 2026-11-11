@@ -4,6 +4,7 @@ import { LoginPage } from "../../../pages/LoginPage";
 import { NubiLocators } from "../nubiLocators";
 import { PreferencesLocators } from "./preferencesLocators";
 import { waitForGraphQLAndValidate } from "../../utils/GraphQLNetworkWatcher";
+import { openBCortexMemory } from "../memoryUi";
 
 // app/src/api1/memory/index.ts wraps every layer call as Memory_<action>.
 export const OP_PREFS_LOAD = "Memory_ai_memory_list";
@@ -32,15 +33,21 @@ export async function waitForPreferencesLoaded(locators: PreferencesLocators): P
 export async function openPreferencesTab(page: Page): Promise<PreferencesLocators> {
   const loginPage = new LoginPage(page);
   const nubi = new NubiLocators(page);
-  const locators = new PreferencesLocators(page);
 
   await loginPage.doFullLogin();
   await nubi.openPanel();
-  await nubi.bcortexBtn.click();
-  await locators.preferencesTab.waitFor({ state: "visible", timeout: 20000 });
-  await locators.preferencesTab.click();
-  await locators.typedTab.waitFor({ state: "visible", timeout: 20000 });
-  await locators.typedTab.click();
+  // MEMORY_UI_V2 renders this form under Memory > Soul instead of Preferences > Typed.
+  const ui = await openBCortexMemory(page);
+  const locators = new PreferencesLocators(page, ui);
+  if (ui === "v2") {
+    await locators.soulTab.waitFor({ state: "visible", timeout: 20000 });
+    await locators.soulTab.click();
+  } else {
+    await locators.preferencesTab.waitFor({ state: "visible", timeout: 20000 });
+    await locators.preferencesTab.click();
+    await locators.typedTab.waitFor({ state: "visible", timeout: 20000 });
+    await locators.typedTab.click();
+  }
 
   // A tenant with the b-Cortex module off renders the placeholder instead of the
   // editor, which would otherwise surface as every control below being absent.
@@ -59,9 +66,9 @@ export async function openPreferencesTab(page: Page): Promise<PreferencesLocator
 // textarea: the textarea locator falls back to any textarea inside the dialog,
 // so a textarea on the tab being switched to would keep it from ever detaching.
 export async function remountPreferencesTab(locators: PreferencesLocators): Promise<void> {
-  await locators.inferredTab.click();
+  await (locators.ui === "v2" ? locators.memoriesTab : locators.inferredTab).click();
   await locators.personalHeader.waitFor({ state: "detached", timeout: 20000 });
-  await locators.typedTab.click();
+  await (locators.ui === "v2" ? locators.soulTab : locators.typedTab).click();
   await locators.personalHeader.waitFor({ state: "visible", timeout: 30000 });
   await waitForPreferencesLoaded(locators);
 }

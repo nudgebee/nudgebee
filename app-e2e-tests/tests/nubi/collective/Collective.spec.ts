@@ -4,6 +4,7 @@ import {
   clearSearch,
   longestWord,
   openCollectiveTab,
+  reopenCollectiveModal,
   requireCollectiveRows,
   searchFor,
   trackCollectiveDeletes,
@@ -27,7 +28,7 @@ import {
 test.describe("Nubi Collective Tab", () => {
   test(
     "Nubi Collective sanity - open b-Cortex, select the Memory group, select the Collective sub-tab, verify the shared-team-memory title and its tenant-scope description render",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators } = await openCollectiveTab(page);
@@ -40,7 +41,7 @@ test.describe("Nubi Collective Tab", () => {
 
   test(
     "Nubi Collective sanity - open the Collective tab, verify it settles on either module group cards or the no-collective-knowledge-yet empty state and raises no load-failure toast",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators } = await openCollectiveTab(page);
@@ -66,7 +67,7 @@ test.describe("Nubi Collective Tab", () => {
 
   test(
     "Nubi Collective sanity - open the Collective tab, verify every module group card names its module and its count chip matches the number of insights it lists",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators } = await openCollectiveTab(page);
@@ -96,7 +97,7 @@ test.describe("Nubi Collective Tab", () => {
 
   test(
     "Nubi Collective - take a word from the first insight and search for it, verify the tab issues a collective search for that word and lists a matching insight",
-    { tag: ["@dev", "@regression", "@search", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@search", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators, log } = await openCollectiveTab(page);
@@ -126,7 +127,7 @@ test.describe("Nubi Collective Tab", () => {
 
   test(
     "Nubi Collective - search for a token no insight can contain, verify the no-matching-insights empty state and its try-a-different-query hint replace the module groups",
-    { tag: ["@dev", "@regression", "@search", "@negative"] },
+    { tag: ["@dev", "@test", "@regression", "@search", "@negative"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators, log } = await openCollectiveTab(page);
@@ -149,7 +150,7 @@ test.describe("Nubi Collective Tab", () => {
 
   test(
     "Nubi Collective - search for a token no insight can contain then clear the search box, verify the tab re-reads the unfiltered collective and the module groups come back",
-    { tag: ["@dev", "@regression", "@search", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@search", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators, log } = await openCollectiveTab(page);
@@ -172,7 +173,7 @@ test.describe("Nubi Collective Tab", () => {
 
   test(
     "Nubi Collective - type a multi-character query into the search box and press Enter, verify the keystrokes send no search and Enter sends a single collective search for the whole query",
-    { tag: ["@dev", "@regression", "@search", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@search", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators, log } = await openCollectiveTab(page);
@@ -194,7 +195,7 @@ test.describe("Nubi Collective Tab", () => {
 
   test(
     "Nubi Collective - open the delete confirmation for the first insight, verify the dialog echoes that insight's headline and warns it will stop being injected into future prompts",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators } = await openCollectiveTab(page);
@@ -221,7 +222,7 @@ test.describe("Nubi Collective Tab", () => {
 
   test(
     "Nubi Collective - open the delete confirmation for the first insight and press Cancel, verify the dialog closes, no delete is sent and the insight is still listed",
-    { tag: ["@dev", "@regression", "@functional", "@negative"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@negative"] },
     async ({ page }) => {
       test.setTimeout(180000);
       // Attached before the confirmation is opened so a delete fired by opening it — rather
@@ -248,8 +249,8 @@ test.describe("Nubi Collective Tab", () => {
   );
 
   test(
-    "Nubi Collective - leave Collective for the Decisions sub-tab and come back, verify the account filter is withheld on tenant-wide Collective and offered on Decisions",
-    { tag: ["@dev", "@regression", "@functional"] },
+    "Nubi Collective - leave Collective and come back, verify the account filter is withheld on tenant-wide Collective and offered on the v1 Decisions sub-tab",
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const { locators } = await openCollectiveTab(page);
@@ -257,6 +258,17 @@ test.describe("Nubi Collective Tab", () => {
       // Collective is tenant-wide and carries no usesAccount, and the node is rendered behind
       // that flag rather than hidden with CSS, so it is absent from the DOM.
       await expect(locators.accountSelect).toHaveCount(0, { timeout: 20000 });
+
+      if (locators.ui === "v2") {
+        // v2's Memories sub-tab carries no usesAccount, so no picker sits behind the modal or comes back with it.
+        await expect(locators.outerAccountSelect).toHaveCount(0, { timeout: 20000 });
+        await reopenCollectiveModal(page, locators);
+        await expect(locators.tabDescription).toBeVisible({ timeout: 40000 });
+        await waitForCollectiveSettled(locators);
+        await expect(locators.accountSelect).toHaveCount(0, { timeout: 20000 });
+        await expect(locators.outerAccountSelect).toHaveCount(0, { timeout: 20000 });
+        return;
+      }
 
       await locators.decisionsTab.click();
       await locators.tabDescription.waitFor({ state: "detached", timeout: 30000 });

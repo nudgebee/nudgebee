@@ -3,6 +3,7 @@ import { Page, Response, expect } from "@playwright/test";
 import { LoginPage } from "../../../pages/LoginPage";
 import { NubiLocators } from "../nubiLocators";
 import { memoryGql } from "../memoryFixtures";
+import { closeSeeAllModal, openBCortexMemory, openSeeAllModal } from "../memoryUi";
 import { CollectiveLocators } from "./collectiveLocators";
 
 // app/src/api1/memory/index.ts wraps every memory call as Memory_<action>, and both the
@@ -140,24 +141,26 @@ export async function ensureCollectiveSeed(page: Page): Promise<void> {
   });
 }
 
-// Logs in, opens the Nubi panel and lands on b-Cortex > Memory > Collective. Memory is
-// b-Cortex's default group but Patterns is that group's default sub-tab, so unlike Digests
-// this needs the sub-tab click as well.
+// Lands on Collective: the Memory sub-tab in v1, the Team-scope "See all" Team knowledge modal in v2.
 export async function openCollectiveTab(page: Page): Promise<{ locators: CollectiveLocators; log: CollectiveReadLog }> {
   const loginPage = new LoginPage(page);
   const nubi = new NubiLocators(page);
-  const locators = new CollectiveLocators(page);
 
   await loginPage.doFullLogin();
-  // Before the tab mounts, so its first browse already sees the row.
+  // Before the tab mounts, so its first browse already sees the row (and v2 renders its "See all" button).
   await ensureCollectiveSeed(page);
   await nubi.openPanel();
-  await nubi.openBCortex(locators.memoryGroupTab);
+  const ui = await openBCortexMemory(page);
 
-  // Attached before the sub-tab is selected so the tab's own first browse is captured — it
-  // is issued on mount.
+  // Attached before the tab is opened so the tab's own first browse is captured — it is issued on mount.
   const log = trackCollectiveReads(page);
-  await locators.collectiveTab.click();
+  let locators: CollectiveLocators;
+  if (ui === "v2") {
+    locators = new CollectiveLocators(page, ui, await openSeeAllModal(page, "collective"));
+  } else {
+    locators = new CollectiveLocators(page, ui);
+    await locators.collectiveTab.click();
+  }
 
   // A tenant with the b-Cortex module off renders the placeholder instead of the tab, which
   // would otherwise surface as every control below being absent. Raced rather than asserted
@@ -255,4 +258,11 @@ export function longestWord(text: string): string {
     throw new Error(`could not take a searchable word from the insight headline "${text}"`);
   }
   return words[0];
+}
+
+// v2: closes the Team knowledge modal and reopens it, which remounts CollectiveTab.
+export async function reopenCollectiveModal(page: Page, locators: CollectiveLocators): Promise<void> {
+  await closeSeeAllModal(page, locators.bCortexDialog);
+  await locators.tabDescription.waitFor({ state: "detached", timeout: 30000 });
+  await openSeeAllModal(page, "collective");
 }
