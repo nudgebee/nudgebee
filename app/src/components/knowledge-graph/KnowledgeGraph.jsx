@@ -1242,10 +1242,19 @@ const ServiceMapContent = ({ cardElevation, height }) => {
     apiKubernetes1
       .knowledgeGraphFilterOptions()
       .then((res) => {
+        const payload = res?.data?.data?.kg_get_filter_options?.data;
+        const errorMessage = res?.data?.errors?.[0]?.message;
+        if (errorMessage || !payload) {
+          console.error('Failed to fetch knowledge graph filter options:', errorMessage || `status ${res?.status ?? 'unknown'}`);
+          snackbar.error('Failed to load filter options.');
+          setGraphLoadError(true);
+          setIsFilterLoading(false);
+          return;
+        }
         // The payload is columnar (v2); decode it back into the maps the UI consumes.
         // The ref also carries the label/attr key tuple coverage used by the offline
         // label/attribute cascade (kept on the ref only, not rendered).
-        const decoded = decodeFilterOptions(res?.data?.data?.kg_get_filter_options?.data);
+        const decoded = decodeFilterOptions(payload);
         const filterOptions = {
           ...decoded,
           nodeTypes: buildNodeTypeOptions(decoded.nodeTypeList, decoded.specificTypesByNodeType),
@@ -1265,6 +1274,7 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       .catch((err) => {
         console.error('Failed to fetch knowledge graph filter options:', err);
         snackbar.error('Failed to load filter options.');
+        setGraphLoadError(true);
         setIsFilterLoading(false);
       });
   }, []);
