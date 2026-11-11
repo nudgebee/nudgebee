@@ -510,6 +510,25 @@ const KnowledgeGraphMapInner = ({ nodes: kgNodes, edges: kgEdges, targetService 
     );
   }
 
+  const fitViewOptions = useMemo(() => {
+    const targetNode = nodes.find((n) => n.data?.isTarget);
+    let focusNodes;
+    if (targetNode) {
+      const neighborIds = new Set([targetNode.id]);
+      edges.forEach((e) => {
+        if (e.source === targetNode.id) neighborIds.add(e.target);
+        if (e.target === targetNode.id) neighborIds.add(e.source);
+      });
+      focusNodes = Array.from(neighborIds).map((id) => ({ id }));
+    }
+    return {
+      nodes: focusNodes,
+      padding: 0.2,
+      minZoom: 0.5,
+      maxZoom: 1.5,
+    };
+  }, [nodes, edges]);
+
   return (
     <Box sx={{ height: '450px', width: '100%', border: '1px solid var(--ds-brand-150)', borderRadius: 'var(--ds-radius-lg)', overflow: 'hidden' }}>
       <ReactFlow
@@ -521,12 +540,12 @@ const KnowledgeGraphMapInner = ({ nodes: kgNodes, edges: kgEdges, targetService 
         onNodeMouseLeave={onNodeMouseLeave}
         nodeTypes={nodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={fitViewOptions}
         minZoom={0.1}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
       >
-        <Controls showInteractive={false} />
+        <Controls showInteractive={false} fitViewOptions={{ padding: 0.2 }} />
         <Background variant={BackgroundVariant.Dots} gap={16} size={1} color={ds.gray[200]} />
         <MiniMap
           nodeStrokeWidth={2}
