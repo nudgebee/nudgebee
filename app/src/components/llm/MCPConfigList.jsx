@@ -15,6 +15,8 @@ import { toast as snackbar } from '@ui/Toast';
 import apiIntegrations from '@api1/integrations';
 import { parseIntegrationItem } from '@api1/integrations/helpers';
 import { Modal } from '@ui/Modal';
+import { Switch } from '@ui/Switch';
+import { Callout } from '@ui/Callout';
 import { canManage, isTenantAdmin } from '@lib/auth';
 import McpWriteToolsField, { parseToolNames } from '@components/common/forms/McpWriteToolsField';
 import { summarizeMCPHealth } from './mcpHealthSummary';
@@ -31,6 +33,10 @@ const HEADERS = ['Name', 'Connection', 'Account', 'Created By', 'Status', 'Healt
 
 const configValue = (item, key) =>
   (Array.isArray(item?.integration_config_values) ? item.integration_config_values : []).find((v) => v?.name === key)?.value || '';
+
+// Whether tools the server doesn't mark read-only ask too (#43649). New servers
+// have it on; a server added before it existed has no value, which is off.
+const writeByDefault = (item) => configValue(item, 'write_by_default').toLowerCase() === 'true';
 
 /**
  * MCP Servers listing inside the Nubi Settings modal. Server management
@@ -55,18 +61,27 @@ const MCPConfigList = ({ stickyTable = false }) => {
   // The server whose tools are being marked as needing approval (#40399).
   const [approvalTarget, setApprovalTarget] = useState(null);
   const [approvalDraft, setApprovalDraft] = useState('');
+  const [writeByDefaultDraft, setWriteByDefaultDraft] = useState(false);
+  // The server's tools as listed in the dialog, to count those it doesn't mark read-only.
+  const [approvalTools, setApprovalTools] = useState(null);
   const [savingApproval, setSavingApproval] = useState(false);
   const canManageApproval = isTenantAdmin();
 
   const openApproval = (item) => {
     setApprovalTarget(item);
     setApprovalDraft(configValue(item, 'write_tools'));
+    setWriteByDefaultDraft(writeByDefault(item));
+    setApprovalTools(null);
   };
 
-  const saveApproval = async () => {
+  // Saves only what changed, without re-testing the server.
+  const saveApproval = async (askByDefault = writeByDefaultDraft) => {
     setSavingApproval(true);
     try {
-      const response = await apiIntegrations.updateMcpWriteTools(approvalTarget.id, approvalDraft);
+      const changes = {};
+      if (approvalDraft !== configValue(approvalTarget, 'write_tools')) changes.writeTools = approvalDraft;
+      if (askByDefault !== writeByDefault(approvalTarget)) changes.writeByDefault = askByDefault;
+      const response = Object.keys(changes).length ? await apiIntegrations.updateMcpApproval(approvalTarget.id, changes) : null;
       const error = response?.data?.errors?.[0]?.message;
       if (error) {
         snackbar.error(error);
@@ -81,6 +96,9 @@ const MCPConfigList = ({ stickyTable = false }) => {
       setSavingApproval(false);
     }
   };
+
+  const listed = approvalTarget ? parseToolNames(approvalDraft) : [];
+  const unmarkedRunning = (approvalTools || []).filter((tool) => !tool.readOnlyHint && !listed.includes(tool.name)).length;
 
   const fetchIntegrations = useCallback(async () => {
     setLoading(true);
@@ -208,9 +226,15 @@ const MCPConfigList = ({ stickyTable = false }) => {
     const marked = parseToolNames(configValue(item, 'write_tools'));
     return (
       <Stack direction='row' spacing={1} alignItems='center'>
-        <Chip size='sm' variant='tag' tone={marked.length ? 'warning' : 'neutral'}>
-          {marked.length ? `${marked.length} tool${marked.length === 1 ? '' : 's'}` : 'None'}
-        </Chip>
+        {writeByDefault(item) ? (
+          <Chip size='sm' variant='tag' tone='warning'>
+            {marked.length ? `All but read-only + ${marked.length}` : 'All but read-only'}
+          </Chip>
+        ) : (
+          <Chip size='sm' variant='tag' tone={marked.length ? 'warning' : 'neutral'}>
+            {marked.length ? `${marked.length} tool${marked.length === 1 ? '' : 's'}` : 'None'}
+          </Chip>
+        )}
         {canManageApproval && (
           <Button tone='secondary' size='xs' onClick={() => openApproval(item)} data-testid={`mcp-approval-manage-${item.id}`}>
             Manage
@@ -302,18 +326,40 @@ const MCPConfigList = ({ stickyTable = false }) => {
       >
         {approvalTarget && (
           <Stack spacing={2}>
+            <Switch
+              id='mcp-approval-write-by-default'
+              data-testid='mcp-approval-write-by-default'
+              checked={writeByDefaultDraft}
+              onChange={(_e, checked) => setWriteByDefaultDraft(checked)}
+              disabled={savingApproval}
+              label="Ask for tools the server doesn't mark read-only"
+              description='Covers tools the server adds later. In background runs they are refused unless a Tool Approvals rule allows them.'
+            />
+            {!writeByDefaultDraft && unmarkedRunning > 0 && (
+              <Callout
+                tone='warning'
+                data-testid='mcp-approval-unmarked-note'
+                message={`${unmarkedRunning} tool${unmarkedRunning === 1 ? '' : 's'} on this server ${
+                  unmarkedRunning === 1 ? "isn't" : "aren't"
+                } marked read-only by the server and run${unmarkedRunning === 1 ? 's' : ''} without asking.`}
+                action={{ label: 'Ask for them', id: 'mcp-approval-unmarked-turn-on', onClick: () => saveApproval(true) }}
+              />
+            )}
             <McpWriteToolsField
               value={approvalDraft}
               onChange={setApprovalDraft}
               integrationId={approvalTarget.id}
               accountId={approvalTarget.integrations_cloud_accounts?.[0]?.cloud_account_id}
               disabled={savingApproval}
+              label='Always ask for these tools'
+              onToolsLoaded={setApprovalTools}
             />
+            <Text value='A Tool Approvals rule can skip approval only for a tool listed here.' secondaryText />
             <Stack direction='row' spacing={1} justifyContent='flex-end'>
               <Button tone='secondary' size='md' onClick={() => setApprovalTarget(null)} disabled={savingApproval}>
                 Cancel
               </Button>
-              <Button tone='primary' size='md' onClick={saveApproval} loading={savingApproval} data-testid='mcp-approval-save'>
+              <Button tone='primary' size='md' onClick={() => saveApproval()} loading={savingApproval} data-testid='mcp-approval-save'>
                 Save
               </Button>
             </Stack>

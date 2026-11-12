@@ -175,6 +175,15 @@ func (m MCP) ConfigSchema() core.IntegrationSchema {
 				Widget:      "mcp_write_tools",
 				Priority:    29,
 			},
+			// Whether tools the server doesn't mark read-only (readOnlyHint) ask
+			// for approval too (#43649). "true" is written when the integration
+			// is created and changed only in the MCP Servers view; hidden so a
+			// form edit sends back what is saved. No value is off, as before.
+			core.MCPWriteByDefaultField: {
+				Type:     core.ToolSchemaTypeString,
+				Hidden:   true,
+				Priority: 3,
+			},
 			// Hidden proxy_type for vm_agent mode config push
 			"proxy_type": {
 				Type:     core.ToolSchemaTypeString,

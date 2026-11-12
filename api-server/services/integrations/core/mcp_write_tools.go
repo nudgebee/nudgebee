@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,21 +22,51 @@ import (
 // tools that ask for approval before Nubi runs them (#40399).
 const MCPWriteToolsField = "write_tools"
 
-// UpdateMCPWriteTools saves only an MCP integration's write_tools, so the MCP
-// Servers view can change which tools ask for approval without re-submitting
-// (and re-testing) the whole integration. writeTools is the server's own tool
-// names, comma separated; empty means every tool runs without asking.
-func UpdateMCPWriteTools(ctx *security.RequestContext, integrationID, writeTools string) error {
+// MCPWriteByDefaultField is the MCP integration setting that makes every tool
+// its server doesn't mark read-only (annotations.readOnlyHint) ask for approval
+// too (#43649): "true" is on; "false", empty or no value is off.
+const MCPWriteByDefaultField = "write_by_default"
+
+// withMCPWriteByDefault turns the setting on for a new MCP integration,
+// unless the caller chose a value. Integrations created before it existed have
+// no value, so they keep running unmarked tools without asking.
+func withMCPWriteByDefault(values []IntegrationConfigValue) []IntegrationConfigValue {
+	for i, v := range values {
+		if v.Name == MCPWriteByDefaultField {
+			if v.Value == "" {
+				values[i].Value = "true"
+			}
+			return values
+		}
+	}
+	return append(values, IntegrationConfigValue{Name: MCPWriteByDefaultField, Value: "true"})
+}
+
+// UpdateMCPApproval saves only an MCP integration's approval settings, so the
+// MCP Servers view can change them without re-submitting (and re-testing) the
+// whole integration. A nil setting is left as it is. writeTools is the server's
+// own tool names, comma separated (empty for none); writeByDefault makes every
+// tool the server doesn't mark read-only ask too.
+func UpdateMCPApproval(ctx *security.RequestContext, integrationID string, writeTools *string, writeByDefault *bool) error {
 	if _, err := uuid.Parse(integrationID); err != nil {
 		return errors.New("integrations: integration_id must be a valid id")
 	}
-	names := []string{}
-	for _, name := range strings.Split(writeTools, ",") {
-		if name = strings.TrimSpace(name); name != "" && !slices.Contains(names, name) {
-			names = append(names, name)
+	settings := [][2]string{}
+	if writeTools != nil {
+		names := []string{}
+		for _, name := range strings.Split(*writeTools, ",") {
+			if name = strings.TrimSpace(name); name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
 		}
+		settings = append(settings, [2]string{MCPWriteToolsField, strings.Join(names, ",")})
 	}
-	value := strings.Join(names, ",")
+	if writeByDefault != nil {
+		settings = append(settings, [2]string{MCPWriteByDefaultField, strconv.FormatBool(*writeByDefault)})
+	}
+	if len(settings) == 0 {
+		return errors.New("integrations: send write_tools or write_by_default")
+	}
 
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
@@ -44,25 +75,42 @@ func UpdateMCPWriteTools(ctx *security.RequestContext, integrationID, writeTools
 	tenantID := ctx.GetSecurityContext().GetTenantId()
 	userID := ctx.GetSecurityContext().GetUserId()
 
+	// One transaction, so a request that changes both settings saves both or neither.
+	tx, err := dbms.Db.BeginTxx(ctx.GetContext(), nil)
+	if err != nil {
+		return fmt.Errorf("integrations: failed to start transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var name string
-	err = dbms.Db.QueryRowxContext(ctx.GetContext(), `SELECT name FROM integrations WHERE id = $1 AND tenant_id = $2 AND lower(type) = 'mcp'`, integrationID, tenantID).Scan(&name)
+	err = tx.QueryRowxContext(ctx.GetContext(), `SELECT name FROM integrations WHERE id = $1 AND tenant_id = $2 AND lower(type) = 'mcp'`, integrationID, tenantID).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("integrations: MCP integration not found")
 	}
 	if err != nil {
 		return fmt.Errorf("integrations: failed to find MCP integration: %w", err)
 	}
-	var previous sql.NullString
-	_ = dbms.Db.QueryRowxContext(ctx.GetContext(), `SELECT value FROM integration_config_values WHERE integration_id = $1 AND name = $2`, integrationID, MCPWriteToolsField).Scan(&previous)
 
 	now := time.Now()
-	if _, err = dbms.Db.ExecContext(ctx.GetContext(), `
-		INSERT INTO integration_config_values(id, integration_id, name, value, is_encrypted, created_at, updated_at, created_by, updated_by)
-		VALUES ($1, $2, $3, $4, false, $5, $5, $6, $6)
-		ON CONFLICT(integration_id, name)
-		DO UPDATE SET value = excluded.value, is_encrypted = false, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-		uuid.NewString(), integrationID, MCPWriteToolsField, value, now, userID); err != nil {
-		return fmt.Errorf("integrations: failed to save write_tools: %w", err)
+	state := map[string]any{"type": "mcp", "name": name}
+	prevState := map[string]any{}
+	for _, setting := range settings {
+		field, value := setting[0], setting[1]
+		var previous sql.NullString
+		_ = tx.QueryRowxContext(ctx.GetContext(), `SELECT value FROM integration_config_values WHERE integration_id = $1 AND name = $2`, integrationID, field).Scan(&previous)
+		if _, err = tx.ExecContext(ctx.GetContext(), `
+			INSERT INTO integration_config_values(id, integration_id, name, value, is_encrypted, created_at, updated_at, created_by, updated_by)
+			VALUES ($1, $2, $3, $4, false, $5, $5, $6, $6)
+			ON CONFLICT(integration_id, name)
+			DO UPDATE SET value = excluded.value, is_encrypted = false, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+			uuid.NewString(), integrationID, field, value, now, userID); err != nil {
+			return fmt.Errorf("integrations: failed to save %s: %w", field, err)
+		}
+		state[field] = value
+		prevState[field] = previous.String
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("integrations: failed to save MCP approval settings: %w", err)
 	}
 	InvalidateIntegrationCache()
 
@@ -73,15 +121,15 @@ func UpdateMCPWriteTools(ctx *security.RequestContext, integrationID, writeTools
 		EventCategory:  audit.EventCategoryIntegration,
 		EventTarget:    "integration",
 		EventType:      audit.EventTypeIntegrationUpdate,
-		EventState:     map[string]any{"type": "mcp", "name": name, MCPWriteToolsField: value},
-		EventPrevState: map[string]any{MCPWriteToolsField: previous.String},
+		EventState:     state,
+		EventPrevState: prevState,
 		EventActor:     audit.EventActorUiService,
 		EventAction:    audit.EventActionUpdate,
 		EventStatus:    audit.EventStatusSuccess,
 		EventAttr:      map[string]any{"integration_id": integrationID},
 	}
 	if auditErr := audit.CreateAudit(ctx, &audit.AuditRequest{Audits: []audit.Audit{auditEvent}}); auditErr != nil {
-		slog.Error("integrations: failed to audit MCP write_tools update", "error", auditErr)
+		slog.Error("integrations: failed to audit MCP approval settings update", "error", auditErr)
 	}
 	return nil
 }

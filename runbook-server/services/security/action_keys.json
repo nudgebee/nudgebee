@@ -337,7 +337,7 @@
   "integrations_list": "integrations:Read",
   "integrations_list_es_indexes": "integrations:Read",
   "integrations_list_webhook_events": "integrations:Read",
-  "integrations_update_mcp_write_tools": "integrations:Write",
+  "integrations_update_mcp_approval": "integrations:Write",
   "integrations_update_status": "integrations:Write",
   "integrations_upsert_discovery_target": "integrations:Write",
   "k8s_cluster_groupings_v2": "accounts:Read",

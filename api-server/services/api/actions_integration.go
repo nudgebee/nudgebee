@@ -463,17 +463,36 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		}
 		return
 
-	case "integrations_update_mcp_write_tools":
-		// Which of an MCP server's tools ask for approval (#40399), saved on
-		// its own so the MCP Servers view needn't re-submit the integration.
+	case "integrations_update_mcp_approval":
+		// An MCP server's approval settings (#40399, #43649): which tools ask
+		// (write_tools) and whether tools it doesn't mark read-only ask too
+		// (write_by_default). Each is optional and saved on its own, so the MCP
+		// Servers view needn't re-submit (and re-test) the integration.
 		requestInput, ok := actionPayload.Input["request"].(map[string]interface{})
 		if !ok {
 			c.JSON(400, common.ErrorActionBadRequest("invalid request input"))
 			return
 		}
 		integrationID, _ := requestInput["integration_id"].(string)
-		writeTools, _ := requestInput["write_tools"].(string)
-		if err := core.UpdateMCPWriteTools(ctx, integrationID, writeTools); err != nil {
+		var writeTools *string
+		if v, present := requestInput["write_tools"]; present && v != nil {
+			s, ok := v.(string)
+			if !ok {
+				c.JSON(400, common.ErrorActionBadRequest("write_tools must be a string"))
+				return
+			}
+			writeTools = &s
+		}
+		var writeByDefault *bool
+		if v, present := requestInput["write_by_default"]; present && v != nil {
+			b, ok := v.(bool)
+			if !ok {
+				c.JSON(400, common.ErrorActionBadRequest("write_by_default must be true or false"))
+				return
+			}
+			writeByDefault = &b
+		}
+		if err := core.UpdateMCPApproval(ctx, integrationID, writeTools, writeByDefault); err != nil {
 			RespondError(c, err)
 			return
 		}
@@ -481,7 +500,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		// Each llm-server replica rebuilds the integration's tools, so the
 		// change applies to the next call.
 		if ids, lerr := core.ListLinkedCloudAccountIDsByIntegrationID(ctx, integrationID); lerr != nil {
-			ctx.GetLogger().Error("integrations: failed to list affected accounts after write_tools update (best-effort, cache will stay stale until TTL)",
+			ctx.GetLogger().Error("integrations: failed to list affected accounts after MCP approval update (best-effort, cache will stay stale until TTL)",
 				"error", lerr, "integration_id", integrationID)
 		} else {
 			onIntegrationConfigChanged(ctx, ids)

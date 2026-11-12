@@ -150,3 +150,43 @@ func TestStoredConfigValues_FailsClosedWithoutASecurityContext(t *testing.T) {
 	require.ErrorContains(t, err, "missing security context")
 	assert.Nil(t, values)
 }
+
+// A new MCP integration asks for approval on tools its server doesn't mark
+// read-only unless the caller chose a value (#43649).
+func TestWithMCPWriteByDefault(t *testing.T) {
+	added := withMCPWriteByDefault([]IntegrationConfigValue{{Name: "url", Value: "https://mcp.example"}})
+	assert.Contains(t, added, IntegrationConfigValue{Name: MCPWriteByDefaultField, Value: "true"})
+
+	assert.Equal(t, []IntegrationConfigValue{{Name: MCPWriteByDefaultField, Value: "true"}},
+		withMCPWriteByDefault([]IntegrationConfigValue{{Name: MCPWriteByDefaultField, Value: ""}}), "an empty value from the hidden form field is on")
+	assert.Equal(t, []IntegrationConfigValue{{Name: MCPWriteByDefaultField, Value: "false"}},
+		withMCPWriteByDefault([]IntegrationConfigValue{{Name: MCPWriteByDefaultField, Value: "false"}}), "a caller's choice is kept")
+}
+
+// Both approval settings are saved in one transaction: when the second write
+// fails, the first is rolled back and nothing is committed.
+func TestUpdateMCPApproval_SavesBothOrNeither(t *testing.T) {
+	const integrationID = "3c1e2f4a-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+	ctx := ctxForTenant(t, testTenant)
+	pkgMock.ExpectBegin()
+	pkgMock.ExpectQuery(`SELECT name FROM integrations WHERE id`).WithArgs(integrationID, testTenant).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("jira"))
+	pkgMock.ExpectQuery(`SELECT value FROM integration_config_values`).WithArgs(integrationID, MCPWriteToolsField).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	pkgMock.ExpectExec(`INSERT INTO integration_config_values\(`).
+		WithArgs(sqlmock.AnyArg(), integrationID, MCPWriteToolsField, "create_issue", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	pkgMock.ExpectQuery(`SELECT value FROM integration_config_values`).WithArgs(integrationID, MCPWriteByDefaultField).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	pkgMock.ExpectExec(`INSERT INTO integration_config_values\(`).
+		WithArgs(sqlmock.AnyArg(), integrationID, MCPWriteByDefaultField, "true", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnError(assert.AnError)
+	pkgMock.ExpectRollback()
+
+	writeTools, writeByDefault := " create_issue ,create_issue", true
+	err := UpdateMCPApproval(ctx, integrationID, &writeTools, &writeByDefault)
+	require.ErrorContains(t, err, "failed to save write_by_default")
+	assert.NoError(t, pkgMock.ExpectationsWereMet())
+
+	assert.ErrorContains(t, UpdateMCPApproval(ctx, integrationID, nil, nil), "send write_tools or write_by_default")
+}

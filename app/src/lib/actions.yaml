@@ -4123,8 +4123,8 @@ actions:
           value_from_env: ACTION_API_SERVER_TOKEN
     permissions:
       - role: tenant_admin
-  - name: integrations_update_mcp_write_tools
-    comment: Set which of an MCP integration's tools ask for approval before running
+  - name: integrations_update_mcp_approval
+    comment: Set which of an MCP integration's tools ask for approval before running, without re-testing it
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/integration'
@@ -8563,7 +8563,7 @@ custom_types:
     - name: CreateIntegrationConfigRequest
     - name: IntegrationConfigValueInput
     - name: DeleteIntegrationConfigRequest
-    - name: UpdateMCPWriteToolsRequest
+    - name: UpdateMCPApprovalRequest
     - name: AnomalyTemplateListRequest
     - name: TriggerAnomalyExecuteRequest
     - name: ListAnomalyWhereRequest

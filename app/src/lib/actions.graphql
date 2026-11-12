@@ -1789,8 +1789,8 @@ type Mutation {
 }
 
 type Mutation {
-  integrations_update_mcp_write_tools(
-    request: UpdateMCPWriteToolsRequest!
+  integrations_update_mcp_approval(
+    request: UpdateMCPApprovalRequest!
   ): DeleteIntegrationConfigResponse
 }
 
@@ -8925,10 +8925,12 @@ type CreateIntegrationConfigResponse {
   schema: jsonb
 }
 
-input UpdateMCPWriteToolsRequest {
+input UpdateMCPApprovalRequest {
   integration_id: String!
-  "The MCP server's tool names that ask for approval, comma separated; empty for none."
-  write_tools: String!
+  "The MCP server's tool names that ask for approval, comma separated; empty for none. Omit to leave unchanged."
+  write_tools: String
+  "Whether the server's tools it does not mark read-only ask for approval too. Omit to leave unchanged."
+  write_by_default: Boolean
 }
 
 type DeleteIntegrationConfigResponse {

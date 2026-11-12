@@ -249,8 +249,12 @@ type mcpIntegrationConfig struct {
 	AuthType        string
 	LLMInstructions string
 	// WriteTools are the server's own tool names whose calls change something,
-	// so they ask for approval. Every other tool runs as before.
+	// so they ask for approval.
 	WriteTools []string
+	// WriteByDefault makes every tool the server does not mark read-only
+	// (annotations.readOnlyHint) ask too, including tools it adds later. New
+	// integrations have it on; an integration without the setting has it off.
+	WriteByDefault bool
 	// Auth credentials (decrypted)
 	BearerToken       string
 	Username          string
@@ -276,6 +280,11 @@ type mcpIntegrationTool struct {
 	// true only when the server says the tool does not change anything.
 	readOnlyHint bool
 }
+
+// MCPWriteByDefaultField is the MCP integration setting that makes every tool
+// the server does not mark read-only ask for approval ("true"; anything else,
+// or no value, is off).
+const MCPWriteByDefaultField = "write_by_default"
 
 // MCPReadOnlyHinter is an MCP tool that reports whether its server marks it
 // read-only (annotations.readOnlyHint). It is a hint from the server, not a
@@ -314,18 +323,25 @@ func (m mcpIntegrationTool) Name() string {
 	return m.toolName
 }
 
-// InferToolRequestType reports a write for the tools the integration lists
-// in write_tools, so they ask for approval; others stay unclassified, as before.
+// asksApproval reports whether the tool's calls are writes: the integration
+// lists it in write_tools, or asks for every tool the server does not mark
+// read-only.
+func (m mcpIntegrationTool) asksApproval() bool {
+	return slices.Contains(m.config.WriteTools, m.mcpToolName) || (m.config.WriteByDefault && !m.readOnlyHint)
+}
+
+// InferToolRequestType reports a write for the tools that ask for approval;
+// others stay unclassified, as before.
 func (m mcpIntegrationTool) InferToolRequestType(_ *security.RequestContext, _, _ string) (ToolRequestType, error) {
-	if slices.Contains(m.config.WriteTools, m.mcpToolName) {
+	if m.asksApproval() {
 		return ToolRequestTypeUpdate, nil
 	}
 	return "", nil
 }
 
-// approvalMark: an MCP tool asks only when its integration lists it.
+// approvalMark: an MCP tool asks only when its integration says so.
 func (m mcpIntegrationTool) approvalMark() ToolApproval {
-	if slices.Contains(m.config.WriteTools, m.mcpToolName) {
+	if m.asksApproval() {
 		return ToolApprovalAlways
 	}
 	return ToolApprovalNever
@@ -727,7 +743,7 @@ func ListMCPIntegrationToolDtos(accountId string) []ToolDto {
 			ExecutorType: ToolExecutorTypeMCP,
 			NBToolType:   NBToolTypeTool,
 			InputSchema:  mcpTool.toolSchema,
-			Config:       map[string]any{"integration_id": mcpTool.config.IntegrationID, "mcp_tool_name": mcpTool.mcpToolName},
+			Config:       map[string]any{"integration_id": mcpTool.config.IntegrationID, "mcp_tool_name": mcpTool.mcpToolName, "read_only_hint": mcpTool.readOnlyHint},
 			Approval:     ApprovalMode(mcpTool),
 			IsConfigured: true,
 		})
@@ -906,6 +922,8 @@ func scanMCPIntegrationConfigs(rows *sqlx.Rows) ([]mcpIntegrationConfig, error) 
 			cfg.LLMInstructions = val
 		case "write_tools":
 			cfg.WriteTools = ParseToolNameList(val)
+		case MCPWriteByDefaultField:
+			cfg.WriteByDefault = strings.EqualFold(strings.TrimSpace(val), "true")
 		case "oauth_token_url":
 			cfg.OAuthTokenURL = val
 		case "oauth_client_id":

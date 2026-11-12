@@ -739,6 +739,9 @@ func CreateIntegrationConfig(
 	}
 
 	parameters := []string{DefaultLogProvider, DefaultMetricsProvider, DefaultTraceProvider, DefaultLLMProvider}
+	if !isUpdate && intgerationType == "mcp" {
+		integrationConfigValues = withMCPWriteByDefault(integrationConfigValues)
+	}
 	// insert config values
 	for i, v := range integrationConfigValues {
 		value := v.Value
