@@ -70,6 +70,8 @@ func (m MCP) ConfigSchema() core.IntegrationSchema {
 				ShowWhen:     map[string]any{"transport": "http"},
 				RequiredWhen: map[string]any{"transport": "http"},
 				Priority:     80,
+				// Testable so an edit can't skip the scheme and host check in ValidateConfig.
+				IsTestable: true,
 			},
 			// Auth fields (direct mode)
 			"auth_type": {

@@ -156,12 +156,29 @@ func CreateIntegrationConfig(
 		return IntegrationDto{}, errors.New("integrations: integrationConfig.name is required")
 	}
 
+	isUpdate := integrationId != ""
+
+	// An update is validated as the saved row's own type and source, never as one
+	// the caller names: another type's schema could check the same field less strictly.
+	var savedType, savedSource string
+	if isUpdate {
+		var kindErr error
+		savedType, savedSource, kindErr = savedIntegrationKind(ctx, integrationId)
+		if kindErr != nil {
+			return IntegrationDto{}, kindErr
+		}
+		if source == "" {
+			source = savedSource
+		}
+	}
+
 	integration, found := GetIntegrationBySource(intgerationType, source)
 	if !found {
 		return IntegrationDto{}, errors.New("integrations: integration not found")
 	}
-
-	isUpdate := integrationId != ""
+	if isUpdate && !matchesSavedKind(integration.Name(), source, savedType, savedSource) {
+		return IntegrationDto{}, fmt.Errorf("integrations: this integration is saved as %s and cannot be updated as %s", savedType, integration.Name())
+	}
 
 	// The LLM default ticks ride in the config values; take them out before the
 	// schema check, which rejects names it does not know.
@@ -250,12 +267,29 @@ func CreateIntegrationConfig(
 	// connection_mode=vm_agent).  Without this, proxy routing breaks for
 	// user-created integrations.
 	var storedNames map[string]bool
+	var storedValues []IntegrationConfigValue
 	if isUpdate {
-		storedNames, err = storedConfigValueNames(ctx, integrationId)
+		storedValues, err = storedConfigValues(ctx, integrationId)
 		if err != nil {
 			return IntegrationDto{}, err
 		}
+		storedNames = make(map[string]bool, len(storedValues))
+		for _, row := range storedValues {
+			storedNames[row.Name] = true
+		}
 	}
+
+	// skip_validation is the client's hint, not its decision: a create always
+	// validates, and an update validates whenever it changes a testable field.
+	// Decided before defaults are injected, so only what the caller sent counts.
+	// An overridden skip usually comes with a partial payload, so it is validated
+	// against the saved values with the sent ones laid over them.
+	validateMerged := false
+	if skipValidation && (!isUpdate || testableFieldChanged(integrationConfigSchema, integrationConfigValues, storedValues)) {
+		skipValidation = false
+		validateMerged = isUpdate
+	}
+
 	integrationConfigValues = applySchemaDefaults(integration, integrationConfigValues, storedNames)
 
 	// validate config field names against schema
@@ -402,10 +436,16 @@ func CreateIntegrationConfig(
 
 	// validate required config fields (skip when skipValidation is true,
 	// e.g. agent-managed integrations toggling default provider)
+	requiredCheckFields := slices.Clone(integrationConfigFields)
+	if validateMerged {
+		for name := range storedNames {
+			requiredCheckFields = append(requiredCheckFields, name)
+		}
+	}
 	if !skipValidation && len(integrationConfigSchema.Required) > 0 {
 		for _, r := range integrationConfigSchema.Required {
 			found := false
-			for _, f := range integrationConfigFields {
+			for _, f := range requiredCheckFields {
 				if r == f {
 					found = true
 					break
@@ -444,7 +484,9 @@ func CreateIntegrationConfig(
 			// these (preserving the stored row), so this only affects what
 			// ValidateConfig sees.
 			configForValidation := integrationConfigValues
-			if isUpdate && intgerationType == "llm" {
+			if validateMerged {
+				configForValidation = overlayOnStored(storedValues, integrationConfigValues)
+			} else if isUpdate && intgerationType == "llm" {
 				configForValidation = augmentLLMConfigWithStoredSecrets(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), integrationId, integrationConfigValues)
 			}
 			// integration_config_name is stored on integrations.name and intentionally
@@ -2115,20 +2157,96 @@ func applySchemaDefaults(integration Integration, configValues []IntegrationConf
 	return configValues
 }
 
-// storedConfigValueNames lists the config keys a saved integration holds (tenant-scoped).
-func storedConfigValueNames(ctx *security.RequestContext, integrationId string) (map[string]bool, error) {
+// storedConfigValues returns a saved integration's config values (tenant-scoped),
+// secrets decrypted.
+func storedConfigValues(ctx *security.RequestContext, integrationId string) ([]IntegrationConfigValue, error) {
 	if ctx == nil || ctx.GetSecurityContext() == nil {
 		return nil, errors.New("integrations: missing security context")
 	}
 	stored, err := loadStoredConfigValues(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), integrationId)
 	if err != nil {
-		return nil, fmt.Errorf("integrations: failed to load stored config keys: %w", err)
+		return nil, fmt.Errorf("integrations: failed to load stored config values: %w", err)
 	}
-	names := make(map[string]bool, len(stored))
+	for i := range stored {
+		stored[i].Value = storedValuePlaintext(stored[i].Value)
+		stored[i].IsEncrypted = false
+	}
+	return stored, nil
+}
+
+// savedIntegrationKind returns the type and source of a saved integration
+// (tenant-scoped); a blank source reads as "user", as on create.
+func savedIntegrationKind(ctx *security.RequestContext, integrationId string) (string, string, error) {
+	if ctx == nil || ctx.GetSecurityContext() == nil {
+		return "", "", errors.New("integrations: missing security context")
+	}
+	notFound := errors.New("integrations: integration not found or access denied")
+	if _, parseErr := uuid.Parse(integrationId); parseErr != nil {
+		return "", "", notFound
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return "", "", err
+	}
+	var integrationType, source string
+	err = dbms.Db.QueryRowContext(ctx.GetContext(), `
+		SELECT type, COALESCE(NULLIF(source, ''), 'user')
+		FROM integrations
+		WHERE id = $1 AND tenant_id = $2`,
+		integrationId, ctx.GetSecurityContext().GetTenantId(),
+	).Scan(&integrationType, &source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", notFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("integrations: failed to load integration: %w", err)
+	}
+	return integrationType, source, nil
+}
+
+// matchesSavedKind reports whether an update names the saved row's own type and source.
+// Case-insensitive, like the integration registry.
+func matchesSavedKind(integrationType, source, savedType, savedSource string) bool {
+	if source == "" {
+		source = "user"
+	}
+	return strings.EqualFold(integrationType, savedType) && strings.EqualFold(source, savedSource)
+}
+
+// testableFieldChanged reports whether sent sets any field the schema marks
+// IsTestable to something other than its saved value. An empty value and a
+// missing saved row count as the same.
+func testableFieldChanged(schema IntegrationSchema, sent, stored []IntegrationConfigValue) bool {
+	saved := make(map[string]string, len(stored))
 	for _, row := range stored {
-		names[row.Name] = true
+		saved[strings.TrimSpace(row.Name)] = strings.TrimSpace(row.Value)
 	}
-	return names, nil
+	for _, v := range sent {
+		name := strings.TrimSpace(v.Name)
+		if !schema.Properties[name].IsTestable {
+			continue
+		}
+		if strings.TrimSpace(v.Value) != saved[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// overlayOnStored returns the saved values with the sent ones laid over them,
+// so a partial update is validated as the integration it will become.
+func overlayOnStored(stored, sent []IntegrationConfigValue) []IntegrationConfigValue {
+	sentNames := make(map[string]bool, len(sent))
+	for _, v := range sent {
+		sentNames[v.Name] = true
+	}
+	merged := slices.Clone(sent)
+	for _, row := range stored {
+		if !sentNames[row.Name] {
+			merged = append(merged, row)
+		}
+	}
+	return merged
 }
 
 // ConnectionNotesForIntegration returns advisory notes for a SAVED integration —

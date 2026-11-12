@@ -81,7 +81,7 @@ func TestApplySchemaDefaults(t *testing.T) {
 // Before the fix the injected defaults were upserted on a model-only save: llm_auth_type
 // went back to api_key and default_llm_provider=false un-marked the tenant default.
 func TestCreateIntegrationConfig_PartialUpdateKeepsStoredValuesOverSchemaDefaults(t *testing.T) {
-	const integrationId = "int-1"
+	const integrationId = "8a4d6f0e-2b1c-4e7a-9d3f-5c6b7a8e9f01"
 	payload := []IntegrationConfigValue{{Name: "llm_provider", Value: "openai"}}
 
 	storedRows := func(withAuthType bool) *sqlmock.Rows {
@@ -95,6 +95,7 @@ func TestCreateIntegrationConfig_PartialUpdateKeepsStoredValuesOverSchemaDefault
 		return rows
 	}
 	expectUpdateUpTo := func(stored *sqlmock.Rows) {
+		pkgMock.ExpectQuery(`SELECT type, COALESCE\(NULLIF\(source`).WithArgs(integrationId, testTenant).WillReturnRows(sqlmock.NewRows([]string{"type", "source"}).AddRow("llm", defaultsTestSource))
 		pkgMock.ExpectQuery(`SELECT type FROM integrations WHERE id`).WithArgs(integrationId, testTenant).WillReturnRows(sqlmock.NewRows([]string{"type"}).AddRow("llm"))
 		pkgMock.ExpectQuery(`SELECT icv\.name::text`).WithArgs(integrationId, testTenant).WillReturnRows(stored)
 		pkgMock.ExpectBegin()
@@ -144,8 +145,8 @@ func TestCreateIntegrationConfig_PartialUpdateKeepsStoredValuesOverSchemaDefault
 	})
 }
 
-func TestStoredConfigValueNames_FailsClosedWithoutASecurityContext(t *testing.T) {
-	names, err := storedConfigValueNames(nil, "int-1")
+func TestStoredConfigValues_FailsClosedWithoutASecurityContext(t *testing.T) {
+	values, err := storedConfigValues(nil, "int-1")
 	require.ErrorContains(t, err, "missing security context")
-	assert.Nil(t, names)
+	assert.Nil(t, values)
 }

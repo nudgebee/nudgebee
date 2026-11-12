@@ -87,6 +87,8 @@ func (m LLMGateway) ConfigSchema() core.IntegrationSchema {
 				Description: "Which provider this credential is for. Choose 'custom' for a self-hosted / OpenAI-compatible endpoint, or 'vertex_openai' for Vertex AI's OpenAI-compatible (Model Garden / MaaS) endpoint.",
 				Enum:        []any{llmGatewayProviderOpenAI, llmGatewayProviderAnthropic, llmGatewayProviderGemini, llmGatewayProviderVertex, llmGatewayProviderVertexOpenAI, llmGatewayProviderBedrock, llmGatewayProviderCustom},
 				Priority:    8,
+				// Testable: it picks which URL checks run, so switching it must re-validate.
+				IsTestable: true,
 			},
 			"api_key": {
 				Type:        core.ToolSchemaTypeString,
@@ -108,6 +110,8 @@ func (m LLMGateway) ConfigSchema() core.IntegrationSchema {
 				Priority:     6,
 				ShowWhen:     map[string]any{"provider": llmGatewayProviderCustom},
 				RequiredWhen: map[string]any{"provider": llmGatewayProviderCustom},
+				// Testable so an edit can't skip the egress check in ValidateConfig.
+				IsTestable: true,
 			},
 			"models": {
 				Type:        core.ToolSchemaTypeString,
@@ -152,6 +156,8 @@ func (m LLMGateway) ConfigSchema() core.IntegrationSchema {
 				Description: "Optional — where requests are sent. • Shared MaaS: leave blank to use the region's host, or set just a host to override it (e.g. aiplatform.googleapis.com). • Dedicated endpoint: paste the FULL chat-completions URL (e.g. https://{id}.{region}-{project}.prediction.vertexai.goog/v1beta1/projects/{project}/locations/{region}/endpoints/{id}/chat/completions) — a bare dedicated host won't work (its path can't be derived). Host must be under googleapis.com or vertexai.goog.",
 				Priority:    2,
 				ShowWhen:    map[string]any{"provider": llmGatewayProviderVertexOpenAI},
+				// Testable so an edit can't skip the host check in ValidateConfig.
+				IsTestable: true,
 			},
 			"service_account_json": {
 				Type:         core.ToolSchemaTypeString,
