@@ -903,7 +903,9 @@ const planningStoreText = "Store the plan by calling propose_fix: a plan describ
 
 // planningFiringText says, up front, what firingPlanRefusal otherwise sends back on the first call: most automatic
 // plans for a firing alert were refused once for offering only changes in source.
-const planningFiringText = "The alert is still firing. Besides the durable fix, offer a command that buys time now when one exists: kind \"mitigation\", with what it does not fix in trade_off. A plan whose every step is a change in source, or that has only hardening and no actions, is sent back once while the alert fires."
+// A mitigation is defined, not only asked for: asked for alone, the planner met the demand with a step that hid
+// the failure (a required Secret reference made optional) or did nothing (a patch the workload's operator reverts).
+const planningFiringText = "The alert is still firing. Besides the durable fix, offer a command that buys time now when one exists: kind \"mitigation\", with what it does not fix in trade_off. A mitigation relieves the failure until the fix lands without hiding it: a change the workload's controller reverts, one that starts the workload without a value it requires, or one that creates an object the evidence does not call for is not a mitigation. When none exists, say so in the summary. A plan whose steps are all changes in source, or that has only hardening, is sent back once while the alert fires; send it again unchanged when no mitigation exists."
 
 // planningRetryText opens a request's later attempt: the earlier one ended without a stored plan.
 const planningRetryText = "An earlier attempt at this request ended without a stored plan (no propose_fix call stored one). Call propose_fix this time, or say why no plan fits."
