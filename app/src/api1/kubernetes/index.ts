@@ -8,6 +8,8 @@ import { parseHttpResponseBodyMessage, safeJSONParse, ALERT_STATUS_OPTIONS, deri
 import getMockData from '@api1/mock';
 import apiSpendWindows, { primarySpendWindow } from '@api1/spend-windows';
 import observability from '@api1/observability';
+import recommendationApi from '@api1/recommendation';
+import { optimizeSummaryTotals } from '@api1/recommendation/optimizeSummaryTotals';
 import { getClusterData } from '@context/DataContext';
 
 // Range step for a PromQL window when the caller has no opinion — the same table
@@ -102,16 +104,6 @@ query get_k8_cluster_groupings($accountId1: String) {
       node_spot_count
       pod_status_counts
       workload_type_counts
-    }
-  }
-}`;
-
-export const GET_k8_RECOMMENDATION_AGGREGATE = `
-query get_k8_recommendation_aggregate($accountId1: String) {
-  recommendation_aggregate: recommendation_groupings_v2(where: {account_id: {_eq: $accountId1}, status:{_in:["Open", "InProgess"]}, category: {_in: ["Configuration","RightSizing","K8sSpotRecommendation"]} }){
-    rows{
-      sum_estimated_savings
-      count
     }
   }
 }`;
@@ -1446,9 +1438,9 @@ const apiKubernetes = {
         queryGraphQL(GET_k8_CLUSTER_GROUPINGS, 'get_k8_cluster_groupings', {
           accountId1: accountId,
         }),
-        queryGraphQL(GET_k8_RECOMMENDATION_AGGREGATE, 'get_k8_recommendation_aggregate', {
-          accountId1: accountId,
-        }),
+        recommendationApi
+          .optimizeSummaryInfographic(accountId)
+          .catch((error: Error) => ({ data: null, errors: [{ message: error?.message || 'Failed to load Recommendations' }] })),
         apiSpendWindows
           .listSpendWindows({ accountIds: [accountId] })
           .then((rows) => ({ spend: primarySpendWindow(rows) }))
@@ -1465,7 +1457,7 @@ const apiKubernetes = {
       // succeeded and report the failed sections so the page can render partial
       // data and name exactly which permission/section failed.
       const sections = [
-        { section: 'Recommendations', res: recommendationRes },
+        { section: 'Recommendations', res: { data: { errors: recommendationRes?.errors } } },
         { section: 'Cost', res: spendRes },
         { section: 'Events', res: eventRes },
         { section: 'Cluster', res: clusterRes },
@@ -1475,9 +1467,8 @@ const apiKubernetes = {
         .map((s) => ({ section: s.section, message: s.res.data.errors[0]?.message || `Failed to load ${s.section}` }));
 
       const cluster = clusterRes?.data?.data?.k8s_cluster_groupings?.rows?.[0];
-      const recommendation = recommendationRes?.data?.data?.recommendation_aggregate?.rows?.[0];
+      const optimizations = optimizeSummaryTotals(recommendationRes?.data);
       const spend = spendRes?.spend;
-      const recommendedSaving = recommendation?.sum_estimated_savings || 0;
       const nodeCount = cluster?.node_count ?? 0;
       const spotCount = cluster?.node_spot_count ?? 0;
 
@@ -1495,9 +1486,9 @@ const apiKubernetes = {
           current_month_spend: spend?.dataThrough ? spend.mtdSpend : null,
           current_month_projected_spend: spend?.projectedMonthEnd ?? null,
           data_through: spend?.dataThrough ?? null,
-          recommended_saving: recommendedSaving,
-          yearly_recommendation_saving: recommendedSaving * 12,
-          total_recommendations: recommendation?.count || 0,
+          recommended_saving: optimizations.monthlySavings,
+          yearly_recommendation_saving: optimizations.monthlySavings * 12,
+          total_recommendations: optimizations.count,
         },
         ...(errors.length ? { errors } : {}),
       };

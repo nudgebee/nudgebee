@@ -4,6 +4,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { SummaryBlock } from '@components/k8s/KubernetesClusterSummary';
 import TextWithBorder from '@shared/TextWithBorder';
 import recommendationApi, { NODE_RECOMMENDATION } from '@api1/recommendation';
+import { optimizeSummaryTotals } from '@api1/recommendation/optimizeSummaryTotals';
 import apiAutoPilot from '@api1/autoPilot';
 import { useSession } from 'next-auth/react';
 import { queryGraphQL } from '@lib/HttpService';
@@ -274,7 +275,7 @@ const KubernetesOptimizeSummary = ({ kubernetes }) => {
   const router = useRouter();
 
   const updateSavingsData = (optimizeSummary) => {
-    const totalEstimatedSavings = calculateTotalEstimatedSavings(optimizeSummary?.data);
+    const totalEstimatedSavings = optimizeSummaryTotals(optimizeSummary?.data).monthlySavings;
     const updates = {
       0: totalEstimatedSavings,
       1: totalEstimatedSavings * 12,
@@ -558,22 +559,6 @@ const KubernetesOptimizeSummary = ({ kubernetes }) => {
       updatedData = updateAutoPilotData(updatedData, autoPilotData);
       return updatedData;
     });
-  };
-
-  const calculateTotalEstimatedSavings = (data) => {
-    return Object.values(data ?? {})
-      .filter((item) => item?.aggregate?.sum?.estimated_savings !== undefined)
-      .reduce(
-        (
-          acc,
-          {
-            aggregate: {
-              sum: { estimated_savings },
-            },
-          }
-        ) => acc + estimated_savings,
-        0
-      );
   };
 
   const updatePotentialSavings = (optimizeSummary, currentData) => {

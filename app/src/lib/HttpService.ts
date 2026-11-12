@@ -429,7 +429,7 @@ export const splitAndParallelQuery = async (
   variables?: any,
   headers?: Record<string, string>,
   signal?: AbortSignal
-): Promise<{ data: { data: Record<string, any> } }> => {
+): Promise<{ data: { data: Record<string, any>; errors?: any[] } }> => {
   const trimmed = combinedQuery.trim();
   const header = parseQueryHeader(trimmed);
 

@@ -2720,6 +2720,7 @@ const apiRecommendations = {
           (response?.data?.data?.count_optimize_recommendations?.rows?.[0]?.count ?? 0) +
           (response?.data?.data?.count_unset_request_recommendations?.rows?.[0]?.count ?? 0),
       },
+      errors: response?.data?.errors,
     };
   },
 
