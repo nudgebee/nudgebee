@@ -260,13 +260,16 @@ def with_mark_expected(card: dict, params, tenant_id) -> dict:
     without."""
     # Imported here: message_templates imports this module while loading.
     from notifications_server.message_templates.ms_teams.grouped_anomaly_notification import ITEM_ACTIONS_ID
-    from notifications_server.message_templates.slack.grouped_anomaly_notification import LABEL_ANOMALY_ID
+    from notifications_server.message_templates.slack.grouped_anomaly_notification import (
+        LABEL_ANOMALY_ID,
+        AnomalyAlertSummaryParams,
+    )
 
-    events = getattr(params, "events", None)
-    if not (buttons_enabled() and tenant_id and events):
+    # Every bot template send comes through here, SLO digests included.
+    if not (buttons_enabled() and tenant_id and isinstance(params, AnomalyAlertSummaryParams)):
         return card
     targets = {}
-    for alert in events:
+    for alert in params.events:
         labels = alert.labels if isinstance(alert.labels, dict) else {}
         anomaly_id = str(labels.get(LABEL_ANOMALY_ID) or "")
         if anomaly_id and alert.cloud_account_id and (alert.status or "").upper() not in ("RESOLVED", "CLOSED"):

@@ -145,6 +145,30 @@ def test_no_mark_expected_without_a_signing_key_or_a_tenant():
     assert ca.with_mark_expected(card, params, TENANT) == card
 
 
+def test_the_bot_sends_an_slo_digest_as_its_template_renders_it():
+    from notifications_server.message_templates.ms_teams.grouped_slo_notification import (
+        get_grouped_slo_alerts_ms_teams_template,
+    )
+    from notifications_server.message_templates.slack.grouped_slo_notification import (
+        get_slo_aggregated_message_params,
+    )
+    from notifications_server.services.message import MessageService
+    from tests.test_slo_digest_resolved import _event as _slo_event
+
+    params = get_slo_aggregated_message_params([_slo_event(1), _slo_event(2)])
+    session = mock.Mock(info={})
+    sent = {"status": "success", "channel_id": "19:ops", "message_ts": "1800"}
+    with mock.patch.object(MessageService, "_send_teams_template_as_bot", mock.AsyncMock(return_value=sent)) as send:
+        response = asyncio.run(
+            MessageService.__new__(MessageService).send_teams_template_notification(
+                SimpleNamespace(tenant_id=TENANT), get_grouped_slo_alerts_ms_teams_template, params, session, TENANT
+            )
+        )
+    assert response is sent
+    assert send.call_args.args[2] == get_grouped_slo_alerts_ms_teams_template(params)
+    session.add.assert_not_called()
+
+
 # ------------------------------- Teams click -------------------------------
 
 
