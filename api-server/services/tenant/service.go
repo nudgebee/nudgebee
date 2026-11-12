@@ -22,6 +22,7 @@ import (
 	bigcache_store "github.com/allegro/bigcache/v3"
 	"github.com/eko/gocache/lib/v4/cache"
 	"github.com/eko/gocache/store/bigcache/v4"
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"github.com/samber/lo"
@@ -2381,6 +2382,19 @@ func UpsertCloudResourceAttributes(ctx *security.RequestContext, request CloudRe
 	}
 
 	tenantId := ctx.GetSecurityContext().GetTenantId()
+
+	// The account check above is on the caller-supplied account_id only. The
+	// upsert conflicts on (resource_id, name), so without this a resource of
+	// another account or tenant would have its attributes overwritten in place
+	// (they pick the repository auto-fix PRs are opened against).
+	if err := verifyResourcesInAccounts(manager.Db, tenantId, request.Objects); err != nil {
+		if !errors.Is(err, errResourceNotInAccount) {
+			ctx.GetLogger().Error("Error checking cloud resource ownership", "error", err)
+			return CloudResourceAttributesUpsertResponse{}, common.ErrorInternal("Error upserting cloud resource attribute")
+		}
+		return CloudResourceAttributesUpsertResponse{}, common.ErrorUnauthorized("Not Allowed")
+	}
+
 	affectedRows := 0
 
 	for _, obj := range request.Objects {
@@ -2388,7 +2402,8 @@ func UpsertCloudResourceAttributes(ctx *security.RequestContext, request CloudRe
 			`INSERT INTO cloud_resource_attributes (resource_id, account_id, name, value, labels, tenant_id)
 			 VALUES ($1, $2, $3, $4, $5::jsonb, $6)
 			 ON CONFLICT ON CONSTRAINT cloudresourceattributes_resourceid_source
-			 DO UPDATE SET value = $4, last_seen_at = now()`,
+			 DO UPDATE SET value = $4, last_seen_at = now()
+			 WHERE cloud_resource_attributes.tenant_id = EXCLUDED.tenant_id`,
 			obj.ResourceId, obj.AccountId, obj.Name, obj.Value, obj.Labels, tenantId,
 		)
 		if err != nil {
@@ -2400,6 +2415,49 @@ func UpsertCloudResourceAttributes(ctx *security.RequestContext, request CloudRe
 	}
 
 	return CloudResourceAttributesUpsertResponse{AffectedRows: affectedRows}, nil
+}
+
+var errResourceNotInAccount = errors.New("resource does not belong to the given account")
+
+// verifyResourcesInAccounts checks, in one query, that every object's
+// resource_id is a resource of its account_id in tenantId.
+func verifyResourcesInAccounts(db *sqlx.DB, tenantId string, objects []CloudResourceAttributeItem) error {
+	type pair struct{ resource, account string }
+	seen := map[pair]bool{}
+	var resourceIds, accountIds []string
+	for _, obj := range objects {
+		// Canonical form, so pairs dedupe whatever case or format was sent
+		// and Postgres always accepts the cast.
+		resource, errRes := uuid.Parse(obj.ResourceId)
+		account, errAcc := uuid.Parse(obj.AccountId)
+		if errRes != nil || errAcc != nil {
+			return errResourceNotInAccount
+		}
+		p := pair{resource.String(), account.String()}
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		resourceIds = append(resourceIds, p.resource)
+		accountIds = append(accountIds, p.account)
+	}
+	if len(resourceIds) == 0 {
+		return nil
+	}
+
+	var matched int
+	err := db.Get(&matched,
+		`SELECT count(*) FROM unnest($1::uuid[], $2::uuid[]) AS req(resource_id, account_id)
+		 JOIN cloud_resourses cr ON cr.id = req.resource_id AND cr.account = req.account_id AND cr.tenant = $3::uuid`,
+		pq.Array(resourceIds), pq.Array(accountIds), tenantId,
+	)
+	if err != nil {
+		return err
+	}
+	if matched != len(resourceIds) {
+		return errResourceNotInAccount
+	}
+	return nil
 }
 
 // Priority 4: Tenant Onboarding operations (used during signup, no user auth required)
