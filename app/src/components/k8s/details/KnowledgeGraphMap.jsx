@@ -494,22 +494,9 @@ const KnowledgeGraphMapInner = ({ nodes: kgNodes, edges: kgEdges, targetService 
     }));
   }, [edges, highlightedEdges]);
 
-  if (isLayoutLoading) {
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '400px' }}>
-        <Typography sx={{ color: 'var(--ds-gray-600)', fontSize: 'var(--ds-text-body)' }}>Computing layout...</Typography>
-      </Box>
-    );
-  }
-
-  if (nodes.length === 0) {
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '200px' }}>
-        <Typography sx={{ color: 'var(--ds-gray-600)', fontSize: 'var(--ds-text-body)' }}>No service dependency data available</Typography>
-      </Box>
-    );
-  }
-
+  // Every hook stays above the early returns below. This one used to sit after them,
+  // so the "Computing layout..." render ran one hook fewer than the graph render that
+  // follows it, and React threw #310 the moment the layout finished — blanking the card.
   const fitViewOptions = useMemo(() => {
     const targetNode = nodes.find((n) => n.data?.isTarget);
     let focusNodes;
@@ -528,6 +515,22 @@ const KnowledgeGraphMapInner = ({ nodes: kgNodes, edges: kgEdges, targetService 
       maxZoom: 1.5,
     };
   }, [nodes, edges]);
+
+  if (isLayoutLoading) {
+    return (
+      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '400px' }}>
+        <Typography sx={{ color: 'var(--ds-gray-600)', fontSize: 'var(--ds-text-body)' }}>Computing layout...</Typography>
+      </Box>
+    );
+  }
+
+  if (nodes.length === 0) {
+    return (
+      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '200px' }}>
+        <Typography sx={{ color: 'var(--ds-gray-600)', fontSize: 'var(--ds-text-body)' }}>No service dependency data available</Typography>
+      </Box>
+    );
+  }
 
   return (
     <Box sx={{ height: '450px', width: '100%', border: '1px solid var(--ds-brand-150)', borderRadius: 'var(--ds-radius-lg)', overflow: 'hidden' }}>
