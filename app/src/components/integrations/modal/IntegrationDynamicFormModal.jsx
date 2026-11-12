@@ -198,6 +198,17 @@ const TRACE_INTEGRATIONS = new Set([
 // vocabulary (canonicalTraceFields in observability/service.go).
 const ALL_TRACE_LABEL_FIELDS = [...TRACE_LABEL_FIELDS, ...TRACE_LABEL_ADVANCED_FIELDS];
 
+// Account options (grouped by cloud_provider) of accounts with no in-cluster relay agent.
+const CLOUD_ACCOUNT_PROVIDERS = ['AWS', 'Azure', 'GCP', 'CloudFoundry'];
+const withoutCloudAccounts = (options) => options.filter((o) => !CLOUD_ACCOUNT_PROVIDERS.includes(o.group));
+
+// The accounts a database connection may be linked to in a connection mode (#43986).
+// In k8s mode it is reached through the cluster's relay agent, which a cloud account
+// does not have. In vm_agent mode it is reached through a forager, which can be added
+// to any account, so a Cloud SQL or RDS database can sit on the cloud account that
+// holds its logs.
+const accountOptionsForMode = (options, connectionMode) => (connectionMode === 'vm_agent' ? options : withoutCloudAccounts(options));
+
 // Label stays the bare canonical name on purpose: these dropdowns are inputs whose VALUE
 // is the canonical field, and the Default Trace Filters card round-trips the displayed
 // text. The human names are used where they read as prose — the effective-mapping panel.
@@ -542,6 +553,10 @@ const IntegrationDynamicFormModal = ({
         const isVmAgent = (integrationName || '').toLowerCase() === 'vm_agent' || configs.type === 'vm_agent';
         const showAllAccounts =
           isWebhook || isVmAgent || (!isAgentSource && CLOUD_CAPABLE_INTEGRATIONS.includes((integrationName || '').toLowerCase()));
+        // A database connection's account list follows its connection mode (see
+        // accountOptionsForMode), so it changes when the user switches the mode.
+        const followsConnectionMode = !showAllAccounts && configs.category === 'database' && !!configs.properties?.connection_mode;
+        const initialConnectionMode = editData?.integration_config_values?.connection_mode ?? configs.properties?.connection_mode?.default;
         for (const key in updatedConfig.properties) {
           const field = updatedConfig.properties[key];
           if (field.auto_generate_func && field.auto_generate_func === 'listAccounts') {
@@ -549,21 +564,23 @@ const IntegrationDynamicFormModal = ({
               setLoadingOptions((prev) => ({ ...prev, [key]: true }));
               const res = await apiUser.listAccounts();
               if (res.length > 0) {
-                // Drop cloud accounts for integrations that only support K8s
-                // clusters (they'd have no relay agent / no cloud data path and
-                // fail at save). Allow-listed providers and webhooks keep the
-                // full list (see showAllAccounts above).
-                const accounts = showAllAccounts
-                  ? res
-                  : res.filter((account) => !['AWS', 'Azure', 'GCP', 'CloudFoundry'].includes(account.cloud_provider));
                 // Group each option by its cloud_provider (K8S/AWS/Azure/GCP) so the
                 // dropdown separates cloud accounts from K8s clusters — same grouping
                 // the Account filter on the Troubleshoot page uses.
-                const cloudAccounts = accounts.map((account) => ({
+                const allAccounts = res.map((account) => ({
                   label: account.account_name,
                   value: account.id,
                   group: account.cloud_provider || 'Other',
                 }));
+                // Drop cloud accounts for integrations that only support K8s
+                // clusters (they'd have no relay agent / no cloud data path and
+                // fail at save). Allow-listed providers and webhooks keep the
+                // full list (see showAllAccounts above).
+                let cloudAccounts = showAllAccounts ? allAccounts : withoutCloudAccounts(allAccounts);
+                if (followsConnectionMode) {
+                  updatedConfig.properties[key].all_possible_values = allAccounts;
+                  cloudAccounts = accountOptionsForMode(allAccounts, initialConnectionMode);
+                }
                 updatedConfig.properties[key].possible_values = cloudAccounts;
                 // Group only when there's more than one account type to separate
                 // (e.g. K8S + AWS for Datadog); a single-type list stays flat so it
@@ -1111,8 +1128,35 @@ const IntegrationDynamicFormModal = ({
       setConnectionVerified(false);
       setEsIndexes([]);
     }
+    // A database connection's mode decides which accounts it may sit on
+    // (accountOptionsForMode): offer the new mode's accounts, and drop a picked
+    // account the new mode does not offer.
+    const allAccountOptions = key === 'connection_mode' ? config.properties?.account_id?.all_possible_values : undefined;
+    const modeAccountOptions = allAccountOptions ? accountOptionsForMode(allAccountOptions, value) : undefined;
+    if (modeAccountOptions) {
+      setConfig((prevConfig) => ({
+        ...prevConfig,
+        properties: {
+          ...prevConfig.properties,
+          account_id: {
+            ...prevConfig.properties.account_id,
+            possible_values: modeAccountOptions,
+            grouped: new Set(modeAccountOptions.map((a) => a.group)).size > 1,
+          },
+        },
+      }));
+    }
     setFormValues((prevValues) => {
       let updatedValues = { ...prevValues, [key]: value };
+      if (modeAccountOptions) {
+        const offered = new Set(modeAccountOptions.map((a) => a.value));
+        const picked = updatedValues.account_id;
+        if (Array.isArray(picked)) {
+          updatedValues.account_id = picked.filter((id) => offered.has(id));
+        } else if (picked && !offered.has(picked)) {
+          updatedValues.account_id = '';
+        }
+      }
       if (key == 'account_id' && Array.isArray(value)) {
         // Multi-select autocomplete passes [{label, value}, ...] — flatten to ids.
         // Single-select passes a scalar already (handled by the spread above).
