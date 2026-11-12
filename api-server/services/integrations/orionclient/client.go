@@ -85,6 +85,81 @@ type queryResponse struct {
 	Results []Row `json:"results"`
 }
 
+// The lists below come from the SWIS schema of a live SolarWinds Platform
+// 2026.4.0 (Metadata.Property), not from guesses. Every query sent to an Orion
+// server is checked against them, because users can write their own SWQL and the
+// integration's login can read whatever SolarWinds stores, including credentials
+// for the customer's network.
+
+// credentialIdentifierParts match anywhere inside an identifier. Each was checked
+// for harmless columns it would also catch; the ones it does (CredentialID,
+// HasCredentials, IsRWCommunityDefined) are references to secrets, not data
+// anyone needs from NudgeBee. "pass", "hash", "key", "token" and "cert" are NOT
+// here: PassiveMode, HasHistoricalData, CategoryDisplayToken and Certainty would
+// all be refused.
+var credentialIdentifierParts = []string{
+	"password",          // Password, EnablePassword, PasswordHash, PasswordSalt
+	"community",         // Community, RWCommunity, CommunityReadWrite, WebCommunityString
+	"credential",        // Orion.Credential, Orion.SNMPv3Credentials, AzureMonitoringCredential
+	"secret",            // SharedSecret (IPAM DHCP failover), ApplicationSecretKey (Azure)
+	"privacykey",        // PrivacyKey, RWPrivacyKey (SNMPv3)
+	"authenticationkey", // AuthenticationKey, RWAuthenticationKey (SNMPv3)
+	"configarchive",     // NCM / Cirrus device configurations, passwords included
+}
+
+// credentialIdentifiers match only as a whole identifier, because the fragment
+// alone would catch harmless columns.
+var credentialIdentifiers = map[string]bool{
+	"snmpauthpass":    true, // Cirrus.Nodes: NCM's SNMP auth password
+	"snmpencryptpass": true, // Cirrus.Nodes: NCM's SNMP privacy password
+	"accesstoken":     true, // UamsClient.ClientRuntimeInfo
+	"licensekeyhash":  true,
+	"swokenhash":      true,
+
+	// Name/value tables keep secrets as VALUES under a property name — alert
+	// actions store theirs under PropertyName "Credentials" — so no column name
+	// gives them away. Their value columns, and the tables whose value column is
+	// too generic to name ("Value"), are refused whole.
+	"propertyvalue":               true, // Orion.ActionsProperties, ActionAssignmentProperties
+	"settingvalue":                true, // Cirrus.GlobalSettings, Cli.CliSessionSettings
+	"componentsetting":            true, // Orion.APM.ComponentSetting (Key / Value)
+	"componenttemplatesetting":    true,
+	"componentdefinitionsetting":  true,
+	"applicationsettings":         true,
+	"applicationtemplatesettings": true,
+}
+
+// refuseCredentialReads refuses a statement that names a column or entity known
+// to hold a secret.
+//
+// It splits the statement on every character that cannot appear in an
+// identifier, so dotted navigation (n.Node.RWCommunity), bracketed ([RWCommunity])
+// and quoted forms are all seen as the bare name. SWQL has no SELECT *, so a column
+// can only be read by naming it.
+//
+// What it cannot do: know a secret a SolarWinds module stores under a name not
+// listed here (other versions and modules than the one these lists were taken
+// from), or a property-bag table reached by a navigation property whose value
+// column is plainly "Value". It narrows what a NudgeBee user can read through the
+// integration; the integration's SolarWinds account should still be limited to
+// what NudgeBee needs.
+func refuseCredentialReads(swql string) error {
+	tokens := strings.FieldsFunc(strings.ToLower(swql), func(r rune) bool {
+		return r != '_' && (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	for _, tok := range tokens {
+		if credentialIdentifiers[tok] {
+			return fmt.Errorf("orion: refusing a statement that reads %q, which holds credentials rather than telemetry", tok)
+		}
+		for _, part := range credentialIdentifierParts {
+			if strings.Contains(tok, part) {
+				return fmt.Errorf("orion: refusing a statement that reads %q, which holds credentials rather than telemetry", tok)
+			}
+		}
+	}
+	return nil
+}
+
 // swisError is the shape SWIS returns for a rejected query.
 type swisError struct {
 	Message string `json:"Message"`
@@ -94,6 +169,9 @@ type swisError struct {
 // interpolated: SWQL takes @name placeholders, and a caption or hostname coming
 // from a request must never be pasted into the statement.
 func (c Config) Query(ctx context.Context, swql string, params map[string]any) ([]Row, error) {
+	if err := refuseCredentialReads(swql); err != nil {
+		return nil, err
+	}
 	body, err := json.Marshal(queryRequest{Query: swql, Parameters: params})
 	if err != nil {
 		return nil, fmt.Errorf("orion: encoding query: %w", err)

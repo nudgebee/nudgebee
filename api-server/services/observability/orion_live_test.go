@@ -242,6 +242,37 @@ func TestLiveOrion_RawQueryPath(t *testing.T) {
 	assert.Contains(t, strings.ToLower(err.Error()), "swis", "the server's own message should survive")
 }
 
+// #44106. Users can write their own SWQL, and the integration's login can read the
+// credentials SolarWinds stores. Each form a statement could name one in must be
+// refused by the client before anything is sent — the error is ours, not the
+// server's.
+func TestLiveOrion_CredentialReadsNeverReachTheServer(t *testing.T) {
+	cfg, _ := liveOrionConfig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	for _, swql := range []string{
+		"SELECT TOP 1 NodeID, RWCommunity FROM Orion.Nodes",
+		"SELECT TOP 1 n.Community FROM Orion.Nodes n",
+		"SELECT TOP 1 [WebCommunityString] FROM Orion.Nodes",
+		"SELECT TOP 1 c.Node.RWCommunity FROM Orion.CPULoad c",
+		"SELECT TOP 1 RWPrivacyKey FROM Orion.SNMPv3Credentials",
+		"SELECT TOP 1 SNMPAuthPass FROM Cirrus.Nodes",
+		"SELECT PropertyName, PropertyValue FROM Orion.ActionsProperties",
+		"SELECT TOP 1 a.Properties.PropertyValue FROM Orion.Actions a",
+	} {
+		_, err := cfg.Query(ctx, swql, nil)
+		require.Error(t, err, swql)
+		assert.Contains(t, err.Error(), "refusing", "refused by the client, never sent: %s", swql)
+		assert.NotContains(t, strings.ToLower(err.Error()), "swis returned", "the server must not have seen it: %s", swql)
+	}
+
+	// An ordinary user-written statement still runs.
+	rows, err := cfg.Query(ctx, "SELECT TOP 1 NodeID, Caption, IPAddress FROM Orion.Nodes", nil)
+	require.NoError(t, err)
+	assert.NotEmpty(t, rows)
+}
+
 // An aggregate cannot be expressed in SWQL here, so it must be refused rather
 // than answered with a full series the caller will read as one collapsed point.
 func TestLiveOrion_AggregateIsRefusedNotSilentlyIgnored(t *testing.T) {
