@@ -148,3 +148,33 @@ describe('AiGenerateWorkflowModal — while a build runs', () => {
     expect(screen.getByRole('button', { name: 'Cancel Generation' })).toBeInTheDocument();
   });
 });
+
+describe('AiGenerateWorkflowModal — request handed over from a reviewed SOP', () => {
+  beforeEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('starts the request box with the brief, and generates from it unless it is edited', async () => {
+    const onGenerateAsync = jest.fn().mockResolvedValue(null);
+    render(
+      <AiGenerateWorkflowModal
+        open
+        onClose={jest.fn()}
+        onGenerate={jest.fn()}
+        onGenerateAsync={onGenerateAsync}
+        initialQuery='Build an automation from the reviewed SOP "Restart checkout".'
+        loading={false}
+      />
+    );
+    expect(document.querySelector('textarea')).toHaveValue('Build an automation from the reviewed SOP "Restart checkout".');
+    await act(async () => {
+      fireEvent.click(document.getElementById('wf-ai-generate-btn') as HTMLElement);
+    });
+    expect(onGenerateAsync).toHaveBeenCalledWith('Build an automation from the reviewed SOP "Restart checkout".');
+  });
+
+  it('starts empty without one', () => {
+    render(<AiGenerateWorkflowModal open onClose={jest.fn()} onGenerate={jest.fn()} loading={false} />);
+    expect(document.querySelector('textarea')).toHaveValue('');
+  });
+});

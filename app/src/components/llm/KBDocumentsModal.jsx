@@ -22,6 +22,7 @@ import { ds } from '@utils/colors';
 import DocumentDetailBody from '@components/llm/KBDocumentDetailBody';
 import { CATEGORY_OPTIONS } from '@components/llm/kbDocumentDetails';
 import { summariseClassifier } from '@components/llm/kbDocumentClassification';
+import { openAutomationBuilder } from '@components/llm/sopAutomationBrief';
 
 // A stored PDF arrives base64-encoded. Browsers refuse a `data:` URI in a frame, so
 // it is turned into a blob the frame can load, and revoked when the panel closes.
@@ -248,6 +249,9 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
   const reindexingRef = useRef(false);
   const [reindexing, setReindexing] = useState(false);
   const [contents, setContents] = useState({});
+  // Automation plans by document id, kept here rather than in the plan tab so switching tabs or collapsing
+  // a row does not throw away a plan that cost a model call.
+  const [plans, setPlans] = useState({});
   // Marks are held by document_key rather than id so they survive paging and so
   // the optimistic value and the server's agree on one handle.
   const [categories, setCategories] = useState({});
@@ -270,6 +274,7 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
     setError(null);
     setExpandedId(null);
     setContents({});
+    setPlans({});
     setOpenDetails({});
     setCategories({});
     setSavingKeys([]);
@@ -367,6 +372,29 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
         [documentId]: response.data
           ? { content: response.data.content || '', contentType: response.data.content_type, title: response.data.title }
           : { error: errorMessage(response, 'Failed to load document content') },
+      }));
+    });
+  };
+
+  // Hands a reviewed plan to the automation builder on the Automations page, scoped to this account.
+  const buildAutomation = (documentId) => {
+    const plan = plans[documentId]?.plan;
+    if (!plan) return;
+    if (!openAutomationBuilder(accountId, plan)) {
+      setPlans((prev) => ({ ...prev, [documentId]: { plan, error: 'Could not hand the plan to the automation builder in this browser.' } }));
+    }
+  };
+
+  // A failed re-review drops the earlier plan: it would otherwise sit under the error looking current.
+  const generatePlan = (documentId) => {
+    if (plans[documentId]?.loading) return;
+    const key = requestKey.current;
+    setPlans((prev) => ({ ...prev, [documentId]: { loading: true } }));
+    apiKnowledgeBase.generateKBDocumentPlan(accountId, kbId, documentId).then((response) => {
+      if (key !== requestKey.current) return;
+      setPlans((prev) => ({
+        ...prev,
+        [documentId]: response.data ? { plan: response.data } : { error: errorMessage(response, 'Failed to review the document') },
       }));
     });
   };
@@ -613,6 +641,10 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
                         onTab={(tab) => setDetailTab(doc.id, tab)}
                         knowledgeBase={knowledgeBase}
                         documents={documents}
+                        canEdit={canEdit}
+                        plan={plans[doc.id]}
+                        onGeneratePlan={() => generatePlan(doc.id)}
+                        onBuildAutomation={() => buildAutomation(doc.id)}
                       />
                     </Box>
                   )}

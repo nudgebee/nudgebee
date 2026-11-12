@@ -49,6 +49,8 @@ interface GenerationProgress {
 interface AiGenerateWorkflowModalProps {
   open: boolean;
   onClose: () => void;
+  // Text the request box starts with when the modal opens, e.g. a brief handed over from a reviewed SOP.
+  initialQuery?: string;
   onGenerate: (query: string) => Promise<void>;
   onGenerateAsync?: (query: string) => Promise<{ sessionId: string; conversationId: string } | null>;
   onPollConversation?: (sessionId: string) => Promise<{
@@ -127,6 +129,7 @@ export function getLiveStateNote(liveState?: AiBuildLiveState, error?: string): 
 const AiGenerateWorkflowModal: React.FC<AiGenerateWorkflowModalProps> = ({
   open,
   onClose,
+  initialQuery,
   onGenerate,
   onGenerateAsync,
   onPollConversation,
@@ -213,6 +216,14 @@ const AiGenerateWorkflowModal: React.FC<AiGenerateWorkflowModalProps> = ({
     lastPlanMessageIdRef.current = '';
     processingWaitingRef.current = false;
   }, [open, clearIntervals]);
+
+  // Start the request box with the caller's text, so a handed-over brief can be read and edited before
+  // anything is generated.
+  useEffect(() => {
+    if (open && initialQuery) {
+      setQuery(initialQuery);
+    }
+  }, [open, initialQuery]);
 
   // Rotate stage messages every 15 seconds
   useEffect(() => {

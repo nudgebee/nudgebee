@@ -1683,6 +1683,19 @@ actions:
       - role: account_admin_readonly
       - role: tenant_admin
     comment: Get one document's source exactly as it was fetched, by content hash
+  - name: ai_generate_kb_document_plan
+    definition:
+      kind: synchronous
+      timeout: 120
+      handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: account_admin
+      - role: tenant_admin
+    comment: Review one knowledge base document as an SOP and return its automation plan (steps, matching capability, who acts, coverage)
   - name: ai_list_kb_run_documents
     definition:
       kind: "synchronous"

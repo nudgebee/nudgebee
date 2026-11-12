@@ -2,10 +2,22 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import KBDocumentsModal from '@components/llm/KBDocumentsModal';
 import apiKnowledgeBase from '@api1/knowledge-base';
+import { AUTOMATION_BRIEF_STORAGE_KEY, openAutomationBuilder, sopAutomationBrief } from '@components/llm/sopAutomationBrief';
+
+jest.mock('@components/llm/sopAutomationBrief', () => {
+  const actual = jest.requireActual('@components/llm/sopAutomationBrief');
+  return { ...actual, openAutomationBuilder: jest.fn(() => true) };
+});
 
 jest.mock('@api1/knowledge-base', () => ({
   __esModule: true,
-  default: { getKBDocuments: jest.fn(), getKBDocument: jest.fn(), retriggerKB: jest.fn(), setKBDocumentCategory: jest.fn() },
+  default: {
+    getKBDocuments: jest.fn(),
+    getKBDocument: jest.fn(),
+    retriggerKB: jest.fn(),
+    setKBDocumentCategory: jest.fn(),
+    generateKBDocumentPlan: jest.fn(),
+  },
 }));
 
 const KEY = (n) => `integration-a_knowledge_base|${n}`;
@@ -198,5 +210,230 @@ describe('KBDocumentsModal chip colours tell the elements apart', () => {
     const rows = await screen.findAllByTestId('kb-document-row');
     expect(within(rows[0]).getByText('3 capabilities')).toBeInTheDocument();
     expect(within(rows[1]).queryByText(/capabilit/)).not.toBeInTheDocument();
+  });
+});
+
+const PLAN = {
+  document_id: 'p1',
+  title: RUNBOOK.title,
+  summary: 'Debug a crash-looping pod.',
+  truncated: false,
+  steps: [
+    {
+      number: 1,
+      title: 'Read the pod logs',
+      excerpt: 'kubectl logs checkout',
+      excerpt_found: true,
+      step_type: 'command',
+      capability: 'kubectl_execute',
+      surface: 'agent_tool',
+      scope: 'pass_through',
+      input: 'kubectl logs checkout',
+      bucket: 'needs_approval',
+    },
+    {
+      number: 2,
+      title: 'Call the on-call lead',
+      excerpt: 'call the on-call lead',
+      excerpt_found: true,
+      step_type: 'human_action',
+      human_reason: 'Config changes need sign-off.',
+      bucket: 'human',
+    },
+    {
+      number: 3,
+      title: 'Port-forward and test',
+      excerpt: 'Port-forward to the pod',
+      excerpt_found: false,
+      step_type: 'command',
+      rejected_capability: 'kubectl_port_forward',
+      bucket: 'no_capability',
+    },
+  ],
+  coverage: { total: 3, automatic: 0, needs_approval: 1, human: 1, no_capability: 1, informational: 0, automatable_percent: 33 },
+};
+
+describe('KBDocumentsModal automation plan', () => {
+  it('reviews the page on request and shows coverage, who acts on each step and what is not in the catalog', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: PLAN, errors: [] });
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+
+    expect(apiKnowledgeBase.generateKBDocumentPlan).toHaveBeenCalledWith('acct-1', 'kb-1', 'p1');
+    const coverage = await within(body).findByTestId('kb-document-plan-coverage');
+    expect(coverage).toHaveTextContent('33% automatable');
+    expect(coverage).toHaveTextContent('1 needs approval');
+    expect(body).toHaveTextContent('Debug a crash-looping pod.');
+    expect(body).toHaveTextContent('Config changes need sign-off.');
+    expect(body).toHaveTextContent('Proposed "kubectl_port_forward", which is not in the catalog');
+    expect(body).toHaveTextContent('Quote not found in the document');
+  });
+
+  it('shows read-only general-purpose steps as automatic and counts the assistant reasoning', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({
+      data: {
+        ...PLAN,
+        steps: [
+          {
+            number: 1,
+            title: 'List pods',
+            excerpt: 'kubectl get pods',
+            excerpt_found: true,
+            step_type: 'command',
+            capability: 'kubectl_execute',
+            surface: 'agent_tool',
+            scope: 'pass_through',
+            effect: 'read',
+            bucket: 'automatic',
+          },
+          { number: 2, title: 'Correlate the evidence', excerpt: 'Correlate the logs', excerpt_found: true, step_type: 'analysis', bucket: 'agent' },
+        ],
+        coverage: { total: 2, automatic: 1, agent: 1, needs_approval: 0, human: 0, no_capability: 0, informational: 0, automatable_percent: 100 },
+      },
+      errors: [],
+    });
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+    const coverage = await within(body).findByTestId('kb-document-plan-coverage');
+    expect(coverage).toHaveTextContent('100% automatable');
+    expect(coverage).toHaveTextContent('1 assistant reasoning');
+    expect(body).toHaveTextContent('Agent tool · pass_through · read-only');
+  });
+
+  it('shows 0% rather than undefined% when the coverage has no percentage', async () => {
+    const { automatable_percent: _dropped, ...coverage } = PLAN.coverage;
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: { ...PLAN, coverage }, errors: [] });
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+    expect(await within(body).findByTestId('kb-document-plan-coverage')).toHaveTextContent('0% automatable');
+  });
+
+  it('shows the error instead of a plan when the review fails', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: null, errors: [{ message: 'the platform capability catalog is empty' }] });
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+    expect(await within(body).findByText('the platform capability catalog is empty')).toBeInTheDocument();
+    expect(within(body).queryByTestId('kb-document-plan-coverage')).not.toBeInTheDocument();
+  });
+
+  it('keeps the plan when the user switches tabs, without another review', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: PLAN, errors: [] });
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+    await within(body).findByTestId('kb-document-plan-coverage');
+    await user.click(within(body).getByRole('tab', { name: /This page/ }));
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    expect(within(body).getByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+    expect(apiKnowledgeBase.generateKBDocumentPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a read-only user start a review', async () => {
+    const user = userEvent.setup();
+    renderModal({ canEdit: false });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    expect(within(body).getByTestId('kb-document-plan-generate')).toBeDisabled();
+  });
+});
+
+describe('KBDocumentsModal build automation hand-off', () => {
+  it('opens the automation builder on this account with the plan as its brief', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: PLAN, errors: [] });
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    expect(within(body).queryByTestId('kb-document-plan-build-automation')).not.toBeInTheDocument();
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+    await user.click(await within(body).findByTestId('kb-document-plan-build-automation'));
+
+    expect(openAutomationBuilder).toHaveBeenCalledWith('acct-1', PLAN);
+  });
+});
+
+describe('openAutomationBuilder', () => {
+  const { openAutomationBuilder: realOpen } = jest.requireActual('@components/llm/sopAutomationBrief');
+
+  it('stores the brief and loads the Automations page for the account', () => {
+    const navigate = jest.fn();
+    expect(realOpen('acct 1', PLAN, navigate)).toBe(true);
+    expect(sessionStorage.getItem(AUTOMATION_BRIEF_STORAGE_KEY)).toBe(sopAutomationBrief(PLAN));
+    expect(navigate).toHaveBeenCalledWith('/automation?accountId=acct%201&ai_brief=sop');
+  });
+
+  it('does not navigate when the brief cannot be stored', () => {
+    const navigate = jest.fn();
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    expect(realOpen('acct-1', PLAN, navigate)).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+    setItem.mockRestore();
+  });
+});
+
+describe('sopAutomationBrief', () => {
+  it("tells the builder which steps run, which need approval and which are a person's", () => {
+    const brief = sopAutomationBrief({
+      title: 'Orders backlog',
+      summary: 'Drain the orders queue.',
+      steps: [
+        {
+          number: 1,
+          title: 'Check queue depth',
+          step_type: 'check',
+          bucket: 'automatic',
+          capability: 'rabbit_execute',
+          surface: 'agent_tool',
+          input: 'list queues',
+          effect: 'read',
+        },
+        {
+          number: 2,
+          title: 'Restart consumers',
+          step_type: 'command',
+          bucket: 'needs_approval',
+          capability: 'k8s.workload_restart',
+          surface: 'workflow_task',
+          input: 'orders-worker',
+        },
+        { number: 3, title: 'Correlate', step_type: 'analysis', bucket: 'agent' },
+        { number: 4, title: 'Escalate to the orders team', step_type: 'human_action', bucket: 'human', human_reason: 'Needs a ticket and Slack.' },
+        { number: 5, title: 'Background', step_type: 'prose', bucket: 'informational' },
+      ],
+    });
+    expect(brief).toContain('Build an automation from the reviewed SOP "Orders backlog". Drain the orders queue.');
+    expect(brief).toContain(
+      '1. Check queue depth: using rabbit_execute (agent tool) with: list queues. It only reads, so it can run without approval.'
+    );
+    expect(brief).toContain(
+      '2. Restart consumers: using k8s.workload_restart (workflow task) with: orders-worker. It changes the system, so put an approval step before it'
+    );
+    expect(brief).toContain('3. Correlate: an AI step');
+    expect(brief).toContain('4. Escalate to the orders team: a person must do this');
+    expect(brief).not.toContain('Background');
+    expect(brief).toContain('stop the run when an approval is rejected');
   });
 });

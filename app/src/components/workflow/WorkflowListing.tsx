@@ -33,6 +33,7 @@ import { action } from 'src/utils/actionStyles';
 import TriggerWorkflowModal from './components/TriggerWorkflowModal';
 import { getDefaultTriggerInputs, getWorkflowInputSchema, getPrimaryTriggerType } from './utils/workflowTriggerHelpers';
 import AiGenerateWorkflowModal from './components/AiGenerateWorkflowModal';
+import { AUTOMATION_BRIEF_QUERY, AUTOMATION_BRIEF_STORAGE_KEY } from '@components/llm/sopAutomationBrief';
 import ConfigurationManager from './ConfigurationManager';
 import CreateWorkflowOptionsModal from './components/CreateWorkflowOptionsModal';
 import WorkflowTemplatesModal from './components/WorkflowTemplatesModal';
@@ -1232,9 +1233,28 @@ const WorkflowListing: React.FC = () => {
     listWorkflows(1, rowsPerPage, '');
   };
 
+  // A reviewed SOP handed over from the knowledge base (?ai_brief=sop): open the builder with its brief so
+  // the user reads it before generating. Read once and removed, so a refresh does not reopen it.
+  const [aiBrief, setAiBrief] = useState('');
+  useEffect(() => {
+    if (!router.isReady || !router.query[AUTOMATION_BRIEF_QUERY]) return;
+    let brief = '';
+    try {
+      brief = sessionStorage.getItem(AUTOMATION_BRIEF_STORAGE_KEY) || '';
+      sessionStorage.removeItem(AUTOMATION_BRIEF_STORAGE_KEY);
+    } catch {
+      brief = '';
+    }
+    if (brief) {
+      setAiBrief(brief);
+      setAiGenerateModalOpen(true);
+    }
+  }, [router.isReady, router.query]);
+
   const handleCloseAiGenerateModal = () => {
     if (!aiGenerateLoading) {
       setAiGenerateModalOpen(false);
+      setAiBrief('');
     }
   };
 
@@ -1986,6 +2006,7 @@ const WorkflowListing: React.FC = () => {
         <AiGenerateWorkflowModal
           open={aiGenerateModalOpen}
           onClose={handleCloseAiGenerateModal}
+          initialQuery={aiBrief}
           onGenerate={handleAiGenerateWorkflow}
           onGenerateAsync={handleGenerateWorkflowAsync}
           onPollConversation={handlePollWorkflowConversation}

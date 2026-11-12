@@ -42,6 +42,7 @@
   "ai_execute_queued_message": "ai_misc:Execute",
   "ai_feedback_create": "ai_conversations:Write",
   "ai_generate_dashboard": "ai_generation:Execute",
+  "ai_generate_kb_document_plan": "ai_kbs:Execute",
   "ai_generate_log_query": "ai_generation:Execute",
   "ai_generate_metrics_query": "ai_generation:Execute",
   "ai_generate_remediation_plan": "ai_misc:Execute",

@@ -8,6 +8,7 @@ import (
 	"nudgebee/llm/knowledge"
 
 	agentcore "nudgebee/llm/agents/core"
+	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -845,6 +846,57 @@ func kbGetDocument(c *gin.Context, context *security.RequestContext, payload map
 	c.JSON(200, BuildApiResponse(resp, nil))
 }
 
+// kbGenerateDocumentPlan reviews one document as an SOP and returns its
+// automation plan (#38459). It is a job that costs a model call, so it needs
+// the same Execute access as syncing a knowledge base, not just read access.
+func kbGenerateDocumentPlan(c *gin.Context, context *security.RequestContext, payload map[string]any) {
+	var request kbDocumentsRequest
+	if err := common.DecodeMapToStruct(payload, &request); err != nil {
+		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+		return
+	}
+	if request.AccountId == "" || request.KbId == "" || request.DocumentId == "" {
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: account_id, kb_id and document_id are required")}))
+		return
+	}
+	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeUpdate) &&
+		!grantedRun(context.GetSecurityContext(), request.AccountId, moduleAiKbs) {
+		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorKBUserAccessMessage}}))
+		return
+	}
+	if budget.CheckBudgetAndRespond(c, context.GetSecurityContext().GetTenantId(), request.AccountId, budget.ModuleUserInvestigation, context.GetLogger()) {
+		return
+	}
+	resp, err := knowledge.ReviewKBDocument(context, request.AccountId, request.KbId, request.DocumentId)
+	if err != nil {
+		context.GetLogger().Error("kb: failed to review document", "error", err, "kb_id", request.KbId)
+		status := kbDocumentPlanStatus(err)
+		message := err.Error()
+		if status >= 500 && !errors.Is(err, knowledge.ErrSOPReviewNoCatalog) && !errors.Is(err, knowledge.ErrSOPReviewModel) {
+			// An unexpected failure (database, search index) keeps its detail in the log only.
+			message = "kb: the document could not be reviewed; try again"
+		}
+		c.JSON(status, BuildApiResponse(nil, []error{common.Error{Message: message}}))
+		return
+	}
+	c.JSON(200, BuildApiResponse(resp, nil))
+}
+
+// kbDocumentPlanStatus maps the review's own errors to a status; anything else
+// came from loading the document and keeps that mapping.
+func kbDocumentPlanStatus(err error) int {
+	switch {
+	case errors.Is(err, knowledge.ErrSOPReviewNoText), errors.Is(err, knowledge.ErrSOPReviewUnsupported):
+		return 422
+	case errors.Is(err, knowledge.ErrSOPReviewNoCatalog):
+		return 503
+	case errors.Is(err, knowledge.ErrSOPReviewModel):
+		return 502
+	default:
+		return kbDocumentsStatus(err)
+	}
+}
+
 func kbGetDocumentSource(c *gin.Context, context *security.RequestContext, payload map[string]any) {
 	var request kbDocumentsRequest
 	if err := common.DecodeMapToStruct(payload, &request); err != nil {
@@ -1158,6 +1210,9 @@ func handleKnowledgebaseApis(r *gin.Engine, tracer trace.Tracer, meter metric.Me
 		case "ai_get_kb_document_source":
 			common.MetricsApiRequestsTotal("kb_get_document_source")
 			kbGetDocumentSource(c, context, payload)
+		case "ai_generate_kb_document_plan":
+			common.MetricsApiRequestsTotal("kb_generate_document_plan")
+			kbGenerateDocumentPlan(c, context, payload)
 		case "ai_list_kb_run_documents":
 			common.MetricsApiRequestsTotal("kb_list_run_documents")
 			kbListRunDocuments(c, context, payload)

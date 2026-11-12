@@ -1094,6 +1094,43 @@ const apiKnowledgeBase = {
   },
 
   /**
+   * Review one document as an SOP and return its automation plan: the steps,
+   * the capability that would carry each out, who has to act, and coverage.
+   * One model call, so it can take a while on a long document.
+   */
+  generateKBDocumentPlan: async (accountId: string, kbId: string, documentId: string) => {
+    const GENERATE_KB_DOCUMENT_PLAN = `
+      mutation GenerateKBDocumentPlan($request: GetKBDocumentRequest!) {
+        ai_generate_kb_document_plan(request: $request) {
+          data
+          errors {
+            message
+          }
+        }
+      }
+    `;
+    try {
+      if (accountId === 'demo') {
+        return { data: null, errors: [{ message: 'Demo account does not have access.' }] };
+      }
+      const response = await queryGraphQL(GENERATE_KB_DOCUMENT_PLAN, 'GenerateKBDocumentPlan', {
+        request: { account_id: accountId, kb_id: kbId, document_id: documentId },
+      });
+      const result = response?.data?.data?.ai_generate_kb_document_plan;
+      if (result?.errors?.length) {
+        return { data: null, errors: result.errors };
+      }
+      if (result?.data) {
+        return { data: result.data, errors: [] };
+      }
+      return { data: null, errors: [{ message: extractErrorMessage(response, 'Failed to review the document') }] };
+    } catch (error) {
+      console.error('Error reviewing KB document:', error);
+      return { data: null, errors: [{ message: 'An error occurred while reviewing the document' }] };
+    }
+  },
+
+  /**
    * Run the real KB pre-step retrieval for a question without asking an agent
    * anything. Returns each retrieved document ranked, with whether it would
    * actually reach the prompt.
