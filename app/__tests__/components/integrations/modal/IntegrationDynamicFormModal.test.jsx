@@ -497,8 +497,41 @@ describe('IntegrationDynamicFormModal', () => {
       expect(screen.getByTestId('existing-webhook-url')).toBeInTheDocument();
     });
     expect(screen.getByTestId('existing-webhook-url')).toHaveTextContent('/api/webhooks/pagerduty?token=secret-token');
-    // PagerDuty has no header-auth snippet.
+    // PagerDuty has no header-auth snippet, and cannot send the token in a header.
     expect(screen.queryByTestId('existing-webhook-template')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('existing-webhook-header-auth')).not.toBeInTheDocument();
+  });
+
+  // Senders that can set headers get a token-free URL and what to put in the
+  // header, in the shape each tool's form takes.
+  test.each([
+    ['grafana_webhook', 'grafana', 'tok-1', 'Credentials'],
+    ['newrelic_webhook', 'newrelic', 'tok-1', 'Bearer Token'],
+    ['dynatrace_webhook', 'dynatrace', 'Bearer tok-1', 'Additional HTTP headers'],
+    ['elasticsearch_webhook', 'elasticsearch', 'Bearer tok-1', 'HTTP headers'],
+    ['openobserve_webhook', 'openobserve', 'Bearer tok-1', 'Headers'],
+    ['servicenow_webhook', 'servicenow', 'Bearer tok-1', 'HTTP header'],
+    ['datadog_webhook', 'datadog', '{"Authorization":"Bearer tok-1"}', 'Custom Headers'],
+  ])('offers header auth when reopening %s', async (integrationName, endpoint, value, field) => {
+    const editData = {
+      id: 'wh-1',
+      name: 'My webhook',
+      source: 'user',
+      integration_config_values: { integration_config_name: 'My webhook', token: 'tok-1' },
+    };
+
+    await act(async () => {
+      renderModal({ openModal: true, integrationName, title: 'Edit webhook', editData });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('existing-webhook-header-auth')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('existing-webhook-header-auth')).toHaveTextContent(field);
+    expect(screen.getByTestId('existing-webhook-header-auth-url').textContent).toBe(`http://localhost/api/webhooks/${endpoint}`);
+    expect(screen.getByTestId('existing-webhook-header-auth-value').textContent).toBe(value);
+    // The token URL stays for existing setups.
+    expect(screen.getByTestId('existing-webhook-url')).toHaveTextContent(`/api/webhooks/${endpoint}?token=tok-1`);
   });
 
   // Reopening is how most users get the setup again, so the edit view must offer

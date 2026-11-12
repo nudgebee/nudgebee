@@ -40,7 +40,13 @@ import { invalidateProviderCache } from '@utils/providerCacheKeys';
 import VmAgentCredentialsDialog from './VmAgentCredentialsDialog';
 import k8sApi from '@api1/kubernetes';
 import { clustersCollectingClickHouseLogs, showsAgentProviderToggle } from './clickHouseLogsToggle';
-import { buildAlertmanagerReceiverSnippet, buildScienceLogicSnippet, buildWebhookBaseUrl, buildWebhookUrl } from '@lib/webhookUrl';
+import {
+  buildAlertmanagerReceiverSnippet,
+  buildHeaderAuthValue,
+  buildScienceLogicSnippet,
+  buildWebhookBaseUrl,
+  buildWebhookUrl,
+} from '@lib/webhookUrl';
 import { docsUrl } from '@lib/externalUrls';
 import ModelAliasList from '@components/common/forms/ModelAliasList';
 import McpWriteToolsField from '@components/common/forms/McpWriteToolsField';
@@ -2053,6 +2059,10 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/datadog_webhook/#step-2-configure-datadog-webhook-integration'),
         text: 'how to configure Datadog Webhook payload',
       },
+      headerAuth: {
+        format: 'json',
+        message: 'In the Datadog webhook, use the URL below and paste this into Custom Headers:',
+      },
     },
     azure_monitor_webhook: {
       endpoint: 'azure-monitor',
@@ -2077,6 +2087,10 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/servicenow_webhook/'),
         text: 'how to configure ServiceNow Webhook',
       },
+      headerAuth: {
+        format: 'header',
+        message: 'In the ServiceNow REST message, use the URL below and add an HTTP header named Authorization with this value:',
+      },
     },
     newrelic_webhook: {
       endpoint: 'newrelic',
@@ -2085,6 +2099,10 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/newrelic_webhook/'),
         text: 'how to configure New Relic Webhook',
       },
+      headerAuth: {
+        format: 'token',
+        message: 'In the New Relic destination, use the URL below, turn on Use authorization, choose Bearer Token and enter this token:',
+      },
     },
     dynatrace_webhook: {
       endpoint: 'dynatrace',
@@ -2092,6 +2110,11 @@ const IntegrationDynamicFormModal = ({
       learnMore: {
         url: docsUrl('/docs/integrations/Webhooks/dynatrace_webhook/'),
         text: 'how to configure Dynatrace Webhook',
+      },
+      headerAuth: {
+        format: 'header',
+        message:
+          'In Dynatrace (the workflow HTTP Request task, or Additional HTTP headers on a classic custom integration), use the URL below and add a header named Authorization with this value:',
       },
     },
     splunk_webhook: {
@@ -2109,6 +2132,11 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/grafana_webhook/'),
         text: 'how to configure Grafana Webhook',
       },
+      headerAuth: {
+        format: 'token',
+        message:
+          'In the Grafana contact point, use the URL below and under Optional Webhook settings set the Authorization header Scheme to Bearer and Credentials to this token:',
+      },
     },
     solarwinds_webhook: {
       endpoint: 'solarwinds',
@@ -2125,6 +2153,11 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/elasticsearch_webhook/'),
         text: 'how to configure Elasticsearch/Kibana Webhook',
       },
+      headerAuth: {
+        format: 'header',
+        message:
+          'In the Kibana connector, use the URL below and under HTTP headers add a header named Authorization (type Secret where offered) with this value:',
+      },
     },
     openobserve_webhook: {
       endpoint: 'openobserve',
@@ -2132,6 +2165,10 @@ const IntegrationDynamicFormModal = ({
       learnMore: {
         url: docsUrl('/docs/integrations/Webhooks/openobserve_webhook/'),
         text: 'how to configure OpenObserve Webhook',
+      },
+      headerAuth: {
+        format: 'header',
+        message: 'In the OpenObserve destination, use the URL below and under Headers add the key Authorization with this value:',
       },
       // OpenObserve delivers whatever the alert Template renders — there is no
       // fixed payload schema — so the destination is only half the setup. The
@@ -2209,6 +2246,46 @@ const IntegrationDynamicFormModal = ({
     existingWebhookUrl && webhookConfig[integrationName]?.buildTemplate
       ? webhookConfig[integrationName].buildTemplate(editData?.integration_config_values?.token)
       : '';
+  // Senders that can set headers (webhookConfig[...].headerAuth) are shown how
+  // to send the token as `Authorization: Bearer` to a URL with no token in it:
+  // a sender logs the URL when a delivery fails, but not its headers.
+  const renderHeaderAuth = (name, token, testId) => {
+    const headerAuth = webhookConfig[name]?.headerAuth;
+    const baseUrl = buildWebhookBaseUrl(name);
+    if (!headerAuth || typeof token !== 'string' || !token || !baseUrl) {
+      return null;
+    }
+    const value = buildHeaderAuthValue(headerAuth.format, token);
+    return (
+      <Box data-testid={testId} sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
+        <Typography variant='body2' sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[600] }}>
+          {`To keep the token out of the URL, send it in a header instead. ${headerAuth.message}`}
+        </Typography>
+        {[
+          { key: 'url', text: baseUrl },
+          { key: 'value', text: value },
+        ].map(({ key, text }) => (
+          <Box
+            key={key}
+            data-testid={`${testId}-${key}`}
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: ds.space[2],
+              border: `1px solid ${ds.brand[200]}`,
+              borderRadius: ds.radius.lg,
+              p: ds.space[4],
+            }}
+          >
+            <Typography sx={{ flex: 1, color: ds.gray[600], fontSize: 'var(--ds-text-body)', fontFamily: ds.font.mono, wordBreak: 'break-all' }}>
+              {text}
+            </Typography>
+            <CopyButton text={text} size='sm' />
+          </Box>
+        ))}
+      </Box>
+    );
+  };
 
   // List rows carry integrations_cloud_accounts / integration_config_values as
   // JSON strings; the edit row arrives already parsed. Accept either.
@@ -2365,6 +2442,8 @@ const IntegrationDynamicFormModal = ({
           </Typography>
           <CopyButton text={url} />
         </Box>
+
+        {config.headerAuth && <Box sx={{ mb: ds.space[4] }}>{renderHeaderAuth(integrationName, response.value, 'new-webhook-header-auth')}</Box>}
 
         {template && (
           <>
@@ -2679,6 +2758,8 @@ const IntegrationDynamicFormModal = ({
                       </Box>
                     </Box>
                   )}
+                  {existingWebhookUrl &&
+                    renderHeaderAuth(integrationName, editData?.integration_config_values?.token, 'existing-webhook-header-auth')}
                   {webhookConfig[integrationName]?.learnMore && (
                     <Typography variant='body2' sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[400] }}>
                       Learn more about{' '}

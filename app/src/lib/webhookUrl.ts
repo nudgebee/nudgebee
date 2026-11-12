@@ -40,6 +40,19 @@ export const buildWebhookBaseUrl = (integrationName: string | undefined | null):
   return `${window.location.origin}/api/webhooks/${endpoint}`;
 };
 
+// What a sender that can set headers is given to send the token as
+// `Authorization: Bearer` (the receiver reads it there, extractWebhookToken):
+// - 'token':  the sender has its own Bearer field and takes the bare token;
+// - 'header': the value of a header the user names `Authorization`;
+// - 'json':   a JSON object of headers (Datadog's Custom Headers).
+export type HeaderAuthFormat = 'token' | 'header' | 'json';
+
+export const buildHeaderAuthValue = (format: HeaderAuthFormat, token: string): string => {
+  if (format === 'token') return token;
+  if (format === 'json') return JSON.stringify({ Authorization: `Bearer ${token}` });
+  return `Bearer ${token}`;
+};
+
 // Alertmanager receiver that sends the token as `Authorization: Bearer` rather
 // than in the URL: Alertmanager logs the full webhook URL on every failed
 // delivery, but never http_config.authorization. A receiver alone receives
