@@ -83,6 +83,8 @@ import { Button } from '@ui/Button';
 import { Chip } from '@ui/Chip';
 import TextEnricherDynamicCard from '@components/k8s/investigate/cards/TextEnricherDynamicCard';
 import ShowingTableCard from '@components/k8s/investigate/cards/ShowingTableCard';
+import HtmlEvidenceCard from '@components/k8s/investigate/cards/HtmlEvidenceCard';
+import { AUTHORED_EVIDENCE_RENDERER, AUTHORED_HTML_EVIDENCE_RENDERER } from '@components/k8s/investigate/cards/authoredEvidence';
 import LLMResponseCard from '@components/k8s/investigate/cards/LLMResponseCard';
 import WebhookEventDescription from '@components/k8s/investigate/cards/WebhookEventDescription';
 import KnowledgeGraphCard from '@components/k8s/investigate/cards/KnowledgeGraphCard';
@@ -1290,16 +1292,24 @@ const Investigate = () => {
         // Evidence an automation wrote (events.add_evidence). One dispatch key
         // for every type it offers, switching on the element's own `type` from
         // here — the author picks the type, and api-server refuses one this
-        // block cannot draw, so a saved card always appears.
-        if (actionType === 'workflow_evidence') {
+        // block cannot draw, so a saved card always appears. Only markdown goes
+        // to the markdown card: a type this block does not know is skipped
+        // rather than drawn into the page as markdown.
+        if (actionType === AUTHORED_EVIDENCE_RENDERER) {
           let card;
           if (d.type === 'json') {
             card = new ShowingObjectCard(d, row, i);
           } else if (d.type === 'table') {
             card = new ShowingTableCard(d, i);
-          } else {
+          } else if (d.type === 'markdown') {
             card = new TextEnricherDynamicCard(d, i);
           }
+          if (card && (await card.canRenderContent())) pushCard(card);
+        }
+        // An html card (an alert email as sent) has its own key, and is drawn
+        // only inside HtmlEvidenceFrame's sandbox.
+        if (actionType === AUTHORED_HTML_EVIDENCE_RENDERER) {
+          const card = new HtmlEvidenceCard(d, i);
           if (await card.canRenderContent()) pushCard(card);
         }
 

@@ -16,7 +16,16 @@ const (
 	EvidenceTypeMarkdown = "markdown"
 	EvidenceTypeJson     = "json"
 	EvidenceTypeTable    = "table"
+	// EvidenceTypeHtml is a whole HTML document, such as an alert email as its
+	// sender formatted it. It is display-only: the RCA prompt and notifications
+	// skip it, so anything the AI must read belongs in the event description.
+	EvidenceTypeHtml = "html"
 )
+
+// MaxHtmlEvidenceBytes caps an html card. Over it the card is refused rather than
+// cut short: truncated HTML breaks the layout it exists to keep, and the
+// automation attaching it falls back to a markdown card instead.
+const MaxHtmlEvidenceBytes = 1 << 20
 
 // authoredEvidenceRenderer is the dispatch key app/src/pages/investigate.jsx
 // matches to pick a card for automation-written evidence. One key for every
@@ -24,6 +33,13 @@ const (
 // type borrowing the action name of an enricher that happens to render the same
 // way, which is how a missing `text_enricher` silently blanked a card before.
 const authoredEvidenceRenderer = "workflow_evidence"
+
+// authoredHtmlEvidenceRenderer is the one exception to the single key. Builds of
+// the page from before the html type draw every workflow_evidence card that is
+// not json or table as markdown, straight into the page, and an html card is
+// untrusted markup (an email anyone can send). Under its own key those builds
+// match nothing and show no card, which is the safe way to be out of date.
+const authoredHtmlEvidenceRenderer = "workflow_evidence_html"
 
 const defaultEvidenceSeverity = "Info"
 const defaultEvidenceTitle = "Automation Evidence"
@@ -135,9 +151,21 @@ func BuildAuthoredEvidence(input AuthoredEvidence) (map[string]any, error) {
 			"column_renderers": map[string]any{},
 		}
 
+	case EvidenceTypeHtml:
+		body := strings.TrimSpace(input.Content)
+		if body == "" {
+			return nil, fmt.Errorf("event: content is required for %s evidence", EvidenceTypeHtml)
+		}
+		if len(body) > MaxHtmlEvidenceBytes {
+			return nil, fmt.Errorf("event: %s evidence is %d bytes, over the %d byte limit", EvidenceTypeHtml, len(body), MaxHtmlEvidenceBytes)
+		}
+		evidence["data"] = body
+		evidence["filename"] = evidenceFilename(title) + ".html"
+		evidence["additional_info"].(map[string]any)["actual_action_name"] = authoredHtmlEvidenceRenderer
+
 	default:
 		return nil, fmt.Errorf("event: %q is not an evidence type that can be displayed (expected one of: %s)",
-			input.Type, strings.Join([]string{EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable}, ", "))
+			input.Type, strings.Join([]string{EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable, EvidenceTypeHtml}, ", "))
 	}
 
 	return evidence, nil

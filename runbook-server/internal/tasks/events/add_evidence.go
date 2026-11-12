@@ -16,7 +16,12 @@ const (
 	EvidenceTypeMarkdown = "markdown"
 	EvidenceTypeJson     = "json"
 	EvidenceTypeTable    = "table"
+	EvidenceTypeHtml     = "html"
 )
+
+// maxHtmlEvidenceBytes mirrors api-server's MaxHtmlEvidenceBytes, so an
+// oversized card is refused here instead of after it crossed the wire.
+const maxHtmlEvidenceBytes = 1 << 20
 
 // EventsAddEvidenceTask appends evidences to an event that already exists.
 //
@@ -117,8 +122,15 @@ func validateAuthoredEvidence(evidence service.AuthoredEvidence) error {
 				return fmt.Errorf("row %d must be an array of cells", i+1)
 			}
 		}
+	case EvidenceTypeHtml:
+		if evidence.Content == "" {
+			return errors.New("content is required for html evidence")
+		}
+		if len(evidence.Content) > maxHtmlEvidenceBytes {
+			return fmt.Errorf("html evidence is %d bytes, over the %d byte limit", len(evidence.Content), maxHtmlEvidenceBytes)
+		}
 	default:
-		return fmt.Errorf("type must be one of: %s, %s, %s", EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable)
+		return fmt.Errorf("type must be one of: %s, %s, %s, %s", EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable, EvidenceTypeHtml)
 	}
 	return nil
 }
@@ -323,7 +335,7 @@ func authoredEvidenceProperties() map[string]types.Property {
 			// before this form existed carries `evidences` instead. Either
 			// would turn opening such a step into a save it cannot pass.
 			Required: false,
-			Options:  []string{EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable},
+			Options:  []string{EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable, EvidenceTypeHtml},
 			Order:    2,
 		},
 		"title": {
@@ -341,15 +353,19 @@ func authoredEvidenceProperties() map[string]types.Property {
 			Description: "Severity of the highlight. Only applies when a summary is set.",
 			Options:     []string{"Info", "High", "Critical"},
 			Order:       5,
-			VisibleWhen: &types.VisibleWhen{Field: "type", Value: []string{EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable}},
+			VisibleWhen: &types.VisibleWhen{Field: "type", Value: []string{EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable, EvidenceTypeHtml}},
 		},
 		"content": {
-			Type:         types.PropertyTypeString,
-			SubType:      "textarea",
-			Description:  "Markdown body of the card. Values from earlier steps can be used, e.g. {{ Tasks.my_step.output.summary }}.",
+			Type:    types.PropertyTypeString,
+			SubType: "textarea",
+			// html is display-only, and the description says so: the RCA prompt
+			// and notifications skip it, so an author who reaches for it for a
+			// finding would otherwise hide that finding from both without knowing.
+			Description: "Body of the card. For markdown, markdown text. For html, a whole HTML document such as an alert email, shown as sent in a locked frame (no scripts, no outside images, up to 1 MiB); " +
+				"html is for people only and is not read by AI analysis or notifications. Values from earlier steps can be used, e.g. {{ Tasks.my_step.output.summary }}.",
 			Order:        9,
-			VisibleWhen:  &types.VisibleWhen{Field: "type", Value: []string{EvidenceTypeMarkdown}},
-			RequiredWhen: &types.RequiredWhen{Field: "type", Value: []string{EvidenceTypeMarkdown}},
+			VisibleWhen:  &types.VisibleWhen{Field: "type", Value: []string{EvidenceTypeMarkdown, EvidenceTypeHtml}},
+			RequiredWhen: &types.RequiredWhen{Field: "type", Value: []string{EvidenceTypeMarkdown, EvidenceTypeHtml}},
 		},
 		"json_data": {
 			Type:         types.PropertyTypeString,

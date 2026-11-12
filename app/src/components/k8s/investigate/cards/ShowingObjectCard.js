@@ -4,6 +4,7 @@ import { titleCase } from '@lib/formatter';
 import LogsIcon from '@assets/investigation/logs-blue.svg';
 import { safeJSONParse, snakeToTitleCase } from 'src/utils/common';
 import { ArgocdIcon } from '@assets';
+import { isAuthoredEvidence } from './authoredEvidence';
 
 class ShowingObjectCard {
   constructor(evidenceData, _event, index) {
@@ -24,7 +25,7 @@ class ShowingObjectCard {
     // Automation-written JSON evidence says so in its header, linking to the run
     // when there was one. Enricher evidence carries neither and renders as before.
     this.sourceWorkflow = evidenceData?.additional_info?.source_workflow;
-    this.authoredByAutomation = evidenceData?.additional_info?.actual_action_name === 'workflow_evidence';
+    this.authoredByAutomation = isAuthoredEvidence(evidenceData);
   }
 
   canRenderContent = async () => {

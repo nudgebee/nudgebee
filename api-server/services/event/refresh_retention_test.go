@@ -22,6 +22,13 @@ func TestRetainEvidenceKeepsAutomationCardsWithoutARunToStampThem(t *testing.T) 
 	// Even when the playbook just produced a card under the same name.
 	regenerated := map[string]bool{authoredEvidenceRenderer: true}
 	require.True(t, retainEvidenceOnRefresh(card, regenerated, refreshSourceActions))
+
+	// An html card has its own key and is kept the same way.
+	htmlCard := map[string]any{
+		"type":            EvidenceTypeHtml,
+		"additional_info": map[string]any{"actual_action_name": authoredHtmlEvidenceRenderer},
+	}
+	require.True(t, retainEvidenceOnRefresh(htmlCard, map[string]bool{}, refreshSourceActions))
 }
 
 func TestRetainEvidenceKeepsStampedAutomationCards(t *testing.T) {

@@ -4097,11 +4097,13 @@ func retainEvidenceOnRefresh(evidence map[string]any, regeneratedActions map[str
 	// actual_action_name — and keying on the stamp alone quietly deleted those on
 	// the next refresh, minutes after the author watched the card appear. Both
 	// are written server-side, so neither can be spoofed to retain enricher output.
+	// html cards carry their own key (see authoredHtmlEvidenceRenderer), and are
+	// kept the same way.
 	if _, fromWorkflow := additionalInfo[evidenceSourceWorkflowKey].(map[string]any); fromWorkflow {
 		return true
 	}
 	actualActionName, _ := additionalInfo["actual_action_name"].(string)
-	if actualActionName == authoredEvidenceRenderer {
+	if actualActionName == authoredEvidenceRenderer || actualActionName == authoredHtmlEvidenceRenderer {
 		return true
 	}
 
