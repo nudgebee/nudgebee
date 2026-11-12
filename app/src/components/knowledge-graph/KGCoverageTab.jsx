@@ -65,10 +65,7 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
     setLoaded(false);
 
     try {
-      const [accountsRes, filterRes] = await Promise.all([
-        apiKnowledgeGraph.getCloudAccounts(),
-        apiKnowledgeGraph.getTenantFilter(),
-      ]);
+      const [accountsRes, filterRes] = await Promise.all([apiKnowledgeGraph.getCloudAccounts(), apiKnowledgeGraph.getTenantFilter()]);
 
       const accountsErr = accountsRes?.data?.errors;
       const filterErr = filterRes?.data?.errors;
