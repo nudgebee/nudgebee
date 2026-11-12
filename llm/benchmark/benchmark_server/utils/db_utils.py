@@ -131,6 +131,16 @@ def _apply_migrations():
                     exc,
                 )
 
+        # Indexes declared on the model after the table existed. A worker that
+        # loses a concurrent-startup race logs and moves on.
+        for index in table.indexes:
+            try:
+                index.create(db_engine, checkfirst=True)
+            except Exception as exc:
+                logger.warning(
+                    "Migration: failed to create index %s: %s", index.name, exc
+                )
+
 
 def _recover_orphaned_infra():
     """Mark any infra stuck in 'deploying'/'nuking' as failed after server restart."""
