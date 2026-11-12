@@ -634,6 +634,46 @@ func TestMCPTask_ListTools_DirectURL_401Surfaces(t *testing.T) {
 	assert.Contains(t, err.Error(), "401")
 }
 
+// TestMCPTask_ListTools_RefusesInternalURL: listing tools takes a user-typed
+// URL, so it must refuse internal addresses the same way Execute does
+// (#43890). Loopback is allowed under `go test` (see safehttp.IsRestrictedIP),
+// so the cases use private, link-local and CGNAT addresses instead.
+func TestMCPTask_ListTools_RefusesInternalURL(t *testing.T) {
+	task := &MCPTask{}
+	ctx := testutils.NewTestTaskContext("", "", "", slog.Default())
+
+	for _, u := range []string{
+		"http://10.0.0.1/mcp",
+		"http://192.168.1.10:8080/mcp",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://100.64.0.1/mcp",
+		"http://[fd00::1]/mcp",
+		"file:///etc/passwd",
+	} {
+		t.Run(u, func(t *testing.T) {
+			_, err := task.ListTools(ctx, map[string]any{"url": u})
+			assert.Error(t, err)
+			assert.Contains(t, err.Error(), "safety validation")
+		})
+	}
+}
+
+// TestMCPTask_ListTools_RefusesRedirectToInternal: a reachable server that
+// redirects into an internal address must not be followed.
+func TestMCPTask_ListTools_RefusesRedirectToInternal(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://10.0.0.1/mcp", http.StatusTemporaryRedirect)
+	}))
+	defer ts.Close()
+
+	task := &MCPTask{}
+	ctx := testutils.NewTestTaskContext("", "", "", slog.Default())
+
+	_, err := task.ListTools(ctx, map[string]any{"url": ts.URL})
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "redirect blocked")
+}
+
 // TestCoerceToMap covers the exact failure mode from the merged #28227 follow-up:
 // a workflow param rendered by a template may arrive at Execute() as the raw
 // resolved value — which is a plain string when the template pointed at a

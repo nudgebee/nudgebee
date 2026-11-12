@@ -608,7 +608,23 @@ func (t *MCPTask) ListTools(taskCtx types.TaskContext, params map[string]any) ([
 		return nil, fmt.Errorf("MCP server URL is required (provide url or integration_id)")
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	// SSRF defense, same as Execute: the URL comes from the request or from an
+	// integration's config, so refuse internal addresses before the first call,
+	// at every dial (DNS rebinding) and on every redirect.
+	if err := safehttp.ValidateURL(mcpURL); err != nil {
+		return nil, fmt.Errorf("url failed safety validation: %w", err)
+	}
+	const listTimeout = 30 * time.Second
+	client := &http.Client{
+		Timeout: listTimeout,
+		Transport: &http.Transport{
+			DialContext: safehttp.NewSafeDialContext(listTimeout),
+		},
+		CheckRedirect: safehttp.SafeCheckRedirect,
+	}
+	// The transport is per call, so release its keep-alive connections when
+	// done. Deferred first so it runs after the session-close request below.
+	defer client.CloseIdleConnections()
 	var sessionId string
 	setAuthHeaders := func(req *http.Request) {
 		if bearerToken != "" {
