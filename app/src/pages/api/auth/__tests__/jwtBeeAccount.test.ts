@@ -5,7 +5,6 @@ jest.mock('@lib/UserService', () => ({
   getTenantAttributes: jest.fn(),
   onboardUser: jest.fn(),
   createUserAuthAccount: jest.fn(),
-  resolveUserCustomPermissions: jest.fn(async () => ({ permissions: [], enabled: false })),
 }));
 jest.mock('@lib/authHooks', () => ({
   enrichAuthToken: jest.fn(),

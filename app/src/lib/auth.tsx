@@ -224,8 +224,8 @@ export function isTenantWideRole(): boolean {
 // Dynamic RBAC (custom roles) — the front-end half of the on/off switch.
 //
 // isCustomRolesEnabled() mirrors the backend security.CustomRolesEnabled():
-// it is the tenant's CUSTOM_ROLES feature state, resolved once at session build
-// (see resolveUserCustomPermissions). Every UI gate this feature introduced hangs
+// it is the tenant's CUSTOM_ROLES feature state, resolved per session read from
+// the api-server (see @lib/sessionContext). Every UI gate this feature introduced hangs
 // off it, so with the feature off the app renders exactly as it did before
 // dynamic RBAC existed — no disabled nav icons, no gated tabs, no Roles tab.
 //

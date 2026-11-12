@@ -137,8 +137,46 @@ type GetSecurityContextRequest struct {
 	UserId   string `json:"user_id" mapstructure:"user_id" validate:"required"`
 }
 
+// SessionContext is the UI-facing projection of a SecurityContext: exactly the
+// authorization payload the Next.js app used to bake into the NextAuth cookie.
+// It exists so the frontend consumes ONE resolved shape instead of re-deriving
+// the four account-id buckets from ScopedEntityIds (which would mean copies of
+// the Go role constants and of the scoped-permission prefix living in
+// TypeScript, i.e. exactly the gateway/backend authz skew this endpoint is
+// meant to remove).
+//
+// Fields are snake_case unlike the PascalCase SecurityContext wire form — that
+// form is a golden contract pinned by TestSecurityContextWire_GoldenFieldNames
+// and parsed by llm-server / runbook-server / notifications-server, so it is
+// left untouched here.
+type SessionContext struct {
+	Roles []string `json:"roles" mapstructure:"roles"`
+	// AccountIds is the WRITE-granted subset (account_admin), NOT the tenant's
+	// full account list — that one lives on SecurityContext.AccountIds. The two
+	// mean different things and must not be conflated.
+	AccountIds                   []string            `json:"account_ids" mapstructure:"account_ids"`
+	ReadOnlyAccountIds           []string            `json:"readonly_account_ids" mapstructure:"readonly_account_ids"`
+	NamespacedAccountIds         []string            `json:"namespaced_account_ids" mapstructure:"namespaced_account_ids"`
+	NamespacedReadOnlyAccountIds []string            `json:"namespaced_readonly_account_ids" mapstructure:"namespaced_readonly_account_ids"`
+	K8sNamespaces                map[string][]string `json:"k8s_namespaces" mapstructure:"k8s_namespaces"`
+	Permissions                  []string            `json:"permissions" mapstructure:"permissions"`
+	// CustomRolesEnabled is the tenant's CUSTOM_ROLES feature state. "Feature
+	// off" and "feature on, holder has no grants" both yield an empty
+	// Permissions, and only the first may leave every UI gate inert — so the
+	// flag cannot be inferred from len(Permissions).
+	CustomRolesEnabled bool `json:"custom_roles_enabled" mapstructure:"custom_roles_enabled"`
+	// BoundGrants is the account-scoped custom-role grants per account
+	// ({account id: ["<module>:<class>"]}), read by the UI's per-account gates
+	// (hasGrantOnAccount). Permissions only says a `scoped:` key is held
+	// somewhere; this says on which accounts.
+	BoundGrants map[string][]string `json:"bound_grants" mapstructure:"bound_grants"`
+}
+
 type GetSecurityContextResponse struct {
 	Context *security.SecurityContext `json:"context" mapstructure:"context"`
+	// Session is additive — existing consumers unmarshal `context` only and
+	// ignore unknown fields.
+	Session *SessionContext `json:"session,omitempty" mapstructure:"session"`
 }
 
 type AttributeObject struct {

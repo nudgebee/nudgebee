@@ -1,6 +1,8 @@
 // Drives the real NextAuth jwt callback on a workspace switch with its backend
 // calls stubbed, to prove role rows alone do not switch anyone into a workspace
-// they are not a member of.
+// they are not a member of. This matters more now that the token carries no
+// roles: the api-server resolves whatever role rows exist for
+// (user, token.tenant), so moving token.tenant is the whole grant.
 jest.mock('@lib/UserService', () => ({
   getUserByUsername: jest.fn(),
   getTenantAttributes: jest.fn(),
@@ -9,7 +11,6 @@ jest.mock('@lib/UserService', () => ({
   listUserTenantRoles: jest.fn(),
   updateTenantUser: jest.fn(),
   getTenantIdByName: jest.fn(),
-  resolveUserCustomPermissions: jest.fn(async () => ({ permissions: [], enabled: false })),
 }));
 jest.mock('@lib/authHooks', () => ({
   enrichAuthToken: jest.fn(),
@@ -53,7 +54,6 @@ describe('NextAuth jwt: workspace switch needs membership', () => {
     notAMember();
     const token = await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2' } });
     expect(token.tenant).toEqual({ id: 't1', name: 'Home' });
-    expect(token.roles).toEqual(['tenant_admin']);
   });
 
   it('still lets a super admin in read-only where they are not a member', async () => {
@@ -62,17 +62,27 @@ describe('NextAuth jwt: workspace switch needs membership', () => {
     try {
       notAMember();
       const token = await jwt({ token: signedIn({ isSuperAdmin: true }), trigger: 'update', session: { tenantId: 't2' } });
+      // Read-only scoping happens where the grant set is loaded (the session
+      // callback and the gateway), not in the token.
       expect(token.tenant).toEqual({ id: 't2', name: 'Other' });
-      expect(token.roles).toEqual(['tenant_admin_readonly']);
     } finally {
       delete process.env.SUPER_ADMIN_ENABLED;
     }
   });
 
-  it('switches a member with their roles in the workspace', async () => {
+  it('switches a member, and keeps no roles in the token', async () => {
     (updateTenantUser as jest.Mock).mockResolvedValue({ data: { data: { users_update_default_tenant: { updated: 1 } } } });
     const token = await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2' } });
     expect(token.tenant).toEqual({ id: 't2', name: 'Other' });
-    expect(token.roles).toEqual(['tenant_admin']);
+    expect(token).not.toHaveProperty('roles');
+  });
+
+  // Custom-role-only access: grants live in custom_role_assignments, which the
+  // built-in role lookup cannot see.
+  it('switches a member who holds no built-in role rows', async () => {
+    (listUserTenantRoles as jest.Mock).mockResolvedValue({ tenantName: 'Other', data: [] });
+    (updateTenantUser as jest.Mock).mockResolvedValue({ data: { data: { users_update_default_tenant: { updated: 1 } } } });
+    const token = await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2' } });
+    expect(token.tenant).toEqual({ id: 't2', name: 'Other' });
   });
 });

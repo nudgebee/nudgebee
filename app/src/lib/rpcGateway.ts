@@ -16,6 +16,7 @@ import { isSessionRevoked } from '@lib/sessionRevocation';
 import { loadActionInputSchema, loadRpcRoutes, type RpcRoute, type SchemaFieldInfo } from '@lib/rpcRoutes';
 import { elevateRoles } from '@lib/authHooks';
 import { pickDefaultRole } from '@lib/rolePriority';
+import { resolveSessionContext } from '@lib/sessionContext';
 import { stripSuperAdminRoles } from '@lib/superAdminRoles';
 import { isTokenScopeBlockedAction } from '@lib/permissionCatalog';
 import { actionHasProviderGrant } from '@lib/integrationProviderGrants';
@@ -108,6 +109,47 @@ export type AuthContext = {
   jwt: JWT;
 };
 
+// Thrown when the caller is authenticated but their grant set could not be
+// loaded from the api-server. MUST NOT be answered with 401: that signs the
+// user out, turning a transient api-server blip into a mass re-login. Its
+// `name` is AuthUnavailableError's (@lib/apiToken), which every gateway route
+// already answers with 503; the class exists only so identity-only callers
+// (@lib/sessionToken) can tell "grants unavailable" from "credential could not
+// be checked".
+export class AuthorizationUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthUnavailableError';
+  }
+}
+
+// Load the grant set for a cookie-flow caller and graft it onto the decoded
+// JWT, which no longer carries it (#34723). API-key callers are untouched: their
+// session is minted by createBearerSession from the key's role rows.
+async function attachSessionAuthorization(jwt: JWT): Promise<void> {
+  const userId = (jwt.id as string | undefined) || (jwt.sub as string | undefined);
+  const tenantId = (jwt.tenant as { id?: string } | undefined)?.id;
+  if (!userId || !tenantId) {
+    // No tenant on the token means there is no grant set to load; the role gate
+    // downstream rejects this as `no_tenant_role`.
+    jwt.roles = [];
+    jwt.permissions = [];
+    return;
+  }
+  try {
+    const ctx = await resolveSessionContext(userId, tenantId);
+    // Super admins reach tenants they hold no user_roles row in; their
+    // elevation is a token flag the api-server cannot see. Mirrors the session
+    // callback in [...nextauth].ts. With SUPER_ADMIN_ENABLED off such a token
+    // never gets here: readSessionToken refuses it (restrictSuperAdmin).
+    const elevated = !!(jwt.isSuperAdmin || jwt.isSuperAdminReadonly);
+    jwt.roles = ctx.roles.length === 0 && elevated ? ['tenant_admin_readonly'] : ctx.roles;
+    jwt.permissions = ctx.permissions;
+  } catch (err: any) {
+    throw new AuthorizationUnavailableError(err?.message ?? 'unable to resolve authorization payload');
+  }
+}
+
 export async function authenticateRequest(req: NextApiRequest): Promise<AuthContext | null> {
   let token: string | null = null;
   // Set on the PAT flow only: a PAT resolves straight to a session, so the
@@ -157,6 +199,7 @@ export async function authenticateRequest(req: NextApiRequest): Promise<AuthCont
     if (userId && wrapperIat !== undefined) {
       if (await isSessionRevoked(userId, null, wrapperIat)) return null;
     }
+    await attachSessionAuthorization(jwt);
   }
   return { token: token ?? '', jwt };
 }

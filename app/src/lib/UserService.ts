@@ -940,15 +940,15 @@ export async function getAccountByTenant(tenantId: string) {
 
 // Resolve a user's effective dynamic-RBAC custom-role grants ("<module>:<class>"
 // keys) for a tenant, plus whether the CUSTOM_ROLES feature is enabled for that
-// tenant at all. Used at session build to bake both into the JWT so the
-// rpcGateway gate and the UI gating can work without a per-request DB hit. Runs
-// server-side (synthetic admin context) during NextAuth callbacks.
+// tenant at all. The session no longer uses this — its grant set comes from
+// @lib/sessionContext (#34723). Its one remaining caller is adapterUser, which
+// asks whether the user holds any custom grant in their marked default tenant
+// (#36117). Runs server-side (synthetic admin context).
 const RESOLVE_CUSTOM_PERMISSIONS_QUERY = `
 query ResolveCustomPermissions($userId: String!, $tenantId: String!) {
   customroles_list_user_permissions(user_id: $userId, tenant_id: $tenantId) {
     permissions
     enabled
-    bound_grants
   }
 }`;
 
@@ -958,13 +958,10 @@ export type ResolvedCustomPermissions = {
   // isn't part of this build (OSS), or the resolve failed — all of which must
   // leave the UI on its built-in-role behavior rather than gate anything.
   enabled: boolean;
-  // Account-bound grants per account ({account id: ["<module>:<class>"]}). The
-  // session serves these to the browser; they never go into the token.
-  boundGrants: Record<string, string[]>;
 };
 
 export async function resolveUserCustomPermissions(userId: string, tenantId: string): Promise<ResolvedCustomPermissions> {
-  const off: ResolvedCustomPermissions = { permissions: [], enabled: false, boundGrants: {} };
+  const off: ResolvedCustomPermissions = { permissions: [], enabled: false };
   if (!userId || !tenantId) return off;
   try {
     const response = await queryGraphQL(RESOLVE_CUSTOM_PERMISSIONS_QUERY, 'ResolveCustomPermissions', {
@@ -978,7 +975,7 @@ export async function resolveUserCustomPermissions(userId: string, tenantId: str
       throw new Error(response.data.errors?.[0]?.message || 'GraphQL error resolving custom permissions');
     }
     const result = response?.data?.data?.customroles_list_user_permissions;
-    return { permissions: result?.permissions || [], enabled: !!result?.enabled, boundGrants: result?.bound_grants || {} };
+    return { permissions: result?.permissions || [], enabled: !!result?.enabled };
   } catch (err) {
     console.log('unable to resolve custom permissions for user', userId, err);
     return off;

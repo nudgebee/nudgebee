@@ -295,6 +295,45 @@ func (sc *SecurityContext) GetScopedPermissionKeys() []string {
 	return keys
 }
 
+// SessionPermissionKeys returns the grant-key set a session carries: the
+// tenant-global keys plus every account-scoped key prefixed with
+// ScopedPermissionPrefix. This is the exact shape the gateway gate and the UI
+// consume, so both the customroles_list_user_permissions action and the session
+// projection on GetSecurityContext derive it here rather than each assembling
+// their own — two spellings of this set is precisely how gateway/UI authz skew
+// gets introduced.
+func (sc *SecurityContext) SessionPermissionKeys() []string {
+	keys := sc.GetCustomPermissions()
+	for _, k := range sc.GetScopedPermissionKeys() {
+		keys = append(keys, ScopedPermissionPrefix+k)
+	}
+	return keys
+}
+
+// ScopedEntityIdsForRole returns the entity ids a scoped built-in role is bound
+// to (accounts for account_admin/_readonly, the account half of the
+// "<accountId>:<namespace>" grant for the k8s_namespace roles). Empty when the
+// holder does not carry the role.
+func (sc *SecurityContext) ScopedEntityIdsForRole(role string) []string {
+	if !slices.Contains(sc.roles, role) {
+		return []string{}
+	}
+	ids := sc.scopedEntityIds[role]
+	if ids == nil {
+		return []string{}
+	}
+	return ids
+}
+
+// GetK8sNamespaces returns the per-account namespace grants
+// (accountId -> namespaces) carried by the k8s_namespace_admin roles.
+func (sc *SecurityContext) GetK8sNamespaces() map[string][]string {
+	if sc.k8sNamespaces == nil {
+		return map[string][]string{}
+	}
+	return sc.k8sNamespaces
+}
+
 // GetScopedPermissionsByAccount returns the holder's account-scoped grant keys
 // per account ("<account id>" -> sorted "<module>:<class>" keys). Served to the
 // browser in the session JSON, never baked into the token, so the UI can enable a

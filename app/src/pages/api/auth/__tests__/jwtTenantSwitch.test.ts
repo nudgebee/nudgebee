@@ -9,7 +9,6 @@ jest.mock('@lib/UserService', () => ({
   listUserTenantRoles: jest.fn(),
   updateTenantUser: jest.fn(),
   getTenantIdByName: jest.fn(),
-  resolveUserCustomPermissions: jest.fn(async () => ({ permissions: [], enabled: false })),
 }));
 jest.mock('@lib/authHooks', () => ({
   enrichAuthToken: jest.fn(),
@@ -63,7 +62,6 @@ describe('NextAuth jwt: workspace switch', () => {
   it('switches the signed-in user to a workspace they belong to', async () => {
     const token = await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2', user: { email: 'ada@example.com' } } });
     expect(token.tenant).toEqual({ id: 't2', name: 'Other' });
-    expect(token.roles).toEqual(['tenant_admin']);
   });
 
   it('stays put when the token carries no email, whatever the payload says', async () => {
@@ -79,7 +77,6 @@ describe('NextAuth jwt: workspace switch', () => {
     (updateTenantUser as jest.Mock).mockResolvedValue({ data: { data: { users_update_default_tenant: { updated: 0 } } } });
     const token = await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2', user: { email: 'eve@example.com' } } });
     expect(token.tenant).toEqual({ id: 't1', name: 'Home' });
-    expect(token.roles).toEqual(['tenant_admin']);
   });
 
   describe('Audit Log entry (#43412)', () => {
