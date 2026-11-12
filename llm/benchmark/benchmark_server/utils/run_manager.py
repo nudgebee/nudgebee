@@ -205,7 +205,7 @@ def _env_int(name: str, default: int) -> int:
 
 HEARTBEAT_SEC = _env_int("BENCHMARK_HEARTBEAT_SEC", 30)
 ORPHAN_STALE_SEC = _env_int("BENCHMARK_ORPHAN_STALE_SEC", 180)
-MAX_AUTO_RESUMES = _env_int("BENCHMARK_MAX_AUTO_RESUMES", 3)
+MAX_AUTO_RESUMES = _env_int("BENCHMARK_MAX_AUTO_RESUMES", 10)
 
 _ACTIVE_STATES = (RunState.RUNNING.value, RunState.PAUSED.value)
 _OWNER_ID: Optional[str] = None

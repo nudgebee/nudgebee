@@ -272,7 +272,7 @@ Phases within RUNNING: `INITIALIZING → RUNNING_TESTS → EVALUATING → GENERA
 
 If the server restarts mid-run, the run stays RUNNING. The process running it
 heartbeats every 30s; once the heartbeat is 3 minutes old another worker takes
-the run over and re-runs only the tests that never reached the agent. After 3
+the run over and re-runs only the tests that never reached the agent. After 10
 restarts in one run it gives up and marks the run FAILED. Tunable with
 `BENCHMARK_HEARTBEAT_SEC`, `BENCHMARK_ORPHAN_STALE_SEC` and
 `BENCHMARK_MAX_AUTO_RESUMES`.
