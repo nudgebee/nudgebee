@@ -90,7 +90,7 @@ var ScannerCatalog = map[string]Scanner{
 		},
 		Parse: ParsePopeye,
 		// PopeyeRuleNameLabel is just the catalog label; per-row rule_name is
-		// derived from the popeye linter (collector pattern: "<linter>_misconfigurations").
+		// derived from the popeye linter ("<linter>_misconfigurations").
 		RuleName:       PopeyeRuleNameLabel,
 		CronExpression: "0 12 * * 1",
 	},

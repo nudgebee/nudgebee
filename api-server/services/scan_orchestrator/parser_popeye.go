@@ -71,13 +71,13 @@ var popeyeCodePattern = regexp.MustCompile(`\[POP-(\d+)\]`)
 
 // PopeyeRuleNameLabel is what we register the popeye scanner under in
 // ScannerCatalog. Used purely for archive scoping in Persist (the per-row
-// rule_name comes from popeyeRuleNameForLinter — the collector emits
-// "<linter>_misconfigurations" per resource type, e.g.
-// `deployments_misconfigurations`, `clusterroles_misconfigurations`).
+// rule_name comes from popeyeRuleNameForLinter — "<linter>_misconfigurations"
+// per resource type, e.g. `deployments_misconfigurations`,
+// `clusterroles_misconfigurations`).
 const PopeyeRuleNameLabel = "popeye_misconfigurations"
 
-// popeyeRuleNameForLinter mirrors the collector's per-linter rule_name shape
-// at event_handler.py:1814 — `<linter>_misconfigurations` where linter is
+// popeyeRuleNameForLinter builds the per-linter rule_name
+// `<linter>_misconfigurations`, where linter is
 // popeye's lowercase plural ("deployments", "pods", "clusterroles", ...). The
 // UI keys on these literal values; renaming the helper or the suffix is a
 // UI-visible break.
@@ -189,8 +189,7 @@ func popeyeSeverity(level int) string {
 }
 
 // splitPopeyeCode pulls "[POP-100]" out of "[POP-100] No probes defined".
-// Returns (code, cleanMessage). Mirrors get_message_code_message in the
-// collector (event_handler.py:1863-1871).
+// Returns (code, cleanMessage).
 func splitPopeyeCode(message string) (string, string) {
 	m := popeyeCodePattern.FindStringSubmatch(message)
 	if len(m) < 2 {
@@ -218,10 +217,8 @@ func formatAccountObjectID(namespace, kind, name string) string {
 }
 
 // normalizePopeyeKind maps popeye's plural lowercase linter to the K8s
-// capitalized singular ("deployments" → "Deployment"). Mirrors get_kind in
-// the collector (event_handler.py:1758-1767), expanded to cover the v0.21.5
-// linter set that didn't exist when the collector parser was written
-// (cluster, configmaps, secrets, ingresses, …).
+// capitalized singular ("deployments" → "Deployment"), covering the v0.21.5
+// linter set (cluster, configmaps, secrets, ingresses, …).
 func normalizePopeyeKind(kind string) string {
 	switch kind {
 	case "deployments":

@@ -115,6 +115,9 @@ func persistArchive(tx *sqlx.Tx, ctx *security.RequestContext, account ScanAccou
 	//   2. popeye writes per-linter rule_names ("deployments_misconfigurations",
 	//      "clusterroles_misconfigurations", ...). Exact-match archive can't
 	//      cover all of them up-front, so we archive by LIKE pattern instead.
+	//      The bare "misconfigurations" is matched too: the LIKE needs a
+	//      character before "_misconfigurations", and this scanner is the only
+	//      remaining owner of rows written under the bare name.
 	//
 	// Every archive below tombstones status = 'Open' rows ONLY. Open is the sole
 	// scanner-owned live state; the archive must never overwrite a user-owned
@@ -126,7 +129,7 @@ func persistArchive(tx *sqlx.Tx, ctx *security.RequestContext, account ScanAccou
 		_, err := tx.Exec(
 			`UPDATE recommendation SET status = 'Archive', updated_at = $1
 			 WHERE tenant_id = $2 AND cloud_account_id = $3 AND category = 'Configuration'
-			   AND rule_name LIKE '%_misconfigurations' AND status = 'Open'`,
+			   AND (rule_name LIKE '%\_misconfigurations' OR rule_name = 'misconfigurations') AND status = 'Open'`,
 			time.Now(), account.TenantID, account.AccountID,
 		)
 		if err != nil {

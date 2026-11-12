@@ -2,7 +2,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 import threading
 import uuid
@@ -24,8 +23,6 @@ from handlers.upgrade_handler import handle_k8s_version_upgrade_report
 from middleware.utils import parse_size_to_gb, round_bytes_to_gb
 from rabbitmq import rabbitmq_client
 from utils.trace_analyzer import TraceAnalyzer
-
-POPEYE_CODE_PATTERN = r"\[POP-\d+\]"
 
 # If this amount of memory was exceeded (in the last metrics_duration_in_secs seconds), the playbook will
 # report the corresponding node as the reason for the OOMKill.
@@ -450,11 +447,6 @@ def _enrich_and_normalize_fingerprint(finding: dict, tenant: str, cloud_account_
     if is_job_event or is_pod_event:
         finding["fingerprint"] = _normalize_owner_fingerprint(finding)
 
-
-event_handler_dir = os.path.dirname(os.path.abspath(__file__))
-popeye_rules_path = os.path.join(event_handler_dir, "..", "config", "popeye-rules.json")
-with open(popeye_rules_path) as f:
-    POPEYE_RULES_MAP = json.load(f)
 
 DEFAULT_COST = {
     "provider": "custom",
@@ -2611,166 +2603,14 @@ def hande_nn_insights(event_data) -> List[Dict[str, Any]]:
     return insights
 
 
-def get_kind(kind: str):
-    if kind == "deployments":
-        return "Deployment"
-    if kind == "statefulsets":
-        return "StatefulSet"
-    if kind == "daemonsets":
-        return "DaemonSet"
-    if kind == "pods":
-        return "Pod"
-    if kind == "rollouts":
-        return "Rollout"
-    return kind
-
-
-def get_popeye_severity(priority: int):
-    if priority == 1:
-        return "Info"
-    if priority == 2:
-        return "Medium"
-    if priority == 3:
-        return "Critical"
-
-
 def handle_popeye_report(raw_content: dict, tenant: str, cloud_account_id: str, account_name: str):
-    logging.info("Processing popeye report for tenant {} , account id {}".format(tenant, cloud_account_id))
-    report = json.loads(raw_content["evidence"][0]["data"])[0]
-    service_keys = []
-    for r in report["data"]:
-        service_key = f'{r["namespace"]}/{get_kind(r["kind"])}/{r["name"]}'
-        service_keys.append(service_key)
-    resource_select_query = sql.SQL(
-        'select ksp.external_id , ksw.cloud_resource_id , ksw."name" , ksw."namespace", ksp.tenant_id , '
-        "ksp.cloud_account_id from k8s_pods ksp inner join k8s_workloads ksw on ksp.tenant_id = ksw.tenant_id "
-        "and ksp.cloud_account_id = ksw.cloud_account_id and ksp.workload_name = ksw.name and ksp.workload_type "
-        '= ksw.kind and ksp."namespace" = ksw."namespace" where ksp.external_id in %s and ksp.tenant_id = %s and '
-        'ksp.cloud_account_id = %s group by ksp.external_id , ksw.cloud_resource_id , ksw."name" , ksw."namespace"'
-        ", ksp.tenant_id , ksp.cloud_account_id"
-    ).format(sql.Identifier("cloud_resourses"))
-    resources_data = database.run_query(resource_select_query, [tuple(service_keys), tenant, cloud_account_id])
-
-    resources_map = {}
-    for r in resources_data:
-        resources_map[r[0]] = r
-
-    general_recommendations, resource_recommendations = process_popeye_report(
-        cloud_account_id, report, resources_map, tenant
+    # Popeye findings and scores are written by the api-server's scan orchestrator.
+    # A report from an old agent is dropped here instead of reaching the alert path.
+    logging.warning(
+        "Dropping popeye report for tenant %s, account id %s: Popeye findings come from the api-server scanner",
+        tenant,
+        cloud_account_id,
     )
-
-    recommendations = []
-    for key, value in general_recommendations.items():
-        if len(value) > 0 and "content" in r:
-            max_severity = max(resource["level"] if "level" in resource else 0 for resource in r["content"])
-            recommendation = {
-                "cloud_account_id": cloud_account_id,
-                "tenant_id": tenant,
-                "recommendation_action": "Modify",
-                "resource_id": None,
-                "category": "Configuration",
-                "rule_name": key + "_misconfigurations",
-                "recommendation": json.dumps(value),
-                "severity": get_popeye_severity(max_severity),
-                "status": "Open",
-                "account_object_id": key,
-            }
-            recommendations.append(recommendation)
-
-    for key, value in resource_recommendations.items():
-        if value["recommendation"]:
-            value["recommendation"] = json.dumps(value["recommendation"])
-            recommendations.append(value)
-
-    # collect unique rule name
-    rule_names = set([rec["rule_name"] for rec in recommendations])
-    # archieve recommendation
-
-    archive_existing_with_rules(cloud_account_id, tenant, "Configuration", rule_names)
-    upsert_recommendations(recommendations)
-    handle_popeye_score(cloud_account_id, report, tenant)
-
-
-def process_popeye_report(cloud_account_id, report, resources_map, tenant):
-    general_recommendations = {}
-    resource_recommendations = {}
-    for r in report["data"]:
-        service_key = f'{r["namespace"]}/{get_kind(r["kind"])}/{r["name"]}'
-        if service_key in resources_map:
-            handle_existing_resource_best_practices(
-                cloud_account_id, r, resource_recommendations, resources_map, service_key, tenant
-            )
-        else:
-            if r["kind"] not in general_recommendations:
-                general_recommendations[r["kind"]] = []
-            for content in r["content"]:
-                if content["level"] != 0:
-                    code, message = get_message_code_message(content)
-                    recommendation = {
-                        "namespace": r["namespace"],
-                        "kind": r["kind"],
-                        "container": r["container"],
-                        "name": r["name"],
-                        "message": message,
-                        "category": POPEYE_RULES_MAP.get(code, {}).get("category", ""),
-                    }
-                    general_recommendations[r["kind"]].append(recommendation)
-    return general_recommendations, resource_recommendations
-
-
-def get_message_code_message(content):
-    message = content["message"]
-    # extract id from the message
-    code = re.search(POPEYE_CODE_PATTERN, message)
-    if code:
-        # extract only number
-        code = code.group(0).split("-")[1].replace("]", "")
-        message = re.sub(POPEYE_CODE_PATTERN, "", message).strip()
-    return code, message
-
-
-def handle_existing_resource_best_practices(
-    cloud_account_id, r, resource_recommendations, resources_map, service_key, tenant
-):
-    resource = resources_map[service_key]
-    max_severity = max(resource["level"] if "level" in resource else 0 for resource in r["content"])
-    if service_key in resource_recommendations:
-        recommendation = resource_recommendations[service_key]
-    else:
-        recommendation = {
-            "cloud_account_id": cloud_account_id,
-            "tenant_id": tenant,
-            "resource_id": resource[1],
-            "recommendation_action": "Modify",
-            "category": "Configuration",
-            "rule_name": "misconfigurations",
-            "severity": get_popeye_severity(max_severity),
-            "recommendation": [],
-            "status": "Open",
-            "account_object_id": service_key,
-        }
-    for content in r["content"]:
-        if content["level"] != 0:
-            message = content["message"]
-            # extract id from the message
-            code = re.search(POPEYE_CODE_PATTERN, message)
-            if code:
-                # extract only number not brackets
-                code = code.group(0).split("-")[1].replace("]", "")
-
-                message = re.sub(POPEYE_CODE_PATTERN, "", message).strip()
-            insight = {
-                "namespace": r["namespace"],
-                "kind": r["kind"],
-                "container": r["container"],
-                "controller": resource[2],
-                "controller_kind": resource[3],
-                "name": r["name"],
-                "message": message,
-                "category": POPEYE_RULES_MAP.get(code, {}).get("category", ""),
-            }
-            recommendation["recommendation"].append(insight)
-            resource_recommendations[service_key] = recommendation
 
 
 def archive_existing_with_rule(cloud_account_id, tenant, category, rule_name):
@@ -2782,17 +2622,6 @@ def archive_existing_with_rule(cloud_account_id, tenant, category, rule_name):
         " rule_name = %s and status = 'Open'"
     )
     database.run_query(update_to_archieve, ["Archive", tenant, cloud_account_id, category, rule_name])
-
-
-def archive_existing_with_rules(cloud_account_id, tenant, category, rule_names):
-    if not rule_names:
-        return
-    placeholders = ",".join(["%s"] * len(rule_names))
-    update_to_archieve = (
-        "update recommendation set status = %s where tenant_id = %s and cloud_account_id = %s and"
-        f" category = %s and rule_name in ({placeholders}) and status = 'Open'"
-    )
-    database.run_query(update_to_archieve, ["Archive", tenant, cloud_account_id, category] + list(rule_names))
 
 
 def archive_image_scan_recommendations(cloud_account_id, tenant, image_name):
@@ -2839,17 +2668,6 @@ def dedup_recommendations(recommendations):
         else:
             logging.debug(f"Duplicate recommendation {rec}")
     return deduped_recommendations
-
-
-def handle_popeye_score(cloud_account_id, report, tenant):
-    score = report["score"]
-    score = {"score": score, "source": "popeye", "cloud_account_id": cloud_account_id, "tenant": tenant}
-    on_conflict = "ON CONFLICT (cloud_account_id, tenant, source) DO UPDATE SET score = (EXCLUDED.score)"
-    try:
-        logging.debug(f"inserting score for account_id {cloud_account_id}")
-        database.insert_data("cloud_account_score", [score], on_conflict=on_conflict)
-    except Exception:
-        logging.exception(f"Failed to insert row {json.dumps(score)}")
 
 
 def handle_kube_bench(raw_content: dict, tenant: str, cloud_account_id: str, account_name: str):
