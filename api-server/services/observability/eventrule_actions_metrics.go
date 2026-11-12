@@ -643,6 +643,11 @@ type observabilityMetricsActionParams struct {
 }
 
 func (a *observabilityMetricsAction) CanAutoExecute(ctx playbooks.PlaybookActionContext) bool {
+	// A VM account's card is its host's (eventrule_action_vm_metrics.go), never a
+	// workload's: decided before the query generators, which build pod queries.
+	if onVMAccount(ctx) {
+		return canAutoExecuteForVM(ctx)
+	}
 	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 	source, err := getMetricsSourceForAccount(requestCtx, ctx.GetAccountId(), "", "")
 	if err != nil || source == nil {
@@ -663,6 +668,9 @@ func (a *observabilityMetricsAction) CanAutoExecute(ctx playbooks.PlaybookAction
 }
 
 func (a *observabilityMetricsAction) AutoExecute(ctx playbooks.PlaybookActionContext) (playbooks.PlaybookActionResponse, error) {
+	if onVMAccount(ctx) {
+		return a.autoExecuteByVM(ctx)
+	}
 	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 	source, err := getMetricsSourceForAccount(requestCtx, ctx.GetAccountId(), "", "")
 	if err != nil || source == nil {
@@ -692,8 +700,9 @@ func (a *observabilityMetricsAction) AutoExecute(ctx playbooks.PlaybookActionCon
 }
 
 // autoExecuteByWorkload fetches workload CPU utilisation for the event's K8s
-// workload. It has no VM path, which is why vm_host_snapshot runs on every VM
-// alert; adding one means gating that action on it
+// workload. Events on a VM account never get here: autoExecuteByVM draws their
+// host's card. vm_host_snapshot still runs beside it on VMs with an inventory
+// row; making it step aside when this card covers the host is a separate change
 // (TestVMSnapshotRunsBecauseMetricsHasNoVMPath). It delegates to FetchMetricUtilisation, which builds the correct
 // query AND provider-specific options (label filters, groupBy, etc.) for every
 // supported metrics provider — prometheus, chronosphere, victoria_metrics,
