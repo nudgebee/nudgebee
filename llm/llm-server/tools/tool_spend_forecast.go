@@ -61,7 +61,7 @@ func (t SpendForecastTool) InputSchema() core.ToolSchema {
 			"by_service": {
 				Type: core.ToolSchemaTypeBoolean,
 				Description: "true: each account's top 5 services this month by spend and its 5 biggest changes against the same days last month, " +
-					"plus movers, the 5 biggest changes per currency across the accounts read, instead of account totals.",
+					"plus movers, the 5 biggest changes per currency across the accounts read, and account_totals, each account's own figures.",
 			},
 			"month": {
 				Type: core.ToolSchemaTypeString,
@@ -142,46 +142,45 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 		accountIDs = finopsAccountIDs(accounts)
 	}
 
-	data, err := doRPCQueryRequest(nbCtx, "spend_windows_v2", spendForecastQuery(accountIDs, byService, month, withYTD || accountID != ""))
-	if err != nil {
-		if nbCtx.Ctx != nil {
-			nbCtx.Ctx.GetLogger().Warn("spend_forecast: spend_windows_v2 query failed", "error", err, "scope", scope)
+	withYearToDate := withYTD || accountID != ""
+	rows, hasMore, readErr := spendForecastRead(nbCtx, spendForecastQuery(accountIDs, byService, month, withYearToDate), scope)
+	if readErr != "" {
+		return spendForecastError(readErr), nil
+	}
+	// accountRows are each account's own figures. By service they are a second
+	// read at account grain, so an answer quotes the account's projection and
+	// last month instead of adding up its services or borrowing one's change.
+	accountRows := rows
+	if byService {
+		var accountHasMore bool
+		accountRows, accountHasMore, readErr = spendForecastRead(nbCtx, spendForecastQuery(accountIDs, false, month, withYearToDate), scope)
+		if readErr != "" {
+			return spendForecastError(readErr), nil
 		}
-		return spendForecastError(fmt.Sprintf("could not read spend: %s. If it says the user lacks permission, tell the user that spend needs the Spend permission.", err.Error())), nil
-	}
-	var parsed struct {
-		Rows    []map[string]any `json:"rows"`
-		HasMore bool             `json:"has_more"`
-	}
-	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
-		return spendForecastError(fmt.Sprintf("could not read spend: unexpected response: %s", err.Error())), nil
+		hasMore = hasMore || accountHasMore
 	}
 
 	out := spendForecastResult{
 		Scope:        scope,
 		Grain:        "account",
-		Rows:         make([]map[string]any, 0, len(parsed.Rows)),
+		Rows:         make([]map[string]any, 0, len(rows)),
 		AccountsRead: []spendForecastAccount{},
 		Note:         note + spendForecastNote,
 		Account:      accountID,
 	}
-	if parsed.HasMore {
-		out.Note += " The list was cut at " + fmt.Sprint(len(parsed.Rows)) + " rows and is not complete, and neither are the totals or movers: name the accounts you need with target, or drop by_service."
+	if hasMore {
+		out.Note += " The list was cut at " + fmt.Sprint(len(rows)) + " rows and is not complete, and neither are the totals or movers: name the accounts you need with target, or drop by_service."
 	}
 	if byService {
 		out.Grain = "service"
 		out.Note += " " + spendForecastServiceNote
-		if withYTD {
-			out.Note += " Year to date is not read by service: call again without by_service for ytd_spend."
-		}
 	}
 	if month != "" {
 		out.Month = month
 		out.Note += " " + fmt.Sprintf(spendForecastClosedMonthNote, month)
 	}
 	listed := map[string]bool{}
-	unprojected := false
-	for _, row := range parsed.Rows {
+	accountOf := func(row map[string]any) string {
 		id, _ := row["account_id"].(string)
 		if !listed[id] {
 			listed[id] = true
@@ -195,23 +194,33 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 			delete(row, "projected_month_end")
 			delete(row, "run_rate_daily")
 		}
+		return id
+	}
+	for _, row := range rows {
+		id := accountOf(row)
 		out.Rows = append(out.Rows, spendForecastRow(row, names[id], byService))
-		if _, ok := row["projected_month_end"].(float64); !byService && month == "" && !ok {
-			unprojected = true
-		}
 	}
 	if byService {
-		out.Movers = spendForecastRankMovers(parsed.Rows, out.Rows)
+		out.AccountTotals = make([]map[string]any, 0, len(accountRows))
+		for _, row := range accountRows {
+			id := accountOf(row)
+			out.AccountTotals = append(out.AccountTotals, spendForecastRow(row, names[id], false))
+		}
+		out.Movers = spendForecastRankMovers(rows, out.Rows)
 		if len(out.Movers) == 0 && len(out.Rows) > 0 {
 			out.Note += " No service changed against the same days last month, so there are no movers: say so."
 		}
-	} else if unprojected {
-		out.Note += " " + spendForecastNoProjectionNote
 	}
-	if len(out.Rows) == 0 {
+	for _, row := range accountRows {
+		if _, ok := row["projected_month_end"].(float64); month == "" && !ok {
+			out.Note += " " + spendForecastNoProjectionNote
+			break
+		}
+	}
+	if len(accountRows) == 0 {
 		out.Note = note + "No billing rows for this scope: the account may have no billing data connected yet. Do not read this as zero spend."
 	}
-	earliest, latest, undated := spendForecastDataThroughRange(parsed.Rows)
+	earliest, latest, undated := spendForecastDataThroughRange(accountRows)
 	switch {
 	case earliest == "":
 	case earliest == latest && !undated:
@@ -221,8 +230,8 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 	default:
 		out.Note += fmt.Sprintf(" data_through differs by account (%s to %s): give each account its own date, never one date for all.", earliest, latest)
 	}
-	if scope == spendForecastScopeAllAccounts && !byService {
-		out.Totals = spendForecastTotals(parsed.Rows)
+	if scope == spendForecastScopeAllAccounts {
+		out.Totals = spendForecastTotals(accountRows)
 		for _, t := range out.Totals {
 			if month == "" && t.AccountsProjected < t.Accounts {
 				out.Note += " " + spendForecastPartialProjectionNote
@@ -238,13 +247,36 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 	return core.NBToolResponse{Data: string(body), Type: core.NBToolResponseTypeJson, Status: core.NBToolResponseStatusSuccess}, nil
 }
 
+// spendForecastRead runs one spend_windows_v2 query and returns its rows,
+// whether the engine cut the list, and an error message for the model.
+func spendForecastRead(nbCtx core.NbToolContext, query map[string]any, scope string) ([]map[string]any, bool, string) {
+	data, err := doRPCQueryRequest(nbCtx, "spend_windows_v2", query)
+	if err != nil {
+		if nbCtx.Ctx != nil {
+			nbCtx.Ctx.GetLogger().Warn("spend_forecast: spend_windows_v2 query failed", "error", err, "scope", scope)
+		}
+		return nil, false, fmt.Sprintf("could not read spend: %s. If it says the user lacks permission, tell the user that spend needs the Spend permission.", err.Error())
+	}
+	var parsed struct {
+		Rows    []map[string]any `json:"rows"`
+		HasMore bool             `json:"has_more"`
+	}
+	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
+		return nil, false, fmt.Sprintf("could not read spend: unexpected response: %s", err.Error())
+	}
+	return parsed.Rows, parsed.HasMore, ""
+}
+
 const spendForecastNote = "Figures run through data_through, the last day whose billing is final; the newest day is still being restated. " +
 	"Each row is one billing currency: never add rows with different currency_type. " +
 	"projected_month_end = month to date + run_rate_daily (the median day of the last 7) × days left."
 
 const spendForecastServiceNote = "Each account's service rows are its top 5 by spend (service_rank 1-5) and its 5 biggest changes " +
 	"(mover_rank 1-5, by the size of mtd_change, this month minus the same days last month); a row can be both. " +
-	"For which services grew, fell or changed most, quote movers as given, never rank the rows yourself."
+	"For which services grew, fell or changed most, quote movers as given, never rank the rows yourself. " +
+	"A service row's mtd_spend, lm_full_spend, projected_month_end and projected_vs_last_month_pct are that service's own. " +
+	"The account's own figures are in account_totals, one row per account and currency (and summed per currency in totals across accounts): " +
+	"quote only those for the account's spend, last month, projection or change, never a sum of service rows and never one service's change."
 
 const spendForecastClosedMonthNote = "These are the figures for %s, a closed month: mtd_spend is the month's spend through data_through, " +
 	"lm_same_period_spend is the whole month before when data_through is the month's last day (else its same days), and nothing is projected. " +
@@ -262,16 +294,18 @@ type spendForecastAccount struct {
 }
 
 type spendForecastResult struct {
-	Scope        string                 `json:"scope"`
-	Grain        string                 `json:"grain"`
-	Month        string                 `json:"month,omitempty"`
-	Account      string                 `json:"account_id,omitempty"`
-	DataThrough  string                 `json:"data_through,omitempty"`
-	Totals       []spendForecastTotal   `json:"totals,omitempty"`
-	Movers       []spendForecastMovers  `json:"movers,omitempty"`
-	Rows         []map[string]any       `json:"rows"`
-	AccountsRead []spendForecastAccount `json:"accounts_read"`
-	Note         string                 `json:"note"`
+	Scope       string `json:"scope"`
+	Grain       string `json:"grain"`
+	Month       string `json:"month,omitempty"`
+	Account     string `json:"account_id,omitempty"`
+	DataThrough string `json:"data_through,omitempty"`
+	// AccountTotals are each account's own figures when Rows are its services.
+	AccountTotals []map[string]any       `json:"account_totals,omitempty"`
+	Totals        []spendForecastTotal   `json:"totals,omitempty"`
+	Movers        []spendForecastMovers  `json:"movers,omitempty"`
+	Rows          []map[string]any       `json:"rows"`
+	AccountsRead  []spendForecastAccount `json:"accounts_read"`
+	Note          string                 `json:"note"`
 }
 
 // spendForecastTotal is one billing currency's sum across the accounts read,
