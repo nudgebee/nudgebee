@@ -378,34 +378,35 @@ func queryCreditsTotal(dbManager *common.DatabaseManager, tenantId string, accou
 	return credits, err
 }
 
+// SpendServiceExpr is the service a spends row (alias) is billed under: the
+// billing line's own product name, which every line carries, with 'Untagged'
+// for none. It is the Spend tab's grouping (api-server's
+// spendWindowsServiceExpr); change both together.
+func SpendServiceExpr(alias string) string {
+	return "COALESCE(" + alias + ".tags -> '" + spendTagsServiceKey + "' ->> 0, 'Untagged')"
+}
+
 func querySpendByService(dbManager *common.DatabaseManager, tenantId string, accountId string, filter string, currency *string, windowStart, windowEnd time.Time) ([]spendByServiceRow, error) {
-	// accountId scopes both spends and the resource set. resource_count is
-	// COUNT(DISTINCT resourse_id) below, not a row count, so the same
-	// resourse_id sharing several cloud_resourses rows (GCP sub-projects on one
-	// billing account, or repeated crawls that insert a new row instead of
-	// updating in place) still counts once. Deliberately NOT collapsed to one
-	// row per resourse_id upstream of the spend/savings joins: each duplicate
-	// row can carry its own spends rows (a new crawl row starts a new
-	// cloud_resource_id, and cost data keeps landing against whichever id was
-	// current that day), so joining spend against a single chosen row silently
-	// dropped whatever spend landed on the others.
+	// Services come from the bill line, not from the line's crawled resource:
+	// lines with no resource row (usage priced per SKU, resources the crawler
+	// never saw) would otherwise drop out, and the services would add up to
+	// less than the account. resource_count is COUNT(DISTINCT resourse_id), so
+	// one resourse_id on several cloud_resourses rows counts once.
 	accountFilter := ""
-	resourceAccountFilter := ""
 	args := []any{tenantId, windowStart, windowEnd}
 	if accountId != "" {
 		accountFilter = " AND spends.cloud_account = $4"
-		resourceAccountFilter = " AND cr.account = $4"
 		args = append(args, accountId)
 	}
 	accountFilter += spendCurrencyFilter(currency, &args)
 
-	// Optional case-insensitive service-name scope, applied early in the resource
-	// subquery so a question about one service narrows the resource set instead of
-	// returning the top-20.
+	// Optional case-insensitive service-name scope. It matches the billed name
+	// or the crawled resource's service name, so "elasticsearch" still finds
+	// AWS's "AmazonES".
 	nameFilter := ""
 	if filter != "" {
 		args = append(args, "%"+filter+"%")
-		nameFilter = fmt.Sprintf(" AND cr.service_name ILIKE $%d", len(args))
+		nameFilter = fmt.Sprintf(" AND (lines.service_name ILIKE $%[1]d OR bool_or(cr.service_name ILIKE $%[1]d))", len(args))
 	}
 
 	// Same window-fence reasoning as querySpendByCloudAccount: push the account
@@ -415,44 +416,43 @@ func querySpendByService(dbManager *common.DatabaseManager, tenantId string, acc
 		savingsScope += " AND r2.cloud_account_id = $4"
 	}
 
-	// The previous-period aggregate is computed per SERVICE over that service's
-	// full resource set, not per current-window resource. Joining the prior
-	// window through resources that also spent in the current window (the old
-	// shape) silently dropped every dollar attached to a resource that has since
-	// churned out — on a K8s account that undercounted the prior period by ~5x
-	// while the account-level query reported the true figure.
+	// A resource billed under several services (a VM's own line and its
+	// egress) takes its savings to the service it spends most on, so savings
+	// are not counted twice.
+	service := SpendServiceExpr("spends")
 	query := fmt.Sprintf(`
-		WITH resources AS (
-			SELECT cr.id, cr.resourse_id, cr.service_name
-			FROM cloud_resourses cr
-			WHERE cr.tenant = $1 AND cr.service_name IS NOT NULL%s%s
+		WITH lines AS (
+			SELECT %[1]s AS service_name, spends.cloud_resource_id, SUM(spends.amount) AS amount
+			FROM spends
+			WHERE spends.date >= $2 AND spends.date < $3 AND tenant = $1 AND spends.exclude_aggregate = false%[2]s
+			GROUP BY 1, 2
 		),
 		cur AS (
-			SELECT resources.service_name,
-				COUNT(DISTINCT resources.resourse_id)::int AS resource_count,
-				SUM(s.amount) AS amount,
-				SUM(r.estimated_savings) AS estimated_savings
-			FROM resources
-			INNER JOIN (
-				SELECT spends.cloud_resource_id, SUM(spends.amount) AS amount
-				FROM spends
-				WHERE spends.date >= $2 AND spends.date < $3 AND tenant = $1 AND spends.exclude_aggregate = false%s
-				GROUP BY spends.cloud_resource_id
-			) s ON s.cloud_resource_id = resources.id
-			LEFT JOIN `+PrimarySavingsSubquery("resource_id", savingsScope)+` r ON resources.id = r.resource_id
-			WHERE s.amount > 0
-			GROUP BY resources.service_name
+			SELECT lines.service_name,
+				COUNT(DISTINCT cr.resourse_id)::int AS resource_count,
+				SUM(lines.amount) AS amount
+			FROM lines
+			LEFT JOIN cloud_resourses cr ON cr.id = lines.cloud_resource_id
+			GROUP BY lines.service_name
+			HAVING SUM(lines.amount) <> 0%[3]s
+		),
+		owner AS (
+			SELECT DISTINCT ON (lines.cloud_resource_id) lines.cloud_resource_id, lines.service_name
+			FROM lines
+			WHERE lines.cloud_resource_id IS NOT NULL
+			ORDER BY lines.cloud_resource_id, lines.amount DESC, lines.service_name
+		),
+		savings AS (
+			SELECT owner.service_name, SUM(r.estimated_savings) AS estimated_savings
+			FROM owner
+			INNER JOIN `+PrimarySavingsSubquery("resource_id", savingsScope)+` r ON r.resource_id = owner.cloud_resource_id
+			GROUP BY owner.service_name
 		),
 		prev AS (
-			SELECT resources.service_name, SUM(s1.amount) AS amount
-			FROM resources
-			INNER JOIN (
-				SELECT spends.cloud_resource_id, SUM(spends.amount) AS amount
-				FROM spends
-				WHERE spends.date >= $2 - ($3 - $2) AND spends.date < $2 AND tenant = $1 AND spends.exclude_aggregate = false%s
-				GROUP BY spends.cloud_resource_id
-			) s1 ON s1.cloud_resource_id = resources.id
-			GROUP BY resources.service_name
+			SELECT %[1]s AS service_name, SUM(spends.amount) AS amount
+			FROM spends
+			WHERE spends.date >= $2 - ($3 - $2) AND spends.date < $2 AND tenant = $1 AND spends.exclude_aggregate = false%[2]s
+			GROUP BY 1
 		)
 		SELECT
 			cur.service_name,
@@ -463,13 +463,14 @@ func querySpendByService(dbManager *common.DatabaseManager, tenantId string, acc
 				THEN ROUND(((cur.amount - prev.amount) / prev.amount * 100)::numeric, 2)::float
 				ELSE 0
 			END AS percentage_change,
-			ROUND(COALESCE(cur.estimated_savings, 0)::numeric, 2)::float AS resource_estimated_saving,
+			ROUND(COALESCE(savings.estimated_savings, 0)::numeric, 2)::float AS resource_estimated_saving,
 			ROUND(SUM(cur.amount) OVER ()::numeric, 2)::float AS grand_total,
 			COUNT(*) OVER ()::int AS row_count
 		FROM cur
 		LEFT JOIN prev ON prev.service_name = cur.service_name
+		LEFT JOIN savings ON savings.service_name = cur.service_name
 		ORDER BY cur.amount DESC
-		LIMIT 20`, resourceAccountFilter, nameFilter, accountFilter, accountFilter)
+		LIMIT 20`, service, accountFilter, nameFilter)
 
 	rows := []spendByServiceRow{}
 	err := dbManager.Db.Select(&rows, query, args...)

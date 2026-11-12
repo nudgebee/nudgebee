@@ -516,14 +516,14 @@ func (a *FinOpsAgent) appendSpendContext(ctx *security.RequestContext, b *string
 	topServices := []topServiceRow{}
 	if err := dbManager.Db.SelectContext(queryCtx, &topServices,
 		`SELECT service_name, currency, amount FROM (
-		     SELECT cr.service_name AS service_name, COALESCE(s.unit, '') AS currency,
+		     SELECT `+tools.SpendServiceExpr("s")+` AS service_name, COALESCE(s.unit, '') AS currency,
 		            ROUND(SUM(s.amount)::numeric, 2)::float AS amount,
 		            row_number() OVER (PARTITION BY COALESCE(s.unit, '') ORDER BY SUM(s.amount) DESC) AS rank_in_currency
 		     FROM spends s
-		     JOIN cloud_resourses cr ON cr.id = s.cloud_resource_id
 		     WHERE s.tenant = $1 AND s.cloud_account = $2 AND s.date >= $3 AND s.date < $4
-		       AND s.exclude_aggregate = false AND cr.service_name IS NOT NULL AND s.amount > 0
-		     GROUP BY cr.service_name, COALESCE(s.unit, '')
+		       AND s.exclude_aggregate = false
+		     GROUP BY 1, 2
+		     HAVING SUM(s.amount) > 0
 		 ) ranked
 		 WHERE rank_in_currency <= 3
 		 ORDER BY currency, amount DESC`,
