@@ -1003,10 +1003,11 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	if response.Followup.Question != "" && (agentStatus == AgentExecutionStatusWaiting || strings.EqualFold(string(agentStatus), string(AgentExecutionStatusWaiting))) {
 		// CRITICAL: Ensure the followup request points to THIS agent (the parent)
 		// so that the next user turn correctly resumes this agent instead of jumping to the child.
+		raisedBy := response.Followup.AgentId
 		response.Followup.AgentId = agentId
 		response.Followup.AgentName = agent.GetName()
 
-		syncAgentFollowupMessage(ctx, GetConversationDao(), request, agent.GetName(), response.Followup)
+		syncAgentFollowupMessage(ctx, GetConversationDao(), request, agent.GetName(), response.Followup, raisedBy)
 	}
 
 	var conversationStatus ConversationStatus
@@ -1120,7 +1121,7 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 // covering this would otherwise have to swap the package-global, which races
 // with the fire-and-forget goroutines other tests leave running (caught by
 // -race in CI).
-func syncAgentFollowupMessage(ctx *security.RequestContext, dao IConversationDao, request NBAgentRequest, agentName string, followUpRequest FollowupRequest) {
+func syncAgentFollowupMessage(ctx *security.RequestContext, dao IConversationDao, request NBAgentRequest, agentName string, followUpRequest FollowupRequest, raisedBy uuid.UUID) {
 	agents, err := dao.ListConversationAgents("", followUpRequest.AgentId.String())
 	if err == nil && len(agents) > 0 {
 		existingAgent := agents[0]
@@ -1128,6 +1129,16 @@ func syncAgentFollowupMessage(ctx *security.RequestContext, dao IConversationDao
 			// Agent already has a followup message - check if it's currently waiting
 			fmsg, fErr := dao.GetConversationMessage(existingAgent.FollowupMessageID.String(), request.AccountId, request.ConversationId)
 			if fErr == nil && fmsg.Status != ConversationStatusCompleted {
+				// A sub-agent's question passing up: the sub-agent already saved it with
+				// its own tool call id. Overwriting it with this agent's call id makes the
+				// user's answer land on this agent's call instead of the sub-agent's (#33492).
+				if raisedBy != uuid.Nil && raisedBy != followUpRequest.AgentId {
+					ctx.GetLogger().Info("followup: sub-agent already saved this followup, keeping its config",
+						"agentId", followUpRequest.AgentId.String(),
+						"raisedBy", raisedBy.String(),
+						"followupMessageId", existingAgent.FollowupMessageID)
+					return
+				}
 				ctx.GetLogger().Info("followup: agent already has an active followup message, updating config",
 					"agentId", followUpRequest.AgentId.String(),
 					"followupMessageId", existingAgent.FollowupMessageID)
