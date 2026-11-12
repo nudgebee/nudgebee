@@ -62,6 +62,30 @@ func (s *JiraService) GetAttachment(ctx *gin.Context, config models.TicketConfig
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create Jira client: %w", err)
 	}
+	return downloadJiraIssueAttachment(ctx, jc, ticketID, attachmentID)
+}
+
+// downloadJiraIssueAttachment streams an attachment only when it is one of the
+// issue's own: Jira downloads attachments by id alone, so the id is checked
+// against the issue's attachment list (which also holds the files inlined in
+// its comments) first.
+func downloadJiraIssueAttachment(ctx context.Context, jc *jira.Client, ticketID, attachmentID string) (string, io.ReadCloser, error) {
+	issue, _, err := jc.Issue.GetWithContext(ctx, ticketID, &jira.GetQueryOptions{Fields: "attachment"})
+	if err != nil {
+		return "", nil, fmt.Errorf("jira get attachment: load issue: %w", err)
+	}
+	onIssue := false
+	if issue != nil && issue.Fields != nil {
+		for _, a := range issue.Fields.Attachments {
+			if a != nil && a.ID == attachmentID {
+				onIssue = true
+				break
+			}
+		}
+	}
+	if !onIssue {
+		return "", nil, ticket.ErrAttachmentNotOnTicket
+	}
 	resp, err := jc.Issue.DownloadAttachmentWithContext(ctx, attachmentID)
 	if err != nil {
 		return "", nil, fmt.Errorf("jira get attachment: %w", err)

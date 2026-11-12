@@ -9,6 +9,7 @@ import (
 	"nudgebee/tickets-server/common"
 	"nudgebee/tickets-server/models"
 	"nudgebee/tickets-server/services"
+	ticketmgr "nudgebee/tickets-server/services/ticket"
 	"strconv"
 	"strings"
 
@@ -307,6 +308,10 @@ func GetTicketAttachment(ctx *gin.Context) {
 	}
 
 	contentType, data, err := services.FetchTicketAttachment(ctx, ticket)
+	if errors.Is(err, ticketmgr.ErrAttachmentNotOnTicket) {
+		ctx.JSON(http.StatusNotFound, gin.H{"error": "attachment not found"})
+		return
+	}
 	if err != nil {
 		slog.Error("Failed to fetch attachment due to:", "ticketID", ticket.TicketID, "attachmentID", ticket.AttachmentID, "error", slog.AnyValue(err))
 		ctx.JSON(http.StatusBadGateway, gin.H{"error": "failed to fetch attachment"})

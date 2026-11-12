@@ -364,14 +364,47 @@ func fetchServiceNowIncidentAttachments(ctx context.Context, config models.Ticke
 	return entries, nil
 }
 
+// serviceNowAttachmentListed reports whether attachmentID is one of the
+// attachments in an incident's timeline entries.
+func serviceNowAttachmentListed(entries []models.Comments, attachmentID string) bool {
+	for _, e := range entries {
+		for _, a := range e.Attachments {
+			if a.ID == attachmentID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // GetAttachment streams a ServiceNow incident attachment's bytes. The browser
 // cannot fetch ServiceNow's attachment URL directly - it requires the same
 // instance credentials this request authenticates with, which only ticket-server
 // holds - so callers must proxy through this rather than linking the file URL.
 func (s *ServiceNowService) GetAttachment(ctx *gin.Context, config models.TicketConfigurations, ticketID, attachmentID string) (string, io.ReadCloser, error) {
+	if err := utils.ValidateServiceNowTicketID(ticketID); err != nil {
+		return "", nil, fmt.Errorf("invalid incident ID: %w", err)
+	}
 	base := strings.TrimRight(config.URL, "/")
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		base = "https://" + base
+	}
+	// The file endpoint takes the attachment's sys_id alone, so it is checked
+	// against the incident's own attachments (the list its timeline shows) first.
+	record, err := getServiceNowIncidentRecord(ctx, config, ticketID)
+	if err != nil {
+		return "", nil, fmt.Errorf("snow get attachment: load incident: %w", err)
+	}
+	sysID := refValue(record["sys_id"])
+	if sysID == "" {
+		return "", nil, fmt.Errorf("incident %s has no sys_id", ticketID)
+	}
+	onIncident, err := fetchServiceNowIncidentAttachments(ctx, config, base, sysID)
+	if err != nil {
+		return "", nil, fmt.Errorf("snow get attachment: list incident attachments: %w", err)
+	}
+	if !serviceNowAttachmentListed(onIncident, attachmentID) {
+		return "", nil, ticket.ErrAttachmentNotOnTicket
 	}
 	endpoint := fmt.Sprintf("%s/api/now/attachment/%s/file", base, url.PathEscape(attachmentID))
 
