@@ -407,6 +407,25 @@ func TestValidateWorkflow(t *testing.T) {
 		assert.Contains(t, err.Error(), "filter_invalid_syntax")
 	})
 
+	// #43832: a filter with no template tags renders as itself, so it never matches.
+	t.Run("Event trigger - filter without template tags rejected", func(t *testing.T) {
+		wf := eventWorkflow(map[string]any{"filter": `event.event_type == "ConfigurationChange/KubernetesResource/Change"`})
+		err := model.ValidateWorkflow(wf)
+		if !assert.Error(t, err) {
+			return
+		}
+		assert.Contains(t, err.Error(), "filter_invalid_syntax")
+		var ve validator.ValidationErrors
+		if assert.ErrorAs(t, err, &ve) {
+			assert.Equal(t, `Event trigger filter: Filter expression should use template syntax like {{ event.property == "value" }}`, ve[0].Param())
+		}
+	})
+
+	t.Run("Event trigger - templated filter accepted", func(t *testing.T) {
+		wf := eventWorkflow(map[string]any{"filter": `{{ event.event_type == "ConfigurationChange/KubernetesResource/Change" }}`})
+		assert.NoError(t, model.ValidateWorkflow(wf))
+	})
+
 	t.Run("Event trigger - accounts list accepted", func(t *testing.T) {
 		wf := eventWorkflow(map[string]any{"event_type": "alert", "accounts": []any{"acct-a", "acct-b"}})
 		assert.NoError(t, model.ValidateWorkflow(wf))

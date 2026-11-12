@@ -22,6 +22,8 @@ var EventFilterValidator = func(filter string) error {
 	return err
 }
 
+const eventFilterNeedsTemplateMsg = `Event trigger filter: Filter expression should use template syntax like {{ event.property == "value" }}`
+
 // ValidateFilterDelimiters checks that brackets, parentheses, and braces are
 // properly balanced within a filter string, taking into account strings and comments.
 func ValidateFilterDelimiters(filter string) error {
@@ -781,6 +783,11 @@ func (t Trigger) Validate(sl validator.StructLevel) {
 				return
 			}
 			if s != "" {
+				// Mirrors the builder form: a filter with no template tags renders as itself and never matches.
+				if strings.TrimSpace(s) != "" && !strings.Contains(s, "{{") && !strings.Contains(s, "{%") {
+					sl.ReportError(t.Params, "params", "Params", "filter_invalid_syntax", eventFilterNeedsTemplateMsg)
+					return
+				}
 				if err := EventFilterValidator(s); err != nil {
 					sl.ReportError(t.Params, "params", "Params", "filter_invalid_syntax", "Invalid Jinja (Gonja) filter: "+err.Error())
 					return
