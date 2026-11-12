@@ -2158,9 +2158,9 @@ const IntegrationDynamicFormModal = ({
     const token = editData?.integration_config_values?.token;
     return typeof token === 'string' ? buildWebhookUrl(integrationName, token) : '';
   }, [editData, integrationName]);
-  // The header-auth setup the create screen offers (the Alertmanager receiver),
-  // rebuilt for a reopened row, so the edit view does not leave the
-  // token-in-URL as the only thing to copy.
+  // The header-auth setup the create screen offers (Alertmanager receiver,
+  // ScienceLogic snippet), rebuilt for a reopened row, so the edit view does not
+  // leave the token-in-URL as the only thing to copy.
   const existingWebhookTemplate =
     existingWebhookUrl && webhookConfig[integrationName]?.buildTemplate
       ? webhookConfig[integrationName].buildTemplate(editData?.integration_config_values?.token)
