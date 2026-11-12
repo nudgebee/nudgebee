@@ -94,7 +94,9 @@ func (a *serviceEndpointsAction) Execute(ctx PlaybookActionContext, rawParams ma
 	}
 
 	// One relay call for all three workload kinds — GetResource concatenates
-	// comma-separated resource types into a flat array.
+	// comma-separated resource types into a flat array. When it fails the
+	// report must not conclude anything from the empty list: "the selector
+	// matches none of the 0 workloads" would read as the cause.
 	var workloads []workloadTemplate
 	wlData, _, err := getResourceViaRelay(ctx, map[string]any{
 		"resource_type":  "deployments,statefulsets,daemonsets",
@@ -103,8 +105,12 @@ func (a *serviceEndpointsAction) Execute(ctx PlaybookActionContext, rawParams ma
 		"namespace":      []string{namespace},
 		"all_namespaces": false,
 	})
-	if err == nil {
+	workloadsListed := err == nil
+	if workloadsListed {
 		workloads = workloadTemplatesFromList(wlData, namespace)
+	} else {
+		slog.Warn("service_endpoints_enricher: could not list workloads",
+			"error", err, "namespace", namespace, "service", serviceName)
 	}
 
 	facts := serviceAgeFacts{now: time.Now().UTC()}
@@ -121,7 +127,7 @@ func (a *serviceEndpointsAction) Execute(ctx PlaybookActionContext, rawParams ma
 		}
 	}
 
-	text, insights := buildServiceEndpointsReport(namespace, serviceName, selector, addressCount, workloads, facts)
+	text, insights := buildServiceEndpointsReport(namespace, serviceName, selector, addressCount, workloads, workloadsListed, facts)
 
 	return serviceEndpointsMarkdownResponse{
 		Title: "Service endpoint status (live)",
@@ -141,8 +147,9 @@ func (a *serviceEndpointsAction) Execute(ctx PlaybookActionContext, rawParams ma
 
 // buildServiceEndpointsReport renders the markdown body + insights. Split out
 // (pure) so tests can cover the broken / recovered / selector-removed states
-// without a relay.
-func buildServiceEndpointsReport(namespace, serviceName string, selector map[string]string, addressCount int, workloads []workloadTemplate, facts serviceAgeFacts) (string, []PlaybookActionResponseInsight) {
+// without a relay. workloadsListed is false when the workload list could not be
+// fetched: workloads is then empty for lack of data, not because none exist.
+func buildServiceEndpointsReport(namespace, serviceName string, selector map[string]string, addressCount int, workloads []workloadTemplate, workloadsListed bool, facts serviceAgeFacts) (string, []PlaybookActionResponseInsight) {
 	var b strings.Builder
 	insights := []PlaybookActionResponseInsight{}
 	selStr := formatLabelMap(selector)
@@ -169,6 +176,10 @@ func buildServiceEndpointsReport(namespace, serviceName string, selector map[str
 		fmt.Fprintf(&b, "- %s\n", line)
 	}
 
+	if !workloadsListed && len(selector) > 0 {
+		b.WriteString("- Workload pod templates: *unavailable (could not list deployments, statefulsets and daemonsets)*\n")
+	}
+
 	anyMatch := false
 	if len(workloads) > 0 && len(selector) > 0 {
 		fmt.Fprintf(&b, "\n**Workload pod templates in `%s`:**\n\n", namespace)
@@ -191,6 +202,16 @@ func buildServiceEndpointsReport(namespace, serviceName string, selector map[str
 			Message: fmt.Sprintf("Service %s/%s now has %d endpoint address(es) — the selector mismatch appears resolved",
 				namespace, serviceName, addressCount),
 		})
+	case len(selector) > 0 && !workloadsListed:
+		// Without the workload list there is no telling whether the selector
+		// matches one, so report only what is known.
+		if addressCount == 0 {
+			insights = append(insights, PlaybookActionResponseInsight{
+				Severity: "High",
+				Message: fmt.Sprintf("Service %s/%s still has no endpoints; its namespace's workloads could not be listed, so whether the selector (%s) matches one is unknown",
+					namespace, serviceName, selStr) + facts.summary(),
+			})
+		}
 	case len(selector) > 0 && !anyMatch:
 		insights = append(insights, PlaybookActionResponseInsight{
 			Severity: "Critical",

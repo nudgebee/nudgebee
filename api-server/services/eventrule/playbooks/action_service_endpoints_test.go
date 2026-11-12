@@ -23,7 +23,7 @@ func TestBuildServiceEndpointsReport(t *testing.T) {
 
 	t.Run("still broken -> Critical insight + comparison table", func(t *testing.T) {
 		text, insights := buildServiceEndpointsReport(
-			"demo", "web-svc", map[string]string{"app": "wrong-label"}, 0, workloads, serviceAgeFacts{})
+			"demo", "web-svc", map[string]string{"app": "wrong-label"}, 0, workloads, true, serviceAgeFacts{})
 		assert.Contains(t, text, "0 addresses — still not routing traffic")
 		assert.Contains(t, text, "app=wrong-label")
 		assert.Contains(t, text, "| web | `app=web` | ✗ |")
@@ -35,7 +35,7 @@ func TestBuildServiceEndpointsReport(t *testing.T) {
 
 	t.Run("recovered -> Info insight", func(t *testing.T) {
 		text, insights := buildServiceEndpointsReport(
-			"demo", "web-svc", map[string]string{"app": "web"}, 3, workloads, serviceAgeFacts{})
+			"demo", "web-svc", map[string]string{"app": "web"}, 3, workloads, true, serviceAgeFacts{})
 		assert.Contains(t, text, "3 address(es) — appears recovered")
 		if assert.Len(t, insights, 1) {
 			assert.Equal(t, "Info", insights[0].Severity)
@@ -45,7 +45,7 @@ func TestBuildServiceEndpointsReport(t *testing.T) {
 
 	t.Run("selector matches template but zero addresses -> High insight", func(t *testing.T) {
 		text, insights := buildServiceEndpointsReport(
-			"demo", "web-svc", map[string]string{"app": "web"}, 0, workloads, serviceAgeFacts{})
+			"demo", "web-svc", map[string]string{"app": "web"}, 0, workloads, true, serviceAgeFacts{})
 		assert.Contains(t, text, "| web | `app=web` | ✓ |")
 		if assert.Len(t, insights, 1) {
 			assert.Equal(t, "High", insights[0].Severity)
@@ -53,8 +53,40 @@ func TestBuildServiceEndpointsReport(t *testing.T) {
 		}
 	})
 
+	// The workload list failed: no table, and no conclusion drawn from the empty
+	// list — "matches none of the 0 workload pod template(s)" would read as the
+	// cause of the outage.
+	t.Run("workloads not listed -> unavailable, no mismatch claim", func(t *testing.T) {
+		text, insights := buildServiceEndpointsReport(
+			"demo", "web-svc", map[string]string{"app": "web"}, 0, nil, false, serviceAgeFacts{})
+		assert.Contains(t, text, "Workload pod templates: *unavailable")
+		assert.NotContains(t, text, "| Workload |")
+		if assert.Len(t, insights, 1) {
+			assert.Equal(t, "High", insights[0].Severity)
+			assert.Contains(t, insights[0].Message, "could not be listed")
+			assert.NotContains(t, insights[0].Message, "matches none")
+		}
+	})
+
+	t.Run("workloads not listed but endpoints back -> still Info", func(t *testing.T) {
+		_, insights := buildServiceEndpointsReport(
+			"demo", "web-svc", map[string]string{"app": "web"}, 2, nil, false, serviceAgeFacts{})
+		if assert.Len(t, insights, 1) {
+			assert.Equal(t, "Info", insights[0].Severity)
+		}
+	})
+
+	t.Run("workloads listed and none in the namespace -> mismatch is real", func(t *testing.T) {
+		_, insights := buildServiceEndpointsReport(
+			"demo", "web-svc", map[string]string{"app": "web"}, 0, nil, true, serviceAgeFacts{})
+		if assert.Len(t, insights, 1) {
+			assert.Equal(t, "Critical", insights[0].Severity)
+			assert.Contains(t, insights[0].Message, "matches none of the 0 workload pod template(s)")
+		}
+	})
+
 	t.Run("selector removed -> noted, no insight", func(t *testing.T) {
-		text, insights := buildServiceEndpointsReport("demo", "web-svc", nil, 0, workloads, serviceAgeFacts{})
+		text, insights := buildServiceEndpointsReport("demo", "web-svc", nil, 0, workloads, true, serviceAgeFacts{})
 		assert.Contains(t, text, "selector was removed")
 		assert.Empty(t, insights)
 	})
@@ -160,7 +192,7 @@ func TestServiceAgeFactsInReport(t *testing.T) {
 
 	t.Run("old Service with an alert on record for months", func(t *testing.T) {
 		facts := serviceAgeFacts{now: now, createdAt: created, hasCreatedAt: true, alerts: &alertHistory{first: firstAlert}}
-		text, insights := buildServiceEndpointsReport("demo", "legacy-proxy", selector, 0, workloads, facts)
+		text, insights := buildServiceEndpointsReport("demo", "legacy-proxy", selector, 0, workloads, true, facts)
 		assert.Contains(t, text, "- Service created: Oct 25, 2023 (2 years ago)")
 		assert.Contains(t, text, "- First alert for this Service on record: Jul 30, 2026 (2 months ago)")
 		if assert.Len(t, insights, 1) {
@@ -173,7 +205,7 @@ func TestServiceAgeFactsInReport(t *testing.T) {
 
 	t.Run("no earlier alert on record", func(t *testing.T) {
 		facts := serviceAgeFacts{now: now, alerts: &alertHistory{}}
-		text, insights := buildServiceEndpointsReport("demo", "legacy-proxy", selector, 0, workloads, facts)
+		text, insights := buildServiceEndpointsReport("demo", "legacy-proxy", selector, 0, workloads, true, facts)
 		assert.Contains(t, text, "- No earlier alert for this Service on record")
 		assert.NotContains(t, text, "Service created")
 		if assert.Len(t, insights, 1) {
@@ -182,7 +214,7 @@ func TestServiceAgeFactsInReport(t *testing.T) {
 	})
 
 	t.Run("history not read: no fact lines, message unchanged", func(t *testing.T) {
-		text, insights := buildServiceEndpointsReport("demo", "legacy-proxy", selector, 0, workloads, serviceAgeFacts{now: now})
+		text, insights := buildServiceEndpointsReport("demo", "legacy-proxy", selector, 0, workloads, true, serviceAgeFacts{now: now})
 		assert.NotContains(t, text, "alert for this Service")
 		if assert.Len(t, insights, 1) {
 			assert.True(t, strings.HasSuffix(insights[0].Message, "in the namespace"), insights[0].Message)
@@ -191,7 +223,7 @@ func TestServiceAgeFactsInReport(t *testing.T) {
 
 	t.Run("scaled-to-zero insight carries the facts too", func(t *testing.T) {
 		facts := serviceAgeFacts{now: now, alerts: &alertHistory{first: firstAlert}}
-		_, insights := buildServiceEndpointsReport("demo", "legacy-proxy", map[string]string{"app": "web"}, 0, workloads, facts)
+		_, insights := buildServiceEndpointsReport("demo", "legacy-proxy", map[string]string{"app": "web"}, 0, workloads, true, facts)
 		if assert.Len(t, insights, 1) {
 			assert.Equal(t, "High", insights[0].Severity)
 			assert.Contains(t, insights[0].Message, "The first alert for it on record fired Jul 30, 2026")
@@ -200,7 +232,7 @@ func TestServiceAgeFactsInReport(t *testing.T) {
 
 	t.Run("recovered Service carries no age facts in the insight", func(t *testing.T) {
 		facts := serviceAgeFacts{now: now, createdAt: created, hasCreatedAt: true, alerts: &alertHistory{first: firstAlert}}
-		_, insights := buildServiceEndpointsReport("demo", "legacy-proxy", selector, 2, workloads, facts)
+		_, insights := buildServiceEndpointsReport("demo", "legacy-proxy", selector, 2, workloads, true, facts)
 		if assert.Len(t, insights, 1) {
 			assert.Equal(t, "Info", insights[0].Severity)
 			assert.NotContains(t, insights[0].Message, "created")
