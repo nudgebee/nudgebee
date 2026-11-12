@@ -975,10 +975,26 @@ class GroupedMessageHandler:
 
     @staticmethod
     def _unwrap_entry(raw):
-        """(payload, retry platforms or None, attempts); a brand-new entry has no wrapper."""
+        """(payload, where it is still owed or None, attempts); a brand-new entry has
+        no wrapper. A retry names the channels it is owed to; one queued by an
+        older pod names only platforms."""
         if isinstance(raw, dict) and "payload" in raw and "attempts" in raw:
-            return raw["payload"], raw.get("retry_platforms") or None, raw["attempts"]
+            if raw.get("retry_destinations"):
+                owed = {"destinations": retry_keys(raw["retry_destinations"])}
+            elif raw.get("retry_platforms"):
+                owed = {"platforms": set(raw["retry_platforms"])}
+            else:
+                owed = None
+            return raw["payload"], owed, raw["attempts"]
         return raw, None, 0
+
+    @staticmethod
+    def _still_owed(owed, route_key):
+        if not owed:
+            return True
+        if "destinations" in owed:
+            return route_key in owed["destinations"]
+        return route_key[0] in owed["platforms"]
 
     async def _claim_batch(self, key, claim_key):
         """RENAME atomically moves the batch out of `key`, so a push that
@@ -1083,18 +1099,18 @@ class GroupedMessageHandler:
         return {str(account_id): name for account_id, name in rows if name}
 
     async def _send_batch(self, session, tenant_id, orig_type, batch, routes, installed_platforms, dispatch):
-        """Returns (attempted indexes, {index: still-pending platforms}, raw
-        responses, [(title, attempt, that route's responses), ...] to record once
-        the session this ran in has closed)."""
+        """Returns (attempted indexes, {index: retry keys of the channels still
+        owed it}, raw responses, [(title, attempt, that route's responses), ...]
+        to record once the session this ran in has closed)."""
         attempted_indexes = set()
-        failed_platforms_by_index = defaultdict(set)
+        failed_destinations_by_index = defaultdict(set)
         platform_responses = []
         sent = []
         account_names = await self._batch_account_names(session, tenant_id, batch) if orig_type == "batch" else None
         for ip, channel, indexes in routes:
-            # batch[i][1] is the item's pending-platforms list on a retry;
-            # skip a platform that's already delivered it.
-            effective_indexes = [i for i in indexes if not batch[i][1] or ip.platform in batch[i][1]]
+            route_key = retry_key(ip, channel)
+            # On a retry, skip a channel that already has the item.
+            effective_indexes = [i for i in indexes if self._still_owed(batch[i][1], route_key)]
             if not effective_indexes:
                 continue
             attempted_indexes.update(effective_indexes)
@@ -1122,34 +1138,49 @@ class GroupedMessageHandler:
             dispatch.attempt = max(dispatch.attempt, attempt)
             sent.append((dispatch.title, attempt, responses))
             platform_responses.extend(responses)
-            if any(isinstance(r, dict) and r.get("status") == "failed" for r in responses):
+            failures = [r for r in responses if isinstance(r, dict) and r.get("status") == "failed"]
+            if any(r.get("retryable") is not False for r in failures):
                 for i in effective_indexes:
-                    failed_platforms_by_index[i].add(ip.platform)
+                    failed_destinations_by_index[i].add(route_key)
+            elif failures:
+                LOG.warning("Digest %s not delivered to %s, and sending again cannot help", orig_type, route_key)
         await MessageService._save_stored_cards(session, dispatch, platform_responses)
-        return attempted_indexes, failed_platforms_by_index, platform_responses, sent
+        return attempted_indexes, failed_destinations_by_index, platform_responses, sent
 
     @staticmethod
-    def _build_retry_entries(key, batch, attempted_indexes, failed_platforms_by_index):
-        """Items still owed to a platform, capped at task_retry_count — past that, drop rather than hold forever."""
+    def _build_retry_entries(key, batch, attempted_indexes, failed_destinations_by_index):
+        """Items still owed to a channel, capped at task_retry_count — past that, drop rather than hold forever."""
         retry_entries = []
         for i, (payload, _, attempts) in enumerate(batch):
             if i not in attempted_indexes:
                 continue  # stopped by rules this round, same as before: drop, don't hold
-            still_pending = failed_platforms_by_index.get(i)
+            still_pending = sorted(failed_destinations_by_index.get(i) or (), key=str)
             if not still_pending:
-                continue  # delivered to every platform it was attempted on
+                continue  # delivered to every channel it was attempted on, or failed there for good
+            platforms = sorted({platform for platform, _, _ in still_pending})
             attempts += 1
             if attempts > settings.notifications.task_retry_count:
                 LOG.error(
                     "Dropping grouped alert for %s after %d failed attempts to %s",
                     key,
                     attempts,
-                    sorted(still_pending),
+                    platforms,
                 )
                 continue
+            destinations = [
+                {"platform": platform, "destination_id": destination_id, "channel_id": channel_id}
+                for platform, destination_id, channel_id in still_pending
+            ]
+            # retry_platforms too: a pod still on the older code reads only that.
             retry_entries.append(
                 json.dumps(
-                    {"payload": payload, "retry_platforms": sorted(still_pending), "attempts": attempts}, default=str
+                    {
+                        "payload": payload,
+                        "retry_destinations": destinations,
+                        "retry_platforms": platforms,
+                        "attempts": attempts,
+                    },
+                    default=str,
                 )
             )
         return retry_entries
@@ -1181,7 +1212,7 @@ class GroupedMessageHandler:
 
         LOG.warning(
             "Not all notifications sent successfully for %s (responses: %s), re-queued %d item(s) for the "
-            "failed platform(s) only",
+            "failed channel(s) only",
             key,
             platform_responses,
             len(retry_entries),
@@ -1256,7 +1287,7 @@ class GroupedMessageHandler:
                         await self._release_claim(key, claim_key, due_key)
                         return {"status": "ok"}
 
-                    attempted_indexes, failed_platforms_by_index, platform_responses, sent = await self._send_batch(
+                    attempted_indexes, failed_destinations_by_index, platform_responses, sent = await self._send_batch(
                         session, tenant_id, orig_type, batch, routes, installed_platforms, dispatch
                     )
 
@@ -1267,7 +1298,7 @@ class GroupedMessageHandler:
                         getattr(self.message_service, "engine", None), dispatch, route_responses
                     )
 
-                retry_entries = self._build_retry_entries(key, batch, attempted_indexes, failed_platforms_by_index)
+                retry_entries = self._build_retry_entries(key, batch, attempted_indexes, failed_destinations_by_index)
                 return await self._finalize_flush(key, claim_key, due_key, retry_entries, platform_responses)
 
             except Exception as e:

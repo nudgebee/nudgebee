@@ -686,6 +686,84 @@ def test_partial_failure_retries_only_the_platform_that_failed(monkeypatch):
     assert ANOMALY_KEY not in redis_fake.lists
 
 
+def _two_slack_channels(monkeypatch, failure):
+    """A digest routed to OPS and FINOPS on one Slack install; FINOPS fails with
+    `failure` until it is cleared. Returns (handler, redis fake, posts by channel)."""
+    service = _service({PROD: [_deliver(OPS), _deliver(FINOPS)]}, monkeypatch)
+    failing = {"C-FINOPS": failure}
+    posts = []
+
+    async def send(_session, _tenant, kwargs, notification_type, platforms):
+        channel_id = platforms[0].to_channel["id"]
+        if channel_id in failing:
+            return [{"status": "failed", "platform": "slack", **failing[channel_id]}]
+        posts.append(channel_id)
+        return [{"status": "success", "platform": "slack"}]
+
+    service.send_template_notification = send
+    service._group_tasks = {}
+    service._flush_locks = defaultdict(asyncio.Lock)
+    redis_fake = _Redis([_anomaly(PROD, "cpu")])
+    handler = GroupedMessageHandler(SimpleNamespace(redis_client=redis_fake), service)
+    return handler, redis_fake, posts, failing
+
+
+def test_a_digest_retry_resends_only_the_channel_that_failed(monkeypatch):
+    handler, redis_fake, posts, failing = _two_slack_channels(
+        monkeypatch, {"reason": "platform_unavailable", "retryable": True}
+    )
+
+    async def flush_twice():
+        # One event loop for both flushes: the handler's locks and its retry timer belong to it.
+        first = await handler._flush_group(ANOMALY_KEY)
+        assert first["status"] == "partial_failure"
+        assert posts == ["C-OPS"]
+        requeued = json.loads(redis_fake.lists[ANOMALY_KEY][0])
+        assert [d["channel_id"] for d in requeued["retry_destinations"]] == ["C-FINOPS"]
+
+        failing.clear()  # the channel recovers
+        handler._group_tasks.pop(ANOMALY_KEY)["task"].cancel()
+        second = await handler._flush_group(ANOMALY_KEY)
+        assert second == {"status": "ok"}
+
+    asyncio.run(flush_twice())
+
+    assert posts == ["C-OPS", "C-FINOPS"], "OPS already had the digest and is not sent it again"
+
+
+def test_a_digest_is_not_retried_for_a_channel_that_failed_for_good(monkeypatch):
+    handler, redis_fake, posts, _failing = _two_slack_channels(
+        monkeypatch, {"reason": "channel_not_found", "retryable": False}
+    )
+
+    result = asyncio.run(handler._flush_group(ANOMALY_KEY))
+
+    assert result == {"status": "ok"}
+    assert posts == ["C-OPS"]
+    assert ANOMALY_KEY not in redis_fake.lists
+
+
+def test_a_retry_queued_by_an_older_pod_still_goes_to_its_platform(monkeypatch):
+    service = _service({PROD: [_deliver(OPS)]}, monkeypatch)
+    service.installs = [
+        SimpleNamespace(id="slack-1", platform="slack", channels=DEFAULT, to_channel=None),
+        SimpleNamespace(id="teams-1", platform="ms_teams", channels=DEFAULT, to_channel=None),
+    ]
+    attempted = []
+
+    async def send(_session, _tenant, kwargs, notification_type, platforms):
+        attempted.append(platforms[0].platform)
+        return [{"status": "success", "platform": platforms[0].platform}]
+
+    service.send_template_notification = send
+    legacy = {"payload": _anomaly(PROD, "cpu"), "retry_platforms": ["ms_teams"], "attempts": 1}
+
+    result, _redis_fake = _flush(service, [legacy])
+
+    assert result == {"status": "ok"}
+    assert attempted == ["ms_teams"]
+
+
 def test_exhausted_retries_drop_the_item_instead_of_holding_it_forever(monkeypatch):
     monkeypatch.setattr(message_module.settings.notifications, "task_retry_count", 1)
     service = _service({PROD: [_deliver(OPS)]}, monkeypatch)
