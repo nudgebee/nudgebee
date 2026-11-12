@@ -402,6 +402,8 @@ func RegisterHandler(
 		// —— shared state for dispatching replies ——
 		wsWriteCh := make(chan []byte)
 		replies := newReplyRouter()
+		// Signed requests forwarded and not yet settled; see inFlightRequests.
+		inFlight := newInFlightRequests()
 		// Replies go out on their own channel; see sessionReplyChannel.
 		replyCh := newSessionReplyChannel(connMgr.GetChannel)
 
@@ -677,6 +679,20 @@ func RegisterHandler(
 							)
 
 							deliveryLogger.Info("processing action")
+							// A redelivery of a request this session is still
+							// waiting on: the channel dropped before its ack. The
+							// first copy answers the caller; forwarding this one
+							// would only earn a replayed-nonce rejection that can
+							// reach the caller first. See inFlightRequests.
+							skip, endInFlight := inFlight.claim(d)
+							defer endInFlight()
+							if skip {
+								deliveryLogger.Warn("redelivered request is still in flight here, not forwarding it again")
+								d.Ack(false) // nolint
+								metrics.WS_RepliesDelivered.Add(ctx, 1, metric.WithAttributes(
+									metrics.AttrAccount(accountID), attribute.String("delivery", "redelivered_in_flight")))
+								return nil
+							}
 
 							// Spend what is left of the publisher's budget
 							// instead of starting a fresh full-length timer.

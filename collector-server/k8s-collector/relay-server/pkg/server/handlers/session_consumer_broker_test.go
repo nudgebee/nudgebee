@@ -259,3 +259,68 @@ func TestBroker_SessionResumesAfterBrokerComesBackWithoutQueue(t *testing.T) {
 
 	s.requireServed(t, "after", 30*time.Second)
 }
+
+// A request whose channel drops before its ack comes back from the broker
+// marked redelivered and with the same signed body, while the first copy is
+// still waiting on the agent. The session must recognise it (inFlightRequests)
+// so it is not forwarded again: the agent would reject the repeated nonce, and
+// that rejection could reach the caller before the first copy's real result.
+func TestBroker_RedeliveredRequestStillInFlightIsNotForwardedAgain(t *testing.T) {
+	proxy := requireRabbitMQ(t)
+	inFlight := newInFlightRequests()
+	type claimed struct {
+		redelivered, skip bool
+		nonce             string
+	}
+	claims := make(chan claimed, 4)
+	var firstEnd func()
+	var dropped atomic.Bool
+
+	s := startSessionWith(t, proxy, func(_ *amqp.Channel, d amqp.Delivery) {
+		skip, end := inFlight.claim(d)
+		isFirst := !dropped.Swap(true)
+		if isFirst {
+			// Set before the send below, so the test goroutine that receives it
+			// is ordered after this write.
+			firstEnd = end
+		}
+		claims <- claimed{redelivered: d.Redelivered, skip: skip, nonce: requestNonce(d.Body)}
+		if isFirst {
+			// The first copy stays in flight (its end is held) and its channel
+			// drops before the ack that follows this handler.
+			proxy.setDown(true)
+			time.Sleep(200 * time.Millisecond)
+			proxy.setDown(false)
+			return
+		}
+		end()
+	})
+	t.Cleanup(func() {
+		if firstEnd != nil {
+			firstEnd()
+		}
+	})
+	require.Eventually(t, func() bool { return consumerCount(s.queue) == 1 }, 10*time.Second, 200*time.Millisecond)
+
+	body := `{"body":{"action_name":"scale_deployment"},"relay_nonce":"` + uuid.NewString() + `"}`
+	rawAmqp(t, func(ch *amqp.Channel) error {
+		return ch.PublishWithContext(context.Background(), s.exchange, s.queue, false, false,
+			amqp.Publishing{Body: []byte(body)})
+	})
+
+	next := func() claimed {
+		select {
+		case c := <-claims:
+			return c
+		case <-time.After(15 * time.Second):
+			t.Fatal("request was not delivered")
+			return claimed{}
+		}
+	}
+	first, second := next(), next()
+	require.False(t, first.redelivered, "first delivery")
+	require.False(t, first.skip, "the first copy must be forwarded")
+	require.True(t, second.redelivered, "the broker did not mark the copy redelivered")
+	require.Equal(t, first.nonce, second.nonce, "the redelivered copy carries the same nonce")
+	require.True(t, second.skip, "a redelivered copy still in flight here must not be forwarded again")
+}
