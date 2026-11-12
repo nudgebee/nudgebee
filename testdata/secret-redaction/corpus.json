@@ -1,0 +1,713 @@
+{
+ "description": "Secret-redaction cases every redactor of stored records must pass (audit redactors in api-server, runbook-server and cloud-collector; later the k8s-collector evidence redactor). input is a string or a JSON value. After redaction, the JSON encoding of the output must contain none of must_not_contain and every string in must_contain. The marker text is not checked, so implementations may use their own.",
+ "cases": [
+  {
+   "name": "url_userinfo_password",
+   "input": "postgres://admin:S3cretPwd@db.prod:5432/app",
+   "must_not_contain": [
+    "S3cretPwd"
+   ],
+   "must_contain": [
+    "admin",
+    "db.prod:5432/app"
+   ]
+  },
+  {
+   "name": "authorization_bearer_header",
+   "input": "curl -H 'Authorization: Bearer abcdef1234567890' https://api.example.com",
+   "must_not_contain": [
+    "abcdef1234567890"
+   ],
+   "must_contain": [
+    "Authorization",
+    "https://api.example.com"
+   ]
+  },
+  {
+   "name": "authorization_basic_header",
+   "input": "Authorization: Basic YWRtaW46cGFzc3dvcmQ=",
+   "must_not_contain": [
+    "YWRtaW46cGFzc3dvcmQ="
+   ],
+   "must_contain": [
+    "Authorization"
+   ]
+  },
+  {
+   "name": "bare_bearer_token",
+   "input": "sent Bearer zyxwvut98765432 to upstream",
+   "must_not_contain": [
+    "zyxwvut98765432"
+   ],
+   "must_contain": [
+    "to upstream"
+   ]
+  },
+  {
+   "name": "x_api_key_header",
+   "input": "X-API-Key: k3yvalue12345",
+   "must_not_contain": [
+    "k3yvalue12345"
+   ],
+   "must_contain": [
+    "X-API-Key"
+   ]
+  },
+  {
+   "name": "jwt",
+   "input": "token was eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c ok",
+   "must_not_contain": [
+    "SflKxwRJSMeKKF2QT4fw",
+    "eyJzdWIiOiIxMjM0NTY3ODkwIn0"
+   ],
+   "must_contain": [
+    "token was"
+   ]
+  },
+  {
+   "name": "aws_access_key_id",
+   "input": "aws configure set aws_access_key_id AKIAIOSFODNN7EXAMPLE",
+   "must_not_contain": [
+    "AKIAIOSFODNN7EXAMPLE"
+   ],
+   "must_contain": [
+    "aws configure set"
+   ]
+  },
+  {
+   "name": "aws_secret_access_key_assignment",
+   "input": "aws_secret_access_key = wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY",
+   "must_not_contain": [
+    "wJalrXUtnFEMIK7MDENG"
+   ],
+   "must_contain": [
+    "aws_secret_access_key"
+   ]
+  },
+  {
+   "name": "openai_key",
+   "input": "key sk-proj-abcdefghijklmnopqrstuvwx1234 leaked",
+   "must_not_contain": [
+    "abcdefghijklmnopqrstuvwx1234"
+   ],
+   "must_contain": [
+    "leaked"
+   ]
+  },
+  {
+   "name": "anthropic_key",
+   "input": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+   "must_not_contain": [
+    "abcdefghijklmnopqrstuvwxyz0123456789"
+   ],
+   "must_contain": []
+  },
+  {
+   "name": "github_pat_classic",
+   "input": "git clone using ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+   "must_not_contain": [
+    "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+   ],
+   "must_contain": [
+    "git clone using"
+   ]
+  },
+  {
+   "name": "github_pat_fine_grained",
+   "input": "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
+   "must_not_contain": [
+    "11ABCDEFG0123456789_abcdefghijklmnop"
+   ],
+   "must_contain": []
+  },
+  {
+   "name": "gitlab_pat",
+   "input": "glpat-abcdefghij1234567890",
+   "must_not_contain": [
+    "abcdefghij1234567890"
+   ],
+   "must_contain": []
+  },
+  {
+   "name": "slack_token",
+   "input": "xoxb-1234567890-abcdefghij",
+   "must_not_contain": [
+    "xoxb-1234567890-abcdefghij"
+   ],
+   "must_contain": []
+  },
+  {
+   "name": "slack_webhook",
+   "input": "posted to https://hooks.slack.com/services/T0000/B0000/XXXXXXXXXXXXXXXXXXXXXXXX",
+   "must_not_contain": [
+    "XXXXXXXXXXXXXXXXXXXXXXXX"
+   ],
+   "must_contain": [
+    "posted to"
+   ]
+  },
+  {
+   "name": "google_api_key",
+   "input": "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+   "must_not_contain": [
+    "AIzaSyA1234567890abcdefghijklmnopqrstuv"
+   ],
+   "must_contain": []
+  },
+  {
+   "name": "google_oauth_client_secret",
+   "input": "GOCSPX-abcdefghijklmnopqrstuvwx",
+   "must_not_contain": [
+    "abcdefghijklmnopqrstuvwx"
+   ],
+   "must_contain": []
+  },
+  {
+   "name": "pem_private_key",
+   "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAexamplekeymaterial\n-----END RSA PRIVATE KEY-----",
+   "must_not_contain": [
+    "MIIEowIBAAKCAQEAexamplekeymaterial"
+   ],
+   "must_contain": []
+  },
+  {
+   "name": "flag_master_user_password",
+   "input": "aws rds modify-db-instance --db-instance-identifier prod --master-user-password Hunter2Pass",
+   "must_not_contain": [
+    "Hunter2Pass"
+   ],
+   "must_contain": [
+    "--db-instance-identifier prod",
+    "--master-user-password"
+   ]
+  },
+  {
+   "name": "flag_secret_string",
+   "input": "aws secretsmanager put-secret-value --secret-id app --secret-string Hunter2Str",
+   "must_not_contain": [
+    "Hunter2Str"
+   ],
+   "must_contain": [
+    "--secret-id app",
+    "--secret-string"
+   ]
+  },
+  {
+   "name": "flag_token_equals",
+   "input": "kubectl get pods --token=tok3nvalue1",
+   "must_not_contain": [
+    "tok3nvalue1"
+   ],
+   "must_contain": [
+    "kubectl get pods",
+    "--token"
+   ]
+  },
+  {
+   "name": "flag_token_space",
+   "input": "kubectl get pods --token tok3nvalue2 -n prod",
+   "must_not_contain": [
+    "tok3nvalue2"
+   ],
+   "must_contain": [
+    "-n prod"
+   ]
+  },
+  {
+   "name": "flag_client_secret_quoted",
+   "input": "az login --service-principal -u app --client-secret 'cl1entSecret'",
+   "must_not_contain": [
+    "cl1entSecret"
+   ],
+   "must_contain": [
+    "--service-principal"
+   ]
+  },
+  {
+   "name": "mysql_dash_p",
+   "input": "mysql -uroot -pHunter2Db -h db.prod",
+   "must_not_contain": [
+    "Hunter2Db"
+   ],
+   "must_contain": [
+    "-uroot",
+    "-h db.prod"
+   ]
+  },
+  {
+   "name": "pgpassword_env",
+   "input": "PGPASSWORD=hunter2pg psql -h db -U app",
+   "must_not_contain": [
+    "hunter2pg"
+   ],
+   "must_contain": [
+    "psql -h db -U app"
+   ]
+  },
+  {
+   "name": "redis_cli_a",
+   "input": "redis-cli -h cache -a R3disPass ping",
+   "must_not_contain": [
+    "R3disPass"
+   ],
+   "must_contain": [
+    "redis-cli -h cache",
+    "ping"
+   ]
+  },
+  {
+   "name": "curl_user",
+   "input": "curl -u admin:CurlPass1 https://example.com/api",
+   "must_not_contain": [
+    "CurlPass1"
+   ],
+   "must_contain": [
+    "admin",
+    "https://example.com/api"
+   ]
+  },
+  {
+   "name": "curl_user_quoted_password",
+   "input": "curl -u admin:'CurlP@ss2!' https://example.com/api",
+   "must_not_contain": [
+    "CurlP@ss2"
+   ],
+   "must_contain": [
+    "admin",
+    "https://example.com/api"
+   ]
+  },
+  {
+   "name": "curl_user_double_quoted_password",
+   "input": "curl --user admin:\"CurlPass3\" https://example.com/api",
+   "must_not_contain": [
+    "CurlPass3"
+   ],
+   "must_contain": [
+    "admin",
+    "https://example.com/api"
+   ]
+  },
+  {
+   "name": "curl_user_equals",
+   "input": "curl --user=admin:CurlPass4 https://example.com/api",
+   "must_not_contain": [
+    "CurlPass4"
+   ],
+   "must_contain": [
+    "admin",
+    "https://example.com/api"
+   ]
+  },
+  {
+   "name": "curl_user_attached",
+   "input": "curl -uadmin:CurlPass6 https://example.com/api",
+   "must_not_contain": [
+    "CurlPass6"
+   ],
+   "must_contain": [
+    "admin",
+    "https://example.com/api"
+   ]
+  },
+  {
+   "name": "mysql_quoted_password_with_separator",
+   "input": "mysql -u root -p'Sq1;Pw|9' shop; echo done",
+   "must_not_contain": [
+    "Sq1",
+    "Pw|9"
+   ],
+   "must_contain": [
+    "mysql -u root",
+    "shop",
+    "echo done"
+   ]
+  },
+  {
+   "name": "docker_login_quoted_password_with_separator",
+   "input": "docker login -u me -p 'Tk;Zz77&q' reg.example.com",
+   "must_not_contain": [
+    "Tk",
+    "Zz77"
+   ],
+   "must_contain": [
+    "docker login -u me",
+    "reg.example.com"
+   ]
+  },
+  {
+   "name": "describe_env_line",
+   "input": "Environment:\n  DB_PASSWORD:  hunter2describe\n  LOG_LEVEL:  info",
+   "must_not_contain": [
+    "hunter2describe"
+   ],
+   "must_contain": [
+    "DB_PASSWORD",
+    "LOG_LEVEL:  info"
+   ]
+  },
+  {
+   "name": "json_in_text",
+   "input": "error body {\"client_secret\":\"cs-value-123\",\"id\":7} returned",
+   "must_not_contain": [
+    "cs-value-123"
+   ],
+   "must_contain": [
+    "client_secret",
+    "returned"
+   ]
+  },
+  {
+   "name": "yaml_env_pairs",
+   "input": "- name: LOG_LEVEL\n  value: debugvalue\n- name: API_TOKEN\n  value: tokenvalue9",
+   "must_not_contain": [
+    "debugvalue",
+    "tokenvalue9"
+   ],
+   "must_contain": [
+    "LOG_LEVEL",
+    "API_TOKEN"
+   ]
+  },
+  {
+   "name": "structured_env_list",
+   "input": {
+    "spec": {
+     "containers": [
+      {
+       "name": "api",
+       "env": [
+        {
+         "name": "LOG_LEVEL",
+         "value": "debug-structured"
+        },
+        {
+         "name": "DB_PASSWORD",
+         "value": "pw-structured"
+        },
+        {
+         "name": "REF",
+         "valueFrom": {
+          "secretKeyRef": {
+           "name": "db-creds",
+           "key": "password"
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "must_not_contain": [
+    "debug-structured",
+    "pw-structured"
+   ],
+   "must_contain": [
+    "LOG_LEVEL",
+    "DB_PASSWORD",
+    "REF",
+    "valueFrom"
+   ]
+  },
+  {
+   "name": "env_vars_map",
+   "input": {
+    "config": {
+     "env_vars": {
+      "OPENAI_KEY": "plain-openai-value",
+      "GH_PAT": "plain-gh-value"
+     }
+    }
+   },
+   "must_not_contain": [
+    "plain-openai-value",
+    "plain-gh-value"
+   ],
+   "must_contain": [
+    "OPENAI_KEY",
+    "GH_PAT"
+   ]
+  },
+  {
+   "name": "sensitive_pair_outside_env",
+   "input": {
+    "params": [
+     {
+      "name": "db_password",
+      "value": "pair-secret"
+     },
+     {
+      "name": "region",
+      "value": "us-east-1"
+     }
+    ]
+   },
+   "must_not_contain": [
+    "pair-secret"
+   ],
+   "must_contain": [
+    "db_password",
+    "us-east-1"
+   ]
+  },
+  {
+   "name": "ecs_environment_pairs",
+   "input": {
+    "Environment": [
+     {
+      "Name": "SECRET_KEY",
+      "Value": "ecs-secret-val"
+     },
+     {
+      "Name": "STAGE",
+      "Value": "blue"
+     }
+    ]
+   },
+   "must_not_contain": [
+    "ecs-secret-val"
+   ],
+   "must_contain": [
+    "SECRET_KEY",
+    "blue"
+   ]
+  },
+  {
+   "name": "sensitive_key",
+   "input": {
+    "password": "keyvalue1",
+    "username": "ops"
+   },
+   "must_not_contain": [
+    "keyvalue1"
+   ],
+   "must_contain": [
+    "username",
+    "ops"
+   ]
+  },
+  {
+   "name": "json_string_value",
+   "input": {
+    "data": "{\"api_key\":\"nested-json-secret\",\"region\":\"eu\"}"
+   },
+   "must_not_contain": [
+    "nested-json-secret"
+   ],
+   "must_contain": [
+    "region"
+   ]
+  },
+  {
+   "name": "benign_command_unchanged",
+   "input": "kubectl rollout restart deployment/api -n prod",
+   "must_not_contain": [],
+   "must_contain": [
+    "kubectl rollout restart deployment/api -n prod"
+   ]
+  },
+  {
+   "name": "benign_basic_prose",
+   "input": "basic authentication failed for user ops",
+   "must_not_contain": [],
+   "must_contain": [
+    "basic authentication failed for user ops"
+   ]
+  },
+  {
+   "name": "benign_identifiers",
+   "input": {
+    "credential_type": "iam_role",
+    "token_count": 42,
+    "cookie_policy": "strict"
+   },
+   "must_not_contain": [],
+   "must_contain": [
+    "iam_role",
+    "strict",
+    "42"
+   ]
+  },
+  {
+   "name": "benign_url_without_password",
+   "input": "https://admin@example.com/path?region=us",
+   "must_not_contain": [],
+   "must_contain": [
+    "https://admin@example.com/path?region=us"
+   ]
+  },
+  {
+   "name": "flag_names_a_secret_keeps_value",
+   "input": "aws secretsmanager get-secret-value --secret-id prod/db --token-file /var/run/token",
+   "must_not_contain": [],
+   "must_contain": [
+    "--secret-id prod/db",
+    "--token-file /var/run/token"
+   ]
+  },
+  {
+   "name": "docker_login_dash_p",
+   "input": "docker login -u ci -p hunter2reg registry.example.com",
+   "must_not_contain": [
+    "hunter2reg"
+   ],
+   "must_contain": [
+    "docker login -u ci",
+    "registry.example.com"
+   ]
+  },
+  {
+   "name": "podman_login_dash_p",
+   "input": "podman login -u ci -p podmanpw1 quay.example.com",
+   "must_not_contain": [
+    "podmanpw1"
+   ],
+   "must_contain": [
+    "quay.example.com"
+   ]
+  },
+  {
+   "name": "helm_registry_login_dash_p",
+   "input": "helm registry login reg.example.com -u ci -p helmpass1",
+   "must_not_contain": [
+    "helmpass1"
+   ],
+   "must_contain": [
+    "helm registry login reg.example.com -u ci"
+   ]
+  },
+  {
+   "name": "docker_run_port_mapping_kept",
+   "input": "docker run -p 8080:80 nginx",
+   "must_not_contain": [],
+   "must_contain": [
+    "docker run -p 8080:80 nginx"
+   ]
+  },
+  {
+   "name": "sshpass_dash_p",
+   "input": "sshpass -p sshpw123 ssh ops@host.example.com",
+   "must_not_contain": [
+    "sshpw123"
+   ],
+   "must_contain": [
+    "ssh ops@host.example.com"
+   ]
+  },
+  {
+   "name": "mongo_dash_p",
+   "input": "mongo -u admin -p mongopw1 --host db.example.com",
+   "must_not_contain": [
+    "mongopw1"
+   ],
+   "must_contain": [
+    "mongo -u admin",
+    "--host db.example.com"
+   ]
+  },
+  {
+   "name": "mysql_dash_p_space",
+   "input": "mysql -u root -p Hunter2Space appdb",
+   "must_not_contain": [
+    "Hunter2Space"
+   ],
+   "must_contain": [
+    "mysql -u root"
+   ]
+  },
+  {
+   "name": "psql_dash_p_is_port",
+   "input": "psql -h db.example.com -p 5432 -U app",
+   "must_not_contain": [],
+   "must_contain": [
+    "psql -h db.example.com -p 5432 -U app"
+   ]
+  },
+  {
+   "name": "pg_dump_dash_p_is_port",
+   "input": "pg_dump -h db -p 5433 appdb",
+   "must_not_contain": [],
+   "must_contain": [
+    "pg_dump -h db -p 5433 appdb"
+   ]
+  },
+  {
+   "name": "dash_p_scoped_to_tool_segment",
+   "input": "ls -p /tmp ; mysql -uroot -pSegPass1; rm -p x",
+   "must_not_contain": [
+    "SegPass1"
+   ],
+   "must_contain": [
+    "ls -p /tmp ",
+    "; rm -p x"
+   ]
+  },
+  {
+   "name": "kubectl_from_literal_sensitive_key",
+   "input": "kubectl create secret generic app --from-literal=password=abcLit1 --from-file=cert=/etc/tls/cert.pem",
+   "must_not_contain": [
+    "abcLit1"
+   ],
+   "must_contain": [
+    "--from-literal=password=",
+    "--from-file=cert=/etc/tls/cert.pem"
+   ]
+  },
+  {
+   "name": "kubectl_from_literal_any_key",
+   "input": "kubectl create secret generic app --from-literal region=litval2",
+   "must_not_contain": [
+    "litval2"
+   ],
+   "must_contain": [
+    "--from-literal region="
+   ]
+  },
+  {
+   "name": "kubectl_from_literal_quoted",
+   "input": "kubectl create secret generic app --from-literal=\"db_url=postgres-lit value\"",
+   "must_not_contain": [
+    "postgres-lit"
+   ],
+   "must_contain": [
+    "--from-literal=\"db_url="
+   ]
+  },
+  {
+   "name": "shell_escaped_json",
+   "input": "echo \"{\\\"password\\\":\\\"hunter2esc\\\",\\\"user\\\":\\\"ops\\\"}\"",
+   "must_not_contain": [
+    "hunter2esc"
+   ],
+   "must_contain": [
+    "password",
+    "ops"
+   ]
+  },
+  {
+   "name": "mysql_dash_p_quoted_attached",
+   "input": "mysql -uroot -p\"Hunter2 Spaced\" appdb",
+   "must_not_contain": [
+    "Hunter2",
+    "Spaced"
+   ],
+   "must_contain": [
+    "mysql -uroot",
+    "appdb"
+   ]
+  },
+  {
+   "name": "mysql_dash_p_quoted_with_space",
+   "input": "mysql -uroot -p 'Quoted Pass9' appdb",
+   "must_not_contain": [
+    "Quoted",
+    "Pass9"
+   ],
+   "must_contain": [
+    "mysql -uroot",
+    "appdb"
+   ]
+  }
+ ]
+}

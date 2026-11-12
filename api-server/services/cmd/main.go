@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"nudgebee/services/api"
+	"nudgebee/services/audit"
 	"nudgebee/services/bootstrap"
 	"nudgebee/services/common"
 	"nudgebee/services/config"
@@ -271,6 +272,16 @@ func main() {
 				slog.Warn("secret backfill stopped by shutdown", "error", err)
 			} else if err != nil {
 				slog.Error("secret backfill failed", "error", err)
+			}
+		}()
+		// Redact secrets in audit rows written before the current rules
+		// (#43649). One replica runs it; it resumes from its saved cursor and
+		// skips tables it has finished, so later boots cost one lookup.
+		go func() {
+			if _, err := audit.BackfillRedaction(backfillCtx, logger); err != nil && backfillCtx.Err() != nil {
+				slog.Warn("audit redaction backfill stopped by shutdown; it resumes on the next boot", "error", err)
+			} else if err != nil {
+				slog.Error("audit redaction backfill failed", "error", err)
 			}
 		}()
 	}

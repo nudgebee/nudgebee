@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"nudgebee/services/audit"
 	"nudgebee/services/cloud"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
@@ -662,15 +663,13 @@ func RecordUpsertActivity(userID, tenantID, operation string, request TaskUpsert
 	return err
 }
 
-func RecordCommandExecution(ctx *security.RequestContext, tenantID string, request ExecuteCommandRequest, output string, success bool) error {
-	dbm, err := database.GetDatabaseManager(database.Metastore)
-	if err != nil {
-		return fmt.Errorf("failed to get database manager: %w", err)
-	}
-
-	userID := ctx.GetSecurityContext().GetUserId()
-
-	auditRecord := UpgradePlanAudit{
+// commandExecutionAudit builds the audit row for one executed command. The
+// command and its output are stored as text that every role able to view the
+// upgrade plan can read, so both pass through the audit value rules first: a
+// command can carry a password or token, and output such as `kubectl get -o
+// yaml` prints inline env values.
+func commandExecutionAudit(tenantID string, request ExecuteCommandRequest, output string, success bool, userID string) UpgradePlanAudit {
+	return UpgradePlanAudit{
 		TenantID:   tenantID,
 		AccountID:  request.AccountID,
 		PlanID:     request.PlanID,
@@ -678,11 +677,21 @@ func RecordCommandExecution(ctx *security.RequestContext, tenantID string, reque
 		TaskID:     request.TaskID,
 		Field:      "command",
 		Action:     "execute",
-		OldValue:   request.Command,
-		NewValue:   output,
+		OldValue:   audit.RedactText(request.Command),
+		NewValue:   audit.RedactText(output),
 		ActionedBy: userID,
 		Comment:    fmt.Sprintf("Success: %t", success),
 	}
+}
+
+func RecordCommandExecution(ctx *security.RequestContext, tenantID string, request ExecuteCommandRequest, output string, success bool) error {
+	dbm, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return fmt.Errorf("failed to get database manager: %w", err)
+	}
+
+	userID := ctx.GetSecurityContext().GetUserId()
+	auditRecord := commandExecutionAudit(tenantID, request, output, success, userID)
 
 	_, err = dbm.Db.NamedExec(`
 		INSERT INTO upgrade_plan_audit (
