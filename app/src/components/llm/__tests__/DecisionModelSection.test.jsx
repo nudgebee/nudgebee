@@ -86,6 +86,12 @@ describe('decision model settings', () => {
     const state = decisionProviderChange(configured(), 'openai');
     expect(state.apiKey).toBe('');
     expect(state).toMatchObject({ provider: 'openai', model: 'gpt-6-luna', endpoint: '' });
+    expect(decisionProviderChange(configured(), 'googleai')).toMatchObject({
+      provider: 'googleai',
+      model: 'gemini-decision-1',
+      endpoint: '',
+      apiKey: '',
+    });
     expect(validateDecisionState(state, true).apiKey).toBeTruthy();
     expect(validateDecisionState({ ...state, apiKey: 'new' }, true)).toEqual({});
   });

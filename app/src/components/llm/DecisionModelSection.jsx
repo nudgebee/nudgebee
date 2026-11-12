@@ -15,6 +15,7 @@ const PROVIDER_OPTIONS = [
   { value: 'cloudflare', label: 'Cloudflare Workers AI' },
   { value: 'typesafe', label: 'TypeSafe' },
   { value: 'openai', label: 'OpenAI Decisions' },
+  { value: 'googleai', label: 'Google Gemini Decisions' },
 ];
 
 // The first model is the provider's default. Keep in sync with api-server's
@@ -26,6 +27,7 @@ const MODEL_OPTIONS = {
   ],
   typesafe: [{ value: 'jev-latest', label: 'jev-latest' }],
   openai: [{ value: 'gpt-6-luna', label: 'gpt-6-luna' }],
+  googleai: [{ value: 'gemini-decision-1', label: 'gemini-decision-1' }],
 };
 
 // Only Cloudflare needs an endpoint (the account ID); the others use a fixed URL.

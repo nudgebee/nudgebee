@@ -191,6 +191,7 @@ func TestApprovalReplayFilter(t *testing.T) {
 //
 //	APPROVAL_REPLAY_IN=cases.jsonl APPROVAL_REPLAY_OUT=results.jsonl
 //	CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, DECISION_MODEL (default clef)
+//	or GEMINI_DECISION_API_KEY for Gemini Decisions (DECISION_MODEL default gemini-decision-1)
 //	GEMINI_API_KEY, GEMINI_MODEL (default gemini-3.8-flash), GEMINI_BASE_URL (optional)
 func TestApprovalReplayRun(t *testing.T) {
 	in, out := os.Getenv("APPROVAL_REPLAY_IN"), os.Getenv("APPROVAL_REPLAY_OUT")
@@ -201,13 +202,18 @@ func TestApprovalReplayRun(t *testing.T) {
 	goCtx := context.Background()
 
 	var dc *decision.Client
-	if tok := os.Getenv("CLOUDFLARE_API_TOKEN"); tok != "" {
-		var err error
-		dc, err = decision.New(decision.Config{
+	var dcfg *decision.Config
+	if key := os.Getenv("GEMINI_DECISION_API_KEY"); key != "" {
+		dcfg = &decision.Config{Provider: decision.ProviderGoogleAI, Model: envOr("DECISION_MODEL", "gemini-decision-1"), APIKey: key}
+	} else if tok := os.Getenv("CLOUDFLARE_API_TOKEN"); tok != "" {
+		dcfg = &decision.Config{
 			Provider: decision.ProviderCloudflare, Model: envOr("DECISION_MODEL", "clef"),
 			APIKey: tok, Endpoint: os.Getenv("CLOUDFLARE_ACCOUNT_ID"),
-		})
-		if err != nil {
+		}
+	}
+	if dcfg != nil {
+		var err error
+		if dc, err = decision.New(*dcfg); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -224,7 +230,7 @@ func TestApprovalReplayRun(t *testing.T) {
 		gem = g
 	}
 	if dc == nil && gem == nil {
-		t.Skip("set CLOUDFLARE_API_TOKEN and/or GEMINI_API_KEY")
+		t.Skip("set CLOUDFLARE_API_TOKEN or GEMINI_DECISION_API_KEY, and/or GEMINI_API_KEY")
 	}
 	llmRuns := 2
 	if v := os.Getenv("APPROVAL_REPLAY_LLM_RUNS"); v != "" {

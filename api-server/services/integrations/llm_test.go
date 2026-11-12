@@ -708,8 +708,8 @@ func TestLLMValidateConfig_DecisionModel(t *testing.T) {
 			wantSubstrs: []string{"llm_tier_provider_reasoning: cloudflare is only available as a decision model"}},
 		{name: "decision provider for an agent", cfg: base(map[string]string{"llm_provider_k8s_orchestrator": "cloudflare"}),
 			wantSubstrs: []string{"llm_provider_k8s_orchestrator: cloudflare is only available as a decision model"}},
-		{name: "chat provider in the decision slot", cfg: withSlot(map[string]string{"llm_tier_provider_decision": "googleai"}),
-			wantSubstrs: []string{`llm_tier_provider_decision "googleai" is invalid`}},
+		{name: "chat provider in the decision slot", cfg: withSlot(map[string]string{"llm_tier_provider_decision": "anthropic"}),
+			wantSubstrs: []string{`llm_tier_provider_decision "anthropic" is invalid`}},
 		{name: "decision slot missing credentials", cfg: base(map[string]string{"llm_tier_provider_decision": "cloudflare"}),
 			wantSubstrs: []string{"llm_tier_model_decision is required", "llm_tier_api_key_decision is required", "llm_tier_api_endpoint_decision is required"}},
 		{name: "unknown decision model", cfg: withSlot(map[string]string{"llm_tier_model_decision": "gpt-x"}),
@@ -732,6 +732,15 @@ func TestLLMValidateConfig_DecisionModel(t *testing.T) {
 		{name: "TypeSafe on a chat tier", cfg: base(map[string]string{"llm_tier_provider_summary": "typesafe"}),
 			wantSubstrs: []string{"llm_tier_provider_summary: typesafe is only available as a decision model"}},
 		{name: "gpt-6-luna stays allowed for chat", cfg: map[string]string{"llm_provider": "openai", "llm_model_name": "gpt-6-luna", "llm_provider_api_key": "k"}},
+		{name: "Gemini Decisions needs no endpoint", cfg: base(map[string]string{"llm_tier_provider_decision": "googleai", "llm_tier_model_decision": "gemini-decision-1", "llm_tier_api_key_decision": "k"})},
+		{name: "Gemini chat model in the decision slot", cfg: base(map[string]string{"llm_tier_provider_decision": "googleai", "llm_tier_model_decision": "gemini-3.8-flash", "llm_tier_api_key_decision": "k"}),
+			wantSubstrs: []string{`llm_tier_model_decision "gemini-3.8-flash" is invalid for googleai`}},
+		{name: "gemini-decision-1 as the chat model", cfg: map[string]string{"llm_provider": "googleai", "llm_model_name": "gemini-decision-1", "llm_provider_api_key": "k"},
+			wantSubstrs: []string{"llm_model_name: gemini-decision-1 is only available as a decision model"}},
+		{name: "gemini-decision-1 in a tier's fallbacks", cfg: base(map[string]string{"llm_tier_model_fallbacks_fast": "gemini-3.8-flash, gemini-decision-1"}),
+			wantSubstrs: []string{"llm_tier_model_fallbacks_fast: gemini-decision-1 is only available as a decision model"}},
+		{name: "gemini-decision-1 in another case", cfg: map[string]string{"llm_provider": "googleai", "llm_model_name": "Gemini-Decision-1", "llm_provider_api_key": "k"},
+			wantSubstrs: []string{"llm_model_name: Gemini-Decision-1 is only available as a decision model"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

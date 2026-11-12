@@ -4,7 +4,7 @@ Tracking: #39381. Evaluation of alternative models: #39885.
 
 ## Problem
 
-llm-server makes many small fixed-choice decisions: whether the automation builder should answer, edit or create; whether a message is an investigation; which configuration or repository applies. Each one has its own prompt, model choice and answer parsing. Trying a different model, or a decision model with its own API (TypeSafe Jev, Cloudflare Clef, OpenAI Decisions), means rewriting every place that makes a decision.
+llm-server makes many small fixed-choice decisions: whether the automation builder should answer, edit or create; whether a message is an investigation; which configuration or repository applies. Each one has its own prompt, model choice and answer parsing. Trying a different model, or a decision model with its own API (TypeSafe Jev, Cloudflare Clef, OpenAI Decisions, Gemini Decisions), means rewriting every place that makes a decision.
 
 ## Design
 
@@ -22,11 +22,11 @@ The API never applies a fallback. When the model's answer is not one of the opti
 The API sits in front of interchangeable backends, so a decision can move to another model or provider without changing its caller.
 
 - **LLM (default):** sends the instructions and options as a strict "answer with only the option" prompt on a low-thinking, temperature-0 call. It accepts only an exact option (case-insensitive) and retries up to twice, telling the model its last answer was invalid.
-- **Decision models (beta):** hosted models built for this job, which return a choice with probabilities and a confidence score: Cloudflare's Clef on Workers AI, TypeSafe's Jev and OpenAI Decisions. A configured decision model is used by each decision whose server mode is `on` or `shadow` (see below); an answer below the decision's minimum confidence, a provider error or a timeout goes to the LLM instead. Multi-option decisions always use the LLM, because no decision-model API supports them.
+- **Decision models (beta):** hosted models built for this job, which return a choice with probabilities and a confidence score: Cloudflare's Clef on Workers AI, TypeSafe's Jev, OpenAI Decisions and Google's Gemini Decisions. A configured decision model is used by each decision whose server mode is `on` or `shadow` (see below); an answer below the decision's minimum confidence, a provider error or a timeout goes to the LLM instead. Multi-option decisions always use the LLM, because no decision-model API supports them.
 
 ### Decision models
 
-- **Where they are configured.** A decision model is set in the existing LLM configuration, in its own "decision" slot next to the model tiers. The slot is what makes it decision-only: it is never offered for chat, a model tier, an agent or a fallback, and it cannot be pinned. The provider keeps its vendor name (`cloudflare`, `typesafe`, `openai`). Cloudflare and TypeSafe sell only decision models, so they are also refused in every chat setting. OpenAI's decision model (`gpt-6-luna`) is also one of its chat models, so for OpenAI the slot alone keeps the two apart.
+- **Where they are configured.** A decision model is set in the existing LLM configuration, in its own "decision" slot next to the model tiers. The slot is what makes it decision-only: it is never offered for chat, a model tier, an agent or a fallback, and it cannot be pinned. The provider keeps its vendor name (`cloudflare`, `typesafe`, `openai`, `googleai`). Cloudflare and TypeSafe sell only decision models, so they are also refused in every chat setting. OpenAI's decision model (`gpt-6-luna`) is also one of its chat models, so for OpenAI the slot alone keeps the two apart. Google's decision model (`gemini-decision-1`) cannot chat, so that model is refused in every chat model setting while `googleai` stays a chat provider.
 - **Settings.** Provider, model, credentials and a minimum confidence (default 0.9). Once a decision model is set, every decision that may use one does. With no decision model, every decision uses the LLM exactly as before.
 - **Who can turn them on.** Whoever configures the LLM: a tenant admin in the decision-model section of their LLM settings, or the operator in server settings (ENV). Without a configured decision model, every decision stays on the LLM. Because the approval check is `on` by default, configuring one means a confident "read" runs that command without asking the user; the settings section says so.
 - **Which configuration applies.** The same pin rules as the LLM call the decision would fall back to: a per-task pick for that task's model, then a request or conversation pin. A pinned call uses that integration's decision settings only, so its text never reaches a decision model configured elsewhere. Otherwise the account's LLM integration applies, or the server settings on installs without one.
@@ -46,14 +46,14 @@ The API sits in front of interchangeable backends, so a decision can move to ano
 
 The contract is neutral; each decision-model backend translates it.
 
-| Contract | TypeSafe Jev / Cloudflare Clef | OpenAI Decisions |
-| --- | --- | --- |
-| input text | `state` | `input` |
-| instructions | question `instructions` | question `instructions` |
-| ordered options with descriptions | `criteria` map, label → description | `choices` array of `{value, description}`, order kept |
-| one choice question | `questions` map keyed by id | `questions` array with a `name` |
-| answer, probabilities, confidence | `answers[id]` with a `probabilities` map | `answers[]` matched by `name`, with a `probabilities` array |
-| unusable answer | label not among the options | label not among the options, or a `refusal` answer |
+| Contract | TypeSafe Jev / Cloudflare Clef | OpenAI Decisions | Gemini Decisions |
+| --- | --- | --- | --- |
+| input text | `state` | `input` | `input` |
+| instructions | question `instructions` | question `instructions` | question `instructions` |
+| ordered options with descriptions | `criteria` map, label → description | `choices` array of `{value, description}`, order kept | `criteria` map, label → description |
+| one choice question | `questions` map keyed by id | `questions` array with a `name` | `questions` map keyed by id |
+| answer, probabilities, confidence | `answers[id]` with a `probabilities` map | `answers[]` matched by `name`, with a `probabilities` array | `answers[id]` with a `probabilities` map (no model version reported) |
+| unusable answer | label not among the options | label not among the options, or a `refusal` answer | label not among the options; a safety block is HTTP 400 |
 
 Each decision should record the model version the provider reports (for example `jev-1.13.0`), because confidence thresholds are tuned per version.
 
@@ -92,7 +92,7 @@ Every decision is logged as `classification_decision` (task, labels, valid, back
   - **Other tier settings:** the thinking budget is the summary budget. Context size, the connection test and the model picker (`GetAllConfiguredModels`) cover the tier. The tier-layer `Source` values are the `llmConfigSource*Tier` constants.
 - **Metrics:** `nb_llm_classification_decisions` (task, backend, valid, ok) and `nb_llm_classification_decision_latency` (task, backend).
 - **Decision models:** `llms/classify/classify_decision.go` and the `llms/decision` client.
-  - Keys: `llm_tier_provider_decision` (`cloudflare`, `typesafe` or `openai`), `llm_tier_model_decision` (`clef` / `clef-flash`, `jev-latest`, `gpt-6-luna`), `llm_tier_api_key_decision` (the provider's API key, encrypted), `llm_tier_api_endpoint_decision` (Cloudflare only: account id or a base URL; TypeSafe and OpenAI use fixed URLs and ignore it) and `llm_tier_min_confidence_decision` (default 0.9). The same keys work as ENV variables.
+  - Keys: `llm_tier_provider_decision` (`cloudflare`, `typesafe`, `openai` or `googleai`), `llm_tier_model_decision` (`clef` / `clef-flash`, `jev-latest`, `gpt-6-luna`, `gemini-decision-1`), `llm_tier_api_key_decision` (the provider's API key, encrypted), `llm_tier_api_endpoint_decision` (Cloudflare only: account id or a base URL; TypeSafe, OpenAI and Google use fixed URLs and ignore it) and `llm_tier_min_confidence_decision` (default 0.9). The same keys work as ENV variables.
   - Models per provider: `decision.Models` in llm-server and `decisionModels` in api-server (kept in sync). An OpenAI refusal (`type: refusal`) is treated like a low-confidence answer: the LLM decides.
   - A decision token belongs to its provider: a save that changes `llm_tier_provider_decision` does not carry the stored token forward, so it must include a new one.
   - Decisions that use it and their default modes: `decisionModes` in llm-server; `decisionModeFor` applies the `llm_decision_mode_<task>` server setting. Shadow answers are logged as `classification_shadow` (task, `llm_labels`, `decision_answer`, `confidence`, `decision_model`, `would_use` (confident enough for `on`), `agree`, latency); the call is also recorded in token usage.
