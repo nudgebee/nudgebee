@@ -80,6 +80,7 @@ mutation GetDailyEmailSettings {
   notifications_get_daily_email_settings {
     send_hour_utc
     subject_prefix
+    next_send_at
   }
 }
 `;
@@ -89,6 +90,7 @@ mutation UpsertDailyEmailSettings($send_hour_utc: Int!, $subject_prefix: String!
   notifications_upsert_daily_email_settings(send_hour_utc: $send_hour_utc, subject_prefix: $subject_prefix) {
     send_hour_utc
     subject_prefix
+    next_send_at
   }
 }
 `;
@@ -108,6 +110,8 @@ mutation ExecuteDailyEmail($only_me: Boolean!) {
 export interface DailyEmailSettings {
   send_hour_utc: number;
   subject_prefix: string;
+  // When the next scheduled send is due (ISO 8601); returned, never sent.
+  next_send_at?: string;
 }
 
 export interface DailyEmailOutcome {

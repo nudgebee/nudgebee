@@ -288,7 +288,7 @@ const Notifications = () => {
       <DailyEmailStrip
         off={dailyEmailOff(dailyRule)}
         sendTime={dailyTime}
-        nextSend={nextSendLabel(dailySettings.send_hour_utc)}
+        nextSend={nextSendLabel(dailySettings.send_hour_utc, dailySettings.next_send_at)}
         canEdit={canWrite}
         canSend={canSendDaily}
         onSettings={() => setDailySettingsOpen(true)}
@@ -509,7 +509,12 @@ const Notifications = () => {
           setDailySettingsOpen(false);
         }}
       />
-      <SendDailyEmailModal open={sendNowOpen} dailyRule={dailyRule} sendTime={dailyTime} onClose={() => setSendNowOpen(false)} />
+      <SendDailyEmailModal
+        open={sendNowOpen}
+        dailyRule={dailyRule}
+        nextSend={nextSendLabel(dailySettings.send_hour_utc, dailySettings.next_send_at)}
+        onClose={() => setSendNowOpen(false)}
+      />
     </Box>
   );
 };

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -87,6 +88,13 @@ func (o DailyEmailOutcome) record() string {
 type DailyEmailSettings struct {
 	SendHourUTC   int    `json:"send_hour_utc" mapstructure:"send_hour_utc"`
 	SubjectPrefix string `json:"subject_prefix" mapstructure:"subject_prefix"`
+}
+
+// DailyEmailSettingsView is the settings as the app shows them, with when the
+// next scheduled send is due.
+type DailyEmailSettingsView struct {
+	DailyEmailSettings
+	NextSendAt time.Time `json:"next_send_at"`
 }
 
 func defaultDailyEmailSettings() DailyEmailSettings {
@@ -248,36 +256,48 @@ func requireTenant(context *security.RequestContext, access security.SecurityAcc
 }
 
 // GetDailyEmailSettings returns the caller's tenant's settings.
-func GetDailyEmailSettings(context *security.RequestContext) (DailyEmailSettings, error) {
+func GetDailyEmailSettings(context *security.RequestContext) (DailyEmailSettingsView, error) {
 	tenantId, err := requireTenant(context, security.SecurityAccessTypeRead)
 	if err != nil {
-		return DailyEmailSettings{}, err
+		return DailyEmailSettingsView{}, err
 	}
 	dbm, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
-		return DailyEmailSettings{}, err
+		return DailyEmailSettingsView{}, err
 	}
-	return getDailyEmailSettings(dbm.Db, tenantId)
+	s, err := getDailyEmailSettings(dbm.Db, tenantId)
+	if err != nil {
+		return DailyEmailSettingsView{}, err
+	}
+	return dailyEmailSettingsView(dbm.Db, tenantId, s, time.Now())
+}
+
+func dailyEmailSettingsView(db *sqlx.DB, tenantId string, s DailyEmailSettings, now time.Time) (DailyEmailSettingsView, error) {
+	sent, err := sentDailyEmailDates(db, tenantId, now)
+	if err != nil {
+		return DailyEmailSettingsView{}, err
+	}
+	return DailyEmailSettingsView{DailyEmailSettings: s, NextSendAt: nextDailyEmailSend(now, s.SendHourUTC, sent)}, nil
 }
 
 // UpsertDailyEmailSettings saves the caller's tenant's settings and returns
 // them as stored.
-func UpsertDailyEmailSettings(context *security.RequestContext, request DailyEmailSettings) (DailyEmailSettings, error) {
+func UpsertDailyEmailSettings(context *security.RequestContext, request DailyEmailSettings) (DailyEmailSettingsView, error) {
 	tenantId, err := requireTenant(context, security.SecurityAccessTypeUpdate)
 	if err != nil {
-		return DailyEmailSettings{}, err
+		return DailyEmailSettingsView{}, err
 	}
 	s, err := validateDailyEmailSettings(request)
 	if err != nil {
-		return DailyEmailSettings{}, err
+		return DailyEmailSettingsView{}, err
 	}
 	dbm, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
-		return DailyEmailSettings{}, err
+		return DailyEmailSettingsView{}, err
 	}
 	tx, err := dbm.Db.Beginx()
 	if err != nil {
-		return DailyEmailSettings{}, err
+		return DailyEmailSettingsView{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	// The conflict target repeats the predicate of the tenant-scoped unique
@@ -293,13 +313,13 @@ func UpsertDailyEmailSettings(context *security.RequestContext, request DailyEma
 			DO UPDATE SET value = EXCLUDED.value`,
 			dailyEmailConfigType, key, value, tenantId, context.GetSecurityContext().GetUserId())
 		if err != nil {
-			return DailyEmailSettings{}, fmt.Errorf("saving daily email settings: %w", err)
+			return DailyEmailSettingsView{}, fmt.Errorf("saving daily email settings: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return DailyEmailSettings{}, err
+		return DailyEmailSettingsView{}, err
 	}
-	return s, nil
+	return dailyEmailSettingsView(dbm.Db, tenantId, s, time.Now())
 }
 
 // ----------------------------------------------------------------- dispatch --
@@ -315,6 +335,44 @@ func dueSlotDate(now time.Time, sendHourUTC int) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// sentDailyEmailDates returns the slot dates, from yesterday on, whose
+// scheduled emails have gone out (or been skipped).
+func sentDailyEmailDates(db *sqlx.DB, tenantId string, now time.Time) (map[string]bool, error) {
+	var dates []string
+	err := db.Select(&dates, `
+		SELECT DISTINCT to_char(report_date, 'YYYY-MM-DD') FROM report_dispatch_log
+		WHERE tenant_id = $1 AND kind = 'scheduled' AND sent_at IS NOT NULL AND report_date >= $2`,
+		tenantId, now.UTC().AddDate(0, 0, -1).Format("2006-01-02"))
+	if err != nil {
+		return nil, fmt.Errorf("reading sent daily emails: %w", err)
+	}
+	sent := make(map[string]bool, len(dates))
+	for _, d := range dates {
+		sent[d] = true
+	}
+	return sent, nil
+}
+
+// nextDailyEmailSend is when the next scheduled send happens: the first slot,
+// from yesterday's on, that has not gone out. A slot still in its catch-up
+// window goes out at the next hourly run; one whose window has passed is
+// skipped for that day, as the dispatch does.
+func nextDailyEmailSend(now time.Time, sendHourUTC int, sent map[string]bool) time.Time {
+	now = now.UTC()
+	for days := -1; ; days++ {
+		slot := time.Date(now.Year(), now.Month(), now.Day()+days, sendHourUTC, 0, 0, 0, time.UTC)
+		if sent[slot.Format("2006-01-02")] {
+			continue
+		}
+		if slot.After(now) {
+			return slot
+		}
+		if now.Sub(slot) < dailyEmailSlotWindow {
+			return now.Truncate(time.Hour).Add(time.Hour)
+		}
+	}
 }
 
 type dispatchClaim struct {
@@ -450,11 +508,7 @@ func reserveSendNow(db *sqlx.DB, tenantId, userId string, now time.Time) (map[st
 	}
 	if last.Valid {
 		if wait := DailyEmailSendNowCooldown - now.Sub(last.Time); wait > 0 {
-			minutes := int(wait.Round(time.Minute) / time.Minute)
-			if minutes < 1 {
-				minutes = 1
-			}
-			return nil, fmt.Errorf("the daily email was just sent; try again in %d minute(s)", minutes)
+			return nil, sendNowCooldownError(wait)
 		}
 	}
 	ids := map[string]string{}
@@ -472,6 +526,17 @@ func reserveSendNow(db *sqlx.DB, tenantId, userId string, now time.Time) (map[st
 		return nil, err
 	}
 	return ids, nil
+}
+
+// sendNowCooldownError is the refusal shown in the Send now dialog, in whole
+// minutes rounded up.
+func sendNowCooldownError(wait time.Duration) error {
+	minutes := int(math.Ceil(wait.Minutes()))
+	unit := "minutes"
+	if minutes == 1 {
+		unit = "minute"
+	}
+	return common.ErrorBadRequest(fmt.Sprintf("The daily email was just sent. Try again in %d %s.", minutes, unit))
 }
 
 // SendDailyEmailNow sends the three daily emails for the caller's tenant now,

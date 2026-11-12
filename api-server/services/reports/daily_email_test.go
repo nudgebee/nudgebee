@@ -87,3 +87,33 @@ func TestDailyEmailOutcomeRecord(t *testing.T) {
 	assert.Equal(t, "queued", queuedEmail(ReportDailyHighlights).record())
 	assert.Equal(t, "skipped: no events in the last 24 hours", skippedEmail(ReportDailyEventsSummary, skipNoEvents).record())
 }
+
+func TestNextDailyEmailSend(t *testing.T) {
+	day := func(d int) string { return at(d, 0, 0).Format("2006-01-02") }
+	cases := []struct {
+		name string
+		now  time.Time
+		hour int
+		sent map[string]bool
+		want time.Time
+	}{
+		{"later today", at(11, 3, 10), 5, map[string]bool{day(10): true}, at(11, 5, 0)},
+		{"today already sent", at(11, 9, 0), 5, map[string]bool{day(10): true, day(11): true}, at(12, 5, 0)},
+		{"moved later after today's send", at(11, 9, 0), 14, map[string]bool{day(10): true, day(11): true}, at(12, 14, 0)},
+		{"due and not yet sent goes at the next run", at(11, 5, 20), 5, map[string]bool{day(10): true}, at(11, 6, 0)},
+		{"moved earlier within six hours", at(11, 12, 30), 7, map[string]bool{day(10): true}, at(11, 13, 0)},
+		{"moved earlier beyond six hours", at(11, 14, 0), 7, map[string]bool{day(10): true}, at(12, 7, 0)},
+		{"yesterday's late slot is caught up", at(12, 0, 30), 23, map[string]bool{day(10): true}, at(12, 1, 0)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := nextDailyEmailSend(c.now, c.hour, c.sent)
+			assert.True(t, c.want.Equal(got), "got %s, want %s", got, c.want)
+		})
+	}
+}
+
+func TestSendNowCooldownError(t *testing.T) {
+	assert.Equal(t, "The daily email was just sent. Try again in 5 minutes.", sendNowCooldownError(4*time.Minute+30*time.Second).Error())
+	assert.Equal(t, "The daily email was just sent. Try again in 1 minute.", sendNowCooldownError(10*time.Second).Error())
+}

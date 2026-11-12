@@ -14,7 +14,8 @@ import { dailyEmailOff, dailyEmailRecipients } from './dailyEmail';
 interface Props {
   open: boolean;
   dailyRule?: Rule;
-  sendTime: string;
+  // The next scheduled send, e.g. "tomorrow, 10:30 AM".
+  nextSend: string;
   onClose: () => void;
 }
 
@@ -35,7 +36,7 @@ const STATUS: Record<DailyEmailOutcome['status'], { text: string; tone: LabelTon
 const isValidEmail = (email: string) => /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email);
 
 // Sends the three daily emails now, whatever the schedule or the Daily email rule.
-const SendDailyEmailModal: React.FC<Props> = ({ open, dailyRule, sendTime, onClose }) => {
+const SendDailyEmailModal: React.FC<Props> = ({ open, dailyRule, nextSend, onClose }) => {
   const off = dailyEmailOff(dailyRule);
   const [audience, setAudience] = useState<Audience>('everyone');
   const [count, setCount] = useState<number | null>(null);
@@ -135,7 +136,7 @@ const SendDailyEmailModal: React.FC<Props> = ({ open, dailyRule, sendTime, onClo
             <Typography sx={{ fontSize: ds.text.body, color: ds.gray[600] }}>
               {off
                 ? 'It covers the 24 hours up to now. The daily email stays off afterwards.'
-                : `It covers the 24 hours up to now. The ${sendTime} email still goes out as usual.`}
+                : `It covers the 24 hours up to now. The scheduled email still goes out ${nextSend}.`}
             </Typography>
             <Box sx={{ alignSelf: 'flex-start' }}>
               <ToggleGroup

@@ -8,7 +8,7 @@ import { toast } from '@ui/Toast';
 import apiNotifications, { DailyEmailSettings } from '@api1/notification';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
 import { ds } from '@utils/colors';
-import { MAX_SUBJECT_PREFIX, cleanSubjectPrefix, hourOptions, localZoneName } from './dailyEmail';
+import { MAX_SUBJECT_PREFIX, cleanSubjectPrefix, hourOptions, localZoneName, subjectDate } from './dailyEmail';
 
 interface Props {
   open: boolean;
@@ -43,7 +43,7 @@ const DailyEmailSettingsModal: React.FC<Props> = ({ open, settings, onClose, onS
     onSaved(res.settings);
   };
 
-  const example = [prefix.trim(), title, '· 2 clusters need attention - 11 Nov'].filter(Boolean).join(' ');
+  const example = [prefix.trim(), title, `· 2 clusters need attention - ${subjectDate()}`].filter(Boolean).join(' ');
 
   return (
     <Modal

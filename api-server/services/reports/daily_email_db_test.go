@@ -120,7 +120,9 @@ func TestClaimDailyEmail_DB(t *testing.T) {
 
 func TestReserveSendNow_DB(t *testing.T) {
 	db := dispatchLogDB(t)
-	now := time.Now()
+	// Postgres keeps microseconds and rounds the rest, so a nanosecond time can
+	// be stored just after itself and the wait below read as over 4 minutes.
+	now := time.Now().Truncate(time.Microsecond)
 
 	rows, err := reserveSendNow(db, dispatchTenant, "", now)
 	require.NoError(t, err)
@@ -128,7 +130,7 @@ func TestReserveSendNow_DB(t *testing.T) {
 
 	_, err = reserveSendNow(db, dispatchTenant, "", now.Add(time.Minute))
 	require.Error(t, err, "a second send within the cooldown is refused")
-	assert.Contains(t, err.Error(), "try again in 4 minute")
+	assert.Equal(t, "The daily email was just sent. Try again in 4 minutes.", err.Error())
 
 	_, err = reserveSendNow(db, "22222222-2222-4222-8222-222222222222", "", now.Add(time.Minute))
 	assert.NoError(t, err, "the cooldown is per tenant")
@@ -140,4 +142,26 @@ func TestReserveSendNow_DB(t *testing.T) {
 	_, ok, err := claimDailyEmail(db, dispatchTenant, ReportDailyHighlights, now.UTC())
 	require.NoError(t, err)
 	assert.True(t, ok)
+}
+
+func TestSentDailyEmailDates_DB(t *testing.T) {
+	db := dispatchLogDB(t)
+	now := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
+	today, yesterday, older := now, now.AddDate(0, 0, -1), now.AddDate(0, 0, -3)
+
+	sentClaim, _, err := claimDailyEmail(db, dispatchTenant, ReportDailyHighlights, today)
+	require.NoError(t, err)
+	require.NoError(t, completeDailyEmail(db, sentClaim, queuedEmail(ReportDailyHighlights)))
+	_, _, err = claimDailyEmail(db, dispatchTenant, ReportDailyHighlights, yesterday) // claimed, never sent
+	require.NoError(t, err)
+	oldClaim, _, err := claimDailyEmail(db, dispatchTenant, ReportDailyHighlights, older)
+	require.NoError(t, err)
+	require.NoError(t, completeDailyEmail(db, oldClaim, queuedEmail(ReportDailyHighlights)))
+	_, err = reserveSendNow(db, dispatchTenant, "", now) // manual rows never count
+	require.NoError(t, err)
+
+	sent, err := sentDailyEmailDates(db, dispatchTenant, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"2026-11-12": true}, sent)
+	assert.True(t, time.Date(2026, 11, 13, 5, 0, 0, 0, time.UTC).Equal(nextDailyEmailSend(now, 5, sent)))
 }

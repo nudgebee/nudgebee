@@ -24,13 +24,26 @@ export const hourOptions = (): { value: string; label: string }[] =>
     .sort((a, b) => a.order - b.order)
     .map(({ value, label }) => ({ value, label }));
 
-// "today, 10:30 AM" or "tomorrow, 10:30 AM": the next time the hour comes round.
-export const nextSendLabel = (utcHour: number, now: Date = new Date()): string => {
-  const next = timeOf(utcHour, now);
-  if (next.getTime() <= now.getTime()) next.setUTCDate(next.getUTCDate() + 1);
-  const sameDay = next.toDateString() === now.toDateString();
-  return `${sameDay ? 'today' : 'tomorrow'}, ${next.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+const startOfLocalDay = (d: Date): number => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+// "today, 10:30 AM", "tomorrow, 10:30 AM" or "Saturday, 10:30 AM" for the next
+// scheduled send, counted in the viewer's own days. The server says when that
+// is, since only it knows whether today's emails have gone out; without it,
+// the next time the hour comes round.
+export const nextSendLabel = (utcHour: number, nextSendAt?: string, now: Date = new Date()): string => {
+  let next = nextSendAt ? new Date(nextSendAt) : null;
+  if (!next || Number.isNaN(next.getTime())) {
+    next = timeOf(utcHour, now);
+    if (next.getTime() <= now.getTime()) next.setUTCDate(next.getUTCDate() + 1);
+  }
+  // Rounded, so a day that daylight saving makes 23 or 25 hours long still counts as one.
+  const days = Math.round((startOfLocalDay(next) - startOfLocalDay(now)) / 864e5);
+  const day = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : next.toLocaleDateString([], { weekday: 'long' });
+  return `${day}, ${next.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
 };
+
+// The date the email subject carries ("12 Nov"), which the server writes in UTC.
+export const subjectDate = (now: Date = new Date()): string => now.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 // The viewer's time zone name, e.g. "India Standard Time".
 export const localZoneName = (): string => {
