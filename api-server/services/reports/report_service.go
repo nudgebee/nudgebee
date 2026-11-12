@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"nudgebee/services/account"
+	"nudgebee/services/branding"
 	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/internal/database"
@@ -36,7 +37,7 @@ func getEmailsFromUsers(users []models.User) []string {
 
 func prepareEmailMessage(emails []string, totalPotentialSavings float64, totalOpportunityLost float64, dayMinus1Highlights any, dayMinus2Highlights any, insights any, tenant models.Tenant, clusterCount, attentionCount int) map[string]interface{} {
 	today := time.Now().Format("2 Jan")
-	subject := config.Config.BrandingName + subjectClausePart(dailySummarySubjectClause(attentionCount, totalPotentialSavings), "Daily Insights") + " - " + today
+	subject := branding.ProductName() + " · " + sanitizeTenantName(tenant.Name) + subjectClausePart(dailySummarySubjectClause(attentionCount, totalPotentialSavings), "Daily Insights") + " - " + today
 	return map[string]interface{}{
 		"kind":      "email",
 		"email":     emails,
@@ -63,10 +64,10 @@ func prepareEmailMessage(emails []string, totalPotentialSavings float64, totalOp
 }
 
 // dailySummarySubjectClause builds the dynamic clause inserted between
-// "{Brand}" and " - {date}" in the daily recap subject, e.g.
+// "{Brand} · {Tenant}" and " - {date}" in the daily recap subject, e.g.
 // " · 2 clusters need attention, $535.79/mo savings". Returns "" when nothing
 // needs attention, so the subject falls back to the static
-// "{Brand} - {date}" form with the date still at the end.
+// "{Brand} · {Tenant} - {date}" form with the date still at the end.
 func dailySummarySubjectClause(attentionCount int, totalPotentialSavings float64) string {
 	if attentionCount <= 0 {
 		return ""
@@ -83,14 +84,20 @@ func dailySummarySubjectClause(attentionCount int, totalPotentialSavings float64
 }
 
 // subjectClausePart returns the dynamic clause when non-empty, otherwise a
-// short static label (e.g. " Daily Insights") so an all-healthy subject still
-// identifies which report it is instead of collapsing to a bare
-// "{Brand} - {date}" that's indistinguishable across report types.
+// short static label (e.g. " · Daily Insights") so an all-healthy subject
+// still identifies which report it is instead of collapsing to a bare
+// "{Brand} · {Tenant} - {date}" that's indistinguishable across report types.
 func subjectClausePart(clause, fallbackLabel string) string {
 	if clause != "" {
 		return clause
 	}
-	return " " + fallbackLabel
+	return " · " + fallbackLabel
+}
+
+// sanitizeTenantName strips CR/LF from a tenant name before it goes into an
+// email Subject header, so a tenant name can't inject extra headers.
+func sanitizeTenantName(name string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(name)
 }
 
 // computeDailySummaryStats mirrors the per-account cluster/attention counting
@@ -640,7 +647,7 @@ func sendDailyAgentStatus(context *security.RequestContext, tenant models.Tenant
 
 func prepareAgentEmailMessage(emails []string, accountAgentStatus any, tenant models.Tenant, total, disconnected, partial int) map[string]interface{} {
 	today := time.Now().Format("2 Jan")
-	subject := config.Config.BrandingName + subjectClausePart(agentStatusSubjectClause(disconnected, partial), "Agent Status") + " - " + today
+	subject := branding.ProductName() + " · " + sanitizeTenantName(tenant.Name) + subjectClausePart(agentStatusSubjectClause(disconnected, partial), "Agent Status") + " - " + today
 	return map[string]interface{}{
 		"kind":      "email",
 		"email":     emails,
@@ -664,10 +671,10 @@ func prepareAgentEmailMessage(emails []string, accountAgentStatus any, tenant mo
 }
 
 // agentStatusSubjectClause builds the dynamic clause inserted between
-// "{Brand}" and " - {date}" in the agent-status subject, e.g.
+// "{Brand} · {Tenant}" and " - {date}" in the agent-status subject, e.g.
 // " · 1 agent disconnected, 2 agents partial connectivity". Returns "" when
 // every agent is fully healthy, so the subject falls back to the static
-// "{Brand} - {date}" form.
+// "{Brand} · {Tenant} - {date}" form.
 func agentStatusSubjectClause(disconnected, partial int) string {
 	if disconnected <= 0 && partial <= 0 {
 		return ""
@@ -906,7 +913,7 @@ func sendDailyEventsSummary(context *security.RequestContext, tenant models.Tena
 
 func prepareEventsSummaryEmailMessage(emails []string, dailyEventCounts any, dailyEventSummarised any, accountList any, tenant models.Tenant, totalEvents, totalHigh int64, accountCount int) map[string]interface{} {
 	today := time.Now().Format("2 Jan")
-	subject := config.Config.BrandingName + subjectClausePart(eventsSummarySubjectClause(totalHigh), "Events Summary") + " - " + today
+	subject := branding.ProductName() + " · " + sanitizeTenantName(tenant.Name) + subjectClausePart(eventsSummarySubjectClause(totalHigh), "Events Summary") + " - " + today
 	return map[string]interface{}{
 		"kind":      "email",
 		"email":     emails,
@@ -932,9 +939,9 @@ func prepareEventsSummaryEmailMessage(emails []string, dailyEventCounts any, dai
 }
 
 // eventsSummarySubjectClause builds the dynamic clause inserted between
-// "{Brand}" and " - {date}" in the events-summary subject, e.g.
+// "{Brand} · {Tenant}" and " - {date}" in the events-summary subject, e.g.
 // " · 12 high-priority events". Returns "" when nothing is high priority, so
-// the subject falls back to the static "{Brand} - {date}" form.
+// the subject falls back to the static "{Brand} · {Tenant} - {date}" form.
 func eventsSummarySubjectClause(totalHigh int64) string {
 	if totalHigh <= 0 {
 		return ""

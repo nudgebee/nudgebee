@@ -155,11 +155,11 @@ func TestSubjectClausePart_NonEmptyPassesThrough(t *testing.T) {
 
 // An empty clause (all-healthy state) falls back to the static label so the
 // subject remains identifiable as a daily report rather than just
-// "{Brand} - {date}". The leading space is intentional: the assembled subject
-// is "{Brand}" + subjectClausePart(...) + " - {date}", so the space
-// separates the brand name from the label.
+// "{Brand} · {Tenant} - {date}". The leading " · " is intentional: the
+// assembled subject is "{Brand} · {Tenant}" + subjectClausePart(...) + " - {date}",
+// so the separator connects the tenant name to the label.
 func TestSubjectClausePart_EmptyClauseFallsBackToLabel(t *testing.T) {
-	assert.Equal(t, " Daily Insights", subjectClausePart("", "Daily Insights"))
+	assert.Equal(t, " · Daily Insights", subjectClausePart("", "Daily Insights"))
 }
 
 // rowsOf
@@ -933,6 +933,51 @@ func TestComputeEventsSummaryStats_Float64FieldsCoerced(t *testing.T) {
 
 	assert.Equal(t, int64(8), totalEvents)
 	assert.Equal(t, int64(2), totalHigh)
+}
+
+// A user subscribed to digest emails for multiple tenants could not tell
+// which tenant an email was about from the subject line alone, since it
+// carried only the brand name. Each digest subject must include the tenant
+// name, both when it reports a dynamic clause and when it falls back to the
+// static report-type label.
+func TestDigestSubjectsIncludeTenantName(t *testing.T) {
+	tenant := models.Tenant{Id: "t1", Name: "Acme Corp", Type: "customer"}
+
+	cases := []struct {
+		name    string
+		subject string
+	}{
+		{"daily recap, attention needed", prepareEmailMessage(nil, 269.96, 0, nil, nil, nil, tenant, 1, 1)["subject"].(string)},
+		{"daily recap, all healthy", prepareEmailMessage(nil, 0, 0, nil, nil, nil, tenant, 1, 0)["subject"].(string)},
+		{"agent status, partial connectivity", prepareAgentEmailMessage(nil, nil, tenant, 3, 0, 3)["subject"].(string)},
+		{"agent status, all ok", prepareAgentEmailMessage(nil, nil, tenant, 3, 0, 0)["subject"].(string)},
+		{"events summary, high priority", prepareEventsSummaryEmailMessage(nil, nil, nil, nil, tenant, 100, 119, 1)["subject"].(string)},
+		{"events summary, none high", prepareEventsSummaryEmailMessage(nil, nil, nil, nil, tenant, 0, 0, 1)["subject"].(string)},
+	}
+
+	for _, c := range cases {
+		if !strings.Contains(c.subject, tenant.Name) {
+			t.Errorf("%s: subject %q does not contain tenant name %q", c.name, c.subject, tenant.Name)
+		}
+	}
+}
+
+// A tenant name with a raw CR/LF must not be able to inject extra headers
+// into the digest email via the Subject line.
+func TestDigestSubjectsStripCRLFFromTenantName(t *testing.T) {
+	tenant := models.Tenant{Id: "t1", Name: "Acme\r\nBcc: attacker@evil.com", Type: "customer"}
+
+	subjects := []string{
+		prepareEmailMessage(nil, 0, 0, nil, nil, nil, tenant, 1, 1)["subject"].(string),
+		prepareAgentEmailMessage(nil, nil, tenant, 3, 0, 3)["subject"].(string),
+		prepareEventsSummaryEmailMessage(nil, nil, nil, nil, tenant, 100, 119, 1)["subject"].(string),
+	}
+
+	for _, subject := range subjects {
+		if strings.ContainsAny(subject, "\r\n") {
+			t.Errorf("subject %q contains a raw CR/LF from the tenant name", subject)
+		}
+	}
 }
 
 // The report reads its rules from one list. Both consumers must use it, and
