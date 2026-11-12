@@ -185,6 +185,7 @@ type IConversationDao interface {
 	UpdateConversationMessageContext(messageId string, context map[string]any) error
 	UpdateConversationMessage(id, response string, status ConversationStatus) error
 	UpdateConversationMessageMetadata(id string, metadata map[string]any) error
+	CountMessageRestart(id string) (int, error)
 	// MessageOrigin is the origin recorded on a message row (MessageOriginUserChat), "" when none was.
 	MessageOrigin(id string) (string, error)
 	SaveMemoryUsed(messageID, agentID string, positions []int) error
@@ -1879,6 +1880,22 @@ func (chat *ConversationDao) UpdateConversationMessageMetadata(id string, metada
 		return fmt.Errorf("history: failed to update message metadata: %w", err)
 	}
 	return nil
+}
+
+// CountMessageRestart adds one to metadata.recovery_restarts and returns the new count. It leaves updated_at alone:
+// recovery bumps that on every restart, so only this count tells a message that keeps killing its server apart from
+// one that was simply cut off once.
+func (chat *ConversationDao) CountMessageRestart(id string) (int, error) {
+	var restarts int
+	query := `UPDATE llm_conversation_messages
+              SET metadata = jsonb_set(COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb), '{recovery_restarts}',
+                  to_jsonb(COALESCE((metadata->>'recovery_restarts')::int, 0) + 1))
+              WHERE id = $1
+              RETURNING (metadata->>'recovery_restarts')::int`
+	if err := chat.dbManager.Db.Get(&restarts, query, id); err != nil {
+		return 0, fmt.Errorf("history: failed to count message restart: %w", err)
+	}
+	return restarts, nil
 }
 
 // messageOriginKey is the metadata key a message's origin is stored under.

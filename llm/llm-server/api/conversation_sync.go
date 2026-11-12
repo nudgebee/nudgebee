@@ -145,11 +145,31 @@ func checkBudgetAndRestartMessage(dao core.IConversationDao, message core.Conver
 		return nil, false
 	}
 
-	logger.Info("sync: budget check passed, restarting conversation message")
+	// A message whose run takes its server down is orphaned again on every restart, and each restart kills the
+	// other work on whichever pod picks it up. Counted only here, once every reason to wait has passed.
+	restarts, err := dao.CountMessageRestart(message.ID.String())
+	if err != nil {
+		logger.Warn("sync: could not count the restart, leaving the message for the next sweep", "error", err)
+		return nil, false
+	}
+	if restarts > maxMessageRestarts {
+		logger.Warn("sync: message already restarted too many times, marking conversation as failed instead of restarting",
+			"restarts", restarts-1)
+		_ = dao.UpdateConversationMessage(message.ID.String(), restartLimitNote, core.ConversationStatusFailed)
+		_ = dao.UpdateConversationStatus(conversation.ID.String(), core.ConversationStatusFailed)
+		return nil, false
+	}
+
+	logger.Info("sync: budget check passed, restarting conversation message", "restart", restarts)
 	return ctx, true
 }
 
 const recoveryAccessDeniedNote = "Could not confirm your access to this account, so this answer was not resumed."
+
+// maxMessageRestarts is how many times recovery restarts one message before failing it.
+const maxMessageRestarts = 3
+
+const restartLimitNote = "This answer was stopped: the server restarted while working on it several times. Please ask again."
 
 func syncDeadWorkerMessages() error {
 	dao := core.GetConversationDao()

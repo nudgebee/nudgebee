@@ -44,6 +44,10 @@ const workspaceSpecVersion = "workspace-scm-forward-proxy-v1"
 
 const workspaceSpecUpgradeBatchSize = 5
 
+// workspaceStaleImageBatchSize caps how many pods one sweep moves to a new image, so an image update drains the
+// fleet over a few sweeps instead of restarting every account's workspace at once.
+const workspaceStaleImageBatchSize = 20
+
 // ErrWorkspaceRunLost marks a workspace API failure that CONFIRMS — not merely
 // suspects — that whatever the caller previously dispatched against this pod
 // (an async analysis, a followup run) is gone: either the pod is in a terminal
@@ -432,10 +436,15 @@ func (w *workspaceManager) CreateWorkspace(ctx *security.RequestContext, account
 				"pod_name", podName, "phase", existingPod.Status.Phase,
 				"reason", replaceReason,
 				"terminating", existingPod.DeletionTimestamp != nil)
-			gracePeriod := int64(0)
-			deleteErr := clientset.CoreV1().Pods(namespace).Delete(ctx.GetContext(), podName, metav1.DeleteOptions{
-				GracePeriodSeconds: &gracePeriod,
-			})
+			// A pod still inside its shutdown grace period is draining the commands running in it; force-deleting
+			// it would kill them, so wait for it instead. One stuck past its deadline is force-deleted as before.
+			var deleteErr error
+			if existingPod.DeletionTimestamp == nil || existingPod.DeletionTimestamp.Time.Before(time.Now()) {
+				gracePeriod := int64(0)
+				deleteErr = clientset.CoreV1().Pods(namespace).Delete(ctx.GetContext(), podName, metav1.DeleteOptions{
+					GracePeriodSeconds: &gracePeriod,
+				})
+			}
 			if deleteErr != nil && !errors.IsNotFound(deleteErr) {
 				return fmt.Errorf("workspace: failed to delete pod for replacement: %w", deleteErr)
 			}
@@ -943,8 +952,8 @@ func (w *workspaceManager) TerminateWorkspace(ctx *security.RequestContext, acco
 }
 
 // CleanupStaleWorkspaces deletes workspace pods running an outdated image or
-// pod spec. Image changes retain the existing immediate behavior; spec-only
-// changes are bounded per sweep to avoid restarting the whole fleet at once.
+// pod spec. Both are bounded per sweep to avoid restarting the whole fleet at
+// once, and each pod gets its grace period to finish the commands it is running.
 // Called on startup AND on a periodic leader schedule: the lazy-create path is
 // optimistic (a healthy pod's image is never re-checked), so without the
 // periodic sweep a long-lived pod keeps serving a stale image until its first
@@ -983,18 +992,14 @@ func CleanupStaleWorkspaces(ctx context.Context) {
 		return
 	}
 
-	for _, pod := range pods.Items {
+	// No grace override on these deletes: the pod's default 30s lets code-analysis finish the commands still running
+	// in it (it drains in-flight requests on SIGTERM) instead of killing them.
+	for _, pod := range selectStaleImagePods(pods.Items, currentImage, workspaceStaleImageBatchSize) {
 		podImage := pod.Annotations[imageAnnotationKey]
-		if podImage == "" || podImage != currentImage {
-			slog.Info("workspace: deleting stale workspace pod", "pod", pod.Name, "pod_image", podImage, "current_image", currentImage)
-			gracePeriod := int64(0)
-			if err := clientset.CoreV1().Pods(namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{
-				GracePeriodSeconds: &gracePeriod,
-			}); err != nil && !errors.IsNotFound(err) {
-				slog.Warn("workspace: failed to delete stale workspace pod; it keeps serving the old image until the next sweep",
-					"pod", pod.Name, "error", err)
-			}
-			continue
+		slog.Info("workspace: deleting stale workspace pod", "pod", pod.Name, "pod_image", podImage, "current_image", currentImage)
+		if err := clientset.CoreV1().Pods(namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
+			slog.Warn("workspace: failed to delete stale workspace pod; it keeps serving the old image until the next sweep",
+				"pod", pod.Name, "error", err)
 		}
 	}
 
@@ -1003,14 +1008,28 @@ func CleanupStaleWorkspaces(ctx context.Context) {
 			"pod", pod.Name,
 			"pod_spec_version", pod.Annotations[workspaceSpecAnnotationKey],
 			"current_spec_version", workspaceSpecVersion)
-		gracePeriod := int64(0)
-		if err := clientset.CoreV1().Pods(namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{
-			GracePeriodSeconds: &gracePeriod,
-		}); err != nil && !errors.IsNotFound(err) {
+		if err := clientset.CoreV1().Pods(namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
 			slog.Warn("workspace: failed to delete workspace pod with outdated spec; it will be retried on the next sweep",
 				"pod", pod.Name, "error", err)
 		}
 	}
+}
+
+// selectStaleImagePods picks up to limit pods running an image other than currentImage, skipping pods already
+// shutting down so a sweep never cuts short a drain the previous one started.
+func selectStaleImagePods(pods []corev1.Pod, currentImage string, limit int) []*corev1.Pod {
+	selected := make([]*corev1.Pod, 0, min(limit, len(pods)))
+	for i := range pods {
+		if len(selected) == limit {
+			break
+		}
+		podImage := pods[i].Annotations[imageAnnotationKey]
+		if pods[i].DeletionTimestamp != nil || (podImage != "" && podImage == currentImage) {
+			continue
+		}
+		selected = append(selected, &pods[i])
+	}
+	return selected
 }
 
 func selectWorkspaceSpecUpgrades(pods []corev1.Pod, currentImage string, limit int) []*corev1.Pod {

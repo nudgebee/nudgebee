@@ -19,6 +19,12 @@ type restartAccessDao struct {
 	conversation   core.Conversation
 	messageUpdates []core.ConversationStatus
 	statusUpdates  []core.ConversationStatus
+	restarts       int
+}
+
+func (d *restartAccessDao) CountMessageRestart(string) (int, error) {
+	d.restarts++
+	return d.restarts, nil
 }
 
 func (d *restartAccessDao) GetConversation(string) (core.Conversation, error) {
@@ -72,6 +78,26 @@ func TestRestart_UnreachableServicesServerLeavesTheMessageForTheNextSweep(t *tes
 func TestRestart_RejectedSenderFailsTheMessage(t *testing.T) {
 	servicesServerAnswering(t, http.StatusBadRequest)
 	dao, msg := restartFixture()
+
+	ctx, ok := checkBudgetAndRestartMessage(dao, msg)
+
+	assert.False(t, ok)
+	assert.Nil(t, ctx)
+	require.Equal(t, []core.ConversationStatus{core.ConversationStatusFailed}, dao.messageUpdates)
+	require.Equal(t, []core.ConversationStatus{core.ConversationStatusFailed}, dao.statusUpdates)
+}
+
+func TestRestart_MessageRestartedTooOftenIsFailed(t *testing.T) {
+	servicesServerAnswering(t, http.StatusServiceUnavailable)
+	dao, msg := restartFixture()
+	msg.UserID = uuid.Nil // system-sent: access needs no services-server call
+
+	for i := 0; i < maxMessageRestarts; i++ {
+		ctx, ok := checkBudgetAndRestartMessage(dao, msg)
+		require.True(t, ok, "restart %d should go ahead", i+1)
+		require.NotNil(t, ctx)
+	}
+	require.Empty(t, dao.messageUpdates)
 
 	ctx, ok := checkBudgetAndRestartMessage(dao, msg)
 
