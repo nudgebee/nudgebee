@@ -1,0 +1,16 @@
+{
+  "ai_get_agent_defaults": "llm-server",
+  "ai_get_kb_limits": "llm-server",
+  "anomaly_template_list": "api-server",
+  "applications_convert_profile": "api-server",
+  "dashboards_get": "api-server",
+  "dashboards_list": "api-server",
+  "dashboards_list_versions": "api-server",
+  "k8s_list_versions": "api-server",
+  "tickets_get_create_meta": "ticket-server",
+  "tickets_get_field_values": "ticket-server",
+  "tickets_list_configs": "ticket-server",
+  "workflow_get_template": "runbook-server",
+  "workflow_list_taskdefinitions": "runbook-server",
+  "workflow_list_template": "runbook-server"
+}

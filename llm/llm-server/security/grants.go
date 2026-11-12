@@ -63,7 +63,8 @@ func (sc *SecurityContext) IsTenantWideReader(module string) bool {
 }
 
 // ScopedAccountIdsForModule returns the accounts of the caller's account-scoped
-// Read or Write grants on module. Mirrors the api-server helper of the same name.
+// Read or Write grants on module, sorted. Mirrors the api-server helper of the
+// same name.
 func (sc *SecurityContext) ScopedAccountIdsForModule(module string) []string {
 	if sc == nil {
 		return nil
@@ -74,18 +75,22 @@ func (sc *SecurityContext) ScopedAccountIdsForModule(module string) []string {
 			out = append(out, accountId)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
 // ReadableAccountIds returns the accounts a caller who is not a tenant-wide
 // reader may read module's data of: the accounts of their account or namespace
-// roles when they hold one, else the accounts of their scoped grants on module.
-// Mirrors the api-server helper of the same name. GetAccountIds is not this: it
-// is every account of the tenant.
+// roles UNION the accounts their grants on module are bound to. A user with
+// account_admin on A and a grant bound to B reads both. Mirrors the api-server
+// helper of the same name, which the query engine's account filter also
+// follows, so a conversation listed there is not hidden here. GetAccountIds is
+// not this: it is every account of the tenant.
 func (sc *SecurityContext) ReadableAccountIds(module string) []string {
 	if sc == nil {
 		return nil
 	}
+	var ids []string
 	for _, role := range []string{
 		AUTH_ACCOUNT_ADMIN_ROLE,
 		AUTH_ACCOUNT_READ_ADMIN_ROLE,
@@ -93,10 +98,17 @@ func (sc *SecurityContext) ReadableAccountIds(module string) []string {
 		AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE,
 	} {
 		if slices.Contains(sc.roles, role) {
-			return sc.ListAccountIds()
+			// Cloned: appending to ListAccountIds' slice could write into the context's own.
+			ids = slices.Clone(sc.ListAccountIds())
+			break
 		}
 	}
-	return sc.ScopedAccountIdsForModule(module)
+	for _, id := range sc.ScopedAccountIdsForModule(module) {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // IntegrationModule is the custom-role module that governs integrations of

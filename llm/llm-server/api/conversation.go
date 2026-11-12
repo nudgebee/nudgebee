@@ -259,6 +259,16 @@ func handleConversationApis(r *gin.Engine, tracer trace.Tracer, meter metric.Met
 		// of picks under "tier_overrides". Both modes are mutually exclusive
 		// at the conversation row level.
 		if request.ConversationId != "" {
+			// The overrides below are read by conversation id alone, so the
+			// conversation must belong to the account checked above.
+			conversation, err := core.GetConversationDao().GetConversation(request.ConversationId)
+			if err != nil || conversation.AccountID.String() != request.AccountId {
+				c.JSON(404, BuildApiResponse(nil, []error{common.Error{Message: "api: conversation not found"}}))
+				return
+			}
+			if refuseHiddenConversation(c, agentContext.GetSecurityContext(), request.ConversationId) {
+				return
+			}
 			convProvider, convModel, tierOverrides, pinnedSource, err := core.GetConversationOverride(request.ConversationId)
 			if err == nil && convProvider != "" && convModel != "" {
 				response["current"] = map[string]string{

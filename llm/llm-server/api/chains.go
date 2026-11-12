@@ -857,9 +857,13 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		// executed one attribute the same author.
 		request.UserId = attributionUserId(agentContext.GetSecurityContext(), request.UserId)
 
-		// Check if user has access to account
-		if !agentContext.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) &&
-			!granted(agentContext.GetSecurityContext(), request.AccountId, moduleAiMisc, "Read", "Write", "Execute") {
+		// Every request here runs the agent or resumes its run (or dismisses a
+		// follow-up, which ends it): ai_misc Execute, whatever action name the
+		// caller sends, so a Read or Write grant does none of it. Gating on the
+		// endpoint, not on the gateway's action names, also covers the internal
+		// callers (api-server, runbook-server, notifications-server send "chat")
+		// and any action routed here later.
+		if !agentContext.GetSecurityContext().CanRunAI(request.AccountId) {
 			c.JSON(http.StatusForbidden, BuildApiResponse(nil, []error{errors.New(errorUserAccessMessage)}))
 			return
 		}

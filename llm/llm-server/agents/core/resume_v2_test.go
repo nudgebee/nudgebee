@@ -639,6 +639,35 @@ func TestResumeFollowupLocked_CrossAccountAgentRejected(t *testing.T) {
 	}
 }
 
+// An agent of another conversation of the same account is not resumed: the
+// caller was checked on the conversation the request names, so answering
+// (or skipping) a follow-up must not reach another conversation's agent.
+func TestResumeFollowupLocked_CrossConversationAgentRejected(t *testing.T) {
+	original := GetConversationDao()
+	defer SetConversationDao(original)
+
+	account := uuid.New()
+	SetConversationDao(&crossAccountFakeDao{
+		agent: ConversationAgent{
+			ID:             uuid.New(),
+			AccountID:      account,
+			ConversationID: uuid.New(),
+			Status:         AgentExecutionStatusWaiting,
+		},
+	})
+
+	resp, err := resumeFollowupLocked(security.NewRequestContextForSuperAdmin(), NBAgentRequest{
+		AgentId:        uuid.New().String(),
+		AccountId:      account.String(),
+		Query:          "yes, apply it",
+		ConversationId: uuid.New().String(), // another conversation of the same account
+	})
+	assert.Equal(t, NBAgentResponse{}, resp)
+	if assert.Error(t, err) {
+		assert.Contains(t, err.Error(), "not found")
+	}
+}
+
 // A turn that completed with no usable answer is not gradeable, so it must
 // short-circuit before either DB read — the tenant-flag lookup and the
 // original-question lookup are both wasted work for it.

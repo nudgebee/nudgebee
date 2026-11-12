@@ -663,9 +663,10 @@ var loadPersonSecurityContext = security.NewSecurityContext
 const planNoWriteAccess = "asking Nubi for fixes needs write access to this account"
 
 // planWriteRefusal is why sc may not ask for the account's fixes, or "": a plan is a set of changes to run there,
-// so asking for one needs write access (a read-only role, or a run-AI grant alone, does not do).
+// so asking for one needs what running them needs (canWriteAlert): write access, or an ai_misc Execute grant on
+// the account. A read-only role does not do.
 func planWriteRefusal(sc *security.SecurityContext, accountId string) string {
-	if sc == nil || !sc.HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) {
+	if sc == nil || (!sc.HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) && !grantedRun(sc, accountId, moduleAiMisc)) {
 		return planNoWriteAccess
 	}
 	return ""

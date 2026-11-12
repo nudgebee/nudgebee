@@ -413,11 +413,49 @@ export function hasPermission(module: string, permissionClass: 'Read' | 'Write' 
 }
 
 // Modules whose UI surfaces a grant bound to an account fully reaches: each
-// action they call is a /rpc/query read or flagged `account_enforced` in
-// actions.yaml. A bound grant on any other module opens only its /rpc/query
-// reads, so its surfaces keep gating on tenant-wide grants until its custom
-// handlers are verified and flagged.
-const ACCOUNT_BOUND_MODULES = new Set(['slo', 'metrics']);
+// action an account role may call is a /rpc/query read or flagged
+// `account_enforced` / `account_agnostic` in actions.yaml, but for the few held
+// in ACCOUNT_BOUND_HELD_ACTIONS (__tests__/accountBoundModules.test.ts pins
+// both). A bound grant on any other module opens only its /rpc/query reads, so
+// its surfaces keep gating on tenant-wide grants until its custom handlers are
+// verified and flagged.
+export const ACCOUNT_BOUND_MODULES = new Set([
+  'agents',
+  'ai_agents',
+  'ai_conversations',
+  'ai_generation',
+  'ai_guardrails',
+  'ai_kbs',
+  'ai_misc',
+  'ai_rca',
+  'ai_tools',
+  'alertmanager',
+  'anomalies',
+  'applications',
+  'autooptimize',
+  'cloud',
+  'clusters',
+  'database',
+  'eventrules',
+  'events',
+  'incidents',
+  'insights',
+  'k8s',
+  'logs',
+  'metrics',
+  'ml',
+  'observability',
+  'recommendations',
+  'security',
+  'slo',
+  'spend',
+  'traces',
+  'upgrade',
+  'upgradeplans',
+  'vm',
+  'workflows',
+  'workload',
+]);
 
 // Dynamic-RBAC: does the current user hold (module, class) on accountId — a
 // tenant-wide grant, or one bound to that account (session.boundGrants)? Write

@@ -1188,6 +1188,16 @@ describe('actionHasCustomGrant (dynamic-RBAC gate)', () => {
     expect(actionHasCustomGrant({ permission: 'events:Read', handler: CUSTOM, accountEnforced: true }, [])).toBe(false);
   });
 
+  // An account_agnostic handler touches no account's data (a catalog, a
+  // template), so a grant for its key bound to any account reaches it.
+  it('scoped grant admits an account_agnostic custom-handler action on its own key only', () => {
+    expect(actionHasCustomGrant({ permission: 'workflows:Read', handler: CUSTOM, accountAgnostic: true }, ['scoped:workflows:Read'])).toBe(true);
+    expect(actionHasCustomGrant({ permission: 'workflows:Read', handler: CUSTOM, accountAgnostic: true }, ['scoped:workflows:Write'])).toBe(true);
+    expect(actionHasCustomGrant({ permission: 'workflows:Read', handler: CUSTOM, accountAgnostic: true }, ['scoped:events:Read'])).toBe(false);
+    expect(actionHasCustomGrant({ permission: 'workflows:Execute', handler: CUSTOM, accountAgnostic: true }, ['scoped:workflows:Read'])).toBe(false);
+    expect(actionHasCustomGrant({ permission: 'workflows:Read', handler: CUSTOM, accountAgnostic: true }, [])).toBe(false);
+  });
+
   it('bee page reads: a workflows grant, scoped or global, admits them; the tenant-admin actions stay unreachable by scoped grants', () => {
     const routes = loadRpcRoutes();
     for (const name of ['bees_list', 'bees_get_install', 'bees_list_runs', 'bees_list_approvals', 'bees_list_findings']) {

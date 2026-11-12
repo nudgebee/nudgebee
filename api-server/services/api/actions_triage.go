@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -156,15 +155,18 @@ func handleTriageAction(h *ActionRequest, c *gin.Context, tracer *trace.Tracer, 
 //
 // Access comes from a built-in account role or a custom-role grant on module
 // (the one the gateway admitted the action under — app/src/lib/permissionCatalog.ts),
-// the same pairing validateRelayAccountAccess uses.
+// the same pairing validateRelayAccountAccess uses, or a grant for the action's
+// own key (CanAccessAccount), so an Execute-classified action is reachable with
+// the Execute grant the gateway admitted it on.
 func requireTriageAccountAccess(c *gin.Context, ctx *security.RequestContext, accountID, module string, access security.SecurityAccessType) bool {
 	sc := ctx.GetSecurityContext()
 	allowed := false
 	if sc != nil {
 		if access == security.SecurityAccessTypeRead {
-			allowed = sc.CanReadAccountData(accountID, module)
+			allowed = sc.CanAccessAccount(accountID, access) || sc.CanReadAccountData(accountID, module)
 		} else {
-			allowed = sc.HasAccountAccess(accountID, access) || sc.HasScopedPermission(accountID, module, "Write")
+			allowed = sc.CanAccessAccount(accountID, access) ||
+				sc.HasAccountAccess(accountID, access) || sc.HasScopedPermission(accountID, module, "Write")
 		}
 	}
 	if !allowed {
@@ -174,12 +176,13 @@ func requireTriageAccountAccess(c *gin.Context, ctx *security.RequestContext, ac
 }
 
 // readableEventAccounts resolves an optional account filter for a tenant-wide
-// events read. A tenant-wide reader gets the filter as given (empty meaning
-// every account). Anyone else gets exactly the accounts named, each checked, or,
-// with none named, the accounts they can read (built-in roles and custom grants
-// alike) instead of the handler's tenant-wide default. It answers 403 and
-// returns false when that leaves nothing.
-func readableEventAccounts(c *gin.Context, ctx *security.RequestContext, ids []string) ([]string, bool) {
+// read of `module` (the module of the action's grant key: events, incidents). A
+// tenant-wide reader gets the filter as given (empty meaning every account).
+// Anyone else gets exactly the accounts named, each checked, or, with none
+// named, the accounts they can read (built-in roles and custom grants alike)
+// instead of the handler's tenant-wide default. It answers 403 and returns false
+// when that leaves nothing.
+func readableEventAccounts(c *gin.Context, ctx *security.RequestContext, module string, ids []string) ([]string, bool) {
 	sc := ctx.GetSecurityContext()
 	if sc == nil {
 		c.JSON(http.StatusForbidden, common.ErrorActionForbidden("access denied for account"))
@@ -187,21 +190,17 @@ func readableEventAccounts(c *gin.Context, ctx *security.RequestContext, ids []s
 	}
 	if len(ids) > 0 {
 		for _, id := range ids {
-			if !requireTriageAccountAccess(c, ctx, id, "events", security.SecurityAccessTypeRead) {
+			if !requireTriageAccountAccess(c, ctx, id, module, security.SecurityAccessTypeRead) {
 				return nil, false
 			}
 		}
 		return ids, true
 	}
-	if hasTenantWideEventsRead(sc) {
+	if hasTenantWideEventsRead(sc, module) {
 		return ids, true
 	}
-	seen := map[string]bool{}
-	// Copied: appending to ListAccountIds' slice could write into the context's own.
-	candidates := slices.Concat(sc.ListAccountIds(), sc.ScopedAccountIdsForModule("events"))
-	for _, id := range candidates {
-		if !seen[id] && sc.CanReadAccountData(id, "events") {
-			seen[id] = true
+	for _, id := range sc.ListAccountIdsWithGrants(module) {
+		if sc.CanReadAccountData(id, module) {
 			ids = append(ids, id)
 		}
 	}
@@ -213,10 +212,10 @@ func readableEventAccounts(c *gin.Context, ctx *security.RequestContext, ids []s
 }
 
 // hasTenantWideEventsRead: a built-in tenant-wide reader, or a tenant-wide
-// custom grant to read events (Write implies Read).
-func hasTenantWideEventsRead(sc *security.SecurityContext) bool {
+// custom grant to read `module` (Write implies Read).
+func hasTenantWideEventsRead(sc *security.SecurityContext, module string) bool {
 	return sc.HasTenantAccess(security.SecurityAccessTypeRead) ||
-		sc.HasPermission("events", "Read") || sc.HasPermission("events", "Write")
+		sc.HasPermission(module, "Read") || sc.HasPermission(module, "Write")
 }
 
 // requireEventAccountAccess loads the event an action names and checks the
@@ -1063,7 +1062,7 @@ func handleIncidentsList(h *ActionRequest, c *gin.Context, ctx *security.Request
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "database connection failed"})
 		return
 	}
-	accountIDs, ok := readableEventAccounts(c, ctx, requested)
+	accountIDs, ok := readableEventAccounts(c, ctx, "incidents", requested)
 	if !ok {
 		return
 	}
@@ -1120,7 +1119,7 @@ func handleEventGetTriageRules(h *ActionRequest, c *gin.Context, ctx *security.R
 		return
 	}
 
-	cloudAccountIDs, ok := readableEventAccounts(c, ctx, cloudAccountIDs)
+	cloudAccountIDs, ok := readableEventAccounts(c, ctx, "events", cloudAccountIDs)
 	if !ok {
 		return
 	}
@@ -1147,6 +1146,11 @@ func handleEventListTriageSources(h *ActionRequest, c *gin.Context, ctx *securit
 
 	var accountSources []string
 	if accountID != "" {
+		// Refused outright rather than through the curated fallback below, which
+		// would hide the refusal.
+		if !requireTriageAccountAccess(c, ctx, accountID, "events", security.SecurityAccessTypeRead) {
+			return
+		}
 		resp, err := event.GetEventFilterValues(ctx, event.GetEventFilterValuesRequest{
 			AccountID:   &accountID,
 			FilterTypes: []event.EventFilterType{event.EventFilterTypeSource},
@@ -1642,7 +1646,14 @@ func handleEventGetThresholdSuggestion(h *ActionRequest, c *gin.Context, ctx *se
 		c.JSON(http.StatusForbidden, gin.H{"error": "event does not belong to this tenant"})
 		return
 	}
-	if ev.CloudAccountId != nil && !requireTriageAccountAccess(c, ctx, *ev.CloudAccountId, "events", security.SecurityAccessTypeRead) {
+	// An event outside any account is the tenant's, so only a tenant-wide reader
+	// sees its suggestion.
+	if ev.CloudAccountId == nil {
+		if sc := ctx.GetSecurityContext(); sc == nil || !hasTenantWideEventsRead(sc, "events") {
+			c.JSON(http.StatusForbidden, common.ErrorActionForbidden("access denied for account"))
+			return
+		}
+	} else if !requireTriageAccountAccess(c, ctx, *ev.CloudAccountId, "events", security.SecurityAccessTypeRead) {
 		return
 	}
 
@@ -1735,7 +1746,7 @@ func handleEventListThresholdSuggestions(h *ActionRequest, c *gin.Context, ctx *
 	// account in the tenant", so a caller who isn't a tenant-wide reader must be narrowed
 	// to exactly the accounts they can read (built-in role grants and custom-role grants
 	// alike) instead of falling through to that tenant-wide default.
-	cloudAccountIDs, ok := readableEventAccounts(c, ctx, cloudAccountIDs)
+	cloudAccountIDs, ok := readableEventAccounts(c, ctx, "events", cloudAccountIDs)
 	if !ok {
 		return
 	}
@@ -1987,7 +1998,7 @@ func handleEventGetTriageRuleEvents(h *ActionRequest, c *gin.Context, ctx *secur
 		if !requireTriageAccountAccess(c, ctx, *accountID, "events", security.SecurityAccessTypeRead) {
 			return
 		}
-	} else if sc := ctx.GetSecurityContext(); sc == nil || !hasTenantWideEventsRead(sc) {
+	} else if sc := ctx.GetSecurityContext(); sc == nil || !hasTenantWideEventsRead(sc, "events") {
 		c.JSON(http.StatusForbidden, common.ErrorActionForbidden("access denied for account"))
 		return
 	}

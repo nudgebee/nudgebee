@@ -203,6 +203,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      # Bound grants reach it: RegenerateAgentKeys: CanAccessAccount(account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -232,6 +234,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/watches/list-by-conversation'
+      # Bound grants reach it: list-by-conversation keeps only watches whose account passes CanReadAccountData(watch.account_id, ai_conversations).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -246,6 +250,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/watches/cancel'
+      # Bound grants reach it: watches/cancel loads the watch (tenant-scoped) and checks ITS account: HasAccountAccess(Update) || grantedRun(watch.account_id, ai_misc).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -303,6 +309,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/agents'
+      # Bound grants reach it: agentCreateAgent + CreateCustomAgent: Can(account_id, ai_agents, Write); organisation agents stay tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -315,6 +323,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/agents'
+      # Bound grants reach it: createAgentExtension + CreateAgentExtension: Can(account_id, ai_agents, Write); rows keyed (agent, account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -326,6 +336,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/global_contexts'
+      # Bound grants reach it: gcCreate: HasAccountAccess(Create) || grantedWrite(account_id, ai_guardrails); CreateGlobalContext: Can(account_id, ai_guardrails, Write).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -338,6 +350,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbCreate + CreateKnowledgebase: Can(account_id, ai_kbs, Write); organisation KBs stay tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -350,6 +364,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/rags'
+      # Bound grants reach it: createAgentRagData + CreateAgentRag: Can(account_id, ai_kbs, Write) before the rag-server call.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -365,6 +381,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/tools'
+      # Bound grants reach it: toolCreateTool + CreateCustomTool: Can(account_id, ai_tools, Write); organisation tools stay tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -377,6 +395,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/agents'
+      # Bound grants reach it: DeleteCustomAgent: Can(account_id, ai_agents, Write); looked up by (name, account_id); empty account_id = organisation agent, tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -388,6 +408,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/tools'
+      # Bound grants reach it: DeleteCustomTool: Can(account_id, ai_tools, Write); empty account_id = organisation tool, tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -399,6 +421,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/global_contexts'
+      # Bound grants reach it: DeleteGlobalContext: Can(account_id, ai_guardrails, Write); row WHERE id AND account_id AND tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -411,6 +435,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: resolveKBForWrite: Can(account_id, ai_kbs, Write) and the KB row must be account_id's; organisation KBs tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -457,6 +483,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/ai'
+      # Bound grants reach it: feedback.CreateConversationAiFeedback: CanAccessAccount(cloud_account_id, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -476,6 +504,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/chat'
+      # Bound grants reach it: /completions/chat: CanRunAI(account_id) (read access or ai_misc Execute) for this action; the conversation must be on account_id, and the resumed agent must belong to that account and that conversation (resume_v2).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -492,6 +522,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/queued_message_delete'
+      # Bound grants reach it: queued_message_delete: HasAccountAccess(Read) || grantedWrite(account_id, ai_conversations); delete WHERE account_id AND the caller's own message.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -509,6 +541,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/queued_message_update'
+      # Bound grants reach it: queued_message_update: HasAccountAccess(Read) || grantedWrite(account_id, ai_conversations); update WHERE account_id AND the caller's own message.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -526,6 +560,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/queued_message_force'
+      # Bound grants reach it: queued_message_force: HasAccountAccess(Read) || grantedRun(account_id, ai_misc); conversation must be on account_id; claim WHERE account_id AND the caller's own message.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -543,6 +579,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/log-query'
+      # Bound grants reach it: log-query: HasAccountAccess(Read) || grantedRun(account_id, ai_generation); refuseHiddenReference; agent built for account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -560,6 +598,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/metrics-query'
+      # Bound grants reach it: metrics-query: HasAccountAccess(Read) || grantedRun(account_id, ai_generation); refuseHiddenReference; agent built for account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -579,6 +619,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/dashboard-generate'
+      # Bound grants reach it: dashboard-generate: HasAccountAccess(Read) || grantedRun(account_id, ai_generation); always a new conversation on account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -593,6 +635,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/completions/workflow-generate'
+      # Bound grants reach it: workflow-generate: HasAccountAccess(Read) || grantedRun(account_id, ai_generation); a conversation_id must be on account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -605,6 +649,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/ai'
+      # Bound grants reach it: conversation.GetConversationDelta: CanReadAccountData(account_id, ai_conversations); shell query filters tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -640,6 +686,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/chat_suggestions'
+      # Bound grants reach it: chat_suggestions: CanReadAccountData(account_id, ai_conversations); message read WHERE account_id; RequireConversationVisible.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -654,6 +702,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/conversation-usage-metrics'
+      # Bound grants reach it: resolveConversationScope: account read from the conversation (or account_id with session_id), CanReadAccountData(account, ai_conversations).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -671,6 +721,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/conversation-time-aggregates'
+      # Bound grants reach it: resolveAccessibleAccounts(account_ids, ai_conversations): CanReadAccountData per account; none named = readable accounts only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -688,6 +740,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/conversation-tree'
+      # Bound grants reach it: resolveConversationScope: account read from the conversation (or account_id with session_id), CanReadAccountData(account, ai_conversations).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -705,6 +759,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/conversation-agent'
+      # Bound grants reach it: resolveConversationScope: account read from the conversation (or account_id with session_id), CanReadAccountData(account, ai_agents).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -722,6 +778,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/usage-conversations'
+      # Bound grants reach it: resolveAccessibleAccounts(account_ids, ai_conversations): CanReadAccountData per account, plus the conversation visibility filter.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -739,6 +797,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/usage-agents'
+      # Bound grants reach it: resolveAccessibleAccounts(account_ids, ai_agents): CanReadAccountData per account; none named = readable accounts only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -828,6 +888,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/usage-tools'
+      # Bound grants reach it: resolveAccessibleAccounts(account_ids, ai_tools): CanReadAccountData per account; none named = readable accounts only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -845,6 +907,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/tool-calls'
+      # Bound grants reach it: resolveAccessibleAccounts(account_ids, ai_tools): CanReadAccountData per account; none named = readable accounts only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -862,6 +926,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/usage-filters'
+      # Bound grants reach it: resolveAccessibleAccounts(account_ids, ai_misc): CanReadAccountData per account; dropdowns list readable accounts only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -879,6 +945,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/usage-metrics'
+      # Bound grants reach it: resolveAccessibleAccounts(account_ids, ai_misc): CanReadAccountData per account; none named = readable accounts only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1367,6 +1435,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/global_contexts'
+      # Bound grants reach it: GetGlobalContext: CanReadAccountData(account_id, ai_guardrails); row WHERE id AND account_id AND tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1381,6 +1451,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: GetKnowledgebaseScoped: CanReadAccountData(account_id, ai_kbs); KB under KBAccountScope(account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1394,6 +1466,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Account-agnostic: ai_get_kb_limits returns the server's KB size and read caps from config; no account data.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1408,6 +1482,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/conversations/ai_get_model_config'
+      # Bound grants reach it: ai_get_model_config: CanReadAccountData(account_id, ai_models); a conversation_id must be on account_id (and visible).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1425,6 +1501,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/analyze/event/rca'
+      # Bound grants reach it: /analyze/event/rca: HasAccountAccess(Read) || granted(account_id, ai_rca, Read/Write); event read by (event, account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1442,6 +1520,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/analyze/event/rca/format_get'
+      # Bound grants reach it: rca/format_get: HasAccountAccess(Read) || granted(account_id, ai_rca, Read/Write); GetAccountRCAFormat(account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1457,6 +1537,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/analyze/event'
+      # Bound grants reach it: /analyze/event: HasAccountAccess(Read) || granted(account_id, ai_generation, Read/Write); event read WHERE id AND cloud_account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1473,6 +1555,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/analyze/remediation/generate'
+      # Bound grants reach it: remediation/generate: HasAccountAccess(Read) || grantedRun(account_id, ai_misc); every read keyed (account_id, event).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1489,6 +1573,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/analyze/remediation/plan'
+      # Bound grants reach it: remediation/plan: grantedRun(account_id, ai_misc) and planWriteRefusal (HasAccountAccess(Update) || grantedRun(account_id, ai_misc)), re-checked in the background planning turn; event read by (account_id, event).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1502,6 +1588,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/analyze/remediation/get'
+      # Bound grants reach it: remediation/get: HasAccountAccess(Read) || granted(account_id, ai_misc, Read/Write); reads keyed (account_id, event).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1546,6 +1634,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: ListAgentKBs: CanReadAccountData(account_id, ai_agents); mappings WHERE account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1560,6 +1650,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/agents'
+      # Bound grants reach it: agentListAgent: CanReadAccountData(account_id, ai_agents); without account_id ListCustomAgentsForTenant keeps account agents and selected-accounts agents of readable accounts only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1576,6 +1668,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/agents'
+      # Account-agnostic: ai_get_agent_defaults returns the server's custom-agent limits (max_turns, sub_agent_max_turns); no account data.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1591,6 +1685,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: ListAgentsWithKBCounts: CanReadAccountData(account_id, ai_agents); WHERE account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1604,6 +1700,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: ListKBAgents: CanReadAccountData(account_id, ai_agents); KB under KBAccountScope(account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1617,6 +1715,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/global_contexts'
+      # Bound grants reach it: ListGlobalContexts: CanReadAccountData(account_id, ai_guardrails); without account_id only readable accounts (readableAccountIDs).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1631,6 +1731,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: ListKnowledgebases: CanReadAccountData(account_id, ai_kbs); without account_id only readable accounts (readableAccountIDs).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1657,6 +1759,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: GetKBLoadHistory: CanReadAccountData(account_id, ai_kbs); KB under KBAccountScope(account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1670,6 +1774,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbDocumentsCollection: CanReadAccountData(account_id, ai_kbs); collection of the account-scoped KB.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1683,6 +1789,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbDocumentsCollection: CanReadAccountData(account_id, ai_kbs); collection of the account-scoped KB.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1696,6 +1804,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: SetKBDocumentCategory: Can(account_id, ai_kbs, Write); KB must be account_id's (organisation KB mark tenant-admin only).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1708,6 +1818,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbGetDocumentSource: HasAccountAccess(Read) || granted(account_id, ai_kbs, Read/Write); KB read under KBAccountScope(account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1734,6 +1846,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbDocumentsCollection: CanReadAccountData(account_id, ai_kbs); run listed under the account-scoped collection.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1747,6 +1861,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbTestRetrieval: HasAccountAccess(Read) || granted(account_id, ai_kbs, Read/Write); probe lists KBs through CanReadAccountData(account_id, ai_kbs).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1760,6 +1876,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: resolveKBForWrite: Can(account_id, ai_kbs, Execute) and the KB row must be account_id's; organisation KBs tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1773,6 +1891,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/memory'
+      # Bound grants reach it: memoryList: CanReadAccountData(account_id, ai_memory); ListLongTermMemories WHERE account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1796,6 +1916,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/memory'
+      # Bound grants reach it: memoryDelete: HasAccountAccess(Delete) || grantedWrite(account_id, ai_memory); DeleteLongTermMemory WHERE id AND account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -1982,6 +2104,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/conversations/ai_list_models'
+      # Bound grants reach it: ai_list_models: CanReadAccountData(account_id, ai_models); GetAllConfiguredModels(account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2050,6 +2174,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/conversations/ai_list_references'
+      # Bound grants reach it: ai_list_references: CanReadAccountData(account_id, ai_conversations); ListAgentReferences WHERE account_id; visibleReferences.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2066,6 +2192,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/tools'
+      # Bound grants reach it: toolListTool: HasAccountAccess(Read) || granted(account_id, ai_tools, Read/Write); without account_id ListCustomToolsForTenant keeps account tools and selected-accounts tools of readable accounts only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2081,6 +2209,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: MapKBToAgent: Can(account_id, ai_kbs, Write); KB under KBAccountScope(account_id), mapping keyed by account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2111,6 +2241,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/analyze/event/rca/format_save'
+      # Bound grants reach it: rca/format_save: HasAccountAccess(Update) || grantedWrite(account_id, ai_rca); SetAccountRCAFormat(account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2127,6 +2259,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/chat_stop'
+      # Bound grants reach it: chat_stop: HasAccountAccess(Read) || grantedRun(account_id, ai_misc); TerminateConversation WHERE id AND account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2143,6 +2277,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/completions/chat'
+      # Bound grants reach it: /completions/chat: CanRunAI(account_id) (read access or ai_misc Execute) for this action; a conversation must be on account_id; agent tools re-check every other account (ToolPathAccountAccess).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2159,6 +2295,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: UnmapKBFromAgent: Can(account_id, ai_kbs, Write); DELETE WHERE kb_id AND agent_id AND account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2171,6 +2309,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/agents'
+      # Bound grants reach it: UpdateCustomAgent: Can(account_id, ai_agents, Write) and the agent must be account_id's; organisation agents stay tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2183,6 +2323,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/agents'
+      # Bound grants reach it: updateAgentExtension: HasAccountAccess(Update) || grantedWrite(account_id, ai_agents); update WHERE agent_id AND account_id.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2194,6 +2336,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/global_contexts'
+      # Bound grants reach it: UpdateGlobalContext: Can(account_id, ai_guardrails, Write); WHERE id AND account_id AND tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2206,6 +2350,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: resolveKBForWrite: Can(account_id, ai_kbs, Write) and the KB row must be account_id's; organisation KBs tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2218,6 +2364,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: resolveKBForWrite: Can(account_id, ai_kbs, Write) and the KB row must be account_id's; the organisation-wide switch stays tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2320,6 +2468,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/agents'
+      # Bound grants reach it: CanSwitchOrgItem: organisation-wide agent of the caller's tenant and HasAccountAccess(account_id, Update) || HasScopedPermission(account_id, ai_agents, Write); selected-accounts agents tenant-only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2355,6 +2505,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/tools'
+      # Bound grants reach it: CanSwitchOrgItem: organisation-wide tool of the caller's tenant and HasAccountAccess(account_id, Update) || HasScopedPermission(account_id, ai_tools, Write); selected-accounts tools tenant-only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2380,6 +2532,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{LLM_SERVER_URL}}/v1/tools'
+      # Bound grants reach it: UpdateCustomTool: Can(account_id, ai_tools, Write) and the tool must be account_id's; organisation tools stay tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2391,6 +2545,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: eventrule.CreateEventRule: CanAccessAccount(accountId, Create) and checkActionParamAccess on every account an action param names.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2403,6 +2559,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: handleEventRuleAction: CanAccessAccount(account_id, Update); empty account refused by SyncProviderRulesForAccount.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2415,6 +2573,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: eventrule.DisableEventRule: CanAccessAccount(accountId, Update); rule resolved per readable account and bound to it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2428,6 +2588,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: handleEventRuleAction: CanReadAccountOrTenantUsage(cloud_account_id) before the PromQL probe; without an account it returns the action catalog only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2444,6 +2606,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: eventrule.ResolveRuleTargets: CanReadAccountOrTenantUsage on each rule's account; rules of other accounts are left out.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2461,6 +2625,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: triage.UpdateRuleMute: CanAccessAccount(account_id, Update); rule target bound to the account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2473,6 +2639,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: triage.GetEventAlertControls: CanReadAccountOrTenantUsage(account_id); event loaded by id, account and tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2490,6 +2658,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: eventrule.ApplyRuleChange: CanAccessAccount(account_id, Update); rule target bound to the account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2502,6 +2672,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: triage.UpdateEventMute: CanAccessAccount(account_id, Update); event loaded by id, account and tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2514,6 +2686,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/eventrule'
+      # Bound grants reach it: eventrule.UpdateEventRule: CanAccessAccount(accountId, Update), checkActionParamAccess, stored rule bound to the account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2544,6 +2718,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/anomaly'
+      # Bound grants reach it: ListAnomalyTemplate returns the embedded anomaly template catalog; no account data.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2595,6 +2771,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/application'
+      # Bound grants reach it: handleApplicationEvent: CanAccessAccount(account_id, Read); the task is looked up by id and that account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2635,6 +2813,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/application'
+      # Bound grants reach it: handleApplicationEvent: CanAccessAccount(account_id, Update) (the run starts a debugger pod on the account).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2652,6 +2832,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/application'
+      # Bound grants reach it: ConvertProfile converts the pprof sent in the request; reads nothing stored.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2683,6 +2865,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: recommendation.ApplyRecommendation: CanAccessAccount(account_id, Create); the recommendation must be on that account and tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2696,6 +2880,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: recommendation.RecordTicketResolution: CanAccessAccount(account_id, Create); recommendation locked by id and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2709,6 +2895,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: recommendation.UpdateRecommendationDismissal: CanAccessAccount(account_id, Create); recommendation selected by id and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2722,6 +2910,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: handleRecommendationAction: CanAccessAccount(account_id, Update); the resolution's recommendation must be on that account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2813,6 +3003,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/autopilot'
+      # Bound grants reach it: autoOptimizerCreate (getActionRequestDetails): CanAccessAccount(account_id, Create) on the action key; the autopilot is created on that account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2826,6 +3018,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/autopilot/update'
+      # Bound grants reach it: autoOptimizerUpdate (getActionRequestDetails): CanAccessAccount(account_id, Update); UpdateAutoOptimize refuses a row of another tenant or account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2839,6 +3033,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/autopilot/status'
+      # Bound grants reach it: autoOptimizerChangeStatus (getActionRequestDetails): CanAccessAccount(account_id, Update); ChangeStatus refuses a row of another tenant or account before any schedule call.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2852,6 +3048,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/autopilot/approval'
+      # Bound grants reach it: autoOptimizerDecideApproval (getActionRequestDetails): CanAccessAccount(account_id, Update) on autooptimize:Execute; the approval is loaded by (id, tenant, account) and its autopilot re-checked.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2909,6 +3107,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      # Bound grants reach it: CloudUpdateCloudformationPermissions: CanAccessAccount(account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2985,6 +3185,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      # Bound grants reach it: AwsEventBridgeOnboardUrl: CanAccessAccount(account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -2997,6 +3199,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      # Bound grants reach it: AzureEventGridOnboardUrl: CanAccessAccount(account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3010,6 +3214,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/cluster-health'
+      # Bound grants reach it: authorizeUpgradeAccount: CanAccessAccount(account_id, Read); the linked cloud account is used only when CanAccessAccount admits it too.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3024,6 +3230,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      # Bound grants reach it: UpsertAccountAttrs: CanAccessAccount(id, Update) on every object's cloud_account_id; the four policy attributes still need a built-in admin role.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3084,6 +3292,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/tenant'
+      # Bound grants reach it: UpsertCloudResourceAttributes: CanAccessAccount(account_id, Update) per object, and each resource_id must be that account's.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3153,6 +3363,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Account-agnostic: a dashboard is a tenant-shared definition; each panel re-checks its own account when it renders.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3171,6 +3383,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Account-agnostic: a dashboard is a tenant-shared definition; each panel re-checks its own account when it renders.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3189,6 +3403,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: CanReadAccountData(account_id, dashboards).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3207,6 +3423,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Account-agnostic: version history of a tenant-shared dashboard definition.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3253,6 +3471,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: CanAccessAccount(account_id, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3273,6 +3493,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: CanAccessAccount(account_id, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3290,6 +3512,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: CanAccessAccount(Read) on every account_ids entry; empty list refused.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3350,6 +3574,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/cloud'
+      # Bound grants reach it: handleDatabasePerformance: CanReadAccountOrTenantUsage(request.account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3367,6 +3593,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/cloud'
+      # Bound grants reach it: handleCloudMetrics: CanReadAccountOrTenantUsage(request.account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3460,6 +3688,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(Update) on the loaded event's account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3473,6 +3703,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(Read) on the loaded event's account, which takes the action's events:Execute key.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3486,6 +3718,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3498,6 +3732,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Update); DELETE scoped to the rule id and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3510,6 +3746,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(Read) on the loaded event's account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3526,6 +3764,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireEventAccountAccess: CanReadAccountData on the loaded event's account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3542,6 +3782,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/event'
+      # Bound grants reach it: event.getAccessibleAccountIDs: CanReadAccountData(account_id, events); with no account, built-in accounts plus the accounts an events grant is bound to.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3559,6 +3801,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(Read) on the loaded event's account; an event outside any account is tenant-wide readers only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3573,6 +3817,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: readableEventAccounts(events) narrows to readable accounts, each checked with requireTriageAccountAccess.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3587,6 +3833,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3601,6 +3849,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: handleEventApplyThresholdSuggestion: CanAccessAccount(cloud_account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3613,6 +3863,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: handleEventRevertThresholdSuggestion: CanAccessAccount(cloud_account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3625,6 +3877,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireEventAccountAccess on the loaded event's account; timeline filtered by that account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3657,6 +3911,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(account_id, Read); with no account, tenant-wide readers only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3671,6 +3927,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: readableEventAccounts(events): named accounts checked, none named narrows to readable accounts.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3685,6 +3943,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: readableEventAccounts(incidents): named accounts checked, none named narrows to the accounts an incidents grant reads.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3699,6 +3959,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Read); without an account it returns the curated catalog only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3713,6 +3975,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Read, workload).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3727,6 +3991,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Update, workload); row keyed by account and resource.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3739,6 +4005,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Update, workload); DELETE scoped to account and resource.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3766,6 +4034,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Read), which takes the action's events:Execute key.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3781,6 +4051,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/event'
+      # Bound grants reach it: event.ApplyEventResolution: CanAccessAccount(account_id, Create); event bound to the account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3794,6 +4066,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/event'
+      # Bound grants reach it: event.CheckEventRollback: CanAccessAccount(account_id, Create); event and change event bound to the account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3838,6 +4112,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Update); override keyed by rule and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3851,6 +4127,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/event'
+      # Bound grants reach it: event.UpdateEvent: CanAccessAccount(Update) on the loaded event's account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3863,6 +4141,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/event'
+      # Bound grants reach it: event.UpdateEventStatus: CanAccessAccount(Update) on the loaded event's account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3875,6 +4155,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/event'
+      # Bound grants reach it: event.GetEventManualStatusChanges: CanAccessAccount(Read) on each row's account; other accounts' rows left out.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3890,6 +4172,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(Update) on the loaded event's account; UPDATE scoped to event and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3903,6 +4187,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: remediationInput: requireTriageAccountAccess(account_id, Update), which takes the action's events:Execute key; run read by id and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3916,6 +4202,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(cloud_account_id, Update); UPDATE scoped to the rule id and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3956,6 +4244,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      # A bound accounts:Read grant passes the gateway, and the handler then also needs a cloud grant on that account: CheckGCPMonitoringPermission: canUseStoredCredentials(account_id) = CanReadAccountData(account_id, "cloud"). accounts:Read alone is refused.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3969,6 +4259,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      # Bound grants reach it: SetupGCPMonitoringWebhook: CanAccessAccount(account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3982,6 +4274,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/ml'
+      # Bound grants reach it: ml.GetNodeRecommendation: CanAccessAccount(account, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4045,6 +4339,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/provider'
+      # Bound grants reach it: handleAccountProviderAction: CanAccessAccount(request.account_id, Read) in each case.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4339,6 +4635,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/nb'
+      # Bound grants reach it: handleNbAction returns the public Kubernetes release list; no account data.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4800,6 +5098,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/insights'
+      # Bound grants reach it: handleInsights: CanReadAccountOrTenantUsage(account_id).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4857,6 +5157,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/ai'
+      # Bound grants reach it: feedback.ListOwnConversationFeedback: CanAccessAccount(cloud_account_id, Read); rows filtered by account, tenant and user.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4875,6 +5177,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/logs-group'
+      # Bound grants reach it: handleLogsAction: CanReadAccountData(request.account_id, "logs") before the switch.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4891,6 +5195,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/logs'
+      # Bound grants reach it: handleLogsAction: CanReadAccountData(request.account_id, "logs") before the switch.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4908,6 +5214,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/logs'
+      # Bound grants reach it: handleLogsAction: CanReadAccountData(request.account_id, "logs") before the switch.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4924,6 +5232,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/logs'
+      # Bound grants reach it: handleLogsAction: CanReadAccountData(request.account_id, "logs") before the switch; the connection probe uses CanAccessAccount.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4937,6 +5247,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/logs'
+      # Bound grants reach it: handleLogsAction: CanReadAccountData(request.account_id, "logs") before the switch; the integration_config_values probe stays tenant-admin only.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -4952,6 +5264,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/logs'
+      # Bound grants reach it: handleLogsAction: CanReadAccountData(request.account_id, "logs") before the switch.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5134,6 +5448,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/ml'
+      # Bound grants reach it: ml.GetMetrics: CanAccessAccount(account, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5410,6 +5726,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/provider'
+      # Bound grants reach it: handleAccountProviderAction: CanAccessAccount(request.account_id, Read) in each case.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5425,6 +5743,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/provider'
+      # Bound grants reach it: handleAccountProviderAction: CanAccessAccount(request.account_id, Read) in each case.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5439,6 +5759,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/v1/export/recommendations'
+      # Bound grants reach it: handleExportRecommendations: CanAccessAccount(account_id, Read); every exporter refuses an empty account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5469,6 +5791,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: recommendation.CreateRecommendationJob: CanAccessAccount(account_id, Create).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5600,6 +5924,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: recommendation.checkImageScanAccess: CanAccessAccount(account_id, Create) and account in tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5613,6 +5939,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: recommendation.checkImageScanAccess: CanAccessAccount(account_id, Create) and account in tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5626,6 +5954,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: recommendation.GetImageCandidateScan: tenant-scoped load, CanAccessAccount(Read) on the scan's account (refusal reads as not found).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5639,6 +5969,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: vmpackage.ScanPackages: CanAccessAccount(account_id, Create), account in tenant, VM bound to the account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5652,6 +5984,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: vmpackage.UpdateVMActive: CanAccessAccount(account_id, Create); UPDATE scoped to resource, account and tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5665,6 +5999,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: scanVmAccount: CanAccessAccount(account_id, Create) and account in tenant.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5678,6 +6014,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: respondVMScanStatuses: CanAccessAccount(account_id, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -5709,6 +6047,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/recommendation'
+      # Bound grants reach it: respondVMScanDatasources: CanAccessAccount(account_id, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6062,6 +6402,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: handleEventGetRecurrenceInfo: requireEventAccountAccess checks the loaded event's account (CanAccessAccount or CanReadAccountData events); an event outside any account is refused.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6215,6 +6557,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{TICKET_SERVICE_URL}}/tickets/create-meta'
+      # Reads no account: GetIssueCreationTemplate returns the tenant tracker integration create-form metadata (integration checked against the tenant), no secrets.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6249,6 +6593,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{TICKET_SERVICE_URL}}/tickets/query'
+      # Reads no account: QueryIssueFieldDetails returns tenant Jira integration field values (integration checked against the tenant), no secrets.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6265,6 +6611,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{TICKET_SERVICE_URL}}/tickets/rpc/list-configs'
+      # Reads no account: ListTicketConfigs lists the tenant ticket integrations (id, name, tool, url, projects), no secrets.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6281,6 +6629,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{TICKET_SERVICE_URL}}/tickets/rpc/create-ticket'
+      # Bound grants reach it: CreateTicketAction: validate_access tickets create (Write) on account_id, built-in roles via ACCOUNTS read; dedup scoped to that account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6312,6 +6662,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6327,6 +6679,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6343,6 +6697,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6358,6 +6714,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6372,6 +6730,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6405,6 +6765,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6438,6 +6800,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6452,6 +6816,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6468,6 +6834,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/traces'
+      # Bound grants reach it: handleTracesAction: CanReadAccountData(request.account_id, "traces"); the trace sources re-check it.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6483,6 +6851,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/application'
+      # Bound grants reach it: handleApplicationEvent: CanAccessAccount(account_id, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6501,6 +6871,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/application'
+      # Bound grants reach it: GetTraceServiceMap: CanReadAccountData(account_id, "traces").
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6535,6 +6907,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/anomaly'
+      # Bound grants reach it: handleAnomaly: CanAccessAccount(account_id, Update) before the run starts.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6547,6 +6921,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/anomaly'
+      # Bound grants reach it: UpdateSpendAnomalyStatus: loads the anomaly in the tenant, then CanAccessAccount(its account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6559,6 +6935,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/cluster-health'
+      # Bound grants reach it: authorizeUpgradeAccount: CanAccessAccount(account_id, Update); plan/step/task ids bound by VerifyPlanScope.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6587,6 +6965,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/k8s-upgrade'
+      # Bound grants reach it: authorizeUpgradeAccount: CanAccessAccount(account_id, Update).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6599,6 +6979,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/k8s-upgrade'
+      # Bound grants reach it: authorizeUpgradeAccount: CanAccessAccount(account_id, Read).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6613,6 +6995,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/k8s-upgrade'
+      # Bound grants reach it: authorizeUpgradeAccount: CanAccessAccount(account_id, Update); task/step/plan ids bound by verifyPlanScope.
+      account_enforced: true
       headers:
         - name: X-ACTION-TOKEN
           value_from_env: ACTION_API_SERVER_TOKEN
@@ -6624,6 +7008,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/cluster-health'
+      # Bound grants reach it: authorizeUpgradeAccount: CanAccessAccount(account_id, Update); plan bound by VerifyPlanScope; linked cloud account checked with CanAccessAccount.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -6636,6 +7022,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/cluster-health'
+      # Bound grants reach it: authorizeUpgradeAccount: CanAccessAccount(account_id, Update); plan bound by VerifyPlanScope; linked cloud account checked with CanAccessAccount.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7123,6 +7511,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
+      # A bound accounts:Read grant passes the gateway, and the handler then also needs a cloud grant on that account: ValidateCloudCredentials: canUseStoredCredentials(account_id) = CanReadAccountData(account_id, "cloud") in each provider branch before reading stored credentials (accounts:Read alone is refused); without account_id it reads none.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7200,6 +7590,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: CreateWorkflow: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); listened, AI-step and step-parameter accounts need the caller's read access.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7212,6 +7604,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: DeleteWorkflow: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); Find is scoped to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7224,6 +7618,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ListWorkflowCallers: CanReadAccountData(account_id, workflows); Find and ListCallers are scoped to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7240,6 +7636,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: GetWorkflow: CanReadAccountData(account_id, workflows); Find is scoped to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7256,6 +7654,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: GetWorkflowAccount: the workflow's account must be in ResolveAccountScope (readable accounts incl. bound grants), else 404.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7272,6 +7672,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: CountWorkflows: ResolveReadableAccounts (readableWorkflowAccounts + CanReadAccountData per requested account); a bound grant is never tenant-wide.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7288,6 +7690,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: GetDetailedWorkflowExecution: CanReadAccountData(account_id, workflows); the run is resolved under that tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7304,6 +7708,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: CountWorkflowExecutions: CanReadAccountData(account_id, workflows); the count is pinned to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7319,6 +7725,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ListAccountExecutions: ResolveAccountScope (readableWorkflowAccounts + CanReadAccountData per requested account); a bound grant is never tenant-wide.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7334,6 +7742,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: AggregateExecutions: ResolveAccountScope (readableWorkflowAccounts + CanReadAccountData per requested account); a bound grant is never tenant-wide.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7350,6 +7760,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # No account data: GetTemplate reads a bundled template (tenant_id and account_id IS NULL).
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7377,6 +7789,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ListWorkflows: ResolveReadableAccounts (readableWorkflowAccounts + CanReadAccountData per requested account); a bound grant is never tenant-wide.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7393,6 +7807,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ListWorkflowExecutions: CanReadAccountData(account_id, workflows); the visibility query is pinned to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7409,6 +7825,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ListWorkflowExecutionsForEvent: CanReadAccountData(account_id, workflows); the visibility query is pinned to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7425,6 +7843,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # No account data: ListAllTasks returns the static task registry (schemas).
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7441,6 +7861,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # No account data: ListTemplates reads bundled templates (tenant_id and account_id IS NULL).
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7457,6 +7879,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: PauseWorkflow: HasAccountAccess || HasScopedPermission(account_id, workflows, Execute); the workflow is found in that tenant and account before any schedule is paused.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7469,6 +7893,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ResumeWorkflow: HasAccountAccess || HasScopedPermission(account_id, workflows, Execute); the workflow is found in that tenant and account before any schedule is unpaused.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7481,6 +7907,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: RetriggerWorkflowExecution: HasScopedPermission(account_id, workflows, Execute), then CanReadAccountData on the run it replays (needs Read as well, tenant-wide too).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7497,6 +7925,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: CancelWorkflowExecution: HasAccountAccess || HasScopedPermission(account_id, workflows, Execute); the run is resolved under that tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7509,6 +7939,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: CompleteApprovalTaskFromUI / ByToken: HasAccountAccess || HasScopedPermission(account, workflows, Execute); the run is resolved under, or checked against, that tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7521,6 +7953,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ExecuteWorkflow / TriggerWorkflowFromDraft: HasAccountAccess || HasScopedPermission(account_id, workflows, Execute); Find is scoped; an event_id is linked only when the event is in that tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7533,6 +7967,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: DryRunWorkflowAsync: HasAccountAccess || HasScopedPermission(account_id, workflows, Execute); step accounts need read access at save, every step is re-authorized at run time.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7546,6 +7982,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ExecuteTask: HasAccountAccess || HasScopedPermission(account_id, workflows, Execute), then StepAuthorizer (sc.Can) on the rendered step account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7559,6 +7997,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ListMCPTools: CanReadAccountData(account_id, workflows); the MCP integration is read in that account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7575,6 +8015,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ListAIToolSettings: ResolveReadableAccounts (readableWorkflowAccounts + CanReadAccountData per requested account); a bound grant is never tenant-wide.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7589,6 +8031,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: UpdateAISettings: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); Find is scoped to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7601,6 +8045,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: updateWorkflowInternal: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); listened, AI-step and step-parameter accounts need the caller's read access.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7613,6 +8059,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: CheckTriggerMatch: CanAccessAccount(account_id, Read) on the action key.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7629,6 +8077,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ValidateWorkflow: HasAccountAccess || HasScopedPermission(account_id, workflows, Read|Write); listened, AI-step and step-parameter accounts need CanRead(Account|AccountData).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7640,6 +8090,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ValidateWorkflow: HasAccountAccess || HasScopedPermission(account_id, workflows, Read|Write); listened, AI-step and step-parameter accounts need CanRead(Account|AccountData).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7652,6 +8104,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: ListWorkflowVersions: CanReadAccountData(account_id, workflows); Find is scoped before the versions read.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7668,6 +8122,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: GetWorkflowVersion: CanReadAccountData(account_id, workflows); Find is scoped before the version read.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7684,6 +8140,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: RestoreWorkflowVersion: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); the restored definition is re-validated (step accounts need read access).
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7696,6 +8154,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: PublishWorkflow: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); Find is scoped to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7708,6 +8168,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: SetLiveWorkflowVersion: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); SetLiveVersion is scoped to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7720,6 +8182,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: UpdateWorkflowVersionMetadata: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); Find is scoped before the update.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7732,6 +8196,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: UpdateWorkflowVersionStatus: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); UpdateVersionStatus is scoped to tenant and account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -7744,6 +8210,8 @@ actions:
     definition:
       kind: synchronous
       handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Bound grants reach it: DeleteWorkflowVersion: HasAccountAccess || HasScopedPermission(account_id, workflows, Write); Find is scoped before the version read.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN

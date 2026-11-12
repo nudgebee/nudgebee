@@ -10,6 +10,7 @@ import (
 
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/security/boundgranttest"
 )
 
 // acctGrantCase is one caller of an account-scoped action on kbGrantAccountB.
@@ -160,10 +161,18 @@ func TestKnowledgebaseAccountGrants(t *testing.T) {
 			_, err := GetKBLoadHistory(sc, b, "kb-1")
 			return err
 		}},
-		// ai_list_kb_documents, ai_get_kb_document, ai_get_kb_document_source and
-		// ai_list_kb_run_documents all resolve the KB through kbDocumentsCollection.
+		// ai_list_kb_documents, ai_get_kb_document and ai_list_kb_run_documents
+		// resolve the KB through kbDocumentsCollection first.
 		{"ai_list_kb_documents", "ai_kbs", "Read", errKBUnauthorized, nil, func(sc *security.RequestContext) error {
 			_, err := ListKBDocuments(sc, b, "kb-1", 10, "")
+			return err
+		}},
+		{"ai_get_kb_document", "ai_kbs", "Read", errKBUnauthorized, nil, func(sc *security.RequestContext) error {
+			_, err := GetKBDocument(sc, b, "kb-1", "doc-1")
+			return err
+		}},
+		{"ai_list_kb_run_documents", "ai_kbs", "Read", errKBUnauthorized, nil, func(sc *security.RequestContext) error {
+			_, err := ListKBRunDocuments(sc, b, "kb-1", "run-1", 10, "")
 			return err
 		}},
 		{"kb documents collection", "ai_kbs", "Read", errKBUnauthorized, nil, func(sc *security.RequestContext) error {
@@ -326,4 +335,41 @@ func TestCreateAgentRagRefusalSendsNothing(t *testing.T) {
 	_, err := CreateAgentRag(kbGrantCaller(t, nil, nil, nil, nil), kbGrantAccountB, "agent-1", "notes", "text", "notes.txt")
 	assert.EqualError(t, err, ragUnauthorized)
 	assert.Equal(t, 0, calls, "rag-server was called for a refused caller")
+}
+
+// boundGrantTests names, for each action security.BoundGrantOwners gives to this
+// package, the test whose "on b" case admits a grant bound to the account and
+// whose "on a" case refuses the same grant bound to another account.
+var boundGrantTests = map[string]func(*testing.T){
+	"ai_create_gc":                   TestGlobalContextAccountGrants,
+	"ai_get_gc":                      TestGlobalContextAccountGrants,
+	"ai_list_gc":                     TestGlobalContextAccountGrants,
+	"ai_update_gc":                   TestGlobalContextAccountGrants,
+	"ai_delete_gc":                   TestGlobalContextAccountGrants,
+	"ai_create_kb":                   TestKnowledgebaseAccountGrants,
+	"ai_get_kb":                      TestKnowledgebaseAccountGrants,
+	"ai_list_kb":                     TestKnowledgebaseAccountGrants,
+	"ai_update_kb":                   TestKnowledgebaseAccountGrants,
+	"ai_update_kb_enabled":           TestKnowledgebaseAccountGrants,
+	"ai_delete_kb":                   TestKnowledgebaseAccountGrants,
+	"ai_sync_kb":                     TestKnowledgebaseAccountGrants,
+	"ai_get_kb_load_history":         TestKnowledgebaseAccountGrants,
+	"ai_list_kb_documents":           TestKnowledgebaseAccountGrants,
+	"ai_get_kb_document":             TestKnowledgebaseAccountGrants,
+	"ai_list_kb_run_documents":       TestKnowledgebaseAccountGrants,
+	"ai_upsert_kb_document_category": TestKnowledgebaseAccountGrants,
+	"ai_create_kb_mapping":           TestKnowledgebaseAccountGrants,
+	"ai_delete_kb_mapping":           TestKnowledgebaseAccountGrants,
+	"ai_create_rag":                  TestCreateAgentRagGrants,
+	"ai_list_agent_kbs":              TestAgentKBListGrants,
+	"ai_list_agents_with_kb_counts":  TestAgentKBListGrants,
+	"ai_list_kb_agents":              TestAgentKBListGrants,
+}
+
+// The gateway admits an account-bound grant for an llm-server action only when
+// actions.yaml flags it account_enforced or account_agnostic; each action
+// security.BoundGrantOwners gives to this package must name its test above,
+// and each named test runs here.
+func TestBoundGrantActionsNameATest(t *testing.T) {
+	boundgranttest.Run(t, "knowledge", boundGrantTests)
 }

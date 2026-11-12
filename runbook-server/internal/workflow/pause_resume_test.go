@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"database/sql"
 	"testing"
 
 	"nudgebee/runbook/internal/model"
@@ -157,4 +158,28 @@ func TestPauseResumeWorkflow_ScheduleExists(t *testing.T) {
 		assert.NoError(t, err)
 		mockTemporalClient.AssertExpectations(t)
 	})
+}
+
+// Schedule ids name only the workflow, so pausing or resuming one that is not
+// the account's (another account's or tenant's id) must touch no schedule:
+// the request is a 404 before Temporal is called.
+func TestPauseResumeWorkflow_OtherAccountsWorkflowTouchesNoSchedule(t *testing.T) {
+	for name, call := range map[string]func(*Service, *security.RequestContext, string, string) error{
+		"pause":  (*Service).PauseWorkflow,
+		"resume": (*Service).ResumeWorkflow,
+	} {
+		t.Run(name, func(t *testing.T) {
+			temporal := &MockTemporalClient{}
+			store := new(MockWorkflowStore)
+			service := NewService(temporal, store, converter.GetDefaultDataConverter(), tasks.NewInitializedTaskRegistry(), &WorkflowExecutor{}, new(MockConfigService))
+			sc := security.NewRequestContextForTenantAccountAdmin("test-tenant", "test-user", []string{"test-account"})
+			store.On("Find", mock.Anything, "test-tenant", "test-account", "wf-of-another-account").Return(nil, sql.ErrNoRows)
+
+			err := call(service, sc, "test-account", "wf-of-another-account")
+
+			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.Empty(t, temporal.Calls, "no schedule described, paused or unpaused")
+			store.AssertNotCalled(t, "UpdateWorkflowStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+		})
+	}
 }

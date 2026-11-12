@@ -530,11 +530,13 @@ func (s *Server) handleTriggerWorkflow(c *gin.Context, sc *security.RequestConte
 	// the tag is in place before the workflow's first search-attribute pass
 	// runs (see mergeEventIntoInputs).
 	eventID, hasEventID := args["event_id"].(string)
-	// The event_id tags the run and is written to event_resolution, which has
-	// no tenant column: refuse an event outside the caller's tenant before
-	// anything runs.
+	// The event_id tags the run (it then shows in that event's automation
+	// history), reaches the steps, and is written to event_resolution, which has
+	// no tenant column: refuse, before anything runs, an event outside the
+	// caller's tenant or in another account than the one the run is authorized
+	// on.
 	if hasEventID && eventID != "" {
-		found, err := eventInTenant(sc.GetSecurityContext().GetTenantId(), eventID)
+		found, err := eventInRunAccount(sc.GetSecurityContext().GetTenantId(), accountID, eventID)
 		if err != nil {
 			s.logger.Error("failed to verify event for workflow trigger", "eventID", eventID, "workflowID", workflowID, "error", err)
 			c.JSON(http.StatusBadRequest, common.ErrorActionInternal("failed to verify event"))
@@ -571,7 +573,7 @@ func (s *Server) handleTriggerWorkflow(c *gin.Context, sc *security.RequestConte
 
 	// If triggered from an event context, create an event_resolution record to track this execution
 	if hasEventID && eventID != "" {
-		s.createWorkflowEventResolution(sc, eventID, workflowID, we)
+		s.createWorkflowEventResolution(sc, accountID, eventID, workflowID, we)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"id": workflowID, "execution_id": we})
@@ -1361,30 +1363,35 @@ func parseTimestamp(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unable to parse timestamp: %s", s)
 }
 
-// eventInTenant reports whether the event exists in the tenant. A variable so
-// tests can stub the metastore lookup.
-var eventInTenant = func(tenantID, eventID string) (bool, error) {
+// eventInRunAccount reports whether a run on accountID may carry the event. A
+// variable so tests can stub the metastore lookup.
+var eventInRunAccount = func(tenantID, accountID, eventID string) (bool, error) {
 	db, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		return false, err
 	}
-	return eventExistsInTenant(db.Db.DB, tenantID, eventID)
+	return eventExistsInAccount(db.Db.DB, tenantID, accountID, eventID)
 }
 
-// eventExistsInTenant looks the event up by id within the tenant. A malformed
-// id is "not found", not a query error.
-func eventExistsInTenant(db *sql.DB, tenantID, eventID string) (bool, error) {
+// eventExistsInAccount looks the event up by id within the tenant, in accountID
+// or in no account (a tenant-level event belongs to none, and stays linkable as
+// before). A malformed id is "not found", not a query error.
+func eventExistsInAccount(db *sql.DB, tenantID, accountID, eventID string) (bool, error) {
 	if _, err := uuid.Parse(eventID); err != nil {
 		return false, nil
 	}
+	if _, err := uuid.Parse(accountID); err != nil {
+		return false, nil
+	}
 	var exists bool
-	err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE id = $1::uuid AND tenant = $2::uuid)`, eventID, tenantID).Scan(&exists)
+	err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE id = $1::uuid AND tenant = $2::uuid
+		AND (cloud_account_id = $3::uuid OR cloud_account_id IS NULL))`, eventID, tenantID, accountID).Scan(&exists)
 	return exists, err
 }
 
 // createWorkflowEventResolution creates an event_resolution record linking a workflow execution to an event.
 // This is a best-effort operation — failures are logged but don't block the trigger response.
-func (s *Server) createWorkflowEventResolution(sc *security.RequestContext, eventID, workflowID, runID string) {
+func (s *Server) createWorkflowEventResolution(sc *security.RequestContext, accountID, eventID, workflowID, runID string) {
 	db, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		s.logger.Error("failed to get DB for event resolution", "error", err)
@@ -1394,11 +1401,32 @@ func (s *Server) createWorkflowEventResolution(sc *security.RequestContext, even
 	typeRefID := workflowID + ":" + runID
 	resolverID := sc.GetSecurityContext().GetUserId()
 
-	_, err = db.Db.Exec(`
-		INSERT INTO event_resolution (id, event_id, type, status, type_reference_id, resolver_type, resolver_id, created_at, updated_at)
-		VALUES (gen_random_uuid(), $1, 'WorkflowExecution', 'InProgress', $2, 'User', $3, now(), now())`,
-		eventID, typeRefID, resolverID)
+	linked, err := insertWorkflowEventResolution(db.Db, sc.GetSecurityContext().GetTenantId(), accountID, eventID, typeRefID, resolverID)
 	if err != nil {
 		s.logger.Error("failed to create workflow event resolution", "eventID", eventID, "workflowID", workflowID, "error", err)
+		return
 	}
+	if !linked {
+		s.logger.Warn("event is not in the run's account; no event resolution recorded", "eventID", eventID, "accountID", accountID, "workflowID", workflowID)
+	}
+}
+
+// insertWorkflowEventResolution writes the row only for an event of tenantID in
+// accountID, the account the run was authorized on, or in no account, as
+// eventExistsInAccount checked before the run: the event id comes from the
+// request. Reports whether a row was written.
+func insertWorkflowEventResolution(db interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, tenantID, accountID, eventID, typeRefID, resolverID string) (bool, error) {
+	res, err := db.Exec(`
+		INSERT INTO event_resolution (id, event_id, type, status, type_reference_id, resolver_type, resolver_id, created_at, updated_at)
+		SELECT gen_random_uuid(), e.id, 'WorkflowExecution', 'InProgress', $2, 'User', $3, now(), now()
+		FROM events e
+		WHERE e.id = $1 AND e.tenant = $4 AND (e.cloud_account_id = $5 OR e.cloud_account_id IS NULL)`,
+		eventID, typeRefID, resolverID, tenantID, accountID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }

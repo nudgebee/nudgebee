@@ -1318,7 +1318,8 @@ func serializeRowToAgent(context *security.RequestContext, rows *sqlx.Rows) (Age
 // read-only included, or a tenant-wide ai_agents Read/Write grant) see every
 // account's; anyone else sees the account agents of the accounts where
 // CanReadAccountData(account, "ai_agents") holds (a built-in account role or an
-// account-scoped grant), plus the organisation agents of the tenant as before.
+// account-scoped grant), plus the organisation-wide agents of the tenant and the
+// selected-accounts ones switched on for one of those accounts.
 // Each row carries account_id + account_name so the b-Cortex sidebar surface
 // can render an Account column.
 func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnabled bool) []AgentDto {
@@ -1355,9 +1356,10 @@ func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnable
 	seesAllAccountsInTenant := secCtx.CanReadTenantModule("ai_agents")
 
 	var (
-		rows  *sqlx.Rows
-		query string
-		args  []any
+		rows     *sqlx.Rows
+		query    string
+		args     []any
+		readable []string
 	)
 	// Organisation agents have no installation row and no account.
 	orgSelect := ` UNION ALL SELECT lg.*, '' AS account_id, '' AS account_name
@@ -1373,19 +1375,19 @@ func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnable
 		query = baseSelect + statusFilter + orgSelect + statusFilter
 	} else {
 		// GetAccountIds is every account of the tenant, whatever the caller's
-		// role: account agents are limited to the readable ones ($3), while the
-		// organisation agents keep their tenant-wide filter ($4).
+		// role: account agents are limited to the readable ones ($3), and so are
+		// the accounts a selected-accounts agent must be switched on for ($4).
 		accountIDs := secCtx.GetAccountIds()
 		if len(accountIDs) == 0 {
 			return []AgentDto{}
 		}
-		readable := make([]string, 0, len(accountIDs))
+		readable = make([]string, 0, len(accountIDs))
 		for _, accountID := range accountIDs {
 			if secCtx.CanReadAccountData(accountID, "ai_agents") {
 				readable = append(readable, accountID)
 			}
 		}
-		args = []any{AgentTypeCustom, tenantID, pq.Array(readable), pq.Array(accountIDs)}
+		args = []any{AgentTypeCustom, tenantID, pq.Array(readable), pq.Array(readable)}
 		if allowOnlyEnabled {
 			statusFilter = ` AND lg.status = $5`
 			args = append(args, "enabled")
@@ -1433,13 +1435,18 @@ func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnable
 		}
 	}
 	if len(selectedIDs) > 0 {
+		// Someone who does not read every account sees the names of the ones they read.
+		namesFilter, namesArgs := "", []any{pq.Array(selectedIDs)}
+		if !seesAllAccountsInTenant {
+			namesFilter, namesArgs = ` AND o.account_id = ANY($2::uuid[])`, append(namesArgs, pq.Array(readable))
+		}
 		nameRows, err := dbms.Db.Queryx(
 			`SELECT o.agent_id, array_agg(ca.account_name ORDER BY ca.account_name) AS names
 			   FROM llm_agent_account_overrides o
 			   JOIN cloud_accounts ca ON ca.id = o.account_id
-			  WHERE o.agent_id = ANY($1::uuid[]) AND o.enabled
+			  WHERE o.agent_id = ANY($1::uuid[]) AND o.enabled`+namesFilter+`
 			  GROUP BY o.agent_id`,
-			pq.Array(selectedIDs),
+			namesArgs...,
 		)
 		if err != nil {
 			getLogger(context).Error("ListCustomAgentsForTenant: failed to load selected account names", "error", err)

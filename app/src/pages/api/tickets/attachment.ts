@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { actionAllowedByTokenScopes, authenticateRequest, buildSessionVariables } from '@lib/rpcGateway';
+import { actionAllowedByTokenScopes, actionHasCustomGrant, authenticateRequest, buildSessionVariables } from '@lib/rpcGateway';
 import { loadRpcRoutes } from '@lib/rpcRoutes';
 import { attachmentResponseHeaders } from '@lib/attachmentHeaders';
 
@@ -64,7 +64,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return;
   }
   const allowedRoles = sessionVariables.allowed_roles || [];
-  if (!allowedRoles.includes('super_admin') && !allowedRoles.some((r) => route.allowedRoles.has(r))) {
+  // Same role-or-grant gate as forwardAction: a custom-role holder reaches the
+  // attachment on the action's grant, and ticket-server re-checks the account.
+  const hasGrant = actionHasCustomGrant(route, sessionVariables.permissions || []);
+  if (!allowedRoles.includes('super_admin') && !hasGrant && !allowedRoles.some((r) => route.allowedRoles.has(r))) {
     res.status(403).json({ error: 'forbidden' });
     return;
   }

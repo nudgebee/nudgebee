@@ -313,7 +313,9 @@ const SCOPED_PERMISSION_PREFIX = 'scoped:';
 //     flags it `account_enforced: true`: its handler has been VERIFIED to check
 //     every account it reads or writes against the caller's grant
 //     (CanAccessAccount / CanReadAccountData / HasScopedPermission, runbook
-//     ResolveReadableAccounts). Every other custom-handler action fails closed,
+//     ResolveReadableAccounts), or `account_agnostic: true`: its handler reads
+//     and writes no account's data, so a grant bound to any account of the
+//     module reaches it. Every other custom-handler action fails closed,
 //     because the gateway cannot know which account it will operate on; the
 //     caller falls through to the built-in role check and is denied.
 //
@@ -322,7 +324,7 @@ const SCOPED_PERMISSION_PREFIX = 'scoped:';
 // backend's bound-grant table (TestAccountEnforcedActionsHaveABoundGrantCase pins
 // both). Removing a check without removing the flag silently widens a bound role
 // to tenant-wide.
-type GrantRoute = Pick<RpcRoute, 'permission' | 'handler'> & Partial<Pick<RpcRoute, 'accountEnforced'>>;
+type GrantRoute = Pick<RpcRoute, 'permission' | 'handler'> & Partial<Pick<RpcRoute, 'accountEnforced' | 'accountAgnostic'>>;
 
 export function actionHasCustomGrant(route: GrantRoute, permissions: string[]): boolean {
   const perm = route.permission;
@@ -332,7 +334,7 @@ export function actionHasCustomGrant(route: GrantRoute, permissions: string[]): 
   if (permissions.includes(perm) || (writeVariant !== null && permissions.includes(writeVariant))) {
     return true;
   }
-  if (!route.handler.endsWith('/rpc/query') && !route.accountEnforced) return false;
+  if (!route.handler.endsWith('/rpc/query') && !route.accountEnforced && !route.accountAgnostic) return false;
   return (
     permissions.includes(SCOPED_PERMISSION_PREFIX + perm) || (writeVariant !== null && permissions.includes(SCOPED_PERMISSION_PREFIX + writeVariant))
   );

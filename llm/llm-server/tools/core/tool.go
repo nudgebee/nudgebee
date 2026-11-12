@@ -1127,7 +1127,8 @@ func serializeRowToTool(rows *sqlx.Rows) (ToolDto, error) {
 // tenant-wide readers (super/tenant admins, read-only included, or a
 // tenant-wide ai_tools Read/Write grant) see every account's; anyone else sees
 // the account tools of the accounts where CanReadAccountData(account,
-// "ai_tools") holds, plus the organisation tools of the tenant as before. Each
+// "ai_tools") holds, plus the organisation-wide tools of the tenant and the
+// selected-accounts ones switched on for one of those accounts. Each
 // row carries account_id + account_name so the b-Cortex tenant-wide view can
 // render an Account column.
 func ListCustomToolsForTenant(context *security.RequestContext) []ToolDto {
@@ -1168,8 +1169,8 @@ func ListCustomToolsForTenant(context *security.RequestContext) []ToolDto {
 		args = []any{ToolTypeCustom, tenantID}
 	} else {
 		// GetAccountIds is every account of the tenant, whatever the caller's
-		// role: account tools are limited to the readable ones ($3), while the
-		// organisation tools keep their tenant-wide filter ($4).
+		// role: account tools are limited to the readable ones ($3), and so are
+		// the accounts a selected-accounts tool must be switched on for ($4).
 		accountIDs := secCtx.GetAccountIds()
 		if len(accountIDs) == 0 {
 			return []ToolDto{}
@@ -1182,7 +1183,7 @@ func ListCustomToolsForTenant(context *security.RequestContext) []ToolDto {
 		}
 		query = baseSelect + ` AND lti.account_id = ANY($3::uuid[]) UNION ALL ` + orgSelect +
 			` AND (lt.visibility = 'organisation' OR EXISTS (SELECT 1 FROM llm_tool_account_overrides o WHERE o.tool_id = lt.id AND o.enabled AND o.account_id = ANY($4::uuid[])))`
-		args = []any{ToolTypeCustom, tenantID, pq.Array(readable), pq.Array(accountIDs)}
+		args = []any{ToolTypeCustom, tenantID, pq.Array(readable), pq.Array(readable)}
 	}
 
 	rows, err = dbms.Db.Queryx(query, args...)

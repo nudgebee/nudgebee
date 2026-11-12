@@ -121,26 +121,32 @@ func strPtrOrNil(s string) *string {
 	return &s
 }
 
-// workflow_execute with an event_id outside the caller's tenant is refused
-// before the workflow runs or an event_resolution row is written.
-func TestTriggerWorkflowRefusesEventOutsideTenant(t *testing.T) {
-	orig := eventInTenant
-	t.Cleanup(func() { eventInTenant = orig })
+// workflow_execute with an event_id outside the caller's tenant, or in another
+// account than the run's, is refused before the workflow runs, so the run is
+// neither tagged with that event nor handed it, and no event_resolution row is
+// written.
+func TestTriggerWorkflowRefusesEventOutsideTheRunsAccount(t *testing.T) {
+	orig := eventInRunAccount
+	t.Cleanup(func() { eventInRunAccount = orig })
 	wire := decWire(`"Roles":["tenant_admin"]`)
 	input := map[string]any{"account_id": gateAcctA, "id": "wf-1", "event_id": decEvent}
 
-	t.Run("not in tenant is 404", func(t *testing.T) {
-		var gotTenant string
-		eventInTenant = func(tenantID, _ string) (bool, error) { gotTenant = tenantID; return false, nil }
+	t.Run("not in the tenant or the run's account is 404", func(t *testing.T) {
+		var gotTenant, gotAccount string
+		eventInRunAccount = func(tenantID, accountID, _ string) (bool, error) {
+			gotTenant, gotAccount = tenantID, accountID
+			return false, nil
+		}
 		ws := new(MockWorkflowService)
 		rec := serveRPC(t, wire, ws, new(MockConfigService), "workflow_execute", input)
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 		assert.Equal(t, decTenant, gotTenant)
+		assert.Equal(t, gateAcctA, gotAccount)
 		ws.AssertNotCalled(t, "ExecuteWorkflow", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
 
 	t.Run("lookup error is refused", func(t *testing.T) {
-		eventInTenant = func(string, string) (bool, error) { return false, errors.New("db down") }
+		eventInRunAccount = func(string, string, string) (bool, error) { return false, errors.New("db down") }
 		ws := new(MockWorkflowService)
 		rec := serveRPC(t, wire, ws, new(MockConfigService), "workflow_execute", input)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -148,7 +154,7 @@ func TestTriggerWorkflowRefusesEventOutsideTenant(t *testing.T) {
 	})
 
 	t.Run("without event_id no lookup", func(t *testing.T) {
-		eventInTenant = func(string, string) (bool, error) { t.Fatal("unexpected event lookup"); return false, nil }
+		eventInRunAccount = func(string, string, string) (bool, error) { t.Fatal("unexpected event lookup"); return false, nil }
 		ws := new(MockWorkflowService)
 		ws.On("ExecuteWorkflow", mock.Anything, gateAcctA, "wf-1", model.WorkflowTrigger("manual"), mock.Anything).Return("run-1", nil)
 		rec := serveRPC(t, wire, ws, new(MockConfigService), "workflow_execute", map[string]any{"account_id": gateAcctA, "id": "wf-1"})
@@ -156,26 +162,29 @@ func TestTriggerWorkflowRefusesEventOutsideTenant(t *testing.T) {
 	})
 }
 
-func TestEventExistsInTenant(t *testing.T) {
+func TestEventExistsInAccount(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
-	m.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM events WHERE id = \$1::uuid AND tenant = \$2::uuid\)`).
-		WithArgs(decEvent, decTenant).
+	m.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM events WHERE id = \$1::uuid AND tenant = \$2::uuid\s+AND \(cloud_account_id = \$3::uuid OR cloud_account_id IS NULL\)\)`).
+		WithArgs(decEvent, decTenant, gateAcctA).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	ok, err := eventExistsInTenant(db, decTenant, decEvent)
+	ok, err := eventExistsInAccount(db, decTenant, gateAcctA, decEvent)
 	require.NoError(t, err)
 	assert.True(t, ok)
 
-	m.ExpectQuery(`SELECT EXISTS`).WithArgs(decEvent, decTenant).
+	m.ExpectQuery(`SELECT EXISTS`).WithArgs(decEvent, decTenant, gateAcctA).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	ok, err = eventExistsInTenant(db, decTenant, decEvent)
+	ok, err = eventExistsInAccount(db, decTenant, gateAcctA, decEvent)
 	require.NoError(t, err)
 	assert.False(t, ok)
 
 	// A malformed id never reaches the database.
-	ok, err = eventExistsInTenant(db, decTenant, "not-a-uuid' OR 1=1")
+	ok, err = eventExistsInAccount(db, decTenant, gateAcctA, "not-a-uuid' OR 1=1")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	ok, err = eventExistsInAccount(db, decTenant, "not-a-uuid", decEvent)
 	require.NoError(t, err)
 	assert.False(t, ok)
 	assert.NoError(t, m.ExpectationsWereMet())

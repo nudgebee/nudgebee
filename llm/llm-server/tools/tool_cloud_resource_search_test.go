@@ -1,17 +1,20 @@
 package tools
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
-
-	"nudgebee/llm/security"
-	"nudgebee/llm/tools/core"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"nudgebee/llm/common"
+	"nudgebee/llm/security"
+	"nudgebee/llm/tools/core"
 )
 
 // TestMissRegionHint pins the empty-result message that bounds a live fallback to the
@@ -167,38 +170,48 @@ func TestCloudResourceFilters(t *testing.T) {
 	assert.Equal(t, []interface{}{"us-east-1"}, args)
 }
 
-// The search covers only the tenant accounts the caller can read, plus the
-// call's own account.
-func TestCloudResourceSearchOnlyReadableAccounts(t *testing.T) {
-	db, mock := mockMetastore(t)
-	defer func() { _ = db.Close() }()
-
-	nbCtx := core.NbToolContext{
-		AccountId: "own",
-		Ctx:       security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{"readable"}),
+// The search spans the conversation account's tenant, so it covers only the
+// tenant's accounts whose cloud data the caller may read: an admin of account A
+// (or a cloud:Read grant on A) searches A, not B; a tenant admin searches both.
+func TestCloudResourceSearchCoversReadableAccountsOnly(t *testing.T) {
+	const tenant, a, b = "c1000000-0000-0000-0000-000000000000", "c1000000-0000-0000-0000-00000000000a", "c1000000-0000-0000-0000-00000000000b"
+	caller := func(roles []string, scoped map[string][]string, scopedPerms map[string]map[string]bool) *security.RequestContext {
+		sc := &security.SecurityContext{}
+		raw, err := json.Marshal(map[string]any{"TenantId": tenant, "UserId": "u1", "AccountIds": []string{a, b},
+			"Roles": roles, "ScopedEntityIds": scoped, "ScopedCustomPermissions": scopedPerms})
+		require.NoError(t, err)
+		require.NoError(t, sc.UnmarshalJSON(raw))
+		return security.NewRequestContext(context.Background(), sc, nil, nil, nil)
 	}
-	mock.ExpectQuery(`SELECT tenant FROM cloud_accounts`).WithArgs("own").
-		WillReturnRows(sqlmock.NewRows([]string{"tenant"}).AddRow("tenant"))
-	mock.ExpectQuery(`SELECT id::text FROM cloud_accounts WHERE tenant = \$1 AND status = 'active'`).WithArgs("tenant").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("own").AddRow("readable").AddRow("unreadable"))
-	mock.ExpectQuery(`ca.id = ANY\(\$2::uuid\[\]\)`).
-		WithArgs("tenant", pq.Array([]string{"own", "readable"}), "%orders%", "orders").
-		WillReturnRows(sqlmock.NewRows([]string{"name", "resource_id", "type", "service", "region", "account_id", "account_name", "total", "account_counts"}).
-			AddRow("orders-db", "arn:db", "db", "rds", "us-east-1", "readable", "prod", 1, `{"prod":1}`))
+	for _, tc := range []struct {
+		name     string
+		caller   *security.RequestContext
+		searched []string
+	}{
+		{"tenant admin", caller([]string{security.AUTH_TENANT_ADMIN_ROLE}, nil, nil), []string{a, b}},
+		{"account admin of a", caller([]string{security.AUTH_ACCOUNT_ADMIN_ROLE},
+			map[string][]string{security.AUTH_ACCOUNT_ADMIN_ROLE: {a}}, nil), []string{a}},
+		{"cloud:Read bound to a", caller(nil, nil, map[string]map[string]bool{a: {"cloud:Read": true}}), []string{a}},
+		{"k8s:Read bound to a", caller(nil, nil, map[string]map[string]bool{a: {"k8s:Read": true}}), []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, mock := mockMetastore(t)
+			t.Cleanup(func() { common.RegisterDatabaseManagerHook(common.Metastore, nil) })
+			mock.ExpectQuery(`SELECT tenant FROM cloud_accounts`).WithArgs(a).
+				WillReturnRows(sqlmock.NewRows([]string{"tenant"}).AddRow(tenant))
+			mock.ExpectQuery(`SELECT id::text FROM cloud_accounts WHERE tenant`).WithArgs(tenant).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(a).AddRow(b))
+			want, err := pq.Array(tc.searched).Value()
+			require.NoError(t, err)
+			mock.ExpectQuery(`FROM cloud_resourses cr`).WithArgs(tenant, want, sqlmock.AnyArg(), sqlmock.AnyArg()).
+				WillReturnRows(sqlmock.NewRows([]string{"name", "resource_id", "type", "service", "region", "account_id", "account_name", "total", "account_counts"}).
+					AddRow("orders-db", "db-1", "instance", "RDS", "us-east-1", a, "prod", 1, "{}"))
 
-	resp, err := CloudResourceSearchTool{}.Call(nbCtx, core.NBToolCallRequest{Command: `{"resource_name":"orders"}`})
-	require.NoError(t, err)
-	assert.Contains(t, resp.Data, "orders-db")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestReadableAccounts(t *testing.T) {
-	nbCtx := core.NbToolContext{
-		AccountId: "own",
-		Ctx:       security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{"readable"}),
+			resp, err := CloudResourceSearchTool{}.Call(core.NbToolContext{Ctx: tc.caller, AccountId: a},
+				core.NBToolCallRequest{Command: `{"resource_name":"orders"}`})
+			require.NoError(t, err)
+			assert.Contains(t, resp.Data, "orders-db")
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
 	}
-	assert.Equal(t, []string{"own", "readable"}, readableAccounts(nbCtx, []string{"own", "readable", "unreadable"}))
-
-	nbCtx.Ctx = security.NewRequestContext(t.Context(), nil, nil, nil, nil)
-	assert.Equal(t, []string{"own"}, readableAccounts(nbCtx, []string{"own", "readable"}), "no security context reads only the call's own account")
 }

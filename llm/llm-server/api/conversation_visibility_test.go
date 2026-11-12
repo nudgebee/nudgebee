@@ -600,3 +600,28 @@ func TestAnswerHiddenSessions_AFailedCheckRefuses(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.NotContains(t, w.Body.String(), "10.0.0.1")
 }
+
+// modelConfigDao adds the latest-message lookup ai_get_model_config makes.
+type modelConfigDao struct{ *visibilityDao }
+
+func (d *modelConfigDao) GetLatestMessageConfig(string) (string, error) { return "", nil }
+
+// ai_get_model_config reads a conversation's model overrides by its id alone, so
+// the conversation must belong to the account the caller was checked on:
+// another account's conversation answers like a wrong id, and a hidden one is
+// refused. visibilityDao keeps every conversation in account A.
+func TestModelConfig_ConversationOfTheCheckedAccount(t *testing.T) {
+	const path = "/v1/conversations/ai_get_model_config"
+	modelConfig := func(t *testing.T, flag bool, caller, account string, conversation uuid.UUID) int {
+		r, _ := visibilityServer(t, flag)
+		core.SetConversationDao(&modelConfigDao{visibilityDao: &visibilityDao{}})
+		return visibilityPost(t, r, path, caller, map[string]any{"account_id": account, "conversation_id": conversation.String()}).Code
+	}
+	assert.Equal(t, http.StatusOK, modelConfig(t, false, "account_admin_a", authzAcctA, shownConversation))
+	assert.Equal(t, http.StatusNotFound, modelConfig(t, false, "account_admin_b", authzAcctB, shownConversation),
+		"a conversation of another account than the one checked")
+	assert.Equal(t, http.StatusNotFound, modelConfig(t, false, "tenant_admin", authzAcctB, shownConversation),
+		"a tenant admin names the conversation's own account too")
+	assert.Equal(t, http.StatusForbidden, modelConfig(t, true, "account_admin_a", authzAcctA, hiddenConversation))
+	assert.Equal(t, http.StatusOK, modelConfig(t, true, "account_admin_a", authzAcctA, shownConversation))
+}

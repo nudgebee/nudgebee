@@ -236,6 +236,10 @@ func (s *Service) validateTaskTypes(ctx *security.RequestContext, accountID stri
 				if err := taskImpl.InputSchema().Validate(task.Params); err != nil {
 					return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameters validation failed: %v", task.ID, err))
 				}
+				// Before anything below looks up an account the step names.
+				if err := validateStepAccountParams(ctx, accountID, task, taskImpl.InputSchema()); err != nil {
+					return err
+				}
 
 				// Specific validation for core.call-workflow
 				if task.Type == "core.call-workflow" {
@@ -332,7 +336,7 @@ func (s *Service) validateTaskTypes(ctx *security.RequestContext, accountID stri
 					}
 
 					if prop.Type == types.PropertyTypeAccount {
-						if err := cloud.ValidateAccount(ctx, strVal); err != nil {
+						if err := validateAccount(ctx, strVal); err != nil {
 							return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameter '%s' validation failed: %v", task.ID, paramName, err))
 						}
 					}
@@ -394,6 +398,30 @@ func (s *Service) validateTaskTypes(ctx *security.RequestContext, accountID stri
 	}
 
 	return validateRecursive(wf.Definition.Tasks)
+}
+
+// validateAccount is a variable so tests can check a step's account without a database.
+var validateAccount = cloud.ValidateAccount
+
+// validateStepAccountParams refuses a step whose account-typed parameter names
+// an account, other than the workflow's own (which the action already
+// authorized), that the caller cannot read: a built-in role with Read there or
+// a workflows grant on it, as for AI steps and listened-to accounts. Templated
+// values resolve at run time, where every step is authorized again.
+func validateStepAccountParams(ctx *security.RequestContext, workflowAccountID string, task model.Task, schema *types.Schema) error {
+	for paramName, prop := range schema.Properties {
+		if prop.Type != types.PropertyTypeAccount {
+			continue
+		}
+		target, _ := task.Params[paramName].(string)
+		if target == "" || target == workflowAccountID || isTemplated(target) {
+			continue
+		}
+		if !ctx.GetSecurityContext().CanReadAccountData(target, workflowsModule) {
+			return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameter '%s' names account '%s', which is not accessible", task.ID, paramName, target))
+		}
+	}
+	return nil
 }
 
 // triggerInternalNameCanonical returns Internal.Name with any legacy
@@ -4123,6 +4151,12 @@ func (s *Service) PauseWorkflow(ctx *security.RequestContext, accountId, id stri
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return common.ErrorUnauthorized("account not accessible")
 	}
+	// Schedule ids name only the workflow, so it must be found in this tenant
+	// and account before any schedule is touched.
+	wf, err := s.findForStatusChange(ctx, accountId, id)
+	if err != nil {
+		return err
+	}
 
 	// Pause all schedules
 	scheduleClient := s.temporalClient.ScheduleClient()
@@ -4146,7 +4180,7 @@ func (s *Service) PauseWorkflow(ctx *security.RequestContext, accountId, id stri
 		}
 	}
 
-	if err := s.applyStatusToLiveVersion(ctx, accountId, id, model.WorkflowStatusPaused); err != nil {
+	if err := s.applyStatusToLiveVersion(ctx, accountId, id, wf, model.WorkflowStatusPaused); err != nil {
 		return err
 	}
 	emitWorkflowAudit(
@@ -4163,6 +4197,12 @@ func (s *Service) ResumeWorkflow(ctx *security.RequestContext, accountId, id str
 	if !ctx.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeCreate) &&
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return common.ErrorUnauthorized("account not accessible")
+	}
+	// Schedule ids name only the workflow, so it must be found in this tenant
+	// and account before any schedule is touched.
+	wf, err := s.findForStatusChange(ctx, accountId, id)
+	if err != nil {
+		return err
 	}
 
 	// Unpause all schedules
@@ -4186,7 +4226,7 @@ func (s *Service) ResumeWorkflow(ctx *security.RequestContext, accountId, id str
 		}
 	}
 
-	if err := s.applyStatusToLiveVersion(ctx, accountId, id, model.WorkflowStatusActive); err != nil {
+	if err := s.applyStatusToLiveVersion(ctx, accountId, id, wf, model.WorkflowStatusActive); err != nil {
 		return err
 	}
 	emitWorkflowAudit(
@@ -4199,15 +4239,10 @@ func (s *Service) ResumeWorkflow(ctx *security.RequestContext, accountId, id str
 	return nil
 }
 
-// applyStatusToLiveVersion is the canonical "set this workflow's status"
-// helper post-V746. It writes status onto workflows.live_version row and the
-// DAO mirrors it onto workflows.status in the same tx. Falls back to the
-// pre-versioning UpdateWorkflowStatus path when a workflow somehow has no
-// live version (defensive — CreateWorkflow always sets one). Both branches
-// fail fast on missing access checks because callers already validated above.
-func (s *Service) applyStatusToLiveVersion(ctx *security.RequestContext, accountId, id string, status model.WorkflowStatus) error {
-	tenantId := ctx.GetSecurityContext().GetTenantId()
-	wf, err := s.store.Find(ctx.GetContext(), tenantId, accountId, id)
+// findForStatusChange loads the workflow a pause or resume names, scoped to
+// the caller's tenant and accountId.
+func (s *Service) findForStatusChange(ctx *security.RequestContext, accountId, id string) (*model.Workflow, error) {
+	wf, err := s.store.Find(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountId, id)
 	if err != nil {
 		// Propagate sql.ErrNoRows up so the HTTP handler can return 404 instead
 		// of silently 200ing a pause/resume call on a deleted or wrong-tenant
@@ -4215,10 +4250,22 @@ func (s *Service) applyStatusToLiveVersion(ctx *security.RequestContext, account
 		// for idempotency, but PauseWorkflow / ResumeWorkflow are explicit
 		// state-machine transitions and a missing target is a client error.
 		if errors.Is(err, sql.ErrNoRows) {
-			return sql.ErrNoRows
+			return nil, sql.ErrNoRows
 		}
-		return fmt.Errorf("failed to load workflow for status change: %w", err)
+		return nil, fmt.Errorf("failed to load workflow for status change: %w", err)
 	}
+	return wf, nil
+}
+
+// applyStatusToLiveVersion is the canonical "set this workflow's status"
+// helper post-V746. It writes status onto workflows.live_version row and the
+// DAO mirrors it onto workflows.status in the same tx. Falls back to the
+// pre-versioning UpdateWorkflowStatus path when a workflow somehow has no
+// live version (defensive — CreateWorkflow always sets one). Both branches
+// fail fast on missing access checks because callers already validated above.
+// wf is the row findForStatusChange loaded.
+func (s *Service) applyStatusToLiveVersion(ctx *security.RequestContext, accountId, id string, wf *model.Workflow, status model.WorkflowStatus) error {
+	tenantId := ctx.GetSecurityContext().GetTenantId()
 	if wf.LiveVersionID == nil || *wf.LiveVersionID == "" {
 		return s.store.UpdateWorkflowStatus(ctx.GetContext(), tenantId, accountId, id, ctx.GetSecurityContext().GetUserId(), status)
 	}

@@ -13,6 +13,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/security"
 
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,12 +24,25 @@ const miscGrantAccount = "11111111-1111-1111-1111-111111111111"
 // miscGrantCase is one grantable action whose handler used to ask only for a
 // built-in role (or for a Read grant on an Execute action).
 type miscGrantCase struct {
-	action  string
-	key     string // the action's grant key in action_keys.json
+	action string
+	key    string // the action's grant key in action_keys.json
+	// grant, when set, is the grant the handler checks instead of key (the
+	// gateway's): the callers hold it in place of key.
+	grant   string
 	handler func(*ActionRequest, *gin.Context)
 	input   map[string]any
 	// readers: built-in read-only roles reach the action (actions.yaml admits them).
 	readers bool
+	// setup, when set, primes the metastore mock before the handler runs — for
+	// an action keyed by a resource id, the row that names the resource's
+	// account (miscGrantAccount).
+	setup func(t *testing.T, mock sqlmock.Sqlmock)
+	// refused, when set, replaces the default "403 or 'unauthorized' in the
+	// body" test for a handler that refuses another way (a 404, an empty list).
+	refused func(rec *httptest.ResponseRecorder) bool
+	// builtInOnly: the handler admits built-in admin roles only, so a custom-role
+	// grant is refused even when it covers the account.
+	builtInOnly bool
 }
 
 var miscGrantCases = []miscGrantCase{
@@ -246,20 +260,22 @@ func serveRelayRequest(a *ActionRequest, c *gin.Context) {
 
 // miscGrantCallers are the security contexts each action is called with. The
 // grant placeholder is replaced by the case's key, or another module's.
-var miscGrantCallers = []struct {
+type grantCaller struct {
 	name    string
 	context string
 	allowed func(tc miscGrantCase) bool
-}{
+}
+
+var miscGrantCallers = []grantCaller{
 	{
 		name:    "custom role, tenant-wide grant for the action's key",
 		context: `{"AccountIds":["` + miscGrantAccount + `"],"Roles":[],"CustomPermissions":{"KEY":true}}`,
-		allowed: func(miscGrantCase) bool { return true },
+		allowed: func(tc miscGrantCase) bool { return !tc.builtInOnly },
 	},
 	{
 		name:    "custom role, grant for the action's key bound to the account",
 		context: `{"AccountIds":["` + miscGrantAccount + `"],"Roles":[],"ScopedCustomPermissions":{"` + miscGrantAccount + `":{"KEY":true}}}`,
-		allowed: func(miscGrantCase) bool { return true },
+		allowed: func(tc miscGrantCase) bool { return !tc.builtInOnly },
 	},
 	{
 		name:    "custom role, grant bound to another account",
@@ -290,28 +306,66 @@ var miscGrantCallers = []struct {
 	},
 }
 
+// agnosticGrantCallers run an account_agnostic action: it reads or writes no
+// account's data, so the gateway admits a grant for its key bound to ANY account,
+// and the handler must not refuse one. (The gateway refuses callers without the
+// key, so the handler need not.)
+var agnosticGrantCallers = []grantCaller{
+	{
+		name:    "custom role, tenant-wide grant for the action's key",
+		context: `{"AccountIds":["` + miscGrantAccount + `"],"Roles":[],"CustomPermissions":{"KEY":true}}`,
+		allowed: func(miscGrantCase) bool { return true },
+	},
+	{
+		name:    "custom role, grant for the action's key bound to some account",
+		context: `{"AccountIds":["` + miscGrantAccount + `"],"Roles":[],"ScopedCustomPermissions":{"99999999-9999-9999-9999-999999999999":{"KEY":true}}}`,
+		allowed: func(miscGrantCase) bool { return true },
+	},
+	{
+		name: "built-in account_admin",
+		context: `{"AccountIds":["` + miscGrantAccount + `"],"Roles":["account_admin"],
+			"ScopedEntityIds":{"account_admin":["` + miscGrantAccount + `"]}}`,
+		allowed: func(miscGrantCase) bool { return true },
+	},
+}
+
 // Each of these handlers admits a custom-role user holding the grant the gateway
 // admitted the action on (tenant-wide or bound to the account), refuses one
 // without it before touching the database, and keeps admitting the built-in
 // roles it admitted before.
 func TestMiscHandlersHonourCustomGrants(t *testing.T) {
+	runGrantCases(t, miscGrantCases, miscGrantCallers)
+}
+
+// runGrantCases runs every case as every caller and checks it is refused
+// exactly when the caller may not run it.
+func runGrantCases(t *testing.T, cases []miscGrantCase, callers []grantCaller) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	keys := security.ActionKeys()
-	for i, tc := range miscGrantCases {
+	for i, tc := range cases {
 		require.Equal(t, tc.key, keys[tc.action], "grant key of %s", tc.action)
+		grant := tc.key
+		if tc.grant != "" {
+			grant = tc.grant
+		}
 		other := "k8s:Read"
-		if strings.HasPrefix(tc.key, "k8s:") {
+		if strings.HasPrefix(grant, "k8s:") {
 			other = "events:Read"
 		}
-		for j, caller := range miscGrantCallers {
+		for j, caller := range callers {
 			t.Run(tc.action+"/"+caller.name, func(t *testing.T) {
-				// No expectations: past the access check the handler's first query
-				// fails, so a refused caller is told apart by its 403 / "unauthorized",
-				// and nothing can be written either way.
-				mockMetastore(t)
+				// Without a setup the mock has no expectations: past the access
+				// check the handler's first query fails, so a refused caller is
+				// told apart by its 403 / "unauthorized", and nothing can be
+				// written either way.
+				mock := mockMetastore(t)
+				if tc.setup != nil {
+					tc.setup(t, mock)
+				}
 				tenantId := "tenant-misc"
-				userId := fmt.Sprintf("user-misc-%d-%d", i, j)
-				sc := strings.NewReplacer("KEY", tc.key, "OTHER", other).Replace(caller.context)
+				userId := fmt.Sprintf("user-misc-%s-%d-%d", tc.action, i, j)
+				sc := strings.NewReplacer("KEY", grant, "OTHER", other).Replace(caller.context)
 				sc = `{"TenantId":"` + tenantId + `","UserId":"` + userId + `",` + sc[1:]
 				require.NoError(t, common.CacheSet("security_context_v3", tenantId+":"+userId, []byte(sc)))
 				t.Cleanup(func() { _ = common.CacheDelete("security_context_v3", tenantId+":"+userId) })
@@ -326,6 +380,9 @@ func TestMiscHandlersHonourCustomGrants(t *testing.T) {
 
 				body := strings.ToLower(rec.Body.String())
 				refused := rec.Code == http.StatusForbidden || strings.Contains(body, "unauthorized")
+				if tc.refused != nil {
+					refused = tc.refused(rec)
+				}
 				assert.Equal(t, !caller.allowed(tc), refused, "status %d body %s", rec.Code, rec.Body.String())
 			})
 		}

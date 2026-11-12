@@ -148,6 +148,13 @@ const ACTION_OVERRIDES: Record<string, PermissionClass> = {
   upgrade_pre_flight_check: 'Execute',
   upgrade_post_flight_check: 'Execute',
   aws_cloud_formation: 'Read', // returns a CloudFormation onboarding URL
+  // Each creates the account's event-ingest token when it has none, so a grant
+  // to fetch the URL is a grant to mint the token.
+  aws_get_onboard_eventbridge_url: 'Write',
+  // Answering the agent's question resumes the run, which can approve its
+  // writes: a run, like ai_execute_investigation.
+  ai_get_followup_response: 'Execute',
+  azure_get_onboard_eventgrid_url: 'Write',
   aws_org_status: 'Read',
   critiques_trend_all: 'Read', // `trend` is not a taxonomy verb; reads a critique time series like critiques_aggregate_all
   database_performance_insights: 'Read',

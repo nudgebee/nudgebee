@@ -82,3 +82,31 @@ func TestPlanningTurnRefusedWithoutWriteAccess(t *testing.T) {
 	assert.Contains(t, latest.Reason, planNoWriteAccess)
 	assert.Empty(t, f.queries, "no turn started")
 }
+
+// Asking for fixes needs what running them needs (canWriteAlert): write access to
+// the account, or an ai_misc Execute grant there, tenant-wide or bound to it. A
+// read-only role, a Read or Write grant, and a grant bound to another account do
+// not.
+func TestPlanWriteRefusalTakesTheRunGrant(t *testing.T) {
+	wire := func(extra string) string {
+		return `{"TenantId":"t1","UserId":"u1","AccountIds":["` + authzAcctA + `","` + authzAcctB + `"]` + extra + `}`
+	}
+	for name, tc := range map[string]struct {
+		wire  string
+		allow bool
+	}{
+		"ai_misc:Execute":          {wire(`,"CustomPermissions":{"ai_misc:Execute":true}`), true},
+		"ai_misc:Execute on b":     {wire(`,"ScopedCustomPermissions":{"` + authzAcctB + `":{"ai_misc:Execute":true}}`), true},
+		"ai_misc:Execute on a":     {wire(`,"ScopedCustomPermissions":{"` + authzAcctA + `":{"ai_misc:Execute":true}}`), false},
+		"ai_misc:Write on b":       {wire(`,"ScopedCustomPermissions":{"` + authzAcctB + `":{"ai_misc:Write":true}}`), false},
+		"ai_misc:Read on b":        {wire(`,"ScopedCustomPermissions":{"` + authzAcctB + `":{"ai_misc:Read":true}}`), false},
+		"ai_generation:Execute":    {wire(`,"CustomPermissions":{"ai_generation:Execute":true}`), false},
+		"account_admin b":          {wire(`,"Roles":["account_admin"],"ScopedEntityIds":{"account_admin":["` + authzAcctB + `"]}`), true},
+		"account_admin_readonly b": {wire(`,"Roles":["account_admin_readonly"],"ScopedEntityIds":{"account_admin_readonly":["` + authzAcctB + `"]}`), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refusal := planWriteRefusal(authzContext(t, tc.wire), authzAcctB)
+			assert.Equal(t, !tc.allow, refusal == planNoWriteAccess, "refusal %q", refusal)
+		})
+	}
+}

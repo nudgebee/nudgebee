@@ -325,6 +325,10 @@ func readGrantMissing(ctx *security.RequestContext, tool toolcore.NBTool, accoun
 	var missing []string
 	for _, module := range scope.Modules {
 		if !mayReadModule(ctx.GetSecurityContext(), account, module) {
+			if tenantWideReadModules[module] {
+				missing = append(missing, "a tenant-wide "+module+":Read grant")
+				continue
+			}
 			missing = append(missing, module+":Read")
 		}
 	}
@@ -485,12 +489,23 @@ func ToolsForPrompt(ctx *security.RequestContext, account string, tools []toolco
 	return kept
 }
 
+// tenantWideReadModules are modules whose tools read the whole tenant, not the
+// account they are called on: the knowledge-graph tools search, traverse and
+// fetch nodes of every account (api-server's KG reads are scoped to the tenant
+// only). A custom grant reaches them only tenant-wide.
+var tenantWideReadModules = map[string]bool{"kg": true}
+
 // mayReadModule is Read on module, except an integration's module, which follows
 // the use-grant rule (security.MayUseIntegration): Write there manages the
-// integration but does not let its holder use it.
+// integration but does not let its holder use it; and a tenant-wide-read
+// module, which takes a tenant-wide Read or Write grant: one bound to an account
+// would open every account's data.
 func mayReadModule(sc *security.SecurityContext, account, module string) bool {
 	if integrationType, ok := strings.CutPrefix(module, "integrations."); ok {
 		return sc.MayUseIntegration(account, integrationType, false)
+	}
+	if tenantWideReadModules[module] {
+		return sc.HasTenantWideGrant(module, "Read", "Write") && sc.Can(account, module, "Read")
 	}
 	return sc.Can(account, module, "Read")
 }

@@ -1954,8 +1954,20 @@ func SetupGCPMonitoringWebhook(ctx *security.RequestContext, req GcpMonitoringWe
 	}, nil
 }
 
+// canUseStoredCredentials reports whether the caller may have accountId's
+// stored credentials used for them: validated against the provider, or used to
+// probe a permission there. That is a built-in role that reads the account, or
+// a cloud Read or Write grant there (tenant-wide or bound to it). The actions
+// doing it are classified accounts:Read, but an accounts grant only enumerates
+// the accounts catalog and never unlocks per-account operational access
+// (docs/architecture-decisions.md, the 2026-07 accounts:Read entry), so the
+// action's own key is not what is checked here.
+func canUseStoredCredentials(ctx *security.RequestContext, accountId string) bool {
+	return ctx.GetSecurityContext().CanReadAccountData(accountId, "cloud")
+}
+
 func CheckGCPMonitoringPermission(ctx *security.RequestContext, req GcpCheckMonitoringPermissionRequest) (GcpCheckMonitoringPermissionResponse, error) {
-	if !ctx.GetSecurityContext().CanAccessAccount(req.AccountId, security.SecurityAccessTypeRead) {
+	if !canUseStoredCredentials(ctx, req.AccountId) {
 		return GcpCheckMonitoringPermissionResponse{}, common.ErrorUnauthorized("unauthorized")
 	}
 
@@ -2295,7 +2307,7 @@ func ValidateCloudCredentials(context *security.RequestContext, query ValidateCl
 		// has two credential shapes: assume_role is stored in plaintext, while
 		// access_secret is encrypted at rest.
 		if query.AccountID != "" {
-			if !context.GetSecurityContext().CanAccessAccount(query.AccountID, security.SecurityAccessTypeRead) {
+			if !canUseStoredCredentials(context, query.AccountID) {
 				return ValidateCloudCredentialsResponse{}, common.ErrorUnauthorized("unauthorized")
 			}
 			acct, err := GetAccount(context, query.AccountID)
@@ -2373,7 +2385,7 @@ func ValidateCloudCredentials(context *security.RequestContext, query ValidateCl
 		// The tenant/client ID and a representative subscription come from the row;
 		// only the secret is supplied fresh by the caller.
 		if query.AccountID != "" {
-			if !context.GetSecurityContext().HasAccountAccess(query.AccountID, security.SecurityAccessTypeRead) {
+			if !canUseStoredCredentials(context, query.AccountID) {
 				return ValidateCloudCredentialsResponse{}, common.ErrorUnauthorized("unauthorized")
 			}
 			acct, err := GetAccount(context, query.AccountID)
@@ -2422,7 +2434,7 @@ func ValidateCloudCredentials(context *security.RequestContext, query ValidateCl
 		// server-side, for callers (e.g. Edit Billing Config) that only have
 		// billing fields and no raw service account key.
 		if query.AccountID != "" {
-			if !context.GetSecurityContext().CanAccessAccount(query.AccountID, security.SecurityAccessTypeRead) {
+			if !canUseStoredCredentials(context, query.AccountID) {
 				return ValidateCloudCredentialsResponse{}, common.ErrorUnauthorized("unauthorized")
 			}
 			acct, err := GetAccount(context, query.AccountID)

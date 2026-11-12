@@ -406,6 +406,11 @@ func performLoadBalancerHealthCheck(ctx *security.RequestContext, request Health
 			finalServices = enhancedServices
 		}
 	} else {
+		if attributes[cloudAccountWithheldAttr] != "" {
+			for _, service := range services {
+				service["check_error"] = "Target group health not checked: " + linkedCloudAccountNotReadable
+			}
+		}
 		finalServices = services
 	}
 
@@ -831,6 +836,9 @@ func performNodeGroupConfigurationCheck(ctx *security.RequestContext, request He
 	if err != nil {
 		ctx.GetLogger().Error("Failed to get cloud account attributes", "error", err)
 		return nil, fmt.Errorf("cluster provider details are not available")
+	}
+	if attributes[cloudAccountWithheldAttr] != "" {
+		return nil, fmt.Errorf("node groups not checked: %s", linkedCloudAccountNotReadable)
 	}
 	resolveAKSClusterIdentity(ctx, attributes)
 

@@ -85,15 +85,21 @@ func (sc *SecurityContext) SetActionPermission(key string) {
 }
 
 // CanReadAccountOrTenantUsage is the account check for a read that is also open
-// to tenant_usage: a role (or the action's grant) that reads the account, or
-// tenant_usage on an account of the caller's tenant (it has no per-account
-// scope, so a tenant check is all it gets).
+// to tenant_usage: a role (or the action's grant) that reads the account, or a
+// tenant-wide reader (tenant admin, its read-only flavour, super admins,
+// tenant_usage) on an account of the caller's tenant. The tenant-wide readers go
+// through IsTenantAccount, which asks the database when the cached account list
+// misses, so an account onboarded since the context was cached is not refused
+// for up to its 30-minute TTL.
 func (sc *SecurityContext) CanReadAccountOrTenantUsage(accountId string) bool {
 	if sc == nil {
 		return false
 	}
-	return sc.CanAccessAccount(accountId, SecurityAccessTypeRead) ||
-		(slices.Contains(sc.GetRoles(), AUTH_TENANT_USAGE_ROLE) && sc.IsTenantAccount(accountId))
+	if sc.CanAccessAccount(accountId, SecurityAccessTypeRead) {
+		return true
+	}
+	tenantWide := sc.HasTenantAccess(SecurityAccessTypeRead) || slices.Contains(sc.GetRoles(), AUTH_TENANT_USAGE_ROLE)
+	return tenantWide && sc.IsTenantAccount(accountId)
 }
 
 // actionGrant returns the (module, class) of an action's grant key when it may

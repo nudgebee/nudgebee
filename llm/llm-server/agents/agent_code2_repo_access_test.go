@@ -443,3 +443,43 @@ func TestRefuseUnreadableRepo(t *testing.T) {
 		assert.Equal(t, before, requests.Load())
 	})
 }
+
+// An analysis runs for the account its request names (the caller's config or
+// the planner's tool input) only when the caller may read that account; any
+// other account is refused, not swapped for the conversation's, so the
+// workspace is not sent another account's id, skills or events and no finding
+// is attributed to an account it was not run on.
+func TestCodeAnalysisAccount(t *testing.T) {
+	const tenant, a, b = "c2000000-0000-0000-0000-000000000000", "c2000000-0000-0000-0000-00000000000a", "c2000000-0000-0000-0000-00000000000b"
+	caller := func(roles []string, scoped map[string][]string, scopedPerms map[string]map[string]bool) *security.RequestContext {
+		sc := &security.SecurityContext{}
+		raw, err := json.Marshal(map[string]any{"TenantId": tenant, "UserId": "u1", "AccountIds": []string{a, b},
+			"Roles": roles, "ScopedEntityIds": scoped, "ScopedCustomPermissions": scopedPerms})
+		require.NoError(t, err)
+		require.NoError(t, sc.UnmarshalJSON(raw))
+		return security.NewRequestContext(context.Background(), sc, nil, nil, nil)
+	}
+	adminOfA := caller([]string{security.AUTH_ACCOUNT_ADMIN_ROLE}, map[string][]string{security.AUTH_ACCOUNT_ADMIN_ROLE: {a}}, nil)
+	tenantAdmin := caller([]string{security.AUTH_TENANT_ADMIN_ROLE}, nil, nil)
+	k8sReaderOfB := caller(nil, nil, map[string]map[string]bool{b: {"k8s:Read": true}})
+
+	account := func(ctx *security.RequestContext, requested, conversation string) string {
+		got, err := codeAnalysisAccount(ctx, requested, conversation)
+		require.NoError(t, err)
+		return got
+	}
+	assert.Equal(t, a, account(adminOfA, "", a), "no account named: the conversation's")
+	assert.Equal(t, a, account(adminOfA, a, a))
+	assert.Equal(t, b, account(tenantAdmin, b, a))
+	assert.Equal(t, b, account(k8sReaderOfB, b, a), "a k8s or cloud Read grant there reads it")
+
+	_, err := codeAnalysisAccount(adminOfA, b, a)
+	require.Error(t, err, "an account the caller cannot read is refused")
+
+	// The follow-up path answers the refusal before it looks up git credentials.
+	resp, err := CodeAgent2{}.executeFollowup(adminOfA, core.NBAgentRequest{AccountId: a}, CodeAgent2Request{AccountId: b})
+	require.NoError(t, err)
+	assert.Equal(t, core.ConversationStatusFailed, resp.Status)
+	require.Len(t, resp.Response, 1)
+	assert.Contains(t, resp.Response[0], b)
+}

@@ -122,6 +122,22 @@ func missRegionHint(resourceName, service string, regions []string) string {
 		matchTarget, scope, strings.Join(regions, ", "))
 }
 
+// readableCloudAccounts returns the active accounts of tenantId whose cloud data
+// ctx may read on the tool path.
+func readableCloudAccounts(ctx *security.RequestContext, dbms *common.DatabaseManager, tenantId string) ([]string, error) {
+	var accounts []string
+	if err := dbms.Db.Select(&accounts, `SELECT id::text FROM cloud_accounts WHERE tenant = $1 AND status = 'active'`, tenantId); err != nil {
+		return nil, fmt.Errorf("cloud_resource_search: tenant accounts: %w", err)
+	}
+	readable := make([]string, 0, len(accounts))
+	for _, id := range accounts {
+		if security.ToolPathAccountAccess(ctx, id, "cloud", security.SecurityAccessTypeRead) {
+			readable = append(readable, id)
+		}
+	}
+	return readable, nil
+}
+
 func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
 	// The search is tenant-wide; the target decides whose regions a
 	// no-match hint suggests.
@@ -170,16 +186,15 @@ func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input
 		}, nil
 	}
 
-	var readable []string
-	if tenantId != "" {
-		if readable, err = readableTenantAccounts(nbRequestContext, dbms, tenantId); err != nil {
-			return core.NBToolResponse{Data: err.Error(), Status: core.NBToolResponseStatusError}, err
-		}
-	}
-
 	var query string
 	var args []interface{}
 	if tenantId != "" {
+		// The search spans the tenant, so it is limited to the accounts the
+		// caller may read cloud data of.
+		readable, err := readableCloudAccounts(nbRequestContext.Ctx, dbms, tenantId)
+		if err != nil {
+			return core.NBToolResponse{Data: err.Error(), Status: core.NBToolResponseStatusError}, err
+		}
 		query = `
 			SELECT cr.name, cr.resourse_id AS resource_id, cr.type, cr.service_name as service, cr.region, cr.account as account_id, ca.account_name
 			FROM cloud_resourses cr
@@ -403,24 +418,4 @@ func cloudCutoffNote(resources []CloudResourceInfo) string {
 		parts = append(parts, fmt.Sprintf("%s %d", n, byAccount[n]))
 	}
 	return fmt.Sprintf(" Showing %d of %d (by account: %s); narrow with resource_name, service, resource_type or region to see the rest.", len(resources), resources[0].Total, strings.Join(parts, ", "))
-}
-
-// readableTenantAccounts is the tenant's active accounts the caller can read.
-func readableTenantAccounts(ctx core.NbToolContext, dbms *common.DatabaseManager, tenantID string) ([]string, error) {
-	var ids []string
-	if err := dbms.Db.Select(&ids, `SELECT id::text FROM cloud_accounts WHERE tenant = $1 AND status = 'active'`, tenantID); err != nil {
-		return nil, fmt.Errorf("cloud_resource_search: list tenant accounts: %w", err)
-	}
-	return readableAccounts(ctx, ids), nil
-}
-
-// readableAccounts keeps the call's own account and those the caller can read.
-func readableAccounts(ctx core.NbToolContext, ids []string) []string {
-	readable := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if id == ctx.AccountId || security.ToolPathAccountAccess(ctx.Ctx, id, "cloud", security.SecurityAccessTypeRead) {
-			readable = append(readable, id)
-		}
-	}
-	return readable
 }

@@ -41,11 +41,10 @@ func TestActionsRefuseAnotherTenantsAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cases := []struct {
-		name        string
-		action      string
-		handler     func(*ActionRequest, *gin.Context)
-		input       map[string]any
-		confirmMiss bool // IsTenantAccount re-checks a cache miss against the database
+		name    string
+		action  string
+		handler func(*ActionRequest, *gin.Context)
+		input   map[string]any
 	}{
 		{
 			name:    "anomaly_execute",
@@ -67,11 +66,10 @@ func TestActionsRefuseAnotherTenantsAccount(t *testing.T) {
 		},
 		{
 			// It used to run the insight rules on any account of any tenant.
-			name:        "insights_aggregate",
-			action:      "insights_aggregate",
-			handler:     func(a *ActionRequest, c *gin.Context) { handleInsights(a, c, nil, nil, slog.Default()) },
-			input:       map[string]any{"request": map[string]any{"account_id": accessTestForeignAccount}},
-			confirmMiss: true,
+			name:    "insights_aggregate",
+			action:  "insights_aggregate",
+			handler: func(a *ActionRequest, c *gin.Context) { handleInsights(a, c, nil, nil, slog.Default()) },
+			input:   map[string]any{"request": map[string]any{"account_id": accessTestForeignAccount}},
 		},
 		{
 			name:    "cloud_list_metrics",
@@ -106,11 +104,6 @@ func TestActionsRefuseAnotherTenantsAccount(t *testing.T) {
 			mock.ExpectQuery("SELECT id FROM cloud_accounts WHERE tenant").
 				WithArgs(accessTestTenant).
 				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(accessTestOwnAccount))
-			if tc.confirmMiss {
-				mock.ExpectQuery("SELECT EXISTS \\(SELECT 1 FROM cloud_accounts").
-					WithArgs(accessTestForeignAccount, accessTestTenant).
-					WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-			}
 
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)

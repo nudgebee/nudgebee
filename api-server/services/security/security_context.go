@@ -404,7 +404,8 @@ func (sc *SecurityContext) CanReadAccountData(accountId string, module string) b
 // engine uses this to restrict a scoped-grant read to exactly the granted
 // accounts — the account-scoped analog of ListAccountIds for built-in roles.
 // Additive: never widens which accounts exist (the returned ids are only ever
-// intersected into an account filter). Order is unspecified.
+// intersected into an account filter). Sorted, so a filter built from it is
+// stable.
 func (sc *SecurityContext) ScopedAccountIdsForModule(module string) []string {
 	if sc.scopedCustomPermissions == nil {
 		return nil
@@ -417,6 +418,7 @@ func (sc *SecurityContext) ScopedAccountIdsForModule(module string) []string {
 			out = append(out, accountId)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
@@ -575,9 +577,16 @@ func (sc *SecurityContext) IsTenantWideReader(module string) bool {
 
 // ReadableAccountIds returns the accounts a caller who is not a tenant-wide
 // reader may read `module` data of: the accounts of their account/namespace
-// roles when they hold one, else the accounts of their scoped grants for the
-// module — the same ladder as the query engine's account filter.
+// roles UNION the accounts their grants for the module are bound to — the same
+// union as the query engine's account filter. A user with account_admin on A
+// and a grant bound to B reads both.
 func (sc *SecurityContext) ReadableAccountIds(module string) []string {
+	return sc.withScopedAccounts(sc.builtInAccountIds(), module)
+}
+
+// builtInAccountIds is ListAccountIds for a caller holding an account or
+// namespace role, else nil.
+func (sc *SecurityContext) builtInAccountIds() []string {
 	for _, role := range []string{
 		AUTH_ACCOUNT_ADMIN_ROLE,
 		AUTH_ACCOUNT_READ_ADMIN_ROLE,
@@ -588,7 +597,30 @@ func (sc *SecurityContext) ReadableAccountIds(module string) []string {
 			return sc.ListAccountIds()
 		}
 	}
-	return sc.ScopedAccountIdsForModule(module)
+	return nil
+}
+
+// ListAccountIdsWithGrants is ListAccountIds plus the accounts the caller's
+// grants for `module` are bound to, each once, in a stable order: what a
+// built-in role holder reads of `module`. The query engine's account filter and
+// the events handlers read it; ReadableAccountIds is the same union for a
+// caller who is not a tenant-wide reader. Build the union here, not at the call
+// site, so a change to the rule is made once.
+func (sc *SecurityContext) ListAccountIdsWithGrants(module string) []string {
+	return sc.withScopedAccounts(sc.ListAccountIds(), module)
+}
+
+// withScopedAccounts returns a copy of accountIds (never the context's own
+// slice) followed by the accounts the caller's grants for `module` are bound to
+// that it lacks.
+func (sc *SecurityContext) withScopedAccounts(accountIds []string, module string) []string {
+	out := slices.Clone(accountIds)
+	for _, id := range sc.ScopedAccountIdsForModule(module) {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (sc *SecurityContext) GetK8sUserAndGroup(accountId string) (string, []string) {

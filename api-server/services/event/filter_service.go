@@ -473,24 +473,22 @@ func getAccessibleAccountIDs(ctx *security.RequestContext, requestedAccountID *s
 	// is empty for them; without this they'd hit "no accessible accounts found".
 	hasEventsGrant := sc.HasPermission("events", "Read") || sc.HasPermission("events", "Write")
 
-	// If specific account requested, verify access.
+	// If specific account requested, verify access: a built-in role, or an events
+	// grant that is tenant-wide (in-tenant accounts only) or bound to the account.
 	if requestedAccountID != nil && *requestedAccountID != "" {
-		if sc.HasAccountAccess(*requestedAccountID, security.SecurityAccessTypeRead) {
-			return []string{*requestedAccountID}, nil
-		}
-		// The events grant authorizes any account within the caller's tenant.
-		if hasEventsGrant && slices.Contains(sc.GetAccountIds(), *requestedAccountID) {
+		if sc.CanReadAccountData(*requestedAccountID, "events") {
 			return []string{*requestedAccountID}, nil
 		}
 		return nil, fmt.Errorf("access denied to account: %s", *requestedAccountID)
 	}
 
 	// No specific account: aggregate across the accessible accounts. The events
-	// grant reads tenant-wide; otherwise scope to the built-in role's accounts.
+	// grant reads tenant-wide; otherwise scope to the built-in role's accounts
+	// plus the accounts an events grant is bound to.
 	if hasEventsGrant {
 		return sc.GetAccountIds(), nil
 	}
-	return sc.ListAccountIds(), nil
+	return sc.ListAccountIdsWithGrants("events"), nil
 }
 
 // executeFilterQuery executes the appropriate query for the filter type

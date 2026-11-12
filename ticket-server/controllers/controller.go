@@ -16,6 +16,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Seams over the database lookups the handlers authorize with; tests stub them.
+var (
+	ticketRecords     = services.TicketRecords
+	canonicalTicketID = services.CanonicalTicketID
+)
+
 func headerUserID(c *gin.Context) string {
 	return c.Request.Header.Get("x-user-id")
 }
@@ -134,16 +140,7 @@ func CreateTicketAction(c *gin.Context) {
 			return
 		}
 
-		// Authorize user request
-		auth := &common.Authorization{
-			UserID:     ticket.CreatedBy,
-			TenantID:   ticket.Tenant,
-			AccountID:  ticket.AccountID,
-			Permission: "read",
-			Category:   "TICKETS",
-		}
-
-		if !auth.HasAccess() {
+		if !hasTicketAccess(ticket.CreatedBy, ticket.Tenant, ticket.AccountID, permissionTrackerWrite) {
 			c.JSON(http.StatusUnauthorized, services.GetErrorResponse("Unauthorized"))
 			return
 		}
@@ -270,7 +267,7 @@ func QueryIssueFieldDetails(ctx *gin.Context) {
 // projects) for the caller's tenant so the create-ticket form can populate its
 // config/project pickers. It is read-level on purpose: any role allowed to
 // create a ticket (including readonly roles) may list configs, but the response
-// carries no URLs or credentials. The gateway allow-list (actions.yaml:
+// carries each integration's url but no credentials. The gateway allow-list (actions.yaml:
 // tickets_list_configs) is the role gate; tenant scoping comes from the
 // authenticated x-tenant-id header. See NB-32822.
 func ListTicketConfigs(ctx *gin.Context) {
@@ -339,9 +336,9 @@ func GetTicketAttachment(ctx *gin.Context) {
 }
 
 func AddTicketComment(ctx *gin.Context) {
-	// Commenting is a read-level capability: anyone who can view the ticket
-	// (including readonly roles) may add a comment. See NB-32932.
-	ticket, ok := bindAndAuthoriseTicketRequest(ctx, "read")
+	// Commenting is open to every built-in role that can view the ticket
+	// (including readonly roles, NB-32932); see permissionTrackerWrite.
+	ticket, ok := bindAndAuthoriseTicketRequest(ctx, permissionTrackerWrite)
 	if !ok {
 		return
 	}
@@ -864,15 +861,7 @@ func bindAndAuthoriseTicketRequest(ctx *gin.Context, permission string) (models.
 	}
 
 	if req.SessionVariables.Role != "admin" {
-		auth := &common.Authorization{
-			UserID:     ticket.CreatedBy,
-			TenantID:   ticket.Tenant,
-			AccountID:  ticket.AccountID,
-			Permission: permission,
-			Category:   "TICKETS",
-		}
-
-		if !auth.HasAccess() {
+		if !hasTicketAccess(ticket.CreatedBy, ticket.Tenant, ticket.AccountID, permission) {
 			slog.Warn("unauthorized access attempt",
 				"user", ticket.CreatedBy,
 				"tenant", ticket.Tenant,
@@ -881,9 +870,102 @@ func bindAndAuthoriseTicketRequest(ctx *gin.Context, permission string) (models.
 			ctx.JSON(http.StatusUnauthorized, services.GetErrorCommentResponse("Unauthorized"))
 			return models.Ticket{}, false
 		}
+
+		// The check above is on the account the caller names. Without this one,
+		// tickets access on any account reached every other account's ticket by id.
+		// The id is canonicalised first: an alias the tracker also accepts (a Jira
+		// issue's numeric id, a ServiceNow sys_id, an issue number with leading
+		// zeros) matches no record and would pass as a ticket never recorded.
+		canonicalID, err := canonicalTicketID(ctx, ticket)
+		if errors.Is(err, ticketmgr.ErrNotFound) {
+			ctx.JSON(http.StatusNotFound, services.GetErrorCommentResponse("ticket not found"))
+			return models.Ticket{}, false
+		}
+		if err != nil {
+			slog.Error("failed to resolve the ticket id", "ticketID", ticket.TicketID, "error", err)
+			ctx.JSON(http.StatusInternalServerError, services.GetErrorCommentResponse("unable to verify ticket access"))
+			return models.Ticket{}, false
+		}
+		ticket.TicketID = canonicalID
+		records, err := ticketRecords(ticket.Tenant, ticket.IntegrationID, ticket.Source, ticket.TicketID)
+		if err != nil {
+			slog.Error("failed to look up the accounts a ticket was recorded under", "ticketID", ticket.TicketID, "error", err)
+			ctx.JSON(http.StatusInternalServerError, services.GetErrorCommentResponse("unable to verify ticket access"))
+			return models.Ticket{}, false
+		}
+		owned, projectKey := ticketBelongsTo(records, ticket.AccountID, ticket.ProjectKey)
+		if !owned {
+			slog.Warn("ticket recorded under another account",
+				"user", ticket.CreatedBy,
+				"tenant", ticket.Tenant,
+				"account", ticket.AccountID,
+				"ticketID", ticket.TicketID)
+			ctx.JSON(http.StatusUnauthorized, services.GetErrorCommentResponse("Unauthorized"))
+			return models.Ticket{}, false
+		}
+		ticket.ProjectKey = projectKey
 	}
 
 	return ticket, true
+}
+
+// permissionTrackerWrite is the check for creating a ticket and commenting on
+// one: every built-in role that can read the account passes (actions.yaml
+// admits the read-only roles to both), but a custom grant must be
+// tickets:Write, the key the gateway classifies both actions under. Without
+// the Write half, a grant reading account A and writing account B wrote on A.
+const permissionTrackerWrite = "tracker_write"
+
+// hasTicketAccess asks api-server whether the user may use tickets on the account.
+func hasTicketAccess(userID, tenantID, accountID, permission string) bool {
+	check := func(permission, category string) common.Authorization {
+		return common.Authorization{UserID: userID, TenantID: tenantID, AccountID: accountID, Permission: permission, Category: category}
+	}
+	if permission != permissionTrackerWrite {
+		return common.HasAnyAccess(userID, check(permission, "TICKETS"))
+	}
+	// validate_access lets a custom grant answer only for TICKETS (api-server
+	// tenant/authz.go categoryCustomGrantModule), so the ACCOUNTS read is the
+	// built-in roles' answer alone. Both go in one request.
+	return common.HasAnyAccess(userID, check("create", "TICKETS"), check("read", "ACCOUNTS"))
+}
+
+// ticketBelongsTo reports whether a ticket may be reached through accountID,
+// and the repo to read it in. A ticket Nudgebee never recorded belongs to no
+// account and stays reachable as before; a recorded one only through the
+// account it was recorded under. GitHub and GitLab issue numbers repeat across
+// repos, so there a row of another repo is another ticket; with no repo named,
+// the caller's own newest row names it, and the read then uses that repo.
+func ticketBelongsTo(records []services.TicketRecord, accountID, projectKey string) (bool, string) {
+	if projectKey == "" {
+		for _, r := range records {
+			if r.AccountID == accountID && repoScoped(r.Platform) && r.ProjectKey != "" {
+				projectKey = r.ProjectKey
+				break
+			}
+		}
+	}
+	for _, r := range records {
+		if repoScoped(r.Platform) && otherRepo(r.ProjectKey, projectKey) {
+			continue
+		}
+		if r.AccountID != accountID {
+			return false, projectKey
+		}
+	}
+	return true, projectKey
+}
+
+func repoScoped(platform string) bool {
+	p := strings.ToLower(platform)
+	return p == "github" || p == "gitlab"
+}
+
+// otherRepo reports whether two project keys name different repos. A key that
+// is not an owner/repo path (a GitLab numeric project id) may name any repo.
+func otherRepo(a, b string) bool {
+	return strings.Contains(a, "/") && strings.Contains(b, "/") &&
+		!strings.EqualFold(strings.Trim(a, "/"), strings.Trim(b, "/"))
 }
 
 // rehydrateGithubApp keeps a stored GitHub App id and private key the edit form

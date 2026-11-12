@@ -35,6 +35,19 @@ func (b *wireContextBuilder) BuildContextFromPayload(ctx context.Context, _ *gin
 	return rc, nil
 }
 
+// autopilotGrantRoutes are the autopilot write actions. Approving lets the
+// autopilot apply its plan: it is autooptimize:Execute, granted apart from
+// configuring the autopilot (autooptimize:Write).
+var autopilotGrantRoutes = []struct {
+	action, path string
+	execute      bool
+}{
+	{"autooptimize_create", "/autopilot", false},
+	{"autooptimize_update", "/autopilot/update", false},
+	{"autooptimize_update_status", "/autopilot/status", false},
+	{"autooptimize_update_approval", "/autopilot/approval", true},
+}
+
 // The autopilot write actions admit a custom-role user holding the action's
 // grant, refuse one without it before the service is called, and leave built-in
 // roles as they were. workflow_sync_templates reloads the shared templates for
@@ -61,23 +74,13 @@ func TestGrantableActionsHonourCustomGrants(t *testing.T) {
 		accountReader  = ctxWire(`"Roles":["account_admin_readonly"],"ScopedEntityIds":{"account_admin_readonly":["` + gateAcctA + `"]}`)
 	)
 
-	// Approving lets the autopilot apply its plan: it is autooptimize:Execute,
-	// granted apart from configuring the autopilot (autooptimize:Write).
-	autopilot := []struct {
-		action, path string
-		execute      bool
-	}{
-		{"autooptimize_create", "/autopilot", false},
-		{"autooptimize_update", "/autopilot/update", false},
-		{"autooptimize_update_status", "/autopilot/status", false},
-		{"autooptimize_update_approval", "/autopilot/approval", true},
-	}
 	type call struct {
 		wire    string
 		allowed bool
 	}
 	aoExecTenant := ctxWire(`"Roles":[],"CustomPermissions":{"autooptimize:Execute":true}`)
 	aoExecScoped := ctxWire(`"Roles":[],"ScopedCustomPermissions":{"` + gateAcctA + `":{"autooptimize:Execute":true}}`)
+	aoExecOtherAc := ctxWire(`"Roles":[],"ScopedCustomPermissions":{"` + gateAcctB + `":{"autooptimize:Execute":true}}`)
 	casesFor := func(execute bool) map[string]call {
 		return map[string]call{
 			"tenant-wide autooptimize:Write":            {aoWriteTenant, !execute},
@@ -85,6 +88,7 @@ func TestGrantableActionsHonourCustomGrants(t *testing.T) {
 			"tenant-wide autooptimize:Execute":          {aoExecTenant, execute},
 			"autooptimize:Execute bound to the account": {aoExecScoped, execute},
 			"autooptimize:Write on another account":     {aoWriteOtherAc, false},
+			"autooptimize:Execute on another account":   {aoExecOtherAc, false},
 			"autooptimize:Read only":                    {aoRead, false},
 			"another module's grant":                    {wfWrite, false},
 			"built-in tenant admin":                     {tenantAdmin, true},
@@ -116,7 +120,7 @@ func TestGrantableActionsHonourCustomGrants(t *testing.T) {
 		return ops, rec.Code
 	}
 
-	for _, route := range autopilot {
+	for _, route := range autopilotGrantRoutes {
 		for name, tc := range casesFor(route.execute) {
 			t.Run(route.action+"/"+name, func(t *testing.T) {
 				ops, code := serve(t, tc.wire, route.path, map[string]any{

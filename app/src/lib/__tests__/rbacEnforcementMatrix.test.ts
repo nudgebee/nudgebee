@@ -168,8 +168,8 @@ describe('RBAC enforcement matrix — account-scoped grants', () => {
   // Account-scoped grants come from "Group G holds Role R on Account A". They
   // are only safe where the account is re-enforced downstream: the query engine
   // (every /rpc/query read) plus the explicit verified-handler ledger.
-  const scopedEligible = grantable.filter((n) => isQueryEngine(routes[n]) || routes[n].accountEnforced);
-  const scopedIneligible = grantable.filter((n) => !isQueryEngine(routes[n]) && !routes[n].accountEnforced);
+  const scopedEligible = grantable.filter((n) => isQueryEngine(routes[n]) || routes[n].accountEnforced || routes[n].accountAgnostic);
+  const scopedIneligible = grantable.filter((n) => !isQueryEngine(routes[n]) && !routes[n].accountEnforced && !routes[n].accountAgnostic);
 
   it('has both eligible and ineligible actions to test', () => {
     expect(scopedEligible.length).toBeGreaterThan(0);
@@ -252,7 +252,9 @@ describe('RBAC enforcement matrix — account-scoped grants', () => {
     expect(deniedVerified).toEqual([]);
 
     const ownership = grantable.find((n) => n.startsWith('ownership_'))!;
-    const llmServer = grantable.find((n) => routes[n].handler.startsWith('{{LLM_SERVER_URL}}'))!;
+    const llmServer = grantable.find(
+      (n) => routes[n].handler.startsWith('{{LLM_SERVER_URL}}') && !routes[n].accountEnforced && !routes[n].accountAgnostic
+    )!;
     for (const n of ['kg_get_complete_graph', 'cloud_account_update', ownership, llmServer]) {
       expect(routes[n].accountEnforced).toBe(false);
       expect(actionHasCustomGrant(routes[n], [SCOPED + routes[n].permission!])).toBe(false);

@@ -758,6 +758,16 @@ func updateStepStatusBasedOnRequiredTasks(ctx *security.RequestContext, stepID s
 	return nil
 }
 
+// cloudAccountWithheldAttr is set by getCloudAccountAttributes when the cluster
+// has a linked cloud account the caller may not read, so a check that needs it
+// can say why it skipped that part instead of looking like a pass.
+const (
+	cloudAccountWithheldAttr      = "cloud_account_withheld"
+	linkedCloudAccountNotReadable = "needs read access to the cluster's linked cloud account"
+	// linkedCloudAccountModule is the grant module that reads a cloud account.
+	linkedCloudAccountModule = "cloud"
+)
+
 func getCloudAccountAttributes(ctx *security.RequestContext, accountID string) (map[string]string, error) {
 	databaseManager, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
@@ -821,6 +831,19 @@ func getCloudAccountAttributes(ctx *security.RequestContext, accountID string) (
 			return nil, fmt.Errorf("failed to query cloud account ID for account_number %s: %w", accountNumber, err)
 		}
 
+		// The load-balancer and node-group checks run CLI commands with this
+		// account's credentials and read its inventory, so they get it only when
+		// the caller may read that cloud account too: a built-in role on it, or a
+		// cloud grant there (tenant-wide or bound to it). Not the action's own
+		// key (clusters:Read, upgrade:Execute), which is about the cluster: a
+		// tenant-wide upgrade grant must not reach every linked cloud account.
+		// Otherwise the checks report what they skipped.
+		if !ctx.GetSecurityContext().CanReadAccountData(cloudAccountID, linkedCloudAccountModule) {
+			ctx.GetLogger().Info("caller cannot read the cluster's cloud account; skipping its provider details",
+				"account_id", accountID, "cloud_account_id", cloudAccountID)
+			attributes[cloudAccountWithheldAttr] = "true"
+			return attributes, nil
+		}
 		attributes["cloud_account_id"] = cloudAccountID
 	}
 
