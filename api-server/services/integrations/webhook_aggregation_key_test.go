@@ -116,6 +116,26 @@ var webhookAggregationKeyCases = map[string][]aggregationKeyCase{
 				splunkSavedSearchBody("scheduler__admin__search__RMD5demo_at_1792000060_2", "")),
 		},
 	},
+	IntegrationSplunkObservabilityWebhook: {
+		{
+			// incidentId is new per incident; the detector name is the alert.
+			name: "detector keyed on its name, not the per-incident id",
+			want: aggregationKeyStable,
+			deliveries: func(t *testing.T) (core.EventIncomingWebhook, core.EventIncomingWebhook) {
+				return parseSplunkO11y(t, splunkO11yBody(t, map[string]any{"incidentId": "INC0000001"})),
+					parseSplunkO11y(t, splunkO11yBody(t, map[string]any{"incidentId": "INC0000002"}))
+			},
+		},
+		{
+			// With no name the detector id stands in, flagged so no rule row is registered.
+			name: "no detector name: keyed on detectorId, flagged",
+			want: aggregationKeyFlagged,
+			deliveries: func(t *testing.T) (core.EventIncomingWebhook, core.EventIncomingWebhook) {
+				return parseSplunkO11y(t, splunkO11yBody(t, map[string]any{"incidentId": "INC0000001", "detector": nil, "messageTitle": nil})),
+					parseSplunkO11y(t, splunkO11yBody(t, map[string]any{"incidentId": "INC0000002", "detector": nil, "messageTitle": nil}))
+			},
+		},
+	},
 	IntegrationDynatraceWebhook: {
 		{
 			// A recurrence of the same problem is a new problem with a new P- id; the

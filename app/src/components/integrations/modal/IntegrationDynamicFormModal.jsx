@@ -2125,6 +2125,11 @@ const IntegrationDynamicFormModal = ({
         text: 'how to configure Splunk Webhook',
       },
     },
+    splunk_observability_webhook: {
+      endpoint: 'splunk-observability',
+      message:
+        'In Splunk Observability Cloud, add a Webhook notification integration with the following URL and add it as a recipient of each detector rule. Keep the default message body: a request without detectorId, incidentId or status is rejected with the reason',
+    },
     grafana_webhook: {
       endpoint: 'grafana',
       message: 'Configure the following URL in your Grafana alerting webhook contact point',

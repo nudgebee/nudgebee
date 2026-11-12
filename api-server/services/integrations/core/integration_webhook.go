@@ -118,6 +118,7 @@ var eventAnalysisSources = map[string]bool{
 	"dynatrace_webhook":               true,
 	"solarwinds_webhook":              true,
 	"splunk_webhook":                  true,
+	"splunk_observability_webhook":    true,
 	"elasticsearch_webhook":           true,
 	"prometheus_alertmanager_webhook": true,
 	"openobserve_webhook":             true,
@@ -421,9 +422,20 @@ type WebhookPayloadValidator interface {
 }
 
 // ResolvedReplaySkipper is implemented by integrations for which replaying a
-// stored resolve delivery must do nothing (see ReplayWebhookEvent).
+// stored resolve or close delivery must do nothing (see ReplayWebhookEvent).
 type ResolvedReplaySkipper interface {
 	SkipResolvedReplay() bool
+}
+
+// skipsEndedReplay reports whether replaying a stored delivery with this status
+// must be a no-op: the integration opted in and the delivery ended its event.
+func skipsEndedReplay(integration any, eventStatus string) bool {
+	skipper, ok := integration.(ResolvedReplaySkipper)
+	if !ok || !skipper.SkipResolvedReplay() {
+		return false
+	}
+	return strings.EqualFold(eventStatus, string(eventtypes.EventStatusResolved)) ||
+		strings.EqualFold(eventStatus, string(eventtypes.EventStatusClosed))
 }
 
 // WebhookValidationItemError is one reason a delivery was rejected. Index is the
@@ -1135,13 +1147,12 @@ func ReplayWebhookEvent(sc *security.RequestContext, webhookEventId string) erro
 		return fmt.Errorf("integrations: integration type %s does not support webhook events", webhookData.IntegrationType)
 	}
 
-	// Replay forces the delivery to "triggered" below. For a resolve delivery that
-	// would re-run investigation with the resolve's payload, overwriting the
-	// closed event's priority/labels or, if the firing's event is gone, inserting
-	// a new open one. Integrations that opt in make replaying a resolve a no-op.
-	if skipper, ok := integration.(ResolvedReplaySkipper); ok && skipper.SkipResolvedReplay() &&
-		strings.EqualFold(webhookData.EventStatus, string(eventtypes.EventStatusResolved)) {
-		sc.GetLogger().Info("integrations: not replaying a resolve delivery", "webhook_event_id", webhookEventId, "integration_type", webhookData.IntegrationType)
+	// Replay forces the delivery to "triggered" below. For a resolve or close
+	// delivery that would re-run investigation with that payload, overwriting the
+	// ended event's priority/labels or, if the firing's event is gone, inserting
+	// a new open one. Integrations that opt in make replaying either a no-op.
+	if skipsEndedReplay(integration, webhookData.EventStatus) {
+		sc.GetLogger().Info("integrations: not replaying a resolve or close delivery", "webhook_event_id", webhookEventId, "integration_type", webhookData.IntegrationType)
 		return nil
 	}
 

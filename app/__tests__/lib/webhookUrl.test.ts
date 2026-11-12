@@ -58,6 +58,7 @@ describe('buildWebhookUrl', () => {
     ['newrelic_webhook', 'newrelic'],
     ['dynatrace_webhook', 'dynatrace'],
     ['splunk_webhook', 'splunk'],
+    ['splunk_observability_webhook', 'splunk-observability'],
     ['grafana_webhook', 'grafana'],
     ['solarwinds_webhook', 'solarwinds'],
     ['elasticsearch_webhook', 'elasticsearch'],

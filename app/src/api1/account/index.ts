@@ -586,6 +586,7 @@ const apiAccount = {
         'splunk_enterprise',
         'grafana_tempo',
         'splunk_webhook',
+        'splunk_observability_webhook',
         'cubeapm',
         'cubeapm_webhook',
         'signoz_webhook',

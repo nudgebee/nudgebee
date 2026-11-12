@@ -448,3 +448,30 @@ func TestApplyLabelMapping(t *testing.T) {
 		assert.Equal(t, "svc", event.EventSubjectName)
 	})
 }
+
+type replaySkipperStub struct{ skip bool }
+
+func (s replaySkipperStub) SkipResolvedReplay() bool { return s.skip }
+
+// A stored close (e.g. a Splunk Observability "stopped") ends the event just like
+// a resolve, so replaying it must not force it back to "triggered" either.
+func TestSkipsEndedReplay(t *testing.T) {
+	cases := []struct {
+		name        string
+		integration any
+		status      string
+		want        bool
+	}{
+		{"resolve, opted in", replaySkipperStub{skip: true}, string(eventtypes.EventStatusResolved), true},
+		{"close, opted in", replaySkipperStub{skip: true}, string(eventtypes.EventStatusClosed), true},
+		{"close, opted in, other case", replaySkipperStub{skip: true}, "CLOSED", true},
+		{"firing, opted in", replaySkipperStub{skip: true}, string(eventtypes.EventStatusFiring), false},
+		{"resolve, opted out", replaySkipperStub{skip: false}, string(eventtypes.EventStatusResolved), false},
+		{"close, not a skipper", struct{}{}, string(eventtypes.EventStatusClosed), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, skipsEndedReplay(c.integration, c.status))
+		})
+	}
+}

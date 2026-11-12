@@ -204,6 +204,9 @@ var muteEventSources = map[string][]string{
 	"orion_webhook": {"orion_webhook"},
 	// ScienceLogic events carry the event policy name as aggregation_key.
 	"sciencelogic_webhook": {"sciencelogic_webhook"},
+	// Splunk Observability Cloud events carry the detector name as aggregation_key,
+	// as the rule does.
+	"splunk_observability_webhook": {"splunk_observability_webhook"},
 }
 
 // MuteEventSources returns the event sources a mute of this rule source covers,

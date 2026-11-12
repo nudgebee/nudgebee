@@ -313,6 +313,9 @@ export const getCloudProviderLabel = (cloudProvider: string) => {
     case 'SPLUNK_WEBHOOK':
       label = 'Splunk Webhook';
       break;
+    case 'SPLUNK_OBSERVABILITY_WEBHOOK':
+      label = 'Splunk Observability Cloud Webhook';
+      break;
     case 'SOLARWINDS':
       label = 'SolarWinds';
       break;

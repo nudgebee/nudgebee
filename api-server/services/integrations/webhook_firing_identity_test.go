@@ -58,6 +58,8 @@ var webhookFiringIdentity = map[string]firingIdentity{
 	IntegrationGenericWebhook:       {perFiringEventId, "random id per delivery"},
 	IntegrationEventWebhook:         {perFiringEventId, "sender's id, required to name one firing (contract)"},
 
+	IntegrationSplunkObservabilityWebhook: {perFiringEventId, "incidentId: one per incident, the same on its trigger and its clear (Splunk docs; unverified against a live detector)"},
+
 	IntegrationOpenObserveWebhook: {noFiringIdentity, "fingerprint is derived from alert identity and OpenObserve sends no resolve"},
 	IntegrationServicenowWebhook:  {noFiringIdentity, "message key / fingerprint are per alert and the start is the delivery time"},
 	IntegrationSolarWindsWebhook:  {noFiringIdentity, "triggerId is documented as per alert instance, unverified: no payload fixtures"},

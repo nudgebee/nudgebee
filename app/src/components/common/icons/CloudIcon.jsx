@@ -177,7 +177,8 @@ export const getCloudProviderIcon = (cloud_provider) => {
   } else if (
     cloud_provider.toUpperCase() === 'SPLUNK_OBSERVABILITY_PLATFORM' ||
     cloud_provider.toUpperCase() === 'SPLUNK_ENTERPRISE' ||
-    cloud_provider.toUpperCase() === 'SPLUNK_WEBHOOK'
+    cloud_provider.toUpperCase() === 'SPLUNK_WEBHOOK' ||
+    cloud_provider.toUpperCase() === 'SPLUNK_OBSERVABILITY_WEBHOOK'
   ) {
     Icon = SplunkIcon;
   } else if (

@@ -40,7 +40,11 @@ func TestNarrowRequestSeverity(t *testing.T) {
 // synced rule is the definition, not a firing of it.
 func TestSyncableProvidersAreWellFormed(t *testing.T) {
 	// Webhook sources named before the *_webhook convention settled.
-	webhookSourceExceptions := map[string]string{"prometheus": "prometheus_alertmanager_webhook"}
+	webhookSourceExceptions := map[string]string{
+		"prometheus": "prometheus_alertmanager_webhook",
+		// Two Splunk products: see TestSplunkSyncWritesObservabilityWebhookSourceNotEnterprise.
+		"splunk": "splunk_observability_webhook",
+	}
 	assert.NotEmpty(t, SyncableProviders())
 	for source, entry := range syncableProviders {
 		assert.NotEmpty(t, entry.provider, "source %q has no provider", source)
@@ -55,6 +59,29 @@ func TestSyncableProvidersAreWellFormed(t *testing.T) {
 		}
 		assert.Equal(t, want, entry.ruleSource,
 			"source %q must write to its own *_webhook event_rules.source", source)
+	}
+}
+
+// The "splunk" source is Splunk Observability Cloud (SignalFx): its provider is
+// splunk_observability_platform, so its detectors must land on the source of the
+// webhook that reports detector firings, splunk_observability_webhook. Writing them
+// under splunk_webhook (Splunk Enterprise saved searches, a different product
+// since V934) would mix the two, and deletion reconciliation would disable every
+// Enterprise row the detector listing did not return (#41425).
+//
+// Both writers key the row on the detector's name, with its id as
+// external_rule_id: same-named detectors share one row, and a renamed detector
+// gets a new one.
+func TestSplunkSyncWritesObservabilityWebhookSourceNotEnterprise(t *testing.T) {
+	entry := syncableProviders["splunk"]
+	assert.Equal(t, "splunk_observability_platform", entry.provider)
+	assert.Equal(t, "user", entry.providerSource)
+	assert.Equal(t, "splunk_observability_webhook", entry.ruleSource)
+
+	for source, e := range syncableProviders {
+		if e.provider == "splunk_observability_platform" {
+			assert.NotEqual(t, "splunk_webhook", e.ruleSource, "source %q maps SignalFx detectors onto Splunk Enterprise rows", source)
+		}
 	}
 }
 

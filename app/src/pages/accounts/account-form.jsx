@@ -252,6 +252,8 @@ export default function AddAccountForm() {
             return <ListIntegrations integrationName={'grafana_tempo'} />;
           case 'splunk_webhook':
             return <ListIntegrations integrationName={'splunk_webhook'} />;
+          case 'splunk_observability_webhook':
+            return <ListIntegrations integrationName={'splunk_observability_webhook'} />;
           case 'solarwinds':
             return <ListIntegrations integrationName={'solarwinds'} />;
           case 'solarwinds_webhook':

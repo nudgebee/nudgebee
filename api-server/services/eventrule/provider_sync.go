@@ -66,7 +66,12 @@ var syncableProviders = map[string]syncableProvider{
 	"newrelic":  {"newrelic", "user", "newrelic_webhook", true, false},
 	"dynatrace": {"dynatrace", "user", "dynatrace_webhook", true, false},
 	"signoz":    {"signoz", "user", "signoz_webhook", true, false},
-	"splunk":    {"splunk_observability_platform", "user", "splunk_webhook", true, false},
+	// Splunk Observability Cloud (SignalFx) detectors. Their firings arrive on
+	// splunk_observability_webhook, not splunk_webhook: that is Splunk Enterprise,
+	// a different product (V934), whose saved-search rows a detector listing must
+	// never write to or reconcile away. Rows are keyed on the detector name, as the
+	// webhook writes them, with the detector id as external_rule_id.
+	"splunk": {"splunk_observability_platform", "user", "splunk_observability_webhook", true, false},
 	// CubeAPM's admin API returns the full rule set in one call with no
 	// permission filtering, so an absent rule can be trusted to mean deleted.
 	"cubeapm": {"cubeapm", "user", "cubeapm_webhook", true, false},
