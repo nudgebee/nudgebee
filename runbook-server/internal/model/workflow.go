@@ -484,6 +484,19 @@ func IsValidLifecyclePhase(p string) bool {
 	return validLifecyclePhases[LifecyclePhase(p)]
 }
 
+// emittedLifecyclePhases are the phases api-server actually publishes today
+// (#43158); a trigger on any other known phase would save but never fire.
+var emittedLifecyclePhases = map[LifecyclePhase]bool{
+	LifecyclePhaseEventCreated:           true,
+	LifecyclePhaseInvestigationCompleted: true,
+	LifecyclePhaseInvestigationFailed:    true,
+}
+
+// IsEmittedLifecyclePhase reports whether api-server emits phase p to workflows.
+func IsEmittedLifecyclePhase(p string) bool {
+	return emittedLifecyclePhases[LifecyclePhase(p)]
+}
+
 type TriggerInternal struct {
 	Name string `json:"name,omitempty"`
 }
@@ -741,6 +754,11 @@ func (t Trigger) Validate(sl validator.StructLevel) {
 			}
 			if s != "" && !IsValidLifecyclePhase(s) {
 				sl.ReportError(t.Params, "params", "Params", "on_invalid_phase", "Unknown lifecycle phase: "+s)
+				return
+			}
+			if s != "" && !IsEmittedLifecyclePhase(s) {
+				sl.ReportError(t.Params, "params", "Params", "on_phase_not_emitted",
+					"Lifecycle phase "+s+" is not emitted yet, so this trigger would never fire; use event.created, investigation.completed or investigation.failed")
 				return
 			}
 		}

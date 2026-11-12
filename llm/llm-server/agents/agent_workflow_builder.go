@@ -639,7 +639,7 @@ Do not generalise from it to the other four types.
         labels (a free-form map of alert labels — keys are source-specific, e.g. labels.alertname, labels.severity, labels.summary, labels.namespace; call get_event_trigger_schema to see the REAL keys for this account — do NOT guess label keys).
     - SEVERITY: to fire on high-severity incidents use computed_priority/computed_score (e.g. {{ event.computed_priority in ['P0','P1'] }} or {{ (event.computed_score | default(0) | int) >= 80 }}), NOT a guessed label. Add {{ event.nb_status == 'OPEN' }} to skip duplicates/suppressed (most events are DUPLICATE).
     - LLM ANALYSIS / RCA is NOT a field on the event. To include AI analysis, add an "llm.event_investigate" task and reference ITS output — do not read event.labels for a "reason"/"analysis".
-    - "on" (lifecycle phase) selects WHEN the workflow fires: event.created (default), event.triaged, event.updated, investigation.completed (use this when the task needs the LLM RCA, which is only ready by then), event.resolved, event.closed.
+    - "on" (lifecycle phase) selects WHEN the workflow fires: event.created (default), investigation.completed (use this when the task needs the LLM RCA, which is only ready by then), investigation.failed. No other phase fires yet (triaged/updated/resolved/closed are rejected on save).
     - BEFORE building an event trigger, call get_event_trigger_schema to confirm the live fields, the real label keys for this account, and a sample event.
 - "optimization" - Needs AT LEAST ONE non-empty filter (categories, rule_names, clusters or filter); an unfiltered optimization trigger is rejected. Params: {"categories": ["PodRightSizing"|"RightSizing"|"K8sInstanceRecommendation"|"K8sSpotRecommendation"|"Configuration"|"Security"|"K8sMissingAttribute"], "rule_names": ["vertical_rightsize"|"horizontal_rightsize"|"pvc_rightsize"|"continuous_rightsize"|"replica_right_sizing"|"Spot instance recommendation"|"Abandoned resource"], "clusters": ["string",...], "filter": "jinja2 (optional)"}. Filter and tasks see the recommendation event — fields: category, rule_name, cluster, resource_id, estimated_savings, severity, recommendation_id. Tasks read it via {{ Inputs.event.<field> }}.
 
@@ -4371,7 +4371,8 @@ LLM ANALYSIS / RCA is NOT an event field. To include AI analysis, add an "llm.ev
 If the analysis must already be ready, set the trigger's "on" to investigation.completed.
 
 params.on (lifecycle phase — WHEN the workflow fires; default event.created):
-  event.created, event.triaged, event.updated, investigation.completed, event.resolved, event.closed
+  event.created, investigation.completed, investigation.failed
+No other phase fires yet; triaged/updated/resolved/closed are rejected on save.
 
 event_type must be a REAL registered type — confirm it appears in LIVE below; never invent values.`
 }

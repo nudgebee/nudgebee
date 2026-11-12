@@ -351,6 +351,28 @@ func TestValidateWorkflow(t *testing.T) {
 		assert.NoError(t, model.ValidateWorkflow(wf))
 	})
 
+	t.Run("Event trigger - emitted lifecycle phases accepted", func(t *testing.T) {
+		for _, on := range []string{"", "event.created", "investigation.completed", "investigation.failed"} {
+			wf := eventWorkflow(map[string]any{"event_type": "alert", "on": on})
+			assert.NoError(t, model.ValidateWorkflow(wf), on)
+		}
+	})
+
+	t.Run("Event trigger - phases api-server never emits rejected", func(t *testing.T) {
+		for _, on := range []string{"event.triaged", "event.updated", "event.resolved", "event.closed", "investigation.waiting", "investigation.enqueued"} {
+			wf := eventWorkflow(map[string]any{"event_type": "alert", "on": on})
+			if err := model.ValidateWorkflow(wf); assert.Error(t, err, on) {
+				assert.Contains(t, err.Error(), "on_phase_not_emitted", on)
+			}
+		}
+	})
+
+	t.Run("Event trigger - unknown lifecycle phase rejected", func(t *testing.T) {
+		err := model.ValidateWorkflow(eventWorkflow(map[string]any{"event_type": "alert", "on": "event.bogus"}))
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "on_invalid_phase")
+	})
+
 	t.Run("Event trigger - no event_type and no filter rejected", func(t *testing.T) {
 		wf := eventWorkflow(map[string]any{})
 		err := model.ValidateWorkflow(wf)
