@@ -12,7 +12,13 @@ from apis.model.pod_details import PodDetails
 from apis.model.workload_details import WorkloadDetails
 from config import Configs
 from db import database, clickhouse
-from db.redis_client import acquire_discovery_lock, record_cleanup_done, should_skip_cleanup
+from db.redis_client import (
+    DiscoveryLockLost,
+    acquire_discovery_lock,
+    ensure_discovery_lock_held,
+    record_cleanup_done,
+    should_skip_cleanup,
+)
 from handlers.batch_reconcile import (
     claim_reconcile,
     gc_superseded_active_resources,
@@ -920,6 +926,8 @@ def update_resources(
             )
 
         process_services_updates(cloud_account_id, list(unique_pods.values()), list(unique_workloads.values()))
+    except DiscoveryLockLost:
+        raise  # not an insert failure: reject the message so the agent re-sends it
     except Exception:
         logging.exception("Failed to insert resources for account %s (%d resources)", cloud_account_id, len(resources))
 
@@ -1026,6 +1034,9 @@ def stage_batch_and_should_reconcile(
 
     # Legacy / no batch_id: single atomic full-load message.
     if is_first_batch:
+        # Clearing must not run once the account lock has passed to another
+        # worker: that worker's full load would lose its active set.
+        ensure_discovery_lock_held()
         for resource_type, _ in resource_groups:
             clear_active_resources(cloud_account_id, tenant, resource_type)
     for resource_type, resources in resource_groups:
@@ -1037,6 +1048,10 @@ def reconcile_resource_type(cloud_account_id, tenant, resource_type, total_count
     """Reconcile one resource_type for a completed snapshot: mark absent resources
     inactive, record the cleanup timestamp, and GC superseded batch rows. Callers
     gate this behind should_skip_cleanup. batch_id None = legacy/atomic path."""
+    if batch_id is None:
+        # The legacy path diffs against the whole table, so it must still hold
+        # the account lock or it can deactivate another full load's resources.
+        ensure_discovery_lock_held()
     handle_active_resources_deletion(cloud_account_id, tenant, resource_type, total_count, batch_id=batch_id)
     record_cleanup_done(cloud_account_id, resource_type, Configs)
     if batch_id is not None:
@@ -2169,6 +2184,8 @@ def run_node_discovery(  # noqa: C901
                 logging.info(f"Skipping node cleanup for {cloud_account_id}/{tenant} — ran recently")
             else:
                 reconcile_resource_type(cloud_account_id, tenant, "node", total_nodes, cleanup_batch_id)
+    except DiscoveryLockLost:
+        raise  # not an insert failure: reject the message so the agent re-sends it
     except Exception:
         logging.exception(f"Failed to insert row {json.dumps(resources, default=str)}")
 
@@ -2591,6 +2608,8 @@ def update_jobs(
             deduped_jobs = _deduplicate_workloads_by_identity(list(unique_jobs.values()))
             _clean_stale_workloads(cloud_account_id, tenant, deduped_jobs)
             database.insert_data("k8s_workloads", [asdict(p) for p in deduped_jobs], on_conflict=workload_on_conflict)
+    except DiscoveryLockLost:
+        raise  # not an insert failure: reject the message so the agent re-sends it
     except Exception:
         logging.exception(
             "Failed to insert jobs for account %s (%d jobs, %d resources)", cloud_account_id, len(jobs), len(resources)

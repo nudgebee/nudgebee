@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     REDIS_SERVER_PORT: int
     REDIS_USER_NAME: str
     REDIS_USER_PASSWORD: str
+    # Bounds every Redis command (seconds), so a connection that stops answering
+    # fails the call instead of blocking a worker thread.
+    REDIS_SOCKET_TIMEOUT: float = 5.0
+    # The legacy full-load discovery lock (db.redis_client): its TTL, and how often
+    # the holder renews it while a message runs. Renewal must be well inside the TTL.
+    K8S_COLLECTOR_DISCOVERY_LOCK_TTL: int = 600
+    K8S_COLLECTOR_DISCOVERY_LOCK_RENEW_INTERVAL: int = 200
     CLICKHOUSE_HOST: str
     CLICKHOUSE_PASSWORD: str
     CLICKHOUSE_USER: str
