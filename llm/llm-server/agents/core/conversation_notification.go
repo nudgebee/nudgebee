@@ -75,6 +75,27 @@ var (
 	RemediationApprovalDetails func(ctx *security.RequestContext, request NBAgentRequest, followup FollowupRequest) map[string]any
 )
 
+// AfterAnswerSaved runs after a turn's final answer is saved, for completed turns only, from both the normal save-back
+// and the follow-up resume path. request names the turn's message, conversation, account and session; whether a
+// person wrote the message is read from its row (MessageOrigin), never from request. nil leaves everything as before;
+// the api package sets it. It must not block: an implementation does its own work asynchronously.
+var AfterAnswerSaved func(ctx *security.RequestContext, request NBAgentRequest)
+
+// runAfterAnswerSaved calls AfterAnswerSaved for a turn whose answer was saved with status, when that status is
+// COMPLETED. A panicking hook is logged and never breaks the turn.
+func runAfterAnswerSaved(ctx *security.RequestContext, request NBAgentRequest, status ConversationStatus) {
+	hook := AfterAnswerSaved
+	if hook == nil || status != ConversationStatusCompleted {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			ctx.GetLogger().Error("conversation: after-answer hook panicked", "panic", r, "message_id", request.MessageId, "conversation_id", request.ConversationId)
+		}
+	}()
+	hook(ctx, request)
+}
+
 // runStepConfirmationPrefix starts the confirmation key of a remediation plan step's approval (run_step:<plan
 // version>:<step>:<action>), a tool only the remediation loop offers.
 const runStepConfirmationPrefix = "run_step:"

@@ -950,3 +950,39 @@ func (f chartFakeDao) GetToolCallChart(conversationID, ref string) ([]byte, erro
 	}
 	return f.charts[ref], nil
 }
+
+// A turn finished by a follow-up resume is announced like a normal one, with the turn's own message, and a panicking
+// hook leaves it finalized.
+//
+// Swaps package-level seams; must not run in parallel.
+func TestFinalizeCompletedConversation_RunsAfterAnswerSaved(t *testing.T) {
+	origDao := PeekConversationDao()
+	t.Cleanup(func() { SetConversationDao(origDao) })
+	origHook := AfterAnswerSaved
+	t.Cleanup(func() { AfterAnswerSaved = origHook })
+
+	var announced []NBAgentRequest
+	AfterAnswerSaved = func(_ *security.RequestContext, r NBAgentRequest) { announced = append(announced, r) }
+	fake := &bubbleFakeDao{}
+	SetConversationDao(fake)
+
+	msgID := uuid.New()
+	req := NBAgentRequest{ConversationId: uuid.New().String(), MessageId: msgID.String(), AccountId: uuid.New().String(), Query: "yes"}
+	childAgent := ConversationAgent{ID: uuid.New(), ParentAgentID: uuid.Nil, MessageID: msgID}
+	childResp := NBAgentResponse{Response: []string{"Restarted; the pods are healthy."}, Status: ConversationStatusCompleted, AgentName: "k8s_orchestrator"}
+	ctx := security.NewRequestContextForSuperAdmin()
+
+	resp, err := bubbleUpIfSiblingsDone(ctx, req, childResp, childAgent)
+	require.NoError(t, err)
+	assert.Equal(t, msgID.String(), fake.persistedMsgID)
+	require.Len(t, announced, 1)
+	assert.Equal(t, msgID.String(), announced[0].MessageId, "the turn's own message, not the follow-up's")
+	assert.Equal(t, req.ConversationId, announced[0].ConversationId)
+
+	AfterAnswerSaved = func(*security.RequestContext, NBAgentRequest) { panic("hook bug") }
+	fake = &bubbleFakeDao{}
+	SetConversationDao(fake)
+	assert.NotPanics(t, func() { finalizeCompletedConversation(ctx, req, resp) })
+	assert.Equal(t, ConversationStatusCompleted, fake.persistedMsgStatus)
+	assert.Equal(t, ConversationStatusCompleted, fake.convStatus)
+}

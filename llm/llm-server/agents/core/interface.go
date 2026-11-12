@@ -154,6 +154,12 @@ type NBAgentRequest struct {
 	// before any fallback to the conversation's stored source, so a user's
 	// follow-up on an alert conversation can be told from the alert itself.
 	CallerSource ConversationSource `json:"-" mapstructure:"-"`
+	// UserChatOrigin is internal: the chat endpoint judged this turn, when it
+	// arrived, to be a person's own message (not an answer to a follow-up, a
+	// dismissal or a pick of a fix). The turn's new message row is marked with
+	// it (MessageOriginUserChat). Readers check the row, never this field: a
+	// resumed turn rebuilds its request from the stored conversation.
+	UserChatOrigin bool `json:"-" mapstructure:"-"`
 	// RunProfile is internal: the profile of a governed run this request
 	// creates (from a validated run claim), written on the new conversation.
 	// Never decoded from a request body.

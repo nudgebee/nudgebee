@@ -3168,23 +3168,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 	eventFingerprint := eventData.Fingerprint
 	eventAggregationKey := eventData.AggregationKey
 
-	parsedLabels := make(map[string]any)
-	if labelsStr, ok := eventData.Labels.(string); ok {
-		parsedLabels = parseEventLabels(labelsStr)
-	}
-
-	if parsedLabels == nil {
-		parsedLabels = make(map[string]any)
-	}
-
-	if len(parsedLabels) == 0 {
-		parsedLabels["subject"] = eventData.SubjectName
-		parsedLabels["subject_namespace"] = eventData.SubjectNamespace
-		parsedLabels["subject_node"] = eventData.SubjectNode
-		parsedLabels["subject_type"] = eventData.SubjectType
-		parsedLabels["subject_owner"] = eventData.SubjectOwner
-		parsedLabels["aggregation_key"] = eventData.AggregationKey
-	}
+	parsedLabels := eventParsedLabels(eventData)
 
 	// One incident window drives the prompt, the stored-log note and the tools'
 	// default time range, so they cannot disagree about when the incident was.
@@ -3517,6 +3501,10 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 		// recovered from conversation history.
 		var investigationMessageId string
 		var hasInvestigation bool
+		// playbook is the investigation's part in the alert-playbook trial (flagged):
+		// its arm and the playbook it was given. Set only where the agent runs below,
+		// so a recovered investigation neither reads the playbook nor adds to it.
+		var playbook *alertPlaybookRun
 
 		if shouldRecoverStageFromConversation(eventAnalysisRepo, existingInvestigation, request.Regenerate) {
 			investigationResponse, hasInvestigation = getAgentResponseFromConversation(ctx, parentConversationId, request.AccountId, rootcauseAgentName, request.EventId, request.run)
@@ -3547,6 +3535,13 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				eventAnalsysisPrompt = eventAnalsysisPrompt + "\n\n" + note
 			}
 			criticalLine = critical
+			// What earlier investigations and chat follow-ups of this alert learned
+			// (inject arm only), as data and hypotheses to re-check. Appended after
+			// the prompt cap with its own byte bound.
+			playbook = resolveAlertPlaybook(ctx, dbManager, request.AccountId, request.EventId, eventAggregationKey, playbookWorkloadKey(eventData, workloadNamespace, workloadName))
+			if block := playbook.promptBlock(); block != "" {
+				eventAnalsysisPrompt = eventAnalsysisPrompt + "\n\n" + block
+			}
 			// Persist any oversized prompt inputs the guardrail condensed to a
 			// workspace-file pointer. Best-effort: on failure the pointer simply
 			// resolves to a missing file (an empty grep), never a hard error.
@@ -3564,6 +3559,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				"has_deployment_values", codeCapabilities != nil && codeCapabilities.Deployment != nil,
 				"named_repo", namedRepo,
 				"prompt_offers_code_analyzer", strings.Contains(eventAnalsysisPrompt, "`code_analyzer` is available"),
+				"alert_playbook_arm", playbook.armName(),
 				"prompt_bytes", len(eventAnalsysisPrompt))
 			rootcauseAnalysis, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rootcauseAgent, request.UserId, request.AccountId, parentConversationId, eventAnalsysisPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels, EventId: request.EventId, KnowledgeHints: eventKnowledgeHints(eventData), Namespace: workloadNamespace, Workload: workloadName, GitRepo: namedRepo}, "Nubi investigated the alert")), core.ConversationSessionRequestWitAdditionalSystemPrompt(accountPrompt), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithoutConversationHistory())
 
@@ -3587,6 +3583,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				// as a context reference (Additional Contexts panel), mirroring
 				// the prose footer appendRunbookReference adds to the text.
 				saveEventRunbookReference(ctx, request.AccountId, rootcauseAnalysis, runbookRef)
+				playbook.saveReference(ctx, request.AccountId, rootcauseAnalysis)
 				if titles, listErr := core.ListFollowedProcedures(request.AccountId, rootcauseAnalysis.ConversationId, rootcauseAnalysis.MessageId); listErr != nil {
 					ctx.GetLogger().Warn("analyzer: unable to list followed procedures", "error", listErr, "conversation_id", rootcauseAnalysis.ConversationId)
 				} else {
@@ -3635,11 +3632,13 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 			cleaned := withOutlookLine(stripped, joinOutlookLines(fallbackCriticalLine(stripped, criticalLine), eventOutlookLine(ctx, eventAnalysisRepo, request.AccountId, eventData, time.Now())))
 			response.Summary = cleaned
 			investigationText = cleaned
-			err = eventAnalysisRepo.UpsertEventAnalysis(ctx, request.EventId, marshalCodeChangePlan(changePlan), cleaned, string(events.AnalysisStatusCompleted), eventData.Fingerprint, request.AccountId, eventData.AggregationKey, events.AnalysisTypeInvestigation)
+			err = eventAnalysisRepo.UpsertEventAnalysis(ctx, request.EventId, marshalInvestigationAnalysis(changePlan, playbook.record()), cleaned, string(events.AnalysisStatusCompleted), eventData.Fingerprint, request.AccountId, eventData.AggregationKey, events.AnalysisTypeInvestigation)
 			if err != nil {
 				ctx.GetLogger().Error("unable to update status after root-cause", "error", err, "eventId", request.EventId)
 			} else {
 				stripInvestigationMessage(ctx, investigationMessageId, investigationResponse, stripped)
+				// Both arms add what this run learned to the alert's playbook.
+				playbook.enqueueRunFold(ctx, dbManager, request.AccountId, request.EventId, investigationMessageId, parentConversationId)
 			}
 		}
 	}
@@ -3881,6 +3880,26 @@ var workloadOwnerKinds = map[string]bool{
 	"daemonset":   true,
 	"rollout":     true,
 	"job":         true,
+}
+
+// eventParsedLabels is the event's labels as the analysis reads them, or its subject fields when it has none.
+func eventParsedLabels(eventData events.Event) map[string]any {
+	parsedLabels := make(map[string]any)
+	if labelsStr, ok := eventData.Labels.(string); ok {
+		parsedLabels = parseEventLabels(labelsStr)
+	}
+	if parsedLabels == nil {
+		parsedLabels = make(map[string]any)
+	}
+	if len(parsedLabels) == 0 {
+		parsedLabels["subject"] = eventData.SubjectName
+		parsedLabels["subject_namespace"] = eventData.SubjectNamespace
+		parsedLabels["subject_node"] = eventData.SubjectNode
+		parsedLabels["subject_type"] = eventData.SubjectType
+		parsedLabels["subject_owner"] = eventData.SubjectOwner
+		parsedLabels["aggregation_key"] = eventData.AggregationKey
+	}
+	return parsedLabels
 }
 
 // resolveEventWorkload determines the namespace and owning workload for an event

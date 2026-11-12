@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS public.idx_event_log_analysis_playbook_fold_due;

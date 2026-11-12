@@ -302,3 +302,28 @@ def test_search_never_queries_ineligible_vectors(monkeypatch, restrict, live):
         tenant_id=TENANT,
         restrict_to_collection=restrict,
     ) == ([], {}, None)
+
+
+def test_the_live_kb_query_leaves_out_alert_playbooks(monkeypatch):
+    # An alert playbook row is internal state with no collection: it must not
+    # count as live, and its name must not shadow an organisation KB.
+    from contextlib import contextmanager
+
+    from rag.core.utils import db_query
+
+    seen = []
+
+    @contextmanager
+    def connect():
+        class _Conn:
+            def execute(self, query, params=None):
+                seen.append(" ".join(str(query).split()))
+                return []
+
+        yield _Conn()
+
+    monkeypatch.setattr(db_query, "engine", SimpleNamespace(connect=connect))
+
+    assert get_live_kb_collection_names(ACCOUNT, TENANT) == set()
+    assert len(seen) == 1
+    assert "WHERE kb.status != 'archived' AND kb.kb_type <> 'alert_playbook'" in seen[0]

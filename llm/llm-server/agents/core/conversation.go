@@ -410,7 +410,8 @@ type additionalConversationSessionRequestConfig struct {
 	platform              string
 	// callerSource is the source the caller sent, before any fallback to the
 	// conversation's stored source.
-	callerSource ConversationSource
+	callerSource   ConversationSource
+	userChatOrigin bool
 }
 
 type ConversationSessionRequestConfig interface {
@@ -509,6 +510,24 @@ func (h sessionRequestWithCallerSource) apply(c *additionalConversationSessionRe
 func ConversationSessionRequestWithCallerSource(source ConversationSource) ConversationSessionRequestConfig {
 	return sessionRequestWithCallerSource{
 		source: source,
+	}
+}
+
+type sessionRequestWithUserChatOrigin struct {
+	userChat bool
+}
+
+func (h sessionRequestWithUserChatOrigin) apply(c *additionalConversationSessionRequestConfig) {
+	c.userChatOrigin = h.userChat
+}
+
+// ConversationSessionRequestWithUserChatOrigin says whether the turn is a
+// person's own chat message, as the chat endpoint judged it when the message
+// arrived. A new message row saved for the turn is marked with it; see
+// NBAgentRequest.UserChatOrigin.
+func ConversationSessionRequestWithUserChatOrigin(userChat bool) ConversationSessionRequestConfig {
+	return sessionRequestWithUserChatOrigin{
+		userChat: userChat,
 	}
 }
 
@@ -924,6 +943,7 @@ func HandleConversationSessionRequest(ctx *security.RequestContext, agent NBAgen
 		AskerRef:              defaultConfig.askerRef,
 		Title:                 defaultConfig.title,
 		CallerSource:          defaultConfig.callerSource,
+		UserChatOrigin:        defaultConfig.userChatOrigin,
 		Platform:              defaultConfig.platform,
 	}
 
@@ -1638,6 +1658,13 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 		}
 		request.MessageId = messageId.String()
 
+		// On the row, so whatever later resumes or recovers this turn reads it from there.
+		if request.UserChatOrigin {
+			if err := MarkUserChatMessage(request.MessageId); err != nil {
+				ctx.GetLogger().Warn("conversation: unable to mark the message as a person's chat message", "error", err, "message_id", request.MessageId)
+			}
+		}
+
 		// Best-effort: the citation must never fail the turn. Attached to the
 		// turn's message row, where the channel context was injected.
 		if len(request.ChannelContextRefs) > 0 {
@@ -1995,6 +2022,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 			// flag and on the turn being an investigation.
 			ScoreAnswerConfidenceAsync(ctx, request, toolcore.StripChartData(agentResponseContent))
 		}
+		runAfterAnswerSaved(ctx, request, status)
 
 		if status == ConversationStatusCompleted || status == ConversationStatusFailed {
 			dispatchNextQueuedMessage(ctx, agent, conversation)

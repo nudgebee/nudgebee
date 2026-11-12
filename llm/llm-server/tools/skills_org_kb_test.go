@@ -28,12 +28,12 @@ func TestSkillQueriesIncludeVisibleOrganisationKBs(t *testing.T) {
 	t.Cleanup(func() { knowledge.VisibleOrgKnowledgebaseIDs = old })
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "account-a"}
 
-	mock.ExpectQuery(`WHERE \(kb.account_id = \$1 OR kb.id = ANY\(\$3::uuid\[\]\)\)\s+AND LOWER\(BTRIM\(kb.name\)\) = ANY\(\$2::text\[\]\)`).
+	mock.ExpectQuery(`WHERE \(\(kb.account_id = \$1 OR kb.id = ANY\(\$3::uuid\[\]\)\) AND kb.kb_type <> 'alert_playbook'\)\s+AND LOWER\(BTRIM\(kb.name\)\) = ANY\(\$2::text\[\]\)`).
 		WithArgs("account-a", sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "description", "kb_type", "kb_source", "integration_id", "note_category", "data_format"}))
 	_, _ = (LoadSkillsTool{}).fetchSkillsBatch(ctx, dbms, []string{"DB failover"})
 
-	mock.ExpectQuery(`WHERE \(kb.account_id = \$1 OR kb.id = ANY\(\$4::uuid\[\]\)\)\s+AND kb.status = 'active'`).
+	mock.ExpectQuery(`WHERE \(\(kb.account_id = \$1 OR kb.id = ANY\(\$4::uuid\[\]\)\) AND kb.kb_type <> 'alert_playbook'\)\s+AND kb.status = 'active'`).
 		WithArgs("account-a", "%db%", "%failover%", sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "data", "note_category"}))
 	_ = (SearchSkillsTool{}).searchManualKBs(ctx, dbms, "db failover")

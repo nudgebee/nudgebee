@@ -254,6 +254,24 @@ def test_only_active_enabled_knowledgebases_are_listed(monkeypatch):
     assert [kb.name for kb in backfill._pending_knowledgebases()] == ["kb_kb-1"]
 
 
+def test_alert_playbook_rows_are_never_listed(monkeypatch):
+    # An alert playbook is internal state kept in llm_knowledgebases with no
+    # collection; the engine stand-in only answers a query that leaves it out.
+    monkeypatch.setattr(
+        db_query,
+        "engine",
+        _fake_engine(
+            {
+                "kb.enabled = true AND kb.kb_type <> 'alert_playbook'": [
+                    SimpleNamespace(id="kb-1", account_id="acct-1", kb_type="manual", integration_id=None)
+                ]
+            }
+        ),
+    )
+
+    assert [kb.name for kb in backfill._pending_knowledgebases()] == ["kb_kb-1"]
+
+
 def test_an_integration_kb_row_without_an_integration_id_is_a_manual_collection(monkeypatch):
     rows = [SimpleNamespace(id="kb-1", account_id="acct-1", kb_type="integration", integration_id=None)]
     monkeypatch.setattr(db_query, "engine", _fake_engine({"FROM llm_knowledgebases": rows}))

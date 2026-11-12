@@ -24,7 +24,7 @@ func TestResolveManualKnowledgeCanonicalIdentity(t *testing.T) {
 	}
 	t.Cleanup(func() { knowledgeDatabase = oldDatabase })
 
-	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases WHERE account_id = \$1.*status = 'active' AND enabled`).WithArgs("account-a", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("manual-a", "Runbook", "FULL-CONTENT-TAIL", "sop"))
+	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases WHERE \(account_id = \$1 AND kb_type <> 'alert_playbook'\).*status = 'active' AND enabled`).WithArgs("account-a", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("manual-a", "Runbook", "FULL-CONTENT-TAIL", "sop"))
 	docs := RAGSearchResults{
 		{Document: "partial", Metadata: map[string]any{"collection": "kb_manual-a", "source": "/tmp/file.json"}},
 		{Document: "other chunk", Metadata: map[string]any{"collection": "kb_manual-a"}},
@@ -55,7 +55,7 @@ func TestResolveManualKnowledgeKeepsClassificationMetadata(t *testing.T) {
 	}
 	t.Cleanup(func() { knowledgeDatabase = oldDatabase })
 
-	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases WHERE account_id = \$1.*status = 'active' AND enabled`).WithArgs("account-a", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("manual-a", "Runbook", "FULL-CONTENT-TAIL", ""))
+	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases WHERE \(account_id = \$1 AND kb_type <> 'alert_playbook'\).*status = 'active' AND enabled`).WithArgs("account-a", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("manual-a", "Runbook", "FULL-CONTENT-TAIL", ""))
 	docs := RAGSearchResults{
 		{Document: "chunk", Metadata: map[string]any{"collection": "kb_manual-a", "kind": "sop", "capabilities": []any{"k8s.workload_restart"}}},
 	}

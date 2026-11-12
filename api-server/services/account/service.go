@@ -410,6 +410,13 @@ var accountDataDeletePlan = []deleteGroup{
 	}},
 	// insight tables
 	{defaultAccountIdColumn: "account_id", tables: []tableDetails{{name: "insight"}}},
+	// alert playbooks: per-alert state event analysis keeps in llm_knowledgebases.
+	// They have no search collection, so unlike the account's knowledge bases
+	// (accountDeleteBlockers) they are removed here, by a clean as well as by a
+	// delete.
+	{defaultAccountIdColumn: "account_id", tables: []tableDetails{
+		{name: "llm_knowledgebases", whereSubclause: "account_id = $1 AND kb_type = 'alert_playbook'"},
+	}},
 	// llm related tables
 	{defaultAccountIdColumn: "account_id", tables: []tableDetails{{name: "llm_retrieval_trace", accountColumnName: "cloud_account_id"}, {name: "llm_rags"}, {name: "llm_conversation_history"}, {name: "llm_conversation_saved", whereSubclause: "conversation_id in (select id from llm_conversations where account_id = $1)"}, {name: "llm_functions"}, {name: "llm_tools", whereSubclause: "visibility = 'account' AND id IN (select tool_id from llm_tools_installation where account_id = $1)"}, {name: "llm_agents", whereSubclause: "visibility = 'account' AND id::text IN (select agent_id from llm_agents_installation where account_id = $1)"}, {name: "llm_tools_installation"}, {name: "llm_agents_installation"}, {name: "llm_conversation_feedback", accountColumnName: "cloud_account_id"}, {name: "llm_conversation_tool_calls"}, {name: "llm_conversation_agent"}, {name: "llm_conversation_messages"}, {name: "llm_conversation_attachments"}, {name: "llm_conversation_references"}, {name: "llm_conversation_token_usage", whereSubclause: "conversation_id IN (SELECT id FROM llm_conversations WHERE account_id = $1)"}, {name: "llm_conversation_token_usage", whereSubclause: "conversation_id IS NULL AND tenant_id IS NOT NULL AND account_id = $1"}, {name: "llm_conversation_token_usage", whereSubclause: "conversation_id IS NULL AND tenant_id IS NOT NULL AND conversation_account_id = $1"}, {name: "llm_usage_daily"}, {name: "llm_conversations"}}},
 	// anomaly/slo related tables
@@ -484,6 +491,8 @@ type accountDeleteBlocker struct {
 	table             string
 	accountColumnName string
 	label             string
+	// where, when set, narrows the rows counted (ANDed to the account match).
+	where string
 }
 
 // accountDeleteBlockers are account-owned rows whose owning service tears down
@@ -491,9 +500,22 @@ type accountDeleteBlocker struct {
 // executions for an automation (runbook-server), the Qdrant collection for a
 // knowledge base (llm-server). Deleting the rows here would orphan that state
 // with nothing left that names it, so an account is not removed while any exist.
+// Alert playbooks are not knowledge bases a person can delete; the delete plan
+// removes them.
 var accountDeleteBlockers = []accountDeleteBlocker{
 	{table: "workflows", accountColumnName: "account_id", label: "automations"},
-	{table: "llm_knowledgebases", accountColumnName: "account_id", label: "knowledge bases"},
+	// An alert playbook is internal event-analysis state with no search collection: it is deleted with the account's
+	// data, so it never blocks the delete.
+	{table: "llm_knowledgebases", accountColumnName: "account_id", label: "knowledge bases", where: "kb_type <> 'alert_playbook'"},
+}
+
+// countQuery counts the rows of the account (bound to $1) that block its removal.
+func (b accountDeleteBlocker) countQuery() string {
+	query := fmt.Sprintf("SELECT count(*) FROM %s WHERE %s = $1", b.table, b.accountColumnName)
+	if b.where != "" {
+		query += " AND " + b.where
+	}
+	return query
 }
 
 // CheckAccountDeletable returns an error naming what has to be deleted first
@@ -506,7 +528,7 @@ func CheckAccountDeletable(accountId string) error {
 	var remaining []string
 	for _, blocker := range accountDeleteBlockers {
 		var count int
-		err = databaseManager.Db.Get(&count, fmt.Sprintf("SELECT count(*) FROM %s WHERE %s = $1", blocker.table, blocker.accountColumnName), accountId)
+		err = databaseManager.Db.Get(&count, blocker.countQuery(), accountId)
 		if err != nil {
 			return err
 		}

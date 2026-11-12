@@ -744,6 +744,12 @@ func finalizeCompletedConversation(ctx *security.RequestContext, req NBAgentRequ
 	if err := GetConversationDao().UpdateConversationStatus(req.ConversationId, ConversationStatusCompleted); err != nil {
 		ctx.GetLogger().Warn("resume_v2: failed to mark conversation complete", "error", err)
 	}
+	// req.MessageId is the turn's own message: resumeFollowupLocked points it at the agent's generation message.
+	savedStatus := resp.Status
+	if savedStatus == "" {
+		savedStatus = ConversationStatusCompleted
+	}
+	runAfterAnswerSaved(ctx, req, savedStatus)
 
 	if resp.AgentName == llmruntime.ToolLlm {
 		return

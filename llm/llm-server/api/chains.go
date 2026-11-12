@@ -122,6 +122,25 @@ type ConversationApiRequest struct {
 	// guessing from SessionId's shape (core.resolvePlatform), so callers that
 	// don't send it yet, and in-flight conversations, are unaffected.
 	Platform string `json:"platform,omitempty"`
+	// userChat is set by the chat handler, never decoded: the request is a
+	// person's own message (userChatMessage). Its message row, queued or
+	// not, is marked with core.MessageOriginUserChat.
+	userChat bool
+}
+
+// userChatMessage reports whether a chat request is a person's own message: sent from a chat surface (the app, the
+// CLI, a chat channel) by a user other than the system user, and not an answer to a follow-up or an approval, a
+// dismissal, or a pick of one of an alert's fixes (whose text the server writes). An automation's request is not.
+func userChatMessage(request ConversationApiRequest) bool {
+	if request.UserId == "" || request.UserId == security.GetSystemUserId() {
+		return false
+	}
+	switch request.Source {
+	case "", core.ConversationSourceUserInvestigation, core.ConversationSourceUserInvestigationCLI, core.ConversationSourceInstantNotification:
+	default:
+		return false
+	}
+	return !followupAnswer(request) && request.RemediationPick == nil
 }
 
 type ConversationTerminateApiRequest struct {
@@ -358,6 +377,12 @@ func queueConversationMessage(
 	)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	// Best-effort: the message stays queued either way.
+	if request.userChat {
+		if err := core.MarkUserChatMessage(queuedMessageId.String()); err != nil {
+			slog.Warn("chains: unable to mark the queued message as a person's chat message", "error", err, "message_id", queuedMessageId.String())
+		}
 	}
 	return queuedMessageId, nil
 }
@@ -879,6 +904,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			c.JSON(code, BuildApiResponse(nil, []error{common.Error{Message: message}}))
 			return
 		}
+		// Judged once, here, and stored on the message row (queued or not): a resumed turn rebuilds its request
+		// from the stored conversation, so nothing later can tell from the request.
+		request.userChat = userChatMessage(request)
 
 		// Queue only after identity, account access, and budget validation. Reload
 		// here so session-based requests follow the same path as explicit IDs.
@@ -1102,7 +1130,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		timer.mark("routing")
 		// Execute the agent
 		handleRequestExecution(c, agentContext, request.Async, request.UserId, "chains_chat", logger, func(ctx *security.RequestContext) (core.NBAgentResponse, error) {
-			return core.HandleConversationSessionRequest(ctx, agent, request.UserId, request.AccountId, request.SessionId, request.Query, core.ConversationSessionRequestWithSource(source), core.ConversationSessionRequestWithCallerSource(callerSource), core.ConversationSessionRequestWithConversationId(conversationId), core.ConversationSessionRequestWithMessageId(messageId), core.ConversationSessionRequestWithAgentId(agentId), core.ConversationSessionRequestWithConfig(request.Config), core.ConversationSessionRequestWithClientTools(request.ClientTools), core.ConversationSessionRequestWithCapabilities(request.Capabilities), core.ConversationSessionRequestWithIsNewConversation(isNewConversation), core.ConversationSessionRequestWithImages(request.Images), core.ConversationSessionRequestWithChannelContext(request.ChannelContext), core.ConversationSessionRequestWithChannelContextRefs(request.ChannelContextRefs), core.ConversationSessionRequestWithReplyRef(request.ReplyRef), core.ConversationSessionRequestWithAskerRef(request.AskerRef), core.ConversationSessionRequestWithRunProfile(newRunProfile), core.ConversationSessionRequestWithPlatform(request.Platform))
+			return core.HandleConversationSessionRequest(ctx, agent, request.UserId, request.AccountId, request.SessionId, request.Query, core.ConversationSessionRequestWithSource(source), core.ConversationSessionRequestWithCallerSource(callerSource), core.ConversationSessionRequestWithConversationId(conversationId), core.ConversationSessionRequestWithMessageId(messageId), core.ConversationSessionRequestWithAgentId(agentId), core.ConversationSessionRequestWithConfig(request.Config), core.ConversationSessionRequestWithClientTools(request.ClientTools), core.ConversationSessionRequestWithCapabilities(request.Capabilities), core.ConversationSessionRequestWithIsNewConversation(isNewConversation), core.ConversationSessionRequestWithImages(request.Images), core.ConversationSessionRequestWithChannelContext(request.ChannelContext), core.ConversationSessionRequestWithChannelContextRefs(request.ChannelContextRefs), core.ConversationSessionRequestWithReplyRef(request.ReplyRef), core.ConversationSessionRequestWithAskerRef(request.AskerRef), core.ConversationSessionRequestWithRunProfile(newRunProfile), core.ConversationSessionRequestWithPlatform(request.Platform), core.ConversationSessionRequestWithUserChatOrigin(request.userChat))
 		}, core.NBAgentResponse{
 			Response:       []string{"Your request has been received and will be processed asynchronously."},
 			Query:          request.Query,

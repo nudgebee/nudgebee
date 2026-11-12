@@ -290,10 +290,13 @@ const (
 )
 
 // Knowledgebase types — manual (user-created) vs integration (synced from an
-// external system such as Confluence or ServiceNow).
+// external system such as Confluence or ServiceNow). An alert playbook is
+// internal per-alert state written by event analysis: it is never listed,
+// embedded, mapped to an agent or changed through the knowledge base APIs.
 const (
-	KBTypeManual      = "manual"
-	KBTypeIntegration = "integration"
+	KBTypeManual        = "manual"
+	KBTypeIntegration   = "integration"
+	KBTypeAlertPlaybook = "alert_playbook"
 )
 
 // KnowledgebaseFormat represents supported file formats
@@ -710,6 +713,7 @@ func ListKnowledgebasesForTenant(sc *security.RequestContext) ([]Knowledgebase, 
 	// column without a second per-row lookup. AccountName is omitempty on
 	// the struct, so the per-account path (which doesn't JOIN) stays
 	// wire-compatible — clients that don't read account_name see nothing.
+	// Alert playbook rows are internal state, never listed.
 	baseSelect := `
 		SELECT kb.id, kb.tenant_id, COALESCE(kb.account_id::text, '') AS account_id, kb.visibility, kb.name,
 		       COALESCE(kb.description, '') as description,
@@ -726,7 +730,8 @@ func ListKnowledgebasesForTenant(sc *security.RequestContext) ([]Knowledgebase, 
 		FROM llm_knowledgebases kb
 		LEFT JOIN users cu ON kb.created_by = cu.id
 		LEFT JOIN users uu ON kb.updated_by = uu.id
-		LEFT JOIN cloud_accounts ca ON kb.account_id = ca.id`
+		LEFT JOIN cloud_accounts ca ON kb.account_id = ca.id
+		WHERE kb.tenant_id = $1 AND kb.kb_type <> 'alert_playbook' AND ` + notLegacyIntegrationRow
 
 	var (
 		kbs   []Knowledgebase
@@ -734,7 +739,7 @@ func ListKnowledgebasesForTenant(sc *security.RequestContext) ([]Knowledgebase, 
 		args  []any
 	)
 	if seesAllAccountsInTenant {
-		query = baseSelect + ` WHERE kb.tenant_id = $1 AND ` + notLegacyIntegrationRow + ` ORDER BY kb.created_at DESC`
+		query = baseSelect + ` ORDER BY kb.created_at DESC`
 		args = []any{tenantID}
 	} else {
 		// GetAccountIds is every account of the tenant, whatever the caller's
@@ -745,7 +750,7 @@ func ListKnowledgebasesForTenant(sc *security.RequestContext) ([]Knowledgebase, 
 			// rather than running an unfiltered scan.
 			return []Knowledgebase{}, nil
 		}
-		query = baseSelect + ` WHERE kb.tenant_id = $1 AND kb.account_id = ANY($2::uuid[]) AND ` + notLegacyIntegrationRow + ` ORDER BY kb.created_at DESC`
+		query = baseSelect + ` AND kb.account_id = ANY($2::uuid[]) ORDER BY kb.created_at DESC`
 		args = []any{tenantID, pq.Array(accountIDs)}
 	}
 	if err := dbms.Db.Select(&kbs, query, args...); err != nil {
@@ -2597,7 +2602,7 @@ func ListKBAgentMappings(sc *security.RequestContext, accountId string) ([]KBAge
 		       COALESCE(cu.display_name, '') as created_by,
 		       COALESCE(uu.display_name, '') as updated_by
 		FROM llm_kb_agent_mappings m
-		INNER JOIN llm_knowledgebases kb ON m.kb_id = kb.id
+		INNER JOIN llm_knowledgebases kb ON m.kb_id = kb.id AND kb.kb_type <> 'alert_playbook'
 		LEFT JOIN users cu ON m.created_by = cu.id
 		LEFT JOIN users uu ON m.updated_by = uu.id
 		WHERE m.account_id = $1

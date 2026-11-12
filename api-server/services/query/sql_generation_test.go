@@ -940,6 +940,9 @@ func TestSQLGen_RealTable_EventGroupings_WithAnalysisJoin(t *testing.T) {
 	// the part that makes the join safe.
 	assert.Contains(t, sql, "event_log_analysis")
 	assert.Contains(t, sql, "GROUP BY event_id, cloud_account_id")
+	// Work-queue rows (playbook updates, remediation planning requests) are
+	// always COMPLETED and are not an analysis of the event.
+	assert.Contains(t, sql, "WHERE status = 'COMPLETED' AND analysis_type NOT IN ('playbook_fold', 'remediation_planning')")
 	assert.Contains(t, sql, "AS count_analysed_issues")
 	assert.Contains(t, sql, "AS minutes_to_first_analysis")
 	// Coverage numerator and denominator must share the issue unit, or callers

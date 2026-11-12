@@ -544,6 +544,10 @@ def get_live_kb_collection_names(account_id, tenant_id):
     collections carry ``tenant_id`` metadata, so this gate is what keeps a
     restricted one away from the other accounts of the tenant.
 
+    Alert playbook rows (``kb_type = 'alert_playbook'``) are internal state of
+    event analysis with no collection: they are left out here, so one never
+    counts as a live KB and never shadows an organisation KB's name.
+
     Returns ``None`` when the scope can't be resolved (neither identifier is a
     UUID) or the query fails. Search excludes KB-backed collections in that case;
     exact document reads reject access rather than assuming eligibility.
@@ -563,6 +567,7 @@ def get_live_kb_collection_names(account_id, tenant_id):
                 LEFT JOIN integrations i ON kb.integration_id = i.id
                 LEFT JOIN llm_kb_account_overrides o ON o.kb_id = kb.id AND o.account_id = :account_id
                 WHERE kb.status != 'archived'
+                  AND kb.kb_type <> 'alert_playbook'
                   AND (kb.account_id = :account_id OR kb.tenant_id = :tenant_id)
                   AND (kb.integration_id IS NULL OR i.status = 'enabled')
             """)

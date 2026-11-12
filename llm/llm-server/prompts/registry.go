@@ -63,6 +63,7 @@ const (
 	PromptMemoryExtractor                    = "memory_extractor"
 	PromptMemoryPrestep                      = "memory_prestep"
 	PromptMemorySaver                        = "memory_saver"
+	PromptAlertPlaybookWriter                = "alert_playbook_writer"
 	PromptAgentLlm                           = "agent_llm"
 	PromptAnswerConfidence                   = "answer_confidence"
 	PromptResponseFormatter                  = "response_formatter"
@@ -125,6 +126,7 @@ var promptCategories = map[string]PromptCategory{
 	PromptMemoryExtractor:                    CategoryUtilities,
 	PromptMemoryPrestep:                      CategoryUtilities,
 	PromptMemorySaver:                        CategoryUtilities,
+	PromptAlertPlaybookWriter:                CategoryUtilities,
 	PromptAgentLlm:                           CategoryUtilities,
 	PromptResponseFormatter:                  CategoryUtilities,
 	PromptResponseFormatterSlack:             CategoryUtilities,

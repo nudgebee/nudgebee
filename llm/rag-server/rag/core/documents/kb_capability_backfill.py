@@ -197,7 +197,8 @@ def _pending_knowledgebases() -> List[KBCollection]:
     """Every active, enabled KB's collection, deduped by collection name, with
     the account whose LLM settings classify it. An organisation KB (no
     account_id — every integration's KB since #40605) uses an active account of
-    its tenant; one whose tenant has none is skipped.
+    its tenant; one whose tenant has none is skipped. An alert playbook row
+    (kb_type alert_playbook) has no collection and is never listed.
 
     Mirrors kbCollectionName in llm-server's knowledge/knowledgebase_service.go;
     the two must stay in sync or this looks at the wrong collection.
@@ -213,7 +214,8 @@ def _pending_knowledgebases() -> List[KBCollection]:
                 "SELECT kb.id, kb.kb_type, kb.integration_id, COALESCE(kb.account_id, "
                 "(SELECT ca.id FROM cloud_accounts ca WHERE ca.tenant = kb.tenant_id AND ca.status = 'active' "
                 "ORDER BY ca.id LIMIT 1)) AS account_id "
-                "FROM llm_knowledgebases kb WHERE kb.status = 'active' AND kb.enabled = true"
+                "FROM llm_knowledgebases kb WHERE kb.status = 'active' AND kb.enabled = true "
+                "AND kb.kb_type <> 'alert_playbook'"
             )
         )
         for row in rows:

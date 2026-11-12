@@ -370,6 +370,11 @@ func main() {
 	if err := api.RegisterRemediationPlanning(); err != nil {
 		slog.Warn("main: failed to register remediation planning", "error", err)
 	}
+	// Merges finished investigations and people's follow-ups into each alert's playbook, for accounts with
+	// alert playbooks on.
+	if err := api.RegisterAlertPlaybookFolds(); err != nil {
+		slog.Warn("main: failed to register alert playbook folds", "error", err)
+	}
 
 	// Daily LLM usage rollup that budget checks read (#40241). Convergent +
 	// leader-elected: rebuilds yesterday, today and any day not yet built.

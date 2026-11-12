@@ -1775,11 +1775,15 @@ var table_metadata = map[string]TableDefinition{
 			// reader could first see an explanation, which is what "time to
 			// understand" means. Waiting for all four would measure pipeline depth
 			// instead.
+			//
+			// Playbook updates and remediation planning requests are work-queue
+			// rows, always COMPLETED and written whenever the work runs: they are
+			// not an explanation of the event, so they never count as its analysis.
 			if requestReferencesColumns(request, analysisDependentColumns) {
 				from += ` LEFT JOIN (
 					SELECT event_id, cloud_account_id, min(recorded_at) AS first_analysed_at
 					FROM event_log_analysis
-					WHERE status = 'COMPLETED'
+					WHERE status = 'COMPLETED' AND analysis_type NOT IN ('playbook_fold', 'remediation_planning')
 					GROUP BY event_id, cloud_account_id
 				) ela ON ela.event_id = events.id AND ela.cloud_account_id = events.cloud_account_id`
 			}

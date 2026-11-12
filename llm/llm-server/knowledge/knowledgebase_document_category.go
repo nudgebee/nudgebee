@@ -249,7 +249,8 @@ func SetKBDocumentCategory(sc *security.RequestContext, accountId, kbId, documen
 	err = dbms.Db.GetContext(sc.GetContext(), &kb,
 		`SELECT kb.tenant_id, COALESCE(kb.account_id::text, '') AS account_id, kb.kb_type, kb.integration_id
 		 FROM llm_knowledgebases kb JOIN cloud_accounts ca ON ca.id = $2
-		 WHERE kb.id = $1 AND (kb.account_id = $2 OR (kb.account_id IS NULL AND kb.tenant_id = ca.tenant))`, kbId, accountId)
+		 WHERE kb.id = $1 AND (kb.account_id = $2 OR (kb.account_id IS NULL AND kb.tenant_id = ca.tenant))
+		   AND kb.kb_type <> 'alert_playbook'`, kbId, accountId)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New(errKBNotFound)

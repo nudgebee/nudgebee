@@ -119,6 +119,20 @@ def _kb(c, tenant_id, *, account=None, integration=None, name="", enabled=True, 
     return kid
 
 
+def _alert_playbook(c, tenant_id, account, name):
+    """A row as event analysis writes an alert's playbook: internal, switched off, never indexed."""
+    kid = str(uuid.uuid4())
+    c.execute(
+        text(
+            "INSERT INTO llm_knowledgebases (id, tenant_id, account_id, name, data, data_format, data_filename,"
+            " status, kb_type, enabled, visibility)"
+            " VALUES (:id, :t, :a, :name, '{}', 'json', '', 'active', 'alert_playbook', false, 'account')"
+        ),
+        {"id": kid, "t": tenant_id, "a": account, "name": name},
+    )
+    return kid
+
+
 def _override(c, tenant_id, kb_id, account, enabled):
     c.execute(
         text(
@@ -192,3 +206,18 @@ def test_one_accounts_switch_does_not_apply_to_another(engine, tenant):
 
     assert db_query.get_live_kb_collection_names(a, t) == {f"kb_{org}", f"kb_{selected}"}
     assert db_query.get_live_kb_collection_names(b, t) == set()
+
+
+def test_an_alert_playbook_row_is_never_live_and_never_shadows(engine, tenant):
+    # A playbook's name is one a person cannot type; the organisation row here
+    # carries the same name so that a playbook row reaching the rule would
+    # shadow it, as the account's own KB of that name would.
+    t, a = tenant["tenant"], tenant["A"]
+    name = "_alert_playbook/podcrashlooping"
+    with engine.begin() as c:
+        org = _kb(c, t, name=name, visibility="organisation")
+        playbook = _alert_playbook(c, t, a, name)
+
+    got = db_query.get_live_kb_collection_names(a, t)
+    assert got == {f"kb_{org}"}
+    assert f"kb_{playbook}" not in got

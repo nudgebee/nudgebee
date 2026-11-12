@@ -1,6 +1,7 @@
 package core
 
 import (
+	"database/sql"
 	"regexp"
 	"testing"
 
@@ -38,5 +39,43 @@ func TestUpdateConversationMessage_NonTerminalStatus(t *testing.T) {
 
 	err := dao.UpdateConversationMessage(messageID, "", ConversationStatusInProgress)
 	require.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A person's chat message is marked in the row's metadata, merged into what is there.
+func TestMarkUserChatMessage_WritesOriginToMetadata(t *testing.T) {
+	dao, mock := setupConversationDAOMock(t)
+	original := PeekConversationDao()
+	t.Cleanup(func() { SetConversationDao(original) })
+	SetConversationDao(dao)
+	messageID := uuid.New().String()
+
+	mock.ExpectExec(`UPDATE llm_conversation_messages\s+SET metadata\s+= COALESCE\(metadata, '\{\}'::jsonb\) \|\| \$2::jsonb`).
+		WithArgs(messageID, `{"origin":"user_chat"}`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, MarkUserChatMessage(messageID))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMessageOrigin(t *testing.T) {
+	dao, mock := setupConversationDAOMock(t)
+	messageID := uuid.New().String()
+	query := regexp.QuoteMeta(`SELECT COALESCE(metadata->>'origin', '') FROM llm_conversation_messages WHERE id = $1`)
+
+	mock.ExpectQuery(query).WithArgs(messageID).WillReturnRows(sqlmock.NewRows([]string{"origin"}).AddRow(MessageOriginUserChat))
+	origin, err := dao.MessageOrigin(messageID)
+	require.NoError(t, err)
+	assert.Equal(t, MessageOriginUserChat, origin)
+
+	mock.ExpectQuery(query).WithArgs(messageID).WillReturnRows(sqlmock.NewRows([]string{"origin"}).AddRow(""))
+	origin, err = dao.MessageOrigin(messageID)
+	require.NoError(t, err)
+	assert.Empty(t, origin, "a row with no origin recorded")
+
+	mock.ExpectQuery(query).WithArgs(messageID).WillReturnError(sql.ErrNoRows)
+	_, err = dao.MessageOrigin(messageID)
+	assert.ErrorIs(t, err, sql.ErrNoRows)
+
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

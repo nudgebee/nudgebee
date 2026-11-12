@@ -101,6 +101,38 @@ type dataCleanupJob struct {
 	Run func(ctx *security.RequestContext, jobName, query string) error
 }
 
+// playbookFoldKeep is how many playbook_fold rows are kept per account and
+// alert key: the newest, which hold the playbook's recent history and the
+// queue's backlog (bounded well below this by its writer).
+const playbookFoldKeep = 200
+
+// playbookFoldRetentionQuery deletes playbook_fold rows of event_log_analysis
+// (one playbook update each, written by event analysis whenever the update
+// runs) once they are older than days, or beyond the newest keep of their
+// account and alert key. Unlike other analysis rows, a recent sibling does not
+// keep an old one: an alert that keeps firing would otherwise keep every row,
+// and each row holds its event past the event's own retention, since events
+// with analysis rows are not deleted. The key is read with the CASE guard the
+// table's playbook_fold indexes use; other rows' analysis is plain text. Queued and claimed rows are the
+// queue's backlog, not history: they are neither counted toward keep nor deleted.
+func playbookFoldRetentionQuery(days, keep, batchSize int) string {
+	return fmt.Sprintf(`WITH ranked AS (
+					SELECT a.id, COALESCE(a.updated_at, a.recorded_at) AS ts,
+					       row_number() OVER (
+					           PARTITION BY a.cloud_account_id, (CASE WHEN a.analysis_type = 'playbook_fold' THEN (a.analysis::jsonb) ->> 'key' END)
+					           ORDER BY a.recorded_at DESC, a.id DESC
+					       ) AS rn
+					FROM event_log_analysis a
+					WHERE a.analysis_type = 'playbook_fold'
+					  AND (CASE WHEN a.analysis_type = 'playbook_fold' THEN (a.analysis::jsonb) ->> 'state' END) NOT IN ('queued', 'claimed')
+				), to_del AS (
+					SELECT id FROM ranked
+					WHERE ts < now() - interval '%d days' OR rn > %d
+					LIMIT %d
+				) DELETE FROM event_log_analysis WHERE id IN (SELECT id FROM to_del)`,
+		days, keep, batchSize)
+}
+
 // orphanedEventResolutionsQuery deletes resolutions with no parent event. An Alert Tuning PR has
 // no event by design: its resolution is reached through event_threshold_suggestions.resolution_id,
 // so that link keeps it. Once a newer PR replaces the link, the old row is reclaimed here.
@@ -146,6 +178,14 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 				Name:      "agent_audit_log",
 				Metastore: database.Warehouse,
 				Query:     fmt.Sprintf(`alter table nudgebee.agent_audit_log_shard on cluster 'default' delete WHERE created_at < now() - interval %d day`, config.Config.NBRetentionDaysAgentConnectLogs),
+			},
+			{
+				// Runs before the event jobs, so an event whose only analysis rows
+				// were playbook updates goes in the same run.
+				Name:      "event_log_analysis_playbook_fold",
+				Metastore: database.Metastore,
+				Batched:   true,
+				Query:     playbookFoldRetentionQuery(config.Config.NBRetentionDaysEventAnalysis, playbookFoldKeep, cleanupBatchSize),
 			},
 			{
 				// Events cascade-delete to event_classification, but
