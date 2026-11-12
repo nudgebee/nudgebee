@@ -9295,7 +9295,7 @@ var table_metadata = map[string]TableDefinition{
 
 			metricColumns := []string{"metric"}
 			// Columns that exist directly on cloud_resourses table and can be pushed down
-			crColumns := []string{"region", "resourse_id", "service_name", "status", "name", "id", "type", "account", "tenant", "created_at", "meta", "tags", "is_active"}
+			crColumns := []string{"region", "resourse_id", "service_name", "status", "name", "id", "type", "account", "tenant", "created_at", "meta", "tags", "is_active", "ip_address"}
 
 			// Split metric filters first. metric picks which metric the LATERAL join
 			// returns; it isn't a column of the outer query, so it can't sit in an
@@ -9349,6 +9349,16 @@ var table_metadata = map[string]TableDefinition{
 						"meta":         {Type: ColumnDefinitionTypeJson},
 						"tags":         {Type: ColumnDefinitionTypeJson},
 						"is_active":    {Type: ColumnDefinitionTypeBoolean},
+						// Lets _ilike do a partial match on the IP meta carries under either
+						// naming generation (PrivateIpAddress/PublicIpAddress vs.
+						// private_ip/public_ip); meta's own _contains/@> only matches a
+						// complete value (#43830). concat_ws, not COALESCE, so a search term
+						// can match whichever of the (up to four) keys carries it, not just
+						// the first non-null one.
+						"ip_address": {
+							Type: ColumnDefinitionTypeString,
+							Def:  "concat_ws(' ', meta->>'PrivateIpAddress', meta->>'private_ip', meta->>'PublicIpAddress', meta->>'public_ip')",
+						},
 					},
 					Type:   Normal,
 					Def:    "cloud_resourses",

@@ -119,6 +119,18 @@ func TestCloudResourcesList_PureCrOrStillPushedDown(t *testing.T) {
 	assert.Contains(t, cte, "resourse_id ILIKE '%web%'")
 }
 
+// ip_address lets a VM search do a partial match on the IP meta carries, under
+// either naming generation. meta's own _contains/@> only matches a complete
+// value, so a search for part of an IP returned no VMs (#43830).
+func TestCloudResourcesList_IpAddressPartialMatchPushedDown(t *testing.T) {
+	sql, err := splitTestSQL(t, "cloud_resources_list_v2", cols("id", "name"),
+		orOf(bin("name", ILike, "%web%"), bin("ip_address", ILike, "%172.31.0%")))
+	require.NoError(t, err)
+
+	cte := sql[:strings.Index(sql, "FROM cr_base cr")]
+	assert.Contains(t, cte, "concat_ws(' ', meta->>'PrivateIpAddress', meta->>'private_ip', meta->>'PublicIpAddress', meta->>'public_ip') ILIKE '%172.31.0%'")
+}
+
 func TestCloudResourcesList_RejectsMetricInMixedOr(t *testing.T) {
 	_, err := splitTestSQL(t, "cloud_resources_list_v2", cols("id"),
 		orOf(bin("metric", Eq, "cpu"), bin("name", Eq, "x")))
