@@ -131,3 +131,46 @@ func TestValidateManualNodeDetails_Shapes(t *testing.T) {
 		t.Errorf("a collector-only field must say why it is refused, got %v", err)
 	}
 }
+
+// narrowKindBuilder offers a type with less than its whole schema, as the
+// self-hosted builder does (the scan fields are not declarable).
+type narrowKindBuilder struct{}
+
+func (narrowKindBuilder) Kinds() []core.ManualNodeKind {
+	return []core.ManualNodeKind{{SpecificType: "TestManualNarrowType", NodeType: core.NodeTypeComputeInstance,
+		Properties: []core.ManualNodeProperty{{Name: "private_ip"}}}}
+}
+
+func (narrowKindBuilder) Build(core.ManualNodeInput) (*core.DbNode, error) { return nil, nil }
+
+// In an account the builder's kind decides, so the form and the check agree;
+// with no builder for the provider the type's schema still does.
+func TestValidateManualNodeDetails_FollowsBuilderKind(t *testing.T) {
+	core.RegisterSpecificTypeSchema(core.SpecificTypeSchema{
+		SpecificType: "TestManualNarrowType", NodeType: core.NodeTypeComputeInstance,
+		Properties: []core.PropertyDef{{Name: "private_ip"}, {Name: "package_count"}},
+	})
+	core.RegisterManualNodeBuilder("TestNarrowProvider", narrowKindBuilder{})
+	node := func(provider string, props map[string]interface{}) *ManualNode {
+		return &ManualNode{TenantID: testTenant, CloudAccountID: "acct", CloudProvider: provider,
+			SpecificType: "TestManualNarrowType", Properties: props}
+	}
+
+	if err := validateManualNodeDetails(node("TestNarrowProvider", map[string]interface{}{"private_ip": "10.0.0.4"})); err != nil {
+		t.Errorf("a property the kind offers was refused: %v", err)
+	}
+	err := validateManualNodeDetails(node("TestNarrowProvider", map[string]interface{}{"package_count": "3"}))
+	if err == nil || !strings.Contains(err.Error(), "package_count") {
+		t.Errorf("a schema property the kind does not offer must be refused by name, got %v", err)
+	}
+	if err := validateManualNodeDetails(node("NoBuilderProvider", map[string]interface{}{"package_count": "3"})); err != nil {
+		t.Errorf("without a builder the schema must still decide: %v", err)
+	}
+	err = validateManualNodeDetails(node("TestNarrowProvider", map[string]interface{}{"private_ip": "not an ip"}))
+	if err == nil || !strings.Contains(err.Error(), "IP address") {
+		t.Errorf("a non-IP private_ip must be refused, got %v", err)
+	}
+	if err := validateManualNodeDetails(node("TestNarrowProvider", map[string]interface{}{"private_ip": " "})); err != nil {
+		t.Errorf("a blank private_ip means not set and must be accepted: %v", err)
+	}
+}

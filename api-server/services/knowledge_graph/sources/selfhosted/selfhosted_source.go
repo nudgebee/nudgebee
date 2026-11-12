@@ -207,8 +207,7 @@ func ConvertHostRows(rows []HostRow, tenantID, vmAccountID string) []*core.DbNod
 		if row.ResourceID == "" {
 			continue
 		}
-		uniqueKey := core.BuildUniqueKey(core.CloudProviderSelfHosted, vmAccountID, row.Region,
-			core.NodeTypeComputeInstance, "", keySafe(row.ResourceID))
+		uniqueKey := hostUniqueKey(vmAccountID, row.Region, row.ResourceID)
 		if _, dup := seen[uniqueKey]; dup {
 			continue
 		}
@@ -246,6 +245,13 @@ func ConvertHostRows(rows []HostRow, tenantID, vmAccountID string) []*core.DbNod
 		nodes = append(nodes, core.NewNode(core.NodeTypeComputeInstance, uniqueKey, props, tenantID, vmAccountID, sourceName))
 	}
 	return nodes
+}
+
+// hostUniqueKey is a host's key in its VM account. A declared VM (manual_node.go)
+// goes through it too, so the two can never key the same id differently.
+func hostUniqueKey(vmAccountID, region, resourceID string) string {
+	return core.BuildUniqueKey(core.CloudProviderSelfHosted, vmAccountID, region,
+		core.NodeTypeComputeInstance, "", keySafe(resourceID))
 }
 
 // cloudInstanceProvider reports the lowercased cloud provider of a host
