@@ -481,6 +481,11 @@ const ToolApprovalsAdminTab: React.FC = () => {
           <Typography variant='body2' color='text.secondary'>
             Skip interactive confirmation only when the selected tool, account, command, and arguments match. Access checks still apply.
           </Typography>
+          {!canWrite && (
+            <Typography variant='body2' color='text.secondary'>
+              Only a tenant admin can add or change rules.
+            </Typography>
+          )}
         </Box>
         <Button tone='primary' onClick={() => openEditor()} disabled={!canWrite}>
           Add rule
