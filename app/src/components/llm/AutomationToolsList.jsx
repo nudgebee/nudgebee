@@ -16,6 +16,7 @@ import { toast as snackbar } from '@ui/Toast';
 import { queryGraphQL } from '@lib/HttpService';
 import { hasWriteAccess } from '@lib/auth';
 import { listToolApprovalAccounts } from '@api1/tool-approval';
+import { fillBrandTokens, toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 
 // Automations offered to Nubi as tools, or that could be (not an agent's, and
 // opted in or described for the AI), with whether each is offered right now.
@@ -52,8 +53,8 @@ mutation UpdateAutomationAISettings($request: WorkflowUpdateAISettingsRequest!) 
 
 // What to change for Nubi to be offered it, by the server's reason code.
 const NOT_OFFERED_REASONS = {
-  not_enabled: 'Automations as Nubi tools are not enabled for this account.',
-  not_opted_in: 'Nubi is not allowed to run it.',
+  not_enabled: 'Automations as {Assistant} tools are not enabled for this account.',
+  not_opted_in: '{Assistant} is not allowed to run it.',
   not_active: 'The automation is paused or inactive.',
   not_published: 'The automation has no published version.',
   no_manual_trigger: 'The published version has no manual trigger.',
@@ -65,7 +66,7 @@ const OFFERED_OPTIONS = [
   { label: 'Not offered', value: 'not_offered' },
 ];
 
-const HEADERS = ['Name', 'Account', 'Offered to Nubi', 'Approval', 'Created By'];
+const HEADERS = ['Name', 'Account', 'Offered to {Assistant}', 'Approval', 'Created By'];
 
 export async function listAutomationAISettings() {
   const response = await queryGraphQL(LIST_AI_SETTINGS, 'ListAutomationAISettings', {});
@@ -80,6 +81,8 @@ export async function listAutomationAISettings() {
  * here, as in the automation's own settings.
  */
 const AutomationToolsList = ({ stickyTable = false }) => {
+  const { assistantName } = useBrandingConfig();
+  const assistant = toAssistantLabel(assistantName);
   const [automations, setAutomations] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -126,7 +129,7 @@ const AutomationToolsList = ({ stickyTable = false }) => {
       }
       const updated = response?.data?.data?.workflows_update_ai_settings;
       setAutomations((rows) => rows.map((row) => (row.id === target.id ? { ...row, ...updated } : row)));
-      snackbar.success('Saved. Nubi picks this up within 5 minutes.');
+      snackbar.success(`Saved. ${assistant} picks this up within 5 minutes.`);
       setTarget(null);
     } catch {
       snackbar.error('Failed to save the automation settings');
@@ -155,7 +158,7 @@ const AutomationToolsList = ({ stickyTable = false }) => {
                 Offered
               </Chip>
             ) : (
-              <Tooltip title={NOT_OFFERED_REASONS[w.not_offered_reason] || 'Nubi is not offered it.'} placement='top'>
+              <Tooltip title={fillBrandTokens(NOT_OFFERED_REASONS[w.not_offered_reason]) || `${assistant} is not offered it.`} placement='top'>
                 <span>
                   <Chip size='sm' variant='tag' tone='neutral'>
                     Not offered
@@ -171,7 +174,9 @@ const AutomationToolsList = ({ stickyTable = false }) => {
                 {w.ai_invocable ? (
                   <Tooltip
                     title={
-                      w.ai_auto_approve ? 'Nubi runs it without asking. Permission checks still apply.' : 'Nubi asks for approval before every run.'
+                      w.ai_auto_approve
+                        ? `${assistant} runs it without asking. Permission checks still apply.`
+                        : `${assistant} asks for approval before every run.`
                     }
                     placement='top'
                   >
@@ -194,7 +199,7 @@ const AutomationToolsList = ({ stickyTable = false }) => {
           },
           { text: w.created_by_user?.display_name || w.created_by_user?.username || '-' },
         ]),
-    [automations, search, offeredFilter, accountName, openManage]
+    [automations, search, offeredFilter, accountName, openManage, assistant]
   );
 
   const selectedOffered = OFFERED_OPTIONS.find((o) => o.value === offeredFilter) ?? null;
@@ -206,7 +211,7 @@ const AutomationToolsList = ({ stickyTable = false }) => {
           <Stack direction='row' alignItems='center' spacing={1}>
             <FilterDropdown
               id='automation-tools-offered-filter'
-              label='Offered to Nubi'
+              label={`Offered to ${assistant}`}
               options={OFFERED_OPTIONS}
               value={selectedOffered}
               onSelect={(_e, item) => setOfferedFilter(item?.value || '')}
@@ -219,7 +224,7 @@ const AutomationToolsList = ({ stickyTable = false }) => {
             id='automation-tools'
             loading={loading}
             tableData={tableData}
-            headers={HEADERS}
+            headers={HEADERS.map(fillBrandTokens)}
             totalRows={tableData.length}
             rowsPerPage={tableData.length || 10}
             stickyHeader={stickyTable}
@@ -227,13 +232,13 @@ const AutomationToolsList = ({ stickyTable = false }) => {
           />
         </ListingLayout.Body>
       </ListingLayout>
-      <Modal width='sm' open={!!target} handleClose={() => setTarget(null)} title={target ? `Nubi settings · ${target.name}` : ''}>
+      <Modal width='sm' open={!!target} handleClose={() => setTarget(null)} title={target ? `${assistant} settings · ${target.name}` : ''}>
         {target && (
           <Stack spacing={2}>
             <Switch
               checked={draft.ai_invocable}
               onChange={(_e, checked) => setDraft((prev) => ({ ai_invocable: checked, ai_auto_approve: checked && prev.ai_auto_approve }))}
-              label='Nubi can run it'
+              label={`${assistant} can run it`}
               disabled={saving}
             />
             <Switch
@@ -243,7 +248,7 @@ const AutomationToolsList = ({ stickyTable = false }) => {
               disabled={saving || !draft.ai_invocable}
             />
             <Typography variant='caption' color='text.secondary' component='div'>
-              Nubi also needs a published version with an AI description and a manual trigger. Changes reach Nubi within 5 minutes.
+              {assistant} also needs a published version with an AI description and a manual trigger. Changes reach {assistant} within 5 minutes.
             </Typography>
             <Stack direction='row' spacing={1} justifyContent='flex-end'>
               <Button tone='secondary' size='md' onClick={() => setTarget(null)} disabled={saving}>

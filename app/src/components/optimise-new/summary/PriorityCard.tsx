@@ -177,14 +177,14 @@ const PriorityCard = ({ item, onOpen, onAskNubi, assistantName, showDivider = tr
         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: ds.space[1], flexShrink: 0 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1] }}>
             {onAskNubi && (
-              <Tooltip title={`Ask ${assistantName || 'Nubi'}`} placement='top'>
+              <Tooltip title={`Ask ${assistantName || 'the assistant'}`} placement='top'>
                 <span>
                   <Button
                     tone='ghost'
                     size='xs'
                     composition='icon-only'
                     icon={<SafeIcon src={getNubiIconUrl()} alt='' width={16} height={16} />}
-                    aria-label={`Ask ${assistantName || 'Nubi'} about ${item.title}`}
+                    aria-label={`Ask ${assistantName || 'the assistant'} about ${item.title}`}
                     id={`priority-ask-nubi-${item.id}`}
                     onClick={() => onAskNubi(item)}
                   />

@@ -843,7 +843,7 @@ export function ActionCard({
               </Tooltip>
             ) : null}
             {(operatorStep || sourceStep) && !appliedAt && !decided && !inFlight ? (
-              <Tooltip title={!canRun ? 'Requires write access' : 'Record that you made this change outside NudgeBee'} placement='bottom'>
+              <Tooltip title={!canRun ? 'Requires write access' : `Record that you made this change outside ${getBrandTitle()}`} placement='bottom'>
                 <span>
                   <Button
                     tone='secondary'
@@ -910,9 +910,9 @@ export function ActionCard({
               <Box component='span' sx={{ fontWeight: 'var(--ds-font-weight-semibold)' }}>
                 Run this in your terminal.{' '}
               </Box>
-              {deliveryReason || 'NudgeBee cannot run this command on this account.'}
+              {deliveryReason || `${getBrandTitle()} cannot run this command on this account.`}
               {action?.delivery_retry === true && !decided ? (
-                <Box sx={{ marginTop: 'var(--ds-space-1)' }}>If NudgeBee has been granted that permission since, run it here.</Box>
+                <Box sx={{ marginTop: 'var(--ds-space-1)' }}>If {getBrandTitle()} has been granted that permission since, run it here.</Box>
               ) : null}
             </Box>
           </Card>

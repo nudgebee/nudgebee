@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
-import { getBrandTitle } from '@hooks/useTenantBranding';
+import { getAssistantName, getBrandTitle } from '@hooks/useTenantBranding';
 import { FormControlLabel, Box, Typography, Grid, Collapse } from '@mui/material';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import VisibilityIcon from '@mui/icons-material/Visibility';
@@ -3498,9 +3498,9 @@ const IntegrationDynamicFormModal = ({
                       helpText={
                         <>
                           Filters always applied to every trace query for the selected account — the traces screen, investigation evidence and
-                          nubi&apos;s answers (e.g. a shared backend scoped to one environment: <em>workload_namespace = production</em>). Use the
-                          canonical field name, not the backend&apos;s: it is translated per provider, so it survives a provider change. Conditions in
-                          a card are combined with AND.
+                          {getAssistantName()}&apos;s answers (e.g. a shared backend scoped to one environment:{' '}
+                          <em>workload_namespace = production</em>). Use the canonical field name, not the backend&apos;s: it is translated per
+                          provider, so it survives a provider change. Conditions in a card are combined with AND.
                         </>
                       }
                       lockedText='Run Test Connection to configure default trace filters.'

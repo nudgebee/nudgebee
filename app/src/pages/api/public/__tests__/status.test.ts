@@ -7,7 +7,7 @@ const payload: StatusPayload = {
   components: [
     { id: 'dashboard', name: 'Dashboard', status: 'operational' },
     { id: 'api', name: 'API', status: 'operational' },
-    { id: 'ai', name: 'Nubi AI', status: 'outage', reason: 'health check timed out' },
+    { id: 'ai', name: 'AI Assistant', status: 'outage', reason: 'health check timed out' },
     { id: 'automation', name: 'Automation', status: 'degraded', reason: 'Temporal: connection refused' },
     { id: 'notifications', name: 'Notifications', status: 'maintenance' },
     { id: 'ingest', name: 'Data Ingest', status: 'unknown', reason: 'not configured in this environment' },

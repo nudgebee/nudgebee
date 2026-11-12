@@ -172,7 +172,7 @@ const categoryLabel = (category: MainCategory) => {
 // Nubi's avatar — tenant icon when branding provides one, initial-badge fallback.
 const NubiAvatar = ({ iconUrl, name }: { iconUrl?: string; name?: string }) =>
   iconUrl ? (
-    <SafeIcon src={iconUrl} alt={name || 'Nubi'} width={24} height={24} />
+    <SafeIcon src={iconUrl} alt={name || 'Assistant'} width={24} height={24} />
   ) : (
     <Box
       sx={{

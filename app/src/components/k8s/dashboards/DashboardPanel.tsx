@@ -5,7 +5,7 @@ import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import LinkIcon from '@mui/icons-material/Link';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import Chart from '@ui/Chart';
-import { SERIES_PALETTE } from '@shared/charts/chartPlugins';
+import { seriesPalette } from '@shared/charts/chartPlugins';
 import { formatStat } from '@shared/charts/legendChips';
 import { Banner } from '@ui/Banner';
 import { Chip } from '@ui/Chip';
@@ -850,6 +850,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
           // A slice cannot be negative, so non-positive values are dropped — said
           // out loud below, the way the cap warning names the series it left out.
           const omitted = data.series.length - slices.length;
+          const palette = seriesPalette();
           if (slices.length === 0) {
             return (
               <Box sx={{ height: '100%' }}>
@@ -894,7 +895,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
                   <Chart.Doughnut
                     values={slices.map((sl) => sl.value)}
                     labels={slices.map((sl) => sl.label)}
-                    colors={SERIES_PALETTE}
+                    colors={palette}
                     cutout='0%'
                     size='fill'
                     displayLegend={false}
@@ -921,7 +922,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
                           width: ds.space[2],
                           height: ds.space[2],
                           borderRadius: ds.radius.sm,
-                          background: SERIES_PALETTE[i % SERIES_PALETTE.length],
+                          background: palette[i % palette.length],
                           flexShrink: 0,
                         }}
                       />

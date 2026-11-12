@@ -8,6 +8,7 @@ import MCPConfigList from '@components/llm/MCPConfigList';
 import AdminAccountFilter from './AdminAccountFilter';
 import useAdminAction from '@components/user-management/useAdminAction';
 import { ds } from '@utils/colors';
+import { toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 
 /**
  * Admin → AI & Tools → Tools & MCP. Merges ListTools (self-fetches via
@@ -20,6 +21,7 @@ import { ds } from '@utils/colors';
  * was missed in the initial move and is restored here.
  */
 const ToolsAndMCPAdminTab = ({ stickyTable = false }) => {
+  const assistant = toAssistantLabel(useBrandingConfig().assistantName);
   const [activeSubTab, setActiveSubTab] = useState('tools');
   const [accountId, setAccountId] = useState('');
 
@@ -67,8 +69,8 @@ const ToolsAndMCPAdminTab = ({ stickyTable = false }) => {
               actionsPlacement='inline'
               message={
                 <>
-                  Automations Nubi can run as tools, and whether each asks first. <strong>Manage</strong> changes both; the AI description and trigger
-                  are edited in the <strong>automation</strong> itself.
+                  Automations {assistant} can run as tools, and whether each asks first. <strong>Manage</strong> changes both; the AI description and
+                  trigger are edited in the <strong>automation</strong> itself.
                 </>
               }
               actions={[{ label: 'Open Automations', onClick: () => window.open('/automation', '_blank') }]}

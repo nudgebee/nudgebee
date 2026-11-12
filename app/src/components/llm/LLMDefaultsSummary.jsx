@@ -4,6 +4,7 @@ import { Box, Typography } from '@mui/material';
 import { Banner } from '@ui/Banner';
 import { Chip } from '@ui/Chip';
 import { ds } from '@utils/colors';
+import { getBrandTitle } from '@hooks/useTenantBranding';
 
 // Renders what an LLM integration change does to each account, from the report
 // of integrations_check_llm_defaults. Used by the LLM modal's save prompts and by
@@ -11,7 +12,7 @@ import { ds } from '@utils/colors';
 
 const targetLabel = (impact) => {
   if (impact.after_source === 'platform') {
-    return 'the LLM provided by Nudgebee';
+    return `the LLM provided by ${getBrandTitle()}`;
   }
   if (impact.after_source === 'none') {
     return 'no LLM';
@@ -85,7 +86,7 @@ const LLMDefaultsSummary = ({ report, action }) => {
             tone='critical'
             surface='section'
             title={action ? `Can't ${action} this config yet` : "This change can't be made yet"}
-            message="These accounts would be left without an LLM. There's no organisation default or LLM provided by Nudgebee to fall back on."
+            message={`These accounts would be left without an LLM. There's no organisation default or LLM provided by ${getBrandTitle()} to fall back on.`}
           />
           <Section title='Accounts affected'>
             <AccountChips accounts={blocked} />

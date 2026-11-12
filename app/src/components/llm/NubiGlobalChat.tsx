@@ -46,7 +46,7 @@ const NubiGlobalChat: React.FC = () => {
   // branding config resolves.
   const { isWhiteLabel, loading: brandingLoading } = useBrandingConfig();
 
-  const welcomeTemplates = useMemo(() => buildNubiWelcomeTemplates(assistantName || 'Nubi'), [assistantName]);
+  const welcomeTemplates = useMemo(() => buildNubiWelcomeTemplates(assistantName || 'your assistant'), [assistantName]);
   const [welcomeIdx, setWelcomeIdx] = useState(0);
   const welcomeMessage = welcomeTemplates[welcomeIdx % welcomeTemplates.length];
 

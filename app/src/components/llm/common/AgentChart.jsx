@@ -3,7 +3,7 @@ import React, { useMemo } from 'react';
 import { Box, Typography } from '@mui/material';
 import { ds } from '@utils/colors';
 import Chart from '@ui/Chart';
-import { SERIES_PALETTE } from '@shared/charts/chartPlugins';
+import { seriesPalette } from '@shared/charts/chartPlugins';
 
 /**
  * AgentChart renders a chart from an agent-emitted ```nb-chart spec embedded in a
@@ -158,7 +158,8 @@ const AgentChart = ({ spec }) => {
     // Chart on the left, a full legend on the right — uses the horizontal space a
     // doughnut otherwise leaves empty and lists every slice (the built-in Chart.js
     // legend clips when there are many labels) with its value and share.
-    const colors = parsed.labels.map((_, i) => SERIES_PALETTE[i % SERIES_PALETTE.length]);
+    const palette = seriesPalette();
+    const colors = parsed.labels.map((_, i) => palette[i % palette.length]);
     const total = parsed.values.reduce((a, b) => a + b, 0);
     chart = (
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: ds.space[4] }}>

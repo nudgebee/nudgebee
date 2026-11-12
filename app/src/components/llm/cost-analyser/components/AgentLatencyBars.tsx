@@ -12,7 +12,7 @@ import { Box } from '@mui/material';
 import Chart from '@ui/Chart';
 import { Chip } from '@ui/Chip';
 import { ProgressLinear } from '@ui/ProgressLinear';
-import { PASTEL_PALETTE } from './palette';
+import { seriesPalette } from '@shared/charts/chartPlugins';
 import { makeExternalTooltip } from './chartKit';
 import { fmtDuration } from '../format';
 import type { AgentLatencyProfile } from '@api1/ai-cost';
@@ -30,10 +30,11 @@ interface AgentLatencyBarsProps {
   id?: string;
 }
 
-const SERIES: { key: 'p50_seconds' | 'p90_seconds' | 'p99_seconds'; label: string; color: string }[] = [
-  { key: 'p50_seconds', label: 'p50 (median)', color: PASTEL_PALETTE[1] }, // sage
-  { key: 'p90_seconds', label: 'p90', color: PASTEL_PALETTE[0] }, // sky
-  { key: 'p99_seconds', label: 'p99', color: PASTEL_PALETTE[3] }, // blush
+// `slot` indexes the series ramp, resolved at render so a branded palette applies.
+const SERIES_DEFS: { key: 'p50_seconds' | 'p90_seconds' | 'p99_seconds'; label: string; slot: number }[] = [
+  { key: 'p50_seconds', label: 'p50 (median)', slot: 1 }, // sage
+  { key: 'p90_seconds', label: 'p90', slot: 0 }, // sky
+  { key: 'p99_seconds', label: 'p99', slot: 3 }, // blush
 ];
 
 const ms = (s: number) => s * 1000;
@@ -58,6 +59,12 @@ export function AgentLatencyBars({ profiles, thresholdSeconds, percentile, onSel
   // directly to this node's style, bypassing React's render cycle entirely.
   const overlayRef = React.useRef<HTMLDivElement>(null);
 
+  // Keyed on the resolved ramp, so the memoised datasets repaint if the brand palette changes.
+  const paletteKey = seriesPalette().join(',');
+  const SERIES = React.useMemo(() => {
+    const palette = paletteKey.split(',');
+    return SERIES_DEFS.map((s) => ({ ...s, color: palette[s.slot] }));
+  }, [paletteKey]);
   const labels = React.useMemo(() => profiles.map((p) => p.agent_name || 'agent'), [profiles]);
   const datasets = React.useMemo(
     () =>
@@ -69,7 +76,7 @@ export function AgentLatencyBars({ profiles, thresholdSeconds, percentile, onSel
         borderRadius: 3,
         maxBarThickness: 14,
       })),
-    [profiles, thresholdSeconds]
+    [profiles, thresholdSeconds, SERIES]
   );
 
   // Value labels at the end of each bar — read p50/p90/p99 without hovering.

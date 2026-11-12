@@ -11,6 +11,7 @@ import { isSuperAdmin, isTenantAdmin } from '@lib/auth';
 import { toast as snackbar } from '@ui/Toast';
 import { getLlmIdentifierValidationMessage, parseHttpResponseBodyMessage } from 'src/utils/common';
 import { ds } from '@utils/colors';
+import { toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 import KeyValueEditor from '@shared/forms/KeyValueEditor';
 import OrgScopeField, { isOrgScope, SCOPE_SELECTED_ACCOUNTS } from './OrgScopeField';
 
@@ -20,6 +21,7 @@ const STATUS_OPTIONS = [
 ];
 
 const CreateTool = ({ accountId, handleClose, allTools, editMode = false, toolData = null, scopeOptions = null, initialVisibility = 'account' }) => {
+  const assistant = toAssistantLabel(useBrandingConfig().assistantName);
   const [description, setDescription] = React.useState(editMode && toolData ? toolData.description : '');
   const [name, setName] = React.useState(editMode && toolData ? toolData.name : '');
   const [toolType] = React.useState(editMode && toolData ? (toolData.executor_type || '').toLowerCase() : 'container');
@@ -283,7 +285,8 @@ const CreateTool = ({ accountId, handleClose, allTools, editMode = false, toolDa
                 label='Read-only'
               />
               <Typography variant='caption' color='text.secondary' component='div'>
-                On: the tool runs without asking. Off: it changes something, so Nubi asks for approval first and alert investigations never run it.
+                On: the tool runs without asking. Off: it changes something, so {assistant} asks for approval first and alert investigations never run
+                it.
                 {savedAsWrite && !canMarkReadOnly ? ' Only a tenant admin or super admin can turn it back to read-only.' : ''}
               </Typography>
             </Box>

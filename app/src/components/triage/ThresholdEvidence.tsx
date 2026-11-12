@@ -26,6 +26,7 @@ import { firingPattern, offersNumber, recommendationDisplay, recommendationTypeO
 import ThresholdApplyPanel from './ThresholdApplyPanel';
 import { Card } from '@ui/Card';
 import { ds, resolveColor, resolveColors, withAlpha } from 'src/utils/colors';
+import { fillBrandTokens } from '@hooks/useTenantBranding';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, PointElement, LineElement, Title, ChartTooltip, Legend);
 
@@ -40,7 +41,7 @@ const STAT_TOOLTIPS: Record<string, string> = {
   firings: 'Total number of times this alert fired in the analysis window',
   avg_day: 'Average alert firings per day',
   resolution: 'Percentage of firings that cleared at the source (they have a start and a later end)',
-  engagement: 'Percentage of firings whose status someone changed in Nudgebee',
+  engagement: 'Percentage of firings whose status someone changed in {brand}',
   transient: 'Percentage of alerts that auto-resolved within 10 minutes — often indicates flapping or overly sensitive thresholds',
   duration_p90: '90th percentile of how long each alert stayed in firing state before resolving',
   flapping: 'Percentage of alerts that rapidly toggled between firing and OK — indicates an unstable threshold boundary',
@@ -793,7 +794,11 @@ const ThresholdEvidence: React.FC<ThresholdEvidenceProps> = ({ data }) => {
               {alert_quality && (
                 <>
                   <TippedStat label='Resolution' tooltip={STAT_TOOLTIPS.resolution} value={formatPercent(alert_quality.resolution_rate)} />
-                  <TippedStat label='Engagement' tooltip={STAT_TOOLTIPS.engagement} value={formatPercent(alert_quality.engagement_rate)} />
+                  <TippedStat
+                    label='Engagement'
+                    tooltip={fillBrandTokens(STAT_TOOLTIPS.engagement)}
+                    value={formatPercent(alert_quality.engagement_rate)}
+                  />
                   <TippedStat label='Transient' tooltip={STAT_TOOLTIPS.transient} value={formatPercent(alert_quality.transient_rate)} />
                   {alert_quality.duration_p90 > 0 && (
                     <TippedStat label='Duration P90' tooltip={STAT_TOOLTIPS.duration_p90} value={formatDuration(alert_quality.duration_p90)} />

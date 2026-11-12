@@ -736,6 +736,26 @@ function SectionCaption({ label, collapsible, expanded, onToggle, highlighted = 
   );
 }
 
+// The "Ask <assistant>" hand-off. Its --ds-ai-* tokens default to the primary
+// tone, so this is a stock primary button unless a brand restyles it (e.g. a
+// white fill with a gradient outline). The stroke is a border-box background
+// layer because a gradient cannot be a border-color.
+const aiLayers = (fill) => `linear-gradient(${fill}, ${fill}) padding-box, var(--ds-ai-stroke) border-box`;
+// A flex wrapper so the button lays out exactly as the flex item it was. The
+// doubled class out-ranks the Button's own :hover / .Mui-disabled border rules,
+// which would otherwise paint a solid border over a gradient stroke.
+const ASK_AI_BUTTON_SX = {
+  display: 'flex',
+  flexShrink: 0,
+  '& .ask-ai-button.ask-ai-button': {
+    color: 'var(--ds-ai-ink)',
+    border: 'var(--ds-ai-stroke-width) solid transparent',
+    background: aiLayers('var(--ds-ai-fill)'),
+  },
+  '& .ask-ai-button.ask-ai-button:not(.Mui-disabled):hover': { background: aiLayers('var(--ds-ai-fill-hover)') },
+  '& .ask-ai-button.ask-ai-button:not(.Mui-disabled):active': { background: aiLayers('var(--ds-ai-fill-active)') },
+};
+
 const scrollboxSx = {
   maxHeight: `${MAX_LIST_HEIGHT}px`,
   overflowY: 'auto',
@@ -2293,17 +2313,19 @@ function GlobalPageSearch({ hasClusterDropdown = true }) {
               right, rather than as its own row below (the former AskAiPinnedRow).
               Stays visible even mid @account-pick — unlike that row, this is a
               persistent shortcut, not a per-query "no match" hand-off. */}
-          <DsButton
-            id='global-search-ask-ai-top'
-            tone='primary'
-            size='sm'
-            icon={<SafeIcon src={nubiIconUrl} alt='' width={14} height={14} />}
-            onClick={() => handleAskAi(search.trim())}
-            loading={askingAi}
-            sx={{ flexShrink: 0 }}
-          >
-            Ask {assistantName}
-          </DsButton>
+          <Box sx={ASK_AI_BUTTON_SX}>
+            <DsButton
+              id='global-search-ask-ai-top'
+              className='ask-ai-button'
+              tone='primary'
+              size='sm'
+              icon={<SafeIcon src={nubiIconUrl} alt='' width={14} height={14} />}
+              onClick={() => handleAskAi(search.trim())}
+              loading={askingAi}
+            >
+              Ask {assistantName}
+            </DsButton>
+          </Box>
         </Box>
 
         <OptionsList

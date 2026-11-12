@@ -32,7 +32,7 @@ export const TYPE_FILTERS = [
   { label: 'Hourly summary', value: 'summary', kinds: ['grouped_anomaly', 'grouped_slo_alert'] },
   { label: 'Weekly digest', value: 'digest', kinds: ['weekly_digest_events', 'recommendation_nudge_digest'] },
   { label: 'Approval', value: 'approval', kinds: ['approval', 'email:approval_request'] },
-  { label: 'Sent from Nubi', value: 'nubi', kinds: ['nubi_message'] },
+  { label: 'Sent from {Assistant}', value: 'nubi', kinds: ['nubi_message'] },
 ];
 
 export const STATUS_FILTERS = [
@@ -50,15 +50,19 @@ const KIND_LABELS: Record<string, string> = {
   recommendation_nudge_digest: 'Recommendation digest',
   approval: 'Approval',
   automation: 'Automation',
-  nubi_message: 'Sent from Nubi',
+  nubi_message: 'Sent from {Assistant}',
   remediation: 'Remediation',
   generic: 'Message',
   'email:approval_request': 'Approval',
 };
 
-export const typeLabel = (kind?: string | null): string => {
+// `assistant` is the caller's sentence-cased assistant name (useBrandingConfig), so the label
+// repaints once branding resolves; before then it reads "the assistant".
+export const withAssistant = (text: string, assistant?: string | null): string => text.replace(/\{Assistant\}/g, assistant || 'the assistant');
+
+export const typeLabel = (kind?: string | null, assistant?: string | null): string => {
   if (!kind) return 'Message';
-  if (KIND_LABELS[kind]) return KIND_LABELS[kind];
+  if (KIND_LABELS[kind]) return withAssistant(KIND_LABELS[kind], assistant);
   if (kind.startsWith('email:')) return 'Email';
   const words = kind.replace(/_/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);

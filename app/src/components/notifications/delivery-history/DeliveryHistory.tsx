@@ -11,7 +11,7 @@ import { Link } from '@ui/Link';
 import CustomTable from '@shared/tables/CustomTable';
 import apiUser from '@api1/user';
 import deliveriesApi, { Delivery, DestinationSummary } from '@api1/notification/deliveries';
-import { useBrandingConfig } from '@hooks/useTenantBranding';
+import { toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 import { useData } from '@context/DataContext';
 import { ds } from '@utils/colors';
 import DeliveryDetail from './DeliveryDetail';
@@ -28,6 +28,7 @@ import {
   statusLine,
   summaryLabel,
   typeLabel,
+  withAssistant,
 } from './deliveryText';
 
 const RANGES = [
@@ -85,7 +86,9 @@ const StatusCell = ({ delivery, brand }: { delivery: Delivery; brand: string }) 
 // one row per send to a destination, reading as its last attempt.
 const DeliveryHistory = () => {
   const router = useRouter();
-  const { title: brand } = useBrandingConfig();
+  const { title: brand, assistantName } = useBrandingConfig();
+  const assistant = toAssistantLabel(assistantName);
+  const typeFilters = useMemo(() => TYPE_FILTERS.map((t) => ({ ...t, label: withAssistant(t.label, assistant) })), [assistant]);
   const { allCluster } = useData();
   const alertFingerprint = queryValue(router.query.alert);
   const linkedType = TYPE_FILTERS.some((t) => t.value === queryValue(router.query.type)) ? queryValue(router.query.type) : '';
@@ -204,8 +207,10 @@ const DeliveryHistory = () => {
           {
             component: (
               <Box sx={{ minWidth: 0 }}>
-                <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.medium }}>{delivery.title || typeLabel(delivery.kind)}</Typography>
-                <Secondary>{`${typeLabel(delivery.kind)}${delivery.thread_id ? ' · in the alert’s thread' : ''}`}</Secondary>
+                <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.medium }}>
+                  {delivery.title || typeLabel(delivery.kind, assistant)}
+                </Typography>
+                <Secondary>{`${typeLabel(delivery.kind, assistant)}${delivery.thread_id ? ' · in the alert’s thread' : ''}`}</Secondary>
               </Box>
             ),
           },
@@ -237,7 +242,7 @@ const DeliveryHistory = () => {
           },
         ];
       }),
-    [rows, brand, accountName]
+    [rows, brand, assistant, accountName]
   );
 
   const filtered = range !== '7d' || platform || destination || status || type || fingerprint;
@@ -302,8 +307,8 @@ const DeliveryHistory = () => {
         <FilterDropdown
           id='delivery-history-type-filter'
           label='Type'
-          options={TYPE_FILTERS}
-          value={TYPE_FILTERS.find((t) => t.value === type) ?? null}
+          options={typeFilters}
+          value={typeFilters.find((t) => t.value === type) ?? null}
           onSelect={pick(setType)}
         />
         {fingerprint && (

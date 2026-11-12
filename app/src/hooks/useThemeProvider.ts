@@ -34,6 +34,13 @@ export function useThemeProvider(): { theme: Theme; isReady: boolean } {
         }
       }
     }
+    // Opt-in app-wide keyboard focus ring (global.css). Only a brand that sets
+    // --ds-focus-ring gets it; every other host keeps the browser default.
+    if (colorTokens && typeof colorTokens === 'object' && typeof colorTokens['--ds-focus-ring'] === 'string') {
+      document.documentElement.dataset.brandFocusRing = 'true';
+    } else {
+      delete document.documentElement.dataset.brandFocusRing;
+    }
 
     // Brand font remap: many components hardcode `fontFamily: 'Poppins' | 'Roboto'`
     // inline, so theme/token font changes never reach them. A tenant can supply a

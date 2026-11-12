@@ -16,12 +16,12 @@
  *                 brand-toned interactive marks.
  *   - danger    — stays on --ds-red-*. Destructive never absorbs brand.
  *   - link      — stays on --ds-blue-600 (per Q1 — links rely on convention).
- *   - focus     — outline uses --ds-yellow-500 (Nudgebee Yellow). Keyboard
+ *   - focus     — outline uses --ds-focus-ring (house: Nudgebee Yellow). Keyboard
  *                 signal is unmistakable on both navy and white surfaces.
  *
  * Trailing accent (added 2026-05-09):
  *   `<Button trailingAccent={<ArrowForward/>}>Optimize</Button>` renders a
- *   yellow-tile (--ds-yellow-500 bg, --ds-brand-700 ink) at the right edge.
+ *   accent tile (--ds-accent bg, --ds-accent-ink ink; house: yellow on navy) at the right edge.
  *   Reserved for *the* page CTA. Don't combine with composition='icon-only'
  *   or tone='link'. Don't use for ambient secondary actions.
  *
@@ -51,7 +51,7 @@ interface BaseButtonProps {
   iconPlacement?: IconPlacement;
   /**
    * Trailing visual accent — renders the given icon inside a yellow-tile
-   * (Nudgebee Yellow `--ds-yellow-500` bg, `--ds-brand-700` ink) at the right
+   * (`--ds-accent` bg, `--ds-accent-ink` ink — Nudgebee Yellow on the house brand) at the right
    * edge of the button. Reserved for *the* primary CTA on a page (Apply,
    * Optimize, Continue). Don't combine with `composition='icon-only'` or
    * `tone='link'`. Don't use for ambient secondary actions — the yellow draws
@@ -283,8 +283,8 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
           justifyContent: 'center',
           width: `${tokens.accentSize}px`,
           height: `${tokens.accentSize}px`,
-          backgroundColor: 'var(--ds-yellow-500)',
-          color: 'var(--ds-brand-700)',
+          backgroundColor: 'var(--ds-accent)',
+          color: 'var(--ds-accent-ink)',
           borderRadius: 'var(--ds-radius-sm)',
           flexShrink: 0,
           '& svg, & .MuiSvgIcon-root': {
@@ -369,11 +369,11 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
           : {
               backgroundColor: palette.bgActive,
             },
-        // Focus ring uses the brand-yellow accent (Nudgebee Yellow #FACF39) so
+        // Focus ring is --ds-focus-ring (house: Nudgebee Yellow #FACF39) so
         // the keyboard-focus signal is unmistakable on both navy and white
         // surfaces and stays inside the brand palette. Approved 2026-05-09.
         '&.Mui-focusVisible': {
-          outline: '2px solid var(--ds-yellow-500)',
+          outline: '2px solid var(--ds-focus-ring)',
           outlineOffset: '2px',
         },
         '&.Mui-disabled': {

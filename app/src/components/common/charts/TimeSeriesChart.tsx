@@ -20,7 +20,7 @@ import * as React from 'react';
 import { Box } from '@mui/material';
 import BarChart from './BarChart';
 import SeriesChart from './SeriesChart';
-import { averageLine, baseChartOptions, stackedTotalLabels, withAlpha, SERIES_PALETTE, type YTickFormat } from './chartPlugins';
+import { averageLine, baseChartOptions, stackedTotalLabels, withAlpha, seriesPalette, type YTickFormat } from './chartPlugins';
 import { compactCurrency } from './externalTooltip';
 
 export interface SeriesDatum {
@@ -85,7 +85,10 @@ function areaFill(color: string, strong: boolean) {
 /** Module-level so these defaults keep one identity across renders — inline
  *  defaults would be new functions each render and defeat the memos keyed on
  *  them (`datasets` on colorFor, `endLabels` on format). */
-const paletteColorFor = (_key: string, index: number) => SERIES_PALETTE[index % SERIES_PALETTE.length];
+const paletteColorFor = (_key: string, index: number) => {
+  const palette = seriesPalette();
+  return palette[index % palette.length];
+};
 const roundedFormat = (value: number) => String(Math.round(value));
 
 export function TimeSeriesChart({
@@ -108,6 +111,9 @@ export function TimeSeriesChart({
   const isArea = shape === 'area';
   const stacked = isBar || isArea;
 
+  // The default palette comes from the brand's --ds-chart-* tokens; keying on it
+  // repaints a chart drawn before the brand applied.
+  const paletteKey = colorFor === paletteColorFor ? seriesPalette().join(',') : '';
   const datasets = React.useMemo(
     () =>
       series.map(({ key, data }, i) => {
@@ -142,7 +148,7 @@ export function TimeSeriesChart({
           tension: 0.35,
         };
       }),
-    [series, colorFor, isBar, isArea, referenceKeys]
+    [series, colorFor, isBar, isArea, referenceKeys, paletteKey]
   );
 
   const seriesTotals = React.useMemo(() => {

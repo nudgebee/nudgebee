@@ -420,7 +420,7 @@ const PageLayout = ({ children }) => {
     faviconUrl: brandingFaviconUrl,
     loading: brandingLoading,
     assistantName,
-    nubiIconUrl,
+    nubiIconRailUrl,
   } = useTenantBranding();
 
   // Logo and favicon come from the branding config, with no house-brand fallback.
@@ -570,7 +570,7 @@ const PageLayout = ({ children }) => {
       // Chats, AI & Tools) docked to this rail — see AskNudgebeeLayoutV2.
       {
         path: '/ask-nudgebee',
-        icon: nubiIconUrl,
+        icon: nubiIconRailUrl,
         text: toAssistantLabel(assistantName),
         id: 'nubi-sidenavbutton',
         module: 'ai_conversations',
@@ -870,7 +870,7 @@ const PageLayout = ({ children }) => {
       const allModules = [...new Set(item.subItems.flatMap((sub) => sub.modules ?? (sub.module ? [sub.module] : [])))];
       return { ...gated, disabled: true, disabledTooltip: tooltipForModules(allModules) };
     });
-  }, [selectedCluster?.value, session, llmAnalyserEnabled, assistantName, nubiIconUrl, extraSections]);
+  }, [selectedCluster?.value, session, llmAnalyserEnabled, assistantName, nubiIconRailUrl, extraSections]);
 
   // Route/Page Type Detection
   const pageFlags = useMemo(
@@ -1376,7 +1376,7 @@ const styles = {
     height: '100%',
     position: 'absolute',
     left: 0,
-    background: ds.yellow[500],
+    background: ds.accent,
   },
   iconContainer: {
     display: 'flex',

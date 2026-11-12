@@ -22,6 +22,7 @@ import apiAskNudgebee from '@api1/ask-nudgebee';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { computeTierDefaults } from '@utils/tierDefaults';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
+import { getBrandTitle } from '@hooks/useTenantBranding';
 import LLMDefaultsSummary, { needsLLMDefaultsConfirm } from './LLMDefaultsSummary';
 import DecisionModelSection, {
   decisionConfigValues,
@@ -3484,7 +3485,7 @@ const AddLLMConfigModal = ({ open, onClose, editData, onSaved, accountId }) => {
               <>
                 <Typography sx={{ fontSize: ds.text.body, color: ds.gray[700], lineHeight: 1.5 }}>
                   {defaultsPrompt.report.env_configured
-                    ? "Accounts that don't have their own default currently use the LLM provided by Nudgebee. Make this config the organisation default to switch them to it."
+                    ? `Accounts that don't have their own default currently use the LLM provided by ${getBrandTitle()}. Make this config the organisation default to switch them to it.`
                     : "Your organisation doesn't have a default LLM yet. Accounts that don't have their own default can't use AI features until you set one. You can make this config the default below."}
                 </Typography>
                 <Checkbox

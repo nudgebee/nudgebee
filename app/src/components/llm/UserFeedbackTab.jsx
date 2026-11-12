@@ -8,7 +8,7 @@ import apiAskNudgebee from '@api1/ask-nudgebee';
 import apiUsers from '@api1/user';
 import CustomTable from '@shared/tables/CustomTable';
 import { Link } from '@ui/Link';
-import { DEFAULT_TITLE } from '@hooks/useTenantBranding';
+import { fillBrandTokens } from '@hooks/useTenantBranding';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
 import Text from '@shared/format/Text';
 import dayjs from 'dayjs';
@@ -41,7 +41,7 @@ const MODULE_NAMES = {
   loki: 'Loki Query',
   prometheus: 'Prometheus Query',
   es: 'ElasticSearch Query',
-  'new-investigation': `Ask ${DEFAULT_TITLE}`,
+  'new-investigation': 'Ask {brand}',
 };
 
 const MODULES = ['investigate', 'loki', 'prometheus', 'es', 'new-investigation'].map((item) => ({
@@ -122,7 +122,7 @@ const UserFeedbackTab = ({ accountId, stickyTable = false }) => {
           {
             text: moduleHref ? (
               <Link href={moduleHref} openInNew>
-                {MODULE_NAMES[item.module] ?? item.module}
+                {fillBrandTokens(MODULE_NAMES[item.module]) ?? item.module}
               </Link>
             ) : (
               item.module
@@ -179,7 +179,7 @@ const UserFeedbackTab = ({ accountId, stickyTable = false }) => {
       >
         <FilterDropdown
           label='Module'
-          options={MODULES}
+          options={MODULES.map((m) => ({ ...m, label: fillBrandTokens(m.label) }))}
           value={selectedModule}
           onSelect={(e) => {
             setSelectedModule(e?.target?.value);

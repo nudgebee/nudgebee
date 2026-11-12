@@ -111,14 +111,14 @@ const RowActions = memo(({ rowId, rec, ticketId, assistantName, onAskNubi, onRes
           </span>
         </Tooltip>
       )}
-      <Tooltip title={`Ask ${assistantName || 'Nubi'}`} placement='top' slotProps={TOOLTIP_UNDER_MENU}>
+      <Tooltip title={`Ask ${assistantName || 'the assistant'}`} placement='top' slotProps={TOOLTIP_UNDER_MENU}>
         <span>
           <Button
             tone='ghost'
             size='xs'
             composition='icon-only'
             icon={<SafeIcon src={getNubiIconUrl()} alt='' width={16} height={16} />}
-            aria-label={`Ask ${assistantName || 'Nubi'}`}
+            aria-label={`Ask ${assistantName || 'the assistant'}`}
             id={`action-ask-nubi-${rowId}`}
             onClick={() => onAskNubi(rec)}
           />

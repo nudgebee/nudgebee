@@ -812,7 +812,7 @@ const Header1 = ({ showBorder = false }) => {
           sx={{
             width: '100%',
             background: ds.background[100],
-            borderBottom: `2px solid ${ds.blue[100]}`,
+            borderBottom: `2px solid ${ds.headerDivider}`,
           }}
         >
           <Box

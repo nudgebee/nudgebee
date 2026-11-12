@@ -28,8 +28,21 @@ export function withAlpha(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-/** Default categorical ramp for series colours when the caller injects none. */
+/** House categorical ramp — the fallback for each `--ds-chart-N` slot. */
 export const SERIES_PALETTE = ['#5B9BD5', '#70AD63', '#9B79D0', '#DB7C92', '#3FB8AE', '#A6B23C', '#C66BA6', '#6E86A8'];
+
+/**
+ * Categorical ramp for series colours when the caller injects none: the brand's
+ * `--ds-chart-1..8`, read at call time so a branded palette applies. Each slot
+ * falls back to SERIES_PALETTE during SSR, when unset, or when not `#rrggbb`
+ * (canvas needs a concrete colour and `withAlpha` fades hex only).
+ */
+export function seriesPalette(): string[] {
+  return SERIES_PALETTE.map((fallback, i) => {
+    const value = resolveColor(`var(--ds-chart-${i + 1})`);
+    return /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
+  });
+}
 
 export type YTickFormat = 'cost' | 'int' | ((v: number) => string);
 
