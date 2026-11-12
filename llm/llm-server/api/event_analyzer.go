@@ -2727,8 +2727,6 @@ func generateEventAnalysisPrompt(ctx *security.RequestContext, event events.Even
 		eventAnalsysisPrompt = eventAnalsysisPrompt + buildRelatedAlertsUnavailableBlock()
 	}
 
-	eventAnalsysisPrompt = eventAnalsysisPrompt + buildConfirmingCheckBlock(capNamespace, capWorkload)
-
 	accountPrompt, _, _ := core.AgentAdditionalInstructionsAndToolsAndConfigs(ctx, request.AccountId, "event_log_analysis")
 	debugAnalysisEnabled := true
 	debugAnalysisSkipReason := ""
@@ -3633,16 +3631,11 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				ctx.GetLogger().Info("analyzer: no <change_plan> block in investigation",
 					"event_id", request.EventId, "investigation_bytes", len(investigationResponse))
 			}
-			// Phase 1 of the recurring-alert follow-up to #38489: record the check
-			// the investigation names as proof of its cause. Nothing reads it back
-			// yet; it is stored so its specificity and re-runnability can be
-			// measured on real investigations.
-			check := recordConfirmingCheck(ctx, dbManager, investigationResponse, investigationMessageId, request.EventId, request.AccountId, workloadNamespace, workloadName, eventData.Title)
 			stripped := stripConfirmingCheckBlock(stripChangePlanBlock(investigationResponse))
 			cleaned := withOutlookLine(stripped, joinOutlookLines(fallbackCriticalLine(stripped, criticalLine), eventOutlookLine(ctx, eventAnalysisRepo, request.AccountId, eventData, time.Now())))
 			response.Summary = cleaned
 			investigationText = cleaned
-			err = eventAnalysisRepo.UpsertEventAnalysis(ctx, request.EventId, marshalInvestigationAnalysis(changePlan, check), cleaned, string(events.AnalysisStatusCompleted), eventData.Fingerprint, request.AccountId, eventData.AggregationKey, events.AnalysisTypeInvestigation)
+			err = eventAnalysisRepo.UpsertEventAnalysis(ctx, request.EventId, marshalCodeChangePlan(changePlan), cleaned, string(events.AnalysisStatusCompleted), eventData.Fingerprint, request.AccountId, eventData.AggregationKey, events.AnalysisTypeInvestigation)
 			if err != nil {
 				ctx.GetLogger().Error("unable to update status after root-cause", "error", err, "eventId", request.EventId)
 			} else {
