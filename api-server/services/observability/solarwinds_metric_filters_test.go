@@ -259,6 +259,32 @@ func TestSWApplyQueryText_RoundTrip(t *testing.T) {
 	assert.Error(t, err, "an unknown parameter is refused, not ignored")
 }
 
+// SWO ignores a negated wildcard and returns every series, so text carrying one must
+// fail rather than come back as an unfiltered answer. Exact negations and positive
+// wildcards are unaffected.
+func TestSWApplyQueryText_RefusesNegatedWildcard(t *testing.T) {
+	base := swMeasurementQuery{aggregateBy: "AVG"}
+	for _, filter := range []string{
+		"NOT k8s.pod.name:llm-server-*",
+		"k8s.namespace.name:shop NOT k8s.pod.name:api-*",
+		"(NOT k8s.pod.name:a*b)",
+	} {
+		_, _, err := swApplyQueryText("k8s.pod.memory.working_set | filter: "+filter, base)
+		require.Error(t, err, filter)
+		assert.Contains(t, err.Error(), "negates a wildcard", filter)
+	}
+	for _, filter := range []string{
+		"NOT k8s.namespace.name:kube-system",
+		"k8s.pod.name:api-* NOT k8s.namespace.name:kube-system",
+		"(k8s.pod.name:api-* OR k8s.pod.name:web-*)",
+		`NOT team:"a*b"`,
+	} {
+		_, q, err := swApplyQueryText("k8s.pod.memory.working_set | filter: "+filter, base)
+		require.NoError(t, err, filter)
+		assert.Equal(t, filter, q.filter)
+	}
+}
+
 func TestSWQueryText_RoundTripsAnyValue(t *testing.T) {
 	cases := map[string]swMeasurementQuery{
 		"pipe inside a quoted value": {filter: `team:"x | y"`, aggregateBy: "AVG"},

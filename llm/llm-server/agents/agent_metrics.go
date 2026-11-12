@@ -56,6 +56,14 @@ func newMetricsAgent(ctx *security.RequestContext, accountId string, provider se
 		} else {
 			slog.Warn("metrics: sciencelogic metrics agent not found, falling back to prometheus", "accountId", accountId)
 		}
+	case "solarwinds":
+		// SolarWinds Observability has no PromQL; the Prometheus agent's queries come
+		// back as errors or as an unfiltered account-wide value.
+		if swAgent, ok := core.GetNBAgent(ctx, SolarWindsMetricsAgentName, accountId, ""); ok {
+			primaryAgent = swAgent
+		} else {
+			slog.Warn("metrics: solarwinds metrics agent not found, falling back to prometheus", "accountId", accountId)
+		}
 	case "aws":
 		// Cloud-only AWS account with no first-class metrics provider — read CloudWatch
 		// metrics via the aws CLI.
@@ -191,6 +199,11 @@ func newMetricsQueryAgent(ctx *security.RequestContext, accountId, requestedInde
 		// SL1's selector names one device's presentation, which only discovery
 		// against that device can supply; there is nothing to generate.
 		return nil, fmt.Errorf("AI query generation is not supported for ScienceLogic SL1 — write an sl1{device=\"…\", presentation=\"…\"} selector")
+	case "solarwinds":
+		// The query is a metric name plus parameters whose attribute values only
+		// discovery against that metric can supply; the PromQL writer would hand the
+		// editor a query SolarWinds cannot run.
+		return nil, fmt.Errorf("AI query generation is not supported for SolarWinds — write <metric> | filter: … | groupBy: … | aggregateBy: …")
 	case "aws", "gcp", "azure":
 		// Cloud-only accounts read metrics through a CLI agent (aws/gcloud/az). There
 		// is no query language behind the metrics editor for them, so generating one
@@ -419,6 +432,12 @@ func buildLargeMetricsMessage(savedLen int, outputFile, preview string) string {
 	return fmt.Sprintf("Output large (%d bytes). Saved to %s. Use shell_execute to search it (e.g. grep -n \"<keyword or timestamp>\" %s | head -20) instead of re-querying with a narrower time range.\nPreview: %s", savedLen, outputFile, outputFile, preview)
 }
 
+// metricsQueryWritingRule tells the calling orchestrator that writing a metrics query
+// is this tool's job too. Only the provider agent behind it knows the account's query
+// language, so an orchestrator answering from memory hands every non-Prometheus
+// account PromQL.
+const metricsQueryWritingRule = "* Writing a query: when the user asks you to WRITE or show a metrics query, delegate that request here as well and do NOT write one yourself. The query language depends on this account's metrics provider (PromQL, Datadog, Elasticsearch DSL, SPL, SolarWinds query lines), which only this tool resolves. Leave `query` empty unless the user supplied a query. Relay the query this tool returns as given; never rewrite it as PromQL or any other query language."
+
 type MetricsAgentTool struct {
 }
 
@@ -438,6 +457,7 @@ func (m MetricsAgentTool) Description() string {
 	* Input: Provide a question in natural language to search, filter, troubleshoot, or visualize metrics.
 	* Output: Returns metrics data, summaries, and visualizations based on your query.
 	* Charts: when the user asks for a chart or graph, the result carries a ` + "```nb-chart" + ` block or chart_ref per query. Copy that block into your final answer as-is (you may set "top", "type" or "title" in it); never type chart numbers or draw a chart yourself.
+	` + metricsQueryWritingRule + `
 	`
 }
 

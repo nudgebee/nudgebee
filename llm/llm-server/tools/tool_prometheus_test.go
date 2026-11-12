@@ -1394,6 +1394,32 @@ func TestMetricsBackendAcceptsDottedNamesWithoutAccount(t *testing.T) {
 	assert.False(t, metricsBackendAcceptsDottedNames(""))
 }
 
+// TestBackendReadsOwnQueryText pins the backends exempt from the PromQL grammar.
+// SolarWinds' query text fails that grammar on its "|" every time, so without the
+// exemption no SolarWinds query could reach api-server; every other backend,
+// and an unknown account, keeps the gate.
+func TestBackendReadsOwnQueryText(t *testing.T) {
+	assert.NotEmpty(t, validatePromQLSyntax(`k8s.pod.cpu.usage.seconds.rate | filter: k8s.namespace.name:shop | aggregateBy: SUM`),
+		"SolarWinds query text must be one the PromQL grammar refuses, or the exemption is moot")
+
+	for _, tc := range []struct {
+		provider string
+		want     bool
+	}{
+		{"solarwinds", true},
+		{" SolarWinds ", true},
+		{"signoz", false},
+		{"sciencelogic", false},
+		{"prometheus", false},
+		{"", false},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			assert.Equal(t, tc.want, backendReadsOwnQueryText(tc.provider))
+		})
+	}
+	assert.False(t, metricsBackendReadsOwnQueryText(""))
+}
+
 func TestSearchMetricsHeader(t *testing.T) {
 	assert.Equal(t, "Found 3 matching metrics:\n\n", searchMetricsHeader(3))
 

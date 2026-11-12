@@ -381,6 +381,25 @@ func metricsBackendAcceptsDottedNames(accountId string) bool {
 	return backendAcceptsDottedNames(MetricsDiscoveryProvider(accountId))
 }
 
+// ownQueryTextBackends are the backends whose query is not PromQL but a text form
+// api-server parses itself, refusing a malformed one with an error that names the
+// fault. SolarWinds takes "<metric> | filter: … | groupBy: … | aggregateBy: …"
+// (api-server swApplyQueryText); the Prometheus grammar refuses every such query
+// for its "|", so it is not applied to these backends at all.
+var ownQueryTextBackends = map[string]bool{
+	"solarwinds": true,
+}
+
+func backendReadsOwnQueryText(provider string) bool {
+	return ownQueryTextBackends[strings.ToLower(strings.TrimSpace(provider))]
+}
+
+// metricsBackendReadsOwnQueryText resolves the backend as
+// metricsBackendAcceptsDottedNames does, so an unknown account keeps the gate.
+func metricsBackendReadsOwnQueryText(accountId string) bool {
+	return backendReadsOwnQueryText(MetricsDiscoveryProvider(accountId))
+}
+
 func (m PrometheusExecuteTool) cleanupQuery(query string) string {
 	query = strings.TrimSpace(query)
 	foundClusterMetrics := false
@@ -529,6 +548,8 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 		if parseErr := validatePromQLSyntax(q); parseErr != "" {
 			if promQLRejectsOnlyDots(q) && metricsBackendAcceptsDottedNames(queryAccountId) {
 				nbRequestContext.Ctx.GetLogger().Info("prometheus: dotted metric name kept for a backend that uses them", "query", q)
+			} else if metricsBackendReadsOwnQueryText(queryAccountId) {
+				nbRequestContext.Ctx.GetLogger().Info("prometheus: query left to a backend that parses its own query text", "query", q)
 			} else {
 				nbRequestContext.Ctx.GetLogger().Warn("prometheus: PromQL syntax error detected before relay call", "query", q, "error", parseErr)
 				return core.NBToolResponse{
