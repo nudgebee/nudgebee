@@ -175,6 +175,10 @@ type Configuration struct {
 	// call, so parallel requests can't overrun a cap. Off = refuse only once at cap.
 	QuotaHolds bool `mapstructure:"gateway_quota_holds"`
 
+	// CostLimitFailOpen: allow requests through a cost limit while Redis is unreachable.
+	// Off (default) refuses them with 503, so an outage can't bypass a spend cap.
+	CostLimitFailOpen bool `mapstructure:"gateway_cost_limit_fail_open"`
+
 	// Routing. Path to a JSON routing-rules config file (global/default rules);
 	// empty = passthrough only. Per-tenant rules come from the metastore table
 	// llm_gateway_routing_rules, refreshed every RoutingRefreshSeconds.
@@ -247,6 +251,7 @@ var keyDefaults = map[string]any{
 	"gateway_default_user_cost_limit":       0.0,   // per-user cost guardrail; 0 = disabled
 	"gateway_default_user_cost_period":      "day", // minute|hour|day|month
 	"gateway_quota_holds":                   true,
+	"gateway_cost_limit_fail_open":          false,
 	"gateway_egress_filter_mode":            "", // off|detect|enforce|redact (outbound secret scan)
 	"gateway_capture_body":                  false,
 	"gateway_body_max_bytes":                1048576, // 1 MiB per body

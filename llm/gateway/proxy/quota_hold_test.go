@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -161,4 +163,24 @@ func TestRatelimitStage_HoldCausedRefusalAsksForAShortRetry(t *testing.T) {
 	require.False(t, passes(t, s, capped))
 	assert.False(t, capped.QuotaHeld)
 	assert.NotEqual(t, "5", capped.Gin.Writer.Header().Get("Retry-After"))
+}
+
+// redisDown fails every counter call, as an unreachable Redis does.
+type redisDown struct{ ratelimit.CounterStore }
+
+func (redisDown) Reserve(context.Context, string, int64, int64, time.Duration) (int64, bool, error) {
+	return 0, false, errors.New("redis: connection refused")
+}
+
+// #43905: with Redis down a cost cap refuses with 503 (not 429: nothing was exceeded).
+func TestRatelimitStage_CostCapUnreachableIs503(t *testing.T) {
+	withQuotaHolds(t)
+	l := ratelimit.New(redisDown{ratelimit.NewMemStore()}, fakeLimitSource{[]ratelimit.Limit{
+		{TenantID: "t", Metric: ratelimit.MetricCost, Period: ratelimit.PeriodDay, Value: 5, Enabled: true},
+	}})
+	rc := heldRequest(auth.Identity{TenantID: "t"})
+	assert.False(t, passes(t, ratelimitStage{limiter: l}, rc))
+	assert.Equal(t, http.StatusServiceUnavailable, rc.Gin.Writer.Status())
+	assert.Equal(t, "quota_unavailable", rc.RejectReason)
+	assert.NotEmpty(t, rc.Gin.Writer.Header().Get("Retry-After"))
 }

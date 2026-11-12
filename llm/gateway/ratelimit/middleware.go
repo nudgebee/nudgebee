@@ -23,6 +23,12 @@ func Middleware(l *Limiter) gin.HandlerFunc {
 		}
 		id := auth.FromContext(c)
 		if ex := l.Check(c.Request.Context(), Scope{TenantID: id.TenantID, UserID: id.UserID}); ex != nil {
+			if ex.Unavailable {
+				c.Header("Retry-After", "5")
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "quota_unavailable",
+					"message": fmt.Sprintf("%s limit for %s can't be checked right now; retry shortly", ex.Metric, ex.Scope)}})
+				return
+			}
 			reset := ResetAt(ex.Period, time.Now())
 			if secs := int(time.Until(reset).Seconds()) + 1; secs > 0 {
 				c.Header("Retry-After", strconv.Itoa(secs))

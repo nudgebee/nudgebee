@@ -99,6 +99,14 @@ func (s ratelimitStage) Handle(rc *RequestContext) (bool, error) {
 		return false, nil
 	}
 	rc.ReleaseSlots()
+	if ex.Unavailable {
+		// The cost counter couldn't be read; refuse rather than let spend run unchecked.
+		rc.RejectReason = "quota_unavailable"
+		rc.Gin.Header("Retry-After", strconv.Itoa(heldRetryAfterSecs))
+		edgeerr.Write(rc.Gin, rc.errorShape(), http.StatusServiceUnavailable, "quota_unavailable",
+			fmt.Sprintf("%s limit for %s can't be checked right now; retry shortly", ex.Metric, ex.Scope))
+		return true, nil
+	}
 	rc.RejectReason = "rate_limited"
 	if ex.Held {
 		// At cap only because of holds by requests in flight: budget frees as they settle.

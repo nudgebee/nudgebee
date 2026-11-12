@@ -110,6 +110,8 @@ type Exceeded struct {
 	Limit  float64
 	Scope  string // "tenant" | "user"
 	Held   bool   // at cap only because of holds by requests in flight (they free as those settle)
+	// Unavailable: the counter store couldn't be reached, so the limit couldn't be checked.
+	Unavailable bool
 }
 
 // bucket returns the calendar-aligned bucket token for a period at t (UTC).
