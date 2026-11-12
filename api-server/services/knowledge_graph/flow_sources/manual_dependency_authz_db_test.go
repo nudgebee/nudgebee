@@ -249,3 +249,48 @@ func TestManualDependencyAuthz_ReresolveAllSkipsRowsTheCallerMayNotWrite(t *test
 		t.Errorf("an unchecked repository re-resolved %v; want both rows", seen)
 	}
 }
+
+// List carries the account of the node each side resolved to — the tenant id
+// for a node outside any account, empty for a side that did not resolve.
+func TestManualDependency_ListCarriesResolvedAccounts(t *testing.T) {
+	f := newDepAuthzFixture(t)
+	ctx := context.Background()
+
+	crossAccount, err := f.deps.Create(ctx, queueDep(f, "orders", "billing"))
+	if err != nil {
+		t.Fatalf("create cross-account: %v", err)
+	}
+	toOutside := queueDep(f, "orders", "ledger-db")
+	toOutside.DestNodeType = "Database"
+	outside, err := f.deps.Create(ctx, toOutside)
+	if err != nil {
+		t.Fatalf("create to outside: %v", err)
+	}
+	unresolved, err := f.deps.Create(ctx, queueDep(f, "orders", "not-collected-yet"))
+	if err != nil {
+		t.Fatalf("create unresolved: %v", err)
+	}
+
+	rows, err := f.deps.List(ctx, f.tenantID, nil)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	byID := map[int64]flow_sources.ManualDependency{}
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	for _, tc := range []struct {
+		name     string
+		id       int64
+		src, dst string
+	}{
+		{"cross-account", crossAccount.ID, f.account, f.accountB},
+		{"to outside", outside.ID, f.account, f.tenantID},
+		{"unresolved dest", unresolved.ID, f.account, ""},
+	} {
+		got := byID[tc.id]
+		if got.ResolvedSourceAccountID != tc.src || got.ResolvedDestAccountID != tc.dst {
+			t.Errorf("%s: accounts %q -> %q, want %q -> %q", tc.name, got.ResolvedSourceAccountID, got.ResolvedDestAccountID, tc.src, tc.dst)
+		}
+	}
+}

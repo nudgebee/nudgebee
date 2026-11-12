@@ -2,7 +2,8 @@
 //
 // Container that owns:
 //   - data fetch (kg_list_manual_dependencies)
-//   - status filter
+//   - status filter (server-side); account and relationship-type filters (on
+//     the loaded rows)
 //   - view state: 'table' vs 'resolve' (push-replace pattern)
 //   - sub-dialog open/close: edit form, declare-node form, confirm prompts
 //   - all per-row mutations: edit, reresolve, delete
@@ -26,6 +27,7 @@ import ResolveAmbiguityPanel from './ResolveAmbiguityPanel';
 import EditManualDependencyDialog from './EditManualDependencyDialog';
 import EditManualNodeDialog from './EditManualNodeDialog';
 import ConfirmDialog from './ConfirmDialog';
+import { accountKey, buildAccountOptions, buildTypeOptions, matchesAny, selectedValues } from './manualFilters';
 import { ds } from 'src/utils/colors';
 
 // Status-filter option list — value 'all' bypasses the filter; other values
@@ -43,10 +45,31 @@ const STATUS_FILTER_OPTIONS = [
 const VIEW_TABLE = 'table';
 const VIEW_RESOLVE = 'resolve';
 
-const ManualDependenciesSection = ({ open, schema, refreshKey, onNodesChanged }) => {
+// Account of the node one side resolved to; an unresolved side has none, so it
+// never matches an account filter.
+const sideAccountKeys = (row, side) => {
+  const id = row[`resolved_${side}_account_id`];
+  return id ? [accountKey(id)] : [];
+};
+
+// One Account filter covers both sides: each option names its side and an
+// account (value `<side>:<account key>`, label "Source: prod · AWS"). Picks on
+// one side are OR'd; a pick on each side means "from this account to that
+// one". A flat list rather than collapsible groups: the panel is placed when
+// it opens, so a group expanded afterwards grows it off the bottom of the
+// window — the toolbar sits low in the settings dialog.
+const SIDES = [
+  { side: 'source', label: 'Source' },
+  { side: 'dest', label: 'Destination' },
+];
+const pickedOnSide = (filter, side) => filter.filter((v) => v.startsWith(`${side}:`)).map((v) => v.slice(side.length + 1));
+
+const ManualDependenciesSection = ({ open, schema, cloudAccounts = [], refreshKey, onNodesChanged }) => {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [accountFilter, setAccountFilter] = useState([]);
+  const [typeFilter, setTypeFilter] = useState([]);
   const [view, setView] = useState(VIEW_TABLE);
   const [selectedRow, setSelectedRow] = useState(null);
 
@@ -77,6 +100,27 @@ const ManualDependenciesSection = ({ open, schema, refreshKey, onNodesChanged })
     }
     return statusFilter.split(',').filter(Boolean);
   }, [statusFilter]);
+
+  const accountOptions = useMemo(
+    () =>
+      SIDES.flatMap(({ side, label }) =>
+        buildAccountOptions(
+          rows.flatMap((r) => sideAccountKeys(r, side)),
+          cloudAccounts
+        ).map((o) => ({ value: `${side}:${o.value}`, label: `${label}: ${o.label}` }))
+      ),
+    [rows, cloudAccounts]
+  );
+  const typeOptions = useMemo(() => buildTypeOptions(rows.map((r) => r.relationship_type)), [rows]);
+  const visibleRows = useMemo(
+    () =>
+      rows.filter(
+        (r) =>
+          SIDES.every(({ side }) => matchesAny(pickedOnSide(accountFilter, side), sideAccountKeys(r, side))) &&
+          matchesAny(typeFilter, [r.relationship_type])
+      ),
+    [rows, accountFilter, typeFilter]
+  );
 
   const fetchRows = useCallback(
     async ({ showLoader = true } = {}) => {
@@ -311,6 +355,28 @@ const ManualDependenciesSection = ({ open, schema, refreshKey, onNodesChanged })
             value={statusFilter}
             onSelect={(e) => setStatusFilter(e?.target?.value || 'all')}
           />
+          <FilterDropdown
+            id='manual-deps-account-filter'
+            // Portal out of the dialog so the panel stays inside the window.
+            disablePortal={false}
+            // Account names run long; the trigger-width panel would cut them off.
+            popoverWidth='360px'
+            label='Account'
+            options={accountOptions}
+            value={accountFilter}
+            onSelect={(e) => setAccountFilter(selectedValues(e))}
+            multiple
+          />
+          <FilterDropdown
+            id='manual-deps-type-filter'
+            // Portal out of the dialog so the panel stays inside the window.
+            disablePortal={false}
+            label='Type'
+            options={typeOptions}
+            value={typeFilter}
+            onSelect={(e) => setTypeFilter(selectedValues(e))}
+            multiple
+          />
           <Box sx={{ flex: 1 }} />
           {/* Bulk re-resolve only makes sense when there's at least one
               non-resolved row to retry. Hide otherwise to keep the toolbar
@@ -344,7 +410,8 @@ const ManualDependenciesSection = ({ open, schema, refreshKey, onNodesChanged })
             </Box>
           ) : (
             <ManualDependenciesTable
-              rows={rows}
+              rows={visibleRows}
+              filtered={statusFilter !== 'all' || rows.length > 0}
               onResolveClick={handleResolveClick}
               onEditClick={handleEditClick}
               onReresolveClick={handleReresolveClick}
@@ -392,6 +459,8 @@ ManualDependenciesSection.propTypes = {
   open: PropTypes.bool.isRequired,
   // kg_get_manual_node_schema: which endpoint types can be declared as nodes.
   schema: PropTypes.array.isRequired,
+  // The tenant's cloud accounts, to name the Account filter's options.
+  cloudAccounts: PropTypes.array,
   // Bumped by the tab when a new dependency or an import changed the list.
   refreshKey: PropTypes.number,
   // Called after a node is declared from an unmatched endpoint.
