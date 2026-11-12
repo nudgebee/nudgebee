@@ -86,7 +86,7 @@ func executionTargets(ctx *security.RequestContext, accountID string, saved map[
 // RenderExecutionTargets tells the planner which clusters, cloud accounts and
 // discovered VMs it can run commands against, for the tools it has. Per-user and per-request, so
 // it belongs in the human message. Empty when no tool has another target.
-func RenderExecutionTargets(ctx *security.RequestContext, accountID string, saved map[string]string, toolNames []string) string {
+func RenderExecutionTargets(ctx *security.RequestContext, accountID string, saved map[string]string, toolNames []string, selectedAccounts ...string) string {
 	if ctx == nil || ctx.GetSecurityContext() == nil || accountID == "" {
 		return ""
 	}
@@ -94,7 +94,11 @@ func RenderExecutionTargets(ctx *security.RequestContext, accountID string, save
 	for _, name := range toolNames {
 		available[strings.ToLower(name)] = true
 	}
-	var sections []string
+	selected := map[string]bool{}
+	for _, id := range selectedAccounts {
+		selected[id] = true
+	}
+	var sections, allPicked []string
 	for _, kind := range executionTargetKinds {
 		used := false
 		for _, name := range kind.usedByAny {
@@ -122,7 +126,7 @@ func RenderExecutionTargets(ctx *security.RequestContext, accountID string, save
 			connections = ClusterConnectionsFor(others)
 		}
 		names := make([]string, 0, len(others))
-		var disconnected []string
+		var disconnected, picked []string
 		for _, c := range others {
 			label := c.Name
 			if number := targetAccountNumber(c); kind.showIDs && number != "" {
@@ -132,11 +136,17 @@ func RenderExecutionTargets(ctx *security.RequestContext, accountID string, save
 				disconnected = append(disconnected, label+" (not connected)")
 				continue
 			}
+			if selected[TargetAccountID(c)] {
+				picked = append(picked, label)
+				continue
+			}
 			names = append(names, label)
 		}
 		sortNames(names)
 		sortNames(disconnected)
-		names = append(names, disconnected...)
+		sortNames(picked)
+		allPicked = append(allPicked, picked...)
+		names = append(append(picked, names...), disconnected...)
 		if len(names) > maxListedTargets {
 			names = append(names[:maxListedTargets], fmt.Sprintf("and %d more", len(names)-maxListedTargets))
 		}
@@ -157,8 +167,12 @@ func RenderExecutionTargets(ctx *security.RequestContext, accountID string, save
 	if len(sections) == 0 {
 		return ""
 	}
-	return "<execution_targets>\nCommands run on the current target unless a call names another one.\n" +
-		strings.Join(sections, "\n") + "\n</execution_targets>"
+	header := "Commands run on the current target unless a call names another one.\n"
+	if len(allPicked) > 0 {
+		header += "This conversation also works on these, picked by the user or already used: " + strings.Join(allPicked, ", ") +
+			". Work on them, covering each when a question fits more than one, and ask the user before using any other.\n"
+	}
+	return "<execution_targets>\n" + header + strings.Join(sections, "\n") + "\n</execution_targets>"
 }
 
 // kubectlUsesConfigSubcommand reports whether any kubectl invocation in a

@@ -83,6 +83,9 @@ type NBQueryConfig struct {
 	// Format {layer}:{scope}[:{name}], layer=env|db, scope=global|tier|agent; db form: db:<uuid>[:tier:<t>|:agent:<a>].
 	// Sticky via MergeFrom fill-if-zero.
 	LlmConfigSource string `json:"llm_config_source,omitempty"`
+	// SelectedAccounts are the accounts picked for a new conversation. On every
+	// turn the accounts the conversation works on replace it, so it can't change later.
+	SelectedAccounts []string `json:"selected_accounts,omitempty"`
 
 	// LlmConfigReset ("Clear all") drops blanket, per-tier & pin -> resolver's default walk. Distinct from
 	// "no choice this turn", which inherits. One-shot, never inherited (see MergeFrom).

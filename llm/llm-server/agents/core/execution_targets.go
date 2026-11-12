@@ -18,7 +18,7 @@ var renderExecutionTargetsBlock = func(ctx *security.RequestContext, request NBA
 	for _, t := range agentTools {
 		names = append(names, t.Name())
 	}
-	block := tools.RenderExecutionTargets(ctx, request.AccountId, request.QueryConfig.ToolConfigs, names)
+	block := tools.RenderExecutionTargets(ctx, request.AccountId, request.QueryConfig.ToolConfigs, names, request.QueryConfig.SelectedAccounts...)
 	return strings.TrimSpace(block + "\n" + renderDelegatedTargetBlock(request.QueryConfig.DelegatedTarget))
 }
 

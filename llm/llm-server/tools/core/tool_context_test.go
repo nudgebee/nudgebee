@@ -263,6 +263,7 @@ var configFieldsNotMerged = map[string]string{
 	"SystemNote":        "that message only",
 	"DelegatedTarget":   "per child-agent call, saved on the agent row",
 	"ReadOnlyAgent":     "per child-agent call, saved on the agent row",
+	"SelectedAccounts":  "read from the conversation on every turn",
 }
 
 // A new NBQueryConfig field has to choose: MergeFrom carries it, or it is listed above with the reason. A field that

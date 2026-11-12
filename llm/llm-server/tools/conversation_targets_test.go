@@ -35,3 +35,22 @@ func TestRecordConversationTarget(t *testing.T) {
 	require.NoError(t, RecordConversationTarget("11111111-1111-1111-1111-111111111111", ConversationTargetIntegration, "legacy-config", ConversationTargetViaTool))
 	require.Equal(t, 2, writes, "no conversation, no target or a non-uuid id: nothing to record")
 }
+
+// A selected target is written without being remembered, so its first use
+// still reaches the database and turns the row into the way it was used.
+func TestRecordConversationTarget_SelectedIsUpgradedByUse(t *testing.T) {
+	restore := insertConversationTarget
+	t.Cleanup(func() { insertConversationTarget = restore })
+	recordedConversationTargets.Purge()
+	var vias []string
+	insertConversationTarget = func(_, _, _, via string) error {
+		vias = append(vias, via)
+		return nil
+	}
+
+	const conversation, account = "11111111-1111-1111-1111-111111111111", "33333333-3333-3333-3333-333333333333"
+	require.NoError(t, RecordConversationTarget(conversation, ConversationTargetAccount, account, ConversationTargetViaSelected))
+	require.NoError(t, RecordConversationTarget(conversation, ConversationTargetAccount, account, ConversationTargetViaTool))
+	require.NoError(t, RecordConversationTarget(conversation, ConversationTargetAccount, account, ConversationTargetViaWorkspace))
+	require.Equal(t, []string{ConversationTargetViaSelected, ConversationTargetViaTool}, vias)
+}

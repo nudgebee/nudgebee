@@ -1440,6 +1440,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 				ctx.GetLogger().Error("conversation: unable to save conversation to DB", "error", err)
 				return NBAgentResponse{}, err
 			}
+			recordSelectedAccounts(ctx, id.String(), selectedAccountsFor(ctx, tenantId, request))
 			conversation, err = GetConversationDao().GetConversation(id.String())
 			if err != nil {
 				ctx.GetLogger().Error("conversation: Failed to load conversation from DB", "error", err)
@@ -1743,6 +1744,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 		}
 
 	}
+	request.QueryConfig.SelectedAccounts = conversationAccounts(ctx, request.ConversationSource, conversation.ID.String())
 
 	// Single-shot internal classifiers (e.g. webhook_subject_name_extractor) get a
 	// throwaway conversation per call with no user-facing title — skip the
