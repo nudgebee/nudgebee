@@ -39,7 +39,9 @@ type fakeSource struct {
 	// any timeout assertion meaningless.
 	observeWait  time.Duration
 	observeCalls int
-	mu           sync.Mutex
+	// observed is the watch the last Observe was given.
+	observed Watch
+	mu       sync.Mutex
 }
 
 // observeCount reports how many times the source was polled.
@@ -53,9 +55,10 @@ func (f *fakeSource) Kind() SourceKind { return f.kind }
 
 func (f *fakeSource) ValidateConfig(_ json.RawMessage) error { return f.validateErr }
 
-func (f *fakeSource) Observe(rctx *security.RequestContext, _ Watch) (Observation, error) {
+func (f *fakeSource) Observe(rctx *security.RequestContext, w Watch) (Observation, error) {
 	f.mu.Lock()
 	f.observeCalls++
+	f.observed = w
 	wait := f.observeWait
 	f.mu.Unlock()
 	if wait > 0 && rctx != nil {

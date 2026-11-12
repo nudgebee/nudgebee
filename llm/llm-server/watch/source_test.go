@@ -379,6 +379,8 @@ type fakeTool struct {
 	unclassified bool
 	// strict records NBQueryConfig.StrictReadOnly as the last Call saw it.
 	strict bool
+	// lastCtx records the NbToolContext passed to Call.
+	lastCtx toolcore.NbToolContext
 }
 
 func (f *fakeTool) Name() string                 { return f.name }
@@ -400,6 +402,7 @@ func (f *fakeTool) InferToolRequestType(_ *security.RequestContext, _, _ string)
 func (f *fakeTool) Call(ctx toolcore.NbToolContext, _ toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
 	f.called++
 	f.strict = ctx.QueryConfig.StrictReadOnly
+	f.lastCtx = ctx
 	return f.resp, f.err
 }
 
@@ -559,6 +562,52 @@ func TestToolSource_Observe_HappyPath(t *testing.T) {
 	assert.Contains(t, obs.Data, "successfully rolled out")
 	assert.False(t, obs.Truncated)
 	assert.Equal(t, 1, ft.called)
+}
+
+func TestToolSource_Observe_ConversationIDPropagation(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		watchID      uuid.UUID
+		convID       uuid.UUID
+		expectedConv string
+	}{
+		{
+			name:         "real conversation ID set",
+			watchID:      uuid.MustParse("11111111-1111-1111-1111-111111111111"),
+			convID:       uuid.MustParse("22222222-2222-2222-2222-222222222222"),
+			expectedConv: "22222222-2222-2222-2222-222222222222",
+		},
+		{
+			name:         "empty conversation ID falls back to watch ID",
+			watchID:      uuid.MustParse("33333333-3333-3333-3333-333333333333"),
+			convID:       uuid.Nil,
+			expectedConv: "33333333-3333-3333-3333-333333333333",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accountID := freshAccountID()
+			toolName := "fake_observe_conv_" + accountID[:8]
+			ft := &fakeTool{
+				name: toolName,
+				resp: toolcore.NBToolResponse{
+					Status: toolcore.NBToolResponseStatusSuccess,
+					Data:   `{"status":"ok"}`,
+				},
+			}
+			registerFakeTool(t, accountID, ft)
+			w := Watch{
+				ID:             tc.watchID,
+				AccountID:      uuid.MustParse(accountID),
+				ConversationID: tc.convID,
+				SourceConfig:   `{"tool_name":"` + toolName + `","tool_input":{"command":"status"}}`,
+			}
+			_, err := toolSource{}.Observe(superAdminCtx(), w)
+			require.NoError(t, err)
+			assert.Equal(t, 1, ft.called)
+			assert.Equal(t, tc.expectedConv, ft.lastCtx.ConversationId)
+			assert.Equal(t, tc.watchID.String(), ft.lastCtx.MessageId)
+		})
+	}
 }
 
 func TestToolSource_Observe_CorruptedSourceConfig(t *testing.T) {

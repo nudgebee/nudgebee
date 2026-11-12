@@ -101,16 +101,18 @@ func Prime(rctx *security.RequestContext, in CreateInput, timeout time.Duration)
 		return PrimeOutcome{Phase: PrimePhasePredicate, Err: err}
 	}
 
-	// A throwaway Watch value carrying only what a Source needs. The synthetic
-	// ID is what the tool context uses as its conversation/message id, exactly
-	// as a real poll does, so priming cannot append to the user's history.
+	// A throwaway Watch value carrying only what a Source needs, run exactly as
+	// a real poll is: on the watch's conversation, with a synthetic id as the
+	// message id, so priming records its targets there and cannot append to the
+	// user's history.
 	probe := Watch{
-		ID:           uuid.New(),
-		AccountID:    in.AccountID,
-		TenantID:     in.TenantID,
-		UserID:       in.UserID,
-		SourceKind:   in.SourceKind,
-		SourceConfig: string(in.SourceConfig),
+		ID:             uuid.New(),
+		ConversationID: in.ConversationID,
+		AccountID:      in.AccountID,
+		TenantID:       in.TenantID,
+		UserID:         in.UserID,
+		SourceKind:     in.SourceKind,
+		SourceConfig:   string(in.SourceConfig),
 	}
 
 	primeCtx, cancel := context.WithTimeout(rctx.GetContext(), timeout)
