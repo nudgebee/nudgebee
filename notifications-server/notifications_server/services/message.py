@@ -1568,7 +1568,12 @@ class MessageService:
         digest instead of dropped; every other stop (suppressed, snoozed,
         dropped) returns as resolve_outcome already decided it."""
         if type_ == "finding" and response and response[0].get("status") == "queued":
-            return await self._enqueue_batch_finding(source, tenant_id, parameters) or response
+            queued = await self._enqueue_batch_finding(source, tenant_id, parameters)
+            if queued is None:
+                # Not stored (Redis down or cooling down): fail it so the consumer retries
+                # the message, rather than ack a finding no digest will ever hold.
+                return [failed_response("system", INTERNAL_ERROR, error_code="grouping_failed", retryable=True)]
+            return queued
         return response
 
     async def _enqueue_batch_finding(self, source, tenant_id, parameters):

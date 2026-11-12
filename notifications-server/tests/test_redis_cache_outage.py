@@ -172,6 +172,22 @@ def test_a_grouped_alert_that_cannot_be_queued_is_sent_on_its_own():
     assert message_service._group_tasks == {}
 
 
+def test_a_finding_held_for_a_batch_rule_is_retried_when_it_cannot_be_queued():
+    service = MessageService.__new__(MessageService)
+    service._group_tasks, service._flush_locks = {}, {}
+    service.group_handler = GroupedMessageHandler(_down_cache(), service)
+    held = [{"platform": "system", "status": "queued"}]
+
+    result = asyncio.run(
+        service._handle_stopped_outcome("finding", "troubleshoot", TENANT, {"finding": {"id": "e1"}}, held)
+    )
+
+    # Reported as queued, it would be acked and never sent; a failure is retried.
+    (failed,) = result
+    assert failed["status"] == "failed" and failed["platform"] == "system"
+    assert failed.get("retryable") is not False
+
+
 def test_a_client_created_while_redis_is_down_is_kept(monkeypatch):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
