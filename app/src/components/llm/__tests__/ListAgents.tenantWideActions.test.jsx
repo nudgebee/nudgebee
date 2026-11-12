@@ -384,3 +384,44 @@ describe('ListAgents always-load switch (#40899)', () => {
     await waitFor(() => expect(apiKnowledgeBase.mapKnowledgeBaseToAgent).toHaveBeenCalledWith('acct-9', 'kb-1', 'my-agent', false));
   });
 });
+
+// #44015: an empty Action cell says why.
+describe('ListAgents actions notice', () => {
+  const notice = () => screen.queryByTestId('agent-actions-notice');
+
+  it('tells a tenant admin in the tenant-wide view that system agents need an account selected', () => {
+    isTenantAdmin.mockReturnValue(true);
+    renderWith('', [systemAgent, orgAgent]);
+
+    expect(notice()).toHaveTextContent(
+      'System agents can only be changed with an account selected (override the prompt, add tools, prioritize knowledge).'
+    );
+    expect(notice()).not.toHaveTextContent(/Only tenant admins/);
+  });
+
+  it('also tells an account admin in the tenant-wide view who changes organisation agents', () => {
+    renderWith('', [systemAgent, orgAgent]);
+
+    expect(notice()).toHaveTextContent(/System agents can only be changed with an account selected/);
+    expect(notice()).toHaveTextContent('Only tenant admins can edit or delete organisation agents.');
+  });
+
+  it("tells an account admin in an account's view why organisation agents have no Edit or Delete", () => {
+    renderWith('acct-1', [systemAgent, orgAgent]);
+
+    expect(notice()).toHaveTextContent('Only tenant admins can edit or delete organisation agents.');
+    expect(notice()).not.toHaveTextContent(/System agents/);
+  });
+
+  it.each([
+    ['a tenant admin', true, true, [systemAgent, orgAgent]],
+    ['an account admin with no organisation agents', false, true, [systemAgent, customAgent]],
+    ['a read-only user', false, false, [systemAgent, orgAgent]],
+  ])("shows nothing in an account's view for %s", (_label, admin, write, agents) => {
+    isTenantAdmin.mockReturnValue(admin);
+    hasWriteAccess.mockReturnValue(write);
+    renderWith('acct-1', agents);
+
+    expect(notice()).not.toBeInTheDocument();
+  });
+});

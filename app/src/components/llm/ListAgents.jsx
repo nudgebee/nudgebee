@@ -8,6 +8,7 @@ import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
 import DownloadButton from '@shared/buttons/DownloadButton';
 import { Button } from '@ui/Button';
+import { Banner } from '@ui/Banner';
 import CustomTable from '@shared/tables/CustomTable';
 import { Label } from '@ui/Label';
 import { Modal } from '@ui/Modal';
@@ -223,6 +224,18 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
   // Knowledge priorities are per account: an organisation agent's are kept in
   // the account viewing it.
   const agentKbAccountId = (agent) => (isOrgAgent(agent) ? accountId || '' : agentAccountId(agent));
+  // #44015: say why a row has no actions instead of leaving the column blank.
+  // Every system-agent action (override, add tools, prioritize knowledge) is
+  // per account, so the tenant-wide view gives those rows no menu; and an
+  // organisation agent is edited or deleted by tenant admins only.
+  const orgAgentNote = !tenantAdmin && (allAgents ?? []).some(isOrgAgent) ? 'Only tenant admins can edit or delete organisation agents.' : '';
+  const actionsNotice = isTenantWide
+    ? ['System agents can only be changed with an account selected (override the prompt, add tools, prioritize knowledge).', orgAgentNote]
+        .filter(Boolean)
+        .join(' ')
+    : hasWriteAccess(accountId)
+    ? orgAgentNote
+    : '';
   const [data, setData] = React.useState([]);
   const [originalData, setOriginalData] = React.useState([]);
   const [createAgentModal, setCreateAgentModal] = React.useState(false);
@@ -1011,6 +1024,11 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
         onSaved={() => refreshAgentListing?.()}
       />
 
+      {actionsNotice && (
+        <Box sx={{ mb: ds.space[3] }} data-testid='agent-actions-notice'>
+          <Banner tone='info' surface='section' message={actionsNotice} />
+        </Box>
+      )}
       <ListingLayout id='all-agents'>
         <ListingLayout.Toolbar
           title={

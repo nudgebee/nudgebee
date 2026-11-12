@@ -220,3 +220,51 @@ describe('ListTools organisation tools', () => {
     expect(screen.queryByRole('button', { name: /Create Tool/ })).not.toBeInTheDocument();
   });
 });
+
+// #44015: an empty Actions cell says why. System tools have no actions in any
+// view, so the notice doesn't send anyone to pick an account.
+describe('ListTools actions notice', () => {
+  const notice = () => screen.getByTestId('tool-actions-notice');
+
+  it('shows nothing when no system tools are listed and nothing else needs saying', async () => {
+    apiAskNudgebee.listTools.mockResolvedValue(listing([customTool]));
+    renderList('acct-1');
+    await screen.findByTestId('row-my_tool');
+
+    expect(screen.queryByTestId('tool-actions-notice')).not.toBeInTheDocument();
+  });
+
+  it('keeps only the organisation line when no system tools are listed', async () => {
+    apiAskNudgebee.listTools.mockResolvedValue(listing([orgTool]));
+    renderList('acct-1');
+    await screen.findByTestId('row-org_tool');
+
+    expect(notice()).toHaveTextContent('Only tenant admins can edit or delete organisation tools.');
+    expect(notice()).not.toHaveTextContent(/System tools/);
+  });
+
+  it.each(['', 'acct-1'])('says system tools cannot be edited (account: "%s")', async (accountId) => {
+    renderList(accountId);
+    await screen.findByTestId('row-my_tool');
+
+    expect(notice()).toHaveTextContent('System tools can’t be edited or deleted. Set up the ones that need configuration from Integrations.');
+    expect(notice()).not.toHaveTextContent(/Select an account|Only tenant admins/);
+  });
+
+  it('tells an account admin who changes organisation tools', async () => {
+    apiAskNudgebee.listTools.mockResolvedValue(listing([systemTool, orgTool]));
+    renderList('acct-1');
+    await screen.findByTestId('row-org_tool');
+
+    expect(notice()).toHaveTextContent('Only tenant admins can edit or delete organisation tools.');
+  });
+
+  it('leaves the organisation line out for a tenant admin', async () => {
+    isTenantAdmin.mockReturnValue(true);
+    apiAskNudgebee.listTools.mockResolvedValue(listing([systemTool, orgTool]));
+    renderList('');
+    await screen.findByTestId('row-org_tool');
+
+    expect(notice()).not.toHaveTextContent(/Only tenant admins/);
+  });
+});
