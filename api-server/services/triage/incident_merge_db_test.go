@@ -111,7 +111,14 @@ func TestIncidentMerge_MovesMembersToTheEarlierIncident(t *testing.T) {
 	require.Len(t, list, 1)
 	require.Len(t, list[0].MergedFrom, 1)
 	assert.Equal(t, "same denied key", list[0].MergedFrom[0].Reason)
+	assert.Equal(t, m.b, list[0].MergedFrom[0].ID)
+	assert.False(t, list[0].MergedFrom[0].MergedAt.IsZero())
 	assert.NotEmpty(t, list[0].Members[0].MemberKey)
+	from := map[string]string{}
+	for _, mem := range list[0].Members {
+		from[mem.Subject] = mem.MergedFromIncidentID
+	}
+	assert.Equal(t, map[string]string{"api": "", "web": m.b}, from, "the alerts b brought say so; a's own do not")
 }
 
 func TestIncidentMerge_RunOnTheLaterIncidentGivesItsAnswerToTheSurvivor(t *testing.T) {

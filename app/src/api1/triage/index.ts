@@ -291,6 +291,8 @@ export interface IncidentMember {
   firing_count: number;
   first_seen_at: string;
   last_seen_at: string;
+  /** The merged incident this alert came in with; '' when it joined directly. */
+  merged_from_incident_id: string;
   event_id: string;
   score: number | null;
   priority: string;
@@ -318,8 +320,10 @@ export interface IncidentAnalysis {
 }
 
 export interface IncidentMergedFrom {
+  id: string;
   title: string;
   reason: string;
+  merged_at: string;
 }
 
 export interface IncidentSummary {
@@ -412,6 +416,7 @@ mutation IncidentsList(
         firing_count
         first_seen_at
         last_seen_at
+        merged_from_incident_id
         event_id
         score
         priority
@@ -420,8 +425,10 @@ mutation IncidentsList(
         investigated
       }
       merged_from {
+        id
         title
         reason
+        merged_at
       }
     }
   }

@@ -13903,6 +13903,7 @@ type IncidentMember {
   firing_count: Int!
   first_seen_at: String!
   last_seen_at: String!
+  merged_from_incident_id: String!
   event_id: String!
   score: Int
   priority: String!
@@ -13931,8 +13932,10 @@ type IncidentSummary {
 }
 
 type IncidentMergedFrom {
+  id: String!
   title: String!
   reason: String!
+  merged_at: String!
 }
 
 type IncidentsListOutput {

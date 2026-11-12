@@ -512,6 +512,9 @@ type IncidentMember struct {
 	FiringCount int       `db:"firing_count" json:"firing_count"`
 	FirstSeenAt time.Time `db:"first_seen_at" json:"first_seen_at"`
 	LastSeenAt  time.Time `db:"last_seen_at" json:"last_seen_at"`
+	// MergedFromIncidentID is the merged incident this alert came in with, empty when it
+	// joined this incident directly.
+	MergedFromIncidentID string `db:"merged_from_incident_id" json:"merged_from_incident_id"`
 	// The rest comes from the member's highest-scored firing: the event to open, its
 	// score and priority, where it fired, and whether it has a finished investigation.
 	// Empty when that firing is not scored yet or is gone.
@@ -558,8 +561,10 @@ const (
 
 // IncidentMergedFrom is one incident merged into another, and why.
 type IncidentMergedFrom struct {
-	Title  string `db:"title" json:"title"`
-	Reason string `db:"reason" json:"reason"`
+	ID       string    `db:"id" json:"id"`
+	Title    string    `db:"title" json:"title"`
+	Reason   string    `db:"reason" json:"reason"`
+	MergedAt time.Time `db:"merged_at" json:"merged_at"`
 }
 
 // IncidentListParams filters and orders the Incidents tab. Empty AccountIDs means every
@@ -690,6 +695,7 @@ func attachIncidentMembers(ctx context.Context, db sqlx.ExtContext, incidents []
 	if err := sqlx.SelectContext(ctx, db, &rows, `
 		SELECT m.incident_id, m.member_key, coalesce(m.alert_name, '') AS alert_name, coalesce(m.title, '') AS title,
 		       coalesce(m.subject, '') AS subject, m.is_chronic, m.firing_count, m.first_seen_at, m.last_seen_at,
+		       coalesce(m.merged_from_incident_id::text, '') AS merged_from_incident_id,
 		       e.id AS peak_event_id, e.computed_score, e.score_factors, e.subject_namespace,
 		       coalesce(e.id IS NOT NULL AND EXISTS (
 		           SELECT 1 FROM event_log_analysis ela
@@ -808,7 +814,7 @@ func attachMergedFrom(ctx context.Context, db sqlx.ExtContext, page []IncidentSu
 		Into string `db:"merged_into"`
 	}
 	if err := sqlx.SelectContext(ctx, db, &merged, `
-		SELECT merged_into, title, coalesce(merge_reason, '') AS reason
+		SELECT merged_into, id, title, coalesce(merge_reason, '') AS reason, coalesce(closed_at, updated_at) AS merged_at
 		FROM incidents WHERE merged_into = ANY($1::uuid[]) ORDER BY started_at`, pq.Array(ids)); err != nil {
 		return fmt.Errorf("failed to list merged incidents: %w", err)
 	}

@@ -40,6 +40,7 @@ const member = (over: Record<string, unknown> = {}) => ({
   firing_count: 3,
   first_seen_at: '2026-10-31T13:42:00Z',
   last_seen_at: '2026-10-31T14:00:00Z',
+  merged_from_incident_id: '',
   event_id: 'e1',
   score: 72,
   priority: 'P1',
@@ -173,20 +174,52 @@ describe('IncidentAlerts', () => {
     );
     expect(screen.getByText('Likely cause:')).toBeTruthy();
     expect(screen.getByText(/Key denied by policy/)).toBeTruthy();
-    ['Proven', 'Possibly related', 'Not part of this incident', 'Not judged', 'Other problems found', 'Reports disagree'].forEach((t) =>
-      expect(screen.getByText(t)).toBeTruthy()
-    );
+    [
+      'Proven part of this problem',
+      'Possibly related',
+      'Not part of this incident',
+      'Not judged yet',
+      'Other problems found',
+      'Reports disagree',
+    ].forEach((t) => expect(screen.getByText(t)).toBeTruthy());
     expect(screen.getByText('same deny')).toBeTruthy();
     expect(screen.getByText('(cause last time)')).toBeTruthy();
   });
 });
 
+const mergedIn: any = {
+  ...incident,
+  merged_from: [{ id: 'm1', title: 'Pods not ready on web', reason: 'same denied key', merged_at: '2026-10-31T13:30:00Z' }],
+  members: [incident.members[0], { ...incident.members[1], merged_from_incident_id: 'm1' }],
+};
+
 describe('IncidentMerged', () => {
-  it('names what was merged in, and says so when nothing was', () => {
+  it('names what was merged in, why, and how many alerts it brought, and says so when nothing was', () => {
     const { rerender } = render(<IncidentMerged incident={incident} />);
     expect(screen.getByText('No incident was merged into this one.')).toBeTruthy();
-    rerender(<IncidentMerged incident={{ ...incident, merged_from: [{ title: 'Pods not ready on web', reason: 'same denied key' }] }} />);
-    expect(screen.getByText('Pods not ready on web: same denied key')).toBeTruthy();
+    rerender(<IncidentMerged incident={mergedIn} />);
+    expect(screen.getByText('Pods not ready on web')).toBeTruthy();
+    expect(screen.getByText('same denied key ·')).toBeTruthy();
+    expect(screen.getByText('brought 1 alert ·')).toBeTruthy();
+    expect(screen.getByText('merged')).toBeTruthy();
+  });
+});
+
+describe('merges on the alert list and the row', () => {
+  it('marks only the alert that came in with the merged incident', () => {
+    render(<IncidentAlerts incident={mergedIn} />);
+    expect(screen.getAllByText('Came in with merged incident: Pods not ready on web')).toHaveLength(1);
+  });
+
+  it('counts merged incidents on the row', async () => {
+    listIncidents.mockResolvedValue(listed([mergedIn]));
+    render(<IncidentsTab />);
+    expect(await screen.findByText('1 incident merged in')).toBeTruthy();
+  });
+
+  it('drops a closing full stop before naming the resource', () => {
+    render(<IncidentAlerts incident={{ ...incident, members: [member({ title: 'Job failed to complete.', subject: 'k6-p429' })] }} />);
+    expect(screen.getByText('Job failed to complete on k6-p429')).toBeTruthy();
   });
 });
 

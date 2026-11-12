@@ -2,7 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/router';
 import { Box, Typography } from '@mui/material';
 import { FiArrowRight } from 'react-icons/fi';
-import apiTriage, { type IncidentAnalysis, type IncidentAnalysisMember, type IncidentMember, type IncidentSummary } from '@api1/triage';
+import apiTriage, {
+  type IncidentAnalysis,
+  type IncidentAnalysisMember,
+  type IncidentMember,
+  type IncidentMergedFrom,
+  type IncidentSummary,
+} from '@api1/triage';
 import apiHome from '@api1/home';
 import apiUser from '@api1/user';
 import { ListingLayout } from '@ui/ListingLayout';
@@ -42,10 +48,10 @@ const SORT_OPTIONS = [
 type StatusView = 'all' | 'open' | 'closed';
 
 const SECTIONS: { verdict: IncidentAnalysisMember['verdict']; title: string }[] = [
-  { verdict: 'proven', title: 'Proven' },
+  { verdict: 'proven', title: 'Proven part of this problem' },
   { verdict: 'possibly_related', title: 'Possibly related' },
   { verdict: 'not_part', title: 'Not part of this incident' },
-  { verdict: 'not_judged', title: 'Not judged' },
+  { verdict: 'not_judged', title: 'Not judged yet' },
 ];
 
 const CONFIDENCE_LABEL: Record<string, string> = { proven: 'Proven cause', likely: 'Likely cause', unknown: 'Cause not known' };
@@ -63,8 +69,9 @@ export function formatDuration(ms: number): string {
 }
 
 // The alert's own text, with the resource added when the text does not already name it.
+// A closing full stop goes, or "…15 minutes. on web" reads as two sentences.
 function memberLabel(m: IncidentMember): string {
-  const name = m.title || m.alert_name;
+  const name = (m.title || m.alert_name).replace(/\.\s*$/, '');
   return name.toLowerCase().includes(m.subject.toLowerCase()) ? name : `${name} on ${m.subject}`;
 }
 
@@ -92,7 +99,24 @@ function leadMember(incident: IncidentSummary): IncidentMember | undefined {
   return incident.members.find((m) => m.member_key === incident.priority_member_key) ?? incident.members.find((m) => m.event_id);
 }
 
-function MemberRow({ member, accountId, reason, note }: { member: IncidentMember; accountId: string; reason?: string; note?: string }) {
+// The title of the merged incident each alert came in with, by that incident's id.
+function mergedTitles(incident: IncidentSummary): Map<string, string> {
+  return new Map(incident.merged_from.map((m) => [m.id, m.title]));
+}
+
+function MemberRow({
+  member,
+  accountId,
+  reason,
+  note,
+  mergedFrom,
+}: {
+  member: IncidentMember;
+  accountId: string;
+  reason?: string;
+  note?: string;
+  mergedFrom?: string;
+}) {
   return (
     <Box
       sx={{
@@ -113,6 +137,9 @@ function MemberRow({ member, accountId, reason, note }: { member: IncidentMember
         {(reason || note) && (
           <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>{[reason, note].filter(Boolean).join(' ')}</Typography>
         )}
+        {mergedFrom && (
+          <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>Came in with merged incident: {mergedFrom}</Typography>
+        )}
       </Box>
       <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>{plural(member.firing_count, 'firing')}</Typography>
       <Datetime value={member.last_seen_at} />
@@ -130,6 +157,7 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 function AnalysisView({ analysis, incident }: { analysis: IncidentAnalysis; incident: IncidentSummary }) {
   // Membership changes after a run, so the members are the list and verdicts join onto it.
   const judged = useMemo(() => new Map(analysis.members.map((m) => [m.member_key, m])), [analysis.members]);
+  const merged = mergedTitles(incident);
   return (
     <Box>
       {analysis.cause && (
@@ -152,6 +180,7 @@ function AnalysisView({ analysis, incident }: { analysis: IncidentAnalysis; inci
                   accountId={incident.cloud_account_id}
                   reason={j?.reason}
                   note={j?.old_report ? '(cause last time)' : undefined}
+                  mergedFrom={merged.get(m.merged_from_incident_id)}
                 />
               );
             })}
@@ -184,11 +213,12 @@ function AnalysisView({ analysis, incident }: { analysis: IncidentAnalysis; inci
 
 export function IncidentAlerts({ incident }: { incident: IncidentSummary }) {
   if (incident.analysis) return <AnalysisView analysis={incident.analysis} incident={incident} />;
+  const merged = mergedTitles(incident);
   return (
     <Box>
       <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>Cause not analysed yet.</Typography>
       {incident.members.map((m) => (
-        <MemberRow key={m.member_key} member={m} accountId={incident.cloud_account_id} />
+        <MemberRow key={m.member_key} member={m} accountId={incident.cloud_account_id} mergedFrom={merged.get(m.merged_from_incident_id)} />
       ))}
     </Box>
   );
@@ -201,11 +231,30 @@ export function IncidentMerged({ incident }: { incident: IncidentSummary }) {
   return (
     <Box>
       {incident.merged_from.map((m) => (
-        <Typography key={m.title} sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[700], padding: 'var(--ds-space-1) 0' }}>
-          {m.title}
-          {m.reason ? `: ${m.reason}` : ''}
-        </Typography>
+        <MergedIncident key={m.id} merged={m} alerts={incident.members.filter((a) => a.merged_from_incident_id === m.id).length} />
       ))}
+    </Box>
+  );
+}
+
+function MergedIncident({ merged, alerts }: { merged: IncidentMergedFrom; alerts: number }) {
+  return (
+    <Box sx={{ padding: 'var(--ds-space-2) 0', borderBottom: `1px solid ${ds.gray[100]}` }}>
+      <Typography sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[700] }}>{merged.title}</Typography>
+      <Box
+        sx={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: 'var(--ds-space-1)',
+          fontSize: 'var(--ds-text-small)',
+          color: ds.gray[600],
+        }}
+      >
+        {merged.reason && <span>{merged.reason} ·</span>}
+        {alerts > 0 && <span>brought {plural(alerts, 'alert')} ·</span>}
+        <Datetime value={merged.merged_at} prefix='merged ' />
+      </Box>
     </Box>
   );
 }
@@ -255,6 +304,7 @@ function incidentRow(incident: IncidentSummary, accountName: string) {
         <Box>
           <Typography sx={{ fontSize: 'var(--ds-text-body)' }}>{plural(incident.members.length, 'alert')}</Typography>
           {firings !== incident.members.length && <Text value={plural(firings, 'firing')} secondaryText />}
+          {incident.merged_from.length > 0 && <Text value={`${plural(incident.merged_from.length, 'incident')} merged in`} secondaryText />}
         </Box>
       ),
     },
