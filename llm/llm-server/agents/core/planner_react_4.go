@@ -182,10 +182,7 @@ func NewReActAgent4(ctx *security.RequestContext, request NBAgentRequest, nbAgen
 	if notebookV2 {
 		llmTools = withReact4PlanStepSchemas(llmTools)
 	}
-	// With the pre-step on, the memory index comes and goes per turn; keep the
-	// attribution schemas on for every top-level turn so the tool definitions
-	// (part of the cached prompt prefix) don't flip with it.
-	if isTopLevel && !config.Config.MemoryRefsInAnswer && (hasMemoryIndex(request.MemoryContext) || config.Config.MemoryPrestepEnabled) {
+	if isTopLevel && !config.Config.MemoryRefsInAnswer && hasMemoryIndex(request.MemoryContext) {
 		llmTools = withReact4MemoryAttributionSchemas(llmTools)
 	}
 

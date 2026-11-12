@@ -61,7 +61,6 @@ const (
 	PromptLogAnalysisCodediffGenerateRequest = "log_analysis_codediff_generate_request"
 	PromptLogAnalysisFileExtractor           = "log_analysis_file_extractor"
 	PromptMemoryExtractor                    = "memory_extractor"
-	PromptMemoryPrestep                      = "memory_prestep"
 	PromptMemorySaver                        = "memory_saver"
 	PromptAlertPlaybookWriter                = "alert_playbook_writer"
 	PromptSimilarIncidentsJudge              = "similar_incidents_judge"
@@ -125,7 +124,6 @@ var promptCategories = map[string]PromptCategory{
 	PromptLogAnalysisCodediffGenerateRequest: CategoryUtilities,
 	PromptLogAnalysisFileExtractor:           CategoryUtilities,
 	PromptMemoryExtractor:                    CategoryUtilities,
-	PromptMemoryPrestep:                      CategoryUtilities,
 	PromptMemorySaver:                        CategoryUtilities,
 	PromptAlertPlaybookWriter:                CategoryUtilities,
 	PromptSimilarIncidentsJudge:              CategoryUtilities,
