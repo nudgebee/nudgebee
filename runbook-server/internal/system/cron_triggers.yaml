@@ -350,6 +350,9 @@
   webhook: http://ticket-server:8080/tickets/sync-configurations
   schedule: '0 */2 * * *'
   payload: {}
+  headers:
+    - name: X-ACTION-TOKEN
+      value_from_env: ACTION_API_SERVER_TOKEN
   retry_conf:
     num_retries: 0
     timeout_seconds: 600
@@ -358,6 +361,9 @@
   webhook: http://ticket-server:8080/tickets/sync-tickets
   schedule: '0 * * * *'
   payload: {}
+  headers:
+    - name: X-ACTION-TOKEN
+      value_from_env: ACTION_API_SERVER_TOKEN
   retry_conf:
     num_retries: 0
     timeout_seconds: 600

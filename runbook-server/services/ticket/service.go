@@ -4,10 +4,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 	"nudgebee/runbook/services/security"
 )
+
+// ticketServerPost posts body to a ticket-server path with the caller's headers
+// and the service token ticket-server requires. Every ticket-server call goes
+// through here so none can leave the token off
+// (TestTicketServerIsCalledOnlyThroughItsHelper).
+func ticketServerPost(path string, headers map[string]string, body any) (*http.Response, error) {
+	h := make(map[string]string, len(headers)+1)
+	for k, v := range headers {
+		h[k] = v
+	}
+	if token := config.Config.ServiceApiServerToken; token != "" {
+		h["X-ACTION-TOKEN"] = token
+	}
+	return common.HttpPost(config.Config.TicketServerEndpoint+path, common.HttpWithHeaders(h), common.HttpWithJsonBody(body))
+}
 
 type CreateTicketRequest struct {
 	ReferenceId      string         `json:"reference_id" validate:"required"`
@@ -53,7 +69,7 @@ func CreateTicket(ctx *security.RequestContext, request CreateTicketRequest) (Cr
 		"x-tenant-id": ctx.GetSecurityContext().GetTenantId(),
 		"x-user-id":   ctx.GetSecurityContext().GetUserId(),
 	}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/create-ticket", common.HttpWithHeaders(headers), common.HttpWithJsonBody(request))
+	resp, err := ticketServerPost("/tickets/create-ticket", headers, request)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process request", "error", err)
 		return CreateTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -213,7 +229,7 @@ func GetTicket(ctx *security.RequestContext, request GetTicketRequest) (GetTicke
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/get-ticket", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/get-ticket", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process get ticket request", "error", err)
 		return GetTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -289,7 +305,7 @@ func SearchTickets(ctx *security.RequestContext, request SearchTicketsRequest) (
 		"x-tenant-id": ctx.GetSecurityContext().GetTenantId(),
 		"x-user-id":   ctx.GetSecurityContext().GetUserId(),
 	}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/search", common.HttpWithHeaders(headers), common.HttpWithJsonBody(request))
+	resp, err := ticketServerPost("/tickets/search", headers, request)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process search request", "error", err)
 		return SearchTicketsResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -358,7 +374,7 @@ func GetTicketComments(ctx *security.RequestContext, request GetTicketCommentsRe
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/get-comments", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/get-comments", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process get comments request", "error", err)
 		return GetTicketCommentsResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -430,7 +446,7 @@ func AcknowledgeTicket(ctx *security.RequestContext, request AcknowledgeTicketRe
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/acknowledge", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/acknowledge", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process acknowledge request", "error", err)
 		return AcknowledgeTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -507,7 +523,7 @@ func EscalateTicket(ctx *security.RequestContext, request EscalateTicketRequest)
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/escalate", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/escalate", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process escalate request", "error", err)
 		return EscalateTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -629,7 +645,7 @@ func UpdateTicket(ctx *security.RequestContext, request UpdateTicketRequest) (Up
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/update", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/update", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process update request", "error", err)
 		return UpdateTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -708,7 +724,7 @@ func TransitionTicket(ctx *security.RequestContext, request TransitionTicketRequ
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/transition", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/transition", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process transition request", "error", err)
 		return TransitionTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -787,7 +803,7 @@ func AssignTicket(ctx *security.RequestContext, request AssignTicketRequest) (As
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/assign", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/assign", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process assign request", "error", err)
 		return AssignTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -844,7 +860,7 @@ func ResolveTicket(ctx *security.RequestContext, request ResolveTicketRequest) (
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/resolve", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/resolve", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process resolve request", "error", err)
 		return ResolveTicketResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)
@@ -903,7 +919,7 @@ func AddTicketComment(ctx *security.RequestContext, request AddTicketCommentRequ
 	}
 
 	headers := map[string]string{}
-	resp, err := common.HttpPost(config.Config.TicketServerEndpoint+"/tickets/rpc/add-comment", common.HttpWithHeaders(headers), common.HttpWithJsonBody(actionReq))
+	resp, err := ticketServerPost("/tickets/rpc/add-comment", headers, actionReq)
 	if err != nil {
 		ctx.GetLogger().Error("tickets: unable to process add comment request", "error", err)
 		return AddTicketCommentResponse{}, common.PeerTransportError(ctx.GetContext(), ticketPeer, err)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -919,19 +920,27 @@ func handleV2ListTickets(ctx core.NbToolContext, req TicketV2OperationRequest) (
 
 const ticketServerContentType = "application/json"
 
+// ticketServerPost posts body to a ticket-server path, with the service token
+// ticket-server requires. Every ticket-server call goes through here so none
+// can leave the token off (TestTicketServerIsCalledOnlyThroughItsHelper).
+func ticketServerPost(path string, headers map[string]string, body any) (*http.Response, error) {
+	h := map[string]string{"Content-Type": ticketServerContentType, "Accept": ticketServerContentType}
+	for k, v := range headers {
+		h[k] = v
+	}
+	if token := config.Config.ServiceApiServerToken; token != "" {
+		h["X-ACTION-TOKEN"] = token
+	}
+	return common.HttpPost(config.Config.TicketServerUrl+path, common.HttpWithHeaders(h), common.HttpWithJsonBody(body))
+}
+
 func ticketServerListTickets(ctx *security.RequestContext, tenantID string, req ticketServerListRequest) (ticketServerListResponse, error) {
 	var result ticketServerListResponse
 
-	resp, err := common.HttpPost(
-		fmt.Sprintf("%s/tickets/list", config.Config.TicketServerUrl),
-		common.HttpWithHeaders(map[string]string{
-			"Content-Type": ticketServerContentType,
-			"Accept":       ticketServerContentType,
-			"x-user-id":    ctx.GetSecurityContext().GetUserId(),
-			"x-tenant-id":  tenantID,
-		}),
-		common.HttpWithJsonBody(req),
-	)
+	resp, err := ticketServerPost("/tickets/list", map[string]string{
+		"x-user-id":   ctx.GetSecurityContext().GetUserId(),
+		"x-tenant-id": tenantID,
+	}, req)
 	if err != nil {
 		return result, fmt.Errorf("ticket-server: list-tickets request failed: %w", err)
 	}
@@ -956,16 +965,10 @@ func ticketServerListTickets(ctx *security.RequestContext, tenantID string, req 
 func ticketServerCreateTicket(ctx *security.RequestContext, tenantID string, req ticketServerCreateRequest) (ticketServerCreateResponse, error) {
 	var result ticketServerCreateResponse
 
-	resp, err := common.HttpPost(
-		fmt.Sprintf("%s/tickets/create-ticket", config.Config.TicketServerUrl),
-		common.HttpWithHeaders(map[string]string{
-			"Content-Type": ticketServerContentType,
-			"Accept":       ticketServerContentType,
-			"x-user-id":    ctx.GetSecurityContext().GetUserId(),
-			"x-tenant-id":  tenantID,
-		}),
-		common.HttpWithJsonBody(req),
-	)
+	resp, err := ticketServerPost("/tickets/create-ticket", map[string]string{
+		"x-user-id":   ctx.GetSecurityContext().GetUserId(),
+		"x-tenant-id": tenantID,
+	}, req)
 	if err != nil {
 		return result, fmt.Errorf("ticket-server: create-ticket request failed: %w", err)
 	}
@@ -1008,14 +1011,7 @@ func ticketServerGetTicket(ctx *security.RequestContext, tenantID, accountID, in
 		},
 	}
 
-	resp, err := common.HttpPost(
-		fmt.Sprintf("%s/tickets/rpc/get-ticket", config.Config.TicketServerUrl),
-		common.HttpWithHeaders(map[string]string{
-			"Content-Type": ticketServerContentType,
-			"Accept":       ticketServerContentType,
-		}),
-		common.HttpWithJsonBody(reqBody),
-	)
+	resp, err := ticketServerPost("/tickets/rpc/get-ticket", nil, reqBody)
 	if err != nil {
 		return result, fmt.Errorf("ticket-server: get-ticket request failed: %w", err)
 	}
@@ -1060,14 +1056,7 @@ func ticketServerAddComment(ctx *security.RequestContext, tenantID, accountID, i
 		},
 	}
 
-	resp, err := common.HttpPost(
-		fmt.Sprintf("%s/tickets/rpc/add-comment", config.Config.TicketServerUrl),
-		common.HttpWithHeaders(map[string]string{
-			"Content-Type": ticketServerContentType,
-			"Accept":       ticketServerContentType,
-		}),
-		common.HttpWithJsonBody(reqBody),
-	)
+	resp, err := ticketServerPost("/tickets/rpc/add-comment", nil, reqBody)
 	if err != nil {
 		return result, fmt.Errorf("ticket-server: add-comment request failed: %w", err)
 	}
@@ -1109,14 +1098,7 @@ func ticketServerGetComments(ctx *security.RequestContext, tenantID, accountID, 
 		},
 	}
 
-	resp, err := common.HttpPost(
-		fmt.Sprintf("%s/tickets/rpc/get-comments", config.Config.TicketServerUrl),
-		common.HttpWithHeaders(map[string]string{
-			"Content-Type": ticketServerContentType,
-			"Accept":       ticketServerContentType,
-		}),
-		common.HttpWithJsonBody(reqBody),
-	)
+	resp, err := ticketServerPost("/tickets/rpc/get-comments", nil, reqBody)
 	if err != nil {
 		return result, fmt.Errorf("ticket-server: get-comments request failed: %w", err)
 	}
@@ -1154,14 +1136,7 @@ func ticketServerGetCreateMeta(ctx *security.RequestContext, tenantID, integrati
 		},
 	}
 
-	resp, err := common.HttpPost(
-		fmt.Sprintf("%s/tickets/create-meta", config.Config.TicketServerUrl),
-		common.HttpWithHeaders(map[string]string{
-			"Content-Type": ticketServerContentType,
-			"Accept":       ticketServerContentType,
-		}),
-		common.HttpWithJsonBody(reqBody),
-	)
+	resp, err := ticketServerPost("/tickets/create-meta", nil, reqBody)
 	if err != nil {
 		return result, fmt.Errorf("ticket-server: create-meta request failed: %w", err)
 	}

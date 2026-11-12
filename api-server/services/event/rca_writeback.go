@@ -293,7 +293,8 @@ func postIncidentComment(tenant, accountId, source, ticketId, comment string) er
 			// with an empty tenant and every add-comment failed with 400.
 			"session_variables": map[string]any{"role": "admin", "tenant_id": tenant},
 		}),
-		common.HttpWithHeaders(map[string]string{"Content-Type": "application/json"}),
+		// ticket-server takes only callers that carry the service token.
+		common.HttpWithHeaders(map[string]string{"Content-Type": "application/json", "X-ACTION-TOKEN": config.Config.ServiceApiServerToken}),
 	)
 	if err != nil {
 		return err
