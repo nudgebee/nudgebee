@@ -97,6 +97,27 @@ func TestListConversationFileRefs_BoundedByAge(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// A recurring alert's conversation loads the same knowledge file on every firing: the query keeps one row per
+// file (its newest save) before the limit, so copies of one file cannot fill the index. The dedupe itself is
+// Postgres DISTINCT ON; checked against a dev conversation (19 rows of 2 files before, 2 rows after).
+func TestListConversationFileRefs_OneRowPerFile(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	dao := &ConversationDao{dbManager: &common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}}
+
+	const conversationID = "11111111-1111-1111-1111-111111111111"
+	mock.ExpectQuery(`SELECT DISTINCT ON \(ref->>'url'\)(.|\n)*ORDER BY ref->>'url', t\.created_at DESC(.|\n)*LIMIT \$3`).
+		WithArgs(conversationID, "acc-1", fsEvidenceIndexMaxFiles, fsEvidenceIndexMaxAgeHours).
+		WillReturnRows(sqlmock.NewRows([]string{"message_id", "tool_name", "file", "descr"}).
+			AddRow("msg-2", "load_skills", "knowledge/abc.txt", "Procedure"))
+
+	refs, err := dao.ListConversationFileRefs("acc-1", conversationID, fsEvidenceIndexMaxFiles)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // sanity: the index block is compact enough to ride the uncached human message.
 func TestBuildEvidenceIndex_Bounded(t *testing.T) {
 	refs := make([]FileEvidenceRef, fsEvidenceIndexMaxFiles)
