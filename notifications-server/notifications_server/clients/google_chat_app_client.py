@@ -5,6 +5,7 @@ import threading
 import google_auth_httplib2
 import googleapiclient.http
 import httplib2
+from google.auth.exceptions import RefreshError
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -172,6 +173,25 @@ class GoogleChatAppClient:
 
                 if not _handle_retryable_error(e, attempt + 1, max_retries, retry_sleep, tenant):
                     break
+
+            except RefreshError as e:
+                if getattr(e, "retryable", False):
+                    LOG.warning("Google Chat app token refresh failed for tenant %s; it may work later", tenant)
+                    return {
+                        "success": False,
+                        "channel_id": space_id,
+                        "reason": "token_unavailable",
+                        "error": "Google token service unavailable",
+                    }
+                # A deleted or disabled service-account key: no retry can help until it is replaced.
+                LOG.error("Google Chat app credentials were refused for tenant %s: %s", tenant, e)
+                return {
+                    "success": False,
+                    "channel_id": space_id,
+                    "reason": "UNAUTHENTICATED",
+                    "error": "Google refused the Chat app's credentials",
+                    "retryable": False,
+                }
 
             except Exception:
                 LOG.exception("Unexpected error sending Google Chat app message for tenant %s", tenant)

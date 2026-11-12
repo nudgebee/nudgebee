@@ -126,6 +126,28 @@ def test_a_google_chat_result_is_classified_by_its_code(result, reason):
 
 
 @pytest.mark.parametrize(
+    "retryable, reason, retried",
+    [
+        # A deleted or disabled service-account key: no retry can help.
+        (False, "auth_failed", False),
+        # Google's token endpoint failed for now.
+        (True, "platform_unavailable", True),
+    ],
+)
+def test_a_google_chat_app_without_a_token_is_classified(retryable, reason, retried):
+    from google.auth.exceptions import RefreshError
+
+    from notifications_server.clients.google_chat_app_client import GoogleChatAppClient
+
+    error = RefreshError("invalid_grant: Invalid JWT Signature.", retryable=retryable)
+    with mock.patch.object(GoogleChatAppClient, "_get_service", side_effect=error):
+        result = GoogleChatAppClient.post_message("spaces/AAA", {"text": "hi"}, tenant="t")
+    assert result["success"] is False
+    failed = de.google_chat_failure(result)
+    assert (failed["reason"], failed["retryable"]) == (reason, retried)
+
+
+@pytest.mark.parametrize(
     "result, reason",
     [
         ({"code": 10003, "status": 404}, "channel_not_found"),
