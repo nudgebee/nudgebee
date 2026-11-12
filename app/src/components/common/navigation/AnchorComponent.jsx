@@ -358,7 +358,7 @@ const AnchorComponent = ({
     }
 
     if (onChangeFilter && activeDropdownTab !== undefined) {
-      const activeTabOption = filterOptions[activeDropdownTab];
+      const activeTabOption = filterOptions?.find((opt) => opt.value === activeDropdownTab);
       const activeSubOption = activeTabOption?.tabOptions?.find((opt) => opt.value === (activeDropdownSubtab || 0));
       // The active tab/sub-tab can be disabled (permission-gated) -- either it was
       // named directly in the URL, or it's the index-0 default and that happens to

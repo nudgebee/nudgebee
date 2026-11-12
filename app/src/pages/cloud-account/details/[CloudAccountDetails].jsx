@@ -17,6 +17,7 @@ import { CloudMetricsViewer } from '@components/cloudaccount/cloud-metrics';
 import KubernetesTracesListing from '@components/k8s/details/KubernetesTracesListing';
 import CloudAccountSecurity from '@components/cloudaccount/CloudAccountSecurity';
 import CloudAccountTools from '@components/cloudaccount/CloudAccountTools';
+import FeatureDisabledEmptyState from '@shared/FeatureDisabledEmptyState';
 import CloudAccountAlertManager from '@components/cloudaccount/CloudAccountAlertManager';
 import TriageRulesManager from '@components/triage/TriageRulesManager';
 import ThresholdSuggestionsManager from '@components/triage/ThresholdSuggestionsManager';
@@ -78,6 +79,9 @@ const OPTIMIZE_TAB_BOX_SX = {
   p: `${ds.space[1]} ${ds.space[3]} ${ds.space[3]} 0`,
   borderRadius: `0 0 ${ds.radius.md} ${ds.radius.md}`,
 };
+
+const SECURITY_UNAVAILABLE_MESSAGE = 'Security is not available yet';
+const TOOLS_UNAVAILABLE_MESSAGE = 'Tools is not available yet';
 
 const SERVICE_NAME = {
   EC2: 'AmazonEC2',
@@ -236,6 +240,8 @@ const CloudAccounts = () => {
         value: 9,
         icon: SecuritytoolsBlue,
         disabled: true,
+        unavailable: true,
+        disabledTooltip: SECURITY_UNAVAILABLE_MESSAGE,
       },
       {
         name: 'Tools',
@@ -243,6 +249,8 @@ const CloudAccounts = () => {
         value: 10,
         icon: ToolIconBlue,
         disabled: true,
+        unavailable: true,
+        disabledTooltip: TOOLS_UNAVAILABLE_MESSAGE,
       },
     ];
     const awsOptions = [
@@ -670,7 +678,16 @@ const CloudAccounts = () => {
       )}
       <ErrorBoundary key={`${accountId}-${selectedFilter}-${selectedSubTab}`}>
         <Box>
-          {blockedTab && <PermissionDeniedContent message={blockedTab.disabledTooltip || `You don't have permission to view ${blockedTab.name}.`} />}
+          {blockedTab &&
+            (blockedTab.unavailable ? (
+              <FeatureDisabledEmptyState
+                id={`${blockedTab.fragment}-unavailable`}
+                title={blockedTab.disabledTooltip}
+                subtitle='This feature is coming soon.'
+              />
+            ) : (
+              <PermissionDeniedContent message={blockedTab.disabledTooltip || `You don't have permission to view ${blockedTab.name}.`} />
+            ))}
           {[filterOptions[0].value].includes(selectedFilter) && !blockedTab && (
             <>
               <CloudAccountSummary
