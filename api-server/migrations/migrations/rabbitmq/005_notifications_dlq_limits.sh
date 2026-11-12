@@ -21,7 +21,9 @@ VH="%2F"
 
 echo "--- 005_notifications_dlq_limits: start ---"
 
-resp=$(curl -sSf -u "$RABBIT_MQ_USERNAME:$RABBIT_MQ_PASSWORD" \
+# No -f: RabbitMQ's error body is what explains a refused policy. The status code
+# is appended on its own last line and split off below.
+resp=$(curl -sS --max-time 30 -w '\n%{http_code}' -u "$RABBIT_MQ_USERNAME:$RABBIT_MQ_PASSWORD" \
   -H "content-type: application/json" \
   -X PUT "$BASE/policies/$VH/nb-notifications-dlq" -d '{
   "pattern": "^notifications_dlq$",
@@ -33,13 +35,20 @@ resp=$(curl -sSf -u "$RABBIT_MQ_USERNAME:$RABBIT_MQ_PASSWORD" \
     "overflow": "drop-head"
   }
 }' 2>&1)
+rc=$?
+status="none"
+body=$resp
+if [ $rc -eq 0 ]; then
+  status=${resp##*$'\n'}
+  body=${resp%$'\n'*}
+fi
 
-if [ $? -eq 0 ]; then
+if [ $rc -eq 0 ] && { [ "$status" = "201" ] || [ "$status" = "204" ]; }; then
   echo "applied policy: nb-notifications-dlq"
 else
   # Loud, but exit 0 for the same reason as 002: a non-zero exit fails the whole
   # install or upgrade with no retry. The queue stays unbounded until this re-runs.
-  echo "FAILED to apply policy: nb-notifications-dlq | response: $resp" >&2
+  echo "FAILED to apply policy: nb-notifications-dlq | curl exit $rc, HTTP $status | response: $body" >&2
   echo "WARNING: notifications_dlq is UNBOUNDED until this migration is re-run." >&2
 fi
 
