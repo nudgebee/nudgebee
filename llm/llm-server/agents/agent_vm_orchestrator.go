@@ -60,6 +60,9 @@ func (a VMOrchestratorAgent) GetSupportedTools(ctx *security.RequestContext) []t
 	if vmMetricsFromSL1(a.accountID) {
 		allowed[MetricsAgentName] = true
 	}
+	for _, name := range appendMemoryToolName(nil) {
+		allowed[name] = true
+	}
 	var out []toolcore.NBTool
 	for _, tool := range toolcore.GetEnabledNBTools(ctx, a.accountID) {
 		if allowed[tool.Name()] {
@@ -75,7 +78,11 @@ func (a VMOrchestratorAgent) GetSystemPrompt(ctx *security.RequestContext, query
 		ctx.GetLogger().Error("vm orchestrator: prompt load failed", "error", err)
 		return core.NBAgentPrompt{}
 	}
-	return core.ParsePromptToNBAgentPrompt(content + linkedServicesBlock(ctx, query.AccountId) + sl1MetricsBlock(query.AccountId))
+	prompt := core.ParsePromptToNBAgentPrompt(content + linkedServicesBlock(ctx, query.AccountId) + sl1MetricsBlock(query.AccountId))
+	if n := memoryNudgeIfEnabled(); n != "" {
+		prompt.Instructions = append(prompt.Instructions, n)
+	}
+	return prompt
 }
 
 // sl1MetricsBlock tells the agent its metrics come from ScienceLogic SL1, when they

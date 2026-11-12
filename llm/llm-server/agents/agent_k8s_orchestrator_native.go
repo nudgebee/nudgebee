@@ -114,6 +114,7 @@ func (a *K8sNativeAgent) GetSupportedTools(ctx *security.RequestContext) []toolc
 	// shell_execute handles bounded read-only Kubernetes composition and local
 	// processing.
 	names = append(names, toolcore.ToolExecuteShellCommand)
+	names = appendMemoryToolName(names)
 	if config.Config.LlmServerThinkToolEnabled {
 		names = append(names, tools.ThinkToolName)
 	}

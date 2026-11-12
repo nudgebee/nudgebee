@@ -155,6 +155,9 @@ func (a *FinOpsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.N
 	// every instruction with "- ", so splitting on newlines turned markdown
 	// tables, fenced nb-chart examples, and blank lines into mangled bullets.
 	instructions := []string{promptText}
+	if n := memoryNudgeIfEnabled(); n != "" {
+		instructions = append(instructions, n)
+	}
 
 	constraints := []string{
 		"You hold no credentials and change nothing except through the platform's typed write tools (recommendation_apply, recommendation_execute_cli, recommendation_record_ticket_resolution, recommendation_set_dismissal, ticket_master_v2), each of which pauses for the user's explicit per-action approval. When the user explicitly asks you to resolve, apply, or fix a recommendation, use the write tools — a review link alone is not an answer to a direct ask.",
@@ -661,6 +664,7 @@ func (a *FinOpsAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore
 		slog.Error("agent: failed to get account config summary", "error", err, "agent", FinOpsAgentName)
 	}
 
+	supportedToolNames = appendMemoryToolName(supportedToolNames)
 	result := make([]toolcore.NBTool, 0, len(supportedToolNames))
 	for _, toolName := range supportedToolNames {
 		tool, found := toolcore.GetNBTool(a.accountId, toolName)

@@ -601,6 +601,10 @@ func (l AgentEvents) GetSystemPrompt(ctx *security.RequestContext, query core.NB
 		},
 	}
 
+	if n := memoryNudgeIfEnabled(); n != "" {
+		instructions = append(instructions, n)
+	}
+
 	return core.NBAgentPrompt{
 		Role:         "an events and anomaly investigation expert",
 		Instructions: instructions,
@@ -616,13 +620,19 @@ func (l AgentEvents) GetSystemPrompt(ctx *security.RequestContext, query core.NB
 }
 
 func (p AgentEvents) GetSupportedTools(ctx *security.RequestContext) []toolcore.NBTool {
-	return []toolcore.NBTool{
+	out := []toolcore.NBTool{
 		tools.GetEventByIdTool{}, tools.ListEventsTool{}, tools.AggregateEventsTool{},
 		tools.EventsExecuteTool{}, tools.AnomalyExecuteTool{}, EventSummaryTool{}, tools.GetEventEvidenceTool{},
 		tools.TriageExplanationTool{}, tools.TriageRulesTool{}, tools.ThresholdSuggestionsTool{}, tools.TriageDryRunTool{},
 		tools.EventRulesTool{}, tools.EventClassificationTool{}, tools.TriageRuleEventsTool{},
 		tools.IncidentAssemblyTool{}, tools.MetricForecastTool{},
 	}
+	for _, name := range appendMemoryToolName(nil) {
+		if t, ok := toolcore.GetNBTool(p.accountId, name); ok && t != nil {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func (p AgentEvents) GetSummaryToolName() string {
