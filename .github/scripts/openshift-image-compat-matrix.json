@@ -71,5 +71,54 @@
     "enforced": true,
     "smoke": "pg_isready --version",
     "immutable_workdir": true
+  },
+  {
+    "name": "app",
+    "context": "app",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
+  },
+  {
+    "name": "relay-server",
+    "context": "collector-server/k8s-collector/relay-server",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
+  },
+  {
+    "name": "cost-server",
+    "context": "collector-server/cost-server",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
+  },
+  {
+    "name": "ticket-server",
+    "context": "ticket-server",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
+  },
+  {
+    "name": "llm-gateway",
+    "context": "llm/gateway",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
+  },
+  {
+    "name": "workflow-server",
+    "context": "runbook-server",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
+  },
+  {
+    "name": "cloud-collector",
+    "context": "collector-server/cloud-collector",
+    "enforced": true,
+    "smoke": "ls /licenses",
+    "immutable_workdir": true
   }
 ]
