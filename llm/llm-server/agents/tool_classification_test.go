@@ -19,7 +19,7 @@ import (
 // can make it change anything) rather than join this list. EE-only tools are
 // checked in their own package (ee/memory: TestMemoryToolsRequestType).
 var unclassifiedLeafTools = []string{
-	"ask_clarification", "crawl_execute", "evidenceinsightstool", "mermaid_validation",
+	"ask_clarification", "crawl_execute", "mermaid_validation",
 	"mongodb_current_op_get", "mongodb_replset_status_get", "mongodb_server_status_get",
 	"remediation_generate", "search_execute", "service_dependency_graph_execute",
 	"think", "vm_list_execute",

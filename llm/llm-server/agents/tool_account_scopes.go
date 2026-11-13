@@ -33,5 +33,5 @@ func init() {
 		"datadog_traces",
 	)
 	toolcore.DeclareOriginBound(toolcore.OriginBoundNotYetSupported,
-		"code_analyzer", "evidenceinsightstool", "server")
+		"code_analyzer", "server")
 }

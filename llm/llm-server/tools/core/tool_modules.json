@@ -40,9 +40,6 @@
     "events_execute": [
       "events"
     ],
-    "evidenceinsightstool": [
-      "events"
-    ],
     "fetch_logs_direct": [
       "logs"
     ],

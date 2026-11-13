@@ -345,7 +345,6 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"clarification":              CapabilityScopeNarrow,
 	"datadog_containers_query":   CapabilityScopeNarrow,
 	"datadog_log_query":          CapabilityScopeNarrow,
-	"evidenceinsightstool":       CapabilityScopeNarrow,
 	"llm":                        CapabilityScopeNarrow,
 	"loganalysis":                CapabilityScopeNarrow,
 	"memory_read":                CapabilityScopeNarrow,
