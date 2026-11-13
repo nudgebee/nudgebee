@@ -167,6 +167,23 @@ affinity: {}
 
 annotations: {}
 
+# Splits a RabbitMQ queue by tenant so one tenant's burst stops delaying the
+# others. Rendered as JSON into MQ_SHARDING on the API and worker pods, which
+# must agree. Empty = not sharded. An invalid value stops the pods at startup.
+# Before rolling back to an image without sharding, move every queue to the
+# retired_* fields and wait for them to drain: see
+# docs/ee/tenant-sharded-alert-queues-spec.md.
+#   mqSharding:
+#     event_enrich:
+#       shards: 1                 # hashed shared queues
+#       dedicated: [<tenant-id>]  # tenants with a queue of their own
+#       dedicated_workers: 4      # per pod, per dedicated queue
+#       shared_workers: 2         # per pod, per shared queue (default: today's ÷ shards)
+#       # workers per pod in total must stay under APP_DATABASE_MAX_CONNECTION, or the pod won't start
+#       retired_shards: 0         # old shard count after a decrease
+#       retired_dedicated: []     # former dedicated tenants, drained then deleted
+mqSharding: {}
+
 # Scanner images for scan_orchestrator. Tags live here — bump in a PR or let
 # CI resolve them. trivy/kube-bench are upstream Aqua images republished under
 # ghcr.io/nudgebee; popeye is our fork. Nova is published by

@@ -3650,9 +3650,12 @@ func InvestigateEvent(sc *security.RequestContext, webhookEvent Event, id string
 // same reason there is deliberately no expiration — a backlog longer than an hour
 // must survive rather than silently evaporate, and there is no DLX to catch it.
 func publishEventEnrichment(sc *security.RequestContext, eventId, tenantId, accountId string) {
-	err := common.MqPublish(
+	// The tenant's shard queue when MQ_SHARDING splits event_enrich.
+	err := common.MqShardPublish(
+		config.MqShardingEventEnrich,
 		config.Config.RabbitMqEventEnrichExchange,
 		config.Config.RabbitMqEventEnrichQueue,
+		tenantId,
 		eventtypes.EventEnrichmentMessage{
 			EventID:      eventId,
 			TenantID:     tenantId,

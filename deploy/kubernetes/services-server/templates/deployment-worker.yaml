@@ -86,6 +86,10 @@ spec:
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}
+            {{- with .Values.mqSharding }}
+            - name: MQ_SHARDING
+              value: {{ toJson . | quote }}
+            {{- end }}
             - name: SERVER_ROLE
               value: {{ include "services-server.serverRole" (dict "ctx" . "role" "worker") | quote }}
             {{- include "services-server.goMemLimitEnv" (dict "ctx" . "resources" $resources) | nindent 12 }}

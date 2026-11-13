@@ -565,6 +565,12 @@ type appConfig struct {
 	RabbitMqEventEnrichQueue           string `mapstructure:"rabbit_mq_event_enrich_queue"`
 	RabbitMqEventEnrichConcurrency     int    `mapstructure:"rabbit_mq_event_enrich_concurrency"`
 	RabbitMqEventEnrichMaxAttempts     int    `mapstructure:"rabbit_mq_event_enrich_max_attempts"`
+	// MqShardingRaw is MQ_SHARDING: JSON that splits a queue by tenant. Parsed
+	// into MqSharding at startup; an invalid value stops the pod.
+	MqShardingRaw string `mapstructure:"mq_sharding"`
+	// MqSharding is the parsed MqShardingRaw, keyed by logical queue name. Empty
+	// means no queue is sharded.
+	MqSharding map[string]MqShardSpec `mapstructure:"-"`
 	// EventEnrichBudgetSeconds bounds one event's playbook run. It must stay well under the
 	// broker's consumer_timeout (3600s on our installs): a message that outlives that gets
 	// its channel force-closed and is redelivered, which would loop forever.
@@ -913,6 +919,8 @@ func init() {
 	// environment once that service is known to have the headroom.
 	viper.SetDefault("rabbit_mq_event_enrich_concurrency", 2)
 	viper.SetDefault("rabbit_mq_event_enrich_max_attempts", 3)
+	// Bound so AutomaticEnv picks up MQ_SHARDING. Empty = no queue is sharded.
+	viper.SetDefault("mq_sharding", "")
 	viper.SetDefault("event_enrich_budget_seconds", 900)
 
 	// VM discovery/vulnerability scan queue configuration
@@ -1008,6 +1016,17 @@ func init() {
 				"This warning fires on every boot until the key is rotated.")
 		}
 	}
+
+	mqShardDefaults := map[string]int{MqShardingEventEnrich: Config.RabbitMqEventEnrichConcurrency}
+	mqSharding, err := ParseMqSharding(Config.MqShardingRaw, mqShardDefaults)
+	if err == nil {
+		err = CheckMqShardWorkers(mqSharding, mqShardDefaults, Config.ServiceDBMaxConnection)
+	}
+	if err != nil {
+		slog.Error("FATAL: invalid MQ_SHARDING", "error", err)
+		os.Exit(1)
+	}
+	Config.MqSharding = mqSharding
 
 	for _, fn := range postInitHooks {
 		fn()
