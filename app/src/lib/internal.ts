@@ -34,7 +34,15 @@ const ENCRYPTION_ALGO = 'aes-256-gcm';
 import { resolveNextAuthSecret } from '@lib/authSecret';
 const JWT_SECRET = new TextEncoder().encode(resolveNextAuthSecret());
 
-export async function encodeSessionJWT(user: any, claims: any, exp: number, iat: number): Promise<string> {
+export async function encodeSessionJWT(
+  user: any,
+  claims: any,
+  exp: number,
+  iat: number,
+  // false for a session whose roles came from the api-server (#44141): a user
+  // holding no role there holds none here either, as in the browser.
+  opts: { usageMarker?: boolean } = {}
+): Promise<string> {
   // The allowed_roles claim below never carries a super-admin role read from a
   // tenant-scoped row (see @lib/superAdminRoles). Reassigned on `user`
   // because callers read user.roles back (the tenant_usage marker below).
@@ -42,7 +50,7 @@ export async function encodeSessionJWT(user: any, claims: any, exp: number, iat:
   const roles = user?.roles ?? [];
   if (user) {
     //marker role, for sceanrio where user has no roles
-    if (roles.length === 0) {
+    if (roles.length === 0 && opts.usageMarker !== false) {
       roles.push('tenant_usage');
     }
     const defaultRole = pickDefaultRole(roles, 'tenant_usage');

@@ -124,8 +124,9 @@ export class AuthorizationUnavailableError extends Error {
 }
 
 // Load the grant set for a cookie-flow caller and graft it onto the decoded
-// JWT, which no longer carries it (#34723). API-key callers are untouched: their
-// session is minted by createBearerSession from the key's role rows.
+// JWT, which no longer carries it (#34723). API-key callers skip this: their
+// session is minted by createBearerSession from the same resolveSessionContext
+// (#44141), and is cached for the key with it.
 async function attachSessionAuthorization(jwt: JWT): Promise<void> {
   const userId = (jwt.id as string | undefined) || (jwt.sub as string | undefined);
   const tenantId = (jwt.tenant as { id?: string } | undefined)?.id;

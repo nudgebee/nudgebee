@@ -7,16 +7,18 @@
 // with identifiable fakes.
 
 jest.mock('@lib/internal', () => ({
-  encodeSessionJWT: jest.fn(async (user: any) => {
+  encodeSessionJWT: jest.fn(async (user: any, _claims: any, _exp: number, _iat: number, opts: { usageMarker?: boolean } = {}) => {
     // Mirror the one mutation the real implementation performs, since
     // createBearerSession reads roles back off the object afterwards.
-    if ((user?.roles ?? []).length === 0) {
+    if ((user?.roles ?? []).length === 0 && opts.usageMarker !== false) {
       user.roles.push('tenant_usage');
     }
     return `signed:${user.id}`;
   }),
   encrypt: jest.fn(async (value: string) => `encrypted:${value}`),
 }));
+
+jest.mock('@lib/sessionContext', () => ({ resolveSessionContext: jest.fn() }));
 
 jest.mock('@lib/UserService', () => ({
   getUserAuthByTokenSha256: jest.fn(),
@@ -36,11 +38,30 @@ import {
 } from '@lib/apiToken';
 import { getUserAuthByTokenSha256, updateUserAccountAccessed } from '@lib/UserService';
 import { encodeSessionJWT } from '@lib/internal';
+import { resolveSessionContext } from '@lib/sessionContext';
 import cache from '@lib/cache';
 
 const mockLookup = getUserAuthByTokenSha256 as jest.Mock;
 const mockAccessed = updateUserAccountAccessed as jest.Mock;
 const mockEncode = encodeSessionJWT as jest.Mock;
+const mockResolve = resolveSessionContext as jest.Mock;
+
+// What the api-server resolves for the key's owner in the key's tenant; the
+// default matches userAuthRow()'s tenant_admin row.
+function sessionContext(overrides: Record<string, any> = {}) {
+  return {
+    roles: ['tenant_admin'],
+    accountIds: [],
+    readOnlyAccountIds: [],
+    namespacedAccountIds: [],
+    namespacedReadOnlyAccountIds: [],
+    k8sNamespaces: {},
+    permissions: [],
+    customRolesEnabled: false,
+    boundGrants: {},
+    ...overrides,
+  };
+}
 
 // exp / iat as encodeSessionJWT received them, so the tests can assert on the
 // lifetime the session was actually signed with.
@@ -77,6 +98,8 @@ function lookupReturning(row: any) {
 beforeEach(() => {
   jest.clearAllMocks();
   cache.clear();
+  delete process.env.API_KEY_SESSION_FROM_CONTEXT_DISABLED;
+  mockResolve.mockResolvedValue(sessionContext());
 });
 
 describe('isApiToken', () => {
@@ -146,6 +169,63 @@ describe('createBearerSession', () => {
 
     expect(session.signedJwt).toBe('signed:user-1');
     expect(session.expiresInSec).toBe(3600);
+  });
+});
+
+// #44141: a key holds what its owner holds in the key's tenant, from the same
+// source as the browser session, instead of the owner's tenant role rows alone.
+describe("createBearerSession: the owner's session context", () => {
+  it('gives a custom-role-only owner their grants and no tenant_usage marker', async () => {
+    mockResolve.mockResolvedValue(sessionContext({ roles: [], permissions: ['slo:Read', 'scoped:slo:Write'] }));
+
+    const session = await createBearerSession(userAuthRow({ user: { id: 'user-1', user_roles: [] } }));
+
+    expect(session.jwt.roles).toEqual([]);
+    expect(session.jwt.permissions).toEqual(['slo:Read', 'scoped:slo:Write']);
+    expect(mockEncode.mock.calls[0][4]).toEqual({ usageMarker: false });
+  });
+
+  it('gives an account admin their account role, which tenant role rows alone dropped', async () => {
+    mockResolve.mockResolvedValue(sessionContext({ roles: ['account_admin'], accountIds: ['acc-1'] }));
+
+    const session = await createBearerSession(userAuthRow());
+
+    expect(session.jwt.roles).toEqual(['account_admin']);
+    expect(session.jwt.accountIds).toEqual(['acc-1']);
+  });
+
+  it("resolves in the key's own tenant", async () => {
+    await createBearerSession(userAuthRow({ tenant_id: OTHER_TENANT }));
+
+    expect(mockResolve).toHaveBeenCalledWith('user-1', OTHER_TENANT);
+  });
+
+  it('holds nothing for a key row with no tenant, rather than failing every call', async () => {
+    const session = await createBearerSession(userAuthRow({ tenant_id: null }));
+
+    expect(mockResolve).not.toHaveBeenCalled();
+    expect(session.jwt.roles).toEqual([]);
+    expect(session.jwt.permissions).toEqual([]);
+  });
+
+  it('throws AuthUnavailableError when the context cannot be loaded, so the key is answered 503 and never acts as a cookie', async () => {
+    mockResolve.mockRejectedValue(new Error('get_security_context returned 502'));
+
+    await expect(createBearerSession(userAuthRow())).rejects.toBeInstanceOf(AuthUnavailableError);
+  });
+});
+
+describe('createBearerSession: API_KEY_SESSION_FROM_CONTEXT_DISABLED kill switch', () => {
+  beforeEach(() => {
+    process.env.API_KEY_SESSION_FROM_CONTEXT_DISABLED = 'true';
+  });
+
+  it('builds the pre-#44141 session from tenant role rows, without the context', async () => {
+    const session = await createBearerSession(userAuthRow());
+
+    expect(mockResolve).not.toHaveBeenCalled();
+    expect(session.jwt.roles).toEqual(['tenant_admin']);
+    expect(session.jwt.permissions).toEqual([]);
   });
 
   it('carries the marker role encodeSessionJWT adds for a user holding none', async () => {
@@ -280,6 +360,15 @@ describe('authenticateApiToken', () => {
 
     expect(second).toEqual(first);
     expect(mockLookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache a failed context load, so the next call tries again', async () => {
+    lookupReturning(userAuthRow());
+    mockResolve.mockRejectedValueOnce(new Error('api-server down'));
+
+    await expect(authenticateApiToken(RAW_TOKEN)).rejects.toBeInstanceOf(AuthUnavailableError);
+    await expect(authenticateApiToken(RAW_TOKEN)).resolves.not.toBeNull();
+    expect(mockResolve).toHaveBeenCalledTimes(2);
   });
 
   it('caches per token, so a second token does its own lookup', async () => {
