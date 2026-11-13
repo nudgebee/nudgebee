@@ -27,7 +27,8 @@ const AgentsAdminTab = ({ stickyTable = false }) => {
     const seq = ++requestSeq.current;
     setLoading(true);
     apiAskNudgebee
-      .listAgents({ accountId, includeSwitchedOff: true })
+      // Internal agents too (event_triage): knowledge bases are mapped to them here.
+      .listAgents({ accountId, includeSwitchedOff: true, includeInternal: true })
       .then((res) => {
         if (seq === requestSeq.current) {
           setAgents(res?.data?.data?.ai_list_agents?.data ?? []);

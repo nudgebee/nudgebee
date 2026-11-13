@@ -51,8 +51,14 @@ func agentListAgent(c *gin.Context, context *security.RequestContext, payload ma
 	// agents and anyone else only those of accounts they can read
 	// (CanReadAccountData: a built-in role or an ai_agents grant). System
 	// agents (compiled-in catalog) are returned for everyone.
+	// Agents only the platform runs (event_triage), for the Agents page and the
+	// per-agent model setting. Pickers don't ask for them.
+	includeInternal, _ := payload["include_internal"].(bool)
 	if payload["account_id"] == nil || payload["account_id"] == "" {
 		resp := core.ListAgentsForTenant(context, allowOnlyEnabled)
+		if includeInternal {
+			resp = append(resp, core.ListInternalAgents(context, "")...)
+		}
 		c.JSON(200, BuildApiResponse(resp, nil))
 		return
 	}
@@ -76,6 +82,9 @@ func agentListAgent(c *gin.Context, context *security.RequestContext, payload ma
 	// switch them back on. Pickers don't ask for them.
 	if includeSwitchedOff, _ := payload["include_switched_off"].(bool); includeSwitchedOff && !allowOnlyEnabled {
 		resp = append(resp, core.ListSwitchedOffOrgAgents(context, accountIdPayload)...)
+	}
+	if includeInternal {
+		resp = append(resp, core.ListInternalAgents(context, accountIdPayload)...)
 	}
 	c.JSON(200, BuildApiResponse(resp, nil))
 }

@@ -978,7 +978,9 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	// Moved here from executeAgentPlanner to avoid race conditions with the main DB update
 	// and to ensure the main response is returned to the user as quickly as possible.
 	isSummaryTask := strings.EqualFold(agent.GetName(), llmruntime.ToolLlm) && request.ParentAgentId != "" && request.ParentAgentId != uuid.Nil.String()
-	if dbErr == nil && finalDbStatus == AgentExecutionStatusSuccess && !isSummaryTask && (agent.GetPlannerType() == AgentPlannerTypeCustom || isReActStylePlanner(agent.GetPlannerType())) && len(response.Response) > 50 && agentId != uuid.Nil {
+	// A single-shot classifier's answer is read by a program, never shown as a
+	// step, so it gets no one-line summary either.
+	if dbErr == nil && finalDbStatus == AgentExecutionStatusSuccess && !isSummaryTask && !isSingleShotClassifier(agent) && (agent.GetPlannerType() == AgentPlannerTypeCustom || isReActStylePlanner(agent.GetPlannerType())) && len(response.Response) > 50 && agentId != uuid.Nil {
 		// Generate 1 liner summary asynchronously
 		bgCtx := security.NewRequestContext(
 			context.Background(),

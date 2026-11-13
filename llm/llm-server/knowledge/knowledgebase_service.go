@@ -917,6 +917,9 @@ func UpdateKnowledgebase(sc *security.RequestContext, accountId, kbId string, up
 		if err := validateAlwaysLoadEdit(dbms, kbId, existingKB.KBType, updates.DataFormat, updates.Data); err != nil {
 			return err
 		}
+		if err := validateTriagePolicyEdit(dbms, kbId, existingKB.KBType, updates.DataFormat, updates.Data); err != nil {
+			return err
+		}
 	} else {
 		// Keep existing data fields
 		updates.Data = existingKB.Data
@@ -2365,6 +2368,14 @@ func MapKBToAgent(sc *security.RequestContext, accountId, kbId, agentId string, 
 
 	if alwaysLoad != nil && *alwaysLoad {
 		if err := validateAlwaysLoad(dbms, kbId, agentId); err != nil {
+			return nil, err
+		}
+	}
+	// A knowledge base mapped to the triage agent becomes part of the account's
+	// severity policy, which is read whole: refuse a PDF, an integration KB, or
+	// one that would push the policy past its cap.
+	if strings.EqualFold(agentId, TriageAgentName) {
+		if err := validateTriagePolicyAddition(sc.GetContext(), dbms, accountId, kbId); err != nil {
 			return nil, err
 		}
 	}

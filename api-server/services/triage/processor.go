@@ -17,9 +17,23 @@ import (
 	"github.com/lib/pq"
 )
 
-// ProcessEvent performs immediate triage on a new event
-// This includes triage rules check, deduplication detection, and correlation with related events
+// ProcessEvent triages an event again: the re-score paths (a class verdict that
+// was just minted). It reads the event's stored KB policy decision and never asks
+// for a new one (#44040).
 func ProcessEvent(ctx context.Context, db *sqlx.DB, event *models.Event) error {
+	return processEvent(ctx, db, event, false)
+}
+
+// ProcessNewEvent is the post-process consumer's triage of a newly stored event:
+// the one place a KB policy decision is made, before event.created reaches
+// notification.
+func ProcessNewEvent(ctx context.Context, db *sqlx.DB, event *models.Event) error {
+	return processEvent(ctx, db, event, true)
+}
+
+// processEvent performs immediate triage on an event.
+// This includes triage rules check, deduplication detection, and correlation with related events
+func processEvent(ctx context.Context, db *sqlx.DB, event *models.Event, fromConsumer bool) error {
 	startTime := time.Now()
 
 	// Step 1: Deduplication detection FIRST (target: < 10ms)
@@ -54,6 +68,15 @@ func ProcessEvent(ctx context.Context, db *sqlx.DB, event *models.Event) error {
 			return nil
 		}
 	}
+
+	// Step 2b: The customer's KB severity policy (#44040). Asked once, here, for a
+	// new alert that was neither dropped (returned above) nor suppressed; read back
+	// from the alert's labels on every re-score. Its time is kept out of the triage latency target below:
+	// it is an llm-server call, bounded by its own timeout and caps.
+	suppressed := ruleResult != nil && ruleResult.Suppression != nil && ruleResult.Suppression.Action == ActionSuppress
+	policyStart := time.Now()
+	policy := decidePolicy(ctx, db, event, fromConsumer && !suppressed)
+	policyDuration := time.Since(policyStart)
 
 	// Step 3: Correlation detection (target: < 150ms)
 	corrType, corrScore, err := detectAndRecordCorrelations(ctx, db, event)
@@ -91,6 +114,9 @@ func ProcessEvent(ctx context.Context, db *sqlx.DB, event *models.Event) error {
 		slog.ErrorContext(ctx, "Failed to compute score", "error", err, "event_id", event.Id)
 		// Continue processing - don't fail entire triage on scoring error
 	} else {
+		// The KB policy's level, ahead of additive rules so that they stay inside its band.
+		applyPolicyDecision(result, policy)
+
 		// Apply score adjustment from rules if present. A human override (per-event correction
 		// or class priority_pin) is ABSOLUTE — additive scoring rules must NOT move it, or a
 		// broad +N/-N rule would silently undo the human's pin. ResolveScore already chose the
@@ -132,10 +158,11 @@ func ProcessEvent(ctx context.Context, db *sqlx.DB, event *models.Event) error {
 		}
 	}
 
-	duration := time.Since(startTime)
+	duration := time.Since(startTime) - policyDuration
 	slog.InfoContext(ctx, "Event triage completed",
 		"event_id", event.Id,
 		"duration_ms", duration.Milliseconds(),
+		"policy_ms", policyDuration.Milliseconds(),
 	)
 
 	// Log warning if processing took too long

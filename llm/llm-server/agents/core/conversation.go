@@ -1836,9 +1836,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 	}
 
 	// "/skill-name question" puts that skill in front of the question.
-	var commandSkills []knowledge.SkillCommand
-	request, commandSkills = evalSkillCommand(ctx, request)
-	saveSkillCommandReferences(ctx, request, conversation.ID.String(), commandSkills)
+	request = applySkillCommands(ctx, agent, request, conversation.ID.String())
 
 	// Resolved after the message config merge, so a chat pick made on an
 	// earlier turn carries over; sub-agents inherit it through ctx.
@@ -2013,7 +2011,9 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 			}
 		}
 
-		if status == ConversationStatusCompleted && agentResponse.AgentName != llmruntime.ToolLlm {
+		// Not for a single-shot classifier: no person asked, so there is no time
+		// saved to count and no answer to grade.
+		if status == ConversationStatusCompleted && agentResponse.AgentName != llmruntime.ToolLlm && !isSingleShotClassifier(agent) {
 			computeProductivityMetricsAsync(ctx, request.UserId, request.AccountId, request.ConversationId, request.MessageId)
 			// Post-hoc answer grading. Runs only after the answer row is
 			// committed above, so the grader reads the same text the user sees,
@@ -2179,6 +2179,18 @@ func findSkillMentions(text string) []skillMention {
 		i = end - 1
 	}
 	return out
+}
+
+// applySkillCommands runs evalSkillCommand and records the skills it loaded. Not
+// for a single-shot classifier: its query is built by a program and carries text
+// an alert's sender wrote, where "/name" is data, not a command.
+func applySkillCommands(ctx *security.RequestContext, agent NBAgent, request NBAgentRequest, conversationId string) NBAgentRequest {
+	if isSingleShotClassifier(agent) {
+		return request
+	}
+	request, commandSkills := evalSkillCommand(ctx, request)
+	saveSkillCommandReferences(ctx, request, conversationId, commandSkills)
+	return request
 }
 
 // evalSkillCommand handles "/skill-name" (or "/call skill-name") words in a

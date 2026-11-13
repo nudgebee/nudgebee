@@ -31,6 +31,11 @@ import {
   textBytes,
 } from '@components/llm/kbUploadFormat';
 
+// A knowledge base is the alert triage severity policy when it is mapped to the
+// event_triage agent (#44040), which is done on the Agents page. This form has no
+// control for it, so it carries that mapping through an edit unchanged.
+const TRIAGE_POLICY_AGENT = 'event_triage';
+
 // 'Other' is the bucket for an account with no cloud_provider, and
 // CloudProviderIcon falls through to a generic cloud glyph for it, so that one
 // group shows no icon rather than a misleading one.
@@ -113,6 +118,8 @@ const KnowledgeBaseFormModal = ({
   const [selectedAgentIds, setSelectedAgentIds] = useState([]);
   const [noteCategory, setNoteCategory] = useState(DEFAULT_NOTE_CATEGORY);
   const [contextTags, setContextTags] = useState([]);
+  // Whether the KB opened with an event_triage mapping, made on the Agents page (#44040).
+  const [triagePolicy, setTriagePolicy] = useState(false);
   // 'text' or 'pdf' — decides how the selected file was read, and what format
   // the backend is told to parse it as.
   const [fileFormat, setFileFormat] = useState(KB_FORMAT_TEXT);
@@ -181,14 +188,16 @@ const KnowledgeBaseFormModal = ({
   // agent), and an edit re-submits exactly what it opened with, including the
   // empty set for a KB nobody mapped.
   useEffect(() => {
-    if (initialAgentIds.includes(KB_AGENT_WILDCARD)) {
+    setTriagePolicy(initialAgentIds.includes(TRIAGE_POLICY_AGENT));
+    const routedAgentIds = initialAgentIds.filter((id) => id !== TRIAGE_POLICY_AGENT);
+    if (routedAgentIds.includes(KB_AGENT_WILDCARD)) {
       setAgentMode('all');
       setSelectedAgentIds([]);
       return;
     }
-    if (initialAgentIds.length > 0 || editKnowledgeBase) {
+    if (routedAgentIds.length > 0 || editKnowledgeBase) {
       setAgentMode('specific');
-      setSelectedAgentIds(initialAgentIds);
+      setSelectedAgentIds(routedAgentIds);
       return;
     }
     setAgentMode('all');
@@ -339,7 +348,7 @@ const KnowledgeBaseFormModal = ({
       fileName: selectedFile ? selectedFile.name : editKnowledgeBase?.fileName || `${trimmedName}.txt`,
       noteCategory,
       contextTags,
-      agentIds: agentMode === 'all' ? [KB_AGENT_WILDCARD] : selectedAgentIds,
+      agentIds: [...(agentMode === 'all' ? [KB_AGENT_WILDCARD] : selectedAgentIds), ...(triagePolicy ? [TRIAGE_POLICY_AGENT] : [])],
       ...(showScope ? { visibility, accountIds: visibility === SCOPE_SELECTED_ACCOUNTS ? scopeAccountIds : [] } : {}),
     });
   };

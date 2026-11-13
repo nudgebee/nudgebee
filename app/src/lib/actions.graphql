@@ -4929,6 +4929,8 @@ input ListAgentRequest {
   account_id: String!
   "Also return organisation agents this account switched off."
   include_switched_off: Boolean
+  "Also return agents only the platform runs (event_triage), for the per-agent model setting."
+  include_internal: Boolean
 }
 
 input ListToolRequest {

@@ -247,6 +247,8 @@ export interface ListAgentsRequest {
   accountId: string | number;
   /** Also return organisation agents this account switched off (management lists only). */
   includeSwitchedOff?: boolean;
+  /** Also return agents only the platform runs, such as event_triage (the per-agent model setting only). */
+  includeInternal?: boolean;
 }
 
 export interface ListToolsRequest {

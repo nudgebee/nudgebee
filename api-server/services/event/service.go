@@ -4850,7 +4850,7 @@ func processTriage(ctx *security.RequestContext, newEvent map[string]any) error 
 	}
 
 	// Process triage
-	err = triage.ProcessEvent(ctx.GetContext(), dbms.Db, &event)
+	err = triage.ProcessNewEvent(ctx.GetContext(), dbms.Db, &event)
 	if err != nil {
 		ctx.GetLogger().Error("triage: processing failed", "error", err, "event_id", eventId)
 		return nil // Don't fail the entire pipeline

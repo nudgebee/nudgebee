@@ -112,10 +112,10 @@ type kbMapToAgentRequest struct {
 	AlwaysLoad *bool `json:"always_load,omitempty"`
 }
 
-// kbAlwaysLoadStatus is 400 for a refused always-load request (#40899) and
-// 500 for anything else.
+// kbAlwaysLoadStatus is 400 for a refused always-load request (#40899) or a
+// refused triage-policy change (#44040), and 500 for anything else.
 func kbAlwaysLoadStatus(err error) int {
-	if knowledge.IsAlwaysLoadRuleError(err) {
+	if knowledge.IsAlwaysLoadRuleError(err) || knowledge.IsTriagePolicyRuleError(err) {
 		return 400
 	}
 	return 500
@@ -1174,6 +1174,9 @@ func handleKnowledgebaseApis(r *gin.Engine, tracer trace.Tracer, meter metric.Me
 		case "ai_update_kb_enabled":
 			common.MetricsApiRequestsTotal("kb_update_enabled")
 			kbUpdateEnabled(c, context, payload)
+		case "ai_get_triage_policy_state":
+			common.MetricsApiRequestsTotal("kb_get_triage_policy_state")
+			kbGetTriagePolicyState(c, context, payload)
 		case "ai_delete_kb":
 			common.MetricsApiRequestsTotal("kb_delete")
 			kbDelete(c, context, payload)

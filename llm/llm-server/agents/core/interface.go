@@ -62,7 +62,10 @@ const (
 	ConversationSourcePRLifecycle          ConversationSource = "pr_lifecycle"
 	ConversationSourceRecommendation       ConversationSource = "recommendation"
 	ConversationSourceTriageClassification ConversationSource = "triage_classification"
-	ConversationSourceIncidentAnalysis     ConversationSource = "incident_analysis"
+	// ConversationSourceTriagePolicyCheck is alert triage asking event_triage
+	// whether the account's severity policy sets one new alert's level.
+	ConversationSourceTriagePolicyCheck ConversationSource = "triage_policy_check"
+	ConversationSourceIncidentAnalysis  ConversationSource = "incident_analysis"
 )
 
 // DO not use for API calls
@@ -637,8 +640,8 @@ func agentModelCategory(agent NBAgent) llmruntime.ModelTier {
 }
 
 // isSingleShotClassifier reports whether the agent is a single-shot
-// classification agent (planner type Classification). These agents — e.g.
-// webhook_subject_name_extractor — are invoked programmatically by internal
+// classification agent (planner type Classification, or an NBSingleShotAgent).
+// These agents — e.g. webhook_subject_name_extractor, event_triage — are invoked programmatically by internal
 // callers (webhook handlers, etc.) with a throwaway conversation per call and
 // never carry follow-up turns. The conversational-enrichment background tasks
 // (acknowledgment, title/summary generation, conversation-context extraction,
@@ -646,7 +649,14 @@ func agentModelCategory(agent NBAgent) llmruntime.ModelTier {
 // get reused for them, so running those only burns tokens, latency, and cost.
 // Callers use this to skip that enrichment for internal classifier runs.
 func isSingleShotClassifier(agent NBAgent) bool {
-	return agent != nil && agent.GetPlannerType() == AgentPlannerTypeClassification
+	if agent == nil {
+		return false
+	}
+	if agent.GetPlannerType() == AgentPlannerTypeClassification {
+		return true
+	}
+	s, ok := agent.(NBSingleShotAgent)
+	return ok && s.SingleShot()
 }
 
 // isContextExtractionApplicable reports whether a conversation source should run
@@ -706,6 +716,30 @@ type NBAgentResponseHandler interface {
 type NBCustomAgent interface {
 	NBAgent
 	Execute(ctx *security.RequestContext, query NBAgentRequest) (NBAgentResponse, error)
+}
+
+// NBAgentInternalProvider marks a system agent that only the platform runs, such
+// as event_triage (#44040), which alert triage calls for each new alert. It is
+// not something to chat with, route to or delegate to: ListAgents leaves it out,
+// so the auto-router, suggestions, tool search, the help agent and the agent
+// pickers never offer it. Settings that need it by name (knowledge-base
+// mappings, a per-agent model) still reach it.
+type NBAgentInternalProvider interface {
+	InternalAgent() bool
+}
+
+// IsInternalAgent reports whether only the platform runs this agent.
+func IsInternalAgent(agent NBAgent) bool {
+	p, ok := agent.(NBAgentInternalProvider)
+	return ok && p.InternalAgent()
+}
+
+// NBSingleShotAgent marks an agent that, like a Classification planner, is
+// called programmatically with a throwaway conversation and answers once (see
+// isSingleShotClassifier), for an agent whose planner type is not
+// Classification.
+type NBSingleShotAgent interface {
+	SingleShot() bool
 }
 
 type NBAgentToolCallback interface {

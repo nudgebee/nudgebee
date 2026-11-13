@@ -40,6 +40,15 @@ func TestValidateAlwaysLoad_RefusesAllAgentsLink(t *testing.T) {
 	assert.Equal(t, errAlwaysLoadWildcard, validateAlwaysLoad(nil, "kb-1", KBAgentWildcard))
 }
 
+func TestValidateAlwaysLoad_RefusesTriagePolicyLink(t *testing.T) {
+	// A policy marked always-load would reach the cached per-alert-type verdict too.
+	for _, name := range []string{TriageAgentName, "Event_Triage"} {
+		err := validateAlwaysLoad(nil, "kb-1", name)
+		assert.Equal(t, errAlwaysLoadTriagePolicy, err, name)
+		assert.True(t, IsAlwaysLoadRuleError(err), "a refused request, answered with 400")
+	}
+}
+
 func TestSelectAlwaysLoadSkills_OrdersByNameListAndDedupes(t *testing.T) {
 	all := []AlwaysLoadSkill{
 		{ID: "a", Name: "A", AgentId: "elastic_search_metrics"},

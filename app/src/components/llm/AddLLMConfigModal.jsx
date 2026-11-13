@@ -1157,7 +1157,9 @@ const AddLLMConfigModal = ({ open, onClose, editData, onSaved, accountId }) => {
     (async () => {
       try {
         setAgentsLoading(true);
-        const res = await apiAskNudgebee.listAgents({ accountId });
+        // Internal agents (event_triage) are listed too: no picker offers them, but
+        // they can have their own model.
+        const res = await apiAskNudgebee.listAgents({ accountId, includeInternal: true });
         // Fail-closed on GraphQL errors so the operator notices a partial
         // failure and doesn't end up with an empty agent-override dropdown.
         const gqlErrors = res?.data?.errors;

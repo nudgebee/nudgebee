@@ -943,6 +943,7 @@ const api = {
     const query: any = {};
     query.account_id = data.accountId;
     if (data.includeSwitchedOff) query.include_switched_off = true;
+    if (data.includeInternal) query.include_internal = true;
     try {
       const response = await queryGraphQL(LIST_AGENTS.replaceAll('__WHERE__', gqlStringify(query)), 'ListAgents', {});
       // An agent that belongs to an extension (a Worker Bee's) runs only inside

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -170,6 +171,10 @@ func ListAgents(context *security.RequestContext, accountId string, allowOnlyEna
 		}
 
 		nbAgent, err := getSystemAgent(agent, accountId)
+		if err == nil && IsInternalAgent(nbAgent) {
+			// Only the platform runs it; not an agent to chat with or route to.
+			continue
+		}
 		if err == nil {
 			tools := []string{}
 			// skip tools for planner as they check across the tools and also take significant tme to load (fix why)
@@ -229,6 +234,12 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 	agent.Name = strings.TrimSpace(agent.Name)
 	if agent.Name == "" {
 		return AgentDto{}, errors.New("agent.name is required")
+	}
+	// GetNBAgent prefers a custom agent to a system agent of the same name, so a
+	// custom agent named like an internal agent would take over the platform's
+	// own calls (alert triage). Not even an explicit override may take one.
+	if isInternalAgentName(agent.Name) {
+		return AgentDto{}, fmt.Errorf("agent %s is reserved for the platform; choose another name", agent.Name)
 	}
 	// check if agent name is already used: an organisation agent may not take
 	// any built-in name; an account agent only one that resolves for its account.
@@ -444,6 +455,40 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 	}
 
 	return agentAny.(AgentDto), nil
+}
+
+// isInternalAgentName reports whether name is a system agent only the platform
+// runs (see NBAgentInternalProvider).
+func isInternalAgentName(name string) bool {
+	agent, err := getSystemAgent(name, "")
+	return err == nil && IsInternalAgent(agent)
+}
+
+// ListInternalAgents returns the system agents only the platform runs, which
+// ListAgents leaves out, for settings that name an agent (a per-agent model).
+func ListInternalAgents(context *security.RequestContext, accountId string) []AgentDto {
+	agents := []AgentDto{}
+	for name := range nbSystemAgents {
+		if IsSystemAgentAlias(name) {
+			continue
+		}
+		nbAgent, err := getSystemAgent(name, accountId)
+		if err != nil || !IsInternalAgent(nbAgent) {
+			continue
+		}
+		agents = append(agents, AgentDto{
+			Name:         name,
+			Aliases:      nbAgent.GetNameAliases(),
+			Type:         AgentTypeSystem,
+			Status:       AgentStatusEnabled,
+			Description:  nbAgent.GetDescription(),
+			ExecutorType: nbAgent.GetPlannerType(),
+			Tools:        []string{},
+			Config:       map[string]any{},
+		})
+	}
+	sort.Slice(agents, func(i, j int) bool { return agents[i].Name < agents[j].Name })
+	return agents
 }
 
 // isSystemAgentName reports whether name is a built-in agent (or one of its aliases).
@@ -1445,6 +1490,9 @@ func ListAgentsForTenant(context *security.RequestContext, allowOnlyEnabled bool
 			continue
 		}
 		nbAgent, err := getSystemAgent(agent, "")
+		if err == nil && IsInternalAgent(nbAgent) {
+			continue
+		}
 		if err != nil {
 			agents = append(agents, AgentDto{
 				Name:   agent,
