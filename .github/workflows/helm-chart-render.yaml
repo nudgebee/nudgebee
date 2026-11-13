@@ -55,6 +55,25 @@ jobs:
           render
           for tier in small medium large; do render -f values.yaml -f "values-$tier.yaml"; done
           render -f values.yaml -f values-openshift.yaml
+          render -f values.yaml -f values-openshift.yaml -f values-openshift-existing.yaml
+          # The overlay drops PostgreSQL's fixed uid so OpenShift assigns one; the existing-install
+          # overlay puts it back so a volume owned by 1001 keeps working. Either one silently
+          # doing the other's job breaks an install or an upgrade.
+          pgsts() { helm template nudgebee . -n nudgebee "${required[@]}" --show-only templates/postgresql/statefulset.yaml "$@"; }
+          if pgsts -f values.yaml -f values-openshift.yaml | grep -q 'runAsUser: 1001'; then
+            echo "::error::values-openshift.yaml must leave PostgreSQL without a fixed uid."
+            exit 1
+          fi
+          if ! pgsts -f values.yaml -f values-openshift.yaml -f values-openshift-existing.yaml | grep -q 'runAsUser: 1001'; then
+            echo "::error::values-openshift-existing.yaml must keep PostgreSQL on uid 1001."
+            exit 1
+          fi
+          # The Temporal subchart pins uid/fsGroup 1000, which restricted-v2 rejects.
+          if helm template nudgebee . -n nudgebee "${required[@]}" -f values.yaml -f values-openshift.yaml 2>/dev/null \
+            | grep -E -q '(runAsUser|fsGroup): 1000$'; then
+            echo "::error::values-openshift.yaml must leave Temporal without a fixed uid or fsGroup (1000)."
+            exit 1
+          fi
           # Keep the monitoring render last: the check below reads its output.
           render -f values.yaml -f values-monitoring.yaml
           # The Postgres alerts must render as rules, not an empty list.
@@ -66,7 +85,7 @@ jobs:
             echo "::error::The redis PrometheusRule rendered without the Redis alerts (redis.metrics.prometheusRule.rules)."
             exit 1
           fi
-          echo "OK: chart renders for default, small, medium, large, monitoring and openshift."
+          echo "OK: chart renders for default, small, medium, large, openshift, openshift for an existing install, and monitoring."
 
       - name: Render each encryption-key mode
         working-directory: deploy/kubernetes/nudgebee
