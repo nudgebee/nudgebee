@@ -421,13 +421,17 @@ query CloudAccRDSSummary(
 export const CLOUD_ACC_S3_SUMMARY = `
 query CloudAccS3Summary(
   $s3Where: CloudResourceGroupingsWhereRequest,
-  $recWhere: RecommendationGroupingWhereRequest
+  $recWhere: RecommendationGroupingWhereRequest,
+  $eventsWhere: EventGroupingsWhereRequest
 ) {
   s3_count: cloud_resource_groupings_v2(where: $s3Where) {
     rows { count }
   }
   recommendation_aggregate: recommendation_groupings_v2(where: $recWhere) {
     rows { count sum_estimated_savings }
+  }
+  events_aggregate: event_groupings_v2(where: $eventsWhere) {
+    rows { event_count }
   }
 }
 `;
@@ -1648,6 +1652,23 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
   cloudAccountS3Summary: async function (accountId: string, data: any = null) {
     if (accountId === 'demo') return null;
     try {
+      const startDate = data?.start_date || getLast7Days().toISOString();
+      const endDate = data?.end_date || getEndOfDay().toISOString();
+
+      // Deliberately no `source` filter, unlike the EC2/RDS/ECS tiles. This tile's
+      // drill-down is the Events tab (`#s3/events`), which ships with its source
+      // filter empty, so narrowing here would make the tile disagree with the list
+      // it links to — the mismatch class of #38364. Leaving it off is also what
+      // makes the count work for Azure Blob and GCP Cloud Storage, whose real event
+      // sources are absent from the hardcoded list the sibling tiles still use.
+      const eventsWhere: any = {
+        account_id: { _eq: accountId },
+        _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
+      };
+      if (data?.serviceName) {
+        eventsWhere.subject_namespace = { _eq: data.serviceName };
+      }
+
       const [response, spend] = await Promise.all([
         queryGraphQL(CLOUD_ACC_S3_SUMMARY, 'CloudAccS3Summary', {
           s3Where: {
@@ -1657,6 +1678,7 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
             type: { _eq: data.storageType },
           },
           recWhere: { account_id: { _eq: accountId }, resource_cloud_service: { _eq: data.serviceName }, status: { _in: ['Open', 'Assigned'] } },
+          eventsWhere,
         }),
         loadSpendWindow(accountId, data.serviceName),
       ]);
@@ -1671,6 +1693,7 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
             sum: { estimated_savings: d?.recommendation_aggregate?.rows?.[0]?.sum_estimated_savings },
           },
         },
+        events_aggregate: { aggregate: { count: d?.events_aggregate?.rows?.[0]?.event_count || 0 } },
         spend_window: spend.window,
         spend_unavailable: spend.unavailable,
       };
