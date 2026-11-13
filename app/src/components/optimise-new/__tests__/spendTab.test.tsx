@@ -417,6 +417,16 @@ describe('Spend tab', () => {
     expect(document.getElementById('spend-band')).toBeNull();
   });
 
+  it("names a cluster's rising untagged spend Node cost in Needs action, as the Cards view does", async () => {
+    windows.mockResolvedValue([w({ accountId: 'k8s-b', mtdSpend: 1500, lmSamePeriodSpend: 1000, changeVsSamePeriodPct: 50 })]);
+    render(<SpendView />);
+    fireEvent.click(await screen.findByText('Table'));
+    await waitFor(() => expect(document.getElementById('spend-table-USD')).not.toBeNull());
+    const table = within(document.getElementById('spend-table-USD') as HTMLElement);
+    expect(await table.findByText('Node cost up $96 vs 1–24 Sep')).toBeInTheDocument();
+    expect(table.queryByText(/Untagged/)).toBeNull();
+  });
+
   it("reuses the Table view's year to date when switching back to it", async () => {
     render(<SpendView />);
     fireEvent.click(await screen.findByText('Table'));

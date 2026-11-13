@@ -1064,7 +1064,7 @@ const NeedsActionCell = ({ row, symbol, caption }: { row: TableRow; symbol: stri
     action.kind === 'safe'
       ? `${usd(action.amount)}/mo safe to apply`
       : action.service && action.amount !== null
-      ? `${action.service} up ${formatMoney(action.amount, symbol)} ${caption}`
+      ? `${serviceLabel(action.service, row.provider)} up ${formatMoney(action.amount, symbol)} ${caption}`
       : `Spend up ${Math.round(action.pct)}% ${caption}`;
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], minWidth: 0 }}>
