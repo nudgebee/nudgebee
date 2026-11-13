@@ -169,13 +169,11 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 	}
 }
 
-// ValidateConfig runs on save and on Test, with decrypted values. The save path
-// calls it once per linked account, so a successful probe is remembered briefly.
+// ValidateConfig runs on save and on Test, with decrypted values. It checks the
+// configuration's shape and never calls SL1, so Save does not wait on a slow SL1;
+// TestConnection is the live probe.
 func (m ScienceLogic) ValidateConfig(_ *security.SecurityContext, config []core.IntegrationConfigValue, _ string) []error {
-	values := make(map[string]string, len(config))
-	for _, c := range config {
-		values[c.Name] = c.Value
-	}
+	values := sl1ValueMap(config)
 
 	var errs []error
 	switch values[SL1AuthTypeKey] {
@@ -218,13 +216,27 @@ func (m ScienceLogic) ValidateConfig(_ *security.SecurityContext, config []core.
 	if err := validateEgressURL(rawURL); err != nil {
 		errs = append(errs, fmt.Errorf("%s %w", SL1URLKey, err))
 	}
-	if len(errs) > 0 {
-		return errs
+	return errs
+}
+
+// TestConnection probes SL1 with the saved credentials. The Test button, the
+// integration diagnosis and the provider-status check run it after ValidateConfig
+// passes; without it the diagnosis reports that SL1 has no connection test.
+func (m ScienceLogic) TestConnection(_ *security.RequestContext, config []core.IntegrationConfigValue, _ string) error {
+	values := sl1ValueMap(config)
+	// A forager-reached SL1 sits on a private address this server cannot reach.
+	if values[SL1ConnectionModeKey] == SL1ConnectionModeVMAgent {
+		return nil
 	}
-	if err := probeSL1Cached(NewSL1Config("validate", values)); err != nil {
-		return []error{err}
+	return probeSL1Cached(NewSL1Config("validate", values))
+}
+
+func sl1ValueMap(config []core.IntegrationConfigValue) map[string]string {
+	values := make(map[string]string, len(config))
+	for _, c := range config {
+		values[c.Name] = c.Value
 	}
-	return nil
+	return values
 }
 
 // SL1OrgEntry lists the SL1 organizations one linked account may read.

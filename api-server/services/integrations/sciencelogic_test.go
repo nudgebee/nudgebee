@@ -52,33 +52,47 @@ func TestScienceLogicValidateConfig_RequiredFields(t *testing.T) {
 
 func TestScienceLogicValidateConfig_ForagerModeSkipsEgressAndProbe(t *testing.T) {
 	calls := stubSL1Probe(t, nil)
-	errs := ScienceLogic{}.ValidateConfig(nil, sl1Values(SL1URLKey, "https://10.1.2.3", SL1ConnectionModeKey, SL1ConnectionModeVMAgent,
-		SL1UsernameKey, "u", SL1PasswordKey, "p", SL1OwnerAccountKey, acctOwner), "")
-	assert.Empty(t, errs)
+	cfg := sl1Values(SL1URLKey, "https://10.1.2.3", SL1ConnectionModeKey, SL1ConnectionModeVMAgent,
+		SL1UsernameKey, "u", SL1PasswordKey, "p", SL1OwnerAccountKey, acctOwner)
+	assert.Empty(t, ScienceLogic{}.ValidateConfig(nil, cfg, ""))
+	assert.NoError(t, ScienceLogic{}.TestConnection(nil, cfg, ""))
 	assert.Equal(t, 0, *calls)
 }
 
-func TestScienceLogicValidateConfig_ProbeOncePerConfig(t *testing.T) {
+// Save runs ValidateConfig once per linked account; none of them may wait on SL1.
+func TestScienceLogicValidateConfig_NeverProbes(t *testing.T) {
+	calls := stubSL1Probe(t, &sl1client.HTTPError{Status: 401, Msg: "SL1 rejected the credentials (401)."})
+	cfg := sl1Values(SL1URLKey, "https://sl1.example.com", SL1UsernameKey, "u", SL1PasswordKey, "bad")
+	assert.Empty(t, ScienceLogic{}.ValidateConfig(nil, cfg, "acct"))
+	assert.Equal(t, 0, *calls)
+}
+
+func TestScienceLogicTestConnection_ProbeOncePerConfig(t *testing.T) {
 	calls := stubSL1Probe(t, nil)
 	cfg := sl1Values(SL1URLKey, "https://sl1.example.com", SL1UsernameKey, "u", SL1PasswordKey, "p")
 	for i := 0; i < 3; i++ {
-		assert.Empty(t, ScienceLogic{}.ValidateConfig(nil, cfg, "acct"), "the save path validates once per linked account")
+		assert.NoError(t, ScienceLogic{}.TestConnection(nil, cfg, "acct"))
 	}
 	assert.Equal(t, 1, *calls)
 
 	other := sl1Values(SL1URLKey, "https://sl1.example.com", SL1UsernameKey, "u", SL1PasswordKey, "changed")
-	assert.Empty(t, ScienceLogic{}.ValidateConfig(nil, other, "acct"))
+	assert.NoError(t, ScienceLogic{}.TestConnection(nil, other, "acct"))
 	assert.Equal(t, 2, *calls, "a different credential is probed again")
 }
 
-func TestScienceLogicValidateConfig_ProbeFailureIsNotCached(t *testing.T) {
+func TestScienceLogicTestConnection_ProbeFailureIsNotCached(t *testing.T) {
 	calls := stubSL1Probe(t, &sl1client.HTTPError{Status: 401, Msg: "SL1 rejected the credentials (401)."})
 	cfg := sl1Values(SL1URLKey, "https://sl1.example.com", SL1UsernameKey, "u", SL1PasswordKey, "bad")
-	errs := ScienceLogic{}.ValidateConfig(nil, cfg, "")
-	assert.Len(t, errs, 1)
-	assert.Contains(t, errs[0].Error(), "401")
-	ScienceLogic{}.ValidateConfig(nil, cfg, "")
+	err := ScienceLogic{}.TestConnection(nil, cfg, "")
+	assert.ErrorContains(t, err, "401")
+	assert.Error(t, ScienceLogic{}.TestConnection(nil, cfg, ""))
 	assert.Equal(t, 2, *calls)
+}
+
+func TestScienceLogicIsTestable(t *testing.T) {
+	var integration core.Integration = ScienceLogic{}
+	_, ok := integration.(core.TestableIntegration)
+	assert.True(t, ok, "without TestConnection the integration diagnosis reports SL1 as not testable")
 }
 
 // SL1 is a metrics provider whose default flag is set one linked account at a
