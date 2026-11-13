@@ -528,13 +528,10 @@ func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.
 		analyzeRequest["skills"] = skillsBlock
 	}
 
-	// Add git credentials
-	if gitToken != "" {
-		analyzeRequest["git_credentials"] = map[string]any{
-			"type":  "token",
-			"token": gitToken,
-		}
-	}
+	// Add git credentials. Always populate the object so code-analysis's
+	// `binding:"required_without=GitRepository.LocalPath"` validator succeeds
+	// even when no token was resolved (public repo or unauthenticated fallback).
+	analyzeRequest["git_credentials"] = buildGitCredentialsPayload(gitToken)
 
 	// Forward the resolved, decrypted LLM config so the stateless code-analysis
 	// service runs on the tenant's own LLM integration — or, absent one, on the
@@ -1866,6 +1863,7 @@ func (l CodeAgent2) Execute(ctx *security.RequestContext, query core.NBAgentRequ
 		}
 	}
 
+	provider = resolveEffectiveGitProvider(creds, codeAgentRequest.GitRepo, codeAgentRequest.PRURL, provider)
 	ctx.GetLogger().Info("code: using git provider", "provider", provider, "repo", repoUrl)
 
 	// Resolved once and used for both the check and the clone, so the check
@@ -2607,6 +2605,44 @@ func fuzzyMatchRepo(workloadName string, projectURLs []string) string {
 
 	// No confident match — return empty to trigger user selection
 	return ""
+}
+
+// buildGitCredentialsPayload constructs the git_credentials map for the
+// code-analysis /analyze payload. When gitToken is empty (e.g. when
+// selectGitCredential returns no credential so a public/unmatched repo clones
+// without credentials), it sends {"type": "none"} so Gin's
+// `required_without=GitRepository.LocalPath` and `oneof=token ssh_key basic env_ref none`
+// validators accept the request instead of failing with HTTP 400.
+func buildGitCredentialsPayload(gitToken string) map[string]any {
+	if gitToken != "" {
+		return map[string]any{
+			"type":  "token",
+			"token": gitToken,
+		}
+	}
+	return map[string]any{
+		"type": "none",
+	}
+}
+
+// resolveEffectiveGitProvider refines the detected git provider using the
+// integration connected to repoURL's server (providerForRepoHost) and the PR/MR
+// URL (which carries "/-/merge_requests/" on GitLab even when the repo URL uses
+// a custom self-hosted domain without "gitlab" in the hostname).
+func resolveEffectiveGitProvider(creds []GitCredentials, repoURL, prURL, initialProvider string) string {
+	provider := initialProvider
+	if p := providerForRepoHost(creds, repoURL); p != "" {
+		provider = p
+	}
+	if (provider == "" || provider == "github") && prURL != "" {
+		if prProvider := detectGitProvider(prURL); prProvider == "gitlab" {
+			provider = prProvider
+		}
+	}
+	if provider == "" {
+		provider = "github"
+	}
+	return provider
 }
 
 // resolveGitToken produces the token the workspace clone authenticates with.
@@ -3518,6 +3554,7 @@ func (l CodeAgent2) executeFollowup(ctx *security.RequestContext, query core.NBA
 		return core.NBAgentResponse{}, errors.New("git credentials are required for PR followup")
 	}
 
+	provider = resolveEffectiveGitProvider(creds, request.GitRepo, request.PRURL, provider)
 	gitToken := resolveGitToken(ctx, creds, request.GitRepo, provider)
 
 	tenantId := ""
@@ -3558,12 +3595,7 @@ func (l CodeAgent2) executeFollowup(ctx *security.RequestContext, query core.NBA
 
 	addFollowupPassThrough(analyzeRequest, request)
 
-	if gitToken != "" {
-		analyzeRequest["git_credentials"] = map[string]any{
-			"type":  "token",
-			"token": gitToken,
-		}
-	}
+	analyzeRequest["git_credentials"] = buildGitCredentialsPayload(gitToken)
 
 	// Forward the resolved LLM config, exactly as the main analysis path does.
 	// Forwarding is mandatory (#38009): the workspace pod carries no LLM_*

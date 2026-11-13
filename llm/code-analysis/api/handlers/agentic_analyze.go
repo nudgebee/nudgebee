@@ -2147,6 +2147,11 @@ func (ah *AgenticAnalyzeHandler) performFollowupAnalysis(ctx context.Context, cf
 	}
 
 	provider := req.GitRepository.Provider
+	if (provider == "" || provider == "github") && req.PRURL != "" {
+		if detected := string(gitprovider.DetectProvider(req.PRURL)); detected == "gitlab" {
+			provider = detected
+		}
+	}
 	if provider == "" {
 		provider = string(gitprovider.DetectProvider(req.PRURL))
 	}
@@ -2182,11 +2187,11 @@ func (ah *AgenticAnalyzeHandler) performFollowupAnalysis(ctx context.Context, cf
 		// git clone requires the target to not exist, so use a subdir of the temp dir
 		workspaceDir = fmt.Sprintf("%s/repo", tempDir)
 
-		// Clone the repository. InjectTokenIntoURL embeds the token (and picks the
+		// Clone the repository. InjectTokenIntoURLForProvider embeds the token (and picks the
 		// provider-appropriate username) so origin carries auth for the followup
 		// agent's subsequent pushes — the same shared primitive the orchestrator push
 		// path uses, so both PR flows authenticate identically.
-		cloneURL, urlErr := git.InjectTokenIntoURL(req.GitRepository.URL, gitToken)
+		cloneURL, urlErr := git.InjectTokenIntoURLForProvider(req.GitRepository.URL, gitToken, provider)
 		if urlErr != nil {
 			return nil, fmt.Errorf("refusing to clone an invalid repository URL for followup: %w", urlErr)
 		}
@@ -2199,10 +2204,14 @@ func (ah *AgenticAnalyzeHandler) performFollowupAnalysis(ctx context.Context, cf
 		cloneCmd := exec.CommandContext(ctx, "git", "clone", "--depth", "50", "--branch", branch, cloneURL, workspaceDir)
 		cloneOutput, cloneErr := cloneCmd.CombinedOutput()
 		if cloneErr != nil {
+			redactedOut := strings.TrimSpace(git.RedactURLCredentials(string(cloneOutput)))
 			// git echoes the clone URL back, which carries the token.
 			logger.Error(common.EventAnalysisFailure, "Failed to clone repo for followup", cloneErr, map[string]any{
-				"output": git.RedactURLCredentials(string(cloneOutput)),
+				"output": redactedOut,
 			})
+			if redactedOut != "" {
+				return nil, fmt.Errorf("failed to clone repo for followup: %w: %s", cloneErr, redactedOut)
+			}
 			return nil, fmt.Errorf("failed to clone repo for followup: %w", cloneErr)
 		}
 		logger.Log(common.EventStepComplete, "Cloned repo for followup", map[string]any{

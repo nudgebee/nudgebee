@@ -141,3 +141,34 @@ func TestRefusePRFromPinnedRevision_OffTheBaseBranchRefused(t *testing.T) {
 		t.Fatal("expected a refusal for a branch point git does not know, got nil")
 	}
 }
+
+func TestRestoreUnpinnedFixCheckout(t *testing.T) {
+	clone, _, tip, offMain := guardRepo(t)
+	a := &OrchestratorAgent{}
+
+	// Simulate the specialist running `git checkout <offMain>` via cli during an unpinned fix run.
+	guardGit(t, clone, "checkout", "-q", offMain)
+	if namedFileMissing(map[string]any{"file_path": "g.txt"}, "", clone) {
+		t.Fatal("precondition: g.txt exists on offMain before restore")
+	}
+
+	unpinned := &session.SessionContext{RepoContext: &planners.RepositoryContext{Branch: "main"}}
+	a.restoreUnpinnedFixCheckout(context.Background(), unpinned, clone)
+
+	head := guardGit(t, clone, "rev-parse", "HEAD")
+	if head != tip {
+		t.Fatalf("expected HEAD to be restored to origin/main tip %s, got %s", tip, head)
+	}
+	if !namedFileMissing(map[string]any{"file_path": "g.txt"}, "", clone) {
+		t.Fatal("expected g.txt (which only exists on offMain) to be reported missing after restoring main")
+	}
+
+	// When the request explicitly pinned a commit (e.g. propose mode with raise_pr=false),
+	// restoreUnpinnedFixCheckout must leave HEAD at the pinned commit.
+	guardGit(t, clone, "checkout", "-q", offMain)
+	pinned := &session.SessionContext{RepoContext: &planners.RepositoryContext{Branch: "main", Commit: offMain}}
+	a.restoreUnpinnedFixCheckout(context.Background(), pinned, clone)
+	if got := guardGit(t, clone, "rev-parse", "HEAD"); got != offMain {
+		t.Fatalf("expected pinned checkout %s to remain untouched, got %s", offMain, got)
+	}
+}

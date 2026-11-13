@@ -120,3 +120,31 @@ func TestResolveGitTokenEnvFallbackStaysOnThePublicService(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildGitCredentialsPayload(t *testing.T) {
+	none := buildGitCredentialsPayload("")
+	if none["type"] != "none" {
+		t.Fatalf("expected type=none when gitToken is empty, got %v", none)
+	}
+	if _, hasToken := none["token"]; hasToken {
+		t.Fatalf("expected no token field when gitToken is empty, got %v", none)
+	}
+
+	withToken := buildGitCredentialsPayload("secret-token")
+	if withToken["type"] != "token" || withToken["token"] != "secret-token" {
+		t.Fatalf("unexpected token payload: %v", withToken)
+	}
+}
+
+func TestResolveEffectiveGitProvider(t *testing.T) {
+	creds := []GitCredentials{
+		{Url: "https://136-116-194-129.sslip.io", Provider: "gitlab"},
+	}
+	// Self-hosted GitLab URL without "gitlab" in hostname resolves via host integration or MR URL
+	if got := resolveEffectiveGitProvider(creds, "https://136-116-194-129.sslip.io/acme/widgets", "", "github"); got != "gitlab" {
+		t.Fatalf("expected gitlab from host credential, got %q", got)
+	}
+	if got := resolveEffectiveGitProvider(nil, "https://136-116-194-129.sslip.io/acme/widgets", "https://136-116-194-129.sslip.io/acme/widgets/-/merge_requests/5", "github"); got != "gitlab" {
+		t.Fatalf("expected gitlab from MR URL, got %q", got)
+	}
+}

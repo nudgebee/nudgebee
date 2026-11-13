@@ -201,6 +201,14 @@ func (gc *GitClient) transformRepoURLWithToken(repoURL, token string) (string, e
 // rather than being handed back unchanged. Returning the input was how a chain-of-thought
 // blob survived all the way to a `git push` command line (#35703).
 func InjectTokenIntoURL(repoURL, token string) (string, error) {
+	return InjectTokenIntoURLForProvider(repoURL, token, "")
+}
+
+// InjectTokenIntoURLForProvider embeds an auth token into an HTTPS git URL
+// using the provider-appropriate username — oauth2 when provider is "gitlab"
+// (including self-hosted GitLab on a custom domain) or when the URL contains
+// "gitlab", and x-access-token otherwise.
+func InjectTokenIntoURLForProvider(repoURL, token, provider string) (string, error) {
 	if err := ValidateRepoURL(repoURL); err != nil {
 		return "", err
 	}
@@ -221,7 +229,7 @@ func InjectTokenIntoURL(repoURL, token string) (string, error) {
 		return "", fmt.Errorf("parse repository URL: %w", err)
 	}
 	tokenUser := "x-access-token"
-	if strings.Contains(repoURL, "gitlab") {
+	if strings.EqualFold(provider, "gitlab") || strings.Contains(strings.ToLower(repoURL), "gitlab") {
 		tokenUser = "oauth2"
 	}
 	u.User = url.UserPassword(tokenUser, token)

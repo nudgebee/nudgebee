@@ -524,6 +524,7 @@ func (a *OrchestratorAgent) Execute(ctx context.Context, request NBAgentRequest)
 	if workDir == "" {
 		workDir = a.workspaceDir
 	}
+	a.restoreUnpinnedFixCheckout(ctx, sessionCtx, workDir)
 	filePath, _ := factsData["file_path"].(string)
 	if namedFileMissing(factsData, sessionCtx.BaseDiff, workDir) {
 		a.logger.Log(common.EventStepComplete, "Skipping CodeFixer - file_path does not exist in repo", map[string]any{
@@ -2158,7 +2159,7 @@ func (a *OrchestratorAgent) createPullRequest(ctx context.Context, sessionCtx *s
 		if repoURL != "" {
 			// Fails closed on a malformed URL. The repo URL can originate in LLM
 			// output, and an unvalidated one used to reach this command line (#35703).
-			authenticated, err := git.InjectTokenIntoURL(repoURL, sessionCtx.Credentials.Token)
+			authenticated, err := git.InjectTokenIntoURLForProvider(repoURL, sessionCtx.Credentials.Token, string(provider))
 			if err != nil {
 				a.logger.Log(common.EventStepFailure, "Refusing to push to an invalid repository URL", map[string]any{
 					"branch_name": branchName,
@@ -3238,6 +3239,80 @@ func (a *OrchestratorAgent) refusePRFromPinnedRevision(ctx context.Context, sess
 			"which git does not find on origin/%s (now at %s), so the PR would carry commits from "+
 			"another branch. Use raise_pr=false to get the diff, or re-run against the branch tip",
 		baseBranch, branchPointSHA, baseBranch, baseTip)
+}
+
+// restoreUnpinnedFixCheckout ensures the working tree is at the base branch tip
+// before namedFileMissing and CodeFixer run on an unpinned fix request.
+//
+// In fix mode without a pinned commit (sessionCtx.RepoContext.Commit == ""),
+// repo_clone checks out the target branch tip and blocks the specialist from
+// passing a commit parameter (SetCommitFromRequestOnly). However, a specialist
+// whose prompt mentions a deployed commit SHA may still run `git checkout <sha>`
+// via the cli tool during RCA exploration. If HEAD is left detached on that
+// non-branch commit, namedFileMissing checks the wrong tree and CodeFixer writes
+// edits against a revision that refusePRFromPinnedRevision will later reject.
+func (a *OrchestratorAgent) restoreUnpinnedFixCheckout(ctx context.Context, sessionCtx *session.SessionContext, repoDir string) {
+	if repoDir == "" || sessionCtx == nil || sessionCtx.RepoContext == nil {
+		return
+	}
+	if strings.TrimSpace(sessionCtx.RepoContext.Commit) != "" {
+		return
+	}
+
+	baseBranch := ""
+	if sessionCtx.RepoContext.Branch != "" && sessionCtx.RepoContext.Branch != "HEAD" && !looksLikeGitSHA(sessionCtx.RepoContext.Branch) {
+		baseBranch = sessionCtx.RepoContext.Branch
+	}
+	if baseBranch == "" {
+		if out, err := a.runGit(ctx, repoDir, "symbolic-ref", "refs/remotes/origin/HEAD", "--short"); err == nil {
+			if parsed := strings.TrimPrefix(strings.TrimSpace(out), "origin/"); parsed != "" {
+				baseBranch = parsed
+			}
+		}
+	}
+	if baseBranch == "" {
+		baseBranch = "main"
+	}
+
+	out, err := a.runGit(ctx, repoDir, "rev-parse", "--verify", "--quiet", "origin/"+baseBranch)
+	if err != nil {
+		return
+	}
+	baseTip := strings.TrimSpace(out)
+	if baseTip == "" {
+		return
+	}
+
+	headOut, err := a.runGit(ctx, repoDir, "rev-parse", "HEAD")
+	if err != nil {
+		return
+	}
+	headSHA := strings.TrimSpace(headOut)
+	if headSHA == "" || headSHA == baseTip {
+		return
+	}
+
+	if _, err := a.runGit(ctx, repoDir, "checkout", "--detach", "--force", baseTip); err != nil {
+		if a.logger != nil {
+			a.logger.Log(common.EventStepFailure, "Failed to restore unpinned fix checkout to base branch tip", map[string]any{
+				"repo_dir":    repoDir,
+				"base_branch": baseBranch,
+				"base_tip":    baseTip,
+				"head_sha":    headSHA,
+				"error":       err.Error(),
+			})
+		}
+		return
+	}
+	_, _ = a.runGit(ctx, repoDir, "clean", "-fd")
+	if a.logger != nil {
+		a.logger.Log(common.EventStepComplete, "Restored working tree to base branch tip after specialist moved HEAD", map[string]any{
+			"repo_dir":    repoDir,
+			"base_branch": baseBranch,
+			"base_tip":    baseTip,
+			"prior_head":  headSHA,
+		})
+	}
 }
 
 // seedRepoCloneBranch tells the repo_clone tool which branch to check out when an
