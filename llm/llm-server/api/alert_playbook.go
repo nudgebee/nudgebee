@@ -105,16 +105,23 @@ type playbookFinding struct {
 	VerifyCall string `json:"verify_call,omitempty"`
 	// Chain is the confirming run's path from the alert's symptom to the cause, one link per line, so the next run
 	// re-checks it instead of rebuilding it.
-	Chain            []string `json:"chain,omitempty"`
+	Chain []string `json:"chain,omitempty"`
+	// ChainCalls is the call that shows each chain link (same order; "" for a link that names none), kept only when it
+	// is one of the confirming run's own calls.
+	ChainCalls       []string `json:"chain_calls,omitempty"`
 	LastStatus       string   `json:"last_status"`
 	ConfirmedInject  int      `json:"confirmed_inject"`
 	ConfirmedControl int      `json:"confirmed_control"`
 	// ConfirmedChat counts confirmations from chat follow-ups, which never saw the playbook, apart from the trial arms.
-	ConfirmedChat int        `json:"confirmed_chat,omitempty"`
-	Contradicted  int        `json:"contradicted"`
-	User          string     `json:"user,omitempty"`
-	UserQuote     string     `json:"user_quote,omitempty"`
-	UserAt        *time.Time `json:"user_at,omitempty"`
+	ConfirmedChat int `json:"confirmed_chat,omitempty"`
+	// CreatedEvent is the event whose run or chat created the finding; Reconfirmed counts the other events that
+	// confirmed it, so the run that found a cause does not also vouch for it.
+	CreatedEvent string     `json:"created_event,omitempty"`
+	Reconfirmed  int        `json:"reconfirmed,omitempty"`
+	Contradicted int        `json:"contradicted"`
+	User         string     `json:"user,omitempty"`
+	UserQuote    string     `json:"user_quote,omitempty"`
+	UserAt       *time.Time `json:"user_at,omitempty"`
 	// UserEvent is the event whose chat the stance came from.
 	UserEvent string `json:"user_event,omitempty"`
 	// UserOverruled counts the events since the person's stance whose investigation found the opposite with its
@@ -211,6 +218,12 @@ func playbookWorkloadKey(ev events.Event, namespace, workload string) string {
 		}
 		return ev.SubjectNamespace + "/" + name
 	}
+	if subjectType == "repository" && (ev.SubjectName != "" || ev.SubjectNamespace != "") {
+		if ev.SubjectNamespace == "" {
+			return "subject:repository/" + ciWorkloadName(ev)
+		}
+		return "subject:repository/" + ev.SubjectNamespace + "/" + ciWorkloadName(ev)
+	}
 	if ev.SubjectName != "" && subjectType != "" && subjectType != "pod" &&
 		subjectType != "deployment" && subjectType != "statefulset" && subjectType != "daemonset" {
 		if ev.SubjectNamespace != "" { // a cloud event carries its service here, a cluster object its namespace
@@ -219,6 +232,31 @@ func playbookWorkloadKey(ev events.Event, namespace, workload string) string {
 		return "subject:" + subjectType + "/" + ev.SubjectName
 	}
 	return playbookAlertWorkload
+}
+
+var (
+	// A CI job's display name ends with its run id: "build / test #123456789".
+	ciRunIdSuffix = regexp.MustCompile(`\s*#\d+$`)
+	// A self-hosted runner pod: <scale set>-runner-<5 chars>.
+	ciRunnerPodSuffix = regexp.MustCompile(`-runner-[a-z0-9]{5}$`)
+)
+
+// ciWorkloadName is a CI failure's workload within its repository: <workflow>/<job> from the event's labels, which stay
+// the same across runs. Without them, the subject name with its run id or runner pod suffix removed.
+func ciWorkloadName(ev events.Event) string {
+	labels := eventParsedLabels(ev)
+	label := func(k string) string {
+		s, _ := labels[k].(string)
+		return strings.TrimSpace(ciRunIdSuffix.ReplaceAllString(s, ""))
+	}
+	if workflow, job := label("workflow_name"), label("job_name"); workflow != "" && job != "" {
+		return workflow + "/" + job
+	}
+	name := ciRunIdSuffix.ReplaceAllString(strings.TrimSpace(ev.SubjectName), "")
+	if m := ciRunnerPodSuffix.FindString(name); m != "" {
+		name = strings.TrimSuffix(name, m) + "-runner"
+	}
+	return name
 }
 
 // --- the code rules --------------------------------------------------------------------------------------------------
@@ -272,17 +310,17 @@ type writerOp struct {
 }
 
 type writerFinding struct {
-	Run          int          `json:"run"`
-	Id           string       `json:"id"`
-	Scope        string       `json:"scope"`
-	Kind         string       `json:"kind"`
-	Cause        string       `json:"cause"`
-	Status       string       `json:"status"`
-	CitedTaskIds []string     `json:"cited_task_ids"`
-	Verify       writerVerify `json:"verify"`
-	Chain        []string     `json:"chain"`
-	UserStance   string       `json:"user_stance"`
-	UserQuote    string       `json:"user_quote"`
+	Run          int               `json:"run"`
+	Id           string            `json:"id"`
+	Scope        string            `json:"scope"`
+	Kind         string            `json:"kind"`
+	Cause        string            `json:"cause"`
+	Status       string            `json:"status"`
+	CitedTaskIds []string          `json:"cited_task_ids"`
+	Verify       writerVerify      `json:"verify"`
+	Chain        []writerChainLink `json:"chain"`
+	UserStance   string            `json:"user_stance"`
+	UserQuote    string            `json:"user_quote"`
 }
 
 type writerVerify struct {
@@ -290,15 +328,108 @@ type writerVerify struct {
 	Text string `json:"text"`
 }
 
-// playbookChain trims the writer's links to playbookMaxChainLinks one-line links.
-func playbookChain(links []string) []string {
+// writerChainLink is one link of a run's chain and the call of that run that shows it.
+type writerChainLink struct {
+	Text string `json:"text"`
+	Call string `json:"call"`
+}
+
+// UnmarshalJSON also takes a bare string, the shape of a link before links named their call.
+func (l *writerChainLink) UnmarshalJSON(b []byte) error {
+	var text string
+	if err := json.Unmarshal(b, &text); err == nil {
+		*l = writerChainLink{Text: text}
+		return nil
+	}
+	type plain writerChainLink
+	return json.Unmarshal(b, (*plain)(l))
+}
+
+// playbookChain trims the writer's links to playbookMaxChainLinks one-line links and keeps each link's call only when
+// it is one of the run's own calls. cited reports whether any link kept its call: a chain none of whose links the run
+// can show is not stored.
+func playbookChain(links []writerChainLink, own map[string]bool) (texts, calls []string, cited bool) {
+	for _, l := range links {
+		text := truncateRunesTo(playbookLine(playbookText(l.Text)), playbookMaxChainLinkChars)
+		if text == "" || len(texts) >= playbookMaxChainLinks {
+			continue
+		}
+		call := callKey(l.Call)
+		if !own[call] {
+			call = ""
+		}
+		cited = cited || call != ""
+		texts, calls = append(texts, text), append(calls, call)
+	}
+	return texts, calls, cited
+}
+
+// callIdPattern finds a call id written into stored text (older chain links carry them inline).
+var callIdPattern = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// inlineCallRef is a call reference inside a link's text: "(E7: <id>)", "#task-<id>" or a bare id.
+var inlineCallRef = regexp.MustCompile(`(?i)\s*\((?:E\d+:\s*)?[0-9a-f-]{36}\)|#task-[0-9a-f-]{36}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// emptyParens is what is left of "(see <id>)" once the id is gone.
+var emptyParens = regexp.MustCompile(`\s*\((?:see|from|via)?\s*\)`)
+
+// chainTextOnly is a stored chain as the writer sees it: the links without call ids, which belong to earlier runs and
+// so can never be cited as this run's evidence.
+func chainTextOnly(links []string) []string {
 	var out []string
 	for _, l := range links {
-		if l = truncateRunesTo(playbookLine(playbookText(l)), playbookMaxChainLinkChars); l != "" && len(out) < playbookMaxChainLinks {
-			out = append(out, l)
-		}
+		l = emptyParens.ReplaceAllString(inlineCallRef.ReplaceAllString(l, ""), "")
+		out = append(out, strings.Join(strings.Fields(l), " "))
 	}
 	return out
+}
+
+// playbookCallIds is every call id the playbook already holds: verify and chain calls, and the calls items were
+// learned from. A run citing one of them refers to earlier evidence; it is not evidence of its own.
+func playbookCallIds(doc *playbookDoc) map[string]bool {
+	ids := map[string]bool{}
+	add := func(id string) {
+		if id = callKey(id); id != "" {
+			ids[id] = true
+		}
+	}
+	for _, f := range doc.Findings {
+		add(f.VerifyCall)
+		for _, c := range f.ChainCalls {
+			add(c)
+		}
+		for _, l := range f.Chain {
+			for _, id := range callIdPattern.FindAllString(l, -1) {
+				add(id)
+			}
+		}
+	}
+	for _, items := range [][]playbookItem{doc.DataGuide, doc.Checks} {
+		for _, it := range items {
+			add(it.SourceCall)
+		}
+	}
+	return ids
+}
+
+// quoteInQuestion reports whether the sentence of message that holds quote is a question: asking whether a cause is
+// right is not a stance on it.
+func quoteInQuestion(message, quote string) bool {
+	lower, q := strings.ToLower(message), strings.ToLower(strings.TrimSpace(quote))
+	at := strings.Index(lower, q)
+	if q == "" || at < 0 {
+		return false
+	}
+	// The sentence ends at the first terminator from the quote's last character on, so a quote that carries its own
+	// terminator is judged by it, not by the next sentence's.
+	rest := lower[at+len(q)-1:]
+	end := strings.IndexAny(rest, ".!?\n")
+	return end >= 0 && rest[end] == '?'
+}
+
+// callKey is a call id as the maps of a run's calls hold it.
+func callKey(id string) string {
+	return strings.ToLower(strings.TrimSpace(id))
 }
 
 // appliedChange is one change the rules let through, or one they refused and why; stored on the fold row.
@@ -373,7 +504,7 @@ func applyItemOps(part, prefix string, items []playbookItem, ops []writerOp, bat
 		text := truncateRunesTo(playbookText(op.Text), playbookMaxItemChars)
 		switch op.Op {
 		case "add", "edit":
-			if !item.AllCalls[op.SourceCall] {
+			if !item.AllCalls[callKey(op.SourceCall)] {
 				change.Result = "refused: source call is not one of the run's calls"
 				break
 			}
@@ -430,6 +561,7 @@ func applyItemOps(part, prefix string, items []playbookItem, ops []writerOp, bat
 // already counted), and a run never touches another workload's finding.
 func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, counted map[string]map[string]bool, now time.Time) applyResult {
 	res := applyResult{Counted: map[int][]string{}}
+	known := playbookCallIds(doc)
 	// The definition changes only on an investigation's own evidence, never on a chat follow-up.
 	if def := truncateRunesTo(playbookText(out.Definition), playbookMaxDefinitionChars); def != "" {
 		change := appliedChange{Run: out.DefinitionRun, Part: "definition", Op: "edit"}
@@ -438,7 +570,7 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			change.Result = "refused: unknown run"
 		case batch[out.DefinitionRun].Source == events.FoldSourceChat:
 			change.Result = "refused: a chat follow-up does not change the definition"
-		case !batch[out.DefinitionRun].OwnCalls[out.DefinitionSourceCall]:
+		case !batch[out.DefinitionRun].OwnCalls[callKey(out.DefinitionSourceCall)]:
 			change.Result = "refused: source call is not one of the run's own cited calls"
 		default:
 			doc.Definition = def
@@ -491,13 +623,19 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			status = playbookStatusNotRechecked
 		}
 		if status != playbookStatusNotRechecked {
-			ok := len(wf.CitedTaskIds) > 0
+			// Set aside: a call of this run that is not live evidence (failed, a notebook or skill call), and an id the
+			// playbook already holds (an earlier run's evidence). An id from nowhere makes the claim unsupported, and so
+			// does citing no live call of the run's own.
+			own, foreign := 0, false
 			for _, id := range wf.CitedTaskIds {
-				if !item.OwnCalls[id] {
-					ok = false
+				switch id = callKey(id); {
+				case item.OwnCalls[id]:
+					own++
+				case !known[id] && !item.AllCalls[id]:
+					foreign = true
 				}
 			}
-			if !ok {
+			if own == 0 || foreign {
 				status = playbookStatusNotRechecked
 				change.Op = "downgraded"
 			}
@@ -542,7 +680,7 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 				workload = playbookAlertWorkload
 			}
 			doc.Findings = append(doc.Findings, playbookFinding{Id: nextFindingId(doc), Scope: scope, Workload: workload, Kind: kind,
-				Cause: cause, LastStatus: playbookStatusNotRechecked, FirstSeenAt: now})
+				Cause: cause, LastStatus: playbookStatusNotRechecked, FirstSeenAt: now, CreatedEvent: item.EventId})
 			idx = len(doc.Findings) - 1
 			if placeholder != "" {
 				created[placeholder] = idx
@@ -569,17 +707,25 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			// The verify step and the chain come from the run that confirmed the cause; the step must be one of that
 			// run's own successful, cited calls.
 			if v := truncateRunesTo(playbookLine(playbookText(wf.Verify.Text)), playbookMaxVerifyChars); v != "" {
-				if item.OwnCalls[wf.Verify.Call] {
+				if item.OwnCalls[callKey(wf.Verify.Call)] {
 					f.Verify, f.VerifyCall = v, wf.Verify.Call
 				} else {
 					change.Op = strings.TrimSpace(change.Op + " verify-refused")
 				}
 			}
-			if chain := playbookChain(wf.Chain); len(chain) > 0 {
-				f.Chain = chain
+			// A chain replaces the stored one only when the run can show it: an echo of the stored chain, whose calls
+			// belong to earlier runs, never overwrites it.
+			if texts, calls, cited := playbookChain(wf.Chain, item.OwnCalls); cited {
+				f.Chain, f.ChainCalls = texts, calls
+			} else if len(wf.Chain) > 0 {
+				change.Op = strings.TrimSpace(change.Op + " chain-uncited")
 			}
 			if !seen[confirmKey] && !seen[contradictKey] {
 				seen[confirmKey] = true
+				// A finding stored before created_event existed has no known creator; it starts counting once one is set.
+				if f.CreatedEvent != "" && item.EventId != f.CreatedEvent {
+					f.Reconfirmed++
+				}
 				switch {
 				case item.Source == events.FoldSourceChat:
 					f.ConfirmedChat++
@@ -601,7 +747,8 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 		}
 		if item.Source == events.FoldSourceChat && (wf.UserStance == playbookUserConfirmed || wf.UserStance == playbookUserRejected) {
 			quote := strings.TrimSpace(wf.UserQuote)
-			if utf8.RuneCountInString(quote) >= playbookMinUserQuoteChars && strings.Contains(strings.ToLower(item.UserMessage), strings.ToLower(quote)) {
+			if utf8.RuneCountInString(quote) >= playbookMinUserQuoteChars && strings.Contains(strings.ToLower(item.UserMessage), strings.ToLower(quote)) &&
+				!quoteInQuestion(item.UserMessage, quote) {
 				at := now
 				f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled = wf.UserStance, truncateRunesTo(playbookText(quote), playbookMaxUserQuoteChars), &at, item.EventId, 0
 				change.Op += " user:" + wf.UserStance

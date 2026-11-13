@@ -60,8 +60,39 @@ var playbookNonDataTools = map[string]bool{
 	"repo_clone": true, "get_event_by_id": true,
 }
 
-// workspaceFileRead is a shell call that only reads a file the pipeline or an earlier call saved in the workspace.
-var workspaceFileRead = regexp.MustCompile(`"command"\s*:\s*"\s*(cat|jq|grep|egrep|head|tail|ls|sed|awk|wc|less|more|find|echo|sort|uniq|cut|tr)\b`)
+// workspaceTextTools only read or reshape text that is already in the workspace; they reach nothing in the environment.
+var workspaceTextTools = map[string]bool{
+	"cat": true, "jq": true, "grep": true, "egrep": true, "head": true, "tail": true, "ls": true, "sed": true, "awk": true,
+	"wc": true, "less": true, "more": true, "find": true, "echo": true, "printf": true, "sort": true, "uniq": true,
+	"cut": true, "tr": true,
+}
+
+// shellCommandSeparators splits a shell script into the commands it runs.
+var shellCommandSeparators = regexp.MustCompile(`\n|;|&&|\|\||\|`)
+
+// workspaceFileRead reports a shell call that only reads files the pipeline or an earlier call saved in the workspace:
+// every command it runs is a text tool. A script that prints a header with echo and then runs kubectl reads the
+// environment, so it is live evidence.
+func workspaceFileRead(params string) bool {
+	var p struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(params), &p); err != nil || strings.TrimSpace(p.Command) == "" {
+		return false
+	}
+	ran := false
+	for _, part := range shellCommandSeparators.Split(p.Command, -1) {
+		fields := strings.Fields(part)
+		if len(fields) == 0 {
+			continue
+		}
+		ran = true
+		if !workspaceTextTools[strings.TrimPrefix(fields[0], "(")] {
+			return false
+		}
+	}
+	return ran
+}
 
 // RegisterAlertPlaybookFolds starts the leader job that merges finished investigations and chat follow-ups into
 // their alerts' playbooks.
@@ -518,7 +549,7 @@ func loadFoldItem(ctx *security.RequestContext, db *sqlx.DB, f events.PlaybookFo
 			Params:   truncateRunesTo(redactCallText(c.Params), playbookCallParamChars),
 			Response: truncateRunesTo(redactCallText(c.Response), playbookCallResponseChars)}
 		// Live evidence is a call that read the environment: not the alert's own payload, not a file in the workspace.
-		live := isCited && c.Status == "success" && !playbookNonDataTools[c.Tool] && !workspaceFileRead.MatchString(c.Params)
+		live := isCited && c.Status == "success" && !playbookNonDataTools[c.Tool] && !workspaceFileRead(c.Params)
 		picked = append(picked, ranked{i, fc, live})
 		if live {
 			liveEvidence = true
@@ -546,9 +577,9 @@ func loadFoldItem(ctx *security.RequestContext, db *sqlx.DB, f events.PlaybookFo
 	sort.SliceStable(picked, func(a, b int) bool { return picked[a].order < picked[b].order })
 	for _, p := range picked {
 		it.Calls = append(it.Calls, p.call)
-		it.AllCalls[p.call.Id] = true
+		it.AllCalls[callKey(p.call.Id)] = true
 		if p.live {
-			it.OwnCalls[p.call.Id] = true
+			it.OwnCalls[callKey(p.call.Id)] = true
 		}
 	}
 	return it, "", nil

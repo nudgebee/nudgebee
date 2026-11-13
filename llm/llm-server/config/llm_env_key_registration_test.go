@@ -50,6 +50,7 @@ func TestLLMEnvKeysAreRegisteredWithViper(t *testing.T) {
 		"llm_server_fetch_logs_count_mode_enabled",
 		"llm_server_agent_sql_scoped_role",
 		"llm_server_alert_playbook_excluded_keys",
+		"llm_server_alert_playbook_excluded_namespaces",
 	} {
 		assert.True(t, known[key],
 			"%s has no viper.SetDefault, so its environment variable will never reach Config", key)

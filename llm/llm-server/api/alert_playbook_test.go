@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nudgebee/llm/config"
 	"nudgebee/llm/events"
 )
 
@@ -110,25 +111,29 @@ func TestApplyWriterOutputItems(t *testing.T) {
 }
 
 // A confirmed finding keeps the run's verify step only when it is one of the run's own cited calls; its chain is
-// trimmed to a few one-line links; a finding that was not re-checked takes neither.
+// trimmed to a few one-line links, each keeping its call only when the run made it; a chain the run cannot show any
+// link of is not stored; a finding that was not re-checked takes neither.
 func TestApplyWriterOutputVerifyAndChain(t *testing.T) {
 	doc := &playbookDoc{Key: "k"}
 	run := testItem(0, "ns/a", playbookArmControl, events.FoldSourceRun, "ev1", []string{"own1"}, []string{"other"})
-	links := []string{"5xx on POST /rpc/user (logs)", "## session check fails: column key missing (logs)", "", "table is a legacy schema (db)",
-		"migration used CREATE TABLE IF NOT EXISTS (repo)", "fifth", "sixth is dropped"}
+	links := []writerChainLink{{Text: "5xx on POST /rpc/user (logs)", Call: "OWN1"}, {Text: "## session check fails: column key missing (logs)", Call: "other"},
+		{Text: ""}, {Text: "table is a legacy schema (db)"}, {Text: "migration used CREATE TABLE IF NOT EXISTS (repo)"}, {Text: "fifth"}, {Text: "sixth is dropped"}}
 	res := applyWriterOutput(doc, []foldItem{run}, writerOutput{Findings: []writerFinding{
 		{Run: 0, Id: "new-1", Scope: "workload", Kind: "standing", Cause: "legacy table lacks the key column", Status: "confirmed", CitedTaskIds: []string{"own1"},
 			Verify: writerVerify{Call: "own1", Text: "query the columns of the session table; confirmed if `key` is missing"}, Chain: links},
 		{Run: 0, Id: "new-2", Scope: "workload", Kind: "standing", Cause: "pool exhausted", Status: "confirmed", CitedTaskIds: []string{"own1"},
-			Verify: writerVerify{Call: "other", Text: "a call the run did not cite"}},
+			Verify: writerVerify{Call: "other", Text: "a call the run did not cite"}, Chain: []writerChainLink{{Text: "no link the run can show", Call: "other"}}},
 		{Run: 0, Id: "new-3", Scope: "workload", Kind: "trigger", Cause: "a deploy", Status: "not_rechecked",
-			Verify: writerVerify{Call: "own1", Text: "not kept"}, Chain: []string{"not kept"}},
+			Verify: writerVerify{Call: "own1", Text: "not kept"}, Chain: []writerChainLink{{Text: "not kept", Call: "own1"}}},
 	}}, map[string]map[string]bool{}, t0)
 	require.Len(t, doc.Findings, 3)
 	assert.Equal(t, "own1", doc.Findings[0].VerifyCall)
 	assert.Contains(t, doc.Findings[0].Verify, "column")
 	assert.Equal(t, []string{"5xx on POST /rpc/user (logs)", "session check fails: column key missing (logs)", "table is a legacy schema (db)",
 		"migration used CREATE TABLE IF NOT EXISTS (repo)", "fifth"}, doc.Findings[0].Chain)
+	assert.Equal(t, []string{"own1", "", "", "", ""}, doc.Findings[0].ChainCalls, "a link keeps only a call the run made")
+	assert.Empty(t, doc.Findings[1].Chain, "a chain none of whose links the run made is not stored")
+	assert.Contains(t, res.Changes[1].Op, "chain-uncited")
 	assert.Empty(t, doc.Findings[1].Verify, "a verify step must be one of the run's own cited calls")
 	assert.Contains(t, res.Changes[1].Op, "verify-refused")
 	assert.Empty(t, doc.Findings[2].Verify)
@@ -491,4 +496,140 @@ func TestShrinkFoldItemLeavesTheOriginalAlone(t *testing.T) {
 	assert.Less(t, len(shrunk.AllCalls), len(it.AllCalls))
 	assert.Len(t, it.AllCalls, 40)
 	assert.Len(t, it.Calls, 39)
+}
+
+func TestPlaybookWorkloadKeyCI(t *testing.T) {
+	labels := `{"workflow_name": "build", "job_name": "unit tests #123456789"}`
+	a := events.Event{SubjectType: "repository", SubjectNamespace: "org/repo", SubjectName: "ci-set-ab12c-runner-2r5rv", Labels: labels}
+	b := events.Event{SubjectType: "repository", SubjectNamespace: "org/repo", SubjectName: "ci-set-ab12c-runner-x2p6l", Labels: labels}
+	assert.Equal(t, "subject:repository/org/repo/build/unit tests", playbookWorkloadKey(a, "", ""))
+	assert.Equal(t, playbookWorkloadKey(a, "", ""), playbookWorkloadKey(b, "", ""), "two runner pods of one job share a key")
+
+	noLabels := func(name string) string {
+		return playbookWorkloadKey(events.Event{SubjectType: "repository", SubjectNamespace: "org/repo", SubjectName: name}, "", "")
+	}
+	assert.Equal(t, "subject:repository/org/repo/ci-set-ab12c-runner", noLabels("ci-set-ab12c-runner-2r5rv"))
+	assert.Equal(t, noLabels("ci-set-ab12c-runner-2r5rv"), noLabels("ci-set-ab12c-runner-6hzzf"))
+	assert.Equal(t, "subject:repository/org/repo/release-notes (2.x)", noLabels("release-notes (2.x) #123456789"))
+	assert.Equal(t, "subject:repository/release-notes (2.x)",
+		playbookWorkloadKey(events.Event{SubjectType: "repository", SubjectName: "release-notes (2.x) #123456789"}, "", ""), "no namespace: still no run id")
+}
+
+func TestPlaybookWorkloadExcluded(t *testing.T) {
+	old := config.Config.LlmServerAlertPlaybookExcludedNamespaces
+	defer func() { config.Config.LlmServerAlertPlaybookExcludedNamespaces = old }()
+	config.Config.LlmServerAlertPlaybookExcludedNamespaces = "qa, e2e"
+	assert.True(t, playbookWorkloadExcluded("qa/payments-api"))
+	assert.True(t, playbookWorkloadExcluded("subject:service/e2e/checkout"))
+	assert.False(t, playbookWorkloadExcluded("prod/payments-api"))
+	assert.False(t, playbookWorkloadExcluded("subject:ec2/i-0abc"))
+	assert.False(t, playbookWorkloadExcluded(playbookAlertWorkload))
+}
+
+// A run that re-finds a cause counts as a confirmation although its writer also cited the earlier run's call stored in
+// the chain; the run that created a finding does not count as re-confirming it.
+func TestApplyWriterOutputReconfirmation(t *testing.T) {
+	const old = "0f1e2d3c-4b5a-4968-8776-655443322110"
+	doc := &playbookDoc{Key: "k"}
+	first := testItem(0, "ns/a", playbookArmControl, events.FoldSourceRun, "ev1", []string{"aaaaaaaa-0000-0000-0000-000000000001"}, nil)
+	applyWriterOutput(doc, []foldItem{first}, writerOutput{Findings: []writerFinding{{Run: 0, Id: "new-1", Scope: "workload", Kind: "standing",
+		Cause: "env var missing", Status: "confirmed", CitedTaskIds: []string{"aaaaaaaa-0000-0000-0000-000000000001"}}}}, map[string]map[string]bool{}, t0)
+	require.Len(t, doc.Findings, 1)
+	f := &doc.Findings[0]
+	assert.Equal(t, "ev1", f.CreatedEvent)
+	assert.Equal(t, 0, f.Reconfirmed, "the creating run does not re-confirm")
+	assert.Equal(t, 1, f.ConfirmedControl, "the arm counters are unchanged")
+
+	legacy := playbookFinding{Id: "f9", Scope: "workload", Workload: "ns/a", Cause: "stored before created_event"}
+	ldoc := &playbookDoc{Key: "k", Findings: []playbookFinding{legacy}}
+	lrun := testItem(0, "ns/a", playbookArmControl, events.FoldSourceRun, "ev0", []string{"dddddddd-0000-0000-0000-000000000004"}, nil)
+	applyWriterOutput(ldoc, []foldItem{lrun}, writerOutput{Findings: []writerFinding{{Run: 0, Id: "f9", Status: "confirmed",
+		CitedTaskIds: []string{"dddddddd-0000-0000-0000-000000000004"}}}}, map[string]map[string]bool{}, t0)
+	assert.Equal(t, 0, ldoc.Findings[0].Reconfirmed, "a finding with no known creator does not count re-confirmations")
+	f.Chain = []string{"pod crashes (E7: " + old + ")", "env is null (E7: " + old + ")"}
+
+	second := testItem(0, "ns/a", playbookArmInject, events.FoldSourceRun, "ev2", []string{"bbbbbbbb-0000-0000-0000-000000000002"}, nil)
+	res := applyWriterOutput(doc, []foldItem{second}, writerOutput{Findings: []writerFinding{{Run: 0, Id: f.Id, Status: "confirmed",
+		CitedTaskIds: []string{old, "BBBBBBBB-0000-0000-0000-000000000002"}, Chain: []writerChainLink{{Text: "pod crashes"}, {Text: "env is null"}}}}},
+		map[string]map[string]bool{}, t0.Add(time.Hour))
+	assert.NotContains(t, res.Changes[0].Op, "downgraded")
+	assert.Equal(t, playbookStatusConfirmed, f.LastStatus)
+	assert.Equal(t, 1, f.ConfirmedInject)
+	assert.Equal(t, 1, f.Reconfirmed)
+	assert.Equal(t, []string{"pod crashes (E7: " + old + ")", "env is null (E7: " + old + ")"}, f.Chain, "an echoed chain without the run's calls does not overwrite")
+
+	// only ids the playbook already holds, or an id from nowhere: not this run's evidence
+	for _, cited := range [][]string{{old}, {"bbbbbbbb-0000-0000-0000-000000000002", "cccccccc-0000-0000-0000-000000000003"}} {
+		third := testItem(0, "ns/a", playbookArmInject, events.FoldSourceRun, "ev3", []string{"bbbbbbbb-0000-0000-0000-000000000002"}, nil)
+		res = applyWriterOutput(doc, []foldItem{third}, writerOutput{Findings: []writerFinding{{Run: 0, Id: f.Id, Status: "confirmed", CitedTaskIds: cited}}},
+			map[string]map[string]bool{}, t0.Add(2*time.Hour))
+		assert.Contains(t, res.Changes[0].Op, "downgraded", cited)
+		assert.Equal(t, 1, f.Reconfirmed, cited)
+	}
+}
+
+func TestWriterViewHidesChainCalls(t *testing.T) {
+	doc := &playbookDoc{Findings: []playbookFinding{{Id: "f1", Chain: []string{"logs show FATAL (E7: 0f1e2d3c-4b5a-4968-8776-655443322110)",
+		"env null #task-0f1e2d3c-4b5a-4968-8776-655443322110", "bare 0f1e2d3c-4b5a-4968-8776-655443322110 id"}}}}
+	assert.Equal(t, []string{"logs show FATAL", "env null", "bare id"}, writerPlaybookView(doc).Findings[0].Chain)
+	doc.Findings[0].Chain = []string{"pods crashed (see 0f1e2d3c-4b5a-4968-8776-655443322110) then oom"}
+	assert.Equal(t, []string{"pods crashed then oom"}, writerPlaybookView(doc).Findings[0].Chain)
+}
+
+func TestChatStanceFromQuestionIsRefused(t *testing.T) {
+	cases := []struct {
+		message, quote string
+		stance         bool
+	}{
+		{"The real problem here is the Grafana rule. Can you confirm whether the rule error state setting is the cause?", "the rule error state setting is the cause", false},
+		{"The real problem here is the Grafana rule: it alerts on every datasource error. Can you check?", "the real problem here is the Grafana rule", true},
+		{"It's the missing env var, I fixed it", "it's the missing env var", true},
+		{"The cause is the db pool. Why did you say that?", "The cause is the db pool.", true},
+		{"Is it the db pool?", "Is it the db pool?", false},
+	}
+	for _, c := range cases {
+		doc := &playbookDoc{Key: "k", Findings: []playbookFinding{{Id: "f1", Scope: "workload", Workload: "ns/a", Cause: "x"}}}
+		chat := testItem(0, "ns/a", "", events.FoldSourceChat, "ev1", nil, nil)
+		chat.UserMessage = c.message
+		applyWriterOutput(doc, []foldItem{chat}, writerOutput{Findings: []writerFinding{{Run: 0, Id: "f1", Status: "not_rechecked",
+			UserStance: "confirmed", UserQuote: c.quote}}}, map[string]map[string]bool{}, t0)
+		assert.Equal(t, c.stance, doc.Findings[0].User == "confirmed", c.message)
+	}
+}
+
+func TestWriterChainLinkAcceptsBareStrings(t *testing.T) {
+	var out writerOutput
+	require.NoError(t, json.Unmarshal([]byte(`{"findings":[{"chain":["a",{"text":"b","call":"c1"}]}]}`), &out))
+	assert.Equal(t, []writerChainLink{{Text: "a"}, {Text: "b", Call: "c1"}}, out.Findings[0].Chain)
+}
+
+func TestWorkspaceFileRead(t *testing.T) {
+	cases := []struct {
+		command string
+		read    bool
+	}{
+		{`cat /workspace/evidence/logs.txt | jq '.items[0]'`, true},
+		{"grep -c ERROR out.log && wc -l out.log", true},
+		{"echo \"=== POD STATUS ===\"\nkubectl -n demo get pod web-1 -o wide\necho done", false},
+		{"kubectl -n demo get deploy web -o json | jq '.spec'", false},
+		{"aws ec2 describe-instances; echo ok", false},
+		{"   ", false},
+	}
+	for _, c := range cases {
+		params, _ := json.Marshal(map[string]string{"command": c.command})
+		assert.Equal(t, c.read, workspaceFileRead(string(params)), c.command)
+	}
+	assert.False(t, workspaceFileRead(`not json`))
+}
+
+// A run's own failed or non-data call cited beside its live evidence is set aside, not held against the claim.
+func TestApplyWriterOutputSetsAsideOwnNonLiveCalls(t *testing.T) {
+	doc := &playbookDoc{Key: "k"}
+	run := testItem(0, "ns/a", playbookArmControl, events.FoldSourceRun, "ev1", []string{"live1"}, []string{"failed1"})
+	res := applyWriterOutput(doc, []foldItem{run}, writerOutput{Findings: []writerFinding{
+		{Run: 0, Id: "new-1", Scope: "workload", Kind: "standing", Cause: "x", Status: "confirmed", CitedTaskIds: []string{"live1", "failed1"}},
+		{Run: 0, Id: "new-2", Scope: "workload", Kind: "standing", Cause: "y", Status: "confirmed", CitedTaskIds: []string{"failed1"}},
+	}}, map[string]map[string]bool{}, t0)
+	assert.Equal(t, playbookStatusConfirmed, doc.Findings[0].LastStatus)
+	assert.Contains(t, res.Changes[1].Op, "downgraded", "no live call of its own")
 }

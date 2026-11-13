@@ -79,7 +79,7 @@ func writerPlaybookView(doc *playbookDoc) writerInputPlaybook {
 	}
 	for _, f := range doc.Findings {
 		v.Findings = append(v.Findings, writerInputFinding{Id: f.Id, Scope: f.Scope, Workload: f.Workload, Kind: f.Kind, Cause: f.Cause,
-			Confirmed: f.confirmed(), Contradicted: f.Contradicted, User: f.User, Verify: f.Verify, Chain: f.Chain})
+			Confirmed: f.confirmed(), Contradicted: f.Contradicted, User: f.User, Verify: f.Verify, Chain: chainTextOnly(f.Chain)})
 	}
 	return v
 }

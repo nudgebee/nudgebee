@@ -87,6 +87,10 @@ func enqueueChatPlaybookFold(ctx *security.RequestContext, request core.NBAgentR
 		return
 	}
 	namespace, workload := resolveEventWorkload(ctx, eventData, eventParsedLabels(eventData))
+	workloadKey := playbookWorkloadKey(eventData, namespace, workload)
+	if playbookWorkloadExcluded(workloadKey) {
+		return
+	}
 	dbManager, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		return
@@ -94,7 +98,7 @@ func enqueueChatPlaybookFold(ctx *security.RequestContext, request core.NBAgentR
 	queued, err := events.EnqueuePlaybookFold(ctx.GetContext(), dbManager.Db, request.AccountId, eventID, events.PlaybookFold{
 		Source: events.FoldSourceChat, SourceId: request.MessageId, ConversationId: request.ConversationId,
 		// No arm: a chat answer never saw the playbook, so it counts apart from the trial's arms.
-		Key: key, Workload: playbookWorkloadKey(eventData, namespace, workload),
+		Key: key, Workload: workloadKey,
 	})
 	if err != nil {
 		ctx.GetLogger().Warn("alert playbook: unable to queue the chat fold", "error", err, "event_id", eventID)

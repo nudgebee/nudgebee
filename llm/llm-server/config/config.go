@@ -758,6 +758,9 @@ type appConfig struct {
 	// LlmServerAlertPlaybookExcludedKeys: comma-separated alert keys (aggregation keys) left out of alert playbooks,
 	// such as detector names that cover many unrelated alerts.
 	LlmServerAlertPlaybookExcludedKeys string `mapstructure:"llm_server_alert_playbook_excluded_keys"`
+	// LlmServerAlertPlaybookExcludedNamespaces: comma-separated namespaces whose runs never change a playbook, such as
+	// test namespaces whose deliberate faults would otherwise be learned as standing causes.
+	LlmServerAlertPlaybookExcludedNamespaces string `mapstructure:"llm_server_alert_playbook_excluded_namespaces"`
 	// MemoryPrestepEnabled: chat injects memory only when a small pre-step model says it's needed (style & session
 	// notes always). Off -> every consented layer every turn. Spec: #41234.
 	MemoryPrestepEnabled         bool `mapstructure:"llm_memory_prestep_enabled"`
@@ -1272,6 +1275,7 @@ func init() {
 	viper.SetDefault("llm_memory_refs_in_answer", true)
 	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli,Investigation,InstantNotification")
 	viper.SetDefault("llm_server_alert_playbook_excluded_keys", "")
+	viper.SetDefault("llm_server_alert_playbook_excluded_namespaces", "")
 	viper.SetDefault("llm_memory_prestep_enabled", false)
 	viper.SetDefault("llm_server_notebook_v2_enabled", true)
 	viper.SetDefault("llm_memory_prestep_timeout_seconds", 5)

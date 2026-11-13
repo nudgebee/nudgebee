@@ -54,6 +54,28 @@ func playbookKeyExcluded(key string) bool {
 	return false
 }
 
+// playbookWorkloadExcluded reports a workload key (<namespace>/<workload>, or subject:<type>/<namespace>/<name>) whose
+// namespace the configuration leaves out of playbook learning, such as a test namespace with deliberate faults.
+func playbookWorkloadExcluded(workload string) bool {
+	rest := strings.TrimPrefix(workload, "subject:")
+	parts := strings.Split(rest, "/")
+	namespace := parts[0]
+	if rest != workload { // subject:<type>/<namespace>/<name>: the namespace is the second part
+		if len(parts) < 3 {
+			return false
+		}
+		namespace = parts[1]
+	} else if len(parts) < 2 {
+		return false
+	}
+	for _, ns := range strings.Split(config.Config.LlmServerAlertPlaybookExcludedNamespaces, ",") {
+		if ns = strings.TrimSpace(ns); ns != "" && ns == namespace {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveAlertPlaybook decides the event's arm and, in the inject arm, reads the alert's playbook. nil when the
 // account's flag is off or the alert has no key. Failures leave the investigation exactly as without the feature.
 func resolveAlertPlaybook(ctx *security.RequestContext, dbManager *common.DatabaseManager, accountID, eventID, aggregationKey, workload string) *alertPlaybookRun {
@@ -128,7 +150,7 @@ func (r *alertPlaybookRun) saveReference(ctx *security.RequestContext, accountID
 // enqueueRunFold asks for this investigation to be merged into the alert's playbook (both arms). Best effort: a
 // failure costs only this run's learning.
 func (r *alertPlaybookRun) enqueueRunFold(ctx *security.RequestContext, dbManager *common.DatabaseManager, accountID, eventID, investigationMessageID, conversationID string) {
-	if r == nil || dbManager == nil || investigationMessageID == "" {
+	if r == nil || dbManager == nil || investigationMessageID == "" || playbookWorkloadExcluded(r.workload) {
 		return
 	}
 	// The run counts for the arm it actually ran as: an inject-arm run whose playbook was still empty saw nothing.
