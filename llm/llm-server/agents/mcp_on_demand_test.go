@@ -58,6 +58,7 @@ func TestOrchestrators_MCPToolsOnDemand_NotDeclared(t *testing.T) {
 			return getCloudLeanSupportedTools(sc, account, AgentAzureOrchestratorName, tools.ToolExecuteAzureCliCommand)
 		},
 		"datadog": func() []toolcore.NBTool { return getDatadogPlannerSupportedTools(sc, account) },
+		"finops":  func() []toolcore.NBTool { return (&FinOpsAgent{accountId: account}).GetSupportedTools(sc) },
 	}
 	for name, get := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -81,6 +82,10 @@ func TestOrchestrators_MCPToolsOnDemandOff_StillDeclared(t *testing.T) {
 	assert.Contains(t, names, "qa_app_map")
 	assert.Contains(t, names, "test_mcp_unavailable")
 	assert.Empty(t, mcpIntegrationsNudge(account))
+
+	finops := toolNamesOf((&FinOpsAgent{accountId: account}).GetSupportedTools(sc))
+	assert.Contains(t, finops, "qa_app_map")
+	assert.NotContains(t, finops, SearchToolsToolName)
 }
 
 func TestMCPIntegrationsNudge_InOrchestratorPrompts(t *testing.T) {
@@ -95,6 +100,8 @@ func TestMCPIntegrationsNudge_InOrchestratorPrompts(t *testing.T) {
 
 	dd := (&DatadogOrchestratorAgent{accountId: account}).GetSystemPrompt(security.NewRequestContextForSuperAdmin(), core.NBAgentRequest{AccountId: account})
 	assert.Contains(t, dd.Instructions, nudge)
+	finops := (&FinOpsAgent{accountId: account}).GetSystemPrompt(security.NewRequestContextForSuperAdmin(), core.NBAgentRequest{AccountId: account})
+	assert.Contains(t, finops.Instructions, nudge)
 }
 
 // Size guard: with the flag on, the k8s orchestrator's declarations repeat no

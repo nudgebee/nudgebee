@@ -24,6 +24,8 @@ func (m mockMCPTool) Call(_ toolcore.NbToolContext, _ toolcore.NBToolCallRequest
 
 func TestAllAgents_IncludeMCPIntegrationTools(t *testing.T) {
 	const testAccountId = "test-mcp-tools-inclusion"
+	// Declared mode; on demand (the default) is covered by mcp_on_demand_test.go.
+	withMCPToolsOnDemand(t, false)
 	sc := security.NewRequestContextForSuperAdmin()
 
 	// Pre-populate the MCP integration tool cache with a mock tool

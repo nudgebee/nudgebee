@@ -586,8 +586,8 @@ type appConfig struct {
 	// LlmServerThinkToolEnabled: `think` tool for the six orchestrators. Off since 2026-07-12: 88% of calls were
 	// narration (#33080) and none changed the next action. Delete the tool if signal stays flat.
 	LlmServerThinkToolEnabled bool `mapstructure:"llm_server_think_tool_enabled"`
-	// LlmServerMCPToolsOnDemandEnabled: orchestrators list MCP integrations and find tools via search_tools instead of
-	// declaring all every round (#41585). On in dev only; rollback LLM_SERVER_MCP_TOOLS_ON_DEMAND_ENABLED=false.
+	// LlmServerMCPToolsOnDemandEnabled: orchestrators and FinOps list MCP integrations and find tools via search_tools
+	// instead of declaring all every round (#41585, #43424). Rollback LLM_SERVER_MCP_TOOLS_ON_DEMAND_ENABLED=false.
 	LlmServerMCPToolsOnDemandEnabled bool `mapstructure:"llm_server_mcp_tools_on_demand_enabled"`
 	// LlmServerOrchestratorQueryModelDownshiftEnabled: top-level plain-retrieval turns on Reasoning-tier orchestrators run
 	// on Summary tier. Same signal as the lean prompt (promptVariantForRequest), so tier, prompt & cache slot agree;
@@ -1188,7 +1188,7 @@ func init() {
 	viper.SetDefault("llm_server_orchestrator_thinking_level", "")
 	// Off since 2026-07-12, see LlmServerThinkToolEnabled. LLM_SERVER_THINK_TOOL_ENABLED=true restores it.
 	viper.SetDefault("llm_server_think_tool_enabled", false)
-	viper.SetDefault("llm_server_mcp_tools_on_demand_enabled", false)
+	viper.SetDefault("llm_server_mcp_tools_on_demand_enabled", true)
 	viper.SetDefault("llm_server_kg_get_node_enabled", false)
 	viper.SetDefault("llm_server_evaluation_enabled", false)
 

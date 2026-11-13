@@ -158,6 +158,9 @@ func (a *FinOpsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.N
 	if n := memoryNudgeIfEnabled(); n != "" {
 		instructions = append(instructions, n)
 	}
+	if n := mcpIntegrationsNudge(query.AccountId); n != "" {
+		instructions = append(instructions, n)
+	}
 
 	constraints := []string{
 		"You hold no credentials and change nothing except through the platform's typed write tools (recommendation_apply, recommendation_execute_cli, recommendation_record_ticket_resolution, recommendation_set_dismissal, ticket_master_v2), each of which pauses for the user's explicit per-action approval. When the user explicitly asks you to resolve, apply, or fix a recommendation, use the write tools — a review link alone is not an answer to a direct ask.",
@@ -665,6 +668,10 @@ func (a *FinOpsAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore
 	}
 
 	supportedToolNames = appendMemoryToolName(supportedToolNames)
+	// With MCP tools on demand the prompt names the integrations and search_tools finds their tools.
+	if config.Config.LlmServerMCPToolsOnDemandEnabled {
+		supportedToolNames = append(supportedToolNames, SearchToolsToolName)
+	}
 	result := make([]toolcore.NBTool, 0, len(supportedToolNames))
 	for _, toolName := range supportedToolNames {
 		tool, found := toolcore.GetNBTool(a.accountId, toolName)
@@ -680,7 +687,9 @@ func (a *FinOpsAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore
 	}
 
 	// Include MCP integration tools
-	result = append(result, toolcore.ListMCPIntegrationTools(a.accountId)...)
+	if !config.Config.LlmServerMCPToolsOnDemandEnabled {
+		result = append(result, toolcore.ListMCPIntegrationTools(a.accountId)...)
+	}
 
 	// Conditionally add think tool for complex cost analysis
 	if config.Config.LlmServerThinkToolEnabled {
