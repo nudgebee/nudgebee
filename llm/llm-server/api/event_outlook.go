@@ -32,6 +32,29 @@ const firingHistorySpan = 30 * 24 * time.Hour
 // its threshold is one occurrence, not many.
 const firingMergeGap = 15 * time.Minute
 
+// An alert that has not cleared. An alert can close for a few minutes and
+// re-open, over and over for days, while its cause never goes away: a crash
+// loop's alert closes between back-offs and each re-open is a new firing,
+// hours after the last one started. Gaps between starts then read as bursts
+// (on dev: "fires in bursts … likely again by 15:50" for a crash loop that had
+// been closed 5 minutes at a time, never more than 20, for 8 days). An open run
+// is the firings linked from the latest back while each earlier one closed at
+// most openRunReopenGap before the next opened. It is read before the patterns
+// below, from end times, which they do not use.
+//
+// Backtested on dev only (30 days, 6299 alert series): 85 series' latest firing
+// was in such a run (59 of them for a day or more), 77 of them from PagerDuty.
+// Firings that overlap end a run: kubernetes_api_server events stay open long
+// after what they report (an OOM-kill event a median 35 hours), so a daily kill
+// would read as never clearing; they keep the patterns below. The same rule
+// misses a workload whose pods fire at the same time.
+const (
+	openRunReopenGap   = 30 * time.Minute
+	openRunMinFirings  = 3
+	openRunMinSpan     = 6 * time.Hour
+	openRunMaxClosedOf = 0.1 // of the run's span
+)
+
 // Firing patterns. Backtested on 60 days of firings (1459 alerts with 5+
 // occurrences), cutting each history at every occurrence and predicting the
 // next one:
@@ -90,6 +113,7 @@ const (
 	firingClock     firingPattern = "clock"
 	firingBurst     firingPattern = "burst"
 	firingIrregular firingPattern = "irregular"
+	firingOpen      firingPattern = "open"
 )
 
 // firingHistory is what an alert's own firings say about the next one.
@@ -106,6 +130,15 @@ type firingHistory struct {
 	overdue bool            // the window or by has passed without a firing
 	clock   dailyClock      // clock: the time of day it keeps
 	missed  int             // clock: expected times passed since last
+	open    openRun         // open: the run it has not cleared in
+}
+
+// openRun is a run of firings in which the alert never stayed closed for long.
+type openRun struct {
+	since       time.Time     // the run's first start
+	atLeast     bool          // the run reaches the oldest firing read, so it may have started earlier
+	longest     time.Duration // the longest the alert stayed closed in the run
+	usualClosed time.Duration // the median of those times
 }
 
 // dailyClock is a time of day an alert keeps.
@@ -188,6 +221,90 @@ func readFirings(times []time.Time, now time.Time) firingHistory {
 	h.by = h.last.Add(slices.Max(h.gaps))
 	h.overdue = now.After(h.by)
 	return h
+}
+
+// readFiringHistory classifies firings (oldest first) as of now: an open run
+// when the alert has not cleared, else the pattern of their starts.
+func readFiringHistory(firings []events.Firing, now time.Time) firingHistory {
+	fs := collapseFirings(firings)
+	if h, ok := readOpenRun(fs, now); ok {
+		return h
+	}
+	starts := make([]time.Time, len(fs))
+	for i, f := range fs {
+		starts[i] = f.StartsAt
+	}
+	return readFirings(starts, now)
+}
+
+// collapseFirings makes firings (oldest first) that share a start, an alert
+// sent again, one firing: open if any of them is, else ending at the latest end.
+func collapseFirings(firings []events.Firing) []events.Firing {
+	var out []events.Firing
+	for _, f := range firings {
+		if n := len(out); n > 0 && out[n-1].StartsAt.Equal(f.StartsAt) {
+			if prev := out[n-1].EndsAt; prev != nil && (f.EndsAt == nil || f.EndsAt.After(*prev)) {
+				out[n-1].EndsAt = f.EndsAt
+			}
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// readOpenRun reads the run the latest of firings (collapsed, oldest first) is
+// in, linking each firing to the one before while that one closed at most
+// openRunReopenGap before it opened. ok is false unless the alert is still in
+// the run (the latest firing open, or closed less than openRunReopenGap ago)
+// and the run has openRunMinFirings, spans openRunMinSpan from first to latest
+// start, and was closed at most openRunMaxClosedOf of that span.
+func readOpenRun(firings []events.Firing, now time.Time) (firingHistory, bool) {
+	n := len(firings)
+	if n < openRunMinFirings {
+		return firingHistory{}, false
+	}
+	last := firings[n-1]
+	if last.EndsAt != nil && now.Sub(*last.EndsAt) > openRunReopenGap {
+		return firingHistory{}, false
+	}
+	first := n - 1
+	var closed []time.Duration
+	for ; first > 0; first-- {
+		// An earlier firing still open is one its source never closed, or an
+		// overlap; so is one that ended after the next started.
+		prev := firings[first-1].EndsAt
+		if prev == nil {
+			break
+		}
+		gap := firings[first].StartsAt.Sub(*prev)
+		if gap < 0 || gap > openRunReopenGap {
+			break
+		}
+		closed = append(closed, gap)
+	}
+	span := last.StartsAt.Sub(firings[first].StartsAt)
+	if n-first < openRunMinFirings || span < openRunMinSpan {
+		return firingHistory{}, false
+	}
+	var total time.Duration
+	for _, g := range closed {
+		total += g
+	}
+	if float64(total) > openRunMaxClosedOf*float64(span) {
+		return firingHistory{}, false
+	}
+	return firingHistory{
+		pattern: firingOpen,
+		count:   n - first,
+		last:    last.StartsAt,
+		open: openRun{
+			since:       firings[first].StartsAt,
+			atLeast:     first == 0,
+			longest:     slices.Max(closed),
+			usualClosed: medianDuration(closed),
+		},
+	}, true
 }
 
 // readClock looks for a time of day the alert keeps, around its latest firing.
@@ -286,19 +403,19 @@ func eventOutlookLine(ctx *security.RequestContext, repo *events.EventAnalysisRe
 	if workload == "" {
 		workload = event.SubjectName
 	}
-	times, err := repo.ListWorkloadFiringTimes(ctx, accountId, event.AggregationKey, event.SubjectNamespace, workload, now.Add(-firingHistorySpan), now)
+	firings, err := repo.ListWorkloadFirings(ctx, accountId, event.AggregationKey, event.SubjectNamespace, workload, now.Add(-firingHistorySpan), now)
 	if err != nil {
 		ctx.GetLogger().Warn("analyzer: unable to read alert firing history", "error", err)
 		return ""
 	}
-	if event.StartsAt != nil && !slices.ContainsFunc(times, func(t time.Time) bool { return t.Equal(*event.StartsAt) }) && !event.StartsAt.After(now) {
-		times = append(times, *event.StartsAt)
-		slices.SortFunc(times, func(a, b time.Time) int { return a.Compare(b) })
+	if event.StartsAt != nil && !slices.ContainsFunc(firings, func(f events.Firing) bool { return f.StartsAt.Equal(*event.StartsAt) }) && !event.StartsAt.After(now) {
+		firings = append(firings, events.Firing{StartsAt: *event.StartsAt, EndsAt: event.EndsAt})
+		slices.SortFunc(firings, func(a, b events.Firing) int { return a.StartsAt.Compare(b.StartsAt) })
 	}
-	if len(times) == 0 {
+	if len(firings) == 0 {
 		return ""
 	}
-	return outlookLine(readFirings(times, now), fetchMemoryHeadroom(ctx, accountId, event, now), now)
+	return outlookLine(readFiringHistory(firings, now), fetchMemoryHeadroom(ctx, accountId, event, now), now)
 }
 
 // fetchMemoryHeadroom reads the hourly memory peaks, over the 3 days up to now,
@@ -425,7 +542,8 @@ func outlookLine(h firingHistory, m *memoryHeadroom, now time.Time) string {
 		parts = append(parts, headroomWords(m))
 	}
 	switch {
-	case causeInPlace:
+	case causeInPlace, h.pattern == firingOpen:
+		// The cause is in place, or the alert has not cleared.
 		verdict = "Yes"
 	case h.pattern == firingFirst || h.overdue:
 		// A first firing, or a pattern whose next time has passed without a
@@ -456,6 +574,17 @@ func headroomWords(m *memoryHeadroom) string {
 
 func firingWords(h firingHistory) string {
 	switch h.pattern {
+	case firingOpen:
+		since := "since "
+		if h.open.atLeast {
+			since = "since at least "
+		}
+		longest := closedSpan(h.open.longest)
+		s := fmt.Sprintf("It has not cleared %s%s: each time it closed it re-opened within %s", since, firingWhen(h.open.since), longest)
+		if usual := closedSpan(h.open.usualClosed); usual != longest {
+			s += " (usually " + usual + ")"
+		}
+		return s + "."
 	case firingFirst:
 		if h.sent > 1 {
 			// Its re-sends are counted elsewhere on the page ("10th of 10"); "first" beside them read as a contradiction.
@@ -769,6 +898,14 @@ func firingSpan(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%g days", math.Round(h/24*10)/10)
 	}
+}
+
+// closedSpan is how long an alert stayed closed, in words.
+func closedSpan(d time.Duration) string {
+	if d < time.Minute {
+		return "a minute"
+	}
+	return firingSpan(d)
 }
 
 func firingWhen(t time.Time) string {
