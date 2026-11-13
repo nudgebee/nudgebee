@@ -15,6 +15,7 @@ import (
 	"nudgebee/llm-gateway/config"
 
 	"github.com/lib/pq"
+	"go.opentelemetry.io/otel"
 )
 
 // Sink receives usage events. Record must never block the request path.
@@ -35,6 +36,7 @@ func NewSink() Sink {
 	s := &dbSink{
 		ch:   make(chan UsageEvent, sinkBufferSize),
 		done: make(chan struct{}),
+		m:    newSinkMetrics(otel.GetMeterProvider()),
 	}
 	s.wg.Add(1)
 	go s.run()
@@ -55,6 +57,13 @@ const (
 	batchMaxWait        = 2 * time.Second
 	connectRetryInitial = 1 * time.Second
 	connectRetryMax     = 30 * time.Second
+	// While the sink DB is unreachable a failed batch is held and retried, not
+	// dropped. The run loop is blocked meanwhile, so new events wait in the
+	// channel: memory stays bounded at sinkBufferSize+batchMaxRows rows, and
+	// only overflow past that is lost (counted as buffer_full).
+	unreachableRetryInitial = 1 * time.Second
+	unreachableRetryMax     = 30 * time.Second
+	pingTimeout             = 5 * time.Second
 )
 
 // noopSink drops events (used when no sink DB is configured).
@@ -72,12 +81,18 @@ type dbSink struct {
 	done    chan struct{}
 	wg      sync.WaitGroup
 	dropped atomic.Int64
+	m       *sinkMetrics
+	// gaveUp is set (run goroutine only) once a batch is dropped at shutdown
+	// because the DB is unreachable; later drained batches are then dropped
+	// without another ping/insert, so Close can't outlast the pod's grace period.
+	gaveUp bool
 }
 
 func (s *dbSink) Record(ev UsageEvent) {
 	select {
 	case s.ch <- ev:
 	default:
+		s.m.drop(dropBufferFull, 1)
 		if n := s.dropped.Add(1); n%1000 == 1 {
 			slog.Warn("metering: sink buffer full, dropping usage events", "dropped_total", n)
 		}
@@ -145,7 +160,9 @@ func (s *dbSink) run() {
 	if s.db == nil {
 		db := s.connect()
 		if db == nil {
-			return // closed before the DB came up; buffered events best-effort dropped
+			// Closed before the DB came up: what is still buffered is lost.
+			s.m.drop(dropShutdown, len(s.ch))
+			return
 		}
 		s.db = db
 	}
@@ -158,9 +175,7 @@ func (s *dbSink) run() {
 		if len(batch) == 0 {
 			return
 		}
-		if err := s.insert(batch); err != nil {
-			s.insertEach(batch, err)
-		}
+		s.write(batch)
 		batch = batch[:0]
 	}
 
@@ -245,12 +260,92 @@ func cleanText(s string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
 
-// insertEach retries a refused batch one row at a time, so a row Postgres rejects loses only
-// itself. A non-Postgres error (DB unreachable) would fail every row too, so the batch is dropped.
+// write inserts a batch. If the insert fails because the sink DB is unreachable
+// (it does not answer a ping), the batch is held and retried with capped backoff
+// until the DB is back, instead of being dropped. If the DB answers and still
+// refuses the batch, retrying cannot help, so insertEach decides what is lost.
+// On shutdown while the DB is down, one last attempt is made and the rest counted.
+func (s *dbSink) write(batch []UsageEvent) {
+	if s.gaveUp {
+		s.m.drop(dropShutdown, len(batch))
+		return
+	}
+	err := s.insert(batch)
+	if err == nil {
+		return
+	}
+	if !s.unavailable(err) {
+		s.insertEach(batch, err)
+		return
+	}
+	s.m.setRetrying(true)
+	defer s.m.setRetrying(false)
+	backoff := unreachableRetryInitial
+	for {
+		slog.Warn("metering: sink DB unreachable, holding batch", "rows", len(batch), "error", err, "retry_in", backoff.String())
+		timer := time.NewTimer(backoff)
+		select {
+		case <-s.done:
+			timer.Stop()
+			if err = s.insert(batch); err != nil {
+				slog.Error("metering: stopping while sink DB is unreachable, dropping what is left", "rows", len(batch), "error", err)
+				s.m.drop(dropShutdown, len(batch))
+				s.gaveUp = true
+			}
+			return
+		case <-timer.C:
+		}
+		if err = s.insert(batch); err == nil {
+			slog.Info("metering: sink DB reachable again, held batch written", "rows", len(batch))
+			return
+		}
+		if !s.unavailable(err) {
+			s.insertEach(batch, err)
+			return
+		}
+		if backoff *= 2; backoff > unreachableRetryMax {
+			backoff = unreachableRetryMax
+		}
+	}
+}
+
+// unavailable reports whether a failed insert should be held for retry: the DB is
+// unreachable (no ping), or Postgres answered with a transient class — connection
+// exception (08), insufficient resources (53, e.g. too many connections) or operator
+// intervention (57, e.g. admin shutdown, starting up) — which a ping on a pooled
+// connection can miss during a failover.
+func (s *dbSink) unavailable(err error) bool {
+	var pqErr *pq.Error
+	// Class() slices Code[:2] and panics on a shorter code.
+	if errors.As(err, &pqErr) && len(pqErr.Code) >= 2 {
+		switch pqErr.Code.Class() {
+		case "08", "53", "57":
+			return true
+		}
+	}
+	return !s.reachable()
+}
+
+// reachable reports whether the sink DB answers a ping.
+func (s *dbSink) reachable() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
+	defer cancel()
+	return s.db.Db.PingContext(ctx) == nil
+}
+
+// insertEach handles a batch the reachable DB refused. Postgres refusals are retried one row
+// at a time, so a bad row loses only itself. Any other refusal (e.g. ClickHouse) can't be split
+// the same way, so the batch is dropped and counted rather than retried forever.
 func (s *dbSink) insertEach(batch []UsageEvent, batchErr error) {
 	var pqErr *pq.Error
-	if len(batch) == 1 || !errors.As(batchErr, &pqErr) {
+	if !errors.As(batchErr, &pqErr) {
 		slog.Error("metering: batch insert failed", "rows", len(batch), "error", batchErr)
+		s.m.drop(dropInsertFailed, len(batch))
+		return
+	}
+	if len(batch) == 1 {
+		slog.Error("metering: usage row refused", "id", batch[0].ID, "error", batchErr)
+		s.m.drop(dropRowRefused, 1)
 		return
 	}
 	failed := 0
@@ -260,6 +355,7 @@ func (s *dbSink) insertEach(batch []UsageEvent, batchErr error) {
 			slog.Error("metering: usage row refused", "id", batch[i].ID, "error", err)
 		}
 	}
+	s.m.drop(dropRowRefused, failed)
 	slog.Warn("metering: batch insert refused, retried row by row", "rows", len(batch), "failed", failed, "error", batchErr)
 }
 
