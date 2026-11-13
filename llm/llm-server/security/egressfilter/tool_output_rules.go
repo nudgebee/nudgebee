@@ -313,6 +313,9 @@ const secretNameSuffix = `(?:password|passwd|[_-]pwd|secret|token|api[_-]?key|ap
 // secretNameEnd matches lower-case text that ends in a secret word.
 var secretNameEnd = regexp.MustCompile(secretNameSuffix + `$`)
 
+// secretNameEnd matches lower-case text that ends in a secret word.
+var secretNameEnd = regexp.MustCompile(secretNameSuffix + `$`)
+
 // secretAssignmentRules match `NAME=value`, `NAME: value` and `"name": "value"`
 // where NAME ends in a secret word. Group "v" is the value. The patterns start
 // at the secret word rather than at the start of NAME: the value is all that
