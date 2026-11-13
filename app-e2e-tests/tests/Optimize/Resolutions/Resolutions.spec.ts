@@ -253,6 +253,7 @@ test.describe("Optimize Resolutions", () => {
 
       // The Status cell holds the status label, then any status message on later lines.
       const rowStatus = (await locators.statusCellAt(0).innerText()).split("\n")[0].trim();
+      expect(rowStatus, "the first row's Status cell rendered empty").not.toBe("");
 
       await parkCursor(page);
       await openFirstResolutionPanel(locators);
