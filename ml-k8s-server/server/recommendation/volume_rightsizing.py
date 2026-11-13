@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Dict, List, Optional, Any
 
+from server.exception import MetricsReadError, describe_read_failure
 from server.utils.utils import DatabaseEngine, get_trace
 from server.utils.utils import MetricsServerConfigs
 from server.metrics.api_server_metrics import query_utilisation_via_api_server
@@ -25,6 +26,11 @@ from sqlalchemy import text
 
 logger = logging.getLogger(__name__)
 tracer = get_trace(__name__)
+
+# The three claim readings a volume scan makes, named as they appear in its errors.
+CAPACITY = "capacity"
+CURRENT_USAGE = "current usage"
+PEAK_7_DAYS = "7-day peak"
 
 # Elastic Agent `volume` metricset. Only PVC-backed volumes carry the claim name, so
 # ES_PVC_FIELD doubles as the selector that excludes configMap/projected/emptyDir
@@ -241,11 +247,43 @@ class VolumeRightsizingService:
                 # Current and capacity are the last reading over ten minutes; the peak
                 # is the max over seven days. Same key, different window and collapse,
                 # which is why there are two keys rather than four.
+                failures: Dict[str, str] = {}
                 current_usage_map, capacity_map, usage_7_days_map = await asyncio.gather(
-                    self._query_claim_metric("pvc_used_by_claim", timedelta(minutes=10), namespace_filter),
-                    self._query_claim_metric("pvc_capacity_by_claim", timedelta(minutes=10), namespace_filter),
-                    self._query_claim_metric("pvc_used_by_claim", timedelta(days=7), namespace_filter, aggregate="max"),
+                    self._query_claim_metric(
+                        "pvc_used_by_claim",
+                        timedelta(minutes=10),
+                        namespace_filter,
+                        label=CURRENT_USAGE,
+                        failures=failures,
+                    ),
+                    self._query_claim_metric(
+                        "pvc_capacity_by_claim",
+                        timedelta(minutes=10),
+                        namespace_filter,
+                        label=CAPACITY,
+                        failures=failures,
+                    ),
+                    self._query_claim_metric(
+                        "pvc_used_by_claim",
+                        timedelta(days=7),
+                        namespace_filter,
+                        aggregate="max",
+                        label=PEAK_7_DAYS,
+                        failures=failures,
+                    ),
                 )
+                # Without capacity every claim is dropped, and without current usage every
+                # claim looks empty: either way the result would be wrong, not just smaller.
+                # The seven-day peak can be missing: shrinking is then skipped, growing is not.
+                for reading in (CAPACITY, CURRENT_USAGE):
+                    if reading in failures:
+                        raise MetricsReadError(
+                            f"the metrics source did not answer the PVC {reading} query " f"({failures[reading]})"
+                        )
+                if PEAK_7_DAYS in failures:
+                    ctx_logger.warning(
+                        f"No {PEAK_7_DAYS} for claims, so none will be shrunk this run: " f"{failures[PEAK_7_DAYS]}"
+                    )
 
                 pvc_metadata = await self._get_pvc_metadata(namespace_filter)
 
@@ -297,13 +335,22 @@ class VolumeRightsizingService:
         duration: timedelta,
         namespace_filter: Optional[str] = None,
         aggregate: str = "",
+        label: str = "",
+        failures: Optional[Dict[str, str]] = None,
     ) -> Dict[str, float]:
         """One claim metric, keyed `{pvc}_{namespace}` as the caller below expects.
 
-        Returns {} rather than raising: a scan covering every claim in a cluster must
-        not end because one window could not be fetched, and an empty map reads as
-        "no data for these claims", which is what a failed query has always meant here.
+        Returns {} rather than raising, and records a failed read in `failures` under `label` so the
+        caller can decide whether the scan can go on without it. Recorded per reading, not
+        per key: current usage and the seven-day peak are the same key, and only one of
+        them can be done without.
         """
+        label = label or key
+
+        def record(error: str) -> None:
+            if failures is not None:
+                failures.setdefault(label, error)
+
         # No `kind`: a claim belongs to a namespace, not to a workload, and the claim
         # keys ignore it — verified live, the same 25 claims come back for deployment,
         # statefulset or nothing at all. Sending one would imply a scope that is not there.
@@ -322,10 +369,14 @@ class VolumeRightsizingService:
                     start_time=end - duration,
                     end_time=end,
                     aggregate=aggregate,
+                    # A key the provider rejected is a failed read too; one it has no such
+                    # metric for comes back as a note and is not.
+                    on_key_error=lambda _key, error: record(describe_read_failure(Exception(error))),
                 ),
             )
         except Exception as e:
             logger.error(f"volume metrics query failed for {key}: {e}")
+            record(describe_read_failure(e))
             return {}
 
         usage_map: Dict[str, float] = {}

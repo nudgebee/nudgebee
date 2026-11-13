@@ -5,6 +5,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, Union, Dict, Any
 
+from server.exception import MetricsReadError, describe_read_failure
+from server.metrics.api_server_metrics import ApiServerMetricsError
 from server.recommendation.vertical_rightsizing.models.config import Config
 from server.recommendation.vertical_rightsizing.strategy.strategies import RunResult
 from server.recommendation.vertical_rightsizing.models.allocations import RecommendationValue
@@ -150,7 +152,13 @@ class RecommendationService:
         self._k8s_loader = ClusterService(account_id, self._executor, config)
         self._strategy = NudgebeeStrategy(NudgebeeStrategySettings(allow_hpa=False))
         self.errors: list[dict] = []
-        self._timed_out_objects = 0
+        # Unread workloads, split by whose fault: the source's (timed out, or the metrics
+        # layer said the read failed) or ours (any other exception). Only the first says the
+        # source is down, so only it counts toward stopping the scan early.
+        self._source_failures = 0
+        self._first_source_failure = ""
+        self._internal_errors = 0
+        self._first_internal_error = ""
         self._unread_object_ids: set[str] = set()
 
     def close(self) -> None:
@@ -177,6 +185,38 @@ class RecommendationService:
 
     def _mark_unread(self, k8s_object: K8sObjectData) -> None:
         self._unread_object_ids.add(f"{k8s_object.namespace}/{k8s_object.kind}/{k8s_object.name}")
+
+    def _record_source_failure(self, reason: str) -> None:
+        self._source_failures += 1
+        if not self._first_source_failure:
+            self._first_source_failure = reason
+
+    @staticmethod
+    def _next_streak(streak: int, *, scanned: bool, source_failed: bool, internal_failed: bool) -> int:
+        """How many batches in a row the source has not answered, after this one."""
+        if scanned:
+            return 0
+        if source_failed:
+            return streak + 1
+        if internal_failed:
+            # A bug of ours says nothing about the source either way: leave the streak.
+            return streak
+        # The source answered, with nothing to recommend.
+        return 0
+
+    def _report_unread(self, read_any: bool) -> None:
+        """Log the workloads this scan could not read, and abort if it read none."""
+        if self._unread_object_ids:
+            logger.warning(f"Could not read {len(self._unread_object_ids)} workloads; leaving their rows alone")
+        if self._internal_errors:
+            # Not the source: a bug in this scan. Loud, so it is not mistaken for missing data.
+            logger.error(
+                f"{self._internal_errors} workloads were not read because of an internal error, "
+                f"first: {self._first_internal_error}"
+            )
+        if self._unread_object_ids and not read_any:
+            reason = self._first_source_failure or self._first_internal_error
+            raise ScanAbortedError(f"Scan aborted: no workload could be read ({reason})")
 
     def __get_resource_minimal(self, resource: ResourceType) -> float:
         if resource == ResourceType.CPU:
@@ -313,11 +353,19 @@ class RecommendationService:
             )
         except asyncio.TimeoutError:
             logger.warning(f"Timeout processing {k8s_object} after {timeout}s - skipping")
-            self._timed_out_objects += 1
+            self._record_source_failure(f"timed out after {timeout}s")
+            self._mark_unread(k8s_object)
+            return None
+        except (ApiServerMetricsError, MetricsReadError) as e:
+            logger.warning(f"Could not read {k8s_object}: {e}")
+            self._record_source_failure(describe_read_failure(e))
             self._mark_unread(k8s_object)
             return None
         except Exception as e:
             logger.warning(f"Could not read {k8s_object}: {e}")
+            self._internal_errors += 1
+            if not self._first_internal_error:
+                self._first_internal_error = f"{type(e).__name__}: {describe_read_failure(e)}"
             self._mark_unread(k8s_object)
             return None
         finally:
@@ -357,10 +405,12 @@ class RecommendationService:
         scans = []
         logger.info(f"Using batch size: {batch_size} for {len(workloads)} workloads")
 
-        # A batch counts against the scan when a workload in it timed out and none produced a
-        # recommendation. An unreachable metrics source rarely times out a whole batch: the
-        # other workloads tend to come back empty quickly instead. Healthy scans have never had
-        # more than three batches in a row with any timeout. The deadline scales with the
+        # A batch counts against the scan when a workload in it failed at the source (timed out,
+        # or the metrics layer said the read failed) and none produced a recommendation. An
+        # unreachable metrics source rarely fails a whole batch the same way: the other
+        # workloads tend to come back empty, or refused quickly. A bug of ours neither counts
+        # nor resets the streak, since it says nothing about the source. Healthy scans have
+        # never had more than three such batches in a row. The deadline scales with the
         # workload count so a large, healthy cluster is not cut off as it grows.
         max_timed_out_batches = self._config.max_consecutive_timed_out_batches
         deadline_seconds = max(
@@ -384,24 +434,25 @@ class RecommendationService:
                 raise ScanAbortedError(f"Scan aborted: exceeded its {deadline_seconds}s deadline")
 
             # Process current batch concurrently
-            timed_out_before = self._timed_out_objects
+            source_failures_before, internal_errors_before = self._source_failures, self._internal_errors
             batch_tasks = [self._gather_object_allocations(k8s_object) for k8s_object in batch_workloads]
             batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)
 
-            batch_timed_out = self._timed_out_objects > timed_out_before
-            batch_scanned = any(r is not None and not isinstance(r, BaseException) for r in batch_results)
-            if batch_timed_out and not batch_scanned:
-                timed_out_batches += 1
-                if timed_out_batches >= max_timed_out_batches:
-                    logger.warning(
-                        f"Aborting scan: {timed_out_batches} batches in a row timed out with no recommendation, "
-                        f"at batch {batch_num}/{total_batches}"
-                    )
-                    raise ScanAbortedError(
-                        f"Scan aborted: timeouts and no recommendation in {timed_out_batches} batches in a row"
-                    )
-            else:
-                timed_out_batches = 0
+            timed_out_batches = self._next_streak(
+                timed_out_batches,
+                scanned=any(r is not None and not isinstance(r, BaseException) for r in batch_results),
+                source_failed=self._source_failures > source_failures_before,
+                internal_failed=self._internal_errors > internal_errors_before,
+            )
+            if timed_out_batches >= max_timed_out_batches:
+                logger.warning(
+                    f"Aborting scan: the metrics source did not answer in {timed_out_batches} batches in a row, "
+                    f"at batch {batch_num}/{total_batches}: {self._first_source_failure}"
+                )
+                raise ScanAbortedError(
+                    f"Scan aborted: the metrics source did not answer in {timed_out_batches} batches in a row "
+                    f"({self._first_source_failure})"
+                )
 
             for result in batch_results:
                 if isinstance(result, Exception):
@@ -411,11 +462,7 @@ class RecommendationService:
 
         successful_scans = scans  # All scans are already non-None due to filtering above
 
-        if self._unread_object_ids:
-            logger.warning(f"Could not read {len(self._unread_object_ids)} workloads; leaving their rows alone")
-
-        if self._unread_object_ids and not scans:
-            raise ScanAbortedError("Scan aborted: no workload could be read")
+        self._report_unread(read_any=bool(scans))
         if scans and all(self._has_no_samples(scan) for scan in scans):
             raise ScanAbortedError("Scan aborted: the metrics source has no samples for any workload")
 
