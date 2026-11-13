@@ -1144,6 +1144,7 @@ const LogQueryBuilderAutocomplete = ({
             logProvider == 'openobserve' ||
             logProvider == 'cubeapm' ||
             logProvider == 'splunk_enterprise' ||
+            logProvider == 'orion' ||
             logProvider === 'otel_clickhouse') &&
           providerType == 'logs'
         ) {

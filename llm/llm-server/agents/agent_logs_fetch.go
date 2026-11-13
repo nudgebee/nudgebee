@@ -3146,12 +3146,7 @@ func buildCanonicalLogQueryPrompt(provider services_server.ObservabilityProvider
 	b.WriteString("- Read the caller's ORIGINAL user question (when provided) to classify intent.\n")
 
 	b.WriteString("\n**Examples:**\n")
-	examples := canonicalQueryExamples(supportedOperators)
-	if !useCanonical {
-		if pe := providerSpecificQueryExamples(providerName); len(pe) > 0 {
-			examples = pe
-		}
-	}
+	examples := logQueryExamples(providerName, useCanonical, supportedOperators)
 	for i, ex := range examples {
 		fmt.Fprintf(&b, "Example %d:\n  Question: %s\n  Answer: %s\n", i+1, ex.Question, ex.Answer)
 		if ex.Explanation != "" {
@@ -3222,6 +3217,67 @@ func resolveQueryOperators(providerOperators []string) []string {
 // e.g. a backend whose canonical keys are `app`/`content`). The examples teach
 // query shape (operators, _or, time_range/limit, when to add an error filter);
 // the field list above teaches which name to substitute.
+// logQueryExamples picks the prompt's few-shots. In canonical mode the generic ones
+// apply, written for Kubernetes workloads, unless the provider has canonical-name
+// examples of its own: a backend with no workload, pod or namespace (SolarWinds
+// Platform's machine logs) would otherwise be taught filters it refuses. Outside
+// canonical mode a provider's own backend-field examples win, as before.
+func logQueryExamples(providerName string, useCanonical bool, supportedOperators []string) []core.NBAgentPromptExample {
+	if useCanonical {
+		if pe := canonicalProviderQueryExamples(providerName); len(pe) > 0 {
+			return pe
+		}
+		return canonicalQueryExamples(supportedOperators)
+	}
+	if pe := providerSpecificQueryExamples(providerName); len(pe) > 0 {
+		return pe
+	}
+	return canonicalQueryExamples(supportedOperators)
+}
+
+// orionLogErrorLevels are the SolarWinds Log Analyzer levels that mean an error.
+const orionLogErrorLevels = `["Emergency", "Alert", "Critical", "Error"]`
+
+// canonicalProviderQueryExamples are few-shots in canonical names for a provider
+// the generic ones do not fit. Empty for every provider but SolarWinds Platform
+// (Orion), whose logs are per machine and whose services-server source refuses
+// what would scan the customer's database: across every machine, at most 24h;
+// a search of the message over 6h only with a node or level filter; at most 1000
+// lines. TestOrionLogQueryExamplesKeepTheSourceLimits holds the answers to that.
+func canonicalProviderQueryExamples(provider string) []core.NBAgentPromptExample {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "orion":
+		return []core.NBAgentPromptExample{
+			{
+				Question:    "show me recent logs for web01",
+				Answer:      `{"where": {"node": {"_eq": "web01"}}, "time_range": "1h", "limit": 1000}`,
+				Explanation: "SolarWinds Platform keeps logs per machine: a machine, host, server or VM name → `node`. There is no workload, pod, namespace or container here. At most 1000 lines.",
+			},
+			{
+				Question:    "why is web01 failing? look at its errors",
+				Answer:      `{"where": {"node": {"_eq": "web01"}, "level": {"_in": ` + orionLogErrorLevels + `}}, "time_range": "24h", "limit": 1000}`,
+				Explanation: "For errors filter `level`, not the message text. Levels are Emergency, Alert, Critical, Error, Warning, Notice, Informational, Debug.",
+			},
+			{
+				Question:    "any errors in the last day?",
+				Answer:      `{"where": {"level": {"_in": ` + orionLogErrorLevels + `}}, "time_range": "24h", "limit": 1000}`,
+				Explanation: "With no machine named, the range across every machine is at most 24h; a longer range needs a `node` filter.",
+			},
+			{
+				Question:    "has web01 logged anything about disk full this week?",
+				Answer:      `{"where": {"node": {"_eq": "web01"}, "message": {"_ilike": "%disk full%"}}, "time_range": "7d", "limit": 1000}`,
+				Explanation: "A search of `message` needs a `node` or `level` filter as well, or a range of 6h or less. Filtered to a node the range can be up to 7d.",
+			},
+			{
+				Question:    "warnings from 10.0.4.12 in the last hour",
+				Answer:      `{"where": {"ip": {"_eq": "10.0.4.12"}, "level": {"_eq": "Warning"}}, "time_range": "1h", "limit": 1000}`,
+				Explanation: "A machine given by its IP address → `ip`.",
+			},
+		}
+	}
+	return nil
+}
+
 func canonicalQueryExamples(supportedOperators []string) []core.NBAgentPromptExample {
 	// The few-shots are the strongest signal in this prompt — stronger than the
 	// operator list a few lines above it. Hardcoding `_ilike` here meant the model

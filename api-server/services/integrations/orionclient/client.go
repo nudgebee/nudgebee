@@ -160,6 +160,22 @@ func refuseCredentialReads(swql string) error {
 	return nil
 }
 
+// QueryError is a statement SWIS answered and refused: a bad credential, a column
+// or entity it does not know. The server is up, so a caller that holds off an
+// unreachable server must not count this as one.
+type QueryError struct {
+	Status  int
+	Message string
+}
+
+func (e *QueryError) Error() string { return "orion: " + e.Message }
+
+// EntityMissing reports whether SWIS refused the statement because an entity it
+// names is not installed — Orion.OLM.* without Log Analyzer, for one.
+func (e *QueryError) EntityMissing() bool {
+	return strings.Contains(e.Message, "not found in catalog")
+}
+
 // swisError is the shape SWIS returns for a rejected query.
 type swisError struct {
 	Message string `json:"Message"`
@@ -196,7 +212,7 @@ func (c Config) Query(ctx context.Context, swql string, params map[string]any) (
 	}
 
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("orion: %s", describeSWISFailure(status, respBody))
+		return nil, &QueryError{Status: status, Message: describeSWISFailure(status, respBody)}
 	}
 
 	var parsed queryResponse

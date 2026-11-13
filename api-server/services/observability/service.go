@@ -340,6 +340,9 @@ func getLogSource(provider, integrationSource string) (LogSource, error) {
 		return &CubeAPMLogSource{}, nil
 	case provider == "otel_clickhouse" && integrationSource == "agent":
 		return &OtelClickhouseLogSource{}, nil
+	// Self-hosted SolarWinds Platform (Orion): Log Analyzer lines over SWIS.
+	case provider == "orion" && integrationSource == "user":
+		return &OrionLogSource{}, nil
 		// hive:agent is intentionally NOT wired here yet — the relay-mode
 		// `HiveSource` is implemented but the matching `hive_query` /
 		// `hive_schema` actions don't exist in nudgebee-agent yet. Returning

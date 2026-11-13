@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -119,8 +120,16 @@ func (m Orion) ConfigSchema() core.IntegrationSchema {
 				Hidden:      true,
 				Priority:    10,
 			},
-			// No DefaultLogProvider: Orion's log tables (Orion.OLM.*) need the
-			// separately licensed Log Analyzer module, which is not read yet.
+			// Logs are Log Analyzer's (Orion.OLM.*), a separately licensed module,
+			// and only for nodes with log monitoring turned on.
+			core.DefaultLogProvider: {
+				Type: core.ToolSchemaTypeBoolean,
+				Description: "Make SolarWinds Platform (Orion) default Log Provider. Needs SolarWinds Log Analyzer, " +
+					"with log monitoring turned on for the machines. Replaces the account's current default log provider.",
+				Default:          false,
+				AutoGenerateFunc: "",
+				Priority:         26,
+			},
 			// No DefaultTraceProvider: self-hosted Orion has no distributed tracing.
 			core.DefaultMetricsProvider: {
 				Type:             core.ToolSchemaTypeBoolean,
@@ -173,7 +182,13 @@ func (m Orion) ValidateConfig(_ *security.SecurityContext, config []core.Integra
 		return errs
 	}
 
-	return probeOrion(NewOrionConfig(values))
+	if errs := probeOrion(NewOrionConfig(values)); len(errs) > 0 {
+		return errs
+	}
+	if values[core.DefaultLogProvider] == "true" {
+		return probeOrionLogAnalyzer(NewOrionConfig(values))
+	}
+	return nil
 }
 
 // NewOrionConfig builds a SWIS client config from stored (decrypted) values.
@@ -187,6 +202,24 @@ func NewOrionConfig(values map[string]string) orionclient.Config {
 		TLSSkipVerify: values[OrionTLSSkipVerifyKey] == "true",
 		ViaForager:    values[OrionConnectionModeKey] == OrionConnectionModeVMAgent,
 	}
+}
+
+// probeOrionLogAnalyzer refuses a default log provider whose server has no Log
+// Analyzer: Orion.OLM.* is absent from its catalogue, and every log query would
+// fail.
+func probeOrionLogAnalyzer(cfg orionclient.Config) []error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	rows, err := cfg.Query(ctx, "SELECT FullName FROM Metadata.Entity WHERE FullName = @name", map[string]any{"name": "Orion.OLM.LogEntry"})
+	if err != nil {
+		return []error{err}
+	}
+	if len(rows) == 0 {
+		return []error{errors.New("SolarWinds Log Analyzer is not installed on this server, so it has no logs to read; " +
+			"untick default log provider or install Log Analyzer")}
+	}
+	return nil
 }
 
 // probeOrion runs the cheapest real query there is. It proves the URL points at

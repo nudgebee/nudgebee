@@ -174,3 +174,23 @@ func TestOrionClientQuery_ExplainsSolarWindsSelfSignedCertificate(t *testing.T) 
 	other := errors.New("tls: handshake failure")
 	assert.Equal(t, other, orionclient.ExplainTLSFailureForTest(other))
 }
+
+// Ticking default log provider on a server without Log Analyzer fails the save:
+// every log query would fail.
+func TestProbeOrionLogAnalyzer(t *testing.T) {
+	installed := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if installed {
+			_, _ = w.Write([]byte(`{"results":[{"FullName":"Orion.OLM.LogEntry"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+
+	assert.Empty(t, probeOrionLogAnalyzer(orionclient.Config{BaseURL: srv.URL}))
+	installed = false
+	errs := probeOrionLogAnalyzer(orionclient.Config{BaseURL: srv.URL})
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0].Error(), "Log Analyzer is not installed")
+}

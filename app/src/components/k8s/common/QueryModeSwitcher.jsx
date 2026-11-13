@@ -207,6 +207,13 @@ const QueryModeSwitcher = ({
         return isMetric
           ? 'Example: customMetrics | where name == "RequestDuration" | summarize avg(value) by bin(timestamp, 5m), cloud_RoleName'
           : 'Example: traces | where severityLevel >= 3 | where cloud_RoleName == "my-service"';
+      case 'orion':
+        // SolarWinds Platform logs are SWQL over Log Analyzer's table. api-server refuses a
+        // log query that does not bound its time with @start/@end (bound to the selected
+        // range) and its rows with TOP, so the example shows both.
+        return isMetric
+          ? 'Type your query here...'
+          : 'Example: SELECT TOP 100 e.DateTime, e.Level, e.Message FROM Orion.OLM.LogEntry e WHERE e.DateTime >= @start AND e.DateTime <= @end ORDER BY e.DateTime DESC';
       default:
         return 'Type your query here...';
     }

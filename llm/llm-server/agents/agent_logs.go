@@ -385,12 +385,7 @@ func buildCanonicalLogQueryPromptV3(provider services_server.ObservabilityProvid
 	b.WriteString(logCountQueryRule(provider))
 
 	b.WriteString("\n**Examples:**\n")
-	examples := canonicalQueryExamples(supportedOperators)
-	if !useCanonical {
-		if pe := providerSpecificQueryExamples(providerName); len(pe) > 0 {
-			examples = pe
-		}
-	}
+	examples := logQueryExamples(providerName, useCanonical, supportedOperators)
 	for i, ex := range examples {
 		fmt.Fprintf(&b, "Example %d:\n  Question: %s\n  Answer: %s\n", i+1, ex.Question, ex.Answer)
 		if ex.Explanation != "" {

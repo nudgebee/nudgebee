@@ -17,12 +17,19 @@ import (
 // row, and a datasource the account's forager registered is usable too, because the
 // forager holds the URL and dials it from inside the customer's network.
 func GetOrionConfig(sc *security.RequestContext, accountId string) (orionclient.Config, error) {
+	return GetOrionConfigFor(sc, accountId, core.DefaultMetricsProvider)
+}
+
+// GetOrionConfigFor is GetOrionConfig for a given role: with several Orion rows
+// on an account, the one marked default for that role (core.DefaultMetricsProvider
+// or core.DefaultLogProvider) is the one used.
+func GetOrionConfigFor(sc *security.RequestContext, accountId, defaultFor string) (orionclient.Config, error) {
 	integrationDtos, err := core.ListIntegrationConfigs(sc, accountId, IntegrationOrion)
 	if err != nil {
 		return orionclient.Config{}, fmt.Errorf("failed to list Orion integration configs: %w", err)
 	}
 
-	dto, found, err := core.PickServerReachableIntegration(sc, accountId, core.DefaultMetricsProvider, integrationDtos)
+	dto, found, err := core.PickServerReachableIntegration(sc, accountId, defaultFor, integrationDtos)
 	if err != nil {
 		return orionclient.Config{}, fmt.Errorf("failed to pick Orion integration: %w", err)
 	}
@@ -30,6 +37,12 @@ func GetOrionConfig(sc *security.RequestContext, accountId string) (orionclient.
 		return orionclient.Config{}, fmt.Errorf("no Orion integration found for account: %s", accountId)
 	}
 
+	return orionConfigFromDTO(accountId, dto)
+}
+
+// orionConfigFromDTO decrypts one Orion row and attaches the forager transport
+// when the row is reached through one.
+func orionConfigFromDTO(accountId string, dto core.IntegrationDto) (orionclient.Config, error) {
 	values := make(map[string]string, len(dto.Configs))
 	for _, config := range dto.Configs {
 		value := config.Value

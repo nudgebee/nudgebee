@@ -2,12 +2,17 @@ package observability
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/integrations/orionclient"
+	"nudgebee/services/query"
+	"nudgebee/services/security"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -281,4 +286,169 @@ func TestLiveOrion_AggregateIsRefusedNotSilentlyIgnored(t *testing.T) {
 	_, err := src.WrapAggregate("SELECT 1", "max")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not supported")
+}
+
+// TestLiveOrion_LogSource runs the log source's own statements on the real
+// server: the builder, a typed statement, label values, and the alert query. Needs
+// the test bed's node 7 (nb-syslog-probe-sender, log monitoring on, lines
+// received) and node 5 (PRD-WEB-PORTAL01, no log monitoring).
+func TestLiveOrion_LogSource(t *testing.T) {
+	cfg, _ := liveOrionConfig(t)
+	prev := orionLogsConfigFn
+	orionLogsConfigFn = func(*security.RequestContext, string) (orionclient.Config, error) { return cfg, nil }
+	t.Cleanup(func() { orionLogsConfigFn = prev })
+	orionLogsLimits = newOrionLogsLimiter()
+	sc := security.NewRequestContextForSuperAdmin(slog.Default(), nil, nil)
+	src := &OrionLogSource{}
+	end := time.Now()
+	week := FetchLogRequest{StartTime: end.Add(-7 * 24 * time.Hour).UnixMilli(), EndTime: end.UnixMilli(), Limit: 50}
+
+	byNode := week
+	byNode.QueryRequest.Where = query.QueryWhereClause{Binary: query.BinaryWhereClause{"Caption": {query.Eq: "NB-SYSLOG-PROBE-SENDER"}}}
+	logs, err := src.QueryLogs(sc, byNode)
+	require.NoError(t, err)
+	require.NotEmpty(t, logs)
+	severities := map[string]bool{}
+	for _, l := range logs {
+		severities[l.Severity] = true
+		t.Logf("%s %-7s %s %v", l.Timestamp, l.Severity, l.Message, l.Labels["Caption"])
+	}
+	assert.True(t, severities["error"] && severities["warning"] && severities["info"], "%v", severities)
+
+	// The statement the Code editor is seeded with runs as typed.
+	shown, err := src.GetQuery(sc, byNode)
+	require.NoError(t, err)
+	t.Log(shown)
+	edited := week
+	edited.Query = strings.Replace(shown, "e.DateTime DESC", "e.DateTime ASC", 1)
+	asc, err := src.QueryLogs(sc, edited)
+	require.NoError(t, err)
+	require.Len(t, asc, len(logs))
+	assert.Equal(t, logs[len(logs)-1].Timestamp, asc[0].Timestamp)
+
+	// A message search on one machine over the week; across every machine, the
+	// same week is refused before anything is sent.
+	search := week
+	search.QueryRequest.Where = query.QueryWhereClause{Binary: query.BinaryWhereClause{
+		"Message": {query.Contains: "error-level"}, "Caption": {query.In: []any{"nb-syslog-probe-sender"}}}}
+	found, err := src.QueryLogs(sc, search)
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	wide := week
+	wide.QueryRequest.Where = query.QueryWhereClause{Binary: query.BinaryWhereClause{"Message": {query.Contains: "error-level"}}}
+	_, err = src.QueryLogs(sc, wide)
+	require.ErrorContains(t, err, "across every machine")
+	values, err := src.QueryLabelValues(sc, FetchLogLabelValuesRequest{LabelName: "node"})
+	require.NoError(t, err)
+	assert.Contains(t, values, OutputLogLabelValue{Value: "nb-syslog-probe-sender"})
+
+	// The alert path: a machine with log monitoring, one without.
+	alert := func(instance string) playbooks.PlaybookActionContext {
+		return playbooks.NewPlaybookActionContext("tenant-1", "account-1", slog.Default(), playbooks.PlaybookEvent{
+			Labels: map[string]string{"instance": instance}, Deadline: time.Now().Add(time.Minute)})
+	}
+	require.True(t, src.CanGenerateQuery(alert("NB-SYSLOG-PROBE-SENDER")))
+	stmt, _, err := src.GenerateQuery(alert("NB-SYSLOG-PROBE-SENDER"))
+	require.NoError(t, err)
+	generated := week
+	generated.Query = stmt
+	lines, err := src.QueryLogs(sc, generated)
+	require.NoError(t, err)
+	assert.Len(t, lines, len(logs))
+	assert.False(t, src.CanGenerateQuery(alert("prd-web-portal01.corp.example")), "node 5 has no log monitoring")
+}
+
+// TestLiveOrion_AgentShapedQueries sends the queries the logs agent is taught for
+// Orion (llm/llm-server/agents canonicalProviderQueryExamples) — canonical names,
+// its time ranges and its limits — through FetchLogs' preparation to the real
+// server. Each must run; the ones naming the test bed's node 7 must find its lines.
+func TestLiveOrion_AgentShapedQueries(t *testing.T) {
+	cfg, _ := liveOrionConfig(t)
+	prev := orionLogsConfigFn
+	orionLogsConfigFn = func(*security.RequestContext, string) (orionclient.Config, error) { return cfg, nil }
+	t.Cleanup(func() { orionLogsConfigFn = prev })
+	sc := security.NewRequestContextForSuperAdmin(slog.Default(), nil, nil)
+	src := &OrionLogSource{}
+	errorLevels := []any{"Emergency", "Alert", "Critical", "Error"}
+
+	cases := []struct {
+		name      string
+		where     query.BinaryWhereClause
+		rangeDur  time.Duration
+		wantLines bool
+		wantNone  bool
+	}{
+		{"recent logs for a node", query.BinaryWhereClause{"node": {query.Eq: "nb-syslog-probe-sender"}}, 7 * 24 * time.Hour, true, false},
+		{"errors on a node", query.BinaryWhereClause{"node": {query.Eq: "nb-syslog-probe-sender"}, "level": {query.In: errorLevels}}, 7 * 24 * time.Hour, true, false},
+		{"errors anywhere, last day", query.BinaryWhereClause{"level": {query.In: errorLevels}}, 24 * time.Hour, false, false},
+		{"a phrase on a node this week", query.BinaryWhereClause{"node": {query.Eq: "nb-syslog-probe-sender"}, "message": {query.ILike: "%error-level%"}}, 7 * 24 * time.Hour, true, false},
+		{"a contains with _ matches it literally", query.BinaryWhereClause{"node": {query.Eq: "nb-syslog-probe-sender"}, "message": {query.Contains: "error_level"}}, 7 * 24 * time.Hour, false, true},
+		{"warnings from an IP", query.BinaryWhereClause{"ip": {query.Eq: "10.128.0.65"}, "level": {query.Eq: "warning"}}, 7 * 24 * time.Hour, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			end := time.Now()
+			req := FetchLogRequest{StartTime: end.Add(-tc.rangeDur).UnixMilli(), EndTime: end.UnixMilli(), Limit: 5000}
+			req.QueryRequest.Where = query.QueryWhereClause{Binary: tc.where}
+			_, _, err := prepareLogRequestWhere(sc, src, &req)
+			require.NoError(t, err)
+			logs, err := src.QueryLogs(sc, req)
+			require.NoError(t, err)
+			t.Logf("%d lines", len(logs))
+			if tc.wantLines {
+				assert.NotEmpty(t, logs)
+			}
+			if tc.wantNone {
+				assert.Empty(t, logs, "the _ is not a wildcard: error_level must not match error-level")
+			}
+		})
+	}
+}
+
+// TestLiveOrion_LogsActionOnAlerts runs the registered `logs` action — the alert
+// log card — on alerts about the test bed's machines, with the provider resolved
+// from the database as in production. Needs an account whose default log provider
+// is the Orion integration, and the api-server's environment (database + key):
+//
+//	LIVE_ORION_TENANT_ID=<tenant> LIVE_ORION_ACCOUNT_ID=<account> \
+//	  go test ./observability/ -run TestLiveOrion_LogsActionOnAlerts -v
+//
+// Read-only.
+func TestLiveOrion_LogsActionOnAlerts(t *testing.T) {
+	tenantID, accountID := os.Getenv("LIVE_ORION_TENANT_ID"), os.Getenv("LIVE_ORION_ACCOUNT_ID")
+	if tenantID == "" || accountID == "" {
+		t.Skip("set LIVE_ORION_TENANT_ID and LIVE_ORION_ACCOUNT_ID (an account whose default log provider is Orion)")
+	}
+	orionLogsLimits = newOrionLogsLimiter()
+	action, ok := playbooks.GetAction("logs")
+	require.True(t, ok)
+	auto := action.(playbooks.PlaybookAutoAction)
+
+	// The test bed's lines arrived 2026-11-12 19:16Z; the alert window covers them.
+	start := time.Date(2026, 11, 12, 19, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 11, 12, 19, 30, 0, 0, time.UTC)
+	alert := func(instance string) playbooks.PlaybookActionContext {
+		return playbooks.NewPlaybookActionContext(tenantID, accountID, slog.Default(), playbooks.PlaybookEvent{
+			EventId: "live-orion", Source: "automation", Status: "RESOLVED",
+			Labels:    map[string]string{"instance": instance, "source_tool": "SolarWinds"},
+			StartedAt: &start, EndedAt: &end, Deadline: time.Now().Add(2 * time.Minute),
+		})
+	}
+
+	withLogs := alert("NB-SYSLOG-PROBE-SENDER")
+	require.True(t, auto.CanAutoExecute(withLogs), "a log-monitored machine gets the card")
+	resp, err := auto.AutoExecute(withLogs)
+	require.NoError(t, err)
+	require.NotNil(t, resp, "the card has lines")
+	var body struct {
+		Data []OutputLog `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(resp.GetData().(string)), &body))
+	require.NotEmpty(t, body.Data)
+	for _, l := range body.Data {
+		t.Logf("%s %-7s host=%v %s", l.Timestamp, l.Severity, l.Labels["host"], l.Message)
+	}
+	t.Logf("card additional_info: title=%v query=%v", resp.GetAdditionalInfo()["title"], resp.GetAdditionalInfo()["executed_query"])
+
+	assert.False(t, auto.CanAutoExecute(alert("prd-web-portal01.corp.example")), "no log monitoring: no card, no log query")
 }

@@ -41,6 +41,7 @@ var messageFieldCases = []struct {
 	{"cubeapm", "user", "_msg", ""},
 	{"otel_clickhouse", "agent", "log", "Loki's spelling: logql2ch reads `log` as the line"},
 	{"splunk_enterprise", "user", "body", ""},
+	{"orion", "user", "Message", "Log Analyzer's column is Orion.OLM.LogEntry.Message"},
 
 	// Correctly unmapped — the backend's own column is `message`.
 	{"solarwinds", "user", "", "SolarWinds' schema is id/time/message/hostname/severity/program"},

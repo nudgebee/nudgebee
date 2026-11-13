@@ -80,6 +80,7 @@ export const LOGS_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'PINOT', label: 'Pinot', types: ['pinot'] },
   { route: 'SPLUNK_ENTERPRISE', label: 'Splunk Enterprise', types: ['splunk_enterprise'] },
   { route: 'CUBEAPM', label: 'CubeAPM', types: ['cubeapm'] },
+  { route: 'ORION', label: 'SolarWinds Platform (Orion)', types: ['orion'] },
 ];
 
 export const TRACES_PROVIDERS: OnboardingProviderDef[] = [

@@ -41,6 +41,7 @@ var logSourceDispatchTable = []struct {
 	{"otel_clickhouse", "agent"},
 	{"splunk_enterprise", "user"},
 	{"cubeapm", "user"},
+	{"orion", "user"},
 }
 
 // TestProviderRef_MatchesGetLogSource is the invariant: whatever getLogSource hands back
@@ -85,5 +86,5 @@ func TestProviderRef_TableCoversEveryDispatch(t *testing.T) {
 	}
 	// The reverse direction is enforced by the compiler: a new source must implement
 	// ProviderRef to satisfy LogSource at all.
-	assert.Len(t, logSourceDispatchTable, 22, "update this table when getLogSource gains a provider")
+	assert.Len(t, logSourceDispatchTable, 23, "update this table when getLogSource gains a provider")
 }
