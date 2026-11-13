@@ -33,16 +33,15 @@ const windows = jest.fn();
 const tagKeys = jest.fn();
 const tagValues = jest.fn();
 const tagResources = jest.fn();
+const ACCOUNTS = [
+  { id: 'aws-a', account_name: 'aws-a', cloud_provider: 'AWS', account_env: 'prod' },
+  { id: 'gcp-c', account_name: 'gcp-c', cloud_provider: 'GCP', account_env: 'dev' },
+  { id: 'k8s-b', account_name: 'k8s-b', cloud_provider: 'K8S', account_env: 'prod' },
+];
+const mockCloudAccounts = jest.fn();
 jest.mock('@api1/home', () => ({
   __esModule: true,
-  default: {
-    getCloudAccounts: () =>
-      Promise.resolve([
-        { id: 'aws-a', account_name: 'aws-a', cloud_provider: 'AWS', account_env: 'prod' },
-        { id: 'gcp-c', account_name: 'gcp-c', cloud_provider: 'GCP', account_env: 'dev' },
-        { id: 'k8s-b', account_name: 'k8s-b', cloud_provider: 'K8S', account_env: 'prod' },
-      ]),
-  },
+  default: { getCloudAccounts: () => mockCloudAccounts() },
 }));
 jest.mock('@api1/spend-windows', () => ({
   ...jest.requireActual('@api1/spend-windows'),
@@ -133,6 +132,7 @@ afterEach(cleanup);
 beforeEach(() => {
   jest.clearAllMocks();
   mockRouter.query = {};
+  mockCloudAccounts.mockResolvedValue(ACCOUNTS);
   windows.mockResolvedValue(WINDOWS);
   tagKeys.mockResolvedValue([
     k({ covered: 1531, valueCount: 2 }),
@@ -404,6 +404,24 @@ describe('Allocation view', () => {
     await screen.findByText(/Environment covers/);
     await waitFor(() => expect(tagValues).toHaveBeenCalledTimes(1));
     expect(tagValues).toHaveBeenCalledWith({ accountIds: ['aws-a'], tagKey: 'user:Environment', month: null, tagFilters: [] });
+  });
+
+  it("says Azure tags aren't read, rather than promising them after the next billing sync", async () => {
+    mockCloudAccounts.mockResolvedValue([{ id: 'az-d', account_name: 'az-d', cloud_provider: 'AZURE', account_env: 'prod' }]);
+    windows.mockResolvedValue([w({ accountId: 'az-d', mtdSpend: 512 })]);
+    tagKeys.mockResolvedValue([]);
+    await openAllocation();
+    expect(await screen.findByText("Azure tags aren't read yet")).toBeInTheDocument();
+    expect(screen.queryByText(/next billing sync/)).not.toBeInTheDocument();
+  });
+
+  it('tells a GCP account with no tags to wait for the next billing sync', async () => {
+    mockCloudAccounts.mockResolvedValue([{ id: 'gcp-c', account_name: 'gcp-c', cloud_provider: 'GCP', account_env: 'dev' }]);
+    windows.mockResolvedValue([w({ accountId: 'gcp-c', currency: 'INR', mtdSpend: 4227424.77 })]);
+    tagKeys.mockResolvedValue([]);
+    await openAllocation();
+    expect(await screen.findByText(/next billing sync/)).toBeInTheDocument();
+    expect(screen.queryByText(/aren't read yet/)).not.toBeInTheDocument();
   });
 
   it('says so when coverage fails, and retries', async () => {

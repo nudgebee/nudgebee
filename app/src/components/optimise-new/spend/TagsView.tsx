@@ -964,6 +964,9 @@ export const AllocationView = ({
     },
     [providersOf, allProviders]
   );
+  // When every cloud in scope is one whose tags we do not read, no billing sync will bring any.
+  const unreadOnly = allProviders.length > 0 && allProviders.every(tagsNotRead);
+  const unreadLabel = [...new Set(allProviders.map(providerLabel))].join(' and ');
   const scopeNote = scopeKey ? leftOutNote(scopeKey) : '';
   const selected = coverage.find((k) => k.key === tagKey);
   const keyLabel = byService ? 'Service' : selected?.label || '';
@@ -1113,8 +1116,12 @@ export const AllocationView = ({
           <EmptyState
             id='spend-tag-empty'
             size='inline'
-            title={`No tags on ${month.label.possessive} cloud bill`}
-            description='Tags your cloud accounts put on billing lines show up here once the next billing sync brings them in.'
+            title={unreadOnly ? `${unreadLabel} tags aren't read yet` : `No tags on ${month.label.possessive} cloud bill`}
+            description={
+              unreadOnly
+                ? `${unreadLabel} bills are read without their tags, so there is nothing to split by tag in this scope.`
+                : 'Tags your cloud accounts put on billing lines show up here once the next billing sync brings them in.'
+            }
           />
         )}
         {coverageStatus === 'ok' && coverage.length > 0 && (
