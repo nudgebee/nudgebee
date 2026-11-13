@@ -99,6 +99,11 @@ type pgStore struct {
 	// ownerCache maps accountID+"\x00"+datasourceKey → ownerCacheEntry, so
 	// routing a proxy request does not cost a DB round-trip per call.
 	ownerCache sync.Map
+
+	// agentHTTPFallback is config Agent.HTTPFallback. When false, the
+	// agent-reported agentWSEnabled / agentUrl are ignored and every request
+	// goes over RabbitMQ (#43927).
+	agentHTTPFallback bool
 }
 
 type agentCacheEntry struct {
@@ -143,6 +148,7 @@ func NewPostgresStore(
 	maxOpenConns, maxIdleConns int,
 	connMaxLifetime time.Duration,
 	wsCache cache.Cache,
+	agentHTTPFallback bool,
 ) (AgentStore, error) {
 	db, err := sqlx.Open("postgres", withFallbackAppName(dsn, "relay-server"))
 	if err != nil {
@@ -154,7 +160,7 @@ func NewPostgresStore(
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("pinging db: %w", err)
 	}
-	return &pgStore{db: db, encryptionKey: encryptionKey, wsCache: wsCache}, nil
+	return &pgStore{db: db, encryptionKey: encryptionKey, wsCache: wsCache, agentHTTPFallback: agentHTTPFallback}, nil
 }
 
 func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (bool, string, string, string, error) {
@@ -298,7 +304,18 @@ func (p *pgStore) IsWSEnabled(ctx context.Context, accountID, agentType string) 
 		}
 		return false, "", err
 	}
-	return entry.Allowed, entry.Fallback, nil
+	allowed, fallback := p.wsRouting(entry)
+	return allowed, fallback, nil
+}
+
+// wsRouting returns whether to use the websocket route and, if not, the HTTP
+// fallback URL. It applies the flag on read rather than when the entry is built,
+// so entries cached before the flag changed (up to 30 minutes) obey it too.
+func (p *pgStore) wsRouting(entry *wsCacheEntry) (allowed bool, fallbackURL string) {
+	if !p.agentHTTPFallback {
+		return true, ""
+	}
+	return entry.Allowed, entry.Fallback
 }
 
 // IsAgentConnected likewise calls getWSEntry and inspects Status.
@@ -344,7 +361,8 @@ func (p *pgStore) GetAgentStatus(ctx context.Context, accountID, agentType strin
 		}
 	}
 
-	return entry.Status == "CONNECTED", entry.Allowed, entry.Fallback, prometheusAdditionalLabel, nil
+	allowed, fallback := p.wsRouting(entry)
+	return entry.Status == "CONNECTED", allowed, fallback, prometheusAdditionalLabel, nil
 }
 
 // AccountTenant returns the tenant owning accountID, "" when the account does not exist.

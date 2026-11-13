@@ -93,6 +93,16 @@ type Config struct {
 		BlockPrivateProxyTargets bool `mapstructure:"block_private_proxy_targets"`
 	} `mapstructure:"security"`
 
+	Agent struct {
+		// HTTPFallback lets an agent that reports agentWSEnabled=false be reached
+		// over plain HTTP at the agentUrl it reports, instead of over RabbitMQ.
+		// Both values come from the agent's own telemetry and the relay calls that
+		// URL with no address checks, so this is for self-hosted installs where the
+		// relay and the agent share a network whose websockets are blocked. Off by
+		// default and never on for SaaS (#43927). Env: RELAY_AGENT_HTTP_FALLBACK.
+		HTTPFallback bool `mapstructure:"http_fallback"`
+	} `mapstructure:"agent"`
+
 	Signing struct {
 		// Ed25519 private key (base64) for signing messages sent to proxy agents.
 		// If empty, signing is disabled (backward compatible).
@@ -211,6 +221,7 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("ws.max_message_bytes", "RELAY_WS_MAX_MESSAGE_BYTES")
 	_ = v.BindEnv("health.session_probe_interval", "RELAY_SESSION_PROBE_INTERVAL")
 
+	_ = v.BindEnv("agent.http_fallback", "RELAY_AGENT_HTTP_FALLBACK")
 	_ = v.BindEnv("signing.private_key", "SIGNING_PRIVATE_KEY")
 	_ = v.BindEnv("signing.key_id", "SIGNING_KEY_ID")
 	_ = v.BindEnv("signing.sign_k8s_enabled", "SIGNING_SIGN_K8S_ENABLED")

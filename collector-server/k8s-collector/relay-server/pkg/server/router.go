@@ -75,6 +75,7 @@ func SetupRouter(cfg *config.Config, tracer *trace.Tracer, meter *metric.Meter, 
 		cfg.Postgres.MaxIdleConns,
 		cfg.Postgres.ConnMaxLifetime,
 		wsCache,
+		cfg.Agent.HTTPFallback,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("db init: %w", err)

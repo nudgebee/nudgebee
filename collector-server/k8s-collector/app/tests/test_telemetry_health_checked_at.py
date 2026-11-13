@@ -233,5 +233,44 @@ class TestTelemetryHealthCheckedAt(unittest.TestCase):
         self.assertIn("loki", seen)
 
 
+class TestTelemetryServerOwnedKeys(unittest.TestCase):
+    """activity_stats comes from the agent, so it must not overwrite connection_status
+    keys the server owns (#43927)."""
+
+    _handle = TestTelemetryHealthCheckedAt._handle
+    _connection_status = TestTelemetryHealthCheckedAt._connection_status
+
+    def test_agent_cannot_write_server_owned_keys(self):
+        for key in th._SERVER_OWNED_KEYS:
+            for label, stats in (
+                ("object", {**AGENT_FLAGS, "agentUrl": "http://runner.agent.svc", key: "agent-value"}),
+                ("encoded string", json.dumps({**AGENT_FLAGS, key: "agent-value"})),
+            ):
+                with self.subTest(key=key, activity_stats=label):
+                    params = self._handle(_telemetry(stats))
+                    merged = self._connection_status(params)
+                    if key == "healthCheckedAt":
+                        self.assertNotEqual(merged[key], "agent-value")
+                    else:
+                        self.assertNotIn(key, merged)
+                    self.assertNotIn(key, params[3], "dropping a key must not delete the server's value")
+                    self.assertTrue(merged["logsConnection"])
+
+    def test_agent_routing_keys_are_kept(self):
+        """agentUrl and agentWSEnabled stay agent-owned: they select relay-server's HTTP
+        fallback, which relay-server honours only when RELAY_AGENT_HTTP_FALLBACK is set."""
+        merged = self._connection_status(
+            self._handle(_telemetry({**AGENT_FLAGS, "agentUrl": "http://runner.agent.svc"}))
+        )
+        self.assertEqual(merged["agentUrl"], "http://runner.agent.svc")
+        merged = self._connection_status(self._handle(_telemetry({**AGENT_FLAGS, "agentWSEnabled": False})))
+        self.assertIs(merged["agentWSEnabled"], False)
+
+    def test_a_post_with_only_server_owned_keys_reports_no_flags(self):
+        params = self._handle(_telemetry({key: "agent-value" for key in th._SERVER_OWNED_KEYS}))
+        self.assertEqual(self._connection_status(params), {})
+        self.assertEqual(params[3], [])
+
+
 if __name__ == "__main__":
     unittest.main()

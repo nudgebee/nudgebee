@@ -715,6 +715,10 @@ relay-server:
   fullnameOverride: relay-server
   env:
     RELAY_WORKSPACE_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
+    # Set to 'true' only if this cluster's network blocks the agent's websocket.
+    # The relay then calls the agent over HTTP at the address the agent reports,
+    # with no address checks, so leave it off otherwise.
+    # RELAY_AGENT_HTTP_FALLBACK: 'false'
 app:
   fullnameOverride: app
   replicaCount: 1

@@ -363,6 +363,31 @@ _SIGNALS = (
 # such a post is stamped with healthCheckedAt.
 _CLEARED_WHEN_OMITTED = ("clickhouseLogsCollected",)
 
+# connection_status keys the server writes; an agent's activity_stats must not set them.
+# The merge below is additive, so a key left in would overwrite the server's value.
+# - relayLastSeenAt, relayConnection, agentBuild, datasources: relay-server. Cross-tenant
+#   jobs cast relayLastSeenAt with ::timestamptz, so one bad value fails them for every tenant.
+# - healthCheckedAt: this handler, stamped below.
+# - providerStatus, schedule_jobs, opencostServerSide, hpa_*: api-server.
+# agentWSEnabled and agentUrl stay agent-owned: they select relay-server's HTTP fallback
+# for agents that cannot hold a websocket, which relay-server honours only on self-hosted
+# installs that set RELAY_AGENT_HTTP_FALLBACK.
+# Add a key here when a server-side writer starts owning one.
+_SERVER_OWNED_KEYS = (
+    "relayLastSeenAt",
+    "relayConnection",
+    "agentBuild",
+    "datasources",
+    "healthCheckedAt",
+    "providerStatus",
+    "schedule_jobs",
+    "opencostServerSide",
+    "hpa_supported",
+    "hpa_unsupported_reason",
+    "hpa_sync_error",
+    "hpa_synced_at",
+)
+
 
 def _signal_providers(stats: Dict[str, Any]) -> Dict[str, Optional[str]]:
     """The provider an agent names for each signal, keyed by the signal's provider type.
@@ -420,10 +445,9 @@ def handle_telemetry(tenant_id: str, cloud_account_id: str, agent_id: str, data:
         logging.warning(f"Invalid activity_stats format: {activity_stats}")
         activity_stats = {}
 
-    # relay-server owns relayLastSeenAt, and cross-tenant jobs cast it with ::timestamptz,
-    # so one bad value from one agent would fail those jobs for every tenant. Dropped
-    # before the checks below: a post carrying nothing else reports no flags.
-    activity_stats.pop("relayLastSeenAt", None)
+    # Dropped before the checks below: a post carrying nothing else reports no flags.
+    for key in _SERVER_OWNED_KEYS:
+        activity_stats.pop(key, None)
 
     reported_at = datetime.datetime.now(datetime.timezone.utc)
 

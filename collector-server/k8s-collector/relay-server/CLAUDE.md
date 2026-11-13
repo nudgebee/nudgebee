@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Observability**: OpenTelemetry instrumentation for tracing and metrics
 - **Resilience**: Auto-reconnect to RabbitMQ with exponential backoff, fallback HTTP routing for disabled agents
 
-**Environment**: Kubernetes (deployed across main/test/prod via Helm), communicates with K8s agents via RabbitMQ and direct HTTP fallback.
+**Environment**: Kubernetes (deployed across main/test/prod via Helm), communicates with K8s agents via RabbitMQ. The direct HTTP fallback is off unless `RELAY_AGENT_HTTP_FALLBACK=true`: its URL (`agentUrl`) and switch (`agentWSEnabled`) come from the agent's own telemetry and the relay calls that URL with no address checks, so it is only for self-hosted installs that need it, never SaaS (#43927).
 
 ## Build and Development Commands
 
@@ -76,7 +76,7 @@ Handler (route logic):
   - Validate agent via cached DB lookup (30min TTL)
   - Check WS enabled + agent connected
   - If enabled: Publish to RabbitMQ queue, await response with timeout
-  - If disabled: Fallback to direct HTTP to agent
+  - If disabled and `RELAY_AGENT_HTTP_FALLBACK=true`: Fallback to direct HTTP to agent
     ↓
 Response (HTTP or RPC)
 ```
@@ -126,7 +126,7 @@ The relay serves direct-mode MCP calls itself, before any agent check, and owns 
 
 **Correlation ID Matching**: RPC client stores pending requests in `sync.Map`, consumer goroutine dispatches responses by ID without blocking request handlers.
 
-**Multi-Level Fallback**: If WS disabled → direct HTTP to fallback URL; if agent not connected → 503 error; if RPC timeout → 504 error.
+**Multi-Level Fallback**: If WS disabled and `RELAY_AGENT_HTTP_FALLBACK=true` → direct HTTP to fallback URL; if agent not connected → 503 error; if RPC timeout → 504 error.
 
 **Graceful Shutdown**: 2s grace period for in-flight requests before terminating on SIGINT/SIGTERM.
 
@@ -168,6 +168,7 @@ RABBITMQ_MESSAGE_TTL=1m                 # Message TTL in queue
 # Security
 RELAY_SERVER_SECRET_KEY=<32-char-string> # Static key for X-SECRET-KEY auth header
 NUDGEBEE_ENCRYPTION_KEY=<base64>         # AES key for decrypting agent secrets
+RELAY_AGENT_HTTP_FALLBACK=false          # Self-hosted only: reach agents that report agentWSEnabled=false over HTTP at their agentUrl. Never on for SaaS (#43927)
 
 # Direct-mode MCP sessions (docs/mcp-sessions.md)
 MCP_SESSION_STORE=redis|memory           # default redis (shared across relay pods; uses REDIS_SERVER_*); memory only without Redis, single pod
