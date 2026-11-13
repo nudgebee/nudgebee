@@ -2852,7 +2852,7 @@ func TestScopedLabelValuesSources(t *testing.T) {
 		_, ok := src.(ScopedLogLabelValuesSource)
 		assert.Truef(t, ok, "%T", src)
 	}
-	for _, src := range []MetricSource{&PrometheusMetricSource{}, &PrometheusSaasMetricSource{}} {
+	for _, src := range []MetricSource{&PrometheusMetricSource{}, &PrometheusSaasMetricSource{}, &SL1MetricSource{}} {
 		_, ok := src.(ScopedMetricLabelValuesSource)
 		assert.Truef(t, ok, "%T", src)
 	}
