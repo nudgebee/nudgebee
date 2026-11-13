@@ -657,7 +657,19 @@ func executeMCPViaRelay(ctx context.Context, accountID string, cfg mcpIntegratio
 		return "", fmt.Errorf("relay MCP request failed: %w", err)
 	}
 
-	return parseMCPRelayResponse(response)
+	data, err := parseMCPRelayResponse(response)
+	if err != nil {
+		return "", err
+	}
+	// The relay limits the escaped wire reply to four times the output cap; a tool call's reply itself gets the
+	// output cap CLI tools have (#43421). Discovery keeps only the wire limit, so a large tools/list page does not mark
+	// the integration unhealthy. Wrapping ErrResponseTooLarge keeps the oversized reply out of the integration's
+	// health, as an oversized wire reply already is.
+	if limit := config.Config.LlmServerRelayMaxOutputBytes; method == "tools/call" && limit > 0 && int64(len(data)) > limit {
+		return "", fmt.Errorf("%w: the MCP reply is %.1f MB, over the %.1f MB limit, so it was discarded; ask for less data (a narrower query, a filter or a limit)",
+			relay.ErrResponseTooLarge, float64(len(data))/(1<<20), float64(limit)/(1<<20))
+	}
+	return data, nil
 }
 
 // parseMCPRelayResponse extracts the MCP response data from the relay response.

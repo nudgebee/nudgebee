@@ -1,10 +1,12 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -521,4 +523,34 @@ func TestDiscoverMCPTools_StopsOnRepeatedCursor(t *testing.T) {
 	}
 	assert.Equal(t, []string{"stuck_only"}, names)
 	assert.Equal(t, int32(2), calls.Load())
+}
+
+// An MCP reply over the output cap is refused like an oversized CLI reply, instead of reaching the model (#43421).
+func TestExecuteMCPViaRelay_RefusesReplyOverOutputCap(t *testing.T) {
+	relayStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 200, "data": strings.Repeat("y", 300)})
+	}))
+	defer relayStub.Close()
+	origEndpoint, origLimit := config.Config.RelayServerEndpoint, config.Config.LlmServerRelayMaxOutputBytes
+	config.Config.RelayServerEndpoint = relayStub.URL
+	config.Config.LlmServerRelayMaxOutputBytes = 200 // wire limit 800 bytes lets the reply through; the 300-byte data is over 200
+	defer func() {
+		config.Config.RelayServerEndpoint = origEndpoint
+		config.Config.LlmServerRelayMaxOutputBytes = origLimit
+	}()
+	cfg := mcpIntegrationConfig{IntegrationID: "int-big", IntegrationName: "big"}
+
+	_, err := executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/call", nil, "", 5*time.Second)
+	require.ErrorIs(t, err, relay.ErrResponseTooLarge)
+	assert.Contains(t, err.Error(), "ask for less data")
+	assert.Equal(t, mcpOutcomeIgnore, classifyMCPOutcome(err, false).kind, "an oversized reply says nothing about the server's health")
+
+	data, err := executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/list", nil, "", 5*time.Second)
+	require.NoError(t, err, "discovery keeps only the wire limit")
+	assert.Len(t, data, 300)
+
+	config.Config.LlmServerRelayMaxOutputBytes = 300
+	data, err = executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/call", nil, "", 5*time.Second)
+	require.NoError(t, err)
+	assert.Len(t, data, 300)
 }
