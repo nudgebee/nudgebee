@@ -4118,11 +4118,11 @@ func FetchMetricUtilisation(ctx *security.RequestContext, req GetUtilisationTren
 			queries = buildOrionVMFleetQueries(meta.RequestedMetrics)
 		}
 
-	// ScienceLogic SL1 answers no utilisation key yet (its VM and Kubernetes keys
-	// are a later change), so every key gets a stated note instead of an empty
-	// chart, and no PromQL builder ever runs against it.
+	// ScienceLogic SL1 answers the Kubernetes keys from the devices its Kubernetes
+	// PowerPack creates (sciencelogic_queries.go); no PromQL builder ever runs
+	// against it. Its VM keys are a later change.
 	case "sciencelogic":
-		return OutputMetricQuery{Results: completeUtilisationResults(nil, meta.RequestedMetrics, nil, metricsProvider, esUtilisationScope(meta))}, nil
+		return fetchSL1Utilisation(ctx, req, meta, instant), nil
 
 	case "newrelic":
 		if meta.Kind == "node" {

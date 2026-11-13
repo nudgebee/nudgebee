@@ -50,21 +50,39 @@ var sl1PresentationCatalog = []sl1Metric{
 	{App: "VMware: VirtualMachine Disk Performance", Pres: "Disk Read Average", Unit: sl1UnitAsReported, Scale: 1},
 	{App: "VMware: VirtualMachine Disk Performance", Pres: "Disk Write Average", Unit: sl1UnitAsReported, Scale: 1},
 	{App: "VMware: VirtualMachine Network Performance", Pres: "Network Usage Average", Unit: sl1UnitAsReported, Scale: 1},
-	// Kubernetes node ("CPU Cores" is millicores used; "Memory Bytes" is MB, as observed).
+	// Kubernetes node. "CPU Cores" is millicores used: 6141 at 76.76% CPU Utilization
+	// on an 8-core node. "Memory Bytes" is MiB: 11479.16 of a 31556.8 MiB node is
+	// exactly its 36.38% Memory Utilization.
 	{App: "Kubernetes: Node Performance", Pres: "CPU Utilization", Unit: "%", Scale: 1, Percent: true},
 	{App: "Kubernetes: Node Performance", Pres: "Memory Utilization", Unit: "%", Scale: 1, Percent: true},
 	{App: "Kubernetes: Node Performance", Pres: "CPU Cores", Unit: "cores", Scale: 0.001},
-	{App: "Kubernetes: Node Performance", Pres: "Memory Bytes", Unit: "MB (as observed)", Scale: 1},
-	// Kubernetes workload (deployment, daemon set, stateful set).
+	{App: "Kubernetes: Node Performance", Pres: "Memory Bytes", Unit: "bytes", Scale: 1 << 20},
+	// Kubernetes workload (deployment, daemon set, stateful set). "CPU" is cores: the
+	// workloads of a one-node cluster sum to 5.78 against its 6.14 cores used.
+	// "Memory" is MB, like the memory request and limit below; that it is not MiB
+	// (5% apart) could not be told from SL1's data alone.
 	{App: "Kubernetes: Controller Performance", Pres: "Container Restart Count", Unit: "restarts", Scale: 1},
 	{App: "Kubernetes: Controller Performance", Pres: "Ready Replicas Status", Unit: "replicas", Scale: 1},
-	{App: "Kubernetes: Controller Pod Performance", Pres: "CPU", Unit: sl1UnitAsReported, Scale: 1},
-	{App: "Kubernetes: Controller Pod Performance", Pres: "Memory", Unit: sl1UnitAsReported, Scale: 1},
+	{App: "Kubernetes: Controller Pod Performance", Pres: "CPU", Unit: "cores", Scale: 1},
+	{App: "Kubernetes: Controller Pod Performance", Pres: "Memory", Unit: "bytes", Scale: 1e6},
 	// AWS EC2.
 	{App: "AWS: EC2 Instance Performance", Pres: "CPU Utilization", Unit: "%", Scale: 1, Percent: true},
 	{App: "AWS: EC2 Instance Performance", Pres: "Status Check Failed", Unit: "failures", Scale: 1},
 	{App: "AWS: EC2 Instance Performance", Pres: "Network In", Unit: sl1UnitAsReported, Scale: 1},
 	{App: "AWS: EC2 Instance Performance", Pres: "Network Out", Unit: sl1UnitAsReported, Scale: 1},
+	// Kubernetes requests, limits and capacity, read for the utilisation keys. Last,
+	// so the alert card's first presentations stay as they were. Controller CPU is
+	// millicores (rke2-coredns: 100/100) and memory MB (a 20Mi limit reads 20.97152);
+	// the cluster's CPU is cores (8 on an 8-core node) and memory MB.
+	{App: "Kubernetes: Controller Performance", Pres: "Total CPU Resource Request", Unit: "cores", Scale: 0.001},
+	{App: "Kubernetes: Controller Performance", Pres: "Total CPU Resource Limit", Unit: "cores", Scale: 0.001},
+	{App: "Kubernetes: Controller Performance", Pres: "Total Memory Request", Unit: "bytes", Scale: 1e6},
+	{App: "Kubernetes: Controller Performance", Pres: "Total Memory Limit", Unit: "bytes", Scale: 1e6},
+	{App: "Kubernetes: Controller Performance", Pres: "Number of Replicas Status", Unit: "replicas", Scale: 1},
+	{App: "Kubernetes: Cluster Performance", Pres: "Total CPU Capacity", Unit: "cores", Scale: 1},
+	{App: "Kubernetes: Cluster Performance", Pres: "Total CPU Requests", Unit: "cores", Scale: 1},
+	{App: "Kubernetes: Cluster Performance", Pres: "Total Memory Capacity", Unit: "bytes", Scale: 1e6},
+	{App: "Kubernetes: Cluster Performance", Pres: "Total Memory Requests", Unit: "bytes", Scale: 1e6},
 }
 
 const (

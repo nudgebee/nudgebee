@@ -136,10 +136,57 @@ func TestParseSL1OrgMapping(t *testing.T) {
 		"no orgs":         `[{"account_id":"` + acctA + `","organization_ids":[]}]`,
 		"non-numeric org": `[{"account_id":"` + acctA + `","organization_ids":["4 OR 1"]}]`,
 		"too many orgs":   `[{"account_id":"` + acctA + `","organization_ids":[` + strings.Join(tooMany, ",") + `]}]`,
+		"bad cluster":     `[{"account_id":"` + acctA + `","organization_ids":["4"],"cluster_device_id":"424 OR 1"}]`,
 	} {
 		_, err := ParseSL1OrgMapping(raw)
 		assert.Error(t, err, name)
 	}
+}
+
+func TestParseSL1OrgMapping_ClusterDevice(t *testing.T) {
+	entries, err := ParseSL1OrgMapping(`[{"account_id":"` + acctA + `","organization_ids":["4"],"cluster_device_id":" 424 "},` +
+		`{"account_id":"` + acctOwner + `","cluster_device_id":"500"}]`)
+	assert.NoError(t, err, "an entry may name only a cluster: the service provider account's")
+	assert.Equal(t, []SL1OrgEntry{
+		{AccountID: acctA, OrganizationIDs: []string{"4"}, ClusterDeviceID: "424"},
+		{AccountID: acctOwner, ClusterDeviceID: "500"},
+	}, entries)
+}
+
+func TestScienceLogicValidateConfig_ClusterOnlyEntryIsTheOwners(t *testing.T) {
+	stubSL1Probe(t, nil)
+	values := func(mapping string) []core.IntegrationConfigValue {
+		return sl1Values(SL1URLKey, "https://sl1.example.com", SL1UsernameKey, "u", SL1PasswordKey, "p",
+			SL1OwnerAccountKey, acctOwner, SL1OrgMappingKey, mapping)
+	}
+	assert.Empty(t, ScienceLogic{}.ValidateConfig(nil, values(`[{"account_id":"`+acctOwner+`","cluster_device_id":"424"}]`), ""))
+	errs := ScienceLogic{}.ValidateConfig(nil, values(`[{"account_id":"`+acctA+`","cluster_device_id":"424"}]`), "")
+	if assert.Len(t, errs, 1) {
+		assert.Contains(t, errs[0].Error(), "only the service provider account")
+	}
+}
+
+func TestGetSL1ConfigForAccount_BrokenMappingFailsForTheOwnerToo(t *testing.T) {
+	stubSL1Tenant(t, sl1TenantValues(SL1OwnerAccountKey, acctOwner, SL1OrgMappingKey, `{`), acctOwner)
+	_, _, err := GetSL1ConfigForAccount(nil, acctOwner)
+	assert.ErrorContains(t, err, SL1OrgMappingKey, "a broken mapping is reported, not read as no cluster")
+}
+
+func TestGetSL1ConfigForAccount_ClusterDevice(t *testing.T) {
+	mapping := `[{"account_id":"` + acctA + `","organization_ids":["4"],"cluster_device_id":"424"},` +
+		`{"account_id":"` + acctOwner + `","cluster_device_id":"500"},{"account_id":"` + acctB + `","cluster_device_id":"600"}]`
+	stubSL1Tenant(t, sl1TenantValues(SL1OwnerAccountKey, acctOwner, SL1OrgMappingKey, mapping), acctOwner, acctA, acctB)
+
+	_, scope, err := GetSL1ConfigForAccount(nil, acctA)
+	assert.NoError(t, err)
+	assert.Equal(t, SL1Scope{IntegrationID: "sl1-int", OrgIDs: []string{"4"}, ClusterDeviceID: "424"}, scope)
+
+	_, scope, err = GetSL1ConfigForAccount(nil, acctOwner)
+	assert.NoError(t, err)
+	assert.Equal(t, SL1Scope{IntegrationID: "sl1-int", All: true, ClusterDeviceID: "500"}, scope)
+
+	_, _, err = GetSL1ConfigForAccount(nil, acctB)
+	assert.ErrorIs(t, err, ErrSL1NoOrganizations, "a cluster without organizations gives a customer account nothing")
 }
 
 func TestScienceLogicValidateConfig_OwnerAndMapping(t *testing.T) {

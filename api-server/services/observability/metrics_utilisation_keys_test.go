@@ -186,6 +186,10 @@ func answeringTables() map[string][]string {
 		"openObservePerPodKeys":  tableKeys(openObservePerPodKeys),
 		"openObserveClusterKeys": tableKeys(openObserveClusterKeys),
 		"splunkUtilisationKeys":  tableKeys(splunkUtilisationKeys),
+		"sl1WorkloadKeys":        tableKeys(sl1WorkloadKeys),
+		"sl1NodeKeys":            tableKeys(sl1NodeKeys),
+		"sl1ClusterKeys":         tableKeys(sl1ClusterKeys),
+		"sl1ClusterNodeKeys":     tableKeys(sl1ClusterNodeKeys),
 	}
 }
 
@@ -199,6 +203,7 @@ func keyLists() map[string][]string {
 	return map[string][]string{
 		"datadogUnanswerableKeys":   tableKeys(datadogUnanswerableKeys),
 		"splunkUtilisationRefusals": tableKeys(splunkUtilisationRefusals),
+		"sl1UtilisationRefusals":    tableKeys(sl1UtilisationRefusals),
 		"podMetricSpecKeys":         podMetricSpecKeys,
 		"podNodeMetricsKeys":        podNodeMetricsKeys,
 		"workloadEvidenceKeys":      evidence,

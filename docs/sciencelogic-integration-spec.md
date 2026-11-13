@@ -103,7 +103,7 @@ sl1{device="web-01", app="Linux: CPU Performance", presentation="CPU Overall Usa
 
 **Where it is used.** llm-server's `sciencelogic_metrics` agent (discover the device's presentations, then query), reached through the `metrics` agent for any account whose provider is SL1, and from the VM orchestrator for VM accounts whose provider is SL1 (no other VM account's tools or prompt change).
 
-**Pages and jobs.** Nudgebee's VM and Kubernetes pages and the Kubernetes alert metrics card ask for utilisation keys. SL1 answers none yet (PR 2c adds its VM and Kubernetes keys), so each key shows "sciencelogic does not answer utilisation key …" and the VM status says SL1 VM utilisation is not available yet. Rightsizing, KRR scans and volume analysis refuse an SL1 account with a stated reason (SL1 has no per-pod or per-container series), and CPU forecasts already refuse providers they do not support. No request is ever routed to another metrics store.
+**Pages and jobs.** Nudgebee's VM and Kubernetes pages and the Kubernetes alert metrics card ask for utilisation keys. SL1 answers the Kubernetes ones (next section); its VM keys are a later change, so the VM status says SL1 VM utilisation is not available yet. Rightsizing, KRR scans and volume analysis refuse an SL1 account with a stated reason (SL1 has no per-pod or per-container series), and CPU forecasts already refuse providers they do not support. No request is ever routed to another metrics store.
 
 **Health.** SL1 is checked like every other metrics provider: the provider-status cron probes a Kubernetes account's default provider every 10 minutes through `TestIntegrationConnection`, which runs SL1's `ValidateConfig` (its probe is cached for a minute per configuration, so many accounts cost one call). The result shows in the provider-status view and the integration's Health column. One difference: a failing or recovered notice for SL1 goes to the service provider account (`owner_account_id`), naming the cluster it failed for, never to the customer's account; with no owner set, nobody is notified. Accounts that are not Kubernetes clusters get no SL1 status, as for every provider, and through a forager the check is the URL shape only.
 
@@ -113,3 +113,36 @@ sl1{device="web-01", app="Linux: CPU Performance", presentation="CPU Overall Usa
 UPDATE integrations_cloud_accounts ica SET default_metrics_provider = false
 FROM integrations i WHERE i.id = ica.integration_id AND i.type = 'sciencelogic' AND ica.default_metrics_provider;
 ```
+
+## Kubernetes pages from SL1 (PR 2c)
+
+A Kubernetes account whose metrics provider is SL1 shows SL1's numbers on its workload pages, node list and detail, and cluster overview, and on alert metric cards about a workload.
+
+**Which cluster.** The account's entry in Organization access names its SL1 cluster: `{"account_id":"…","organization_ids":["4"],"cluster_device_id":"424"}`. The service provider account may have an entry with only `cluster_device_id`. Without one, every key says so. The cluster's devices are read with one SL1 GraphQL call (`devices(search: {componentRoot: …})`, cached a minute per integration and cluster); REST has no hierarchy fields. The cluster device and every device under it must be in an organization the account may read, checked on every request.
+
+**How a request finds its device.** A workload is the controller with that name, kind (Deployment, Stateful Set, Daemon Set, Job; any of them for `workload`) and namespace (its SL1 parent). Nodes are matched by name, so this assumes SL1's node device names are the Kubernetes node names (true on the trial; the live test checks it). The node list's `n1.*|n2.*` is matched as a regex, capped at 50 nodes. Cluster keys read the cluster device and the sum of its nodes.
+
+**Units.** SL1's API gives no units. These were derived from SL1's own numbers on the trial's one-node cluster (SL1 12.3.14, Kubernetes PowerPack), each against an independent figure:
+
+| SL1 presentation | Unit | Evidence |
+|---|---|---|
+| Controller Pod Performance / CPU | cores | all workloads sum to 5.78 against the node's 6.14 cores used |
+| Controller Pod Performance / Memory | MB, possibly MiB | always just under its limit in MB; MB and MiB are 5% apart and the data cannot separate them |
+| Controller Performance / Total CPU Resource Request, Limit | millicores | rke2-coredns 100/100, opensearch 1000 |
+| Controller Performance / Total Memory Request, Limit | MB | every value is the published Mi × 1.048576 (checkout 20Mi → 20.97152) |
+| Node Performance / CPU Cores | millicores | 6141 at 76.76% means an 8-core node |
+| Node Performance / Memory Bytes | MiB | 11479.16 of 31556.8 MiB is exactly its 36.38% |
+| Cluster Performance / Total CPU Capacity, Requests | cores | capacity 8; requests 1.595 = the controllers' requests summed |
+| Cluster Performance / Total Memory Capacity, Requests | MB | capacity 33089.74 = the node's 32314204 KiB in MB |
+
+Each of these presentations has one index (the PowerPack totals per controller, node and cluster). A presentation that comes back with several is reported, not summed.
+
+**What is answered.**
+- Workload: `cpu_usage`, `memory_usage`, `cpu_request`, `cpu_limit`, `memory_request`, `memory_limit`, and for Deployments and Stateful Sets `replica_defined`, `replica_ready`.
+- Node: `cpu_usage`, `memory_usage` (summed over the matched nodes) and `cpu_usage_line`, `memory_usage_line` (one series per node, labelled `node`).
+- Cluster: `cpu_total`, `mem_total`, `cpu_request`, `memory_request` from the cluster device; `cpu_real`, `mem_real`, `cpu_usage_trend`, `mem_usage_trend` as the nodes' sum per poll (each poll is matched with every other node's nearest sample within one polling interval, and left out if a node has none, so a missed poll never shows as a dip; a node with no samples at all is left out of the sum with a note); `p50_*`, `p90_*`, `max_usage_*` as that sum's percentile or maximum over the window.
+
+**What gets a note.** Anything about a pod or container (SL1 has no pod devices): pod-scoped requests, `*_by_pod` keys, and the alert cards that ask about a pod, which are most of them. Namespace totals (namespace devices carry no data). `pod_count` (SL1's counts include ended pods). Cluster `cpu_limit` / `memory_limit` (SL1 has none; the overview shows "-"). Rollouts and CronJobs. Windows over 24 h are cut to the last 24 h with a note. Rightsizing, forecasts, HPA and overcommit still refuse SL1.
+
+**Load.** A workload page is one index read (cached ten minutes per device) and one data read per key. A node list costs one data read per node and key. These share the integration's per-process request slots with alert evidence; a slot wait is reported as Nudgebee throttling, never as SL1 down.
+

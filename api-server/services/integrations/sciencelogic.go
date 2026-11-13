@@ -92,7 +92,9 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 				DisplayName: "Organization access",
 				Description: "Which SL1 organizations each customer account may read, as JSON: " +
 					`[{"account_id":"<account id>","organization_ids":["4"]}]. ` +
-					"A linked account without an entry reads nothing. The service provider account reads every organization.",
+					"A linked account without an entry reads nothing. The service provider account reads every organization. " +
+					`For a Kubernetes account, add "cluster_device_id" (the SL1 device id of its cluster) so its Kubernetes pages read SL1; ` +
+					"the service provider account may have an entry with only that.",
 				Default:   "",
 				Multiline: true,
 				Priority:  93,
@@ -198,8 +200,14 @@ func (m ScienceLogic) ValidateConfig(_ *security.SecurityContext, config []core.
 	if owner == "" && values[SL1ConnectionModeKey] == SL1ConnectionModeVMAgent {
 		errs = append(errs, fmt.Errorf("%s is required through a forager: requests go through that account's forager", SL1OwnerAccountKey))
 	}
-	if _, err := ParseSL1OrgMapping(values[SL1OrgMappingKey]); err != nil {
+	entries, err := ParseSL1OrgMapping(values[SL1OrgMappingKey])
+	if err != nil {
 		errs = append(errs, err)
+	}
+	for i, e := range entries {
+		if len(e.OrganizationIDs) == 0 && !strings.EqualFold(e.AccountID, owner) {
+			errs = append(errs, fmt.Errorf("%s entry %d: organization_ids is empty; only the service provider account may name just a cluster", SL1OrgMappingKey, i+1))
+		}
 	}
 
 	rawURL := strings.TrimSpace(values[SL1URLKey])
@@ -308,10 +316,12 @@ func sl1ValueMap(config []core.IntegrationConfigValue) map[string]string {
 	return values
 }
 
-// SL1OrgEntry lists the SL1 organizations one linked account may read.
+// SL1OrgEntry lists the SL1 organizations one linked account may read and, for a
+// Kubernetes account, the SL1 device of its cluster.
 type SL1OrgEntry struct {
 	AccountID       string   `json:"account_id"`
 	OrganizationIDs []string `json:"organization_ids"`
+	ClusterDeviceID string   `json:"cluster_device_id,omitempty"`
 }
 
 const sl1MaxOrgsPerAccount = 50
@@ -343,7 +353,14 @@ func ParseSL1OrgMapping(raw string) ([]SL1OrgEntry, error) {
 			return nil, fmt.Errorf("%s lists account %s twice", SL1OrgMappingKey, e.AccountID)
 		}
 		seen[strings.ToLower(e.AccountID)] = true
-		if len(e.OrganizationIDs) == 0 {
+		e.ClusterDeviceID = strings.TrimSpace(e.ClusterDeviceID)
+		if e.ClusterDeviceID != "" && !sl1Digits.MatchString(e.ClusterDeviceID) {
+			return nil, fmt.Errorf("%s entry %d: cluster_device_id %q is not an SL1 device number", SL1OrgMappingKey, i+1, e.ClusterDeviceID)
+		}
+		// An entry that only names a cluster is the service provider account's,
+		// which reads every organization; any other account without organizations
+		// is refused when it queries.
+		if len(e.OrganizationIDs) == 0 && e.ClusterDeviceID == "" {
 			return nil, fmt.Errorf("%s entry %d: organization_ids is empty", SL1OrgMappingKey, i+1)
 		}
 		if len(e.OrganizationIDs) > sl1MaxOrgsPerAccount {

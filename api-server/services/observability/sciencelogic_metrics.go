@@ -169,6 +169,7 @@ func sl1Excerpt(s string) string {
 type sl1ProviderSource interface {
 	sl1Source
 	ListDevices(ctx context.Context, f sl1client.DeviceFilter) (sl1client.DevicePage, error)
+	ClusterDevices(ctx context.Context, clusterID string) (sl1client.Cluster, error)
 }
 
 // Seams for tests.

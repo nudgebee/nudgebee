@@ -16,6 +16,7 @@
 package sl1client
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -285,6 +286,15 @@ func (s Series) SortedIndexes() []string {
 }
 
 func (c Config) get(ctx context.Context, path string, query url.Values) ([]byte, error) {
+	return c.do(ctx, http.MethodGet, path, query, nil)
+}
+
+// post sends a JSON body; SL1's GraphQL endpoint is the one caller.
+func (c Config) post(ctx context.Context, path string, body []byte) ([]byte, error) {
+	return c.do(ctx, http.MethodPost, path, nil, body)
+}
+
+func (c Config) do(ctx context.Context, method, path string, query url.Values, reqBody []byte) ([]byte, error) {
 	sem := semaphore(c.Key)
 	select {
 	case sem <- struct{}{}:
@@ -298,6 +308,9 @@ func (c Config) get(ctx context.Context, path string, query url.Values) ([]byte,
 		relPath += "?" + encoded
 	}
 	header := http.Header{"Accept": []string{"application/json"}}
+	if reqBody != nil {
+		header.Set("Content-Type", "application/json")
+	}
 	switch c.AuthType {
 	case AuthAPIKey:
 		header.Set("Authorization", "Bearer "+c.APIKey)
@@ -319,9 +332,9 @@ func (c Config) get(ctx context.Context, path string, query url.Values) ([]byte,
 		if c.ProxyTransport == nil {
 			return nil, fmt.Errorf("sl1: connection_mode=vm_agent needs a forager transport; refusing to dial SL1 directly")
 		}
-		status, respHeader, body, err = c.ProxyTransport(ctx, http.MethodGet, relPath, header, nil)
+		status, respHeader, body, err = c.ProxyTransport(ctx, method, relPath, header, reqBody)
 	} else {
-		status, respHeader, body, err = c.doDirect(ctx, relPath, header)
+		status, respHeader, body, err = c.doDirect(ctx, method, relPath, header, reqBody)
 	}
 	if status == http.StatusUnauthorized && c.AuthType != AuthAPIKey {
 		holdRejected(c)
@@ -379,12 +392,16 @@ func holdRejected(c Config) {
 	rejected[basicKey(c)] = now.Add(rejectedHold)
 }
 
-func (c Config) doDirect(ctx context.Context, relPath string, header http.Header) (int, http.Header, []byte, error) {
+func (c Config) doDirect(ctx context.Context, method, relPath string, header http.Header, reqBody []byte) (int, http.Header, []byte, error) {
 	endpoint, err := JoinPath(c.BaseURL, relPath)
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	var bodyReader io.Reader
+	if reqBody != nil {
+		bodyReader = bytes.NewReader(reqBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("sl1: building request: %w", err)
 	}

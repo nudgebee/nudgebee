@@ -114,3 +114,75 @@ func TestLiveSL1_Provider(t *testing.T) {
 	require.NoError(t, err)
 	t.Logf("%s has %d presentations with data", device, len(pres))
 }
+
+// TestLiveSL1_KubernetesUtilisation answers the Kubernetes utilisation keys from a
+// real SL1 cluster and checks SL1's numbers against each other: every controller's
+// CPU adds up to roughly what the nodes use, the cluster has capacity, and each node
+// series carries its node's name (which the node list matches to Kubernetes node
+// names). Skipped unless LIVE_SL1_URL, LIVE_SL1_USER, LIVE_SL1_PASSWORD,
+// LIVE_SL1_ORG and LIVE_SL1_CLUSTER_ID are set. Read-only.
+func TestLiveSL1_KubernetesUtilisation(t *testing.T) {
+	url, user, pass := os.Getenv("LIVE_SL1_URL"), os.Getenv("LIVE_SL1_USER"), os.Getenv("LIVE_SL1_PASSWORD")
+	org, clusterID := os.Getenv("LIVE_SL1_ORG"), os.Getenv("LIVE_SL1_CLUSTER_ID")
+	if url == "" || user == "" || pass == "" || org == "" || clusterID == "" {
+		t.Skip("set LIVE_SL1_URL, LIVE_SL1_USER, LIVE_SL1_PASSWORD, LIVE_SL1_ORG and LIVE_SL1_CLUSTER_ID to run against a real SL1")
+	}
+	cfg := integrations.NewSL1Config("live-k8s", map[string]string{
+		integrations.SL1URLKey: url, integrations.SL1UsernameKey: user, integrations.SL1PasswordKey: pass,
+	})
+	origCfg, origSrc := sl1AccountConfig, sl1NewProviderSource
+	sl1AccountConfig = func(*security.RequestContext, string) (sl1client.Config, integrations.SL1Scope, error) {
+		return cfg, integrations.SL1Scope{OrgIDs: []string{org}, ClusterDeviceID: clusterID}, nil
+	}
+	sl1NewProviderSource = func(c sl1client.Config) sl1ProviderSource { return c }
+	t.Cleanup(func() { sl1AccountConfig, sl1NewProviderSource = origCfg, origSrc })
+
+	end := time.Now()
+	ask := func(request map[string]any) map[string]QueryResult {
+		meta, err := parseRequestMetadata(request)
+		require.NoError(t, err)
+		out := fetchSL1Utilisation(sl1Ctx(), GetUtilisationTrendRequest{AccountId: "live",
+			StartTime: end.Add(-30 * time.Minute).UnixMilli(), EndTime: end.UnixMilli()}, meta, true)
+		byKey := map[string]QueryResult{}
+		for _, r := range out.Results {
+			byKey[r.QueryKey] = r
+		}
+		return byKey
+	}
+	last := func(r QueryResult) float64 {
+		require.Nil(t, r.Error, r.Note)
+		require.NotEmpty(t, r.Payload, "%s: %s", r.QueryKey, r.Note)
+		v := r.Payload[0].Values
+		return v[len(v)-1]
+	}
+
+	cluster := ask(map[string]any{"metrics": []any{"cpu_total", "mem_total", "cpu_real", "mem_real", "p90_cpu", "max_usage_cpu"}})
+	cpuTotal, cpuReal := last(cluster["cpu_total"]), last(cluster["cpu_real"])
+	require.Greater(t, cpuTotal, 0.0)
+	t.Logf("cluster: %.2f of %.2f cores, %.0f of %.0f bytes; p90 %.2f, max %.2f cores",
+		cpuReal, cpuTotal, last(cluster["mem_real"]), last(cluster["mem_total"]), last(cluster["p90_cpu"]), last(cluster["max_usage_cpu"]))
+
+	devices, err := cfg.ClusterDevices(context.Background(), clusterID)
+	require.NoError(t, err)
+	var controllersCPU float64
+	var nodes []string
+	for _, d := range devices.Devices {
+		switch {
+		case strings.HasSuffix(d.Kind, "Node"):
+			nodes = append(nodes, d.Name)
+		case sl1KindIn(d.Kind, sl1ControllerKinds["workload"]):
+			r := ask(map[string]any{"kind": "workload", "workload_namespace": d.Parent, "workload_name": d.Name, "metrics": []any{"cpu_usage"}})["cpu_usage"]
+			if r.Error == nil && len(r.Payload) > 0 {
+				controllersCPU += r.Payload[0].Values[len(r.Payload[0].Values)-1]
+			}
+		}
+	}
+	t.Logf("controllers use %.2f cores; the nodes %.2f", controllersCPU, cpuReal)
+	require.InDelta(t, cpuReal, controllersCPU, 0.4*cpuReal, "controller CPU must be cores: it adds up to about what the nodes use")
+
+	require.NotEmpty(t, nodes)
+	lines := ask(map[string]any{"kind": "node", "node_name": nodes[0], "metrics": []any{"cpu_usage_line"}})["cpu_usage_line"]
+	require.Nil(t, lines.Error, lines.Note)
+	require.Len(t, lines.Payload, 1)
+	require.Equal(t, nodes[0], lines.Payload[0].Metric["node"], "the node list matches rows by this name")
+}

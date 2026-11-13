@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -60,6 +61,10 @@ func (f *fakeSL1Provider) ListDevices(_ context.Context, flt sl1client.DeviceFil
 		out = out[:flt.Limit]
 	}
 	return sl1client.DevicePage{Devices: out, TotalMatched: total}, nil
+}
+
+func (f *fakeSL1Provider) ClusterDevices(context.Context, string) (sl1client.Cluster, error) {
+	return sl1client.Cluster{}, errors.New("no Kubernetes cluster in this fake")
 }
 
 func trialSL1() *fakeSL1Provider {

@@ -25,11 +25,13 @@ var (
 )
 
 // SL1Scope is what one account may read from SL1: every organization (the
-// service provider's own account) or the listed ones.
+// service provider's own account) or the listed ones. ClusterDeviceID is the SL1
+// cluster a Kubernetes account's pages read, if one is set.
 type SL1Scope struct {
-	IntegrationID string
-	All           bool
-	OrgIDs        []string
+	IntegrationID   string
+	All             bool
+	OrgIDs          []string
+	ClusterDeviceID string
 }
 
 // Allows reports whether a device of organization orgID is visible. An empty or
@@ -86,22 +88,21 @@ func GetSL1ConfigForAccount(sc *security.RequestContext, accountID string) (sl1c
 		return sl1client.Config{}, SL1Scope{}, ErrSL1NotLinked
 	}
 
+	owner := strings.EqualFold(strings.TrimSpace(values[SL1OwnerAccountKey]), accountID)
+	entries, err := ParseSL1OrgMapping(values[SL1OrgMappingKey])
+	if err != nil {
+		return sl1client.Config{}, SL1Scope{}, err
+	}
 	scope := SL1Scope{IntegrationID: dto.Id}
-	if strings.EqualFold(strings.TrimSpace(values[SL1OwnerAccountKey]), accountID) {
-		scope.All = true
-	} else {
-		entries, perr := ParseSL1OrgMapping(values[SL1OrgMappingKey])
-		if perr != nil {
-			return sl1client.Config{}, SL1Scope{}, perr
+	for _, e := range entries {
+		if strings.EqualFold(e.AccountID, accountID) {
+			scope.OrgIDs, scope.ClusterDeviceID = e.OrganizationIDs, e.ClusterDeviceID
 		}
-		for _, e := range entries {
-			if strings.EqualFold(e.AccountID, accountID) {
-				scope.OrgIDs = e.OrganizationIDs
-			}
-		}
-		if len(scope.OrgIDs) == 0 {
-			return sl1client.Config{}, SL1Scope{}, ErrSL1NoOrganizations
-		}
+	}
+	if owner {
+		scope.All, scope.OrgIDs = true, nil
+	} else if len(scope.OrgIDs) == 0 {
+		return sl1client.Config{}, SL1Scope{}, ErrSL1NoOrganizations
 	}
 
 	cfg, err := sl1ConfigFromValues(dto.Id, values, linked)
