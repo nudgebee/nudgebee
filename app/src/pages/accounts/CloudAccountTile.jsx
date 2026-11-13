@@ -1207,7 +1207,10 @@ const CloudAccountTile = ({ cloudProvider, title, AddAccountModalComponent, addA
 
   const refreshAfterAccountAdded = () => {
     setSelectedNameFilter('');
-    setSelectedStatusFilter('active');
+    // All statuses, not Active: an AWS account whose CloudFormation stack rolled
+    // back is already disabled by the time this runs, and an Active filter hid
+    // the account the user had just added (#41117).
+    setSelectedStatusFilter('');
     setCurrentPage(0);
     setRefreshKey((prev) => prev + 1);
     updateAllClusters(true);
