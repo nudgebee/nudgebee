@@ -5,12 +5,21 @@ name: Helm Chart Render
 # render fails every install and upgrade, and nothing else checks this before
 # merge: a new nudgebee_secret key without its $knownKeys entry broke every
 # default install on main (#43340). The PrometheusRule check keeps the bundled
-# Postgres alerts from silently rendering empty again.
+# Postgres alerts from silently rendering empty again. The registry overlay
+# check renders an install moved to a private registry and fails on any image
+# or pull secret left behind; it rotted unseen while it ran only by hand.
 on:
   pull_request:
     paths:
       - 'deploy/kubernetes/**'
       - '.github/workflows/helm-chart-render.yaml'
+      # Read by the registry overlay check: its script and the Go image defaults
+      # it compares with the chart.
+      - 'scripts/registry_overlay.py'
+      - 'api-server/services/config/config.go'
+      - 'api-server/services/scan_orchestrator/images.go'
+      - 'llm/llm-server/config/config.go'
+      - 'runbook-server/config/config.go'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -53,3 +62,14 @@ jobs:
             exit 1
           fi
           echo "OK: chart renders for default, small, medium, large and monitoring."
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up yq
+        uses: dcarbone/install-yq-action@v1.3.1
+
+      - name: Check an install from a private registry
+        run: python3 scripts/registry_overlay.py check

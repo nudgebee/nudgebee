@@ -343,11 +343,13 @@ python3 scripts/registry_overlay.py overlay --chart "$CHART" --version <X.Y.Z> \
   --registry registry.example.com/nudgebee --pull-secret my-pull-secret > values-registry.yaml
 ```
 
-Copy each `<source> <target>` pair in `images.txt` to your registry, keeping multi-arch manifests. Then install with `-f values-registry.yaml` as the last values file. The overlay's pull secret lists replace any you already set, so add your other secrets to the overlay. The tool stops with an error on chart versions too old to list their runtime images.
+Copy each `<source> <target>` pair in `images.txt` to your registry, keeping multi-arch manifests. Then install with `-f values-registry.yaml` as the last values file. Helm replaces lists rather than merging them, so the overlay's lists win over yours: its pull secret lists, and the agent's `nudgebee-agent.runner.additional_env_vars` (it adds `MOVER_IMAGE` to the chart's defaults). Add your own pull secrets or runner env vars to the overlay. The tool stops with an error on chart versions too old to list their runtime images.
+
+`global.imagePullSecrets` takes the usual Kubernetes form, `- name: my-pull-secret`; the platform services copy it as is. The bundled Postgres, Redis and RabbitMQ read it too, and their own `image.pullSecrets` take either that form or a plain name.
 
 The overlay pins that chart version's tags, so regenerate it and re-copy the images on every upgrade. Copy `:latest` images again as well: `code-analysis-agent` is not re-pulled by tag name alone.
 
-A pull secret reaches the platform pods and the agent's scanner and shell jobs. Profiler pods, the PVC mover and runbook Kubernetes script Jobs do not use one yet, so an authenticated registry needs those images pullable another way. Image scans also fetch the Trivy vulnerability DB from its public default.
+A pull secret reaches the platform pods and the agent's scanner and shell jobs. Profiler pods, the PVC mover, runbook Kubernetes script Jobs, and the agent's ClickHouse and its schema-upgrade Job do not use one yet, so an authenticated registry needs those images pullable another way. Image scans also fetch the Trivy vulnerability DB from its public default.
 
 ## Upgrade flow
 
