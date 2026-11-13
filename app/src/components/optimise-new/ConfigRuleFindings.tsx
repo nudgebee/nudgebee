@@ -8,6 +8,7 @@ import { toSeverityLevel } from '@utils/common';
 import recommendationApi from '@api1/recommendation';
 import { useLatestRequest } from '@components/vm/common';
 import RowActions from './RowActions';
+import { useFixesInProgress } from './fixInProgress';
 import { DEFAULT_STATUS, getResourceDisplayName, lastSeenBucketToParams } from './utils';
 
 const PAGE_SIZE = 5;
@@ -29,6 +30,8 @@ export interface FindingRowActions {
   onCreateTicket: (rec: any) => void;
   onCopyCli: (rec: any) => void;
   onDismiss: (rec: any) => void;
+  /** Bumped by the page after a fix is submitted, so the expanded findings reload. */
+  refreshKey?: number;
 }
 
 interface ConfigRuleFindingsProps {
@@ -122,7 +125,9 @@ const ConfigRuleFindings = ({
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, rowActions?.refreshKey]);
+
+  const fixesInProgress = useFixesInProgress(rows);
 
   const tableData = useMemo(
     () =>
@@ -146,6 +151,7 @@ const ConfigRuleFindings = ({
                   <RowActions
                     rowId={rec.id}
                     rec={rec}
+                    fix={fixesInProgress.get(rec.id)}
                     ticketId={rec.ticket?.ticket_id || ''}
                     assistantName={rowActions.assistantName}
                     onAskNubi={rowActions.onAskNubi}

@@ -48,6 +48,8 @@ import MoreVertIcon from '@mui/icons-material/MoreVert';
 import ConfirmationNumberOutlinedIcon from '@mui/icons-material/ConfirmationNumberOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import { FixInProgressChip } from '@components/optimise-new/FixInProgressMarker';
+import { loadFixesInProgress } from '@components/optimise-new/fixInProgress';
 
 // Leading provider icon for each cloud-provider group header in the Account filter.
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
@@ -229,7 +231,9 @@ const KubernetesAbandonedWorkloads = ({ enabledSummary = true, enabledFilters = 
     }
   }, [router.isReady, router.query.namespace, namespaces]);
 
-  const [recommendationStatus, setRecommendationStatus] = useState('Open');
+  // In-progress rows stay listed (marked with the fix that is running), as on the Optimize page.
+  const [recommendationStatus, setRecommendationStatus] = useState(['Open', 'InProgress']);
+  const fixesRef = useRef(new Map());
   const { allCluster } = useData();
 
   const handleExportDownload = async (format) => {
@@ -240,7 +244,7 @@ const KubernetesAbandonedWorkloads = ({ enabledSummary = true, enabledFilters = 
         category: 'RightSizing',
         ruleName: 'abandoned_resource',
         namespace: selectedNamespace || undefined,
-        status: recommendationStatus ? [recommendationStatus] : undefined,
+        status: recommendationStatus.length > 0 ? recommendationStatus : undefined,
         format: exportFormat,
       });
 
@@ -398,7 +402,8 @@ const KubernetesAbandonedWorkloads = ({ enabledSummary = true, enabledFilters = 
           onClick={(e) => e.stopPropagation()}
           sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 'var(--ds-space-1)' }}
         >
-          {hasWriteAccess(item.account_id || selectedAccountId) && (
+          {fixesRef.current.has(item.id) && <FixInProgressChip fix={fixesRef.current.get(item.id)} id={`aw-fix-in-progress-${item.id}`} />}
+          {!fixesRef.current.has(item.id) && hasWriteAccess(item.account_id || selectedAccountId) && (
             <DsButton
               tone='secondary'
               size='xs'
@@ -491,16 +496,17 @@ const KubernetesAbandonedWorkloads = ({ enabledSummary = true, enabledFilters = 
         accountId: selectedAccountId,
         category: 'RightSizing',
         ruleName: 'abandoned_resource',
-        status: recommendationStatus ? [recommendationStatus] : [],
+        status: recommendationStatus,
         resourceNamespace: selectedNamespace,
         limit: recordsPerPage,
         offset: page * recordsPerPage,
         fetchTicket: true,
       })
-      .then((res) => {
-        setLoading(false);
-        setLastRefreshed(latestUpdatedAt(res?.data?.recommendation || []));
+      .then(async (res) => {
         const rawItems = res?.data?.recommendation || [];
+        fixesRef.current = await loadFixesInProgress(rawItems);
+        setLoading(false);
+        setLastRefreshed(latestUpdatedAt(rawItems));
         rawAbandonedRef.current = rawItems;
         setKubernetesAbandonedWorkloads(rawItems.map(buildRow));
       })
@@ -599,6 +605,7 @@ const KubernetesAbandonedWorkloads = ({ enabledSummary = true, enabledFilters = 
         onSuccess={() => {
           setOpenKubernetesAbandonedWorkloadUpdatePopupForm(false);
           snackbar.success('Requested Submitted to scale down workload');
+          listAbandonedWorkloads();
         }}
         onFailure={() => {
           setOpenKubernetesAbandonedWorkloadUpdatePopupForm(false);
@@ -714,14 +721,11 @@ const KubernetesAbandonedWorkloads = ({ enabledSummary = true, enabledFilters = 
               <FilterDropdown
                 id='aw-filter-status'
                 label='Status'
+                multiple
                 options={RECOMMENDATION_STATUS.map((s) => ({ label: s === 'InProgress' ? 'In Progress' : s, value: s }))}
-                value={
-                  recommendationStatus
-                    ? { label: recommendationStatus === 'InProgress' ? 'In Progress' : recommendationStatus, value: recommendationStatus }
-                    : null
-                }
-                onSelect={(_e, item) => {
-                  setRecommendationStatus(item?.value || '');
+                value={recommendationStatus.map((s) => ({ label: s === 'InProgress' ? 'In Progress' : s, value: s }))}
+                onSelect={(_e, items) => {
+                  setRecommendationStatus((Array.isArray(items) ? items : []).map((it) => it.value));
                 }}
               />
             </>

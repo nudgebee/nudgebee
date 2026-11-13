@@ -45,6 +45,8 @@ import { getNubiIconCircleUrl, useTenantBranding } from '@hooks/useTenantBrandin
 import SavingsPlanEvidence from '@components/optimise-new/evidence/SavingsPlanEvidence';
 import CommandExecutionHistory from '@components/cloudaccount/CommandExecutionHistory';
 import ApplyMitigationModal, { stripOptionalMarkers } from '@components/cloudaccount/ApplyMitigationModal';
+import { FixInProgressIcon } from '@components/optimise-new/FixInProgressMarker';
+import { describeFixInProgress, type FixInProgress } from '@components/optimise-new/fixInProgress';
 
 type CanonicalSeverityLevel = 'critical' | 'high' | 'medium' | 'low' | 'info';
 const toCanonicalSeverityLevel = (severity: string | undefined): CanonicalSeverityLevel => {
@@ -174,6 +176,8 @@ const CloudOptimizeRecommendationsTable = (props: {
   const rawRecommendationsRef = useRef<any[]>([]);
   const ticketReferenceMapRef = useRef<Map<string, any>>(new Map());
   const buildRowDataRef = useRef<((items: any[], map: Map<string, any>) => ICustomTableRow[][]) | null>(null);
+  // Marker per in-progress row, naming the fix that is running (filled by the list fetch).
+  const fixesRef = useRef<Map<string, FixInProgress>>(new Map());
   const currencySymbol = useCurrencySymbol(selectedAccountId);
   const billedOutsideUsd = currencySymbol !== undefined && currencySymbol !== '$';
   const [serviceNamesFilterWithRuleName, setServiceNamesFilterWithRuleName] = useState([] as { label: string; value: string }[]);
@@ -323,6 +327,16 @@ const CloudOptimizeRecommendationsTable = (props: {
   const handleTicketSuccess = ({ ticketId, url }: { ticketId?: string; url?: string } = {}) => {
     setIsTicketCreateFormOpen(false);
     const referenceId = ticketData?.id;
+    // Same as the Optimize table: record the ticket as the fix in progress, so the
+    // recommendation is claimed and its marker names the ticket.
+    if (referenceId && ticketData?.account_id && ticketId) {
+      apiRecommendations
+        .createTicketResolution(ticketData.account_id, referenceId, String(ticketId))
+        .then((res) => {
+          if (!res?.errors?.length) setRefreshKey((prev) => prev + 1);
+        })
+        .catch((e: unknown) => console.error('failed to record ticket resolution', e));
+    }
     if (!referenceId || !buildRowDataRef.current) return;
     ticketReferenceMapRef.current.set(referenceId, { ticket_id: ticketId, url });
     const idx = rawRecommendationsRef.current.findIndex((item: any) => item.id === referenceId);
@@ -525,6 +539,7 @@ const CloudOptimizeRecommendationsTable = (props: {
     data.push({
       component: (
         <Box display='flex' justifyContent='flex-end' flexDirection='row' alignItems='center' gap={ds.space[1]} onClick={(e) => e.stopPropagation()}>
+          {fixesRef.current.get(item.id) && <FixInProgressIcon fix={fixesRef.current.get(item.id)!} id={`cloud-fix-in-progress-${item.id}`} />}
           <DsTooltip title={`Ask ${assistantName}`} placement='top'>
             <span>
               <DsButton
@@ -600,7 +615,18 @@ const CloudOptimizeRecommendationsTable = (props: {
           }
         }
 
+        const inProgressIds = recommendations.filter((item: any) => item.status === 'InProgress').map((item: any) => item.id);
+        const resolutions: Map<string, any> =
+          inProgressIds.length > 0 ? await apiRecommendations.listInProgressResolutionsByRecommendationIds(inProgressIds) : new Map();
+
         if (!active) return;
+
+        const fixes = new Map<string, FixInProgress>();
+        recommendations.forEach((item: any) => {
+          const fix = describeFixInProgress({ ...item, ticket: ticketReferenceMap.get(item.id) }, resolutions.get(item.id));
+          if (fix) fixes.set(item.id, fix);
+        });
+        fixesRef.current = fixes;
 
         const tableData = recommendations.map((item: any) => buildRecommendationRow(item, ticketReferenceMap));
 

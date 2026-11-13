@@ -1633,14 +1633,20 @@ const apiRecommendations = {
     ruleName,
   }: {
     accountId: string;
-    status: string;
+    status: string | string[];
     category: string;
     ruleName: string;
   }): Promise<string[]> {
     if (accountId === 'demo') {
       return [];
     }
-    const statusFilter = status ? `, status: {_eq: "${status}"}` : '';
+    const statusFilter = Array.isArray(status)
+      ? status.length > 0
+        ? `, status: {_in: ${JSON.stringify(status)}}`
+        : ''
+      : status
+      ? `, status: {_eq: "${status}"}`
+      : '';
 
     if (
       (category === 'RightSizing' && (ruleName === 'pv_rightsize' || ruleName === 'abandoned_resource' || ruleName === 'replica_right_sizing')) ||
@@ -1675,12 +1681,17 @@ const apiRecommendations = {
     } else if (category === 'Configuration') {
       // Get namespaces from both resource_k8s_namespace field and from recommendation JSON
       const withRuleName = !!ruleName;
-      const withStatus = !!status;
+      // A single status keeps the variable form; a list is inlined as `_in`.
+      const statusEq = Array.isArray(status) ? (status.length === 1 ? status[0] : undefined) : status;
+      const statusIn = Array.isArray(status) && status.length > 1 ? `, status: {_in: ${JSON.stringify(status)}}` : '';
+      const withStatus = !!statusEq;
       const NAMESAPCES = `
       query list_namespaces($accountId: String!${withStatus ? ', $status: String!' : ''}${withRuleName ? ', $ruleName: String!' : ''}) {
         recommendation: recommendations_list(where: {
           account_id: {_eq: $accountId},
-          category: {_eq: "Configuration"}${withStatus ? ', status: {_eq: $status}' : ''}${withRuleName ? ', rule_name: {_eq: $ruleName}' : ''}
+          category: {_eq: "Configuration"}${withStatus ? ', status: {_eq: $status}' : ''}${statusIn}${
+        withRuleName ? ', rule_name: {_eq: $ruleName}' : ''
+      }
         }) {
           rows{
             resource_k8s_namespace
@@ -1693,7 +1704,7 @@ const apiRecommendations = {
         accountId,
       };
       if (withStatus) {
-        variables.status = status;
+        variables.status = statusEq;
       }
       if (withRuleName) {
         variables.ruleName = ruleName;
@@ -2223,6 +2234,49 @@ const apiRecommendations = {
       return resolutionMap;
     } catch (error) {
       console.error('Error fetching active resolutions:', error);
+      return new Map();
+    }
+  },
+  /**
+   * Latest still-running resolution of any kind (pull request, ticket, deployment
+   * change, command, automation) per recommendation — what the "fix in progress"
+   * marker names.
+   */
+  async listInProgressResolutionsByRecommendationIds(recommendationIds: string[]) {
+    if (!recommendationIds || recommendationIds.length === 0) {
+      return new Map();
+    }
+    const GET_IN_PROGRESS_RESOLUTIONS = `
+      query GetInProgressResolutions($where: RecommendationResolutionWhereRequest) {
+        recommendation_resolution: recommendation_resolution_v2(where: $where, order_by: [{column: "updated_at", order: desc}]) {
+          rows {
+            id
+            recommendation_id
+            type_reference_id
+            status
+            type
+            updated_at
+          }
+        }
+      }
+    `;
+    try {
+      const response = await queryGraphQL(GET_IN_PROGRESS_RESOLUTIONS, 'GetInProgressResolutions', {
+        where: {
+          recommendation_id: { _in: recommendationIds },
+          status: { _eq: 'InProgress' },
+        },
+      });
+      const resolutions = response?.data?.data?.recommendation_resolution?.rows || [];
+      const resolutionMap = new Map();
+      for (const resolution of resolutions) {
+        if (!resolutionMap.has(resolution.recommendation_id)) {
+          resolutionMap.set(resolution.recommendation_id, resolution);
+        }
+      }
+      return resolutionMap;
+    } catch (error) {
+      console.error('Error fetching in-progress resolutions:', error);
       return new Map();
     }
   },

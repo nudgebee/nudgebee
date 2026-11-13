@@ -50,6 +50,8 @@ import TicketCreatePopupForm from '@components/tickets/TicketCreatePopupForm';
 import { buildNubiOptimizePrompt } from 'src/utils/nubiPromptBuilder';
 import { buildKubectlCommand, formatRuleName, getRecommendationBrief, getResourceDisplayName, safeParseJSON } from '../utils';
 import { useSummaryData } from './useSummaryData';
+import { useFixesInProgress } from '../fixInProgress';
+import { FixInProgressChip } from '../FixInProgressMarker';
 import recommendationApi from '@api1/recommendation';
 
 // ─── Constants ─────────────────────────────────────────────────────────────
@@ -251,11 +253,20 @@ const SummaryView = () => {
     savingsCurrency,
     savingsSymbol,
     billedOutsideUsd,
+    reload,
   } = useSummaryData(accountFilter, envFilter);
 
   // ── Action modal state ──
   const [resolveModalRec, setResolveModalRec] = useState<any>(null);
   const [ticketRec, setTicketRec] = useState<any>(null);
+
+  // Rows whose submitted fix is still running carry a marker naming it.
+  const summaryRecs = useMemo(() => insights.map((i) => i._raw).filter(Boolean), [insights]);
+  const fixesInProgress = useFixesInProgress(summaryRecs);
+  const closeAndReload = useCallback(() => {
+    setResolveModalRec(null);
+    reload();
+  }, [reload]);
   // NuBi chat — opens the global drawer preloaded with the entry's context.
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
 
@@ -660,6 +671,7 @@ const SummaryView = () => {
                       key={item.id}
                       item={item}
                       onOpen={handleOpenResource}
+                      fix={fixesInProgress.get(item.id)}
                       onAskNubi={handleAskNubiFromCard}
                       assistantName={assistantName}
                       showDivider={i < ranked.length - 1}
@@ -874,7 +886,9 @@ const SummaryView = () => {
                       ),
                     },
                     {
-                      component: (
+                      component: fixesInProgress.get(item.id) ? (
+                        <FixInProgressChip fix={fixesInProgress.get(item.id)!} id={`summary-fix-in-progress-${item.id}`} />
+                      ) : (
                         <Button
                           tone='link'
                           size='xs'
@@ -931,10 +945,11 @@ const SummaryView = () => {
           onClose={() => setResolveModalRec(null)}
           recommendation={resolveModalRec}
           agentConnected={accounts[resolveModalRec.account_id]?.agent_connected}
+          onSuccess={closeAndReload}
         />
       )}
       {resolveModalRec && cloudActionFor(resolveModalRec) && (
-        <CloudActionModal open onClose={() => setResolveModalRec(null)} recommendation={resolveModalRec} />
+        <CloudActionModal open onClose={() => setResolveModalRec(null)} recommendation={resolveModalRec} onSuccess={closeAndReload} />
       )}
       {resolveModalRec && !k8sActionFor(resolveModalRec) && !cloudActionFor(resolveModalRec) && (
         <ResolveModal
@@ -942,8 +957,8 @@ const SummaryView = () => {
           onClose={() => setResolveModalRec(null)}
           recommendation={resolveModalRec}
           clusterName={accounts[resolveModalRec.account_id]?.account_name}
-          // ResolveModal fires its own action-specific toast (deploy fix / auto-optimize rule); only close here.
-          onSuccess={() => setResolveModalRec(null)}
+          // ResolveModal fires its own action-specific toast (deploy fix / auto-optimize rule); close and reload.
+          onSuccess={closeAndReload}
         />
       )}
 
@@ -951,7 +966,23 @@ const SummaryView = () => {
         open={!!ticketRec}
         handleClose={() => setTicketRec(null)}
         onClose={() => setTicketRec(null)}
-        onSuccess={() => setTicketRec(null)}
+        onSuccess={({ ticketId }: { ticketId?: string; url?: string } = {}) => {
+          const recId = ticketRec?.id;
+          const recAccountId = ticketRec?._raw?.account_id;
+          setTicketRec(null);
+          // Same as the Optimize table: record the ticket as the fix in progress,
+          // so the row is claimed and its marker names the ticket.
+          if (recId && recAccountId && ticketId) {
+            recommendationApi
+              .createTicketResolution(recAccountId, recId, String(ticketId))
+              .then((res) => {
+                if (!res?.errors?.length) reload();
+              })
+              .catch((e: unknown) => {
+                console.error('failed to record ticket resolution', e);
+              });
+          }
+        }}
         onFailure={(msg: string) => snackbar.error(msg || 'Failed to create ticket')}
         ticketData={{
           subject: ticketRec?.summary || '',

@@ -43,6 +43,8 @@ import MoreVertIcon from '@mui/icons-material/MoreVert';
 import ConfirmationNumberOutlinedIcon from '@mui/icons-material/ConfirmationNumberOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import { FixInProgressChip } from '@components/optimise-new/FixInProgressMarker';
+import { loadFixesInProgress } from '@components/optimise-new/fixInProgress';
 
 // Leading provider icon for each cloud-provider group header in the Account filter.
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
@@ -72,7 +74,9 @@ const KubernetesUnusedVolumes = ({ isOptimisePage = false, resourceIds, groupNam
   const [ticketData, setTicketData] = useState({});
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [recommendationStatus, setRecommendationStatus] = useState('Open');
+  // In-progress rows stay listed (marked with the fix that is running), as on the Optimize page.
+  const [recommendationStatus, setRecommendationStatus] = useState(['Open', 'InProgress']);
+  const fixesRef = useRef(new Map());
   const [accounts, setAccounts] = useState([]);
   const [selectedAccountId, setSelectedAccountId] = useState(props?.kubernetes?.id);
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
@@ -210,7 +214,8 @@ const KubernetesUnusedVolumes = ({ isOptimisePage = false, resourceIds, groupNam
           onClick={(e) => e.stopPropagation()}
           sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 'var(--ds-space-1)' }}
         >
-          {hasWriteAccess(item.account_id || selectedAccountId) && recommendationStatus !== 'InProgress' && (
+          {fixesRef.current.has(item.id) && <FixInProgressChip fix={fixesRef.current.get(item.id)} id={`uv-fix-in-progress-${item.id}`} />}
+          {!fixesRef.current.has(item.id) && hasWriteAccess(item.account_id || selectedAccountId) && (
             <DsButton
               tone='secondary'
               size='xs'
@@ -297,15 +302,16 @@ const KubernetesUnusedVolumes = ({ isOptimisePage = false, resourceIds, groupNam
         accountId: selectedAccountId,
         category: 'RightSizing',
         ruleName: 'unused_pvc',
-        status: recommendationStatus ? [recommendationStatus] : [],
+        status: recommendationStatus,
         limit: rowsPerPage,
         offset: page * rowsPerPage,
         fetchTicket: true,
         resource_ids: resourceIds,
       })
-      .then((res) => {
-        setLoading(false);
+      .then(async (res) => {
         const rawItems = res?.data?.recommendation || [];
+        fixesRef.current = await loadFixesInProgress(rawItems);
+        setLoading(false);
         setLastRefreshed(latestUpdatedAt(rawItems));
         rawUnusedVolumesRef.current = rawItems;
         setKubernetesUnusedVolume(rawItems.map(buildRow));
@@ -490,17 +496,11 @@ const KubernetesUnusedVolumes = ({ isOptimisePage = false, resourceIds, groupNam
           <FilterDropdown
             id='uv-filter-status'
             label='Status'
+            multiple
             options={RECOMMENDATION_STATUS.map((s) => ({ label: s === 'InProgress' ? 'In Progress' : s, value: s }))}
-            value={
-              recommendationStatus
-                ? {
-                    label: recommendationStatus === 'InProgress' ? 'In Progress' : recommendationStatus,
-                    value: recommendationStatus,
-                  }
-                : null
-            }
-            onSelect={(_e, item) => {
-              setRecommendationStatus(item?.value || '');
+            value={recommendationStatus.map((s) => ({ label: s === 'InProgress' ? 'In Progress' : s, value: s }))}
+            onSelect={(_e, items) => {
+              setRecommendationStatus((Array.isArray(items) ? items : []).map((it) => it.value));
               setPage(0);
             }}
           />

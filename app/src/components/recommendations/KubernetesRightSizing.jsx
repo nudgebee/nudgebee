@@ -48,6 +48,8 @@ import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { Comparison as DsComparison, ComparisonGroup as DsComparisonGroup } from '@ui/Comparison';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import { FixInProgressChip } from '@components/optimise-new/FixInProgressMarker';
+import { loadFixesInProgress } from '@components/optimise-new/fixInProgress';
 
 // Leading provider icon for each cloud-provider group header in the Account filter.
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
@@ -80,7 +82,11 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
   const [selectedWorkloadType, setSelectedWorkloadType] = useState('');
   const [workloadNameFilter, setWorkloadNameFilter] = useState([]);
   const [selectedWorkloadName, setSelectedWorkloadName] = useState(enabledFilters ? router.query.workloadName || '' : '');
-  const [recommendationStatus, setRecommendationStatus] = useState([{ label: 'Open', value: 'Open' }]);
+  // In-progress rows stay listed (marked with the fix that is running), as on the Optimize page.
+  const [recommendationStatus, setRecommendationStatus] = useState([
+    { label: 'Open', value: 'Open' },
+    { label: 'In Progress', value: 'InProgress' },
+  ]);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(0);
   const [resolveModalRec, setResolveModalRec] = useState(null);
@@ -198,7 +204,8 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
         accountObjectId: props?.accountObjectId,
         resource_ids: resourceIds,
       })
-      .then((res) => {
+      .then(async (res) => {
+        const fixesInProgress = await loadFixesInProgress(res?.data?.recommendation);
         let k8sRecommendationData = res?.data?.recommendation?.map((item) => {
           const data = [];
           let hasAutopilotConfigured = false;
@@ -266,7 +273,7 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
                   </Box>
                 )}
                 {item.ticket && <CustomTicketLink ticketURL={item.ticket?.url} ticketID={item.ticket?.ticket_id} />}
-                {item.resolution && (
+                {item.resolution && !fixesInProgress.has(item.id) && (
                   <PRLink
                     prURL={item.resolution.type_reference_id}
                     statusMessage={item.resolution.status_message}
@@ -358,7 +365,8 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
                 onClick={(e) => e.stopPropagation()}
                 sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 'var(--ds-space-1)' }}
               >
-                {hasWriteAccess(item.account_id || selectedAccountId) && (
+                {fixesInProgress.has(item.id) && <FixInProgressChip fix={fixesInProgress.get(item.id)} id={`rs-fix-in-progress-${item.id}`} />}
+                {!fixesInProgress.has(item.id) && hasWriteAccess(item.account_id || selectedAccountId) && (
                   <DsButton
                     tone='secondary'
                     size='xs'

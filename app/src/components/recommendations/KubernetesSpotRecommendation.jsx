@@ -1,5 +1,5 @@
 import { Box, Typography } from '@mui/material';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import recommendationApi, { RECOMMENDATION_STATUS } from '@api1/recommendation';
 import Currency, { formatCurrency } from '@shared/format/Currency';
 import apiHome from '@api1/home';
@@ -36,6 +36,8 @@ import MoreVertIcon from '@mui/icons-material/MoreVert';
 import ConfirmationNumberOutlinedIcon from '@mui/icons-material/ConfirmationNumberOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import { FixInProgressChip } from '@components/optimise-new/FixInProgressMarker';
+import { loadFixesInProgress } from '@components/optimise-new/fixInProgress';
 
 // Leading provider icon for each cloud-provider group header in the Account filter.
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
@@ -191,7 +193,9 @@ const KubernetesSpotRecommendation = ({ enabledSummary = true, enabledFilters = 
     }
   }, [router.isReady, router.query.namespace, namespaces]);
   const [selectedWorkloadType, setSelectedWorkloadType] = useState('');
-  const [recommendationStatus, setRecommendationStatus] = useState('Open');
+  // In-progress rows stay listed (marked with the fix that is running), as on the Optimize page.
+  const [recommendationStatus, setRecommendationStatus] = useState(['Open', 'InProgress']);
+  const fixesRef = useRef(new Map());
   const [selectedAccountId, setSelectedAccountId] = useState(props?.kubernetes?.id);
   const [accounts, setAccounts] = useState([]);
   const { allCluster } = useData();
@@ -209,7 +213,7 @@ const KubernetesSpotRecommendation = ({ enabledSummary = true, enabledFilters = 
         category: 'K8sSpotRecommendation',
         namespace: selectedNamespace || undefined,
         workloadType: selectedWorkloadType || undefined,
-        status: recommendationStatus ? [recommendationStatus] : undefined,
+        status: recommendationStatus.length > 0 ? recommendationStatus : undefined,
         format: exportFormat,
       });
 
@@ -318,18 +322,20 @@ const KubernetesSpotRecommendation = ({ enabledSummary = true, enabledFilters = 
       .getK8sRecommendation({
         accountId: selectedAccountId,
         category: 'K8sSpotRecommendation',
-        status: recommendationStatus ? [recommendationStatus] : [],
+        status: recommendationStatus,
         recommendation: recommendation,
         limit: rowsPerPage,
         offset: page * rowsPerPage,
         fetchTicket: true,
         resource_ids: props?.resourceIds,
       })
-      .then((res) => {
+      .then(async (res) => {
+        const rawItems = res?.data?.recommendation || [];
+        fixesRef.current = await loadFixesInProgress(rawItems);
         setLoading(false);
         setKubernetesSpotRecommendationCount(res?.data?.recommendation_aggregate?.aggregate?.count || 0);
-        setLastRefreshed(latestUpdatedAt(res?.data?.recommendation || []));
-        let k8sRecommendationData = (res?.data?.recommendation || []).map((item) => {
+        setLastRefreshed(latestUpdatedAt(rawItems));
+        let k8sRecommendationData = rawItems.map((item) => {
           let data = [];
           data.push({
             component: (
@@ -375,7 +381,8 @@ const KubernetesSpotRecommendation = ({ enabledSummary = true, enabledFilters = 
                 onClick={(e) => e.stopPropagation()}
                 sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 'var(--ds-space-1)' }}
               >
-                {hasWriteAccess(item.account_id || selectedAccountId) && (
+                {fixesRef.current.has(item.id) && <FixInProgressChip fix={fixesRef.current.get(item.id)} id={`spot-fix-in-progress-${item.id}`} />}
+                {!fixesRef.current.has(item.id) && hasWriteAccess(item.account_id || selectedAccountId) && (
                   <DsButton
                     tone='secondary'
                     size='xs'
@@ -530,7 +537,10 @@ const KubernetesSpotRecommendation = ({ enabledSummary = true, enabledFilters = 
       <KubernetesSpotUpdatePopupForm
         open={openKubernetesSpotUpdatePopupForm}
         onClose={closeKubernetesSpotUpdatePopupForm}
-        onSuccess={closeKubernetesSpotUpdatePopupForm}
+        onSuccess={() => {
+          closeKubernetesSpotUpdatePopupForm();
+          listSpotRecommendation();
+        }}
         onFailure={closeKubernetesSpotUpdatePopupForm}
         data={kubernetesSpotUpdatePopupFormData}
       />
@@ -635,14 +645,11 @@ const KubernetesSpotRecommendation = ({ enabledSummary = true, enabledFilters = 
               <FilterDropdown
                 id='spot-filter-status'
                 label='Status'
+                multiple
                 options={statusOptions}
-                value={
-                  recommendationStatus
-                    ? { label: recommendationStatus === 'InProgress' ? 'In Progress' : recommendationStatus, value: recommendationStatus }
-                    : null
-                }
-                onSelect={(_e, item) => {
-                  setRecommendationStatus(item?.value || '');
+                value={recommendationStatus.map((s) => ({ label: s === 'InProgress' ? 'In Progress' : s, value: s }))}
+                onSelect={(_e, items) => {
+                  setRecommendationStatus((Array.isArray(items) ? items : []).map((it) => it.value));
                   setPage(0);
                 }}
               />
