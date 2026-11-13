@@ -199,10 +199,11 @@ func reActPromptToolNames(tools []toolcore.NBTool) string {
 // tool read before the loop ends.
 const finalIterationsWarning = 2
 
-// finalIterationsNote tells a top-level planner its iteration budget is nearly
-// spent, so it writes the final answer itself, through the critiqued finish
-// path, instead of the executor's fallback summary writing it unreviewed
-// (#40774). ok is false when the executor set no budget or more remains.
+// finalIterationsNote tells a planner its iteration budget is nearly spent, so
+// it writes the final answer itself (through the critiqued finish path where
+// critique applies) instead of the executor's fallback summary writing it
+// unreviewed (#40774, #40199). ok is false when the executor set no budget or
+// more remains.
 func finalIterationsNote(ctx context.Context) (string, bool) {
 	left, set := ctx.Value(llmruntime.ContextKeyIterationsLeft).(int)
 	if !set || left > finalIterationsWarning {

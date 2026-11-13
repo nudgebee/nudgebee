@@ -257,9 +257,8 @@ const (
 	// ContextKeyPreserveInput forbids evidence truncation, summarization, fallback and continuation for audits.
 	ContextKeyPreserveInput LLMContextKey = "preserve_input"
 	ContextKeyClaimUsageID  LLMContextKey = "claim_usage_id"
-	// ContextKeyIterationsLeft is how many planning iterations a run whose answer
-	// is critiqued has left, counting the current one; set by the executor
-	// before each Plan.
+	// ContextKeyIterationsLeft is how many planning iterations a run has left,
+	// counting the current one; set by the executor before each Plan.
 	ContextKeyIterationsLeft LLMContextKey = "iterations_left"
 )
 

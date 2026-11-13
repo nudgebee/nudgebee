@@ -690,6 +690,20 @@ func (e *plannerExecutor) isTopLevel() bool {
 	return e.agentRequest.ParentAgentId == "" || e.agentRequest.ParentAgentId == e.agentRequest.AgentId
 }
 
+// planContext carries the run's remaining step budget to the planner, which
+// tells the model when it is nearly spent (finalIterationsNote) so it writes
+// the final answer itself instead of being cut off by the cap. Every run gets
+// it, critiqued or not: a chat or sub-agent that hits the cap otherwise ends
+// without the model ever knowing it was about to (#40199).
+func (e *plannerExecutor) planContext(ctx context.Context) context.Context {
+	left := e.maxIterations - e.currentIteration
+	if left <= finalIterationsWarning {
+		e.ctx.GetLogger().Info("plannerexecutor: step budget nearly spent, telling the planner",
+			"agent", e.agent.GetName(), "iterationsLeft", left, "maxIterations", e.maxIterations)
+	}
+	return context.WithValue(ctx, llmruntime.ContextKeyIterationsLeft, left)
+}
+
 // critiqueApplies mirrors the planners' gate for critiquing a final answer:
 // requested explicitly, or a top-level investigation, unless the agent opts out.
 // Only those runs get the finish-now note and the fallback record: other runs
@@ -1110,11 +1124,7 @@ func (e *plannerExecutor) doIteration(
 		_, span = e.ctx.GetTracer().Start(e.ctx.GetContext(), "Agent:Plan")
 		e.ctx.GetLogger().Info("plannerexecutor: generating plan", "agent", e.agent.GetName(), "iteration", e.currentIteration)
 		planStart := time.Now()
-		planCtx := ctx
-		if e.critiqueApplies() {
-			planCtx = context.WithValue(ctx, llmruntime.ContextKeyIterationsLeft, e.maxIterations-e.currentIteration)
-		}
-		actions, finish, err = e.agentPlanner.Plan(planCtx, previousIterationSteps, input["input"])
+		actions, finish, err = e.agentPlanner.Plan(e.planContext(ctx), previousIterationSteps, input["input"])
 		span.End() // End plan span immediately after planning
 		e.ctx.GetLogger().Info("plannerexecutor: plan generation complete", "duration", time.Since(planStart).String(), "actions", len(actions), "hasFinish", finish != nil)
 

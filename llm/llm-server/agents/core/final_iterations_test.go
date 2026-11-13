@@ -15,7 +15,7 @@ import (
 
 func TestFinalIterationsNote(t *testing.T) {
 	_, ok := finalIterationsNote(context.Background())
-	require.False(t, ok, "no budget set: sub-agents and other callers get nothing")
+	require.False(t, ok, "no budget set: callers outside the executor get nothing")
 
 	_, ok = finalIterationsNote(context.WithValue(context.Background(), llmruntime.ContextKeyIterationsLeft, finalIterationsWarning+1))
 	require.False(t, ok)
@@ -130,6 +130,31 @@ func TestRecordUncritiquedSummary(t *testing.T) {
 				require.Equal(t, "summary answer", dao.rows[0].Answer)
 				require.Empty(t, dao.rows[0].Decision, "a fallback summary is not an audit verdict")
 			}
+		})
+	}
+}
+
+// Every run carries its remaining step budget to the planner, not only the
+// critiqued top-level investigations: chats and sub-agents that hit the cap
+// were otherwise cut off without the model ever being told (#40199).
+func TestPlanContextCarriesStepBudgetForEveryRun(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request NBAgentRequest
+	}{
+		{"top-level investigation", NBAgentRequest{AgentId: "a1", Query: "why is the payments pod not ready"}},
+		{"top-level plain query", NBAgentRequest{AgentId: "a1", Query: "list pods"}},
+		{"sub-agent", NBAgentRequest{AgentId: "a2", ParentAgentId: "a1", Query: "list pods"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &plannerExecutor{ctx: llmOverrideContext(), agent: notebookOptOutAgent{}, agentRequest: tc.request,
+				maxIterations: 10, currentIteration: 9}
+			left, ok := e.planContext(context.Background()).Value(llmruntime.ContextKeyIterationsLeft).(int)
+			require.True(t, ok)
+			require.Equal(t, 1, left)
+			note, ok := finalIterationsNote(e.planContext(context.Background()))
+			require.True(t, ok)
+			require.Contains(t, note, "You have 1 planning step(s) left")
 		})
 	}
 }
