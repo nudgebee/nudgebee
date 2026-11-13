@@ -380,25 +380,36 @@ func allocationSpendView(groupBy string) string {
 }
 
 // allocationQueryLines says how the allocation queries read spend lines. Every
-// dimension but service lives on the crawled resource, so spend is summed per
-// resource and joined to it. A bill line names its own service, so
-// group_by=service takes it from the line, as the Spend tab does, and keeps the
-// lines no crawled resource matches unless a namespace scope needs the resource.
-// It also keeps negative lines (a Savings Plan's offset of the usage it covers
-// is billed under that usage's service), so the services add up to the bill.
+// dimension but service, region and resource_type lives on the crawled
+// resource, so spend is summed per resource and joined to it. A bill line names
+// its own service, region and type, so those take the value from the line, as
+// the Spend tab does, and keep the lines no crawled resource matches unless a
+// namespace scope needs the resource. Region and type fall back to the resource
+// for lines without them (k8s accounts' node lines). They also keep negative
+// lines (a Savings Plan's offset of the usage it covers is billed under that
+// usage's service, region and type), so the values add up to the bill.
 type allocationQueryLines struct {
-	dim, service, groupBy, join, keep string
+	dim, lineDim, groupBy, join, keep string
 }
 
 func allocationLines(groupBy, namespaceScope string) allocationQueryLines {
-	if groupBy != "service" {
+	dim := "COALESCE(NULLIF(s.line_dim, ''), res.dim)"
+	var lineDim string
+	switch groupBy {
+	case "service":
+		lineDim, dim = SpendServiceExpr("spends"), "s.line_dim"
+	case "region":
+		lineDim = "spends.tags -> 'nb_resource_region_code' ->> 0"
+	case "resource_type":
+		lineDim = "spends.tags -> 'nb_resource_type' ->> 0"
+	default:
 		return allocationQueryLines{dim: "res.dim", groupBy: "spends.cloud_resource_id", join: "INNER JOIN", keep: "s.amount > 0"}
 	}
 	join := "LEFT JOIN"
 	if namespaceScope != "" {
 		join = "INNER JOIN"
 	}
-	return allocationQueryLines{dim: "s.service", service: SpendServiceExpr("spends") + " AS service, ", groupBy: "1, 2", join: join, keep: "s.amount <> 0"}
+	return allocationQueryLines{dim: dim, lineDim: lineDim + " AS line_dim, ", groupBy: "1, 2", join: join, keep: "s.amount <> 0"}
 }
 
 func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId, groupBy, tagKey, filter, namespaceScope string, currency *string, windowStart, windowEnd time.Time) ([]allocationRow, error) {
@@ -498,7 +509,7 @@ func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId
 		FROM cur
 		FULL OUTER JOIN prev ON prev.dim = cur.dim%[4]s
 		ORDER BY COALESCE(cur.amount, 0) DESC, COALESCE(prev.amount, 0) DESC
-		LIMIT 25`, dimExpr, resourceFilter, spendFilter+view, dimFilter, lines.dim, lines.service, lines.groupBy, lines.join, lines.keep)
+		LIMIT 25`, dimExpr, resourceFilter, spendFilter+view, dimFilter, lines.dim, lines.lineDim, lines.groupBy, lines.join, lines.keep)
 
 	rows := []allocationRow{}
 	err := dbManager.Db.Select(&rows, query, args...)
@@ -538,7 +549,7 @@ func querySpendScopeTotal(dbManager *common.DatabaseManager, tenantId, accountId
 		%[5]s (
 			SELECT cr.id FROM cloud_resourses cr WHERE cr.tenant = $1%[2]s
 		) sub ON s.cloud_resource_id = sub.id
-		WHERE %[6]s`, spendFilter+allocationSpendView(groupBy), resourceFilter, lines.service, lines.groupBy, lines.join, lines.keep)
+		WHERE %[6]s`, spendFilter+allocationSpendView(groupBy), resourceFilter, lines.lineDim, lines.groupBy, lines.join, lines.keep)
 
 	var total float64
 	err := dbManager.Db.Get(&total, query, args...)
