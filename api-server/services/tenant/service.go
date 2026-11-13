@@ -2131,6 +2131,9 @@ func UpdateNotificationChannelMapping(ctx *security.RequestContext, request Noti
 	if err != nil {
 		return NotificationChannelMappingUpdateResponse{}, err
 	}
+	if err := requireTenantAccounts(ctx.GetSecurityContext(), request.AccountId); err != nil {
+		return NotificationChannelMappingUpdateResponse{}, err
+	}
 
 	manager, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {

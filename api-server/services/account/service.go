@@ -1635,6 +1635,10 @@ func CloudUpdateCloudformationPermissions(context *security.RequestContext, req 
 }
 
 func AzureEventGridOnboardUrl(context *security.RequestContext, req AzureEventGridOnboardRequest) (AzureEventGridOnboardResponse, error) {
+	if !context.GetSecurityContext().CanAccessAccount(req.AccountId, security.SecurityAccessTypeUpdate) {
+		return AzureEventGridOnboardResponse{}, common.ErrorUnauthorized("unauthorized")
+	}
+
 	err := common.ValidateStruct(req)
 	if err != nil {
 		return AzureEventGridOnboardResponse{}, err
@@ -1763,6 +1767,10 @@ func AzureEventGridOnboardUrl(context *security.RequestContext, req AzureEventGr
 }
 
 func AwsEventBridgeOnboardUrl(context *security.RequestContext, req AwsEventBridgeOnboardRequest) (AwsEventBridgeOnboardResponse, error) {
+	if !context.GetSecurityContext().CanAccessAccount(req.AccountId, security.SecurityAccessTypeUpdate) {
+		return AwsEventBridgeOnboardResponse{}, common.ErrorUnauthorized("unauthorized")
+	}
+
 	err := common.ValidateStruct(req)
 	if err != nil {
 		return AwsEventBridgeOnboardResponse{}, err

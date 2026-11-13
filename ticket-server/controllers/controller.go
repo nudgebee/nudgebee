@@ -51,17 +51,25 @@ func AddTicketConfiguration(ctx *gin.Context) {
 		return
 	}
 
+	// A blank secret on edit keeps the stored one - here by rehydration, and in
+	// SaveTicketConfiguration (matched by id or by name) by skipping blank values.
+	// Either way the stored secret must not go to a URL other than the stored one.
+	existing, err := services.LoadExistingConfig(configuration.ID, configuration.Tenant, configuration.Name, configuration.Tool)
+	if err != nil {
+		slog.Error("Failed to load existing integration", "tool", configuration.Tool, "name", configuration.Name, "error", err)
+		ctx.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to load existing integration: %v", err)})
+		return
+	}
+	if err := services.CheckKeptSecretEndpoint(configuration, existing); err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+
 	// On edit, the frontend omits the password when the user didn't re-enter it,
 	// and never sends auth_type. Rehydrate whatever the request left blank from
 	// the stored integration so auth validation runs against the real config —
 	// auth_type in particular selects the GitHub App vs user-token branch.
 	if services.ShouldRehydrateCredentials(configuration.ID, configuration.Password, configuration.AuthType, configuration.PrivateKey) {
-		existing, err := services.LoadExistingConfig(configuration.ID, configuration.Tenant, configuration.Name, configuration.Tool)
-		if err != nil {
-			slog.Error("Failed to load existing integration", "tool", configuration.Tool, "name", configuration.Name, "error", err)
-			ctx.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to load existing integration: %v", err)})
-			return
-		}
 		if existing.Found {
 			if configuration.Password == "" {
 				configuration.Password = existing.Password
@@ -728,6 +736,10 @@ func TestConnectionByConfig(ctx *gin.Context) {
 				Tool:    configuration.Tool,
 				Error:   fmt.Sprintf("failed to load existing integration: %v", err),
 			})
+			return
+		}
+		if err := services.CheckKeptSecretEndpoint(configuration, existing); err != nil {
+			ctx.JSON(http.StatusOK, models.TestConnectionResponse{Success: false, Tool: configuration.Tool, Error: err.Error()})
 			return
 		}
 		if existing.Found {

@@ -54,18 +54,16 @@ func TestActionsRefuseAnotherTenantsAccount(t *testing.T) {
 			input:   map[string]any{"account_id": accessTestForeignAccount},
 		},
 		{
-			name:        "applications_execute_profile",
-			action:      "applications_execute_profile",
-			handler:     func(a *ActionRequest, c *gin.Context) { handleApplicationEvent(a, c, nil, nil, slog.Default()) },
-			input:       map[string]any{"account_id": accessTestForeignAccount, "namespace": "ns", "pod_name": "pod"},
-			confirmMiss: true,
+			name:    "applications_execute_profile",
+			action:  "applications_execute_profile",
+			handler: func(a *ActionRequest, c *gin.Context) { handleApplicationEvent(a, c, nil, nil, slog.Default()) },
+			input:   map[string]any{"account_id": accessTestForeignAccount, "namespace": "ns", "pod_name": "pod"},
 		},
 		{
-			name:        "applications_get_profile_status",
-			action:      "applications_get_profile_status",
-			handler:     func(a *ActionRequest, c *gin.Context) { handleApplicationEvent(a, c, nil, nil, slog.Default()) },
-			input:       map[string]any{"account_id": accessTestForeignAccount, "profile_id": "task-1"},
-			confirmMiss: true,
+			name:    "applications_get_profile_status",
+			action:  "applications_get_profile_status",
+			handler: func(a *ActionRequest, c *gin.Context) { handleApplicationEvent(a, c, nil, nil, slog.Default()) },
+			input:   map[string]any{"account_id": accessTestForeignAccount, "profile_id": "task-1"},
 		},
 		{
 			// It used to run the insight rules on any account of any tenant.
@@ -127,10 +125,9 @@ func TestActionsRefuseAnotherTenantsAccount(t *testing.T) {
 	}
 }
 
-// The profile actions are open to read-only and tenant_usage roles, so they
-// check only that the account is the caller's tenant's: an own-tenant account
-// must get past the check (the handler then fails later, on the unmocked task
-// lookup, not with 403).
+// The profile status read needs read access to the account: a tenant admin's
+// own-tenant account must get past the check (the handler then fails later, on
+// the unmocked task lookup, not with 403).
 func TestProfileActionAllowsOwnTenantAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	mock := mockMetastore(t)

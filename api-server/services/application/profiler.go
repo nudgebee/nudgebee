@@ -128,7 +128,9 @@ func GetProfileStatus(
 			`SELECT id, status, response
              FROM agent_task
              WHERE id = $1
-               AND cloud_account_id = $2`,
+               AND cloud_account_id = $2
+               AND action = 'pod_profiler'
+               AND source = 'profiler'`,
 			taskID,
 			accountID,
 		).

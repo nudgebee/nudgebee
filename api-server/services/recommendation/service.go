@@ -176,6 +176,12 @@ func ApplyRecommendation(ctx *security.RequestContext, query RecommendationApply
 	if r.Id == "" {
 		return RecommendationApplyResponse{}, fmt.Errorf("recommendation: recommendation not found - %s", query.RecommendationId)
 	}
+	// The recommendation is looked up by id alone; refuse one that is not on the
+	// account (and tenant) the caller was authorized for, before anything is
+	// written for it.
+	if r.CloudAccountId != query.AccountId || r.TenantId != ctx.GetSecurityContext().GetTenantId() {
+		return RecommendationApplyResponse{}, fmt.Errorf("recommendation: recommendation not found - %s", query.RecommendationId)
+	}
 
 	a, err := account.GetAccount(ctx, query.AccountId)
 	if err != nil {

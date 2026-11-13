@@ -718,3 +718,45 @@ func TestIsGithubNoAccess(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckKeptSecretEndpoint: a stored secret is reused only against the
+// stored endpoint, so an edit/test can't send the tenant's token to a URL the
+// caller picks without re-entering the token.
+func TestCheckKeptSecretEndpoint(t *testing.T) {
+	stored := ExistingConfig{Found: true, URL: "https://acme.atlassian.net", Password: "stored-token"}
+	cases := []struct {
+		name     string
+		config   models.TicketConfigurations
+		existing ExistingConfig
+		wantErr  bool
+	}{
+		{"same URL, password kept", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net/"}, stored, false},
+		{"same host, other case and path, password kept", models.TicketConfigurations{Tool: "jira", URL: "HTTPS://Acme.Atlassian.net/jira"}, stored, false},
+		{"no scheme reads as https", models.TicketConfigurations{Tool: "jira", URL: "acme.atlassian.net"}, stored, false},
+		{"explicit default port", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net:443"}, stored, false},
+		{"other host, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "https://attacker.example.com"}, stored, true},
+		{"lookalike host, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net.example.com"}, stored, true},
+		{"userinfo trick, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net@attacker.example.com"}, stored, true},
+		{"other port, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net:8443"}, stored, true},
+		{"https downgraded to http, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "http://acme.atlassian.net"}, stored, true},
+		{"other host, password re-entered", models.TicketConfigurations{Tool: "jira", URL: "https://attacker.example.com", Password: "new"}, stored, false},
+		{"blank URL keeps stored / provider default", models.TicketConfigurations{Tool: "jira"}, stored, false},
+		{"no stored integration", models.TicketConfigurations{Tool: "jira", URL: "https://attacker.example.com"}, ExistingConfig{}, false},
+		{"stored integration without a secret", models.TicketConfigurations{Tool: "jira", URL: "https://attacker.example.com"}, ExistingConfig{Found: true, URL: "https://acme.atlassian.net"}, false},
+		{"github default URL stored blank", models.TicketConfigurations{Tool: "github", URL: "https://api.github.com"}, ExistingConfig{Found: true, Password: "ghp"}, false},
+		{"github other host, PAT kept -> refused", models.TicketConfigurations{Tool: "github", URL: "https://ghe.attacker.example.com/api/v3"}, ExistingConfig{Found: true, URL: "https://api.github.com", Password: "ghp"}, true},
+		{"github App private key kept, other host -> refused", models.TicketConfigurations{Tool: "github", AuthType: "application", URL: "https://ghe.attacker.example.com", Password: "42"}, ExistingConfig{Found: true, URL: "https://ghe.example.com", Password: "42", PrivateKey: "pem"}, true},
+		{"github App private key re-entered, other host", models.TicketConfigurations{Tool: "github", AuthType: "application", URL: "https://ghe.other.example.com", Password: "42", PrivateKey: "new-pem"}, ExistingConfig{Found: true, URL: "https://ghe.example.com", Password: "42", PrivateKey: "pem"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckKeptSecretEndpoint(tc.config, tc.existing)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("CheckKeptSecretEndpoint() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil && !errors.Is(err, ErrKeptSecretNewEndpoint) {
+				t.Fatalf("CheckKeptSecretEndpoint() error = %v, want ErrKeptSecretNewEndpoint", err)
+			}
+		})
+	}
+}

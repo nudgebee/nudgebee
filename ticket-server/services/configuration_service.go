@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -68,6 +69,7 @@ func ValidateAndGetMetadataWithContext(ctx context.Context, configuration models
 // flows rehydrate when the request omits them. Found reports whether the
 // integration was located at all (independent of whether a secret is stored).
 type ExistingConfig struct {
+	URL        string
 	Password   string
 	AuthType   string
 	AppID      string
@@ -124,7 +126,7 @@ func LoadExistingConfig(id, tenant, name, tool string) (ExistingConfig, error) {
 	}
 	if err := dbManager.Select(&rows, `
 		SELECT name, value FROM integration_config_values
-		WHERE integration_id = $1 AND name IN ('password', 'auth_type', 'app_id', 'private_key')
+		WHERE integration_id = $1 AND name IN ('url', 'password', 'auth_type', 'app_id', 'private_key')
 	`, ids[0]); err != nil {
 		return result, fmt.Errorf("lookup stored integration config: %w", err)
 	}
@@ -143,6 +145,8 @@ func LoadExistingConfig(id, tenant, name, tool string) (ExistingConfig, error) {
 			} else {
 				result.PrivateKey = plaintext
 			}
+		case "url":
+			result.URL = row.Value
 		case "auth_type":
 			result.AuthType = row.Value
 		case "app_id":
@@ -248,6 +252,57 @@ func VerifyNudgebeeGithubAppLink(ctx context.Context, configuration models.Ticke
 // A GitHub App edit without a private key also reloads, to keep the stored key.
 func ShouldRehydrateCredentials(id, password, authType, privateKey string) bool {
 	return id != "" && (password == "" || authType == "" || (authType == "application" && privateKey == ""))
+}
+
+// ErrKeptSecretNewEndpoint refuses reusing a saved credential against a URL
+// other than the saved one: the caller would otherwise choose where the
+// tenant's stored token is sent.
+var ErrKeptSecretNewEndpoint = errors.New("the saved credential can only be used with the saved URL; re-enter the credential to test or save a different URL")
+
+// CheckKeptSecretEndpoint returns ErrKeptSecretNewEndpoint when configuration
+// leaves a stored secret blank (password, or a GitHub App private key) - so the
+// stored one would be used - while pointing at a different endpoint than the
+// stored integration. A blank URL keeps the stored one on save and selects the
+// provider's own default endpoint on test, so it is not a change.
+func CheckKeptSecretEndpoint(configuration models.TicketConfigurations, existing ExistingConfig) error {
+	if !existing.Found || strings.TrimSpace(configuration.URL) == "" {
+		return nil
+	}
+	keepsSecret := (configuration.Password == "" && existing.Password != "") ||
+		(configuration.PrivateKey == "" && existing.PrivateKey != "")
+	if !keepsSecret {
+		return nil
+	}
+	storedURL := existing.URL
+	if configuration.Tool == "github" && storedURL == "" {
+		storedURL = "https://api.github.com"
+	}
+	if endpointOf(configuration.URL) != endpointOf(storedURL) {
+		return ErrKeptSecretNewEndpoint
+	}
+	return nil
+}
+
+// endpointOf reduces a URL to the scheme and host (with port) credentials are
+// sent to, lowercased, with the scheme's default port dropped. A URL without a
+// scheme is read as https, the way the tool clients read it.
+func endpointOf(raw string) string {
+	raw = strings.TrimSpace(raw)
+	lower := strings.ToLower(raw)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return strings.ToLower(strings.TrimRight(raw, "/"))
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	defaultPort := map[string]string{"https": "443", "http": "80"}[scheme]
+	if port := u.Port(); port != "" && port != defaultPort {
+		host += ":" + port
+	}
+	return scheme + "://" + host
 }
 
 // configValue is one integration_config_values row written by SaveTicketConfiguration.

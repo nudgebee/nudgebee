@@ -2015,6 +2015,9 @@ func handleEventGetRecurrenceInfo(h *ActionRequest, c *gin.Context, ctx *securit
 		c.JSON(http.StatusBadRequest, common.ErrorActionBadRequest("event_id is required"))
 		return
 	}
+	if !requireEventAccountAccess(c, ctx, eventID) {
+		return
+	}
 
 	resp, err := triage.GetRecurrenceInfo(ctx, triage.RecurrenceInfoRequest{EventID: eventID})
 	if err != nil {

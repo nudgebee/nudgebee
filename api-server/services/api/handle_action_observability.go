@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"nudgebee/services/common"
 	"nudgebee/services/observability"
+	"nudgebee/services/security"
 
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel/metric"
@@ -39,6 +40,10 @@ func handleAccountProviderAction(
 			RespondError(c, err)
 			return
 		}
+		if !ctx.GetSecurityContext().CanAccessAccount(request.AccountId, security.SecurityAccessTypeRead) {
+			RespondError(c, common.ErrorUnauthorized("Not Allowed"))
+			return
+		}
 		resp, err := observability.ListProviderCapabilities(ctx, request.AccountId)
 		if err != nil {
 			c.JSON(500, common.ErrorActionBadRequest(err.Error()))
@@ -60,6 +65,10 @@ func handleAccountProviderAction(
 		}
 		if err := common.ValidateStruct(request); err != nil {
 			RespondError(c, err)
+			return
+		}
+		if !ctx.GetSecurityContext().CanAccessAccount(request.AccountId, security.SecurityAccessTypeRead) {
+			RespondError(c, common.ErrorUnauthorized("Not Allowed"))
 			return
 		}
 		resp, err := observability.GetLabelMapping(ctx, request)
@@ -86,6 +95,10 @@ func handleAccountProviderAction(
 		}
 		if err := common.ValidateStruct(request); err != nil {
 			RespondError(c, err)
+			return
+		}
+		if !ctx.GetSecurityContext().CanAccessAccount(request.AccountId, security.SecurityAccessTypeRead) {
+			RespondError(c, common.ErrorUnauthorized("Not Allowed"))
 			return
 		}
 		resp, err := observability.GetDefaultProvider(

@@ -474,9 +474,9 @@ func CreateIssue(ctx *gin.Context, ticket models.Ticket) (models.TicketInsertRes
 }
 
 // checkIfTicketExistsAndAddComment looks for tickets already created for the
-// same reference, scoped to the requesting tenant, integration and project so
-// a ticket from another integration/repo (or another tenant) can never satisfy
-// the dedup. The project filter is skipped when the request has no project_key
+// same reference, scoped to the requesting tenant, account, integration and
+// project so a ticket from another integration/repo (or another tenant or
+// account) can never satisfy the dedup. The project filter is skipped when the request has no project_key
 // (tools where it's optional).
 func checkIfTicketExistsAndAddComment(ctx *gin.Context, configuration models.TicketConfigurations, ticket models.Ticket) ([]models.Ticket, error) {
 	dbManager, err := database.GetDatabaseManager()
@@ -490,9 +490,9 @@ func checkIfTicketExistsAndAddComment(ctx *gin.Context, configuration models.Tic
 		       severity, status, url, description, project_key
 		FROM tickets
 		WHERE reference_id = $1 AND platform = $2 AND tenant = $3
-		  AND integration_id = $4
+		  AND integration_id = $4 AND account_id = $6
 		  AND ($5 = '' OR project_key = $5)`,
-		ticket.ReferenceID, configuration.Tool, ticket.Tenant, ticket.IntegrationID, ticket.ProjectKey)
+		ticket.ReferenceID, configuration.Tool, ticket.Tenant, ticket.IntegrationID, ticket.ProjectKey, ticket.AccountID)
 	if err != nil {
 		slog.Error("Error querying existing tickets", "error", err)
 		return nil, err

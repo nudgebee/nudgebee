@@ -1893,9 +1893,7 @@ actions:
         - name: X-ACTION-TOKEN
           value_from_env: LLM_SERVER_TOKEN
     permissions:
-      - role: tenant_admin_readonly
       - role: tenant_admin
-      - role: account_admin_readonly
       - role: account_admin
     comment: Append-supersede (correct subject/rationale) or promote-to-global (set promote_to_global=true). Tenant-scope edits gated server-side on tenant_admin.
   - name: ai_memory_update_pattern
@@ -1907,9 +1905,7 @@ actions:
         - name: X-ACTION-TOKEN
           value_from_env: LLM_SERVER_TOKEN
     permissions:
-      - role: tenant_admin_readonly
       - role: tenant_admin
-      - role: account_admin_readonly
       - role: account_admin
     comment: Edit a single pattern row — set `description` to overwrite, or `pinned` to toggle the pin flag.
   - name: ai_memory_execute_maintenance
