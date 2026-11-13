@@ -81,7 +81,7 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 			SL1OwnerAccountKey: {
 				Type:             core.ToolSchemaTypeArray,
 				DisplayName:      "Service provider account",
-				Description:      "Your own account. It sees every SL1 organization; through a forager, requests go through this account's forager. It must also be selected above.",
+				Description:      "Your own account. It sees every SL1 organization. It must also be selected above.",
 				Default:          "",
 				AutoGenerateFunc: "listAccounts",
 				SingleSelect:     true,
@@ -105,11 +105,12 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 				Default:     false,
 			},
 			SL1ConnectionModeKey: {
-				Type: core.ToolSchemaTypeString,
-				Description: "How Nudgebee reaches SL1: directly, or (beta) through a forager in your network. " +
-					"Through a forager the request goes through the service provider account's forager.",
-				Default:    SL1ConnectionModeDirect,
-				Enum:       []any{SL1ConnectionModeDirect, SL1ConnectionModeVMAgent},
+				Type:        core.ToolSchemaTypeString,
+				Description: "How Nudgebee reaches SL1. Nudgebee calls the SL1 URL directly.",
+				Default:     SL1ConnectionModeDirect,
+				// The forager mode (SL1ConnectionModeVMAgent) is kept in code but not offered
+				// until it has been tested end to end; add it back here to enable it.
+				Enum:       []any{SL1ConnectionModeDirect},
 				Priority:   92,
 				IsTestable: true,
 			},

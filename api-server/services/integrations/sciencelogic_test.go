@@ -108,6 +108,13 @@ func TestScienceLogicDefaultFlagIsTheStandardCheckbox(t *testing.T) {
 	assert.Equal(t, core.IntegrationCategoryMetrics, ScienceLogic{}.Category())
 }
 
+// The forager mode is not offered until it has been tested end to end.
+func TestScienceLogicOffersOnlyDirectConnection(t *testing.T) {
+	prop := ScienceLogic{}.ConfigSchema().Properties[SL1ConnectionModeKey]
+	assert.Equal(t, []any{SL1ConnectionModeDirect}, prop.Enum)
+	assert.Equal(t, SL1ConnectionModeDirect, prop.Default)
+}
+
 const (
 	acctOwner = "11111111-1111-1111-1111-111111111111"
 	acctA     = "22222222-2222-2222-2222-222222222222"
