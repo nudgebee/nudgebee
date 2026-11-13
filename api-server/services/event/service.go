@@ -3637,9 +3637,10 @@ func publishEventEnrichment(sc *security.RequestContext, eventId, tenantId, acco
 		config.Config.RabbitMqEventEnrichExchange,
 		config.Config.RabbitMqEventEnrichQueue,
 		eventtypes.EventEnrichmentMessage{
-			EventID:   eventId,
-			TenantID:  tenantId,
-			AccountID: accountId,
+			EventID:      eventId,
+			TenantID:     tenantId,
+			AccountID:    accountId,
+			EnqueuedAtMs: time.Now().UnixMilli(),
 		},
 		common.MqPublishWithPersistentDelivery(),
 		common.MqPublishWithBackgroundRetry(),

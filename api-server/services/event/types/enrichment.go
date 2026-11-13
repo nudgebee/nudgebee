@@ -16,4 +16,8 @@ type EventEnrichmentMessage struct {
 	// Attempt counts self-driven retries. A broker requeue redelivers identical
 	// bytes, so a counter can only be carried by republishing the message.
 	Attempt int `json:"attempt,omitempty"`
+	// EnqueuedAtMs is when this delivery was published, in Unix milliseconds. It is
+	// stamped on every publish, retries included, so the consumer can record how
+	// long the message waited in the queue. Zero on messages from older publishers.
+	EnqueuedAtMs int64 `json:"enqueued_at_ms,omitempty"`
 }

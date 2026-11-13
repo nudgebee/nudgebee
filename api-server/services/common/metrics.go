@@ -66,6 +66,7 @@ var (
 	metricsEventProcessingTotal     metric.Int64Counter
 	metricsEventProcessingFailed    metric.Int64Counter
 	metricsEventEnrichmentDuration  metric.Float64Histogram
+	metricsEventEnrichQueueWait     metric.Float64Histogram
 	metricsPlaybookBudgetExhausted  metric.Int64Counter
 	metricsEventPostProcessState    metric.Int64Counter
 	metricsPlaybookActionDuration   metric.Float64Histogram
@@ -161,6 +162,16 @@ func InitMetrics() {
 		meter,
 		"nb_services_event_enrichment_duration",
 		"Duration of asynchronous event playbook enrichment",
+		"s",
+		eventProcessingBuckets,
+	)
+
+	// Time a message spent in the enrichment queue before a worker took it. This,
+	// not the run time above, is what shows one tenant's burst holding up others.
+	metricsEventEnrichQueueWait = mustCreateFloat64Histogram(
+		meter,
+		"nb_services_event_enrich_queue_wait",
+		"Time an event enrichment message waited in its queue before a worker picked it up",
 		"s",
 		eventProcessingBuckets,
 	)
@@ -466,6 +477,19 @@ func MetricsEventEnrichmentDuration(ctx context.Context, duration float64, event
 		attribute.String(MetricKeyTenantID, tenantId),
 		attribute.String(MetricKeyAccountID, accountId),
 		attribute.String("outcome", outcome),
+	))
+}
+
+// MetricsEventEnrichQueueWait records how long one enrichment delivery waited in
+// queue before a worker picked it up.
+func MetricsEventEnrichQueueWait(ctx context.Context, wait float64, queue, tenantId, accountId string) {
+	if metricsEventEnrichQueueWait == nil {
+		return
+	}
+	metricsEventEnrichQueueWait.Record(ctx, wait, metric.WithAttributes(
+		attribute.String("queue", queue),
+		attribute.String(MetricKeyTenantID, tenantId),
+		attribute.String(MetricKeyAccountID, accountId),
 	))
 }
 
