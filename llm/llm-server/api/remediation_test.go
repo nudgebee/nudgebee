@@ -1097,7 +1097,7 @@ func newRunFixture(t *testing.T) *runFixture {
 	t.Helper()
 	db := remediationScratchDB(t, "run_api", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
 		CREATE TABLE event_log_analysis (LIKE public.event_log_analysis INCLUDING ALL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL);
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, cloud_provider text, account_name text, tenant uuid);
 		CREATE TABLE agent (cloud_account_id uuid, type text, status text)`)
 	f := &runFixture{t: t, db: db, account: uuid.NewString(), event: uuid.NewString(), relay: &runRelay{}}
@@ -1922,7 +1922,7 @@ const testPlanJSON = `{"root_cause":"512Mi limit","summary":"Raise the memory li
 func newFollowupFixture(t *testing.T) *followupFixture {
 	t.Helper()
 	db := remediationScratchDB(t, "followup", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, tenant text NOT NULL DEFAULT 'tenant-1');
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, tenant text NOT NULL DEFAULT 'tenant-1', finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant text);
 		CREATE TABLE feature_flag (feature_id text, tenant_id text, account_id uuid, status text);
 		CREATE TABLE llm_watch_tasks (id uuid PRIMARY KEY, account_id uuid NOT NULL, status text NOT NULL,
@@ -2708,7 +2708,7 @@ type slackFixture struct {
 func newSlackFixture(t *testing.T) *slackFixture {
 	t.Helper()
 	db := remediationScratchDB(t, "slack", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text);
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid)`)
 	f := &slackFixture{t: t, db: db, account: uuid.NewString(), event: uuid.NewString(), tenant: uuid.NewString()}
 	_, err := db.Exec(`INSERT INTO cloud_accounts VALUES ($1, $2)`, f.account, f.tenant)

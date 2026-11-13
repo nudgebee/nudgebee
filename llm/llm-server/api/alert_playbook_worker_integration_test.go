@@ -47,7 +47,7 @@ func playbookWorkerDB(t *testing.T) *sqlx.DB {
 	t.Cleanup(func() { _ = db.Close(); _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE"); _ = admin.Close() })
 	_, err = db.Exec(`CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid NOT NULL);
 		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, aggregation_key text,
-			labels jsonb, created_at timestamp NOT NULL DEFAULT now());
+			labels jsonb, created_at timestamp NOT NULL DEFAULT now(), finding_type text);
 		CREATE TABLE event_log_analysis (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), event_id uuid NOT NULL, event_fingerprint text,
 			analysis text, summary text, status text NOT NULL DEFAULT 'COMPLETED', status_reason text, cloud_account_id uuid,
 			event_aggregation_key text, analysis_type varchar NOT NULL, recorded_at timestamp NOT NULL DEFAULT now(), updated_at timestamp DEFAULT now());

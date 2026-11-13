@@ -295,7 +295,7 @@ func newThreadDBFixture(t *testing.T) *threadDBFixture {
 	t.Helper()
 	db := remediationScratchDB(t, "thread", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
 		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, nb_status text,
-			nb_status_changed_at timestamp, labels jsonb, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP);
+			nb_status_changed_at timestamp, labels jsonb, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP, finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid);
 		CREATE SEQUENCE remediation_thread_state_seq`)
 	f := &threadDBFixture{t: t, db: db, account: uuid.NewString(), tenant: uuid.NewString(), main: uuid.NewString()}

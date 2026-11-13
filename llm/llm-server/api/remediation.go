@@ -521,6 +521,9 @@ type RemediationPlan struct {
 	Actions    []RemediationAction     `json:"actions"`
 	// OptionalHardening lists improvements the incident does not require. Never ranked with actions.
 	OptionalHardening []HardeningItem `json:"optional_hardening,omitempty"`
+	// NoMitigation is the agent's reason no command buys time while the alert fires, on a plan with none
+	// (noteNoMitigation adds it to the summary).
+	NoMitigation string `json:"no_mitigation,omitempty"`
 	// OutcomeCheck reads the incident's own signal after the last step (remediation_outcome.go).
 	OutcomeCheck *OutcomeCheck `json:"outcome_check,omitempty"`
 	// Dropped lists alert-rule actions the server removed and why. Not rendered.

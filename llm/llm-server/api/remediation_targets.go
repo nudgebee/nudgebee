@@ -551,7 +551,35 @@ func runReadOnly(ctx *security.RequestContext, accountId, command string) (strin
 		}
 		return stdout, nil
 	}
+	if stdout, failed, ok := readWithoutExitCode(raw); ok {
+		if failed != "" {
+			return "", errors.New(failed)
+		}
+		return stdout, nil
+	}
 	return raw, nil
+}
+
+// readWithoutExitCode reads a relay result that has stdout and stderr but no exit_code, as some agents return
+// (#42850). A read that printed nothing and wrote to stderr failed (a Forbidden): failed is what it wrote, so the
+// read is reported unknown rather than shown as the target's state; so is kubectl's "No resources found", which it
+// writes to stderr, and unknown is the safe reading of it. ok is false when raw is not such a result.
+// Reads only: a write can print only to stderr and still succeed, so parseRelayExecResult keeps such results as output.
+func readWithoutExitCode(raw string) (stdout, failed string, ok bool) {
+	var env relayExecEnvelope
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") || json.Unmarshal([]byte(trimmed), &env) != nil || env.ExitCode != nil || (env.Stdout == nil && env.Stderr == nil) {
+		return "", "", false
+	}
+	if env.Stdout != nil {
+		stdout = *env.Stdout
+	} else if env.Output != nil {
+		stdout = *env.Output
+	}
+	if env.Stderr != nil && strings.TrimSpace(stdout) == "" && strings.TrimSpace(*env.Stderr) != "" {
+		return "", strings.TrimSpace(*env.Stderr), true
+	}
+	return stdout, "", true
 }
 
 // knowledgeGraphKeyNames returns the data key names the knowledge graph holds for one Secret or

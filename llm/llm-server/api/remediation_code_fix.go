@@ -16,20 +16,21 @@ import (
 // person makes the change (or raises it as a pull request) and marks the step done.
 
 // firingPlanRefusal refuses, once, an agent's plan for an alert that is still firing when it offers nothing to do
-// now: no actions and only hardening (a change the incident needs is an action), or only command-less fixes and
-// no mitigation that buys time. The same plan sent again is stored: the agent then has said why none applies.
-// Generic and state-based: it reads the incident's state, not the scenario.
+// now: no actions and only hardening (a change the incident needs is an action), or only command-less fixes with
+// neither a mitigation that buys time nor no_mitigation saying why none does (#42850: before no_mitigation, most
+// first plans were refused here and sent again unchanged). The same plan sent again is stored: the agent then has
+// said why none applies. Generic and state-based: it reads the incident's state, not the scenario.
 func firingPlanRefusal(ctx context.Context, accountId, eventId string, plan RemediationPlan) error {
 	reason := ""
 	switch {
 	case len(plan.Actions) == 0 && len(plan.OptionalHardening) > 0:
 		reason = "the alert is still firing and the plan has no actions: a change the incident needs is an action, with an empty execute_command and a required_change for a change in code or a deployment source, not optional_hardening; and offer a mitigation command that buys time when one exists"
-	case len(plan.Actions) > 0 && !planHasCommandStep(plan):
-		reason = "the alert is still firing and every step is a change in source, which takes a pull request and a deploy: also offer a mitigation command that buys time now when one exists, kind mitigation, with what it does not fix in trade_off"
+	case len(plan.Actions) > 0 && !planHasCommandStep(plan) && strings.TrimSpace(plan.NoMitigation) == "":
+		reason = "the alert is still firing and every step is a change in source, which takes a pull request and a deploy: also offer a mitigation command that buys time now when one exists, kind mitigation, with what it does not fix in trade_off; when none exists, set no_mitigation to why"
 	default:
 		return nil
 	}
-	if !alertStillFiring(ctx, accountId, eventId) {
+	if !mitigationAsked(ctx, accountId, eventId) {
 		return nil
 	}
 	h := sha256.New()
@@ -43,7 +44,7 @@ func firingPlanRefusal(ctx context.Context, accountId, eventId string, plan Reme
 	if !shownTargetState.firstShowing(hex.EncodeToString(h.Sum(nil)), time.Now()) {
 		return nil
 	}
-	return errors.New(reason + ". If none applies, call propose_fix again with the plan unchanged and say why in the summary")
+	return errors.New(reason + ". If none applies, call propose_fix again with the plan unchanged and say why in no_mitigation")
 }
 
 // planHasCommandStep reports whether a step of plan runs a command.
@@ -56,8 +57,9 @@ func planHasCommandStep(plan RemediationPlan) bool {
 	return false
 }
 
-// alertStillFiring reports whether the event's incident fires now (alertStateOf). A var so tests can stub it.
-var alertStillFiring = func(ctx context.Context, accountId, eventId string) bool {
+// mitigationAsked reports whether a plan for the event is asked for a mitigation (asksForMitigation). A var so
+// tests can stub it.
+var mitigationAsked = func(ctx context.Context, accountId, eventId string) bool {
 	dbManager, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		return false
@@ -68,8 +70,29 @@ var alertStillFiring = func(ctx context.Context, accountId, eventId string) bool
 	if err != nil || inc == nil {
 		return false
 	}
-	state, _ := alertStateOf(*inc)
-	return state == "firing"
+	return asksForMitigation(*inc)
+}
+
+// asksForMitigation: the event's incident fires now (alertStateOf) and is one a command on the account can relieve.
+// A failed CI job is not: it is fixed by a change in its repository, and nothing run on the account buys it time.
+func asksForMitigation(inc planEventFacts) bool {
+	state, _ := alertStateOf(inc)
+	return state == "firing" && inc.FindingType != "github_workflow_job"
+}
+
+// noteNoMitigation puts an agent's no_mitigation in the summary of a plan with no command to run, so whoever reads the
+// plan sees why nothing buys time now; with a command it does not apply and is dropped.
+func noteNoMitigation(plan *RemediationPlan) {
+	why := strings.TrimSpace(plan.NoMitigation)
+	plan.NoMitigation = ""
+	if why == "" || planHasCommandStep(*plan) {
+		return
+	}
+	plan.NoMitigation = why
+	note := "No mitigation now: " + strings.TrimRight(why, ".") + "."
+	if !strings.Contains(plan.Summary, note) {
+		plan.Summary = strings.TrimSpace(plan.Summary + " " + note)
+	}
 }
 
 // sourceWhereLabels name where a required change is made, for the cards and the model.

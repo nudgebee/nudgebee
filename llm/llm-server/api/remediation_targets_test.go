@@ -363,6 +363,30 @@ func TestReadOutputKeepsWhatAFixNeedsAndNoSecretValue(t *testing.T) {
 	require.NotEmpty(t, content)
 }
 
+// Some agents return a read's result with no exit_code. A Forbidden written only to stderr is a failed read, never
+// the target's state: shown as state, it sent half of one environment's first plans back with nothing to check (#42850).
+func TestReadWithoutExitCode(t *testing.T) {
+	forbidden := `{"command": "kubectl get resourcequota,limitrange -n shop -o yaml", "stderr": "Error from server (Forbidden): resourcequotas is forbidden: User \"system:serviceaccount:agent:runner\" cannot list resource \"resourcequotas\" in the namespace \"shop\"\n", "stdout": ""}`
+	_, failed, ok := readWithoutExitCode(forbidden)
+	require.True(t, ok)
+	require.Contains(t, failed, "(Forbidden)")
+
+	stdout, failed, ok := readWithoutExitCode(`{"command": "helm get values web -n shop", "stderr": "WARNING: kubeconfig is group-readable", "stdout": "replicaCount: 2\n"}`)
+	require.True(t, ok)
+	require.Empty(t, failed, "output with a warning is output")
+	require.Equal(t, "replicaCount: 2\n", stdout)
+
+	stdout, failed, ok = readWithoutExitCode(`{"output": "kind: List\n", "stderr": "Warning: deprecated API"}`)
+	require.True(t, ok)
+	require.Empty(t, failed, "output under its other name is output")
+	require.Equal(t, "kind: List\n", stdout)
+
+	for _, raw := range []string{`{"stdout": "", "stderr": "x", "exit_code": 1}`, "apiVersion: v1\nitems: []", `{"error": "refused"}`} {
+		_, _, ok := readWithoutExitCode(raw)
+		require.False(t, ok, raw)
+	}
+}
+
 // A read whose output is withheld is unknown, never content, so it cannot trigger a repair with nothing new.
 func TestWithheldReadDoesNotTriggerARepair(t *testing.T) {
 	for _, out := range []string{
