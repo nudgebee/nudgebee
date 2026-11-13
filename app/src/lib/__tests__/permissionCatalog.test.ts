@@ -135,16 +135,18 @@ describe('permissionCatalog', () => {
     'users_get_super_admin_role',
     'tenant_by_user_v2',
     'users_get_details',
-    // Creating or deleting a bee's principal, or the user behind it, is the same
-    // privilege administration.
+    // Creating, changing or deleting a bee's principal, or the user behind it, is
+    // the same privilege administration.
     'bees_create_principal',
+    'bees_update_principal',
     'bees_delete_principal',
     'users_create_bee',
     'bees_create_dashboard',
     'bees_delete_dashboards',
-    // Changing an installed bee's dial and previewing an install are tenant-admin
-    // only in runbook-server.
+    // Changing an installed bee's dial or its accounts, and previewing an install,
+    // are tenant-admin only in runbook-server.
     'bees_update_modes',
+    'bees_update_install',
     'bees_check_install',
     // Connecting the tenant's own bee repository decides which bees its admins
     // can install: tenant-admin only in runbook-server.
