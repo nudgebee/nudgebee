@@ -112,6 +112,7 @@ Each service has its own CLAUDE.md where one exists — **always read it before 
 - `runbook-server/CLAUDE.md` — Automations: rules for tasks, templates, secrets
 - `api-server/services/knowledge_graph/CLAUDE.md` — Knowledge graph subsystem
 - `api-server/services/anomoly/CLAUDE.md` — Anomaly detection subsystem
+- `api-server/services/observability/CLAUDE.md` — Observability providers (metrics, logs, traces, alerts). **Read it before adding a provider or changing one**, even when the change starts in `integrations/`, `app/` or `llm/llm-server/`: it points to the provider integration playbook and its audit scripts, and asks you to update the playbook when you find a gap it does not cover.
 
 Subsystem guides that live under `docs/` rather than beside their code:
 - [`docs/ownership.md`](docs/ownership.md) — Resource ownership (manual assignments + lazily-evaluated rules)
