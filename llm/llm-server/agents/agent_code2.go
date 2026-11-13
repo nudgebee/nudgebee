@@ -1384,6 +1384,7 @@ func (l CodeAgent2) GetSystemPrompt(ctx *security.RequestContext, query core.NBA
 		"If 'raise_pr' is enabled, the system will automatically create a pull request (GitHub) or merge request (GitLab) with the proposed fixes after review.",
 		"You have access to Git repositories (GitHub and GitLab) and can analyze code across multiple languages and frameworks.",
 		"Provide structured analysis results including: root cause summary, affected files/lines, suggested fixes, and reproduction steps if available.",
+		"Each code_analyzer call starts a fresh stateless analysis session: when investigating a repository, batch all related code questions, endpoints, symbols, and error traces into a single comprehensive query rather than making multiple narrow single-function calls.",
 		"If an earlier code_analyzer call in this conversation already returned a 'git_diff' for the same fix and a PR is now wanted, call again with 'raise_pr': true and pass that diff in 'base_diff' — the fix pipeline verifies and re-applies it against current code instead of re-deriving the whole fix (a full re-analysis costs hundreds of thousands of tokens).",
 	}
 	constraints := []string{

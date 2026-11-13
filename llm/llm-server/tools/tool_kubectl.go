@@ -1733,14 +1733,14 @@ func ValidateKubectlReadOnly(command string) error {
 	if !ok || len(words) < 2 {
 		return errors.New("kubectl: not a single kubectl command")
 	}
-	verb := words[1]
+	verb, rest, ok := kubectlVerbAndArgs(words[1:])
 	switch {
-	case strings.HasPrefix(verb, "-"):
-		return errors.New("kubectl: put the verb first (kubectl get ..., not kubectl -n x get ...)")
+	case !ok:
+		return errors.New("kubectl: put a valid verb first (e.g., kubectl get ...)")
 	case strictKubectlReadVerbs[verb]:
 	case kubectlReadSubcommands[verb] != nil:
-		if len(words) < 3 || !kubectlReadSubcommands[verb][words[2]] {
-			return fmt.Errorf("kubectl: %q is not a read", strings.Join(words[1:min(3, len(words))], " "))
+		if len(rest) < 2 || !kubectlReadSubcommands[verb][rest[1]] {
+			return fmt.Errorf("kubectl: %q is not a read", strings.Join(rest[:min(2, len(rest))], " "))
 		}
 	default:
 		return fmt.Errorf("kubectl: %q is not a read", verb)
@@ -1748,10 +1748,10 @@ func ValidateKubectlReadOnly(command string) error {
 	if flag := KubectlTargetOverride(command); flag != "" {
 		return fmt.Errorf("kubectl: %s points the command away from the account's own cluster", flag)
 	}
-	if flag := kubectlFlagHit(words[2:], strictKubectlUnboundedFlags, strictKubectlUnboundedShorthands); flag != "" {
+	if flag := kubectlFlagHit(words[1:], strictKubectlUnboundedFlags, strictKubectlUnboundedShorthands); flag != "" {
 		return fmt.Errorf("kubectl: %s is not allowed in a check NudgeBee runs without a confirmation", flag)
 	}
-	for _, w := range words[2:] {
+	for _, w := range words[1:] {
 		for _, format := range strictKubectlFileOutputs {
 			if strings.Contains(w, format) {
 				return fmt.Errorf("kubectl: output %q reads a file and is not allowed in a check NudgeBee runs without a confirmation", format)

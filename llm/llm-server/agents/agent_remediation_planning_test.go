@@ -28,7 +28,7 @@ func TestRemediationPlanningTurn(t *testing.T) {
 	prompt := agent.GetSystemPrompt(check, planning)
 	assert.Equal(t, remediationAlertPlanningPrompt().Role, prompt.Role)
 	text := strings.Join(prompt.Instructions, " ")
-	for _, want := range []string{"propose_fix", "cause_key", "goal", "empty actions list"} {
+	for _, want := range []string{"propose_fix", "cause_key", "goal", "empty actions list", "set the plan's no_mitigation to why", "never in optional_hardening with an empty actions list"} {
 		assert.Contains(t, text, want)
 	}
 	_, _, err := core.IsAgentToolAuthorizedToProcessRequest(check, agent, planning, core.NBAgentPlannerToolAction{Tool: "run_step"})
