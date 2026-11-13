@@ -427,14 +427,22 @@ func logModeNameV3(m logModeV3) string {
 var (
 	enumerationVerbsREV3 = regexp.MustCompile(`(?i)\b(show|list|summari[sz]e|categori[sz]e|enumerate)\b.{0,30}\b(error|errors|failures|exceptions|issues)\b|what\s+(kinds?\s+of\s+)?errors|\bdistinct\s+errors?\b`)
 	investigationVerbsRE = regexp.MustCompile(`(?i)\bwhy\b|\broot\s+cause\b|\bdiagnos\w*\b|\btroubleshoot\w*\b|\bdebug\w*\b|\binvestigat\w*\b|\bwhat\s+(caused|happened|went\s+wrong|broke|broken)\b|\bwere\s+there\b|\bbroken\b|\bfailing\b|\bcrash\w*\b`)
+	causeWordingRE       = regexp.MustCompile(`(?i)(^|[\s,.;:(])(why|root\s+causes?|diagnose|diagnosing|diagnosis|troubleshoot|troubleshooting|investigate|investigating|what\s+(caused|went\s+wrong))($|[\s,.;:?!)])`)
 )
 
 // classifyLogModeV3 buckets the user's intent: the verbatim user question
-// (OriginalQuery) wins over a parent planner's per-step paraphrase.
+// (OriginalQuery) wins over a parent planner's per-step paraphrase. Asking for a
+// cause beats enumeration: "show errors in checkout, why is it failing" needs the
+// broad fetch around the errors, which ENUMERATION's filtered fetch drops. The
+// looser investigation words do not: "show errors in the crashing pod" is a list.
+// Whole words only, so a name like investigation-service or diagnostics is not asking.
 func classifyLogModeV3(query, originalQuery string) logModeV3 {
 	q := strings.TrimSpace(originalQuery)
 	if q == "" {
 		q = strings.TrimSpace(query)
+	}
+	if causeWordingRE.MatchString(q) {
+		return logModeInvestigationV3
 	}
 	if enumerationVerbsREV3.MatchString(q) {
 		return logModeEnumerationV3
@@ -507,7 +515,7 @@ func logCountPerLabelRule(provider services_server.ObservabilityProvider, modeTa
 	if !tools.LogCountEnabled(provider) {
 		return nil
 	}
-	return []string{"     - **Counts per label:** when the question asks how many lines match per pod / namespace / container / level / time bucket (\"error counts per pod\", \"errors per hour\"), get those numbers with a separate `fetch_logs_direct` call phrased as a count over the question's window — \"count error lines per pod in namespace <ns> in the last <window>\" — which the backend answers by counting every matching line (`\"mode\": \"count\"`). Never count those groups from fetched lines: a fetch stops at its limit. The ban on error keywords above is for the broad fetch: a count names what it counts. Decide this from the current question, not from an alert or event text quoted with it. " + modeTail}
+	return []string{"     - **Counts per label:** when the question asks how many lines match per pod / namespace / container / level / time bucket (\"error counts per pod\", \"errors per hour\"), get those numbers with a separate `fetch_logs_direct` call phrased as a count over the question's window — \"count error lines per pod in namespace <ns> in the last <window>\" — which the backend answers by counting every matching line (`\"mode\": \"count\"`). Never count those groups from fetched lines: a fetch stops at its limit. Decide this from the current question, not from an alert or event text quoted with it. " + modeTail}
 }
 
 // investigationInstructions returns the body for MODE = INVESTIGATION.
@@ -519,7 +527,7 @@ func investigationInstructions(provider services_server.ObservabilityProvider) [
 		"     - Do NOT include words like \"errors\", \"exceptions\", \"failures\", \"5xx\" in the fetch_logs_direct question (those force a body filter at the database that excludes the surrounding context).",
 		"     - For very chatty services that hit the 5000 limit on a 24h window, narrow by container or stream — never by error keyword.",
 	}
-	out = append(out, logCountPerLabelRule(provider, "Keep this broad fetch and the sweeps below for the evidence and the trigger.")...)
+	out = append(out, logCountPerLabelRule(provider, "The ban on error keywords above is for the broad fetch: a count names what it counts. Keep this broad fetch and the sweeps below for the evidence and the trigger.")...)
 	out = append(out,
 		"  4. **Complete the diagnostic evidence.** Reuse evidence already available with sufficient coverage. If error bounds/counts or trigger context are missing and file_ref is non-empty, compute the missing evidence in exactly ONE shell_execute call using Python or a shell pipeline. Do not run a separate action for each pattern or repeat completed calculations.",
 		"     Wait for fetch_logs_direct to finish and use its actual file_ref; never batch analysis with the fetch that creates its input file.",
@@ -560,19 +568,39 @@ func investigationInstructions(provider services_server.ObservabilityProvider) [
 	return out
 }
 
-// enumerationInstructions returns the body for MODE = ENUMERATION.
+// enumerationErrorWords is ENUMERATION's error search: step 3 asks the query for
+// these words and step 4 greps the saved file with them, so the query's filter is
+// step 4's grep pushed down and drops nothing the grep looks for.
+const enumerationErrorWords = "error|fail|warn|exception|fatal|timeout|refused|denied"
+
+// enumerationInstructions returns the body for MODE = ENUMERATION. provider.Provider
+// is empty on an account with no log backend, where the fetch stays broad:
+// buildKubectlLogCommand runs a filter through `grep | head -200`, which would
+// cap the read at 200 lines.
 func enumerationInstructions(provider services_server.ObservabilityProvider) []string {
-	out := []string{
-		"**Workflow (Enumeration):**",
-		"  3. **Broad fetch (no error-keyword body filter).** Phrase with `last 1h, limit 2000` (or the user-specified window). The user wants a comprehensive list of distinct error categories, NOT a single root-cause narrative.",
-		labelAnchorRules(false),
-		"     - Do NOT include error keywords (`errors`, `exceptions`, `failures`) in the question — that adds a body filter that excludes the surrounding context.",
+	out := []string{"**Workflow (Enumeration):**"}
+	namedTermRule := ""
+	if strings.TrimSpace(provider.Provider) == "" {
+		out = append(out,
+			"  3. **Broad fetch (no error-keyword body filter).** Phrase with `last 1h, limit 2000` (or the user-specified window). The user wants a comprehensive list of distinct error categories, NOT a single root-cause narrative.",
+			labelAnchorRules(false),
+			"     - Do NOT include error keywords (`errors`, `exceptions`, `failures`) in the question — that adds a body filter that excludes the surrounding context.",
+		)
+	} else {
+		namedTermRule = " When step 3 filtered on one term the user named, replace `-iE '<word list>'` in this grep with `-iF '<that term>'`, literal so its punctuation can't break the pattern, and keep the rest of the pipeline."
+		words := strings.ReplaceAll(enumerationErrorWords, "|", ", ")
+		out = append(out,
+			"  3. **Filtered fetch (the error filter runs in the query).** Phrase with `last 1h, limit 5000` (or the user-specified window) and ask for lines containing any of these words, ignoring case: "+words+". They are the words step 4's grep looks for, so filtering on them drops nothing step 4 would keep. Reads are newest-first, so an unfiltered fetch spends its limit on the newest few minutes and never reaches the rest of the window. The user wants a comprehensive list of distinct error categories, NOT a single root-cause narrative.",
+			labelAnchorRules(false),
+			"     - The label anchor above says `all logs for`: keep its target but replace those words with the filter, e.g. `\"lines containing any of "+words+" for app <name> in <namespace>, last 1h, limit 5000\"`.",
+			"     - `errors`, `error logs`, `issues`, `failures` and `exceptions` ask for this whole list, never for the word itself. Only when the user named one specific error (a status code, a message, `timeout errors`) filter on what they named instead of the list, and grep for that same term in step 4.",
+		)
 	}
-	out = append(out, logCountPerLabelRule(provider, "When the question asks only for those counts, the count is the whole answer; the broad fetch and pipeline below group by message signature, which a count cannot do, so run them only when the question also asks for the distinct errors.")...)
+	out = append(out, logCountPerLabelRule(provider, "When the question asks only for those counts, the count is the whole answer; the fetch and pipeline below group by message signature, which a count cannot do, so run them only when the question also asks for the distinct errors.")...)
 	out = append(out,
-		"  4. **Per-signature aggregation pipeline (MANDATORY):**",
+		"  4. **Per-signature aggregation pipeline (MANDATORY):**"+namedTermRule,
 		"     ```",
-		"     grep -iE 'error|fail|warn|exception|fatal|timeout|refused|denied' <file_ref> \\",
+		"     grep -iE '"+enumerationErrorWords+"' <file_ref> \\",
 		"       | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+Z?//g; s/[0-9a-f]{8}-[0-9a-f-]+//g; s/[0-9]+(ms|s|MB|KB|GB)//g; s/\\b[0-9]+\\b/N/g' \\",
 		"       | sort | uniq -c | sort -rn > \"grouped-errors.txt\"",
 		"     awk '{groups++; occurrences += $1} END {printf \"distinct=%d occurrences=%d\\n\", groups, occurrences}' \"grouped-errors.txt\"",

@@ -131,6 +131,18 @@ func TestLogAgent_SystemPrompt_MatchesModeClassification(t *testing.T) {
 	}{
 		{"investigation wording", "why is checkout failing", "INVESTIGATION"},
 		{"enumeration wording", "list all distinct errors in checkout", "ENUMERATION"},
+		{"error search wording", "show error logs for namespace demo in the last 1 hour", "ENUMERATION"},
+		{"issues wording", "show issues in checkout", "ENUMERATION"},
+		{"failures wording", "list failures in checkout", "ENUMERATION"},
+		{"exceptions wording", "summarize exceptions in checkout", "ENUMERATION"},
+		{"asking why beats enumeration", "show errors in checkout, why is it failing", "INVESTIGATION"},
+		{"asking what caused beats enumeration", "list errors in checkout and what caused them", "INVESTIGATION"},
+		{"a namespace named diagnostics is not asking", "show errors in the diagnostics namespace", "ENUMERATION"},
+		{"a service named after a cause word is not asking", "list errors from the investigation-service", "ENUMERATION"},
+		{"a hyphenated why is not asking", "list errors for the why-not-app", "ENUMERATION"},
+		{"crashing in an error list stays a list", "show errors in the crashing pod", "ENUMERATION"},
+		{"were there in an error list stays a list", "what errors were there in checkout", "ENUMERATION"},
+		{"crashing without an error list investigates", "checkout is crashing", "INVESTIGATION"},
 		{"routine wording", "show me recent logs for checkout", "ROUTINE"},
 	}
 
@@ -739,7 +751,7 @@ func TestLogAnalysisInstructions_ExecutionAndEvidenceContract(t *testing.T) {
 	}
 	shared := strings.Join(sharedHeaderAndWorkflow(services_server.ObservabilityProvider{}), "\n")
 	require.NotContains(t, shared, "answer from the inline logs, and do NOT call shell_execute")
-	enumeration := strings.Join(enumerationInstructions(services_server.ObservabilityProvider{}), "\n")
+	enumeration := strings.Join(enumerationInstructions(services_server.ObservabilityProvider{Provider: "loki"}), "\n")
 	require.NotContains(t, enumeration, "does NOT need a JSON-aware extractor")
 	require.Contains(t, enumeration, "before applying a top-N display limit")
 	for _, mode := range []logModeV3{logModeRoutineV3, logModeEnumerationV3, logModeInvestigationV3} {
@@ -779,10 +791,53 @@ func TestLogAnalysisInstructions_ModeAndCalculationBoundaries(t *testing.T) {
 	require.NotContains(t, investigation, "timestamp on the first matching line")
 	require.NotContains(t, investigation, "FIRST and LAST matching error line")
 	require.Contains(t, investigation, "earliest observed match as T")
-	enumeration := strings.Join(enumerationInstructions(services_server.ObservabilityProvider{}), "\n")
+	enumeration := strings.Join(enumerationInstructions(services_server.ObservabilityProvider{Provider: "loki"}), "\n")
 	require.Contains(t, enumeration, `> "grouped-errors.txt"`)
 	require.Contains(t, enumeration, "occurrences += $1")
 	require.Less(t, strings.Index(enumeration, "occurrences += $1"), strings.Index(enumeration, `head -20 "grouped-errors.txt"`))
+	require.Contains(t, investigation, "never by error keyword", "INVESTIGATION keeps its broad fetch")
+}
+
+// These check the prompt's wording. Whether the planner turns the wording into a
+// query needs an LLM call, which no test here makes.
+func TestEnumerationInstructions_FetchFilter(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	const words = "error, fail, warn, exception, fatal, timeout, refused, denied"
+	prompt := func(provider string) string {
+		agent := newLogAgent("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", services_server.ObservabilityProvider{Provider: provider})
+		return strings.Join(agent.GetSystemPrompt(ctx, core.NBAgentRequest{Query: "show issues in checkout"}).Instructions, "\n")
+	}
+
+	t.Run("a log backend filters in the query", func(t *testing.T) {
+		body := prompt("otel_clickhouse")
+		require.Contains(t, body, "MODE = ENUMERATION")
+		require.Contains(t, body, "ask for lines containing any of these words, ignoring case: "+words)
+		require.Contains(t, body, "limit 5000")
+		require.Contains(t, body, "replace those words with the filter")
+		require.Contains(t, body, "`issues`")
+		require.Contains(t, body, "**Per-signature aggregation pipeline (MANDATORY):** When step 3 filtered on one term the user named, replace `-iE '<word list>'` in this grep with `-iF '<that term>'`")
+		for _, gone := range []string{"no error-keyword body filter", "limit 2000", "Do NOT include error keywords", "the user's own word", "`level`", "_ilike", "log-text"} {
+			require.NotContains(t, body, gone)
+		}
+	})
+
+	t.Run("no log backend keeps the broad fetch", func(t *testing.T) {
+		body := prompt("")
+		require.Contains(t, body, "MODE = ENUMERATION")
+		require.Contains(t, body, "**Broad fetch (no error-keyword body filter).**")
+		require.Contains(t, body, "limit 2000")
+		require.Contains(t, body, "Do NOT include error keywords")
+		require.NotContains(t, body, "limit 5000")
+		require.NotContains(t, body, "lines containing any of")
+		require.NotContains(t, body, "When step 3 filtered on one term")
+	})
+
+	t.Run("steps 3 and 4 share the list", func(t *testing.T) {
+		require.Equal(t, words, strings.ReplaceAll(enumerationErrorWords, "|", ", "))
+		for _, provider := range []string{"", "loki"} {
+			require.Contains(t, strings.Join(enumerationInstructions(services_server.ObservabilityProvider{Provider: provider}), "\n"), "grep -iE 'error|fail|warn|exception|fatal|timeout|refused|denied' <file_ref>")
+		}
+	})
 }
 
 func TestLogAnalysisInstructions_EvidenceBeforeBounds(t *testing.T) {
@@ -861,6 +916,7 @@ func TestLogAgent_CountQuestionsOutsideRoutineAskTheBackendToCount(t *testing.T)
 	// so the rule leaves it for questions that also ask for the distinct errors.
 	enumeration := strings.Join(enumerationInstructions(countingProvider(t, true)), "\n")
 	assert.Contains(t, enumeration, "run them only when the question also asks for the distinct errors")
+	assert.NotContains(t, enumeration, "the broad fetch and pipeline below", "ENUMERATION's fetch is filtered where the backend counts (#42716)")
 	investigation := strings.Join(investigationInstructions(countingProvider(t, true)), "\n")
 	assert.Contains(t, investigation, "Keep this broad fetch and the sweeps below for the evidence and the trigger.")
 }
@@ -874,7 +930,8 @@ func TestLogCountRules_DecideFromTheCurrentQuestion(t *testing.T) {
 	perLabel := strings.Join(logCountPerLabelRule(provider, ""), "")
 	assert.Contains(t, perLabel, "Decide this from the current question")
 	assert.Contains(t, perLabel, "in the last <window>", "the question's window, not a fixed hour")
-	assert.Contains(t, perLabel, "The ban on error keywords above is for the broad fetch")
+	assert.NotContains(t, perLabel, "The ban on error keywords", "ENUMERATION's fetch is filtered: there is no ban to refer to")
+	assert.Contains(t, strings.Join(investigationInstructions(provider), "\n"), "The ban on error keywords above is for the broad fetch", "INVESTIGATION keeps it, beside its broad fetch")
 	assert.Contains(t, logCountResponseRule(provider), "`total_note` (`total` is a lower bound: say \"at least\")")
 }
 
