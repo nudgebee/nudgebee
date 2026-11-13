@@ -2018,6 +2018,13 @@ query list_k8_issues_count {
       search?: string;
       // Label / resource-tag filter text ("application-name=Citrix"), see eventLabelsClause.
       labelFilter?: string;
+      // The alerts of one incident (Triage Inbox incident row, expanded).
+      incident_id?: string;
+      // Triage Inbox grouped view: drop rows filed under another alert's group.
+      // 'fold' when incident rows are folded too (an incident row is never dropped).
+      hide_grouped_children?: 'fold' | 'group';
+      // The row's priority, not the newest event's: an incident row ranks by its lead alert.
+      priority_by_row?: boolean;
     } = {
       account_id: 'demo',
       onlyGroupingCount: false,
@@ -2148,6 +2155,9 @@ query list_k8_issues_count {
       if (query['resource_ids']?.length) {
         filterParams['resource_id'] = { _in: query['resource_ids'] };
       }
+      if (query['incident_id']) {
+        filterParams['incident_id'] = { _eq: query['incident_id'] };
+      }
       if (query['fingerprint'] && Array.isArray(query['fingerprint']) && query['fingerprint'].length) {
         filterParams['fingerprint'] = { _in: query['fingerprint'] };
       } else if (query['fingerprint'] && !Array.isArray(query['fingerprint'])) {
@@ -2167,10 +2177,14 @@ query list_k8_issues_count {
       if (query['nb_priority']) {
         // "P0,P1" (the urgent band) matches either rank; a single rank matches exactly.
         const ranks = splitRanks(query['nb_priority']);
-        havingParams['latest_computed_priority'] = ranks.length > 1 ? { _in: ranks } : { _eq: query['nb_priority'] };
+        havingParams[query['priority_by_row'] ? 'row_priority' : 'latest_computed_priority'] =
+          ranks.length > 1 ? { _in: ranks } : { _eq: query['nb_priority'] };
       }
       if (query['latest_priority']) {
         havingParams['latest_priority'] = { _eq: query['latest_priority'] };
+      }
+      if (query['hide_grouped_children']) {
+        havingParams[query['hide_grouped_children'] === 'fold' ? 'fold_hidden_child' : 'group_hidden_child'] = { _eq: false };
       }
       const havingCols = Object.keys(havingParams);
       if (query['nb_status']) {

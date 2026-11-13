@@ -18,6 +18,7 @@ import (
 	"nudgebee/services/triage"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -1048,6 +1049,19 @@ func handleIncidentsList(h *ActionRequest, c *gin.Context, ctx *security.Request
 	}
 	if v, ok := h.Input["offset"].(float64); ok {
 		params.Offset = int(v)
+	}
+	if ids, ok := h.Input["incident_ids"].([]interface{}); ok {
+		for _, id := range ids {
+			s, _ := id.(string)
+			if s == "" {
+				continue
+			}
+			if _, err := uuid.Parse(s); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "incident_ids must be incident ids"})
+				return
+			}
+			params.IDs = append(params.IDs, s)
+		}
 	}
 	if ps, ok := h.Input["priorities"].([]interface{}); ok {
 		for _, p := range ps {

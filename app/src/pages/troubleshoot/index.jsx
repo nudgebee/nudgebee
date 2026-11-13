@@ -162,7 +162,8 @@ const TroubleshootPage = () => {
   const canAccessKg = !grantsOnlyUser || hasPermission('kg', 'Read');
 
   // The Incidents tab follows the tenant's INCIDENT_RECORD flag.
-  const [incidentsEnabled, setIncidentsEnabled] = useState(false);
+  // null until the flag is known, so the Triage Inbox waits instead of loading unfolded first.
+  const [incidentsEnabled, setIncidentsEnabled] = useState(null);
   useEffect(() => {
     let active = true;
     hasFeatureAccess('INCIDENT_RECORD')
@@ -332,7 +333,14 @@ const TroubleshootPage = () => {
             />
           </Box>
           <ErrorBoundary key={`${selectedSubTab}-${widgetNonce}-${scopeKey}`}>
-            {selectedSubTab === 0 && <KubernetesGroupedEventsTable isTroubleshootPage={true} hideScopeFilters groupEventType='fingerprint' />}
+            {selectedSubTab === 0 && (
+              <KubernetesGroupedEventsTable
+                isTroubleshootPage={true}
+                hideScopeFilters
+                groupEventType='fingerprint'
+                foldIncidents={incidentsEnabled}
+              />
+            )}
             {selectedSubTab === 1 && <KubernetesEventsTable isTroubleshootPage={true} hideScopeFilters />}
             {selectedSubTab === 2 && <KubernetesGroupedEventsTable isTroubleshootPage={true} hideScopeFilters groupEventType='event_type' />}
             {selectedSubTab === 3 && <KubernetesGroupedEventsTable isTroubleshootPage={true} hideScopeFilters groupEventType='app' />}

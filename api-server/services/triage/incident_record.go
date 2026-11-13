@@ -573,6 +573,8 @@ type IncidentMergedFrom struct {
 // default: most urgent first, open before closed, then newest) or "recent".
 type IncidentListParams struct {
 	AccountIDs []string
+	// IDs narrows the list to these incidents; empty means all.
+	IDs        []string
 	Start, End *time.Time
 	Status     string
 	Priorities []string
@@ -614,8 +616,9 @@ func ListIncidents(ctx context.Context, db sqlx.ExtContext, tenantID string, p I
 		  AND (coalesce(cardinality($2::uuid[]), 0) = 0 OR cloud_account_id = ANY($2::uuid[]))
 		  AND ($3::timestamp IS NULL OR started_at <= $3::timestamp)
 		  AND ($4::timestamp IS NULL OR closed_at IS NULL OR closed_at >= $4::timestamp)
+		  AND (coalesce(cardinality($6::uuid[]), 0) = 0 OR id = ANY($6::uuid[]))
 		ORDER BY started_at DESC LIMIT $5`,
-		tenantID, pq.Array(p.AccountIDs), utcPtr(p.End), utcPtr(p.Start), incidentListScanCap); err != nil {
+		tenantID, pq.Array(p.AccountIDs), utcPtr(p.End), utcPtr(p.Start), incidentListScanCap, pq.Array(p.IDs)); err != nil {
 		return out, fmt.Errorf("failed to list incidents: %w", err)
 	}
 	if len(incidents) == incidentListScanCap {

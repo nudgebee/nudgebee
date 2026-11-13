@@ -348,6 +348,8 @@ export interface IncidentSummary {
 
 export interface IncidentListParams {
   cloud_account_ids?: string[];
+  // Only these incidents (the Triage Inbox opening one incident row).
+  incident_ids?: string[];
   start_time?: number;
   end_time?: number;
   status?: '' | 'open' | 'closed';
@@ -368,6 +370,7 @@ export interface IncidentList {
 const INCIDENTS_LIST = `
 mutation IncidentsList(
   $cloud_account_ids: [String]
+  $incident_ids: [String]
   $start_time: Float
   $end_time: Float
   $status: String
@@ -379,6 +382,7 @@ mutation IncidentsList(
 ) {
   incidents_list(
     cloud_account_ids: $cloud_account_ids
+    incident_ids: $incident_ids
     start_time: $start_time
     end_time: $end_time
     status: $status

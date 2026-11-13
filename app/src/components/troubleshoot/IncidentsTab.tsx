@@ -104,7 +104,7 @@ function mergedTitles(incident: IncidentSummary): Map<string, string> {
   return new Map(incident.merged_from.map((m) => [m.id, m.title]));
 }
 
-function MemberRow({
+export function MemberRow({
   member,
   accountId,
   reason,
@@ -150,7 +150,7 @@ function MemberRow({
   );
 }
 
-function SectionTitle({ children }: { children: React.ReactNode }) {
+export function SectionTitle({ children }: { children: React.ReactNode }) {
   return <Typography sx={{ fontWeight: ds.weight.semibold, fontSize: 'var(--ds-text-body)', marginTop: 'var(--ds-space-2)' }}>{children}</Typography>;
 }
 

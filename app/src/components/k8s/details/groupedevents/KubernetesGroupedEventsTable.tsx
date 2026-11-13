@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useRouter } from 'next/router';
 import SafeIcon from '@shared/icons/SafeIcon';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
@@ -27,6 +27,7 @@ import { snackbar } from '@shared/snackbarService';
 import { Button as DsButton } from '@ui/Button';
 import { DropdownMenu } from '@ui/DropdownMenu';
 import { Label } from '@ui/Label';
+import ToggleGroup from '@ui/ToggleGroup';
 import { FiArrowRight } from 'react-icons/fi';
 
 // APIs & Utils
@@ -52,12 +53,26 @@ import { useEventCloudFilter } from '@hooks/useCloudFilters';
 import { readPersistedFilters, writePersistedFilters } from '@hooks/usePersistedFilters';
 import EventClassifyModal, { type ClassifyUpdate } from '@components/events/EventClassifyModal';
 import { CLASSIFICATION_OPTIONS, TRIAGE_SCORE_INFO, getTriageStatusTooltip } from '@api1/triage';
+import InboxRowPanel from './InboxRowPanel';
 import TicketCreatePopupForm from '@components/tickets/TicketCreatePopupForm';
 import { action } from 'src/utils/actionStyles';
 import CategoryOutlinedIcon from '@mui/icons-material/CategoryOutlined';
 import { infoIcon, TicketsIcon } from '@assets';
 import WorkflowIcon from '@assets/WorkflowIcon';
 import ResourceTagFilter from '@components/events/ResourceTagFilter';
+
+const INBOX_VIEW_OPTIONS = [
+  { value: 'grouped', label: 'Grouped', tooltip: 'One row per incident, and alerts filed under another alert shown inside it.' },
+  { value: 'flat', label: 'Flat', tooltip: 'One row per alert.' },
+];
+
+// Incident lifecycle as the Incidents tab names it.
+const INCIDENT_STATUS: Record<string, { label: string; variant: string }> = {
+  active: { label: 'Active', variant: 'red' },
+  quiet: { label: 'Quiet', variant: 'yellow' },
+  recovered: { label: 'Quiet', variant: 'yellow' },
+  closed: { label: 'Closed', variant: 'grey' },
+};
 
 // --- Types & Interfaces ---
 interface KubernetesGroupedEventsTableProps {
@@ -73,6 +88,11 @@ interface KubernetesGroupedEventsTableProps {
   pageSize?: number;
   /** Omit the search and filter toolbar (for an embedded preview). */
   hideToolbar?: boolean;
+  /** Fold the alerts of one incident into one row (Triage Inbox, tenant incidents flag on).
+   *  null while the flag is still loading: the list waits, so it does not render unfolded first. */
+  foldIncidents?: boolean | null;
+  /** List only the alerts of this incident (an incident row, expanded). */
+  incidentId?: string;
 }
 
 interface DateRange {
@@ -191,6 +211,7 @@ const transformTableData = (
       groupLeaderId: item.incident_group_leader_id,
       aggregationKey: item.aggregation_key,
       hasAlertGroup: Boolean((item.incident_group_size ?? 0) > 0 || item.is_incident_child),
+      incidentId: item.fold_incident_id,
       ...(nbStatus && nbStatus.length > 0 ? { nb_status: nbStatus } : {}),
       ...(cloudResourceId ? { resource_ids: [cloudResourceId] } : {}),
     };
@@ -216,7 +237,7 @@ const transformTableData = (
               confidence={item.latest_score_confidence}
               eventId={item.latest_event_id}
               accountId={item.account_id}
-              canWrite={canWrite}
+              canWrite={canWrite && !item.fold_incident_id}
               onChanged={(newPriority, newScore, newFactors) => onPriorityChange?.(item.latest_event_id, newPriority, newScore, newFactors)}
             />
           ),
@@ -235,6 +256,20 @@ const transformTableData = (
             <Box>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-1)' }}>
                 <Text showAutoEllipsis value={item.subject_owner} style={{ fontWeight: 'var(--ds-font-weight-medium)' }} />
+                {item.fold_incident_id && (
+                  <Tooltip
+                    title={`${item.incident_title} (${
+                      (INCIDENT_STATUS[item.incident_status] ?? { label: item.incident_status }).label
+                    }) — expand for the incident`}
+                  >
+                    <span>
+                      <Chip variant='tag' tone='info' size='xs' data-testid='inbox-incident-chip'>
+                        INCIDENT · {item.incident_proven_count ?? 0} PROVEN
+                        {item.incident_possibly_count ? ` · ${item.incident_possibly_count} POSSIBLY RELATED` : ''}
+                      </Chip>
+                    </span>
+                  </Tooltip>
+                )}
                 {item.is_new_issue && (
                   <Tooltip
                     title={`First seen: ${
@@ -296,7 +331,11 @@ const transformTableData = (
           ),
         },
         {
-          component: (
+          // Triage actions act on one event; on an incident row that would change one alert of
+          // many, so they live on each alert in the opened row instead.
+          component: item.fold_incident_id ? (
+            <Text secondaryText value='Per alert, inside' />
+          ) : (
             <NBStatusBadge
               eventId={item.latest_event_id}
               currentStatus={item.latest_nb_status}
@@ -323,40 +362,44 @@ const transformTableData = (
               >
                 {item.is_investigated ? 'View Analysis' : 'Investigate'}
               </DsButton>
-              <DropdownMenu
-                align='end'
-                minWidth={300}
-                trigger={
-                  <DsButton
-                    tone='secondary'
-                    size='xs'
-                    composition='icon-only'
-                    icon={<CategoryOutlinedIcon />}
-                    aria-label='Classify'
-                    tooltip={canWrite ? 'Classify' : 'You do not have permission to classify'}
-                    disabled={!canWrite}
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                }
-                items={CLASSIFICATION_OPTIONS.map((option) => ({
-                  id: option.value,
-                  label: (
-                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)', whiteSpace: 'normal' }}>
-                      <Typography sx={{ fontWeight: ds.weight.medium, fontSize: ds.text.small, lineHeight: '16px', color: ds.gray[700] }}>
-                        {option.label}
-                      </Typography>
-                      <Typography sx={{ fontSize: ds.text.caption, lineHeight: '14px', color: ds.gray[500] }}>{option.description}</Typography>
-                    </Box>
-                  ),
-                  onSelect: () => onClassify?.(item, option.value),
-                }))}
-              />
-              <ThreeDotsMenu
-                sx={{ ...action.primary }}
-                menuItems={getMenuItems(hasExistingTicket, canWrite, ticketAllowed)}
-                data={item}
-                onMenuClick={onMenuClick}
-              />
+              {!item.fold_incident_id && (
+                <DropdownMenu
+                  align='end'
+                  minWidth={300}
+                  trigger={
+                    <DsButton
+                      tone='secondary'
+                      size='xs'
+                      composition='icon-only'
+                      icon={<CategoryOutlinedIcon />}
+                      aria-label='Classify'
+                      tooltip={canWrite ? 'Classify' : 'You do not have permission to classify'}
+                      disabled={!canWrite}
+                      onClick={(e) => e.stopPropagation()}
+                    />
+                  }
+                  items={CLASSIFICATION_OPTIONS.map((option) => ({
+                    id: option.value,
+                    label: (
+                      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)', whiteSpace: 'normal' }}>
+                        <Typography sx={{ fontWeight: ds.weight.medium, fontSize: ds.text.small, lineHeight: '16px', color: ds.gray[700] }}>
+                          {option.label}
+                        </Typography>
+                        <Typography sx={{ fontSize: ds.text.caption, lineHeight: '14px', color: ds.gray[500] }}>{option.description}</Typography>
+                      </Box>
+                    ),
+                    onSelect: () => onClassify?.(item, option.value),
+                  }))}
+                />
+              )}
+              {!item.fold_incident_id && (
+                <ThreeDotsMenu
+                  sx={{ ...action.primary }}
+                  menuItems={getMenuItems(hasExistingTicket, canWrite, ticketAllowed)}
+                  data={item}
+                  onMenuClick={onMenuClick}
+                />
+              )}
             </Box>
           ),
         },
@@ -496,6 +539,8 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
   hideK8sFilters = false,
   pageSize,
   hideToolbar = false,
+  foldIncidents = false,
+  incidentId,
 }) => {
   const componentId = 'Grouped Events';
   const router = useRouter();
@@ -506,6 +551,14 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
   const tenantId = getCurrentTenant()?.id;
   const persistKey = isTroubleshootPage && tenantId ? `${TROUBLESHOOT_GROUPED_EVENTS_FILTER_STORAGE_KEY}:${tenantId}` : null;
   const persisted = useMemo(() => readPersistedFilters(persistKey), [persistKey]);
+
+  // Triage Inbox view: Grouped (default) folds each incident into one row and hides alerts
+  // filed under another alert's group; Flat is one row per alert, as before.
+  const canGroup = isTroubleshootPage && groupEventType === 'fingerprint' && !incidentId;
+  const [inboxView, setInboxView] = useState<'grouped' | 'flat'>('grouped');
+  const grouped = canGroup && inboxView === 'grouped';
+  const foldMode = grouped && Boolean(foldIncidents);
+  const fetchSeqRef = useRef(0);
 
   // --- State Management ---
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -946,6 +999,12 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
     if (!selectedAccountId.length && !isTroubleshootPage) {
       return;
     }
+    if (foldIncidents === null) {
+      setLoading(true); // the flag decides the query; show loading, not an empty list
+      return;
+    }
+    // A slower response from an earlier request must not overwrite a newer one.
+    const seq = ++fetchSeqRef.current;
 
     setLoading(true);
 
@@ -1019,6 +1078,39 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
       // drill-down, since both are fingerprint-scoped. subject_owner falls back to
       // subject_name for events with no owner, so those keep a row each.
       groupCols = ['tenant_id', 'account_id', 'subject_owner', 'subject_namespace', 'aggregation_key', 'fingerprint'];
+      if (foldMode) {
+        // One row per incident: every column must be an aggregate, because the query engine
+        // adds any plain column to the GROUP BY and would split the incident again.
+        const perAlert = new Set(['subject_owner', 'subject_namespace', 'aggregation_key', 'fingerprint', 'is_new_issue']);
+        cols = [
+          ...cols.filter((c) => !perAlert.has(c)),
+          'fold_key',
+          'fold_incident_id',
+          'incident_title',
+          'incident_status',
+          'incident_cause',
+          'incident_proven_count',
+          'incident_possibly_count',
+          'row_score',
+          'row_priority',
+          'row_subject_owner',
+          'row_subject_namespace',
+          'row_aggregation_key',
+          'row_fingerprint',
+          'row_event_id',
+          'row_title',
+        ];
+        groupCols = ['tenant_id', 'account_id', 'fold_key'];
+      }
+      if (incidentId) {
+        query.incident_id = incidentId;
+      }
+      if (grouped) {
+        query.hide_grouped_children = foldMode ? 'fold' : 'group';
+      }
+      if (foldMode) {
+        query.priority_by_row = true;
+      }
     } else if (groupEventType === 'app') {
       cols = [
         'max_created_at',
@@ -1053,7 +1145,7 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
     const SORT_COLUMN_MAP: Record<string, string> = {
       Count: 'event_count',
       'Event Count': 'event_count',
-      Priority: 'latest_computed_score',
+      Priority: foldMode ? 'row_score' : 'latest_computed_score',
       'Last Occurred': 'max_created_at',
     };
     const apiSortConfig = {
@@ -1063,7 +1155,30 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
 
     try {
       const res: any = await k8sApi.getK8sEventGroupings(perPage, (currentPage - 1) * perPage, query, groupCols, cols, apiSortConfig);
-      const groupings = res?.data?.event_groupings ?? [];
+      if (seq !== fetchSeqRef.current) return;
+      const rows = res?.data?.event_groupings ?? [];
+      // A folded row carries its alert identity as latest_* aggregates; give it the plain
+      // names the row renderer and actions read. An incident row ranks by its most urgent alert.
+      const groupings = foldMode
+        ? rows.map((r: any) => ({
+            ...r,
+            subject_owner: r.row_subject_owner,
+            subject_namespace: r.row_subject_namespace,
+            aggregation_key: r.row_aggregation_key,
+            fingerprint: r.row_fingerprint,
+            // An incident row reads as its lead alert, the one that sets its priority.
+            ...(r.fold_incident_id
+              ? {
+                  latest_computed_score: r.row_score,
+                  latest_computed_priority: r.row_priority,
+                  latest_event_id: r.row_event_id,
+                  latest_title: r.row_title,
+                  incident_group_size: 0,
+                  is_incident_child: false,
+                }
+              : {}),
+          }))
+        : rows;
       setRawEventGroupings(groupings);
       setTotalRows(res.data.event_groupings_aggregate.aggregate.count);
       // Table can render now; ticket badges repopulate as a non-blocking second pass.
@@ -1080,7 +1195,7 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
             ticketRes?.data?.tickets?.forEach((t: any) => {
               map.set(t.reference_id, t);
             });
-            setTicketReferenceMap(map);
+            if (seq === fetchSeqRef.current) setTicketReferenceMap(map);
           } catch (err) {
             console.error('Failed to fetch ticket summaries', err);
           }
@@ -1088,7 +1203,7 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
       }
     } catch (e) {
       console.error(e);
-      setLoading(false);
+      if (seq === fetchSeqRef.current) setLoading(false);
     }
   }, [
     selectedAccountId,
@@ -1116,6 +1231,10 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
     isWorkloadFilterVisible,
     sortConfig,
     cloudResourceId,
+    foldMode,
+    grouped,
+    incidentId,
+    foldIncidents,
   ]);
 
   useEffect(() => {
@@ -1454,6 +1573,20 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
                     }
                   />
                 )}
+                {canGroup && (
+                  <ToggleGroup
+                    id='triage-inbox-view'
+                    selection='single'
+                    size='sm'
+                    ariaLabel='Triage Inbox view'
+                    value={inboxView}
+                    onChange={(v: string) => {
+                      setInboxView(v === 'flat' ? 'flat' : 'grouped');
+                      setCurrentPage(1);
+                    }}
+                    options={INBOX_VIEW_OPTIONS}
+                  />
+                )}
                 <DownloadButton id='triage-inbox-download' size='sm' onClick={() => ({ tableId: componentId, fileName: `${componentId}.csv` })} />
               </Box>
             }
@@ -1540,6 +1673,28 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
                 // The table passes the row's merged drilldownQuery here.
                 if (groupEventType !== 'fingerprint') {
                   return [{ text: 'Events', key: 'events' }];
+                }
+                // Triage Inbox: every row opens the same way (cause line + compact alert rows),
+                // whether it is an incident, an alert group or one alert; all events stay a tab away.
+                if (isTroubleshootPage && !incidentId) {
+                  return [
+                    {
+                      text: dq?.incidentId ? 'Incident' : dq?.hasAlertGroup ? 'Alert group' : 'Alert',
+                      key: 'inbox-row',
+                      componentFn: (_opt: any, q: any) => (
+                        <InboxRowPanel
+                          incidentId={q.incidentId}
+                          groupEventId={q.groupLeaderId || q.latestEventId}
+                          hasAlertGroup={q.hasAlertGroup}
+                          fingerprint={q.fingerprint?.[0]}
+                          accountId={q.accountId}
+                          startTime={q.startTime}
+                          endTime={q.endTime}
+                        />
+                      ),
+                    },
+                    { text: 'All events', key: 'events' },
+                  ];
                 }
                 const eventsTab = { text: 'Events', key: 'events' };
                 const groupedTab = {

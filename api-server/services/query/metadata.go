@@ -777,6 +777,53 @@ var investigationStatusDependentColumns = map[string]bool{
 	"is_investigated": true,
 }
 
+// Columns that add the incident lookup (eim): the incident an event belongs to, read at
+// query time from incident_members, so the Triage Inbox can fold an incident's alerts
+// into one row. Nothing is stored on events: membership, merges and late attaches stay
+// owned by incident_members.
+var incidentFoldColumns = map[string]bool{
+	"fold_key":                true,
+	"incident_id":             true,
+	"fold_incident_id":        true,
+	"incident_title":          true,
+	"incident_status":         true,
+	"incident_cause":          true,
+	"incident_proven_count":   true,
+	"incident_possibly_count": true,
+	"row_score":               true,
+	"row_priority":            true,
+	"row_subject_owner":       true,
+	"row_subject_namespace":   true,
+	"row_aggregation_key":     true,
+	"row_fingerprint":         true,
+	"row_event_id":            true,
+	"row_title":               true,
+	"fold_hidden_child":       true,
+}
+
+// IncidentMemberKeySQL is triage.incidentMemberKey in SQL: the alert name plus the
+// workload it fired on, with pod and ReplicaSet hashes stripped, lower-cased. A
+// difference between the two only leaves an alert unfolded; the parity test pins them.
+const IncidentMemberKeySQL = `lower(btrim(coalesce(events.aggregation_key, ''))) || '|' || lower(btrim(coalesce(events.subject_namespace, ''))) || '|' ||
+	coalesce(nullif(regexp_replace(lower(btrim(coalesce(events.subject_owner, ''))), '-[bcdfghjklmnpqrstvwxz0-9]{6,10}$', ''), ''),
+		regexp_replace(lower(regexp_replace(btrim(coalesce(events.subject_name, '')), '-[bcdfghjklmnpqrstvwxz0-9]{6,10}-[bcdfghjklmnpqrstvwxz0-9]{5}$', '')), '-[bcdfghjklmnpqrstvwxz0-9]{6,10}$', ''))`
+
+// Grouped-row expressions of the incident fold.
+const (
+	foldOwnerSQL      = "COALESCE(NULLIF(events.subject_owner, ''), events.subject_name, '')"
+	foldIncidentIDSQL = "max(eim.incident_id::text)"
+	// The incident's lead alert, as the Incidents tab picks it: a proven, non-chronic
+	// member first, then any non-chronic one, then the highest score.
+	foldLeadOrderSQL = "(coalesce(eim.inc_proven, false) AND NOT coalesce(eim.inc_chronic, false)) DESC, NOT coalesce(eim.inc_chronic, false) DESC, computed_score DESC NULLS LAST, events.created_at DESC"
+)
+
+// foldRowSQL is a row's value of expr: the lead alert's on an incident row, the newest
+// event's otherwise.
+func foldRowSQL(expr string) string {
+	return "CASE WHEN " + foldIncidentIDSQL + " IS NULL THEN (array_agg(" + expr + " ORDER BY events.created_at DESC))[1]" +
+		" ELSE (array_agg(" + expr + " ORDER BY " + foldLeadOrderSQL + "))[1] END"
+}
+
 // Columns that depend on the event_correlations same_incident JOINs
 // (same-subject incident grouping, epic #34655).
 var incidentDependentColumns = map[string]bool{
@@ -786,6 +833,8 @@ var incidentDependentColumns = map[string]bool{
 	"incident_group_size":      true,
 	"is_incident_child":        true,
 	"incident_group_leader_id": true,
+	"fold_hidden_child":        true,
+	"group_hidden_child":       true,
 }
 
 func whereReferencesColumns(where QueryWhereClause, cols map[string]bool) bool {
@@ -1809,6 +1858,32 @@ var table_metadata = map[string]TableDefinition{
 					HAVING count(*) > 0
 				) eia ON true`
 			}
+			// The incident this event fired in: an open or closed, unmerged incident whose
+			// member has the event's key and whose lifetime covers the event (both on the
+			// receive clock). A merged incident's left-behind rows are skipped; the survivor
+			// holds the key. A firing after close belongs to no incident, as on the
+			// Incidents tab. Index lookup on incident_members_key_idx per event.
+			if requestReferencesColumns(request, incidentFoldColumns) {
+				from += ` LEFT JOIN LATERAL (
+					SELECT i.id AS incident_id, i.title AS inc_title, i.status AS inc_status, i.analysis->>'cause' AS inc_cause,
+					       m.is_chronic AS inc_chronic,
+					       i.analysis->'members' @> jsonb_build_array(jsonb_build_object('member_key', m.member_key, 'verdict', 'proven')) AS inc_proven,
+					       (SELECT count(*) FROM jsonb_array_elements(i.analysis->'members') v WHERE v->>'verdict' = 'proven') AS inc_proven_count,
+					       (SELECT count(*) FROM jsonb_array_elements(i.analysis->'members') v WHERE v->>'verdict' = 'possibly_related') AS inc_possibly_count
+					FROM incident_members m
+					JOIN incidents i ON i.id = m.incident_id AND i.tenant = events.tenant AND i.status <> 'merged'
+					WHERE m.cloud_account_id = events.cloud_account_id
+						AND m.member_key = ` + IncidentMemberKeySQL + `
+						/* Only alerts the incident's analysis judged part of it (proven or possibly
+						   related) leave the list; not judged and not part stay as their own rows. */
+						AND (i.analysis->'members' @> jsonb_build_array(jsonb_build_object('member_key', m.member_key, 'verdict', 'proven'))
+						  OR i.analysis->'members' @> jsonb_build_array(jsonb_build_object('member_key', m.member_key, 'verdict', 'possibly_related')))
+						AND events.created_at >= i.started_at - INTERVAL '10 minutes'
+						AND (i.closed_at IS NULL OR events.created_at <= i.closed_at)
+					ORDER BY coalesce(i.closed_at, 'infinity'::timestamp)
+					LIMIT 1
+				) eim ON true`
+			}
 			return from, request, nil
 		},
 		Name:                "event_groupings_v2",
@@ -2180,6 +2255,106 @@ var table_metadata = map[string]TableDefinition{
 			"is_investigated": {
 				Type:         ColumnDefinitionTypeBoolean,
 				Def:          "bool_and(coalesce(eia.is_complete, false)) AND max(eia.completion_ts) >= max(events.created_at) - INTERVAL '24 hours'",
+				IsAggregated: true,
+			},
+			// Incident fold (see incidentFoldColumns). fold_key is the row unit: one
+			// incident, or the usual workload + alert + fingerprint when the event is in none.
+			"fold_key": {
+				Type: ColumnDefinitionTypeString,
+				Def: "COALESCE('inc:' || eim.incident_id::text, 'fp:' || " + foldOwnerSQL +
+					" || '|' || coalesce(events.subject_namespace, '') || '|' || coalesce(events.aggregation_key, '') || '|' || coalesce(events.fingerprint, ''))",
+			},
+			// Per event, for listing one incident's alerts.
+			"incident_id": {
+				Type: ColumnDefinitionTypeString,
+				Def:  "eim.incident_id::text",
+			},
+			"fold_incident_id": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          foldIncidentIDSQL,
+				IsAggregated: true,
+			},
+			"incident_title": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          "max(eim.inc_title)",
+				IsAggregated: true,
+			},
+			"incident_status": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          "max(eim.inc_status)",
+				IsAggregated: true,
+			},
+			"incident_cause": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          "max(eim.inc_cause)",
+				IsAggregated: true,
+			},
+			// Alerts as the Incidents tab counts them: one per alert + workload, not per pod.
+			// The incident's alerts by verdict over its whole life, as the Incidents tab counts them.
+			"incident_proven_count": {
+				Type:         ColumnDefinitionTypeInt,
+				Def:          "coalesce(max(eim.inc_proven_count), 0)",
+				IsAggregated: true,
+			},
+			"incident_possibly_count": {
+				Type:         ColumnDefinitionTypeInt,
+				Def:          "coalesce(max(eim.inc_possibly_count), 0)",
+				IsAggregated: true,
+			},
+			// An incident row reads as its lead alert (foldLeadOrderSQL); any other row as its newest event.
+			"row_score": {
+				Type:         ColumnDefinitionTypeInt,
+				Def:          foldRowSQL("computed_score"),
+				IsAggregated: true,
+			},
+			"row_priority": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          foldRowSQL("computed_priority"),
+				IsAggregated: true,
+			},
+			"row_subject_owner": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          foldRowSQL(foldOwnerSQL),
+				IsAggregated: true,
+			},
+			"row_subject_namespace": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          foldRowSQL("events.subject_namespace"),
+				IsAggregated: true,
+			},
+			"row_aggregation_key": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          foldRowSQL("events.aggregation_key"),
+				IsAggregated: true,
+			},
+			// The Triage Inbox's grouped view hides a row whose newest event is filed under
+			// another alert's group (the "GROUPED" chip), as the Events tab's Grouped view does,
+			// unless the row is an incident: an incident row is the group.
+			"fold_hidden_child": {
+				Type:         ColumnDefinitionTypeBoolean,
+				Def:          "(" + foldIncidentIDSQL + " IS NULL AND coalesce((array_agg(ecl.related_event_id IS NOT NULL ORDER BY events.created_at DESC))[1], false))",
+				IsAggregated: true,
+			},
+			// The same without the incident lookup, for tenants that have no incidents: the
+			// row's newest event is filed under another alert's group.
+			"group_hidden_child": {
+				Type:         ColumnDefinitionTypeBoolean,
+				Def:          "coalesce((array_agg(ecl.related_event_id IS NOT NULL ORDER BY events.created_at DESC))[1], false)",
+				IsAggregated: true,
+			},
+			"row_event_id": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          foldRowSQL("events.id::text"),
+				IsAggregated: true,
+			},
+			"row_title": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          foldRowSQL("events.title"),
+				IsAggregated: true,
+			},
+			"row_fingerprint": {
+				Type:         ColumnDefinitionTypeString,
+				Def:          foldRowSQL("events.fingerprint"),
 				IsAggregated: true,
 			},
 			// The event id the Grouped Alerts drill-down resolves the row's

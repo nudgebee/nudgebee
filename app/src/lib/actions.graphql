@@ -1510,6 +1510,7 @@ type Mutation {
 type Mutation {
   incidents_list(
     cloud_account_ids: [String]
+    incident_ids: [String]
     start_time: Float
     end_time: Float
     status: String

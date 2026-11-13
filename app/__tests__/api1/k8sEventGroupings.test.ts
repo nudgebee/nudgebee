@@ -130,3 +130,46 @@ describe('apiKubernetes.getK8sEventGroupings search', () => {
     expect(fullQuery()).not.toContain('_ilike');
   });
 });
+
+// Triage Inbox incident fold: an incident row lists its alerts by incident id, and the
+// grouped view drops rows filed under another alert's group (a having on the group).
+describe('apiKubernetes.getK8sEventGroupings incident fold params', () => {
+  const GROUP_BY = ['tenant_id', 'account_id', 'fold_key'];
+
+  beforeEach(() => {
+    mockQuery.mockReset();
+    mockQuery.mockResolvedValue({ data: { data: { event_groupings: { rows: [] }, event_groupings_aggregate: { rows: [{ event_count: 3 }] } } } });
+  });
+
+  const fullQuery = (): string => mockQuery.mock.calls[0][0];
+
+  it('filters to one incident by id', async () => {
+    await apiKubernetes.getK8sEventGroupings(20, 0, { account_id: 'acc-1', incident_id: 'inc-1' }, GROUP_BY, GROUP_BY);
+    expect(fullQuery()).toContain('incident_id:{_eq:"inc-1"}');
+  });
+
+  it('hides group children with a having the total counts the same way', async () => {
+    await apiKubernetes.getK8sEventGroupings(20, 0, { account_id: 'acc-1', hide_grouped_children: 'fold' }, GROUP_BY, GROUP_BY);
+    const q = fullQuery();
+    expect(q).toContain('having:{fold_hidden_child:{_eq:false}},');
+    expect(q.slice(q.indexOf('event_groupings_aggregate:'))).toContain('group_by:["fold_hidden_child"]');
+  });
+
+  it('hides group children without the incident lookup when incidents are not folded', async () => {
+    await apiKubernetes.getK8sEventGroupings(20, 0, { account_id: 'acc-1', hide_grouped_children: 'group' }, GROUP_BY, GROUP_BY);
+    expect(fullQuery()).toContain('having:{group_hidden_child:{_eq:false}},');
+    expect(fullQuery()).not.toContain('fold_hidden_child');
+  });
+
+  it('filters the priority a folded row shows, not its newest event', async () => {
+    await apiKubernetes.getK8sEventGroupings(20, 0, { account_id: 'acc-1', nb_priority: 'P0,P1', priority_by_row: true }, GROUP_BY, GROUP_BY);
+    expect(fullQuery()).toContain('having:{row_priority:{_in:["P0","P1"]}},');
+    expect(fullQuery()).not.toContain('latest_computed_priority');
+  });
+
+  it('leaves the query unchanged when neither is asked for', async () => {
+    await apiKubernetes.getK8sEventGroupings(20, 0, { account_id: 'acc-1' }, GROUP_BY, GROUP_BY);
+    expect(fullQuery()).not.toContain('fold_hidden_child');
+    expect(fullQuery()).not.toContain('incident_id');
+  });
+});
