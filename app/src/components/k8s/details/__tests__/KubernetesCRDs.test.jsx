@@ -1,4 +1,4 @@
-import { columnValue, parseRelayList, toCrdDetails, toCrdRow } from '../KubernetesCRDs';
+import { columnValue, parseRelayList, readErrorText, toCrdDetails, toCrdRow } from '../KubernetesCRDs';
 
 const crd = {
   metadata: { name: 'autoscalingrunnersets.actions.github.com', creationTimestamp: '2026-01-01T00:00:00Z' },
@@ -73,5 +73,20 @@ describe('CRDs tab', () => {
   it('passes the agent error through', () => {
     expect(parseRelayList({ data: { error: 'forbidden' } })).toEqual({ error: 'forbidden' });
     expect(parseRelayList({}).error).toBeTruthy();
+  });
+  it('says what to grant when RBAC refuses the read', () => {
+    const forbidden =
+      'list vmanomalies: vmanomalies.operator.victoriametrics.com is forbidden: User "system:serviceaccount:a:b" cannot list resource "vmanomalies"';
+    const text = readErrorText('vmanomalies', 'operator.victoriametrics.com', forbidden);
+    expect(text.title).toBe('The agent is not allowed to read vmanomalies');
+    expect(text.message).toContain('operator.victoriametrics.com');
+    expect(text.message).toContain('runner.customResourceRead: true');
+    expect(text.message).toContain('runner.customClusterRoleRules');
+  });
+  it('passes any other error through', () => {
+    expect(readErrorText('CRDs', 'apiextensions.k8s.io', 'The request failed.')).toEqual({
+      title: 'Could not read CRDs',
+      message: 'The request failed.',
+    });
   });
 });
