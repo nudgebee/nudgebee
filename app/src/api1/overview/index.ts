@@ -1,5 +1,6 @@
 import { gqlStringify, queryGraphQL } from '@lib/HttpService';
 import { getEndOfDay, getLast7Days } from '@lib/datetime';
+import { ALL_CLOUD_ALERT_SOURCES } from '@lib/cloudAlertSources';
 import { OPEN_STATUSES, VM_VULNERABILITY_RULE } from '@api1/vm';
 import apiSpendWindows, { primarySpendWindow, spendWindowsByAccount } from '@api1/spend-windows';
 
@@ -19,9 +20,6 @@ import apiSpendWindows, { primarySpendWindow, spendWindowsByAccount } from '@api
  * the gateway resolves a selection set by FIELD name and not by alias — the
  * second alias of a repeated field silently inherits the first one's columns.
  */
-
-/** Alert sources that count as an "alert" on a cloud account, per provider. */
-const CLOUD_ALERT_SOURCES = ['AWS_CloudWatch_Alarm', 'AWS_EventBridge', 'azure_monitor_webhook', 'gcp_monitoring_alert'];
 
 export interface CloudAccountOverviewSummary {
   accountId: string;
@@ -105,7 +103,7 @@ const apiOverview = {
         '__WHERE_EVT__',
         gqlStringify({
           account_id: { _in: accountIds },
-          source: { _in: CLOUD_ALERT_SOURCES },
+          source: { _in: ALL_CLOUD_ALERT_SOURCES },
           _and: [{ starts_at: { _gte: iso(getLast7Days()) } }, { starts_at: { _lte: iso(getEndOfDay()) } }],
         })
       );
