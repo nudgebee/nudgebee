@@ -60,6 +60,7 @@ var userHistoryModules = map[string]struct{}{
 	"metrics_query_cubeapm":                       {},
 	"metrics_query_splunk_enterprise":             {},
 	"metrics_query_signoz":                        {},
+	"metrics_query_sciencelogic":                  {},
 	// Frontend-only labels sniffed from the Prometheus URL (QueryMetrics.tsx),
 	// listed in both spellings by KubernetesCreateAlert.tsx. Neither resolves in
 	// getMetricsSource, so these rows are FAILED-only by construction.

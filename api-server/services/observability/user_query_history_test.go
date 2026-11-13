@@ -30,7 +30,7 @@ var (
 	metricsSourceProviders = []string{
 		"datadog", "prometheus", "chronosphere", "aws_cloudwatch",
 		"azure_app_insights", "newrelic", "splunk_observability_platform", "ES",
-		"cubeapm", "splunk_enterprise", "dynatrace", "solarwinds", "signoz",
+		"cubeapm", "splunk_enterprise", "dynatrace", "solarwinds", "signoz", "sciencelogic",
 	}
 )
 
