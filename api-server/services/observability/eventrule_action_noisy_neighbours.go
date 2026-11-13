@@ -189,7 +189,17 @@ func (a *noisyNeighboursAction) Execute(ctx playbooks.PlaybookActionContext, raw
 				"node", nodeName, "pod", podName, "error", err)
 			kill = nil
 		}
-		data.KernelKill = kill
+		data.KernelKill = usableKernelKill(kill, data.CoKilled)
+		// A pod that died between two scrapes has no limit in the metrics, which
+		// leaves the kernel's reading nothing to compare with. Its spec has one.
+		if rows, named := subjectLimitRows(data); data.KernelKill != nil && named && len(rows) == 0 {
+			limits, err := lookupPodMemoryLimits(ctx, namespace, podName)
+			if err != nil {
+				ctx.GetLogger().Info("noisy_neighbours_enricher: pod spec lookup failed; kernel reading has no limit to compare with",
+					"namespace", namespace, "pod", podName, "error", err)
+			}
+			data.SpecMemoryLimits = limits
+		}
 		data.OOMCause = oomCause(data)
 	}
 	data.SubjectContainer = ctx.GetEvent().Labels["container"]
@@ -303,6 +313,9 @@ type noisyNeighbourData struct {
 	// KernelKill is the node's kernel record of this pod's kill, when exactly one
 	// matched. See eventrule_noisy_neighbours_kernel_kill.go.
 	KernelKill *kernelOOMKill
+	// SpecMemoryLimits is the subject's containers' memory limits from its pod
+	// spec, by container name. Read only when the metrics recorded none for it.
+	SpecMemoryLimits map[string]float64
 
 	// CPUThrottling marks a CPU-throttling event. Its insights are about CPU: the
 	// memory reading talks about a kill that did not happen.
