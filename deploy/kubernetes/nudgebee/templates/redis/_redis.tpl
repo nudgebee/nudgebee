@@ -66,3 +66,37 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | 
 {{- define "nudgebee.redis.secretKey" -}}
 {{- default "redis-password" .Values.redis.auth.existingSecretPasswordKey -}}
 {{- end -}}
+
+{{- /*
+Redis maxmemory: redis.master.maxmemory when set, else 75% of
+redis.master.resources.limits.memory in bytes, else "" (no ceiling). The other
+25% of the pod limit covers what maxmemory does not count: the AOF rewrite
+fork's copy-on-write, client buffers and fragmentation. Fails on a limit it
+cannot parse rather than guessing, since a wrong value brings back the OOM kill.
+*/ -}}
+{{- define "nudgebee.redis.maxmemory" -}}
+{{- $m := .Values.redis.master -}}
+{{- if and (hasKey $m "maxmemory") (ne (toString $m.maxmemory) "") -}}
+{{- toString $m.maxmemory -}}
+{{- else -}}
+{{- $limit := toString (dig "resources" "limits" "memory" "" $m) -}}
+{{- if $limit -}}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $limit) -}}
+{{- fail (printf "redis.master.resources.limits.memory %q: cannot derive maxmemory from it; use a plain quantity such as 512Mi, or set redis.master.maxmemory" $limit) -}}
+{{- end -}}
+{{- $num := regexFind "^[0-9]+(\\.[0-9]+)?" $limit -}}
+{{- $unit := trimPrefix $num $limit -}}
+{{- $mult := get (dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000) $unit -}}
+{{- printf "%d" (int64 (mulf (float64 $num) $mult 0.75)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The exporter image, resolved like nudgebee.redis.image (global.imageRegistry wins). */}}
+{{- define "nudgebee.redis.metricsImage" -}}
+{{- $img := .Values.redis.metrics.image -}}
+{{- $registry := $img.registry -}}
+{{- if .Values.global.imageRegistry -}}{{- $registry = .Values.global.imageRegistry -}}{{- end -}}
+{{- $ref := ternary (printf "%s@%s" $img.repository ($img.digest | toString)) (printf "%s:%s" $img.repository ($img.tag | toString)) (not (empty $img.digest)) -}}
+{{- if $registry -}}{{ printf "%s/%s" $registry $ref }}{{- else -}}{{ $ref }}{{- end -}}
+{{- end -}}

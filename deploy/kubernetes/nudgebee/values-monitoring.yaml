@@ -9,8 +9,10 @@
 #
 # It creates the ServiceMonitor and PrometheusRule objects for the bundled
 # datastores, so Prometheus discovers their exporters and the shipped alert
-# rules (defined in values.yaml) start evaluating. Without it the exporters
-# still run and still serve /metrics - nothing scrapes them automatically.
+# rules (defined in values.yaml) start evaluating. Without it the Postgres and
+# RabbitMQ exporters still run and serve /metrics, but nothing scrapes them
+# automatically. The Redis exporter sidecar is off by default and is turned on
+# by this overlay too.
 #
 # On a cluster WITHOUT the operator, applying this overlay makes the install
 # fail with `no matches for kind "ServiceMonitor"`. That is why it is a
@@ -24,6 +26,15 @@ postgresql:
 
 rabbitmq:
   metrics:
+    serviceMonitor:
+      enabled: true
+    prometheusRule:
+      enabled: true
+
+redis:
+  metrics:
+    # The exporter sidecar is off by default for Redis (unlike Postgres).
+    enabled: true
     serviceMonitor:
       enabled: true
     prometheusRule:

@@ -223,11 +223,11 @@ postgresql:
     # (monitoring.coreos.com/v1). A cluster without the operator installed has
     # no such kinds, and the install fails with `no matches for kind
     # "ServiceMonitor"` - so these default to false and the chart installs
-    # anywhere. The exporter sidecar above stays on either way: metrics are
+    # anywhere. The Postgres exporter sidecar above stays on either way: metrics are
     # still served on /metrics, they are just not auto-discovered.
     #
-    # Turn them on with the ready-made overlay, which flips postgres and
-    # rabbitmq together:
+    # Turn them on with the ready-made overlay, which flips postgres,
+    # rabbitmq and redis together:
     #   helm install ... -f values-monitoring.yaml
     #
     # Bitnami's templates gate on these values only, never on
@@ -358,22 +358,29 @@ redis:
   commonConfiguration: |-
     appendonly yes
     save ""
-  # Used for locks and caches, not as a data store: measured 7-21Mi across every
-  # deployment. Shipped with no requests or limits, which made it BestEffort and
-  # therefore an eviction candidate — and losing the lock store wedges the
-  # schedulers that depend on it. See docs/sizing-and-tiers.md.
+  # Holds caches, locks, dedupe markers, quotas and sessions. Measured 2026-11-13
+  # (#43453): 2-47Mi on installs of this chart, 164Mi on SaaS dev and 114Mi on
+  # SaaS test. 87% of the SaaS figure is cache tag sets that only grow (#43461),
+  # so usage creeps up with traffic. AOF rewrite forks; its copy-on-write was 2Mi.
   master:
     disableCommands:
       - FLUSHDB
       - FLUSHALL
     configuration: ''
+    # Redis' own memory ceiling. Empty = 75% of resources.limits.memory (384mb
+    # for the default 512Mi), leaving the rest for the AOF rewrite fork, client
+    # buffers and fragmentation, so Redis refuses writes before the kernel kills
+    # the pod. Set a size ("300mb", bytes) to override, or "0" for no ceiling.
+    # Paired with `maxmemory-policy noeviction`: evicting would drop locks and
+    # sessions, so a full Redis fails writes (OOM error) and keeps serving reads.
+    maxmemory: ''
     resources:
       limits:
-        cpu: 200m
-        memory: 250Mi
+        cpu: 500m
+        memory: 512Mi
       requests:
-        cpu: 25m
-        memory: 50Mi
+        cpu: 50m
+        memory: 100Mi
     nodeSelector: {}
     tolerations: []
     affinity: {}
@@ -400,6 +407,86 @@ redis:
       existingClaim: ''
       medium: ''
       sizeLimit: ''
+  # redis_exporter sidecar, served on the `<fullname>-metrics` Service (port 9121).
+  # Off by default so a plain upgrade pulls no new image (an install using
+  # global.imageRegistry would otherwise need it mirrored, or Redis never goes
+  # Ready). values-monitoring.yaml turns it on with the ServiceMonitor and rules.
+  metrics:
+    enabled: false
+    # Upstream oliver006/redis_exporter (MIT, scratch image), mirrored to ghcr
+    # by nudgebee-mirrors/clone-third-party.sh. Measured 8-15Mi.
+    image:
+      registry: 'ghcr.io/nudgebee'
+      repository: redis-exporter
+      tag: v1.96.0
+      digest: ''
+      pullPolicy: IfNotPresent
+    resources:
+      limits:
+        cpu: 100m
+        memory: 64Mi
+      requests:
+        cpu: 10m
+        memory: 32Mi
+    # Prometheus Operator CRDs: off by default for the same reason as Postgres
+    # (the install fails on a cluster without the operator). values-monitoring.yaml
+    # turns them on.
+    serviceMonitor:
+      enabled: false
+      namespace: ''
+      interval: 30s
+      scrapeTimeout: ''
+      labels: {}
+      relabelings: []
+      metricRelabelings: []
+    prometheusRule:
+      enabled: false
+      namespace: ''
+      labels: {}
+      # Rendered through tpl: Helm expressions scope each rule to this release;
+      # Prometheus' own {{ $labels }} / {{ $value }} are escaped with {{ `...` }}.
+      rules:
+        - alert: RedisDown
+          # absent(): with the pod gone there is no `up` series at all to be 0.
+          expr: 'up{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} == 0 or redis_up{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} == 0 or absent(up{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"})'
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Redis is down'
+            description: 'The Redis exporter on {{ `{{ $labels.instance }}` }} cannot reach Redis. Every service depends on it for locks, caches and sessions.'
+
+        # Against maxmemory, where Redis starts refusing writes, not the pod limit.
+        # The `> 0` drops installs that run with no maxmemory (0), which would
+        # otherwise divide to +Inf.
+        - alert: RedisMemoryHigh
+          expr: 'redis_memory_used_bytes{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} / (redis_memory_max_bytes{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} > 0) > 0.7'
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Redis memory is above 70% of maxmemory'
+            description: 'Redis on {{ `{{ $labels.instance }}` }} uses {{ `{{ $value | humanizePercentage }}` }} of maxmemory. At 100% it refuses writes: raise redis.master.resources.limits.memory, or find the growing keys (gocache_tag_namespace:* sets are the usual cause).'
+
+        - alert: RedisMemoryCritical
+          expr: 'redis_memory_used_bytes{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} / (redis_memory_max_bytes{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} > 0) > 0.9'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Redis memory is above 90% of maxmemory'
+            description: 'Redis on {{ `{{ $labels.instance }}` }} uses {{ `{{ $value | humanizePercentage }}` }} of maxmemory and will soon refuse writes.'
+
+        # The OOM error series only appears with the first refused write, which
+        # increase() cannot see (it needs two samples), so a newly appeared
+        # series counts too.
+        - alert: RedisRejectingWrites
+          expr: 'increase(redis_errors_total{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}", err="OOM"}[5m]) > 0 or (redis_errors_total{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}", err="OOM"} unless redis_errors_total{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}", err="OOM"} offset 5m) > 0'
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Redis is full and refusing writes'
+            description: 'Redis on {{ `{{ $labels.instance }}` }} hit maxmemory and is failing writes with OOM errors. Locks, dedupe markers, rate limits and sessions cannot be written until memory is freed or the limit is raised.'
 rabbitmq:
   enabled: true
   fullnameOverride: rabbitmq

@@ -48,4 +48,8 @@ jobs:
             echo "::error::The postgresql PrometheusRule rendered without the Postgres alerts (postgresql.metrics.prometheusRule.rules)."
             exit 1
           fi
+          if ! grep -q 'alert: RedisMemoryHigh' "$out"; then
+            echo "::error::The redis PrometheusRule rendered without the Redis alerts (redis.metrics.prometheusRule.rules)."
+            exit 1
+          fi
           echo "OK: chart renders for default, small, medium, large and monitoring."
