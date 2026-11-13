@@ -5,7 +5,7 @@ import PermissionDeniedContent from '@components/common/navigation/PermissionDen
 import { withAccountGuard } from '@shared/AccountGuard';
 import ErrorBoundary from '@shared/ErrorBoundary';
 import { useRouter } from 'next/router';
-import { getUserSession, hasPermission, missingPermissionMessage } from '@lib/auth';
+import { getUserSession, hasPermission, isGrantsOnlyUser, missingPermissionMessage } from '@lib/auth';
 import { AutomateBlue, PlayCircleIcon, dashboardIcon1 } from '@assets';
 import WorkflowListing from '@components/workflow/WorkflowListing';
 import TaskRunner from '@components/workflow/TaskRunner';
@@ -22,8 +22,10 @@ const Automation = () => {
   // gate on this nav item (module: 'workflows', layout/index.jsx) -- without
   // this, a user the sidebar hides Automations from could still reach these
   // two tabs by typing the URL, since nothing here re-checked workflows:Read.
+  // Like the sidebar, only a grants-only user is gated on the module: any
+  // built-in role, read-only ones included, reads these listings (#44157).
   const canReadWorkflows =
-    isAdmin || hasPermission('workflows', 'Read') || hasPermission('workflows', 'Execute') || hasPermission('workflows', 'Write');
+    !isGrantsOnlyUser() || hasPermission('workflows', 'Read') || hasPermission('workflows', 'Execute') || hasPermission('workflows', 'Write');
 
   const [selectedFilter, setSelectedFilter] = React.useState(0);
 

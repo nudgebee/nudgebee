@@ -265,6 +265,18 @@ describe('locking requires positive evidence', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
+  it('does not lock when the setup_completed read is refused (account-only user, #44157)', async () => {
+    mockQueryGraphQL.mockResolvedValue({
+      data: {
+        data: { tenant_attributes_v2: null },
+        errors: [{ message: 'query execution errors: [account id column not found in table tenant_attributes_v2]', path: ['tenant_attributes_v2'] }],
+      },
+    });
+    renderGate();
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('OPEN'));
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
   it('does not lock when the setup_completed lookup returns no payload', async () => {
     mockQueryGraphQL.mockResolvedValue(undefined);
     renderGate();

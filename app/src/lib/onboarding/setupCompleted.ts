@@ -37,6 +37,12 @@ query GetSetupCompleted {
 export const fetchSetupCompleted = async (): Promise<boolean | null> => {
   const raw = (await queryGraphQL(GET_SETUP_COMPLETED_QUERY, 'GetSetupCompleted', {}).catch((err: unknown) => err)) as SetupCompletedResult;
   if (raw instanceof Error || !raw?.data?.data) return null;
-  const rows = raw.data.data.tenant_attributes_v2?.rows || [];
+  // A refused read comes back as `{ data: { tenant_attributes_v2: null }, errors }`
+  // (the gateway's GraphQL shape). The query engine refuses this table to an
+  // account-only user: no tenant role or tenants:Read grant, and the table has no
+  // account column to scope by (#44157). That is unknown, not "not completed".
+  const attrs = raw.data.data.tenant_attributes_v2;
+  if (!attrs) return null;
+  const rows = attrs.rows || [];
   return rows.some((r) => r?.name === 'setup_completed' && r?.value === 'true');
 };
