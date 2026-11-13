@@ -540,6 +540,9 @@ func PopulateMetadataAsync(integrationID string, configuration models.TicketConf
 
 		_ = upsertConfigValue(integrationID, "metadata_sync_status", "synced", false, configuration.CreatedBy)
 		slog.Info("Background metadata sync completed", "integration_id", integrationID, "tool", configuration.Tool)
+		// The save already broadcast with empty projects; a cache filled in
+		// between would keep them until expiry.
+		NotifyIntegrationChanged(ctx, configuration.Tenant)
 	}()
 }
 

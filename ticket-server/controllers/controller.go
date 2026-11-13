@@ -103,6 +103,8 @@ func AddTicketConfiguration(ctx *gin.Context) {
 		return
 	}
 
+	services.NotifyIntegrationChanged(ctx.Request.Context(), configuration.Tenant)
+
 	// Populate full metadata (projects, priorities, users) in the background
 	services.PopulateMetadataAsync(config.ID, configuration)
 

@@ -28,6 +28,7 @@ import (
 
 var (
 	cacheManager  *cache.Cache[any]
+	redisClient   *redis.Client // nil unless cache_provider is redis
 	namespaces    = make(map[string]struct{})
 	initOnce      sync.Once
 	syncManagers  sync.Mutex
@@ -43,7 +44,7 @@ func initManager() {
 			// request about a second instead of go-redis's defaults (5s per call, 25s
 			// for a queued caller under load). A failed read is a cache miss, so the
 			// caller falls back to the source. 500ms is 5x dev's p99. #43455
-			redisClient := redis.NewClient(&redis.Options{
+			redisClient = redis.NewClient(&redis.Options{
 				Addr:                  fmt.Sprintf("%s:%d", common.Config.CacheRedisServerHost, common.Config.CacheRedisServerPort),
 				Username:              common.Config.CacheRedisUserName,
 				Password:              common.Config.CacheRedisUserPassword,
