@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/budget"
@@ -475,6 +477,28 @@ func syncStuckEventAnalyses() error {
 			continue
 		}
 
+		// A conversation that recovery stopped restarting because its run kept taking its server down (#43430) is not
+		// re-run here: a fresh run would start the same crash loop with a new restart count.
+		if conv.Status == core.ConversationStatusFailed {
+			hit, hitErr := conversationHitRestartLimit(dbManager, conv.ID.String())
+			if hitErr != nil {
+				slog.Error("sync: could not check the conversation's restart count, leaving the analysis for the next sweep", "error", hitErr, "event_id", a.EventId)
+				continue
+			}
+			if hit {
+				slog.Warn("sync: marking event analysis as failed — its conversation was restarted too many times",
+					"event_id", a.EventId, "session", parentSessionId)
+				failCtx := security.NewRequestContextForTenantAccountAdmin(tenantId, security.GetSystemUserId(), []string{a.AccountId})
+				failResp, terminal, failErr := failAbandonedEventAnalysis(failCtx, a, dbManager, abandonReasonRestartLimit)
+				if failErr != nil {
+					slog.Error("sync: failed to mark restart-limited analysis as failed", "error", failErr, "event_id", a.EventId)
+				} else if terminal {
+					publishAnalysisCompletedTerminal(context.WithoutCancel(failCtx.GetContext()), a.AccountId, a.EventId, failResp, failResp.Status)
+				}
+				continue
+			}
+		}
+
 		// If the analysis has been IN_PROGRESS for too long without a running or completed conversation,
 		// mark it as FAILED to stop the infinite retry loop.
 		// If the conversation reached COMPLETED, do not abandon it solely because of event-row age —
@@ -555,9 +579,26 @@ func syncStuckEventAnalyses() error {
 }
 
 const (
-	abandonReasonStuck   = "recovery abandoned: analysis stuck for over 24 hours"
-	abandonReasonStopped = "stopped before it finished: the investigation was ended (an approval or question went unanswered, or someone stopped it)"
+	abandonReasonRestartLimit = "stopped: the server restarted while working on this investigation several times"
+	abandonReasonStuck        = "recovery abandoned: analysis stuck for over 24 hours"
+	abandonReasonStopped      = "stopped before it finished: the investigation was ended (an approval or question went unanswered, or someone stopped it)"
 )
+
+// conversationHitRestartLimit reports whether recovery stopped restarting the conversation's latest message because
+// its run kept taking its server down (checkBudgetAndRestartMessage). Only the latest message counts: the remediation
+// loop keeps one conversation per alert, and an earlier run's capped message says nothing about this one.
+func conversationHitRestartLimit(db *common.DatabaseManager, conversationID string) (bool, error) {
+	var hit bool
+	err := db.Db.Get(&hit, `SELECT COALESCE((metadata->>'recovery_restarts')::int, 0) > $2
+		FROM llm_conversation_messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 1`, conversationID, maxMessageRestarts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("sync: read restart count: %w", err)
+	}
+	return hit, nil
+}
 
 // abandonReason says why an abandoned analysis failed. A TERMINATED
 // conversation was ended on purpose (Stop, or the waiting-expiry job), not
