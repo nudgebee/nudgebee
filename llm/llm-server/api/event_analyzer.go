@@ -3666,7 +3666,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				// as a context reference (Additional Contexts panel), mirroring
 				// the prose footer appendRunbookReference adds to the text.
 				saveEventRunbookReference(ctx, request.AccountId, rootcauseAnalysis, runbookRef)
-				playbook.saveReference(ctx, request.AccountId, rootcauseAnalysis)
+				playbook.saveReference(ctx, request.AccountId, request.EventId, rootcauseAnalysis)
 				if titles, listErr := core.ListFollowedProcedures(request.AccountId, rootcauseAnalysis.ConversationId, rootcauseAnalysis.MessageId); listErr != nil {
 					ctx.GetLogger().Warn("analyzer: unable to list followed procedures", "error", listErr, "conversation_id", rootcauseAnalysis.ConversationId)
 				} else {

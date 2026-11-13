@@ -98,3 +98,20 @@ func WritePlaybookDoc(ctx context.Context, tx sqlx.ExtContext, accountId, key st
 	}
 	return n == 1, nil
 }
+
+// ListPlaybookDocs is an account's playbooks, most recently changed first (at most limit).
+func ListPlaybookDocs(ctx context.Context, db sqlx.QueryerContext, accountId string, limit int) ([]PlaybookDoc, error) {
+	var rows []struct {
+		Id   string `db:"id"`
+		Data string `db:"data"`
+	}
+	if err := sqlx.SelectContext(ctx, db, &rows, `SELECT id::text AS id, data FROM llm_knowledgebases
+		 WHERE account_id = $1::uuid AND kb_type = 'alert_playbook' ORDER BY updated_at DESC LIMIT $2`, accountId, limit); err != nil {
+		return nil, fmt.Errorf("ListPlaybookDocs: %w", err)
+	}
+	out := make([]PlaybookDoc, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, PlaybookDoc{Id: r.Id, Data: []byte(r.Data)})
+	}
+	return out, nil
+}

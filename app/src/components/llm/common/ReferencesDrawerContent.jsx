@@ -2,10 +2,13 @@ import React, { useState, useEffect, useMemo } from 'react';
 import PropTypes from 'prop-types';
 import { Tabs, Tab, Box, Stack, Table, TableBody, TableCell, TableRow, IconButton, Collapse, Typography } from '@mui/material';
 import { Link } from '@ui/Link';
+import { useRouter } from 'next/router';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import Chip from '@ui/Chip';
 import CustomTablePagination from '@shared/tables/CustomTablePagination';
+import MarkDowns from '@shared/viewers/MarkDowns';
+import { ds } from '@utils/colors';
 
 // Two-level classification for the Additional Contexts panel.
 // Category = the top-level tab a reference belongs to.
@@ -149,6 +152,26 @@ const categorizeRef = (type) => {
   return 'other';
 };
 
+// playbookHref opens the alert's playbook on the event's page, or "" when the reference does not name its event (saved
+// before references carried one) or the account is unknown.
+export const playbookHref = (ref, accountId) => {
+  const eventId = ref?.metadata?.event_id;
+  if (typeof eventId !== 'string' || !/^[0-9a-f-]{36}$/i.test(eventId) || !accountId) return '';
+  return `/investigate?id=${eventId}&accountId=${encodeURIComponent(accountId)}&playbook=1`;
+};
+
+// isJsonText reports content that is a JSON document; it stays verbatim in a <pre>, since markdown would mangle it.
+export const isJsonText = (content) => {
+  const text = typeof content === 'string' ? content.trim() : '';
+  if (!/^[[{]/.test(text)) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 // deriveSubject picks the best short label for a row's Subject cell.
 // Memory-v2 rows carry `metadata.subject` (populated by the bridge);
 // knowledge-base rows carry `metadata.name` (the KB / runbook name); older
@@ -190,6 +213,7 @@ const formatScore = (score) => {
  * Contexts tab in LLMConversationWithTabs so the UX is identical.
  */
 const ReferencesDrawerContent = ({ references = [] }) => {
+  const router = useRouter();
   const [activeCategory, setActiveCategory] = useState(null);
   const [activeSubtype, setActiveSubtype] = useState('all');
   const [expandedRowId, setExpandedRowId] = useState(null);
@@ -477,27 +501,39 @@ const ReferencesDrawerContent = ({ references = [] }) => {
                                 Open source page
                               </Link>
                             )}
+                            {ref?.metadata?.purpose === 'alert_playbook' && playbookHref(ref, router.query.accountId) && (
+                              // The playbook as it is now, with edit / mark wrong for admins (#44035).
+                              <Link href={playbookHref(ref, router.query.accountId)} openInNew secondaryText style={{ alignSelf: 'center' }}>
+                                Open playbook
+                              </Link>
+                            )}
                           </Stack>
-                          <Box
-                            component='pre'
-                            sx={{
-                              m: 0,
-                              // Browser user-agent stylesheet sets
-                              // `font-family: monospace` on <pre> with higher
-                              // specificity than inheritance from our root
-                              // container. Force inheritance with an explicit
-                              // `inherit` so the content reads in the same
-                              // display font as the drawer header / tabs / pills.
-                              fontFamily: 'inherit',
-                              fontSize: 13,
-                              lineHeight: 1.5,
-                              whiteSpace: 'pre-wrap',
-                              wordBreak: 'break-word',
-                              color: 'text.primary',
-                            }}
-                          >
-                            {ref.content || '(no content)'}
-                          </Box>
+                          {/* Knowledge-base text (runbooks, SOPs, alert playbooks) is written as markdown; render it
+                              as such. Other kinds and JSON keep the verbatim <pre>. */}
+                          {categorizeRef(ref?.type) === 'knowledge_base' && ref.content && !isJsonText(ref.content) ? (
+                            <MarkDowns data={ref.content} />
+                          ) : (
+                            <Box
+                              component='pre'
+                              sx={{
+                                m: 0,
+                                // Browser user-agent stylesheet sets
+                                // `font-family: monospace` on <pre> with higher
+                                // specificity than inheritance from our root
+                                // container. Force inheritance with an explicit
+                                // `inherit` so the content reads in the same
+                                // display font as the drawer header / tabs / pills.
+                                fontFamily: 'inherit',
+                                fontSize: 13,
+                                lineHeight: 1.5,
+                                whiteSpace: 'pre-wrap',
+                                wordBreak: 'break-word',
+                                color: 'text.primary',
+                              }}
+                            >
+                              {ref.content || '(no content)'}
+                            </Box>
+                          )}
                         </Box>
                       </Collapse>
                     </TableCell>

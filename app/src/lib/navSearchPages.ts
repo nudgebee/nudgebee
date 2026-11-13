@@ -716,6 +716,7 @@ export const bCortexSearchFragments: BCortexSearchFragment[] = [
     slug: 'bcortex/knowledge/account-context',
     tab: 'account-context',
   },
+  { label: 'Alert Playbooks', slug: 'bcortex/knowledge/alert-playbooks', tab: 'alert-playbooks' },
 
   { label: 'Knowledge Graph', slug: 'bcortex/knowledge-graph', tab: 'knowledge-graph' },
 

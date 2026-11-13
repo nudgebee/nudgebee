@@ -716,6 +716,32 @@ query AiRemediationGet($accountId: String!, $eventId: String) {
 }
 `;
 
+// Learned alert playbooks (#44035): an account's list, one playbook (by an event of its alert or by its key), and a
+// person's change to one finding, data-guide note or check.
+export const AI_LIST_ALERT_PLAYBOOKS = `
+query AiListAlertPlaybooks($accountId: String!) {
+  ai_list_alert_playbooks(account_id: $accountId) {
+    data
+  }
+}
+`;
+
+export const AI_GET_ALERT_PLAYBOOK = `
+query AiGetAlertPlaybook($accountId: String!, $eventId: String, $key: String) {
+  ai_get_alert_playbook(account_id: $accountId, event_id: $eventId, key: $key) {
+    data
+  }
+}
+`;
+
+export const AI_UPDATE_ALERT_PLAYBOOK_ITEM = `
+mutation AiUpdateAlertPlaybookItem($accountId: String!, $eventId: String, $key: String, $part: String, $itemId: String!, $op: String!, $text: String, $verify: String, $reason: String, $version: Int!) {
+  ai_update_alert_playbook_item(account_id: $accountId, event_id: $eventId, key: $key, part: $part, item_id: $itemId, op: $op, text: $text, verify: $verify, reason: $reason, version: $version) {
+    data
+  }
+}
+`;
+
 // Asks the assistant for a plan in the background (remediation loop, #40734): `plan` when there is none,
 // `recheck` when the plan is out of date, `replan` with the person's reasons and note. Queued; returns at once.
 export const AI_GENERATE_REMEDIATION_PLAN = `
@@ -3610,6 +3636,56 @@ query event_label_values($limit:Int){
     if (accountId === 'demo') return null;
     const response = await queryGraphQL(EVENTS_APPLY_REMEDIATION_RESOLVE, 'EventsApplyRemediationResolve', { accountId, eventId, runId });
     return unwrapGraphQL(response, 'Could not resolve the event.')?.events_apply_remediation_resolve;
+  },
+  async listAlertPlaybooks(accountId: string) {
+    if (!accountId || accountId === 'demo') return { playbooks: [], can_edit: false };
+    const response = await queryGraphQL(AI_LIST_ALERT_PLAYBOOKS, 'AiListAlertPlaybooks', { accountId });
+    return unwrapGraphQL(response, 'Could not read the playbooks.')?.ai_list_alert_playbooks?.data;
+  },
+  // ref: { eventId } (adds what that event changed) or { key }.
+  async getAlertPlaybook(accountId: string, ref: { eventId?: string; key?: string }) {
+    if (accountId === 'demo' || (!ref?.eventId && !ref?.key)) return null;
+    const response = await queryGraphQL(AI_GET_ALERT_PLAYBOOK, 'AiGetAlertPlaybook', { accountId, eventId: ref.eventId, key: ref.key });
+    return unwrapGraphQL(response, 'Could not read the playbook.')?.ai_get_alert_playbook?.data;
+  },
+  // part: 'findings' | 'data_guide' | 'checks'; op: 'edit' (text, and verify for a finding), 'mark_wrong' (reason) or
+  // 'undo'. version is the playbook version the person read; the server refuses a change against a newer one.
+  async updateAlertPlaybookItem({
+    accountId,
+    eventId,
+    playbookKey,
+    part,
+    itemId,
+    op,
+    text,
+    verify,
+    reason,
+    version,
+  }: {
+    accountId: string;
+    eventId?: string;
+    playbookKey?: string;
+    part: 'findings' | 'data_guide' | 'checks';
+    itemId: string;
+    op: 'edit' | 'mark_wrong' | 'undo';
+    text?: string;
+    verify?: string;
+    reason?: string;
+    version: number;
+  }) {
+    const response = await queryGraphQL(AI_UPDATE_ALERT_PLAYBOOK_ITEM, 'AiUpdateAlertPlaybookItem', {
+      accountId,
+      eventId,
+      key: playbookKey,
+      part,
+      itemId,
+      op,
+      text,
+      verify,
+      reason,
+      version,
+    });
+    return unwrapGraphQL(response, 'Could not change the playbook.')?.ai_update_alert_playbook_item?.data;
   },
   async getRemediation(accountId: string, eventId: string) {
     if (accountId === 'demo') return null;

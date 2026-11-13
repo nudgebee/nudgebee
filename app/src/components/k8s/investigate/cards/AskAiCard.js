@@ -30,6 +30,7 @@ import { formatClockCompact } from '@shared/format/Datetime';
 import { buildDrawerTasks } from '@hooks/useLLMInvestigationControl';
 import EvidenceDrawer from '@components/llm/common/EvidenceDrawer';
 import { useOptionalNubiGlobalChat } from '@context/NubiGlobalChatContext';
+import { OPEN_ALERT_PLAYBOOK, useAlertPlaybookSummary } from '@components/k8s/investigate/AlertPlaybookDrawer';
 import { alertSessionOf, investigationIsAsking, investigationWaitingReason } from '@components/k8s/investigate/investigationSession';
 import { citationChipSx, findCitedTask, findLegacyCitedTask, parseCitationHref } from '@components/llm/utils/citationLinks';
 
@@ -393,6 +394,7 @@ class AskAiCard {
         return evidenceFetchersRef.current[sessionId];
       }, []);
       const nubiChat = useOptionalNubiGlobalChat();
+      const playbookSummary = useAlertPlaybookSummary(event?.cloud_account_id, event?.id);
       // The Remediation tab's fixes made from this report's next steps (set by the page): {count, preparing, open}.
       const [remediationLink, setRemediationLink] = useState(cardInstance.remediationLink || null);
       // The tenant's remediation loop is on (set by the page with the link).
@@ -1311,6 +1313,17 @@ class AskAiCard {
                         );
                       })}
                     </Box>
+                    {playbookSummary && (
+                      // The alert's learned playbook, which this investigation was given or will update (#44035).
+                      <DsButton
+                        tone='link'
+                        size='xs'
+                        data-testid='open-alert-playbook-header'
+                        onClick={() => window.dispatchEvent(new CustomEvent(OPEN_ALERT_PLAYBOOK, { detail: { eventId: event?.id } }))}
+                      >
+                        {`Alert playbook · ${playbookSummary.findings} finding${playbookSummary.findings === 1 ? '' : 's'}`}
+                      </DsButton>
+                    )}
                     {/* The alert's chat holds the investigation's steps only with the remediation loop on (set by the page). */}
                     {nubiChat && event?.fingerprint && alertSession && remediationLoopOn ? (
                       <DsButton

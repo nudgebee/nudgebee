@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"nudgebee/llm/config"
 	"nudgebee/llm/events"
 )
 
@@ -513,17 +512,6 @@ func TestPlaybookWorkloadKeyCI(t *testing.T) {
 	assert.Equal(t, "subject:repository/org/repo/release-notes (2.x)", noLabels("release-notes (2.x) #123456789"))
 	assert.Equal(t, "subject:repository/release-notes (2.x)",
 		playbookWorkloadKey(events.Event{SubjectType: "repository", SubjectName: "release-notes (2.x) #123456789"}, "", ""), "no namespace: still no run id")
-}
-
-func TestPlaybookWorkloadExcluded(t *testing.T) {
-	old := config.Config.LlmServerAlertPlaybookExcludedNamespaces
-	defer func() { config.Config.LlmServerAlertPlaybookExcludedNamespaces = old }()
-	config.Config.LlmServerAlertPlaybookExcludedNamespaces = "qa, e2e"
-	assert.True(t, playbookWorkloadExcluded("qa/payments-api"))
-	assert.True(t, playbookWorkloadExcluded("subject:service/e2e/checkout"))
-	assert.False(t, playbookWorkloadExcluded("prod/payments-api"))
-	assert.False(t, playbookWorkloadExcluded("subject:ec2/i-0abc"))
-	assert.False(t, playbookWorkloadExcluded(playbookAlertWorkload))
 }
 
 // A run that re-finds a cause counts as a confirmation although its writer also cited the earlier run's call stored in

@@ -89,9 +89,6 @@ func enqueueChatPlaybookFold(ctx *security.RequestContext, request core.NBAgentR
 	}
 	namespace, workload := resolveEventWorkload(ctx, eventData, eventParsedLabels(eventData))
 	workloadKey := playbookWorkloadKey(eventData, namespace, workload)
-	if playbookWorkloadExcluded(workloadKey) {
-		return
-	}
 	dbManager, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		return

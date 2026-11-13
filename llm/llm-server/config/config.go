@@ -762,12 +762,9 @@ type appConfig struct {
 	// LlmServerAlertPlaybookExcludedKeys: comma-separated alert keys (aggregation keys) left out of alert playbooks,
 	// such as detector names that cover many unrelated alerts.
 	LlmServerAlertPlaybookExcludedKeys string `mapstructure:"llm_server_alert_playbook_excluded_keys"`
-	// LlmServerAlertPlaybookExcludedNamespaces: comma-separated namespaces whose runs never change a playbook, such as
-	// test namespaces whose deliberate faults would otherwise be learned as standing causes.
-	LlmServerAlertPlaybookExcludedNamespaces string `mapstructure:"llm_server_alert_playbook_excluded_namespaces"`
-	MemoryRagProjectorBatchSize              int    `mapstructure:"llm_memory_rag_projector_batch_size"`
-	MemoryRagProjectorIntervalMs             int    `mapstructure:"llm_memory_rag_projector_interval_ms"`
-	MemoryRagProjectorWorkers                int    `mapstructure:"llm_memory_rag_projector_workers"`
+	MemoryRagProjectorBatchSize        int    `mapstructure:"llm_memory_rag_projector_batch_size"`
+	MemoryRagProjectorIntervalMs       int    `mapstructure:"llm_memory_rag_projector_interval_ms"`
+	MemoryRagProjectorWorkers          int    `mapstructure:"llm_memory_rag_projector_workers"`
 
 	// Phase 2 layer toggles
 	MemoryLayerPatternsEnabled   bool `mapstructure:"llm_memory_layer_patterns_enabled"`
@@ -1276,7 +1273,6 @@ func init() {
 	viper.SetDefault("llm_memory_refs_in_answer", true)
 	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli,Investigation,InstantNotification")
 	viper.SetDefault("llm_server_alert_playbook_excluded_keys", "")
-	viper.SetDefault("llm_server_alert_playbook_excluded_namespaces", "")
 	viper.SetDefault("llm_server_notebook_v2_enabled", true)
 	viper.SetDefault("llm_memory_rag_timeout_ms", 800)
 	viper.SetDefault("llm_memory_rag_overfetch_multiplier", 3)

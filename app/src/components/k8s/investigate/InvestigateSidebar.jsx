@@ -25,6 +25,7 @@ import { EventOccurrenceRows, EventStateRows, useEventOccurrence } from '@compon
 import { AlertNotifications, useAlertDeliveries } from '@components/k8s/investigate/AlertNotifications';
 import { eventWhen } from '@components/k8s/investigate/eventState';
 import k8sApi from '@api1/kubernetes';
+import AlertPlaybookDrawer, { OPEN_ALERT_PLAYBOOK, useAlertPlaybookSummary } from '@components/k8s/investigate/AlertPlaybookDrawer';
 import { SOURCE_SEVERITY_INFO } from '@api1/triage';
 import { describeContainerMemory } from '@components/k8s/investigate/podFacts';
 import { hasWriteAccess, getUserSession, isTenantAdmin } from '@lib/auth';
@@ -173,6 +174,16 @@ function InvestigateSidebar({
   const [showInternal, setShowInternal] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  // The alert's learned playbook (#44035): the row shows only when there is one; `?playbook=1` (the link from an
+  // investigation's Additional Contexts) and the investigation header's button open it.
+  const [playbookOpen, setPlaybookOpen] = useState(router.query.playbook === '1');
+  const playbookAccountId = row?.cloud_account_id || router.query.accountId;
+  const hasPlaybook = !!useAlertPlaybookSummary(playbookAccountId, row?.id);
+  useEffect(() => {
+    const open = (e) => (!e?.detail?.eventId || e.detail.eventId === row?.id) && setPlaybookOpen(true);
+    window.addEventListener(OPEN_ALERT_PLAYBOOK, open);
+    return () => window.removeEventListener(OPEN_ALERT_PLAYBOOK, open);
+  }, [row?.id]);
   const [showLabels, setShowLabels] = useState(false);
   const [showEmail, setShowEmail] = useState(false);
   // The email-ingest automation stamps its events with the mail they came from;
@@ -813,6 +824,13 @@ function InvestigateSidebar({
               />
             )}
           </Row>
+          {hasPlaybook && (
+            <Row label='Playbook' testId='sidebar-playbook'>
+              <Button tone='link' size='xs' onClick={() => setPlaybookOpen(true)} data-testid='open-alert-playbook'>
+                What earlier investigations learned
+              </Button>
+            </Row>
+          )}
           {row?.incident_leader_id && (
             <Row label='Grouped under'>
               <Link
@@ -1057,6 +1075,9 @@ function InvestigateSidebar({
           resourceLabel={assignTarget.label}
           onChange={() => setOwnerReload((n) => n + 1)}
         />
+      )}
+      {(hasPlaybook || playbookOpen) && (
+        <AlertPlaybookDrawer open={playbookOpen} onClose={() => setPlaybookOpen(false)} accountId={playbookAccountId} eventId={row?.id} />
       )}
     </Box>
   );

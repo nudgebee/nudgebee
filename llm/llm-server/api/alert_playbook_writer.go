@@ -40,8 +40,9 @@ type writerInputPlaybook struct {
 }
 
 type writerInputItem struct {
-	Id   string `json:"id"`
-	Text string `json:"text"`
+	Id     string `json:"id"`
+	Text   string `json:"text"`
+	Person string `json:"person,omitempty"`
 }
 
 type writerInputFinding struct {
@@ -53,6 +54,7 @@ type writerInputFinding struct {
 	Confirmed    int      `json:"confirmed"`
 	Contradicted int      `json:"contradicted"`
 	User         string   `json:"user,omitempty"`
+	Person       string   `json:"person,omitempty"`
 	Verify       string   `json:"verify,omitempty"`
 	Chain        []string `json:"chain,omitempty"`
 }
@@ -72,14 +74,14 @@ type writerInputRun struct {
 func writerPlaybookView(doc *playbookDoc) writerInputPlaybook {
 	v := writerInputPlaybook{Definition: doc.Definition, DataGuide: []writerInputItem{}, Checks: []writerInputItem{}, Findings: []writerInputFinding{}}
 	for _, g := range doc.DataGuide {
-		v.DataGuide = append(v.DataGuide, writerInputItem{Id: g.Id, Text: g.Text})
+		v.DataGuide = append(v.DataGuide, writerInputItem{Id: g.Id, Text: g.Text, Person: itemPersonNote(g)})
 	}
 	for _, c := range doc.Checks {
-		v.Checks = append(v.Checks, writerInputItem{Id: c.Id, Text: c.Text})
+		v.Checks = append(v.Checks, writerInputItem{Id: c.Id, Text: c.Text, Person: itemPersonNote(c)})
 	}
 	for _, f := range doc.Findings {
 		v.Findings = append(v.Findings, writerInputFinding{Id: f.Id, Scope: f.Scope, Workload: f.Workload, Kind: f.Kind, Cause: f.Cause,
-			Confirmed: f.confirmed(), Contradicted: f.Contradicted, User: f.User, Verify: f.Verify, Chain: chainTextOnly(f.Chain)})
+			Confirmed: f.confirmed(), Contradicted: f.Contradicted, User: f.User, Person: personNote(f), Verify: f.Verify, Chain: chainTextOnly(f.Chain)})
 	}
 	return v
 }

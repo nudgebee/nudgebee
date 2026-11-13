@@ -1602,6 +1602,50 @@ actions:
       - role: account_admin_readonly
       - role: account_admin
     comment: Return the saved remediation plan for an event (empty when none has been generated yet)
+  - name: ai_get_alert_playbook
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/analyze/alert-playbook/get'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: k8s_namespace_admin_readonly
+      - role: k8s_namespace_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+      - role: account_admin_readonly
+      - role: account_admin
+    comment: Return an alert's learned playbook, by an event of the alert (with what that event changed) or by its key (#44035)
+  - name: ai_list_alert_playbooks
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/analyze/alert-playbook/list'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: k8s_namespace_admin_readonly
+      - role: k8s_namespace_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+      - role: account_admin_readonly
+      - role: account_admin
+    comment: List an account's learned alert playbooks (#44035)
+  - name: ai_update_alert_playbook_item
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/analyze/alert-playbook/item/update'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: account_admin
+    comment: Edit, mark wrong or undo a person's review of one finding, data-guide note or check of an alert's playbook (#44035)
   - name: ai_remediation_execute
     definition:
       kind: "synchronous"

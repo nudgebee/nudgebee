@@ -89,6 +89,9 @@ type playbookItem struct {
 	SourceEvent string    `json:"source_event,omitempty"`
 	SourceCall  string    `json:"source_call,omitempty"`
 	ChangedAt   time.Time `json:"changed_at"`
+	// Person is a person's review of the note or check; the fold never edits, removes or evicts a reviewed one.
+	Person        *playbookPerson    `json:"person,omitempty"`
+	PersonHistory []playbookItemStep `json:"person_history,omitempty"`
 }
 
 // playbookFinding is a cause earlier runs found. Every counter and date is set by code: the writer only proposes
@@ -132,6 +135,10 @@ type playbookFinding struct {
 	LastSeenEvent      string     `json:"last_seen_event,omitempty"`
 	LastConfirmedAt    *time.Time `json:"last_confirmed_at,omitempty"`
 	LastConfirmedEvent string     `json:"last_confirmed_event,omitempty"`
+	// Person is a person's review of the finding (edited or marked wrong); the fold never changes or evicts a reviewed
+	// finding's text. PersonHistory holds the finding before each review, for undo.
+	Person        *playbookPerson      `json:"person,omitempty"`
+	PersonHistory []playbookPersonStep `json:"person_history,omitempty"`
 }
 
 func (f playbookFinding) confirmed() int {
@@ -523,29 +530,52 @@ func applyItemOps(part, prefix string, items []playbookItem, ops []writerOp, bat
 					change.Result = "refused: unknown id"
 					break
 				}
+				if items[idx].Person != nil {
+					change.Result = "refused: a person reviewed it"
+					break
+				}
 				items[idx].Text, items[idx].SourceEvent, items[idx].SourceCall, items[idx].ChangedAt = text, item.EventId, op.SourceCall, now
 				change.Result = "applied"
 				break
 			}
 			if len(items) >= maxItems {
+				// Make room by dropping the oldest note no person reviewed; with none, the new one does not fit.
 				sort.SliceStable(items, func(a, b int) bool { return items[a].ChangedAt.Before(items[b].ChangedAt) })
-				items = items[1:]
+				drop := -1
+				for j := range items {
+					if items[j].Person == nil {
+						drop = j
+						break
+					}
+				}
+				if drop < 0 {
+					change.Result = "refused: full of reviewed items"
+					break
+				}
+				items = append(items[:drop], items[drop+1:]...)
 			}
 			id := nextItemId(prefix, items)
 			items = append(items, playbookItem{Id: id, Text: text, SourceEvent: item.EventId, SourceCall: op.SourceCall, ChangedAt: now})
 			change.Id, change.Result = id, "applied"
 		case "remove":
-			before := len(items)
+			before, reviewed := len(items), false
 			kept := items[:0]
 			for _, it := range items {
-				if it.Id != op.Id {
+				switch {
+				case it.Id != op.Id:
+					kept = append(kept, it)
+				case it.Person != nil:
+					reviewed = true
 					kept = append(kept, it)
 				}
 			}
 			items = kept
-			if len(items) == before {
+			switch {
+			case reviewed:
+				change.Result = "refused: a person reviewed it"
+			case len(items) == before:
 				change.Result = "refused: unknown id"
-			} else {
+			default:
 				change.Result = "applied"
 			}
 		default:
@@ -699,14 +729,17 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 		confirmKey, contradictKey := f.Id+":"+playbookCountedConfirm, f.Id+":"+playbookCountedContradict
 		switch status {
 		case playbookStatusConfirmed:
-			if cause != "" {
+			// A finding a person reviewed keeps their text: a run only adds to its counts, and may give an edited
+			// cause the chain it lost at the edit.
+			reviewed := f.Person != nil
+			if cause != "" && !reviewed {
 				f.Cause = cause
 			}
 			at := now
 			f.LastConfirmedAt, f.LastConfirmedEvent = &at, item.EventId
 			// The verify step and the chain come from the run that confirmed the cause; the step must be one of that
 			// run's own successful, cited calls.
-			if v := truncateRunesTo(playbookLine(playbookText(wf.Verify.Text)), playbookMaxVerifyChars); v != "" {
+			if v := truncateRunesTo(playbookLine(playbookText(wf.Verify.Text)), playbookMaxVerifyChars); v != "" && !reviewed {
 				if item.OwnCalls[callKey(wf.Verify.Call)] {
 					f.Verify, f.VerifyCall = v, wf.Verify.Call
 				} else {
@@ -715,9 +748,13 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			}
 			// A chain replaces the stored one only when the run can show it: an echo of the stored chain, whose calls
 			// belong to earlier runs, never overwrites it.
-			if texts, calls, cited := playbookChain(wf.Chain, item.OwnCalls); cited {
+			chainOpen := !reviewed || (f.Person.State == playbookPersonEdited && len(f.Chain) == 0)
+			switch texts, calls, cited := playbookChain(wf.Chain, item.OwnCalls); {
+			case cited && chainOpen:
 				f.Chain, f.ChainCalls = texts, calls
-			} else if len(wf.Chain) > 0 {
+			case cited:
+				change.Op = strings.TrimSpace(change.Op + " chain-kept-reviewed") // a person reviewed it: their finding keeps its chain
+			case len(wf.Chain) > 0:
 				change.Op = strings.TrimSpace(change.Op + " chain-uncited")
 			}
 			if !seen[confirmKey] && !seen[contradictKey] {
@@ -817,7 +854,7 @@ func evictFindings(doc *playbookDoc) []string {
 	byWorkload := map[string][]int{}
 	unprotected := 0
 	for i, f := range doc.Findings {
-		if f.User == "" {
+		if f.User == "" && f.Person == nil {
 			byWorkload[f.Workload] = append(byWorkload[f.Workload], i)
 			unprotected++
 		}
@@ -942,6 +979,9 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 	if len(doc.DataGuide) > 0 {
 		var lines []string
 		for _, g := range doc.DataGuide {
+			if g.Person != nil && g.Person.State == playbookPersonWrong {
+				continue // a person ruled it out: not given to the investigation
+			}
 			lines = append(lines, "- "+playbookLine(g.Text))
 		}
 		b.WriteString("\n\n### Data guide (this environment)\n")
@@ -949,8 +989,13 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 	}
 	if len(doc.Checks) > 0 {
 		var lines []string
-		for i, c := range doc.Checks {
-			lines = append(lines, fmt.Sprintf("%d. %s", i+1, playbookLine(c.Text)))
+		n := 0
+		for _, c := range doc.Checks {
+			if c.Person != nil && c.Person.State == playbookPersonWrong {
+				continue
+			}
+			n++
+			lines = append(lines, fmt.Sprintf("%d. %s", n, playbookLine(c.Text)))
 		}
 		b.WriteString("\n\n### What to check\n")
 		b.WriteString(strings.Join(appendWithin(lines, playbookBlockChecksBytes), "\n"))
@@ -961,6 +1006,10 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 			where := f.Workload
 			if f.Scope == playbookScopeAlert {
 				where = "the alert itself"
+			}
+			if reviewed := personBlockLine(f, where); reviewed != "" {
+				lines = append(lines, reviewed)
+				continue
 			}
 			line := fmt.Sprintf("- %s · %s: %s Confirmed %d times (last %s), contradicted %d times.", where, f.Kind, playbookLine(f.Cause),
 				f.confirmed(), playbookDay(f.LastConfirmedAt), f.Contradicted)

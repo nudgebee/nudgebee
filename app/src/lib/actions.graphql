@@ -456,6 +456,35 @@ type Query {
   ): AIResponse
 }
 
+type Query {
+  ai_list_alert_playbooks(
+    account_id: String!
+  ): AIResponse
+}
+
+type Query {
+  ai_get_alert_playbook(
+    account_id: String!
+    event_id: String
+    key: String
+  ): AIResponse
+}
+
+type Mutation {
+  ai_update_alert_playbook_item(
+    account_id: String!
+    event_id: String
+    key: String
+    part: String
+    item_id: String!
+    op: String!
+    text: String
+    verify: String
+    reason: String
+    version: Int!
+  ): AIResponse
+}
+
 type Mutation {
   ai_generate_remediation_plan(
     account_id: String!
