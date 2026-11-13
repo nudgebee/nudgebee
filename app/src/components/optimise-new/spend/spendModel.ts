@@ -2,6 +2,11 @@ import type { SpendAnomalyMarker } from '@api1/spend-anomaly';
 import { primarySpendWindow, spendWindowsByAccount, type DailySpend, type SpendService, type SpendWindow } from '@api1/spend-windows';
 import { CATEGORY_LABELS } from '../utils';
 
+export const isK8s = (provider: string) => !['aws', 'amazon', 'azure', 'microsoft', 'gcp', 'google'].includes((provider || '').toLowerCase());
+
+/** The name the screen shows for a service. A cluster's spend is node cost, stored with no service tag. */
+export const serviceLabel = (service: string, provider: string) => (service === 'Untagged' && isK8s(provider) ? 'Node cost' : service);
+
 /** "$6,512", "₹4,056.7k": whole units below 100k, thousands above. */
 export function formatMoney(value: number, symbol: string): string {
   const sign = value < 0 ? '-' : '';
@@ -286,12 +291,14 @@ export function sortTableRows(rows: TableRow[], sort: { key: TableSortKey; order
   });
 }
 
-/** Whether a row matches the search: its account name or one of its top services. */
+/** Whether a row matches the search: its account name or one of its top services, by the names the screen shows. */
 export function matchesSearch(row: TableRow, query: string, services: SpendService[]): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (row.name.toLowerCase().includes(q)) return true;
-  return services.some((s) => s.accountId === row.accountId && (s.currency || 'USD') === row.currency && s.service.toLowerCase().includes(q));
+  return services.some(
+    (s) => s.accountId === row.accountId && (s.currency || 'USD') === row.currency && serviceLabel(s.service, row.provider).toLowerCase().includes(q)
+  );
 }
 
 // ─── Spend anomalies ───────────────────────────────────────────────────────

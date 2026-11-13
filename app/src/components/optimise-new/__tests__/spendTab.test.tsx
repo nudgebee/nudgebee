@@ -300,6 +300,22 @@ describe('Spend table view model', () => {
     expect(matchesSearch(block.rows[0], 'rds', services)).toBe(true);
     expect(matchesSearch(block.rows[0], 'lambda', services)).toBe(false);
   });
+
+  it('matches a service by the name the screen shows: a cluster’s untagged spend is Node cost', () => {
+    const [block] = buildTableBlocks(
+      [w({ accountId: 'k8s-a' }), w({ accountId: 'aws-a' })],
+      [acct({ accountId: 'k8s-a', name: 'cluster-a', provider: 'kubernetes' }), acct({ accountId: 'aws-a', name: 'aws-a' })],
+      []
+    );
+    const cluster = block.rows.find((r) => r.accountId === 'k8s-a')!;
+    const aws = block.rows.find((r) => r.accountId === 'aws-a')!;
+    const services = [m({ accountId: 'k8s-a', service: 'Untagged' }), m({ accountId: 'aws-a', service: 'Untagged' })];
+    expect(matchesSearch(cluster, 'Node cost', services)).toBe(true);
+    expect(matchesSearch(aws, 'Node cost', services)).toBe(false);
+    // A cloud account's untagged spend is still shown, and found, as Untagged.
+    expect(matchesSearch(aws, 'untagged', services)).toBe(true);
+    expect(matchesSearch(cluster, 'no-such-name', services)).toBe(false);
+  });
 });
 
 describe('Spend tab', () => {

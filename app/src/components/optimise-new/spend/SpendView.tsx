@@ -55,6 +55,7 @@ import {
   formatMoney,
   lastDayOfPreviousMonth,
   matchesSearch,
+  serviceLabel,
   sortTableRows,
   topMovers,
   topSpend,
@@ -118,9 +119,8 @@ const PerMonth = ({ value, color }: { value: number; color?: string }) => (
 
 // ─── Spend ─────────────────────────────────────────────────────────────────
 
-// A cluster's spend is node cost, stored with no service tag.
-const serviceLabel = (service: SpendService, accounts: Record<string, SpendAccount>) =>
-  service.service === 'Untagged' && isK8s(accounts[service.accountId]?.cloud_provider || '') ? 'Node cost' : service.service;
+const serviceName = (service: SpendService, accounts: Record<string, SpendAccount>) =>
+  serviceLabel(service.service, accounts[service.accountId]?.cloud_provider || '');
 
 const ServiceRow = ({ label, account, value }: { label: string; account?: string; value: ReactNode }) => (
   <Box sx={{ display: 'flex', alignItems: 'baseline', gap: ds.space[2], py: ds.space[1] }}>
@@ -198,7 +198,7 @@ const ServicesCard = ({
           renderItem={(r) =>
             view === 'changes' ? (
               <ServiceRow
-                label={serviceLabel(r, accounts)}
+                label={serviceName(r, accounts)}
                 account={accountName(r.accountId)}
                 value={
                   <Box sx={{ ...num, color: r.change > 0 ? ds.red[600] : ds.green[600] }}>
@@ -209,7 +209,7 @@ const ServicesCard = ({
               />
             ) : (
               <ServiceRow
-                label={serviceLabel(r, accounts)}
+                label={serviceName(r, accounts)}
                 account={accountName(r.accountId)}
                 value={
                   <Box sx={num}>
