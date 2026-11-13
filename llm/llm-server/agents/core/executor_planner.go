@@ -696,7 +696,10 @@ func (e *plannerExecutor) isTopLevel() bool {
 // it, critiqued or not: a chat or sub-agent that hits the cap otherwise ends
 // without the model ever knowing it was about to (#40199).
 func (e *plannerExecutor) planContext(ctx context.Context) context.Context {
-	left := e.maxIterations - e.currentIteration
+	if e.maxIterations <= 0 {
+		return ctx // no budget known: say nothing rather than "0 steps left"
+	}
+	left := max(e.maxIterations-e.currentIteration, 0)
 	if left <= finalIterationsWarning {
 		e.ctx.GetLogger().Info("plannerexecutor: step budget nearly spent, telling the planner",
 			"agent", e.agent.GetName(), "iterationsLeft", left, "maxIterations", e.maxIterations)

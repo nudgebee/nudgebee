@@ -158,3 +158,10 @@ func TestPlanContextCarriesStepBudgetForEveryRun(t *testing.T) {
 		})
 	}
 }
+
+// An executor with no budget set tells the planner nothing.
+func TestPlanContextWithoutBudget(t *testing.T) {
+	e := &plannerExecutor{ctx: llmOverrideContext(), agent: notebookOptOutAgent{}, currentIteration: 3}
+	_, ok := e.planContext(context.Background()).Value(llmruntime.ContextKeyIterationsLeft).(int)
+	require.False(t, ok)
+}
