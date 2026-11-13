@@ -12,7 +12,8 @@ package common
 //     A connection that stays closed for mqConnResetAfter is closed and re-dialed.
 //
 // Delivery (unchanged): success -> Ack, error -> NackRequeue (unbounded, no DLQ). Queues are non-durable &
-// messages transient -> lost on broker restart; channel loss before ack -> redelivery -> possible duplicates.
+// messages transient -> lost on broker restart, except MqConsumeDurable queues fed by MqPublishPersistent;
+// channel loss before ack -> redelivery -> possible duplicates.
 // A lost broker connection shows as "reconnecting" (conn state); a channel-only failure on a live conn
 // still shows "running": go-rabbitmq exposes no channel state.
 
@@ -317,19 +318,30 @@ func waitBounded(ctx context.Context, step string, f func()) {
 // are handled at once (values below 1 mean 1); prefetch matches it, so a message is only delivered
 // when a handler is free, and each is still acked after its processor returns.
 func MqConsume(exchangeName string, routingKey string, queue string, concurrency int, processor func(ctx context.Context, data []byte) error) error {
+	return mqConsume(exchangeName, routingKey, queue, concurrency, processor)
+}
+
+// MqConsumeDurable is MqConsume for a queue whose messages, published with MqPublishPersistent, must survive a broker
+// restart. The queue is declared durable, and a message no replica takes within ttl is dropped. The broker refuses a
+// declare whose arguments differ from the live queue's, so a different ttl only applies once the queue is deleted.
+func MqConsumeDurable(exchangeName string, routingKey string, queue string, concurrency int, ttl time.Duration, processor func(ctx context.Context, data []byte) error) error {
+	return mqConsume(exchangeName, routingKey, queue, concurrency, processor,
+		rabbitmq.WithConsumerOptionsQueueDurable, rabbitmq.WithConsumerOptionsQueueMessageExpiration(ttl))
+}
+
+func mqConsume(exchangeName string, routingKey string, queue string, concurrency int, processor func(ctx context.Context, data []byte) error, queueOpts ...func(*rabbitmq.ConsumerOptions)) error {
 	concurrency = max(concurrency, 1)
+	opts := append([]func(*rabbitmq.ConsumerOptions){
+		rabbitmq.WithConsumerOptionsRoutingKey(routingKey),
+		rabbitmq.WithConsumerOptionsExchangeName(exchangeName),
+		rabbitmq.WithConsumerOptionsQOSPrefetch(concurrency),
+		rabbitmq.WithConsumerOptionsConcurrency(concurrency),
+		rabbitmq.WithConsumerOptionsExchangeDeclare,
+		rabbitmq.WithConsumerOptionsExchangeDurable,
+		rabbitmq.WithConsumerOptionsConsumerName(config.Config.OtelServiceName + "/" + routingKey + "/" + config.Config.ServerName),
+	}, queueOpts...)
 	return startMqConsumer(queue, processor, func(conn *rabbitmq.Conn) (mqConsumer, error) {
-		return mqNewConsumer(
-			conn,
-			queue,
-			rabbitmq.WithConsumerOptionsRoutingKey(routingKey),
-			rabbitmq.WithConsumerOptionsExchangeName(exchangeName),
-			rabbitmq.WithConsumerOptionsQOSPrefetch(concurrency),
-			rabbitmq.WithConsumerOptionsConcurrency(concurrency),
-			rabbitmq.WithConsumerOptionsExchangeDeclare,
-			rabbitmq.WithConsumerOptionsExchangeDurable,
-			rabbitmq.WithConsumerOptionsConsumerName(config.Config.OtelServiceName+"/"+routingKey+"/"+config.Config.ServerName),
-		)
+		return mqNewConsumer(conn, queue, opts...)
 	})
 }
 

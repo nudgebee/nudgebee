@@ -323,6 +323,21 @@ func TestMqConsume_ConcurrencySetsHandlersAndPrefetch(t *testing.T) {
 	}
 }
 
+// A durable consumer declares its queue durable with a message TTL; a plain one declares neither.
+func TestMqConsumeDurable_DeclaresDurableQueueWithTTL(t *testing.T) {
+	fleet := useFakeMq(t, nil)
+	require.NoError(t, MqConsumeDurable("ex", "rk", "q-durable", 2, time.Hour, noopProcessor))
+	c := waitConsumer(t, fleet)
+	assert.True(t, c.opts.QueueOptions.Durable)
+	assert.Equal(t, time.Hour.Milliseconds(), c.opts.QueueOptions.Args["x-message-ttl"])
+	assert.Equal(t, 2, c.opts.Concurrency)
+
+	require.NoError(t, MqConsume("ex", "rk", "q-plain", 1, noopProcessor))
+	plain := waitConsumer(t, fleet)
+	assert.False(t, plain.opts.QueueOptions.Durable)
+	assert.Nil(t, plain.opts.QueueOptions.Args["x-message-ttl"])
+}
+
 // Invariant 3, the OSS incident: completion publish finds its channel closed. Old code -> MqClose ->
 // Close waits on the publishing handler -> this test hung in deliver().
 func TestMqPublish_ClosedChannelInsideHandler_DoesNotStopConsumersOrDeadlock(t *testing.T) {

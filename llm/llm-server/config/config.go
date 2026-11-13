@@ -373,6 +373,10 @@ type appConfig struct {
 	// Task queue for one-replica work from other services ({type, keys, sender}). Must match services-server's defaults.
 	RabbitMqLlmServerTasksExchange string `mapstructure:"rabbit_mq_llm_server_tasks_exchange"`
 	RabbitMqLlmServerTasksQueue    string `mapstructure:"rabbit_mq_llm_server_tasks_queue"`
+	// Memory maintenance: the leader publishes one task per user; every replica takes tasks from this queue.
+	RabbitMqMemoryMaintenanceQueue string `mapstructure:"rabbit_mq_memory_maintenance_queue"`
+	// MemoryMaintenanceConcurrency is how many memory-maintenance users each replica works on at once.
+	MemoryMaintenanceConcurrency int `mapstructure:"llm_memory_maintenance_concurrency"`
 
 	// notifications-server's exchange, shared with api-server & cloud-collector. Must match api-server's defaults, else
 	// the weekly digest silently goes nowhere.
@@ -1065,6 +1069,8 @@ func init() {
 	viper.SetDefault("llm_server_mq_troubleshoot_queue", "llm_server_event_investigate")
 	viper.SetDefault("rabbit_mq_llm_server_tasks_exchange", "llm_server_tasks")
 	viper.SetDefault("rabbit_mq_llm_server_tasks_queue", "llm_server_tasks")
+	viper.SetDefault("rabbit_mq_memory_maintenance_queue", "llm_server_memory_maintenance")
+	viper.SetDefault("llm_memory_maintenance_concurrency", 2)
 
 	viper.SetDefault("rabbit_mq_event_investigate_completed_exchange", "llm_server_event_investigate_completed")
 	viper.SetDefault("rabbit_mq_event_investigate_completed_routing_key", "llm_server_event_investigate_completed")
