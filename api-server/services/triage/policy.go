@@ -277,8 +277,12 @@ func policyFactsKey(f llm.TriagePolicyAlertFacts) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// reusedPolicyDecision returns the decision of the latest earlier alert with the
-// same fingerprint in the account that was decided under this policy version on
+// policyReuseWindow bounds how far back a firing looks for an earlier decision,
+// so a chronic alert whose checks keep failing does not scan its whole history.
+const policyReuseWindow = "30 days"
+
+// reusedPolicyDecision returns the decision of the latest earlier alert, within
+// policyReuseWindow, with the same fingerprint in the account that was decided under this policy version on
 // the same facts, or nil. Only decisions the policy actually made are reused,
 // never failures.
 func reusedPolicyDecision(ctx context.Context, db *sqlx.DB, event *models.Event, version, factsKey string) *PolicyDecision {
@@ -293,6 +297,7 @@ func reusedPolicyDecision(ctx context.Context, db *sqlx.DB, event *models.Event,
 	err := db.GetContext(ctx, &row, `
 		SELECT id, labels FROM events
 		WHERE fingerprint = $1 AND cloud_account_id = $2 AND id <> $3
+		  AND starts_at > now() - interval '`+policyReuseWindow+`'
 		  AND labels->>'`+labelPolicyStatus+`' = 'ok'
 		  AND labels->>'`+labelPolicyVersion+`' = $4
 		  AND labels->>'`+labelPolicyFacts+`' = $5

@@ -294,6 +294,19 @@ const TriageScore: React.FC<TriageScoreProps> = ({
           active: p === priority,
           onSelect: () => pin(p),
         })),
+        // Precedence: a correction on this one alert > the customer's triage policy > a
+        // class pin. Say so where the pin is set, or a pin that "does nothing" looks broken.
+        ...(policyApplied && scope === 'this_fingerprint'
+          ? [
+              { type: 'separator' as const },
+              {
+                id: 'policy-overrides-pin',
+                label: 'Set by your triage policy',
+                description: 'A pin for this alert class does not change alerts your triage policy covers.',
+                disabled: true,
+              },
+            ]
+          : []),
       ]}
     />
   ) : (

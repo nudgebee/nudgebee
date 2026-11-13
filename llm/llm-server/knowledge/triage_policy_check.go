@@ -181,12 +181,29 @@ func CheckTriagePolicy(rc *security.RequestContext, accountId string, call Triag
 	}
 }
 
-var policyLevelWord = regexp.MustCompile(`(?i)\b(critical|high|medium|low|p[0-3])\b`)
+var (
+	// policyLevelWord is any level word, for headings ("## Critical").
+	policyLevelWord = regexp.MustCompile(`(?i)\b(critical|high|medium|low|p[0-3])\b`)
+	// policyStatedLevel is a level a line states, not a level word used as an
+	// adjective ("High-availability pairs"): "is Critical", "are Low", "= P0",
+	// "-> High", "(P1)", or a leading label ("Critical: ...").
+	policyStatedLevel = regexp.MustCompile(`(?i)` +
+		`(?:\b(?:is|are|be|as)\s+|[=→>]\s*)(critical|high|medium|low|p[0-3])(?:[^\w-]|$)` + // "is Low", "= P0"
+		`|\(\s*(critical|high|medium|low|p[0-3])\s*\)` + // "(P1)"
+		`|^\s*(?:[-*•]\s*)?(critical|high|medium|low|p[0-3])\s*(?::|\s[-–—]\s)`) // "Critical: ..."
+)
 
-// policyLevelsIn returns the distinct levels the text names.
-func policyLevelsIn(text string) []string {
+// policyLevelsIn returns the distinct levels re names in text.
+func policyLevelsIn(re *regexp.Regexp, text string) []string {
 	var levels []string
-	for _, w := range policyLevelWord.FindAllString(text, -1) {
+	for _, m := range re.FindAllStringSubmatch(text, -1) {
+		w := m[0]
+		for _, g := range m[1:] {
+			if g != "" {
+				w = g
+				break
+			}
+		}
 		if l, ok := normalizeTriageLevel(w); ok && !slices.Contains(levels, l) {
 			levels = append(levels, l)
 		}
@@ -195,11 +212,11 @@ func policyLevelsIn(text string) []string {
 }
 
 // statedPolicyLevel is the level the policy itself gives the quoted line: the one
-// level the line names, else the one level of the nearest heading above it. ok is
-// false when neither names exactly one (a line like "High, not Critical" under no
-// heading), and then the model's level stands.
+// level the line states ("is Low", "= P0"; a level word used as an adjective does
+// not count), else the one level of the nearest heading above it. ok is false
+// when neither gives exactly one, and then the model's level stands.
 func statedPolicyLevel(docText, quote string) (string, bool) {
-	if l := policyLevelsIn(quote); len(l) == 1 {
+	if l := policyLevelsIn(policyStatedLevel, quote); len(l) == 1 {
 		return l[0], true
 	}
 	needle := normalizePolicyLine(quote)
@@ -210,7 +227,7 @@ func statedPolicyLevel(docText, quote string) (string, bool) {
 		}
 		for j := i - 1; j >= 0; j-- {
 			if h := strings.TrimSpace(lines[j]); strings.HasPrefix(h, "#") {
-				if l := policyLevelsIn(h); len(l) == 1 {
+				if l := policyLevelsIn(policyLevelWord, h); len(l) == 1 {
 					return l[0], true
 				}
 				return "", false

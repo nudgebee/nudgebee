@@ -141,3 +141,30 @@ func TestDecidePolicy_ReusesAnEarlierFiringsDecision_DB(t *testing.T) {
 	decidePolicy(context.Background(), db, edited, true)
 	assert.Equal(t, 3, *calls, "a changed policy is asked")
 }
+
+// A decision older than the reuse window is not reused, so a chronic alert never
+// scans its whole history.
+func TestDecidePolicy_DoesNotReuseAnOldDecision_DB(t *testing.T) {
+	db := muteTestDB(t)
+	_, err := db.Exec(`CREATE TABLE events (id uuid PRIMARY KEY, labels jsonb, fingerprint text, cloud_account_id uuid, starts_at timestamp)`)
+	require.NoError(t, err)
+	fp := "fp-old"
+	calls := stubPolicy(t, true, llm.TriagePolicyResult{Status: "ok", Applies: true, Level: "P0", QuotedLine: dbLine, PolicyVersion: "v1"}, nil)
+
+	old := eventWithLabels(t, `{}`)
+	old.Id, old.Fingerprint = "11111111-0000-4000-8000-0000000000b1", &fp
+	key := policyFactsKey(policyFactsFor(old))
+	_, err = db.Exec(`INSERT INTO events VALUES ($1, $2::jsonb, $3, $4, now() - interval '40 days')`, old.Id,
+		`{"nb_policy_status":"ok","nb_policy_level":"P0","nb_policy_version":"v1","nb_policy_facts":"`+key+`"}`, fp, *old.CloudAccountId)
+	require.NoError(t, err)
+
+	fresh := eventWithLabels(t, `{}`)
+	fresh.Id, fresh.Fingerprint = "11111111-0000-4000-8000-0000000000b2", &fp
+	_, err = db.Exec(`INSERT INTO events VALUES ($1, '{}'::jsonb, $2, $3, now())`, fresh.Id, fp, *fresh.CloudAccountId)
+	require.NoError(t, err)
+
+	d := decidePolicy(context.Background(), db, fresh, true)
+	require.NotNil(t, d)
+	assert.Empty(t, d.From, "a 40-day-old decision is not reused")
+	assert.Equal(t, 1, *calls)
+}

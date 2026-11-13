@@ -213,7 +213,7 @@ func TestRenderTriageAlertFacts_OnlyPresentFacts(t *testing.T) {
 }
 
 func TestStatedPolicyLevel(t *testing.T) {
-	doc := "Before any heading: printers are best-effort, Low or Medium.\n## High\n- For client school-b, the portal being down is High, not Critical.\n- Domain controllers that are unreachable."
+	doc := "Before any heading: printers are best-effort, Low or Medium.\n## High\n- For client school-b, the portal being down is High, not Critical.\n- Domain controllers that are unreachable.\n## Low\n- High-availability pairs (db-ha-*) that lose one node.\n- Critical: anything named core-*.\n- Test rigs (P3)."
 	cases := []struct {
 		quote, want string
 		ok          bool
@@ -222,7 +222,11 @@ func TestStatedPolicyLevel(t *testing.T) {
 		{"Down or unreachable is Low.", "P3", true},
 		{"For client school-b, the portal being down is High, not Critical.", "P1", true}, // two levels: the heading decides
 		{"Domain controllers that are unreachable.", "P1", true},                          // none: the heading decides
-		{"printers are best-effort, Low or Medium.", "", false},                           // two levels, no heading
+		{"printers are best-effort, Low or Medium.", "", false},                           // no stated level, no heading
+		{"High-availability pairs (db-ha-*) that lose one node.", "P3", true},             // an adjective, not a level: the heading decides
+		{"Critical: anything named core-*.", "P0", true},                                  // a leading label states it
+		{"Test rigs (P3).", "P3", true},
+		{"A camera server that is down = P3", "P3", true},
 	}
 	for _, c := range cases {
 		got, ok := statedPolicyLevel(doc, c.quote)
