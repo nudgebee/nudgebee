@@ -124,10 +124,8 @@ const AccountPickerModal = ({ open, onSelect, onCancel, title, description, test
             clearable={false}
             grouped
             groupIcon={(provider) =>
-              // CloudProviderIcon falls back to the AWS glyph for any
-              // unknown provider — including the "Other" bucket for rows
-              // with no cloud_provider — which would mis-label those
-              // groups. Suppress the icon entirely for that bucket.
+              // The "Other" bucket holds rows with no cloud_provider, so no
+              // single provider icon describes it. Suppress the icon there.
               provider === 'Other' ? null : <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />
             }
             data-testid={`${testIdPrefix}-select`}

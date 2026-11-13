@@ -11,11 +11,20 @@ import {
   jiraIcon as JiraIcon,
   slackIcon as SlackIcon,
   SplunkIcon,
+  SelfHostedIcon,
 } from '@assets';
 
 import { Box } from '@mui/material';
 import PropTypes from 'prop-types';
 import { ds } from '@utils/colors';
+
+const PROVIDER_NAMES = {
+  AWS: 'AWS',
+  AZURE: 'Azure',
+  GCP: 'GCP',
+  K8S: 'Kubernetes',
+  SELFHOSTED: 'Self-hosted',
+};
 
 const resolveIcon = (icon) => {
   if (typeof icon === 'function' || (typeof icon === 'object' && icon?.$$typeof)) return { src: icon, isComponent: true };
@@ -37,6 +46,8 @@ const CloudProviderIcon = ({ cloud_provider, height = ds.space.mul(0, 14), width
     resolved = resolveIcon(ouAzure);
   } else if (provider === 'K8S') {
     resolved = resolveIcon(ouK8s);
+  } else if (provider === 'SELFHOSTED') {
+    resolved = resolveIcon(SelfHostedIcon);
   } else if (provider === 'SNOWFLAKE') {
     resolved = resolveIcon(ouSnowFlake);
   } else if (provider === 'OPENAI') {
@@ -52,7 +63,7 @@ const CloudProviderIcon = ({ cloud_provider, height = ds.space.mul(0, 14), width
   }
 
   if (!resolved) {
-    resolved = resolveIcon(ouAws) || resolveIcon(cloudBlackIcon);
+    resolved = resolveIcon(cloudBlackIcon);
   }
 
   const { src: Icon, isComponent } = resolved;
@@ -69,7 +80,7 @@ const CloudProviderIcon = ({ cloud_provider, height = ds.space.mul(0, 14), width
         width,
         ...sx,
       }}
-      alt='aws'
+      alt={PROVIDER_NAMES[provider] || cloud_provider || 'cloud'}
       src={Icon}
     />
   );
