@@ -101,7 +101,7 @@ export const readErrorText = (what, group, error) => {
   if (/\bis forbidden\b/.test(error)) {
     return {
       title: `The agent is not allowed to read ${what}`,
-      message: `Its service account has no list access to ${what} (API group ${group}). Set runner.customResourceRead: true in the agent's Helm values, or grant it with runner.customClusterRoleRules.`,
+      message: `Its service account has no list access to ${what} (API group ${group}). Set runner.customResourceRead.enabled: true in the agent's Helm values, or grant it with runner.customClusterRoleRules.`,
     };
   }
   return { title: `Could not read ${what}`, message: error };

@@ -80,7 +80,7 @@ describe('CRDs tab', () => {
     const text = readErrorText('vmanomalies', 'operator.victoriametrics.com', forbidden);
     expect(text.title).toBe('The agent is not allowed to read vmanomalies');
     expect(text.message).toContain('operator.victoriametrics.com');
-    expect(text.message).toContain('runner.customResourceRead: true');
+    expect(text.message).toContain('runner.customResourceRead.enabled: true');
     expect(text.message).toContain('runner.customClusterRoleRules');
   });
   it('passes any other error through', () => {
