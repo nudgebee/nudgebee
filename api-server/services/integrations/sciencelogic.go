@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -122,7 +123,7 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 			SL1AuthTypeKey: {
 				Type:        core.ToolSchemaTypeString,
 				DisplayName: "Authentication",
-				Description: "A user and password, or an SL1 API key (SL1 12.x and later)",
+				Description: "A user and password, or an SL1 API key (Skylar One 12.5.20 and later, once an SL1 administrator enables API keys)",
 				Default:     sl1client.AuthBasic,
 				Enum:        []any{sl1client.AuthBasic, sl1client.AuthAPIKey},
 				Priority:    82,
@@ -130,7 +131,7 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 			},
 			SL1UsernameKey: {
 				Type:        core.ToolSchemaTypeString,
-				Description: "SL1 user. It needs read access to devices and their performance data in every organization whose alerts reach Nudgebee.",
+				Description: "SL1 user. It needs read access to devices and their performance data in every organization whose alerts reach Nudgebee. A user that signs in only through SAML cannot use the SL1 API.",
 				Priority:    80,
 				IsTestable:  true,
 				ShowWhen:    map[string]any{SL1AuthTypeKey: sl1client.AuthBasic},
@@ -146,7 +147,7 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 			SL1APIKeyKey: {
 				Type:        core.ToolSchemaTypeString,
 				DisplayName: "API key",
-				Description: "SL1 API key, sent as a Bearer token",
+				Description: "The JWT token SL1 shows once when the API key is created (it starts with eyJ), not the Key ID. Give the key the API Read-Only User policy and an expiration that suits: SL1 deletes a key when it expires.",
 				IsEncrypted: true,
 				Priority:    76,
 				IsTestable:  true,
@@ -185,8 +186,8 @@ func (m ScienceLogic) ValidateConfig(_ *security.SecurityContext, config []core.
 			errs = append(errs, fmt.Errorf("%s is required", SL1PasswordKey))
 		}
 	case sl1client.AuthAPIKey:
-		if strings.TrimSpace(values[SL1APIKeyKey]) == "" {
-			errs = append(errs, fmt.Errorf("%s is required", SL1APIKeyKey))
+		if err := checkSL1APIKey(sl1APIKey(values), sl1Now()); err != nil {
+			errs = append(errs, err)
 		}
 	default:
 		errs = append(errs, fmt.Errorf("%s must be %s or %s", SL1AuthTypeKey, sl1client.AuthBasic, sl1client.AuthAPIKey))
@@ -229,6 +230,76 @@ func (m ScienceLogic) TestConnection(_ *security.RequestContext, config []core.I
 		return nil
 	}
 	return probeSL1Cached(NewSL1Config("validate", values))
+}
+
+// ConnectionNotes warns before an API key expires: SL1 deletes it then, and every
+// query and alert card fails with 401 until a new key is saved.
+func (m ScienceLogic) ConnectionNotes(_ *security.RequestContext, config []core.IntegrationConfigValue, _ string) []string {
+	values := sl1ValueMap(config)
+	if values[SL1AuthTypeKey] != sl1client.AuthAPIKey {
+		return nil
+	}
+	exp, ok := sl1KeyExpiry(sl1APIKey(values))
+	now := sl1Now()
+	if !ok || exp.Sub(now) > sl1KeyExpiryNotice {
+		return nil
+	}
+	when := exp.UTC().Format("2006-01-02 15:04 MST")
+	if !now.Before(exp) {
+		return []string{fmt.Sprintf("The SL1 API key expired on %s. Create a new key in SL1 and save it here.", when)}
+	}
+	return []string{fmt.Sprintf("The SL1 API key expires on %s. Create a new key in SL1 and save it here before then.", when)}
+}
+
+const sl1KeyExpiryNotice = 7 * 24 * time.Hour
+
+var sl1Now = time.Now
+
+// sl1APIKey is the key as sent: a pasted "Bearer " prefix is dropped, since the
+// client adds its own.
+func sl1APIKey(values map[string]string) string {
+	key := strings.TrimSpace(values[SL1APIKeyKey])
+	if len(key) > 7 && strings.EqualFold(key[:7], "bearer ") {
+		key = strings.TrimSpace(key[7:])
+	}
+	return key
+}
+
+// checkSL1APIKey catches the two pastes that can only fail: SL1's numeric Key ID
+// instead of the JWT, and a JWT whose expiry has passed. Anything else is left to
+// the live probe, which is the only judge of whether SL1 accepts it.
+func checkSL1APIKey(key string, now time.Time) error {
+	switch {
+	case key == "":
+		return fmt.Errorf("%s is required", SL1APIKeyKey)
+	case sl1Digits.MatchString(key):
+		return fmt.Errorf("%s looks like the key's numeric Key ID; paste the JWT token SL1 showed when the key was created (it starts with eyJ)", SL1APIKeyKey)
+	}
+	if exp, ok := sl1KeyExpiry(key); ok && !now.Before(exp) {
+		return fmt.Errorf("%s expired on %s; SL1 deletes expired keys, so create a new one", SL1APIKeyKey, exp.UTC().Format("2006-01-02 15:04 MST"))
+	}
+	return nil
+}
+
+// sl1KeyExpiry reads the exp claim of a JWT-shaped key without verifying it: it
+// only decides what to tell the admin, never whether a request is allowed.
+func sl1KeyExpiry(key string) (time.Time, bool) {
+	parts := strings.Split(key, ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp *float64 `json:"exp"`
+	}
+	// Past 9999-12-31 it is no expiry a person set, and int64 would overflow.
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp == nil || *claims.Exp <= 0 || *claims.Exp > 253402300799 {
+		return time.Time{}, false
+	}
+	return time.Unix(int64(*claims.Exp), 0), true
 }
 
 func sl1ValueMap(config []core.IntegrationConfigValue) map[string]string {
@@ -305,7 +376,7 @@ func NewSL1Config(key string, values map[string]string) sl1client.Config {
 		AuthType:      auth,
 		Username:      strings.TrimSpace(values[SL1UsernameKey]),
 		Password:      values[SL1PasswordKey],
-		APIKey:        strings.TrimSpace(values[SL1APIKeyKey]),
+		APIKey:        sl1APIKey(values),
 		TLSSkipVerify: values[SL1TLSSkipVerifyKey] == "true",
 		ViaForager:    values[SL1ConnectionModeKey] == SL1ConnectionModeVMAgent,
 	}

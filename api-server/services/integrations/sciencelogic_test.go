@@ -2,6 +2,8 @@ package integrations
 
 import (
 	"context"
+	"encoding/base64"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"nudgebee/services/security"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func sl1Values(kv ...string) []core.IntegrationConfigValue {
@@ -230,4 +233,59 @@ func TestSL1Forager_AlwaysTheServiceProviderAccount(t *testing.T) {
 	stubSL1Tenant(t, sl1TenantValues(vm...), acctA, acctB)
 	_, err = GetSL1ConfigForTenant(nil)
 	assert.ErrorContains(t, err, "service provider account")
+}
+
+func sl1JWT(t *testing.T, exp int64) string {
+	t.Helper()
+	enc := base64.RawURLEncoding.EncodeToString
+	return enc([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + enc([]byte(`{"exp":`+strconv.FormatInt(exp, 10)+`}`)) + ".sig"
+}
+
+func TestCheckSL1APIKey(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	assert.ErrorContains(t, checkSL1APIKey("", now), "required")
+	assert.ErrorContains(t, checkSL1APIKey("42", now), "numeric Key ID", "the Key ID from the API Keys page is not the bearer value")
+	assert.ErrorContains(t, checkSL1APIKey(sl1JWT(t, now.Add(-time.Minute).Unix()), now), "expired on")
+	assert.NoError(t, checkSL1APIKey(sl1JWT(t, now.Add(time.Hour).Unix()), now))
+	assert.NoError(t, checkSL1APIKey("opaque-token-sl1-decides", now), "a value that is not a JWT is left to the live probe")
+	assert.NoError(t, checkSL1APIKey(sl1JWT(t, 1e15), now), "an absurd exp is ignored, not read as an overflowed past date")
+}
+
+func TestScienceLogicValidateConfig_APIKey(t *testing.T) {
+	calls := stubSL1Probe(t, nil)
+	base := []string{SL1URLKey, "https://sl1.example.com", SL1AuthTypeKey, sl1client.AuthAPIKey}
+	with := func(key string) []core.IntegrationConfigValue {
+		return sl1Values(append(append([]string{}, base...), SL1APIKeyKey, key)...)
+	}
+	assert.Len(t, ScienceLogic{}.ValidateConfig(nil, with(""), ""), 1)
+	assert.Len(t, ScienceLogic{}.ValidateConfig(nil, with("17"), ""), 1)
+	assert.Len(t, ScienceLogic{}.ValidateConfig(nil, with(sl1JWT(t, 1)), ""), 1, "expired")
+	assert.Empty(t, ScienceLogic{}.ValidateConfig(nil, with(sl1JWT(t, time.Now().Add(time.Hour).Unix())), ""))
+	assert.Equal(t, 0, *calls)
+}
+
+// A pasted "Authorization: Bearer" value would otherwise be sent as "Bearer Bearer …".
+func TestNewSL1Config_DropsPastedBearerPrefix(t *testing.T) {
+	cfg := NewSL1Config("k", map[string]string{SL1AuthTypeKey: sl1client.AuthAPIKey, SL1APIKeyKey: "  Bearer eyJabc.def.ghi "})
+	assert.Equal(t, "eyJabc.def.ghi", cfg.APIKey)
+}
+
+func TestScienceLogicConnectionNotes_APIKeyExpiry(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	orig := sl1Now
+	sl1Now = func() time.Time { return now }
+	t.Cleanup(func() { sl1Now = orig })
+	notes := func(kv ...string) []string {
+		return ScienceLogic{}.ConnectionNotes(nil, sl1Values(kv...), "")
+	}
+
+	soon := notes(SL1AuthTypeKey, sl1client.AuthAPIKey, SL1APIKeyKey, sl1JWT(t, now.Add(3*24*time.Hour).Unix()))
+	require.Len(t, soon, 1)
+	assert.Contains(t, soon[0], "expires on")
+	past := notes(SL1AuthTypeKey, sl1client.AuthAPIKey, SL1APIKeyKey, sl1JWT(t, now.Add(-time.Hour).Unix()))
+	require.Len(t, past, 1)
+	assert.Contains(t, past[0], "expired on")
+	assert.Empty(t, notes(SL1AuthTypeKey, sl1client.AuthAPIKey, SL1APIKeyKey, sl1JWT(t, now.Add(30*24*time.Hour).Unix())))
+	assert.Empty(t, notes(SL1AuthTypeKey, sl1client.AuthAPIKey, SL1APIKeyKey, "opaque"))
+	assert.Empty(t, notes(SL1UsernameKey, "u", SL1PasswordKey, "p"), "basic credentials do not expire")
 }

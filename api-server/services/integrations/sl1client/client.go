@@ -17,7 +17,9 @@ package sl1client
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -301,38 +303,90 @@ func (c Config) get(ctx context.Context, path string, query url.Values) ([]byte,
 		header.Set("Authorization", "Bearer "+c.APIKey)
 	default:
 		header.Set("Authorization", basicAuth(c.Username, c.Password))
+		if until, held := rejectedUntil(c); held {
+			return nil, &HTTPError{Status: http.StatusUnauthorized, Msg: describeFailure(http.StatusUnauthorized, nil, c.AuthType) +
+				fmt.Sprintf(" Not retried until %s, so repeated attempts do not lock the SL1 user. Changed credentials are tried at once; after fixing the user in SL1, test again after that time.", until.UTC().Format("15:04 MST"))}
+		}
 	}
 
 	var (
-		status int
-		body   []byte
-		err    error
+		status     int
+		respHeader http.Header
+		body       []byte
+		err        error
 	)
 	if c.ViaForager {
 		if c.ProxyTransport == nil {
 			return nil, fmt.Errorf("sl1: connection_mode=vm_agent needs a forager transport; refusing to dial SL1 directly")
 		}
-		status, _, body, err = c.ProxyTransport(ctx, http.MethodGet, relPath, header, nil)
+		status, respHeader, body, err = c.ProxyTransport(ctx, http.MethodGet, relPath, header, nil)
 	} else {
-		status, body, err = c.doDirect(ctx, relPath, header)
+		status, respHeader, body, err = c.doDirect(ctx, relPath, header)
+	}
+	if status == http.StatusUnauthorized && c.AuthType != AuthAPIKey {
+		holdRejected(c)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if status < 200 || status > 299 {
-		return nil, &HTTPError{Status: status, Msg: describeFailure(status, body)}
+		return nil, &HTTPError{Status: status, Msg: describeFailure(status, respHeader, c.AuthType)}
 	}
 	return body, nil
 }
 
-func (c Config) doDirect(ctx context.Context, relPath string, header http.Header) (int, []byte, error) {
+// SL1 locks a user after a few failed logins in a row, API requests included
+// (System > Settings > Behavior), and every account linked to the integration
+// probes on each provider-status run (every 10 minutes). So once a user and
+// password are refused, this process stops sending them for one run: about one
+// failed login per run instead of one per account. Requests already in flight
+// when the first 401 arrives still go out. The hold is short because a fix made
+// on the SL1 side (the same credentials, now accepted) waits it out; changed
+// credentials are a new key and go out at once. API keys are not held: SL1 does
+// not lock them.
+const rejectedHold = 10 * time.Minute
+
+var (
+	rejectedMu  sync.Mutex
+	rejected    = map[string]time.Time{}
+	rejectedNow = time.Now
+)
+
+func basicKey(c Config) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{c.BaseURL, c.Username, c.Password}, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+func rejectedUntil(c Config) (time.Time, bool) {
+	rejectedMu.Lock()
+	defer rejectedMu.Unlock()
+	until, ok := rejected[basicKey(c)]
+	if ok && rejectedNow().Before(until) {
+		return until, true
+	}
+	return time.Time{}, false
+}
+
+func holdRejected(c Config) {
+	rejectedMu.Lock()
+	defer rejectedMu.Unlock()
+	now := rejectedNow()
+	for k, until := range rejected {
+		if !now.Before(until) {
+			delete(rejected, k)
+		}
+	}
+	rejected[basicKey(c)] = now.Add(rejectedHold)
+}
+
+func (c Config) doDirect(ctx context.Context, relPath string, header http.Header) (int, http.Header, []byte, error) {
 	endpoint, err := JoinPath(c.BaseURL, relPath)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, nil, fmt.Errorf("sl1: building request: %w", err)
+		return 0, nil, nil, fmt.Errorf("sl1: building request: %w", err)
 	}
 	req.Header = header.Clone()
 
@@ -348,7 +402,7 @@ func (c Config) doDirect(ctx context.Context, relPath string, header http.Header
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("sl1: cannot reach %s: %w", req.URL.Host, err)
+		return 0, nil, nil, fmt.Errorf("sl1: cannot reach %s: %w", req.URL.Host, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -358,20 +412,35 @@ func (c Config) doDirect(ctx context.Context, relPath string, header http.Header
 		// A failed status says more (401: credentials) than the read error, so
 		// keep both; errors.As still finds the HTTPError.
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			return resp.StatusCode, nil, errors.Join(&HTTPError{Status: resp.StatusCode, Msg: describeFailure(resp.StatusCode, nil)}, readErr)
+			return resp.StatusCode, resp.Header, nil, errors.Join(&HTTPError{Status: resp.StatusCode, Msg: describeFailure(resp.StatusCode, resp.Header, c.AuthType)}, readErr)
 		}
-		return resp.StatusCode, nil, readErr
+		return resp.StatusCode, resp.Header, nil, readErr
 	}
-	return resp.StatusCode, body, nil
+	return resp.StatusCode, resp.Header, body, nil
 }
 
-func describeFailure(status int, _ []byte) string {
-	switch status {
-	case http.StatusUnauthorized:
-		return "SL1 rejected the credentials (401). Check the user and password or API key."
-	case http.StatusForbidden:
+// describeFailure turns SL1's answer into advice for the auth method in use. The
+// status alone is ambiguous: SL1 marks a locked-out user only in X-EM7-Status-Code,
+// and an SL1 without API keys (before Skylar One 12.5.20, or with the feature off)
+// answers any Bearer token with 500 INT_ERROR rather than 401 (seen on 12.3.14).
+func describeFailure(status int, header http.Header, authType string) string {
+	apiKey := authType == AuthAPIKey
+	switch {
+	case status == http.StatusUnauthorized && apiKey:
+		return "SL1 rejected the API key (401). Paste the JWT token shown once when the key was created, not its Key ID. " +
+			"A key also stops working when it expires (24 hours unless set otherwise), or is deleted or regenerated."
+	case status == http.StatusUnauthorized:
+		return "SL1 rejected the credentials (401). Check the user and password. " +
+			"A user that signs in only through SAML cannot use the SL1 API unless its authentication profile also has an Internal or AD/LDAP resource."
+	case status == http.StatusForbidden && strings.EqualFold(header.Get("X-EM7-Status-Code"), "LOCKED"):
+		return "SL1 has locked this user after too many failed logins (403 LOCKED). " +
+			"Clear the lock in SL1 (the /api/access_lock resource) or wait for the lockout to end, then test again."
+	case status == http.StatusForbidden:
 		return "SL1 accepted the credentials but refused the request (403). The SL1 user needs read access to devices and their performance data in the customers' organizations."
-	case http.StatusNotFound:
+	case status == http.StatusInternalServerError && apiKey:
+		return "SL1 returned HTTP 500 to the API key. An SL1 without API keys (before Skylar One 12.5.20, or with API keys not enabled) answers every API key this way. " +
+			"Use a user and password, or ask the SL1 administrator to enable API keys."
+	case status == http.StatusNotFound:
 		return "SL1 returned 404. Use the SL1 base URL (e.g. https://sl1.example.com), not a page of the web console."
 	}
 	// The body is not repeated: this text reaches the admin and the evidence card,

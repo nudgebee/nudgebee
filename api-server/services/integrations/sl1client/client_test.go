@@ -185,3 +185,92 @@ func TestBodyReadFailureKeepsTheStatus(t *testing.T) {
 	assert.Contains(t, err.Error(), "rejected the credentials")
 	assert.Contains(t, err.Error(), "reading response")
 }
+
+func failWith(t *testing.T, status int, header map[string]string) (*httptest.Server, *int) {
+	t.Helper()
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		for k, v := range header {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+// Each auth method gets advice for what actually went wrong with it. Statuses and
+// headers are the ones an SL1 12.3.14 returned.
+func TestFailureAdvicePerAuthMethod(t *testing.T) {
+	for _, tc := range []struct {
+		name, auth string
+		status     int
+		header     map[string]string
+		want       string
+	}{
+		{"basic 401", AuthBasic, 401, map[string]string{"X-EM7-Status-Code": "NO_AUTH"}, "Check the user and password"},
+		{"basic 401 names SAML", AuthBasic, 401, nil, "SAML"},
+		{"api key 401", AuthAPIKey, 401, nil, "not its Key ID"},
+		{"api key 401 names expiry", AuthAPIKey, 401, nil, "expires"},
+		{"locked user", AuthBasic, 403, map[string]string{"X-EM7-Status-Code": "LOCKED"}, "locked this user"},
+		{"plain 403", AuthBasic, 403, nil, "read access"},
+		{"api key on an SL1 without API keys", AuthAPIKey, 500, map[string]string{"X-EM7-Status-Code": "INT_ERROR"}, "12.5.20"},
+	} {
+		srv, _ := failWith(t, tc.status, tc.header)
+		err := Config{Key: tc.name, BaseURL: srv.URL, AuthType: tc.auth, Username: "u", Password: tc.name, APIKey: "k"}.Probe(context.Background())
+		require.Error(t, err, tc.name)
+		assert.Contains(t, err.Error(), tc.want, tc.name)
+	}
+
+	srv, _ := failWith(t, 500, nil)
+	err := Config{Key: "basic500", BaseURL: srv.URL, AuthType: AuthBasic, Username: "u", Password: "p"}.Probe(context.Background())
+	assert.Equal(t, "SL1 returned HTTP 500", err.Error(), "a 500 on basic auth says nothing about API keys")
+}
+
+func holdClock(t *testing.T) *time.Time {
+	t.Helper()
+	now := time.Unix(1_800_000_000, 0)
+	orig := rejectedNow
+	rejectedNow = func() time.Time { return now }
+	t.Cleanup(func() { rejectedNow = orig })
+	return &now
+}
+
+// A refused user and password is not resent for rejectedHold, so the
+// provider-status run (every account, every 10 minutes) cannot lock the SL1 user.
+func TestRejectedBasicCredentialsAreHeld(t *testing.T) {
+	now := holdClock(t)
+	srv, hits := failWith(t, 401, nil)
+	bad := Config{Key: "h", BaseURL: srv.URL, AuthType: AuthBasic, Username: "u", Password: "wrong"}
+
+	require.Error(t, bad.Probe(context.Background()))
+	for i := 0; i < 5; i++ {
+		err := bad.Probe(context.Background())
+		var httpErr *HTTPError
+		require.True(t, errors.As(err, &httpErr))
+		assert.Equal(t, http.StatusUnauthorized, httpErr.Status)
+		assert.Contains(t, err.Error(), "Not retried until")
+	}
+	assert.Equal(t, 1, *hits, "one failed login per hold, however many callers")
+
+	changed := bad
+	changed.Password = "fixed"
+	require.Error(t, changed.Probe(context.Background()))
+	assert.Equal(t, 2, *hits, "changed credentials are tried at once")
+
+	*now = now.Add(rejectedHold)
+	require.Error(t, bad.Probe(context.Background()))
+	assert.Equal(t, 3, *hits, "the hold ends")
+}
+
+// SL1 does not lock API keys, and an expired one is fixed only by saving a new key.
+func TestRejectedAPIKeysAreNotHeld(t *testing.T) {
+	holdClock(t)
+	srv, hits := failWith(t, 401, nil)
+	cfg := Config{Key: "k", BaseURL: srv.URL, AuthType: AuthAPIKey, APIKey: "eyJ.x.y"}
+	for i := 0; i < 3; i++ {
+		require.Error(t, cfg.Probe(context.Background()))
+	}
+	assert.Equal(t, 3, *hits)
+}
