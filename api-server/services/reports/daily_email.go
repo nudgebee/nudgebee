@@ -338,13 +338,16 @@ func dueSlotDate(now time.Time, sendHourUTC int) (time.Time, bool) {
 }
 
 // sentDailyEmailDates returns the slot dates, from yesterday on, whose
-// scheduled emails have gone out (or been skipped).
+// scheduled emails have gone out (or been skipped). Other reports share the
+// table, so only the daily emails' rows count.
 func sentDailyEmailDates(db *sqlx.DB, tenantId string, now time.Time) (map[string]bool, error) {
 	var dates []string
 	err := db.Select(&dates, `
 		SELECT DISTINCT to_char(report_date, 'YYYY-MM-DD') FROM report_dispatch_log
-		WHERE tenant_id = $1 AND kind = 'scheduled' AND sent_at IS NOT NULL AND report_date >= $2`,
-		tenantId, now.UTC().AddDate(0, 0, -1).Format("2006-01-02"))
+		WHERE tenant_id = $1 AND kind = 'scheduled' AND sent_at IS NOT NULL AND report_date >= $2
+		  AND report IN ($3, $4, $5)`,
+		tenantId, now.UTC().AddDate(0, 0, -1).Format("2006-01-02"),
+		ReportDailyHighlights, ReportDailyAgentStatus, ReportDailyEventsSummary)
 	if err != nil {
 		return nil, fmt.Errorf("reading sent daily emails: %w", err)
 	}

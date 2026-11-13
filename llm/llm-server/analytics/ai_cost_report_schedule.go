@@ -19,6 +19,9 @@ const (
 	defaultAiCostReportSendHourUTC = 6 // the historical fixed cron time, before this was configurable
 )
 
+// aiCostReportName marks this report's rows in report_dispatch_log.
+const aiCostReportName = "ai_cost"
+
 // resolveSendHour falls back to the default on any bad value (missing,
 // malformed, out of range) rather than erroring, so a tenant never silently
 // drops out of the dispatch loop over a corrupt stored value.
@@ -34,16 +37,21 @@ func resolveSendHour(value sql.NullString) int {
 }
 
 // tryClaimDispatch returns true only for the caller that wins the
-// (tenant, report_date) insert — a second attempt (Temporal catch-up, a
-// retry) finds the row already present and returns false, not an error.
+// (tenant, report_date) claim in report_dispatch_log — a second attempt
+// (Temporal catch-up, a retry) finds the row already present and returns
+// false, not an error. Reports sent before this moved to report_dispatch_log
+// are recorded only in ai_cost_report_dispatch_log, so a day found there is
+// not claimed again; that check goes when the old table is dropped.
 func tryClaimDispatch(dbManager *common.DatabaseManager, tenantID string, reportDate time.Time) (bool, error) {
 	var claimedID string
 	err := dbManager.Db.QueryRowx(
-		`INSERT INTO ai_cost_report_dispatch_log (tenant_id, report_date)
-		 VALUES ($1, $2)
-		 ON CONFLICT (tenant_id, report_date) DO NOTHING
+		`INSERT INTO report_dispatch_log (tenant_id, report, report_date, kind)
+		 SELECT $1::uuid, $2, $3::date, 'scheduled'
+		 WHERE NOT EXISTS (
+		     SELECT 1 FROM ai_cost_report_dispatch_log WHERE tenant_id = $1::uuid AND report_date = $3::date)
+		 ON CONFLICT (tenant_id, report, report_date) WHERE kind = 'scheduled' DO NOTHING
 		 RETURNING id`,
-		tenantID, reportDate.UTC().Format("2006-01-02"),
+		tenantID, aiCostReportName, reportDate.UTC().Format("2006-01-02"),
 	).Scan(&claimedID)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -56,14 +64,30 @@ func tryClaimDispatch(dbManager *common.DatabaseManager, tenantID string, report
 
 // releaseDispatchClaim undoes tryClaimDispatch after a failed compute or
 // publish, so a later retry (Temporal catch-up, a same-hour reattempt) can
-// claim the slot again instead of finding it permanently taken.
+// claim the slot again instead of finding it permanently taken. A day already
+// marked sent is kept.
 func releaseDispatchClaim(dbManager *common.DatabaseManager, tenantID string, reportDate time.Time) error {
 	_, err := dbManager.Db.Exec(
-		`DELETE FROM ai_cost_report_dispatch_log WHERE tenant_id = $1 AND report_date = $2`,
-		tenantID, reportDate.UTC().Format("2006-01-02"),
+		`DELETE FROM report_dispatch_log
+		 WHERE tenant_id = $1 AND report = $2 AND report_date = $3 AND kind = 'scheduled' AND sent_at IS NULL`,
+		tenantID, aiCostReportName, reportDate.UTC().Format("2006-01-02"),
 	)
 	if err != nil {
 		return fmt.Errorf("releaseDispatchClaim: %w", err)
+	}
+	return nil
+}
+
+// markDispatchSent records the outcome of a claimed day, so the send record
+// shows it went out rather than a claim still in progress.
+func markDispatchSent(dbManager *common.DatabaseManager, tenantID string, reportDate time.Time, outcome string) error {
+	_, err := dbManager.Db.Exec(
+		`UPDATE report_dispatch_log SET sent_at = now(), outcome = $4
+		 WHERE tenant_id = $1 AND report = $2 AND report_date = $3 AND kind = 'scheduled'`,
+		tenantID, aiCostReportName, reportDate.UTC().Format("2006-01-02"), outcome,
+	)
+	if err != nil {
+		return fmt.Errorf("analytics: recording the AI cost report send: %w", err)
 	}
 	return nil
 }

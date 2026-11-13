@@ -159,6 +159,9 @@ func TestSentDailyEmailDates_DB(t *testing.T) {
 	require.NoError(t, completeDailyEmail(db, oldClaim, queuedEmail(ReportDailyHighlights)))
 	_, err = reserveSendNow(db, dispatchTenant, "", now) // manual rows never count
 	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO report_dispatch_log (tenant_id, report, report_date, kind, sent_at)
+		VALUES ($1, 'ai_cost', $2, 'scheduled', now())`, dispatchTenant, yesterday.Format("2006-01-02")) // nor do other reports' sends
+	require.NoError(t, err)
 
 	sent, err := sentDailyEmailDates(db, dispatchTenant, now)
 	require.NoError(t, err)
