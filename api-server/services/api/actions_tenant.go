@@ -8,6 +8,7 @@ import (
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/observability"
 	"nudgebee/services/tenant"
+	"nudgebee/services/user"
 	"strings"
 	"time"
 
@@ -1130,6 +1131,10 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 			return
 		}
 		c.JSON(200, resp)
+		// The approval token decides a signup (#43871); keep it out of the audit log.
+		if request.ApprovalToken != "" {
+			request.ApprovalToken = "[redacted]"
+		}
 		if err := audit.PublishAuditEvent(ctx, audit.Audit{
 			TenantId:      ctx.GetSecurityContext().GetTenantId(),
 			UserId:        ctx.GetSecurityContext().GetUserId(),
@@ -1162,7 +1167,26 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 			RespondError(c, err)
 			return
 		}
-		c.JSON(200, records)
+		c.JSON(200, withOrgNameToCreate(records))
+		return
+	case "signup_get":
+		var request tenant.TenantOnboardingGetRequest
+		err := common.UnmarshalMapToStruct(tenantRequest, &request)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+		records, err := tenant.GetTenantOnboarding(ctx, request)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+		c.JSON(200, withOrgNameToCreate(records))
 		return
 	case "tenant_list_all":
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
@@ -1290,4 +1314,22 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		})
 		return
 	}
+}
+
+// withOrgNameToCreate names the tenant that approving each signup will create.
+// Approval onboards without tenant_name (passing it joins an existing tenant
+// of that name), so the tenant gets the generated name, not the one typed on
+// the signup form; the approver and the user must be shown this one (#43871).
+func withOrgNameToCreate(records []tenant.TenantOnboardingRecord) []tenant.TenantOnboardingRecord {
+	for i := range records {
+		displayName, username := "", ""
+		if records[i].UserDisplayname != nil {
+			displayName = *records[i].UserDisplayname
+		}
+		if records[i].Username != nil {
+			username = *records[i].Username
+		}
+		records[i].OrgNameToCreate = user.GeneratedOrgName(displayName, username)
+	}
+	return records
 }

@@ -2477,6 +2477,13 @@ type Query {
   ): [tenant_onboarding_record!]!
 }
 
+type Query {
+  signup_get(
+    username: String
+    approval_token: String
+  ): [tenant_onboarding_record!]!
+}
+
 type Mutation {
   signup_create(
     username: String!
@@ -2492,6 +2499,8 @@ type Mutation {
     id: String!
     status: String!
     updated_at: String!
+    expected_status: String
+    approval_token: String
   ): tenant_onboarding_update_status_output
 }
 
@@ -11857,6 +11866,7 @@ type tenant_onboarding_insert_output {
 
 type tenant_onboarding_update_status_output {
   id: String!
+  affected_rows: Int
 }
 
 type tenant_onboarding_record {
@@ -11866,6 +11876,9 @@ type tenant_onboarding_record {
   username: String
   tenant_name: String
   user_displayname: String
+  created_at: String
+  updated_at: String
+  org_name_to_create: String
 }
 
 type AIGetRcaFormatResponse {

@@ -395,14 +395,29 @@ type TenantOnboardingUpdateStatusRequest struct {
 	Id        string `json:"id" mapstructure:"id" validate:"required"`
 	Status    string `json:"status" mapstructure:"status" validate:"required"`
 	UpdatedAt string `json:"updated_at" mapstructure:"updated_at" validate:"required"`
+	// ExpectedStatus, when set, makes the update a compare-and-set: the row
+	// changes only while it is still in this status, and AffectedRows says
+	// whether it did. The approval flow claims a decision this way, so two
+	// clicks on the approver's link cannot both onboard the tenant (#43871).
+	ExpectedStatus string `json:"expected_status" mapstructure:"expected_status"`
+	// ApprovalToken, when set, is stored as the row's approval link token.
+	ApprovalToken string `json:"approval_token" mapstructure:"approval_token"`
 }
 
 type TenantOnboardingUpdateStatusResponse struct {
-	Id string `json:"id" mapstructure:"id"`
+	Id           string `json:"id" mapstructure:"id"`
+	AffectedRows int    `json:"affected_rows" mapstructure:"affected_rows"`
 }
 
 type TenantOnboardingGetByTokenRequest struct {
 	Token string `json:"token" mapstructure:"token" validate:"required"`
+}
+
+// TenantOnboardingGetRequest looks a row up by exactly one unique key: the
+// signing-up email (re-signup check) or the approver's link token.
+type TenantOnboardingGetRequest struct {
+	Username      string `json:"username" mapstructure:"username"`
+	ApprovalToken string `json:"approval_token" mapstructure:"approval_token"`
 }
 
 type TenantOnboardingRecord struct {
@@ -412,6 +427,15 @@ type TenantOnboardingRecord struct {
 	Username                    *string `json:"username" db:"username"`
 	TenantName                  *string `json:"tenant_name" db:"tenant_name"`
 	UserDisplayname             *string `json:"user_displayname" db:"user_displayname"`
+	CreatedAt                   *string `json:"created_at,omitempty" db:"created_at"`
+	// UpdatedAt is when the row last changed status; for awaiting_approval
+	// that is when the approval link was issued, which the link's expiry
+	// counts from (#43871).
+	UpdatedAt *string `json:"updated_at,omitempty" db:"updated_at"`
+	// OrgNameToCreate is the tenant name approval will create. Filled by the
+	// API handler from user.GeneratedOrgName (this package cannot import user):
+	// onboarding does not use tenant_name, so the approver must see this one.
+	OrgNameToCreate string `json:"org_name_to_create,omitempty" db:"-"`
 }
 
 type TenantDeleteRequest struct {

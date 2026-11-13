@@ -489,6 +489,7 @@
   "signup_complete": "",
   "signup_create": "",
   "signup_delete": "",
+  "signup_get": "",
   "signup_update_status": "",
   "slo_config_create": "slo:Write",
   "slo_config_delete": "slo:Write",

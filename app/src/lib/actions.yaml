@@ -6040,6 +6040,15 @@ actions:
         - name: X-ACTION-TOKEN
           value_from_env: ACTION_API_SERVER_TOKEN
     comment: Get tenant onboarding records by verification token (signup verify flow)
+  - name: signup_get
+    definition:
+      kind: "synchronous"
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/tenant'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    comment: Get a tenant onboarding record by email or approval token (signup approval flow, #43871)
   - name: signup_create
     definition:
       kind: synchronous

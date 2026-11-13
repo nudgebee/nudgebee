@@ -2465,6 +2465,23 @@ func verifyResourcesInAccounts(db *sqlx.DB, tenantId string, objects []CloudReso
 
 // Priority 4: Tenant Onboarding operations (used during signup, no user auth required)
 
+const (
+	// A re-signup clears the email's previous attempt, except one an approver
+	// still owes a decision on or has made (#43871): deleting it would drop the
+	// request from the approver's queue and let the caller re-send approval mail.
+	// The match ignores case like the lookup below: onboarding lower-cases the
+	// email, so two rows differing only in case would both onboard the same user,
+	// each with a new tenant.
+	deleteTenantOnboardingSQL = `DELETE FROM tenant_onboarding WHERE lower(username) = lower($1) AND verification_status NOT IN ('awaiting_approval', 'approved', 'rejected')`
+
+	// $4 (approval token) is kept when empty; $5 (expected status) makes the
+	// update a compare-and-set when non-empty.
+	updateTenantOnboardingStatusSQL = `UPDATE tenant_onboarding SET verification_status = $1, updated_at = $2, approval_token = COALESCE(NULLIF($4, ''), approval_token) WHERE id = $3 AND ($5 = '' OR verification_status = $5)`
+
+	getTenantOnboardingByUsernameSQL      = `SELECT id, verification_status, verification_token_expiration, username, tenant_name, user_displayname, created_at, updated_at FROM tenant_onboarding WHERE lower(username) = lower($1)`
+	getTenantOnboardingByApprovalTokenSQL = `SELECT id, verification_status, verification_token_expiration, username, tenant_name, user_displayname, created_at, updated_at FROM tenant_onboarding WHERE approval_token = $1`
+)
+
 func DeleteTenantOnboardingByUsername(ctx *security.RequestContext, request TenantOnboardingDeleteByUsernameRequest) (TenantOnboardingDeleteByUsernameResponse, error) {
 	err := common.ValidateStruct(request)
 	if err != nil {
@@ -2476,7 +2493,7 @@ func DeleteTenantOnboardingByUsername(ctx *security.RequestContext, request Tena
 		return TenantOnboardingDeleteByUsernameResponse{}, err
 	}
 
-	result, err := manager.Db.Exec(`DELETE FROM tenant_onboarding WHERE username = $1`, request.Username)
+	result, err := manager.Db.Exec(deleteTenantOnboardingSQL, request.Username)
 	if err != nil {
 		ctx.GetLogger().Error("Error deleting tenant onboarding records", "error", err)
 		return TenantOnboardingDeleteByUsernameResponse{}, common.ErrorInternal("Error deleting tenant onboarding records")
@@ -2521,16 +2538,45 @@ func UpdateTenantOnboardingStatus(ctx *security.RequestContext, request TenantOn
 		return TenantOnboardingUpdateStatusResponse{}, err
 	}
 
-	_, err = manager.Db.Exec(
-		`UPDATE tenant_onboarding SET verification_status = $1, updated_at = $2 WHERE id = $3`,
-		request.Status, request.UpdatedAt, request.Id,
+	result, err := manager.Db.Exec(updateTenantOnboardingStatusSQL,
+		request.Status, request.UpdatedAt, request.Id, request.ApprovalToken, request.ExpectedStatus,
 	)
 	if err != nil {
 		ctx.GetLogger().Error("Error updating tenant onboarding status", "error", err)
 		return TenantOnboardingUpdateStatusResponse{}, common.ErrorInternal("Error updating tenant onboarding status")
 	}
 
-	return TenantOnboardingUpdateStatusResponse{Id: request.Id}, nil
+	rows, _ := result.RowsAffected()
+	return TenantOnboardingUpdateStatusResponse{Id: request.Id, AffectedRows: int(rows)}, nil
+}
+
+// GetTenantOnboarding returns the onboarding row for one email or one approval
+// token (exactly one must be given). It never returns either token. The
+// approval token arrives already hashed: the column holds sha256(token), never
+// the link's token itself (#43871). The email
+// match ignores case, so Foo@x.com cannot slip past a pending foo@x.com.
+func GetTenantOnboarding(ctx *security.RequestContext, request TenantOnboardingGetRequest) ([]TenantOnboardingRecord, error) {
+	if (request.Username == "") == (request.ApprovalToken == "") {
+		return nil, common.ErrorBadRequest("exactly one of username or approval_token is required")
+	}
+
+	manager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, err
+	}
+
+	query, value := getTenantOnboardingByUsernameSQL, request.Username
+	if request.ApprovalToken != "" {
+		query, value = getTenantOnboardingByApprovalTokenSQL, request.ApprovalToken
+	}
+	var records []TenantOnboardingRecord
+	err = manager.Db.Select(&records, query, value)
+	if err != nil {
+		ctx.GetLogger().Error("Error querying tenant onboarding", "error", err)
+		return nil, common.ErrorInternal("Error querying tenant onboarding records")
+	}
+
+	return records, nil
 }
 
 func GetTenantOnboardingByToken(ctx *security.RequestContext, request TenantOnboardingGetByTokenRequest) ([]TenantOnboardingRecord, error) {
@@ -2546,7 +2592,7 @@ func GetTenantOnboardingByToken(ctx *security.RequestContext, request TenantOnbo
 
 	var records []TenantOnboardingRecord
 	err = manager.Db.Select(&records,
-		`SELECT id, verification_status, verification_token_expiration, username, tenant_name, user_displayname FROM tenant_onboarding WHERE verification_token = $1`,
+		`SELECT id, verification_status, verification_token_expiration, username, tenant_name, user_displayname, updated_at FROM tenant_onboarding WHERE verification_token = $1`,
 		request.Token,
 	)
 	if err != nil {

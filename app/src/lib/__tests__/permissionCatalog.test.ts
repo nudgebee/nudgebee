@@ -53,6 +53,7 @@ describe('permissionCatalog', () => {
     'signup_complete',
     'signup_create',
     'signup_delete',
+    'signup_get',
     'signup_update_status',
     // userauths: NextAuth account-link plumbing, called by the auth callbacks.
     'userauths_create',
