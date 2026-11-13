@@ -7,7 +7,6 @@ import (
 	"nudgebee/services/observability"
 	"nudgebee/services/security"
 	"nudgebee/services/tenant"
-	"strings"
 	"time"
 )
 
@@ -21,16 +20,29 @@ const providerStatusRefreshTimeout = 2 * time.Minute
 // see the invalidateIntegrationCaches comment for what hand-maintained call sites
 // cost us the last four times.
 //
-// Empty accountIds is a no-op, and ctx is only dereferenced past that check: a
-// tenant-scoped integration (llm_gateway, ticketing) legitimately has no accounts.
-func onIntegrationConfigChanged(ctx *security.RequestContext, accountIds []string) {
-	if len(accountIds) == 0 {
+// linkedAccountIds are the accounts linked to the integration. A tenant-scoped
+// integration (ticketing, SCM, llm_gateway) usually has none, so this must not
+// stop at an empty list: the cache drop still goes to the whole tenant (#44033).
+// ctx is only dereferenced when there is a tenant or an account to act on.
+func onIntegrationConfigChanged(ctx *security.RequestContext, linkedAccountIds []string) {
+	if requestTenantId(ctx) == "" && len(linkedAccountIds) == 0 {
 		return
 	}
-	invalidateIntegrationCaches(ctx, accountIds)
+	invalidateIntegrationCaches(ctx, linkedAccountIds)
 	requestIntegrationKBSync(ctx)
-	refreshProviderStatusAsync(ctx, accountIds)
+	refreshProviderStatusAsync(ctx, linkedAccountIds)
 }
+
+func requestTenantId(ctx *security.RequestContext) string {
+	if ctx == nil || ctx.GetSecurityContext() == nil {
+		return ""
+	}
+	return ctx.GetSecurityContext().GetTenantId()
+}
+
+// activeTenantAccountIds lists the tenant's active accounts; a var so tests can
+// stand in for the database.
+var activeTenantAccountIds = tenant.GetActiveAccountIdsForTenant
 
 // llmServerTask is a message on llm-server's task queue: work one llm-server
 // replica does once. It MUST stay in sync with llm-server's consumer
@@ -117,16 +129,37 @@ func refreshProviderStatusAsync(ctx *security.RequestContext, accountIds []strin
 // those same two sites again, and each round left another mutation path serving stale
 // data until its TTL.
 //
-// Empty accountIds is a no-op — both invalidators already treat it that way, and a
-// tenant-scoped integration (llm_gateway, ticketing) legitimately has no accounts.
-func invalidateIntegrationCaches(ctx *security.RequestContext, accountIds []string) {
+// The broadcast names the linked accounts AND every active account in the tenant.
+// Integrations are not only read through their account links: ticketing and SCM
+// integrations (GitHub, Jira, ...) and a tenant-default LLM are resolved for the
+// whole tenant and cached per account, while almost none of them are linked to any
+// account. Keyed by links alone, disabling GitHub broadcast nothing and Nubi kept
+// its token for the 30-minute cache TTL (#44033); the LLM type had needed its own
+// tenant-wide special case for the same reason. Widening every change keeps the
+// rule independent of integration type. The handlers only drop in-memory or
+// tagged entries, and integration writes are rare.
+//
+// The observability caches below come from account-linked log and trace
+// integrations, so they stay on the linked accounts.
+func invalidateIntegrationCaches(ctx *security.RequestContext, linkedAccountIds []string) {
+	accountIds := linkedAccountIds
+	if tenantId := requestTenantId(ctx); tenantId != "" {
+		ids, err := activeTenantAccountIds(ctx, tenantId)
+		if err != nil {
+			// Error level: the unlinked accounts keep serving the old integration
+			// state until the caches' TTL.
+			ctx.GetLogger().Error("integrations: failed to list tenant accounts for cache clear (best-effort, unlinked accounts stay stale until TTL)",
+				"error", err, "tenant_id", tenantId)
+		}
+		accountIds = mergeAccountIds(linkedAccountIds, ids)
+	}
 	if len(accountIds) == 0 {
 		return
 	}
 	// Reaches every replica of every service that caches integration state,
 	// llm-server included (#40807).
 	common.ReplicaBroadcast(ctx.GetContext(), common.ChangeIntegration, accountIds...)
-	for _, accId := range accountIds {
+	for _, accId := range linkedAccountIds {
 		observability.InvalidateDefaultLogFiltersCache(accId)
 		observability.InvalidateDefaultTraceFiltersCache(accId)
 		observability.InvalidateLogLabelMappingsCache(accId)
@@ -157,19 +190,4 @@ func mergeAccountIds(requested, affected []string) []string {
 		}
 	}
 	return merged
-}
-
-// llmTenantWideAccounts widens an LLM change to every account in the tenant: a
-// tenant-wide integration or the tenant default reaches accounts that are not
-// linked to it, so clearing only the linked ones would leave the rest stale.
-func llmTenantWideAccounts(ctx *security.RequestContext, integrationName string, accountIds []string) []string {
-	if !strings.EqualFold(integrationName, "llm") {
-		return accountIds
-	}
-	ids, err := tenant.GetActiveAccountIdsForTenant(ctx, ctx.GetSecurityContext().GetTenantId())
-	if err != nil {
-		ctx.GetLogger().Error("integrations: failed to list tenant accounts for LLM cache clear", "error", err)
-		return accountIds
-	}
-	return mergeAccountIds(accountIds, ids)
 }

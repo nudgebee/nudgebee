@@ -5,6 +5,7 @@ import (
 	"nudgebee/services/account"
 	"nudgebee/services/audit"
 	"nudgebee/services/common"
+	"nudgebee/services/integrations/core"
 	"nudgebee/services/observability"
 	"nudgebee/services/tenant"
 	"strings"
@@ -752,6 +753,15 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 			return
 		}
 		c.JSON(200, resp)
+		// The Ticketing page enables and disables GitHub, Jira and the other
+		// ticketing integrations through this action, so it needs the same
+		// cache drop as integrations_update_status (#44033).
+		linkedIds, lerr := core.ListLinkedCloudAccountIDsByIntegrationID(ctx, request.Id)
+		if lerr != nil {
+			ctx.GetLogger().Error("integrations: failed to list affected accounts after status update by id",
+				"error", lerr, "integration_id", request.Id)
+		}
+		onIntegrationConfigChanged(ctx, linkedIds)
 		return
 	case "notification_rule_delete":
 		var request tenant.NotificationRuleDeleteRequest
