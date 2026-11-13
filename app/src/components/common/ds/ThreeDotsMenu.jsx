@@ -24,6 +24,12 @@
  * nested `overflow:auto` + `position:sticky` stack (e.g. a sticky-column cell in
  * a scrollable table inside a fixed-height modal), where Safari mis-lays-out the
  * inline popover surface. Portaling escapes that stack entirely.
+ *
+ * Pass `false` too when any ancestor has a `transform`, `filter`, `perspective`
+ * or `will-change: transform` (slide-in panels, Popper-positioned surfaces):
+ * such an ancestor becomes the containing block for `position: fixed`, so the
+ * inline Modal is laid out against it rather than the viewport — the paper
+ * paints offset and its backdrop no longer covers the screen.
  */
 import React from 'react';
 import PropTypes from 'prop-types';

@@ -898,6 +898,10 @@ const ConversationList = ({
                               lightIcon={'var(--ds-blue-500)'}
                               menuWidth='137px'
                               data={item.data}
+                              // Panel root is transformed, so it is the containing block for this menu's fixed-position
+                              // Modal: inline, the paper lands outside the panel and its backdrop, and reaching for it
+                              // leaves the row, clears `hoveredItemId` and unmounts this trigger mid-interaction.
+                              disablePortal={false}
                             />
                           </Box>
                         )}
