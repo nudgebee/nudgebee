@@ -200,6 +200,7 @@ type activeRow struct {
 	SubjectOwner     *string    `db:"subject_owner"`
 	SubjectOwnerKind *string    `db:"subject_owner_kind"`
 	ServiceKey       *string    `db:"service_key"`
+	FindingType      *string    `db:"finding_type"`
 	StartsAt         time.Time  `db:"starts_at"`
 	CreatedAt        time.Time  `db:"created_at"`
 	Status           string     `db:"status"`
@@ -243,12 +244,12 @@ func loadActiveRows(ctx context.Context, db sqlx.ExtContext, event *models.Event
 	err := sqlx.SelectContext(ctx, db, &rows, `
 		SELECT a.id, a.fingerprint, a.aggregation_key, a.subject_type, a.subject_name,
 		       a.subject_namespace, a.subject_owner, a.subject_owner_kind, a.service_key,
-		       a.starts_at, a.created_at, a.status, a.ends_at,
+		       a.finding_type, a.starts_at, a.created_at, a.status, a.ends_at,
 		       `+fmt.Sprintf(resourceTagsSQL, "$9")+`::text AS resource_tags
 		FROM (
 			SELECT e.id, e.fingerprint, e.aggregation_key, e.subject_type, e.subject_name,
 			       e.subject_namespace, e.subject_owner, e.subject_owner_kind, e.service_key,
-			       e.starts_at, coalesce(e.created_at, e.starts_at) AS created_at,
+			       e.finding_type, e.starts_at, coalesce(e.created_at, e.starts_at) AS created_at,
 			       coalesce(e.status, '') AS status, e.ends_at, e.source, e.cloud_resource_id,
 			       row_number() OVER (PARTITION BY coalesce(nullif(e.fingerprint, ''), e.id::text)
 			                          ORDER BY e.starts_at DESC, e.created_at ASC, e.id ASC) AS rn
@@ -495,6 +496,7 @@ func prepareGrouping(ctx context.Context, event *models.Event, seedKey string, s
 		g.rowStarts[r.ID], g.rowAlerts[r.ID] = r.StartsAt, alertKey(deref(r.Fingerprint), r.ID)
 	}
 	g.own, g.members = collapseActiveRows(rows, start, seed.Fingerprint)
+	seed.IsChange = isConfigurationChange(event)
 
 	graph, _ := parseServiceMapFromEvent(event)
 	// Located is a fact about the seed, decided before the kill switch: turning
@@ -504,7 +506,7 @@ func prepareGrouping(ctx context.Context, event *models.Event, seedKey string, s
 	if !g.located || !topologyGroupingEnabled() {
 		graph = nil
 	}
-	related, capped := relateMembers(graph, seed, isConfigurationChange(event), g.members)
+	related, capped := relateMembers(graph, seed, g.members)
 	if capped {
 		slog.InfoContext(ctx, "Incident group hit the subject cap; not adding more",
 			"event_id", event.Id, "cap", incidentGroupSubjectCap, "seed_subject", seedKey)
@@ -830,6 +832,7 @@ func collapseActiveRows(rows []activeRow, start time.Time, seedFingerprint strin
 				StartsAt:  r.StartsAt,
 				Recent:    inWindow,
 				Resource:  parseResourceTags(r.ResourceTags),
+				IsChange:  strings.EqualFold(strings.TrimSpace(deref(r.FindingType)), "configuration_change"),
 			}
 			byKey[key] = m
 			members = append(members, m)
@@ -860,7 +863,10 @@ func collapseActiveRows(rows []activeRow, start time.Time, seedFingerprint strin
 //     groupLinks.timing.)
 //   - On a service within maxIncidentHops of the seed's in either direction,
 //     started inside the attach window. If a, b and c are connected and all three
-//     are alerting, they are one incident.
+//     are alerting, they are one incident. A configuration change on another
+//     subject is the exception: it is related only inside the window, and only
+//     when the alert's service depends on the changed one or the changed one
+//     calls it directly — never to a neighbour reached through a shared caller.
 //   - Started before the window, still firing, on a service the seed DEPENDS on.
 //     Direction is the point: a caller alerting half an hour into its database's
 //     outage belongs to that outage, while an alert that has been standing on
@@ -869,8 +875,10 @@ func collapseActiveRows(rows []activeRow, start time.Time, seedFingerprint strin
 //     standing alert would collect everything on its workload.
 //   - The exception is a configuration change: a change made to an object while
 //     an alert on that object is still firing belongs to that incident (it is
-//     usually the fix). A change is a point event, never a standing one, and it
-//     carries no service map, so no other rule can place it.
+//     usually the fix). A change is a point event, never a standing one. It
+//     carries no service map of its own, so a change being triaged reaches other
+//     subjects only by tags; an alert on a dependent service that fires after it
+//     finds it through the alert's own map.
 //   - Failing all of those, a cloud alarm that started inside the attach window
 //     on a resource of the seed's application, or a restart on a resource of the
 //     seed's patch group (resourceRelation, incident_group_app.go).
@@ -878,13 +886,13 @@ func collapseActiveRows(rows []activeRow, start time.Time, seedFingerprint strin
 // graph is nil when the seed has no stored service map or topology grouping is
 // off; only the same-subject and tag rules apply then. Reports whether the
 // subject cap stopped it adding more.
-func relateMembers(graph *DependencyGraph, seed alertMember, seedIsChange bool, members []*alertMember) ([]relatedMember, bool) {
+func relateMembers(graph *DependencyGraph, seed alertMember, members []*alertMember) ([]relatedMember, bool) {
 	related := make([]relatedMember, 0, len(members))
 	subjects := map[string]bool{}
 	capped := false
 	for _, m := range members {
 		if m.SubjectKey == seed.SubjectKey {
-			if m.Recent || (seedIsChange && m.Open) {
+			if m.Recent || (seed.IsChange && m.Open) {
 				related = append(related, relatedMember{alertMember: *m, Relation: relSameSubject})
 			}
 			continue
@@ -892,9 +900,31 @@ func relateMembers(graph *DependencyGraph, seed alertMember, seedIsChange bool, 
 		if strings.HasSuffix(m.SubjectKey, "|") {
 			continue
 		}
-		rel, hops := relation(0), 0
+		change := m.IsChange || seed.IsChange
+		rel, hops, fromCaller := relation(0), 0, false
 		if graph != nil && seed.ServiceKey != "" && m.ServiceKey != "" {
 			switch {
+			case change:
+				// A change on another subject is related only inside the window
+				// (a change is a point event, never standing), and only when the
+				// alert's service depends on the changed one, or the changed one
+				// calls it directly — a caller's rollout can overload what it
+				// calls. A neighbour reached through a shared caller cannot be
+				// the cause: a rollout redeploys a whole namespace, and on dev an
+				// undirected two-hop path through pprof-mcp, which calls both,
+				// filed a P1 temporal-history memory alert under a
+				// services-server rollout as a duplicate.
+				alertSvc, changedSvc := seed.ServiceKey, m.ServiceKey
+				if seed.IsChange {
+					alertSvc, changedSvc = m.ServiceKey, seed.ServiceKey
+				}
+				if m.Recent {
+					if h := graph.dependsOnDistance(alertSvc, changedSvc, maxIncidentHops); h > 0 {
+						rel, hops = relChange, h
+					} else if graph.dependsOnDistance(changedSvc, alertSvc, 1) == 1 {
+						rel, hops, fromCaller = relChange, 1, true
+					}
+				}
 			case m.Recent:
 				if h := graph.getDependencyDistance(seed.ServiceKey, m.ServiceKey); h > 0 && h <= maxIncidentHops {
 					rel, hops = relConnected, h
@@ -918,7 +948,7 @@ func relateMembers(graph *DependencyGraph, seed alertMember, seedIsChange bool, 
 			}
 			subjects[m.SubjectKey] = true
 		}
-		related = append(related, relatedMember{alertMember: *m, Relation: rel, Hops: hops})
+		related = append(related, relatedMember{alertMember: *m, Relation: rel, Hops: hops, FromCaller: fromCaller})
 	}
 	return related, capped
 }
@@ -1610,8 +1640,8 @@ func timingOnlyReason(scope unlocatedScope) string {
 //     rollout redeploys a whole namespace at once and every change event would
 //     otherwise join whatever incident is open there — 22 of 23 co-timing
 //     members of one dev group were deploy events. Changes are surfaced on the
-//     incident timeline instead; a change on the same workload or a connected
-//     one still groups through the subject and topology paths.
+//     incident timeline instead; a change on the same workload, or on one the
+//     alert depends on, still groups through the subject and topology paths.
 //   - AWS alarms always may. The graph often cannot connect them even when it
 //     places them, and firing together in one account is the evidence left.
 //   - Everything else may only when it has no position in the graph.

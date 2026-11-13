@@ -72,7 +72,7 @@ func TestRelateMembers_TagRelations(t *testing.T) {
 		return &alertMember{Fingerprint: fp, SubjectKey: "amazonec2|" + subject, AggregationKey: key, StartsAt: now, Recent: recent, Resource: tags}
 	}
 
-	related, _ := relateMembers(nil, seed, false, []*alertMember{
+	related, _ := relateMembers(nil, seed, []*alertMember{
 		m("same-app", "web-2", "web-2-cpu-high", resourceTags{App: "orders", Env: "prod"}, true),
 		m("same-app-earlier-firing-only", "web-3", "web-3-cpu-high", resourceTags{App: "orders"}, false),
 		m("other-app", "db-1", "db-1-cpu-high", resourceTags{App: "billing"}, true),
