@@ -263,8 +263,12 @@ var keyDefaults = map[string]any{
 
 	"otel_exporter_otlp_traces_endpoint":  "",
 	"otel_exporter_otlp_metrics_endpoint": "",
-	"otel_grpc_timeout_seconds":           10,
-	"otel_grpc_max_msg_size":              16777216,
+	// Shared keys in every service's env secret; llm-server reads the same
+	// pair. Used as the fallback for the per-signal keys above.
+	"otel_exporter":               "",
+	"otel_exporter_otlp_endpoint": "",
+	"otel_grpc_timeout_seconds":   10,
+	"otel_grpc_max_msg_size":      16777216,
 
 	"gateway_upstream_max_retries":              2, // 0 = off; clamped 0..5
 	"gateway_upstream_retry_backoff_initial_ms": 1000,
@@ -296,5 +300,25 @@ func init() {
 	if err := viper.Unmarshal(&Config); err != nil {
 		fmt.Fprintf(os.Stderr, "config: failed to unmarshal configuration: %v\n", err)
 		os.Exit(1)
+	}
+	applyOtelFallback(&Config, viper.GetString("otel_exporter"), viper.GetString("otel_exporter_otlp_endpoint"))
+}
+
+// applyOtelFallback fills the traces/metrics exporters and endpoints from the shared
+// OTEL_EXPORTER / OTEL_EXPORTER_OTLP_ENDPOINT keys when the gateway-specific ones are
+// unset, as llm-server does. The deployed env secret carries only the shared keys, so
+// without this the gateway exported neither traces nor metrics (#43346).
+func applyOtelFallback(c *Configuration, exporter, endpoint string) {
+	if c.OtelTracesExporter == "" {
+		c.OtelTracesExporter = exporter
+	}
+	if c.OtelMetricsExporter == "" {
+		c.OtelMetricsExporter = exporter
+	}
+	if c.OtelExporterOtlpTracesEndpoint == "" {
+		c.OtelExporterOtlpTracesEndpoint = endpoint
+	}
+	if c.OtelExporterOtlpMetricsEndpoint == "" {
+		c.OtelExporterOtlpMetricsEndpoint = endpoint
 	}
 }
