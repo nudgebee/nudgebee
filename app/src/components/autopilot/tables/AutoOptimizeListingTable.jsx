@@ -24,6 +24,7 @@ import CustomTable from '@shared/tables/CustomTable2';
 import AutoPilotApprovalStatusListingModal from '@components/autopilot/AutoPilotApprovalStatusListingModal';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
+import LastExecutedTime from '@components/autopilot/LastExecutedTime';
 
 const LISTING_HEADER = [
   'Name',
@@ -217,7 +218,7 @@ const AutoOptimizeListingTable = ({
                 </CustomLink>
               ),
             },
-            { component: <DateTime value={item?.last_executed_time ? item?.last_executed_time : null} /> },
+            { component: <LastExecutedTime lastExecutedTime={item?.last_executed_time} lastScheduleTime={item?.last_schedule_time} /> },
             {
               component:
                 item?.next_schedule_time && item?.status != 'Disabled' ? <DateTime value={item.next_schedule_time + 'Z'} type='future' /> : '-',

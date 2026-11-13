@@ -11651,6 +11651,7 @@ type AutoPilotRowResponse {
   schedule_time: String
   next_schedule_time: String
   last_executed_time: String
+  last_schedule_time: String
   created_by: String
   creation_date: String
   start_at: String

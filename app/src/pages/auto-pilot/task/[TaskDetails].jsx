@@ -35,6 +35,7 @@ import k8sApi from '@api1/kubernetes';
 import apiUser from '@api1/user';
 import Text from '@shared/format/Text';
 import { parseRecommendationMeta } from '@components/autopilot/taskChanges';
+import LastExecutedTime from '@components/autopilot/LastExecutedTime';
 import { Link } from '@ui/Link';
 import CustomTabs from '@shared/CustomTabs';
 import { hasWriteAccess, hasPermission, hasGrantOnAccount, isGrantsOnlyUser, missingPermissionMessage } from '@lib/auth';
@@ -502,7 +503,13 @@ const AutoOptimizeSummary = ({ autoOptimizeData = {}, title, actions }) => {
             <Stat size='sm' label='Category' value={autoOptimizeData?.category || '-'} />
           </Card>
           <Card size='sm' sx={{ flex: 1, minWidth: 0 }}>
-            <Stat size='sm' label='Last Executed At' value={<DateTime value={autoOptimizeData?.last_executed_time} />} />
+            <Stat
+              size='sm'
+              label='Last Executed At'
+              value={
+                <LastExecutedTime lastExecutedTime={autoOptimizeData?.last_executed_time} lastScheduleTime={autoOptimizeData?.last_schedule_time} />
+              }
+            />
           </Card>
         </Box>
         <Box sx={{ mb: ds.space[4] }} />
