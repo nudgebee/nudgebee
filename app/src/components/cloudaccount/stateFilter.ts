@@ -21,9 +21,9 @@ export const META_STATE_KEY: Record<string, string[]> = {
 const NATIVE_STATE_OPTIONS: Record<string, string[]> = {
   AmazonEC2: ['running', 'stopped', 'terminated', 'shutting-down', 'pending', 'stopping'],
   AmazonRDS: ['available', 'deleting', 'backing-up', 'modifying', 'configuring-enhanced-monitoring', 'inaccessible-encryption-credentials'],
-  'Compute Engine': ['RUNNING', 'TERMINATED', 'STOPPING', 'STAGING'],
+  'Compute Engine': ['PROVISIONING', 'STAGING', 'RUNNING', 'STOPPING', 'STOPPED', 'SUSPENDING', 'SUSPENDED', 'REPAIRING', 'TERMINATED'],
   'Cloud SQL': ['RUNNABLE', 'STOPPED'],
-  'microsoft.compute/virtualmachines': ['running', 'deallocated', 'stopped'],
+  'microsoft.compute/virtualmachines': ['running', 'starting', 'stopping', 'stopped', 'deallocating', 'deallocated', 'unknown'],
   'microsoft.sql/servers': ['Online', 'Paused'],
   'microsoft.sql/managedinstances': ['Ready', 'Stopped', 'Stopping', 'Starting', 'Provisioning'],
   'microsoft.dbforpostgresql/flexibleservers': ['Ready'],
@@ -83,45 +83,49 @@ export function getInstanceState(serviceName: string | undefined, meta: any): st
 }
 
 /**
- * Maps the cross-cloud normalized instance-state categories shown on the Summary
- * donut/legend (ClusterSummary in ec2/Summary.tsx: Pending/Running/Stopping/Stopped/
- * Shutting Down/Terminated) back to the native state value(s) a service's resources
- * actually store, so clicking a category can deep-link into the Instances tab with
- * that state pre-filtered. Most categories map to exactly one native value; Azure's
- * "Stopped" bucket genuinely folds two distinct native powerStates together ('stopped'
- * — OS shut down, still billed/allocated — and 'deallocated' — resources released),
- * see getInstanceState's classification in ec2/Summary.tsx and the 'stop' action
- * handler in azure_vm.go (always deallocates, never leaves a VM in plain 'stopped'),
- * so both are listed and OR'd together by buildStateApiParams/getCloudResource rather
- * than guessing a single one and silently hiding whichever VMs are in the other state.
- * A service/category combo with no native equivalent at all (e.g. GCP never reports a
- * distinct "shutting-down" state) is omitted on purpose — navigation then falls back
- * to unfiltered, same as before this map existed.
+ * Maps a Summary donut/legend category (ClusterSummary in ec2/Summary.tsx) back to the
+ * native state value a service's resources actually store, so clicking a category can
+ * deep-link into the Instances tab with that state pre-filtered. Every category maps to
+ * exactly one native value (AWS keeps its own Pending/Running/.../Terminated bucket names;
+ * GCP and Azure render their own native-state categories directly — see NATIVE_STATE_OPTIONS
+ * above for the full list per service). A category with no native equivalent at all (e.g.
+ * AWS's "Shutting Down" on a provider that doesn't have one) is simply absent, and
+ * navigation falls back to unfiltered.
  */
-const NORMALIZED_CATEGORY_TO_NATIVE_STATES: Record<string, Record<string, string[]>> = {
+const NORMALIZED_CATEGORY_TO_NATIVE_STATE: Record<string, Record<string, string>> = {
   AmazonEC2: {
-    Pending: ['pending'],
-    Running: ['running'],
-    Stopping: ['stopping'],
-    Stopped: ['stopped'],
-    'Shutting Down': ['shutting-down'],
-    Terminated: ['terminated'],
+    Pending: 'pending',
+    Running: 'running',
+    Stopping: 'stopping',
+    Stopped: 'stopped',
+    'Shutting Down': 'shutting-down',
+    Terminated: 'terminated',
   },
   'Compute Engine': {
-    Pending: ['STAGING'],
-    Running: ['RUNNING'],
-    Stopping: ['STOPPING'],
-    Terminated: ['TERMINATED'],
+    Provisioning: 'PROVISIONING',
+    Staging: 'STAGING',
+    Running: 'RUNNING',
+    Stopping: 'STOPPING',
+    Stopped: 'STOPPED',
+    Suspending: 'SUSPENDING',
+    Suspended: 'SUSPENDED',
+    Repairing: 'REPAIRING',
+    Terminated: 'TERMINATED',
   },
   'microsoft.compute/virtualmachines': {
-    Running: ['running'],
-    Stopped: ['deallocated', 'stopped'],
+    Running: 'running',
+    Starting: 'starting',
+    Stopping: 'stopping',
+    Stopped: 'stopped',
+    Deallocating: 'deallocating',
+    Deallocated: 'deallocated',
+    Unknown: 'unknown',
   },
 };
 
-export function getNativeStatesForCategory(serviceName: string | undefined, category: string): string[] | undefined {
+export function getNativeStateForCategory(serviceName: string | undefined, category: string): string | undefined {
   if (!serviceName) return undefined;
-  return NORMALIZED_CATEGORY_TO_NATIVE_STATES[serviceName]?.[category];
+  return NORMALIZED_CATEGORY_TO_NATIVE_STATE[serviceName]?.[category];
 }
 
 /**
@@ -143,33 +147,20 @@ export function buildStateFilter(serviceName: string | undefined, stateValue: st
  * Build the API params for `getCloudResource` given the current dropdown selection
  * and the service. Returns either `metaStateFilter` (native states) or `status`
  * (fallback Active/Inactive), or neither (show all).
- *
- * `selected` is normally a single native value (what the dropdown itself ever sets),
- * but a Summary-page deep link can pre-select a comma-joined composite — e.g. Azure's
- * "Stopped" category carries 'deallocated,stopped' — in which case `metaStateFilter`
- * comes back as an array and getCloudResource OR's the two conditions together.
  */
-export function buildStateApiParams(
-  serviceName: string | undefined,
-  selected: string
-): { metaStateFilter?: string | string[]; status?: string | string[] } {
+export function buildStateApiParams(serviceName: string | undefined, selected: string): { metaStateFilter?: string; status?: string | string[] } {
   if (!selected || selected === 'all') {
     // Show all — no status/state filter. Explicitly pass both Active and Inactive
     // so we override the API's default "Active only" behavior.
     return { status: ['Active', 'Inactive'] };
   }
   if (hasNativeStates(serviceName)) {
-    const metaFilters = selected
-      .split(',')
-      .map((v) => v.trim())
-      .filter(Boolean)
-      .map((v) => buildStateFilter(serviceName, v))
-      .filter((f): f is string => !!f);
-    if (metaFilters.length === 0) {
+    const metaFilter = buildStateFilter(serviceName, selected);
+    if (!metaFilter) {
       return { status: ['Active', 'Inactive'] };
     }
     // Native state match — also include Inactive records so terminated/stopped appear.
-    return { metaStateFilter: metaFilters.length === 1 ? metaFilters[0] : metaFilters, status: ['Active', 'Inactive'] };
+    return { metaStateFilter: metaFilter, status: ['Active', 'Inactive'] };
   }
   return { status: selected };
 }

@@ -455,20 +455,17 @@ const InstancesView = (props: {
   const [selectedTagValue, setSelectedTagValue] = useState<string | null>(null);
   const [availableTagKeys, setAvailableTagKeys] = useState<{ label: string; value: string }[]>([]);
   const [availableTagValues, setAvailableTagValues] = useState<{ label: string; value: string }[]>([]);
-  // Multi-select: empty array means "all states" (same semantics as the old
-  // single-select's 'all' sentinel) — see buildStateApiParams.
-  const [selectedState, setSelectedState] = useState<string[]>([]);
+  const [selectedState, setSelectedState] = useState<string>('all');
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
   const [availableRegions, setAvailableRegions] = useState<{ label: string; value: string }[]>([]);
-  // 'all' is dropped here — with multi-select, "no option checked" already means "show all".
-  const stateOptions = getStateDropdownOptions(props?.serviceName).filter((o) => o.value !== 'all');
+  const stateOptions = getStateDropdownOptions(props?.serviceName);
 
   const router = useRouter();
 
   // Deep-link from the Summary donut/legend (ec2/Summary.tsx): a click on a state
-  // category navigates here with `?state=<native value>[,<native value>...]`.
-  // Consumed once on mount, then scrubbed from the URL so switching sub-tabs and
-  // back doesn't silently reapply a stale filter over a manual dropdown change.
+  // category navigates here with `?state=<native value>`. Consumed once on mount,
+  // then scrubbed from the URL so switching sub-tabs and back doesn't silently
+  // reapply a stale filter over a manual dropdown change.
   useEffect(() => {
     if (!router.isReady) {
       return;
@@ -476,12 +473,7 @@ const InstancesView = (props: {
     const stateParam = router.query?.state;
     const stateValue = Array.isArray(stateParam) ? stateParam[0] : stateParam;
     if (stateValue) {
-      setSelectedState(
-        stateValue
-          .split(',')
-          .map((v) => v.trim())
-          .filter(Boolean)
-      );
+      setSelectedState(stateValue);
       const { state: _state, ...remainingQuery } = router.query;
       router.replace(
         {
@@ -591,7 +583,7 @@ const InstancesView = (props: {
           tagFilterKey: selectedTagKey || undefined,
           tagFilterValue: selectedTagValue || undefined,
           region: selectedRegion || undefined,
-          ...buildStateApiParams(props?.serviceName, selectedState.join(',')),
+          ...buildStateApiParams(props?.serviceName, selectedState),
         },
         rowsPerPage,
         page * rowsPerPage
@@ -750,12 +742,11 @@ const InstancesView = (props: {
         <FilterDropdown
           id='ec2-filter-state'
           label='State'
-          multiple
-          value={stateOptions.filter((o) => selectedState.includes(o.value))}
+          value={selectedState}
           options={stateOptions}
-          onSelect={(_e: any, sel: any) => {
+          onSelect={(e: any) => {
             setPage(0);
-            setSelectedState((Array.isArray(sel) ? sel : []).map((v: any) => v.value));
+            setSelectedState(e.target.value || 'all');
           }}
         />
         <FilterDropdown
