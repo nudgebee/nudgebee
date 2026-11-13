@@ -240,3 +240,34 @@ func resolveStorageRatePerGBMonth(className string, parameters map[string]string
 	}
 	return fallbackStorageRatePerGBMonth
 }
+
+// blockDiskProvisioners provision the cloud block disks storageRatesPerGBMonth
+// prices.
+var blockDiskProvisioners = map[string]bool{
+	"ebs.csi.aws.com":          true,
+	"kubernetes.io/aws-ebs":    true,
+	"pd.csi.storage.gke.io":    true,
+	"kubernetes.io/gce-pd":     true,
+	"disk.csi.azure.com":       true,
+	"kubernetes.io/azure-disk": true,
+}
+
+// isCloudBlockDisk reports whether a storage class makes the provider's block
+// disks, the only volumes the rates here describe. A class from any other
+// provisioner (EFS, NFS, local-path, Ceph) is not one, whatever its name. When
+// the class itself is unknown, its disk type or a well-known class name decides.
+func isCloudBlockDisk(className string, parameters map[string]string, provisioner, provider string) bool {
+	if provisioner != "" {
+		return blockDiskProvisioners[provisioner]
+	}
+	provider = strings.ToLower(provider)
+	diskType := parameters["type"]
+	if diskType == "" {
+		diskType = parameters["skuName"]
+	}
+	if _, ok := storageRatesPerGBMonth[provider][strings.ToLower(strings.TrimSpace(diskType))]; ok {
+		return true
+	}
+	_, ok := wellKnownClassDiskType[provider][className]
+	return ok
+}

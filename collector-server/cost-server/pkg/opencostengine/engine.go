@@ -291,8 +291,6 @@ func buildAccess(clusterID string) (*costmodel.Accesses, error) {
 	if err != nil {
 		return nil, fmt.Errorf("prometheus data source: %w", err)
 	}
-	nbDS := newNudgebeeDataSource(dataSource)
-
 	cloudProvider, err := NewNudgebeeProvider(sharedDB, clusterID)
 	if err != nil {
 		return nil, fmt.Errorf("provider: %w", err)
@@ -301,6 +299,8 @@ func buildAccess(clusterID string) (*costmodel.Accesses, error) {
 		// Non-fatal: matches the fork (pricing falls back to defaults).
 		log.Warnf("opencostengine: pricing load failed for cluster %s, default prices apply where pricing is missing: %s", clusterID, err)
 	}
+	pricer := newInstancePricer(sharedDB, clusterID, cloudProvider, clusterCache.GetAllStorageClasses)
+	nbDS := newNudgebeeDataSource(dataSource, pricer)
 
 	clusterMap := dataSource.ClusterMap()
 	// opencost 1.120 added clusterUID as the first parameter; our clusterID
