@@ -181,6 +181,24 @@ it('keeps a query that arrived in the link when the account default is not Prome
   expectLastRequest('up', 'victoria-metrics');
 });
 
+// An account with no Prometheus (ScienceLogic here, with no agent) answers a Prometheus
+// metric-list request with "agent not connected", which the query box shows as an error.
+it('does not ask for a Prometheus metric list before the account default is known', async () => {
+  getDefaultProvider.mockResolvedValue(providers('sciencelogic', []));
+  renderScreen();
+  await screen.findByText('Sciencelogic');
+  await screen.findByLabelText('Query editor');
+
+  // SL1 has no PromQL metric list, so nothing is fetched at all.
+  expect(observability.metricsList).not.toHaveBeenCalled();
+});
+
+it('still fetches the metric list once a Prometheus default resolves', async () => {
+  getDefaultProvider.mockResolvedValue(providers('prometheus', []));
+  renderScreen();
+  await waitFor(() => expect(observability.metricsList).toHaveBeenCalledWith(`acc-${accountSeq}`, { metricProvider: 'prometheus' }));
+});
+
 /*
  * Submit used to render only for a hard-coded provider list. A provider the backend
  * can serve but that nobody added to it (OpenObserve, #39356; Splunk Enterprise,

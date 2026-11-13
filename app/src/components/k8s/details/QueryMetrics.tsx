@@ -158,6 +158,12 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
   // default resolves on load; a remount then would clear a query that arrived in the
   // link from `query` while the editor still showed it.
   const [providerSwitchCount, setProviderSwitchCount] = useState(0);
+  // The query box fetches its metric list for whatever provider it is given, so it gets
+  // none until the account default resolves: given the 'prometheus' placeholder, it asked
+  // an account with no Prometheus for one, and the backend's agent fallback answered
+  // "agent not connected".
+  const [providerResolved, setProviderResolved] = useState(false);
+  const queryBoxProvider = providerResolved ? metricsProvider : '';
   const [operatorDescriptors, setOperatorDescriptors] = useState<OperatorDescriptor[] | undefined>(undefined);
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [truncationWarnings, setTruncationWarnings] = useState<{
@@ -323,6 +329,7 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
 
   useEffect(() => {
     const init = async () => {
+      setProviderResolved(false);
       if (accountId === 'demo') {
         setMetricsProvider('prometheus');
         setDefaultProvider('prometheus');
@@ -345,6 +352,7 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
         setDefaultProvider(metricsProvider);
         selectedProviderRef.current = metricsProvider;
       }
+      setProviderResolved(true);
       const queryFromUrl = router.query.query as string;
       if ((!preparedEvidences || preparedEvidences.length === 0) && !queryFromUrl) {
         resetAllStates();
@@ -1129,14 +1137,14 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
               key={providerSwitchCount}
               accountId={accountId}
               params={{ ...selectedDateRange }}
-              logProvider={metricsProvider}
+              logProvider={queryBoxProvider}
               // The ES index picker lists targets through the logs action (there is no
               // metrics equivalent), which resolves the account's DEFAULT LOG provider
               // when no provider is pinned. On an account whose logs default is Loki,
               // picking ES here asked Loki for indexes and 400'd. Pin the selected
               // metrics provider so the listing resolves ES. Safe for the metrics
               // formatted-query preview, which branches to its own handler.
-              providerOverride={metricsProvider}
+              providerOverride={queryBoxProvider}
               operatorDescriptors={operatorDescriptors}
               onQueryChange={(e: any) => {
                 setQuery(e.query);
