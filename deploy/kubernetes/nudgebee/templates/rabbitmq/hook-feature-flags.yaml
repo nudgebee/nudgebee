@@ -36,12 +36,7 @@ spec:
     spec:
       restartPolicy: Never
       {{- $pullSecrets := concat (.Values.global.imagePullSecrets | default (list)) ($r.image.pullSecrets | default (list)) }}
-      {{- with $pullSecrets }}
-      imagePullSecrets:
-        {{- range . | uniq }}
-        - name: {{ . }}
-        {{- end }}
-      {{- end }}
+      {{- include "nudgebee.imagePullSecrets" $pullSecrets | nindent 6 }}
       {{- if $podSC.enabled }}
       securityContext:
         {{- include "nudgebee.rabbitmq.securityContext" $podSC | nindent 8 }}

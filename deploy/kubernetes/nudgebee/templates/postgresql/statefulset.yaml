@@ -55,12 +55,7 @@ spec:
       {{- end }}
       serviceAccountName: {{ include "nudgebee.postgresql.serviceAccountName" . }}
       {{- $pullSecrets := concat ((.Values.global | default (dict)).imagePullSecrets | default (list)) ($r.image.pullSecrets | default (list)) ($m.image.pullSecrets | default (list)) }}
-      {{- with $pullSecrets }}
-      imagePullSecrets:
-        {{- range . | uniq }}
-        - name: {{ . }}
-        {{- end }}
-      {{- end }}
+      {{- include "nudgebee.imagePullSecrets" $pullSecrets | nindent 6 }}
       {{- with $p.hostAliases }}
       hostAliases:
         {{- include "nudgebee.postgresql.tpl" (dict "value" . "root" $) | nindent 8 }}

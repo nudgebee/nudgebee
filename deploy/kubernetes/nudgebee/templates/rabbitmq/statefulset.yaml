@@ -47,12 +47,7 @@ spec:
         {{- end }}
     spec:
       {{- $pullSecrets := concat (.Values.global.imagePullSecrets | default (list)) ($r.image.pullSecrets | default (list)) }}
-      {{- with $pullSecrets }}
-      imagePullSecrets:
-        {{- range . | uniq }}
-        - name: {{ . }}
-        {{- end }}
-      {{- end }}
+      {{- include "nudgebee.imagePullSecrets" $pullSecrets | nindent 6 }}
       {{- with $r.schedulerName }}
       schedulerName: {{ . | quote }}
       {{- end }}

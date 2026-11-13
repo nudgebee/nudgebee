@@ -69,3 +69,22 @@ stamp (or none, from 1.12 and older).
   {{- fail (printf "\n\n[ERROR] This upgrade is rendering with the defaults of chart %s, not %s.\n\n`helm upgrade --reuse-values` keeps the previous chart's defaults, including its image tags, so the release would keep running the old images (and, from 1.12, the old Bitnami settings).\n\nUpgrade with your values file (-f values.yaml) or with --reset-then-reuse-values instead. If your values file sets chartDefaultsVersion, remove it.\n" (toString (default "1.12 or older" .Values.chartDefaultsVersion)) .Chart.Version) -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+imagePullSecrets for a pod spec, from a list whose entries are either a
+secret name or a {name: ...} map. global.imagePullSecrets uses the map form,
+like every other chart here; the datastore charts also take plain names.
+Empty entries are skipped. Renders nothing when no name is left.
+*/}}
+{{- define "nudgebee.imagePullSecrets" -}}
+{{- $names := list }}
+{{- range . }}
+{{- if kindIs "map" . }}{{ with .name }}{{ $names = append $names . }}{{ end }}{{ else if . }}{{ $names = append $names . }}{{ end }}
+{{- end }}
+{{- with $names | uniq }}
+imagePullSecrets:
+{{- range . }}
+  - name: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
