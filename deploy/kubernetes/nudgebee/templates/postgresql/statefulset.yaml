@@ -12,6 +12,8 @@
 {{- $customUser := $r.auth.username }}
 {{- $podSC := $p.podSecurityContext }}
 {{- $ctrSC := $p.containerSecurityContext }}
+{{- /* image.flavor: "official" (docker-library postgres, the default) or "redhat" (Red Hat's rhel9/postgresql-16). */}}
+{{- $redhat := eq (toString $r.image.flavor) "redhat" }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -158,12 +160,17 @@ spec:
         each such database with amcheck's bt_index_check and, only if all pass,
         runs ALTER DATABASE ... REFRESH COLLATION VERSION.
 
-        A fresh PGDATA, or one with no mismatch, costs one start and stop. It
-        stays inside a ~4 minute budget: a database whose checks would not
-        finish in time is left alone (the warning stays; it is harmless) and
-        listed in the log with the command to run later. It never blocks
-        PostgreSQL from starting, and creates amcheck only where missing,
-        dropping it again afterwards.
+        A fresh PGDATA, or one with no mismatch, costs one start and stop. The
+        checks stay inside a ~4 minute budget. A database whose checks would not
+        finish in time, or that fail, is handled by the flavor:
+        - bitnami (glibc 2.31 -> 2.36, same sort order): left alone, the warning
+          stays (it is harmless) and the log lists it with the command to run
+          later. It never blocks PostgreSQL from starting.
+        - redhat (glibc can go down, e.g. 2.41 -> 2.34, where the sort order may
+          differ): REINDEX DATABASE, with no time limit since nothing is served
+          yet, then refresh. PostgreSQL does not start on unverified indexes; if
+          the REINDEX fails the init container fails and the pod retries.
+        amcheck is created only where missing, and dropped again afterwards.
 
         After a run that leaves nothing mismatched, it records this image's glibc
         version in $PGDATA/.nb-collation-glibc; later starts with the same glibc
@@ -196,10 +203,52 @@ spec:
             - -c
             - |
               set -u
+              {{- if $redhat }}
+              {{- include "nudgebee.postgresql.redhatPasswd" . | nindent 14 }}
+              {{- include "nudgebee.postgresql.redhatOwnerCheck" . | nindent 14 }}
+              {{- end }}
               [ -s "$PGDATA/PG_VERSION" ] || { echo "Empty PGDATA; nothing to refresh."; exit 0; }
               budget=240; start=$(date +%s)
               left() { echo $(( budget - ($(date +%s) - start) )); }
               q() { psql -X -q -At -v ON_ERROR_STOP=1 "$@"; }
+              # psql only substitutes :'db' in input it reads, not in -c; %I quotes the name.
+              refresh_db() {
+                stmt=$(printf "select format('alter database %%I refresh collation version', :'db')\n" | q -d postgres -v db="$1" -f -)
+                {{- if $redhat }}
+                q -d postgres -c "$stmt" >/dev/null 2>&1 || {
+                  # REFRESH is refused ("invalid collation version change") for a database that never
+                  # recorded a version, as on musl/Alpine. Under this flavor every index has been
+                  # verified or rebuilt before refresh_db runs, so record the version.
+                  stmt=$(printf "select format('update pg_database set datcollversion = pg_database_collation_actual_version(oid) where datname = %%L and datcollversion is null', :'db')\n" | q -d postgres -v db="$1" -f -)
+                  q -d postgres -c "$stmt" >/dev/null 2>&1
+                }
+                {{- else }}
+                # No fallback for a database that never recorded a version: its non-btree indexes are
+                # not rebuilt under this flavor, and recording the version would hide the warning.
+                q -d postgres -c "$stmt" >/dev/null 2>&1
+                {{- end }}
+                [ "$(printf "select datcollversion = pg_database_collation_actual_version(oid) from pg_database where datname = :'db'\n" | q -d postgres -v db="$1" -f -)" = "t" ]
+              }
+              {{- if $redhat }}
+              # Indexes that could not be verified are rebuilt under the new glibc
+              # rather than trusted; failing here stops the pod from starting.
+              reindex_db() {
+                echo "  reindexing $1 (PostgreSQL is not accepting connections yet; this can take a while)"
+                stmt=$(printf "select format('reindex database %%I', :'db')\n" | q -d postgres -v db="$1" -f -)
+                q -d "$1" -c "$stmt" >/dev/null || { echo "  REINDEX of $1 failed; not starting PostgreSQL on unverified indexes"; exit 1; }
+                refresh_db "$1" || { echo "  collation version of $1 did not refresh after REINDEX"; exit 1; }
+                echo "  $1 reindexed; collation version refreshed"
+              }
+              # amcheck covers btree only. GIN/GiST/hash indexes on collatable columns (btree_gin,
+              # for one) follow the same sort order, so rebuild them whenever the btree check passed.
+              reindex_other() {
+                stmt=$(q -d "$1" -c "select string_agg(format('reindex index %s', c.oid::regclass), '; ') from pg_index i join pg_class c on c.oid=i.indexrelid join pg_am a on a.oid=c.relam where a.amname <> 'btree' and c.relkind = 'i' and c.relpersistence <> 't' and i.indisvalid and exists (select 1 from pg_attribute att where att.attrelid = c.oid and att.attcollation <> 0)") \
+                  || { echo "  could not list the non-btree indexes of $1; not starting PostgreSQL on unverified indexes"; exit 1; }
+                [ -z "$stmt" ] && return 0
+                echo "  rebuilding non-btree indexes on collatable columns"
+                q -d "$1" -c "$stmt" >/dev/null || { echo "  REINDEX of non-btree indexes in $1 failed; not starting PostgreSQL on unverified indexes"; exit 1; }
+              }
+              {{- end }}
               # Nothing else can run PostgreSQL on this volume before the main
               # container starts, so a lock file is left over from an unclean
               # stop. Its PID often matches this shell's PID 1, which would make
@@ -216,38 +265,48 @@ spec:
               fi
               log=/var/run/postgresql/collation-refresh.log
               if ! pg_ctl -D "$PGDATA" -w -t 120 -l "$log" -o "-c config_file=/etc/postgresql/postgresql.conf -c hba_file=/etc/postgresql/pg_hba.conf -c listen_addresses='' -c unix_socket_directories=/var/run/postgresql -p $PGPORT" start >/dev/null; then
-                cat "$log"; echo "PostgreSQL did not start here; leaving collation versions as they are."; exit 0
+                cat "$log"
+                {{- if $redhat }}
+                echo "PostgreSQL did not start here; not starting it on unverified indexes."; exit 1
+                {{- else }}
+                echo "PostgreSQL did not start here; leaving collation versions as they are."; exit 0
+                {{- end }}
               fi
               trap 'pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null' EXIT
               idx="from pg_index i join pg_class c on c.oid=i.indexrelid join pg_am a on a.oid=c.relam where a.amname='btree' and c.relkind = 'i' and c.relpersistence <> 't' and i.indisvalid and i.indisready and exists (select 1 from pg_attribute att where att.attrelid = c.oid and att.attcollation <> 0)"
               skipped=""
+              {{- if $redhat }}
+              unverified() { reindex_db "$1"; }
+              {{- else }}
+              unverified() { skipped="$skipped\n  $1"; }
+              {{- end }}
               # template1 first: CREATE DATABASE fails while it is mismatched,
               # and it is small. Then smallest first, so a large database that
               # runs out the budget leaves as few others behind as possible.
-              dbs=$(q -d postgres -c "select datname from pg_database where datallowconn and datlocprovider = 'c' and datcollversion is distinct from pg_database_collation_actual_version(oid) order by datname <> 'template1', pg_database_size(oid)")
+              dbs=$(q -d postgres -c "select datname from pg_database where datallowconn and datlocprovider = 'c' and datcollversion is distinct from pg_database_collation_actual_version(oid) order by datname <> 'template1', pg_database_size(oid)"){{ if $redhat }} \
+                || { echo "could not list databases with a collation mismatch; not starting PostgreSQL on unverified indexes"; exit 1; }{{ end }}
               [ -n "$dbs" ] || { echo "No collation version mismatch."; [ -n "$glibc" ] && echo "$glibc" > "$marker"; exit 0; }
               while IFS= read -r db; do
                 t=$(left)
-                if [ "$t" -le 15 ]; then skipped="$skipped\n  $db"; continue; fi
+                if [ "$t" -le 15 ]; then unverified "$db"; continue; fi
                 echo "== $db"
                 had=$(q -d "$db" -c "select count(*) from pg_extension where extname='amcheck'")
                 if ! q -d "$db" -c 'create extension if not exists amcheck' >/dev/null; then
-                  echo "  cannot create amcheck; leaving it unchanged"; skipped="$skipped\n  $db"; continue
+                  echo "  cannot create amcheck; indexes not verified"; unverified "$db"; continue
                 fi
                 n=$(q -d "$db" -c "select count(*) $idx")
                 if q -d "$db" -c "set statement_timeout = '$((t - 10))s'; select bt_index_check(c.oid) $idx" >/dev/null; then
-                  # psql only substitutes :'db' in input it reads, not in -c; %I quotes the name.
-                  stmt=$(printf "select format('alter database %%I refresh collation version', :'db')\n" | q -d postgres -v db="$db" -f -)
-                  q -d postgres -c "$stmt" >/dev/null 2>&1
-                  ok=$(printf "select datcollversion = pg_database_collation_actual_version(oid) from pg_database where datname = :'db'\n" | q -d postgres -v db="$db" -f -)
-                  if [ "$ok" = "t" ]; then
+                  {{- if $redhat }}
+                  reindex_other "$db"
+                  {{- end }}
+                  if refresh_db "$db"; then
                     echo "  $n collatable btree indexes verified; collation version refreshed"
                   else
                     echo "  $n collatable btree indexes verified, but the refresh did not apply"; skipped="$skipped\n  $db"
                   fi
                 else
                   echo "  index check failed or ran out of time; collation version NOT refreshed"
-                  skipped="$skipped\n  $db"
+                  unverified "$db"
                 fi
                 [ "$had" = "0" ] && q -d "$db" -c 'drop extension if exists amcheck' >/dev/null
               done <<EOF
@@ -296,6 +355,48 @@ spec:
           # The official entrypoint initialises an empty PGDATA (fresh install)
           # and otherwise just starts postgres on the existing data. Config
           # comes from the ConfigMap, as Bitnami kept it outside PGDATA.
+          {{- if $redhat }}
+          # Red Hat's image has no docker-entrypoint.sh, and its own
+          # run-postgresql is deliberately NOT used: it fixes PGDATA at
+          # /var/lib/pgsql/data/userdata, so on an upgrade it would ignore the
+          # existing database in {{ $r.postgresqlDataDir }} and initialise an
+          # empty one beside it. This does what the official entrypoint does -
+          # initdb only into an empty PGDATA - and otherwise just starts postgres.
+          command:
+            - sh
+            - -c
+            - |
+              set -euo pipefail
+              {{- include "nudgebee.postgresql.redhatPasswd" . | nindent 14 }}
+              {{- include "nudgebee.postgresql.redhatOwnerCheck" . | nindent 14 }}
+              if [ ! -s "$PGDATA/PG_VERSION" ]; then
+                mkdir -p "$PGDATA"; chmod 700 "$PGDATA"
+                pw=/var/run/postgresql/initpw
+                # The run volume outlives a crashed container, so never leave the password on it.
+                trap 'rm -f "$pw"' EXIT
+                # POSTGRES_PASSWORD is deliberately not defaulted: unset must stop here, not initialise a database with no password.
+                ( umask 077; printf '%s' "$POSTGRES_PASSWORD" > "$pw" )
+                LANG=en_US.utf8 initdb -D "$PGDATA" -U postgres --pwfile="$pw" --auth-local=trust --auth-host=scram-sha-256 ${POSTGRES_INITDB_WALDIR:+--waldir="$POSTGRES_INITDB_WALDIR"} ${POSTGRES_INITDB_ARGS:-}
+                rm -f "$pw"
+                trap - EXIT
+                # Temporary server on the Unix socket only, as the official entrypoint does.
+                pg_ctl -D "$PGDATA" -w -o "-c listen_addresses='' -c unix_socket_directories=/var/run/postgresql" start
+                psqlx="psql -X -v ON_ERROR_STOP=1 -U postgres -h /var/run/postgresql"
+                if [ -n "${POSTGRES_DB:-}" ] && [ "${POSTGRES_DB:-}" != postgres ]; then
+                  $psqlx -d postgres -c "CREATE DATABASE \"$POSTGRES_DB\""
+                fi
+                for f in /docker-entrypoint-initdb.d/* /docker-entrypoint-initdb.d/secret/*; do
+                  [ -f "$f" ] || continue
+                  case "$f" in
+                    *.sh) . "$f" ;;
+                    *.sql) $psqlx -d "${POSTGRES_DB:-postgres}" -f "$f" ;;
+                    *.sql.gz) gunzip -c "$f" | $psqlx -d "${POSTGRES_DB:-postgres}" ;;
+                  esac
+                done
+                pg_ctl -D "$PGDATA" -m fast -w stop
+              fi
+              exec postgres -c config_file=/etc/postgresql/postgresql.conf -c hba_file=/etc/postgresql/pg_hba.conf
+          {{- else }}
           command: ["docker-entrypoint.sh"]
           args:
             - postgres
@@ -303,6 +404,7 @@ spec:
             - config_file=/etc/postgresql/postgresql.conf
             - -c
             - hba_file=/etc/postgresql/pg_hba.conf
+          {{- end }}
           env:
             - name: PGDATA
               value: {{ $r.postgresqlDataDir | quote }}

@@ -172,6 +172,10 @@ postgresql:
     # does not implement, so Alpine would silently mis-order text indexes.
     repository: postgres
     tag: '16.15-trixie-nb1'
+    # "official" (docker-library postgres, above) or "redhat" (Red Hat's
+    # rhel9/postgresql-16): which image the start-up script is written for.
+    # values-openshift.yaml sets "redhat" together with that image.
+    flavor: official
   metrics:
     enabled: true
     # postgres-exporter sidecar: measured 16Mi. Bounded so a scrape storm cannot

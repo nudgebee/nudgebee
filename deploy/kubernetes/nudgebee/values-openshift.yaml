@@ -13,15 +13,81 @@
 # create a pull secret from a Red Hat registry service account and list it in
 # global.imagePullSecrets.
 #
-# Fixed uids (rabbitmq 1001, temporal 1000, the agent forwarder 1000) are
-# dropped as well, so restricted-v2 can assign the namespace's uid range. An
-# existing install with volumes owned by uid 1001 needs a chown, or the matching
-# rabbitmq uid/fsGroup overrides below removed.
+# Fixed uids are dropped from the PostgreSQL, Redis, RabbitMQ and Temporal pods and the
+# agent forwarder (runAsUser,
+# runAsGroup, fsGroup), so OpenShift's default restricted-v2 policy can assign
+# the namespace's uid range. The rest of the security context stays on
+# (runAsNonRoot, no privilege escalation, drop ALL capabilities, seccomp).
 #
+# This overlay is for OpenShift only. With fsGroup unset, nothing makes a fresh
+# volume group-writable, so on a cluster whose default policy does not assign the
+# uid range and the volume group (plain Kubernetes, most others) the data
+# directory can be unwritable and PostgreSQL's initdb fails. Those clusters
+# should keep the fixed uids: delete the `null` uid/fsGroup overrides below (or
+# set them back to 1001). The pull-secret note above is only about registry
+# access, not a statement that the overlay works elsewhere.
+#
+# Fresh install: use this file as it is.
+#
+# Existing install (volumes owned by uid 1001, running under an SCC you granted): add
+# values-openshift-existing.yaml AFTER this file. It keeps uid and fsGroup 1001, so no
+# volume changes owner, nothing needs a chown, and the SCC you already have keeps
+# working (nonroot-v2 is enough):
+#
+#   helm upgrade nudgebee ./nudgebee -f nudgebee/values.yaml \
+#     -f nudgebee/values-openshift.yaml -f nudgebee/values-openshift-existing.yaml ...
+#
+# Every later `helm upgrade` has to pass the same -f files. Without that file an existing
+# install cannot switch to an arbitrary uid: PostgreSQL refuses a data directory it does
+# not own and the pod crash-loops. A StatefulSet does not replace a pod that never became
+# Ready, so after fixing the values, delete the pod. To move an existing install to the
+# assigned uids instead, chown the volumes with the recipe below, then upgrade with this
+# file alone.
+#
+# Do not go back to the previous PostgreSQL image after the upgrade: its indexes were
+# checked or rebuilt under this image's glibc, so the old image would read them wrongly.
+#
+# On a large database the first start rebuilds the indexes before PostgreSQL accepts
+# connections, which can outlast `helm upgrade --wait`'s default 5m timeout. Pass a long
+# --timeout and do not use --atomic: a rollback mid-reindex leaves the pod stuck in Init
+# until someone deletes it. The rebuild writes the new indexes before dropping the old
+# ones, so the volume needs free space of about the indexes' size; on a nearly full
+# volume the init container exits 1 and the pod crash-loops on the same reindex.
+#
+# Chown recipe (existing install, volumes owned by 1001). Run as a cluster admin,
+# with NS the nudgebee namespace. Checked for the PostgreSQL volume on OpenShift
+# Local 4.22; the Redis and RabbitMQ volumes work the same way but were not run.
+#
+#   1. Stop what writes to the volumes so nothing writes while they are chowned (the
+#      database; Redis and RabbitMQ too if you chown their claims):
+#        oc scale sts/postgresql -n NS --replicas=0
+#   2. Read the namespace's first uid (the number before the "/"):
+#        oc get ns NS -o jsonpath='{.metadata.annotations.openshift\.io/sa\.scc\.uid-range}'
+#   3. Let a one-off pod run as root, chown the volume, then take the grant back.
+#      Do not leave it in place: with the privileged SCC on the namespace's default
+#      service account the chart's pods stop getting an assigned uid.
+#        oc adm policy add-scc-to-user privileged -z default -n NS
+#        oc run chown-data -n NS --restart=Never --image=registry.access.redhat.com/ubi9/ubi-minimal:9.8 \
+#          --overrides='{"spec":{"securityContext":{"runAsUser":0},"containers":[{"name":"chown-data",
+#          "image":"registry.access.redhat.com/ubi9/ubi-minimal:9.8","securityContext":{"privileged":true},
+#          "command":["sh","-c","chown -R UID:UID /data"],"volumeMounts":[{"name":"d","mountPath":"/data"}]}],
+#          "volumes":[{"name":"d","persistentVolumeClaim":{"claimName":"data-postgresql-0"}}]}}'
+#        oc wait --for=jsonpath='{.status.phase}'=Succeeded pod/chown-data -n NS --timeout=300s
+#        oc delete pod chown-data -n NS
+#        oc adm policy remove-scc-from-user privileged -z default -n NS
+#      (UID is the number from step 2; the Redis claim is redis-data-redis-master-0 and
+#      the RabbitMQ claim is data-rabbitmq-0. RabbitMQ also wrote its volume as 1001, so
+#      an install that skips the chown keeps 1001 for it through values-openshift-existing.yaml.)
+#   4. helm upgrade with this overlay. The StatefulSet is scaled back up by the
+#      upgrade; on first start the chart verifies the text indexes and refreshes
+#      the collation version (see the refresh-collation-version init container).
 # Not covered yet: the nudgebee-built and mirrored images (qdrant, temporal,
 # postgres-exporter), which have no Red Hat catalog entry yet.
 
 global:
+  initImages:
+    # Waits for Postgres with pg_isready; the same Red Hat image as the database.
+    postgres: 'registry.redhat.io/rhel9/postgresql-16:1-1793637208'
   # `helm test` pods. ubi-minimal has curl but no wget.
   testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
   testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
@@ -34,6 +100,37 @@ global:
 # status on core/apps objects.
 rag-server:
   migrationHookImage: 'registry.redhat.io/openshift4/ose-cli-rhel9:v4.22.0-202611031655.p2.ga726d94.assembly.stream.el9'
+
+postgresql:
+  image:
+    registry: 'registry.redhat.io'
+    repository: rhel9/postgresql-16
+    tag: '1-1793637208'
+    # Selects the StatefulSet's start-up for Red Hat's image (it has no
+    # docker-entrypoint.sh). Existing data in PGDATA is kept.
+    flavor: redhat
+  primary:
+    podSecurityContext:
+      fsGroup: null
+    containerSecurityContext:
+      runAsUser: null
+  # The postgres-exporter sidecar has no Red Hat catalog image, and the chart
+  # check needs every image to be certified, so the OpenShift install runs
+  # without it. That drops the PostgreSQL metrics (and the alert rules built on
+  # them). Turn it back on once an exporter image is certified.
+  metrics:
+    enabled: false
+
+redis:
+  image:
+    registry: 'registry.redhat.io'
+    repository: rhel9/redis-7
+    tag: '1-1793707271'
+  master:
+    podSecurityContext:
+      fsGroup: null
+    containerSecurityContext:
+      runAsUser: null
 
 # Drop the fixed uids (rabbitmq 1001, temporal 1000) so OpenShift's default
 # restricted-v2 policy can assign the namespace's uid range. Temporal is not on

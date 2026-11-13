@@ -1,0 +1,36 @@
+# Add this AFTER values-openshift.yaml on an install that already runs on OpenShift, to
+# upgrade it onto Red Hat's images without changing who owns the volumes. See the header
+# of values-openshift.yaml.
+#
+# Puts back the fixed ids that values-openshift.yaml drops. They match the data already on
+# the volumes (PostgreSQL, Redis and RabbitMQ wrote it as 1001, Temporal's pods ran as 1000), and they
+# need an SCC that allows them, which an install that ran with them already has. nonroot-v2
+# is enough:
+#
+#   oc adm policy add-scc-to-user nonroot-v2 -z default -n <namespace>
+
+postgresql:
+  primary:
+    podSecurityContext:
+      fsGroup: 1001
+    containerSecurityContext:
+      runAsUser: 1001
+
+redis:
+  master:
+    podSecurityContext:
+      fsGroup: 1001
+    containerSecurityContext:
+      runAsUser: 1001
+
+rabbitmq:
+  podSecurityContext:
+    fsGroup: 1001
+  containerSecurityContext:
+    runAsUser: 1001
+
+temporal:
+  server:
+    securityContext:
+      fsGroup: 1000
+      runAsUser: 1000
