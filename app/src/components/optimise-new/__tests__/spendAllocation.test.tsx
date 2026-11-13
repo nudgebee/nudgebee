@@ -341,6 +341,41 @@ describe('Allocation view', () => {
     });
   });
 
+  it('under a tag filter whose lines carry no other key, splits the filtered spend by service', async () => {
+    mockRouter.query = { view: 'tags', filterKey: 'goog-model', filterValue: 'flash' };
+    // The server lists only the filter's own key, which the view never splits by.
+    tagKeys.mockResolvedValue([
+      k({ accountId: 'gcp-c', currency: 'INR', key: 'goog-model', covered: 78680.32, providers: ['GCP'], scopeSpend: 78680.32 }),
+    ]);
+    tagValues.mockResolvedValue([
+      v({ accountId: 'gcp-c', currency: 'INR', value: 'Vertex AI', mtdSpend: 70000, resourceCount: 2 }),
+      v({ accountId: 'gcp-c', currency: 'INR', value: 'Cloud Storage', mtdSpend: 8680.32, resourceCount: 1 }),
+    ]);
+    render(<SpendView />);
+    await waitFor(() =>
+      expect(tagValues).toHaveBeenCalledWith({
+        accountIds: ['gcp-c'],
+        tagKey: 'nb_service_name',
+        month: null,
+        tagFilters: [{ key: 'goog-model', value: 'flash' }],
+      })
+    );
+    expect(await screen.findByText(/filtered spend across 1 account/)).toBeInTheDocument();
+    expect(screen.getByText('Vertex AI')).toBeInTheDocument();
+    expect(screen.getByText('Cloud Storage')).toBeInTheDocument();
+    expect(screen.queryByText(/No tags on/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Service covers/)).not.toBeInTheDocument();
+  });
+
+  it('says plainly when a tag filter has no spend this month', async () => {
+    mockRouter.query = { view: 'tags', filterKey: 'goog-model', filterValue: 'unused' };
+    tagKeys.mockResolvedValue([]);
+    render(<SpendView />);
+    expect(await screen.findByText("No spend on this month's cloud bill for goog-model = unused")).toBeInTheDocument();
+    expect(screen.queryByText(/billing sync/)).not.toBeInTheDocument();
+    expect(tagValues).not.toHaveBeenCalled();
+  });
+
   it('opens a shared link on its split key', async () => {
     mockRouter.query = { view: 'tags', tagKey: 'aws:eks:cluster-name' };
     render(<SpendView />);
