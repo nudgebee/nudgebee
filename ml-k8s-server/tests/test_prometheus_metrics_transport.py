@@ -7,6 +7,7 @@ response; these tests pin that the normalised response still arrives downstream 
 shape and with the failure behaviour those consumers were written against.
 """
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
@@ -180,18 +181,27 @@ class TestHPAFailsLoudly:
                 hpa.fetch_metrics(["up"])
 
 
+def _in_loop(fn):
+    """Run fn inside an event loop: the semaphores are per loop, as each scan runs in its own."""
+
+    async def run():
+        return fn()
+
+    return asyncio.run(run())
+
+
 class TestConcurrencySemaphore:
     def test_distinct_limits_get_distinct_semaphores(self):
         import server.recommendation.vertical_rightsizing.services.metrics_prometheus_service as svc
 
         svc._metrics_semaphores.clear()
-        assert svc._get_relay_semaphore(10) is not svc._get_relay_semaphore(3)
+        assert _in_loop(lambda: svc._get_relay_semaphore(10) is not svc._get_relay_semaphore(3))
 
     def test_same_limit_is_reused(self):
         import server.recommendation.vertical_rightsizing.services.metrics_prometheus_service as svc
 
         svc._metrics_semaphores.clear()
-        assert svc._get_relay_semaphore(7) is svc._get_relay_semaphore(7)
+        assert _in_loop(lambda: svc._get_relay_semaphore(7) is svc._get_relay_semaphore(7))
 
 
 class TestTenantResolution:
@@ -226,8 +236,8 @@ class TestConcurrencyClamp:
         import server.recommendation.vertical_rightsizing.services.metrics_prometheus_service as svc
 
         svc._metrics_semaphores.clear()
-        assert svc._get_relay_semaphore(0)._value == 1
-        assert svc._get_relay_semaphore(-5)._value == 1
+        assert _in_loop(lambda: svc._get_relay_semaphore(0)._value) == 1
+        assert _in_loop(lambda: svc._get_relay_semaphore(-5)._value) == 1
 
 
 class TestConnectRetryPolicy:
