@@ -23,6 +23,10 @@ interface ScanRefreshButtonProps {
    * schedule_jobs.last_exec_time_sec field this button used to read.
    */
   lastRefreshed?: string | number | Date | null;
+  /** Awaited before the scan is queued, so a status line can note the scan it replaces. */
+  beforeQueue?: () => Promise<unknown>;
+  /** Called once the scan was queued, for a status line that watches it start. */
+  onQueued?: () => void;
 }
 
 /**
@@ -36,7 +40,7 @@ interface ScanRefreshButtonProps {
  *
  * Admin-gated, because each click costs a real scan.
  */
-export function ScanRefreshButton({ accountId, jobName, idPrefix, lastRefreshed }: ScanRefreshButtonProps) {
+export function ScanRefreshButton({ accountId, jobName, idPrefix, lastRefreshed, beforeQueue, onQueued }: ScanRefreshButtonProps) {
   const [isRefreshLoading, setIsRefreshLoading] = useState(false);
 
   if (!hasWriteAccess(accountId ?? '')) return null;
@@ -44,10 +48,13 @@ export function ScanRefreshButton({ accountId, jobName, idPrefix, lastRefreshed 
   const triggerRecommendationJob = () => {
     if (!accountId) return;
     setIsRefreshLoading(true);
-    recommendationApi
-      .createRecommendationJob(accountId, jobName)
+    Promise.resolve()
+      .then(() => beforeQueue?.())
+      .catch(() => undefined)
+      .then(() => recommendationApi.createRecommendationJob(accountId, jobName))
       .then(() => {
         snackbar.success('Scan triggered. New data will appear shortly.');
+        onQueued?.();
       })
       .catch((error) => {
         snackbar.error('Scan not started', { description: error.message });

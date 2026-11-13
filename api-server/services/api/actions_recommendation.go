@@ -353,6 +353,29 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 		}
 		respondVMScanStatuses(c, ctx, request.AccountId)
 		return
+	case "recommendations_list_rightsizing_scans":
+		var request vmpackage.ListScanStatusesRequest
+		var err error
+		if mlRequest["object"] == nil {
+			err = common.UnmarshalMapToStruct(mlRequest, &request)
+		} else if objMap, ok := mlRequest["object"].(map[string]interface{}); ok {
+			err = common.UnmarshalMapToStruct(objMap, &request)
+		} else {
+			c.JSON(400, common.ErrorActionBadRequest("invalid object format"))
+			return
+		}
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+		respondRightsizingScans(c, ctx, request.AccountId)
+		return
 	case "security_list_vm_scan_datasources":
 		var request vmpackage.ListScanDatasourcesRequest
 		var err error
@@ -823,6 +846,54 @@ func respondVMScanStatuses(c *gin.Context, ctx *security.RequestContext, account
 		})
 	}
 	c.JSON(200, vmpackage.ListScanStatusesResponse{Data: data})
+}
+
+// listRightsizingScans is indirected so a test needs no database.
+var listRightsizingScans = recommendation.LatestRightsizingScans
+
+// respondRightsizingScans answers recommendations_list_rightsizing_scans: the latest
+// whole-account rightsizing scan of each kind for an account the caller may read.
+//
+// The reason text is returned only for a metrics-source failure, only to a caller who
+// reads every namespace of the account (it can name any workload), and with hosts and
+// URLs removed. Every other caller gets the reason kind and the page's own wording.
+func respondRightsizingScans(c *gin.Context, ctx *security.RequestContext, accountID string) {
+	if !ctx.GetSecurityContext().CanAccessAccount(accountID, security.SecurityAccessTypeRead) {
+		c.JSON(403, common.ErrorActionForbidden("unauthorized"))
+		return
+	}
+
+	scans, err := listRightsizingScans(accountID)
+	if err != nil {
+		RespondError(c, err)
+		return
+	}
+	showReason := ctx.GetSecurityContext().SeesEveryNamespace(accountID)
+	data := make([]map[string]any, 0, len(scans))
+	for _, s := range scans {
+		var reason *string
+		if showReason && s.Reason != nil && s.ReasonKind != nil && *s.ReasonKind == "source" {
+			redacted := recommendation.RedactScanReason(*s.Reason)
+			reason = &redacted
+		}
+		data = append(data, map[string]any{
+			"attempt_id":            s.AttemptId,
+			"kind":                  s.Kind,
+			"outcome":               s.Outcome,
+			"reason_kind":           s.ReasonKind,
+			"reason":                reason,
+			"started_at":            s.StartedAt,
+			"progress_at":           s.ProgressAt,
+			"ended_at":              s.EndedAt,
+			"workloads_total":       s.WorkloadsTotal,
+			"workloads_read":        s.WorkloadsRead,
+			"source_failures":       s.SourceFailures,
+			"internal_errors":       s.InternalErrors,
+			"recommendations_saved": s.RecommendationsSaved,
+			"last_finished_at":      s.LastFinishedAt,
+		})
+	}
+	c.JSON(200, gin.H{"data": data})
 }
 
 // respondVMScanDatasources answers security_list_vm_scan_datasources: the

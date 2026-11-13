@@ -1,5 +1,5 @@
 import { Box } from '@mui/material';
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { formatMemory } from '@lib/formatter';
 import recommendationApi, { RECOMMENDATION_STATUS } from '@api1/recommendation';
 import k8sApi from '@api1/kubernetes';
@@ -28,7 +28,7 @@ import { useNubiGlobalChat } from '@context/NubiGlobalChatContext';
 import { buildNubiOptimizePrompt } from 'src/utils/nubiPromptBuilder';
 import { getNubiIconUrl, useTenantBranding } from '@hooks/useTenantBranding';
 import Tooltip from '@ui/Tooltip';
-import { syncFilterFromQuery } from '@utils/common';
+import { syncFilterFromQuery, latestUpdatedAt } from '@utils/common';
 
 // DS V2 primitives — phased in alongside the legacy components. Visual swap only;
 // API calls, handlers, and modal forms (AutoOptimizeForm and friends) untouched.
@@ -42,6 +42,7 @@ import CustomTable from '@shared/tables/CustomTable';
 import { Button as DsButton } from '@ui/Button';
 import { DropdownMenu as DsDropdownMenu } from '@ui/DropdownMenu';
 import { ScanRefreshButton } from './ScanRefreshButton';
+import RightsizingScanStatus from './RightsizingScanStatus';
 import RefreshButton from '@shared/buttons/RefreshButton';
 import FilterDropdown from '@ui/FilterDropdown';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
@@ -74,6 +75,10 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
   const [rowsPerPage, setRowsPerPage] = useState(apiUser.getUserPreferencesTablePageSize());
   const [kubernetesRightSizing, setKubernetesRightSizing] = useState([]);
   const [kubernetesRightSizingCount, setKubernetesRightSizingCount] = useState(0);
+  const [lastRefreshed, setLastRefreshed] = useState(null);
+  const scanStatusRef = useRef(null);
+  // The account's scan status; not inside one workload's tab or a group view, whose rows it does not describe.
+  const showScanStatus = !isOptimisePage && !props?.accountObjectId && !resourceIds && !groupName;
   const [kubernetesRightSizingEstimatedSaving, setKubernetesRightSizingEstimatedSaving] = useState(0);
   const [openKubernetesRightSizingUpdateForm, setOpenKubernetesRightSizingUpdateForm] = useState(false);
   const [namespaceFilter, setNamespaceFilter] = useState([]);
@@ -206,6 +211,7 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
       })
       .then(async (res) => {
         const fixesInProgress = await loadFixesInProgress(res?.data?.recommendation);
+        setLastRefreshed(latestUpdatedAt(res?.data?.recommendation || []));
         let k8sRecommendationData = res?.data?.recommendation?.map((item) => {
           const data = [];
           let hasAutopilotConfigured = false;
@@ -625,7 +631,26 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
           data-testid='rs-filter-toolbar'
           actions={
             <>
-              {!isOptimisePage && <ScanRefreshButton accountId={selectedAccountId} jobName='krr_scan' idPrefix='rs' />}
+              {!isOptimisePage && (
+                <ScanRefreshButton
+                  accountId={selectedAccountId}
+                  jobName='krr_scan'
+                  idPrefix='rs'
+                  lastRefreshed={showScanStatus ? undefined : lastRefreshed}
+                  beforeQueue={showScanStatus ? () => scanStatusRef.current?.beforeQueue() : undefined}
+                  onQueued={showScanStatus ? () => scanStatusRef.current?.queued() : undefined}
+                />
+              )}
+              {showScanStatus && (
+                <RightsizingScanStatus
+                  ref={scanStatusRef}
+                  accountId={selectedAccountId}
+                  kind='vertical'
+                  idPrefix='rs'
+                  fallbackLastScan={lastRefreshed}
+                  onFinished={listRecommendations}
+                />
+              )}
               {selectedAccountId && (
                 <DsDropdownMenu
                   align='end'

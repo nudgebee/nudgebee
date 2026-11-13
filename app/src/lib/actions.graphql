@@ -2325,6 +2325,12 @@ type Query {
 }
 
 type Query {
+  recommendations_list_rightsizing_scans(
+    object: recommendations_list_rightsizing_scans_input!
+  ): recommendations_list_rightsizing_scans_output
+}
+
+type Query {
   security_list_vm_scan_datasources(
     object: security_list_vm_scan_datasources_input!
   ): security_list_vm_scan_datasources_output
@@ -4030,6 +4036,10 @@ input security_scan_vm_account_input {
 }
 
 input security_list_vm_scan_statuses_input {
+  account_id: String!
+}
+
+input recommendations_list_rightsizing_scans_input {
   account_id: String!
 }
 
@@ -7928,6 +7938,10 @@ type security_scan_vm_account_output {
 }
 
 type security_list_vm_scan_statuses_output {
+  data: [jsonb]!
+}
+
+type recommendations_list_rightsizing_scans_output {
   data: [jsonb]!
 }
 

@@ -39,6 +39,7 @@ import CustomTable from '@shared/tables/CustomTable';
 import { Button as DsButton } from '@ui/Button';
 import { DropdownMenu as DsDropdownMenu } from '@ui/DropdownMenu';
 import { ScanRefreshButton } from './ScanRefreshButton';
+import RightsizingScanStatus from './RightsizingScanStatus';
 import RefreshButton from '@shared/buttons/RefreshButton';
 import FilterDropdown from '@ui/FilterDropdown';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
@@ -215,6 +216,7 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
   const [kubernetesAbandonedWorkloads, setKubernetesAbandonedWorkloads] = useState([]);
   const [kubernetesAbandonedWorkloadsCount, setKubernetesAbandonedWorkloadsCount] = useState(0);
   const [lastRefreshed, setLastRefreshed] = useState(null);
+  const scanStatusRef = useRef(null);
   const [totalRecommendationsCount, setTotalRecommendationsCount] = useState(0);
   const [totalEstimatedSavings, setTotalEstimatedSavings] = useState(0);
   const [isTicketCreateFormOpen, setIsTicketCreateFormOpen] = useState(false);
@@ -620,7 +622,23 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
           actions={
             <>
               {!isOptimisePage && (
-                <ScanRefreshButton accountId={selectedAccountId} jobName='volume_analyzer' idPrefix='pvc' lastRefreshed={lastRefreshed} />
+                <ScanRefreshButton
+                  accountId={selectedAccountId}
+                  jobName='volume_analyzer'
+                  idPrefix='pvc'
+                  beforeQueue={() => scanStatusRef.current?.beforeQueue()}
+                  onQueued={() => scanStatusRef.current?.queued()}
+                />
+              )}
+              {!isOptimisePage && (
+                <RightsizingScanStatus
+                  ref={scanStatusRef}
+                  accountId={selectedAccountId}
+                  kind='volume'
+                  idPrefix='pvc'
+                  fallbackLastScan={lastRefreshed}
+                  onFinished={listPVCRightSizingRecommendations}
+                />
               )}
               <DsDropdownMenu
                 align='end'

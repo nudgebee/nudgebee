@@ -471,6 +471,7 @@
   "recommendations_create_ticket_resolution": "recommendations:Write",
   "recommendations_execute_vertical_rightsizing": "recommendations:Execute",
   "recommendations_list": "recommendations:Read",
+  "recommendations_list_rightsizing_scans": "recommendations:Read",
   "recommendations_update_dismissal": "recommendations:Write",
   "relay_forward_request": "k8s:Read",
   "resource_details_v2": "cloud:Read",

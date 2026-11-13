@@ -175,3 +175,44 @@ func TestRightsizingScanAttemptsMigrationRollsBack_DB(t *testing.T) {
 	require.NoError(t, db.Get(&exists, `SELECT to_regclass('rightsizing_scan_attempts') IS NOT NULL`))
 	assert.False(t, exists)
 }
+
+func TestLatestRightsizingScansIsTheLatestAccountWideAttemptPerKind_DB(t *testing.T) {
+	db := scanTestDB(t)
+	const (
+		otherAccount     = "33333333-3333-3333-3333-333333333333"
+		verticalFinished = "00000000-0000-0000-0000-000000000041"
+		verticalRunning  = "00000000-0000-0000-0000-000000000042"
+		volumeStopped    = "00000000-0000-0000-0000-000000000051"
+		namespaceScan    = "00000000-0000-0000-0000-000000000061"
+		otherAccountScan = "00000000-0000-0000-0000-000000000071"
+	)
+	_, err := db.Exec(`INSERT INTO cloud_accounts (id, tenant) VALUES ($1, $2)`, otherAccount, scanTestTenant)
+	require.NoError(t, err)
+	addScanAttempt(t, db, verticalFinished, "vertical", "", "finished", 26*time.Hour, 25*time.Hour)
+	_, err = db.Exec(`UPDATE rightsizing_scan_attempts SET ended_at = progress_at, workloads_total = 300, workloads_read = 288 WHERE attempt_id = $1`, verticalFinished)
+	require.NoError(t, err)
+	addScanAttempt(t, db, verticalRunning, "vertical", "", "running", 2*time.Minute, time.Minute)
+	addScanAttempt(t, db, volumeStopped, "volume", "", "stopped", time.Hour, time.Hour)
+	addScanAttempt(t, db, namespaceScan, "vertical", "ns-1", "finished", time.Minute, time.Minute)
+	_, err = db.Exec(`INSERT INTO rightsizing_scan_attempts (attempt_id, tenant_id, account_id, kind, scope, outcome, started_at, progress_at)
+		VALUES ($1, $2, $3, 'volume', '', 'running', now(), now())`, otherAccountScan, scanTestTenant, otherAccount)
+	require.NoError(t, err)
+
+	scans, err := latestRightsizingScans(db, scanTestAccount)
+	require.NoError(t, err)
+	require.Len(t, scans, 2)
+
+	vertical, volume := scans[0], scans[1]
+	assert.Equal(t, "vertical", vertical.Kind)
+	assert.Equal(t, verticalRunning, vertical.AttemptId, "a namespace scan is not the account's scan, and the newer whole-account attempt wins")
+	assert.Equal(t, "running", vertical.Outcome)
+	require.NotNil(t, vertical.LastFinishedAt, "the age of the recommendations on screen")
+	assert.WithinDuration(t, time.Now().Add(-25*time.Hour), *vertical.LastFinishedAt, time.Minute)
+
+	assert.Equal(t, "volume", volume.Kind)
+	assert.Equal(t, volumeStopped, volume.AttemptId)
+	assert.Nil(t, volume.LastFinishedAt, "no volume scan has finished")
+
+	_, err = latestRightsizingScans(db, "not-a-uuid")
+	assert.Error(t, err)
+}

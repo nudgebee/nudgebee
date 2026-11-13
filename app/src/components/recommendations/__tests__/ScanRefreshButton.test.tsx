@@ -116,4 +116,22 @@ describe('ScanRefreshButton', () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
     expect(global.fetch).not.toHaveBeenCalled();
   });
+
+  it('lets a status line note the current scan before this one is queued', async () => {
+    const order: string[] = [];
+    global.fetch = jest.fn(async () => {
+      order.push('queue');
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify({ data: [] }) };
+    }) as unknown as typeof fetch;
+    const beforeQueue = jest.fn(async () => {
+      order.push('before');
+    });
+    const onQueued = jest.fn(() => order.push('queued'));
+
+    render(<ScanRefreshButton accountId='account-1' jobName='krr_scan' idPrefix='rs' beforeQueue={beforeQueue} onQueued={onQueued} />);
+    fireEvent.click(screen.getByTestId('rs-trigger-scan'));
+
+    await waitFor(() => expect(onQueued).toHaveBeenCalled());
+    expect(order).toEqual(['before', 'queue', 'queued']);
+  });
 });

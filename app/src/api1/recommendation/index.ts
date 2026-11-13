@@ -2103,6 +2103,28 @@ const apiRecommendations = {
     return { data: job.data, errors: null };
   },
 
+  /**
+   * The latest whole-account pod and PVC rightsizing scan of the account, one row per
+   * kind, as api-server returns them (see RightsizingScanStatus). Throws when the
+   * request fails, so the caller can fall back to its own last-scan date.
+   */
+  async listRightsizingScans(accountId: string) {
+    if (accountId === 'demo') return [];
+    const LIST_RIGHTSIZING_SCANS = `
+    query ListRightsizingScans($accountId: String!) {
+      recommendations_list_rightsizing_scans(object: { account_id: $accountId }) {
+        data
+      }
+    }
+    `;
+    const response = await queryGraphQL(LIST_RIGHTSIZING_SCANS, 'ListRightsizingScans', { accountId });
+    const failure = getGraphqlErrorMessage(response, 'Could not read the scan status.');
+    if (failure) throw new Error(failure);
+    const result = response?.data?.data?.recommendations_list_rightsizing_scans;
+    if (!result) throw new Error(mapUpstreamError(response?.status, 'Could not read the scan status.'));
+    return result.data || [];
+  },
+
   async listRecommendationFilter(accountId: string, output: any, query: any) {
     if (accountId === 'demo') return null;
     let RECOMMENDATION_FILTERS = `
