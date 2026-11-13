@@ -532,6 +532,7 @@
   "tickets_create": "tickets:Write",
   "tickets_get_create_meta": "tickets:Read",
   "tickets_get_field_values": "tickets:Read",
+  "tickets_get_transition_meta": "tickets:Read",
   "tickets_list": "tickets:Read",
   "tickets_list_configs": "tickets:Read",
   "toolapproval_check_match": "toolapproval:Read",

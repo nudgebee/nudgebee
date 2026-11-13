@@ -6677,6 +6677,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{TICKET_SERVICE_URL}}/tickets/transition-meta'
+      # Reads no account: GetTransitionMetadata returns the tenant tracker integration status choices (integration checked against the tenant), no secrets.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN

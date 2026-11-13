@@ -9,6 +9,7 @@
   "k8s_list_versions": "api-server",
   "tickets_get_create_meta": "ticket-server",
   "tickets_get_field_values": "ticket-server",
+  "tickets_get_transition_meta": "ticket-server",
   "tickets_list_configs": "ticket-server",
   "workflow_get_template": "runbook-server",
   "workflow_list_taskdefinitions": "runbook-server",
