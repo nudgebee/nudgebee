@@ -2812,7 +2812,12 @@ const apiRecommendations = {
         whereAgg.account_id = { _eq: data.accountId };
       }
     }
-    if (data.status) {
+    if (Array.isArray(data.status)) {
+      if (data.status.length > 0) {
+        where.status = { _in: data.status };
+        whereAgg.status = { _in: data.status };
+      }
+    } else if (data.status) {
       where.status = { _eq: data.status };
       whereAgg.status = { _eq: data.status };
     }

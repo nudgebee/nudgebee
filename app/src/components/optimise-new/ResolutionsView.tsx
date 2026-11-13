@@ -68,11 +68,11 @@ const RESOLUTION_HEADERS = [
   { name: '', width: '8%', align: 'right' as const },
 ];
 
-// The stat cards above the listing, one per lifecycle status, and the ONLY status
-// filter this tab has — a dropdown beside them would be a second control for one
-// dimension, which is why the recommendations tab carries no Category dropdown
-// next to its category cards either. Ordered the way a reader scans for trouble:
-// what worked, what is still running, what did not.
+// The stat cards above the listing, one per lifecycle status. They filter the list
+// and stay in step with the toolbar's Status dropdown: the cards alone read as a
+// summary, so people looked for a Status filter in the toolbar and found none.
+// Ordered the way a reader scans for trouble: what worked, what is still running,
+// what did not.
 // Only where the reference's host actually says which platform holds it. A
 // ticket's reference is a bare id with a null provider_config, so it gets no
 // mark rather than a guessed one.
@@ -91,6 +91,8 @@ const STATUS_CARDS = [
   { status: 'InProgress', label: 'In Progress', tooltip: 'Resolutions that have been dispatched and have not finished yet.' },
   { status: 'Failed', label: 'Failed', tooltip: 'Resolutions that failed. Open one to see why, and retry it from its row.' },
 ] as const;
+
+const STATUS_OPTIONS = STATUS_CARDS.map(({ status, label }) => ({ label, value: status as string }));
 
 /**
  * Cross-account recommendation resolutions. Mirrors the per-account
@@ -125,7 +127,7 @@ const ResolutionsView = () => {
 
   // Filters
   const [selectedAccounts, setSelectedAccounts] = useState<string[]>([]);
-  const [selectedStatus, setSelectedStatus] = useState('');
+  const [selectedStatus, setSelectedStatus] = useState<string[]>([]);
   const [selectedType, setSelectedType] = useState('');
   const [selectedResolver, setSelectedResolver] = useState('');
   const [selectedSeverity, setSelectedSeverity] = useState<string[]>([]);
@@ -146,9 +148,9 @@ const ResolutionsView = () => {
   useEffect(() => {
     if (!router.isReady || urlFiltersAppliedRef.current) return;
     urlFiltersAppliedRef.current = true;
-    const statusParam = typeof router.query.status === 'string' ? router.query.status : '';
+    const statusParam = router.query.status;
     const accountParam = router.query.accountId;
-    if (statusParam) setSelectedStatus(statusParam);
+    if (statusParam) setSelectedStatus(Array.isArray(statusParam) ? statusParam : [statusParam]);
     if (accountParam) setSelectedAccounts(Array.isArray(accountParam) ? accountParam : [accountParam]);
   }, [router.isReady, router.query]);
 
@@ -488,13 +490,15 @@ const ResolutionsView = () => {
   // listing's totalCount cannot serve here because it honours the status filter.
   const allResolutionsCount = useMemo(() => Object.values(statusCounts).reduce((sum, n) => sum + n, 0), [statusCounts]);
 
+  // A card narrows the list to its status alone; clicking the only selected card
+  // again clears the filter. The dropdown can pick several at once.
   const handleStatusCardClick = useCallback((status: string) => {
-    setSelectedStatus((current) => (current === status ? '' : status));
+    setSelectedStatus((current) => (current.length === 1 && current[0] === status ? [] : [status]));
     setPage(0);
   }, []);
 
   const handleAllCardClick = useCallback(() => {
-    setSelectedStatus('');
+    setSelectedStatus([]);
     setPage(0);
   }, []);
 
@@ -504,11 +508,11 @@ const ResolutionsView = () => {
       <Box sx={{ display: 'flex', gap: ds.space[3], mt: ds.space[4] }}>
         <Card
           interactive
-          pressed={selectedStatus === ''}
+          pressed={selectedStatus.length === 0}
           size='sm'
           data-testid='resolutions-card-all'
           onClick={handleAllCardClick}
-          sx={cardTabSx(selectedStatus === '', false)}
+          sx={cardTabSx(selectedStatus.length === 0, false)}
         >
           <Stat
             size='md'
@@ -520,7 +524,7 @@ const ResolutionsView = () => {
 
         {STATUS_CARDS.map(({ status, label, tooltip }) => {
           const count = statusCounts[status] || 0;
-          const pressed = selectedStatus === status;
+          const pressed = selectedStatus.includes(status);
           // A zero card is muted and inert rather than tooltipped: the count on its
           // face already says why, and Card is not a forwardRef, so a MUI
           // Tooltip wrapped round it cannot hold the ref it needs to position.
@@ -553,6 +557,17 @@ const ResolutionsView = () => {
           data-testid='resolutions-filter-toolbar'
           actions={<DownloadButton id={`${resolutionTableId}-download`} onClick={() => ({ tableId: resolutionTableId })} />}
         >
+          <FilterDropdown
+            id='resolutions-filter-status'
+            label='Status'
+            multiple
+            options={STATUS_OPTIONS}
+            value={STATUS_OPTIONS.filter((o) => selectedStatus.includes(o.value))}
+            onSelect={(_e: any, items: any) => {
+              setSelectedStatus((Array.isArray(items) ? items : []).map((it: any) => it.value));
+              setPage(0);
+            }}
+          />
           <FilterDropdown
             id='resolutions-filter-account'
             label='Account'
