@@ -1566,6 +1566,9 @@ func validateAzureWorkspaceBoundary(args []string) error {
 	if contains("account", "get-access-token") || contains("acr", "login") || contains("aks", "get-credentials") {
 		return errors.New("azure CLI cannot export credentials or access tokens")
 	}
+	if azureCliInstallCommand(args) {
+		return errors.New("azure CLI extensions and the CLI itself cannot be installed or upgraded from a command")
+	}
 	for _, object := range []string{"blob", "file"} {
 		for _, operation := range []string{"download", "download-batch", "upload", "upload-batch", "sync"} {
 			if contains("storage", object, operation) {
@@ -1574,6 +1577,36 @@ func validateAzureWorkspaceBoundary(args []string) error {
 		}
 	}
 	return nil
+}
+
+// azureCliInstallCommand reports whether args install or upgrade the CLI or a
+// CLI extension: az upgrade, or az extension add/update. Global flags may sit
+// anywhere (az extension --debug add), and which flags take a value is not known
+// here, so a word right after a flag may be the flag's value or a command word;
+// both readings count. az vm extension ... is a VM resource, not a CLI extension.
+func azureCliInstallCommand(args []string) bool {
+	inExtension := false
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if inExtension {
+			if arg == "add" || arg == "update" {
+				return true
+			}
+			continue
+		}
+		switch {
+		case arg == "upgrade":
+			return true
+		case arg == "extension":
+			inExtension = true
+		case !strings.HasPrefix(args[i-1], "-") || strings.Contains(args[i-1], "="):
+			return false // the command group is something else
+		}
+	}
+	return false
 }
 
 func prepareAzureCli(ctx providers.CloudProviderContext, account providers.Account) ([]string, func(), error) {
