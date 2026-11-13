@@ -1002,6 +1002,23 @@ func (t mcpUnavailableTool) Call(_ NbToolContext, _ NBToolCallRequest) (NBToolRe
 	return NBToolResponse{Status: NBToolResponseStatusError, Data: string(j), Type: NBToolResponseTypeText}, nil
 }
 
+// maxMCPToolListPages bounds how many tools/list pages discovery reads from one server.
+const maxMCPToolListPages = 50
+
+// mcpListedTool is one entry of an MCP tools/list reply.
+type mcpListedTool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	InputSchema struct {
+		Type       string                            `json:"type"`
+		Properties map[string]map[string]interface{} `json:"properties"`
+		Required   []string                          `json:"required"`
+	} `json:"inputSchema"`
+	// Raw, and read by mcpReadOnlyHint: a server that sends it in
+	// another shape must not fail the whole tool list.
+	Annotations json.RawMessage `json:"annotations"`
+}
+
 // discoverMCPTools calls tools/list on an MCP server via relay and returns NBTools.
 func discoverMCPTools(accountId string, cfg mcpIntegrationConfig) []NBTool {
 	tools, _ := runMCPDiscovery(accountId, cfg, false)
@@ -1017,70 +1034,90 @@ func runMCPDiscovery(accountId string, cfg mcpIntegrationConfig, authoritative b
 		common.MetricsToolDiscoveryLatency(mcpImplType, accountId, cfg.IntegrationID, time.Since(start).Seconds())
 	}()
 
-	response, err := executeMCPViaRelay(context.Background(), accountId, cfg, "tools/list", nil, "", time.Duration(config.Config.LlmServerMCPDiscoveryTimeoutSeconds)*time.Second)
-	if err != nil {
-		toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
-		common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "failure")
-		// Debug, as are the two failures below: the integration's health logs
-		// once when it changes (#40994), not on every retry.
-		log.Debug("mcp-integration: failed to discover tools", "error", err)
-		o := classifyMCPOutcome(err, true)
-		health, known := recordMCPHealth(accountId, cfg, o, authoritative)
-		// Keep the integration visible (and consistently reported) instead of
-		// silently vanishing, which makes the agent improvise. See A2 fix.
-		return []NBTool{unavailableAfterFailure(cfg, classifyMCPError(err), health, known)}, o
+	// tools/list is paginated: a server may return part of its tools with a nextCursor for the rest. Read every page
+	// so tools past the first one exist. Reading stops, keeping the tools read so far, at maxMCPToolListPages, on a
+	// cursor the server already sent (it would repeat the same tools), or once the pages together have used up one
+	// discovery timeout, so a slow server can't hold a tool refresh for many timeouts.
+	discoveryTimeout := time.Duration(config.Config.LlmServerMCPDiscoveryTimeoutSeconds) * time.Second
+	var listed []mcpListedTool
+	var params map[string]any
+	seenCursors := map[string]bool{}
+	seenTools := map[string]bool{}
+	for page := 1; ; page++ {
+		response, err := executeMCPViaRelay(context.Background(), accountId, cfg, "tools/list", params, "", time.Duration(config.Config.LlmServerMCPDiscoveryTimeoutSeconds)*time.Second)
+		if err != nil {
+			toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
+			common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "failure")
+			// Debug, as are the two failures below: the integration's health logs
+			// once when it changes (#40994), not on every retry.
+			log.Debug("mcp-integration: failed to discover tools", "error", err, "page", page)
+			o := classifyMCPOutcome(err, true)
+			health, known := recordMCPHealth(accountId, cfg, o, authoritative)
+			// Keep the integration visible (and consistently reported) instead of
+			// silently vanishing, which makes the agent improvise. See A2 fix.
+			return []NBTool{unavailableAfterFailure(cfg, classifyMCPError(err), health, known)}, o
+		}
+
+		// Parse JSON-RPC response
+		var rpcResp struct {
+			Result struct {
+				Tools      []mcpListedTool `json:"tools"`
+				NextCursor string          `json:"nextCursor"`
+			} `json:"result"`
+			Error *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+
+		// Some MCP servers (notably GitHub's remote MCP) reply over Server-Sent
+		// Events transport: the JSON-RPC payload is wrapped in "event:" / "data:"
+		// lines instead of being the bare body. Unwrap before parsing so those
+		// integrations work without relay-side changes.
+		response = unwrapSSEIfPresent(response)
+
+		if err := json.Unmarshal([]byte(response), &rpcResp); err != nil {
+			toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
+			common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "parse_error")
+			log.Debug("mcp-integration: failed to parse tools/list response", "error", err, "response", truncate(response, 500))
+			// The server answered, but with nothing usable: an error, not an outage.
+			o := mcpFailure(mcpHealthError, "invalid tools/list response", true)
+			health, known := recordMCPHealth(accountId, cfg, o, authoritative)
+			return []NBTool{unavailableAfterFailure(cfg, "invalid_response", health, known)}, o
+		}
+
+		if rpcResp.Error != nil {
+			toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
+			common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "json_rpc_error")
+			log.Debug("mcp-integration: tools/list returned error", "code", rpcResp.Error.Code, "message", rpcResp.Error.Message)
+			o := mcpFailure(mcpHealthError, fmt.Sprintf("tools/list returned error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message), true)
+			health, known := recordMCPHealth(accountId, cfg, o, authoritative)
+			return []NBTool{unavailableAfterFailure(cfg, "discovery_error", health, known)}, o
+		}
+
+		// A server that ignores the cursor sends the same tools again; keep each name once.
+		for _, tool := range rpcResp.Result.Tools {
+			if !seenTools[tool.Name] {
+				seenTools[tool.Name] = true
+				listed = append(listed, tool)
+			}
+		}
+		if rpcResp.Result.NextCursor == "" {
+			break
+		}
+		next := rpcResp.Result.NextCursor
+		if page == maxMCPToolListPages || seenCursors[next] || time.Since(start) >= discoveryTimeout {
+			log.Warn("mcp-integration: stopped reading tools/list pages, keeping the tools read so far",
+				"pages", page, "count", len(listed), "repeated_cursor", seenCursors[next], "elapsed", time.Since(start))
+			break
+		}
+		seenCursors[next] = true
+		params = map[string]any{"cursor": next}
 	}
 
-	// Parse JSON-RPC response
-	var rpcResp struct {
-		Result struct {
-			Tools []struct {
-				Name        string `json:"name"`
-				Description string `json:"description"`
-				InputSchema struct {
-					Type       string                            `json:"type"`
-					Properties map[string]map[string]interface{} `json:"properties"`
-					Required   []string                          `json:"required"`
-				} `json:"inputSchema"`
-				// Raw, and read by mcpReadOnlyHint: a server that sends it in
-				// another shape must not fail the whole tool list.
-				Annotations json.RawMessage `json:"annotations"`
-			} `json:"tools"`
-		} `json:"result"`
-		Error *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
+	tools := make([]NBTool, 0, len(listed))
 
-	// Some MCP servers (notably GitHub's remote MCP) reply over Server-Sent
-	// Events transport: the JSON-RPC payload is wrapped in "event:" / "data:"
-	// lines instead of being the bare body. Unwrap before parsing so those
-	// integrations work without relay-side changes.
-	response = unwrapSSEIfPresent(response)
-
-	if err := json.Unmarshal([]byte(response), &rpcResp); err != nil {
-		toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
-		common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "parse_error")
-		log.Debug("mcp-integration: failed to parse tools/list response", "error", err, "response", truncate(response, 500))
-		// The server answered, but with nothing usable: an error, not an outage.
-		o := mcpFailure(mcpHealthError, "invalid tools/list response", true)
-		health, known := recordMCPHealth(accountId, cfg, o, authoritative)
-		return []NBTool{unavailableAfterFailure(cfg, "invalid_response", health, known)}, o
-	}
-
-	if rpcResp.Error != nil {
-		toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
-		common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "json_rpc_error")
-		log.Debug("mcp-integration: tools/list returned error", "code", rpcResp.Error.Code, "message", rpcResp.Error.Message)
-		o := mcpFailure(mcpHealthError, fmt.Sprintf("tools/list returned error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message), true)
-		health, known := recordMCPHealth(accountId, cfg, o, authoritative)
-		return []NBTool{unavailableAfterFailure(cfg, "discovery_error", health, known)}, o
-	}
-
-	tools := make([]NBTool, 0, len(rpcResp.Result.Tools))
-
-	for _, t := range rpcResp.Result.Tools {
+	for _, t := range listed {
 		if t.Name == "" {
 			continue
 		}
@@ -1131,8 +1168,8 @@ func runMCPDiscovery(accountId string, cfg mcpIntegrationConfig, authoritative b
 		})
 	}
 
-	discovered := make([]string, 0, len(rpcResp.Result.Tools))
-	for _, t := range rpcResp.Result.Tools {
+	discovered := make([]string, 0, len(listed))
+	for _, t := range listed {
 		discovered = append(discovered, t.Name)
 	}
 	warnMissingWriteTools(log, cfg.WriteTools, discovered)
