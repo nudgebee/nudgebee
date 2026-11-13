@@ -50,8 +50,8 @@ const (
 //
 // It feeds the sl1_device_metrics auto-action and is a metrics provider. It is
 // never chosen as an account's default on its own (explicitDefaultOnly in
-// observability), and its default flag is set per linked account only
-// (PerAccountOnly), so turning it on for one account never moves another.
+// observability): an admin ticks its default flag, which, as for every
+// integration, applies to every account selected in the form.
 type ScienceLogic struct{}
 
 func (m ScienceLogic) Name() string { return IntegrationScienceLogic }
@@ -98,11 +98,9 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 				Priority:  93,
 			},
 			core.DefaultMetricsProvider: {
-				Type:           core.ToolSchemaTypeBoolean,
-				DisplayName:    "Metrics",
-				Description:    "Use ScienceLogic SL1 as this account's metrics provider",
-				Hidden:         true,
-				PerAccountOnly: true,
+				Type:        core.ToolSchemaTypeBoolean,
+				Description: "Make ScienceLogic SL1 the default metrics provider of the selected accounts",
+				Default:     false,
 			},
 			SL1ConnectionModeKey: {
 				Type: core.ToolSchemaTypeString,

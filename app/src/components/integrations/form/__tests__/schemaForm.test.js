@@ -5,7 +5,8 @@ import {
   isFieldRequired,
   getSortedFieldKeys,
   buildProbeConfigValues,
-  omitPerAccountOnly,
+  hasSavedConfigValue,
+  savedConfigFlags,
 } from '../schemaForm';
 import { ENCRYPTED_MASK } from '@api1/integrations/helpers';
 
@@ -100,7 +101,12 @@ describe('buildProbeConfigValues', () => {
       tags: { type: 'array' },
     },
   };
-  const stored = { api_key: 'ciphertext-api', app_key: 'ciphertext-app' };
+  // An edited integration as integrations_list hands it over: secret values
+  // blanked, has_value flags carried alongside.
+  const stored = {
+    integration_config_values: { api_key: '', app_key: '' },
+    integration_config_has_value: { api_key: true, app_key: true },
+  };
 
   it('excludes account/name/mapping keys and stringifies booleans', () => {
     const out = buildProbeConfigValues(
@@ -116,12 +122,22 @@ describe('buildProbeConfigValues', () => {
     });
   });
 
-  it('sends the stored ciphertext with is_encrypted=true for untouched masked secrets (omit-to-keep)', () => {
+  it('sends untouched saved secrets as is_encrypted=true with no value (server keeps the stored one)', () => {
     const out = buildProbeConfigValues(ddConfig, { api_key: ENCRYPTED_MASK, app_key: ENCRYPTED_MASK }, stored);
     expect(out).toEqual([
-      { name: 'api_key', value: 'ciphertext-api', is_encrypted: true },
-      { name: 'app_key', value: 'ciphertext-app', is_encrypted: true },
+      { name: 'api_key', value: '', is_encrypted: true },
+      { name: 'app_key', value: '', is_encrypted: true },
     ]);
+  });
+
+  it('never sends a saved value back, even when an older response still carries one', () => {
+    const legacy = { integration_config_values: { api_key: 'ciphertext-api' } };
+    expect(buildProbeConfigValues(ddConfig, { api_key: ENCRYPTED_MASK }, legacy)).toEqual([{ name: 'api_key', value: '', is_encrypted: true }]);
+  });
+
+  it('does not treat a mask as kept when nothing is saved', () => {
+    const none = { integration_config_values: { api_key: '' }, integration_config_has_value: { api_key: false } };
+    expect(buildProbeConfigValues(ddConfig, { api_key: ENCRYPTED_MASK }, none)[0].is_encrypted).toBe(false);
   });
 
   it('sends a retyped secret as plaintext with is_encrypted=false', () => {
@@ -142,28 +158,24 @@ describe('joinConfigArray', () => {
   });
 });
 
-// A per_account_only default flag (ScienceLogic SL1) must never ride in the form's
-// save or Test payload: the backend would apply its one value to every linked
-// account.
-describe('omitPerAccountOnly', () => {
-  const config = {
-    properties: {
-      sl1_url: { type: 'string' },
-      default_metrics_provider: { type: 'boolean', hidden: true, per_account_only: true },
-    },
-  };
-
-  it('drops per-account-only fields and keeps the rest', () => {
-    expect(omitPerAccountOnly(config, { sl1_url: 'https://sl1', default_metrics_provider: true })).toEqual({ sl1_url: 'https://sl1' });
+describe('saved config values', () => {
+  it('takes has_value from list rows and falls back to the value', () => {
+    expect(
+      savedConfigFlags([
+        { name: 'password', value: '', has_value: true },
+        { name: 'username', value: 'bob' },
+        { name: 'token', value: '', has_value: false },
+        { value: 'nameless' },
+      ])
+    ).toEqual({ password: true, username: true, token: false });
+    expect(savedConfigFlags(undefined)).toEqual({});
   });
 
-  it('keeps a default flag that is not per-account-only', () => {
-    const plain = { properties: { default_metrics_provider: { type: 'boolean' } } };
-    expect(omitPerAccountOnly(plain, { default_metrics_provider: false })).toEqual({ default_metrics_provider: false });
-  });
-
-  it('keeps the flag out of the Test Connection payload', () => {
-    const names = buildProbeConfigValues(config, { sl1_url: 'https://sl1', default_metrics_provider: false }, {}).map((v) => v.name);
-    expect(names).toEqual(['sl1_url']);
+  it('prefers the flag over the (blanked) value', () => {
+    const editData = { integration_config_values: { password: '' }, integration_config_has_value: { password: true } };
+    expect(hasSavedConfigValue(editData, 'password')).toBe(true);
+    expect(hasSavedConfigValue({ integration_config_values: { password: 'x' } }, 'password')).toBe(true);
+    expect(hasSavedConfigValue({ integration_config_values: { password: '' } }, 'password')).toBe(false);
+    expect(hasSavedConfigValue(null, 'password')).toBe(false);
   });
 });

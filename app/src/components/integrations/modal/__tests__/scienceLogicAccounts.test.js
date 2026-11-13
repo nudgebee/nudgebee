@@ -1,4 +1,4 @@
-import { isKubernetesAccount, linkedAccountsOf, orgAccessRows, parseOrgMapping } from '../scienceLogicAccounts';
+import { linkedAccountsOf, orgAccessRows, parseOrgMapping } from '../scienceLogicAccounts';
 
 const OWNER = '11111111-1111-1111-1111-111111111111';
 const CUST = '22222222-2222-2222-2222-222222222222';
@@ -36,20 +36,8 @@ describe('orgAccessRows', () => {
   });
 });
 
-describe('isKubernetesAccount', () => {
-  const options = [
-    { value: CUST, group: 'K8s' },
-    { value: OWNER, group: 'GCP' },
-  ];
-  it('is true only for a cluster', () => {
-    expect(isKubernetesAccount(CUST, options)).toBe(true);
-    expect(isKubernetesAccount(OWNER, options)).toBe(false);
-    expect(isKubernetesAccount(GONE, options)).toBe(false);
-  });
-});
-
 describe('linkedAccountsOf', () => {
-  it('reads the saved links and their per-account default', () => {
+  it('reads the saved links', () => {
     const editData = {
       integrations_cloud_accounts: [
         { cloud_account_id: OWNER, cloud_account_name: 'Provider', default_metrics_provider: false },
@@ -57,8 +45,8 @@ describe('linkedAccountsOf', () => {
       ],
     };
     expect(linkedAccountsOf(editData)).toEqual([
-      { id: OWNER, name: 'Provider', isDefault: false },
-      { id: CUST, name: CUST, isDefault: true },
+      { id: OWNER, name: 'Provider' },
+      { id: CUST, name: CUST },
     ]);
     expect(linkedAccountsOf(undefined)).toEqual([]);
   });

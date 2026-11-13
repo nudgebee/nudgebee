@@ -25,7 +25,6 @@ import {
   buildProbeConfigValues as sharedBuildProbeConfigValues,
   hasSavedConfigValue,
   isKeptSecret,
-  omitPerAccountOnly,
 } from '@components/integrations/form/schemaForm';
 import { ds } from 'src/utils/colors';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -1704,7 +1703,7 @@ const IntegrationDynamicFormModal = ({
       return;
     }
 
-    const { account_id, integration_config_name, account_mapping: _, ...restFormValues } = omitPerAccountOnly(config, formValues);
+    const { account_id, integration_config_name, account_mapping: _, ...restFormValues } = formValues || {};
     const transformedValues = Object.entries(restFormValues).map(([key, value]) => {
       const field = config.properties?.[key];
       const fieldType = field?.type;
@@ -3063,15 +3062,7 @@ const IntegrationDynamicFormModal = ({
                             </Box>
                           ))}
                           {integrationName === 'sciencelogic' && (
-                            <ScienceLogicAccountsPanel
-                              editData={editData}
-                              integrationName={integrationName}
-                              formValues={formValues}
-                              accountOptions={accountOptions}
-                              isSubmitting={isSubmitting}
-                              setIsSubmitting={setIsSubmitting}
-                              onSaved={() => editData?.id && listIntegrationConfigurationById?.(editData.id)}
-                            />
+                            <ScienceLogicAccountsPanel editData={editData} formValues={formValues} accountOptions={accountOptions} />
                           )}
                           {advancedKeys.length > 0 && (
                             <Box sx={{ mt: ds.space[6] }}>

@@ -98,14 +98,13 @@ func TestScienceLogicIsTestable(t *testing.T) {
 	assert.True(t, ok, "without TestConnection the integration diagnosis reports SL1 as not testable")
 }
 
-// SL1 is a metrics provider whose default flag is set one linked account at a
-// time and is never injected by a schema default.
-func TestScienceLogicDefaultFlagIsPerAccountOnly(t *testing.T) {
+// SL1 is a metrics provider with the usual default checkbox: shown in the form and
+// off unless an admin ticks it.
+func TestScienceLogicDefaultFlagIsTheStandardCheckbox(t *testing.T) {
 	prop, ok := ScienceLogic{}.ConfigSchema().Properties[core.DefaultMetricsProvider]
 	assert.True(t, ok)
-	assert.True(t, prop.Hidden)
-	assert.True(t, prop.PerAccountOnly)
-	assert.Nil(t, prop.Default, "a Default would be injected as one value for every linked account")
+	assert.False(t, prop.Hidden)
+	assert.Equal(t, false, prop.Default)
 	assert.Equal(t, core.IntegrationCategoryMetrics, ScienceLogic{}.Category())
 }
 
