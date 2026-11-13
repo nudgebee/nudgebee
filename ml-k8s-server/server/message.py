@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 from server.metrics.prometheus_metrics_hpa import PrometheusMetricsHPA
 from server.recommendation.recommendation_db import DBRecommendation
+from server.recommendation.scan_attempts import ScanAttempt
 from server.recommendation.vertical_rightsizing import generate_and_process_recommendation
 from server.recommendation.volume_rightsizing import generate_volume_rightsizing_recommendations
 import asyncio
@@ -247,21 +248,33 @@ class VerticalRightsizingRequest(MlMessageAbstract):
             f"Processing vertical rightsizing request for account {self.account_id}, "
             f"tenant {self.tenant_id}, namespace {self.namespace}"
         )
+        # Only a scan that stores its results over a whole account or namespace says
+        # anything about the account's stored recommendations.
+        exhaustive = self.persist_recommendation and not self.resource_names and self.max_recommendations is None
+        attempt = ScanAttempt.start(self.account_id, "vertical", self.namespace or "") if exhaustive else None
         with get_trace(__name__).start_as_current_span("vertical_rightsizing_consumer"):
-            result = asyncio.run(
-                generate_and_process_recommendation(
-                    account_id=self.account_id,
-                    tenant_id=self.tenant_id,
-                    namespace=self.namespace,
-                    resource_names=self.resource_names,
-                    persist_recommendation=self.persist_recommendation,
-                    batch_by_namespace=self.batch_by_namespace,
-                    max_recommendations=self.max_recommendations,
-                    metrics_provider=self.metrics_provider,
-                    metric_provider=self.metric_provider,
-                    metric_provider_source=self.metric_provider_source,
+            try:
+                result = asyncio.run(
+                    generate_and_process_recommendation(
+                        account_id=self.account_id,
+                        tenant_id=self.tenant_id,
+                        namespace=self.namespace,
+                        resource_names=self.resource_names,
+                        persist_recommendation=self.persist_recommendation,
+                        batch_by_namespace=self.batch_by_namespace,
+                        max_recommendations=self.max_recommendations,
+                        metrics_provider=self.metrics_provider,
+                        metric_provider=self.metric_provider,
+                        metric_provider_source=self.metric_provider_source,
+                        progress=attempt,
+                    )
                 )
-            )
+            except BaseException as e:
+                if attempt is not None:
+                    attempt.end(e)
+                raise
+            if attempt is not None:
+                attempt.end()
             logger.info(
                 f"Vertical rightsizing completed for account {self.account_id}: "
                 f"generated {result.recommendations_generated} recommendations"
@@ -318,17 +331,27 @@ class VolumeRightsizingRequest(MlMessageAbstract):
             f"Processing volume rightsizing request for account {self.account}, "
             f"tenant {self.tenant}, namespace {self.namespace}"
         )
+        exhaustive = self.persist_recommendation and self.max_recommendations is None
+        attempt = ScanAttempt.start(self.account, "volume", self.namespace or "") if exhaustive else None
         with get_trace(__name__).start_as_current_span("volume_rightsizing_consumer"):
-            result = asyncio.run(
-                generate_volume_rightsizing_recommendations(
-                    account_id=self.account,
-                    tenant_id=self.tenant,
-                    namespace=self.namespace,
-                    persist_recommendation=self.persist_recommendation,
-                    max_recommendations=self.max_recommendations,
-                    metrics_provider=self.metrics_provider,
+            try:
+                result = asyncio.run(
+                    generate_volume_rightsizing_recommendations(
+                        account_id=self.account,
+                        tenant_id=self.tenant,
+                        namespace=self.namespace,
+                        persist_recommendation=self.persist_recommendation,
+                        max_recommendations=self.max_recommendations,
+                        metrics_provider=self.metrics_provider,
+                        progress=attempt,
+                    )
                 )
-            )
+            except BaseException as e:
+                if attempt is not None:
+                    attempt.end(e)
+                raise
+            if attempt is not None:
+                attempt.end()
             logger.info(
                 f"Volume rightsizing completed for account {self.account}: "
                 f"generated recommendations - {asdict(result)}"

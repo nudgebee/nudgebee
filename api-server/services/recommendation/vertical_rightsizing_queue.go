@@ -25,7 +25,10 @@ const verticalRightsizingEligibleAccounts = `
 	AND ` + database.AgentAliveWithinDay
 
 const (
-	verticalRightsizingAccountsQuery     = verticalRightsizingEligibleAccounts + ` GROUP BY ca.id, ca.tenant`
+	// Tenants take turns: every tenant's first account, then every tenant's second, and
+	// so on, so one tenant's accounts cannot fill the scan queue ahead of everyone else.
+	verticalRightsizingAccountsQuery = verticalRightsizingEligibleAccounts + ` GROUP BY ca.id, ca.tenant
+	ORDER BY row_number() OVER (PARTITION BY ca.tenant ORDER BY ca.id), ca.tenant, ca.id`
 	verticalRightsizingAccountsByIdQuery = verticalRightsizingEligibleAccounts + `
 	AND ca.id = ANY($1::uuid[]) -- Cast the input array, not the column
 	GROUP BY ca.id, ca.tenant`

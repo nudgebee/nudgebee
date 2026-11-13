@@ -832,6 +832,17 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				return
 			}
 			c.JSON(200, gin.H{"status": "ok"})
+		case "Rightsizing Scan Attempts Sweep":
+			// Its own 15-minute job: a scan whose pod died must read as lost within
+			// minutes, not at the next daily run.
+			lost, deleted, err := recommendation.SweepRightsizingScanAttempts()
+			if err != nil {
+				ctx.GetLogger().Error("cron: failed to sweep rightsizing scan attempts", "error", err)
+				c.JSON(500, gin.H{"status": "error", "message": "Failed to sweep rightsizing scan attempts"})
+				return
+			}
+			ctx.GetLogger().Info("cron: swept rightsizing scan attempts", "lost", lost, "deleted", deleted)
+			c.JSON(200, gin.H{"status": "ok", "lost": lost, "deleted": deleted})
 		default:
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "rpc_cron", "invalid_cron_job")
 			c.JSON(400, common.ErrorActionBadRequest("Invalid cron job"))

@@ -21,6 +21,7 @@ from server.exception import MetricsReadError, describe_read_failure
 from server.utils.utils import DatabaseEngine, get_trace
 from server.utils.utils import MetricsServerConfigs
 from server.metrics.api_server_metrics import query_utilisation_via_api_server
+from server.recommendation.scan_progress import REASON_LIMIT, ScanProgress
 from server.recommendation.storage_pricing import FALLBACK_STORAGE_RATE_PER_GB_MONTH, resolve_storage_pricing
 from sqlalchemy import text
 
@@ -151,9 +152,12 @@ class VolumeRightsizingService:
         account_id: str,
         tenant_id: str,
         metrics_provider: Optional[str] = None,
+        progress: Optional[ScanProgress] = None,
     ):
         self.account_id = account_id
         self.tenant_id = tenant_id
+        self._progress = progress or ScanProgress()
+        self._pvc_listing_error: Optional[str] = None
         self.engine = DatabaseEngine.get_engine()
         self.prometheus_url = MetricsServerConfigs.url
         # Accepted and no longer read: the claim keys are answered by the account's
@@ -248,6 +252,7 @@ class VolumeRightsizingService:
                 # is the max over seven days. Same key, different window and collapse,
                 # which is why there are two keys rather than four.
                 failures: Dict[str, str] = {}
+                self._progress.beat(force=True)
                 current_usage_map, capacity_map, usage_7_days_map = await asyncio.gather(
                     self._query_claim_metric(
                         "pvc_used_by_claim",
@@ -285,6 +290,7 @@ class VolumeRightsizingService:
                         f"No {PEAK_7_DAYS} for claims, so none will be shrunk this run: " f"{failures[PEAK_7_DAYS]}"
                     )
 
+                self._progress.beat(force=True)
                 pvc_metadata = await self._get_pvc_metadata(namespace_filter)
 
                 volume_data = []
@@ -321,6 +327,7 @@ class VolumeRightsizingService:
                         continue
 
                 span.set_attribute("pvc.volume_data_count", len(volume_data))
+                self._report_counts(len(pvc_metadata), len(volume_data), failures.get(PEAK_7_DAYS))
                 ctx_logger.info(f"Retrieved usage data for {len(volume_data)} volumes")
                 return volume_data
 
@@ -532,8 +539,22 @@ class VolumeRightsizingService:
             return pvc_metadata
 
         except Exception as e:
-            logger.error(f"Failed to get PVC metadata from relay server: {e}")
-            return {}
+            return self._pvc_listing_failed(e)
+
+    def _pvc_listing_failed(self, error: Exception) -> Dict[str, Dict[str, Any]]:
+        """No claims, as before; but the scan's status says the listing failed, not that there were none."""
+        logger.error(f"Failed to get PVC metadata from relay server: {error}")
+        self._pvc_listing_error = describe_read_failure(error, REASON_LIMIT)
+        return {}
+
+    def _report_counts(self, listed: int, with_usage: int, peak_failure: Optional[str]) -> None:
+        if self._pvc_listing_error is not None:
+            self._progress.note("source", f"could not list the PVCs: {self._pvc_listing_error}")
+            return
+        self._progress.counts.workloads_total = listed
+        self._progress.counts.workloads_read = with_usage
+        if peak_failure is not None:
+            self._progress.note("source", f"no {PEAK_7_DAYS} reading, so no claim was shrunk: {peak_failure}")
 
     async def _generate_volume_recommendations(self, volume_data: List[VolumeUsageData]) -> List[VolumeRecommendation]:
         """Generate volume recommendations."""
@@ -769,7 +790,10 @@ class VolumeRightsizingService:
         namespace_filter/max_recommendations describe what the scan actually covered; the archive
         step needs them to know whether a PVC's absence from the results means it was deleted.
         """
-        if not persist_recommendation or not result.recommendations:
+        if not persist_recommendation:
+            return False
+        if not result.recommendations:
+            self._progress.counts.recommendations_saved = 0
             return False
 
         ctx_logger = self._get_contextual_logger()
@@ -838,6 +862,7 @@ class VolumeRightsizingService:
 
                 if recommendation_records:
                     await self._insert_recommendations(recommendation_records)
+                    self._progress.counts.recommendations_saved = len(recommendation_records)
                     await self._store_score(result.score)
                     span.set_attributes(
                         {"pvc.recommendations_stored": len(recommendation_records), "pvc.score_stored": result.score}
@@ -973,21 +998,29 @@ async def generate_volume_rightsizing_recommendations(
     persist_recommendation: bool = True,
     max_recommendations: Optional[int] = None,
     metrics_provider: Optional[str] = None,
+    progress: Optional[ScanProgress] = None,
 ) -> VolumeRightsizingResult:
     """Main entry point for generating volume rightsizing recommendations."""
+    progress = progress or ScanProgress()
     service = VolumeRightsizingService(
         account_id,
         tenant_id,
         metrics_provider=metrics_provider,
+        progress=progress,
     )
     try:
         result = await service.generate_recommendations(
             namespace_filter=namespace, max_recommendations=max_recommendations
         )
         if persist_recommendation:
-            await service.store_recommendations_to_db(
-                result, namespace_filter=namespace, max_recommendations=max_recommendations
-            )
+            progress.beat(force=True)
+            try:
+                await service.store_recommendations_to_db(
+                    result, namespace_filter=namespace, max_recommendations=max_recommendations
+                )
+            except Exception as e:
+                progress.storage_failed(e)
+                raise
             result.database_stored = True
         return result
     finally:

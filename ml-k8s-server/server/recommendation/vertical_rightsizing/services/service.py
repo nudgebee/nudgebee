@@ -7,6 +7,7 @@ from typing import Optional, Union, Dict, Any
 
 from server.exception import MetricsReadError, describe_read_failure
 from server.metrics.api_server_metrics import ApiServerMetricsError
+from server.recommendation.scan_progress import ScanProgress
 from server.recommendation.vertical_rightsizing.models.config import Config
 from server.recommendation.vertical_rightsizing.strategy.strategies import RunResult
 from server.recommendation.vertical_rightsizing.models.allocations import RecommendationValue
@@ -57,7 +58,14 @@ class ScanAbortedError(CriticalRunnerException):
     Nothing from an aborted scan is stored: a full-account run archives every Open
     recommendation missing from its results, so saving a partial scan would archive the
     workloads it never reached.
+
+    `kind` is what the reason is about: the metrics source ("source"), the deadline
+    ("deadline"), our own error ("internal"), or no data to read ("no_data").
     """
+
+    def __init__(self, message: str, kind: str = "source") -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 class RecommendationService:
@@ -69,8 +77,10 @@ class RecommendationService:
         tenant_id: str = "",
         metric_provider: str = "",
         metric_provider_source: str = "",
+        progress: Optional[ScanProgress] = None,
     ) -> None:
         self._config = config
+        self._progress = progress or ScanProgress()
         # Named so a leaked pool is identifiable in `py-spy dump` and in
         # /proc/<pid>/task/*/comm on a live pod, rather than being one more
         # anonymous "ThreadPoolExecutor-N_M" among the process's other pools.
@@ -160,6 +170,11 @@ class RecommendationService:
         self._internal_errors = 0
         self._first_internal_error = ""
         self._unread_object_ids: set[str] = set()
+        # The same, by workload rather than by container, for the counts the scan reports.
+        self._listed_ids: Optional[set[str]] = None
+        self._scanned_ids: set[str] = set()
+        self._source_failed_ids: set[str] = set()
+        self._internal_error_ids: set[str] = set()
 
     def close(self) -> None:
         """Release this scan's thread pool.
@@ -183,8 +198,12 @@ class RecommendationService:
         """
         self._executor.shutdown(wait=True, cancel_futures=True)
 
+    @staticmethod
+    def _workload_id(k8s_object: K8sObjectData) -> str:
+        return f"{k8s_object.namespace}/{k8s_object.kind}/{k8s_object.name}"
+
     def _mark_unread(self, k8s_object: K8sObjectData) -> None:
-        self._unread_object_ids.add(f"{k8s_object.namespace}/{k8s_object.kind}/{k8s_object.name}")
+        self._unread_object_ids.add(self._workload_id(k8s_object))
 
     def _record_source_failure(self, reason: str) -> None:
         self._source_failures += 1
@@ -216,7 +235,24 @@ class RecommendationService:
             )
         if self._unread_object_ids and not read_any:
             reason = self._first_source_failure or self._first_internal_error
-            raise ScanAbortedError(f"Scan aborted: no workload could be read ({reason})")
+            kind = "source" if self._first_source_failure else "internal" if self._first_internal_error else "no_data"
+            raise ScanAbortedError(f"Scan aborted: no workload could be read ({reason})", kind=kind)
+
+    def _report_counts(self) -> None:
+        """Tell the scan's progress how much it read, whether it returns or raises."""
+        if self._listed_ids is None:
+            return
+        source = self._source_failed_ids
+        internal = self._internal_error_ids - source
+        counts = self._progress.counts
+        counts.workloads_total = len(self._listed_ids)
+        counts.workloads_read = len(self._scanned_ids - self._unread_object_ids)
+        counts.source_failures = len(source)
+        counts.internal_errors = len(internal)
+        if internal:
+            self._progress.note("internal", self._first_internal_error)
+        elif source:
+            self._progress.note("source", self._first_source_failure)
 
     def __get_resource_minimal(self, resource: ResourceType) -> float:
         if resource == ResourceType.CPU:
@@ -342,6 +378,7 @@ class RecommendationService:
                 logger.debug(f"No recommendation generated for {k8s_object}")
                 return None
 
+            self._scanned_ids.add(self._workload_id(k8s_object))
             return ResourceScan.calculate(
                 k8s_object,
                 ResourceAllocations(
@@ -354,11 +391,13 @@ class RecommendationService:
         except asyncio.TimeoutError:
             logger.warning(f"Timeout processing {k8s_object} after {timeout}s - skipping")
             self._record_source_failure(f"timed out after {timeout}s")
+            self._source_failed_ids.add(self._workload_id(k8s_object))
             self._mark_unread(k8s_object)
             return None
         except (ApiServerMetricsError, MetricsReadError) as e:
             logger.warning(f"Could not read {k8s_object}: {e}")
             self._record_source_failure(describe_read_failure(e))
+            self._source_failed_ids.add(self._workload_id(k8s_object))
             self._mark_unread(k8s_object)
             return None
         except Exception as e:
@@ -366,6 +405,7 @@ class RecommendationService:
             self._internal_errors += 1
             if not self._first_internal_error:
                 self._first_internal_error = f"{type(e).__name__}: {describe_read_failure(e)}"
+            self._internal_error_ids.add(self._workload_id(k8s_object))
             self._mark_unread(k8s_object)
             return None
         finally:
@@ -377,6 +417,12 @@ class RecommendationService:
         return all(scan.recommended.info.get(resource) == NO_DATA for resource in ResourceType)
 
     async def _collect_result(self) -> Result:
+        try:
+            return await self._scan()
+        finally:
+            self._report_counts()
+
+    async def _scan(self) -> Result:
         workloads = await self._k8s_loader.list_scannable_objects()
 
         # Apply batch size limits only if explicitly configured
@@ -390,6 +436,8 @@ class RecommendationService:
             )
             workloads = workloads[:max_batch_size]
 
+        self._listed_ids = {self._workload_id(workload) for workload in workloads}
+        self._progress.beat(force=True)
         logger.info(f"Processing {len(workloads)} workloads")
 
         # Batch sizing to avoid overwhelming relay server and memory
@@ -431,12 +479,13 @@ class RecommendationService:
                 logger.warning(
                     f"Aborting scan: still running after {deadline_seconds}s, " f"at batch {batch_num}/{total_batches}"
                 )
-                raise ScanAbortedError(f"Scan aborted: exceeded its {deadline_seconds}s deadline")
+                raise ScanAbortedError(f"Scan aborted: exceeded its {deadline_seconds}s deadline", kind="deadline")
 
             # Process current batch concurrently
             source_failures_before, internal_errors_before = self._source_failures, self._internal_errors
             batch_tasks = [self._gather_object_allocations(k8s_object) for k8s_object in batch_workloads]
             batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)
+            self._progress.beat()
 
             timed_out_batches = self._next_streak(
                 timed_out_batches,
@@ -464,7 +513,7 @@ class RecommendationService:
 
         self._report_unread(read_any=bool(scans))
         if scans and all(self._has_no_samples(scan) for scan in scans):
-            raise ScanAbortedError("Scan aborted: the metrics source has no samples for any workload")
+            raise ScanAbortedError("Scan aborted: the metrics source has no samples for any workload", kind="no_data")
 
         if len(scans) == 0:
             logger.warning("Current filters resulted in no objects available to scan.")

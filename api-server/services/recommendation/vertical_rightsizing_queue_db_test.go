@@ -97,3 +97,33 @@ func TestVerticalRightsizingAccountQueries_DB(t *testing.T) {
 		pq.Array([]string{longSession, silent, disconnected})))
 	assert.Equal(t, []string{longSession}, byID, "naming an account narrows selection, it does not bypass it")
 }
+
+func TestVerticalRightsizingAccountsQueryTakesTenantsInTurn_DB(t *testing.T) {
+	db := verticalRightsizingTestDB(t)
+
+	const (
+		tenantA = "aaaaaaaa-0000-0000-0000-000000000000"
+		tenantB = "bbbbbbbb-0000-0000-0000-000000000000"
+		a1      = "00000000-0000-0000-0000-0000000000a1"
+		a2      = "00000000-0000-0000-0000-0000000000a2"
+		a3      = "00000000-0000-0000-0000-0000000000a3"
+		b1      = "00000000-0000-0000-0000-0000000000b1"
+	)
+	now := time.Now().UTC()
+	// Inserted out of order, so the result's order comes from the query.
+	for _, acc := range []struct{ id, tenant string }{{a3, tenantA}, {b1, tenantB}, {a2, tenantA}, {a1, tenantA}} {
+		_, err := db.Exec(`INSERT INTO cloud_accounts (id, tenant, cloud_provider, status) VALUES ($1, $2, 'K8s', 'active')`, acc.id, acc.tenant)
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO agent (cloud_account_id, type, status, last_connected_at, connection_status) VALUES ($1, 'k8s', 'CONNECTED', $2, '{}')`, acc.id, now)
+		require.NoError(t, err)
+	}
+
+	var accounts []VerticalRightsizingAccount
+	require.NoError(t, db.Select(&accounts, verticalRightsizingAccountsQuery))
+	var order []string
+	for _, acc := range accounts {
+		order = append(order, acc.AccountId)
+	}
+	assert.Equal(t, []string{a1, b1, a2, a3}, order,
+		"each tenant's first account goes before any tenant's second, so one tenant's accounts cannot fill the queue")
+}

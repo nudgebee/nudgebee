@@ -4,6 +4,7 @@ import logging
 import os
 import traceback
 import warnings
+from server.recommendation.scan_progress import ScanProgress
 from server.recommendation.vertical_rightsizing.models.config import Config
 from server.recommendation.vertical_rightsizing.services.service import RecommendationService
 from datetime import datetime
@@ -125,6 +126,7 @@ async def generate_recommendations(
     tenant_id: str = "",
     metric_provider: Optional[str] = None,
     metric_provider_source: Optional[str] = None,
+    progress: Optional[ScanProgress] = None,
 ):
     config = Config(
         namespaces=None if namespace is None else [namespace],
@@ -147,6 +149,7 @@ async def generate_recommendations(
         tenant_id=tenant_id,
         metric_provider=metric_provider or "",
         metric_provider_source=metric_provider_source or "",
+        progress=progress,
     )
     try:
         return await runner.run()
@@ -913,6 +916,11 @@ def get_existing_resources(
             raise
 
 
+def _report_saved(progress: Optional[ScanProgress], count: int) -> None:
+    if progress is not None:
+        progress.counts.recommendations_saved = count
+
+
 def store_rightsizing_recommendations_to_db(
     recommendations: List[RecommendationData],
     account_id: str,
@@ -922,6 +930,7 @@ def store_rightsizing_recommendations_to_db(
     resource_names_filter: Optional[List[str]] = None,
     max_recommendations: Optional[int] = None,
     unread_object_ids: Optional[List[str]] = None,
+    progress: Optional[ScanProgress] = None,
 ) -> None:
     """Store rightsizing recommendations to database following the same pattern as collector-server.
 
@@ -1094,11 +1103,14 @@ def store_rightsizing_recommendations_to_db(
                     with engine.connect() as conn:
                         conn.execute(insert_query, recommendations_list)
                         conn.commit()
+                    # Before the score write, so a failure there still says which rows are live.
+                    _report_saved(progress, len(recommendations_list))
 
                     insert_span.set_attribute("rightsizing.inserted_recommendations", len(recommendations_list))
                     ctx_logger.info(f"Successfully inserted {len(recommendations_list)} recommendation records")
                 else:
                     ctx_logger.warning("No recommendations found with matching resources in cloud_resourses table")
+                    _report_saved(progress, 0)
 
             # Store score following collector-server pattern
             with tracer.start_as_current_span("store_score") as score_span:
@@ -1398,10 +1410,13 @@ def handle_database_storage(
     result: RecommendationProcessingResult,
     metrics: ProcessingMetrics,
     ctx_logger,
+    progress: Optional[ScanProgress] = None,
 ) -> None:
     """Handle database storage with tracing."""
     ctx_logger.info(f"handle_database_storage called with persist_recommendation={persist_recommendation}")
     if persist_recommendation:
+        if progress is not None:
+            progress.beat(force=True)
         with tracer.start_as_current_span("store_to_database") as db_span:
             try:
                 # Store recommendations to database
@@ -1414,6 +1429,7 @@ def handle_database_storage(
                     resource_names,
                     max_recommendations,
                     rightsizing_recommendations.unread_object_ids,
+                    progress=progress,
                 )
                 ctx_logger.info("Database storage completed")
                 result.database_stored = True
@@ -1423,6 +1439,8 @@ def handle_database_storage(
                 db_span.set_attribute("rightsizing.db_storage_status", "failed")
                 db_span.set_attribute("rightsizing.error", str(db_error))
                 ctx_logger.error("Failed to store to database", extra={"error": str(db_error)})
+                if progress is not None:
+                    progress.storage_failed(db_error)
                 result.database_stored = False
                 metrics.database_stored = False
 
@@ -1599,6 +1617,7 @@ async def generate_and_process_recommendation(
     metrics_provider: Optional[str] = None,
     metric_provider: Optional[str] = None,
     metric_provider_source: Optional[str] = None,
+    progress: Optional[ScanProgress] = None,
 ) -> RecommendationProcessingResult:
     """Generate and process rightsizing recommendations with improved modularity."""
     ctx_logger = get_contextual_logger(tenant_id, account_id, namespace)
@@ -1640,6 +1659,7 @@ async def generate_and_process_recommendation(
                     tenant_id=tenant_id,
                     metric_provider=metric_provider,
                     metric_provider_source=metric_provider_source,
+                    progress=progress,
                 )
                 gen_span.set_attribute("rightsizing.recommendations_generated", len(rightsizing_recommendations.scans))
             except Exception as e:
@@ -1693,6 +1713,7 @@ async def generate_and_process_recommendation(
             result,
             metrics,
             ctx_logger,
+            progress=progress,
         )
 
         return result

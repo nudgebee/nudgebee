@@ -324,6 +324,17 @@
     num_retries: 0
     timeout_seconds: 180
   comment: Fail any vm_scan_status row stuck in "started" past the scan timeout, every 5 minutes — independent of the once-daily VM Vulnerability Scan job, so a stuck scan surfaces promptly instead of up to a day later
+- name: Rightsizing Scan Attempts Sweep
+  webhook: '{{SERVICE_API_SERVER_URL}}/rpc-cron'
+  schedule: '*/15 * * * *'
+  payload: {}
+  headers:
+    - name: X-ACTION-TOKEN
+      value_from_env: ACTION_API_SERVER_TOKEN
+  retry_conf:
+    num_retries: 0
+    timeout_seconds: 180
+  comment: Mark rightsizing scan attempts that stopped reporting progress as lost (their pod died), and delete attempts older than 30 days except the latest per account, kind and scope
 - name: cloud-account-webhook-sync
   webhook: '{{CLOUD_COLLECTOR_SERVER_URL}}/rpc/rpc-cron'
   schedule: '0 2 * * *'
