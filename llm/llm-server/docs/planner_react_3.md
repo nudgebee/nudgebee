@@ -216,7 +216,7 @@ if len(actions) > 1 && PlannerParallelExecEnabled && isReAct3 {
 
 2. Create semaphore: buffered channel with LLMServerAgentMaxParallel permits
 
-3. Submit ready nodes (zero pending deps) to ExecutePlannerWorkerPool:
+3. Start each ready node (zero pending deps) in its own goroutine (`goParallelAction`; no shared pool, #43347):
    - Acquire semaphore permit
    - Check context cancellation
    - Build query context from dependency outputs

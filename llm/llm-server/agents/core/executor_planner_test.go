@@ -3,11 +3,14 @@ package core
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2275,4 +2278,57 @@ func TestConsumesPriorObservations_AgentTools(t *testing.T) {
 	assert.True(t, executor.consumesPriorObservations(NewToolFromAgent(ClarificationAgent{})))
 	assert.False(t, executor.consumesPriorObservations(NewToolFromAgent(&MockAgent{})))
 	assert.True(t, executor.consumesPriorObservations(&MockAgentTypeTool{MockContextCapturingTool{NameVal: "logs"}}), "the executor's summary tool keeps the fallback")
+}
+
+// Sub-agents wait on their own parallel actions. Under the old shared pool of 10 workers, 3 nested levels of 4
+// actions each (84 actions, 20 of them waiting on children) stalled once waiting parents held every worker (#43347).
+// With one goroutine per action, every level finishes.
+func TestGoParallelAction_NestedFanOutCompletes(t *testing.T) {
+	const fanOut, depth = 4, 3
+	// The gauge is process-wide; actions left running by earlier tests may still finish.
+	before := common.PlannerActionsInFlight.Load()
+	var run func(level int)
+	run = func(level int) {
+		if level == depth {
+			time.Sleep(5 * time.Millisecond) // a leaf tool doing work
+			return
+		}
+		var children sync.WaitGroup
+		for range fanOut {
+			children.Add(1)
+			goParallelAction(slog.Default(), func() {
+				defer children.Done()
+				run(level + 1)
+			})
+		}
+		children.Wait() // a sub-agent waiting on its parallel actions
+	}
+
+	done := make(chan struct{})
+	go func() {
+		run(0)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nested parallel actions did not finish")
+	}
+	require.Eventually(t, func() bool { return common.PlannerActionsInFlight.Load() <= before }, time.Second, 10*time.Millisecond)
+}
+
+// A panic in a parallel action is logged, does not take the process down, and leaves the in-flight count balanced.
+func TestGoParallelAction_SurvivesPanic(t *testing.T) {
+	before := common.PlannerActionsInFlight.Load()
+	finished := make(chan struct{})
+	goParallelAction(slog.Default(), func() {
+		defer close(finished)
+		panic("boom")
+	})
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("panicking action never ran")
+	}
+	require.Eventually(t, func() bool { return common.PlannerActionsInFlight.Load() <= before }, time.Second, 10*time.Millisecond)
 }

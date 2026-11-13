@@ -35,14 +35,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-var ExecutePlannerWorkerPool *common.WorkerPool
-
 // MessageTerminationCacheNamespace is the namespace used for caching termination status.
 const MessageTerminationCacheNamespace = "message_termination"
 
 func init() {
-	ExecutePlannerWorkerPool = common.NewWorkerPool("execute_planner", config.Config.AsyncPlanExecutionWorkerCount, 50)
-
 	// Register the termination cache namespace with a default TTL from config
 	common.CacheCreateNamespace(MessageTerminationCacheNamespace,
 		common.CacheNamespaceWithExpiration(time.Duration(config.Config.LlmServerMessageTerminationCacheTTLSeconds)*time.Second),
@@ -437,7 +433,6 @@ type plannerExecutor struct {
 	currentAction       []NBAgentPlannerToolAction
 	stepKeys            map[string]bool
 	summaryToolName     string
-	semaphore           chan struct{}
 	toolCallCache       turnToolCallCache // Normalized cache for tool results, persists across plan regeneration within a turn
 	// pausedOn holds, per paused tool call, the followup it paused on. Unmarshal
 	// fills it before dropping the WAITING steps, so the resume pass can tell an
@@ -1444,6 +1439,23 @@ func (e *plannerExecutor) doIterationSequential(
 // producerWg.Wait() (see doIterationParallel), so plain `resultsChan <- n`
 // from any worker is panic-safe.
 
+// goParallelAction runs one parallel action in its own goroutine. Parallel actions don't go through a shared worker
+// pool: a sub-agent action (an agent-type tool or delegate_agent) waits on its own parallel actions, so a bounded pool
+// shared by parents and children deadlocks once waiting parents hold every worker (#43347). Each plan still runs at
+// most LLMServerAgentMaxParallel actions at once. task recovers its own panics; the recover here is a last resort.
+func goParallelAction(logger *slog.Logger, task func()) {
+	common.PlannerActionsInFlight.Add(1)
+	go func() {
+		defer common.PlannerActionsInFlight.Add(-1)
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("plannerexecutor: parallel action goroutine panicked", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		task()
+	}()
+}
+
 func (e *plannerExecutor) doIterationParallel(
 	ctx context.Context,
 	previousIterationSteps []NBAgentPlannerToolActionStep,
@@ -1483,7 +1495,10 @@ func (e *plannerExecutor) doIterationParallel(
 	if maxParallel < 1 {
 		maxParallel = 1
 	}
-	e.semaphore = make(chan struct{}, maxParallel)
+	// A local per call, not a field: an action still running from an earlier call that returned early must release
+	// its permit into that call's channel. Released into this call's channel instead, it took one of this call's
+	// permits, and one of this call's actions then blocked forever releasing its own.
+	semaphore := make(chan struct{}, maxParallel)
 	resultsChan := make(chan *ActionNode, len(nodes))
 	var followupFinish *NBAgentPlannerFinishAction     // retained for terminal/client-tool single followup
 	var waitingFollowups []*NBAgentPlannerFinishAction // collects ALL waiting followups from parallel goroutines (#28141)
@@ -1602,7 +1617,7 @@ func (e *plannerExecutor) doIterationParallel(
 				// parent cancel (e.g. "terminate conversation") is not
 				// delayed by a saturated semaphore.
 				select {
-				case e.semaphore <- struct{}{}:
+				case semaphore <- struct{}{}:
 				case <-workCtx.Done():
 					return
 				}
@@ -1611,7 +1626,7 @@ func (e *plannerExecutor) doIterationParallel(
 				// hand the permit back rather than dispatching a worker that would
 				// immediately skip itself.
 				if workCtx.Err() != nil {
-					<-e.semaphore
+					<-semaphore
 					return
 				}
 				// The lock is deliberately not held across the acquire above:
@@ -1622,25 +1637,29 @@ func (e *plannerExecutor) doIterationParallel(
 				mu.Unlock()
 				n := node
 				e.ctx.GetLogger().Info("plannerexecutor: submitting tool for parallel execution", "tool", n.Action.Tool, "toolId", n.Action.ToolID)
-				// Create a new variable to track whether to release the permit
-				releasePermit := true
-				// Add to producerWg BEFORE Submit so cleanup() never sees a moment
-				// where a goroutine is in flight but not yet counted.
+				// Add to producerWg BEFORE starting the goroutine so cleanup() never sees a
+				// moment where a goroutine is in flight but not yet counted.
 				producerWg.Add(1)
-				// ctx carries no deadline on the async resume path, so a
-				// saturated pool would otherwise block Submit forever (#36378).
-				// Bounds only the enqueue wait — workCtx below still governs
-				// the task's own cancellation once accepted.
-				submitTimeout := time.Duration(config.Config.PlannerWorkerPoolSubmitTimeoutSeconds) * time.Second
-				if submitTimeout <= 0 {
-					submitTimeout = 30 * time.Second // unset/overflowed config must not fail every submission instantly
-				}
-				submitCtx, cancelSubmit := context.WithTimeout(ctx, submitTimeout)
-				err := ExecutePlannerWorkerPool.Submit(submitCtx, func() {
+				goParallelAction(e.ctx.GetLogger(), func() {
 					defer producerWg.Done()
+					defer func() { <-semaphore }() // release the permit when done
+					// Registered last so it runs first on a panic: it reports the action
+					// as failed before the permit and producerWg are released, because
+					// cleanup() closes resultsChan once producerWg reaches zero.
 					defer func() {
-						if releasePermit {
-							<-e.semaphore // Release permit when done
+						if r := recover(); r != nil {
+							e.ctx.GetLogger().Error("plannerexecutor: parallel action panicked", "tool", n.Action.Tool, "toolId", n.Action.ToolID, "panic", r, "stack", string(debug.Stack()))
+							// mu is free here: the one section of this action that does real work
+							// under mu unlocks it with defer, and the others only assign fields.
+							mu.Lock()
+							n.Result = NBAgentPlannerToolActionStep{
+								Action:      n.Action,
+								Observation: fmt.Sprintf("Action failed with an internal error: %v", r),
+								Status:      ToolStatusFailure,
+							}
+							n.Status = "failed"
+							mu.Unlock()
+							resultsChan <- n
 						}
 					}()
 					// Check for cancellation via workCtx so cleanup() can short-circuit
@@ -1662,53 +1681,19 @@ func (e *plannerExecutor) doIterationParallel(
 					// Build context from dependencies and gather available steps for condition evaluation
 					var ctxBuilder strings.Builder
 					allAvailableStepsForCondition := make([]NBAgentPlannerToolActionStep, 0, len(previousIterationSteps)+len(n.Action.Dependency))
-					mu.Lock()
-					// Include previousIterationSteps only if its summary tool && deps are 0
-					// this edge scenario, should not happen often
-					// but in case user configures summary tool as first tool in the plan
-					// we want to include previous context
-					if n.Action.Tool == e.summaryToolName && len(n.Action.Dependency) == 0 {
-						for _, s := range previousIterationSteps {
-							if s.Status == ToolStatusSuccess || s.Status == ToolStatusEmptyResult {
-								ctxBuilder.WriteString(strPlanId)
-								ctxBuilder.WriteString(s.Action.ToolID)
-								ctxBuilder.WriteString(strToolName)
-								ctxBuilder.WriteString(s.Action.Tool)
-								ctxBuilder.WriteString(strQuestion)
-								ctxBuilder.WriteString(sanitizeToolOutput(s.Action.ToolInput))
-								ctxBuilder.WriteString(strAnswer)
-								ctxBuilder.WriteString(sanitizeToolOutput(s.Observation))
-								ctxBuilder.WriteByte('\n')
-							}
-						}
-					}
-					allAvailableStepsForCondition = append(allAvailableStepsForCondition, previousIterationSteps...)
-					// Include completedSteps from current iteration, including failed/skipped actions
-					for _, dep := range n.Action.Dependency {
-						if step, ok := completedSteps[dep]; ok {
-							statusMarker := ""
-							if nodes[dep].Status == "failed" {
-								statusMarker = "[FAILED] "
-							}
-							if nodes[dep].Status == "skipped" {
-								statusMarker = "[SKIPPED] "
-							}
-							ctxBuilder.WriteString(strPlanId)
-							ctxBuilder.WriteString(step.Action.ToolID)
-							ctxBuilder.WriteString(strToolName)
-							ctxBuilder.WriteString(step.Action.Tool)
-							ctxBuilder.WriteString(strQuestion)
-							ctxBuilder.WriteString(sanitizeToolOutput(step.Action.ToolInput))
-							ctxBuilder.WriteString(strAnswer)
-							ctxBuilder.WriteString(statusMarker)
-							ctxBuilder.WriteString(sanitizeToolOutput(step.Observation))
-							ctxBuilder.WriteByte('\n')
-							// Always include, even if failed/skipped
-							allAvailableStepsForCondition = append(allAvailableStepsForCondition, step)
-						} else {
-							// If not in current batch, check previous iterations
+					// Built in a closure that unlocks mu on the way out, so a panic here still leaves mu free
+					// for the recover above to report the action.
+					var previousContext string
+					alreadyDone := func() bool {
+						mu.Lock()
+						defer mu.Unlock()
+						// Include previousIterationSteps only if its summary tool && deps are 0
+						// this edge scenario, should not happen often
+						// but in case user configures summary tool as first tool in the plan
+						// we want to include previous context
+						if n.Action.Tool == e.summaryToolName && len(n.Action.Dependency) == 0 {
 							for _, s := range previousIterationSteps {
-								if s.Action.ToolID == dep {
+								if s.Status == ToolStatusSuccess || s.Status == ToolStatusEmptyResult {
 									ctxBuilder.WriteString(strPlanId)
 									ctxBuilder.WriteString(s.Action.ToolID)
 									ctxBuilder.WriteString(strToolName)
@@ -1718,33 +1703,75 @@ func (e *plannerExecutor) doIterationParallel(
 									ctxBuilder.WriteString(strAnswer)
 									ctxBuilder.WriteString(sanitizeToolOutput(s.Observation))
 									ctxBuilder.WriteByte('\n')
-									break
 								}
 							}
 						}
-					}
-					previousContext := ctxBuilder.String()
-
-					// CRITICAL: Check if this action already has a result in history
-					var alreadyCompletedStep *NBAgentPlannerToolActionStep
-					for i := range allAvailableStepsForCondition {
-						s := allAvailableStepsForCondition[i]
-						if s.Action.ToolID == n.Action.ToolID && s.Status == ToolStatusSuccess {
-							alreadyCompletedStep = &s
-							break
+						allAvailableStepsForCondition = append(allAvailableStepsForCondition, previousIterationSteps...)
+						// Include completedSteps from current iteration, including failed/skipped actions
+						for _, dep := range n.Action.Dependency {
+							if step, ok := completedSteps[dep]; ok {
+								statusMarker := ""
+								if nodes[dep].Status == "failed" {
+									statusMarker = "[FAILED] "
+								}
+								if nodes[dep].Status == "skipped" {
+									statusMarker = "[SKIPPED] "
+								}
+								ctxBuilder.WriteString(strPlanId)
+								ctxBuilder.WriteString(step.Action.ToolID)
+								ctxBuilder.WriteString(strToolName)
+								ctxBuilder.WriteString(step.Action.Tool)
+								ctxBuilder.WriteString(strQuestion)
+								ctxBuilder.WriteString(sanitizeToolOutput(step.Action.ToolInput))
+								ctxBuilder.WriteString(strAnswer)
+								ctxBuilder.WriteString(statusMarker)
+								ctxBuilder.WriteString(sanitizeToolOutput(step.Observation))
+								ctxBuilder.WriteByte('\n')
+								// Always include, even if failed/skipped
+								allAvailableStepsForCondition = append(allAvailableStepsForCondition, step)
+							} else {
+								// If not in current batch, check previous iterations
+								for _, s := range previousIterationSteps {
+									if s.Action.ToolID == dep {
+										ctxBuilder.WriteString(strPlanId)
+										ctxBuilder.WriteString(s.Action.ToolID)
+										ctxBuilder.WriteString(strToolName)
+										ctxBuilder.WriteString(s.Action.Tool)
+										ctxBuilder.WriteString(strQuestion)
+										ctxBuilder.WriteString(sanitizeToolOutput(s.Action.ToolInput))
+										ctxBuilder.WriteString(strAnswer)
+										ctxBuilder.WriteString(sanitizeToolOutput(s.Observation))
+										ctxBuilder.WriteByte('\n')
+										break
+									}
+								}
+							}
 						}
-					}
-					if alreadyCompletedStep != nil {
-						e.ctx.GetLogger().Info("plannerexecutor: skipping parallel tool as already completed", "toolId", n.Action.ToolID)
-						n.Result = *alreadyCompletedStep
-						n.Status = "completed"
-						completedSteps[n.Action.ToolID] = n.Result
-						mu.Unlock()
+						previousContext = ctxBuilder.String()
+
+						// CRITICAL: Check if this action already has a result in history
+						var alreadyCompletedStep *NBAgentPlannerToolActionStep
+						for i := range allAvailableStepsForCondition {
+							s := allAvailableStepsForCondition[i]
+							if s.Action.ToolID == n.Action.ToolID && s.Status == ToolStatusSuccess {
+								alreadyCompletedStep = &s
+								break
+							}
+						}
+						if alreadyCompletedStep != nil {
+							e.ctx.GetLogger().Info("plannerexecutor: skipping parallel tool as already completed", "toolId", n.Action.ToolID)
+							n.Result = *alreadyCompletedStep
+							n.Status = "completed"
+							completedSteps[n.Action.ToolID] = n.Result
+							return true
+						}
+
+						return false
+					}()
+					if alreadyDone {
 						resultsChan <- n
 						return
 					}
-
-					mu.Unlock()
 					shouldExecute, evalErr := e.evaluateConditions(n.Action, allAvailableStepsForCondition)
 					if evalErr != nil {
 						failedStep := e.recordFailedActionStep(n.Action, "condition evaluation failed", evalErr)
@@ -1809,27 +1836,6 @@ func (e *plannerExecutor) doIterationParallel(
 					mu.Unlock()
 					resultsChan <- n
 				})
-				cancelSubmit() // release once Submit returns; nothing left to bound
-				if err != nil {
-					// Submit failed: the worker goroutine never ran, so its deferred
-					// producerWg.Done() will never fire. Cancel the Add(1) here so
-					// producerWg.Wait() can complete.
-					producerWg.Done()
-					releasePermit = false
-					<-e.semaphore // Release permit immediately to avoid leak
-					// Worker pool is full or failed, mark as skipped and send to resultsChan
-					skippedStep := NBAgentPlannerToolActionStep{
-						Action:      n.Action,
-						Observation: "Action skipped due to worker pool starvation or failure: " + err.Error(),
-						Status:      ToolStatusFailure,
-					}
-					mu.Lock()
-					n.Result = skippedStep
-					n.Status = "skipped"
-					completedSteps[n.Action.ToolID] = skippedStep
-					mu.Unlock()
-					resultsChan <- n
-				}
 			}
 		}
 	}
