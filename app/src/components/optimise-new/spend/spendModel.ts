@@ -15,6 +15,15 @@ export function formatMoney(value: number, symbol: string): string {
   return `${sign}${symbol}${Math.round(abs).toLocaleString('en-US')}`;
 }
 
+/** Changes past this read as ">999%": against a near-zero baseline the exact figure means nothing. */
+export const CHANGE_PCT_CAP = 999;
+
+/** A change's size without its sign, "47.8%", or ">999%" past the cap. */
+export function formatChangePct(pct: number, format: (abs: number) => string | number = (abs) => abs.toFixed(1)): string {
+  const abs = Math.abs(pct);
+  return abs > CHANGE_PCT_CAP ? `>${CHANGE_PCT_CAP}%` : `${format(abs)}%`;
+}
+
 export interface SavingsRow {
   account_id: string;
   safety_band: string | null;

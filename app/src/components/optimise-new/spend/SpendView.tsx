@@ -52,6 +52,7 @@ import {
   categoryLabel,
   dailySeries,
   flaggedOutsideTop,
+  formatChangePct,
   formatMoney,
   lastDayOfPreviousMonth,
   matchesSearch,
@@ -274,7 +275,7 @@ const CurrencyBlock = ({
               delta={
                 block.dataThrough && block.mtdChange !== null
                   ? {
-                      value: `${Math.abs(block.mtdChange)}%`,
+                      value: formatChangePct(block.mtdChange, String),
                       direction: block.mtdChange > 0 ? 'up' : block.mtdChange < 0 ? 'down' : 'flat',
                       tone: block.mtdChange > 0 ? 'waste' : 'savings',
                       period: `${samePeriodCaption(block.dataThrough, block.firstDataThrough || block.dataThrough)} (${money(block.lmSamePeriod)})`,
@@ -574,7 +575,7 @@ const ChangeCell = ({ pct }: { pct: number | null }) => {
   const up = pct > 0;
   return (
     <Box sx={{ ...num, color: up ? ds.red[600] : ds.green[600] }}>
-      {up ? '▲' : pct < 0 ? '▼' : ''} {Math.abs(pct).toFixed(1)}%
+      {up ? '▲' : pct < 0 ? '▼' : ''} {formatChangePct(pct)}
     </Box>
   );
 };
@@ -1047,7 +1048,7 @@ const ChangeAmountCell = ({ row, symbol }: { row: TableRow; symbol: string }) =>
       {formatMoney(row.change, symbol)}
       {row.changePct !== null ? (
         <Box component='span' sx={{ ml: ds.space[2] }}>
-          {up ? '▲' : down ? '▼' : ''} {Math.abs(row.changePct).toFixed(1)}%
+          {up ? '▲' : down ? '▼' : ''} {formatChangePct(row.changePct)}
         </Box>
       ) : (
         // Nothing on the same days of last month: the account is new.
@@ -1065,7 +1066,7 @@ const NeedsActionCell = ({ row, symbol, caption }: { row: TableRow; symbol: stri
       ? `${usd(action.amount)}/mo safe to apply`
       : action.service && action.amount !== null
       ? `${serviceLabel(action.service, row.provider)} up ${formatMoney(action.amount, symbol)} ${caption}`
-      : `Spend up ${Math.round(action.pct)}% ${caption}`;
+      : `Spend up ${formatChangePct(action.pct, Math.round)} ${caption}`;
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], minWidth: 0 }}>
       <Box

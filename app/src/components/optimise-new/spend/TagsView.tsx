@@ -27,7 +27,7 @@ import { useTagKeys, useTagResources, useTagValueResources, useTagValueServices,
 import { useSpendMonth } from './spendMonth';
 import type { TagFilter } from '@api1/spend-tags';
 import { buildKeyCoverage, buildSplit, defaultTagKey, keyScope, type KeyCoverage, type SplitBlock, type SplitRow } from './allocationModel';
-import { formatMoney } from './spendModel';
+import { formatChangePct, formatMoney } from './spendModel';
 import { BandHeader, BandNotice, Caption, Tile, isK8s, num } from './spendParts';
 
 // ─── Tags view ─────────────────────────────────────────────────────────────
@@ -54,7 +54,7 @@ const SplitChangeCell = ({ row, symbol }: { row: SplitRow; symbol: string }) => 
       {formatMoney(row.change, symbol)}
       {row.changePct !== null ? (
         <Box component='span' sx={{ ml: ds.space[2] }}>
-          {up ? '▲' : '▼'} {Math.abs(row.changePct).toFixed(1)}%
+          {up ? '▲' : '▼'} {formatChangePct(row.changePct)}
         </Box>
       ) : (
         up && <Caption sx={{ ml: ds.space[2] }}>· new</Caption>
@@ -789,7 +789,7 @@ const TagValueDrawer = ({
                 delta={
                   row.changePct !== null
                     ? {
-                        value: `${Math.abs(row.changePct).toFixed(1)}%`,
+                        value: formatChangePct(row.changePct),
                         direction: row.change > 0 ? 'up' : row.change < 0 ? 'down' : 'flat',
                         tone: row.change > 0 ? 'waste' : 'savings',
                         period: `${month.label.vsLong} (${formatMoney(row.lm, symbol)})`,
