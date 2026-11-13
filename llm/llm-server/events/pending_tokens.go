@@ -1,4 +1,4 @@
-package common
+package events
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"nudgebee/llm/common"
 )
 
 // pending_tokens stores Temporal activity TaskTokens that are waiting on
@@ -125,6 +127,17 @@ func RemovePendingToken(ctx context.Context, eventID, token string) (bool, error
 	return false, nil
 }
 
+// RefreshPendingTokens restarts the TTL on eventID's pending tokens. The recovery sweep calls it for every
+// analysis still running, so a token outlives an investigation that waits longer than pendingTokensTTL.
+func RefreshPendingTokens(ctx context.Context, eventID string) error {
+	if client, ok := redisClientForPendingTokens(); ok {
+		if err := client.Expire(ctx, pendingTokensKeyPrefix+eventID, pendingTokensTTL).Err(); err != nil {
+			return fmt.Errorf("pending_tokens: refresh failed for event %s: %w", eventID, err)
+		}
+	}
+	return nil
+}
+
 // ScanPendingTokenEvents enumerates a bounded page without consuming tokens.
 // The caller carries the cursor across ticks; Redis SCAN keeps work bounded even
 // when this registry shares a database with a much larger application cache.
@@ -163,7 +176,7 @@ func ScanPendingTokenEvents(ctx context.Context, cursor uint64) ([]string, uint6
 // cache provider is "redis" and the client has been initialized. Returns
 // false when callers should fall back to the in-memory map.
 func redisClientForPendingTokens() (*redis.Client, bool) {
-	rc, err := getRedisClient()
+	rc, err := common.RedisClient()
 	if err != nil || rc == nil {
 		return nil, false
 	}

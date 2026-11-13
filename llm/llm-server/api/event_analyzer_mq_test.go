@@ -6,6 +6,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/events"
+	"nudgebee/llm/security"
 	"testing"
 	"time"
 
@@ -155,6 +156,58 @@ func TestPublishAutoCompletion(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, publishAutoCompletion(tc.taskToken, tc.ranAnalysis))
+		})
+	}
+}
+
+// A worker that registered its token for a running analysis and then finds it finished must reply for its own token
+// whatever the removal reports: "0 removed" can mean Redis removed it but the reply was lost (#43460).
+func TestFinishedAfterRegisterRepliesWhateverRemovalReports(t *testing.T) {
+	const eventID, accountID = "event-finished-after-register", "account-finished-after-register"
+	for _, tc := range []struct {
+		name    string
+		removed bool
+		err     error
+	}{
+		{"redis error", false, assert.AnError},
+		{"nothing removed", false, nil},
+		{"removed", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := removePendingToken
+			t.Cleanup(func() { removePendingToken = original })
+			removeCalls := 0
+			removePendingToken = func(_ context.Context, event, token string) (bool, error) {
+				removeCalls++
+				assert.Equal(t, eventID, event)
+				assert.Equal(t, "token", token)
+				return tc.removed, tc.err
+			}
+
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			mock.ExpectQuery("SELECT id, fingerprint, aggregation_key, created_at FROM events").WithArgs(eventID, accountID).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "fingerprint", "aggregation_key", "created_at"}).AddRow(eventID, "fingerprint", "group", time.Now()))
+			for _, kind := range []events.EventAnalysisType{
+				events.AnalysisTypeSummary, events.AnalysisTypeInvestigation, events.AnalysisTypeLog, events.AnalysisTypeDetailedResponse,
+				events.AnalysisTypeLog, events.AnalysisTypeSummary, events.AnalysisTypeInvestigation, events.AnalysisTypeDetailedResponse,
+			} {
+				mock.ExpectQuery("SELECT analysis_id FROM event_analysis_mapping").WithArgs(eventID, kind).
+					WillReturnRows(sqlmock.NewRows([]string{"analysis_id"}))
+				mock.ExpectQuery("SELECT id, analysis, status.*FROM event_log_analysis WHERE event_fingerprint").WithArgs("fingerprint", accountID, "group", kind).
+					WillReturnRows(sqlmock.NewRows([]string{"id", "analysis", "status", "event_id", "summary", "status_reason", "updated_at"}).
+						AddRow("row", "{}", string(events.AnalysisStatusCompleted), eventID, "consolidated findings", "", time.Now()))
+			}
+
+			var state investigationCompletedEnvelope
+			replied := finishedAfterRegister(security.NewRequestContextForSuperAdmin(),
+				EventAnalysisRequest{EventId: eventID, AccountId: accountID},
+				&common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}, "token", &state)
+			assert.True(t, replied, "a finished analysis must be replied to")
+			assert.Equal(t, string(events.AnalysisStatusCompleted), state.Status)
+			assert.Equal(t, 1, removeCalls)
+			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }

@@ -603,7 +603,7 @@ func syncPendingEventAnalysisTerminals(ctx *security.RequestContext, db *common.
 	ids := make([]string, 0)
 	seen := make(map[string]bool)
 	for page := 0; page < 100; page++ {
-		batch, next, err := common.ScanPendingTokenEvents(scanCtx, pendingAnalysisScan.cursor)
+		batch, next, err := events.ScanPendingTokenEvents(scanCtx, pendingAnalysisScan.cursor)
 		if err != nil {
 			ctx.GetLogger().Warn("sync: unable to enumerate pending investigation tokens", "error", err)
 			break
@@ -635,6 +635,10 @@ func reconcilePendingEventAnalysisTerminal(ctx *security.RequestContext, db *com
 	}
 	if response, terminal := getConfirmedTerminalAnalysis(ctx, EventAnalysisRequest{EventId: eventID, AccountId: accountID}, db); terminal {
 		publish(context.WithoutCancel(ctx.GetContext()), accountID, eventID, response, response.Status)
+		return
+	}
+	if err := events.RefreshPendingTokens(ctx.GetContext(), eventID); err != nil {
+		ctx.GetLogger().Warn("sync: unable to keep pending investigation tokens alive", "event_id", eventID, "error", err)
 	}
 }
 

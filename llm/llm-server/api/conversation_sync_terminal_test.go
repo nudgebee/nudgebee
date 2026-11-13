@@ -60,8 +60,8 @@ func TestPendingAnalysisRetriesConfirmationAfterFinalStagePersisted(t *testing.T
 	t.Cleanup(func() { config.Config.CacheProvider = originalProvider })
 	const eventID = "pending-terminal-retry-test"
 	const accountID = "account"
-	require.NoError(t, common.RegisterPendingToken(context.Background(), eventID, "workflow-token"))
-	t.Cleanup(func() { _, _ = common.DrainPendingTokens(context.Background(), eventID) })
+	require.NoError(t, events.RegisterPendingToken(context.Background(), eventID, "workflow-token"))
+	t.Cleanup(func() { _, _ = events.DrainPendingTokens(context.Background(), eventID) })
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
@@ -74,7 +74,7 @@ func TestPendingAnalysisRetriesConfirmationAfterFinalStagePersisted(t *testing.T
 		require.Equal(t, eventID, event)
 		require.Equal(t, string(events.AnalysisStatusCompleted), status)
 		require.Equal(t, "consolidated findings", response.DetailedResponse)
-		tokens, err := common.DrainPendingTokens(ctx, event)
+		tokens, err := events.DrainPendingTokens(ctx, event)
 		require.NoError(t, err)
 		require.Equal(t, []string{"workflow-token"}, tokens)
 	}

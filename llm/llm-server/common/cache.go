@@ -120,6 +120,12 @@ func ensureRedisClientLocked() (*redis.Client, error) {
 	return rc, nil
 }
 
+// RedisClient returns the shared Redis client when the cache provider is Redis. Used by events' pending-token
+// registry, which lives outside this package.
+func RedisClient() (*redis.Client, error) {
+	return getRedisClient()
+}
+
 func getRedisClient() (*redis.Client, error) {
 	syncCacheManagers.Lock()
 	defer syncCacheManagers.Unlock()

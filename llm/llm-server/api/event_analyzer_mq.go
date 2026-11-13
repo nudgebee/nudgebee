@@ -119,8 +119,37 @@ func init() {
 	slog.Info("eventasync: consumer supervisor started")
 }
 
+// removePendingToken is a var so tests can make Redis fail.
+var removePendingToken = events.RemovePendingToken
+
+// finishedAfterRegister re-reads the analysis after this worker registered its token for an analysis that was
+// running. If it finished in between, it fills publishState and returns true, and the caller replies for its own token.
+// It always replies once the analysis is finished: removing the token first only makes a second reply from a later
+// drain less likely. A second completion for the same token is ignored by the workflow side, while a skipped one
+// leaves the workflow waiting for its timeout, and "0 removed" can also mean Redis removed it but the reply was lost.
+func finishedAfterRegister(ctx *security.RequestContext, request EventAnalysisRequest, dbManager *common.DatabaseManager, token string, publishState *investigationCompletedEnvelope) bool {
+	updated, ok := getConfirmedTerminalAnalysis(ctx, request, dbManager)
+	if !ok {
+		return false
+	}
+	if _, err := removePendingToken(ctx.GetContext(), request.EventId, token); err != nil {
+		ctx.GetLogger().Warn("eventasync: could not remove own pending token, replying anyway", "event_id", request.EventId, "error", err)
+	}
+	if strings.EqualFold(updated.Status, string(events.AnalysisStatusCompleted)) {
+		fillPublishStateFromResponse(publishState, updated, string(events.AnalysisStatusCompleted))
+		return true
+	}
+	if strings.EqualFold(updated.Status, string(events.AnalysisStatusFailed)) {
+		publishState.Status = string(events.AnalysisStatusFailed)
+		publishState.StatusReason = updated.StatusReason
+		publishState.Error = updated.StatusReason
+		return true
+	}
+	return false
+}
+
 func processTroubleshootingEventFromMq(msgCtx context.Context, data []byte) error {
-	return processTroubleshootingEventFromMqWithRegister(msgCtx, data, common.RegisterPendingToken)
+	return processTroubleshootingEventFromMqWithRegister(msgCtx, data, events.RegisterPendingToken)
 }
 
 func processTroubleshootingEventFromMqWithRegister(msgCtx context.Context, data []byte, registerPendingToken func(context.Context, string, string) error) (processErr error) {
@@ -187,7 +216,7 @@ func processTroubleshootingEventFromMqWithRegister(msgCtx context.Context, data 
 		//    state — in that case some other worker is the real producer
 		//    and will run this drain when it finishes.
 		if !skipPublish && publishState.EventID != "" {
-			pending, derr := common.DrainPendingTokens(context.Background(), publishState.EventID)
+			pending, derr := events.DrainPendingTokens(context.Background(), publishState.EventID)
 			if derr != nil {
 				slog.Error("eventasync: drain pending tokens failed",
 					"error", derr, "event_id", publishState.EventID)
@@ -321,27 +350,10 @@ func processTroubleshootingEventFromMqWithRegister(msgCtx context.Context, data 
 			}
 			// Race guard: the in-progress run could have reached a
 			// terminal state (COMPLETED or FAILED) between our status
-			// read and the token registration. Re-read; if it has, pop
-			// our own token (so the eventual drain doesn't double-
-			// publish) and fall through to the normal defer publish
-			// path with the appropriate status.
-			if updated, ok := getConfirmedTerminalAnalysis(ctx, eventAnalysisRequest, dbManager); ok {
-				if strings.EqualFold(updated.Status, string(events.AnalysisStatusCompleted)) {
-					if popped, _ := common.RemovePendingToken(ctx.GetContext(), eventAnalysisRequest.EventId, taskToken); popped {
-						fillPublishStateFromResponse(&publishState, updated, string(events.AnalysisStatusCompleted))
-						return nil
-					}
-					// Lost the race — drain already grabbed our token; that
-					// other worker will publish for us. Skip our own publish.
-				} else if strings.EqualFold(updated.Status, string(events.AnalysisStatusFailed)) {
-					if popped, _ := common.RemovePendingToken(ctx.GetContext(), eventAnalysisRequest.EventId, taskToken); popped {
-						publishState.Status = string(events.AnalysisStatusFailed)
-						publishState.StatusReason = updated.StatusReason
-						publishState.Error = updated.StatusReason
-						return nil
-					}
-					// Same lost-race fallback as the COMPLETED branch.
-				}
+			// read and the token registration. If it has, reply through
+			// the normal defer publish path.
+			if finishedAfterRegister(ctx, eventAnalysisRequest, dbManager, taskToken, &publishState) {
+				return nil
 			}
 		}
 		skipPublish = true
@@ -454,23 +466,10 @@ func processTroubleshootingEventFromMqWithRegister(msgCtx context.Context, data 
 			// Race guard: another replica or recovery worker could have
 			// reached a terminal state (COMPLETED or FAILED) and drained
 			// tokens between the in-progress return and token registration.
-			// Re-read; if it has, pop our token and publish immediately.
-			if updated, ok := getConfirmedTerminalAnalysis(ctx, eventAnalysisRequest, dbManager); ok {
-				if strings.EqualFold(updated.Status, string(events.AnalysisStatusCompleted)) {
-					if popped, _ := common.RemovePendingToken(ctx.GetContext(), eventAnalysisRequest.EventId, taskToken); popped {
-						fillPublishStateFromResponse(&publishState, updated, string(events.AnalysisStatusCompleted))
-						skipPublish = false
-						return nil
-					}
-				} else if strings.EqualFold(updated.Status, string(events.AnalysisStatusFailed)) {
-					if popped, _ := common.RemovePendingToken(ctx.GetContext(), eventAnalysisRequest.EventId, taskToken); popped {
-						publishState.Status = string(events.AnalysisStatusFailed)
-						publishState.StatusReason = updated.StatusReason
-						publishState.Error = updated.StatusReason
-						skipPublish = false
-						return nil
-					}
-				}
+			// If it has, reply immediately.
+			if finishedAfterRegister(ctx, eventAnalysisRequest, dbManager, taskToken, &publishState) {
+				skipPublish = false
+				return nil
 			}
 		}
 		return nil
@@ -512,7 +511,7 @@ func publishAnalysisCompletedTerminal(ctx context.Context, accountId, eventId st
 	env.AccountID = accountId
 	fillPublishStateFromResponse(&env, resp, status)
 
-	pending, derr := common.DrainPendingTokens(ctx, eventId)
+	pending, derr := events.DrainPendingTokens(ctx, eventId)
 	if derr != nil {
 		slog.Error("eventasync: drain pending tokens failed in terminal publisher",
 			"error", derr, "event_id", eventId)
