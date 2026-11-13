@@ -186,3 +186,57 @@ func TestLiveSL1_KubernetesUtilisation(t *testing.T) {
 	require.Len(t, lines.Payload, 1)
 	require.Equal(t, nodes[0], lines.Payload[0].Metric["node"], "the node list matches rows by this name")
 }
+
+// TestLiveSL1_Builder walks the Query Metrics Builder against a real SL1 for a
+// customer account scoped to one organization: SL1's own metric list, the devices
+// collecting one metric, and a query in the native form. Skipped unless
+// LIVE_SL1_URL, LIVE_SL1_USER, LIVE_SL1_PASSWORD, LIVE_SL1_DEVICE_NAME and
+// LIVE_SL1_ORG are set. Read-only, about five calls.
+func TestLiveSL1_Builder(t *testing.T) {
+	url, user, pass := os.Getenv("LIVE_SL1_URL"), os.Getenv("LIVE_SL1_USER"), os.Getenv("LIVE_SL1_PASSWORD")
+	device, org := os.Getenv("LIVE_SL1_DEVICE_NAME"), os.Getenv("LIVE_SL1_ORG")
+	if url == "" || user == "" || pass == "" || device == "" || org == "" {
+		t.Skip("set LIVE_SL1_URL, LIVE_SL1_USER, LIVE_SL1_PASSWORD, LIVE_SL1_DEVICE_NAME and LIVE_SL1_ORG to run against a real SL1")
+	}
+	cfg := integrations.NewSL1Config("live-builder", map[string]string{
+		integrations.SL1URLKey: url, integrations.SL1UsernameKey: user, integrations.SL1PasswordKey: pass,
+	})
+	origCfg, origSrc := sl1AccountConfig, sl1NewProviderSource
+	sl1AccountConfig = func(*security.RequestContext, string) (sl1client.Config, integrations.SL1Scope, error) {
+		return cfg, integrations.SL1Scope{OrgIDs: []string{org}}, nil
+	}
+	sl1NewProviderSource = func(c sl1client.Config) sl1ProviderSource { return c }
+	t.Cleanup(func() { sl1AccountConfig, sl1NewProviderSource = origCfg, origSrc })
+
+	src := &SL1MetricSource{}
+	list, err := src.FetchMetricList(sl1Ctx(), FetchMetricsListRequest{AccountId: "customer"})
+	require.NoError(t, err)
+	var found bool
+	for _, m := range list {
+		require.NotContains(t, m.Attributes, "note", "SL1's own metric list was read")
+		found = found || m.Metric == "CPU Overall Usage %"
+	}
+	require.True(t, found, "SL1 lists its presentation names")
+	t.Logf("metric list: %d names", len(list))
+
+	devices, err := src.FetchMetricLabelValues(sl1Ctx(), FetchMetricsLabelValueRequest{AccountId: "customer", Label: "device",
+		Request: map[string]any{"metric_name": "CPU Overall Usage %"}})
+	require.NoError(t, err)
+	names := make([]string, 0, len(devices))
+	for _, d := range devices {
+		names = append(names, d.Value)
+	}
+	require.Contains(t, names, device)
+	t.Logf("devices collecting CPU Overall Usage %%: %v", names)
+
+	end := time.Now()
+	out, err := src.FetchMetricsQuery(sl1Ctx(), FetchMetricsRequest{AccountId: "customer",
+		StartTime: end.Add(-time.Hour).UnixMilli(), EndTime: end.UnixMilli(),
+		Queries:       map[string]string{"q": "CPU Overall Usage %"},
+		LabelMatchers: []LabelMatcher{{Label: "device", Operator: "_eq", Value: device}}})
+	require.NoError(t, err)
+	r := out.Results[0]
+	require.Nil(t, r.Error, "%v", r.Error)
+	require.NotEmpty(t, r.Payload)
+	t.Logf("%s: %d points; %s", r.Query, len(r.Payload[0].Values), r.Note)
+}

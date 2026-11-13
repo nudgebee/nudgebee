@@ -7,16 +7,20 @@ import (
 	"strings"
 )
 
-// ClusterDevice is one device of a Kubernetes cluster as SL1's Kubernetes
-// PowerPack models it. Class is the device class ("Kubernetes"), Kind its
-// description ("Cluster", "Master Node", "Deployment", "Daemon Set", ...), and
-// Parent the name of the device it hangs under: a controller's namespace.
+// ClusterDevice is one device as SL1's GraphQL describes it: a device of a
+// Kubernetes cluster (read by ClusterDevices) or any device of an organization
+// (read by Devices). Class is the device class ("Kubernetes", "VMware", "Linux"),
+// Kind its description ("Cluster", "Deployment", "Virtual Machine", "Ubuntu"),
+// Parent the name of the device it hangs under (a controller's namespace) and Root
+// the top of its hierarchy (a Kubernetes cluster, a vCenter). Root is set by
+// Devices only.
 type ClusterDevice struct {
 	ID     string
 	Name   string
 	Class  string
 	Kind   string
 	Parent string
+	Root   string
 	OrgID  string
 }
 
@@ -57,6 +61,9 @@ type gqlDevice struct {
 	Parent *struct {
 		Name string `json:"name"`
 	} `json:"dcmParentDevice"`
+	Root *struct {
+		Name string `json:"name"`
+	} `json:"dcmRootDevice"`
 }
 
 func (d gqlDevice) device() ClusterDevice {
@@ -69,6 +76,9 @@ func (d gqlDevice) device() ClusterDevice {
 	}
 	if d.Parent != nil {
 		out.Parent = d.Parent.Name
+	}
+	if d.Root != nil {
+		out.Root = d.Root.Name
 	}
 	return out
 }

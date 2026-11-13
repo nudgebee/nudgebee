@@ -99,7 +99,9 @@ An account can use ScienceLogic SL1 as its metrics provider. The AI investigatio
 sl1{device="web-01", app="Linux: CPU Performance", presentation="CPU Overall Usage %"}
 ```
 
-`device` (exact SL1 name) and `presentation` are required; `app` separates a presentation name several Dynamic Applications share. At most 4 selectors per request; raw data, clipped to the last 24 h. Label values list the account's devices (filtered on SL1, at most 500), or one device's apps and presentations with their units. Ordinary PromQL, aggregates and label matchers are refused by name.
+`device` (exact SL1 name) and `presentation` are required; `app` separates a presentation name several Dynamic Applications share. At most 4 selectors per request; raw data, clipped to the last 24 h. Label values list the account's devices (filtered on SL1, at most 500), or one device's apps and presentations with their units. Ordinary PromQL and aggregates are refused by name.
+
+**In the Query Metrics Builder** (see the 2026-11 Builder entry in `docs/architecture-decisions.md`), metric names are SL1's own presentation names from SL1's GraphQL metric list, e.g. `CPU Overall Usage %{device="web-01"}` (the name is everything before the first `{`). Labels are `device`, `app`, `parent_device`, `root_device` and `device_class` (SL1's class description); the operator is `=` only, and the Builder's `_eq` label matchers are accepted. A query still reads exactly one device; when a name is shared, the error names the labels that tell the devices apart.
 
 **Where it is used.** llm-server's `sciencelogic_metrics` agent (discover the device's presentations, then query), reached through the `metrics` agent for any account whose provider is SL1, and from the VM orchestrator for VM accounts whose provider is SL1 (no other VM account's tools or prompt change).
 

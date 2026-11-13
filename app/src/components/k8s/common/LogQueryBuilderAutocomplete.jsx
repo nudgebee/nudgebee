@@ -746,7 +746,8 @@ const LogQueryBuilderAutocomplete = ({
         logProvider == 'solarwinds' ||
         logProvider == 'openobserve' ||
         logProvider == 'cubeapm' ||
-        logProvider == 'signoz') &&
+        logProvider == 'signoz' ||
+        logProvider == 'sciencelogic') &&
       providerType == 'metrics'
     ) {
       const fetchMetrics = async () => {
@@ -855,7 +856,8 @@ const LogQueryBuilderAutocomplete = ({
           logProvider == 'solarwinds' ||
           logProvider == 'openobserve' ||
           logProvider == 'cubeapm' ||
-          logProvider == 'signoz') &&
+          logProvider == 'signoz' ||
+          logProvider == 'sciencelogic') &&
         providerType == 'metrics'
       ) {
         try {
@@ -1013,7 +1015,7 @@ const LogQueryBuilderAutocomplete = ({
   // dropdown after swapping `namespace` must refetch, not replay the previous namespace's
   // cached pod list.
   useEffect(() => {
-    if ((logProvider === 'prometheus' && providerType === 'metrics') || logProvider === 'loki') {
+    if (((logProvider === 'prometheus' || logProvider === 'sciencelogic') && providerType === 'metrics') || logProvider === 'loki') {
       setValues({});
     }
   }, [JSON.stringify(queryBlocks), logProvider, providerType]);
@@ -1115,7 +1117,8 @@ const LogQueryBuilderAutocomplete = ({
             logProvider == 'solarwinds' ||
             logProvider == 'openobserve' ||
             logProvider == 'cubeapm' ||
-            logProvider == 'signoz') &&
+            logProvider == 'signoz' ||
+            logProvider == 'sciencelogic') &&
           providerType == 'metrics'
         ) {
           const activeBlock = getActiveBlock();
@@ -1124,7 +1127,9 @@ const LogQueryBuilderAutocomplete = ({
             findLabel.label,
             {
               metric_name: activeBlock.selectedMetric,
-              ...(logProvider === 'prometheus' ? { label_matchers: buildLabelMatchersForScoping(activeBlock.queryItems, labelName) } : {}),
+              ...(logProvider === 'prometheus' || logProvider === 'sciencelogic'
+                ? { label_matchers: buildLabelMatchersForScoping(activeBlock.queryItems, labelName) }
+                : {}),
             },
             providerOverride ? { metricProvider: providerOverride } : undefined
           );
@@ -1816,7 +1821,8 @@ const LogQueryBuilderAutocomplete = ({
                   logProvider === 'solarwinds' ||
                   logProvider === 'openobserve' ||
                   logProvider === 'cubeapm' ||
-                  logProvider === 'signoz') &&
+                  logProvider === 'signoz' ||
+                  logProvider === 'sciencelogic') &&
                   providerType === 'metrics') ||
                   logProvider === 'ES') && (
                   <FilterDropdown
@@ -1876,7 +1882,8 @@ const LogQueryBuilderAutocomplete = ({
                             logProvider == 'solarwinds' ||
                             logProvider == 'openobserve' ||
                             logProvider == 'cubeapm' ||
-                            logProvider == 'signoz') &&
+                            logProvider == 'signoz' ||
+                            logProvider == 'sciencelogic') &&
                             providerType === 'metrics')) &&
                           !block.selectedMetric)
                       }

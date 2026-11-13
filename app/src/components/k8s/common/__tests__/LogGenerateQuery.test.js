@@ -71,3 +71,21 @@ describe('generateQuery — otel_clickhouse logs', () => {
     expect(generateQuery('otel_clickhouse', chips, [], '', undefined, undefined, 'logs')).not.toBe('');
   });
 });
+
+// ScienceLogic SL1 metrics are SL1's own presentation names, spaces and % included,
+// and its selector takes the same {label="value"} form as PromQL.
+describe('generateQuery — sciencelogic metrics', () => {
+  it('renders the Builder picks as a selector on the native metric name', () => {
+    const chips = [
+      { label: 'device', operator: '_eq', value: 'cart' },
+      { label: 'parent_device', operator: '_eq', value: 'default' },
+    ];
+    expect(generateQuery('sciencelogic', chips, [], 'CPU Overall Usage %', undefined, undefined, 'metrics')).toBe(
+      'CPU Overall Usage %{device="cart",parent_device="default"}'
+    );
+  });
+
+  it('keeps the bare metric name until a filter is picked', () => {
+    expect(generateQuery('sciencelogic', [], [], 'CPU Utilization', undefined, undefined, 'metrics')).toBe('CPU Utilization');
+  });
+});

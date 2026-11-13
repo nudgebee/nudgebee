@@ -48,6 +48,14 @@ func (f *fakeSL1K8s) ListDevices(context.Context, sl1client.DeviceFilter) (sl1cl
 	return sl1client.DevicePage{}, nil
 }
 
+func (f *fakeSL1K8s) Metrics(context.Context, string) ([]sl1client.MetricDef, error) {
+	return nil, nil
+}
+
+func (f *fakeSL1K8s) Devices(context.Context, sl1client.DeviceQuery) ([]sl1client.ClusterDevice, bool, error) {
+	return nil, false, nil
+}
+
 func (f *fakeSL1K8s) ClusterDevices(context.Context, string) (sl1client.Cluster, error) {
 	f.mu.Lock()
 	f.clusterCalls++

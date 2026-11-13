@@ -22,13 +22,84 @@ import (
 type fakeSL1Provider struct {
 	*fakeSL1
 	devices []sl1client.Device
+	// hier gives devices their class, parent and root for the GraphQL reads; a
+	// device missing from it has none.
+	hier map[string]sl1client.ClusterDevice
+	// aligned is the Dynamic Applications (GraphQL ids) aligned to each device.
+	aligned map[string][]string
+	// metrics is SL1's metric list per organization ("" = every organization).
+	metrics    map[string][]sl1client.MetricDef
+	metricsErr error
+	// metricsDelay holds the metric list back, honouring the caller's context.
+	metricsDelay time.Duration
+	// devicesErr fails the GraphQL device reads only; truncate marks them cut.
+	devicesErr error
+	truncate   bool
 	// leakOrg makes the organization filter return every device, the way a
 	// prefix-matching SL1 filter would.
 	leakOrg bool
 	listErr error
 
-	mu      sync.Mutex
-	filters []sl1client.DeviceFilter
+	mu           sync.Mutex
+	filters      []sl1client.DeviceFilter
+	metricsCalls int
+	deviceCalls  int
+}
+
+func (f *fakeSL1Provider) Metrics(ctx context.Context, org string) ([]sl1client.MetricDef, error) {
+	f.mu.Lock()
+	f.metricsCalls++
+	f.mu.Unlock()
+	if f.metricsDelay > 0 {
+		select {
+		case <-time.After(f.metricsDelay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if f.metricsErr != nil {
+		return nil, f.metricsErr
+	}
+	return f.metrics[org], nil
+}
+
+func (f *fakeSL1Provider) Devices(_ context.Context, q sl1client.DeviceQuery) ([]sl1client.ClusterDevice, bool, error) {
+	f.mu.Lock()
+	f.deviceCalls++
+	f.mu.Unlock()
+	if f.devicesErr != nil {
+		return nil, false, f.devicesErr
+	}
+	if f.listErr != nil {
+		return nil, false, f.listErr
+	}
+	var out []sl1client.ClusterDevice
+	for _, d := range f.devices {
+		if q.Org != "" && d.OrgID != q.Org && !f.leakOrg {
+			continue
+		}
+		if q.Name != "" && d.Name != q.Name {
+			continue
+		}
+		if len(q.AppIDs) > 0 && !sl1Overlaps(f.aligned[d.ID], q.AppIDs) {
+			continue
+		}
+		h := f.hier[d.ID]
+		h.ID, h.Name, h.OrgID = d.ID, d.Name, d.OrgID
+		out = append(out, h)
+	}
+	return out, f.truncate, nil
+}
+
+func sl1Overlaps(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (f *fakeSL1Provider) ListDevices(_ context.Context, flt sl1client.DeviceFilter) (sl1client.DevicePage, error) {
@@ -87,10 +158,20 @@ func useSL1Provider(t *testing.T, src *fakeSL1Provider, scope integrations.SL1Sc
 		return sl1client.Config{Key: "int-1"}, scope, cfgErr
 	}
 	sl1NewProviderSource = func(sl1client.Config) sl1ProviderSource { return src }
+	resetSL1BuilderCaches()
+	t.Cleanup(func() { sl1AccountConfig, sl1NewProviderSource = origCfg, origSrc })
+}
+
+func resetSL1BuilderCaches() {
 	sl1DeviceCacheMu.Lock()
 	sl1DeviceCache = map[string]sl1DeviceCacheEntry{}
 	sl1DeviceCacheMu.Unlock()
-	t.Cleanup(func() { sl1AccountConfig, sl1NewProviderSource = origCfg, origSrc })
+	sl1CatalogMu.Lock()
+	sl1CatalogCache = map[string]sl1CatalogEntry{}
+	sl1CatalogMu.Unlock()
+	sl1GraphDeviceMu.Lock()
+	sl1GraphDeviceCache = map[string]sl1GraphDeviceEntry{}
+	sl1GraphDeviceMu.Unlock()
 }
 
 func sl1Ctx() *security.RequestContext {
@@ -110,26 +191,55 @@ func sl1Query(t *testing.T, queries map[string]string) OutputMetricQuery {
 func TestParseSL1Selector(t *testing.T) {
 	sel, err := parseSL1Selector(` sl1{ device="FL1-Linux-02", app="Linux: CPU Performance",presentation="CPU Overall Usage %" } `)
 	require.NoError(t, err)
-	assert.Equal(t, sl1Selector{Device: "FL1-Linux-02", App: "Linux: CPU Performance", Presentation: "CPU Overall Usage %"}, sel)
+	assert.Equal(t, sl1Selector{Metric: "sl1", Device: "FL1-Linux-02", App: "Linux: CPU Performance", Presentation: "CPU Overall Usage %"}, sel)
 	assert.Equal(t, `sl1{device="FL1-Linux-02", app="Linux: CPU Performance", presentation="CPU Overall Usage %"}`, sel.String())
 
 	sel, err = parseSL1Selector(`sl1{device="a \"b\"",presentation="x"}`)
 	require.NoError(t, err)
 	assert.Equal(t, `a "b"`, sel.Device)
 
+	// SL1's own presentation names are metric names, spaces, %, parentheses and
+	// colons included: the name is everything before the first "{".
+	for q, want := range map[string]sl1Selector{
+		`CPU Overall Usage %{device="FL1-Linux-02"}`: {Metric: "CPU Overall Usage %", Presentation: "CPU Overall Usage %", Device: "FL1-Linux-02"},
+		`Load Average (5 min){device="x", parent_device="default", root_device="FL1-Open-Telemetry-Website", device_class="Deployment"}`: {
+			Metric: "Load Average (5 min)", Presentation: "Load Average (5 min)", Device: "x",
+			Parent: "default", Root: "FL1-Open-Telemetry-Website", Class: "Deployment"},
+		`Logical Disk: % Disk Used{device="d", presentation="Logical Disk: % Disk Used"}`: {
+			Metric: "Logical Disk: % Disk Used", Presentation: "Logical Disk: % Disk Used", Device: "d"},
+		`CPU Utilization`: {Metric: "CPU Utilization", Presentation: "CPU Utilization"},
+		`sl1`:             {Metric: "sl1"},
+		`sl1{device="cart", parent_device="default", presentation="CPU"}`: {Metric: "sl1", Device: "cart", Parent: "default", Presentation: "CPU"},
+		// PromQL also takes single quotes; \' is a quote inside them, " needs no escape.
+		`CPU{device='web-01'}`:                 {Metric: "CPU", Presentation: "CPU", Device: "web-01"},
+		`CPU{device='it\'s "db"', app='a\\b'}`: {Metric: "CPU", Presentation: "CPU", Device: `it's "db"`, App: `a\b`},
+	} {
+		got, err := parseSL1Selector(q)
+		require.NoError(t, err, q)
+		assert.Equal(t, want, got, q)
+		again, err := parseSL1Selector(got.String())
+		require.NoError(t, err, got.String())
+		assert.Equal(t, got, again, "String round-trips: %s", got.String())
+	}
+	assert.Equal(t, `Load Average (5 min){device="x", parent_device="p"}`,
+		sl1Selector{Metric: "Load Average (5 min)", Presentation: "Load Average (5 min)", Device: "x", Parent: "p"}.String())
+
 	for q, want := range map[string]string{
 		`rate(sl1{device="a"}[5m])`:                       "PromQL is not supported",
 		`sum(container_cpu_usage_seconds_total)`:          "PromQL is not supported",
-		`node_cpu_seconds_total{instance="x"}`:            "PromQL is not supported",
+		`node_cpu_seconds_total{instance="x"}`:            "unknown label",
 		`sl1{device=~"web.*"}`:                            "only exact matches",
-		`sl1{device!="web"}`:                              "label=",
+		`sl1{device!="web"}`:                              "only exact matches",
+		`CPU Utilization{device!="web"}`:                  "only exact matches",
 		`sl1{device="a", device="b"}`:                     "twice",
 		`sl1{device="a", index="2"}`:                      "unknown label",
-		`sl1{presentation="CPU"}`:                         "device is required",
-		`sl1{device=web}`:                                 "double quotes",
+		`CPU{device="a", presentation="Memory"}`:          "differs from the metric",
+		`sl1{device=web}`:                                 "double or single quotes",
+		`sl1{device='web}`:                                "unterminated",
 		`sl1{device="web}`:                                "unterminated",
 		`sl1{device="a"} or sl1{device="b"}`:              "expected label",
-		`sl1`:                                             "PromQL is not supported",
+		`{device="a"}`:                                    "PromQL is not supported",
+		``:                                                "PromQL is not supported",
 		`sl1{device="a"}[5m]`:                             "PromQL is not supported",
 		`max_over_time(sl1{device="a",presentation="x"})`: "PromQL is not supported",
 	} {
@@ -158,6 +268,25 @@ func TestSL1Query_UnitsComeFromTheCatalog(t *testing.T) {
 	require.Nil(t, r.Error)
 	assert.Equal(t, 228636.0*1024, r.Payload[0].Values[0], "Linux memory is KB in SL1")
 	assert.Contains(t, r.Note, "unit: bytes")
+}
+
+func TestSL1Query_UncataloguedUnitIsSL1sOwn(t *testing.T) {
+	src := trialSL1()
+	src.data["9000"] = sl1client.Series{"0": {1793641200: 3}}
+	src.metrics = map[string][]sl1client.MetricDef{"4": {{AppName: "Linux: ICMP Performance", Label: "Inbound Echos", Units: "echos"}}}
+	useSL1Provider(t, src, org4Scope(), nil)
+	q := map[string]string{"in": `Inbound Echos{device="FL1-Linux-02"}`}
+
+	r := sl1Query(t, q).Results[0]
+	require.Nil(t, r.Error)
+	assert.Equal(t, sl1UnitAsReported, r.Payload[0].Metric["unit"], "a query never waits for SL1's metric list")
+
+	_, err := (&SL1MetricSource{}).FetchMetricList(sl1Ctx(), FetchMetricsListRequest{AccountId: "acct-1"})
+	require.NoError(t, err)
+	r = sl1Query(t, q).Results[0]
+	require.Nil(t, r.Error)
+	assert.Equal(t, "echos", r.Payload[0].Metric["unit"])
+	assert.Contains(t, r.Note, "unit: echos")
 }
 
 func TestSL1Query_InstantKeepsTheLastSample(t *testing.T) {
@@ -242,16 +371,21 @@ func TestSL1Query_LimitsAndRefusals(t *testing.T) {
 	_, err := src.FetchMetricsQuery(sl1Ctx(), FetchMetricsRequest{AccountId: "acct-1", Queries: five})
 	assert.ErrorContains(t, err, "at most 4")
 
-	_, err = src.FetchMetricsQuery(sl1Ctx(), FetchMetricsRequest{AccountId: "acct-1",
+	out, err := src.FetchMetricsQuery(sl1Ctx(), FetchMetricsRequest{AccountId: "acct-1",
 		Queries: map[string]string{"a": `sl1{device="x"}`}, Labels: map[string]string{"ns": "a"}})
-	assert.ErrorContains(t, err, "label filters are not supported")
+	require.NoError(t, err)
+	assert.Contains(t, *out.Results[0].Error, `unknown label "ns"`, "a label SL1 does not have is refused, not ignored")
+
+	out, err = src.FetchMetricsQuery(sl1Ctx(), FetchMetricsRequest{AccountId: "acct-1", Queries: map[string]string{"a": `sl1{presentation="CPU Overall Usage %"}`}})
+	require.NoError(t, err)
+	assert.Contains(t, *out.Results[0].Error, "device is required")
 
 	_, err = src.WrapAggregate(`sl1{device="x"}`, "sum")
 	assert.Error(t, err)
 	expr, err := src.WrapAggregate(`sl1{device="x"}`, "")
 	assert.NoError(t, err)
 	assert.Equal(t, `sl1{device="x"}`, expr)
-	assert.Empty(t, src.GetSupportedOperators())
+	assert.Equal(t, []string{"_eq"}, src.GetSupportedOperators(), "the Builder offers = and asks for values after it")
 }
 
 func TestSL1Query_WindowIsClippedToRawRetention(t *testing.T) {
