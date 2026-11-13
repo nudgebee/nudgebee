@@ -15,13 +15,16 @@ const csvSanitize = (value) => {
   return str.replace(/"/g, '""').replace(/[\r\n]+/g, ' ');
 };
 
-const DownloadButton = ({ id, onClick, size = 'md' }) => {
-  const onDownloadClick = async () => {
+const DownloadButton = ({ id, onClick, size = 'md', onDone }) => {
+  // The download itself. `onDone` fires at the point the file is handed to the browser, so a caller
+  // that opts in can confirm the save instead of guessing from the click.
+  const runDownload = async () => {
     if (onClick) {
       let options = await onClick();
       if (options.data) {
         let blob = new Blob([options.data], { type: options.fileType || 'application/octet-stream' });
         saveAs(blob, options.fileName || 'data.txt');
+        onDone?.();
       } else if (options.canvasId) {
         if (Array.isArray(options.canvasId)) {
           // generate image for each id and merge them
@@ -51,6 +54,7 @@ const DownloadButton = ({ id, onClick, size = 'md' }) => {
           }
           canvas.toBlob(function (blob) {
             saveAs(blob, options.fileName || 'data.png');
+            onDone?.();
             setTimeout(() => {
               canvas.remove();
             }, 1000);
@@ -66,6 +70,7 @@ const DownloadButton = ({ id, onClick, size = 'md' }) => {
           ctx.drawImage(srcCanvas, 0, 0);
           canvas.toBlob(function (blob) {
             saveAs(blob, options.fileName || 'data.png');
+            onDone?.();
           });
         }
       } else if (options.table) {
@@ -80,6 +85,7 @@ const DownloadButton = ({ id, onClick, size = 'md' }) => {
         });
         let blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
         saveAs(blob, options.fileName || 'data.csv');
+        onDone?.();
       } else if (options.tableId) {
         let csvContent = '';
         let oTable = document.getElementById(options.tableId);
@@ -114,6 +120,23 @@ const DownloadButton = ({ id, onClick, size = 'md' }) => {
         });
         let blob = new Blob([csvContent + csvData], { type: 'text/csv;charset=utf-8' });
         saveAs(blob, options.fileName || 'data.txt');
+        onDone?.();
+      }
+    }
+  };
+
+  // A handler that rejects, or a save that throws, reaches the caller as an error instead of an
+  // unhandled rejection. Without `onDone` there is nobody to tell, so it is logged rather than
+  // swallowed. The canvas branches save inside a toBlob callback, so a throw there escapes this
+  // catch and they report success only — no caller needs their failures yet.
+  const onDownloadClick = async () => {
+    try {
+      await runDownload();
+    } catch (error) {
+      if (onDone) {
+        onDone(error);
+      } else {
+        console.error('Download failed:', error);
       }
     }
   };
@@ -137,6 +160,7 @@ const DownloadButton = ({ id, onClick, size = 'md' }) => {
 DownloadButton.propTypes = {
   id: PropTypes.string,
   onClick: PropTypes.func,
+  onDone: PropTypes.func,
 };
 
 export default DownloadButton;
