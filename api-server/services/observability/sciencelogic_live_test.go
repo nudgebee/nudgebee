@@ -221,7 +221,18 @@ func TestLiveSL1_KubernetesUtilisation(t *testing.T) {
 		require.InDelta(t, cpuTotal, last(node["cpu_total"]), 0.05*cpuTotal, "one node's estimated capacity is the cluster's capacity")
 		memTotal := last(cluster["mem_total"])
 		require.InDelta(t, memTotal, last(node["mem_total"]), 0.05*memTotal, "one node's estimated memory is the cluster's")
+		t.Logf("node mem_total %.0f B (%s); cluster %.0f B", last(node["mem_total"]), node["mem_total"].Note, memTotal)
+		if strings.Contains(node["mem_total"].Note, "Physical Memory Size") {
+			require.InDelta(t, memTotal, last(node["mem_total"]), 1e-6*memTotal, "a measured size is the one node's cluster capacity exactly")
+		}
 	}
+
+	// The node trends page: kind "node", no node named, one series per node.
+	active := askAt(map[string]any{"kind": "node", "metrics": []any{"active_nodes"}}, false)["active_nodes"]
+	require.Nil(t, active.Error, active.Note)
+	require.Len(t, active.Payload, len(nodes), "every node that reports is counted")
+	require.Greater(t, len(active.Payload[0].Timestamps), 1, "a range: one point per poll slot")
+	t.Logf("active_nodes: %d series, %d timestamps on the first (%s)", len(active.Payload), len(active.Payload[0].Timestamps), active.Note)
 }
 
 // TestLiveSL1_Builder walks the Query Metrics Builder against a real SL1 for a

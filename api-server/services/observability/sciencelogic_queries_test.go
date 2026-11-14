@@ -292,7 +292,8 @@ func TestSL1Utilisation_NotesSayWhy(t *testing.T) {
 		"several series": {map[string]any{"kind": "deployment", "workload_namespace": "default", "workload_name": "cart"}, customerScope, func(f *fakeSL1K8s) {
 			f.data["446|c-cpu"] = sl1client.Series{"0": {sl1T0: 1}, "1": {sl1T0: 2}}
 		}, "expects one total"},
-		"unknown node": {map[string]any{"kind": "node", "node_name": "ip-9.*"}, customerScope, nil, "no node named"},
+		"unknown node":  {map[string]any{"kind": "node", "node_name": "ip-9.*"}, customerScope, nil, "no node named"},
+		"no node named": {map[string]any{"kind": "node"}, customerScope, nil, "names none"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -535,4 +536,108 @@ func TestSL1Utilisation_CancelledRequestSaysSo(t *testing.T) {
 	jobs := []*sl1Job{{key: "cpu_usage", device: sl1client.ClusterDevice{ID: "446"}, src: sl1WorkloadKeys[KeyCPUUsage]}}
 	f.run(ctx, jobs)
 	assert.ErrorIs(t, jobs[0].err, context.Canceled)
+}
+
+// The node trends page asks for active_nodes with kind "node" and no node named:
+// every node, one series each, value 1, on timestamps the nodes share.
+func TestSL1Utilisation_ActiveNodesCountsEveryNodeOnASharedGrid(t *testing.T) {
+	useSL1K8s(t, trialK8s(), customerScope)
+	got := sl1Utilisation(t, map[string]any{"kind": "node", "metrics": []any{"active_nodes", "cpu_usage"}}, false)
+
+	active := got["active_nodes"]
+	require.Nil(t, active.Error, active.Note)
+	assert.Empty(t, active.Note)
+	require.Len(t, active.Payload, 2, "one series per node")
+	assert.Equal(t, map[string]string{"node": "ip-172-31-78-149"}, active.Payload[0].Metric)
+	assert.Equal(t, map[string]string{"node": "ip-172-31-78-150"}, active.Payload[1].Metric)
+	// The nodes poll 6 s apart; the page counts nodes per timestamp, so they must line up.
+	assert.Equal(t, active.Payload[0].Timestamps, active.Payload[1].Timestamps)
+	assert.Equal(t, []int64{sl1T0, sl1T0 + 60, sl1T0 + 120}, active.Payload[0].Timestamps)
+	assert.Equal(t, []float64{1, 1, 1}, active.Payload[0].Values)
+
+	other := got["cpu_usage"]
+	assert.Empty(t, other.Payload, "with no node named only active_nodes is answered")
+	assert.Contains(t, other.Note, "names none")
+}
+
+func TestSL1Utilisation_ActiveNodesLeavesOutANodeWithoutPolls(t *testing.T) {
+	src := trialK8s()
+	src.index["426"] = []sl1client.Presentation{src.index["426"][1]} // no CPU Cores
+	useSL1K8s(t, src, customerScope)
+	got := sl1Utilisation(t, map[string]any{"kind": "node", "metrics": []any{"active_nodes"}}, false)
+
+	active := got["active_nodes"]
+	require.Nil(t, active.Error, active.Note)
+	require.Len(t, active.Payload, 1)
+	assert.Equal(t, "ip-172-31-78-149", active.Payload[0].Metric["node"])
+	assert.Contains(t, active.Note, "1 of 2 nodes have no Kubernetes: Node Performance / CPU Cores")
+}
+
+// A node SL1 also monitors as a Linux host has its memory size measured; the
+// others keep the estimate, and the note says which is which.
+func TestSL1Utilisation_NodeMemoryIsMeasuredWhenSL1HasIt(t *testing.T) {
+	src := trialK8s()
+	src.index["425"] = append(append([]sl1client.Presentation{}, src.index["425"]...),
+		sl1client.Presentation{App: "Linux: Memory Performance", Name: "Physical Memory Size", ID: "l-memsize", DataFound: true, CollectionEnabled: true})
+	src.data["425|l-memsize"] = sl1At(5, 32314204, 32314204) // KiB
+	useSL1K8s(t, src, customerScope)
+	got := sl1Utilisation(t, map[string]any{
+		"kind": "node", "node_name": "ip-172-31-78-149|ip-172-31-78-150",
+		"metrics": []any{"mem_total", "cpu_total"},
+	}, false)
+
+	mem := got["mem_total"]
+	require.Nil(t, mem.Error, mem.Note)
+	require.Len(t, mem.Payload, 2)
+	byNode := map[string]Result{}
+	for _, r := range mem.Payload {
+		byNode[r.Metric["node"]] = r
+	}
+	measured := byNode["ip-172-31-78-149"]
+	assert.Equal(t, []float64{33089744896, 33089744896}, measured.Values, "SL1's KiB, as bytes")
+	assert.Len(t, measured.Timestamps, 2, "the size's own polls")
+	assert.InDelta(t, 1024.0/0.5*(1<<20), byNode["ip-172-31-78-150"].Values[0], 1, "no Linux memory: estimated")
+	assert.Contains(t, mem.Note, "Physical Memory Size; this is the node's capacity, not allocatable")
+	assert.Contains(t, mem.Note, "estimated as usage ÷ utilisation")
+	assert.Contains(t, got["cpu_total"].Note, "estimated", "SL1 has no node core count: CPU stays an estimate")
+}
+
+// A poll drifting across a slot boundary must not leave a hole (899 s then 1201 s
+// floors to 600 and 1200); a real outage, longer than two steps, stays empty.
+func TestSL1PresenceSlots_DriftLeavesNoHoleAndAnOutageStaysEmpty(t *testing.T) {
+	got := sl1PresenceSlots(sl1Points{899: 5, 1201: 5, 1499: 5, 2700: 5}, 300)
+	assert.Equal(t, sl1Points{600: 1, 900: 1, 1200: 1, 2700: 1}, got)
+}
+
+func TestSL1Utilisation_FailedSizeReadIsNotedAndEstimated(t *testing.T) {
+	src := trialK8s()
+	src.index["425"] = append(append([]sl1client.Presentation{}, src.index["425"]...),
+		sl1client.Presentation{App: "Linux: Memory Performance", Name: "Physical Memory Size", ID: "l-memsize", DataFound: true, CollectionEnabled: true})
+	useSL1K8s(t, src, customerScope)
+	f := &sl1UtilFetch{session: &sl1Session{cfg: sl1client.Config{Key: "int-1"}, src: src}}
+	node := sl1client.ClusterDevice{ID: "425", Name: "ip-172-31-78-149", Kind: "Master Node"}
+	usage := &sl1Job{key: "mem_total", device: node, src: sl1UtilSource{sl1K8sNode, sl1NodeMemory}}
+	pct := &sl1Job{key: "mem_total", device: node, src: sl1UtilSource{sl1K8sNode, sl1NodeMemoryPct}}
+	f.run(context.Background(), []*sl1Job{usage, pct})
+	size := &sl1Job{key: "mem_total", device: node, src: sl1NodeMemorySize, err: errors.New("SL1 returned 500")}
+	r := sl1CapacityResult("mem_total", "q", []*sl1Job{usage, pct}, []*sl1Job{size})
+	require.Nil(t, r.Error)
+	require.Len(t, r.Payload, 1, "falls back to the estimate")
+	assert.Contains(t, r.Note, "estimated as usage ÷ utilisation")
+	assert.Contains(t, r.Note, "1 of 1 nodes' Physical Memory Size could not be read")
+}
+
+func TestSL1Catalog_NodeMemorySizeIsNotAnAlertCardLine(t *testing.T) {
+	linux := []sl1client.Presentation{}
+	for _, name := range []string{"CPU Overall Usage %", "Physical Memory Utilization", "Physical Memory Used", "Physical Memory Size"} {
+		app := "Linux: Memory Performance"
+		if name == "CPU Overall Usage %" {
+			app = "Linux: CPU Performance"
+		}
+		linux = append(linux, sl1client.Presentation{App: app, Name: name, ID: name, DataFound: true, CollectionEnabled: true})
+	}
+	for _, sel := range selectSL1Presentations(linux) {
+		assert.NotEqual(t, "Physical Memory Size", sel.metric.Pres)
+	}
+	assert.Equal(t, 1024.0, sl1MetricFor(linux[3]).Scale, "the utilisation keys still read it as KiB")
 }

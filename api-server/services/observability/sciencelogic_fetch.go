@@ -26,6 +26,9 @@ type sl1Metric struct {
 	Scale float64
 	// Percent metrics with many indexes reduce to avg and max; others to a sum.
 	Percent bool
+	// UtilisationOnly entries give a unit and scale to the utilisation keys and
+	// the query builder but are never an alert card's presentation.
+	UtilisationOnly bool
 }
 
 const sl1UnitAsReported = "as reported by SL1"
@@ -87,6 +90,9 @@ var sl1PresentationCatalog = []sl1Metric{
 	{App: "Kubernetes: Cluster Performance", Pres: "Total CPU Requests", Unit: "cores", Scale: 1},
 	{App: "Kubernetes: Cluster Performance", Pres: "Total Memory Capacity", Unit: "bytes", Scale: 1e6},
 	{App: "Kubernetes: Cluster Performance", Pres: "Total Memory Requests", Unit: "bytes", Scale: 1e6},
+	// A Kubernetes node's memory size when SL1 also monitors it as a Linux host: KiB.
+	// Not a card line: a Linux host's card would otherwise gain it as a fifth.
+	{App: "Linux: Memory Performance", Pres: "Physical Memory Size", Unit: "bytes", Scale: 1024, UtilisationOnly: true},
 }
 
 const (
@@ -198,6 +204,9 @@ func selectSL1Presentations(index []sl1client.Presentation) []sl1Selected {
 	}
 	var out []sl1Selected
 	for _, m := range sl1PresentationCatalog {
+		if m.UtilisationOnly {
+			continue
+		}
 		if p, ok := byName[m.App+"\x00"+m.Pres]; ok {
 			out = append(out, sl1Selected{metric: m, id: p.ID})
 			if len(out) == sl1MaxPresentations {

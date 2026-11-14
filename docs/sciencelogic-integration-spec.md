@@ -139,15 +139,17 @@ A Kubernetes account whose metrics provider is SL1 shows SL1's numbers on its wo
 | Node Performance / CPU Utilization, Memory Utilization | % | answer `cpu_usage_percent` / `memory_usage_percent` per node; with usage they estimate the node's capacity (`cpu_total` / `mem_total` at node scope), which SL1 does not report |
 | Cluster Performance / Total CPU Capacity, Requests | cores | capacity 8; requests 1.595 = the controllers' requests summed |
 | Cluster Performance / Total Memory Capacity, Requests | MB | capacity 33089.74 = the node's 32314204 KiB in MB |
+| Linux: Memory Performance / Physical Memory Size (on the node device) | KiB | 32314204 KiB = 33089744896 B, the cluster's Total Memory Capacity exactly; answers node-scope `mem_total` when SL1 also monitors the node as a Linux host |
 
 Each of these presentations has one index (the PowerPack totals per controller, node and cluster). A presentation that comes back with several is reported, not summed.
 
 **What is answered.**
 - Workload: `cpu_usage`, `memory_usage`, `cpu_request`, `cpu_limit`, `memory_request`, `memory_limit`, and for Deployments and Stateful Sets `replica_defined`, `replica_ready`.
-- Node: `cpu_usage`, `memory_usage` (summed over the matched nodes) and `cpu_usage_line`, `memory_usage_line` (one series per node, labelled `node`).
+- Node: `cpu_usage`, `memory_usage` (summed over the matched nodes) and `cpu_usage_line`, `memory_usage_line` (one series per node, labelled `node`). `mem_total` is the node's Physical Memory Size where SL1 has it, otherwise estimated; `cpu_total` is always estimated (SL1 has no per-node core count).
+- Node trends page (kind `node`, no node named): only `active_nodes`, one series per node, value 1, at each 5-minute slot the node reported its CPU Cores (polls floored to a shared grid, so the page's count per timestamp lines up). The other node keys still need a node name.
 - Cluster: `cpu_total`, `mem_total`, `cpu_request`, `memory_request` from the cluster device; `cpu_real`, `mem_real`, `cpu_usage_trend`, `mem_usage_trend` as the nodes' sum per poll (each poll is matched with every other node's nearest sample within one polling interval, and left out if a node has none, so a missed poll never shows as a dip; a node with no samples at all is left out of the sum with a note); `p50_*`, `p90_*`, `max_usage_*` as that sum's percentile or maximum over the window.
 
-**What gets a note.** Anything about a pod or container (SL1 has no pod devices): pod-scoped requests, `*_by_pod` keys, and the alert cards that ask about a pod, which are most of them. Namespace totals (namespace devices carry no data). `pod_count` (SL1's counts include ended pods). Cluster `cpu_limit` / `memory_limit` (SL1 has none; the overview shows "-"). Rollouts and CronJobs. Windows over 24 h are cut to the last 24 h with a note. Rightsizing, forecasts, HPA and overcommit still refuse SL1.
+**What gets a note.** Anything about a pod or container (SL1 has no pod devices): pod-scoped requests, `*_by_pod` keys, and the alert cards that ask about a pod, which are most of them. Namespace totals (namespace devices carry no data). `pod_count` and `no_of_pods` (SL1's counts include ended pods: 113 pods against a 110-pod capacity on the trial, and 43 for `frontend`'s 1 replica). Cluster `cpu_limit` / `memory_limit` (SL1 has none; the overview shows "-"). Rollouts and CronJobs. Windows over 24 h are cut to the last 24 h with a note. Rightsizing, forecasts, HPA and overcommit still refuse SL1.
 
 **Load.** A workload page is one index read (cached ten minutes per device) and one data read per key. A node list costs one data read per node and key. These share the integration's per-process request slots with alert evidence; a slot wait is reported as Nudgebee throttling, never as SL1 down.
 
