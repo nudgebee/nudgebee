@@ -138,6 +138,9 @@ const ACTION_OVERRIDES: Record<string, PermissionClass> = {
   bees_update_approvals: 'Execute',
   // Asks for the same access as the rollback it previews (ApplyEventResolution).
   events_check_rollback: 'Write',
+  // Starting a similar-incidents search is granted like reading the report it sits
+  // under (ai_get_recommendation, which also starts an investigation): see MODULE_OVERRIDES.
+  events_generate_similar_incidents: 'Read',
   // A batch read of resource owners; `resolve` is not an operation here.
   ownership_resolve: 'Read',
   // The flight checks run kubectl/AWS describe through the relay and store the
@@ -177,6 +180,11 @@ const MODULE_OVERRIDES: Record<string, string> = {
   // A forecast of a metric: the handler reads it with the metrics grant, as the
   // AI's metric_forecast tool does.
   forecast_generate: 'metrics',
+  // The similar-incidents block lives under the event's root-cause report, so a
+  // custom role that can read the report (ai_get_recommendation, ai_generation:Read)
+  // reaches it too; llm-server then applies the report's own account check (#42424).
+  events_get_similar_incidents: 'ai_generation',
+  events_generate_similar_incidents: 'ai_generation',
   // Channel↔account mapping is Slack/Teams/etc. platform config, so it's
   // governed by the "Message Platform" (messagingplatforms) permission, not
   // notifications. Read (`_v2`) + the three write mutations move together.

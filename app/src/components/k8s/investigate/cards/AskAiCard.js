@@ -20,6 +20,7 @@ import { remediationLinkText, splitAtNextSteps } from '@components/k8s/investiga
 import { hasFeatureAccess, hasWriteAccess } from '@lib/auth';
 import SimpleDiffViewer from '@shared/viewers/SimpleDiffViewer';
 import EventRaisePrPanel from './EventRaisePrPanel';
+import SimilarIncidents from './SimilarIncidents';
 import { FiArrowRight } from 'react-icons/fi';
 import { useConversationSuggestions } from '@hooks/useConversationSuggestions';
 import { safeJSONParse } from '@utils/common';
@@ -1467,6 +1468,11 @@ class AskAiCard {
           })()}
 
           {!isRegenerating && renderExtras()}
+
+          {/* Similar past incidents: mounted once the live report has completed; it reads its own stored search. */}
+          {!isRegenerating && !isViewingHistory && localAiData?.status?.toLowerCase() === 'completed' && event?.id && event?.cloud_account_id && (
+            <SimilarIncidents accountId={event.cloud_account_id} eventId={event.id} />
+          )}
 
           {/* Follow-up conversation messages */}
           {!isRegenerating && !isViewingHistory && followUpMessages.length > 0 && (

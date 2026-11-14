@@ -789,6 +789,40 @@ actions:
       timeout: 900
     permissions:
       - role: tenant_admin
+  - name: events_get_similar_incidents
+    comment: Get the stored search for past incidents with the same cause as an event's root cause, and whether it is stale
+    definition:
+      kind: synchronous
+      handler: '{{LLM_SERVER_URL}}/v1/analyze/event/similar-incidents'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+      timeout: 30
+    permissions:
+      - role: k8s_namespace_admin_readonly
+      - role: k8s_namespace_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+      - role: account_admin_readonly
+      - role: account_admin
+  - name: events_generate_similar_incidents
+    comment: Start a search for past incidents with the same cause as an event's root cause; returns at once, poll the get action
+    definition:
+      kind: synchronous
+      handler: '{{LLM_SERVER_URL}}/v1/analyze/event/similar-incidents/generate'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+      timeout: 30
+    permissions:
+      - role: k8s_namespace_admin_readonly
+      - role: k8s_namespace_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+      - role: account_admin_readonly
+      - role: account_admin
   - name: ai_aggregate_tool_usage
     comment: Aggregate tool usage into a leaderboard by calls, errors, and cost
     definition:

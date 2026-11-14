@@ -64,6 +64,7 @@ const (
 	PromptMemoryPrestep                      = "memory_prestep"
 	PromptMemorySaver                        = "memory_saver"
 	PromptAlertPlaybookWriter                = "alert_playbook_writer"
+	PromptSimilarIncidentsJudge              = "similar_incidents_judge"
 	PromptAgentLlm                           = "agent_llm"
 	PromptAnswerConfidence                   = "answer_confidence"
 	PromptResponseFormatter                  = "response_formatter"
@@ -127,6 +128,7 @@ var promptCategories = map[string]PromptCategory{
 	PromptMemoryPrestep:                      CategoryUtilities,
 	PromptMemorySaver:                        CategoryUtilities,
 	PromptAlertPlaybookWriter:                CategoryUtilities,
+	PromptSimilarIncidentsJudge:              CategoryUtilities,
 	PromptAgentLlm:                           CategoryUtilities,
 	PromptResponseFormatter:                  CategoryUtilities,
 	PromptResponseFormatterSlack:             CategoryUtilities,

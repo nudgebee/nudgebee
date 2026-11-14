@@ -312,6 +312,17 @@ func handleAnalysisApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) 
 		processEventAnalysis(c, tracer, meter)
 	})
 
+	// Similar past incidents below a completed report (#42424): get reads the stored search, generate starts one.
+	groupV2.POST("/event/similar-incidents", func(c *gin.Context) {
+		common.MetricsApiRequestsTotal("similar_incidents_get")
+		serveSimilarIncidents(c, tracer, meter, HandleGetSimilarIncidentsApi)
+	})
+
+	groupV2.POST("/event/similar-incidents/generate", func(c *gin.Context) {
+		common.MetricsApiRequestsTotal("similar_incidents_generate")
+		serveSimilarIncidents(c, tracer, meter, HandleGenerateSimilarIncidentsApi)
+	})
+
 	groupV2.POST("/remediation/generate", func(c *gin.Context) {
 		common.MetricsApiRequestsTotal("remediation_generate")
 		processRemediationGenerate(c, tracer, meter)
