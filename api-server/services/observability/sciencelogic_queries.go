@@ -59,13 +59,35 @@ var sl1WorkloadKeys = map[UtilisationKey]sl1UtilSource{
 	KeyReplicaReady:   {sl1K8sController, "Ready Replicas Status"},
 }
 
-// sl1NodeKeys are read from the matched nodes: the _line keys one series per
-// node, the others summed across them.
+const (
+	sl1NodeCPUPct    = "CPU Utilization"
+	sl1NodeMemoryPct = "Memory Utilization"
+)
+
+// sl1NodeCapacityKeys are a node's size, which SL1 does not report: estimated from
+// its usage and the utilisation SL1 computes against that size. Prometheus answers
+// these keys at node scope from allocatable; SL1's estimate is capacity.
+var sl1NodeCapacityKeys = map[UtilisationKey][2]string{
+	KeyCPUTotal: {sl1NodeCPU, sl1NodeCPUPct},
+	KeyMemTotal: {sl1NodeMemory, sl1NodeMemoryPct},
+}
+
+const (
+	sl1CapacityNote = "estimated as usage ÷ utilisation; this is the node's capacity, SL1 reports no allocatable"
+	sl1TooIdleNote  = "node too idle to estimate capacity"
+	// sl1MinCapacityPct skips polls whose utilisation is too small to divide by.
+	sl1MinCapacityPct = 5.0
+)
+
+// sl1NodeKeys are read from the matched nodes: the _line and percent keys one
+// series per node, the others summed across them.
 var sl1NodeKeys = map[UtilisationKey]sl1UtilSource{
-	KeyCPUUsage:        {sl1K8sNode, sl1NodeCPU},
-	KeyMemoryUsage:     {sl1K8sNode, sl1NodeMemory},
-	KeyCPUUsageLine:    {sl1K8sNode, sl1NodeCPU},
-	KeyMemoryUsageLine: {sl1K8sNode, sl1NodeMemory},
+	KeyCPUUsage:           {sl1K8sNode, sl1NodeCPU},
+	KeyMemoryUsage:        {sl1K8sNode, sl1NodeMemory},
+	KeyCPUUsageLine:       {sl1K8sNode, sl1NodeCPU},
+	KeyMemoryUsageLine:    {sl1K8sNode, sl1NodeMemory},
+	KeyCPUUsagePercent:    {sl1K8sNode, sl1NodeCPUPct},
+	KeyMemoryUsagePercent: {sl1K8sNode, sl1NodeMemoryPct},
 }
 
 // sl1ClusterKeys are read from the cluster's own device. SL1 has no cluster-wide
@@ -231,9 +253,7 @@ func fetchSL1Utilisation(ctx *security.RequestContext, req GetUtilisationTrendRe
 				lastSampleOnly(&results[i].Payload[j])
 			}
 		}
-		if clipNote != "" {
-			results[i].Note = clipNote
-		}
+		sl1AddNote(&results[i], clipNote)
 	}
 	orionCollapseOverTime(results, meta)
 	for _, k := range keys {
@@ -263,6 +283,24 @@ func sl1HasResult(results []QueryResult, key string) bool {
 		}
 	}
 	return false
+}
+
+// sl1AddNote appends a note to a result's own, unless the result failed.
+func sl1AddNote(r *QueryResult, note string) {
+	if note == "" || r.Error != nil {
+		return
+	}
+	r.Note = strings.TrimPrefix(r.Note+"; "+note, "; ")
+}
+
+// sl1TruncatedNote says the cluster read stopped at the client's cap, so a device
+// past it was not seen and a sum over nodes may be partial.
+func sl1TruncatedNote(cluster sl1client.Cluster) string {
+	if !cluster.Truncated {
+		return ""
+	}
+	return fmt.Sprintf("ScienceLogic SL1 lists more than %d devices under cluster %s; only the first %d were read",
+		sl1client.MaxClusterDevices, cluster.Root.Name, sl1client.MaxClusterDevices)
 }
 
 func sl1UtilisationNotes(keys []string, note string) OutputMetricQuery {
@@ -571,7 +609,11 @@ func (f *sl1UtilFetch) workload(ctx context.Context, cluster sl1client.Cluster, 
 	}
 	switch len(matches) {
 	case 0:
-		return sl1UtilisationNotes(keys, fmt.Sprintf("ScienceLogic SL1 has no %s named %s in namespace %s on cluster %s", kind, meta.Name, meta.Namespace, cluster.Root.Name)).Results
+		miss := fmt.Sprintf("ScienceLogic SL1 has no %s named %s in namespace %s on cluster %s", kind, meta.Name, meta.Namespace, cluster.Root.Name)
+		if cluster.Truncated {
+			miss += fmt.Sprintf(" among the first %d devices; %s", sl1client.MaxClusterDevices, sl1TruncatedNote(cluster))
+		}
+		return sl1UtilisationNotes(keys, miss).Results
 	case 1:
 	default:
 		return sl1UtilisationNotes(keys, fmt.Sprintf("ScienceLogic SL1 has %d controllers named %s in namespace %s on cluster %s; set the workload's kind", len(matches), meta.Name, meta.Namespace, cluster.Root.Name)).Results
@@ -632,21 +674,170 @@ func sl1MatchNodes(nodes []sl1client.ClusterDevice, nodeName string) []sl1client
 
 // nodes answers node-scoped keys for the named nodes.
 func (f *sl1UtilFetch) nodes(ctx context.Context, cluster sl1client.Cluster, nodeName string, keys []string) []QueryResult {
+	truncated := sl1TruncatedNote(cluster)
 	matched := sl1MatchNodes(sl1Nodes(cluster), nodeName)
 	if len(matched) == 0 {
-		return sl1UtilisationNotes(keys, fmt.Sprintf("ScienceLogic SL1 has no node named %s on cluster %s", nodeName, cluster.Root.Name)).Results
+		miss := fmt.Sprintf("ScienceLogic SL1 has no node named %s on cluster %s", nodeName, cluster.Root.Name)
+		if truncated != "" {
+			miss += "; " + truncated
+		}
+		return sl1UtilisationNotes(keys, miss).Results
 	}
 	capNote := ""
 	if len(matched) > sl1MaxUtilNodes {
 		matched, capNote = matched[:sl1MaxUtilNodes], fmt.Sprintf("only the first %d nodes are read from ScienceLogic SL1", sl1MaxUtilNodes)
 	}
 	results := f.perNode(ctx, matched, keys, sl1NodeKeys)
+	results = append(results, f.nodeCapacity(ctx, matched, keys)...)
 	for i := range results {
-		if capNote != "" && results[i].Error == nil {
-			results[i].Note = strings.TrimPrefix(results[i].Note+"; "+capNote, "; ")
-		}
+		sl1AddNote(&results[i], capNote)
+		sl1AddNote(&results[i], truncated)
 	}
 	return results
+}
+
+// nodeCapacity estimates each node's size, which SL1 does not report, from usage
+// and the utilisation SL1 computes against that size: the median, over polls, of
+// usage ÷ utilisation, stamped on every usage poll. A poll whose utilisation is
+// under sl1MinCapacityPct is skipped, as dividing by it magnifies rounding.
+func (f *sl1UtilFetch) nodeCapacity(ctx context.Context, nodes []sl1client.ClusterDevice, keys []string) []QueryResult {
+	type keyJobs struct {
+		key  string
+		jobs []*sl1Job // per node: usage, then utilisation
+	}
+	var order []keyJobs
+	var all []*sl1Job
+	for _, k := range keys {
+		pres, ok := sl1NodeCapacityKeys[UtilisationKey(k)]
+		if !ok {
+			continue
+		}
+		kj := keyJobs{key: k}
+		for _, n := range nodes {
+			usage := &sl1Job{key: k, device: n, src: sl1UtilSource{sl1K8sNode, pres[0]}}
+			pct := &sl1Job{key: k, device: n, src: sl1UtilSource{sl1K8sNode, pres[1]}}
+			kj.jobs = append(kj.jobs, usage, pct)
+			all = append(all, usage, pct)
+		}
+		order = append(order, kj)
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	f.run(ctx, all)
+	out := make([]QueryResult, 0, len(order))
+	for _, kj := range order {
+		pres := sl1NodeCapacityKeys[UtilisationKey(kj.key)]
+		query := fmt.Sprintf("sl1 %d node(s) of %s · %s / %s ÷ %s", len(nodes), nodes[0].Name, sl1K8sNode, pres[0], pres[1])
+		out = append(out, sl1CapacityResult(kj.key, query, kj.jobs))
+	}
+	return out
+}
+
+// sl1CapacityResult answers each node on its own: a node SL1 cannot estimate is
+// named in the note, and the others keep their estimate.
+func sl1CapacityResult(key, query string, jobs []*sl1Job) QueryResult {
+	qr := QueryResult{QueryKey: key, Query: query, Payload: []Result{}}
+	var series []Result
+	var notes []string
+	var firstErr error
+	failed, idle, empty := 0, 0, 0
+	for i := 0; i+1 < len(jobs); i += 2 {
+		usage, pct := jobs[i], jobs[i+1]
+		switch {
+		case usage.err != nil || pct.err != nil:
+			if firstErr == nil {
+				firstErr = usage.err
+				if firstErr == nil {
+					firstErr = pct.err
+				}
+			}
+			failed++
+			continue
+		case usage.note != "":
+			notes = append(notes, usage.note)
+			continue
+		case pct.note != "":
+			notes = append(notes, pct.note)
+			continue
+		case len(usage.points) == 0 || len(pct.points) == 0:
+			empty++
+			continue
+		}
+		capacity, ok := sl1Capacity(usage.points, pct.points)
+		if !ok {
+			idle++
+			continue
+		}
+		stamped := sl1Points{}
+		for t := range usage.points {
+			stamped[t] = capacity
+		}
+		series = append(series, sl1Series(map[string]string{"node": usage.device.Name}, stamped))
+	}
+	nodes := len(jobs) / 2
+	if failed == nodes && firstErr != nil {
+		msg := firstErr.Error()
+		qr.Error, qr.Note = &msg, "Query failed: "+msg
+		return qr
+	}
+	if len(series) > 0 {
+		qr.Payload = series
+		notes = append([]string{sl1CapacityNote}, notes...)
+	}
+	if idle > 0 {
+		if idle == nodes {
+			notes = append(notes, sl1TooIdleNote)
+		} else {
+			notes = append(notes, fmt.Sprintf("%d of %d nodes too idle to estimate capacity", idle, nodes))
+		}
+	}
+	if empty > 0 {
+		notes = append(notes, fmt.Sprintf("%d of %d nodes have no samples in this window", empty, nodes))
+	}
+	if failed > 0 {
+		notes = append(notes, fmt.Sprintf("%d of %d nodes could not be read: %v", failed, nodes, firstErr))
+	}
+	qr.Note = strings.Join(notes, "; ")
+	return qr
+}
+
+// sl1Capacity is the median of usage ÷ (utilisation/100) over usage polls paired
+// with the nearest utilisation poll within one polling interval.
+func sl1Capacity(usage, pct sl1Points) (float64, bool) {
+	if len(usage) == 0 || len(pct) == 0 {
+		return 0, false
+	}
+	pts := make([]int64, 0, len(pct))
+	for t := range pct {
+		pts = append(pts, t)
+	}
+	sort.Slice(pts, func(i, j int) bool { return pts[i] < pts[j] })
+	width := int64(60)
+	if g := sl1MedianGap(pct); g > width {
+		width = g
+	}
+	var ratios []float64
+	for t, u := range usage {
+		nearest, found := sl1Nearest(pts, t)
+		if !found || absInt64(nearest-t) > width {
+			continue
+		}
+		p := pct[nearest]
+		if p < sl1MinCapacityPct {
+			continue
+		}
+		ratios = append(ratios, u/(p/100))
+	}
+	if len(ratios) == 0 {
+		return 0, false
+	}
+	sort.Float64s(ratios)
+	mid := len(ratios) / 2
+	if len(ratios)%2 == 1 {
+		return ratios[mid], true
+	}
+	return (ratios[mid-1] + ratios[mid]) / 2, true
 }
 
 // perNode reads each key from every node: the _line keys keep a series per node,
@@ -672,7 +863,8 @@ func (f *sl1UtilFetch) perNode(ctx context.Context, nodes []sl1client.ClusterDev
 	for _, k := range order {
 		jobs := byKey[k]
 		query := fmt.Sprintf("sl1 %d node(s) of %s · %s / %s", len(jobs), nodes[0].Name, jobs[0].src.App, jobs[0].src.Pres)
-		perNode := UtilisationKey(k) == KeyCPUUsageLine || UtilisationKey(k) == KeyMemoryUsageLine
+		percent := UtilisationKey(k) == KeyCPUUsagePercent || UtilisationKey(k) == KeyMemoryUsagePercent
+		perNode := percent || UtilisationKey(k) == KeyCPUUsageLine || UtilisationKey(k) == KeyMemoryUsageLine
 		out = append(out, sl1JobResult(k, query, jobs, func(points []sl1Points) ([]Result, string) {
 			if !perNode {
 				sum, missing := sumSL1Polls(points)
@@ -685,7 +877,11 @@ func (f *sl1UtilFetch) perNode(ctx context.Context, nodes []sl1client.ClusterDev
 			series := make([]Result, 0, len(points))
 			for i, p := range points {
 				if len(p) > 0 {
-					series = append(series, sl1Series(map[string]string{"node": jobs[i].device.Name}, p))
+					labels := map[string]string{"node": jobs[i].device.Name}
+					if percent {
+						labels["unit"] = "%"
+					}
+					series = append(series, sl1Series(labels, p))
 				}
 			}
 			return series, ""
@@ -708,10 +904,15 @@ func (f *sl1UtilFetch) cluster(ctx context.Context, cluster sl1client.Cluster, k
 	if len(byPres) == 0 {
 		return results
 	}
+	truncated := sl1TruncatedNote(cluster)
 	nodes := sl1Nodes(cluster)
 	if len(nodes) == 0 {
+		none := fmt.Sprintf("ScienceLogic SL1 has no nodes under cluster %s", cluster.Root.Name)
+		if truncated != "" {
+			none += "; " + truncated
+		}
 		for _, ks := range byPres {
-			results = append(results, sl1UtilisationNotes(ks, fmt.Sprintf("ScienceLogic SL1 has no nodes under cluster %s", cluster.Root.Name)).Results...)
+			results = append(results, sl1UtilisationNotes(ks, none).Results...)
 		}
 		return results
 	}
@@ -730,9 +931,8 @@ func (f *sl1UtilFetch) cluster(ctx context.Context, cluster sl1client.Cluster, k
 			r := summed
 			r.QueryKey = k
 			r.Payload = sl1OverWindow(summed.Payload, sl1ClusterNodeKeys[UtilisationKey(k)].Over)
-			if capNote != "" && r.Error == nil {
-				r.Note = strings.TrimPrefix(r.Note+"; "+capNote, "; ")
-			}
+			sl1AddNote(&r, capNote)
+			sl1AddNote(&r, truncated)
 			results = append(results, r)
 		}
 	}

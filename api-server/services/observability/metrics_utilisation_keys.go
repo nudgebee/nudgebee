@@ -131,8 +131,9 @@ const (
 	KeyVMFleetIdentity UtilisationKey = "vm_fleet_identity"
 	KeyVMFleetHostname UtilisationKey = "vm_fleet_hostname"
 
-	// VM CPU and memory as a share of what the VM has, 0–100, for a store that reports
-	// percentages and no core count or memory total (ScienceLogic SL1). Their own keys
+	// CPU and memory of a VM or a Kubernetes node as a share of what it has, 0–100,
+	// for a store that reports percentages and no core count or memory total
+	// (ScienceLogic SL1); one series per node, never summed. Their own keys
 	// and their own unit: cpu_usage_line and memory_usage_line stay cores and bytes
 	// for every provider. Optional (optionalUtilisationKeys): a provider that does not
 	// answer them leaves them empty without a note.

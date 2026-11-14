@@ -60,12 +60,12 @@ var sl1PresentationCatalog = []sl1Metric{
 	{App: "Kubernetes: Node Performance", Pres: "Memory Bytes", Unit: "bytes", Scale: 1 << 20},
 	// Kubernetes workload (deployment, daemon set, stateful set). "CPU" is cores: the
 	// workloads of a one-node cluster sum to 5.78 against its 6.14 cores used.
-	// "Memory" is MB, like the memory request and limit below; that it is not MiB
-	// (5% apart) could not be told from SL1's data alone.
+	// "Memory" is MiB, the unit SL1's own metric list gives it; SL1's data alone
+	// could not tell MiB from MB (5% apart). The memory request and limit below are MB.
 	{App: "Kubernetes: Controller Performance", Pres: "Container Restart Count", Unit: "restarts", Scale: 1},
 	{App: "Kubernetes: Controller Performance", Pres: "Ready Replicas Status", Unit: "replicas", Scale: 1},
 	{App: "Kubernetes: Controller Pod Performance", Pres: "CPU", Unit: "cores", Scale: 1},
-	{App: "Kubernetes: Controller Pod Performance", Pres: "Memory", Unit: "bytes", Scale: 1e6},
+	{App: "Kubernetes: Controller Pod Performance", Pres: "Memory", Unit: "bytes", Scale: 1 << 20},
 	// AWS EC2.
 	{App: "AWS: EC2 Instance Performance", Pres: "CPU Utilization", Unit: "%", Scale: 1, Percent: true},
 	{App: "AWS: EC2 Instance Performance", Pres: "Status Check Failed", Unit: "failures", Scale: 1},

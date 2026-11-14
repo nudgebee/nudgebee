@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -117,9 +118,10 @@ func TestLiveSL1_Provider(t *testing.T) {
 
 // TestLiveSL1_KubernetesUtilisation answers the Kubernetes utilisation keys from a
 // real SL1 cluster and checks SL1's numbers against each other: every controller's
-// CPU adds up to roughly what the nodes use, the cluster has capacity, and each node
-// series carries its node's name (which the node list matches to Kubernetes node
-// names). Skipped unless LIVE_SL1_URL, LIVE_SL1_USER, LIVE_SL1_PASSWORD,
+// CPU adds up to roughly what the nodes use, the cluster has capacity, no controller's
+// memory read as MiB is above its limit, each node series carries its node's name
+// (which the node list matches to Kubernetes node names), and on a one-node cluster
+// the node's estimated capacity is the cluster's. Skipped unless LIVE_SL1_URL, LIVE_SL1_USER, LIVE_SL1_PASSWORD,
 // LIVE_SL1_ORG and LIVE_SL1_CLUSTER_ID are set. Read-only.
 func TestLiveSL1_KubernetesUtilisation(t *testing.T) {
 	url, user, pass := os.Getenv("LIVE_SL1_URL"), os.Getenv("LIVE_SL1_USER"), os.Getenv("LIVE_SL1_PASSWORD")
@@ -138,17 +140,18 @@ func TestLiveSL1_KubernetesUtilisation(t *testing.T) {
 	t.Cleanup(func() { sl1AccountConfig, sl1NewProviderSource = origCfg, origSrc })
 
 	end := time.Now()
-	ask := func(request map[string]any) map[string]QueryResult {
+	askAt := func(request map[string]any, instant bool) map[string]QueryResult {
 		meta, err := parseRequestMetadata(request)
 		require.NoError(t, err)
 		out := fetchSL1Utilisation(sl1Ctx(), GetUtilisationTrendRequest{AccountId: "live",
-			StartTime: end.Add(-30 * time.Minute).UnixMilli(), EndTime: end.UnixMilli()}, meta, true)
+			StartTime: end.Add(-30 * time.Minute).UnixMilli(), EndTime: end.UnixMilli()}, meta, instant)
 		byKey := map[string]QueryResult{}
 		for _, r := range out.Results {
 			byKey[r.QueryKey] = r
 		}
 		return byKey
 	}
+	ask := func(request map[string]any) map[string]QueryResult { return askAt(request, true) }
 	last := func(r QueryResult) float64 {
 		require.Nil(t, r.Error, r.Note)
 		require.NotEmpty(t, r.Payload, "%s: %s", r.QueryKey, r.Note)
@@ -165,26 +168,60 @@ func TestLiveSL1_KubernetesUtilisation(t *testing.T) {
 	devices, err := cfg.ClusterDevices(context.Background(), clusterID)
 	require.NoError(t, err)
 	var controllersCPU float64
-	var nodes []string
+	var nodes, overLimit []string
 	for _, d := range devices.Devices {
 		switch {
 		case strings.HasSuffix(d.Kind, "Node"):
 			nodes = append(nodes, d.Name)
 		case sl1KindIn(d.Kind, sl1ControllerKinds["workload"]):
-			r := ask(map[string]any{"kind": "workload", "workload_namespace": d.Parent, "workload_name": d.Name, "metrics": []any{"cpu_usage"}})["cpu_usage"]
-			if r.Error == nil && len(r.Payload) > 0 {
+			got := askAt(map[string]any{"kind": "workload", "workload_namespace": d.Parent, "workload_name": d.Name,
+				"metrics": []any{"cpu_usage", "memory_usage", "memory_limit"}}, false)
+			if r := got["cpu_usage"]; r.Error == nil && len(r.Payload) > 0 {
 				controllersCPU += r.Payload[0].Values[len(r.Payload[0].Values)-1]
+			}
+			// Controller memory is read as MiB. Usage above the controller's own limit
+			// (which is MB) contradicts that only when reading it as MB would not: a
+			// controller over its limit either way says nothing about the unit (SL1's
+			// sum can span more than one pod; the trial's frontend lists 43 for 1 replica).
+			mem, lim := got["memory_usage"], got["memory_limit"]
+			if mem.Error != nil || lim.Error != nil || len(mem.Payload) == 0 || len(lim.Payload) == 0 {
+				continue
+			}
+			maxMem := 0.0
+			for _, v := range mem.Payload[0].Values {
+				maxMem = math.Max(maxMem, v)
+			}
+			limit := lim.Payload[0].Values[len(lim.Payload[0].Values)-1]
+			if limit <= 0 {
+				continue
+			}
+			t.Logf("  %s/%s: max memory %.2f MiB, limit %.2f MiB (%.0f%%)", d.Parent, d.Name, maxMem/(1<<20), limit/(1<<20), 100*maxMem/limit)
+			if asMB := maxMem / (1 << 20) * 1e6; maxMem > limit && asMB <= limit {
+				overLimit = append(overLimit, d.Parent+"/"+d.Name)
+			} else if maxMem > limit {
+				t.Logf("    over its limit read as MiB or MB: not evidence about the unit")
 			}
 		}
 	}
 	t.Logf("controllers use %.2f cores; the nodes %.2f", controllersCPU, cpuReal)
 	require.InDelta(t, cpuReal, controllersCPU, 0.4*cpuReal, "controller CPU must be cores: it adds up to about what the nodes use")
+	require.Empty(t, overLimit, "read as MiB these controllers use more memory than their limit, which contradicts SL1's MiB label")
+	t.Log("SL1's MiB label for controller memory is not contradicted: no controller reads above its limit as MiB but under it as MB")
 
 	require.NotEmpty(t, nodes)
-	lines := ask(map[string]any{"kind": "node", "node_name": nodes[0], "metrics": []any{"cpu_usage_line"}})["cpu_usage_line"]
+	node := ask(map[string]any{"kind": "node", "node_name": nodes[0],
+		"metrics": []any{"cpu_usage_line", "cpu_usage_percent", "memory_usage_percent", "cpu_total", "mem_total"}})
+	lines := node["cpu_usage_line"]
 	require.Nil(t, lines.Error, lines.Note)
 	require.Len(t, lines.Payload, 1)
 	require.Equal(t, nodes[0], lines.Payload[0].Metric["node"], "the node list matches rows by this name")
+	t.Logf("node %s: %.1f%% CPU, %.1f%% memory; capacity %.2f cores, %.0f MiB (%s)", nodes[0],
+		last(node["cpu_usage_percent"]), last(node["memory_usage_percent"]), last(node["cpu_total"]), last(node["mem_total"])/(1<<20), node["cpu_total"].Note)
+	if len(nodes) == 1 {
+		require.InDelta(t, cpuTotal, last(node["cpu_total"]), 0.05*cpuTotal, "one node's estimated capacity is the cluster's capacity")
+		memTotal := last(cluster["mem_total"])
+		require.InDelta(t, memTotal, last(node["mem_total"]), 0.05*memTotal, "one node's estimated memory is the cluster's")
+	}
 }
 
 // TestLiveSL1_Builder walks the Query Metrics Builder against a real SL1 for a

@@ -124,16 +124,17 @@ A Kubernetes account whose metrics provider is SL1 shows SL1's numbers on its wo
 
 **How a request finds its device.** A workload is the controller with that name, kind (Deployment, Stateful Set, Daemon Set, Job; any of them for `workload`) and namespace (its SL1 parent). Nodes are matched by name, so this assumes SL1's node device names are the Kubernetes node names (true on the trial; the live test checks it). The node list's `n1.*|n2.*` is matched as a regex, capped at 50 nodes. Cluster keys read the cluster device and the sum of its nodes.
 
-**Units.** SL1's API gives no units. These were derived from SL1's own numbers on the trial's one-node cluster (SL1 12.3.14, Kubernetes PowerPack), each against an independent figure:
+**Units.** SL1's REST API gives no units (its GraphQL metric list labels some). These were derived from SL1's own numbers on the trial's one-node cluster (SL1 12.3.14, Kubernetes PowerPack), each against an independent figure:
 
 | SL1 presentation | Unit | Evidence |
 |---|---|---|
 | Controller Pod Performance / CPU | cores | all workloads sum to 5.78 against the node's 6.14 cores used |
-| Controller Pod Performance / Memory | MB, possibly MiB | always just under its limit in MB; MB and MiB are 5% apart and the data cannot separate them |
+| Controller Pod Performance / Memory | MiB | the unit SL1's own GraphQL metric list gives it. The data cannot separate MB from MiB (5% apart); no trial controller is above its limit read as MiB but under it read as MB, so the label is not contradicted (`frontend` is above its limit either way: SL1 sums 43 pods for its 1 replica) |
 | Controller Performance / Total CPU Resource Request, Limit | millicores | rke2-coredns 100/100, opensearch 1000 |
 | Controller Performance / Total Memory Request, Limit | MB | every value is the published Mi × 1.048576 (checkout 20Mi → 20.97152) |
 | Node Performance / CPU Cores | millicores | 6141 at 76.76% means an 8-core node |
 | Node Performance / Memory Bytes | MiB | 11479.16 of 31556.8 MiB is exactly its 36.38% |
+| Node Performance / CPU Utilization, Memory Utilization | % | answer `cpu_usage_percent` / `memory_usage_percent` per node; with usage they estimate the node's capacity (`cpu_total` / `mem_total` at node scope), which SL1 does not report |
 | Cluster Performance / Total CPU Capacity, Requests | cores | capacity 8; requests 1.595 = the controllers' requests summed |
 | Cluster Performance / Total Memory Capacity, Requests | MB | capacity 33089.74 = the node's 32314204 KiB in MB |
 

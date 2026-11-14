@@ -91,7 +91,10 @@ func trialK8s() *fakeSL1K8s {
 		pres(sl1K8sController, "Number of Replicas Status", "c-repl"),
 		pres(sl1K8sController, "Ready Replicas Status", "c-ready"),
 	}
-	node := []sl1client.Presentation{pres(sl1K8sNode, sl1NodeCPU, "n-cpu"), pres(sl1K8sNode, sl1NodeMemory, "n-mem")}
+	node := []sl1client.Presentation{
+		pres(sl1K8sNode, sl1NodeCPU, "n-cpu"), pres(sl1K8sNode, sl1NodeMemory, "n-mem"),
+		pres(sl1K8sNode, sl1NodeCPUPct, "n-cpupct"), pres(sl1K8sNode, sl1NodeMemoryPct, "n-mempct"),
+	}
 	return &fakeSL1K8s{
 		cluster: sl1client.Cluster{
 			Root: dev("424", "FL1-Open-Telemetry-Website", "Cluster", "", "4"),
@@ -130,8 +133,14 @@ func trialK8s() *fakeSL1K8s {
 			"425|n-mem": sl1At(3, 11479.16, 11479.16, 11479.16),
 			"426|n-cpu": sl1At(9, 1000, 2000, 3000),
 			"426|n-mem": sl1At(9, 1024, 1024, 1024),
-			"424|k-cpu": sl1At(0, 8, 8, 8),
-			"424|k-mem": sl1At(0, 33089.744896, 33089.744896, 33089.744896),
+			// The trial node: 6141.06 millicores at 76.76% is an 8-core node, and
+			// 11479.16 MiB at 36.38% a 31553 MiB one. The second node has 4 cores.
+			"425|n-cpupct": sl1At(3, 75, 76.76, 62.5),
+			"425|n-mempct": sl1At(3, 36.38, 36.38, 36.38),
+			"426|n-cpupct": sl1At(9, 25, 50, 75),
+			"426|n-mempct": sl1At(9, 50, 50, 50),
+			"424|k-cpu":    sl1At(0, 8, 8, 8),
+			"424|k-mem":    sl1At(0, 33089.744896, 33089.744896, 33089.744896),
 		},
 	}
 }
@@ -190,7 +199,7 @@ func TestSL1Utilisation_WorkloadKeysInCoresAndBytes(t *testing.T) {
 	}, false)
 
 	assert.InDelta(t, 0.45, lastValue(t, got["cpu_usage"]), 1e-9, "controller CPU is cores")
-	assert.InDelta(t, 75.18e6, lastValue(t, got["memory_usage"]), 1, "controller memory is MB")
+	assert.InDelta(t, 75.18*(1<<20), lastValue(t, got["memory_usage"]), 1, "controller memory is MiB, the unit SL1's metric list gives it")
 	assert.InDelta(t, 0.25, lastValue(t, got["cpu_request"]), 1e-9, "requests are millicores")
 	assert.InDelta(t, 167772160, lastValue(t, got["memory_limit"]), 1, "a 160Mi limit, which SL1 reports as 167.77216 MB")
 	assert.Equal(t, 1.0, lastValue(t, got["replica_ready"]))
@@ -385,6 +394,137 @@ func TestFetchMetricUtilisation_SL1Arm(t *testing.T) {
 	}
 	assert.InDelta(t, 0.45, lastValue(t, byKey["cpu_usage"]), 1e-9)
 	assert.Contains(t, byKey["cpu_throttling"].Note, `sciencelogic does not answer utilisation key "cpu_throttling"`)
+}
+
+func TestSL1Catalog_ControllerMemoryIsMiBAndItsLimitMB(t *testing.T) {
+	usage := sl1MetricFor(sl1client.Presentation{App: sl1K8sControllerPods, Name: "Memory"})
+	limit := sl1MetricFor(sl1client.Presentation{App: sl1K8sController, Name: "Total Memory Limit"})
+	assert.Equal(t, float64(1<<20), usage.Scale, "SL1's metric list gives controller memory in MiB")
+	assert.Equal(t, 1e6, limit.Scale, "a 20Mi limit reads 20.97152, which only fits MB")
+}
+
+func TestSL1Utilisation_TruncatedClusterIsNoted(t *testing.T) {
+	src := trialK8s()
+	src.cluster.Truncated = true
+	useSL1K8s(t, src, customerScope)
+
+	miss := sl1Utilisation(t, map[string]any{"kind": "deployment", "workload_namespace": "default", "workload_name": "billing", "metrics": []any{"cpu_usage"}}, true)["cpu_usage"]
+	assert.Contains(t, miss.Note, "no deployment named billing")
+	assert.Contains(t, miss.Note, "among the first 2000 devices")
+
+	found := sl1Utilisation(t, map[string]any{"kind": "deployment", "workload_namespace": "default", "workload_name": "cart", "metrics": []any{"cpu_usage"}}, true)["cpu_usage"]
+	assert.NotContains(t, found.Note, "2000", "a controller that was found has its own totals")
+
+	node := sl1Utilisation(t, map[string]any{"kind": "node", "node_name": "ip-172-31-78-149", "metrics": []any{"cpu_usage_line", "cpu_usage"}}, true)
+	for _, k := range []string{"cpu_usage_line", "cpu_usage"} {
+		assert.NotEmpty(t, node[k].Payload, k)
+		assert.Contains(t, node[k].Note, "only the first 2000 were read", k)
+	}
+
+	cluster := sl1Utilisation(t, map[string]any{"metrics": []any{"cpu_total", "cpu_real", "p90_cpu"}}, true)
+	assert.NotContains(t, cluster["cpu_total"].Note, "2000", "read from the cluster's own device")
+	assert.Contains(t, cluster["cpu_real"].Note, "only the first 2000 were read", "a sum over nodes may be partial")
+	assert.Contains(t, cluster["p90_cpu"].Note, "only the first 2000 were read")
+}
+
+func TestSL1Utilisation_ClipNoteKeepsTheOtherNotes(t *testing.T) {
+	src := trialK8s()
+	src.cluster.Truncated = true
+	delete(src.data, "426|n-cpu")
+	useSL1K8s(t, src, customerScope)
+	meta, err := parseRequestMetadata(map[string]any{"metrics": []any{"cpu_real"}})
+	require.NoError(t, err)
+	end := sl1T0 + 600
+	out := fetchSL1Utilisation(sl1Ctx(), GetUtilisationTrendRequest{AccountId: "acct-1",
+		StartTime: (end - 48*3600) * 1000, EndTime: end * 1000}, meta, true)
+	require.Len(t, out.Results, 1)
+	note := out.Results[0].Note
+	assert.Contains(t, note, "1 of 2 nodes", "the missing-samples note")
+	assert.Contains(t, note, "only the first 2000 were read", "the truncation note")
+	assert.Contains(t, note, "cut to the last 24 h", "the clip note, added rather than replacing")
+}
+
+func TestSL1Utilisation_NodePercentIsOneSeriesPerNode(t *testing.T) {
+	useSL1K8s(t, trialK8s(), customerScope)
+	got := sl1Utilisation(t, map[string]any{
+		"kind": "node", "node_name": "ip-172-31-78-149|ip-172-31-78-150",
+		"metrics": []any{"cpu_usage_percent", "memory_usage_percent"},
+	}, true)
+
+	cpu := got["cpu_usage_percent"]
+	require.Nil(t, cpu.Error, cpu.Note)
+	require.Len(t, cpu.Payload, 2, "never summed across nodes")
+	assert.Equal(t, map[string]string{"node": "ip-172-31-78-149", "unit": "%"}, cpu.Payload[0].Metric)
+	assert.Equal(t, 62.5, cpu.Payload[0].Values[0])
+	assert.Equal(t, 75.0, cpu.Payload[1].Values[0])
+	assert.InDelta(t, 36.38, got["memory_usage_percent"].Payload[0].Values[0], 1e-9)
+}
+
+func TestSL1Utilisation_NodeCapacityIsEstimated(t *testing.T) {
+	useSL1K8s(t, trialK8s(), customerScope)
+	got := sl1Utilisation(t, map[string]any{
+		"kind": "node", "node_name": "ip-172-31-78-149|ip-172-31-78-150",
+		"metrics": []any{"cpu_total", "mem_total", "cpu_allocatable"},
+	}, false)
+
+	cpu := got["cpu_total"]
+	require.Nil(t, cpu.Error, cpu.Note)
+	require.Len(t, cpu.Payload, 2, "one estimate per node")
+	assert.Equal(t, map[string]string{"node": "ip-172-31-78-149"}, cpu.Payload[0].Metric)
+	assert.Len(t, cpu.Payload[0].Values, 3, "stamped on every usage poll")
+	assert.InDelta(t, 8.0, cpu.Payload[0].Values[0], 0.01, "6141.06 millicores at 76.76%")
+	assert.InDelta(t, 4.0, cpu.Payload[1].Values[0], 1e-9)
+	assert.Contains(t, cpu.Note, "this is the node's capacity, SL1 reports no allocatable")
+	assert.InDelta(t, 11479.16/0.3638*(1<<20), got["mem_total"].Payload[0].Values[0], 1)
+	_, answered := got["cpu_allocatable"]
+	assert.False(t, answered, "allocatable stays unanswered: SL1 has no allocatable")
+}
+
+func TestSL1Utilisation_NodeCapacitySkipsIdlePolls(t *testing.T) {
+	src := trialK8s()
+	src.data["425|n-cpupct"] = sl1At(3, 0.5, 76.76, 0.5)
+	useSL1K8s(t, src, customerScope)
+	cpu := sl1Utilisation(t, map[string]any{"kind": "node", "node_name": "ip-172-31-78-149", "metrics": []any{"cpu_total"}}, true)["cpu_total"]
+	assert.InDelta(t, 6141.06/1000/0.7676, lastValue(t, cpu), 1e-9, "kept, the 0.5% polls would make the median 1000 cores")
+
+	src = trialK8s()
+	src.data["425|n-cpupct"] = sl1At(3, 1, 2, 3)
+	useSL1K8s(t, src, customerScope)
+	idle := sl1Utilisation(t, map[string]any{"kind": "node", "node_name": "ip-172-31-78-149", "metrics": []any{"cpu_total"}}, true)["cpu_total"]
+	assert.Nil(t, idle.Error)
+	assert.Empty(t, idle.Payload)
+	assert.Equal(t, "node too idle to estimate capacity", idle.Note)
+}
+
+// One node SL1 cannot estimate must not blank the others.
+func TestSL1Utilisation_NodeCapacityIsPerNode(t *testing.T) {
+	src := trialK8s()
+	var noCPUPct []sl1client.Presentation
+	for _, p := range src.index["426"] {
+		if p.Name != sl1NodeCPUPct {
+			noCPUPct = append(noCPUPct, p)
+		}
+	}
+	src.index["426"] = noCPUPct
+	delete(src.data, "426|n-mempct")
+	useSL1K8s(t, src, customerScope)
+	got := sl1Utilisation(t, map[string]any{
+		"kind": "node", "node_name": "ip-172-31-78-149|ip-172-31-78-150",
+		"metrics": []any{"cpu_total", "mem_total"},
+	}, false)
+
+	cpu := got["cpu_total"]
+	require.Nil(t, cpu.Error, cpu.Note)
+	require.Len(t, cpu.Payload, 1)
+	assert.Equal(t, "ip-172-31-78-149", cpu.Payload[0].Metric["node"])
+	assert.Contains(t, cpu.Note, "this is the node's capacity")
+	assert.Contains(t, cpu.Note, "ip-172-31-78-150", "the node without CPU Utilization is named")
+
+	mem := got["mem_total"]
+	require.Nil(t, mem.Error, mem.Note)
+	require.Len(t, mem.Payload, 1)
+	assert.Contains(t, mem.Note, "1 of 2 nodes have no samples in this window")
+	assert.NotContains(t, mem.Note, "too idle", "no samples is not idleness")
 }
 
 func TestSL1Utilisation_CancelledRequestSaysSo(t *testing.T) {
