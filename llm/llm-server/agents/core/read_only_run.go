@@ -41,6 +41,44 @@ func IsReadOnlyRun(ctx *security.RequestContext) bool {
 	return readOnly
 }
 
+// unattendedRunKey marks a run nobody is waiting on, such as an automation's AI
+// step. Such a run holds admin authority but is not a person: approvedByPerson
+// rejects the system user, so an approval it asks for can never be answered and
+// the step sat WAITING until the 12-hour sweeper ended the whole automation,
+// taking its remaining steps with it. The mark says "ask nobody" without
+// refusing the writes a rule already allows, which is what a read-only run does.
+type unattendedRunKey struct{}
+
+// WithUnattendedRun returns a copy of ctx for a run with nobody to answer a
+// question. Writes are not refused for being unattended: a matching tool
+// approval rule still lets them through, and only a call that would prompt is
+// ended.
+func WithUnattendedRun(ctx *security.RequestContext) *security.RequestContext {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.WithContext(withUnattendedRunContext(ctx.GetContext()))
+}
+
+// withUnattendedRunContext marks a plain context, for the caller that installs
+// the mark on the RequestContext every holder shares rather than on a copy.
+func withUnattendedRunContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unattendedRunKey{}, true)
+}
+
+// IsUnattendedRun reports whether this run has nobody who could answer a
+// prompt. A read-only run is always unattended; it additionally refuses writes.
+func IsUnattendedRun(ctx *security.RequestContext) bool {
+	if ctx == nil {
+		return false
+	}
+	if IsReadOnlyRun(ctx) {
+		return true
+	}
+	unattended, _ := ctx.GetContext().Value(unattendedRunKey{}).(bool)
+	return unattended
+}
+
 // AIReadOnlyModeFeature is the tenant flag that makes every AI run read-only:
 // a write is refused before any approval is asked for or a recorded one is used.
 const AIReadOnlyModeFeature = "AI_READ_ONLY_MODE"
@@ -304,10 +342,56 @@ func ReadOnlyChoiceRefusal(what string, options []string) string {
 		"Otherwise continue without it, and list it under \"Not checked\" in your answer with what it would have shown.", what, choices)
 }
 
+// unattendedWriteRefusal is what an automation's AI step gets instead of asking
+// for an approval nobody will answer. It ends the step now so the automation's
+// later steps still run, where waiting left the whole run sitting until the
+// 12-hour expiry. Unlike a read-only run, nothing here refuses the write for
+// being unattended: a tool approval rule that allows unattended runs lets it
+// through before this point is reached.
+func unattendedWriteRefusal(requestType toolcore.ToolRequestType) string {
+	return fmt.Sprintf("Not run: this %s action needs an approval and this is an automated run with nobody to give one, so the step ends here instead of waiting. "+
+		"Do not retry it. Report what you established without it and name the action you could not take. "+
+		"To let an automation make this change, add a tool approval rule that allows it for unattended runs.", requestType)
+}
+
+// UnattendedChoiceRefusal is the same for a configuration choice an automated
+// run cannot be asked to make.
+func UnattendedChoiceRefusal(what string, options []string) string {
+	choices := ""
+	if len(options) > 0 {
+		choices = " (" + strings.Join(options, ", ") + ")"
+	}
+	return fmt.Sprintf("Not asked: this is an automated run with nobody to answer, so I can't ask which %s to use%s. "+
+		"If the task itself names one, call again naming it explicitly. Otherwise continue without it and say so in your answer.", what, choices)
+}
+
+// choiceNotAsked is the refusal for a choice this run cannot put to anyone,
+// worded for whichever kind of run it is.
+func choiceNotAsked(ctx *security.RequestContext, what string, options []string) string {
+	if IsReadOnlyRun(ctx) {
+		return ReadOnlyChoiceRefusal(what, options)
+	}
+	return UnattendedChoiceRefusal(what, options)
+}
+
 // ReadOnlyQuestionRefusal is what a read-only run gets instead of asking a
 // person an open question: nobody is there to answer it.
 const ReadOnlyQuestionRefusal = "Not asked: this is an automatic investigation with no one available to answer questions. " +
 	"Continue with what the evidence shows, and state any assumption or open question in your answer."
+
+// UnattendedQuestionRefusal is the same for an automated run: an open question
+// would hold the step until the waiting expiry and take the automation's later
+// steps with it.
+const UnattendedQuestionRefusal = "Not asked: this is an automated run with nobody available to answer questions. " +
+	"Continue with what the evidence shows, and state any assumption or open question in your answer."
+
+// QuestionNotAsked is the refusal for a question this run cannot put to anyone.
+func QuestionNotAsked(ctx *security.RequestContext) string {
+	if IsReadOnlyRun(ctx) {
+		return ReadOnlyQuestionRefusal
+	}
+	return UnattendedQuestionRefusal
+}
 
 // messageRanReadOnly reports whether a stored message was saved by a
 // read-only run (see NBQueryConfig.ReadOnlyRun). Only the run's own messages

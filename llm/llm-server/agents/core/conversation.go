@@ -1596,6 +1596,14 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 	if IsReadOnlyRun(ctx) {
 		request.QueryConfig.ReadOnlyRun = true
 	}
+	// An automation's AI step has no person in it, so an approval or a question
+	// it raises can never be answered and the step used to sit WAITING until the
+	// unattended expiry ended the whole automation, skipping its later steps.
+	// Marking the run lets those prompts end the step instead. Unlike a
+	// read-only run it still makes the changes a tool approval rule allows.
+	if request.ConversationSource == ConversationSourceAutomation {
+		ctx.SetContext(withUnattendedRunContext(ctx.GetContext()))
+	}
 	// Before the message's stored config is restored below: only the caller's own config is dropped.
 	dropCallerApprovalsInAlertChat(ctx, request.AccountId, conversation.SessionID, &request.QueryConfig)
 

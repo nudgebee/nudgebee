@@ -456,3 +456,68 @@ func TestReadOnlyTenantRefusesUndecidedClassifiedTool(t *testing.T) {
 	plain := &runCountingTool{MockContextCapturingTool: MockContextCapturingTool{NameVal: "plain_tool"}}
 	assert.False(t, readOnlyRefusesUndecided(withReadOnlyTenant(security.NewRequestContextForSuperAdmin()), plain, "{}"), "a tool with no classifier is a read")
 }
+
+func TestUnattendedRunMarksOnlyTheCopy(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	unattended := WithUnattendedRun(ctx)
+	assert.True(t, IsUnattendedRun(unattended))
+	assert.False(t, IsUnattendedRun(ctx), "the caller's own context stays as it was")
+	assert.False(t, IsUnattendedRun(nil))
+	assert.Nil(t, WithUnattendedRun(nil))
+}
+
+// A read-only run is unattended too: it also has nobody to answer. The reverse
+// must not hold, or marking an automation would stop it making the changes a
+// tool approval rule allows.
+func TestReadOnlyRunIsUnattendedButNotTheReverse(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	assert.True(t, IsUnattendedRun(WithReadOnlyRun(ctx)))
+	assert.False(t, IsReadOnlyRun(WithUnattendedRun(ctx)),
+		"an automation still writes what a rule allows")
+}
+
+// The wording has to say which kind of run refused, so the model is told to
+// find a read-only alternative only when there is one to find.
+func TestRefusalWordingMatchesTheKindOfRun(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	readOnly, unattended := WithReadOnlyRun(ctx), WithUnattendedRun(ctx)
+
+	assert.Equal(t, ReadOnlyQuestionRefusal, QuestionNotAsked(readOnly))
+	assert.Equal(t, UnattendedQuestionRefusal, QuestionNotAsked(unattended))
+
+	assert.Contains(t, choiceNotAsked(readOnly, "configuration of logs", nil), "automatic investigation")
+	assert.Contains(t, choiceNotAsked(unattended, "configuration of logs", nil), "automated run")
+
+	write := unattendedWriteRefusal(toolcore.ToolRequestTypeUpdate)
+	assert.Contains(t, write, "needs an approval")
+	assert.Contains(t, write, "tool approval rule")
+	assert.NotContains(t, write, "read-only", "an automation is not read-only")
+}
+
+// The behaviour #43047 is about: a write needing an approval in an automation's
+// AI step is refused as a failed step, so the automation's later steps run,
+// instead of raising a prompt that sits WAITING until the unattended expiry.
+func TestUnattendedRunRefusesApprovalWithoutPrompt(t *testing.T) {
+	executor, nameToTool, action, _ := readOnlyWriteExecutor(t)
+	executor.ctx = WithUnattendedRun(security.NewRequestContextForSuperAdmin())
+
+	step, finish, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assert.Nil(t, finish, "no approval prompt and no end of run")
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "needs an approval")
+	assert.Contains(t, step.Observation, "tool approval rule")
+	assert.NotContains(t, step.Observation, "read-only",
+		"an automation is not read-only; it still writes what a rule allows")
+}
+
+// The read-only wording and its repeat counter are untouched by the new mark,
+// so alert investigations behave exactly as before.
+func TestReadOnlyRunKeepsItsOwnRefusalAfterTheUnattendedMark(t *testing.T) {
+	executor, nameToTool, action, _ := readOnlyWriteExecutor(t)
+	step, _, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "read-only investigation")
+	assert.Contains(t, step.Observation, "redis-cli INFO")
+}

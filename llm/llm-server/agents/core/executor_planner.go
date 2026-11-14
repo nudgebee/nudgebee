@@ -2970,13 +2970,21 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// alert investigation): refuse the write now rather than wait on a
 			// prompt nobody sees, and tell the model how to carry on. An answer
 			// already recorded above is used as before.
-			if !isFollowupFound && IsReadOnlyRun(e.ctx) {
-				refusals := e.countReadOnlyRefusal()
-				e.ctx.GetLogger().Info("plannerexecutor: write refused in read-only run", "tool", action.Tool, "toolId", action.ToolID, logRequestType, requestType, "refusals", refusals)
-				common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), "read_only_refused", e.agentRequest.AccountId)
+			if !isFollowupFound && IsUnattendedRun(e.ctx) {
+				// A read-only run refuses the write itself and keeps its own
+				// wording and repeat count. An automation refuses only because
+				// nobody can answer the approval it would raise.
+				readOnly := IsReadOnlyRun(e.ctx)
+				observation, outcome := unattendedWriteRefusal(*requestType), "unattended_refused"
+				if readOnly {
+					refusals := e.countReadOnlyRefusal()
+					observation, outcome = readOnlyRefusal(*requestType, refusals), "read_only_refused"
+				}
+				e.ctx.GetLogger().Info("plannerexecutor: approval cannot be answered in this run", "tool", action.Tool, "toolId", action.ToolID, logRequestType, requestType, "read_only", readOnly)
+				common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), outcome, e.agentRequest.AccountId)
 				step := NBAgentPlannerToolActionStep{
 					Action:      action,
-					Observation: readOnlyRefusal(*requestType, refusals),
+					Observation: observation,
 					Status:      ToolStatusFailure,
 				}
 				e.recordRefusedCall(step)
@@ -4177,11 +4185,11 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(followupRequest.Question) > 0 && IsReadOnlyRun(e.ctx) {
-		e.ctx.GetLogger().Info("plannerexecutor: configuration choice not asked in read-only run", "tool", tool.Name(), "options", len(followupRequest.FollowupOptions))
+	if len(followupRequest.Question) > 0 && IsUnattendedRun(e.ctx) {
+		e.ctx.GetLogger().Info("plannerexecutor: configuration choice not asked, nobody to answer", "tool", tool.Name(), "options", len(followupRequest.FollowupOptions), "read_only", IsReadOnlyRun(e.ctx))
 		return []NBAgentPlannerToolActionStep{{
 			Action:      action,
-			Observation: ReadOnlyChoiceRefusal("configuration of "+tool.Name(), followupRequest.FollowupOptions),
+			Observation: choiceNotAsked(e.ctx, "configuration of "+tool.Name(), followupRequest.FollowupOptions),
 			Status:      ToolStatusFailure,
 		}}, nil, nil
 	}
@@ -4239,11 +4247,11 @@ func (e *plannerExecutor) followupForTargetIntegration(tool toolcore.NBTool, act
 	if len(names) < 2 {
 		return nil, nil, nil
 	}
-	if IsReadOnlyRun(e.ctx) {
-		e.ctx.GetLogger().Info("plannerexecutor: target integration choice not asked in read-only run", "tool", tool.Name(), "options", len(names))
+	if IsUnattendedRun(e.ctx) {
+		e.ctx.GetLogger().Info("plannerexecutor: target integration choice not asked, nobody to answer", "tool", tool.Name(), "options", len(names), "read_only", IsReadOnlyRun(e.ctx))
 		return []NBAgentPlannerToolActionStep{{
 			Action:      action,
-			Observation: ReadOnlyChoiceRefusal(fmt.Sprintf("%s integration for %s %s", tool.Name(), target.Kind(), target.Name), names),
+			Observation: choiceNotAsked(e.ctx, fmt.Sprintf("%s integration for %s %s", tool.Name(), target.Kind(), target.Name), names),
 			Status:      ToolStatusFailure,
 		}}, nil, nil
 	}

@@ -103,9 +103,9 @@ func (m FollowupAgent) InputSchema() toolcore.ToolSchema {
 }
 
 func (m FollowupAgent) Call(nbRequestContext toolcore.NbToolContext, input toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
-	if core.IsReadOnlyRun(nbRequestContext.Ctx) {
+	if core.IsUnattendedRun(nbRequestContext.Ctx) {
 		return toolcore.NBToolResponse{
-			Data:   core.ReadOnlyQuestionRefusal,
+			Data:   core.QuestionNotAsked(nbRequestContext.Ctx),
 			Type:   toolcore.NBToolResponseTypeText,
 			Status: toolcore.NBToolResponseStatusError,
 		}, nil
