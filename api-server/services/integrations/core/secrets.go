@@ -289,10 +289,12 @@ func storedValuePlaintext(value string) string {
 // and a request that flags nothing costs no query.
 func ResolveKeptSecrets(ctx *security.RequestContext, integrationId string, values []IntegrationConfigValue) ([]IntegrationConfigValue, error) {
 	kept := false
+	hasNonSecretField := false
 	for _, v := range values {
 		if v.IsEncrypted {
 			kept = true
-			break
+		} else {
+			hasNonSecretField = true
 		}
 	}
 	if !kept {
@@ -310,6 +312,22 @@ func ResolveKeptSecrets(ctx *security.RequestContext, integrationId string, valu
 	if err != nil {
 		return nil, fmt.Errorf("integrations: failed to load stored config values: %w", err)
 	}
+
+	// A kept secret may only be reused with its saved connection fields
+	// unchanged, or a caller with only integrations:Read could repoint where
+	// it connects and have the real secret sent there (#43887). Fails closed
+	// if the integration type doesn't resolve.
+	if hasNonSecretField {
+		integrationType, source, kindErr := savedIntegrationKind(ctx, integrationId)
+		if kindErr != nil {
+			return nil, kindErr
+		}
+		integration, found := GetIntegrationBySource(integrationType, source)
+		if !found || connectionFieldChanged(integration.ConfigSchema(), values, stored) {
+			return nil, ErrKeptSecretNewConnection
+		}
+	}
+
 	storedByName := make(map[string]string, len(stored))
 	for _, row := range stored {
 		storedByName[row.Name] = row.Value
@@ -328,6 +346,44 @@ func ResolveKeptSecrets(ctx *security.RequestContext, integrationId string, valu
 		resolved[i] = IntegrationConfigValue{Name: v.Name, Value: storedValuePlaintext(storedValue)}
 	}
 	return resolved, nil
+}
+
+// ErrKeptSecretNewConnection mirrors ticket-server's ErrKeptSecretNewEndpoint
+// for the same bug class (#43887).
+var ErrKeptSecretNewConnection = errors.New("integrations: a kept secret can only be reused with its saved connection settings (url, host, auth type, ...); re-enter the secret to change them")
+
+// connectionFieldChanged reports whether sent changes a known, non-secret
+// schema field from its saved value. If the schema marks any field
+// IsTestable, only those count (unrelated edits like a label still save
+// freely); otherwise every known non-secret field counts, failing closed
+// for schemas (e.g. Jira, ServiceNow) that never opted into IsTestable but
+// still have a real, redirectable connection field.
+func connectionFieldChanged(schema IntegrationSchema, sent, stored []IntegrationConfigValue) bool {
+	saved := make(map[string]string, len(stored))
+	for _, row := range stored {
+		saved[strings.TrimSpace(row.Name)] = strings.TrimSpace(row.Value)
+	}
+	anyTestable := false
+	for _, prop := range schema.Properties {
+		if prop.IsTestable {
+			anyTestable = true
+			break
+		}
+	}
+	for _, v := range sent {
+		name := strings.TrimSpace(v.Name)
+		prop, known := schema.Properties[name]
+		if !known || prop.IsEncrypted {
+			continue
+		}
+		if anyTestable && !prop.IsTestable {
+			continue
+		}
+		if strings.TrimSpace(v.Value) != saved[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // isSecretConfigField reports whether a field's value must be encrypted at rest and
