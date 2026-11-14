@@ -51,6 +51,23 @@ func (m *SystemJobManager) EnsureSchedules(ctx context.Context, cronTriggers []C
 		errs = append(errs, err)
 	}
 
+	// Jobs registered by extensions
+	for _, j := range registeredJobs() {
+		scheduleID := jobScheduleID(j.Name)
+		if err := m.ensureSchedule(ctx, scheduleConfig{
+			scheduleID:    scheduleID,
+			workflowID:    scheduleID + "-run",
+			workflow:      SystemJobWorkflow,
+			workflowArgs:  []any{j.Name, j.Timeout},
+			cron:          j.Cron,
+			taskQueue:     SystemTaskQueue,
+			catchupWindow: scheduleInterval(j.Cron),
+		}); err != nil {
+			m.logger.Warn("failed to ensure schedule", "scheduleID", scheduleID, "error", err)
+			errs = append(errs, err)
+		}
+	}
+
 	// Cron triggers from YAML config
 	for _, trigger := range cronTriggers {
 		scheduleID := cronScheduleID(trigger.Name)
@@ -107,7 +124,8 @@ func (m *SystemJobManager) EnsureSchedules(ctx context.Context, cronTriggers []C
 }
 
 // deleteRetiredCronSchedules deletes cron schedules whose trigger is no longer
-// in cron_triggers.yaml. Ensuring only creates and updates, so a trigger that is
+// in cron_triggers.yaml, and job schedules whose job is no longer registered.
+// Ensuring only creates and updates, so a trigger that is
 // removed or renamed would otherwise keep firing its old webhook forever.
 // Failures are logged, not returned: a leftover schedule is noise, a pod that
 // cannot boot is an outage.
@@ -115,6 +133,9 @@ func (m *SystemJobManager) deleteRetiredCronSchedules(ctx context.Context, cronT
 	wanted := make(map[string]struct{}, len(cronTriggers))
 	for _, trigger := range cronTriggers {
 		wanted[cronScheduleID(trigger.Name)] = struct{}{}
+	}
+	for _, j := range registeredJobs() {
+		wanted[jobScheduleID(j.Name)] = struct{}{}
 	}
 
 	scheduleClient := m.client.ScheduleClient()
@@ -133,7 +154,7 @@ func (m *SystemJobManager) deleteRetiredCronSchedules(ctx context.Context, cronT
 			m.logger.Warn("failed to list schedules, skipping retired cron cleanup", "error", err)
 			return
 		}
-		if !strings.HasPrefix(entry.ID, cronSchedulePrefix) {
+		if !strings.HasPrefix(entry.ID, cronSchedulePrefix) && !strings.HasPrefix(entry.ID, jobSchedulePrefix) {
 			continue
 		}
 		if _, ok := wanted[entry.ID]; ok {

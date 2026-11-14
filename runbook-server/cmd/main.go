@@ -315,6 +315,10 @@ func main() {
 	})
 	systemWorker.RegisterWorkflow(system.SystemCleanupWorkflow)
 	systemWorker.RegisterWorkflow(system.CronWebhookWorkflow)
+	systemWorker.RegisterActivityWithOptions(systemActivities.SystemJobActivity, activity.RegisterOptions{
+		Name: system.JobActivityName,
+	})
+	systemWorker.RegisterWorkflow(system.SystemJobWorkflow)
 
 	// Template sync runs as a Temporal-scheduled workflow on the system queue.
 	if templateSyncer != nil {
