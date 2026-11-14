@@ -20,6 +20,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import contextmanager
 from typing import List, Tuple
 
 from utils.config import Config
@@ -31,6 +32,25 @@ _model_lock = threading.Lock()
 # Admission control for the forward pass. Sized from config rather than the
 # threadpool because the bound that matters is CPU cores, not request slots.
 _inference_slots = threading.Semaphore(Config.reranker_max_concurrency)
+
+
+class _SlotTimeout(Exception):
+    """A rerank waited for an inference slot longer than allowed."""
+
+
+@contextmanager
+def _inference_slot():
+    """Hold an inference slot, giving up rather than waiting for one forever.
+
+    Raising here lets the callers' existing handler fail the batch closed,
+    which is what they already do for every other scoring failure.
+    """
+    if not _inference_slots.acquire(timeout=Config.reranker_slot_wait_seconds):
+        raise _SlotTimeout(f"no reranker slot after {Config.reranker_slot_wait_seconds}s")
+    try:
+        yield
+    finally:
+        _inference_slots.release()
 
 
 def _quantization_engine(machine: str) -> str:
@@ -247,7 +267,7 @@ def score_documents(query: str, docs: List) -> Tuple[List[float], bool]:
         # so one malformed document does not fail the whole batch closed.
         pairs = [(query, d[0].retrieval_text(Config.reranker_max_doc_chars)) for d in docs]
         admitted_at = time.monotonic()
-        with _inference_slots:
+        with _inference_slot():
             waited = time.monotonic() - admitted_at
             scored = _to_unit_scale(
                 model.predict(pairs, batch_size=Config.reranker_batch_size, show_progress_bar=False)
@@ -296,7 +316,7 @@ def rerank(query: str, docs: List, threshold: float | None = None) -> Tuple[List
         # ~35s in get_reranker, and counting that as queue wait would report a
         # cold start as contention.
         admitted_at = time.monotonic()
-        with _inference_slots:
+        with _inference_slot():
             waited = time.monotonic() - admitted_at
             # batch_size bounds peak activation memory: without it
             # sentence-transformers scores every pair in one batch, so the

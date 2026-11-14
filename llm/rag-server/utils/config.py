@@ -214,6 +214,15 @@ class Config:
     # Clamped: a negative value makes threading.Semaphore raise at import and the
     # server never starts, and 0 blocks every rerank forever.
     reranker_max_concurrency = max(1, int(os.environ.get("RAG_RERANKER_MAX_CONCURRENCY", 1)))
+    # How long a rerank waits for an inference slot before giving up. Without a
+    # limit one stuck pass blocked every later request, and a caller that had
+    # already gone away kept its place in the queue.
+    reranker_slot_wait_seconds = max(1, int(os.environ.get("RAG_RERANKER_SLOT_WAIT_SECONDS", 60)))
+    # How long one module's document load may run in the daily all-modules
+    # refresh. The loaders have no deadline of their own, and the refresh holds
+    # the all-modules lock until they return, so a single hang left every later
+    # refresh reporting "already running".
+    load_module_timeout_seconds = max(60, int(os.environ.get("RAG_LOAD_MODULE_TIMEOUT_SECONDS", 1800)))
     # Pairs per forward pass. Caps peak activation memory independently of how
     # many documents retrieval hands over. Clamped for the same reason: 0 raises
     # inside the batching loop and a negative value scores nothing at all.
