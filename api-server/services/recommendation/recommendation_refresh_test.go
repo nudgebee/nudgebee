@@ -387,8 +387,8 @@ func refreshDB(t *testing.T) *database.DatabaseManager {
 			name text, namespace text, kind text, meta jsonb, labels jsonb)`,
 		`CREATE TABLE k8s_pods (tenant_id uuid, cloud_account_id uuid, cloud_resource_id uuid, is_active boolean,
 			status text, meta jsonb, last_seen timestamptz)`,
-		`CREATE TABLE k8s_nodes (tenant_id uuid, cloud_account_id uuid, name text, meta jsonb)`,
-		`CREATE TABLE spends (cloud_account uuid, cloud_resource_id uuid, amount float8, tags jsonb)`,
+		`CREATE TABLE k8s_nodes (tenant_id uuid, cloud_account_id uuid, name text, node_type text, meta jsonb)`,
+		`CREATE TABLE spends (cloud_account uuid, cloud_resource_id uuid, amount float8, tags jsonb, date timestamp)`,
 		`CREATE TABLE cloud_resource_details (resource_type text, resource_region text, resource_cost float8)`,
 		`CREATE TABLE events (cloud_account_id uuid, subject_name text, subject_namespace text, finding_type text, starts_at timestamptz)`,
 	} {
