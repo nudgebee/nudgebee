@@ -1,8 +1,15 @@
-import { linkedAccountsOf, orgAccessRows, parseOrgMapping } from '../scienceLogicAccounts';
+import { orgAccessCards, parseOrgMapping, writeOrgAccess } from '../scienceLogicAccounts';
 
 const OWNER = '11111111-1111-1111-1111-111111111111';
 const CUST = '22222222-2222-2222-2222-222222222222';
-const GONE = '33333333-3333-3333-3333-333333333333';
+const K8S = '33333333-3333-3333-3333-333333333333';
+const GONE = '44444444-4444-4444-4444-444444444444';
+
+const accountOptions = [
+  { label: 'MSP Ops', value: OWNER, group: 'AWS' },
+  { label: 'Globex Web', value: CUST, group: 'Azure' },
+  { label: 'Acme Prod', value: K8S, group: 'K8s' },
+];
 
 describe('parseOrgMapping', () => {
   it('reads a JSON list, treats empty as none and anything else as invalid', () => {
@@ -14,40 +21,51 @@ describe('parseOrgMapping', () => {
   });
 });
 
-describe('orgAccessRows', () => {
+describe('orgAccessCards', () => {
   const mapping = [
-    { account_id: CUST, organization_ids: ['4', 9] },
+    { account_id: CUST.toUpperCase(), organization_ids: ['7', 9] },
+    { account_id: K8S, organization_ids: ['4'], cluster_device_id: '424' },
     { account_id: GONE, organization_ids: ['12'] },
-    { account_id: OWNER.toUpperCase(), organization_ids: ['1'] },
   ];
 
-  it('marks the owner, linked entries and entries that are ignored because the account is not linked', () => {
-    const rows = orgAccessRows({ mapping, owner: OWNER, linkedIds: [OWNER, CUST] });
-    expect(rows).toEqual([
-      { accountId: OWNER, orgs: 'all', status: 'owner' },
-      { accountId: CUST, orgs: ['4', '9'], status: 'linked' },
-      { accountId: GONE, orgs: ['12'], status: 'not_linked' },
+  it('is one card per selected account, by name, in selection order', () => {
+    const cards = orgAccessCards({ selected: [K8S, CUST, OWNER], owner: [OWNER], mapping, accountOptions });
+    expect(cards).toEqual([
+      { accountId: K8S, name: 'Acme Prod', kubernetes: true, owner: false, orgIds: ['4'], clusterId: '424' },
+      { accountId: CUST, name: 'Globex Web', kubernetes: false, owner: false, orgIds: ['7', '9'], clusterId: '' },
+      { accountId: OWNER, name: 'MSP Ops', kubernetes: false, owner: true, orgIds: [], clusterId: '' },
     ]);
   });
 
-  it('reads a single-select owner held as an array, and an unlinked owner sees nothing', () => {
-    const rows = orgAccessRows({ mapping: [], owner: [OWNER], linkedIds: [CUST] });
-    expect(rows).toEqual([{ accountId: OWNER, orgs: 'all', status: 'not_linked' }]);
+  it('falls back to the id before the account list has loaded', () => {
+    expect(orgAccessCards({ selected: CUST, owner: '', mapping, accountOptions: [] })[0]).toMatchObject({ name: CUST, kubernetes: false });
   });
 });
 
-describe('linkedAccountsOf', () => {
-  it('reads the saved links', () => {
-    const editData = {
-      integrations_cloud_accounts: [
-        { cloud_account_id: OWNER, cloud_account_name: 'Provider', default_metrics_provider: false },
-        { cloud_account_id: CUST, default_metrics_provider: true },
-      ],
-    };
-    expect(linkedAccountsOf(editData)).toEqual([
-      { id: OWNER, name: 'Provider' },
-      { id: CUST, name: CUST },
+describe('writeOrgAccess', () => {
+  it('keeps only the cards, drops customers with no organization, and gives the owner only its cluster', () => {
+    const cards = [
+      { accountId: K8S, owner: false, orgIds: ['4'], clusterId: '424' },
+      { accountId: CUST, owner: false, orgIds: [], clusterId: '900' },
+      { accountId: OWNER, owner: true, orgIds: ['1'], clusterId: '425' },
+    ];
+    expect(JSON.parse(writeOrgAccess(cards))).toEqual([
+      { account_id: K8S, organization_ids: ['4'], cluster_device_id: '424' },
+      { account_id: OWNER, cluster_device_id: '425' },
     ]);
-    expect(linkedAccountsOf(undefined)).toEqual([]);
+  });
+
+  it('is empty when nothing is granted', () => {
+    expect(writeOrgAccess([{ accountId: OWNER, owner: true, orgIds: [], clusterId: '' }])).toBe('');
+    expect(writeOrgAccess([])).toBe('');
+  });
+
+  it('drops an unselected account and survives a round trip', () => {
+    const raw = JSON.stringify([
+      { account_id: CUST, organization_ids: ['7'] },
+      { account_id: GONE, organization_ids: ['12'] },
+    ]);
+    const cards = orgAccessCards({ selected: [CUST], owner: '', mapping: parseOrgMapping(raw), accountOptions });
+    expect(writeOrgAccess(cards)).toBe(JSON.stringify([{ account_id: CUST, organization_ids: ['7'] }]));
   });
 });

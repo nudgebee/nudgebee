@@ -8974,6 +8974,7 @@ type IntegrationSchemaResponse {
 type IntegrationAutogenOption {
   label: String!
   value: String!
+  group: String
 }
 
 type IntegrationAutogenOptionsResponse {

@@ -19,6 +19,8 @@ import (
 
 func init() {
 	core.RegisterIntegration(ScienceLogic{})
+	core.RegisterAutoGenHandler(SL1OrganizationsAutogenFunc, listSL1Organizations)
+	core.RegisterAutoGenHandler(SL1ClustersAutogenFunc, listSL1Clusters)
 }
 
 const (
@@ -95,9 +97,12 @@ func (m ScienceLogic) ConfigSchema() core.IntegrationSchema {
 					"A linked account without an entry reads nothing. The service provider account reads every organization. " +
 					`For a Kubernetes account, add "cluster_device_id" (the SL1 device id of its cluster) so its Kubernetes pages read SL1; ` +
 					"the service provider account may have an entry with only that.",
-				Default:   "",
-				Multiline: true,
-				Priority:  93,
+				Default:  "",
+				Priority: 93,
+				// The form edits it as one card per selected account, with SL1's
+				// organizations and clusters to pick from (sciencelogic_options.go).
+				Widget:   "sl1_org_access",
+				Advanced: true,
 			},
 			core.DefaultMetricsProvider: {
 				Type:        core.ToolSchemaTypeBoolean,

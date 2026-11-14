@@ -1,15 +1,16 @@
-// What the ScienceLogic SL1 dialog shows about its linked accounts: which SL1
-// organizations each may read.
+// What the ScienceLogic SL1 dialog edits about its accounts: which SL1
+// organizations each may read, and the SL1 cluster of a Kubernetes account.
 //
 // One SL1 serves a service provider's many customers. The service provider's own
 // account (owner_account_id) reads every organization; a customer account reads
-// the organizations organization_account_mapping lists for it, and only while it
-// is linked to the integration. An entry for an account that is not linked is
-// kept but does nothing, so the dialog says so.
+// the organizations organization_account_mapping lists for it, and nothing
+// without an entry. The form shows one card per account selected in the dialog
+// and writes the mapping back from those cards.
+
+import { K8S } from '@components/ownership/accountProviders';
 
 // parseOrgMapping reads organization_account_mapping as the form holds it. An
-// empty value is no entries; text that is not a JSON list is null (the save
-// reports the exact problem).
+// empty value is no entries; text that is not a JSON list is null.
 export const parseOrgMapping = (raw) => {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (!text) return [];
@@ -23,31 +24,46 @@ export const parseOrgMapping = (raw) => {
 
 const sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
 
-const ownerIdOf = (owner) => (Array.isArray(owner) ? owner[0] : owner) || '';
+const idsOf = (value) => (Array.isArray(value) ? value : value ? [value] : []).map((v) => (v && typeof v === 'object' ? v.value : v));
 
-// orgAccessRows lists the service provider account and every mapping entry with
-// whether it applies: 'owner' (reads every organization), 'linked', or
-// 'not_linked' (ignored until the account is linked).
-export const orgAccessRows = ({ mapping, owner, linkedIds }) => {
-  const isLinked = (id) => (linkedIds || []).some((l) => sameId(l, id));
-  const ownerId = ownerIdOf(owner);
-  const rows = [];
-  if (ownerId) {
-    rows.push({ accountId: ownerId, orgs: 'all', status: isLinked(ownerId) ? 'owner' : 'not_linked' });
-  }
-  (mapping || []).forEach((entry) => {
-    const accountId = entry?.account_id;
-    if (!accountId || sameId(accountId, ownerId)) return;
-    const orgs = Array.isArray(entry.organization_ids) ? entry.organization_ids.map(String) : [];
-    rows.push({ accountId, orgs, status: isLinked(accountId) ? 'linked' : 'not_linked' });
+// orgAccessCards is one card per selected account, in selection order, with the
+// access the mapping gives it.
+export const orgAccessCards = ({ selected, owner, mapping, accountOptions }) => {
+  const ownerId = idsOf(owner)[0] || '';
+  return idsOf(selected).map((id) => {
+    const option = (accountOptions || []).find((o) => sameId(o.value, id));
+    const entry = (mapping || []).find((e) => sameId(e?.account_id, id));
+    return {
+      accountId: id,
+      name: option?.label || id,
+      kubernetes: K8S(option?.group),
+      owner: sameId(id, ownerId),
+      orgIds: Array.isArray(entry?.organization_ids) ? entry.organization_ids.map(String) : [],
+      clusterId: entry?.cluster_device_id ? String(entry.cluster_device_id) : '',
+    };
   });
-  return rows;
 };
 
-// linkedAccountsOf is the saved links: an organization entry applies only to an
-// account that is linked.
-export const linkedAccountsOf = (editData) =>
-  (editData?.integrations_cloud_accounts || []).map((acc) => ({
-    id: acc.cloud_account_id,
-    name: acc.cloud_account_name || acc.cloud_account_id,
-  }));
+// writeOrgAccess is the mapping for the cards, as the stored JSON string. Only
+// the cards' accounts keep an entry, so an account taken out of the selection
+// loses its access instead of keeping it unseen. A customer with no organization
+// has no entry: it reads nothing either way, and a customer entry naming only a
+// cluster is refused on save. The service provider reads everything, so its
+// entry carries only its cluster.
+export const writeOrgAccess = (cards) => {
+  const entries = [];
+  cards.forEach((card) => {
+    if (card.owner) {
+      if (card.clusterId) entries.push({ account_id: card.accountId, cluster_device_id: card.clusterId });
+      return;
+    }
+    if (card.orgIds.length === 0) return;
+    const entry = { account_id: card.accountId, organization_ids: card.orgIds };
+    if (card.clusterId) entry.cluster_device_id = card.clusterId;
+    entries.push(entry);
+  });
+  return entries.length ? JSON.stringify(entries) : '';
+};
+
+// The connection fields the organization and cluster lists are read with.
+export const SL1_CONNECTION_KEYS = ['connection_mode', 'sl1_url', 'auth_type', 'username', 'password', 'api_key', 'tls_skip_verify'];

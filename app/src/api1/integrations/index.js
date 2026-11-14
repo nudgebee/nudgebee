@@ -488,6 +488,7 @@ const apiIntegrations = {
         options {
           label
           value
+          group
         }
         message
       }

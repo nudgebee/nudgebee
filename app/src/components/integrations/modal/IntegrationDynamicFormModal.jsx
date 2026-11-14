@@ -25,6 +25,7 @@ import {
   buildProbeConfigValues as sharedBuildProbeConfigValues,
   hasSavedConfigValue,
   isKeptSecret,
+  autogenValue,
 } from '@components/integrations/form/schemaForm';
 import { ds } from 'src/utils/colors';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -49,7 +50,7 @@ import useLogFieldOptions, { fieldOptionsKey, indexForAccount } from './useLogFi
 import DefaultFiltersCard, { emptyFilterCard, hasCardMissingAccount, parseDefaultFilters, serializeDefaultFilters } from './DefaultFiltersCard';
 import { TRACE_LABEL_ADVANCED_FIELDS, TRACE_LABEL_FIELDS } from '@components/common/settings/labelMapperFields';
 import { buildAgentProviderTogglePayload } from './agentProviderToggle';
-import ScienceLogicAccountsPanel from './ScienceLogicAccountsPanel';
+import ScienceLogicOrgAccess from './ScienceLogicOrgAccess';
 
 // Array-typed config fields travel as one comma-joined string in
 // integration_config_values; chips may be plain values or {label, value}.
@@ -696,14 +697,7 @@ const IntegrationDynamicFormModal = ({
       let ready = true;
       for (const dep of field.depends_on) {
         const depField = config.properties[dep];
-        const raw = formValues[dep];
-        let val = raw == null ? '' : String(raw);
-        // Encrypted secrets are shown as a mask when editing an existing
-        // integration — the real plaintext never reaches the form. Never
-        // forward the mask as a value: the handler would use it verbatim as
-        // the password/token and fail auth upstream (e.g. Pinot HTTP 403).
-        // Blank it so the handler sees "no secret" and can prompt for re-entry.
-        if (depField?.is_encrypted && val === ENCRYPTED_MASK) val = '';
+        const val = autogenValue(depField, formValues[dep]);
         formContext[dep] = val;
         if (val === '') {
           // Empty dep — only blocks the fetch if the dep field is *currently*
@@ -2883,6 +2877,25 @@ const IntegrationDynamicFormModal = ({
                                   />
                                 </Box>
                               );
+                            } else if (field.widget === 'sl1_org_access') {
+                              inputComponent = (
+                                <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
+                                  <ScienceLogicOrgAccess
+                                    value={formValues[key] || ''}
+                                    onChange={(value) => handleChange(key, value)}
+                                    formValues={formValues}
+                                    config={config}
+                                    accountOptions={accountOptions}
+                                    unlocked={advancedSettingsUnlocked}
+                                    disabled={field.disabled || field.allow_edit === false}
+                                  />
+                                  {errorText && (
+                                    <Typography variant='body2' color='error' sx={{ mt: 0.5, fontSize: 'var(--ds-text-small)' }}>
+                                      {errorText}
+                                    </Typography>
+                                  )}
+                                </Box>
+                              );
                             } else if (field.widget === 'model_alias_list') {
                               inputComponent = (
                                 <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
@@ -2927,7 +2940,7 @@ const IntegrationDynamicFormModal = ({
                                     />
                                     {renderFieldHelp(key, field, errorText)}
                                     {errorText && (
-                                      <Typography variant='body2' color='error' sx={{ mt: 0.5, fontSize: 'var(--ds-text-small)' }}>
+                                      <Typography variant='body2' color='error' sx={{ mt: ds.space[1], fontSize: 'var(--ds-text-small)' }}>
                                         {errorText}
                                       </Typography>
                                     )}
@@ -3061,9 +3074,6 @@ const IntegrationDynamicFormModal = ({
                               </Box>
                             </Box>
                           ))}
-                          {integrationName === 'sciencelogic' && (
-                            <ScienceLogicAccountsPanel editData={editData} formValues={formValues} accountOptions={accountOptions} />
-                          )}
                           {advancedKeys.length > 0 && (
                             <Box sx={{ mt: ds.space[6] }}>
                               {renderAdvancedToggle()}
