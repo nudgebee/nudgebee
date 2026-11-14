@@ -28,6 +28,8 @@ import TicketLink from '@shared/links/TicketLink';
 import { formatMemory } from '@lib/formatter';
 import ResolveModal from './ResolveModal';
 import K8sActionModal from './K8sActionModal';
+import SpotActionModal from './SpotActionModal';
+import { isSpotRecommendation } from './spotActions';
 import CloudActionModal from './CloudActionModal';
 import { cloudActionFor } from './cloudActions';
 import { k8sActionFor } from './k8sActions';
@@ -2053,7 +2055,10 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
       {resolveModalRec && cloudActionFor(resolveModalRec) && (
         <CloudActionModal open onClose={() => setResolveModalRec(null)} recommendation={resolveModalRec} onSuccess={refreshAfterFix} />
       )}
-      {resolveModalRec && !k8sActionFor(resolveModalRec) && !cloudActionFor(resolveModalRec) && (
+      {resolveModalRec && isSpotRecommendation(resolveModalRec) && (
+        <SpotActionModal open onClose={() => setResolveModalRec(null)} recommendation={resolveModalRec} onCreateTicket={setTicketModalRec} />
+      )}
+      {resolveModalRec && !k8sActionFor(resolveModalRec) && !cloudActionFor(resolveModalRec) && !isSpotRecommendation(resolveModalRec) && (
         <ResolveModal
           open={!!resolveModalRec}
           onClose={() => setResolveModalRec(null)}

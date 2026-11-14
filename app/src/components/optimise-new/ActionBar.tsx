@@ -17,6 +17,7 @@ import { hasWriteAccess, canCreateTicket } from '@lib/auth';
 import { safeParseJSON, panelActionBarSx } from './utils';
 import { k8sActionFor } from './k8sActions';
 import { canStartCloudAction, cloudActionFor } from './cloudActions';
+import { isSpotRecommendation } from './spotActions';
 
 interface ActionBarProps {
   fullRecommendation: any;
@@ -99,6 +100,18 @@ const ActionBar = ({
               tooltip={agentDown ? 'Agent not connected — reconnect the cluster agent to apply from here' : undefined}
             >
               {k8sAction.label}
+            </Button>
+          )}
+          {isSpotRecommendation(rec) && canWrite && (
+            <Button
+              tone='primary'
+              size='sm'
+              icon={<AutoFixHighOutlinedIcon sx={{ color: ds.yellow[400] }} />}
+              iconPlacement='start'
+              onClick={() => onResolve?.(rec)}
+              id='action-bar-spot-action'
+            >
+              Move to Spot
             </Button>
           )}
           {cloudAction && canStartCloudAction(rec) && canWrite && (

@@ -1,6 +1,7 @@
 import { hasCliCommand } from './cliCommands';
 import { k8sActionFor } from './k8sActions';
 import { canStartCloudAction } from './cloudActions';
+import { isSpotRecommendation } from './spotActions';
 /**
  * The per-row quick actions every recommendation listing shares — Optimize and
  * Ask Nubi as icon buttons, ticket / dismiss / CLI behind the overflow menu.
@@ -57,7 +58,8 @@ interface RowActionsProps {
 const RowActions = memo(
   ({ rowId, rec, fix, ticketId, assistantName, onAskNubi, onResolve, onCreateTicket, onCopyCli, onDismiss }: RowActionsProps) => {
     const showResolve =
-      (rec.rule_name === 'pod_right_sizing' || k8sActionFor(rec) != null || canStartCloudAction(rec)) && hasWriteAccess(rec.account_id);
+      (rec.rule_name === 'pod_right_sizing' || k8sActionFor(rec) != null || canStartCloudAction(rec) || isSpotRecommendation(rec)) &&
+      hasWriteAccess(rec.account_id);
     const showCopyCli = hasCliCommand(rec);
     // Only offer what the backend legality matrix accepts: dismiss from Open,
     // reactivate from Dismissed. Other statuses (InProgress, Closed, Archive) get
