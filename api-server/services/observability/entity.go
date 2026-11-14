@@ -243,13 +243,20 @@ type OutputLogLabelValue struct {
 }
 
 // LabelMatcher carries a single label filter with its operator from the BUILDER UI.
-// Operator is a wire token (_eq | _neq | _regex). _in / _not_in are advertised by
-// GetSupportedOperators but rejected by injectPromQLMatchers until a list-value
-// editor and end-to-end value-shape contract land — see plan in repo.
+// Operator is a wire token (_eq | _neq | _regex | _in | _not_in | …).
+//
+// _in and _not_in carry their list in Values, raw (each renderer escapes for its own
+// language). The UI sends them when several chips name one label: chips on the same
+// label mean OR (`=`) or "none of" (`!=`), for every provider. Each metrics renderer
+// renders the list or returns an error; none may fall back to ANDing the values.
+// Values is the contract: a renderer reads it through matcherValues, which also
+// accepts a lone Value, and the older comma-separated Value only where a source
+// already took one (SolarWinds, Splunk Enterprise).
 type LabelMatcher struct {
-	Label    string `json:"label"`
-	Operator string `json:"operator"`
-	Value    string `json:"value"`
+	Label    string   `json:"label"`
+	Operator string   `json:"operator"`
+	Value    string   `json:"value"`
+	Values   []string `json:"values,omitempty"`
 }
 
 // QueryItem is the per-key shape used by the metrics_get_query action: each

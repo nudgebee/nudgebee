@@ -12,6 +12,7 @@ import { Input } from '@ui/Input';
 import { Button as DsButton } from '@ui/Button';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { normalizeLegacyOperator } from './operatorCatalog';
+import { groupSameLabelChips } from './LogGenerateQuery';
 import apiAskNudgebee from '@api1/ask-nudgebee';
 import { toast as snackbar } from '@ui/Toast';
 import { ArrowRightWhiteIcon } from '@assets';
@@ -35,17 +36,15 @@ const PROMQL_METRICS_ONLY_PROVIDERS = ['signoz'];
 const isPromQLMetricProvider = (provider, providerType) =>
   PROMQL_METRIC_PROVIDERS.includes(provider) || (providerType === 'metrics' && PROMQL_METRICS_ONLY_PROVIDERS.includes(provider));
 
+// The label matchers the Code tab asks the backend to format. Same-label chips go as one
+// `_in` / `_not_in` matcher with the raw values in `values`, for every provider; the
+// backend renders the list in the provider's language (#42845). Sent one per chip, they
+// rendered as `{ns="a",ns="b"}`, which matches nothing.
 export const chipsToBlockLabelMatchers = (block) => {
-  const labelMatchers = [];
-  (block?.queryItems || []).forEach((item) => {
-    if (!item?.label || !item?.value) return;
-    labelMatchers.push({
-      label: item.label,
-      operator: normalizeLegacyOperator(item.operator),
-      value: item.value,
-    });
-  });
-  return labelMatchers;
+  const items = (block?.queryItems || [])
+    .filter((item) => item?.label && item?.value)
+    .map((item) => ({ label: item.label, operator: normalizeLegacyOperator(item.operator), value: item.value }));
+  return groupSameLabelChips(items).map((m) => (Array.isArray(m.value) ? { label: m.label, operator: m.operator, values: m.value.map(String) } : m));
 };
 
 // ES Code-tab query languages. 'dsl' sends the raw editor body through as-is;
@@ -580,7 +579,8 @@ const QueryModeSwitcher = ({
     setQuery('');
 
     try {
-      const itemClauses = (itemsToUse || []).map((item) => {
+      // Same-label chips as one _in / _not_in list, as the Builder sends them.
+      const itemClauses = groupSameLabelChips(itemsToUse || []).map((item) => {
         const apiOperator = operatorMap[item.operator] || '_eq';
         return {
           _binary: {

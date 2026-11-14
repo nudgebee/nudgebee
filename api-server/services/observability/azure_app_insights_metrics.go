@@ -313,15 +313,7 @@ func azureWhereClauses(dims string, labels map[string]string, matchers []LabelMa
 
 	sorted := make([]LabelMatcher, len(matchers))
 	copy(sorted, matchers)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Label != sorted[j].Label {
-			return sorted[i].Label < sorted[j].Label
-		}
-		if sorted[i].Operator != sorted[j].Operator {
-			return sorted[i].Operator < sorted[j].Operator
-		}
-		return sorted[i].Value < sorted[j].Value
-	})
+	sort.Slice(sorted, func(i, j int) bool { return matcherSortKey(sorted[i]) < matcherSortKey(sorted[j]) })
 	for _, m := range sorted {
 		field := fmt.Sprintf("tostring(%s['%s'])", dims, escapeKqlValue(m.Label))
 		val := escapeKqlValue(m.Value)
@@ -332,6 +324,20 @@ func azureWhereClauses(dims string, labels map[string]string, matchers []LabelMa
 			clauses = append(clauses, fmt.Sprintf("%s != '%s'", field, val))
 		case "_contains", "_like":
 			clauses = append(clauses, fmt.Sprintf("%s contains '%s'", field, val))
+		case "_in", "_not_in":
+			values, err := matcherValues(m)
+			if err != nil {
+				return nil, err
+			}
+			quoted := make([]string, len(values))
+			for i, v := range values {
+				quoted[i] = "'" + escapeKqlValue(v) + "'"
+			}
+			op := "in"
+			if m.Operator == "_not_in" {
+				op = "!in"
+			}
+			clauses = append(clauses, fmt.Sprintf("%s %s (%s)", field, op, strings.Join(quoted, ", ")))
 		default:
 			return nil, fmt.Errorf("unsupported operator %q for azure app insights metrics", m.Operator)
 		}

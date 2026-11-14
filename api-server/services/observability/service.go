@@ -179,21 +179,63 @@ func wrapPromQLAggregator(expr string, op string) (string, error) {
 
 // promqlMatcherOp translates a wire-token operator (as advertised by
 // Prometheus/Chronosphere GetSupportedOperators) into the PromQL matcher
-// operator string. _in / _not_in are advertised but not yet supported here —
-// they require a list-value editor and an end-to-end value-shape contract.
+// operator string. _in / _not_in become a regex alternation of their values
+// (see promqlMatcherValue).
 func promqlMatcherOp(token string) (string, error) {
 	switch token {
 	case "_eq":
 		return "=", nil
 	case "_neq":
 		return "!=", nil
-	case "_regex":
+	case "_regex", "_in":
 		return "=~", nil
-	case "_in", "_not_in":
-		return "", fmt.Errorf("operator %q not yet supported in PromQL builder; use _regex with an alternation pattern instead", token)
+	case "_not_in":
+		return "!~", nil
 	default:
 		return "", fmt.Errorf("unsupported operator %q", token)
 	}
+}
+
+// isListOperator reports whether op carries its values in LabelMatcher.Values.
+func isListOperator(op string) bool {
+	return op == "_in" || op == "_not_in"
+}
+
+// matcherValues returns the values of an _in / _not_in matcher: Values, or the lone
+// Value of a matcher that names one. An empty result is an error for the caller: a
+// list operator over nothing has no meaning a query can express.
+func matcherValues(m LabelMatcher) ([]string, error) {
+	if len(m.Values) > 0 {
+		return m.Values, nil
+	}
+	if m.Value != "" {
+		return []string{m.Value}, nil
+	}
+	return nil, fmt.Errorf("operator %q on label %q needs at least one value", m.Operator, m.Label)
+}
+
+// matcherSortKey orders matchers deterministically, including list matchers, whose
+// Value is empty.
+func matcherSortKey(m LabelMatcher) string {
+	return m.Label + "\x00" + m.Operator + "\x00" + m.Value + "\x00" + strings.Join(m.Values, "\x00")
+}
+
+// promqlMatcherValue is the unescaped PromQL string a matcher compares against. A
+// list becomes an anchored alternation of its values, each quoted for RE2, so
+// `a.b` matches only itself; escapePromQLString then quotes it for the string.
+func promqlMatcherValue(m LabelMatcher) (string, error) {
+	if !isListOperator(m.Operator) {
+		return m.Value, nil
+	}
+	values, err := matcherValues(m)
+	if err != nil {
+		return "", err
+	}
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = regexp.QuoteMeta(v)
+	}
+	return strings.Join(quoted, "|"), nil
 }
 
 // clusterPlaceholder is the token the shared PromQL builders emit where a
@@ -245,15 +287,7 @@ func injectPromQLMatchersWith(expr string, matchers []LabelMatcher, legacyLabels
 
 	sorted := make([]LabelMatcher, len(matchers))
 	copy(sorted, matchers)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Label != sorted[j].Label {
-			return sorted[i].Label < sorted[j].Label
-		}
-		if sorted[i].Operator != sorted[j].Operator {
-			return sorted[i].Operator < sorted[j].Operator
-		}
-		return sorted[i].Value < sorted[j].Value
-	})
+	sort.Slice(sorted, func(i, j int) bool { return matcherSortKey(sorted[i]) < matcherSortKey(sorted[j]) })
 
 	parts := make([]string, 0, len(sorted)+len(legacyLabels))
 	for _, m := range sorted {
@@ -265,7 +299,11 @@ func injectPromQLMatchersWith(expr string, matchers []LabelMatcher, legacyLabels
 		if err != nil {
 			return "", err
 		}
-		parts = append(parts, fmt.Sprintf(`%s%s"%s"`, name, op, escapePromQLString(m.Value)))
+		value, err := promqlMatcherValue(m)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, fmt.Sprintf(`%s%s"%s"`, name, op, escapePromQLString(value)))
 	}
 	for _, k := range sortedKeys(legacyLabels) {
 		name, err := labelName(k)
@@ -1203,6 +1241,7 @@ func prepareLogRequestWhere(ctx *security.RequestContext, source LogSource, req 
 	var expandedKeys map[string]bool
 	req.QueryRequest.Where, expandedKeys = expandCanonicalLabelKeys(req.QueryRequest.Where, source, filteringMap)
 	req.QueryRequest.Where = convertWhereClauseWithMApping(req.QueryRequest.Where, filteringMap)
+	req.QueryRequest.Where = expandListOperators(req.QueryRequest.Where, source)
 
 	// Let the integration strip keys it does not support from the where clause.
 	// If the integration does not implement QueryRequestKeyFilter, nothing is removed.
@@ -3857,6 +3896,7 @@ func GetLogsQuery(ctx *security.RequestContext, fetchLogRequest FetchLogRequest)
 	fetchLogRequest.SortFields = convertOrderByWithMapping(fetchLogRequest.SortFields, filteringMap)
 	fetchLogRequest.QueryRequest.Where, _ = expandCanonicalLabelKeys(fetchLogRequest.QueryRequest.Where, source, filteringMap)
 	fetchLogRequest.QueryRequest.Where = convertWhereClauseWithMApping(fetchLogRequest.QueryRequest.Where, filteringMap)
+	fetchLogRequest.QueryRequest.Where = expandListOperators(fetchLogRequest.QueryRequest.Where, source)
 	// Mirror FetchLogs' data-type reconciliation: this endpoint is the preview that
 	// seeds the builder's raw-query editor, so it must both fail on the same input and
 	// emit the same literals, rather than handing back SQL that dies when submitted.

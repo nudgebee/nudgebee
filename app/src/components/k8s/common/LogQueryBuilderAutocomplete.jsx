@@ -32,7 +32,7 @@ import { Button as DsButton } from '@ui/Button';
 import { Chip as DsChip } from '@ui/Chip';
 import { Input } from '@ui/Input';
 import DsTooltip from '@ui/Tooltip';
-import { generateQuery, isPromQLFamilyProvider } from './LogGenerateQuery';
+import { generateQuery, groupSameLabelChips, isPromQLFamilyProvider } from './LogGenerateQuery';
 import { getLineOperators } from './QueryBuilder';
 import { getOperatorsForLabel, getOperatorDisplayLabel, narrowOperatorsForLabel, normalizeLegacyOperator } from './operatorCatalog';
 
@@ -1544,10 +1544,12 @@ const LogQueryBuilderAutocomplete = ({
     // For SolarWinds metrics, build SWO filter expression from chips and pass alongside the query
     let solarwindsRequest;
     if (logProvider === 'solarwinds' && providerType === 'metrics') {
+      // Same-label chips become one `label: [a,b]` term, SolarWinds' "either" list;
+      // separate terms would have to match both.
       const filterParts = queryBlocks.flatMap((block) =>
-        block.queryItems
-          .filter((chip) => normalizeLegacyOperator(chip.operator) === '_eq' && chip.value)
-          .map((chip) => `${chip.label}: [${chip.value}]`)
+        groupSameLabelChips(block.queryItems.filter((chip) => normalizeLegacyOperator(chip.operator) === '_eq' && chip.value)).map(
+          (chip) => `${chip.label}: [${Array.isArray(chip.value) ? chip.value.join(',') : chip.value}]`
+        )
       );
       if (filterParts.length > 0) {
         solarwindsRequest = { filter: filterParts.join(' ') };

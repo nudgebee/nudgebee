@@ -11,6 +11,43 @@ export const isPromQLFamilyProvider = (logProvider, providerType) =>
   (logProvider === 'sciencelogic' && providerType === 'metrics') ||
   (logProvider === 'newrelic' && providerType === 'traces');
 
+const escapePromRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A value as the inside of a PromQL double-quoted string: Prometheus reads `\.` there
+// as an unknown escape and rejects the query, so every backslash is doubled. Mirrors
+// the backend's escapePromQLString, which renders the Code tab.
+const escapePromString = (s) => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '');
+const isEqualityOp = (op) => op === '=' || op === '_eq';
+const isNotEqualityOp = (op) => op === '!=' || op === '_neq';
+const listValues = (value) => (Array.isArray(value) ? value : [value]);
+
+// Several chips on the same label (two `namespace =` selections) mean OR, and several
+// `!=` chips mean "none of these", for every provider (#42845). Each group becomes one
+// `_in` / `_not_in` chip whose value is the list of the chips' raw values; every
+// consumer renders that list in its own language (here for the Builder, the backend
+// for the Code tab, where clauses for logs) and escapes the values itself. Other
+// operator mixes on a repeated label pass through unchanged. Labels keep the order of
+// their first chip. The one rule for every place chips become a query, so the Builder
+// and the Code tab cannot disagree.
+export const groupSameLabelChips = (chips) => {
+  const chipsByLabel = new Map();
+  (chips || []).forEach((chip) => {
+    if (!chipsByLabel.has(chip.label)) chipsByLabel.set(chip.label, []);
+    chipsByLabel.get(chip.label).push(chip);
+  });
+  const grouped = [];
+  chipsByLabel.forEach((labelChips, label) => {
+    const values = () => labelChips.map((c) => c.value);
+    if (labelChips.length > 1 && labelChips.every((c) => isEqualityOp(c.operator))) {
+      grouped.push({ label, operator: '_in', value: values() });
+    } else if (labelChips.length > 1 && labelChips.every((c) => isNotEqualityOp(c.operator))) {
+      grouped.push({ label, operator: '_not_in', value: values() });
+    } else {
+      grouped.push(...labelChips);
+    }
+  });
+  return grouped;
+};
+
 // `logTextField` is the field line filters target. Resolved per provider from the
 // backend's advertised vocabulary and threaded down from KubernetesLogs (#39573);
 // defaults to the legacy 'content' so the other callers of this helper are unchanged.
@@ -40,6 +77,12 @@ export const generateQuery = (
     (logProvider === 'otel_clickhouse' && providerType === 'logs');
 
   const hasValidOperations = isLogsProvider && operations?.some((op) => op.value && op.value.trim() !== '');
+  const isFilterJson = logProvider === 'service_map' || logProvider === 'knowledge_graph';
+  // Same-label chips as one list (groupSameLabelChips); the service-map and knowledge
+  // graph filters are not provider queries and keep their own chip semantics.
+  if (!isFilterJson) {
+    chips = groupSameLabelChips(chips);
+  }
 
   if (chips.length === 0 || (chips.length == 0 && metricName)) {
     if (logProvider == 'datadog') {
@@ -87,7 +130,14 @@ export const generateQuery = (
         // Escape backslashes first: otherwise a value ending in "\" escapes the
         // closing quote and the rest of the DQL is read as part of the string.
         const escapedLabel = chip.label.replace(/\\/g, '\\\\').replace(/`/g, '\\`');
-        const escapedValue = chip.value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        const escapeDqlValue = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        if (chip.operator === '_in' || chip.operator === '_not_in') {
+          const list = `in(\`${escapedLabel}\`, array(${listValues(chip.value)
+            .map((v) => `"${escapeDqlValue(v)}"`)
+            .join(', ')}))`;
+          return chip.operator === '_not_in' ? `not ${list}` : list;
+        }
+        const escapedValue = escapeDqlValue(chip.value);
         switch (chip.operator) {
           case '!=':
           case '_neq':
@@ -117,10 +167,11 @@ export const generateQuery = (
       .map((chip) => {
         const fld = ident(chip.label);
         const val = escapeValue(chip.value);
+        // A grouped chip carries its list as an array; an `in` chip typed by hand, as
+        // comma-separated text.
         const splitList = () =>
-          String(chip.value || '')
-            .split(',')
-            .map((v) => v.trim())
+          (Array.isArray(chip.value) ? chip.value : String(chip.value || '').split(','))
+            .map((v) => String(v).trim())
             .filter(Boolean)
             .map((v) => `'${escapeValue(v)}'`)
             .join(', ');
@@ -177,7 +228,10 @@ export const generateQuery = (
     return nrql;
   } else if (isPromQLFamilyProvider(logProvider, providerType)) {
     const renderPromFilter = (chip) => {
-      const value = chip.value;
+      // A list is an anchored alternation of its values, each quoted for RE2, as the
+      // backend renders it for the Code tab.
+      const isList = chip.operator === '_in' || chip.operator === '_not_in';
+      const value = escapePromString(isList ? listValues(chip.value).map(escapePromRegex).join('|') : chip.value);
       switch (chip.operator) {
         case '=':
         case '_eq':
@@ -187,44 +241,17 @@ export const generateQuery = (
           return `${chip.label}!="${value}"`;
         case '=~':
         case '_regex':
+        case '_in':
           return `${chip.label}=~"${value}"`;
         case '!~':
         case '_nregex':
+        case '_not_in':
           return `${chip.label}!~"${value}"`;
         default:
           return `${chip.label}="${value}"`;
       }
     };
-    const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-    // Multiple chips on the same label (e.g. two `namespace=` selections) mean OR in
-    // the UI, which a repeated `=` matcher can't express in PromQL/MetricsQL --
-    // `{namespace="a",namespace="b"}` ANDs to zero series instead of matching either.
-    // Collapse same-label equality chips into one regex-alternation matcher, and
-    // same-label `!=` chips (AND of negatives -- "exclude this set") into one
-    // not-regex matcher. Other operator combos on a repeated label (e.g. mixing `=`
-    // and `!=`) have no single valid matcher and render as before (unchanged
-    // behavior) -- the chip builder UI blocks creating those combos in the first
-    // place, see describeChipConflict in LogQueryBuilderAutocomplete.jsx.
-    const chipsByLabel = new Map();
-    chips.forEach((chip) => {
-      if (!chipsByLabel.has(chip.label)) chipsByLabel.set(chip.label, []);
-      chipsByLabel.get(chip.label).push(chip);
-    });
-    const promFilters = [];
-    chipsByLabel.forEach((labelChips) => {
-      const isEquality = (op) => op === '=' || op === '_eq';
-      const isNotEquality = (op) => op === '!=' || op === '_neq';
-      if (labelChips.length > 1 && labelChips.every((c) => isEquality(c.operator))) {
-        const pattern = labelChips.map((c) => escapeRegex(c.value)).join('|');
-        promFilters.push(`${labelChips[0].label}=~"${pattern}"`);
-      } else if (labelChips.length > 1 && labelChips.every((c) => isNotEquality(c.operator))) {
-        const pattern = labelChips.map((c) => escapeRegex(c.value)).join('|');
-        promFilters.push(`${labelChips[0].label}!~"${pattern}"`);
-      } else {
-        labelChips.forEach((c) => promFilters.push(renderPromFilter(c)));
-      }
-    });
+    const promFilters = chips.map(renderPromFilter);
     const baseMetric = metricName?.trim() || 'up';
     let baseQuery = `${baseMetric}{${promFilters.join(',')}}`;
     operations
@@ -388,11 +415,17 @@ export const generateQuery = (
 
     return JSON.stringify(whereClauses);
   } else if (logProvider === 'datadog') {
+    // Mirrors the backend's datadogMatcherClause, which renders the Code tab.
     const filters = chips.map((chip) => {
       const { label, operator, value } = chip;
       switch (operator) {
-        case '=':
-          return `${label}:${value}`;
+        case '_in':
+          return `${label} IN (${listValues(value).join(',')})`;
+        case '_not_in':
+          return `${label} NOT IN (${listValues(value).join(',')})`;
+        case '!=':
+        case '_neq':
+          return `!${label}:${value}`;
         default:
           return `${label}:${value}`;
       }

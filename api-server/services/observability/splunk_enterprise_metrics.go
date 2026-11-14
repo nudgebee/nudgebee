@@ -449,13 +449,23 @@ func buildSplunkMetricMatcher(m LabelMatcher) (string, error) {
 		// Appends the trailing wildcard. Used for pod-name prefixes, where the
 		// replica-hash suffix is unknown.
 		return fmt.Sprintf(`%s="%s*"`, label, value), nil
-	case "_in":
-		// Value is a comma-separated list. Only used for Kubernetes object names, which
-		// cannot contain commas (RFC 1123), so the separator is unambiguous there.
-		parts := strings.Split(m.Value, ",")
+	case "_in", "_not_in":
+		// The list is Values. A matcher without it carries a comma-separated Value, the
+		// older form, used only for Kubernetes object names, which cannot contain commas
+		// (RFC 1123), so the separator is unambiguous there.
+		parts := m.Values
+		if len(parts) == 0 && m.Value != "" {
+			parts = strings.Split(m.Value, ",")
+		}
+		if len(parts) == 0 {
+			return "", fmt.Errorf("operator %s on dimension %q needs at least one value", m.Operator, m.Label)
+		}
 		quoted := make([]string, 0, len(parts))
 		for _, p := range parts {
 			quoted = append(quoted, fmt.Sprintf(`"%s"`, escapeSplunkString(p)))
+		}
+		if m.Operator == "_not_in" {
+			return fmt.Sprintf(`NOT %s IN (%s)`, label, strings.Join(quoted, ", ")), nil
 		}
 		return fmt.Sprintf(`%s IN (%s)`, label, strings.Join(quoted, ", ")), nil
 	case "_like":

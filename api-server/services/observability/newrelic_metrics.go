@@ -241,15 +241,7 @@ func buildNRQLWhereFromMatchers(matchers []LabelMatcher) (string, error) {
 	}
 	sorted := make([]LabelMatcher, len(matchers))
 	copy(sorted, matchers)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Label != sorted[j].Label {
-			return sorted[i].Label < sorted[j].Label
-		}
-		if sorted[i].Operator != sorted[j].Operator {
-			return sorted[i].Operator < sorted[j].Operator
-		}
-		return sorted[i].Value < sorted[j].Value
-	})
+	sort.Slice(sorted, func(i, j int) bool { return matcherSortKey(sorted[i]) < matcherSortKey(sorted[j]) })
 	parts := make([]string, 0, len(sorted))
 	for _, m := range sorted {
 		clause, err := nrqlMatcherClause(m)
@@ -280,7 +272,19 @@ func nrqlMatcherClause(m LabelMatcher) (string, error) {
 	case "_contains":
 		return fmt.Sprintf("%s LIKE '%%%s%%'", field, value), nil
 	case "_in", "_not_in":
-		return "", fmt.Errorf("operator %q not yet supported in NRQL builder; pending list-value editor", m.Operator)
+		values, err := matcherValues(m)
+		if err != nil {
+			return "", err
+		}
+		quoted := make([]string, len(values))
+		for i, v := range values {
+			quoted[i] = "'" + escapeNRQLValue(v) + "'"
+		}
+		op := "IN"
+		if m.Operator == "_not_in" {
+			op = "NOT IN"
+		}
+		return fmt.Sprintf("%s %s (%s)", field, op, strings.Join(quoted, ", ")), nil
 	default:
 		return "", fmt.Errorf("unsupported operator %q for NRQL", m.Operator)
 	}

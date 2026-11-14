@@ -408,7 +408,16 @@ func swMetricMatcherTerm(m LabelMatcher) (string, error) {
 	}
 	values := []string{strings.TrimSpace(m.Value)}
 	if m.Operator == "_in" || m.Operator == "_not_in" {
+		// Values is the list contract; a comma-separated Value is the older form.
 		values = splitMatcherList(m.Value)
+		if len(m.Values) > 0 {
+			values = values[:0]
+			for _, v := range m.Values {
+				if v = strings.TrimSpace(v); v != "" {
+					values = append(values, v)
+				}
+			}
+		}
 	}
 	if len(values) == 0 || values[0] == "" {
 		return "", fmt.Errorf("SolarWinds metric filter: %s %s needs a value", label, m.Operator)

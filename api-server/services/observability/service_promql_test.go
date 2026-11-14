@@ -124,14 +124,14 @@ func TestInjectPromQLMatchersErrors(t *testing.T) {
 		wantErrSubs string
 	}{
 		{
-			name:        "_in is not yet supported",
-			matchers:    []LabelMatcher{{Label: "namespace", Operator: "_in", Value: "prod,staging"}},
-			wantErrSubs: "not yet supported",
+			name:        "_in with no values is refused",
+			matchers:    []LabelMatcher{{Label: "namespace", Operator: "_in"}},
+			wantErrSubs: "needs at least one value",
 		},
 		{
-			name:        "_not_in is not yet supported",
-			matchers:    []LabelMatcher{{Label: "namespace", Operator: "_not_in", Value: "test"}},
-			wantErrSubs: "not yet supported",
+			name:        "_not_in with no values is refused",
+			matchers:    []LabelMatcher{{Label: "namespace", Operator: "_not_in", Values: []string{}}},
+			wantErrSubs: "needs at least one value",
 		},
 		{
 			name:        "unknown operator returns error",
@@ -366,8 +366,8 @@ func TestPromqlMatcherOp(t *testing.T) {
 		{"_eq", "=", false},
 		{"_neq", "!=", false},
 		{"_regex", "=~", false},
-		{"_in", "", true},
-		{"_not_in", "", true},
+		{"_in", "=~", false},
+		{"_not_in", "!~", false},
 		{"_foo", "", true},
 		{"", "", true},
 	}

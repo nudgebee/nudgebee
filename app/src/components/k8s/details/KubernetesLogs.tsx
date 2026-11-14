@@ -25,6 +25,7 @@ import UserHistoryButton from '@shared/widgets/UserHistory';
 import { useNubiGlobalChat } from '@context/NubiGlobalChatContext';
 import QueryModeSwitcher from '@components/k8s/common/QueryModeSwitcher';
 import { OperatorDescriptor, splitSetMembership } from '@components/k8s/common/operatorCatalog';
+import { groupSameLabelChips } from '@components/k8s/common/LogGenerateQuery';
 import { LogDate } from '@components/k8s/common/LogDate';
 import { Card } from '@ui/Card';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
@@ -107,8 +108,11 @@ const BUILDER_OPERATOR_MAP: Record<string, string> = {
  * mode, so validating Builder submissions against it reports "no labels selected" for a
  * fully-populated builder.
  */
+// Same-label `=` chips mean OR, and `!=` chips "none of", for every provider: they are
+// grouped into one _in / _not_in filter first (groupSameLabelChips), as the Code tab
+// and the query string are.
 const buildStructuredQueryFromItems = (items: any[]): any[] =>
-  (items || []).map((item) => {
+  groupSameLabelChips(items || []).map((item: any) => {
     let backendOp = BUILDER_OPERATOR_MAP[item.operator] || item.operator;
     let value: any = item.value;
 
@@ -761,7 +765,7 @@ const KubernetesLogs: React.FC<KubernetesLogProps> = ({
             };
 
             const structuredQuery: any[] = [];
-            logQueryItems.forEach((item) => {
+            groupSameLabelChips(logQueryItems).forEach((item: any) => {
               let backendOp = mapESOperatorToBackend(item.operator);
               let value: any = item.value;
 

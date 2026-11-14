@@ -216,7 +216,21 @@ func splunkMatcherClause(m LabelMatcher) (string, error) {
 		// SignalFlow filter() values accept glob wildcards directly.
 		return fmt.Sprintf(splunkDimensionFmt, field, value), nil
 	case "_in", "_not_in":
-		return "", fmt.Errorf("operator %q not yet supported in Splunk O11y builder; pending list-value editor", m.Operator)
+		// Any one of the values: an OR of dimension filters, negated as a whole for
+		// _not_in.
+		values, err := matcherValues(m)
+		if err != nil {
+			return "", err
+		}
+		terms := make([]string, len(values))
+		for i, v := range values {
+			terms[i] = fmt.Sprintf(splunkDimensionFmt, field, strings.ReplaceAll(v, "'", "\\'"))
+		}
+		clause := "(" + strings.Join(terms, " or ") + ")"
+		if m.Operator == "_not_in" {
+			return "not " + clause, nil
+		}
+		return clause, nil
 	default:
 		return "", fmt.Errorf("unsupported operator %q for SignalFlow", m.Operator)
 	}
@@ -230,15 +244,7 @@ func buildSplunkFilterFromMatchers(matchers []LabelMatcher) (string, error) {
 	}
 	sorted := make([]LabelMatcher, len(matchers))
 	copy(sorted, matchers)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Label != sorted[j].Label {
-			return sorted[i].Label < sorted[j].Label
-		}
-		if sorted[i].Operator != sorted[j].Operator {
-			return sorted[i].Operator < sorted[j].Operator
-		}
-		return sorted[i].Value < sorted[j].Value
-	})
+	sort.Slice(sorted, func(i, j int) bool { return matcherSortKey(sorted[i]) < matcherSortKey(sorted[j]) })
 	parts := make([]string, 0, len(sorted))
 	for _, m := range sorted {
 		clause, err := splunkMatcherClause(m)

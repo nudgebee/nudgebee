@@ -144,14 +144,14 @@ func TestPrometheusGetQueryRejectsUnsupportedOperator(t *testing.T) {
 	_, err := source.GetQuery(nil, FetchMetricsRequest{
 		Queries: map[string]string{"q": "up"},
 		LabelMatchers: []LabelMatcher{
-			{Label: "namespace", Operator: "_in", Value: "prod,staging"},
+			{Label: "namespace", Operator: "_like", Value: "prod%"},
 		},
 	})
 	if err == nil {
-		t.Fatal("expected error for _in operator, got nil")
+		t.Fatal("expected error for _like operator, got nil")
 	}
-	if !strings.Contains(err.Error(), "not yet supported") {
-		t.Errorf("expected 'not yet supported' in error, got %q", err.Error())
+	if !strings.Contains(err.Error(), "unsupported operator") {
+		t.Errorf("expected 'unsupported operator' in error, got %q", err.Error())
 	}
 }
 
