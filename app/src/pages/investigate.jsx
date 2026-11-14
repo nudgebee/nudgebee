@@ -118,6 +118,13 @@ import DatadogMonitorSearch from '@components/k8s/investigate/cards/DatadogMonit
 import SafeIcon from '@shared/icons/SafeIcon';
 import RemediationPanel, { isRemediationPlan, runnableActionCount } from '@components/k8s/investigate/cards/RemediationPanel';
 import RemediationLoopPanel from '@components/k8s/investigate/cards/RemediationLoopPanel';
+import {
+  PastFixes,
+  SimilarIncidentsPanel,
+  pastFixesOf,
+  similarMatchCount,
+  useSimilarIncidents,
+} from '@components/k8s/investigate/cards/SimilarIncidents';
 import RemediationResolutionCard from '@components/k8s/investigate/RemediationResolutionCard';
 import { chosenOption, loopNeedsPoll, loopOf, pendingFor, planOptions } from '@components/k8s/investigate/remediationLoop';
 import { describeAnalysisStage } from '@components/k8s/investigate/analysisStage';
@@ -795,10 +802,7 @@ const Investigate = () => {
   // reading the evidence.
   const readerChoseViewRef = useRef(false);
 
-  // Tab 0 only exists while the AskAiCard does. If the card goes away with tab 0 selected, show Evidence
-  // rather than pointing Tabs at a value it has no child for.
   const hasAskAiTab = matchedOptions.some((option) => option?.id === 'AskAiCard');
-  const activeTab = tabValue === 0 && !hasAskAiTab ? 1 : tabValue;
 
   useEffect(() => {
     if (readerChoseViewRef.current) return;
@@ -1878,6 +1882,16 @@ const Investigate = () => {
     askAiCard && !askAiCard.errorMessage && askAiCard.isCompleted?.() && remediationEventId && remediationAccountId
       ? `${remediationEventId}-${askAiCard.refreshRenderId || 0}`
       : '';
+  // Similar past incidents (#42424). The page owns the search, so its tab and the Remediation tab's "Fixed before" read
+  // one result, and its poll survives switching tabs. The plan key names the completed analysis: a re-run reads again,
+  // and the search can only start once there is one.
+  const similarIncidents = useSimilarIncidents(remediationAccountId, remediationEventId, remediationPlanKey);
+  const hasSimilarTab = hasAskAiTab && similarIncidents.view.kind !== 'hidden';
+  const similarCount = similarMatchCount(similarIncidents.view);
+  const pastFixes = pastFixesOf(similarIncidents.view);
+  // Tab 0 only exists while the AskAiCard does, and tab 4 while the account has similar incidents on. If either goes
+  // away while selected, show Evidence rather than pointing Tabs at a value it has no child for.
+  const activeTab = (tabValue === 0 && !hasAskAiTab) || (tabValue === 4 && !hasSimilarTab) ? 1 : tabValue;
   // One owner for the remediation reads (useRemediationRead): reads never overlap, a slow read is never thrown away,
   // and a reload asked during a read runs once it settles. The key names the analysis the plan belongs to; before the
   // analysis completes the event is still read once, so the remediation loop's state shows (a duplicate has no
@@ -2567,6 +2581,24 @@ const Investigate = () => {
                               {...a11yProps(3)}
                               value={3}
                             />
+                            {/* Last, so appearing once the flag is read moves no other tab. */}
+                            {hasSimilarTab && (
+                              <Tab
+                                data-testid='similar-incidents-tab'
+                                label={
+                                  <Box component='span' sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1] }}>
+                                    Similar incidents
+                                    {similarCount !== null && (
+                                      <Box component='span' sx={{ fontWeight: ds.weight.regular, color: ds.gray[600], fontSize: ds.text.small }}>
+                                        ({similarCount})
+                                      </Box>
+                                    )}
+                                  </Box>
+                                }
+                                {...a11yProps(4)}
+                                value={4}
+                              />
+                            )}
                           </Tabs>
                         </Box>
                         <Box sx={{ display: 'flex', alignItems: 'center', pb: 'var(--ds-space-2)' }}>
@@ -3021,10 +3053,14 @@ const Investigate = () => {
                                 );
                               })()}
 
+                            {/* What fixed past incidents with the same root cause, from the Similar incidents search. */}
+                            <PastFixes fixes={pastFixes} headingSx={remediationSectionSx} />
+
                             {!remediationLoopOn &&
                               remediationRows.length === 0 &&
                               previousRuns.length === 0 &&
                               !hasAlertControls &&
+                              pastFixes.length === 0 &&
                               assistantHasNothingToAdd && (
                                 <Text value='No fixes are available for this event yet.' sx={{ fontSize: ds.text.bodyLg, color: ds.gray[600] }} />
                               )}
@@ -3433,6 +3469,9 @@ const Investigate = () => {
                                   ) : null;
                                 })}
                           </Box>
+                        </TabPanel>
+                        <TabPanel value={activeTab} index={4} className='custom-panel'>
+                          <SimilarIncidentsPanel state={similarIncidents} canSearch={!!remediationPlanKey} />
                         </TabPanel>
                         <TabPanel value={activeTab} index={1} className='custom-panel'>
                           <Box sx={{ display: 'flex', flexDirection: 'column' }}>

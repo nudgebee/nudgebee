@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { generateSimilarIncidents, getSimilarIncidents } from '@api1/similarIncidents';
-import SimilarIncidents, { SIMILAR_POLL_MS } from '../SimilarIncidents';
+import { PastFixes, SIMILAR_POLL_MS, SimilarIncidentsPanel, pastFixesOf, similarMatchCount, useSimilarIncidents, viewOf } from '../SimilarIncidents';
 
 jest.mock('@api1/similarIncidents', () => ({ getSimilarIncidents: jest.fn(), generateSimilarIncidents: jest.fn() }));
 jest.mock('@shared/viewers/MarkDowns', () => ({ __esModule: true, default: ({ data }: { data: string }) => <div data-testid='md'>{data}</div> }));
@@ -30,6 +30,12 @@ const done = (result: unknown, over = {}) => ({
 });
 const matched = { verdict: 'matched', sources: { events: 'ok', rca_pages: 'not_configured' }, matches: [match()] };
 const none = (rca = 'not_configured') => ({ verdict: 'none', sources: { events: 'ok', rca_pages: rca }, matches: [] });
+
+// The page's wiring: the hook owns the search, the panel shows it.
+function SimilarIncidents({ accountId, eventId, investigationKey = '', canSearch = true }: Record<string, any>) {
+  const state = useSimilarIncidents(accountId, eventId, investigationKey);
+  return <SimilarIncidentsPanel state={state} canSearch={canSearch} />;
+}
 
 const mount = async () => {
   const utils = render(<SimilarIncidents accountId='a1' eventId='e1' />);
@@ -297,5 +303,146 @@ describe('SimilarIncidents polling', () => {
       jest.advanceTimersByTime(SIMILAR_POLL_MS * 4);
     });
     expect(mockGet).toHaveBeenCalledTimes(calls);
+  });
+});
+
+describe('SimilarIncidents before the investigation completes', () => {
+  it('waits for the investigation instead of offering the search', async () => {
+    mockGet.mockReturnValue(ok({ enabled: true, row: null, stale: false }));
+    render(<SimilarIncidents accountId='a1' eventId='e1' canSearch={false} />);
+    await act(async () => {});
+    expect(screen.getByTestId('similar-incidents-waiting')).toHaveTextContent('The search can run once the investigation has finished.');
+    expect(screen.queryByTestId('similar-incidents-find')).toBeNull();
+  });
+
+  it('shows a stored result without Refresh or Retry', async () => {
+    mockGet.mockReturnValue(ok({ enabled: true, row: done(matched), stale: true, stale_reason: 'investigation_changed' }));
+    render(<SimilarIncidents accountId='a1' eventId='e1' canSearch={false} />);
+    await act(async () => {});
+    expect(screen.getByTestId('similar-incident-0')).toBeInTheDocument();
+    expect(screen.queryByTestId('similar-incidents-refresh')).toBeNull();
+  });
+
+  it('reads again when the investigation is re-run, showing the kept result as for an earlier cause meanwhile', async () => {
+    let resolveSecond: (v: unknown) => void = () => {};
+    mockGet.mockReturnValueOnce(ok({ enabled: true, row: done(matched), stale: false })).mockReturnValueOnce(new Promise((r) => (resolveSecond = r)));
+    const { rerender } = render(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='e1-0' />);
+    await act(async () => {});
+    expect(screen.getByTestId('similar-incidents-note-fresh')).toBeInTheDocument();
+    rerender(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='e1-1' />);
+    await act(async () => {});
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('similar-incidents-note-earlier_cause')).toBeInTheDocument();
+    expect(screen.getByTestId('similar-incident-0')).toBeInTheDocument();
+    // The read is the authority: here the server still counts the result as current.
+    await act(async () => {
+      resolveSecond({ data: { enabled: true, row: done(matched), stale: false }, errors: [] });
+    });
+    expect(screen.getByTestId('similar-incidents-note-fresh')).toBeInTheDocument();
+  });
+
+  it('keeps the earlier-cause label when the re-read fails', async () => {
+    mockGet
+      .mockReturnValueOnce(ok({ enabled: true, row: done(matched), stale: false }))
+      .mockReturnValueOnce(Promise.resolve({ data: null, errors: [{ message: 'gateway timeout' }] }));
+    const { rerender } = render(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='e1-0' />);
+    await act(async () => {});
+    rerender(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='' />);
+    await act(async () => {});
+    expect(screen.getByTestId('similar-incidents-note-earlier_cause')).toBeInTheDocument();
+  });
+
+  it('does not label the result stale when the first completed investigation arrives', async () => {
+    mockGet.mockReturnValueOnce(ok({ enabled: true, row: done(matched), stale: false })).mockReturnValueOnce(new Promise(() => {}));
+    const { rerender } = render(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='' />);
+    await act(async () => {});
+    rerender(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='e1-0' />);
+    await act(async () => {});
+    expect(screen.getByTestId('similar-incidents-note-fresh')).toBeInTheDocument();
+  });
+
+  it('keeps a start that outlives a re-read of the same event, and polls its run', async () => {
+    jest.useFakeTimers();
+    let resolveStart: (v: unknown) => void = () => {};
+    mockGet.mockReturnValue(ok({ enabled: true, row: null, stale: false }));
+    mockGenerate.mockReturnValue(new Promise((r) => (resolveStart = r)));
+    const { rerender } = render(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='e1-0' />);
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('similar-incidents-find'));
+    });
+    rerender(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='e1-1' />);
+    await act(async () => {});
+    const reads = mockGet.mock.calls.length;
+    mockGet.mockReturnValue(ok({ enabled: true, row: { status: 'running', started_at: 'x' }, stale: false }));
+    await act(async () => {
+      resolveStart({ data: { enabled: true, row: { status: 'running', started_at: 'x' }, stale: false }, errors: [] });
+    });
+    // The start re-read once, since a re-read ran while it was in flight, then polls the run.
+    expect(mockGet.mock.calls.length).toBe(reads + 1);
+    expect(screen.getByTestId('similar-incidents-running')).toBeInTheDocument();
+    await act(async () => {
+      jest.advanceTimersByTime(SIMILAR_POLL_MS);
+    });
+    expect(mockGet.mock.calls.length).toBe(reads + 2);
+  });
+
+  it('does not let a late start answer overwrite a newer finished result', async () => {
+    jest.useFakeTimers();
+    let resolveStart: (v: unknown) => void = () => {};
+    mockGet.mockReturnValueOnce(ok({ enabled: true, row: null, stale: false }));
+    mockGenerate.mockReturnValue(new Promise((r) => (resolveStart = r)));
+    const { rerender } = render(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='e1-0' />);
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('similar-incidents-find'));
+    });
+    // The re-read after the key change, and the start's own re-read, both see the run already finished.
+    mockGet.mockReturnValue(ok({ enabled: true, row: done(matched), stale: false }));
+    rerender(<SimilarIncidents accountId='a1' eventId='e1' investigationKey='e1-1' />);
+    await act(async () => {});
+    expect(screen.getByTestId('similar-incident-0')).toBeInTheDocument();
+    await act(async () => {
+      resolveStart({ data: { enabled: true, row: { status: 'running', started_at: 'x' }, stale: false }, errors: [] });
+    });
+    expect(screen.queryByTestId('similar-incidents-running')).toBeNull();
+    expect(screen.getByTestId('similar-incident-0')).toBeInTheDocument();
+    const reads = mockGet.mock.calls.length;
+    await act(async () => {
+      jest.advanceTimersByTime(SIMILAR_POLL_MS * 2);
+    });
+    expect(mockGet.mock.calls.length).toBe(reads);
+  });
+});
+
+describe('similar incidents beside the tabs', () => {
+  const resp = (result: unknown, over = {}) => ({ enabled: true, row: done(result), stale: false, ...over });
+  const noFix = match({ url: 'n', fix: 'not recorded' });
+
+  it('counts matches for the tab only once there is a result', () => {
+    expect(similarMatchCount(viewOf({ enabled: true, row: null } as any))).toBeNull();
+    expect(similarMatchCount(viewOf(resp(none()) as any))).toBe(0);
+    expect(similarMatchCount(viewOf(resp({ ...matched, matches: [match(), noFix] }) as any))).toBe(2);
+  });
+
+  it('lists only recorded fixes from a result judged against the current cause', () => {
+    const both = { ...matched, matches: [noFix, match()] };
+    expect(pastFixesOf(viewOf(resp(both) as any)).map((m) => m.url)).toEqual([match().url]);
+    expect(pastFixesOf(viewOf(resp(both, { stale: true, stale_reason: 'expired' }) as any))).toHaveLength(1);
+    expect(pastFixesOf(viewOf(resp(both, { stale: true, stale_reason: 'investigation_changed' }) as any))).toEqual([]);
+    expect(pastFixesOf(viewOf(resp({ ...both }, { stale: true, stale_reason: 'failed', row: done(both, { status: 'failed' }) }) as any))).toEqual([]);
+    expect(pastFixesOf(viewOf(resp(none()) as any))).toEqual([]);
+    expect(pastFixesOf(viewOf(resp({ ...matched, matches: [match({ fix: '' })] }) as any))).toEqual([]);
+  });
+
+  it('shows past fixes under "Fixed before", and nothing without one', () => {
+    const { rerender, container } = render(<PastFixes fixes={[match() as any]} headingSx={{}} />);
+    expect(screen.getByTestId('similar-past-fixes')).toHaveTextContent('Fixed before');
+    const row = screen.getByTestId('similar-past-fix-0');
+    expect(row).toHaveTextContent('Consumer lag on orders-consumer');
+    expect(row).toHaveTextContent('Ran kubectl rollout restart deploy/orders-consumer');
+    expect(row).not.toHaveTextContent('Hot partition on the consumer group');
+    rerender(<PastFixes fixes={[]} headingSx={{}} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });
