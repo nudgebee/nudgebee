@@ -40,7 +40,8 @@ var sl1PresentationCatalog = []sl1Metric{
 	{App: "Linux: Memory Performance", Pres: "Physical Memory Used", Unit: "bytes", Scale: 1024},
 	// Windows Server.
 	{App: "Microsoft: Windows Server CPU Performance", Pres: "CPU Utilization", Unit: "%", Scale: 1, Percent: true},
-	{App: "Microsoft: Windows Server Memory Performance", Pres: "Memory Usage", Unit: sl1UnitAsReported, Scale: 1},
+	// Memory Usage is a percentage: 20.99 beside 12796 MB available on a 16 GB server.
+	{App: "Microsoft: Windows Server Memory Performance", Pres: "Memory Usage", Unit: "%", Scale: 1, Percent: true},
 	{App: "Microsoft: Windows Server Disk Performance", Pres: "Logical Disk: % Disk Used", Unit: "%", Scale: 1, Percent: true},
 	{App: "Microsoft: Windows Server Interface Performance", Pres: "Interface Utilization", Unit: "%", Scale: 1, Percent: true},
 	// VMware virtual machine (memory consumed is KB).
@@ -70,6 +71,9 @@ var sl1PresentationCatalog = []sl1Metric{
 	{App: "AWS: EC2 Instance Performance", Pres: "Status Check Failed", Unit: "failures", Scale: 1},
 	{App: "AWS: EC2 Instance Performance", Pres: "Network In", Unit: sl1UnitAsReported, Scale: 1},
 	{App: "AWS: EC2 Instance Performance", Pres: "Network Out", Unit: sl1UnitAsReported, Scale: 1},
+	// Net-SNMP host (a server polled over SNMP, no agent).
+	{App: "Net-SNMP: CPU", Pres: "Overall CPU", Unit: "%", Scale: 1, Percent: true},
+	{App: "Net-SNMP: Physical Memory", Pres: "Physical Memory Utilization", Unit: "%", Scale: 1, Percent: true},
 	// Kubernetes requests, limits and capacity, read for the utilisation keys. Last,
 	// so the alert card's first presentations stay as they were. Controller CPU is
 	// millicores (rke2-coredns: 100/100) and memory MB (a 20Mi limit reads 20.97152);

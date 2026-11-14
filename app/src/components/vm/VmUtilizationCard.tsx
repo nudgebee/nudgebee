@@ -7,7 +7,7 @@ import { Select } from '@ui/Select';
 import { Banner } from '@ui/Banner';
 import apiVm, { VmMetricsStatus, VmResource } from '@api1/vm';
 import { Gauge } from './VmMetricsGauges';
-import { emptyReasons, formatBytes, formatCores, hasAnyData } from './vmMetricsData';
+import { emptyReasons, formatBytes, formatCores, hasAnyData, hasSeries } from './vmMetricsData';
 import { OBSERVABILITY_INTEGRATIONS_URL, useLatestRequest } from './common';
 import { ds } from '@utils/colors';
 
@@ -32,7 +32,8 @@ const RANGES = [
   { value: '24h', label: 'Last 24 Hours', ms: 24 * 60 * 60 * 1000 },
 ];
 
-const KEYS = ['cpu_usage_line', 'cpu_total', 'memory_usage_line', 'mem_total'];
+// The percent keys are what a percent-only store (ScienceLogic SL1) answers instead of cores and bytes.
+const KEYS = ['cpu_usage_line', 'cpu_total', 'memory_usage_line', 'mem_total', 'cpu_usage_percent', 'memory_usage_percent'];
 
 const storageKey = (accountId: string) => `vm-summary-instance:${accountId}`;
 
@@ -58,6 +59,8 @@ const percentile = (sorted: number[], p: number): number | undefined => {
 };
 
 interface Resource {
+  /** Values are a share of what the VM has, 0–100, rather than cores or bytes. */
+  percent?: boolean;
   total?: number;
   usage?: number;
   p50?: number;
@@ -65,9 +68,10 @@ interface Resource {
   max?: number;
 }
 
-const summarise = (values: number[], total?: number): Resource => {
+const summarise = (values: number[], total?: number, percent?: boolean): Resource => {
   const sorted = [...values].sort((a, b) => a - b);
   return {
+    percent,
     total,
     usage: values.length ? values[values.length - 1] : undefined,
     p50: percentile(sorted, 50),
@@ -92,6 +96,8 @@ const STAT_ROWS: Array<{ key: keyof Resource; label: string }> = [
   { key: 'max', label: 'Max Usage' },
 ];
 
+const formatPercent = (value?: number) => (value === undefined ? '—' : `${value.toFixed(1)}%`);
+
 const Column = ({ title, resource, format }: { title: string; resource?: Resource; format: (value?: number) => string }) => (
   <Box sx={{ flex: 1, minWidth: 0 }} data-testid={`vm-utilization-${title.toLowerCase()}`}>
     <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.semibold, color: ds.gray[700], mb: ds.space[2] }}>{title}</Typography>
@@ -102,7 +108,13 @@ const Column = ({ title, resource, format }: { title: string; resource?: Resourc
       {STAT_ROWS.map(({ key, label }) => (
         <Box key={key} sx={{ display: 'flex', justifyContent: 'space-between', gap: ds.space[3] }}>
           <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500] }}>{label}</Typography>
-          <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[700] }}>{format(resource?.[key])}</Typography>
+          <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[700] }}>
+            {resource?.percent
+              ? key === 'total'
+                ? '—'
+                : formatPercent(resource[key] as number | undefined)
+              : format(resource?.[key] as number | undefined)}
+          </Typography>
         </Box>
       ))}
     </Box>
@@ -194,8 +206,13 @@ const VmUtilizationCard = ({ accountId }: { accountId: string }) => {
         }
         const cpuTotal = lastOf(seriesValues(results, 'cpu_total'));
         const memTotal = lastOf(seriesValues(results, 'mem_total'));
-        setCpu(summarise(seriesValues(results, 'cpu_usage_line'), cpuTotal));
-        setMemory(summarise(seriesValues(results, 'memory_usage_line'), memTotal));
+        // Cores and bytes when the store has them, else the share it reports.
+        const usage = (key: string, percentKey: string, total?: number) =>
+          hasSeries(results, key) || !hasSeries(results, percentKey)
+            ? summarise(seriesValues(results, key), total)
+            : summarise(seriesValues(results, percentKey), 100, true);
+        setCpu(usage('cpu_usage_line', 'cpu_usage_percent', cpuTotal));
+        setMemory(usage('memory_usage_line', 'memory_usage_percent', memTotal));
       })
       .catch((err) => {
         if (!isLatest()) return;

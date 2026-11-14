@@ -51,13 +51,39 @@ export function toChart(results: VmMetricResult[], lines: Array<{ key: string; l
   };
 }
 
-export const cpuChart = (r: VmMetricResult[]) => toChart(r, [{ key: 'cpu_usage_line', label: 'CPU used (cores)' }]);
-export const memoryChart = (r: VmMetricResult[]) => toChart(r, [{ key: 'memory_usage_line', label: 'Memory used (GiB)', scale: GIB }]);
+/** Whether a key came back with at least one point. */
+export const hasSeries = (results: VmMetricResult[], key: string) => Boolean(find(results, key)?.series?.some((s) => s.values.length));
+
+/**
+ * A store that reports a VM's CPU and memory only as a share of what it has (ScienceLogic
+ * SL1) answers the percent keys instead of cores and bytes; the chart takes whichever
+ * has data, cores and bytes first.
+ */
+export const cpuChart = (r: VmMetricResult[]) =>
+  hasSeries(r, 'cpu_usage_line') || !hasSeries(r, 'cpu_usage_percent')
+    ? toChart(r, [{ key: 'cpu_usage_line', label: 'CPU used (cores)' }])
+    : toChart(r, [{ key: 'cpu_usage_percent', label: 'CPU used (%)' }]);
+export const memoryChart = (r: VmMetricResult[]) =>
+  hasSeries(r, 'memory_usage_line') || !hasSeries(r, 'memory_usage_percent')
+    ? toChart(r, [{ key: 'memory_usage_line', label: 'Memory used (GiB)', scale: GIB }])
+    : toChart(r, [{ key: 'memory_usage_percent', label: 'Memory used (%)' }]);
 export const diskIoChart = (r: VmMetricResult[]) =>
   toChart(r, [
     { key: 'disk_read_bytes', label: 'Read (MiB/s)', scale: MIB },
     { key: 'disk_write_bytes', label: 'Write (MiB/s)', scale: MIB },
   ]);
+
+/**
+ * Value formats for a VM chart: a level reading (cores, GiB, MiB/s or %), so the axis is
+ * a plain number, not the chart's default currency, and a percent chart says so.
+ */
+export const chartFormats = (chart: ChartData) => {
+  const percent = chart.series.some((s) => s.key.endsWith('(%)'));
+  return {
+    format: (v: number) => (percent ? `${v.toFixed(1)}%` : v.toFixed(2)),
+    compactFormat: (v: number) => (percent ? `${Number(v.toFixed(v < 10 ? 1 : 0))}%` : `${Number(v.toFixed(2))}`),
+  };
+};
 
 /** Last value of the first series of a key, or undefined when it has no data. */
 export function latest(results: VmMetricResult[], key: string): number | undefined {
@@ -156,8 +182,10 @@ const instancesByLabel = (results: VmMetricResult[], key: string, label: string)
   return out;
 };
 
+const clampPct = (v: number) => Math.min(100, Math.max(0, v));
+
 const pct = (used?: number, total?: number): number | undefined =>
-  used === undefined || !total || total <= 0 ? undefined : Math.min(100, Math.max(0, (used / total) * 100));
+  used === undefined || !total || total <= 0 ? undefined : clampPct((used / total) * 100);
 
 /**
  * Match each VM to the node-agent `instance` that reports for it and turn that instance's
@@ -177,6 +205,10 @@ export function joinFleetMetrics(
   const cpuCores = byInstance(results, 'vm_fleet_cpu_cores');
   const memUsed = byInstance(results, 'vm_fleet_mem_used');
   const memTotal = byInstance(results, 'vm_fleet_mem_total');
+  // Percent-only stores (ScienceLogic SL1) report the share directly.
+  const cpuShare = byInstance(results, 'vm_fleet_cpu_pct');
+  const memShare = byInstance(results, 'vm_fleet_mem_pct');
+  const share = (m: Map<string, number>, instance: string) => (m.has(instance) ? clampPct(m.get(instance) as number) : undefined);
 
   const only = (m: Map<string, Set<string>>, value?: string): string | undefined => {
     const set = value ? m.get(value) : undefined;
@@ -188,8 +220,8 @@ export function joinFleetMetrics(
     const instance = only(byInstanceId, vm.resourse_id) || only(byIp, vmPrivateIp(vm.meta)) || only(byHostname, vm.name);
     if (!instance) continue;
     const metric: VmFleetMetric = {
-      cpuPct: pct(cpuUsed.get(instance), cpuCores.get(instance)),
-      memPct: pct(memUsed.get(instance), memTotal.get(instance)),
+      cpuPct: pct(cpuUsed.get(instance), cpuCores.get(instance)) ?? share(cpuShare, instance),
+      memPct: pct(memUsed.get(instance), memTotal.get(instance)) ?? share(memShare, instance),
     };
     if (metric.cpuPct !== undefined || metric.memPct !== undefined) out[vm.id] = metric;
   }

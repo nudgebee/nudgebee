@@ -10,6 +10,7 @@ import (
 // tell "not supported" from "no data":
 //   - an existing entry is kept as is (providers write their own, more specific Notes);
 //   - a rendered key with no entry gets an empty entry carrying its query, and no Note;
+//   - an optional key (optionalUtilisationKeys) with no entry gets an empty entry, and no Note;
 //   - any other key gets an empty entry with a Note saying why ("unknown" if undeclared).
 //
 // rendered is nil for the arms that fetch for themselves; their sources emit an entry for
@@ -30,6 +31,10 @@ func completeUtilisationResults(results []QueryResult, requested []string, rende
 
 		if query := rendered[key]; query != "" {
 			results = append(results, QueryResult{QueryKey: key, Query: query, Payload: []Result{}})
+			continue
+		}
+		if optionalUtilisationKeys[UtilisationKey(key)] {
+			results = append(results, QueryResult{QueryKey: key, Payload: []Result{}})
 			continue
 		}
 		var note string

@@ -131,6 +131,16 @@ const (
 	KeyVMFleetIdentity UtilisationKey = "vm_fleet_identity"
 	KeyVMFleetHostname UtilisationKey = "vm_fleet_hostname"
 
+	// VM CPU and memory as a share of what the VM has, 0–100, for a store that reports
+	// percentages and no core count or memory total (ScienceLogic SL1). Their own keys
+	// and their own unit: cpu_usage_line and memory_usage_line stay cores and bytes
+	// for every provider. Optional (optionalUtilisationKeys): a provider that does not
+	// answer them leaves them empty without a note.
+	KeyCPUUsagePercent    UtilisationKey = "cpu_usage_percent"
+	KeyMemoryUsagePercent UtilisationKey = "memory_usage_percent"
+	KeyVMFleetCPUPct      UtilisationKey = "vm_fleet_cpu_pct"
+	KeyVMFleetMemPct      UtilisationKey = "vm_fleet_mem_pct"
+
 	// Network.
 	KeyNetworkReceivePacket         UtilisationKey = "network_receive_packet"
 	KeyNetworkTransmitPackets       UtilisationKey = "network_transmit_packets"
@@ -261,6 +271,10 @@ var utilisationKeys = func() map[UtilisationKey]bool {
 		KeyVMFleetMemTotal,
 		KeyVMFleetIdentity,
 		KeyVMFleetHostname,
+		KeyCPUUsagePercent,
+		KeyMemoryUsagePercent,
+		KeyVMFleetCPUPct,
+		KeyVMFleetMemPct,
 		KeyNetworkReceivePacket,
 		KeyNetworkTransmitPackets,
 		KeyNetworkUsage,
@@ -321,6 +335,15 @@ var utilisationKeys = func() map[UtilisationKey]bool {
 // isKnownUtilisationKey reports whether key is declared.
 func isKnownUtilisationKey(key string) bool {
 	return utilisationKeys[UtilisationKey(key)]
+}
+
+// optionalUtilisationKeys are asked for alongside other keys as a fallback; most providers
+// never answer them, and saying so would crowd out the reason a caller should see.
+var optionalUtilisationKeys = map[UtilisationKey]bool{
+	KeyCPUUsagePercent:    true,
+	KeyMemoryUsagePercent: true,
+	KeyVMFleetCPUPct:      true,
+	KeyVMFleetMemPct:      true,
 }
 
 // unknownUtilisationKeys returns the requested keys that are not declared, in request

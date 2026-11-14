@@ -19,13 +19,15 @@ type Device struct {
 	OrgID string
 }
 
-// DeviceFilter narrows a device list on the SL1 side. Name is an exact match;
-// NameContains a substring. Verified on SL1 12.3.14: filter.name, filter.name.contains
-// and filter.organization.
+// DeviceFilter narrows a device list on the SL1 side. Name is an exact match
+// (SL1 compares it case-insensitively); NameContains a substring; IP the device's
+// primary IP. Verified on SL1 12.3.14: filter.name, filter.name.contains,
+// filter.ip and filter.organization.
 type DeviceFilter struct {
 	Org          string
 	Name         string
 	NameContains string
+	IP           string
 	Limit        int
 	Offset       int
 }
@@ -72,6 +74,9 @@ func (c Config) ListDevices(ctx context.Context, f DeviceFilter) (DevicePage, er
 	}
 	if part := strings.TrimSpace(f.NameContains); part != "" {
 		q.Set("filter.name.contains", part)
+	}
+	if ip := strings.TrimSpace(f.IP); ip != "" {
+		q.Set("filter.ip", ip)
 	}
 	body, err := c.get(ctx, "/api/device", q)
 	if err != nil {

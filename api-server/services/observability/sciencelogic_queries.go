@@ -134,12 +134,18 @@ const (
 	sl1ScopeWorkload sl1UtilScope = iota
 	sl1ScopeNode
 	sl1ScopeCluster
+	sl1ScopeVM
+	sl1ScopeVMFleet
 )
 
 // sl1RequestScope reads the scope from the request, or why SL1 has nothing for it.
 func sl1RequestScope(meta RequestMetadata) (sl1UtilScope, string) {
 	kind := strings.ToLower(strings.TrimSpace(meta.Kind))
 	switch {
+	case kind == "vm":
+		return sl1ScopeVM, ""
+	case kind == "vm_fleet":
+		return sl1ScopeVMFleet, ""
 	case kind == "node" || (kind == "" && meta.NodeName != ""):
 		if strings.TrimSpace(meta.NodeName) == "" {
 			return 0, "ScienceLogic SL1 matches Kubernetes nodes by name, and this request names none"
@@ -179,6 +185,10 @@ func fetchSL1Utilisation(ctx *security.RequestContext, req GetUtilisationTrendRe
 			return sl1UtilisationNotes(keys, err.Error())
 		}
 		return sl1UtilisationErrors(keys, err.Error())
+	}
+	// A VM account has no cluster: its pages are answered before the cluster is read.
+	if scope == sl1ScopeVM || scope == sl1ScopeVMFleet {
+		return fetchSL1VMUtilisation(ctx, session, req, meta, scope, instant)
 	}
 	if session.scope.ClusterDeviceID == "" {
 		return sl1UtilisationNotes(keys, "No ScienceLogic SL1 Kubernetes cluster is set for this account: add cluster_device_id to its entry in the SL1 integration's Organization access")

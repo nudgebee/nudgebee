@@ -52,13 +52,24 @@ func vmMetricsSupported(provider string) bool {
 	// node_exporter series.
 	case "orion":
 		return true
+	// ScienceLogic SL1 answers the percent keys (cpu_usage_percent and the like) for
+	// the device each VM matches; see sciencelogic_vm.go.
+	case "sciencelogic":
+		return true
 	}
 	return false
 }
 
+// vmHostCardSupported reports whether the generic host-metrics alert card runs for
+// a provider. SL1 alerts carry their device and get the sl1_device_metrics card, so
+// no second card is added for them.
+func vmHostCardSupported(provider string) bool {
+	return vmMetricsSupported(provider) && provider != "sciencelogic"
+}
+
 // vmMetricsUnsupportedNote is the reason shown for a provider vmMetricsSupported refuses.
 func vmMetricsUnsupportedNote(provider string) string {
-	return fmt.Sprintf("VM metrics are not supported for the %s metrics provider; they need a Prometheus-compatible store holding node-agent or node_exporter series, or a SolarWinds Platform (Orion) server", provider)
+	return fmt.Sprintf("VM metrics are not supported for the %s metrics provider; they need a Prometheus-compatible store holding node-agent or node_exporter series, a SolarWinds Platform (Orion) server or ScienceLogic SL1", provider)
 }
 
 // vmIdentifierSafe bounds what is interpolated into the resolution queries. The

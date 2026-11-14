@@ -105,7 +105,7 @@ sl1{device="web-01", app="Linux: CPU Performance", presentation="CPU Overall Usa
 
 **Where it is used.** llm-server's `sciencelogic_metrics` agent (discover the device's presentations, then query), reached through the `metrics` agent for any account whose provider is SL1, and from the VM orchestrator for VM accounts whose provider is SL1 (no other VM account's tools or prompt change).
 
-**Pages and jobs.** Nudgebee's VM and Kubernetes pages and the Kubernetes alert metrics card ask for utilisation keys. SL1 answers the Kubernetes ones (next section); its VM keys are a later change, so the VM status says SL1 VM utilisation is not available yet. Rightsizing, KRR scans and volume analysis refuse an SL1 account with a stated reason (SL1 has no per-pod or per-container series), and CPU forecasts already refuse providers they do not support. No request is ever routed to another metrics store.
+**Pages and jobs.** Nudgebee's VM and Kubernetes pages and the Kubernetes alert metrics card ask for utilisation keys. SL1 answers the Kubernetes ones and, for VM pages, CPU and memory as percentages (both below). Rightsizing, KRR scans and volume analysis refuse an SL1 account with a stated reason (SL1 has no per-pod or per-container series), and CPU forecasts already refuse providers they do not support. No request is ever routed to another metrics store.
 
 **Health.** SL1 is checked like every other metrics provider: the provider-status cron probes a Kubernetes account's default provider every 10 minutes through `TestIntegrationConnection`, which runs SL1's `ValidateConfig` (its probe is cached for a minute per configuration, so many accounts cost one call). The result shows in the provider-status view and the integration's Health column. One difference: a failing or recovered notice for SL1 goes to the service provider account (`owner_account_id`), naming the cluster it failed for, never to the customer's account; with no owner set, nobody is notified. Accounts that are not Kubernetes clusters get no SL1 status, as for every provider, and through a forager the check is the URL shape only.
 
@@ -147,4 +147,33 @@ Each of these presentations has one index (the PowerPack totals per controller, 
 **What gets a note.** Anything about a pod or container (SL1 has no pod devices): pod-scoped requests, `*_by_pod` keys, and the alert cards that ask about a pod, which are most of them. Namespace totals (namespace devices carry no data). `pod_count` (SL1's counts include ended pods). Cluster `cpu_limit` / `memory_limit` (SL1 has none; the overview shows "-"). Rollouts and CronJobs. Windows over 24 h are cut to the last 24 h with a note. Rightsizing, forecasts, HPA and overcommit still refuse SL1.
 
 **Load.** A workload page is one index read (cached ten minutes per device) and one data read per key. A node list costs one data read per node and key. These share the integration's per-process request slots with alert evidence; a slot wait is reported as Nudgebee throttling, never as SL1 down.
+
+## VM pages from SL1 (PR 2c-VM)
+
+A VM account whose metrics provider is SL1 shows each VM's CPU and memory **as a percentage** on the VM list, the VM metrics panel and the VM summary card. SL1 reports a VM's CPU only as a percentage and knows no core count or memory total for most VMs, so it answers the percent keys `cpu_usage_percent`, `memory_usage_percent`, `vm_fleet_cpu_pct` and `vm_fleet_mem_pct`. The cores and bytes keys (`cpu_usage_line`, `cpu_total`, `memory_usage_line`, `mem_total`, their fleet forms) keep their units for every provider and come back empty from SL1 with a note. The percent keys are optional: every other provider leaves them empty without a note, so its pages and empty states are unchanged.
+
+**Which device is the VM.** The first of these that names exactly one SL1 device in the account's organizations wins (`sl1Session.resolveIdentity`, `observability/sciencelogic_vm.go`):
+1. The VM's IP (`filter.ip`). One IP on two devices, as with private ranges reused by two customers on one SL1, falls through to the next rule.
+2. Its AWS instance id: the EC2 component device whose name ends in `: <instance id>` (`us-east-1f FL1-Linux-02: t3.xlarge: i-0bb…`).
+3. Its name, case-insensitively.
+
+A VM monitored both by an agent and as an EC2 component is two SL1 devices; the IP picks the agent's, which has memory. The answer, a miss included, is kept ten minutes.
+
+**What each platform gives** (verified on SL1 12.3.14; each has one index there, and several are averaged):
+
+| Platform | CPU % | Memory % |
+|---|---|---|
+| Linux agent | Linux: CPU Performance / CPU Overall Usage % | Linux: Memory Performance / Physical Memory Utilization |
+| Windows Server | Microsoft: Windows Server CPU Performance / CPU Utilization | Microsoft: Windows Server Memory Performance / Memory Usage |
+| VMware VM | VMware: VirtualMachine CPU Performance / CPU Usage Average Percent | VMware: VirtualMachine Memory Performance / Memory Usage Average (active memory) |
+| Net-SNMP host | Net-SNMP: CPU / Overall CPU | Net-SNMP: Physical Memory / Physical Memory Utilization |
+| AWS EC2 component | AWS: EC2 Instance Performance / CPU Utilization | none: EC2 reports no memory without an agent (note) |
+
+Not shown yet, with a note: disk space and disk I/O, per-service data, absolute memory ("3.2 of 7.6 GiB", from Linux Physical Memory Size or Net-SNMP Total Physical Memory, through the bytes keys).
+
+**The VM list and the status.** The list's gauges and the VM metrics status come from one fleet read per integration and account: the account's VMs from inventory, ordered by name and capped at 50 (with a note), each matched as above and read for its latest CPU and memory percentage in the last 15 minutes. Callers share the running read, which runs on its own deadline, and a read that worked is kept two minutes, longer than the list's one-minute refresh. Worst case per read: per VM one device lookup per organization (cached ten minutes), one presentation index (cached ten minutes) and two data reads, so at most 50 × (organizations + 3) calls cold and 100 warm, through the integration's four request slots. The status is connected when at least one VM has a sample in those 15 minutes.
+
+**Breakers.** A slow or failed read on the VM pages does not pause the account's other SL1 use (alert cards, Nubi): only SL1 refusing the credential opens a breaker from them.
+
+**Alert card.** The generic "Host metrics" alert card stays off for SL1; SL1 alerts carry their device and get the SL1 device metrics card.
 

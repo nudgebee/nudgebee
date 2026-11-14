@@ -27,9 +27,9 @@ func TestListDevices_SendsFiltersAndParsesThePage(t *testing.T) {
 	defer srv.Close()
 
 	page, err := Config{Key: "dev", BaseURL: srv.URL}.ListDevices(context.Background(),
-		DeviceFilter{Org: "4", Name: "FL1-Linux-02", NameContains: "Linux", Limit: 50, Offset: 100})
+		DeviceFilter{Org: "4", Name: "FL1-Linux-02", NameContains: "Linux", IP: "172.31.75.58", Limit: 50, Offset: 100})
 	require.NoError(t, err)
-	assert.Equal(t, "extended_fetch=1&filter.name=FL1-Linux-02&filter.name.contains=Linux&filter.organization=4&limit=50&offset=100", got)
+	assert.Equal(t, "extended_fetch=1&filter.ip=172.31.75.58&filter.name=FL1-Linux-02&filter.name.contains=Linux&filter.organization=4&limit=50&offset=100", got)
 	assert.Equal(t, 294, page.TotalMatched)
 	assert.Equal(t, []Device{
 		{ID: "1294", Name: "FL1-Linux-02", IP: "172.31.75.58", OrgID: "4"},

@@ -344,6 +344,10 @@ type sl1Session struct {
 	// failures never open the breakers alert evidence shares: a slow drop-down is
 	// not a reason to stop reading an alerting device.
 	lookupOnly bool
+	// authBreaksOnly: only SL1 refusing the credential opens a breaker from this
+	// session. Set for the VM pages, whose many reads on a timer must not pause the
+	// account's alert evidence and queries when one device is slow.
+	authBreaksOnly bool
 }
 
 func openSL1Session(ctx *security.RequestContext, accountID string) (*sl1Session, error) {
@@ -359,9 +363,10 @@ func openSL1Session(ctx *security.RequestContext, accountID string) (*sl1Session
 
 // fail records a failed SL1 call for the breakers and returns it.
 func (s *sl1Session) fail(err error) error {
-	if !s.lookupOnly {
-		sl1Breakers.record(err, s.cfg.Key, s.account, sl1Now())
+	if s.lookupOnly || (s.authBreaksOnly && sl1BreakerScope(err) != sl1BreakIntegration) {
+		return err
 	}
+	sl1Breakers.record(err, s.cfg.Key, s.account, sl1Now())
 	return err
 }
 
@@ -428,28 +433,12 @@ var (
 // after its own organization check.
 func (s *sl1Session) devicesNamed(ctx context.Context, name string) ([]sl1client.Device, error) {
 	var out []sl1client.Device
-	now := sl1Now()
 	for _, org := range s.orgs() {
-		key := s.cfg.Key + "|" + org + "|" + name
-		sl1DeviceCacheMu.Lock()
-		e, ok := sl1DeviceCache[key]
-		sl1DeviceCacheMu.Unlock()
-		if !ok || now.Sub(e.at) >= sl1DeviceCacheTTL {
-			devices, _, _, err := s.listDevices(ctx, sl1client.DeviceFilter{Org: org, Name: name, Limit: 20})
-			if err != nil {
-				return nil, err
-			}
-			e = sl1DeviceCacheEntry{devices: devices, at: now}
-			sl1DeviceCacheMu.Lock()
-			sl1DeviceCache[key] = e
-			for k, old := range sl1DeviceCache {
-				if now.Sub(old.at) >= sl1DeviceCacheTTL {
-					delete(sl1DeviceCache, k)
-				}
-			}
-			sl1DeviceCacheMu.Unlock()
+		devices, err := s.cachedDevices(ctx, name, sl1client.DeviceFilter{Org: org, Name: name, Limit: 20})
+		if err != nil {
+			return nil, err
 		}
-		for _, d := range e.devices {
+		for _, d := range devices {
 			// Exact name, and the organization check again: a cached entry may have
 			// been filled by another account's lookup of the same organization.
 			if d.Name == name && s.scope.Allows(d.OrgID) {
@@ -458,6 +447,33 @@ func (s *sl1Session) devicesNamed(ctx context.Context, name string) ([]sl1client
 		}
 	}
 	return out, nil
+}
+
+// cachedDevices is one device lookup in one organization (f.Org), cached for a
+// minute under the integration, the organization and lookup. Callers check every
+// device's organization again.
+func (s *sl1Session) cachedDevices(ctx context.Context, lookup string, f sl1client.DeviceFilter) ([]sl1client.Device, error) {
+	now := sl1Now()
+	key := s.cfg.Key + "|" + f.Org + "|" + lookup
+	sl1DeviceCacheMu.Lock()
+	e, ok := sl1DeviceCache[key]
+	sl1DeviceCacheMu.Unlock()
+	if ok && now.Sub(e.at) < sl1DeviceCacheTTL {
+		return e.devices, nil
+	}
+	devices, _, _, err := s.listDevices(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	sl1DeviceCacheMu.Lock()
+	sl1DeviceCache[key] = sl1DeviceCacheEntry{devices: devices, at: now}
+	for k, old := range sl1DeviceCache {
+		if now.Sub(old.at) >= sl1DeviceCacheTTL {
+			delete(sl1DeviceCache, k)
+		}
+	}
+	sl1DeviceCacheMu.Unlock()
+	return devices, nil
 }
 
 // resolveDevice finds the one visible device the selector names: by name, and by

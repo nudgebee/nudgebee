@@ -17,8 +17,10 @@ import {
   diskIoChart,
   emptyReasons,
   formatBytes,
+  chartFormats,
   formatCores,
   hasAnyData,
+  hasSeries,
   latest,
   memoryChart,
   ServiceRow,
@@ -146,7 +148,9 @@ const VmMetrics = ({ accountId, vm, leading }: VmMetricsProps) => {
   }, [load]);
 
   const cpu = useMemo(() => cpuChart(results), [results]);
+  const cpuFormats = chartFormats(cpu);
   const memory = useMemo(() => memoryChart(results), [results]);
+  const memoryFormats = chartFormats(memory);
   const diskIo = useMemo(() => diskIoChart(results), [results]);
   const services = useMemo(() => serviceRows(results), [results]);
   const { links, reload: reloadLinks } = useVmServiceRepos(vm.id);
@@ -174,6 +178,9 @@ const VmMetrics = ({ accountId, vm, leading }: VmMetricsProps) => {
 
   const cores = latest(results, 'cpu_total');
   const memTotal = latest(results, 'mem_total');
+  const cpuSubtitle = cores !== undefined ? `${cores} cores` : hasSeries(results, 'cpu_usage_percent') ? '% of CPU' : undefined;
+  const memorySubtitle =
+    memTotal !== undefined ? `${formatBytes(memTotal)} total` : hasSeries(results, 'memory_usage_percent') ? '% of memory' : undefined;
   const diskUsed = latest(results, 'disk_used');
   const diskTotal = latest(results, 'disk_total');
 
@@ -227,14 +234,14 @@ const VmMetrics = ({ accountId, vm, leading }: VmMetricsProps) => {
           sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[4], opacity: loading ? 0.55 : 1, transition: 'opacity 150ms' }}
         >
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: ds.space[4] }}>
-            <Panel title='CPU' subtitle={cores !== undefined ? `${cores} cores` : undefined}>
-              <Chart.TimeSeries {...cpu} shape='line' format={(v) => v.toFixed(2)} id={`vm-cpu-${vm.id}`} height={180} />
+            <Panel title='CPU' subtitle={cpuSubtitle}>
+              <Chart.TimeSeries {...cpu} {...cpuFormats} shape='line' legendValue='last' id={`vm-cpu-${vm.id}`} height={180} />
             </Panel>
-            <Panel title='Memory' subtitle={memTotal !== undefined ? `${formatBytes(memTotal)} total` : undefined}>
-              <Chart.TimeSeries {...memory} shape='line' format={(v) => v.toFixed(2)} id={`vm-mem-${vm.id}`} height={180} />
+            <Panel title='Memory' subtitle={memorySubtitle}>
+              <Chart.TimeSeries {...memory} {...memoryFormats} shape='line' legendValue='last' id={`vm-mem-${vm.id}`} height={180} />
             </Panel>
             <Panel title='Disk I/O'>
-              <Chart.TimeSeries {...diskIo} shape='line' format={(v) => v.toFixed(2)} id={`vm-disk-${vm.id}`} height={180} />
+              <Chart.TimeSeries {...diskIo} {...chartFormats(diskIo)} shape='line' legendValue='last' id={`vm-disk-${vm.id}`} height={180} />
             </Panel>
             <Panel title='Disk space' subtitle='Used and total across disks'>
               {diskUsed !== undefined && diskTotal ? (
