@@ -1128,6 +1128,9 @@ type PartialLogSource interface {
 }
 
 func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_ FetchLogsResult, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
+	}()
 	source, err := getLogSourceForAccount(ctx, fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource)
 	if err != nil {
 		return FetchLogsResult{}, err
@@ -2245,7 +2248,10 @@ func hasWhereData(where query.QueryWhereClause) bool {
 	return len(where.Binary) > 0 || len(where.And) > 0 || len(where.Or) > 0 || where.Not != nil
 }
 
-func FetchLogLabels(ctx *security.RequestContext, fetchLogRequest FetchLogLabelRequest) ([]OutputLogLabel, error) {
+func FetchLogLabels(ctx *security.RequestContext, fetchLogRequest FetchLogLabelRequest) (_ []OutputLogLabel, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
+	}()
 	source, err := getLogSourceForAccount(ctx, fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource)
 	if err != nil {
 		return nil, err
@@ -2307,7 +2313,10 @@ type ScopedLogLabelValuesSource interface {
 	LabelValuesApplyCurrentFilters()
 }
 
-func FetchLogLabelValues(ctx *security.RequestContext, fetchLogRequest FetchLogLabelValuesRequest) ([]OutputLogLabelValue, error) {
+func FetchLogLabelValues(ctx *security.RequestContext, fetchLogRequest FetchLogLabelValuesRequest) (_ []OutputLogLabelValue, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
+	}()
 	source, err := getLogSourceForAccount(ctx, fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource)
 	if err != nil {
 		return nil, err
@@ -2344,7 +2353,10 @@ func resolveLogFieldsIndex(requestIndex, defaultIndex string) string {
 // The flag used to mean the opposite, so the no-flag answer for ES was a list of
 // index NAMES where callers — LLM agents especially — expected field names, and
 // nothing errored to say so.
-func FetchLogLabelsOrIndexFields(ctx *security.RequestContext, fetchLogRequest FetchLogLabelRequest) ([]OutputLogLabel, error) {
+func FetchLogLabelsOrIndexFields(ctx *security.RequestContext, fetchLogRequest FetchLogLabelRequest) (_ []OutputLogLabel, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
+	}()
 	// LogProvider is forwarded so a pinned provider resolves against itself; the
 	// old path passed "" and answered from the account default. WithIntegration
 	// rather than GetDefaultProvider: it returns the integration the default
@@ -2430,7 +2442,10 @@ func labelsFromIndexNames(names []string) []OutputLogLabel {
 	return labels
 }
 
-func FetchLogGroup(ctx *security.RequestContext, fetchLogGroupRequest FetchLogGroupRequest) (LogGroupOutput, error) {
+func FetchLogGroup(ctx *security.RequestContext, fetchLogGroupRequest FetchLogGroupRequest) (_ LogGroupOutput, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogGroupRequest.AccountId, fetchLogGroupRequest.LogProvider, fetchLogGroupRequest.LogProviderSource, retErr)
+	}()
 	source, err := getLogGroupSourceForAccount(ctx, fetchLogGroupRequest.AccountId, fetchLogGroupRequest.LogProvider, fetchLogGroupRequest.LogProviderSource)
 	if err != nil {
 		return LogGroupOutput{}, err
@@ -3115,7 +3130,10 @@ func getTraceSourceForAccount(ctx *security.RequestContext, accountId string, tr
 	return source, err
 }
 
-func GetTracesLabelValues(context *security.RequestContext, labelValuesRequest TracesV3LabelValuesRequest) (common.OpenTelemetryTraceLabelValues, error) {
+func GetTracesLabelValues(context *security.RequestContext, labelValuesRequest TracesV3LabelValuesRequest) (_ common.OpenTelemetryTraceLabelValues, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", labelValuesRequest.AccountId, labelValuesRequest.ProviderType, labelValuesRequest.ProviderSource, retErr)
+	}()
 	if labelValuesRequest.AccountId == "" {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("account_id is required")
 	}
@@ -3212,7 +3230,10 @@ func providerDeclaresTraceFields(source TraceSource) bool {
 // when the source supports it (TraceLabelKeysSource, e.g. otel_clickhouse), the label
 // keys actually present in the backend for the time window. Deduped, canonical-first.
 // Live discovery failures degrade gracefully to the derived set.
-func FetchTraceLabels(context *security.RequestContext, request FetchTraceLabelRequest) (TraceLabelsResponse, error) {
+func FetchTraceLabels(context *security.RequestContext, request FetchTraceLabelRequest) (_ TraceLabelsResponse, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", request.AccountId, request.ProviderType, request.ProviderSource, retErr)
+	}()
 	if request.AccountId == "" {
 		return TraceLabelsResponse{}, fmt.Errorf("account_id is required")
 	}
@@ -3370,7 +3391,10 @@ func whereUsesOperator(where query.QueryWhereClause, operators ...query.BinaryWh
 	return where.Not != nil && whereUsesOperator(*where.Not, operators...)
 }
 
-func GetGroupedTraces(context *security.RequestContext, TraceQuery TracesV3Request) ([]TraceGroupingValues, error) {
+func GetGroupedTraces(context *security.RequestContext, TraceQuery TracesV3Request) (_ []TraceGroupingValues, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", TraceQuery.AccountId, TraceQuery.ProviderType, TraceQuery.ProviderSource, retErr)
+	}()
 	if TraceQuery.AccountId == "" {
 		return []TraceGroupingValues{}, fmt.Errorf("account_id is required")
 	}
@@ -3406,7 +3430,10 @@ func GetGroupedTraces(context *security.RequestContext, TraceQuery TracesV3Reque
 	return source.QueryGroupedTraces(context, TraceQuery)
 }
 
-func GetGroupedTracesCount(context *security.RequestContext, TraceQuery TracesV3Request) (common.OpenTelemetryTraceGroupCount, error) {
+func GetGroupedTracesCount(context *security.RequestContext, TraceQuery TracesV3Request) (_ common.OpenTelemetryTraceGroupCount, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", TraceQuery.AccountId, TraceQuery.ProviderType, TraceQuery.ProviderSource, retErr)
+	}()
 	if TraceQuery.AccountId == "" {
 		return common.OpenTelemetryTraceGroupCount{}, fmt.Errorf("account_id is required")
 	}
@@ -3442,7 +3469,10 @@ func GetGroupedTracesCount(context *security.RequestContext, TraceQuery TracesV3
 	return source.QueryGroupedTracesCount(context, TraceQuery)
 }
 
-func GetTraceHeatMap(context *security.RequestContext, TracesHeatMapRequest TracesHeatMapRequest) ([]common.OpenTelemetryTraceHeatMap, error) {
+func GetTraceHeatMap(context *security.RequestContext, TracesHeatMapRequest TracesHeatMapRequest) (_ []common.OpenTelemetryTraceHeatMap, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", TracesHeatMapRequest.AccountId, TracesHeatMapRequest.ProviderType, TracesHeatMapRequest.ProviderSource, retErr)
+	}()
 	if TracesHeatMapRequest.AccountId == "" {
 		return []common.OpenTelemetryTraceHeatMap{}, fmt.Errorf("account_id is required")
 	}
@@ -3463,7 +3493,10 @@ func GetTraceHeatMap(context *security.RequestContext, TracesHeatMapRequest Trac
 	return source.QueryTracesHeatmap(context, TracesHeatMapRequest)
 }
 
-func CountTraces(context *security.RequestContext, fetchTracesRequest TracesV3Request) (common.OpenTelemetryTraceCount, error) {
+func CountTraces(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ common.OpenTelemetryTraceCount, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("account_id is required")
 	}
@@ -3508,7 +3541,10 @@ func CountTraces(context *security.RequestContext, fetchTracesRequest TracesV3Re
 
 var ErrTraceProviderNotConfigured = errors.New("GetTraces trace provider (trace_provider) is required")
 
-func GetTraces(context *security.RequestContext, fetchTracesRequest TracesV3Request) (TracesResult, error) {
+func GetTraces(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ TracesResult, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return TracesResult{}, fmt.Errorf("account_id is required")
 	}
@@ -3672,7 +3708,10 @@ func resolveExecutedTraceQuery(ctx *security.RequestContext, source TraceSource,
 // GetRootSpansByTrace resolves the trace source and returns one root span per trace for the
 // "By Traces" listing view. It mirrors GetTraces (provider resolution + label mapping) but
 // dispatches to QueryRootSpansByTrace.
-func GetRootSpansByTrace(context *security.RequestContext, fetchTracesRequest TracesV3Request) ([]common.OpenTelemetryTrace, error) {
+func GetRootSpansByTrace(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ []common.OpenTelemetryTrace, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return nil, fmt.Errorf("account_id is required")
 	}
@@ -3718,7 +3757,10 @@ func GetRootSpansByTrace(context *security.RequestContext, fetchTracesRequest Tr
 
 // CountTracesByTrace resolves the trace source and returns the distinct-trace count for the
 // "By Traces" listing view. It mirrors CountTraces but dispatches to CountTracesByTrace.
-func CountTracesByTrace(context *security.RequestContext, fetchTracesRequest TracesV3Request) (common.OpenTelemetryTraceCount, error) {
+func CountTracesByTrace(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ common.OpenTelemetryTraceCount, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("account_id is required")
 	}
@@ -3767,7 +3809,10 @@ func CountTracesByTrace(context *security.RequestContext, fetchTracesRequest Tra
 // queries return their real values rather than being zeroed by MapRowToOpenTelemetryTrace's
 // fixed-schema coercion. A nil Result tells the caller to fall back to the typed GetTraces array
 // (e.g. for a non-clickhouse provider). The underlying query executes exactly once.
-func GetTracesWithRawResult(context *security.RequestContext, fetchTracesRequest TracesV3Request) (TracesQueryResult, error) {
+func GetTracesWithRawResult(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ TracesQueryResult, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return TracesQueryResult{}, fmt.Errorf("account_id is required")
 	}
@@ -3927,7 +3972,10 @@ var metricsSourceForAccount = getMetricsSourceForAccount
 // choose the provider without the integration tables behind it.
 var utilisationProviderForAccount = GetLogsMetricsTracesProvider
 
-func FetchMetricsQuery(ctx *security.RequestContext, fetchMetricsRequest FetchMetricsRequest) (OutputMetricQuery, error) {
+func FetchMetricsQuery(ctx *security.RequestContext, fetchMetricsRequest FetchMetricsRequest) (_ OutputMetricQuery, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricsRequest.AccountId, fetchMetricsRequest.MetricProvider, fetchMetricsRequest.MetricProviderSource, retErr)
+	}()
 	ctx = scopeToAccountTenant(ctx, fetchMetricsRequest.AccountId)
 	source, err := metricsSourceForAccount(ctx, fetchMetricsRequest.AccountId, fetchMetricsRequest.MetricProvider, fetchMetricsRequest.MetricProviderSource)
 	if err != nil {
@@ -4007,7 +4055,10 @@ func wrapAggregator(source MetricSource, expr string, aggregateOperator string) 
 	return wrapPromQLAggregator(expr, aggregateOperator)
 }
 
-func FetchMetricsList(ctx *security.RequestContext, fetchMetricsListRequest FetchMetricsListRequest) ([]OutputMetrics, error) {
+func FetchMetricsList(ctx *security.RequestContext, fetchMetricsListRequest FetchMetricsListRequest) (_ []OutputMetrics, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricsListRequest.AccountId, fetchMetricsListRequest.MetricProvider, fetchMetricsListRequest.MetricProviderSource, retErr)
+	}()
 	source, err := getMetricsSourceForAccount(ctx, fetchMetricsListRequest.AccountId, fetchMetricsListRequest.MetricProvider, fetchMetricsListRequest.MetricProviderSource)
 	if err != nil {
 		return []OutputMetrics{}, err
@@ -4037,7 +4088,10 @@ func FetchMetricsList(ctx *security.RequestContext, fetchMetricsListRequest Fetc
 // on the account's metrics provider. It requires the provider to implement the optional
 // MetricSeriesSource capability; providers without a series-match equivalent return a
 // clear "not supported" error rather than a silent empty result.
-func FetchMetricSeries(ctx *security.RequestContext, fetchMetricSeriesRequest FetchMetricSeriesRequest) (MetricSeriesResult, error) {
+func FetchMetricSeries(ctx *security.RequestContext, fetchMetricSeriesRequest FetchMetricSeriesRequest) (_ MetricSeriesResult, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricSeriesRequest.AccountId, fetchMetricSeriesRequest.MetricProvider, fetchMetricSeriesRequest.MetricProviderSource, retErr)
+	}()
 	if fetchMetricSeriesRequest.AccountId == "" {
 		return MetricSeriesResult{}, fmt.Errorf("observability: account_id is required for series-match")
 	}
@@ -4055,7 +4109,10 @@ func FetchMetricSeries(ctx *security.RequestContext, fetchMetricSeriesRequest Fe
 	return seriesSource.FetchMetricSeries(ctx, fetchMetricSeriesRequest)
 }
 
-func FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelValueRequest FetchMetricsLabelValueRequest) ([]OutputMetricsLabelValues, error) {
+func FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelValueRequest FetchMetricsLabelValueRequest) (_ []OutputMetricsLabelValues, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricsLabelValueRequest.AccountId, fetchMetricsLabelValueRequest.MetricProvider, fetchMetricsLabelValueRequest.MetricProviderSource, retErr)
+	}()
 	source, err := metricsSourceForAccount(ctx, fetchMetricsLabelValueRequest.AccountId, fetchMetricsLabelValueRequest.MetricProvider, fetchMetricsLabelValueRequest.MetricProviderSource)
 	if err != nil {
 		return []OutputMetricsLabelValues{}, err
@@ -4078,7 +4135,10 @@ func FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelValue
 	return output, nil
 }
 
-func FetchMetricLabelsList(ctx *security.RequestContext, fetchMetricLabelListRequest FetchMetricLabelsRequest) ([]OutputMetricLabels, error) {
+func FetchMetricLabelsList(ctx *security.RequestContext, fetchMetricLabelListRequest FetchMetricLabelsRequest) (_ []OutputMetricLabels, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricLabelListRequest.AccountId, fetchMetricLabelListRequest.MetricProvider, fetchMetricLabelListRequest.MetricProviderSource, retErr)
+	}()
 	source, err := getMetricsSourceForAccount(ctx, fetchMetricLabelListRequest.AccountId, fetchMetricLabelListRequest.MetricProvider, fetchMetricLabelListRequest.MetricProviderSource)
 	if err != nil {
 		return []OutputMetricLabels{}, err

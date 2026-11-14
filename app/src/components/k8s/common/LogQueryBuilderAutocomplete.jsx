@@ -806,8 +806,9 @@ const LogQueryBuilderAutocomplete = ({
             // so picking Datadog on a Prometheus-default account listed Prometheus
             // metrics. Only sent when the caller pinned a provider.
             const res = await observability.metricsList(accountId, providerOverride ? { metricProvider: providerOverride } : undefined);
-            if (res?.errors) {
-              snackbar.error(`failed to fetch labels- ${parseHttpResponseBodyMessage(res?.data)}`);
+            // GraphQL errors arrive in the body (res.data.errors); res.errors is never set.
+            if (res?.data?.errors?.length) {
+              snackbar.error(`Couldn't load metrics: ${parseHttpResponseBodyMessage(res.data)}`);
               return;
             }
             const metricsList = res?.data?.data?.metrics_list_names?.map((m) => m.metric) || [];
@@ -837,8 +838,8 @@ const LogQueryBuilderAutocomplete = ({
             // this picker wants — but only when asked as ES. Unpinned, a Prometheus
             // -default account returned Prometheus metric names into the index list.
             const res = await observability.metricsList(accountId, providerOverride ? { metricProvider: providerOverride } : undefined);
-            if (res?.errors) {
-              snackbar.error(`failed to fetch indices- ${parseHttpResponseBodyMessage(res?.data)}`);
+            if (res?.data?.errors?.length) {
+              snackbar.error(`failed to fetch indices- ${parseHttpResponseBodyMessage(res.data)}`);
               return;
             }
             const indexList = res?.data?.data?.metrics_list_names?.map((m) => m.metric) || [];
@@ -864,8 +865,8 @@ const LogQueryBuilderAutocomplete = ({
           } else {
             setMetricsList([]);
             const res = await observability.logIndexList(accountId, providerOverride);
-            if (res?.errors) {
-              snackbar.error(`failed to fetch indexes - ${parseHttpResponseBodyMessage(res?.data)}`);
+            if (res?.data?.errors?.length) {
+              snackbar.error(`failed to fetch indexes - ${parseHttpResponseBodyMessage(res.data)}`);
               return;
             }
             const indexList = res?.data?.data?.logs_list_labels?.map((m) => m.label) || [];
@@ -1204,6 +1205,9 @@ const LogQueryBuilderAutocomplete = ({
               index: activeBlock.selectedMetric,
             },
           });
+        }
+        if (response?.data?.errors?.length) {
+          snackbar.error(`Failed to fetch values - ${parseHttpResponseBodyMessage(response.data)}`);
         }
         const data = response?.data?.data || {};
         const labelValues = data.logs_list_label_values?.map((d) => d.value) || data.metrics_list_label_values?.map((d) => d.value) || [];
