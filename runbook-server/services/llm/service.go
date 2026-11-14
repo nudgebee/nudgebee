@@ -156,14 +156,19 @@ func ProcessRequest(ctx *security.RequestContext, request LLMRequest) (LLMRespon
 	started := time.Now()
 	deadline, hasDeadline := ctx.GetContext().Deadline()
 	more := func(int) bool { return true }
-	if !hasDeadline {
+	pollCtx := ctx
+	if hasDeadline {
+		waitCtx, cancel := context.WithDeadline(ctx.GetContext(), deadline.Add(-giveUpMargin(time.Until(deadline))))
+		defer cancel()
+		pollCtx = ctx.WithContext(waitCtx)
+	} else {
 		retryAttempts := config.Config.RunbookServerLlmRetryAttempts
 		if retryAttempts <= 0 {
 			retryAttempts = 15
 		}
 		more = func(attempt int) bool { return attempt < retryAttempts }
 	}
-	resp, err := pollChat(ctx, convId, request.AccountId, backoff, false, more)
+	resp, err := pollChat(pollCtx, convId, request.AccountId, backoff, false, more)
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return LLMResponse{}, gaveUp(ctx, convId, request.AccountId, time.Since(started), deadline, hasDeadline, err)
 	}
@@ -172,6 +177,15 @@ func ProcessRequest(ctx *security.RequestContext, request LLMRequest) (LLMRespon
 
 // stopTimeout bounds the chat_stop sent after the task's deadline has passed.
 const stopTimeout = 10 * time.Second
+
+// giveUpMargin is how long before the task's deadline the wait ends, so the
+// chat_stop and the task's own "gave up" error land before Temporal times the
+// activity out. An error returned after that is discarded, and the run shows
+// only "activity StartToClose timeout". Short timeouts give up a quarter of
+// their remaining time early instead.
+func giveUpMargin(remaining time.Duration) time.Duration {
+	return min(stopTimeout+5*time.Second, max(remaining, 0)/4)
+}
 
 // gaveUp stops the conversation the task is no longer waiting for (deadline passed or task cancelled), so the
 // agent doesn't keep working for nobody, and says so in the error. The task's

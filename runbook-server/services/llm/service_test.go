@@ -505,16 +505,26 @@ func TestProcessRequest_DeadlineOutlastsAttemptCapThenStopsChat(t *testing.T) {
 	defer func() { config.Config.LlmServerUrl = oldURL }()
 
 	sc, _, _ := newTestSecurityContext(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	reqCtx := security.NewRequestContext(ctx, sc, nil, nil, nil)
+	deadline, _ := ctx.Deadline()
 
 	_, err := ProcessRequest(reqCtx, LLMRequest{Message: "hi", AccountId: "acc-1"})
 
 	assert.Error(t, err)
+	assert.True(t, time.Now().Before(deadline), "the task must give up before its deadline, or Temporal discards its error")
+	assert.NoError(t, ctx.Err(), "the task's own context must still be live when it gives up")
 	assert.NotContains(t, err.Error(), "max retry attempts reached")
 	assert.Contains(t, err.Error(), "gave up waiting for the agent")
 	assert.Contains(t, err.Error(), "conversation was stopped")
 	assert.Greater(t, polls, 2, "the attempt cap must not apply under a deadline")
 	assert.Equal(t, 1, stops)
+}
+
+func TestGiveUpMargin(t *testing.T) {
+	assert.Equal(t, 15*time.Second, giveUpMargin(time.Hour), "long timeouts leave room for chat_stop")
+	assert.Equal(t, 15*time.Second, giveUpMargin(2*time.Minute))
+	assert.Equal(t, 5*time.Second, giveUpMargin(20*time.Second), "short timeouts give up a quarter early")
+	assert.Equal(t, time.Duration(0), giveUpMargin(-time.Second), "a passed deadline gives no margin")
 }

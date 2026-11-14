@@ -75,7 +75,7 @@ func (t *LLMRouterClassifyTask) Execute(taskCtx types.TaskContext, params map[st
 		return nil, err
 	}
 
-	requestContext := taskCtx.GetNewRequestContext()
+	requestContext := llmRequestContext(taskCtx)
 	// Classification is a one-shot prompt whose answer must not be skewed by
 	// prior conversation history, so it always uses the per-execution session
 	// scope and does not expose the session_scope parameter.

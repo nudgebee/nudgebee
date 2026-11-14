@@ -63,7 +63,7 @@ func (t *LLMInvestigateTask) Execute(taskCtx types.TaskContext, params map[strin
 		return nil, err
 	}
 
-	requestContext := taskCtx.GetNewRequestContext()
+	requestContext := llmRequestContext(taskCtx)
 	resp, err := llm.ProcessRequest(requestContext, applyWorkflowTrace(taskCtx, sessionScope, llm.LLMRequest{
 		Message:      msg,
 		AccountId:    accountID,
