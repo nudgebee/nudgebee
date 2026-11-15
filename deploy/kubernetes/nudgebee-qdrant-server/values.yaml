@@ -19,6 +19,8 @@ serviceAccount:
   annotations: { }
   name: ""
 
+annotations: { }
+
 podAnnotations: { }
 podLabels:
   app: nudgebee-qdrant-server

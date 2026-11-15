@@ -4,6 +4,10 @@ metadata:
   name: {{ include "nudgebee-qdrant-server.fullname" . }}
   labels:
     {{- include "nudgebee-qdrant-server.labels" . | nindent 4 }}
+  {{- with .Values.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   serviceName: {{ include "nudgebee-qdrant-server.fullname" . }}
   replicas: {{ .Values.replicaCount }}
