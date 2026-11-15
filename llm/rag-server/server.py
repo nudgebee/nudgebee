@@ -26,6 +26,11 @@ from rag.core.documents import (
     module_retag_migration,
     platform_capability_sync,
 )
+from rag.core.documents.processing import (
+    integration_kbs_due_for_catchup,
+    mark_kb_catchup_attempt,
+)
+from utils.config import Config
 from utils.shared import set_global_trace, release_lock
 
 # Load .env *before* any os.environ.get below, so local development can
@@ -171,7 +176,19 @@ def post_startup_task():
                 result = load_module_docs(module=None, account_ids=None)
                 logger.info(f"Document loading result: {result}")
             else:
-                logger.info("Found existing collections - skipping document loading")
+                # Collections existing is not the same as being current: a pod
+                # that died partway through the daily refresh leaves the ones it
+                # never reached stale until the next day. Catch those up.
+                due = integration_kbs_due_for_catchup(Config.kb_catchup_window_hours, Config.kb_catchup_backoff_minutes)
+                if due:
+                    logger.info(f"{len(due)} integration knowledge base(s) missed a refresh - catching up")
+                    # Recorded before the load, so a pod that dies early still
+                    # leaves an attempt and the next one waits out the backoff.
+                    mark_kb_catchup_attempt(due)
+                    result = load_module_docs(module="knowledge_base", account_ids=None)
+                    logger.info(f"Catch-up loading result: {result}")
+                else:
+                    logger.info("Found existing collections and no missed refresh - skipping document loading")
 
             # Rebuild collections whose vectors came from a different embedding
             # model. Started last and on a background thread: registering is

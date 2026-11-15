@@ -102,3 +102,47 @@ def test_an_abandoned_loader_that_later_fails_says_so(monkeypatch):
         release.set()
 
     assert any("fell over after we gave up" in m for m in errors), errors
+
+
+# A restart partway through the daily refresh left the knowledge bases it had
+# not reached stale until the next day: collections existed, so the startup
+# load skipped. kb_catchup_due decides whether a starting pod should catch up.
+# Pure, so these run without a database.
+from rag.core.documents.processing import kb_catchup_due  # noqa: E402
+
+WINDOW_H = 24
+BACKOFF_M = 60
+
+
+def test_a_knowledge_base_that_missed_a_refresh_is_due():
+    assert kb_catchup_due([(30.0, 120.0)], WINDOW_H, BACKOFF_M)
+
+
+def test_one_that_never_loaded_is_due():
+    # hours_since_load is None when last_loaded_at is NULL.
+    assert kb_catchup_due([(None, 120.0)], WINDOW_H, BACKOFF_M)
+
+
+def test_one_with_no_attempt_recorded_is_due():
+    # minutes_since_attempt would be None if updated_at were ever NULL. It is
+    # NOT NULL today, but this function cannot see that constraint.
+    assert kb_catchup_due([(30.0, None)], WINDOW_H, BACKOFF_M)
+
+
+def test_a_recently_loaded_one_is_not_due():
+    assert not kb_catchup_due([(10.1, 600.0)], WINDOW_H, BACKOFF_M)
+
+
+def test_a_recent_attempt_holds_off_the_retry():
+    """The loop guard: a pod that died mid-load recorded the attempt, so the
+    next one waits rather than reloading on every restart."""
+    assert not kb_catchup_due([(30.0, 5.0)], WINDOW_H, BACKOFF_M)
+
+
+def test_nothing_to_catch_up_is_not_due():
+    assert not kb_catchup_due([], WINDOW_H, BACKOFF_M)
+
+
+def test_one_due_among_several_is_enough():
+    rows = [(1.0, 600.0), (30.0, 600.0), (2.0, 600.0)]
+    assert kb_catchup_due(rows, WINDOW_H, BACKOFF_M)

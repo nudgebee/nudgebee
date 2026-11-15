@@ -227,6 +227,15 @@ class Config:
     # many documents retrieval hands over. Clamped for the same reason: 0 raises
     # inside the batching loop and a negative value scores nothing at all.
     reranker_batch_size = max(1, int(os.environ.get("RAG_RERANKER_BATCH_SIZE", 4)))
+    # A restart partway through the daily refresh used to leave the knowledge
+    # bases it had not reached stale until the next day: collections existed, so
+    # the startup load skipped. A pod now catches up when an integration-backed
+    # KB has missed a refresh cycle by this much.
+    kb_catchup_window_hours = max(1, int(os.environ.get("RAG_KB_CATCHUP_WINDOW_HOURS", 24)))
+    # Least time between catch-up attempts. The guard against a crash loop: a pod
+    # that dies mid-load records the attempt before starting, so the next one
+    # waits this long instead of reloading on every restart.
+    kb_catchup_backoff_minutes = max(1, int(os.environ.get("RAG_KB_CATCHUP_BACKOFF_MINUTES", 60)))
 
     # Nudgebee Docs
     nudgebee_docs_url = os.environ.get("NUDGEBEE_DOCS_URL", "https://docs.nudgebee.com")
