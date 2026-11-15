@@ -307,6 +307,41 @@ func TestSearchNodes_TenantIsolation(t *testing.T) {
 // TraverseDirectional Tests
 // ============================================================
 
+// A node id of another tenant must not seed a walk. Before the walk was scoped
+// to the caller's tenant, the nodes came back filtered but every edge the walk
+// crossed in the other tenant did not, with its endpoints and relationship (#44303).
+func TestTraverse_TenantIsolation(t *testing.T) {
+	service, _ := newTestService(t)
+	tenantA := uuid.New().String()
+	tenantB := uuid.New().String()
+	accountID := uuid.New().String()
+
+	nodes, cleanupA := setupTraversalTestData(t, service, tenantA, accountID)
+	defer cleanupA()
+
+	for _, induced := range []bool{false, true} {
+		for _, dir := range []TraverseDirection{TraverseDirectionDownstream, TraverseDirectionUpstream, TraverseDirectionBoth} {
+			result, err := service.TraverseDirectional(tenantB, TraverseParams{
+				NodeIDs:         []string{nodes["app"].ID, nodes["prod"].ID},
+				Direction:       dir,
+				MaxDepth:        3,
+				InducedSubgraph: induced,
+			})
+			require.NoError(t, err)
+			assert.Empty(t, result.Graph.Edges, "dir=%s induced=%v: another tenant's edges", dir, induced)
+			assert.Empty(t, result.Graph.Nodes, "dir=%s induced=%v: another tenant's nodes", dir, induced)
+			assert.Zero(t, result.TotalDiscovered, "dir=%s induced=%v: another tenant's node count", dir, induced)
+		}
+	}
+
+	// The owner still walks its own graph.
+	own, err := service.TraverseDirectional(tenantA, TraverseParams{
+		NodeIDs: []string{nodes["app"].ID}, Direction: TraverseDirectionDownstream, MaxDepth: 1,
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, own.Graph.Edges)
+}
+
 func TestTraverse_DownstreamDepth1(t *testing.T) {
 	service, _ := newTestService(t)
 	tenantID := uuid.New().String()

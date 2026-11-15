@@ -5801,7 +5801,11 @@ func (s *Service) TraverseDirectional(tenantID string, params TraverseParams) (*
 	// can still reach targets through intermediate types.
 	// Walk from each seed's SAME_AS twins as well (see GetMultipleNodeNeighbors);
 	// the response still reports the seeds the caller asked for.
+	// TenantID scopes the seeds and every hop: caller-supplied node ids are not
+	// checked before this, and the edges below are fetched by the walk's ids, so
+	// an unscoped walk returned another tenant's edges (#44303).
 	discoveredIDs, traversedEdgeIDs, nodeMinDepth, err := s.discoverBFS(s.withSameAsTwins(tenantID, seedNodeIDs), traverseOptions{
+		TenantID:          tenantID,
 		Direction:         params.Direction,
 		Levels:            params.MaxDepth,
 		RelationshipTypes: params.RelationshipTypes,
