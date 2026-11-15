@@ -380,6 +380,14 @@ body {
 
 @font-face {
   font-family: 'Roboto';
+  src: url('../assets/fonts/Roboto/Roboto-SemiBold.woff2') format('woff2'), url('../assets/fonts/Roboto/Roboto-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Roboto';
   src: url('../assets/fonts/Roboto/Roboto-Bold.woff2') format('woff2'), url('../assets/fonts/Roboto/Roboto-Bold.ttf') format('truetype');
   font-weight: 700;
   font-style: normal;
@@ -390,6 +398,25 @@ body {
   font-family: 'Roboto';
   src: url('../assets/fonts/Roboto/Roboto-Black.woff2') format('woff2'), url('../assets/fonts/Roboto/Roboto-Black.ttf') format('truetype');
   font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Roboto Mono Font */
+@font-face {
+  font-family: 'Roboto Mono';
+  src: url('../assets/fonts/RobotoMono/RobotoMono-Regular.woff2') format('woff2'),
+    url('../assets/fonts/RobotoMono/RobotoMono-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Roboto Mono';
+  src: url('../assets/fonts/RobotoMono/RobotoMono-Medium.woff2') format('woff2'),
+    url('../assets/fonts/RobotoMono/RobotoMono-Medium.ttf') format('truetype');
+  font-weight: 500;
   font-style: normal;
   font-display: swap;
 }

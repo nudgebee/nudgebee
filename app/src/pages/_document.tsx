@@ -39,15 +39,8 @@ export default function Document({ brandHost }: DocumentProps) {
             <meta name='theme-color' content={themeColor} />
           </>
         )}
-        {/* Fonts: warm the connection early, then load the stylesheet from the HTML head
-            (discovered immediately, in parallel) instead of a render-blocking CSS @import.
-            All families use display=swap, so font files never block first paint. */}
-        <link rel='preconnect' href='https://fonts.googleapis.com' />
-        <link rel='preconnect' href='https://fonts.gstatic.com' crossOrigin='anonymous' />
-        <link
-          rel='stylesheet'
-          href='https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;500;600;700&family=Poppins:wght@400;500;600&family=Roboto:wght@300;400;500;600;700&family=Roboto+Mono:wght@400;500&display=swap'
-        />
+        {/* Fonts come from the @font-face rules in pages/index.css, served from our own
+            origin, so an install with no outbound network still renders in brand type. */}
         <style dangerouslySetInnerHTML={{ __html: criticalCss }} />
       </Head>
       <body>

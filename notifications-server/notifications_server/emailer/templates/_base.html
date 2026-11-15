@@ -32,9 +32,9 @@
   <meta name="x-apple-disable-message-reformatting" />
   <title>{% block title %}{{ _brand_name }}{% endblock %}</title>
 
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&amp;family=DM+Sans:wght@300;400;500;600&amp;display=swap" rel="stylesheet" />
+  <!-- No webfont link: it would make the reader's mail client fetch from Google, telling a third
+       party who received this alert. Clients that do honour webfonts, Apple Mail among them, now
+       use the fallback stack named on every font-family below. -->
 
   <style>
     body, table, td, a { -webkit-text-size-adjust:100%; -ms-text-size-adjust:100%; }
