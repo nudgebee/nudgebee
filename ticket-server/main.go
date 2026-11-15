@@ -108,6 +108,7 @@ func main() {
 	slogginConfig.Filters = []sloggin.Filter{sloggin.IgnorePath("/health")}
 	router.Use(sloggin.NewWithConfig(logger, slogginConfig))
 	router.Use(traceResponseHeaderMiddleware())
+	router.Use(routes.AccountTenantFloor())
 
 	routes.InitializeRoutes(router)
 

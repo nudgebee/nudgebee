@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/json"
 	"io"
+	"os"
 
 	"nudgebee/services/common"
 
@@ -51,38 +53,47 @@ func TestAccountTenantFloor(t *testing.T) {
 	}
 	tenant := map[string]string{"x-tenant-id": floorTenant}
 
-	for name, tc := range map[string]struct {
-		body   string
-		header map[string]string
-		want   int
-	}{
-		"own account": {`{"input":{"account_id":"` + floorOwnAccount + `"}}`, tenant, 200},
-		"tenant id as account id (not in a connected account)": {`{"input":{"account_id":"` + floorTenant + `"}}`, tenant, 200},
-		"foreign account_id":                      {`{"input":{"account_id":"` + floorForeignAccount + `"}}`, tenant, 403},
-		"foreign cloud_account_id in objects[]":   {`{"input":{"objects":[{"cloud_account_id":"` + floorForeignAccount + `"}]}}`, tenant, 403},
-		"foreign id in account_ids list":          {`{"input":{"request":{"account_ids":["` + floorOwnAccount + `","` + floorForeignAccount + `"]}}}`, tenant, 403},
-		"tenant from session_variables":           {`{"input":{"account_id":"` + floorForeignAccount + `"},"session_variables":{"tenant_id":"` + floorTenant + `"}}`, nil, 403},
-		"upper-case key":                          {`{"input":{"ACCOUNT_ID":"` + floorForeignAccount + `"}}`, tenant, 403},
-		"camelCase key":                           {`{"input":{"request":{"cloudAccountId":"` + floorForeignAccount + `"}}}`, tenant, 403},
-		"not a uuid (provider account number)":    {`{"input":{"account_id":"123456789012"}}`, tenant, 200},
-		"other keys are not account ids":          {`{"input":{"user_id":"` + floorForeignAccount + `"}}`, tenant, 200},
-		"no tenant: server-internal caller":       {`{"input":{"account_id":"` + floorForeignAccount + `"}}`, nil, 200},
-		"super admin":                             {`{"input":{"account_id":"` + floorForeignAccount + `"},"session_variables":{"allowed_roles":["super_admin"]}}`, tenant, 200},
-		"session_variables are not input":         {`{"input":{},"session_variables":{"account_id":"` + floorForeignAccount + `","tenant_id":"` + floorTenant + `"}}`, nil, 200},
-		"not json":                                {`account_id=` + floorForeignAccount, tenant, 200},
-		"exempt action bypasses the floor":        {`{"action":{"name":"accounts_check_tenant_access"},"input":{"account_id":"` + floorForeignAccount + `"}}`, tenant, 200},
-		"non-exempt action name is still blocked": {`{"action":{"name":"accounts_list"},"input":{"account_id":"` + floorForeignAccount + `"}}`, tenant, 403},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rec := call(tc.body, tc.header)
-			require.Equal(t, tc.want, rec.Code, rec.Body.String())
-			if tc.want == 200 {
-				assert.Equal(t, tc.body, rec.Body.String(), "the handler reads the body unchanged")
+	// The decision table shared with the llm-server, runbook-server and
+	// ticket-server copies of the floor (#41770).
+	raw, err := os.ReadFile("../../../testdata/account_tenant_floor_vectors.json")
+	require.NoError(t, err)
+	var vectors struct {
+		Tenant         string `json:"tenant"`
+		OwnAccount     string `json:"own_account"`
+		ForeignAccount string `json:"foreign_account"`
+		Cases          []struct {
+			Name         string `json:"name"`
+			Body         string `json:"body"`
+			TenantHeader bool   `json:"tenant_header"`
+			Want         int    `json:"want"`
+		} `json:"cases"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &vectors))
+	require.Equal(t, []string{floorTenant, floorOwnAccount, floorForeignAccount},
+		[]string{vectors.Tenant, vectors.OwnAccount, vectors.ForeignAccount}, "the stub above owns these ids")
+	fill := strings.NewReplacer("{{TENANT}}", floorTenant, "{{OWN}}", floorOwnAccount, "{{FOREIGN}}", floorForeignAccount)
+	for _, tc := range vectors.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			body, header := fill.Replace(tc.Body), map[string]string(nil)
+			if tc.TenantHeader {
+				header = tenant
+			}
+			rec := call(body, header)
+			require.Equal(t, tc.Want, rec.Code, rec.Body.String())
+			if tc.Want == 200 {
+				assert.Equal(t, body, rec.Body.String(), "the handler reads the body unchanged")
 			} else {
 				assert.Contains(t, rec.Body.String(), "access denied for account")
 			}
 		})
 	}
+
+	t.Run("exempt action bypasses the floor", func(t *testing.T) {
+		body := `{"action":{"name":"accounts_check_tenant_access"},"input":{"account_id":"` + floorForeignAccount + `"}}`
+		rec := call(body, tenant)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		assert.Equal(t, body, rec.Body.String())
+	})
 
 	t.Run("a malformed tenant id is refused, not a database error", func(t *testing.T) {
 		isTenantAccount = prevLookup

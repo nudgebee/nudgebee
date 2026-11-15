@@ -157,6 +157,8 @@ func newRouter() *gin.Engine {
 	r.Use(sloggin.NewWithConfig(logger, slogginConfig))
 	r.Use(traceResponseHeaderMiddleware())
 	r.Use(authHandlerMiddleware())
+	// After auth, which marks the public routes the floor skips.
+	r.Use(api.AccountTenantFloor())
 	pprof.Register(r)
 	return r
 }

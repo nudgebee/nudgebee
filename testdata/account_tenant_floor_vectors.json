@@ -1,0 +1,26 @@
+{
+  "_comment": "Decision vectors for the account-tenant floor (#41770). api-server, llm-server, runbook-server and ticket-server each carry a copy of the floor (no shared Go module), and each copy's tests run every case here against its own middleware. Change the rule by changing this file: every copy then fails until it agrees. Placeholders: {{TENANT}} is the request's tenant, {{OWN}} an account of that tenant, {{FOREIGN}} another tenant's account. tenant_header sends {{TENANT}} as x-tenant-id. want is the HTTP status; on 200 the handler must read the body unchanged.",
+  "tenant": "d0bee719-4b27-4335-b39f-7e51e1deff6d",
+  "own_account": "87365cf1-bdf5-51d2-a3c6-87a37fb841ef",
+  "foreign_account": "0a921890-c3c9-50ed-83ef-eb911d263724",
+  "cases": [
+    {"name": "own account", "body": "{\"input\":{\"account_id\":\"{{OWN}}\"}}", "tenant_header": true, "want": 200},
+    {"name": "tenant id as account id (not in a connected account)", "body": "{\"input\":{\"account_id\":\"{{TENANT}}\"}}", "tenant_header": true, "want": 200},
+    {"name": "foreign account_id", "body": "{\"input\":{\"account_id\":\"{{FOREIGN}}\"}}", "tenant_header": true, "want": 403},
+    {"name": "foreign cloud_account_id in objects[]", "body": "{\"input\":{\"objects\":[{\"cloud_account_id\":\"{{FOREIGN}}\"}]}}", "tenant_header": true, "want": 403},
+    {"name": "foreign id in account_ids list", "body": "{\"input\":{\"request\":{\"account_ids\":[\"{{OWN}}\",\"{{FOREIGN}}\"]}}}", "tenant_header": true, "want": 403},
+    {"name": "foreign id in cloud_account_ids list", "body": "{\"cloud_account_ids\":[\"{{FOREIGN}}\"]}", "tenant_header": true, "want": 403},
+    {"name": "tenant from session_variables", "body": "{\"input\":{\"account_id\":\"{{FOREIGN}}\"},\"session_variables\":{\"tenant_id\":\"{{TENANT}}\"}}", "tenant_header": false, "want": 403},
+    {"name": "upper-case key", "body": "{\"input\":{\"ACCOUNT_ID\":\"{{FOREIGN}}\"}}", "tenant_header": true, "want": 403},
+    {"name": "key spelled with a Unicode case fold (ſ folds to s)", "body": "{\"input\":{\"account_idſ\":[\"{{FOREIGN}}\"]}}", "tenant_header": true, "want": 403},
+    {"name": "camelCase key", "body": "{\"input\":{\"request\":{\"cloudAccountId\":\"{{FOREIGN}}\"}}}", "tenant_header": true, "want": 403},
+    {"name": "not a uuid (provider account number)", "body": "{\"input\":{\"account_id\":\"123456789012\"}}", "tenant_header": true, "want": 200},
+    {"name": "other keys are not account ids", "body": "{\"input\":{\"user_id\":\"{{FOREIGN}}\"}}", "tenant_header": true, "want": 200},
+    {"name": "no tenant: server-internal caller", "body": "{\"input\":{\"account_id\":\"{{FOREIGN}}\"}}", "tenant_header": false, "want": 200},
+    {"name": "super admin", "body": "{\"input\":{\"account_id\":\"{{FOREIGN}}\"},\"session_variables\":{\"allowed_roles\":[\"super_admin\"]}}", "tenant_header": true, "want": 200},
+    {"name": "read-only super admin", "body": "{\"input\":{\"account_id\":\"{{FOREIGN}}\"},\"session_variables\":{\"allowed_roles\":[\"super_admin_readonly\"]}}", "tenant_header": true, "want": 200},
+    {"name": "session_variables are not input", "body": "{\"input\":{},\"session_variables\":{\"account_id\":\"{{FOREIGN}}\",\"tenant_id\":\"{{TENANT}}\"}}", "tenant_header": false, "want": 200},
+    {"name": "not json", "body": "account_id={{FOREIGN}}", "tenant_header": true, "want": 200},
+    {"name": "an action name does not exempt the request", "body": "{\"action\":{\"name\":\"accounts_list\"},\"input\":{\"account_id\":\"{{FOREIGN}}\"}}", "tenant_header": true, "want": 403}
+  ]
+}

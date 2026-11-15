@@ -37,16 +37,15 @@ const (
 	accountFloorFailNote = "unable to verify account"
 )
 
-// accountIdKeys are compared lowercased with '_' removed: handlers decode JSON
-// and mapstructure case-insensitively, so ACCOUNT_ID and accountId reach the
-// same field as account_id.
-var accountIdKeys = map[string]bool{
-	"accountid": true, "cloudaccountid": true,
-	"accountids": true, "cloudaccountids": true,
-}
+// accountIdKeys are matched with '_' removed and under Unicode case folding
+// (strings.EqualFold), the folding encoding/json and mapstructure use to bind a
+// key to a field: ACCOUNT_ID, accountId and account_idſ (ſ folds to s) all
+// reach an account_id field, so all must be checked.
+var accountIdKeys = []string{"accountid", "cloudaccountid", "accountids", "cloudaccountids"}
 
 func isAccountIdKey(key string) bool {
-	return accountIdKeys[strings.ReplaceAll(strings.ToLower(key), "_", "")]
+	k := strings.ReplaceAll(key, "_", "")
+	return slices.ContainsFunc(accountIdKeys, func(want string) bool { return strings.EqualFold(k, want) })
 }
 
 // floorExemptActions are handlers whose entire job is to accept an
