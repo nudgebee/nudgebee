@@ -99,6 +99,7 @@ func TestCreateIntegrationConfig_PartialUpdateKeepsStoredValuesOverSchemaDefault
 		pkgMock.ExpectQuery(`SELECT type FROM integrations WHERE id`).WithArgs(integrationId, testTenant).WillReturnRows(sqlmock.NewRows([]string{"type"}).AddRow("llm"))
 		pkgMock.ExpectQuery(`SELECT icv\.name::text`).WithArgs(integrationId, testTenant).WillReturnRows(stored)
 		pkgMock.ExpectBegin()
+		pkgMock.ExpectExec(`set_config\('nudgebee\.audit_user_id'`).WithArgs("", "UI_SERVICE", "").WillReturnResult(sqlmock.NewResult(0, 0))
 		pkgMock.ExpectExec(`pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 0))
 		pkgMock.ExpectQuery(`FROM integrations i\s+LEFT JOIN integrations_cloud_accounts`).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "status", "accounts", "account_defaults", "tenant_default"}))

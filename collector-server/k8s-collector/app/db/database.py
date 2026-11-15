@@ -90,6 +90,9 @@ def create_db_connection_pool() -> psycopg2.pool.AbstractConnectionPool:
                     host=parsed_url.hostname,
                     port=parsed_url.port,
                     sslmode=sslmode,
+                    # The default-provider audit trigger maps this to the
+                    # K8S_COLLECTOR_SERVICE actor when no audit context is set.
+                    application_name="k8s-collector",
                 )
     return DB_POOL
 

@@ -658,6 +658,16 @@ func DeleteAccount(context *security.RequestContext, query AccountDeleteRequest)
 	// idle in transaction holding the DELETEs' row locks. A no-op after Commit
 	// or after a helper's own rollback.
 	defer func() { _ = tx.Rollback() }()
+	// A clean keeps the account, so its default-provider changes are recorded;
+	// a full delete's ACCOUNT_DELETE event already covers the links it removes.
+	if removeAccount {
+		err = audit.SkipTxAudit(tx)
+	} else {
+		err = audit.SetTxAuditContext(tx, context)
+	}
+	if err != nil {
+		return AccountDeleteResponse{}, fmt.Errorf("delete account: %w", err)
+	}
 	if err := repointNotificationRuleMirrors(context, tx, query.Id); err != nil {
 		return AccountDeleteResponse{}, err
 	}

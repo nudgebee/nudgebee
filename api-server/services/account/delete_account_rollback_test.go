@@ -29,6 +29,7 @@ func TestDeleteAccountRollsBackWhenLLMIntegrationLookupFails(t *testing.T) {
 		WithArgs(testenv.FakeAccountID).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(testenv.FakeAccountID))
 	mock.ExpectBegin()
+	mock.ExpectExec(`set_config\('nudgebee\.audit_user_id'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("UPDATE notification_rules").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("SELECT i.id::text FROM integrations").WillReturnError(errors.New("boom"))
 	mock.ExpectRollback()

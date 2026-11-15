@@ -557,6 +557,9 @@ func CreateIntegrationConfig(
 			_ = tx.Rollback()
 		}
 	}()
+	if err := audit.SetTxAuditContext(tx, ctx); err != nil {
+		return IntegrationDto{}, fmt.Errorf("integrations: %w", err)
+	}
 
 	if intgerationType == llmIntegrationType {
 		change := LLMDefaultsChange{Op: "save", IntegrationId: integrationId, AccountIds: accountIds,
@@ -1641,6 +1644,9 @@ func DeleteIntegrationConfig(
 			_ = tx.Rollback()
 		}
 	}()
+	if err := audit.SetTxAuditContext(tx, ctx); err != nil {
+		return fmt.Errorf("integrations: %w", err)
+	}
 
 	tenantId := ctx.GetSecurityContext().GetTenantId()
 

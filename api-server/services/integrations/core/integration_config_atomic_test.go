@@ -38,6 +38,7 @@ func TestCreateIntegrationConfig_MultiAccountSaveIsAtomic(t *testing.T) {
 	}
 	expectWritesUpTo := func(failAt int) {
 		pkgMock.ExpectBegin()
+		pkgMock.ExpectExec(`set_config\('nudgebee\.audit_user_id'`).WithArgs("", "UI_SERVICE", "").WillReturnResult(sqlmock.NewResult(0, 0))
 		// LLM defaults check: tenant lock, then the tenant's LLM integrations and accounts.
 		pkgMock.ExpectExec(`pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 0))
 		pkgMock.ExpectQuery(`FROM integrations i\s+LEFT JOIN integrations_cloud_accounts`).

@@ -2703,6 +2703,10 @@ func DeleteTenant(ctx *security.RequestContext, request TenantDeleteRequest) (Te
 		return TenantDeleteResponse{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// The TENANT_DELETE event covers every link this removes.
+	if err := audit.SkipTxAudit(tx); err != nil {
+		return TenantDeleteResponse{}, fmt.Errorf("delete tenant: %w", err)
+	}
 
 	// Delete from tenant-specific tables in dependency order
 	// All tables with FK constraints to the tenant table must be deleted before tenant itself

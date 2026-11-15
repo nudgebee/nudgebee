@@ -120,6 +120,9 @@ export const EventListing: string[] = [
   'INTEGRATION_CREATE',
   'INTEGRATION_UPDATE',
   'INTEGRATION_DELETE',
+  // Written by a Postgres trigger whenever an account's default log / metrics /
+  // traces provider changes (api-server audit.EventTypeIntegrationDefaultProviderUpdate).
+  'INTEGRATION_DEFAULT_PROVIDER_UPDATE',
   'CUSTOM_AGENT_CREATE',
   'CUSTOM_AGENT_UPDATE',
   'CUSTOM_AGENT_DELETE',
@@ -171,6 +174,47 @@ export const CategoryListing: string[] = [
   'TOOL',
   'CLOUD_COMMAND',
 ];
+
+// ---- INTEGRATION_DEFAULT_PROVIDER_UPDATE rows ------------------------------
+// event_state: { is_default, signal: 'logs' | 'metrics' | 'traces', integration_name, ... }
+
+export const DEFAULT_PROVIDER_EVENT_TYPE = 'INTEGRATION_DEFAULT_PROVIDER_UPDATE';
+
+const DEFAULT_PROVIDER_SIGNAL_LABEL: Record<string, string> = {
+  logs: 'log',
+  metrics: 'metrics',
+  traces: 'traces',
+};
+
+interface DefaultProviderState {
+  is_default?: boolean;
+  signal?: string;
+  integration_name?: string;
+}
+
+const parseDefaultProviderState = (eventState: unknown): DefaultProviderState => {
+  if (eventState && typeof eventState === 'object') return eventState as DefaultProviderState;
+  if (typeof eventState !== 'string') return {};
+  try {
+    const parsed = JSON.parse(eventState);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+/** Summary line, e.g. "Loki set as default log provider" / "Loki is no longer the default log provider". */
+export const defaultProviderAuditSummary = (eventState: unknown): string => {
+  const state = parseDefaultProviderState(eventState);
+  const name = state.integration_name || 'An integration';
+  const label = DEFAULT_PROVIDER_SIGNAL_LABEL[state.signal || ''];
+  const provider = label ? `default ${label} provider` : 'default provider';
+  return state.is_default === true ? `${name} set as ${provider}` : `${name} is no longer the ${provider}`;
+};
+
+/** Target column value: the integration name, falling back to the raw event_target (the integration id). */
+export const defaultProviderAuditTarget = (eventState: unknown, eventTarget: string): string =>
+  parseDefaultProviderState(eventState).integration_name || eventTarget;
 
 // ---- Audit Log deep links ---------------------------------------------------
 // A screen that just performed an audited action links to Admin > Audit Log with

@@ -142,6 +142,11 @@ const (
 	ownerCacheTTL = 30 * time.Second
 )
 
+// relayApplicationName is the Postgres application_name the relay connects
+// with. The default-provider audit trigger maps it to the RELAY_SERVER actor
+// for writes that carry no audit context (e.g. stale datasource cleanup).
+const relayApplicationName = "relay-server"
+
 // NewPostgresStore opens the DB and returns a pgStore.
 func NewPostgresStore(
 	dsn, encryptionKey string,
@@ -150,7 +155,7 @@ func NewPostgresStore(
 	wsCache cache.Cache,
 	agentHTTPFallback bool,
 ) (AgentStore, error) {
-	db, err := sqlx.Open("postgres", withFallbackAppName(dsn, "relay-server"))
+	db, err := sqlx.Open("postgres", withFallbackAppName(dsn, relayApplicationName))
 	if err != nil {
 		return nil, fmt.Errorf("opening db: %w", err)
 	}
