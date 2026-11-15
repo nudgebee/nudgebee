@@ -761,13 +761,11 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 		// every injected memory the authority of the agent's own prior
 		// findings. The planner frames it as <user_memory>; the notebook
 		// starts empty. Style is rendered as its own block before <question>.
-		parts := <-memV2Chan
+		parts := waitForMemoryParts(ctx, memV2Chan)
 		request.MemoryContext = parts.Memory
 		request.UserStyle = parts.Style
-		<-memChan // drain
 	} else {
-		initialNotebook = <-memChan
-		<-memV2Chan // drain
+		initialNotebook = waitForMemoryNotebook(ctx, memChan)
 	}
 	ctx.GetLogger().Info("agentexecutor: KB and memory retrieval complete", "duration", time.Since(kbStart).String(), "memory_module_active", memoryModuleActive, "agent_memory_enabled", memoryEnabled)
 
@@ -1818,6 +1816,53 @@ func composeMemoryV2Into(ctx *security.RequestContext, ch chan<- MemoryPromptPar
 		}
 	}()
 	ch <- ComposeMemoryV2BlockFn(ctx, request, agent)
+}
+
+// defaultMemoryComposeTimeout bounds the wait for the memory block when the
+// setting is unset or nonsensical. Mirrors llm_memory_compose_timeout_ms.
+const defaultMemoryComposeTimeout = 30 * time.Second
+
+// memoryWaitDeadline is how long a turn waits for either memory builder. Unset
+// or nonsensical falls back to the default: waiting forever is the defect being
+// fixed, so it is not an option the config can ask for.
+func memoryWaitDeadline() time.Duration {
+	timeout := time.Duration(config.Config.MemoryComposeTimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = defaultMemoryComposeTimeout
+	}
+	return timeout
+}
+
+// waitForMemory returns what the builder produced, or the zero value once it
+// outstays the deadline or the caller goes away: the turn is then answered
+// without that memory instead of waiting on it, which is what used to hold a
+// turn open indefinitely. Each channel is buffered, so a late builder still has
+// somewhere to land and no goroutine is leaked.
+func waitForMemory[T any](ctx *security.RequestContext, ch <-chan T, lateMsg string) T {
+	timeout := memoryWaitDeadline()
+	started := time.Now()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	var zero T
+	select {
+	case v := <-ch:
+		return v
+	case <-ctx.GetContext().Done():
+		// The caller has gone; no point holding this goroutine for the
+		// remainder of the deadline.
+		return zero
+	case <-timer.C:
+		ctx.GetLogger().Warn(lateMsg, "timeout", timeout.String(), "waited", time.Since(started).String())
+		return zero
+	}
+}
+
+func waitForMemoryParts(ctx *security.RequestContext, ch <-chan MemoryPromptParts) MemoryPromptParts {
+	return waitForMemory(ctx, ch, "agentexecutor: memory compose outstayed its deadline; answering without memory")
+}
+
+func waitForMemoryNotebook(ctx *security.RequestContext, ch <-chan string) string {
+	return waitForMemory(ctx, ch, "agentexecutor: memory notebook outstayed its deadline; answering without it")
 }
 
 // buildMemoryNotebookInto sends the legacy memory notebook on ch, with the same

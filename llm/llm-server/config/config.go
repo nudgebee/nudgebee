@@ -745,6 +745,14 @@ type appConfig struct {
 	// explicit prefs, session) is injected. Default false — the ambient core is
 	// the baseline; the heavier query-dependent layers are opt-in per env.
 	MemoryInjectEnabled bool `mapstructure:"llm_memory_inject_enabled"`
+	// MemoryRerankTimeoutMs: deadline for one rerank call. Past it the call is abandoned and the layer keeps its
+	// candidates in the order retrieval gave them (fail-open), so a slow reranker cannot stall the turn.
+	// 0 or less falls back to the built-in default; the deadline cannot be switched off.
+	MemoryRerankTimeoutMs int `mapstructure:"llm_memory_rerank_timeout_ms"`
+	// MemoryComposeTimeoutMs: how long a turn waits for the memory block before answering without it. Kept clear of
+	// MemoryRerankTimeoutMs times the layers that each get a rerank, so this is a backstop for a hang rather than a
+	// cap that fires while reranking is still working. 0 or less falls back to the built-in default; it cannot be off.
+	MemoryComposeTimeoutMs int `mapstructure:"llm_memory_compose_timeout_ms"`
 	// MemoryToolsEnabled: memory_read & memory_write tools (appendMemoryToolName) plus the post-answer saver; the
 	// extractor skips turns those already saved. See ee/memory/docs/memory-tools-plan.md.
 	MemoryToolsEnabled bool `mapstructure:"llm_memory_tools_enabled"`
@@ -1263,6 +1271,8 @@ func init() {
 	viper.SetDefault("llm_memory_rerank_w_decay", 0.20)
 	viper.SetDefault("llm_memory_rerank_threshold", 0.6)
 	viper.SetDefault("llm_memory_inject_enabled", false)
+	viper.SetDefault("llm_memory_rerank_timeout_ms", 8000)
+	viper.SetDefault("llm_memory_compose_timeout_ms", 30000)
 	viper.SetDefault("llm_memory_tools_enabled", false)
 	viper.SetDefault("llm_memory_refs_in_answer", true)
 	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli,Investigation,InstantNotification")
