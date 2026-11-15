@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"nudgebee/llm/common"
+	nbconfig "nudgebee/llm/config"
 	"nudgebee/llm/llms/bedrock/internal/bedrockclient"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -76,12 +77,18 @@ func (l *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 		opt(&opts)
 	}
 
-	m, err := processMessages(ctx, messages)
-	if err != nil {
-		return nil, err
+	var res *llms.ContentResponse
+	var err error
+	if nbconfig.Config.LlmBedrockConverseEnabled && bedrockclient.UsesConverse(opts.Model) {
+		res, err = l.client.CreateConverseCompletion(ctx, opts.Model, inlineImageURLs(ctx, messages), opts)
+	} else {
+		var m []bedrockclient.Message
+		m, err = processMessages(ctx, messages)
+		if err != nil {
+			return nil, err
+		}
+		res, err = l.client.CreateCompletion(ctx, opts.Model, m, opts)
 	}
-
-	res, err := l.client.CreateCompletion(ctx, opts.Model, m, opts)
 	if err != nil {
 		if l.CallbacksHandler != nil {
 			l.CallbacksHandler.HandleLLMError(ctx, err)
@@ -177,6 +184,34 @@ func processMessages(ctx context.Context, messages []llms.MessageContent) ([]bed
 		}
 	}
 	return bedrockMsgs, nil
+}
+
+// inlineImageURLs downloads image URLs into inline bytes, which is all Bedrock
+// accepts. A failed download becomes a generic note, as in processMessages.
+func inlineImageURLs(ctx context.Context, messages []llms.MessageContent) []llms.MessageContent {
+	out := make([]llms.MessageContent, len(messages))
+	for i, m := range messages {
+		out[i] = m
+		copied := false
+		for j, part := range m.Parts {
+			img, ok := part.(llms.ImageURLContent)
+			if !ok {
+				continue
+			}
+			if !copied {
+				out[i].Parts = append([]llms.ContentPart(nil), m.Parts...)
+				copied = true
+			}
+			mimeType, data, err := downloadImageForBedrock(ctx, img.URL)
+			if err != nil {
+				slog.Warn("bedrock: failed to download image for model", "url", img.URL, "error", err)
+				out[i].Parts[j] = llms.TextContent{Text: "[An image attachment could not be loaded.]"}
+				continue
+			}
+			out[i].Parts[j] = llms.BinaryContent{MIMEType: mimeType, Data: data}
+		}
+	}
+	return out
 }
 
 // maxImageDownloadBytes caps the size of images downloaded from URLs to prevent OOM.

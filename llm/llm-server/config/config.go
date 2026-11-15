@@ -161,6 +161,10 @@ type appConfig struct {
 	LlmFallbackRefSource string `mapstructure:"llm_fallback_ref_source"`
 	LlmFallbackRefModel  string `mapstructure:"llm_fallback_ref_model"`
 
+	// LlmBedrockConverseEnabled sends Bedrock chat models through the Converse API (any model family, native tools,
+	// cachePoint caching). Off: the per-family InvokeModel bodies. Imported nudgebee.* models keep their own path.
+	LlmBedrockConverseEnabled bool `mapstructure:"llm_bedrock_converse_enabled"`
+
 	// LlmThinkingLevelNativeEnabled sends the native thinking level, not a budget, for level-native models (Gemini 3):
 	// googleai drops the level when a budget is set. Default ON: the budget doesn't bind (62.9k thinking vs 8k budget,
 	// after #36172). false -> legacy budget.
@@ -968,6 +972,7 @@ func init() {
 	viper.SetDefault("llm_provider_embedding_model", "text-embedding-ada-002")
 	viper.SetDefault("llm_provider_max_retries", 5)
 	viper.SetDefault("llm_anthropic_thinking_enabled", false)
+	viper.SetDefault("llm_bedrock_converse_enabled", false)
 	viper.SetDefault("llm_provider_thinking_level", "")  // empty = not configured (use per-model default); "minimal"/"low"/"medium"/"high" = explicit level
 	viper.SetDefault("llm_provider_thinking_budget", -1) // -1: model default, 0: disable, >0: token budget (global override, wins over the per-tier budgets below)
 	viper.SetDefault("llm_thinking_budget_reasoning", 16000)

@@ -26,6 +26,7 @@ func TestLLMEnvKeysAreRegisteredWithViper(t *testing.T) {
 
 	for _, key := range []string{
 		"llm_disable_thinking",
+		"llm_bedrock_converse_enabled",
 		"rabbit_mq_memory_maintenance_queue",
 		"llm_memory_maintenance_concurrency",
 		"llm_auth_type",
