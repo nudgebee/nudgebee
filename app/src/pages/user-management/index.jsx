@@ -96,8 +96,7 @@ const baseFilters = (baseTitle) => [
         icon: UserGroupIcon,
         Body: UserGroup,
         module: 'usergroups',
-        description:
-          'Bundle users into groups and assign roles at the group level — scoped to an account or namespace — instead of granting access user by user.',
+        description: 'Bundle users into groups and assign roles at the group level — scoped to an account — instead of granting access user by user.',
       },
       {
         id: 'ownership',

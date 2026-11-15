@@ -22,15 +22,18 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { DeleteIconRed as DeleteIcon } from '@assets';
 import IntegrationProfiles from '../IntegrationProfiles';
+import { builtInRoleLabel } from '@lib/systemRoleGrants';
 
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
 // Built-in account-scoped roles — mirrors GroupModal's ACCOUNT_ROLE_OPTIONS.
 // Backed by the same user_roles table (entity_type='account') the group path
-// already uses, via the userroles_upsert_account_user action.
+// already uses, via the userroles_upsert_account_user action. Labels come from
+// SYSTEM_ROLE_LABELS (#43867) so this dropdown reads the same name the Roles
+// page and Users/Groups listings show for the same role.
 const ACCOUNT_ROLE_OPTIONS = [
-  { label: 'Admin', value: 'account_admin' },
-  { label: 'ReadOnly Admin', value: 'account_admin_readonly' },
+  { label: builtInRoleLabel('account_admin', 'Admin'), value: 'account_admin' },
+  { label: builtInRoleLabel('account_admin_readonly', 'ReadOnly Admin'), value: 'account_admin_readonly' },
 ];
 const ACCOUNT_BUILTIN_ROLES = new Set(ACCOUNT_ROLE_OPTIONS.map((o) => o.value));
 const isBuiltinAccountRole = (role) => ACCOUNT_BUILTIN_ROLES.has(role);
@@ -812,14 +815,14 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
                       setSelectedCustomRoles(customs);
                     }}
                     options={[
-                      ...rolesList.map((r) => ({ value: r.value, label: r.display_name || r.value })),
+                      ...rolesList.map((r) => ({ value: r.value, label: builtInRoleLabel(r.value, r.display_name) })),
                       ...customRolesList.map((r) => ({ value: r.id, label: r.name })),
                     ]}
                     maxChips={4}
                     disabled={!canAssignRoles}
                     help={
                       canAssignRoles
-                        ? 'Built-in roles grant access to accounts; custom roles add extra action permissions. Pick one built-in role plus any custom roles.'
+                        ? 'Built-in roles grant access to accounts; a tenant-wide custom role can read some modules’ data across every account too. Pick one built-in role plus any custom roles.'
                         : 'Only a tenant admin can change a user’s roles. You can still edit the profile and status.'
                     }
                     minWidth='100%'

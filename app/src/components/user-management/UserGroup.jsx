@@ -19,6 +19,7 @@ import CustomSearch from '@shared/CustomSearch';
 import { Button as DsButton } from '@ui/Button';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { safeJSONParse, snakeToTitleCase } from 'src/utils/common';
+import { builtInRoleLabel } from '@lib/systemRoleGrants';
 import PropTypes from 'prop-types';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from 'src/utils/colors';
@@ -259,11 +260,11 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
       // roles grouped so a role bound to several accounts (or account/
       // namespace pairs) renders once with a "+N" badge instead of being
       // repeated per scope. Same shape as AllUsers.jsx's Role cell.
-      const builtinTenantRole = tenantPermission[0] ? snakeToTitleCase(tenantPermission[0].role) : '';
+      const builtinTenantRole = tenantPermission[0] ? builtInRoleLabel(tenantPermission[0].role, snakeToTitleCase(tenantPermission[0].role)) : '';
       const groupByRole = (items, accountNameFor) => {
         const byRole = new Map();
         for (const item of items) {
-          if (!byRole.has(item.role)) byRole.set(item.role, { label: snakeToTitleCase(item.role), accountNames: [] });
+          if (!byRole.has(item.role)) byRole.set(item.role, { label: builtInRoleLabel(item.role, snakeToTitleCase(item.role)), accountNames: [] });
           byRole.get(item.role).accountNames.push(accountNameFor(item));
         }
         return [...byRole.values()];

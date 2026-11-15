@@ -27,6 +27,7 @@ import RoleChip from './RoleChip';
 import IntegrationProfiles from './IntegrationProfiles';
 import { toast as snackbar } from '@ui/Toast';
 import { safeJSONParse } from 'src/utils/common';
+import { builtInRoleLabel } from '@lib/systemRoleGrants';
 import { ds } from 'src/utils/colors';
 import { formatModuleName } from '@shared/settings/PermissionMatrix';
 
@@ -44,7 +45,8 @@ const MAX_VISIBLE_CUSTOM_ROLES = 2;
 // MAX_VISIBLE_CUSTOM_ROLES with a "+N more" chip that lists the rest on
 // hover. Same layout as the Groups tab's Roles cell (UserGroup.jsx).
 function UserRoleCell({ user, builtinAccountRoles, customRoleEntries, effectivePermissions }) {
-  const builtIn = user?.user_roles?.[0]?.role_display_name || user?.user_roles?.[0]?.role || '';
+  const builtInRole = user?.user_roles?.[0]?.role;
+  const builtIn = builtInRole ? builtInRoleLabel(builtInRole, user?.user_roles?.[0]?.role_display_name) : '';
   const visibleCustomRoles = customRoleEntries.slice(0, MAX_VISIBLE_CUSTOM_ROLES);
   const hiddenCustomRoles = customRoleEntries.slice(MAX_VISIBLE_CUSTOM_ROLES);
   const totalGrants = effectivePermissions.reduce((sum, p) => sum + p.classes.length, 0);
@@ -435,7 +437,7 @@ const AllUsers = () => {
     for (const user of users) {
       const byRole = new Map();
       for (const r of user.user_account_roles ?? []) {
-        if (!byRole.has(r.role)) byRole.set(r.role, { label: r.role_display_name || r.role, accountNames: [] });
+        if (!byRole.has(r.role)) byRole.set(r.role, { label: builtInRoleLabel(r.role, r.role_display_name), accountNames: [] });
         byRole.get(r.role).accountNames.push(accountNameById.get(r.entity_id) ?? r.entity_id);
       }
       map.set(user.id, [...byRole.values()]);

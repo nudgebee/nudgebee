@@ -22,6 +22,7 @@ import { Label } from '@ui/Label';
 import { Card } from '@ui/Card';
 import { sameIdSet } from '@utils/common';
 import CloudProviderIcon, { getCloudProviderIcon } from '@shared/icons/CloudIcon';
+import { builtInRoleLabel } from '@lib/systemRoleGrants';
 
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
@@ -32,14 +33,17 @@ const RBAC_TABS = {
   ],
 };
 
+// Labels come from SYSTEM_ROLE_LABELS (#43867) so these dropdowns read the
+// same name the Roles page and Users/Groups listings show for the same role
+// — "ReadOnly Admin" meant two different roles depending which tab you were on.
 const TENANT_ROLE_OPTIONS = [
-  { label: 'Admin', value: 'tenant_admin' },
-  { label: 'ReadOnly Admin', value: 'tenant_admin_readonly' },
+  { label: builtInRoleLabel('tenant_admin', 'Admin'), value: 'tenant_admin' },
+  { label: builtInRoleLabel('tenant_admin_readonly', 'ReadOnly Admin'), value: 'tenant_admin_readonly' },
 ];
 
 const ACCOUNT_ROLE_OPTIONS = [
-  { label: 'Admin', value: 'account_admin' },
-  { label: 'ReadOnly Admin', value: 'account_admin_readonly' },
+  { label: builtInRoleLabel('account_admin', 'Admin'), value: 'account_admin' },
+  { label: builtInRoleLabel('account_admin_readonly', 'ReadOnly Admin'), value: 'account_admin_readonly' },
 ];
 
 // The two built-in account roles. Anything else picked in the Account tab's role
@@ -886,7 +890,7 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     const builtin = isBuiltinAccountRole(accountRole);
     // Custom roles are additive, so they stack alongside the built-in role and
     // alongside each other; only the single built-in role per account overrides.
-    const roleLabel = builtin ? accountRole : customRolesList.find((r) => r.id === accountRole)?.name ?? accountRole;
+    const roleLabel = builtin ? builtInRoleLabel(accountRole) : customRolesList.find((r) => r.id === accountRole)?.name ?? accountRole;
     setShowSelectedAccounts((prev) => {
       // One BUILT-IN role per account: assigning one for an account that already has one REPLACES it
       // (override), rather than stacking a second row. Custom roles match on the exact role so several
@@ -1154,7 +1158,7 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
                       minWidth='100%'
                     />
                     <Box sx={{ font: "400 11.5px/1.4 'Roboto'", color: ds.gray[400] }}>
-                      Tenant role grants access to every account; custom roles add extra action permissions.
+                      Tenant role grants access to every account; a tenant-wide custom role can read some modules’ data across every account too.
                     </Box>
                   </Box>
                 )}

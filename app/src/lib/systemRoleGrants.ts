@@ -43,6 +43,16 @@ export const SYSTEM_ROLE_LABELS: Record<string, string> = {
   k8s_namespace_admin_readonly: 'K8s Namespace Admin (Read-only)',
 };
 
+// The single place every admin surface (Roles, Users, Groups) should get a
+// built-in role's display name from (#43867: Users/Groups/Roles each grew
+// their own label — "ReadOnly Admin", "Account Admin ReadOnly", a raw
+// snakeToTitleCase of the role key — so the same role read differently
+// depending which page you were on). `fallback` covers roles this module
+// doesn't derive (e.g. super_admin's DB-seeded display_name).
+export function builtInRoleLabel(role: string, fallback?: string): string {
+  return SYSTEM_ROLE_LABELS[role] ?? (fallback || role);
+}
+
 // (module:class) pairs whose Go handlers gate on CanManage(module,class) =
 // IsTenantAdmin() || HasPermission(module,class) — the ONLY backend consumers of
 // customPermissions (see api-server tenant/service.go; no handler calls
