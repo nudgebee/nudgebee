@@ -11,7 +11,6 @@ from typing import Optional
 import nh3
 from slack_sdk.errors import SlackApiError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.sql.functions import func
 
 from notifications_server.clients.google_chat_app_client import GoogleChatAppClient
 from notifications_server.clients.google_chat_client import GoogleChatClient
@@ -23,7 +22,6 @@ from notifications_server.models.db_base import BaseDB
 from notifications_server.models.models import (
     ChannelAccountMapping,
     SentNotifications,
-    ConfigurationStore,
     Integration,
     IntegrationConfigValue,
 )
@@ -2321,19 +2319,6 @@ class CommonService:
             if not user_email:
                 LOG.warning(f"No email found for AAD user {aad_user_id}")
                 return None
-
-            mapping = (
-                self.session.query(ConfigurationStore)
-                .filter(
-                    ConfigurationStore.config_type == "teams_user_mapping",
-                    func.lower(ConfigurationStore.key) == user_email.lower(),
-                    ConfigurationStore.is_active.is_(True),
-                )
-                .first()
-            )
-            if mapping:
-                LOG.debug(f"Mapped Teams email {user_email} to {mapping.value}")
-                return mapping.value
 
             LOG.debug(f"Successfully retrieved email for AAD user {aad_user_id}")
             return user_email

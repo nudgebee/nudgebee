@@ -422,20 +422,6 @@ class ChannelAccountMapping(Base):
         }
 
 
-class ConfigurationStore(Base):
-    __tablename__ = "configuration_store"
-
-    id = Column(PG_UUID(as_uuid=True), primary_key=True, default=gen_id)
-    config_type = Column(String, nullable=False)
-    key = Column(String, nullable=False)
-    value = Column(String, nullable=False)
-    tenant_id = Column(PG_UUID(as_uuid=True), nullable=True)
-    account_id = Column(PG_UUID(as_uuid=True), nullable=True)
-    is_active = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, default=utc_now, nullable=False)
-    created_by = Column(PG_UUID(as_uuid=True), nullable=True)
-
-
 class MessagingChannelWatch(Base):
     """Opt-in registry for Nubi channel awareness. Disabling keeps the row
     (enabled=false + disabled_at) so consent history survives toggling."""
