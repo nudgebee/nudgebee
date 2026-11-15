@@ -4161,7 +4161,7 @@ func RefreshInvestigation(sc *security.RequestContext, eventId string) error {
 	if accountId == "" {
 		return errors.New("account ID is not available in the event")
 	}
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) {
+	if !sc.GetSecurityContext().CanAccessAccount(accountId, security.SecurityAccessTypeUpdate) {
 		return common.ErrorUnauthorized("access denied for account: " + accountId)
 	}
 
@@ -5710,7 +5710,7 @@ func AddEvidence(ctx *security.RequestContext, eventId string, evidences []any, 
 	if existing.CloudAccountId == nil || *existing.CloudAccountId == "" {
 		return fmt.Errorf("event %s has no account association", eventId)
 	}
-	if !ctx.GetSecurityContext().HasAccountAccess(*existing.CloudAccountId, security.SecurityAccessTypeUpdate) {
+	if !ctx.GetSecurityContext().CanAccessAccount(*existing.CloudAccountId, security.SecurityAccessTypeUpdate) {
 		return common.ErrorUnauthorized("access denied for account: " + *existing.CloudAccountId)
 	}
 

@@ -2588,14 +2588,17 @@ type KBAgentMappingDetail struct {
 	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
 }
 
-// ListKBAgentMappings returns all KB-agent mappings for an account
-func ListKBAgentMappings(sc *security.RequestContext, accountId string) ([]KBAgentMappingDetail, error) {
+// ListKBAgentMappings returns all KB-agent mappings for an account. The caller
+// needs read on the account: a built-in role, or a Read/Write grant on module
+// (same fallback as ListAgentKBs). An empty module admits built-in readers only.
+func ListKBAgentMappings(sc *security.RequestContext, accountId, module string) ([]KBAgentMappingDetail, error) {
 	if accountId == "" {
 		return nil, errors.New("account ID is required")
 	}
 
 	// Validate user has read access to account
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) {
+	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) &&
+		(module == "" || !sc.GetSecurityContext().CanReadAccountData(accountId, module)) {
 		slog.Error("kb: user does not have read access to account", "account_id", accountId)
 		return nil, errors.New("you don't have permission to access this resource")
 	}

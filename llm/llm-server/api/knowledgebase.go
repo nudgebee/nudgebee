@@ -707,7 +707,7 @@ func kbListMappings(c *gin.Context, context *security.RequestContext, payload ma
 		return
 	}
 
-	resp, err := knowledge.ListKBAgentMappings(context, request.AccountId)
+	resp, err := knowledge.ListKBAgentMappings(context, request.AccountId, moduleAiKbs)
 	if err != nil {
 		slog.Error("kb: failed to list KB-agent mappings", "error", err)
 		c.JSON(500, BuildApiResponse(nil, []error{

@@ -330,18 +330,25 @@ export default function UserManagement() {
   const [selectedSubFilter, setSelectedSubFilter] = React.useState(0);
 
   // Given a resolved top-level tab, picks its active sub-tab from the URL's
-  // child fragment (the part after `/`, e.g. `ownership` in `#groups/ownership`),
-  // falling back to the first enabled sub-tab if the requested one is missing,
-  // disabled, or absent (bare `#groups` lands on sub-tab 0, "Groups" itself).
-  const resolveSubFilter = (tab, subFragment) => {
+  // child fragment (the part after `/`, e.g. `ownership` in `#groups/ownership`).
+  //
+  // A sub-tab named directly in the URL wins even when disabled -- its content
+  // area renders a permission-denied placeholder (see isSelectedDisabled
+  // below) rather than silently swapping to another sub-tab. An absent child
+  // fragment defaults to sub-tab 0 and stays there even when it's disabled:
+  // sub-tab 0 conventionally carries `fragment: ''` (Users, Agents), so its
+  // own canonical URL (getTabUrl) already omits the child segment -- "no child
+  // fragment" IS that tab's explicit address, not an ambiguous one to route
+  // around. `steerToEnabled` opts into the older "pick whatever the viewer can
+  // actually open" behavior, reserved for the one caller below that already
+  // failed to match ANYTHING in the hash and is choosing a fallback top-level
+  // tab too -- there, defaulting to a guaranteed-disabled sub-tab 0 would
+  // defeat the point of steering at all.
+  const resolveSubFilter = (tab, subFragment, { steerToEnabled = false } = {}) => {
     if (!tab?.tabOptions) return 0;
-    // A sub-tab named directly in the URL wins even when disabled -- its
-    // content area renders a permission-denied placeholder (see
-    // isSelectedDisabled below) rather than silently swapping to another
-    // sub-tab. Only a missing/unmatched fragment falls back to the first
-    // enabled sub-tab.
     const requested = subFragment ? tab.tabOptions.find((opt) => opt.fragment === subFragment || opt.id === subFragment) : null;
     if (requested) return requested.value;
+    if (!steerToEnabled) return 0;
     const firstEnabledSub = tab.tabOptions.find((opt) => !opt.disabled);
     return firstEnabledSub ? firstEnabledSub.value : 0;
   };
@@ -380,7 +387,7 @@ export default function UserManagement() {
         return;
       }
       setSelectedFilter(firstEnabled.value);
-      setSelectedSubFilter(resolveSubFilter(firstEnabled, undefined));
+      setSelectedSubFilter(resolveSubFilter(firstEnabled, undefined, { steerToEnabled: true }));
       if (firstEnabled.fragment && fragment !== firstEnabled.fragment) {
         const [pathWithQuery] = router.asPath.split('#');
         // Swallow the "Cancel rendering route" rejection Next.js emits when this

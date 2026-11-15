@@ -237,18 +237,17 @@ const SubNavFlyout = ({ item, anchorEl, onMouseEnter, onMouseLeave, onNavigate }
           <MenuItem
             id={sub.id}
             key={sub.text}
-            component={sub.disabled ? 'div' : Link}
-            href={sub.disabled ? undefined : sub.path}
-            disabled={sub.disabled}
+            component={Link}
+            href={sub.path}
+            aria-disabled={sub.disabled || undefined}
             selected={isSubItemActive(sub.path, router, sub.activePaths)}
             onClick={(e) => {
               e.preventDefault();
-              if (sub.disabled) {
-                return;
-              }
               onNavigate(resolveNavPath(sub.path, router));
             }}
-            sx={styles.flyoutItem}
+            // Permission-gated sub-items stay dimmed but navigable -- see the
+            // matching comment on the rail button above.
+            sx={{ ...styles.flyoutItem, ...(sub.disabled ? { opacity: 0.5 } : {}) }}
           >
             <Box component='span' className='flyout-item-icon' sx={styles.flyoutItemIcon}>
               <SafeIcon src={sub.icon} alt='' width={FLYOUT_ICON_PX} height={FLYOUT_ICON_PX} />
@@ -263,14 +262,9 @@ const SubNavFlyout = ({ item, anchorEl, onMouseEnter, onMouseLeave, onNavigate }
             )}
           </MenuItem>
         );
-        const entry =
-          sub.disabled && sub.disabledTooltip ? (
-            <Tooltip key={sub.text} title={sub.disabledTooltip} placement='right'>
-              <span style={{ display: 'block' }}>{row}</span>
-            </Tooltip>
-          ) : (
-            row
-          );
+        // No tooltip: a permission-gated sub-item is clickable, and its page
+        // renders the permission-denied explanation itself once clicked.
+        const entry = row;
         // A row whose `group` differs from the row above opens a new section:
         // a divider (except at the top) and the group's heading.
         if (!sub.group || sub.group === item.subItems[i - 1]?.group) {
@@ -303,13 +297,6 @@ const SideDrawerButton = ({ item = {}, isFlyoutOpen = false, onHoverOpen, onHove
   // NOTE: destinationPath memoization removed. Logic moved to handleLinkClick.
 
   const handleLinkClick = (e) => {
-    // Permission-disabled item: swallow the click entirely. The Button also
-    // carries pointer-events:none, but a keyboard Enter still fires onClick, so
-    // guard here too.
-    if (item.disabled) {
-      e.preventDefault();
-      return;
-    }
     e.preventDefault();
     navigateTo(router, resolveNavPath(item.path, router));
   };
@@ -317,7 +304,7 @@ const SideDrawerButton = ({ item = {}, isFlyoutOpen = false, onHoverOpen, onHove
   const navButton = (
     <Button
       component={Link}
-      href={item.disabled ? '#' : item.path || '#'}
+      href={item.path || '#'}
       onClick={handleLinkClick}
       onMouseEnter={(e) => onHoverOpen?.(item, e.currentTarget)}
       onMouseLeave={onHoverClose}
@@ -329,7 +316,10 @@ const SideDrawerButton = ({ item = {}, isFlyoutOpen = false, onHoverOpen, onHove
         ...styles.railButton,
         ...(isActive ? styles.activeButton : {}),
         ...(isFlyoutOpen ? styles.railButtonFlyoutOpen : {}),
-        ...(item.disabled ? { opacity: 0.4, pointerEvents: 'none' } : {}),
+        // Permission-gated items stay dimmed but navigable -- the destination
+        // page renders its own 403 (PermissionDeniedContent) for a module the
+        // caller actually lacks, rather than this rail blocking the click.
+        ...(item.disabled ? { opacity: 0.4 } : {}),
       }}
     >
       {isActive && <Box sx={styles.activeIndicator} />}
@@ -344,15 +334,9 @@ const SideDrawerButton = ({ item = {}, isFlyoutOpen = false, onHoverOpen, onHove
     </Button>
   );
 
-  return item.disabled && item.disabledTooltip ? (
-    <Tooltip title={item.disabledTooltip} placement='right'>
-      <span style={{ display: 'block' }} onMouseEnter={onHoverClose}>
-        {navButton}
-      </span>
-    </Tooltip>
-  ) : (
-    navButton
-  );
+  // No tooltip: a permission-gated item is clickable, and its page renders
+  // the permission-denied explanation itself once clicked.
+  return navButton;
 };
 
 const PageLayout = ({ children }) => {
@@ -686,8 +670,8 @@ const PageLayout = ({ children }) => {
         id: 'auto-pilot-sidenavbutton',
         module: 'workflows',
         subItems: [
-          { text: 'Automations', path: '/automation#automations', id: 'sidenav-automation-automations', icon: AutomateBlue },
-          { text: 'Executions', path: '/automation#executions', id: 'sidenav-automation-executions', icon: dashboardIcon1 },
+          { text: 'Automations', path: '/automation#automations', id: 'sidenav-automation-automations', icon: AutomateBlue, module: 'workflows' },
+          { text: 'Executions', path: '/automation#executions', id: 'sidenav-automation-executions', icon: dashboardIcon1, module: 'workflows' },
           {
             text: 'Task Runner',
             path: '/automation#task-runner',
@@ -744,8 +728,8 @@ const PageLayout = ({ children }) => {
         id: 'tickets-sidenavbutton',
         module: 'tickets',
         subItems: [
-          { text: 'All Tickets', path: '/tickets#tickets', id: 'sidenav-tickets-all', icon: TicketBlueIcon },
-          { text: 'Assigned to me', path: '/tickets#assigned-me', id: 'sidenav-tickets-assigned-me', icon: UserIconOutline },
+          { text: 'All Tickets', path: '/tickets#tickets', id: 'sidenav-tickets-all', icon: TicketBlueIcon, module: 'tickets' },
+          { text: 'Assigned to me', path: '/tickets#assigned-me', id: 'sidenav-tickets-assigned-me', icon: UserIconOutline, module: 'tickets' },
         ],
       },
     ];

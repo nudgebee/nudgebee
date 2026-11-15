@@ -22,7 +22,7 @@ func CompareApplicationDeployment(context *security.RequestContext, request Appl
 		return []ApplicationDeploymentInsight{}, fmt.Errorf("unauthorized")
 	}
 
-	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) {
+	if !context.GetSecurityContext().CanAccessAccount(request.AccountId, security.SecurityAccessTypeRead) {
 		return []ApplicationDeploymentInsight{}, fmt.Errorf("unauthorized")
 	}
 	dbms, err := database.GetDatabaseManager(database.Metastore)
@@ -126,7 +126,7 @@ func CompareApplicationDeployment(context *security.RequestContext, request Appl
 }
 
 func GetApplicationMetrics(context *security.RequestContext, applicationMetricRequest ApplicationMetricsRequest) ([]relay.ApplicationStatsResponse, error) {
-	if !context.GetSecurityContext().HasAccountAccess(applicationMetricRequest.AccountId, security.SecurityAccessTypeRead) {
+	if !context.GetSecurityContext().CanAccessAccount(applicationMetricRequest.AccountId, security.SecurityAccessTypeRead) {
 		return nil, fmt.Errorf("unauthorized")
 	}
 	return getApplicationMetrics(applicationMetricRequest)

@@ -232,6 +232,10 @@ func TestAgentKBListGrants(t *testing.T) {
 			_, err := ListKBAgents(sc, b, "kb-1")
 			return err
 		}},
+		{"ai_list_kb_agent_mappings", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := ListKBAgentMappings(sc, b, "ai_kbs")
+			return err
+		}},
 	})
 	// The run path (no module) keeps the built-in check only.
 	for _, tc := range accountGrantCases(t, "ai_agents", "Read") {
