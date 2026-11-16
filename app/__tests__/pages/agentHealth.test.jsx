@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import AgentHealth, { buildDisconnectedServices, integrationServed, toScheduledJob } from '@pages/agentHealth';
+import AgentHealth, { buildDisconnectedServices, latestHeartbeat, integrationServed, toScheduledJob } from '@pages/agentHealth';
 import k8sApi from '@api1/kubernetes';
 
 const mockHash = { current: 'agent' };
@@ -28,7 +28,11 @@ jest.mock('@shared/AccountGuard', () => ({ withAccountGuard: (Component) => Comp
 jest.mock('@components/vm/VmAgents', () => ({ __esModule: true, default: () => null }));
 jest.mock('@shared/icons/SafeIcon', () => ({ __esModule: true, default: () => null }));
 jest.mock('@shared/format/Text', () => ({ __esModule: true, default: ({ value }) => <span>{value}</span> }));
-jest.mock('@shared/format/Datetime', () => ({ __esModule: true, default: ({ value }) => <span>{String(value)}</span> }));
+jest.mock('@shared/format/Datetime', () => ({
+  __esModule: true,
+  ...jest.requireActual('@shared/format/Datetime'),
+  default: ({ value }) => <span>{String(value)}</span>,
+}));
 // Renders headers and cell text so the Telemetry Sources table can be asserted on.
 jest.mock('@shared/tables/CustomTable', () => ({
   __esModule: true,
@@ -57,9 +61,10 @@ jest.mock('@shared/navigation/Tabs', () => ({ __esModule: true, default: () => n
 jest.mock('@ui/Toast', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 jest.mock('@ui/ListingLayout', () => {
   const ListingLayout = ({ children }) => <div>{children}</div>;
-  ListingLayout.Header = ({ title, children }) => (
+  ListingLayout.Header = ({ title, description, children }) => (
     <div>
       {title}
+      {description}
       {children}
     </div>
   );
@@ -466,5 +471,48 @@ describe('Scheduled jobs table', () => {
     const popeye = rows.find((row) => row.textContent.startsWith('Popeye Scan'));
     expect(trivy).toHaveTextContent('Reason - Scanner output could not be parsed');
     expect(popeye).not.toHaveTextContent('Reason -');
+  });
+});
+
+describe('Agent Health heartbeat', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  // last_connected_at is when the relay session started, so a healthy long-lived agent
+  // reads hours old while CONNECTED (#44092). The relay's liveness stamp is the heartbeat.
+  it('shows the relay liveness stamp, not the hours-old session start, for a connected agent', async () => {
+    k8sApi.getLatestVersions.mockResolvedValue({ data: { nudgebee_list_versions: {} } });
+    k8sApi.getAgentHealth.mockResolvedValue({
+      data: [
+        {
+          type: 'k8s',
+          status: 'CONNECTED',
+          last_connected_at: '2026-11-12T08:00:00Z',
+          connection_status: { ...agentOnlyStatus, relayLastSeenAt: '2026-11-12T09:54:00Z' },
+        },
+      ],
+    });
+    render(<AgentHealth />);
+    await waitFor(() => expect(screen.getByText(/Last heartbeat/)).toBeInTheDocument());
+    expect(screen.getByText(/Last heartbeat/)).toHaveTextContent('2026-11-12T09:54:00Z');
+    expect(screen.getByText(/Last heartbeat/)).not.toHaveTextContent('2026-11-12T08:00:00Z');
+  });
+});
+
+describe('latestHeartbeat', () => {
+  it('takes the most recent of session start, relay stamp and telemetry stamp', () => {
+    expect(latestHeartbeat('2026-11-12T08:00:00Z', { relayLastSeenAt: '2026-11-12T09:00:00Z', healthCheckedAt: '2026-11-12T09:30:00Z' })).toBe(
+      '2026-11-12T09:30:00Z'
+    );
+    expect(latestHeartbeat('2026-11-12T10:00:00Z', { relayLastSeenAt: '2026-11-12T09:00:00Z' })).toBe('2026-11-12T10:00:00Z');
+  });
+
+  // Only discriminating when the process timezone is west of UTC: TZ=America/Los_Angeles npx jest ...
+  it('reads an offset-less last_connected_at as UTC, whatever the viewer timezone', () => {
+    expect(latestHeartbeat('2026-11-12 06:00:00.150365', { relayLastSeenAt: '2026-11-12T09:00:00Z' })).toBe('2026-11-12T09:00:00Z');
+  });
+
+  it('ignores missing and unparseable values', () => {
+    expect(latestHeartbeat('', undefined)).toBe('');
+    expect(latestHeartbeat('2026-11-12T08:00:00Z', { relayLastSeenAt: 'garbage' })).toBe('2026-11-12T08:00:00Z');
   });
 });
