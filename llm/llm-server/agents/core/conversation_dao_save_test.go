@@ -150,3 +150,25 @@ func enableToolOutputRedaction(t *testing.T) {
 	})
 	c.LlmServerEgressFilterEnabled, c.LlmServerEgressFilterSecretsEnabled, c.LlmServerEgressFilterToolOutputRedactEnabled = true, true, true
 }
+
+// #43660: query_context carries earlier steps' tool output into a sub-agent.
+func TestAgentCallWritesMaskQueryContext(t *testing.T) {
+	enableToolOutputRedaction(t)
+	const raw = "DB_PASSWORD=s3cr3tValue9 psql -h db"
+	const masked = "DB_PASSWORD=[REDACTED:secret-assignment] psql -h db"
+
+	dao, mock := setupConversationDAOMock(t)
+	id := uuid.New()
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO llm_conversation_agent (conversation_id")).
+		WithArgs("c1", "m1", "a1", sqlmock.AnyArg(), "ag", uuid.Nil.String(), "q", "", "", masked, sqlmock.AnyArg(), string(AgentExecutionStatusInProgress)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(id))
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO llm_conversation_agent (id")).
+		WithArgs(id, "c1", "m1", "a1", sqlmock.AnyArg(), "ag", uuid.Nil.String(), "q", "", "", masked, sqlmock.AnyArg(), string(AgentExecutionStatusSuccess), "").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(id))
+
+	_, err := dao.SaveConversationAgentCall("c1", "m1", "a1", "", "ag", "", "q", "", "", raw, toolcore.NBQueryConfig{})
+	require.NoError(t, err)
+	_, err = dao.SaveCompletedConversationAgentCall(id, "c1", "m1", "a1", "", "ag", "", "q", "", "", raw, toolcore.NBQueryConfig{}, AgentExecutionStatusSuccess, "")
+	require.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}

@@ -79,7 +79,10 @@ const (
 // target is one table and the columns that hold tool output or text derived
 // from it. scope is the column counted per account or tenant in the stats.
 type target struct {
-	table   string
+	table string
+	// pass names a second pass over a table already scanned, so it gets its
+	// own progress row; empty for the table's first pass.
+	pass    string
 	columns []string
 	scope   string
 	// toolCalls turns on the rules only llm_conversation_tool_calls needs:
@@ -106,7 +109,7 @@ var targets = []target{
 	{table: "llm_conversation_tool_calls", columns: []string{"response", "parameters", "params_sql", "thought", "metadata"}, scope: "account_id", toolCalls: true,
 		held: set("parameters"), unfinished: set("in_progress", "waiting", "waiting_for_client")},
 	{table: "llm_conversation_agent", columns: agentColumns, scope: "account_id",
-		held: set(agentColumns...), unfinished: set("in_progress", "waiting", "needs_user_input", "waiting_for_client_tool")},
+		held: set(agentColumns...), unfinished: agentUnfinished},
 	{table: "llm_conversation_messages", columns: []string{"message", "response", "compact_response"}, scope: "account_id"},
 	{table: "llm_conversation_agent_critiques", columns: []string{"input", "critiqued_content", "feedback", "audit_metadata"}, scope: "account_id"},
 	{table: "llm_conversation_token_usage", columns: []string{"prompt_messages", "response_content"}, scope: "account_id"},
@@ -120,9 +123,27 @@ var targets = []target{
 	{table: "llm_memory_collective", columns: []string{"subject", "body"}, scope: "tenant_id"},
 	{table: "llm_memory_decisions", columns: []string{"subject", "context", "outcome", "rationale"}, scope: "tenant_id"},
 	{table: "llm_memory_patterns", columns: []string{"subject", "description", "metadata"}, scope: "tenant_id"},
+	// Columns the first passes missed, scanned in passes of their own so an
+	// install that finished the first passes reads only these columns again.
+	// query_context carries earlier steps' tool output into a sub-agent; it is
+	// not held on running agents because nothing reads it back from the row.
+	// messages.metadata holds the egressfilter audit, which records the raw
+	// matched values on a tenant with EGRESSFILTER_REVEAL_VALUES on.
+	{table: "llm_conversation_agent", pass: "query_context", columns: []string{"query_context"}, scope: "account_id"},
+	{table: "llm_conversation_messages", pass: "metadata", columns: []string{"metadata"}, scope: "account_id"},
 }
 
 var agentColumns = []string{"response", "agent_step_response", "state", "query", "thought", "response_summary"}
+
+var agentUnfinished = set("in_progress", "waiting", "needs_user_input", "waiting_for_client_tool")
+
+// key names the target's progress row: the table, plus the pass when it has one.
+func (t target) key() string {
+	if t.pass == "" {
+		return t.table
+	}
+	return t.table + "." + t.pass
+}
 
 func set(values ...string) map[string]bool {
 	m := make(map[string]bool, len(values))
@@ -325,7 +346,7 @@ const saveTimeout = 5 * time.Second
 // runPass walks one table from its saved cursor.
 // pacing is the wait per MB of text read (pausePerMB); 0 does not wait.
 func runPass(ctx context.Context, st store, mode string, t target, pacing time.Duration) (passState, error) {
-	name := runName(mode, t.table)
+	name := runName(mode, t.key())
 	last, done, stats, err := st.Progress(ctx, name)
 	if err != nil {
 		return passPending, fmt.Errorf("historyscrub: read progress of %s: %w", name, err)
@@ -365,7 +386,7 @@ func runPass(ctx context.Context, st store, mode string, t target, pacing time.D
 			if err := st.SaveProgress(ctx, name, last, true, stats); err != nil {
 				return passPending, fmt.Errorf("historyscrub: save progress of %s: %w", name, err)
 			}
-			logPass(mode, t.table, stats)
+			logPass(mode, t.key(), stats)
 			return passDone, nil
 		}
 		batch, processed := scrubBatch(ctx, st, mode, t, rows, types)
@@ -445,7 +466,7 @@ func scrubBatch(ctx context.Context, st store, mode string, t target, rows []row
 					return batch, i
 				}
 				// One row the database refuses must not stall every table after it.
-				slog.Warn("historyscrub: row not updated", "table", t.table, "id", r.id, "error", err)
+				slog.Warn("historyscrub: row not updated", "table", t.key(), "id", r.id, "error", err)
 				batch.RowsFailed++
 				continue
 			}

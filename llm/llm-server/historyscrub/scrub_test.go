@@ -408,3 +408,42 @@ func mapKeys(m map[string]int64) []string {
 	}
 	return out
 }
+
+// A later pass over a table whose first pass is done reads only its own
+// columns, and records progress under its own row.
+func TestLaterPassScansOnlyItsColumns(t *testing.T) {
+	st := newFakeStore()
+	st.types["llm_conversation_agent"] = map[string]string{"state": "text", "query_context": "text", "updated_at": "timestamp without time zone"}
+	st.tables["llm_conversation_agent"] = []row{
+		{id: "00000000-0000-0000-0000-000000000001", status: "success", values: map[string]string{"state": envSecret, "query_context": envSecret}},
+		{id: "00000000-0000-0000-0000-000000000002", status: "waiting", values: map[string]string{"query_context": envSecret}},
+	}
+	st.progress[runName(ModeApply, "llm_conversation_agent")] = fakeProgress{last: "ffffffff-ffff-ffff-ffff-ffffffffffff", done: true}
+
+	runAll(t, st, ModeApply)
+	rows := st.tables["llm_conversation_agent"]
+	assert.Equal(t, envSecret, rows[0].values["state"], "the finished first pass is not run again")
+	assert.Equal(t, envSecretMasked, rows[0].values["query_context"])
+	assert.Equal(t, envSecretMasked, rows[1].values["query_context"], "nothing reads it back, so a running agent's is masked too")
+	p := st.progress[runName(ModeApply, "llm_conversation_agent.query_context")]
+	assert.True(t, p.done)
+	assert.Equal(t, int64(2), p.stats.RowsChanged)
+}
+
+// The egressfilter audit in messages.metadata can hold raw matched values; the
+// masked JSON still parses.
+func TestMessageMetadataPassMasksAuditValues(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	st := newFakeStore()
+	st.types["llm_conversation_messages"] = map[string]string{"metadata": "jsonb", "updated_at": "timestamp without time zone"}
+	st.tables["llm_conversation_messages"] = []row{
+		{id: "00000000-0000-0000-0000-000000000001", scope: "acct-1", values: map[string]string{
+			"metadata": `{"egressfilter":{"hits":[{"rule":"github-pat","value":"` + token + `"}]},"live_status":{}}`}},
+	}
+	runAll(t, st, ModeApply)
+	got := st.tables["llm_conversation_messages"][0].values["metadata"]
+	assert.NotContains(t, got, token)
+	assert.Contains(t, got, "[REDACTED:")
+	assert.True(t, json.Valid([]byte(got)))
+	assert.True(t, st.progress[runName(ModeApply, "llm_conversation_messages.metadata")].done)
+}

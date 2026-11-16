@@ -994,6 +994,8 @@ func (chat *ConversationDao) SaveConversationAgentCall(conversationId, messageId
 	INSERT INTO llm_conversation_agent (conversation_id, message_id, account_id, user_id, agent_name, parent_agent_id, query, response, thought, query_context, query_config, status) 
 	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING llm_conversation_agent.id;`
 	var lastId uuid.UUID
+	// query_context carries earlier steps' tool output into this agent (#43660).
+	queryContext = egressfilter.RedactForStorage(queryContext)
 	err := chat.dbManager.Db.QueryRow(agentQuery, conversationId, messageId, accountId, userIdSql, agentName, parentAgentId, query, response, thought, queryContext, queryConfigString, string(AgentExecutionStatusInProgress)).Scan(&lastId)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("history: failed to save agent call: %w", err)
@@ -1033,6 +1035,7 @@ func (chat *ConversationDao) SaveCompletedConversationAgentCall(id uuid.UUID, co
 	INSERT INTO llm_conversation_agent (id, conversation_id, message_id, account_id, user_id, agent_name, parent_agent_id, query, response, thought, query_context, query_config, status, response_summary) 
 	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING llm_conversation_agent.id;`
 	var lastId uuid.UUID
+	queryContext = egressfilter.RedactForStorage(queryContext)
 	err := chat.dbManager.Db.QueryRow(agentQuery, id, conversationId, messageId, accountId, userIdSql, agentName, parentAgentId, query, response, thought, queryContext, queryConfigString, string(status), responseSummary).Scan(&lastId)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("history: failed to save completed agent call: %w", err)
