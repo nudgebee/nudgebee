@@ -528,7 +528,7 @@ class Events:
 
         try:
             with Session(self.session.get_bind()) as session:
-                main = episode_main(session, alert["tenant_id"], alert["fingerprint"])
+                main = episode_main(session, alert["tenant_id"], alert["fingerprint"], alert["account_id"])
                 if not main:
                     return False
                 row = latest_slack_notification(
@@ -2654,7 +2654,7 @@ class Events:
 
         try:
             with Session(self.session.get_bind()) as session:
-                main = episode_main(session, alert["tenant_id"], alert["fingerprint"])
+                main = episode_main(session, alert["tenant_id"], alert["fingerprint"], alert["account_id"])
                 if not main:
                     return False
                 return (

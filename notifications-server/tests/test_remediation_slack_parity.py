@@ -22,6 +22,8 @@ from notifications_server.utils.datetime_utils import utc_now
 
 TENANT = "aaaaaaaa-1111-4111-8111-111111111111"
 ACCOUNT = "cccccccc-3333-4333-8333-333333333333"
+# Another account of the same workspace that reports the same alert (same fingerprint).
+OTHER_ACCOUNT = "dddddddd-4444-4444-8444-444444444444"
 EVENT = "eeeeeeee-5555-4555-8555-555555555555"
 USER = "ffffffff-6666-4666-8666-666666666666"
 RUN = "bbbbbbbb-2222-4222-8222-222222222222"
@@ -299,7 +301,7 @@ def test_an_older_state_is_refused(db, slack):
 
 def test_a_busy_thread_is_answered_busy_not_delivered(db, slack, cache):
     thread(db)
-    cache.claims.add(rt.thread_claim(TENANT, FP))
+    cache.claims.add(rt.thread_claim(TENANT, FP, ACCOUNT))
     assert rt.deliver(state(1)) == "busy"
     assert slack.calls == [] and marker(db) is None
     cache.claims.clear()
@@ -406,8 +408,9 @@ def test_the_same_state_goes_into_every_thread_of_the_episode(db, slack):
     ), "a click there acts in the main conversation"
     assert marker(db) is not None and marker(db, fingerprint=DUP_FP) is not None, "keyed per thread"
     with Session(db) as s:
-        assert rt.episode_main(s, TENANT, DUP_FP) == FP
-        assert rt.episode_main(s, TENANT, FP) is None
+        assert rt.episode_main(s, TENANT, DUP_FP, ACCOUNT) == FP
+        assert rt.episode_main(s, TENANT, FP, ACCOUNT) is None
+        assert rt.episode_main(s, TENANT, DUP_FP, OTHER_ACCOUNT) is None, "another account's thread is not a duplicate"
 
 
 def test_a_message_in_a_duplicates_thread_points_to_the_main_thread(db, slack):
@@ -981,3 +984,69 @@ def test_an_answer_in_an_alert_thread_keeps_its_reply_ref(monkeypatch):
     }
     Events._submit_followup(fake, entry, CHANNEL, TEAM, THREAD, "U1", "no", reason="later")
     assert sent[0]["reply_ref"] == f"{CHANNEL}-{THREAD}" and sent[0]["session_id"] == "event-" + FP
+
+
+# --- two accounts reporting the same alert ---------------------------------------------------------------------
+
+
+def send_of(account, seq):
+    return rt.Posts(
+        tenant_id=TENANT, account_id=account, event_id=EVENT, fingerprint=FP, posts=[options()], state_seq=seq
+    )
+
+
+def waiting_rows(engine):
+    with Session(engine) as s:
+        return sorted(
+            (r.fingerprint, json.loads(r.slack_metadata)["account_id"], json.loads(r.slack_metadata)["state_seq"])
+            for r in s.query(SentNotifications).filter(SentNotifications.fingerprint.like(rt.PENDING_PREFIX + "%"))
+        )
+
+
+def test_each_account_keeps_its_own_waiting_state_and_claim(db):
+    with Session(db) as s:
+        rt._store_pending(s, send_of(ACCOUNT, 5))
+        rt._store_pending(s, send_of(OTHER_ACCOUNT, 3))
+    assert [(a, seq) for _, a, seq in waiting_rows(db)] == [
+        (ACCOUNT, 5),
+        (OTHER_ACCOUNT, 3),
+    ], "neither replaces the other"
+    assert rt.thread_claim(TENANT, FP, ACCOUNT) != rt.thread_claim(TENANT, FP, OTHER_ACCOUNT)
+
+
+def test_drawing_one_accounts_thread_never_takes_the_others_waiting_state(db):
+    with Session(db) as s:
+        rt._store_pending(s, send_of(OTHER_ACCOUNT, 9))
+    assert rt._take_newer_state(TENANT, FP, ACCOUNT, 1) is None
+    assert [(a, seq) for _, a, seq in waiting_rows(db)] == [(OTHER_ACCOUNT, 9)], "the other account's state still waits"
+    assert rt._take_newer_state(TENANT, FP, OTHER_ACCOUNT, 1).state_seq == 9
+
+
+def test_a_waiting_state_written_before_the_account_was_in_its_key_is_still_drawn_for_its_own_account(db):
+    legacy = f"{rt.PENDING_PREFIX}{FP}:{rt.STATE_PENDING}"
+    with Session(db) as s:
+        s.add(
+            SentNotifications(
+                id=uuid.uuid4(),
+                created_at=utc_now(),
+                tenant_id=uuid.UUID(TENANT),
+                account_id=uuid.UUID(OTHER_ACCOUNT),
+                fingerprint=legacy,
+                kind="remediation_pending",
+                status="pending",
+                slack_metadata=send_of(OTHER_ACCOUNT, 7).model_dump_json(),
+            )
+        )
+        s.commit()
+    assert rt._take_newer_state(TENANT, FP, ACCOUNT, 1) is None, "not this account's"
+    assert waiting_rows(db) == [(legacy, OTHER_ACCOUNT, 7)]
+    assert rt._take_newer_state(TENANT, FP, OTHER_ACCOUNT, 1).state_seq == 7
+    assert waiting_rows(db) == []
+
+
+def test_drawing_one_accounts_slack_thread_keeps_the_other_accounts_waiting_update(db, slack):
+    thread(db)  # only ACCOUNT's alert is in Slack
+    assert rt.deliver(send_of(OTHER_ACCOUNT, 3)) == "pending", "no thread for that account yet: its update waits"
+    assert rt.deliver(send_of(ACCOUNT, 5)) == "posted"
+    assert [(a, seq) for _, a, seq in waiting_rows(db)] == [(OTHER_ACCOUNT, 3)], "still waiting for its own thread"
+    assert len(slack.of("post")) == 1

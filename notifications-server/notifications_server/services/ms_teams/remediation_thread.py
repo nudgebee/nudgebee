@@ -64,9 +64,9 @@ def worst(*outcomes) -> str:
     return min(known, key=ORDER.index) if known else "already"
 
 
-def thread_claim(tenant_id, fingerprint) -> str:
+def thread_claim(tenant_id, fingerprint, account_id) -> str:
     """One send at a time per Teams thread; Slack's claim is separate, so neither waits on the other."""
-    return rt.thread_claim(tenant_id, fingerprint) + ":" + PLATFORM
+    return rt.thread_claim(tenant_id, fingerprint, account_id) + ":" + PLATFORM
 
 
 def message_marker(fingerprint, key) -> str:
@@ -316,7 +316,7 @@ def deliver(req: rt.Posts) -> str:
         LOG.warning("remediation teams thread for %s: the channel was not checked: %s", req.event_id, e)
         return "failed"
     cache = Cache()
-    claim = thread_claim(req.tenant_id, req.fingerprint)
+    claim = thread_claim(req.tenant_id, req.fingerprint, req.account_id)
     token = cache.claim_owned(claim, rt.CLAIM_SECONDS)
     if token is None:
         if req.state_seq is not None:
@@ -486,7 +486,7 @@ def _pending_key(req: rt.Posts) -> str:
     """The waiting row of a send: one for the thread's newest state, and one per follow-up report (a send without a
     state number), each replaced by the next send of its kind."""
     if req.state_seq is not None:
-        return f"{PENDING_PREFIX}{req.fingerprint}:{rt.STATE_PENDING}"
+        return rt.state_pending_key(PENDING_PREFIX, req.fingerprint, req.account_id)
     key = next((p.key for p in req.posts if p.key), "")
     return f"{PENDING_PREFIX}{req.fingerprint}:{key}"
 
@@ -534,22 +534,15 @@ def _store_pending(session, req: rt.Posts) -> None:
         session.rollback()
 
 
-def _take_newer_state(tenant_id, fingerprint, shown_seq) -> Optional[rt.Posts]:
-    """Takes the thread's waiting state send when it is newer than shown_seq; one no newer is dropped."""
+def _take_newer_state(tenant_id, fingerprint, account_id, shown_seq) -> Optional[rt.Posts]:
+    """Takes the thread's waiting state send when it is newer than shown_seq; one no newer is dropped. Only this
+    account's: another account reporting the same alert has its own thread."""
     with Session(rt.sync_engine) as session:
-        row = (
-            session.query(SentNotifications)
-            .filter_by(tenant_id=rt._uuid(tenant_id), fingerprint=f"{PENDING_PREFIX}{fingerprint}:{rt.STATE_PENDING}")
-            .filter(delivery_records.of_kind(delivery_records.REMEDIATION_PENDING))
-            .first()
-        )
-        if row is None:
-            return None
-        try:
-            waiting = rt.Posts.model_validate_json(row.slack_metadata or "{}")
-        except ValueError:
-            waiting = None
-        session.delete(row)
+        waiting = None
+        for row, send in rt.waiting_states(session, tenant_id, PENDING_PREFIX, fingerprint, account_id):
+            if send is not None and (waiting is None or (send.state_seq or 0) > (waiting.state_seq or 0)):
+                waiting = send
+            session.delete(row)
         session.commit()
     if waiting is None or waiting.state_seq is None or (shown_seq is not None and waiting.state_seq <= shown_seq):
         return None
@@ -560,7 +553,7 @@ def _drain_newer_state(req: rt.Posts, thread: Thread) -> None:
     """Under the claim, after req: draws the newer states that waited while it was posting."""
     shown = req.state_seq
     for _ in range(rt.DRAIN_LIMIT):
-        newer = _take_newer_state(req.tenant_id, req.fingerprint, shown)
+        newer = _take_newer_state(req.tenant_id, req.fingerprint, req.account_id, shown)
         if newer is None:
             return
         try:

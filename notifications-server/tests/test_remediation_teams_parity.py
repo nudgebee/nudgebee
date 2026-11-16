@@ -611,3 +611,26 @@ def test_a_typed_message_while_an_approval_waits_is_pointed_to_the_card(db, even
     activity = SimpleNamespace(conversation=SimpleNamespace(id=CONVERSATION))
     asyncio.run(events._process_teams_message(activity, entry, "yes", "aad"))
     assert replies.texts[-1] == tra.USE_THE_CARD, "llm-server says an approval waits; the card answers it"
+
+
+# --- two accounts reporting the same alert ---------------------------------------------------------------------
+
+
+def test_a_teams_thread_never_draws_another_accounts_waiting_state(db, teams):
+    from tests.test_remediation_slack_parity import OTHER_ACCOUNT
+
+    teams_card(db)
+    other = rt.Posts(
+        tenant_id=TENANT,
+        account_id=OTHER_ACCOUNT,
+        event_id=EVENT,
+        fingerprint=FP,
+        posts=[options(status="the other account's plan")],
+        state_seq=99,
+    )
+    assert tt.deliver(other) == "pending", "that account has no Teams card: its state waits"
+    assert tt.deliver(state(1)) == "posted"
+    drawn = json.dumps([s[1] for s in teams.sent] + [u[1] for u in teams.updated])
+    assert "the other account's plan" not in drawn, "never drawn in this account's thread"
+    (waiting,) = rows(db, tt.PENDING_PREFIX)
+    assert OTHER_ACCOUNT in waiting.fingerprint, "and still waits for its own thread"
