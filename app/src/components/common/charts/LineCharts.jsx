@@ -494,7 +494,8 @@ const Charts = ({
       shownPoints
         .map((dataPoint) => {
           const datasetLabel = dataPoint.dataset.label || '';
-          const rawValue = dataPoint.raw || dataPoint.parsed?.y || 0;
+          // A null point is a gap (no data), shown as '-', not as 0.
+          const rawValue = dataPoint.raw ?? dataPoint.parsed?.y ?? null;
 
           // Extract unit from label (e.g., "Memory (MB)" -> "MB")
           // Limit capture group length to prevent ReDoS
@@ -502,7 +503,14 @@ const Charts = ({
           // A caller-supplied formatter already carries the unit.
           const unit = unitMatch && !formatValue ? ` ${unitMatch[1]}` : '';
 
-          const value = typeof rawValue === 'number' ? (formatValue ? formatValue(rawValue) : rawValue.toFixed(2) + unit) : rawValue;
+          const value =
+            typeof rawValue === 'number'
+              ? Number.isFinite(rawValue)
+                ? formatValue
+                  ? formatValue(rawValue)
+                  : rawValue.toFixed(2) + unit
+                : '-'
+              : rawValue ?? '-';
           const color = dataPoint.dataset.backgroundColor || dataPoint.dataset.borderColor || ds.gray[300];
 
           const metrics = chartDataMetrices[datasetLabel] || {};
@@ -651,7 +659,12 @@ const Charts = ({
     }
 
     let seriesData = isSingleDataPoint ? series?.data?.slice(1, -1) : series?.data;
-    let sortedSeries = seriesData?.filter((item) => item !== '').sort((a, b) => a - b) ?? [];
+    // Gaps (null / '') are not values: an all-gap series gets '-' stats, not 0.
+    let sortedSeries =
+      seriesData
+        ?.filter((item) => item !== '' && item !== null && item !== undefined && Number.isFinite(Number(item)))
+        .map(Number)
+        .sort((a, b) => a - b) ?? [];
 
     let min = sortedSeries[0];
     let max = sortedSeries[sortedSeries.length - 1];

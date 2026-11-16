@@ -406,12 +406,14 @@ const processChartData = (podGroupings, cpuLimit, memLimit, cpuReq, memReq, diff
 
   podGroupings.forEach((e) => {
     cpuData.data[0].push(e.avg_cpu_used);
-    cpuData.data[1].push(e.avg_cpu_request || cpuReq);
-    cpuData.data[2].push(e.avg_cpu_limit || cpuLimit || 0);
+    // A request or limit nobody reported is a gap (null), not a 0 line: a 0 reads as
+    // "limited to 0" or "nothing requested".
+    cpuData.data[1].push(e.avg_cpu_request || cpuReq || null);
+    cpuData.data[2].push(e.avg_cpu_limit || cpuLimit || null);
 
     memData.data[0].push(e.avg_memory_used / (1024 * 1024 * 1024));
-    memData.data[1].push(e.avg_memory_request ? e.avg_memory_request / (1024 * 1024 * 1024) : memReq || 0);
-    memData.data[2].push(e.avg_memory_limit ? e.avg_memory_limit / (1024 * 1024 * 1024) : memLimit || 0);
+    memData.data[1].push(e.avg_memory_request ? e.avg_memory_request / (1024 * 1024 * 1024) : memReq || null);
+    memData.data[2].push(e.avg_memory_limit ? e.avg_memory_limit / (1024 * 1024 * 1024) : memLimit || null);
     if (e.disk_used && e.disk_total && Number.isFinite(e.disk_used) && Number.isFinite(e.disk_total)) {
       diskData.data[0].push(e.disk_used / (1024 * 1024 * 1024));
       diskData.data[1].push(e.disk_total / (1024 * 1024 * 1024));
