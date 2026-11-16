@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/services/integrationhealth"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 
@@ -66,6 +67,9 @@ const (
 	reasonLLMNotChecked     = "Checked when AI calls use it. None has failed recently."
 	reasonLLMLastFailureOld = "The last failed AI call was more than a day ago."
 	reasonLLMFailing        = "AI calls through this integration are failing."
+	reasonForagerDown       = "The forager is not connected, so its checks are not current."
+	reasonDatasourceBad     = "The forager reports it cannot reach this datasource."
+	reasonForagerUnverified = "The forager reaches it, but its check does not confirm the login."
 )
 
 // IntegrationHealthScope is one scope's verdict.
@@ -104,6 +108,10 @@ const (
 	healthFromProviderStatus integrationHealthSource = "provider_status"
 	// healthFromAgentFlag: the agent's own report about its own provider.
 	healthFromAgentFlag integrationHealthSource = "agent_flag"
+	// healthFromDatasourceVerdict: the entry the integrationhealth worker stores
+	// in integrations.health for a datasource reached through a forager, from the
+	// forager's own periodic check of it.
+	healthFromDatasourceVerdict integrationHealthSource = "datasource_verdict"
 	// healthNotTracked: nothing stored says whether it works.
 	healthNotTracked integrationHealthSource = "none"
 )
@@ -200,8 +208,8 @@ func integrationHealthSourceFor(in integrationHealthInputs) integrationHealthSou
 		return healthNotTracked
 	case in.Source == "agent" || in.ConnectionMode == "vm_agent":
 		// A datasource the agent registered under its own name, or one reached
-		// through an agent. The agent being up says nothing about it.
-		return healthNotTracked
+		// through a forager: the forager's own check of it, never its liveness.
+		return healthFromDatasourceVerdict
 	default:
 		return healthFromProviderStatus
 	}
@@ -222,8 +230,40 @@ type integrationHealthInputs struct {
 	Health     json.RawMessage `json:"health"`
 	AccountIds []string        `json:"account_ids"`
 
-	MCP map[string]mcpStoredVerdict `json:"-"` // type mcp: every scope
-	LLM *llmStoredVerdict           `json:"-"` // type llm: the "*" scope
+	MCP        map[string]mcpStoredVerdict        `json:"-"` // type mcp: every scope
+	LLM        *llmStoredVerdict                  `json:"-"` // type llm: the "*" scope
+	Datasource map[string]datasourceStoredVerdict `json:"-"` // forager datasources: per account
+}
+
+// datasourceStoredVerdict is one account's entry as the integrationhealth worker
+// writes it (integrationhealth.Entry).
+type datasourceStoredVerdict struct {
+	Status        string `json:"status"`
+	Source        string `json:"source"`
+	LastCheckedAt string `json:"last_checked_at"`
+	FailingSince  string `json:"failing_since"`
+}
+
+// foragerVerifiedTypes are the datasource types whose forager health check
+// proves the datasource answered with the configured credentials, so a healthy
+// report is shown as healthy. Checked against the forager's pkg/proxy (2026-11):
+// http/proxy.go prometheusHealthCheck needs a 2xx from /-/ready or
+// /api/v1/status/buildinfo sent with the configured auth; db/proxy.go safeProbe
+// runs SELECT 1 on an authenticated pool; the redis and mongodb proxies Ping
+// after authenticating. Every other type's check can pass without the login
+// working (the generic HTTP check accepts any status below 500, so a 401 passes;
+// a dynamic SSH proxy only checks its config is loaded), so its healthy report
+// stays unknown. A type missing here is never shown healthy: add one only once
+// its forager check fails on a rejected login.
+var foragerVerifiedTypes = map[string]bool{
+	"prometheus":    true,
+	"postgresql":    true,
+	"mysql":         true,
+	"mssql":         true,
+	"oracle":        true,
+	"clickhouse":    true,
+	"redis":         true,
+	"mongodb_proxy": true,
 }
 
 // mcpStoredVerdict is one scope of integrations.health as llm-server writes it.
@@ -398,6 +438,24 @@ func parseIntegrationHealthInputs(raw any) (integrationHealthInputs, error) {
 				in.LLM = &v
 			}
 		}
+	default:
+		if integrationHealthSourceFor(in) != healthFromDatasourceVerdict {
+			break
+		}
+		// One entry per account. Anything that does not decode is left out, so
+		// the account (or, for a column that is not an object, every account)
+		// reads as not checked, as it did before these entries were read.
+		var scopes map[string]json.RawMessage
+		if json.Unmarshal(in.Health, &scopes) != nil {
+			break
+		}
+		in.Datasource = make(map[string]datasourceStoredVerdict, len(scopes))
+		for key, raw := range scopes {
+			var v datasourceStoredVerdict
+			if json.Unmarshal(raw, &v) == nil {
+				in.Datasource[key] = v
+			}
+		}
 	}
 	return in, nil
 }
@@ -517,6 +575,8 @@ func computeIntegrationHealth(in integrationHealthInputs, agents map[string]agen
 			scopes[key] = agentFlagScopeHealth(in.Type, agentForScope(agents, key), now)
 		case healthFromProviderStatus:
 			scopes[key] = providerStatusScopeHealth(in, key, agentForScope(agents, key), now)
+		case healthFromDatasourceVerdict:
+			scopes[key] = datasourceScopeHealth(in, key)
 		default:
 			scopes[key] = IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: notCheckedReason(in, key)}
 		}
@@ -532,6 +592,33 @@ func notCheckedReason(in integrationHealthInputs, key string) string {
 		return reasonNoAutomaticCheck
 	}
 	return reasonNotChecked
+}
+
+// datasourceScopeHealth reads the forager's verdict the integrationhealth worker
+// stored for one account. The worker writes unknown when the forager is not
+// connected: a forager drops and reconnects within seconds routinely, so that is
+// never shown as unhealthy. Only a type in foragerVerifiedTypes can read healthy.
+func datasourceScopeHealth(in integrationHealthInputs, key string) IntegrationHealthScope {
+	v, ok := in.Datasource[key]
+	if !ok || v.Source != integrationhealth.SourceDatasource {
+		return IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: notCheckedReason(in, key)}
+	}
+	scope := IntegrationHealthScope{LastCheckedAt: v.LastCheckedAt}
+	switch v.Status {
+	case integrationhealth.StatusConnected:
+		if !foragerVerifiedTypes[in.Type] {
+			scope.Status, scope.Reason = IntegrationHealthUnknown, reasonForagerUnverified
+			return scope
+		}
+		scope.Status = IntegrationHealthHealthy
+	case integrationhealth.StatusError:
+		scope.Status, scope.Reason, scope.FailingSince = IntegrationHealthUnhealthy, reasonDatasourceBad, v.FailingSince
+	case integrationhealth.StatusUnknown:
+		scope.Status, scope.Reason = IntegrationHealthUnknown, reasonForagerDown
+	default:
+		return IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: notCheckedReason(in, key)}
+	}
+	return scope
 }
 
 func agentForScope(agents map[string]agentHealthState, key string) *agentHealthState {
