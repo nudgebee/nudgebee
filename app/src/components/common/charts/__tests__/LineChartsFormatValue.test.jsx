@@ -75,6 +75,37 @@ describe('LineCharts formatValue', () => {
   });
 });
 
+describe('LineCharts yAxisRange', () => {
+  beforeEach(() => mockLine.mockClear());
+
+  it('leaves the y bounds to the data when not given', () => {
+    render(<LineCharts dataset={dataset} labels={labels} timeAxis={false} />);
+    const { y } = lastOptions().scales;
+    expect(y.min).toBeUndefined();
+    expect(y.suggestedMax).toBeUndefined();
+  });
+
+  it('pins the bounds without dropping the tick formatter or the caller’s axis options', () => {
+    const scaleOptions = { y: { display: true }, x: { grid: { display: true } } };
+    render(
+      <LineCharts
+        dataset={dataset}
+        labels={labels}
+        timeAxis={false}
+        scaleOptions={scaleOptions}
+        formatValue={(v) => `${v}%`}
+        yAxisRange={{ min: 0, suggestedMax: 100 }}
+      />
+    );
+    const { y } = lastOptions().scales;
+    expect(y.min).toBe(0);
+    expect(y.suggestedMax).toBe(100);
+    expect(y.display).toBe(true);
+    expect(y.ticks.callback(40)).toBe('40%');
+    expect(scaleOptions.y).toEqual({ display: true });
+  });
+});
+
 describe('chipsLegendPlugin format', () => {
   const chart = {
     options: {

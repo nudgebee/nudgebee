@@ -1340,7 +1340,7 @@ const Investigate = () => {
           if (await card.canRenderContent()) dynamicCards.push(card);
         }
         if (actionType == 'datadog_metrics_details' || actionType == 'metrics') {
-          const card = new QueryMetricsCard('', d, row);
+          const card = new QueryMetricsCard('', d, row, i);
           if (await card.canRenderContent()) dynamicCards.push(card);
         }
         if (actionType == 'datadog_monitors_search') {

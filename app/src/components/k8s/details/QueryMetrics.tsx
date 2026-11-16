@@ -101,6 +101,17 @@ interface Header {
   component?: any;
 }
 
+// A stored evidence series is named by its key ("Memory used (%)", "cpu_usage"), and that
+// name is the chart's heading: without it, charts whose series carry the same labels (one
+// host's CPU, memory and disk) cannot be told apart. A one-letter key ("A") names nothing.
+export const evidenceChartTitle = (key: string) => (key && key.length > 1 ? key : '');
+
+// A series named "… (%)" is a percentage of capacity: it reads as one, on a 0–100 axis,
+// so a flat 12% line is not stretched across the chart and charts can be compared.
+export const isPercentSeries = (key?: string) => /\(%\)\s*$/.test(key || '');
+export const formatPercent = (value: number) => (Number.isFinite(value) ? `${Number(value.toFixed(1))}%` : String(value));
+const PERCENT_AXIS = { min: 0, suggestedMax: 100 };
+
 const QueryMetrics: React.FC<QueryMetricsProps> = ({
   accountId,
   showDrilldown = true,
@@ -425,12 +436,12 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
         return entry
           ? {
               query: entry,
-              title: '',
+              title: evidenceChartTitle(key),
               query_key: key,
             }
           : {
               query: '',
-              title: '',
+              title: evidenceChartTitle(key),
               query_key: key,
             };
       };
@@ -1274,7 +1285,8 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
                         interactionOptions={{
                           enabled: false,
                         }}
-                        formatValue={formatValue}
+                        formatValue={isPercentSeries(cd.query_key) ? formatPercent : formatValue}
+                        yAxisRange={isPercentSeries(cd.query_key) ? PERCENT_AXIS : undefined}
                       />
                     </Box>
                   </Box>
