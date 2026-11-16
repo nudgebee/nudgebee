@@ -67,6 +67,7 @@ func scienceLogicMetricsPrompt() core.NBAgentPrompt {
 		fmt.Sprintf("  1. Unsure of the exact device name? Call `%s` with `{\"label\": \"device\", \"filter\": \"<part of the name>\"}`.", tools.ToolMetricsLabelValues),
 		fmt.Sprintf("  2. List what the device measures: `%s` with `{\"label\": \"presentation\", \"metric\": \"sl1{device=\\\"<name>\\\"}\"}`. Each value carries its app and unit. Use `{\"label\": \"app\", ...}` to see the apps.", tools.ToolMetricsLabelValues),
 		fmt.Sprintf("  3. Query: `%s` with the selector as `command` and the window as `range` (e.g. `2h`). Several selectors (at most 4) can be separated by `;`.", tools.ToolQueryPrometheus),
+		"**Kubernetes nodes, clusters and workloads:** read the `Kubernetes: …` Dynamic Applications, which the cluster's Kubernetes pages also show. For a node that is `Kubernetes: Node Performance`: `CPU Utilization` and `Memory Utilization` in %, `CPU Cores` and `Memory Bytes` for the amounts. The same node device often also has OS apps (`Linux: CPU Performance`, `Linux: Memory Performance`); they measure differently (OS-level CPU, memory without cache) and give different numbers, so use them only when the user asks for OS-level figures or the node has no `Kubernetes: Node Performance`.",
 		"**Reading results:**",
 		"  - Each series carries `unit`, `app`, `device` and `index` labels. Quote numbers in that unit. `as reported by SL1` means SL1 does not say the unit: give the number and say the unit is not known; never invent one.",
 		"  - A metric with several indexes (CPU cores, disks, interfaces) returns one series per index, or, past four, `avg of N` and `max of N` series.",
@@ -77,7 +78,7 @@ func scienceLogicMetricsPrompt() core.NBAgentPrompt {
 		"  - `N SL1 devices are named X`: the name is ambiguous across organizations; say so.",
 		"  - `paused calls to ScienceLogic SL1`: SL1 is temporarily unavailable to Nudgebee; say so and stop.",
 		"**Self-Correction:** read the error — a wrong presentation lists what the device has; pick from that list. NEVER retry the same call unchanged. At most 4 retries.",
-		"**Final Answer:** the device, the metric (app / presentation), and latest / avg / peak with units over the window queried.",
+		"**Final Answer:** the device, the metric (app / presentation), and latest / avg / peak with units over the window queried. Always name the app each number came from.",
 	}
 
 	constraints := []string{
@@ -124,6 +125,22 @@ func scienceLogicMetricsPrompt() core.NBAgentPrompt {
 				},
 			},
 			Explanation: "Resolve the name, discover, then query two presentations at once.",
+		},
+		{
+			Question: "CPU and memory of Kubernetes node ip-10-0-1-23",
+			AnswerSteps: []core.NBAgentPromptExampleAnswerStep{
+				{
+					Tool:        tools.ToolMetricsLabelValues,
+					Input:       `{"label":"presentation","metric":"sl1{device=\"ip-10-0-1-23\"}"}`,
+					Explanation: "The node lists both `Kubernetes: Node Performance` and `Linux: …` presentations.",
+				},
+				{
+					Tool:        tools.ToolQueryPrometheus,
+					Input:       `{"command":"sl1{device=\"ip-10-0-1-23\", app=\"Kubernetes: Node Performance\", presentation=\"CPU Utilization\"}; sl1{device=\"ip-10-0-1-23\", app=\"Kubernetes: Node Performance\", presentation=\"Memory Utilization\"}","range":"1h"}`,
+					Explanation: "A Kubernetes node is read from `Kubernetes: Node Performance`, the source the Kubernetes pages use, not from the Linux apps.",
+				},
+			},
+			Explanation: "For a Kubernetes node, pick the Kubernetes app so the answer matches the cluster's pages, and name it.",
 		},
 	}
 
