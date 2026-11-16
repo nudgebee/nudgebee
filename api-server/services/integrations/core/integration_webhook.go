@@ -317,6 +317,10 @@ func extractWebhookToken(requestUrl string, requestHeaders map[string]string) st
 	return ""
 }
 
+// ErrWebhookTokenInvalid: the delivery carries no token, or one no enabled integration
+// has. The public webhook handler answers it with 401.
+var ErrWebhookTokenInvalid = errors.New("integrations: webhook token missing or unknown")
+
 // lookupIntegrationByToken finds the enabled integration matching the given webhook token.
 func lookupIntegrationByToken(sc *security.RequestContext, token string) (*webhookIntegrationInfo, error) {
 	dbms, err := database.GetDatabaseManager(database.Metastore)
@@ -362,7 +366,7 @@ func lookupIntegrationByToken(sc *security.RequestContext, token string) (*webho
 	}
 
 	if info.IntegrationID == "" {
-		return nil, errors.New("integrations: integration not found for given token")
+		return nil, fmt.Errorf("%w: integration not found for given token", ErrWebhookTokenInvalid)
 	}
 
 	return &info, nil
@@ -472,7 +476,7 @@ func (e *WebhookValidationError) Error() string {
 func ValidateAndStoreWebhook(sc *security.RequestContext, requestUrl string, requestHeaders map[string]string, webhookPayload string) (string, error) {
 	token := extractWebhookToken(requestUrl, requestHeaders)
 	if token == "" {
-		return "", errors.New("integrations: token not found")
+		return "", fmt.Errorf("%w: token not found", ErrWebhookTokenInvalid)
 	}
 
 	info, err := lookupIntegrationByToken(sc, token)

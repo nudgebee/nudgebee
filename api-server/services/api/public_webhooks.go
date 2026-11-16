@@ -107,6 +107,12 @@ func genericWebhookHandler(webhookName string, tracer *trace.Tracer, meter *metr
 			c.JSON(400, gin.H{"message": "invalid payload", "errors": payloadErr.Items})
 			return
 		}
+		if errors.Is(err, core.ErrWebhookTokenInvalid) {
+			common.MetricsApiRequestsFailedTotal(c.Request.Context(), metricName, "invalid_token")
+			logger.Info("integration: webhook token rejected", "webhook", webhookName, "url", common.RedactURLSecrets(requestUrl))
+			c.JSON(401, common.ErrorActionBadRequest("webhook token missing or unknown"))
+			return
+		}
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), metricName, "validate_webhook_failed")
 			logger.Warn("integration: webhook validation failed",
