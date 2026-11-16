@@ -1336,7 +1336,7 @@ const Investigate = () => {
         }
 
         if (!isK8s && (actionType == 'datadog_logs' || actionType == 'logs')) {
-          const card = new SignozDatadogLogCard(d, row);
+          const card = new SignozDatadogLogCard(d, row, i);
           if (await card.canRenderContent()) dynamicCards.push(card);
         }
         if (actionType == 'datadog_metrics_details' || actionType == 'metrics') {
@@ -1350,7 +1350,7 @@ const Investigate = () => {
         // K8s-only action types
         if (isK8s) {
           if (actionType == 'signoz_logs_enricher' || actionType == 'datadog_logs' || actionType == 'logs' || actionType == 'dynatrace_logs') {
-            const card = new SignozDatadogLogCard(d, row);
+            const card = new SignozDatadogLogCard(d, row, i);
             if (await card.canRenderContent()) dynamicCards.push(card);
           }
           if (actionType == 'application_performance_metrics') {
