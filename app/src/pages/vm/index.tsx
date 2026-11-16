@@ -75,8 +75,9 @@ const METRICS_TAB = 7;
 const LOGS_TAB = 8;
 
 /**
- * Deep-link params the Summary cards use to open the Vulnerabilities tab already
- * narrowed: one scope (VM / package / CVE) plus an optional severity. Read here
+ * Deep-link params the Summary cards and Packages rows use to open the
+ * Vulnerabilities tab already narrowed: a scope (VM / package / CVE, which
+ * combine) plus an optional severity. Read here
  * rather than inside the tab so the URL stays the single source of truth for
  * what is filtered, and the chip that clears it can just drop the param.
  */
@@ -215,14 +216,18 @@ const VmPage = () => {
     };
   }, [accountId, selectedTab]);
 
-  // First scope param present wins — the cards only ever set one.
-  const scope = SCOPE_PARAMS.map((entry) => ({ entry, value: router.query[entry.param] })).find(
-    (candidate) => typeof candidate.value === 'string' && candidate.value
-  );
-  const scopeProps = scope ? { [scope.entry.prop]: scope.value as string } : {};
-  const scopeLabel = scope?.entry.chip ? `${scope.entry.label}: ${scope.value}` : undefined;
+  // Every scope param present applies: the Summary cards set one, but a Packages
+  // row on one VM links with both vmId and packageName, and dropping either would
+  // answer a different question than the one clicked.
+  const scopes = SCOPE_PARAMS.flatMap((entry) => {
+    const value = router.query[entry.param];
+    return typeof value === 'string' && value ? [{ entry, value }] : [];
+  });
+  const scopeProps = Object.fromEntries(scopes.map(({ entry, value }) => [entry.prop, value]));
+  const chipScope = scopes.find(({ entry }) => entry.chip);
+  const scopeLabel = chipScope ? `${chipScope.entry.label}: ${chipScope.value}` : undefined;
   // The Instances tab only understands a vulnId scope (which VMs a CVE sits on) — vmId/packageName have no meaning there.
-  const vulnScope = scope?.entry.param === 'vulnId' ? (scope.value as string) : undefined;
+  const vulnScope = scopes.find(({ entry }) => entry.param === 'vulnId')?.value;
   const severityParam = typeof router.query.severity === 'string' ? router.query.severity : undefined;
 
   // Drops the scope only. Severity stays with its dropdown, which owns it once

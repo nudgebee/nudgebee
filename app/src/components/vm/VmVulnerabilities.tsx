@@ -303,8 +303,19 @@ const VmVulnerabilities = ({
     let cancelled = false;
     apiVm
       .listVulnerabilityGroups({ accountId, grouping: 'vm', limit: FILTER_OPTION_LIMIT, offset: 0, includeTotal: false, orderBy: 'count' })
-      .then((vms) => {
-        if (!cancelled) setVmOptions(vms.rows.map((group) => ({ label: group.label || group.key, value: group.key })));
+      .then(async (vms) => {
+        const options = vms.rows.map((group) => ({ label: group.label || group.key, value: group.key }));
+        // A VM linked in from its Packages table may have no findings, so it is
+        // not among the options. Name it anyway, or the filter the link arrived
+        // with would read as a bare id (or not show at all).
+        if (cloudResourceId && typeof accountId === 'string' && !options.some((option) => option.value === cloudResourceId)) {
+          const linked = await apiVm
+            .listVms({ accountId, resourceIds: [cloudResourceId], limit: 1, offset: 0 })
+            .then(({ rows: vmRows }) => vmRows[0])
+            .catch(() => undefined);
+          options.unshift({ label: linked?.name || linked?.resourse_id || cloudResourceId, value: cloudResourceId });
+        }
+        if (!cancelled) setVmOptions(options);
       })
       .catch((error) => {
         if (!cancelled) console.error('Failed to load VM vulnerability filter options:', error);
@@ -312,7 +323,7 @@ const VmVulnerabilities = ({
     return () => {
       cancelled = true;
     };
-  }, [accountId, embedded]);
+  }, [accountId, embedded, cloudResourceId]);
 
   // Packages follow the VM filter: with a VM picked, a package that VM does not
   // have could only match nothing. They follow the status view too, so the
@@ -338,8 +349,10 @@ const VmVulnerabilities = ({
         setPackageOptions(options);
         // Picking a VM that lacks the selected package drops that package rather
         // than leave a filter that empties the table. Only when the list is
-        // complete: past the cap, a missing package proves nothing.
-        if (vmFilter && packages.rows.length < FILTER_OPTION_LIMIT) {
+        // complete: past the cap, a missing package proves nothing. Not for the
+        // VM a link arrived with — there "this package has nothing on this VM"
+        // is the answer the link asked for, not a filter to tidy away.
+        if (vmFilter && vmFilter !== cloudResourceId && packages.rows.length < FILTER_OPTION_LIMIT) {
           setPackageFilter((current) => (current && !options.some((option) => option.value === current) ? null : current));
         }
       })
@@ -349,7 +362,18 @@ const VmVulnerabilities = ({
     return () => {
       cancelled = true;
     };
-  }, [accountId, embedded, vmFilter, packageOptionStatus]);
+  }, [accountId, embedded, vmFilter, packageOptionStatus, cloudResourceId]);
+
+  // A package linked in from the Packages tab may have no findings, so it is not
+  // among the options; keep it listed while it is the filter, or the dropdown
+  // (absent when there are no options) would hide what the table is narrowed to.
+  const packageChoices = useMemo(
+    () =>
+      packageFilter && !packageOptions.some((option) => option.value === packageFilter)
+        ? [{ label: packageFilter, value: packageFilter }, ...packageOptions]
+        : packageOptions,
+    [packageFilter, packageOptions]
+  );
 
   const dismissal = useRecommendationDismissal(() => {
     setPanelFinding(null);
@@ -368,9 +392,11 @@ const VmVulnerabilities = ({
   // one VM (the inventory row's drill-down) it is not worth a line at all. Under
   // a CVE it belongs beside the CVE — that drill-down's question is "which
   // machines", and the package column varies too. Otherwise it rides under the
-  // package, where a finding reads as "this package on this machine".
-  const vmUnderVulnerability = Boolean(vulnId) && !cloudResourceId;
-  const showVm = !cloudResourceId;
+  // package, where a finding reads as "this package on this machine". Keyed on
+  // the live VM scope, not the prop: a link that arrived on one VM can have that
+  // filter cleared, and the rows then span machines again.
+  const vmUnderVulnerability = Boolean(vulnId) && !vmScope;
+  const showVm = !vmScope;
 
   const tableData = useMemo(
     () =>
@@ -458,6 +484,21 @@ const VmVulnerabilities = ({
   // embedded table has no toolbar: its scope is the row it opened from, and an
   // empty VM row means that VM has no findings yet — not a filter to clear.
   const isFiltered = !embedded && Boolean(severity || vmFilter || packageFilter || scopeLabel || statusFilter === 'Dismissed');
+  // Narrowed to a package (and maybe a VM) with nothing else that could hide its
+  // findings, an empty list answers "is this package vulnerable?" — the question
+  // a Packages row link asks — so it says so in those words.
+  const answersPackage = !embedded && Boolean(packageFilter) && !severity && !vulnId && statusFilter !== 'Dismissed';
+  const vmLabel = vmFilter ? vmOptions.find((option) => option.value === vmFilter)?.label || 'this VM' : undefined;
+  const emptyHeading = answersPackage
+    ? `No open vulnerabilities in ${packageFilter}${vmLabel ? ` on ${vmLabel}` : ''}`
+    : isFiltered
+    ? 'No vulnerabilities match these filters'
+    : 'No open vulnerabilities';
+  const emptySubHeading = answersPackage
+    ? 'No open CVE finding is recorded for this package. Clear the Package filter to see the other findings.'
+    : isFiltered
+    ? 'Try adjusting or clearing the Severity, Status, VM, or Package filters.'
+    : 'Findings appear here after a VM package scan matches installed packages against the CVE database.';
 
   const groupData = groups.map((group) => {
     const groupSeverity = severityFromWeight(group.max_severity_weight);
@@ -502,12 +543,8 @@ const VmVulnerabilities = ({
             }
           : undefined
       }
-      emptyHeading={isFiltered ? 'No vulnerabilities match these filters' : 'No open vulnerabilities'}
-      emptySubHeading={
-        isFiltered
-          ? 'Try adjusting or clearing the Severity, Status, VM, or Package filters.'
-          : 'Findings appear here after a VM package scan matches installed packages against the CVE database.'
-      }
+      emptyHeading={emptyHeading}
+      emptySubHeading={emptySubHeading}
       showUpdatedEmptyData={true}
     />
   );
@@ -637,12 +674,12 @@ const VmVulnerabilities = ({
               }}
             />
           )}
-          {packageOptions.length > 0 && (
+          {packageChoices.length > 0 && (
             <FilterDropdown
               id='vm-vulnerability-package'
               label='Package'
               value={packageFilter}
-              options={packageOptions}
+              options={packageChoices}
               onSelect={(event: any) => {
                 setPage(0);
                 setPackageFilter(event?.target?.value || null);
