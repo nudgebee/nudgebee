@@ -10,7 +10,6 @@ import HelpBeeModal from '@components/helpbee';
 import ThreeDotsMenu from '@shared/ds/ThreeDotsMenu';
 import { TicketsIcon } from '@assets';
 import { getBrandingAsset } from '@hooks/useTenantBranding';
-import RecommendationJobDetails from '@components/k8s/common/RecommendationJobDetails';
 import { action } from 'src/utils/actionStyles';
 import { ds } from '@utils/colors';
 import type { ICustomTableRow } from './ec2/types';
@@ -191,7 +190,6 @@ const CloudAccountMetrics = (props: { accountId: string | undefined; heading: st
             showExpandable={true}
             pageNumber={page + 1}
           />
-          <RecommendationJobDetails jobName={'krr_scan'} />
         </ListingLayout.Body>
       </ListingLayout>
     </>

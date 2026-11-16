@@ -48,6 +48,34 @@ const (
 	scheduleJobRunnableName = "scheduled_integration_task"
 )
 
+// retiredScheduleJobs are schedule_jobs entries the Robusta agent wrote for jobs
+// nothing reports any more: rightsizing runs in ml-k8s-server and is tracked in
+// rightsizing_scan_attempts, and the helm compatibility check has no producer.
+// Left in place they freeze and read as overdue on Agent Health forever, so the
+// next schedule-state write for the account drops them. Named explicitly rather
+// than "not ours", so an entry another writer adds is never removed.
+var retiredScheduleJobs = map[string]bool{
+	"krr_scan":                     true,
+	"volume_analyzer":              true,
+	"k8s_helm_compatibility_check": true,
+}
+
+// pruneRetiredScheduleJobs returns `existing` without retiredScheduleJobs
+// entries, and the names it dropped.
+func pruneRetiredScheduleJobs(existing []any) (kept []any, pruned []string) {
+	kept = make([]any, 0, len(existing))
+	for _, e := range existing {
+		if entry, ok := e.(map[string]any); ok {
+			if name := scannerNameFromJobEntry(entry); retiredScheduleJobs[name] {
+				pruned = append(pruned, name)
+				continue
+			}
+		}
+		kept = append(kept, e)
+	}
+	return kept, pruned
+}
+
 // cronExpressionForScanner resolves the cron tag for either Job-based scanners
 // (ScannerCatalog) or direct-API scanners (DirectAPIScanners). Returns "" if
 // unknown — caller skips schedule-job tracking in that case.
@@ -164,6 +192,7 @@ func upsertScheduleJobState(ctx *security.RequestContext, account ScanAccount, s
 	}
 
 	existing, _ := connStatus["schedule_jobs"].([]any)
+	existing, pruned := pruneRetiredScheduleJobs(existing)
 	updated, prevExec := upsertScheduleJobsArray(existing, scannerName, cron, status, time.Now())
 
 	newJSON, err := json.Marshal(updated)
@@ -193,7 +222,7 @@ func upsertScheduleJobState(ctx *security.RequestContext, account ScanAccount, s
 		return
 	}
 	committed = true
-	logger.Info("scan_orchestrator: schedule-job state updated", "exec_count", prevExec+1, "cron", cron, "status", status)
+	logger.Info("scan_orchestrator: schedule-job state updated", "exec_count", prevExec+1, "cron", cron, "status", status, "pruned_retired", pruned)
 }
 
 // upsertScheduleJobsArray returns a new schedule_jobs slice with the entry for
