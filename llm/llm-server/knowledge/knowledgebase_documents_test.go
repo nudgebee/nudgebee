@@ -668,6 +668,26 @@ func TestSOPReviewMessages_ShortensCatalogDescriptions(t *testing.T) {
 	assert.Contains(t, system, "- k8s.workload_restart [workflow_task, narrow]: Restart a workload")
 }
 
+// A rule the procedure sets is kept as a constraint, but only on a prose step:
+// a step marked both a constraint and something to run stays something to run,
+// so the flag can never hide an action behind "information only".
+func TestParseSOPReview_Constraints(t *testing.T) {
+	reply := `{"summary": "s", "steps": [
+	 {"title": "Never restart checkout", "step_type": "prose", "excerpt": "Restart the deployment checkout", "constraint": true},
+	 {"title": "Restart checkout", "step_type": "command", "capability": "k8s.workload_restart", "excerpt": "Restart the deployment checkout", "constraint": true},
+	 {"title": "Background", "step_type": "prose", "excerpt": "Restart the deployment checkout"}
+	]}`
+	review, err := parseSOPReview(reply, sopReviewTestDocument, sopReviewTestCatalog)
+	require.NoError(t, err)
+	rule, restart, background := review.Steps[0], review.Steps[1], review.Steps[2]
+
+	assert.True(t, rule.Constraint)
+	assert.Equal(t, SOPBucketInformational, rule.Bucket)
+	assert.False(t, restart.Constraint, "only a prose step can be a constraint")
+	assert.Equal(t, SOPBucketNeedsApproval, restart.Bucket)
+	assert.False(t, background.Constraint)
+}
+
 // Reference material comes back as an empty plan, and a reply that is not JSON
 // is an error rather than an empty plan, since the two mean different things.
 func TestParseSOPReview_EmptyAndUnreadable(t *testing.T) {

@@ -19,6 +19,11 @@ export interface SOPPlanStep {
   input?: string;
   effect?: string;
   human_reason?: string;
+  excerpt?: string;
+  // The excerpt was found in the document, so it is the SOP's own words rather than the model's.
+  excerpt_found?: boolean;
+  // A rule the SOP sets ("Do not restart X"): nothing to run, but the automation must keep it.
+  constraint?: boolean;
 }
 
 export interface SOPPlan {
@@ -54,15 +59,21 @@ const stepLine = (step: SOPPlanStep, index: number): string => {
   }
 };
 
-// The brief for the builder. Information-only steps are left out: there is nothing to build for them.
+// The brief for the builder. Information-only steps are left out, as there is nothing to build for them,
+// except the rules the SOP sets: the builder is told to keep those. A rule is passed on only in the SOP's
+// own words (an excerpt found in the document), so a paraphrase can't reach the builder as a rule.
 export const sopAutomationBrief = (plan: SOPPlan): string => {
   const steps = plan.steps.filter((step) => step.bucket !== 'informational');
+  const rules = plan.steps.filter((step) => step.constraint && step.excerpt_found && step.excerpt);
   const lines = [
     `Build an automation from the reviewed SOP "${plan.title}". ${plan.summary}`.trim(),
     '',
     'Follow these steps in this order:',
     ...steps.map(stepLine),
     '',
+    ...(rules.length
+      ? ['The SOP sets these rules. Keep them: never add a step that breaks one.', ...rules.map((rule) => `- ${rule.excerpt}`), '']
+      : []),
     'Keep every step that changes a system behind an approval step, and stop the run when an approval is rejected. Use a manual trigger.',
   ];
   if (plan.truncated) {

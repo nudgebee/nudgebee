@@ -85,7 +85,11 @@ type SOPReviewStep struct {
 	Effect string `json:"effect,omitempty"`
 	// HumanReason says why a person must act or approve, in the model's words.
 	HumanReason string `json:"human_reason,omitempty"`
-	Bucket      string `json:"bucket"`
+	// Constraint marks a rule the procedure sets ("Do not restart X"): nothing to
+	// do, but an automation built from the plan must keep it. Only a prose step
+	// can be one, so a rule never becomes something to run.
+	Constraint bool   `json:"constraint,omitempty"`
+	Bucket     string `json:"bucket"`
 }
 
 // SOPReviewCoverage counts steps per bucket. Automatable is the share of steps
@@ -272,21 +276,22 @@ Read the document and list its steps in order. For each step decide:
   - "check": inspects a result to decide whether to go on.
   - "analysis": the assistant does it by reasoning over earlier results, with no system call: correlating evidence, finding a root cause, picking which items to look at, repeating steps for each item, writing up findings.
   - "decision": a person's judgement or sign-off decides what happens next (a business, risk or customer call). A choice the assistant can make from the evidence is "analysis", not "decision".
-  - "human_action": a person must do it: approve, contact someone, change a secret or a payment, anything irreversible or outside the platform.
-  - "prose": background with nothing to do.
+  - "human_action": a person must do it: approve, contact someone, change a secret or a payment, anything irreversible or outside the platform. A system change the document says needs a person's approval first ("Run X. It needs a person's approval.") is still a "command" with its capability: say why in human_reason, and the plan puts it behind an approval.
+  - "prose": background with nothing to do, or a rule the procedure sets (see "constraint").
 - capability: the ONE capability from the catalog that would carry the step out, copied exactly as listed. Leave it empty when nothing in the catalog does the step. Never make up a name and never pick one only because it sounds related: a wrong match is worse than none.
 - input: for a capability, what it would be called with, taken from the document (the command, query, resource or namespace). Empty otherwise.
-- effect: for a command or check, "read" when the input only reads (get, describe, logs, list, query, show) and "write" when it changes anything or you are not sure. Empty for other steps.
+- effect: for a command or check, "read" when the input only reads (get, describe, logs, list, query, show, or looking at a metric or a status) and "write" when it changes anything or you are not sure. Empty for other steps.
 - human_reason: when a person has to act or approve, one sentence saying why. Empty otherwise.
 - excerpt: the shortest exact text from the document that the step comes from, copied character for character.
+- constraint: true for a rule that forbids an action outright, such as "Do not restart X", "Never delete rows from Y" or "Do not silence the alert". Each such rule is its own step with step_type "prose", wherever it appears: in a list, inside another step or in a closing note. Whoever automates the procedure must keep it, so never drop it. An action the document allows under a condition ("Purge X only after the lead approves", "Scale up only if consumers are below 4") is not a rule: it is a step to do, with its condition in the title or human_reason. False for every step that is not such a rule.
 
 Choosing a capability:
 - Prefer a narrow capability (typed inputs) when the step gives everything it needs. When the step's literal command does not fit a narrow capability's inputs (for example "kubectl logs pod | grep error"), use the general-purpose one that runs the command as written instead of reshaping the step.
-- A check that names what to look at (a metric such as connections in use, a resource's status, the last rollout, a queue's depth) gets the read capability that fetches it, even when the document gives no literal command; put what to fetch in "input". Leave the capability empty only when the step does not say what to look at, such as "check the dependencies are healthy" with nothing more.
-- Headings, introductions and notes are not steps unless they ask for something to be done.
+- A check that names what to look at (a metric such as connections in use, a resource's status, the last rollout, a queue's depth) gets the read capability that fetches it, even when the document gives no literal command. That includes a check written as an outcome to confirm, such as "the database must be accepting connections and have free capacity", "free space on the volume is under 10%" or "the error rate is back to its baseline": it names what to read. Pick the capability that reads that system (a metrics capability for rates, latency, usage and counts over time; the database's query capability for the database's own state; the cluster CLI for workloads, rollouts and events; the broker's CLI for queues) and put what to fetch in "input". Leave the capability empty only when the step names nothing to look at, such as "check the dependencies are healthy" with nothing more, or when no capability in the catalog reads that system.
+- Headings, introductions and notes are not steps unless they ask for something to be done or set a rule (see "constraint").
 
 Reply with JSON only, no prose and no code fence:
-{"summary": "<one sentence on what this procedure is for>", "steps": [{"title": "<short imperative title>", "step_type": "<type>", "capability": "<catalog name or empty>", "input": "<input or empty>", "effect": "<read, write or empty>", "human_reason": "<reason or empty>", "excerpt": "<exact document text>"}]}
+{"summary": "<one sentence on what this procedure is for>", "steps": [{"title": "<short imperative title>", "step_type": "<type>", "capability": "<catalog name or empty>", "input": "<input or empty>", "effect": "<read, write or empty>", "human_reason": "<reason or empty>", "excerpt": "<exact document text>", "constraint": false}]}
 If the document is reference material with no procedure, reply with an empty "steps" list and say so in "summary".`
 
 func sopReviewMessages(title, text string, catalog []CapabilityDetail) []llms.MessageContent {
@@ -324,6 +329,7 @@ type sopReviewReply struct {
 		Effect      string `json:"effect"`
 		HumanReason string `json:"human_reason"`
 		Excerpt     string `json:"excerpt"`
+		Constraint  bool   `json:"constraint"`
 	} `json:"steps"`
 }
 
@@ -356,6 +362,7 @@ func parseSOPReview(reply, documentText string, catalog []CapabilityDetail) (*SO
 			Effect:      strings.ToLower(strings.TrimSpace(s.Effect)),
 			HumanReason: strings.TrimSpace(s.HumanReason),
 		}
+		step.Constraint = s.Constraint && step.StepType == SOPStepProse
 		step.ExcerptFound = step.Excerpt != "" && strings.Contains(normalizedDoc, oneLine(step.Excerpt))
 		if name := strings.TrimSpace(s.Capability); name != "" {
 			if c, ok := byName[name]; ok {

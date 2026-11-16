@@ -20,6 +20,11 @@ export const PLAN_BUCKETS = [
 
 const bucketOf = (key) => PLAN_BUCKETS.find((bucket) => bucket.key === key) || { label: key, tone: 'neutral' };
 
+// Who acts on a step. A rule the SOP sets ("Do not restart X") has nothing to run but must not read as
+// filler, so it is labelled as a rule.
+const stepWho = (step) =>
+  step.constraint ? <Label tone='warning'>Rule</Label> : <Label tone={bucketOf(step.bucket).tone}>{bucketOf(step.bucket).label}</Label>;
+
 const Caption = ({ children }) => <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)' }}>{children}</Typography>;
 
 Caption.propTypes = { children: PropTypes.node };
@@ -126,7 +131,7 @@ const KBDocumentPlan = ({ state, onGenerate, onBuildAutomation, canEdit }) => {
           tableData={plan.steps.map((step) => [
             { text: String(step.number) },
             { component: stepSource(step) },
-            { component: <Label tone={bucketOf(step.bucket).tone}>{bucketOf(step.bucket).label}</Label> },
+            { component: stepWho(step) },
             { component: stepCapability(step) },
             { text: step.human_reason || '—' },
           ])}

@@ -313,6 +313,38 @@ describe('KBDocumentsModal automation plan', () => {
     expect(body).toHaveTextContent('Agent tool · pass_through · read-only');
   });
 
+  it('labels a rule the SOP sets as a rule, not as information only', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({
+      data: {
+        ...PLAN,
+        steps: [
+          {
+            number: 1,
+            title: 'Never restart checkout',
+            excerpt: 'Do not restart checkout',
+            excerpt_found: true,
+            step_type: 'prose',
+            constraint: true,
+            bucket: 'informational',
+          },
+          { number: 2, title: 'Background', excerpt: 'Checkout serves carts', excerpt_found: true, step_type: 'prose', bucket: 'informational' },
+        ],
+        coverage: { total: 2, informational: 2, automatable_percent: 0 },
+      },
+      errors: [],
+    });
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+    const rule = (await within(body).findByText('Never restart checkout')).closest('tr');
+    expect(within(rule).getByText('Rule')).toBeInTheDocument();
+    const background = within(body).getByText('Background').closest('tr');
+    expect(within(background).getByText('Info only')).toBeInTheDocument();
+  });
+
   it('shows 0% rather than undefined% when the coverage has no percentage', async () => {
     const { automatable_percent: _dropped, ...coverage } = PLAN.coverage;
     apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(reviewed({ ...PLAN, coverage }));
@@ -495,6 +527,24 @@ describe('sopAutomationBrief', () => {
         { number: 3, title: 'Correlate', step_type: 'analysis', bucket: 'agent' },
         { number: 4, title: 'Escalate to the orders team', step_type: 'human_action', bucket: 'human', human_reason: 'Needs a ticket and Slack.' },
         { number: 5, title: 'Background', step_type: 'prose', bucket: 'informational' },
+        {
+          number: 6,
+          title: 'Never purge the DLQ',
+          excerpt: 'Do not purge orders-dlq',
+          excerpt_found: true,
+          step_type: 'prose',
+          bucket: 'informational',
+          constraint: true,
+        },
+        {
+          number: 7,
+          title: 'Never scale the consumers',
+          excerpt: 'Never scale the orders consumers',
+          excerpt_found: false,
+          step_type: 'prose',
+          bucket: 'informational',
+          constraint: true,
+        },
       ],
     });
     expect(brief).toContain('Build an automation from the reviewed SOP "Orders backlog". Drain the orders queue.');
@@ -507,6 +557,11 @@ describe('sopAutomationBrief', () => {
     expect(brief).toContain('3. Correlate: an AI step');
     expect(brief).toContain('4. Escalate to the orders team: a person must do this');
     expect(brief).not.toContain('Background');
+    expect(brief).toContain('The SOP sets these rules. Keep them: never add a step that breaks one.\n- Do not purge orders-dlq');
+    expect(brief).not.toContain('6.'); // a rule is not a step to build
+    // A rule whose quote isn't in the document may be the model's paraphrase, so it isn't passed on.
+    expect(brief).not.toContain('orders consumers');
+    expect(brief).not.toContain('Never scale');
     expect(brief).toContain('stop the run when an approval is rejected');
   });
 });
