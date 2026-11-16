@@ -206,7 +206,7 @@ env:
   # pullable without credentials. Set the _INSECURE flag when the registry's
   # certificate is from a private CA: scans run inside the scanned image, which
   # does not trust it.
-  TRIVY_DB_REPOSITORY: 'registry.nudgebee.com/trivy-db:latest'
+  TRIVY_DB_REPOSITORY: 'ghcr.io/nudgebee/trivy-db:2'
   # TRIVY_DB_REPOSITORY_INSECURE: 'true'
   # Support diagnostics bundle (Settings > Diagnostics).
   # Self-hosted only; the install chart sets it in the shared secret.

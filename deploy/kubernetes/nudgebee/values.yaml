@@ -713,7 +713,7 @@ services-server:
     # pullable without credentials. Set the _INSECURE flag when the registry's
     # certificate is from a private CA: scans run inside the scanned image, which
     # does not trust it.
-    TRIVY_DB_REPOSITORY: 'registry.nudgebee.com/trivy-db:latest'
+    TRIVY_DB_REPOSITORY: 'ghcr.io/nudgebee/trivy-db:2'
     # TRIVY_DB_REPOSITORY_INSECURE: 'true'
     LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 k8s-collector:

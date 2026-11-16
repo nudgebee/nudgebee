@@ -353,7 +353,7 @@ A pull secret reaches the platform pods and the agent's scanner and shell jobs. 
 
 ### Image scans without internet access
 
-Image scans download the Trivy vulnerability DB from `registry.nudgebee.com/trivy-db:latest` on every scan. The overlay points `services-server.env.TRIVY_DB_REPOSITORY` at your registry, and `images.txt` lists the DB with the images, so the same copy step mirrors it. Your copy must be readable without credentials. If your registry's certificate is from a private CA, also set:
+Image scans download the Trivy vulnerability DB from `ghcr.io/nudgebee/trivy-db:2` on every scan. The overlay points `services-server.env.TRIVY_DB_REPOSITORY` at your registry, and `images.txt` lists the DB with the images, so the same copy step mirrors it. Your copy must be readable without credentials. If your registry's certificate is from a private CA, also set:
 
 ```yaml
 services-server:

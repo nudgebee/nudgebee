@@ -47,7 +47,7 @@ func NovaImage() string      { return envOr("NOVA_IMAGE", defaultNovaImage) }
 // instead of Trivy's public default (mirror.gcr.io, then ghcr.io) so they do
 // not depend on upstream availability or rate limits. Matches the chart's
 // TRIVY_DB_REPOSITORY, which the registry overlay moves for air-gapped installs.
-const defaultTrivyDBRepository = "registry.nudgebee.com/trivy-db:latest"
+const defaultTrivyDBRepository = "ghcr.io/nudgebee/trivy-db:2"
 
 // TrivyDBRepository is the OCI repository image scans download the Trivy
 // vulnerability DB from.

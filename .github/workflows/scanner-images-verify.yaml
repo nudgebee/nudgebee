@@ -66,8 +66,10 @@ jobs:
 
           # images.go promises its defaults match the base chart. Compare the
           # bare refs rather than trying to map const names to env keys.
-          grep -oE '"ghcr\.io/[^"]+"' api-server/services/scan_orchestrator/images.go \
-            | tr -d '"' | sort -u > /tmp/go.refs
+          # Only the *Image constants: images.go also holds the Trivy DB ref,
+          # which is not a chart *_IMAGE pin.
+          grep -oE 'default[A-Za-z]+Image += +"ghcr\.io/[^"]+"' api-server/services/scan_orchestrator/images.go \
+            | grep -oE '"[^"]+"' | tr -d '"' | sort -u > /tmp/go.refs
           sed 's/^[A-Z_]* = //' /tmp/subchart.props | tr -d "'" | sort -u > /tmp/chart.refs
 
           if ! diff -u /tmp/chart.refs /tmp/go.refs; then
