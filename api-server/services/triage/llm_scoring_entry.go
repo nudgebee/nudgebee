@@ -425,6 +425,7 @@ func mintSignalVerdict(ctx context.Context, db *sqlx.DB, event *models.Event) (*
 		Query:     classificationPrompt(event, facts),
 		AccountId: accountID,
 		UserId:    systemUserID,
+		SessionId: triageSessionID(event.Id),
 		Async:     false,
 		Source:    "triage_classification",
 	})
@@ -435,6 +436,16 @@ func mintSignalVerdict(ctx context.Context, db *sqlx.DB, event *models.Event) (*
 		return nil, fmt.Errorf("empty classify response")
 	}
 	return parseVerdict(resp.Response[0])
+}
+
+// triageSessionID is the session a classification runs in. Its event-triage- prefix charges the call to the
+// investigation budget's cost, without counting it as an investigation (llm-server budget.CostOnlySession).
+// Without an event id the llm-server picks a fresh session, as before.
+func triageSessionID(eventID string) string {
+	if eventID == "" {
+		return ""
+	}
+	return "event-triage-" + eventID
 }
 
 // classificationPrompt builds the single-shot `@event_triage` query: the validated

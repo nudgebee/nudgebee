@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
 	"nudgebee/llm/events"
 	llmruntime "nudgebee/llm/llms/runtime"
@@ -775,6 +776,12 @@ func computeSimilarIncidents(ctx *security.RequestContext, db *sqlx.DB, run simi
 	if err != nil {
 		return nil, err
 	}
+	// The judge works on the event's investigation, so it spends the investigation budget.
+	if exceeded, reason := budget.CheckBudgetLimitsForReply(run.TenantID, run.AccountID, budget.ModuleInvestigation, ctx.GetLogger()); exceeded {
+		return nil, fmt.Errorf("similar incidents: %s", reason)
+	}
+	ctx = llmruntime.WithUsageLink(ctx, llmruntime.UsageLink{TenantID: run.TenantID,
+		SessionID: events.SessionIdPrefixEvent + "similar-" + run.EventID})
 	out, err := judgeSimilarIncidents(ctx, run.AccountID, run.JudgeUser, input)
 	if err != nil {
 		return nil, err

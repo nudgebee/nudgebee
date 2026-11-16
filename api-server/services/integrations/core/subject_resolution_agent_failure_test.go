@@ -45,7 +45,7 @@ func TestResolveSubjectNameViaAgent_LabelsCallFailure(t *testing.T) {
 	})
 
 	labels := alertLabels()
-	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "stderr spike", "", "", labels)
+	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "", "stderr spike", "", "", labels)
 
 	assert.Equal(t, "", name)
 	assert.Equal(t, "error", labels["nb_llm_match"])
@@ -66,7 +66,7 @@ func TestResolveSubjectNameViaAgent_LabelsEmptyResponse(t *testing.T) {
 	})
 
 	labels := alertLabels()
-	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "stderr spike", "", "", labels)
+	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "", "stderr spike", "", "", labels)
 
 	assert.Equal(t, "", name)
 	assert.Equal(t, "empty", labels["nb_llm_match"])

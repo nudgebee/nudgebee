@@ -223,7 +223,7 @@ func getEntityConversationCount(dbManager *common.DatabaseManager, entityType, e
 		WHERE %s
 		AND c.created_at >= DATE_TRUNC('%s', CURRENT_TIMESTAMP)
 		AND c.created_at < DATE_TRUNC('%s', CURRENT_TIMESTAMP) + INTERVAL '1 %s'
-	`, whereClause, period, period, period) + filter
+	`, whereClause, period, period, period) + filter + countExclusionFilter
 
 	var count int
 	err := dbManager.Db.Get(&count, query, entityId)

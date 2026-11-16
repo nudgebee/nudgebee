@@ -14,8 +14,10 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
 	"nudgebee/llm/events"
+	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	"nudgebee/llm/security/egressfilter"
 )
@@ -141,7 +143,21 @@ func foldPlaybookKey(db *sqlx.DB, ref events.PlaybookKeyRef) {
 		return
 	}
 	defer cancel()
-	foldPlaybookKeyWith(ctx, db, ref)
+	// The writer is part of investigating the alert, so it spends the investigation budget. Over the budget the
+	// folds stay queued and are merged once there is budget again.
+	tenant := ctx.GetSecurityContext().GetTenantId()
+	if exceeded, reason := budget.CheckBudgetLimitsForReply(tenant, ref.AccountId, budget.ModuleInvestigation, ctx.GetLogger()); exceeded {
+		ctx.GetLogger().Info("alert playbook: investigation budget reached, folds left queued", "reason", reason,
+			"account_id", ref.AccountId, "key", ref.Key)
+		return
+	}
+	foldPlaybookKeyWith(llmruntime.WithUsageLink(ctx, llmruntime.UsageLink{TenantID: tenant, SessionID: playbookSessionID(ref.Key)}), db, ref)
+}
+
+// playbookSessionID is the session the writer's calls are charged under; its event- prefix puts them in the
+// investigation budget (budget.ModuleForSession).
+func playbookSessionID(key string) string {
+	return events.SessionIdPrefixEvent + "playbook-" + key
 }
 
 // foldPlaybookKeyWith merges the alert's due folds under ctx, a batch at a time.

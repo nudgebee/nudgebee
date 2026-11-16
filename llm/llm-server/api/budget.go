@@ -591,7 +591,7 @@ func repliesPastCountLimit(accountId, sessionId, agentId, callerUserId string, e
 // admitted. The conversation lookup runs only after the strict check has failed.
 func checkChatBudgetAndRespond(c *gin.Context, tenantId, accountId, sessionId, agentId, callerUserId string, existing *core.Conversation, module string, logger *slog.Logger) bool {
 	exceeded, message := budget.CheckBudgetLimits(tenantId, accountId, module, logger)
-	if exceeded && repliesPastCountLimit(accountId, sessionId, agentId, callerUserId, existing) {
+	if exceeded && (budget.CostOnlySession(sessionId) || repliesPastCountLimit(accountId, sessionId, agentId, callerUserId, existing)) {
 		exceeded, message = budget.CheckBudgetLimitsForReply(tenantId, accountId, module, logger)
 	}
 	if !exceeded {

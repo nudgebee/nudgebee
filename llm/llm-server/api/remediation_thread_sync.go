@@ -854,7 +854,7 @@ func verdictPosts(view alertThreadView) []threadPost {
 // with that fingerprint (or that id) on the account.
 func syncAlertThreadOfSession(ctx *security.RequestContext, accountId, session string) {
 	alert, ok := strings.CutPrefix(session, events.SessionIdPrefixEvent)
-	if !ok || alert == "" || strings.HasPrefix(session, "event-rca-") || !remediationSlackOn(accountId) {
+	if !ok || alert == "" || strings.HasPrefix(session, "event-rca-") || events.IsPipelineSession(session) || !remediationSlackOn(accountId) {
 		return
 	}
 	eventId, err := newestEventOfAlert(ctx, accountId, alert)

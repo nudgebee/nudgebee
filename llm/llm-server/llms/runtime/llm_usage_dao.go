@@ -416,8 +416,8 @@ func (chat *usageDAO) InsertTokenUsage(record *TokenUsageRecord) error {
 			$31,
 			$32, $33,
 			$34, COALESCE($35::uuid, gen_random_uuid()),
-			(SELECT tenant_id FROM conv),
-			(SELECT session_id FROM conv),
+			COALESCE((SELECT tenant_id FROM conv), $36::uuid),
+			COALESCE((SELECT session_id FROM conv), $37::text),
 			(SELECT account_id FROM conv)
 		)
 	`
@@ -447,6 +447,7 @@ func (chat *usageDAO) InsertTokenUsage(record *TokenUsageRecord) error {
 		record.CostUsd,
 		record.ModelTier, record.TaskType,
 		record.LLMConfigSource, nullableUUID(record.ID),
+		nullableUUID(record.TenantID), nullableString(record.SessionID),
 	)
 
 	if err != nil {
@@ -470,6 +471,7 @@ func (chat *usageDAO) InsertTokenUsage(record *TokenUsageRecord) error {
 				record.CostUsd,
 				record.ModelTier, record.TaskType,
 				record.LLMConfigSource, nullableUUID(record.ID),
+				nullableUUID(record.TenantID), nullableString(record.SessionID),
 			)
 			if retryErr != nil {
 				return fmt.Errorf("failed to insert token usage (retry without agent_id): %w", retryErr)
@@ -493,6 +495,14 @@ func nullableFloatOr(v sql.NullFloat64, fallback float64) float64 {
 // driver inserts SQL NULL instead of trying to parse "" as a uuid.
 // Returns the original string when non-empty.
 func nullableUUID(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// nullableString converts an empty string to a nil interface so the driver writes SQL NULL.
+func nullableString(s string) any {
 	if s == "" {
 		return nil
 	}

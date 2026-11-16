@@ -35,6 +35,7 @@ var goPlaybookChatFold = func(work func()) { go work() }
 func queueChatPlaybookFold(ctx *security.RequestContext, request core.NBAgentRequest) {
 	session := request.SessionId
 	if !strings.HasPrefix(session, events.SessionIdPrefixEvent) || strings.HasPrefix(session, events.SessionIdPrefixEventRCA) ||
+		events.IsPipelineSession(session) ||
 		request.MessageId == "" || request.AccountId == "" {
 		return
 	}

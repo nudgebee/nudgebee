@@ -55,7 +55,7 @@ var sessionOfConversation = func(conversationId string) string {
 // investigation finished after the plan was written (the card then offers Approve anyway and Deny and re-check).
 func remediationApprovalDetails(ctx *security.RequestContext, request core.NBAgentRequest, _ core.FollowupRequest) map[string]any {
 	alert, ok := strings.CutPrefix(request.SessionId, events.SessionIdPrefixEvent)
-	if !ok || alert == "" || !remediationSlackOn(request.AccountId) {
+	if !ok || alert == "" || events.IsPipelineSession(request.SessionId) || !remediationSlackOn(request.AccountId) {
 		return nil
 	}
 	eventId, err := newestEventOfAlert(ctx, request.AccountId, alert)

@@ -1197,7 +1197,7 @@ func parseMetricFromMonitorQuery(monitorQuery string) (string, error) {
 // backfill (see webhook_subject_mappings.go); the applicationNames argument is
 // ignored — the agent sources the running services itself, server-side and cached.
 func CallChatCompletionAPI(sc *security.RequestContext, accountId, title, applicationNames string) string {
-	return core.ResolveSubjectNameViaAgent(sc, accountId, title, "", "", map[string]string{})
+	return core.ResolveSubjectNameViaAgent(sc, accountId, "", title, "", "", map[string]string{})
 }
 
 func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings []core.IntegrationConfigValue, accountId, webhookPayloadString string) ([]core.EventIncomingWebhook, error) {
@@ -2228,7 +2228,7 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 			// The webhook_subject_name_extractor agent owns the running-services and
 			// historical context (fetched + cached server-side), so we send only the
 			// alert and receive the matched service name.
-			serviceName := core.ResolveSubjectNameViaAgent(sc, accountId, cleanTitle, p.Body, "", labels)
+			serviceName := core.ResolveSubjectNameViaAgent(sc, accountId, findingId, cleanTitle, p.Body, "", labels)
 			sc.GetLogger().Info("LLM returned service name", "service_name", serviceName, "title", cleanTitle)
 			resolutionResult := "not_found"
 			if serviceName != "" {

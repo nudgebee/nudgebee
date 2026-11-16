@@ -4147,7 +4147,7 @@ func resolveSubjectUsingLLM(sc *security.RequestContext, parsedPayload *core.Eve
 	}
 	tenantId := sc.GetSecurityContext().GetTenantId()
 
-	name := core.ResolveSubjectNameViaAgent(sc, accountId,
+	name := core.ResolveSubjectNameViaAgent(sc, accountId, parsedPayload.EventId,
 		parsedPayload.EventTitle, parsedPayload.EventDescription,
 		parsedPayload.Investigation.SourceUrl, parsedPayload.Investigation.Labels)
 	if name == "" {
