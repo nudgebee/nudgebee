@@ -181,6 +181,12 @@ class NotificationProcessor:
             task["template_type"] = task["type"]
         if "template_params" not in task and "parameters" in task:
             task["template_params"] = task["parameters"]
+        # The daily events summary carries its own subject with its attention
+        # data, so the mail and its delivery record both use it. The top-level
+        # subject is the previous layout's, kept for an older notifications-server.
+        attention = (task.get("template_params") or {}).get("attention")
+        if isinstance(attention, dict) and attention.get("subject"):
+            task["subject"] = attention["subject"]
 
     async def process_task(self, headers, task):
         attempt = self._attempt(headers)
