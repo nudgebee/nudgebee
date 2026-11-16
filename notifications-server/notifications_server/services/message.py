@@ -78,6 +78,7 @@ from notifications_server.message_templates.google_chat.finding import get_markd
 from notifications_server.message_templates.base import is_resolved
 from notifications_server.message_templates.ms_teams.finding import get_ms_teams_finding_message_template
 from notifications_server.services.ms_teams import card_actions
+from notifications_server.services.ms_teams import remediation_thread as teams_remediation_thread
 from notifications_server.services.ms_teams.bot_sender import (
     AppNotInTeamError,
     TeamsBotError,
@@ -1603,6 +1604,13 @@ class MessageService:
         # report the anomaly as unsupported.
         return [failure("system", INTERNAL_ERROR)]
 
+    async def _post_waiting_remediation_teams_cards(self, tenant_id, fingerprint):
+        """Remediation posts that arrived before the alert had a Teams card go in its thread now."""
+        try:
+            await asyncio.to_thread(teams_remediation_thread.flush_pending, tenant_id, fingerprint)
+        except Exception as e:
+            LOG.warning("Posting waiting remediation Teams posts for %s failed: %s", fingerprint, e)
+
     async def _post_waiting_remediation_cards(self, tenant_id, fingerprint):
         """Remediation posts that arrived before the alert had a Slack thread (#40734) go in it now."""
         try:
@@ -1628,9 +1636,11 @@ class MessageService:
             )
             delivery_records.fill_all(new_sent_notifications, dispatch, platform_responses)
             if new_sent_notifications and await MessageService._save_after_send(session, new_sent_notifications):
-                # Remediation posts may be waiting for this alert's new Slack thread (#40734).
+                # Remediation posts may be waiting for this alert's new Slack or Teams thread.
                 if any(n.slack_thread_id for n in new_sent_notifications):
                     await self._post_waiting_remediation_cards(tenant_id, fingerprint)
+                if any(n.teams_message_id and n.platform == "ms_teams" for n in new_sent_notifications):
+                    await self._post_waiting_remediation_teams_cards(tenant_id, fingerprint)
         elif type_ in template_mapping:
             platform_responses = await self.send_template_notification(
                 session, tenant_id, kwargs, type_, installed_platforms

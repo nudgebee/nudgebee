@@ -29,6 +29,20 @@ TEAM, CHANNEL, THREAD, FP = "T1", "C1", "1700000000.000100", "fp-1"
 TOKEN = f"remediation:{TENANT}:{ACCOUNT}:{EVENT}:pv-1:1"
 
 
+class InlineSends:
+    """rt.TEAMS_SENDS, run in the caller's thread."""
+
+    def submit(self, fn, *args):
+        from concurrent.futures import Future
+
+        future = Future()
+        try:
+            future.set_result(fn(*args))
+        except Exception as e:
+            future.set_exception(e)
+        return future
+
+
 @pytest.fixture
 def db(monkeypatch):
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -42,6 +56,8 @@ def db(monkeypatch):
             )
         )
     monkeypatch.setattr(rt, "sync_engine", engine)
+    # The Teams thread is drawn beside Slack's; one in-memory connection can't serve both threads at once.
+    monkeypatch.setattr(rt, "TEAMS_SENDS", InlineSends())
     return engine
 
 

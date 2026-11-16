@@ -31,6 +31,20 @@ PLAN_TOKEN = f"remediation-plan:{TENANT}:{ACCOUNT}:{EVENT}:pv-2"
 RUN_TOKEN = f"remediation-run:{TENANT}:{ACCOUNT}:{EVENT}:{RUN}"
 
 
+class InlineSends:
+    """rt.TEAMS_SENDS, run in the caller's thread."""
+
+    def submit(self, fn, *args):
+        from concurrent.futures import Future
+
+        future = Future()
+        try:
+            future.set_result(fn(*args))
+        except Exception as e:
+            future.set_exception(e)
+        return future
+
+
 # --- fixtures ---------------------------------------------------------------------------------------------------
 
 
@@ -64,6 +78,8 @@ def db(monkeypatch):
         )
         s.commit()
     monkeypatch.setattr(rt, "sync_engine", engine)
+    # The Teams thread is drawn beside Slack's; one in-memory connection can't serve both threads at once.
+    monkeypatch.setattr(rt, "TEAMS_SENDS", InlineSends())
     return engine
 
 

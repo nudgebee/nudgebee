@@ -28,6 +28,8 @@ from notifications_server.services.messaging_installations import (
     slack_team_owners,
 )
 from notifications_server.services.ms_teams import card_actions, connect_link
+from notifications_server.services.ms_teams import remediation_actions as teams_remediation
+from notifications_server.services.ms_teams import remediation_thread as teams_remediation_thread
 from notifications_server.services.ms_teams import thinking as teams_thinking
 from notifications_server.services.ms_teams.answer_card import answer_card
 from notifications_server.services.ms_teams.bot_sender import TeamsBotError, card_activity, get_sender
@@ -112,6 +114,12 @@ _DELIMITER_PATTERN = re.compile(r"([,;:])\s+")
 # that same conversation instead of starting an unrelated one.
 EVENT_CONVERSATION_SESSION_PREFIX = "event-"
 NO_ALERT_ACCOUNT_ACCESS = "You don't have access to this alert's account, so I can't discuss it."
+TEAMS_APPROVAL_NOT_POSTED = (
+    "I need your approval for the next step, but its card couldn't be posted here. Ask me again in a moment."
+)
+TEAMS_DUPLICATE_POINTER = (
+    "This alert is a duplicate: its fixes and approvals are in the main alert's thread. Ask there."
+)
 # llm-server answers an async chat with 202 once it has routed the question,
 # which can include an LLM call, so the read gets more room than the connect.
 LLM_CHAT_TIMEOUT = (10, 60)
@@ -2184,6 +2192,10 @@ class Events:
                 LOG.error("No conversation reference found in cached entry for Teams followup")
                 return
 
+            if teams_remediation.followup_card_needed(follow_up, cached_entry):
+                await self._post_teams_approval_card(follow_up, cached_entry, conversation_id)
+                return
+
             if followup_options:
                 # Create Adaptive Card with clickable buttons for follow-up options
                 adaptive_card = self.common_service.create_teams_followup_card(followup_question, followup_options)
@@ -2211,6 +2223,31 @@ class Events:
                 await self.common_service.teams_reply_from_conversation_reference(
                     conversation_ref, payload.response, cached_entry.get("teams_id")
                 )
+
+    async def _post_teams_approval_card(self, follow_up, cached_entry, conversation_id: str):
+        """A plan step's approval in an alert's Teams thread: the signed approval card, in place of the Thinking
+        card when there is one. Only that card answers it: the agent and message ids an earlier follow-up cached
+        in the thread are dropped, and these are never cached, so no unsigned button or typed reply answers it."""
+        ref = cached_entry.get("conversation_reference") or {}
+        card = teams_remediation.approval_card(follow_up, cached_entry)
+        activity = card_activity(card)
+        await event_cache.aio.remove_event_keys(conversation_id, ["agent_id", "message_id"])
+        message_id = await teams_thinking.replace(conversation_id, ref, activity)
+        if not message_id:
+            try:
+                message_id = await asyncio.to_thread(
+                    get_sender().send, ref.get("service_url"), ref.get("conversation_id"), activity
+                )
+            except TeamsBotError as e:
+                LOG.warning("Posting a Teams approval card in %s failed: %s", conversation_id, e)
+                await self.common_service.teams_reply_from_conversation_reference(
+                    ref, TEAMS_APPROVAL_NOT_POSTED, cached_entry.get("teams_id")
+                )
+                return
+        if message_id:
+            await asyncio.to_thread(
+                teams_remediation.store_approval_card, cached_entry, ref.get("conversation_id"), message_id, card
+            )
 
     async def handle_teams_error_response(self, payload, cached_entry, conversation_id: str):
         """Tell the Teams thread the run failed. ``payload.response`` is a raw
@@ -2439,6 +2476,10 @@ class Events:
                 await self._handle_exit(activity, thread_ts, teams_account_id)
                 return
 
+            if alert and await asyncio.to_thread(self._teams_loop_on, alert):
+                if await self._handle_teams_alert_thread(activity, alert, cleaned_text, teams_account_id, user_email):
+                    return
+
             cached_entry = await self.cache.aio.get_event_entry(thread_ts)
             if cached_entry and cached_entry.get("account_id") and str(cached_entry.get("tenant_id")) in workspaces:
                 LOG.debug(f"Continuing existing Teams conversation for {conversation_id}")
@@ -2565,8 +2606,64 @@ class Events:
         return {
             "tenant_id": tenant_id,
             "account_id": stored["account_id"],
+            "fingerprint": stored.get("fingerprint"),
             "context": card_actions.card_text(stored["card"])[:TEAMS_ALERT_CONTEXT_LIMIT],
         }
+
+    def _teams_loop_on(self, alert) -> bool:
+        """Whether the remediation loop is on for an alert's tenant (its Teams thread then joins the alert's
+        conversation). Never fatal: a flag that can't be read counts as off here, so the thread works as before."""
+        if not alert.get("fingerprint"):
+            return False
+        try:
+            from notifications_server.services.remediation_thread import loop_on
+
+            with Session(self.session.get_bind()) as session:
+                return loop_on(session, alert["tenant_id"])
+        except Exception as e:
+            LOG.warning("Reading the remediation loop flag for a Teams thread failed: %s", e)
+            return False
+
+    async def _handle_teams_alert_thread(self, activity, alert, text, teams_account_id, user_email) -> bool:
+        """A message in an alert's Teams thread with the loop on goes to the alert's own conversation
+        (event-<fingerprint>) as the person who wrote it, as in Slack. While an approval waits, llm-server refuses a new
+        message and the person is pointed to the card (_process_teams_message). A duplicate's thread points to the main
+        alert's. False when the thread can't be joined (its team is no longer connected): the message then goes on as
+        before."""
+        conversation_id = activity.conversation.id
+        if await asyncio.to_thread(self._teams_duplicate_of, alert):
+            await self.common_service.teams_reply(activity, TEAMS_DUPLICATE_POINTER, teams_account_id)
+            return True
+        user_id = await self._alert_account_user_async(alert, user_email)
+        entry = await asyncio.to_thread(
+            teams_remediation_thread.alert_entry, alert["tenant_id"], conversation_id, user_id, teams_account_id, text
+        )
+        if entry is None:
+            return False
+        entry["alert_context"] = alert.get("context")
+        entry["conversation_reference"] = self._extract_conversation_reference(activity)
+        await self.cache.aio.cache_event_entry(conversation_id, entry)
+        await self._process_teams_message(activity, entry, text, teams_account_id)
+        return True
+
+    def _teams_duplicate_of(self, alert) -> bool:
+        """Whether an alert's thread is a duplicate's whose main alert has a Teams thread: its fixes and approvals are
+        there, as in Slack (_point_to_main_thread). False when the main alert isn't in Teams: the thread works as
+        before."""
+        from notifications_server.services.remediation_thread import episode_main
+
+        try:
+            with Session(self.session.get_bind()) as session:
+                main = episode_main(session, alert["tenant_id"], alert["fingerprint"])
+                if not main:
+                    return False
+                return (
+                    teams_remediation_thread.latest_teams_post(session, main, uuid.UUID(str(alert["tenant_id"])))
+                    is not None
+                )
+        except Exception as e:
+            LOG.warning("Looking up the main alert of a Teams thread failed: %s", e)
+            return False
 
     @staticmethod
     def _extract_conversation_reference(activity):
@@ -2728,6 +2825,15 @@ class Events:
             if thinking:
                 await teams_thinking.start_poller(thread_ts)
 
+        except aiohttp.ClientError as e:
+            # An older follow-up's button while a step's approval waits: only the approval card answers it.
+            pending = (cached_entry or {}).get("alert_thread") and is_conversation_pending_followup_error(
+                getattr(e, "error_response", None)
+            )
+            text = teams_remediation.USE_THE_CARD if pending else "Hmm, I couldn't process that. Mind trying again?"
+            if not pending:
+                LOG.error(f"Failed to handle Teams followup selection: {e}")
+            await self._teams_reply_in_thinking(activity, cached_entry or {}, text, teams_account_id, thinking)
         except Exception as e:
             LOG.error(f"Failed to handle Teams followup selection: {e}")
             await self._teams_reply_in_thinking(
@@ -2755,6 +2861,9 @@ class Events:
             }
             if alert_context:
                 payload["channel_context"] = alert_context
+            if cached_entry.get("reply_ref"):
+                # An alert thread's answers come back to it by this, not by the alert's shared conversation.
+                payload["reply_ref"] = cached_entry["reply_ref"]
             headers = {
                 "x-tenant-id": cached_entry["tenant_id"],
                 "x-user-id": cached_entry["user_id"],
@@ -2773,9 +2882,10 @@ class Events:
             LOG.error(f"Failed to process Teams message: {e}")
             status = getattr(e, "status", None)
             error_response = getattr(e, "error_response", None)
-            await self._teams_reply_in_thinking(
-                activity, cached_entry, self._llm_error_reply(status, error_response), teams_account_id, thinking
-            )
+            reply = self._llm_error_reply(status, error_response)
+            if cached_entry.get("alert_thread") and is_conversation_pending_followup_error(error_response):
+                reply = teams_remediation.USE_THE_CARD  # llm-server waits on the approval card's answer
+            await self._teams_reply_in_thinking(activity, cached_entry, reply, teams_account_id, thinking)
         except Exception as e:
             LOG.error(f"Failed to process Teams message: {e}")
             await self._teams_reply_in_thinking(
