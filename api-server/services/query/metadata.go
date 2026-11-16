@@ -4389,6 +4389,14 @@ var table_metadata = map[string]TableDefinition{
 				Type: ColumnDefinitionTypeString,
 				Def:  "COALESCE(r1.v_package_name, r1.recommendation -> 'package' ->> 'name')",
 			},
+			// Whether the vendor has released a fix for a VM package-scan finding.
+			// fixed_version stays on the per-finding payload (it is not promoted to
+			// the vulnerabilities row), so the filter needs no join. The /vm list
+			// filters on it to hide findings nobody can act on.
+			"has_fix": {
+				Type: ColumnDefinitionTypeBoolean,
+				Def:  "(COALESCE(r1.recommendation ->> 'fixed_version', '') <> '')",
+			},
 			// The resources behind a group, as one comma-separated string — a VM
 			// grouping's rows name the machines the CVE or package was found on.
 			// In joinRequiringCols above: resource_name comes from the join.
@@ -6483,6 +6491,14 @@ var table_metadata = map[string]TableDefinition{
 			"package_name": {
 				Type: ColumnDefinitionTypeString,
 				Def:  "COALESCE(r1.v_package_name, r1.recommendation -> 'package' ->> 'name')",
+			},
+			// Whether the vendor has released a fix for a VM package-scan finding.
+			// fixed_version stays on the per-finding payload (it is not promoted to
+			// the vulnerabilities row), so the filter needs no join. The /vm list
+			// filters on it to hide findings nobody can act on.
+			"has_fix": {
+				Type: ColumnDefinitionTypeBoolean,
+				Def:  "(COALESCE(r1.recommendation ->> 'fixed_version', '') <> '')",
 			},
 			"deleted_version": {
 				Type: ColumnDefinitionTypeFloat,

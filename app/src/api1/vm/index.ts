@@ -804,6 +804,7 @@ const apiVm = {
   async listVulnerabilities({
     accountId,
     status,
+    hasFix,
     limit = 10,
     offset = 0,
     ...scope
@@ -811,10 +812,12 @@ const apiVm = {
     accountId: string | string[];
     /** Row statuses to list; defaults to the open ones. */
     status?: string[];
+    /** true: only findings with a released fix. Omit to list all. */
+    hasFix?: boolean;
     limit?: number;
     offset?: number;
   }) {
-    const where = vmVulnerabilityWhere(accountId, vmVulnerabilityScopeFilters(scope), status);
+    const where = vmVulnerabilityWhere(accountId, { ...vmVulnerabilityScopeFilters(scope), ...(hasFix ? { has_fix: { _eq: true } } : {}) }, status);
     const response = await queryGraphQLCached(LIST_VM_VULNERABILITIES.replaceAll('__WHERE__', gqlStringify(where)), 'ListVmVulnerabilities', {
       limit,
       offset,
@@ -849,6 +852,7 @@ const apiVm = {
     accountId,
     grouping,
     status,
+    hasFix,
     limit = 10,
     offset = 0,
     includeTotal = true,
@@ -860,6 +864,8 @@ const apiVm = {
     grouping: VmVulnerabilityGrouping;
     /** Row statuses to group; defaults to the open ones. */
     status?: string[];
+    /** true: only findings with a released fix. Omit to list all. */
+    hasFix?: boolean;
     limit?: number;
     offset?: number;
     /** Drop the group-count round trip when the caller only wants a top-N. */
@@ -875,7 +881,7 @@ const apiVm = {
     const dimension = GROUPING_DIMENSIONS[grouping];
     // Same scope filters the flat list takes, so a grouping stays correct when
     // the view is already narrowed to one VM / package / CVE.
-    const where = vmVulnerabilityWhere(accountId, vmVulnerabilityScopeFilters(scope), status);
+    const where = vmVulnerabilityWhere(accountId, { ...vmVulnerabilityScopeFilters(scope), ...(hasFix ? { has_fix: { _eq: true } } : {}) }, status);
     const listVms = includeVms && dimension.canListVms;
     const groupColumns = [...dimension.groupBy, 'count', 'max_severity_weight', ...(listVms ? ['resource_names'] : [])];
     const query = VULNERABILITY_GROUPS.replaceAll('__TOTAL__', includeTotal ? VULNERABILITY_GROUPS_TOTAL : '')

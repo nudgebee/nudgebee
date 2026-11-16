@@ -423,3 +423,19 @@ func TestRecommendationSecurityGroupings_DistinctCountKeepsCleanImages(t *testin
 	listed := generate(QueryRequest{Columns: cols("vulnerability_id", "count"), GroupBy: []string{"vulnerability_id"}})
 	assert.NotContains(t, listed, cleanImages, "the per-CVE listing must not get a NULL-CVE bucket")
 }
+
+func TestRecommendationGroupings_HasFixFilterNeedsNoVulnerabilityJoin(t *testing.T) {
+	for _, table := range []string{"recommendation_groupings_v2", "recommendations_v2"} {
+		t.Run(table, func(t *testing.T) {
+			request := QueryRequest{
+				Table:   table,
+				Columns: cols("id"),
+				Where:   QueryWhereClause{Binary: BinaryWhereClause{"has_fix": {Eq: true}}},
+			}
+			sql, err := GenerateSqlQuery(security.NewRequestContextForSuperAdmin(nil, nil, nil), "", request, table_metadata[table])
+			require.NoError(t, err)
+			assert.Contains(t, sql, "r1.recommendation ->> 'fixed_version'")
+			assert.NotContains(t, sql, "LEFT JOIN vulnerabilities v ON")
+		})
+	}
+}

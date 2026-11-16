@@ -10,6 +10,7 @@ import { Chip } from '@ui/Chip';
 import { Label } from '@ui/Label';
 import Datetime from '@shared/format/Datetime';
 import { ToggleGroup } from '@ui/ToggleGroup';
+import { Switch } from '@ui/Switch';
 import DownloadButton from '@shared/buttons/DownloadButton';
 import TicketLink from '@shared/links/TicketLink';
 import { useTenantBranding } from '@hooks/useTenantBranding';
@@ -176,6 +177,8 @@ interface VmVulnerabilitiesProps {
   packageName?: string;
   /** Embedded in an expandable row: drops the card chrome, tabs, and VM subtext. */
   embedded?: boolean;
+  /** Embedded only: list just the findings that have a released fix. Inherited from the parent's toggle so group counts and rows agree. */
+  fixableOnly?: boolean;
   /** Severity to open with. Set when a summary card links in pre-filtered. */
   initialSeverity?: string;
   /**
@@ -220,6 +223,7 @@ const VmVulnerabilities = ({
   vulnSearch,
   packageName,
   embedded = false,
+  fixableOnly = false,
   initialSeverity,
   scopeLabel,
   onClearScope,
@@ -233,6 +237,10 @@ const VmVulnerabilities = ({
   const [total, setTotal] = useState(0);
   const [severity, setSeverity] = useState<string | null>(initialSeverity || null);
   const [statusFilter, setStatusFilter] = useState<string>('Open');
+  // Findings with no released fix cannot be acted on, so they start hidden. A link that
+  // arrives scoped (a CVE, package, severity or VM from a count that includes them)
+  // starts with them shown, or it would land on a list smaller than the number clicked.
+  const [showUnfixed, setShowUnfixed] = useState(!embedded && Boolean(vulnId || packageName || cloudResourceId || initialSeverity));
   const [grouping, setGrouping] = useState<VmVulnerabilityGrouping | 'all'>('all');
   const [ticketFinding, setTicketFinding] = useState<VmVulnerability | null>(null);
   // Flat findings had no detail view at all — the scan already stores a
@@ -265,6 +273,8 @@ const VmVulnerabilities = ({
 
   // Embedded instances never show the tabs, so grouping stays 'all' for them.
   const isGrouped = grouping !== 'all';
+  // Dismissed and snoozed findings are mostly the ones with no fix, so the filter is for the Open view only.
+  const hideUnfixed = embedded ? fixableOnly : !showUnfixed && statusFilter !== 'Dismissed';
   // Embedded scope comes from the row that opened it and cannot be changed;
   // everywhere else the dropdowns own it.
   const vmScope = (embedded ? cloudResourceId : vmFilter) || undefined;
@@ -294,6 +304,7 @@ const VmVulnerabilities = ({
       packageName: packageScope,
       severity: severity || undefined,
       status: statusFilter === 'Dismissed' ? ['Dismissed'] : undefined,
+      hasFix: hideUnfixed ? true : undefined,
     };
     const request =
       grouping === 'all'
@@ -320,7 +331,7 @@ const VmVulnerabilities = ({
       .finally(() => {
         if (isLatest()) setLoading(false);
       });
-  }, [accountId, vmScope, vulnId, searchScope, packageScope, severity, statusFilter, grouping, page, rowsPerPage, beginRequest]);
+  }, [accountId, vmScope, vulnId, searchScope, packageScope, severity, statusFilter, hideUnfixed, grouping, page, rowsPerPage, beginRequest]);
 
   useEffect(() => {
     fetchRows();
@@ -572,6 +583,7 @@ const VmVulnerabilities = ({
                       accountId={accountId}
                       accountsById={accountsById}
                       embedded
+                      fixableOnly={hideUnfixed}
                       vulnSearch={appliedSearch || undefined}
                       {...groupScope(group)}
                     />
@@ -748,6 +760,17 @@ const VmVulnerabilities = ({
               }}
             />
           )}
+          {!embedded && statusFilter !== 'Dismissed' && (
+            <Switch
+              size='sm'
+              label='Show findings with no fix'
+              checked={showUnfixed}
+              onChange={(_event, checked) => {
+                setPage(0);
+                setShowUnfixed(checked);
+              }}
+            />
+          )}
           {scopeLabel ? (
             <Chip variant='filter' size='sm' tone='info' onDismiss={onClearScope} sx={{ alignSelf: 'center' }}>
               {scopeLabel}
@@ -755,6 +778,7 @@ const VmVulnerabilities = ({
           ) : null}
           <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500], alignSelf: 'center' }}>
             {statusFilter === 'Dismissed' ? 'Dismissed or snoozed findings only' : 'Open findings only'}
+            {hideUnfixed ? ', fix available' : ''}
           </Typography>
         </ListingLayout.Toolbar>
         <ListingLayout.Body>{table}</ListingLayout.Body>
