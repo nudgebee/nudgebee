@@ -99,9 +99,9 @@ PAYLOAD_BATCH = 500
 # Label keys a chunk's payload ``metadata`` carries (processing.KB_LABEL_KEYS,
 # kept in step by a test); stripped from the copies handed to the classifier so
 # a stale label from an earlier run can never be mistaken for a fresh result.
-_LABEL_KEYS = ("kind", "shape", "capabilities", "capabilities_extracted")
+_LABEL_KEYS = ("kind", "shape", "capabilities", "capabilities_extracted", "capabilities_extractor")
 # The labels a re-extraction may add to a document that already has its kind and shape.
-_CAPABILITY_KEYS = ("capabilities", "capabilities_extracted")
+_CAPABILITY_KEYS = ("capabilities", "capabilities_extracted", "capabilities_extractor")
 # The kinds that make a chunk count as classified (processing._KB_KINDS).
 _KINDS = ["sop", "knowledge"]
 
@@ -262,13 +262,17 @@ def _any_point(client, collection_name: str, *, labelled: bool) -> bool:
 
 
 def _any_ungrounded_point(client, collection_name: str) -> bool:
-    """Whether the collection holds a classified point whose capabilities were never
-    extracted against a real catalog (no ``capabilities_extracted`` stamp): labelled
-    before the catalog existed, or while it was unreachable. Decided by Qdrant in one
-    filtered request, like _any_point."""
+    """Whether the collection holds a classified point whose capabilities were not
+    extracted by the current extractor (processing.CAPABILITY_EXTRACTOR_VERSION):
+    labelled before the catalog existed, while it was unreachable, or by an older
+    extraction. Decided by Qdrant in one filtered request, like _any_point."""
     from qdrant_client import models
 
-    stamped = models.FieldCondition(key="metadata.capabilities_extracted", match=models.MatchValue(value=True))
+    from rag.core.documents.processing import CAPABILITY_EXTRACTOR_VERSION
+
+    stamped = models.FieldCondition(
+        key="metadata.capabilities_extractor", range=models.Range(gte=CAPABILITY_EXTRACTOR_VERSION)
+    )
     points, _ = client.scroll(
         collection_name=collection_name,
         scroll_filter=models.Filter(must=[_kind_condition()], must_not=[stamped]),
@@ -316,8 +320,12 @@ def _is_labelled(point) -> bool:
 
 
 def _is_grounded(point) -> bool:
-    """Capabilities were extracted against a real catalog (see processing.KB_LABEL_KEYS)."""
-    return bool(_metadata(point).get("capabilities_extracted"))
+    """Capabilities were extracted against a real catalog by the current extractor
+    (see processing.KB_LABEL_KEYS)."""
+    from rag.core.documents.processing import CAPABILITY_EXTRACTOR_VERSION
+
+    version = _metadata(point).get("capabilities_extractor")
+    return isinstance(version, int) and version >= CAPABILITY_EXTRACTOR_VERSION
 
 
 def _position(point) -> int:

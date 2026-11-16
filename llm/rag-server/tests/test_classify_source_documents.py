@@ -456,6 +456,7 @@ def test_a_document_classified_against_a_real_catalog_that_names_nothing_is_stil
 
     assert doc.metadata["capabilities"] == []
     assert doc.metadata["capabilities_extracted"] is True
+    assert doc.metadata["capabilities_extractor"] == processing.CAPABILITY_EXTRACTOR_VERSION
 
 
 def test_a_response_without_a_capabilities_list_is_not_stamped_as_extracted(monkeypatch):
@@ -469,6 +470,7 @@ def test_a_response_without_a_capabilities_list_is_not_stamped_as_extracted(monk
 
     assert doc.metadata["capabilities"] == []
     assert "capabilities_extracted" not in doc.metadata
+    assert "capabilities_extractor" not in doc.metadata
 
 
 def test_capabilities_not_in_the_real_catalog_are_dropped_not_trusted(monkeypatch):
@@ -912,6 +914,7 @@ def test_only_the_label_fields_are_read_from_the_nested_metadata_payload(qdrant)
         "metadata.shape",
         "metadata.capabilities",
         "metadata.capabilities_extracted",
+        "metadata.capabilities_extractor",
     ]
     assert call["with_vectors"] is False
     assert labels == {_hex_id("a"): _labels()}

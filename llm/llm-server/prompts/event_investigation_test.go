@@ -63,7 +63,7 @@ func eventPromptArgs() []any {
 func TestEventInvestigationPrompt_FlagOffHasNoRunbookSteps(t *testing.T) {
 	off := ApplyRunbookSteps(GetPromptForTest(PromptEventInvestigation, eventPromptArgs()...), false)
 
-	for _, forbidden := range []string{"Runbook Steps", "📖", "Escalation rule", "done or skipped", runbookStepsOpen, runbookStepsClose} {
+	for _, forbidden := range []string{"Runbook Steps", "📖", "Escalation rule", "done or skipped", "another procedure", "waiting for a person", runbookStepsOpen, runbookStepsClose} {
 		assert.NotContains(t, off, forbidden)
 	}
 	// Every header downstream consumers match is still there.
@@ -78,6 +78,9 @@ func TestEventInvestigationPrompt_FlagOnHasTheSection(t *testing.T) {
 	assert.Contains(t, on, "### 📖 Runbook Steps\n")
 	assert.Contains(t, on, "`### 📖 Runbook Steps`")
 	assert.Contains(t, on, "Escalation rule:")
+	// #40555: a hand-off to another procedure is followed; an unattended run never takes a person's decision.
+	assert.Contains(t, on, "A step that sends you to another procedure is a step: load that procedure with load_skills")
+	assert.Contains(t, on, "list that step as waiting for a person")
 	assert.False(t, strings.Contains(on, runbookStepsOpen) || strings.Contains(on, runbookStepsClose), "no markers left")
 }
 

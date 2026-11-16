@@ -429,7 +429,7 @@ func TestGetPromptTemplate_ExamplesWithoutQuestion(t *testing.T) {
 // runbook-steps feature, and with it on the section and the escalation line are there.
 func TestDefaultReactOutputFormat_RunbookStepsFollowsTheFlag(t *testing.T) {
 	off := prompts.ApplyRunbookSteps(defaultReactOutputFormat, false)
-	for _, forbidden := range []string{"Runbook Steps", "📖", "Escalation rule", "done or skipped", "⟦rb⟧", "⟦/rb⟧"} {
+	for _, forbidden := range []string{"Runbook Steps", "📖", "Escalation rule", "done or skipped", "another procedure", "a person must decide", "⟦rb⟧", "⟦/rb⟧"} {
 		assert.NotContains(t, off, forbidden)
 	}
 	assert.Contains(t, off, "**CRITICAL: Citation Format Rule**", "the rest of the format is untouched")
@@ -437,6 +437,9 @@ func TestDefaultReactOutputFormat_RunbookStepsFollowsTheFlag(t *testing.T) {
 	on := prompts.ApplyRunbookSteps(defaultReactOutputFormat, true)
 	assert.Contains(t, on, "### 📖 Runbook Steps")
 	assert.Contains(t, on, "Escalation rule:")
+	// #40555: a hand-off to another procedure is followed, and a person's decision is not taken.
+	assert.Contains(t, on, "A step that sends you to another procedure is a step: load that procedure with load_skills")
+	assert.Contains(t, on, "stop at that step and ask instead of deciding it yourself")
 	assert.False(t, strings.Contains(on, "⟦rb⟧") || strings.Contains(on, "⟦/rb⟧"), "no markers left")
 }
 

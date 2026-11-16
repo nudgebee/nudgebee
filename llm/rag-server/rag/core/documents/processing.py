@@ -1012,6 +1012,7 @@ def _classify_document_group(group, llm, capability_section, valid_capabilities)
         # model. A response without a capabilities list is not "the model found none".
         if valid_capabilities and isinstance(capabilities, list):
             labels["capabilities_extracted"] = True
+            labels["capabilities_extractor"] = CAPABILITY_EXTRACTOR_VERSION
         for doc in group:
             if doc.metadata is None:
                 doc.metadata = {}
@@ -1032,7 +1033,12 @@ def _classify_document_group(group, llm, capability_section, valid_capabilities)
 # non-empty catalog. Without it, empty `capabilities` could mean "the model found
 # none" or "the catalog was empty/unreachable", and the backfill could not tell them
 # apart (the labels written before the catalog existed stay empty forever).
-KB_LABEL_KEYS = ("kind", "shape", "capabilities", "capabilities_extracted")
+# capabilities_extractor records which extraction produced them. Bump the version when
+# the extraction changes (prompt, catalog listing) and the backfill extracts every
+# classified document once more. 1 was the bare boolean stamp; 2 is the first bump: no
+# labelled document was extracted again after #41808 changed the prompt (#40555).
+CAPABILITY_EXTRACTOR_VERSION = 2
+KB_LABEL_KEYS = ("kind", "shape", "capabilities", "capabilities_extracted", "capabilities_extractor")
 _KB_KINDS = ("sop", "knowledge")
 _LABEL_PAYLOAD_KEYS = [f"metadata.{key}" for key in KB_LABEL_KEYS]
 _LABEL_WRITE_BATCH = 500
