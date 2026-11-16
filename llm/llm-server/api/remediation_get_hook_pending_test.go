@@ -104,6 +104,11 @@ func TestApprovalOrigin(t *testing.T) {
 	assert.Empty(t, link)
 	_, link = approvalOrigin(`{"reply_ref":"C0EXAMPLE-1.2","channel_context_refs":{"messages":[{"permalink":"https://example.com/archives/C0OTHER/p1"}]}}`)
 	assert.Empty(t, link, "not a Slack host")
+
+	// A Microsoft Teams thread's reference names Teams and gives no link, whatever permalink the request carries.
+	origin, link = approvalOrigin(`{"reply_ref":"ms_teams:19:abc@thread.tacv2;messageid=1792433577889","channel_context_refs":{"messages":[{"permalink":"https://example.slack.com/archives/C0OTHER/p1"}]}}`)
+	assert.Equal(t, ApprovalOriginTeams, origin)
+	assert.Empty(t, link)
 }
 
 // A read that fails is reported as unread, never as "none waiting"; an empty read is read.

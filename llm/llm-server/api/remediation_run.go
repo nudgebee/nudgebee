@@ -508,6 +508,8 @@ func decisionSurface(source string) (words, audit string) {
 	switch source {
 	case slackSource:
 		return "Slack", "slack"
+	case teamsSource:
+		return "Microsoft Teams", "ms_teams"
 	case chatSource:
 		return "the alert's chat", "chat"
 	}

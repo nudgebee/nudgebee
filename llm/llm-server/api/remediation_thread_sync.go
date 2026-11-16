@@ -372,9 +372,9 @@ type threadState struct {
 	CameBack  *refireAfterRun
 	Busy      bool
 	Web       []pendingApproval
-	Slack     []pendingApproval
-	Chosen    *alertThreadRun // the option under way on this plan (newest), nil for none
-	Phase     string          // the chosen run's phase (runThreadPhase)
+	Thread    []pendingApproval // asked in a chat thread (Slack or Microsoft Teams): answered there
+	Chosen    *alertThreadRun   // the option under way on this plan (newest), nil for none
+	Phase     string            // the chosen run's phase (runThreadPhase)
 }
 
 func threadStateOf(view alertThreadView) threadState {
@@ -385,8 +385,8 @@ func threadStateOf(view alertThreadView) threadState {
 		s.CameBack = l.RefireAfterRun
 		s.Busy = l.ConversationBusy
 		for _, p := range l.PendingApprovals {
-			if p.Origin == ApprovalOriginSlack {
-				s.Slack = append(s.Slack, p)
+			if p.Origin == ApprovalOriginSlack || p.Origin == ApprovalOriginTeams {
+				s.Thread = append(s.Thread, p)
 			} else {
 				s.Web = append(s.Web, p)
 			}
@@ -417,7 +417,7 @@ func threadStateOf(view alertThreadView) threadState {
 // under way, not resolved, not stale, not back, no approval waiting; and the alert's conversation not mid-turn.
 func (s threadState) picking(view alertThreadView) bool {
 	return view.HasPlan && len(view.Plan.Actions) > 0 && s.Chosen == nil && !s.Resolved && !s.Preparing && !s.Stale &&
-		s.CameBack == nil && len(s.Web) == 0 && len(s.Slack) == 0 && !s.Busy
+		s.CameBack == nil && len(s.Web) == 0 && len(s.Thread) == 0 && !s.Busy
 }
 
 // Run phases, as the tab's runPhase names them.
@@ -537,7 +537,7 @@ func optionsPost(view alertThreadView) threadPost {
 	}
 	post.Buttons = []threadButton{}
 	if picking || (state.Chosen != nil && phaseOver(state.Phase) && !state.Resolved && !state.Preparing &&
-		len(state.Web) == 0 && len(state.Slack) == 0 && !state.Busy) {
+		len(state.Web) == 0 && len(state.Thread) == 0 && !state.Busy) {
 		post.Buttons = append(post.Buttons, threadButton{Kind: "other", Label: "Other fixes…"})
 	}
 	return post
@@ -636,6 +636,8 @@ func surfaceWords(from string) string {
 	switch from {
 	case ApprovalOriginSlack:
 		return "in Slack"
+	case ApprovalOriginTeams:
+		return "in Microsoft Teams"
 	case ApprovalOriginWeb:
 		return "on the tab"
 	}
@@ -676,9 +678,9 @@ func optionsStatus(view alertThreadView, s threadState) string {
 		add(line + ".")
 	case s.Preparing:
 		add("**New fix options are being prepared.** They replace these when they are ready.")
-	case len(s.Slack) > 0:
-		p := s.Slack[0]
-		line := "**Waiting for approval in Slack**, asked at " + clock(p.CreatedAt)
+	case len(s.Thread) > 0:
+		p := s.Thread[0]
+		line := "**Waiting for approval " + surfaceWords(p.Origin) + "**, asked at " + clock(p.CreatedAt)
 		if p.ThreadUrl != "" {
 			line += " · " + slackLink(p.ThreadUrl, "open")
 		}
@@ -703,7 +705,7 @@ func optionsStatus(view alertThreadView, s threadState) string {
 	case s.Busy:
 		add("**Nubi is working in this alert's conversation.** The buttons come back when it is done.")
 	case s.picking(view):
-		add("Pick a fix: *Use this fix* asks for approval in this thread before anything runs.")
+		add("Pick a fix: **Use this fix** asks for approval in this thread before anything runs.")
 	}
 	if s.CameBack != nil {
 		add(fmt.Sprintf("**The alert came back** at %s, %d min after the fix.", clock(s.CameBack.FiredAt), s.CameBack.MinutesAfter))

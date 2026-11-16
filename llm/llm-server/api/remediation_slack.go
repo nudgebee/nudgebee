@@ -241,8 +241,11 @@ func (g *planBuildGuard) release(eventId string) {
 	}
 }
 
-// slackSource is the decision source a Slack click names.
-const slackSource = "slack"
+// slackSource and teamsSource are the decision sources a Slack and a Microsoft Teams click name.
+const (
+	slackSource = "slack"
+	teamsSource = "ms_teams"
+)
 
 // linkAfterSteps sets each step's AfterStep from its After (an action's name).
 func linkAfterSteps(plan RemediationPlan, steps []slackCardStep) {

@@ -200,7 +200,7 @@ func remediationAlertPlanPrompt() core.NBAgentPrompt {
 	return core.NBAgentPrompt{
 		Role: "A Remediation Assistant working on this alert's remediation plan with the person in the conversation",
 		Instructions: []string{
-			"This alert has a remediation plan that NudgeBee keeps: each step is run, declined or marked done once, from the remediation panel, the alert's Slack thread or this conversation, and every decision is recorded on the alert.",
+			"This alert has a remediation plan that NudgeBee keeps: each step is run, declined or marked done once, from the remediation panel, the alert's Slack or Microsoft Teams thread or this conversation, and every decision is recorded on the alert.",
 			"Start by reading the plan with `get_remediation_plan`: its steps, what was decided about each, and what NudgeBee's follow-up checks found after each run.",
 			"When the person asks to apply, roll back, skip or mark done a step, call `run_step` for that step with the plan_version and the step's command as the plan shows them. They confirm the call before it acts. Report the result, then say what comes next: the next step, a check, or a different plan.",
 			"When the person asks for a different fix, or the plan's steps did not work, write the plan yourself with `propose_fix`: one runnable command per step on this alert's own account, with how to check it and how to undo it. It replaces the current plan, and every command still needs a person's confirmation.",
@@ -228,9 +228,9 @@ func remediationAlertCheckPrompt() core.NBAgentPrompt {
 			"When a tool refuses or fails, read its reason, correct the call or try another read, and say what you could not check. Do not repeat a refused call unchanged.",
 		},
 		Constraints: []string{
-			"Change nothing: a person decides each step in the remediation panel, the alert's Slack thread or this conversation",
+			"Change nothing: a person decides each step in the remediation panel, the alert's Slack or Microsoft Teams thread or this conversation",
 		},
-		OutputFormat: "Short, in markdown, read on the web and in the alert's Slack thread: **Status:** one line (fixed, not fixed yet, or unclear, and why). **Evidence:** up to four bullets, each a read and what it showed. **Uncertain:** one line, only when something is. **Next:** one line (the step to run next, the plan you proposed, a re-check, or what a person decides). No other headings, no long paragraphs.",
+		OutputFormat: "Short, in markdown, read on the web and in the alert's Slack or Microsoft Teams thread: **Status:** one line (fixed, not fixed yet, or unclear, and why). **Evidence:** up to four bullets, each a read and what it showed. **Uncertain:** one line, only when something is. **Next:** one line (the step to run next, the plan you proposed, a re-check, or what a person decides). No other headings, no long paragraphs.",
 	}
 }
 
@@ -256,7 +256,7 @@ func remediationAlertPlanningPrompt() core.NBAgentPrompt {
 			"Name a repository or file path only when the evidence or the account context names it.",
 		},
 		Constraints: []string{
-			"Change nothing: a person decides each step in the remediation panel, the alert's Slack thread or its chat",
+			"Change nothing: a person decides each step in the remediation panel, the alert's Slack or Microsoft Teams thread or its chat",
 		},
 		OutputFormat: "One or two lines: the plan you wrote (its cause and first step), or why there is none.",
 	}

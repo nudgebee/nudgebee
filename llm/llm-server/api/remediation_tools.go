@@ -577,7 +577,7 @@ func stepResultText(request runStepRequest, data any) string {
 	if result.Status == events.RunStatusInProgress && result.AutomationURL != "" {
 		// An automation step's run goes on after this call (#42459): NudgeBee follows it and checks the alert after.
 		return fmt.Sprintf("Step %d started the automation's run (%s). NudgeBee follows the run to its end, then checks the alert; the person sees its state"+
-			" in the alert's Slack thread and on the event's Remediation tab. Your final answer is one or two sentences: that the automation"+
+			" in the alert's Slack or Microsoft Teams thread and on the event's Remediation tab. Your final answer is one or two sentences: that the automation"+
 			" started and that NudgeBee reports when it ends. Do not start it again or run its steps another way.", request.Step, result.AutomationURL)
 	}
 	text := fmt.Sprintf("Step %d %s: %s.", request.Step, map[string]string{"apply": "ran", "rollback": "rolled back"}[request.Action], result.Status)
@@ -596,7 +596,7 @@ func stepResultText(request runStepRequest, data any) string {
 		text += "\nDo not run this command another way: a command tool's run is not recorded on the plan; the person decides what to try next."
 	}
 	return text + "\nNudgeBee's follow-up check looks at the alert next, and the person sees the run's state in the alert's Slack" +
-		" thread and on the event's Remediation tab. Your final answer is one or two sentences: what ran, how it ended (the" +
+		" or Microsoft Teams thread and on the event's Remediation tab. Your final answer is one or two sentences: what ran, how it ended (the" +
 		" error, if it failed), and that NudgeBee checks the alert next. Do not restate the plan, its other steps, the root" +
 		" cause or the investigation, and use no headings or sections."
 }
@@ -846,8 +846,8 @@ func lastPlanInputs(ctx *security.RequestContext, accountId, eventId string) Rem
 }
 
 // proposalText is propose_fix's result: what was stored, where the person sees it, and how to answer. The fix options
-// are shown to the person on their own (the Remediation tab, the alert's Slack thread), so an answer that restates
-// them only repeats them, in chat and in Slack beside the options message.
+// are shown to the person on their own (the Remediation tab, the alert's Slack or Microsoft Teams thread), so an answer
+// that restates them only repeats them, in chat and in the thread beside the options message.
 func proposalText(plan RemediationPlan) string {
 	version := "a new version"
 	if plan.Version > 0 {
@@ -863,7 +863,7 @@ func proposalText(plan RemediationPlan) string {
 	} else {
 		fmt.Fprintf(&b, "Stored %s of the alert's fixes, with %s. A person must confirm each command before it runs.", version, options)
 	}
-	b.WriteString(" The person already sees the fix options, each with its own button, on the event's Remediation tab and in the alert's Slack thread, and the investigation is there too.")
+	b.WriteString(" The person already sees the fix options, each with its own button, on the event's Remediation tab and in the alert's Slack or Microsoft Teams thread, and the investigation is there too.")
 	fmt.Fprintf(&b, " Your final answer is one sentence that the fixes were updated (%s, %s) and can be picked there."+
 		" Do not restate, list or summarise the fixes, their commands, the root cause or the investigation, and use no headings or sections.", version, options)
 	return b.String()

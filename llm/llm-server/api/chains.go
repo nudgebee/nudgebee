@@ -111,6 +111,10 @@ type ConversationApiRequest struct {
 	// person gives with an answer to an approval of a plan step in an alert's
 	// conversation (remediation_approval_note.go). Ignored otherwise.
 	Reason string `json:"reason,omitempty"`
+	// ExpectedConfirmationKey, when set, is the confirmation key of the step an answer approves or denies (a chat
+	// thread's approval card signs it): the answer is refused unless the agent still waits on that exact step
+	// (recordKeyedApprovalAnswer). It can't be sent with a Resolution.
+	ExpectedConfirmationKey string `json:"expected_confirmation_key,omitempty"`
 	// RemediationPick, when set, makes this message a pick of one of the
 	// alert's fix options, checked and worded by the server
 	// (remediation_pick.go).
@@ -884,6 +888,11 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		// Resolve a pending follow-up without answering it (dismiss/terminate).
 		// Handled before budget checks — cancelling doesn't consume LLM budget.
 		if request.Resolution != "" {
+			// A step's approval card answers; it never dismisses (recordKeyedApprovalAnswer).
+			if strings.TrimSpace(request.ExpectedConfirmationKey) != "" {
+				c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{common.Error{Message: "remediation: expected_confirmation_key can't be sent with a resolution"}}))
+				return
+			}
 			body, status, err := handleFollowupCancel(agentContext, request)
 			if err != nil {
 				c.JSON(status, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
@@ -1188,6 +1197,12 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 					Message: "api: " + err.Error(),
 				},
 			}))
+			return
+		}
+		// Only /v1/completions/chat checks the step an answer names (recordKeyedApprovalAnswer); here it would be
+		// dropped and the agent would answer whatever it waits on now.
+		if strings.TrimSpace(request.ExpectedConfirmationKey) != "" {
+			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{common.Error{Message: "remediation: expected_confirmation_key is accepted only by /v1/completions/chat"}}))
 			return
 		}
 		// The source as sent, before an empty one is filled from the stored

@@ -231,6 +231,14 @@ describe('A. Where it stands', () => {
     expect(screen.getByRole('link', { name: /Open Slack thread/ })).toHaveAttribute('href', 'https://example.slack.com/archives/C1/p1');
   });
 
+  it('approval from Microsoft Teams: no buttons, answered in its thread, no link', () => {
+    renderPanel({ ...v6, loop: { ...ready, pending_approvals: [{ ...webApproval, origin: 'ms_teams' }] } });
+    expect(headline()).toHaveTextContent('Approve in Microsoft Teams');
+    expect(screen.getByText(/asked from the alert’s Microsoft Teams thread/)).toBeInTheDocument();
+    expect(screen.queryByTestId('remediation-loop-approve')).toBeNull();
+    expect(screen.queryByRole('link', { name: /Open Slack thread/ })).toBeNull();
+  });
+
   it('fixing: checking, then verifying until followup.hold_until, else "Verifying it holds"', () => {
     const props = baseProps();
     const { rerender } = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} resolutions={[withFollowup(undefined)]} />);

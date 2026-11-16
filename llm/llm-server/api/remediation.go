@@ -576,8 +576,8 @@ type RemediationExecuteRequest struct {
 	Reason string `json:"reason"`
 	// Step is the plan step (0-based) a Slack step message decides, sent in place of Command and Action.
 	Step *int `json:"step"`
-	// Source is where the person decided: empty for the remediation panel, "slack" for the alert's Slack
-	// thread. It only names the surface on the record; who decided is the caller's x-user-id either way.
+	// Source is where the person decided: empty for the remediation panel, "slack" or "ms_teams" for the alert's
+	// Slack or Microsoft Teams thread. It only names the surface on the record; who decided is the caller's x-user-id either way.
 	Source string `json:"source"`
 	// ChatApproval is the approval a step decided in the alert's chat was given under (run_step with the
 	// loop on); the decision is recorded under it (C1). Never read from a request body.
@@ -1353,7 +1353,7 @@ func processRemediationExecute(c *gin.Context, tracer trace.Tracer, meter metric
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: "remediation: config_name is not accepted; a command runs on the event's own account"}}))
 		return
 	}
-	if request.Source != "" && request.Source != slackSource {
+	if request.Source != "" && request.Source != slackSource && request.Source != teamsSource {
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: "remediation: unknown source"}}))
 		return
 	}

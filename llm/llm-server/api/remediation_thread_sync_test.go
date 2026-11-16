@@ -159,6 +159,9 @@ func TestThreadOptionsFooterPerState(t *testing.T) {
 		{"waiting in Slack", func(v *alertThreadView) {
 			v.Loop.PendingApprovals = []pendingApproval{{Origin: ApprovalOriginSlack, CreatedAt: asked, ThreadUrl: "https://x.slack.com/archives/C1/p1"}}
 		}, []string{"**Waiting for approval in Slack**, asked at 13:02 UTC", "<https://x.slack.com/archives/C1/p1|open>"}, []string{}},
+		{"waiting in Microsoft Teams", func(v *alertThreadView) {
+			v.Loop.PendingApprovals = []pendingApproval{{Origin: ApprovalOriginTeams, CreatedAt: asked}}
+		}, []string{"**Waiting for approval in Microsoft Teams**, asked at 13:02 UTC."}, []string{}},
 		{"waiting on the tab", func(v *alertThreadView) {
 			v.Loop.PendingApprovals = []pendingApproval{{Origin: ApprovalOriginWeb, CreatedAt: asked}}
 		}, []string{"**Waiting for approval on the Remediation tab**", "<https://app.example.com/investigate?id=e|open>", "It is answered there."}, []string{}},
@@ -170,6 +173,9 @@ func TestThreadOptionsFooterPerState(t *testing.T) {
 		{"approved in Slack, running", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "InProgress", threadAt, `{"option":1,"plan_version":"pv-2","approved_by":"u-1","approved_from":"slack","approval_note":"after the freeze"}`)}
 		}, []string{"**Option 1 · Roll back the image:** approved by Asha in Slack at 14:02 UTC: “after the freeze” · running"}, []string{}},
+		{"approved in Microsoft Teams, running", func(v *alertThreadView) {
+			v.Runs = []alertThreadRun{threadRun("r1", "InProgress", threadAt, `{"option":1,"plan_version":"pv-2","approved_by":"u-1","approved_from":"ms_teams"}`)}
+		}, []string{"**Option 1 · Roll back the image:** approved by Asha in Microsoft Teams at 14:02 UTC · running"}, []string{}},
 		{"approved on the tab, verifying", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "Success", threadAt, `{"option":1,"plan_version":"pv-2","approved_by":"u-2","approved_from":"web","followup":{"hold_until":"2026-10-24T14:40:00Z"}}`)}
 		}, []string{"approved by Ravi on the tab at 14:02 UTC · verifying until 14:40 UTC"}, []string{}},
