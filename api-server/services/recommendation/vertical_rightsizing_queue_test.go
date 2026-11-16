@@ -52,14 +52,26 @@ func stubMlServer(t *testing.T) *[]map[string]any {
 	return bodies
 }
 
-func expectEligibleAccount(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery("FROM cloud_accounts ca").WillReturnRows(
+// expectAccount is the active Kubernetes account and the read behind its tenant context.
+func expectAccount(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(`FROM cloud_accounts ca\s+WHERE`).WithArgs(rightsizingAccount).WillReturnRows(
 		sqlmock.NewRows([]string{"cloud_account_id", "tenant"}).AddRow(rightsizingAccount, rightsizingTenant))
 	mock.ExpectQuery("cloud_accounts").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(rightsizingAccount))
 }
 
-func expectNoEligibleAccount(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery("FROM cloud_accounts ca").WillReturnRows(sqlmock.NewRows([]string{"cloud_account_id", "tenant"}))
+func expectEligibleAccount(mock sqlmock.Sqlmock) {
+	expectAccount(mock)
+	mock.ExpectQuery("INNER JOIN agent").WillReturnRows(
+		sqlmock.NewRows([]string{"cloud_account_id", "tenant"}).AddRow(rightsizingAccount, rightsizingTenant))
+}
+
+func expectAccountWithoutAgent(mock sqlmock.Sqlmock) {
+	expectAccount(mock)
+	mock.ExpectQuery("INNER JOIN agent").WillReturnRows(sqlmock.NewRows([]string{"cloud_account_id", "tenant"}))
+}
+
+func expectNoAccount(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(`FROM cloud_accounts ca\s+WHERE`).WillReturnRows(sqlmock.NewRows([]string{"cloud_account_id", "tenant"}))
 }
 
 func expectRightsizingK8sAccount(mock sqlmock.Sqlmock) {
@@ -119,24 +131,25 @@ func TestQueueVerticalRightsizing_NamesTheProviderAndCarriesNoCredentials(t *tes
 func TestQueueVerticalRightsizing_RefusesWhatItCannotScan(t *testing.T) {
 	cases := []struct {
 		name     string
-		eligible bool
+		expect   func(sqlmock.Sqlmock)
 		provider string
 		checkErr error
 		reason   string
 	}{
-		{name: "no connected agent", reason: "connected agent"},
-		{name: "elasticsearch refused", eligible: true, provider: "ES", checkErr: errors.New("cognito"), reason: "cognito"},
-		{name: "datadog config unreadable", eligible: true, provider: "datadog", checkErr: errors.New("no datadog keys"), reason: "no datadog keys"},
+		{name: "not an active kubernetes account", expect: expectNoAccount, reason: "not an active Kubernetes account"},
+		{name: "no connected agent", expect: expectAccountWithoutAgent, provider: "prometheus", reason: "no connected agent"},
+		// The provider's reason wins over the agent's: the account has no agent here, and
+		// the agent query is never reached (it is not mocked).
+		{name: "sciencelogic without an agent", expect: expectAccount, provider: "sciencelogic",
+			checkErr: observability.ErrSL1NoContainerMetrics, reason: "no per-pod or per-container metrics"},
+		{name: "elasticsearch refused", expect: expectAccount, provider: "ES", checkErr: errors.New("cognito"), reason: "cognito"},
+		{name: "datadog config unreadable", expect: expectAccount, provider: "datadog", checkErr: errors.New("no datadog keys"), reason: "no datadog keys"},
 	}
 	for _, tc := range cases {
 		for name, policy := range map[string]LookupFailurePolicy{"refuse": RefuseOnLookupFailure, "scan": ScanOnLookupFailure} {
 			t.Run(tc.name+" "+name, func(t *testing.T) {
 				mock := mockMetastore(t)
-				if tc.eligible {
-					expectEligibleAccount(mock)
-				} else {
-					expectNoEligibleAccount(mock)
-				}
+				tc.expect(mock)
 				stubRightsizingDecisions(t, tc.provider, nil, tc.checkErr)
 				bodies := stubMlServer(t)
 
@@ -147,6 +160,7 @@ func TestQueueVerticalRightsizing_RefusesWhatItCannotScan(t *testing.T) {
 				assert.Equal(t, 400, refusal.Code)
 				assert.Contains(t, err.Error(), tc.reason)
 				assert.Empty(t, *bodies, "nothing may reach ml-k8s-server")
+				assert.NoError(t, mock.ExpectationsWereMet())
 			})
 		}
 	}
@@ -157,7 +171,7 @@ func TestQueueVerticalRightsizing_LookupFailure(t *testing.T) {
 
 	t.Run("a trigger someone is waiting on is told why", func(t *testing.T) {
 		mock := mockMetastore(t)
-		expectEligibleAccount(mock)
+		expectAccount(mock)
 		stubRightsizingDecisions(t, "", lookupErr, nil)
 		bodies := stubMlServer(t)
 
@@ -223,22 +237,18 @@ func TestCreateRecommendationJob_KrrScanQueuesThroughTheSharedPath(t *testing.T)
 func TestCreateRecommendationJob_KrrScanRefuses(t *testing.T) {
 	cases := []struct {
 		name       string
-		eligible   bool
+		expect     func(sqlmock.Sqlmock)
 		resolveErr error
 		reason     string
 	}{
-		{name: "dead agent", reason: "connected agent"},
-		{name: "provider lookup failed", eligible: true, resolveErr: errors.New("not reachable right now"), reason: "not reachable right now"},
+		{name: "dead agent", expect: expectAccountWithoutAgent, reason: "no connected agent"},
+		{name: "provider lookup failed", expect: expectAccount, resolveErr: errors.New("not reachable right now"), reason: "not reachable right now"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := mockMetastore(t)
 			expectRightsizingK8sAccount(mock)
-			if tc.eligible {
-				expectEligibleAccount(mock)
-			} else {
-				expectNoEligibleAccount(mock)
-			}
+			tc.expect(mock)
 			stubRightsizingDecisions(t, "", tc.resolveErr, nil)
 			bodies := stubMlServer(t)
 
