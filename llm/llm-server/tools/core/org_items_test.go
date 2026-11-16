@@ -244,8 +244,9 @@ func TestCheckNotUsedByOrgAgents(t *testing.T) {
 }
 
 func TestForEachTenantAccount(t *testing.T) {
+	WaitForTenantAccountWork()
 	orig := TenantAccountIDs
-	t.Cleanup(func() { TenantAccountIDs = orig })
+	t.Cleanup(func() { WaitForTenantAccountWork(); TenantAccountIDs = orig })
 	TenantAccountIDs = func(string) []string { return []string{"a", "b", "c"} }
 
 	var mu sync.Mutex

@@ -70,6 +70,7 @@ func grantMockDB(t *testing.T) sqlmock.Sqlmock {
 		return &common.DatabaseManager{Db: sdb}, nil
 	})
 	t.Cleanup(func() {
+		WaitForTenantAccountWork()
 		common.RegisterDatabaseManagerHook(common.Metastore, nil)
 		_ = db.Close()
 	})
