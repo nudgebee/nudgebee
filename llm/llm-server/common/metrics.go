@@ -59,6 +59,8 @@ var (
 	metricsDBConnectionsMaxOpen metric.Int64ObservableGauge
 	metricsWorkerPoolPending    metric.Int64ObservableGauge
 	metricsWorkerPoolSize       metric.Int64ObservableGauge
+	metricsWorkerPoolBusy       metric.Int64ObservableGauge
+	metricsWorkerPoolQueueWait  metric.Float64Histogram
 	metricsPlannerActionsActive metric.Int64ObservableGauge
 
 	// Snapshot callbacks supplied by tools/core for the observable
@@ -470,6 +472,22 @@ func InitMetrics() {
 		if err != nil {
 			slog.Error("metrics: failed to create nb_llm_worker_pool_workers metric", "error", err)
 		}
+		metricsWorkerPoolBusy, err = meter.Int64ObservableGauge(
+			"nb_llm_worker_pool_busy_workers",
+			metric.WithDescription("Number of workers in worker pool running a task"),
+		)
+		if err != nil {
+			slog.Error("metrics: failed to create nb_llm_worker_pool_busy_workers metric", "error", err)
+		}
+		metricsWorkerPoolQueueWait, err = meter.Float64Histogram(
+			"nb_llm_worker_pool_queue_wait",
+			metric.WithDescription("Time from submitting a task to a worker starting it"),
+			metric.WithUnit("s"),
+			operationLatencyBuckets,
+		)
+		if err != nil {
+			slog.Error("metrics: failed to create nb_llm_worker_pool_queue_wait metric", "error", err)
+		}
 		metricsPlannerActionsActive, err = meter.Int64ObservableGauge(
 			"nb_llm_planner_actions_in_flight",
 			metric.WithDescription("Number of parallel planner actions running in this process"),
@@ -482,20 +500,33 @@ func InitMetrics() {
 		}, metricsPlannerActionsActive); err != nil {
 			slog.Error("metrics: failed to register planner actions callback", "error", err)
 		}
-		if metricsWorkerPoolPending != nil && metricsWorkerPoolSize != nil {
+		if metricsWorkerPoolPending != nil && metricsWorkerPoolSize != nil && metricsWorkerPoolBusy != nil {
 			_, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 				for _, s := range GetAllWorkerPoolStats() {
 					attr := metric.WithAttributes(attribute.String("pool", s.Name))
 					o.ObserveInt64(metricsWorkerPoolPending, int64(s.Pending), attr)
 					o.ObserveInt64(metricsWorkerPoolSize, int64(s.NumWorkers), attr)
+					o.ObserveInt64(metricsWorkerPoolBusy, int64(s.Busy), attr)
 				}
 				return nil
-			}, metricsWorkerPoolPending, metricsWorkerPoolSize)
+			}, metricsWorkerPoolPending, metricsWorkerPoolSize, metricsWorkerPoolBusy)
 			if err != nil {
 				slog.Error("metrics: failed to register worker pool callback", "error", err)
 			}
 		}
 	})
+}
+
+// recordWorkerPoolQueueWait is a variable so worker pool tests can observe it.
+var recordWorkerPoolQueueWait = MetricsWorkerPoolQueueWait
+
+// MetricsWorkerPoolQueueWait records how long a task waited before a worker started it.
+func MetricsWorkerPoolQueueWait(pool string, waitSeconds float64) {
+	InitMetrics()
+	if metricsWorkerPoolQueueWait == nil {
+		return
+	}
+	metricsWorkerPoolQueueWait.Record(context.Background(), waitSeconds, metric.WithAttributes(attribute.String("pool", pool)))
 }
 
 // MetricsAgentLatencySeconds records the agent latency histogram.
