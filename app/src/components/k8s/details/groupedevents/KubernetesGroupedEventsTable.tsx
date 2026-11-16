@@ -21,6 +21,7 @@ import Tooltip from '@ui/Tooltip';
 import NBStatusBadge from '@shared/widgets/NBStatusBadge';
 import Chip from '@ui/Chip';
 import TriageScore from '@shared/widgets/TriageScore';
+import NotificationsPausedBadge from '@shared/widgets/NotificationsPausedBadge';
 import TicketLink from '@shared/links/TicketLink';
 import ThreeDotsMenu from '@ui/ThreeDotsMenu';
 import { snackbar } from '@shared/snackbarService';
@@ -233,16 +234,19 @@ const transformTableData = (
       return [
         {
           component: (
-            <TriageScore
-              score={item.latest_computed_score}
-              priority={item.latest_computed_priority}
-              scoreFactors={item.latest_score_factors}
-              confidence={item.latest_score_confidence}
-              eventId={item.latest_event_id}
-              accountId={item.account_id}
-              canWrite={canWrite && !item.fold_incident_id}
-              onChanged={(newPriority, newScore, newFactors) => onPriorityChange?.(item.latest_event_id, newPriority, newScore, newFactors)}
-            />
+            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[1] }}>
+              <TriageScore
+                score={item.latest_computed_score}
+                priority={item.latest_computed_priority}
+                scoreFactors={item.latest_score_factors}
+                confidence={item.latest_score_confidence}
+                eventId={item.latest_event_id}
+                accountId={item.account_id}
+                canWrite={canWrite && !item.fold_incident_id}
+                onChanged={(newPriority, newScore, newFactors) => onPriorityChange?.(item.latest_event_id, newPriority, newScore, newFactors)}
+              />
+              <NotificationsPausedBadge scoreFactors={item.latest_score_factors} size='compact' />
+            </Box>
           ),
         },
         {

@@ -1322,6 +1322,7 @@ type Mutation {
     name: String
     description: String
     apply_to_existing: Boolean
+    schedule: jsonb
   ): CreateTriageRuleResponse
 }
 
@@ -1661,6 +1662,7 @@ type Mutation {
     description: String
     apply_to_existing: Boolean
     enabled: Boolean
+    schedule: jsonb
   ): UpdateTriageRuleResponse
 }
 
@@ -10395,6 +10397,7 @@ type TriageRule {
   apply_to_existing: Boolean
   is_system_rule: Boolean
   is_overridden: Boolean
+  schedule: jsonb
 }
 
 type EventGetDuplicatesOutput {

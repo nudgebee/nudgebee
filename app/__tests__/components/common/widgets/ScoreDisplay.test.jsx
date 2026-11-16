@@ -91,4 +91,29 @@ describe('ScoreDisplay', () => {
       expect(screen.getByText('Monitoring')).toBeInTheDocument();
     });
   });
+
+  describe('maintenance window', () => {
+    const factors = {
+      scoring_path: 'llm_verdict',
+      maintenance_rule_name: 'Site X patching',
+      maintenance_window: 'Sun 02:00–06:00 Asia/Dubai',
+      notifications_paused: true,
+    };
+
+    it('shows the notifications-paused line without changing the breakdown', () => {
+      render(<ScoreDisplay score={85} priority='P1' scoreFactors={factors} />);
+      expect(screen.queryByTestId('score-corrected-icon')).not.toBeInTheDocument();
+      fireEvent.mouseEnter(screen.getByText('85'));
+      expect(screen.getByTestId('triage-maintenance-note')).toHaveTextContent(
+        'Notifications paused: maintenance window — Site X patching (Sun 02:00–06:00 Asia/Dubai)'
+      );
+      expect(screen.queryByText(/Priority band/)).not.toBeInTheDocument();
+    });
+
+    it('shows no maintenance line when notifications are not paused', () => {
+      render(<ScoreDisplay score={85} priority='P1' scoreFactors={{ ...factors, notifications_paused: false }} />);
+      fireEvent.mouseEnter(screen.getByText('85'));
+      expect(screen.queryByTestId('triage-maintenance-note')).not.toBeInTheDocument();
+    });
+  });
 });

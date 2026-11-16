@@ -25,6 +25,7 @@ import { hasWriteAccess } from '@lib/auth';
 import apiUser from '@api1/user';
 import apiTriage, { type TriageRule, type UpdateTriageRuleInput } from '@api1/triage';
 import TriageRuleModal from './TriageRuleModal';
+import { MAINTENANCE_RULE_TYPE, formatScheduleSummary, parseSchedule } from './maintenanceSchedule';
 import useKubernetesEventFilters from '@hooks/useKubernetesEventFilters';
 
 interface TriageRulesManagerProps {
@@ -45,6 +46,7 @@ const RULE_TYPE_OPTIONS = [
   { label: 'Scoring', value: 'scoring' },
   { label: 'Classification', value: 'classification' },
   { label: 'Priority Pin', value: 'priority_pin' },
+  { label: 'Maintenance window', value: MAINTENANCE_RULE_TYPE },
 ];
 
 const STATUS_OPTIONS = ['Enabled', 'Disabled'];
@@ -455,11 +457,22 @@ const TriageRulesManager: React.FC<TriageRulesManagerProps> = ({ accountId, prov
       return `Auto-classify: ${rule.action}`;
     } else if (rule.rule_type === 'priority_pin') {
       return `Pin priority: ${parsePinnedPriority(rule.action_value) ?? '-'}`;
+    } else if (rule.rule_type === MAINTENANCE_RULE_TYPE) {
+      return 'Pause notifications';
     }
     return rule.action;
   };
 
   const renderActionCell = (rule: TriageRule) => {
+    if (rule.rule_type === MAINTENANCE_RULE_TYPE) {
+      const summary = formatScheduleSummary(parseSchedule(rule.schedule));
+      return (
+        <Box display='flex' flexDirection='column' alignItems='flex-start' gap='var(--ds-space-0)'>
+          <Text value={getActionDisplay(rule)} />
+          <Text value={summary || 'No schedule'} secondaryText showAutoEllipsis lineClamp={2} />
+        </Box>
+      );
+    }
     if (rule.rule_type !== 'scoring') {
       return <Text value={getActionDisplay(rule)} />;
     }
@@ -552,6 +565,8 @@ const TriageRulesManager: React.FC<TriageRulesManagerProps> = ({ accountId, prov
         description: rule.description,
         apply_to_existing: false,
         enabled: true,
+        // The update rewrites the whole rule; a maintenance rule without its schedule is refused.
+        schedule: rule.schedule ?? undefined,
       };
       const result = await apiTriage.updateTriageRule(payload);
       if (result?.success) {

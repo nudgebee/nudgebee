@@ -9,6 +9,7 @@ import { Chip, type ChipTone } from '@ui/Chip';
 import { snackbar } from '@shared/snackbarService';
 import { ds } from '@utils/colors';
 import apiTriage from '@api1/triage';
+import { maintenanceNoteFor } from './maintenanceNote';
 
 type Priority = 'P0' | 'P1' | 'P2' | 'P3';
 
@@ -190,6 +191,8 @@ const TriageScore: React.FC<TriageScoreProps> = ({
   const isHuman = factors.scoring_path === 'human_override' || (typeof factors.authority === 'string' && factors.authority.startsWith('human:'));
   const isLLM = !isHuman && factors.scoring_path === 'llm_verdict';
   const correctionScope = factors.authority === 'human:class' ? 'this alert class' : 'this alert';
+  // A maintenance-window rule (#44131) paused this alert's notifications; priority is unchanged.
+  const maintenanceNote = maintenanceNoteFor(factors);
   // The customer's KB triage policy (#44040): the line that set the level, or why none did.
   const policyApplied = factors.policy_applies === true;
   const policyNote = policyNoteFor(factors);
@@ -410,6 +413,21 @@ const TriageScore: React.FC<TriageScoreProps> = ({
               <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.blue?.[600] || ds.gray[700] }}>
                 Corrected by a human — overrides the model for {correctionScope}
               </Typography>
+            </Box>
+          ) : null}
+
+          {maintenanceNote ? (
+            <Box
+              data-testid='triage-maintenance-note'
+              sx={{
+                mb: ds.space[2],
+                px: ds.space[2],
+                py: ds.space[1],
+                borderRadius: ds.radius.sm,
+                backgroundColor: ds.blue?.[100] || ds.gray[100],
+              }}
+            >
+              <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.gray[700] }}>{maintenanceNote}</Typography>
             </Box>
           ) : null}
 

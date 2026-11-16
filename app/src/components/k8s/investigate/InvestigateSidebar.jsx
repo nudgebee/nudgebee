@@ -20,6 +20,7 @@ import { CodeBlock } from '@ui/CodeBlock';
 import { Link } from '@ui/Link';
 import NBStatusBadge from '@shared/widgets/NBStatusBadge';
 import TriageScore from '@shared/widgets/TriageScore';
+import NotificationsPausedBadge from '@shared/widgets/NotificationsPausedBadge';
 import InvestigateDropdown from '@components/k8s/investigate/InvestigateDropdown';
 import { EventOccurrenceRows, EventStateRows, useEventOccurrence } from '@components/k8s/investigate/EventStateRows';
 import { AlertNotifications, useAlertDeliveries } from '@components/k8s/investigate/AlertNotifications';
@@ -576,6 +577,8 @@ function InvestigateSidebar({
                 }}
                 align='end'
               />
+              {/* A maintenance window (#44131) paused this alert's notifications; priority is unchanged. */}
+              <NotificationsPausedBadge scoreFactors={row?.score_factors} />
             </Row>
           )}
           {/* The triage-status dropdown is its own field, not part of the score — split

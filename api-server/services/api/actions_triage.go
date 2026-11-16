@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -883,6 +884,22 @@ func handleEventGetClassification(h *ActionRequest, c *gin.Context, ctx *securit
 
 // -------------------- Triage Rules Handlers --------------------
 
+// triageScheduleInput reads a maintenance window schedule given as JSON text or
+// as an object.
+func triageScheduleInput(v any) (string, bool) {
+	switch t := v.(type) {
+	case string:
+		return t, t != ""
+	case map[string]any:
+		b, err := json.Marshal(t)
+		if err != nil {
+			return "", false
+		}
+		return string(b), true
+	}
+	return "", false
+}
+
 // handleEventCreateTriageRule creates a new triage rule
 func handleEventCreateTriageRule(h *ActionRequest, c *gin.Context, ctx *security.RequestContext) {
 	cloudAccountID, ok := h.Input["cloud_account_id"].(string)
@@ -897,8 +914,12 @@ func handleEventCreateTriageRule(h *ActionRequest, c *gin.Context, ctx *security
 		return
 	}
 
-	action, ok := h.Input["action"].(string)
-	if !ok || action == "" {
+	action, _ := h.Input["action"].(string)
+	if ruleType == triage.RuleTypeMaintenanceWindow && action == "" {
+		// A maintenance window has one action; the server sets it.
+		action = triage.ActionPauseNotifications
+	}
+	if action == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "action is required"})
 		return
 	}
@@ -942,6 +963,9 @@ func handleEventCreateTriageRule(h *ActionRequest, c *gin.Context, ctx *security
 	}
 	if v, ok := h.Input["match_finding_type"].(string); ok {
 		req.MatchFindingType = &v
+	}
+	if v, ok := triageScheduleInput(h.Input["schedule"]); ok {
+		req.Schedule = &v
 	}
 	if v, ok := h.Input["action_value"].(string); ok {
 		req.ActionValue = &v
@@ -1201,8 +1225,12 @@ func handleEventPreviewTriageRule(h *ActionRequest, c *gin.Context, ctx *securit
 		return
 	}
 
-	action, ok := h.Input["action"].(string)
-	if !ok || action == "" {
+	action, _ := h.Input["action"].(string)
+	if ruleType == triage.RuleTypeMaintenanceWindow && action == "" {
+		// A maintenance window has one action; the server sets it.
+		action = triage.ActionPauseNotifications
+	}
+	if action == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "action is required"})
 		return
 	}
@@ -1236,6 +1264,9 @@ func handleEventPreviewTriageRule(h *ActionRequest, c *gin.Context, ctx *securit
 	}
 	if v, ok := h.Input["match_finding_type"].(string); ok {
 		req.MatchFindingType = &v
+	}
+	if v, ok := triageScheduleInput(h.Input["schedule"]); ok {
+		req.Schedule = &v
 	}
 
 	dbms, err := database.GetDatabaseManager(database.Metastore)
@@ -1344,8 +1375,12 @@ func handleEventUpdateTriageRule(h *ActionRequest, c *gin.Context, ctx *security
 		return
 	}
 
-	action, ok := h.Input["action"].(string)
-	if !ok || action == "" {
+	action, _ := h.Input["action"].(string)
+	if ruleType == triage.RuleTypeMaintenanceWindow && action == "" {
+		// A maintenance window has one action; the server sets it.
+		action = triage.ActionPauseNotifications
+	}
+	if action == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "action is required"})
 		return
 	}
@@ -1390,6 +1425,9 @@ func handleEventUpdateTriageRule(h *ActionRequest, c *gin.Context, ctx *security
 	}
 	if v, ok := h.Input["match_finding_type"].(string); ok {
 		req.MatchFindingType = &v
+	}
+	if v, ok := triageScheduleInput(h.Input["schedule"]); ok {
+		req.Schedule = &v
 	}
 	if v, ok := h.Input["action_value"].(string); ok {
 		req.ActionValue = &v

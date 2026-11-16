@@ -36,6 +36,7 @@ import EventClassifyModal, { type ClassifyUpdate } from '@components/events/Even
 import RecordOnlyChip from '@components/events/RecordOnlyChip';
 import { toast as snackbar } from '@ui/Toast';
 import TriageScore from '@shared/widgets/TriageScore';
+import NotificationsPausedBadge from '@shared/widgets/NotificationsPausedBadge';
 import WorkflowIcon from '@assets/WorkflowIcon';
 import Tooltip from '@ui/Tooltip';
 import TicketLink from '@shared/links/TicketLink';
@@ -402,16 +403,19 @@ const CloudAccountEvents = (props: {
 
     rowData.push({
       component: (
-        <TriageScore
-          score={item.computed_score}
-          priority={item.computed_priority}
-          scoreFactors={item.score_factors}
-          confidence={item.score_confidence != null ? parseFloat(item.score_confidence) : undefined}
-          eventId={item.id}
-          accountId={item.account_id || props.accountId}
-          canWrite={hasWriteAccess(item.account_id || props.accountId)}
-          onChanged={(newPriority, newScore, newFactors) => handlePriorityChange(item.id, newPriority, newScore, newFactors)}
-        />
+        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[1] }}>
+          <TriageScore
+            score={item.computed_score}
+            priority={item.computed_priority}
+            scoreFactors={item.score_factors}
+            confidence={item.score_confidence != null ? parseFloat(item.score_confidence) : undefined}
+            eventId={item.id}
+            accountId={item.account_id || props.accountId}
+            canWrite={hasWriteAccess(item.account_id || props.accountId)}
+            onChanged={(newPriority, newScore, newFactors) => handlePriorityChange(item.id, newPriority, newScore, newFactors)}
+          />
+          <NotificationsPausedBadge scoreFactors={item.score_factors} size='compact' />
+        </Box>
       ),
       data: item.computed_priority,
     });

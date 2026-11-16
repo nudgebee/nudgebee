@@ -18,7 +18,17 @@ import apiTriage, {
   type UpdateTriageRuleInput,
   type RulePreviewResponse,
   type TriageSource,
+  type MaintenanceSchedule,
 } from '@api1/triage';
+import MaintenanceScheduleEditor from './MaintenanceScheduleEditor';
+import {
+  MAINTENANCE_ACTION,
+  MAINTENANCE_RULE_TYPE,
+  newMaintenanceSchedule,
+  parseSchedule,
+  serializeSchedule,
+  validateSchedule,
+} from './maintenanceSchedule';
 
 interface TriageRuleModalProps {
   open: boolean;
@@ -34,9 +44,22 @@ const RULE_TYPES = [
   { value: 'suppression', label: 'Suppression', description: 'Suppress or drop matching events' },
   { value: 'scoring', label: 'Scoring', description: 'Adjust the priority score of matching events' },
   { value: 'classification', label: 'Classification', description: 'Automatically classify matching events' },
+  {
+    value: MAINTENANCE_RULE_TYPE,
+    label: 'Maintenance window',
+    description: 'Pause notifications for matching alerts that fire inside a maintenance window',
+  },
 ];
 
-const RULE_TYPE_TAB_OPTIONS = { tabOptions: RULE_TYPES.map((t) => ({ value: t.value, text: t.label })) };
+// A rule cannot be changed into or out of a maintenance window once saved (the server refuses
+// it): when editing, lock the tabs to the side of that line the rule is on.
+const ruleTypeTabOptions = (lockedToMaintenance: boolean | null) => ({
+  tabOptions: RULE_TYPES.map((t) => ({
+    value: t.value,
+    text: t.label,
+    disabled: lockedToMaintenance !== null && (t.value === MAINTENANCE_RULE_TYPE) !== lockedToMaintenance,
+  })),
+});
 
 const SUPPRESSION_ACTIONS = [
   { value: 'suppress', label: 'Suppress', description: 'Mark as suppressed but keep visible' },
@@ -98,7 +121,9 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
   const [action, setAction] = useState('suppress');
   const [scoreAdjustment, setScoreAdjustment] = useState<number | string>(0);
   const [effectiveUntil, setEffectiveUntil] = useState<Date | null>(null);
+  const [schedule, setSchedule] = useState<MaintenanceSchedule>(() => newMaintenanceSchedule());
   const [submitting, setSubmitting] = useState(false);
+  const isMaintenance = ruleType === MAINTENANCE_RULE_TYPE;
 
   // Apply to existing state
   const [applyToExisting, setApplyToExisting] = useState(false);
@@ -136,6 +161,7 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
           }
         }
         setEffectiveUntil(rule.effective_until ? new Date(rule.effective_until) : null);
+        setSchedule(parseSchedule(rule.schedule) ?? newMaintenanceSchedule());
       } else {
         setName('');
         setDescription('');
@@ -152,6 +178,7 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
         setAction('suppress');
         setScoreAdjustment(0);
         setEffectiveUntil(null);
+        setSchedule(newMaintenanceSchedule());
       }
       setApplyToExisting(rule?.apply_to_existing ?? false);
       setPreview(null);
@@ -163,7 +190,7 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
     async (isCancelled: () => boolean = () => false) => {
       const hasMatchCriteria =
         matchFingerprint || matchAlertname || matchNamespace || matchService || matchSource || matchPriority || matchLabels || matchFindingType;
-      if (!accountId || !applyToExisting || !hasMatchCriteria || !ruleType || !action) {
+      if (!accountId || !applyToExisting || isMaintenance || !hasMatchCriteria || !ruleType || !action) {
         setPreview(null);
         return;
       }
@@ -210,6 +237,7 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
       matchLabels,
       matchFindingType,
       applyToExisting,
+      isMaintenance,
     ]
   );
 
@@ -231,6 +259,8 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
       setAction('adjust_score');
     } else if (ruleType === 'classification') {
       setAction('auto_classify_fp');
+    } else if (ruleType === MAINTENANCE_RULE_TYPE) {
+      setAction(MAINTENANCE_ACTION);
     }
   }, [ruleType]);
 
@@ -273,6 +303,13 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
       snackbar.error('Please specify at least one match criterion');
       return;
     }
+    if (isMaintenance) {
+      const scheduleError = validateSchedule(schedule);
+      if (scheduleError) {
+        snackbar.error(scheduleError);
+        return;
+      }
+    }
     setSubmitting(true);
     try {
       // Coerce transient string state ('', '-') back to numbers at submit time.
@@ -301,7 +338,10 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
         effective_until: effectiveUntil?.toISOString(),
         name: name || undefined,
         description: description || undefined,
-        apply_to_existing: applyToExisting,
+        // The server refuses apply-to-existing for maintenance windows: the decision is made
+        // once, when an alert arrives, from its fire time.
+        apply_to_existing: isMaintenance ? false : applyToExisting,
+        schedule: isMaintenance ? serializeSchedule(schedule) : undefined,
       };
 
       let result;
@@ -408,6 +448,18 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
             />
           ))}
         </RadioGroup>
+      );
+    } else if (ruleType === MAINTENANCE_RULE_TYPE) {
+      return (
+        <Box display='flex' flexDirection='column' gap={ds.space[4]}>
+          <Callout tone='info' data-testid='maintenance-consequences'>
+            <Typography variant='body2'>
+              Alerts that match and fire inside the window do not send notifications. Their priority, incidents, automations and AI investigation are
+              unchanged, and they stay in the inbox with a &apos;Notifications paused&apos; hint. Alerts after the window notify normally.
+            </Typography>
+          </Callout>
+          <MaintenanceScheduleEditor value={schedule} onChange={setSchedule} />
+        </Box>
       );
     }
     return null;
@@ -517,10 +569,24 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
         </BlockWithHeading>
 
         <BlockWithHeading number={2} heading='Rule Type' isExpandable={false}>
-          <Tabs value={ruleType} onChange={setRuleType} behavior='filter' variant='secondary' ariaLabel='Rule type' options={RULE_TYPE_TAB_OPTIONS} />
+          <Tabs
+            value={ruleType}
+            onChange={setRuleType}
+            behavior='filter'
+            variant='secondary'
+            ariaLabel='Rule type'
+            options={ruleTypeTabOptions(isCreate || !rule ? null : rule.rule_type === MAINTENANCE_RULE_TYPE)}
+          />
           <Box mt={ds.space[3]}>
             <Callout tone='info'>{RULE_TYPES.find((t) => t.value === ruleType)?.description}</Callout>
           </Box>
+          {!isCreate && rule ? (
+            <Typography variant='caption' sx={{ color: ds.gray[600], display: 'block', mt: ds.space[2] }}>
+              {rule.rule_type === MAINTENANCE_RULE_TYPE
+                ? 'A maintenance window rule cannot be changed to another type. Create a new rule instead.'
+                : 'A rule cannot be changed into a maintenance window. Create a new rule instead.'}
+            </Typography>
+          ) : null}
         </BlockWithHeading>
 
         <BlockWithHeading number={3} heading='Match Criteria' isExpandable={true} defaultStateOfExpand={true}>
@@ -558,38 +624,40 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
           </Box>
         </BlockWithHeading>
 
-        <BlockWithHeading number={4} heading='Action' isExpandable={false}>
+        <BlockWithHeading number={4} heading={isMaintenance ? 'Schedule' : 'Action'} isExpandable={false}>
           {renderActionConfig()}
         </BlockWithHeading>
 
-        <BlockWithHeading number={5} heading='Apply to Existing Events' isExpandable={false}>
-          <Box display='flex' alignItems='center' gap={ds.space[4]} mb={ds.space[4]}>
-            <Switch checked={applyToExisting} onChange={(_e, checked) => setApplyToExisting(checked)} />
-            <Box>
-              <Typography variant='body2' sx={{ fontWeight: 'var(--ds-font-weight-medium)' }}>
-                Apply this rule to existing events
-              </Typography>
-              <Typography variant='caption' sx={{ color: ds.gray[600] }}>
-                Update matching events that are currently open
-              </Typography>
+        {!isMaintenance && (
+          <BlockWithHeading number={5} heading='Apply to Existing Events' isExpandable={false}>
+            <Box display='flex' alignItems='center' gap={ds.space[4]} mb={ds.space[4]}>
+              <Switch checked={applyToExisting} onChange={(_e, checked) => setApplyToExisting(checked)} />
+              <Box>
+                <Typography variant='body2' sx={{ fontWeight: 'var(--ds-font-weight-medium)' }}>
+                  Apply this rule to existing events
+                </Typography>
+                <Typography variant='caption' sx={{ color: ds.gray[600] }}>
+                  Update matching events that are currently open
+                </Typography>
+              </Box>
             </Box>
-          </Box>
 
-          {applyToExisting && (
-            <Box
-              p={ds.space[4]}
-              sx={{
-                bgcolor: ds.blue[100],
-                borderRadius: 'var(--ds-radius-lg)',
-                border: `1px solid ${ds.blue[500]}`,
-              }}
-            >
-              {renderPreviewContent()}
-            </Box>
-          )}
-        </BlockWithHeading>
+            {applyToExisting && (
+              <Box
+                p={ds.space[4]}
+                sx={{
+                  bgcolor: ds.blue[100],
+                  borderRadius: 'var(--ds-radius-lg)',
+                  border: `1px solid ${ds.blue[500]}`,
+                }}
+              >
+                {renderPreviewContent()}
+              </Box>
+            )}
+          </BlockWithHeading>
+        )}
 
-        <BlockWithHeading number={6} heading='Expiration (Optional)' isExpandable={true} defaultStateOfExpand={false}>
+        <BlockWithHeading number={isMaintenance ? 5 : 6} heading='Expiration (Optional)' isExpandable={true} defaultStateOfExpand={false}>
           <Typography variant='body2' sx={{ color: ds.gray[600], mb: ds.space[4] }}>
             Set an expiration date for temporary rules.
           </Typography>

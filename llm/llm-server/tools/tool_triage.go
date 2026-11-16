@@ -216,7 +216,11 @@ func (t TriageExplanationTool) Description() string {
 	return "Explains how a single event was triaged. Given an event_id, returns its duplicate chain " +
 		"(occurrence number, total occurrences, time since first/previous), historical firing stats " +
 		"and the hourly trend. Use this together with the event's score_factors column to explain why " +
-		"an event is DUPLICATE/SUPPRESSED or has a given computed_priority. For what else is involved " +
+		"an event is DUPLICATE/SUPPRESSED or has a given computed_priority. score_factors.authority says " +
+		"what set the level: 'human:event' (a person corrected this event), 'kb_policy' (the " +
+		"customer's KB severity policy), 'human:class' (a class priority pin). score_factors.notifications_paused " +
+		"= true means the alert fired inside a maintenance window rule's schedule, so its notifications were paused " +
+		"(its priority is unchanged; maintenance_rule_name and maintenance_window name the rule and window). For what else is involved " +
 		"in the same incident (root cause vs downstream impact), use " + ToolEventIncidentAssembly + " instead."
 }
 
@@ -322,7 +326,8 @@ func (t TriageRulesTool) Description() string {
 	return "Lists the configured triage rules for the current account/tenant (system defaults + " +
 		"custom rules). Rule types: 'suppression' (suppress/drop noisy events), 'scoring' " +
 		"(adjust computed_score, e.g. service-tier bonuses), 'classification' (auto-classify " +
-		"duplicates/false-positives). Optional filters: rule_type, enabled. Use this to find " +
+		"duplicates/false-positives), 'maintenance_window' (alerts that match and fire inside the rule's weekly or one-time schedule send no " +
+		"notifications; their priority is unchanged). Optional filters: rule_type, enabled. Use this to find " +
 		"coverage gaps and to check whether a rule already exists before proposing a new one."
 }
 
@@ -333,7 +338,7 @@ func (t TriageRulesTool) InputSchema() core.ToolSchema {
 			"rule_type": {
 				Type:        core.ToolSchemaTypeString,
 				Description: "Optional filter by rule type.",
-				Enum:        []any{"suppression", "scoring", "classification"},
+				Enum:        []any{"suppression", "scoring", "classification", "maintenance_window"},
 			},
 			"enabled": {
 				Type:        core.ToolSchemaTypeBoolean,
@@ -456,7 +461,9 @@ func (t TriageDryRunTool) GetType() core.NBToolType { return core.NBToolTypeTool
 func (t TriageDryRunTool) Description() string {
 	return "Previews the impact of a candidate triage rule WITHOUT creating it — returns how many " +
 		"existing events match the criteria (projected volume reduction). Required: rule_type " +
-		"(suppression/scoring/classification) and action (e.g. suppress, drop, adjust_score). " +
+		"(suppression/scoring/classification/maintenance_window) and action (e.g. suppress, drop, " +
+		"adjust_score; pause_notifications for maintenance_window). A maintenance_window preview also needs " +
+		"schedule and counts only events whose starts_at is inside a window. " +
 		"Provide one or more match criteria: match_source, match_alertname (regex on aggregation_key), " +
 		"match_namespace, match_service (regex on subject_owner), match_fingerprint, match_priority, " +
 		"match_finding_type, match_labels. Use this to quantify a proposed rule before recommending " +
@@ -470,7 +477,7 @@ func (t TriageDryRunTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{
 		Type: core.ToolSchemaTypeObject,
 		Properties: map[string]core.ToolSchemaProperty{
-			"rule_type":          {Type: core.ToolSchemaTypeString, Description: "Rule type.", Enum: []any{"suppression", "scoring", "classification"}},
+			"rule_type":          {Type: core.ToolSchemaTypeString, Description: "Rule type.", Enum: []any{"suppression", "scoring", "classification", "maintenance_window"}},
 			"action":             str("Rule action, e.g. 'suppress', 'drop', 'adjust_score', 'auto_classify_duplicate', 'auto_classify_fp'."),
 			"match_source":       str("Optional: exact match on event source."),
 			"match_alertname":    str("Optional: regex match on aggregation_key."),
@@ -480,6 +487,7 @@ func (t TriageDryRunTool) InputSchema() core.ToolSchema {
 			"match_priority":     str("Optional: event priority to match, one of HIGH, MEDIUM, LOW, INFO, DEBUG."),
 			"match_finding_type": str("Optional: exact match on finding_type."),
 			"match_labels":       str("Optional: JSON object string for label containment match."),
+			"schedule":           str(`Required for maintenance_window: JSON object string, e.g. {"timezone":"Asia/Dubai","windows":[{"days":["sun"],"start":"02:00","end":"06:00"}]} (weekly; an end at or before start ends the next day), or {"timezone":"Asia/Dubai","once":{"start":"2026-11-16T22:00","end":"2026-11-17T01:00"}} (one time, wall-clock times in that timezone).`),
 		},
 		Required: []string{"rule_type", "action"},
 	}
@@ -508,7 +516,7 @@ func (t TriageDryRunTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRe
 	}
 	for _, k := range []string{
 		"match_source", "match_alertname", "match_namespace", "match_service",
-		"match_fingerprint", "match_priority", "match_finding_type", "match_labels",
+		"match_fingerprint", "match_priority", "match_finding_type", "match_labels", "schedule",
 	} {
 		if v := stringArg(input, k); v != "" {
 			in[k] = v

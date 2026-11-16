@@ -47,7 +47,7 @@ func processEvent(ctx context.Context, db *sqlx.DB, event *models.Event, fromCon
 	}
 
 	// Step 2: Check triage rules (after deduplication so occurrence_number is available)
-	ruleResult, err := CheckTriageRules(ctx, db, event, occurrence)
+	ruleResult, err := checkTriageRules(ctx, db, event, occurrence, fromConsumer)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to check triage rules", "error", err, "event_id", event.Id)
 		// Continue processing - don't fail on rule check error
@@ -77,6 +77,10 @@ func processEvent(ctx context.Context, db *sqlx.DB, event *models.Event, fromCon
 	policyStart := time.Now()
 	policy := decidePolicy(ctx, db, event, fromConsumer && !suppressed)
 	policyDuration := time.Since(policyStart)
+
+	// Step 2c: Maintenance window (#44131). Decided once, here on the consumer path,
+	// and stored on the labels; the notification gates and every score read it back.
+	maintenance := decideMaintenance(ctx, db, event, ruleResult, fromConsumer)
 
 	// Step 3: Correlation detection (target: < 150ms)
 	corrType, corrScore, err := detectAndRecordCorrelations(ctx, db, event)
@@ -135,6 +139,10 @@ func processEvent(ctx context.Context, db *sqlx.DB, event *models.Event, fromCon
 				"new_score", result.Score,
 			)
 		}
+
+		// A maintenance window pauses the alert's notifications; it does not change
+		// its score. Recorded on the breakdown so the alert shows why.
+		annotateMaintenance(result, maintenance)
 
 		scoreSaved := true
 		if err := UpdateEventScore(ctx, db, event.Id, result); err != nil {

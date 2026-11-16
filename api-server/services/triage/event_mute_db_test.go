@@ -51,7 +51,8 @@ func muteTestDB(t *testing.T) *sqlx.DB {
 		effective_from timestamp, effective_until timestamp,
 		name text, description text, reason text,
 		created_by uuid, updated_by uuid, created_at timestamp, updated_at timestamp,
-		apply_to_existing bool
+		apply_to_existing bool, schedule jsonb,
+		CONSTRAINT event_triage_rules_schedule_type_check CHECK ((rule_type = 'maintenance_window') = (schedule IS NOT NULL))
 	)`)
 	require.NoError(t, err)
 	return db

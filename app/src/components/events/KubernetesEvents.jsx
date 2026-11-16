@@ -24,6 +24,7 @@ import ThreeDotsMenu from '@ui/ThreeDotsMenu';
 import AlertStatusBadge from '@shared/widgets/AlertStatusBadge';
 import { toast as snackbar } from '@ui/Toast';
 import TriageScore from '@shared/widgets/TriageScore';
+import NotificationsPausedBadge from '@shared/widgets/NotificationsPausedBadge';
 import Chip from '@ui/Chip';
 import RecordOnlyChip from '@components/events/RecordOnlyChip';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
@@ -1255,16 +1256,19 @@ const KubernetesEventsTable = ({
         if (headersSet.has('Triage Score')) {
           row.push({
             component: (
-              <TriageScore
-                score={item.computed_score}
-                priority={item.computed_priority}
-                scoreFactors={item.score_factors}
-                confidence={item.score_confidence}
-                eventId={item.id}
-                accountId={item.account_id}
-                canWrite={hasWriteAccess(item.account_id)}
-                onChanged={(newPriority, newScore, newFactors) => handlePriorityChange(item.id, newPriority, newScore, newFactors)}
-              />
+              <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[1] }}>
+                <TriageScore
+                  score={item.computed_score}
+                  priority={item.computed_priority}
+                  scoreFactors={item.score_factors}
+                  confidence={item.score_confidence}
+                  eventId={item.id}
+                  accountId={item.account_id}
+                  canWrite={hasWriteAccess(item.account_id)}
+                  onChanged={(newPriority, newScore, newFactors) => handlePriorityChange(item.id, newPriority, newScore, newFactors)}
+                />
+                <NotificationsPausedBadge scoreFactors={item.score_factors} size='compact' />
+              </Box>
             ),
           });
         }

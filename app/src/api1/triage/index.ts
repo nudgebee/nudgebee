@@ -101,6 +101,7 @@ mutation EventCreateTriageRule(
   $name: String
   $description: String
   $apply_to_existing: Boolean
+  $schedule: jsonb
 ) {
   event_create_triage_rule(
     cloud_account_id: $cloud_account_id
@@ -120,6 +121,7 @@ mutation EventCreateTriageRule(
     name: $name
     description: $description
     apply_to_existing: $apply_to_existing
+    schedule: $schedule
   ) {
     success
     rule {
@@ -148,6 +150,7 @@ mutation EventCreateTriageRule(
       is_overridden
       match_count
       apply_to_existing
+      schedule
       created_at
       updated_at
     }
@@ -180,6 +183,7 @@ mutation EventUpdateTriageRule(
   $name: String
   $description: String
   $apply_to_existing: Boolean
+  $schedule: jsonb
   $enabled: Boolean
 ) {
   event_update_triage_rule(
@@ -201,6 +205,7 @@ mutation EventUpdateTriageRule(
     name: $name
     description: $description
     apply_to_existing: $apply_to_existing
+    schedule: $schedule
     enabled: $enabled
   ) {
     success
@@ -230,6 +235,7 @@ mutation EventUpdateTriageRule(
       is_overridden
       match_count
       apply_to_existing
+      schedule
       created_at
       updated_at
     }
@@ -480,6 +486,7 @@ mutation EventGetTriageRules(
       match_count
       last_matched_at
       apply_to_existing
+      schedule
       created_by
       updated_by
       created_at
@@ -845,9 +852,36 @@ export interface ClassifyPreviewInput {
   apply_until_hours?: number;
 }
 
+export type TriageRuleType = 'suppression' | 'scoring' | 'classification' | 'priority_pin' | 'maintenance_window';
+
+export type MaintenanceDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+/** One weekly window; an end at or before the start runs into the next day. Times are HH:MM. */
+export interface MaintenanceWindow {
+  days: MaintenanceDay[];
+  start: string;
+  end: string;
+}
+
+/** One-time window: local wall-clock times in the schedule's time zone, "YYYY-MM-DDTHH:MM" (no offset). */
+export interface MaintenanceOnce {
+  start: string;
+  end: string;
+}
+
+/**
+ * Schedule of a maintenance_window triage rule (#44131): an IANA time zone plus exactly one of
+ * `windows` (repeats weekly, up to 14) or `once` (a single window of at most 14 days).
+ */
+export interface MaintenanceSchedule {
+  timezone: string;
+  windows?: MaintenanceWindow[];
+  once?: MaintenanceOnce;
+}
+
 export interface CreateTriageRuleInput {
   cloud_account_id: string;
-  rule_type: 'suppression' | 'scoring' | 'classification';
+  rule_type: TriageRuleType;
   action: string;
   match_alertname?: string;
   match_namespace?: string;
@@ -863,6 +897,8 @@ export interface CreateTriageRuleInput {
   name?: string;
   description?: string;
   apply_to_existing?: boolean;
+  /** Required for (and only allowed on) maintenance_window rules. */
+  schedule?: MaintenanceSchedule;
 }
 
 export interface RulePreviewInput {
@@ -906,7 +942,7 @@ export interface DeleteTriageRuleInput {
 export interface UpdateTriageRuleInput {
   cloud_account_id: string;
   rule_id: string;
-  rule_type: 'suppression' | 'scoring' | 'classification';
+  rule_type: TriageRuleType;
   action: string;
   match_alertname?: string;
   match_namespace?: string;
@@ -923,6 +959,8 @@ export interface UpdateTriageRuleInput {
   description?: string;
   apply_to_existing?: boolean;
   enabled?: boolean;
+  /** Required for (and only allowed on) maintenance_window rules. */
+  schedule?: MaintenanceSchedule;
 }
 
 export interface UpdateNBStatusInput {
@@ -961,6 +999,8 @@ export interface TriageRule {
   match_count: number;
   last_matched_at?: string;
   apply_to_existing?: boolean;
+  /** Schedule of a maintenance_window rule (weekly or one-time); null on every other type. */
+  schedule?: MaintenanceSchedule | null;
   created_by?: string;
   updated_by?: string;
   created_at: string;
@@ -1266,6 +1306,7 @@ const apiTriage = {
         name: data.name,
         description: data.description,
         apply_to_existing: data.apply_to_existing,
+        schedule: data.schedule,
       });
       return unwrapGraphQL(response, 'Failed to create triage rule')?.event_create_triage_rule;
     } catch (error) {
@@ -1379,6 +1420,7 @@ const apiTriage = {
         name: data.name,
         description: data.description,
         apply_to_existing: data.apply_to_existing,
+        schedule: data.schedule,
         enabled: data.enabled,
       });
       return unwrapGraphQL(response, 'Failed to update triage rule')?.event_update_triage_rule;
