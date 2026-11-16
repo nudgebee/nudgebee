@@ -214,14 +214,14 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	}
 
 	manualCandidates := make(map[string]string)
-	// Question-relevant candidates are cached per turn by the account-wide
+	// Question-relevant candidates are cached per conversation by the account-wide
 	// discovery step. Resolve them before touching the DB: a candidate may be an
 	// individual Confluence/ServiceNow article with no standalone KB row.
 	results := make(map[string]skillData, len(requestedNames))
 	var dbNames []string
 	for _, name := range requestedNames {
 		if strings.HasPrefix(strings.ToLower(name), "knowledge:") {
-			if candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, name); ok {
+			if candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, name); ok {
 				if candidate.KBID != "" {
 					manualCandidates[strings.ToLower(name)] = candidate.KBID
 					continue
@@ -247,9 +247,8 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 					DocumentID:    candidate.DocumentID,
 				}
 			}
-			// Candidate IDs are turn-scoped and never name DB rows. An expired or
-			// cross-turn ID is reported as missing below without a pointless DB/RAG
-			// lookup.
+			// Candidate IDs never name DB rows. An expired ID is reported as
+			// missing below without a pointless DB/RAG lookup.
 			continue
 		}
 		dbNames = append(dbNames, name)
@@ -358,7 +357,9 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	if loadedCount == 0 {
 		common.MetricsToolOperationsTotal(core.ToolImplTypeBuiltin, m.Name(), "not_found", ctx.AccountId)
 		errorMsg := fmt.Sprintf("Knowledge '%s' was not found. Use search_skills to discover knowledge, then use load_skills with a candidate ID or an exact knowledge base name.", skillName)
-		if dbms == nil {
+		if strings.HasPrefix(strings.ToLower(skillName), "knowledge:") {
+			errorMsg += " The " + fmt.Sprintf(expiredKnowledgeHandle, skillName) + "."
+		} else if dbms == nil {
 			errorMsg += " The knowledge candidate may have expired; run discovery again."
 		}
 		return core.NBToolResponse{
@@ -368,8 +369,15 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	}
 
 	if len(missingNames) > 0 {
-		fmt.Fprintf(&aggregatedOutput, "\n\n<note>The following requested skills were not found: %s</note>",
-			strings.Join(missingNames, ", "))
+		note := ""
+		for _, name := range missingNames {
+			if strings.HasPrefix(strings.ToLower(name), "knowledge:") {
+				note = " " + fmt.Sprintf(expiredKnowledgeHandle, name) + "."
+				break
+			}
+		}
+		fmt.Fprintf(&aggregatedOutput, "\n\n<note>The following requested skills were not found: %s.%s</note>",
+			strings.Join(missingNames, ", "), note)
 	}
 
 	ctx.Ctx.GetLogger().Info("tool: load_skills success", "loaded_count", loadedCount, "missing_count", len(missingNames))
@@ -539,7 +547,7 @@ func cacheSearchKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSe
 			}
 			candidate.SourceKBID = owner
 		}
-		if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, candidate); err != nil {
+		if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, candidate); err != nil {
 			ctx.Ctx.GetLogger().Warn("search_skills: unable to cache candidate", "error", err)
 			continue
 		}
@@ -1054,7 +1062,7 @@ func resolveSkillCandidatePath(ctx core.NbToolContext, name string) string {
 	if !ok {
 		return name
 	}
-	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, strings.TrimSpace(id))
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, strings.TrimSpace(id))
 	if !found || c.KBID == "" || strings.TrimSpace(c.Title) == "" {
 		return name
 	}

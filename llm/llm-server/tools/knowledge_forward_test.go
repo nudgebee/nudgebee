@@ -33,7 +33,7 @@ func TestKnowledgeForwardSmallCompleteBody(t *testing.T) {
 	config.Config.RAGServerUrl = rag.URL + "/"
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "knowledge-conv", MessageId: "m"}
 	candidate := knowledge.KnowledgeCandidate{ID: "knowledge:small", Title: "Steps", Collection: "docs", DocumentID: "point", Version: digest, Bytes: int64(len(body)), Purpose: knowledge.KnowledgePurposeProcedure}
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, candidate))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, candidate))
 	inline, ref, err := PrepareKnowledgeForAnalysis(ctx, candidate)
 	require.NoError(t, err)
 	require.Nil(t, ref)

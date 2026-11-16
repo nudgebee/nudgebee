@@ -38,6 +38,11 @@ func (b *headBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// expiredKnowledgeHandle tells the model how to recover a handle the cache no
+// longer holds: the document's title sits next to the handle in the earlier
+// search result, so one search by that title issues a fresh handle.
+const expiredKnowledgeHandle = "knowledge handle %s has expired (handles last 30 minutes after the search that listed them). Call search_skills with the document's title or topic from that earlier result to get a fresh handle, then load_skills with it"
+
 func knowledgeFailure(err error) (core.NBToolResponse, error) {
 	return core.NBToolResponse{Status: core.NBToolResponseStatusError, Type: core.NBToolResponseTypeText, Data: fmt.Sprintf("Knowledge read failed: %s. No complete document was loaded.", common.TruncateHead(err.Error(), 1024))}, nil
 }
@@ -55,9 +60,9 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 	deadline, cancel := context.WithTimeout(ctx.Ctx.GetContext(), 90*time.Second)
 	defer cancel()
 	ctx.Ctx = security.NewRequestContext(deadline, ctx.Ctx.GetSecurityContext(), ctx.Ctx.GetLogger(), ctx.Ctx.GetTracer(), ctx.Ctx.GetMeter())
-	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, name)
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, name)
 	if strings.HasPrefix(name, "knowledge:") && !found {
-		return knowledgeFailure(fmt.Errorf("candidate expired; run search_skills again"))
+		return knowledgeFailure(fmt.Errorf(expiredKnowledgeHandle, name))
 	}
 	if !found || c.KBID != "" {
 		selected, kbType, err := knowledge.ResolveKnowledgeSelection(ctx.Ctx, ctx.AccountId, name, c.KBID)
@@ -114,7 +119,7 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 		}
 		_ = validation.Close()
 	}
-	if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c); err != nil {
+	if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c); err != nil {
 		return knowledgeFailure(err)
 	}
 	var reader io.ReadCloser

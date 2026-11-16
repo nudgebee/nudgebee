@@ -520,7 +520,7 @@ func buildKnowledgeCandidateMenuCollect(ctx *security.RequestContext, request NB
 			candidate.Content = ""
 			candidate.ReferenceID = candidate.KBID
 		}
-		if err := knowledge.StoreKnowledgeCandidate(request.AccountId, request.ConversationId, request.MessageId, candidate); err != nil {
+		if err := knowledge.StoreKnowledgeCandidate(request.AccountId, request.ConversationId, candidate); err != nil {
 			ctx.GetLogger().Warn("kb_prestep: unable to cache knowledge candidate", "candidate_id", id, "error", err)
 			continue
 		}

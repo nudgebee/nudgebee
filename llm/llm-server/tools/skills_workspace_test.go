@@ -156,7 +156,7 @@ func TestKnowledgeWorkspaceToolRoundTrip(t *testing.T) {
 	config.Config.LlmServerWorkspaceLocalUrl = ws.URL
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "account", ConversationId: "conv", MessageId: t.Name()}
 	c := knowledge.KnowledgeCandidate{ID: "knowledge:large", Title: "Article", ReferenceID: "https://source/article", Collection: "docs", DocumentID: "point", Version: version, Bytes: int64(len(body))}
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
 	call := func() core.NBToolResponse {
 		resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID, "keyword": "FINAL-CANARY"}})
 		require.NoError(t, err)
@@ -168,7 +168,7 @@ func TestKnowledgeWorkspaceToolRoundTrip(t *testing.T) {
 	require.Len(t, first.References, 2)
 	// The reference carries the page from its start, not the keyword's numbered read window.
 	require.Equal(t, body[:min(len(body), knowledge.MaxKnowledgeReferenceBytes)], first.References[0].Snippet)
-	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, c.ID)
+	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, c.ID)
 	require.True(t, ok)
 	require.Empty(t, cached.Content)
 	require.NotEmpty(t, cached.Path)
@@ -219,7 +219,7 @@ func TestKnowledgeIdenticalExcerptsRetainDistinctHandles(t *testing.T) {
 	require.Len(t, ids, 2)
 	require.NotEqual(t, ids[0][1], ids[1][1])
 	for _, id := range ids {
-		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id[1])
+		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id[1])
 		require.True(t, ok)
 		require.Empty(t, candidate.KBID)
 	}
@@ -233,12 +233,56 @@ func TestKnowledgeSmallManualHandleRejectsChangedVersion(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
 	c := knowledge.KnowledgeCandidate{ID: "knowledge:manual", KBID: "manual", Version: "old", FileSHA256: strings.Repeat("a", 64), Content: "old body"}
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
 	mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "manual", c.ID).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "bytes", "note_category", "data_format"}).AddRow("manual", "Manual", "manual", nil, "new", 8, "sop", ""))
 	resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID}})
 	require.NoError(t, err)
 	require.Equal(t, core.NBToolResponseStatusError, resp.Status)
 	require.Contains(t, resp.Data, "changed")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A handle from search_skills stays in the history, so the next user message
+// must still resolve it instead of failing with "candidate expired".
+func TestKnowledgeHandleResolvesInLaterMessage(t *testing.T) {
+	db, mock := skillFetchingDB(t)
+	defer func() { _ = db.Close() }()
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "first"}
+	c := knowledge.KnowledgeCandidate{ID: "knowledge:manual", KBID: "manual", Version: "old", FileSHA256: strings.Repeat("a", 64), Content: "old body"}
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
+	ctx.MessageId = "second"
+	mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "manual", c.ID).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "bytes", "note_category", "data_format"}).AddRow("manual", "Manual", "manual", nil, "new", 8, "sop", ""))
+	resp, err := (LoadSkillsTool{}).callWorkspaceKnowledge(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID}}, c.ID)
+	require.NoError(t, err)
+	require.NotContains(t, resp.Data, "expired")
+	require.Contains(t, resp.Data, "changed", "the cached handle was found and its KB row rechecked")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// An expired handle must tell the model how to get a fresh one: search by
+// the title shown next to the handle in the earlier result.
+func TestKnowledgeExpiredHandleExplainsRecovery(t *testing.T) {
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
+	resp, err := (LoadSkillsTool{}).callWorkspaceKnowledge(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "knowledge:0123456789abcdef"}}, "knowledge:0123456789abcdef")
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusError, resp.Status)
+	require.Contains(t, resp.Data, "knowledge:0123456789abcdef has expired")
+	require.Contains(t, resp.Data, "search_skills with the document's title")
+}
+
+// Models pass alert or document titles as skill_name; the error must point
+// them at a search_skills handle rather than surface "sql: no rows".
+func TestKnowledgeUnknownNameExplainsHandles(t *testing.T) {
+	db, mock := skillFetchingDB(t)
+	defer func() { _ = db.Close() }()
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
+	mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "", "Kube Pod Not Ready").WillReturnError(sql.ErrNoRows)
+	resp, err := (LoadSkillsTool{}).callWorkspaceKnowledge(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "Kube Pod Not Ready"}}, "Kube Pod Not Ready")
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusError, resp.Status)
+	require.Contains(t, resp.Data, `"Kube Pod Not Ready"`)
+	require.Contains(t, resp.Data, "search_skills")
+	require.NotContains(t, resp.Data, "no rows")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -267,7 +311,7 @@ func TestKnowledgeLocalServices(t *testing.T) {
 	require.Contains(t, resp.Data, "PAY-ESC-2")
 	require.Less(t, len(fmt.Sprint(resp.Data)), config.Config.LlmServerKnowledgeReadBytes)
 	require.Len(t, resp.References, 2)
-	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
+	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id)
 	require.True(t, ok)
 	require.Empty(t, cached.Content)
 	again, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": id, "start_line": 150001}})
@@ -399,7 +443,7 @@ func TestKnowledgeWorkspaceRefreshesManualPurpose(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
 	c := knowledge.KnowledgeCandidate{ID: "knowledge:purpose", KBID: "manual", Version: "same-body", Path: "knowledge/existing.txt", FileSHA256: digest, Purpose: knowledge.KnowledgePurposeReference}
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
 	for _, category := range []string{"sop", "fact"} {
 		mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "manual", c.ID).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "bytes", "note_category", "data_format"}).AddRow("manual", "Manual", "manual", nil, "same-body", len(body), category, ""))
 		resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID}})
@@ -452,7 +496,7 @@ func TestKnowledgePDFNamedLoadPreservesPurpose(t *testing.T) {
 			require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, fmt.Sprint(resp.Data))
 			require.Contains(t, fmt.Sprint(resp.Data), knowledge.KnowledgePurposeGuidance(knowledge.KnowledgePurpose("manual", category)))
 			id := regexp.MustCompile(`knowledge:[a-f0-9]+`).FindString(fmt.Sprint(resp.Data))
-			candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
+			candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id)
 			require.True(t, ok)
 			require.Equal(t, knowledge.KnowledgePurpose("manual", category), candidate.Purpose)
 			require.Empty(t, candidate.KBID)
