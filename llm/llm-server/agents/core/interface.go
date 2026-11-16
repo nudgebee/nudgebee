@@ -341,7 +341,10 @@ type NBAgentPlannerToolActionStep struct {
 	Action      NBAgentPlannerToolAction `json:"action"`
 	Observation string                   `json:"observation"`
 	Status      ToolStatus               `json:"status"`
-	IsTerminal  bool                     `json:"is_terminal"`
+	// ApprovalDenied marks an explicit user rejection, distinct from other tool failures.
+	// ReAct4 uses it to review the final answer against the approval decision.
+	ApprovalDenied bool `json:"approval_denied,omitempty"`
+	IsTerminal     bool `json:"is_terminal"`
 	// IsDuplicateCacheHit marks a step whose result came from the per-turn tool-call
 	// cache (a repeated call). It is transient (in-memory, live turn only) and drives
 	// a scratchpad-render-time "already executed — don't repeat" notice for the planner

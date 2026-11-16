@@ -88,8 +88,13 @@ const (
 // whose followup is fup, then resumes it with request.
 func resumeWaitingTool(t *testing.T, tool *resumeProbeTool, fup FollowupRequest, request NBAgentRequest) *resumeProbePlanner {
 	t.Helper()
+	return resumeWaitingToolWithDao(t, &resumeDao{}, tool, fup, request)
+}
+
+func resumeWaitingToolWithDao(t *testing.T, dao IConversationDao, tool *resumeProbeTool, fup FollowupRequest, request NBAgentRequest) *resumeProbePlanner {
+	t.Helper()
 	previousDao := GetConversationDao()
-	SetConversationDao(&resumeDao{})
+	SetConversationDao(dao)
 	t.Cleanup(func() { SetConversationDao(previousDao) })
 
 	ctx := security.NewRequestContextForTenantAccountAdmin("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", []string{resumeAccountID})
@@ -346,4 +351,62 @@ func TestSubAgentQuery(t *testing.T) {
 	query := toolcore.NBToolCallRequest{Command: "rerun the failed CI job and report the result"}
 	assert.Equal(t, query.Command, subAgentQuery(toolcore.NbToolContext{}, query), "a fresh or approved run gets the tool's command")
 	assert.Equal(t, "payments", subAgentQuery(toolcore.NbToolContext{FollowupAnswer: "payments"}, query), "a sub-agent paused on a question gets the answer")
+}
+
+// childDoneDao reports the paused delegation's sub-agent as already finished:
+// it resumed on its own card and answered.
+type childDoneDao struct{ resumeDao }
+
+func (d *childDoneDao) GetConversationToolCallChildAgentId(_, _, _ string) string {
+	return resumeChildID
+}
+func (d *childDoneDao) ListConversationAgents(_, _ string) ([]ConversationAgent, error) {
+	answer := "The resume was not executed."
+	return []ConversationAgent{{AgentName: "automation", Status: AgentExecutionStatusSuccess, Response: &answer}}, nil
+}
+func (d *childDoneDao) UpdateConversationToolResponse(_, _, _, _, _ string, _ toolcore.NBToolResponseStatus) error {
+	return nil
+}
+
+// A decline on a sub-agent's approval card marks the parent's delegation step,
+// so the parent's answer is reviewed against it too (#43894). Both resume paths
+// count: the sub-agent already finished on its own resume (as seen live), or the
+// parent re-runs the delegation. An approval, or a decline under another key,
+// marks nothing.
+func TestResume_SubAgentApprovalDeniedMarksParentStep(t *testing.T) {
+	const key = "workflow_resume#c0deea1ae875"
+	fup := FollowupRequest{
+		FollowupType:    FollowupTypeToolConfirmation,
+		Question:        "Turn the paused automation back on?",
+		AgentId:         uuid.MustParse(resumeChildID),
+		ToolName:        "workflow_resume",
+		ConfirmationKey: key,
+	}
+	cases := []struct {
+		name          string
+		childFinished bool
+		answers       map[string]string
+		want          bool
+	}{
+		{"declined, sub-agent finished", true, map[string]string{key: "no"}, true},
+		{"declined, delegation re-runs", false, map[string]string{key: "no"}, true},
+		{"approved", false, map[string]string{key: "yes"}, false},
+		{"declined another card", true, map[string]string{"workflow_resume#other": "no"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := &resumeProbeTool{name: "automation", required: []string{"prompt"}}
+			request := NBAgentRequest{Query: "resume it", QueryConfig: toolcore.NBQueryConfig{ToolConfirmations: tc.answers}}
+			var planner *resumeProbePlanner
+			if tc.childFinished {
+				planner = resumeWaitingToolWithDao(t, &childDoneDao{}, tool, fup, request)
+				assert.Zero(t, tool.calls, "a finished sub-agent is not re-run")
+			} else {
+				planner = resumeWaitingTool(t, tool, fup, request)
+				require.Equal(t, 1, tool.calls)
+			}
+			require.Len(t, planner.steps, 1)
+			assert.Equal(t, tc.want, planner.steps[0].ApprovalDenied)
+		})
+	}
 }

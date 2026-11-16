@@ -1327,10 +1327,18 @@ func TestReAct4_RenderSteps_InvalidArgumentsReplayAsEmptyObject(t *testing.T) {
 // The user never sees a rejected answer, so the send-back must ask for a
 // self-contained answer that does not narrate the correction (#39803).
 func TestReact4RefinementMessageAsksForSelfContainedAnswer(t *testing.T) {
-	msg := react4RefinementMessage("E2 contradicts the OOM claim")
+	msg := react4RefinementMessage("E2 contradicts the OOM claim", false)
 	assert.Contains(t, msg, "E2 contradicts the OOM claim")
 	assert.Contains(t, msg, "The user never saw the previous answer")
 	assert.Contains(t, msg, "do not mention a previous answer")
+	assert.NotContains(t, msg, "declined")
+}
+
+// After a declined approval the send-back forbids working around the decision (#43894).
+func TestReact4RefinementMessageAfterDeclinedApproval(t *testing.T) {
+	msg := react4RefinementMessage("E2 says the resume was rejected", true)
+	assert.Contains(t, msg, "The user declined an approval in this turn")
+	assert.Contains(t, msg, "do not try another change to reach the same goal")
 }
 
 // nemotronFunctionCall is Nemotron Nano's leaked final answer on an S3 question (#38236).

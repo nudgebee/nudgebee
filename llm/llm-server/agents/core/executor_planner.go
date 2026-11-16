@@ -2358,6 +2358,24 @@ func confirmationRejected(confirmations map[string]string, key string) bool {
 	return found && !isToolConfirmationApproved(confirmations, key)
 }
 
+// subAgentApprovalDenied reports whether a resumed call paused on its
+// sub-agent's approval card and the user declined it. The sub-agent records the
+// denial on its own step; this marks the parent's step too, so the parent's
+// answer is reviewed against the decision (#43894).
+func (executor *plannerExecutor) subAgentApprovalDenied(pausedOn FollowupRequest, paused bool, confirmations map[string]string) bool {
+	if !paused || pausedOn.FollowupType != FollowupTypeToolConfirmation || pausedOn.AgentId == uuid.Nil {
+		return false
+	}
+	if own, err := uuid.Parse(executor.agentRequest.AgentId); err != nil || own == pausedOn.AgentId {
+		return false
+	}
+	key := pausedOn.ConfirmationKey
+	if key == "" {
+		key = pausedOn.ToolName
+	}
+	return key != "" && confirmationRejected(confirmations, key)
+}
+
 // isWriteRequest reports whether requestType changes something.
 func isWriteRequest(requestType *toolcore.ToolRequestType) bool {
 	if requestType == nil || *requestType == "" {
@@ -2954,9 +2972,10 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 					previousData = strings.TrimSpace(previousData)
 					if !slices.Contains([]string{"ok", "yes", "true"}, strings.ToLower(previousData)) {
 						return NBAgentPlannerToolActionStep{
-							Action:      action,
-							Observation: "User rejected approval for this action. It was not executed. Continue with other work or summarize.",
-							Status:      ToolStatusFailure,
+							Action:         action,
+							Observation:    "User rejected approval for this action. It was not executed. Continue with other work or summarize.",
+							Status:         ToolStatusFailure,
+							ApprovalDenied: true,
 						}, nil, nil
 					}
 					// An approval counts only from a signed-in person: a request
@@ -5395,9 +5414,10 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 				if confirmationRejected(request.QueryConfig.ToolConfirmations, executor.confirmationKeyOf(resumeNameToTool, action)) {
 					ctx.GetLogger().Info("plannerexecutor: user rejected tool confirmation", "tool", action.Tool, "toolId", action.ToolID)
 					executor.steps = append(executor.steps, NBAgentPlannerToolActionStep{
-						Action:      action,
-						Observation: "User rejected approval for this action. It was not executed. Continue with other work or summarize.",
-						Status:      ToolStatusFailure,
+						Action:         action,
+						Observation:    "User rejected approval for this action. It was not executed. Continue with other work or summarize.",
+						Status:         ToolStatusFailure,
+						ApprovalDenied: true,
 					})
 					executor.stepKeys[action.ToolID] = true
 					continue
@@ -5405,6 +5425,7 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 				toolId := action.ToolID
 				// No pausedOn entry -> never started (an earlier call in its batch paused); it runs now.
 				pausedOn, paused := executor.pausedOn[toolId]
+				subAgentDenied := executor.subAgentApprovalDenied(pausedOn, paused, request.QueryConfig.ToolConfirmations)
 				response, status, err := GetConversationDao().GetConversationToolResponse(toolId, request.MessageId, request.ConversationId, request.AccountId)
 				ctx.GetLogger().Info("plannerexecutor: resumption check", "toolId", toolId, "status", status, "err", err)
 				if stepStatus, terminal := terminalClientToolStepStatus(status, err); terminal {
@@ -5458,9 +5479,10 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 						toolCallStatus = toolcore.NBToolResponseStatusError
 					}
 					step := NBAgentPlannerToolActionStep{
-						Action:      action,
-						Observation: childOut.response,
-						Status:      stepStatus,
+						Action:         action,
+						Observation:    childOut.response,
+						Status:         stepStatus,
+						ApprovalDenied: subAgentDenied,
 					}
 					executor.steps = append(executor.steps, step)
 					executor.stepKeys[action.ToolID] = true
@@ -5528,9 +5550,10 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 					// Build query context (for resumption, we use the request's query context).
 					stepResponse, finishAct, errAct := executor.doAction(resumeNameToTool, action, request.QueryContext)
 					if errAct == nil && finishAct == nil {
+						stepResponse.ApprovalDenied = subAgentDenied
 						executor.steps = append(executor.steps, stepResponse)
 						executor.stepKeys[action.ToolID] = true
-						ctx.GetLogger().Info("plannerexecutor: successfully resumed waiting tool", "toolId", toolId)
+						ctx.GetLogger().Info("plannerexecutor: successfully resumed waiting tool", "toolId", toolId, "subAgentApprovalDenied", subAgentDenied)
 
 						// CRITICAL: If the tool returned a terminal response,
 						// we should return it IMMEDIATELY as the final answer. This prevents the parent agent
