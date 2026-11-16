@@ -57,9 +57,12 @@ import InboxRowPanel from './InboxRowPanel';
 import TicketCreatePopupForm from '@components/tickets/TicketCreatePopupForm';
 import { action } from 'src/utils/actionStyles';
 import CategoryOutlinedIcon from '@mui/icons-material/CategoryOutlined';
+import MoreVertIcon from '@mui/icons-material/MoreVert';
 import { infoIcon, TicketsIcon } from '@assets';
 import WorkflowIcon from '@assets/WorkflowIcon';
 import ResourceTagFilter from '@components/events/ResourceTagFilter';
+
+const INCIDENT_ROW_ACTION_TOOLTIP = 'Acts on one alert — open the row to triage each alert in this incident';
 
 const INBOX_VIEW_OPTIONS = [
   { value: 'grouped', label: 'Grouped', tooltip: 'One row per incident, and alerts filed under another alert shown inside it.' },
@@ -362,7 +365,32 @@ const transformTableData = (
               >
                 {item.is_investigated ? 'View Analysis' : 'Investigate'}
               </DsButton>
-              {!item.fold_incident_id && (
+              {item.fold_incident_id ? (
+                // Same footprint as an alert row so the analysis button lines up across rows;
+                // disabled because classify/menu act on one alert, not the whole incident.
+                <>
+                  <DsButton
+                    tone='secondary'
+                    size='xs'
+                    composition='icon-only'
+                    icon={<CategoryOutlinedIcon />}
+                    aria-label='Classify'
+                    tooltip={INCIDENT_ROW_ACTION_TOOLTIP}
+                    disabled
+                    data-testid='inbox-incident-classify-disabled'
+                  />
+                  <DsButton
+                    tone='secondary'
+                    size='xs'
+                    composition='icon-only'
+                    icon={<MoreVertIcon />}
+                    aria-label='More actions'
+                    tooltip={INCIDENT_ROW_ACTION_TOOLTIP}
+                    disabled
+                    data-testid='inbox-incident-menu-disabled'
+                  />
+                </>
+              ) : (
                 <DropdownMenu
                   align='end'
                   minWidth={300}
