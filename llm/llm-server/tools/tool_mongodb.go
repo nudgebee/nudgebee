@@ -120,7 +120,7 @@ func (m MongoDBTool) Call(nbRequestContext core.NbToolContext, input core.NBTool
 		// the "help" ref is more about the MongoDB shell syntax if the error
 		// is a query complaint. mongosh --help covers CLI flags only.
 		return core.NBToolResponse{
-			Data:   cliRecoveryEnvelope(err.Error(), "", "mongosh", "mongosh --help (or db.<collection>.help() in the shell for query syntax)"),
+			Data:   wrapDbError(err.Error(), m.toolName),
 			Status: core.NBToolResponseStatusError,
 		}, err
 	}

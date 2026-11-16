@@ -31,6 +31,21 @@ import (
 // generic recovery hint, defeating the pass-through goal.
 var cliErrorPrefixRe = regexp.MustCompile(`(?:^|[ \t\n\r])(?:error|fatal|usage):`)
 
+// cliAvailableWordRe matches the whole word "available" (e.g. "Available
+// options: a, b, c") without false-positiving on "unavailable" (as in
+// workspaceAgentNotConnectedReply: "Report that this target is unavailable
+// for inspection"). cliNotAvailableRe strips "not available" phrases first so
+// service-unavailable messages don't register as CLI option lists.
+var (
+	cliAvailableWordRe = regexp.MustCompile(`\bavailable\b`)
+	cliNotAvailableRe  = regexp.MustCompile(`\bnot[ \t\n\r]+available\b`)
+)
+
+func hasCliAvailableSignal(lower string) bool {
+	cleaned := cliNotAvailableRe.ReplaceAllString(lower, "")
+	return cliAvailableWordRe.MatchString(cleaned)
+}
+
 // wrapCliError packages a raw CLI error together with an actionable recovery
 // hint as a JSON {error_hint, original_error} envelope for the planner
 // observation. When hint is empty it returns rawError unchanged, so callers can
@@ -85,7 +100,7 @@ func genericCliRecoveryHint(rawError, toolDisplayName, helpInvocation string) st
 	// start-of-string or after horizontal whitespace / newline (never after
 	// a `"`, which is what distinguishes CLI prefixes from JSON keys).
 	hasSignal := cliErrorPrefixRe.MatchString(lower) ||
-		strings.Contains(lower, "available") ||
+		hasCliAvailableSignal(lower) ||
 		strings.Contains(lower, "unknown") ||
 		strings.Contains(lower, "invalid") ||
 		strings.Contains(lower, "did you mean") ||
@@ -117,6 +132,169 @@ func cliRecoveryEnvelope(rawError, specificHint, toolDisplayName, helpInvocation
 		hint = genericCliRecoveryHint(rawError, toolDisplayName, helpInvocation)
 	}
 	return wrapCliError(rawError, hint)
+}
+
+type dbErrorToolSpec struct {
+	targetLabel    string
+	cliDisplayName string
+	helpInvocation string
+	specificHint   func(string) string
+}
+
+var dbErrorToolSpecs = map[string]dbErrorToolSpec{
+	ToolExecutePostgresQuery: {
+		targetLabel:    "Postgres",
+		cliDisplayName: "psql",
+		helpInvocation: `psql --help (or \? in interactive mode)`,
+		specificHint:   postgresErrorHint,
+	},
+	ToolExecuteMySQLQuery: {
+		targetLabel:    "MySQL",
+		cliDisplayName: "mysql",
+		helpInvocation: `mysql --help (or \h in interactive mode for SQL syntax)`,
+	},
+	ToolExecuteMSSQLQuery: {
+		targetLabel:    "MSSQL",
+		cliDisplayName: "sqlcmd",
+		helpInvocation: "sqlcmd -?",
+	},
+	ToolExecuteOracleQuery: {
+		targetLabel:    "Oracle",
+		cliDisplayName: "sqlplus",
+		helpInvocation: "sqlplus -H",
+	},
+	ToolExecuteClickhouseQuery: {
+		targetLabel:    "ClickHouse",
+		cliDisplayName: "clickhouse",
+		helpInvocation: "clickhouse-client --help (or check the ClickHouse SQL reference for query syntax)",
+	},
+	ToolMongoServerStatus: {
+		targetLabel:    "MongoDB",
+		cliDisplayName: "mongosh",
+		helpInvocation: "mongosh --help (or db.<collection>.help() in the shell for query syntax)",
+	},
+	ToolMongoReplSetStatus: {
+		targetLabel:    "MongoDB",
+		cliDisplayName: "mongosh",
+		helpInvocation: "mongosh --help (or db.<collection>.help() in the shell for query syntax)",
+	},
+	ToolMongoCurrentOp: {
+		targetLabel:    "MongoDB",
+		cliDisplayName: "mongosh",
+		helpInvocation: "mongosh --help (or db.<collection>.help() in the shell for query syntax)",
+	},
+	ToolExecuteRedisCommand: {
+		targetLabel:    "Redis",
+		cliDisplayName: "redis-cli",
+		helpInvocation: "redis-cli --help (or HELP <command> in interactive mode)",
+	},
+}
+
+func dbTargetUnavailableHint(rawError, targetLabel string) string {
+	lower := strings.ToLower(rawError)
+	if strings.Contains(lower, "agent not connected") || strings.Contains(lower, "has no integration for") {
+		if targetLabel == "" {
+			targetLabel = "database"
+		}
+		return fmt.Sprintf("This %s target is unavailable (its Nudgebee proxy agent is not connected or no %s integration is configured for the target). Do not retry this target or run `--help` — report that the target is unavailable for inspection.", targetLabel, targetLabel)
+	}
+	return ""
+}
+
+// wrapDbError wraps a raw database tool error with a target-unavailable hint
+// ("agent not connected", "has no integration for"), a per-engine specific
+// hint where one exists (e.g. postgresErrorHint), or the generic CLI recovery
+// fallback with the engine's exact help syntax.
+func wrapDbError(rawError, toolName string) string {
+	spec := dbErrorToolSpecs[toolName]
+	hint := dbTargetUnavailableHint(rawError, spec.targetLabel)
+	if hint == "" && spec.specificHint != nil {
+		hint = spec.specificHint(rawError)
+	}
+	return cliRecoveryEnvelope(rawError, hint, spec.cliDisplayName, spec.helpInvocation)
+}
+
+// unwrapMarkdownFence strips a surrounding triple-backtick fence if present and
+// returns the lowercased language tag (e.g. "json", "sql", or "") and the
+// inner body.
+func unwrapMarkdownFence(s string) (string, string, bool) {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "```") {
+		return "", s, false
+	}
+	rest := strings.TrimPrefix(trimmed, "```")
+	nl := strings.IndexByte(rest, '\n')
+	if nl < 0 {
+		body := strings.TrimSpace(strings.TrimSuffix(rest, "```"))
+		return "", body, true
+	}
+	lang := strings.ToLower(strings.TrimSpace(rest[:nl]))
+	body := strings.TrimSpace(rest[nl+1:])
+	if strings.HasSuffix(body, "```") {
+		body = strings.TrimSpace(strings.TrimSuffix(body, "```"))
+	}
+	return lang, body, true
+}
+
+// extractSqlCallArgs extracts the SQL query and optional target database from
+// a SQL tool request. It checks Arguments["database"] safely (ignoring
+// non-string values rather than panicking), falls back to Arguments["command"]
+// or Arguments["query"] when Command is empty, and handles JSON-encoded or
+// markdown-fenced inputs:
+//   - Only a `json` fence (or an untagged fence whose body starts with `{`) or
+//     an unfenced `{` prefix takes the JSON unmarshal path.
+//   - Any other fence (such as ```sql ... ```) has its fence stripped and its
+//     body returned directly as SQL.
+func extractSqlCallArgs(input core.NBToolCallRequest) (string, string, error) {
+	query := input.Command
+	database := ""
+	if input.Arguments != nil {
+		if db, ok := input.Arguments["database"].(string); ok {
+			database = db
+		}
+		if strings.TrimSpace(query) == "" {
+			if cmd, ok := input.Arguments["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+				query = cmd
+			} else if q, ok := input.Arguments["query"].(string); ok && strings.TrimSpace(q) != "" {
+				query = q
+			}
+		}
+	}
+
+	trimmed := strings.TrimSpace(query)
+	parseAsJSON := false
+	jsonPayload := ""
+	if lang, inner, fenced := unwrapMarkdownFence(trimmed); fenced {
+		if lang == "json" || (lang == "" && strings.HasPrefix(inner, "{")) {
+			parseAsJSON = true
+			jsonPayload = inner
+		} else {
+			query = inner
+		}
+	} else if strings.HasPrefix(trimmed, "{") {
+		parseAsJSON = true
+		jsonPayload = trimmed
+	}
+
+	if parseAsJSON {
+		jsonCommand := map[string]any{}
+		if err := common.UnmarshalJson([]byte(jsonPayload), &jsonCommand); err != nil {
+			return "", "", err
+		}
+		if cmd, ok := jsonCommand["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+			query = cmd
+		} else if q, ok := jsonCommand["query"].(string); ok && strings.TrimSpace(q) != "" {
+			query = q
+		}
+		if db, ok := jsonCommand["database"].(string); ok {
+			database = db
+		}
+		if _, inner, fenced := unwrapMarkdownFence(strings.TrimSpace(query)); fenced {
+			query = inner
+		}
+	}
+
+	return query, database, nil
 }
 
 func convertCsvToJsonString(toolContext core.NbToolContext, csvData string, seprator rune) string {
