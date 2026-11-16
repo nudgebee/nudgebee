@@ -204,6 +204,24 @@ var ScannerCatalog = map[string]Scanner{
 // stages the trivy binary so the main container (the target image) can run it.
 const imageScanVolumePath = "/var/trivy-operator"
 
+// imageScanJavaDBCopy stages the empty Java DB that our trivy image ships at
+// /opt/nudgebee/java-db into trivy's cache dir (/tmp/trivy-cache). Without a
+// Java DB, trivy exits 1 on any image containing a JAR/WAR/EAR file; with the
+// empty one it identifies each archive from the pom.properties inside it and
+// matches it against the vulnerability DB. Archives without pom.properties
+// (which trivy would look up by SHA-1 in the full DB) go unidentified.
+//
+// Best effort: a TRIVY_IMAGE pinned to a build without the DB (older than
+// trivy:0.76.1-nb3) still gets every other image scanned; images with Java
+// archives fail to scan, where before this change they were scanned with the
+// archives skipped.
+//
+// Copies the directory's contents, so a retried init container (the /tmp
+// emptyDir outlives it) overwrites the files instead of nesting a second
+// java-db directory inside the first.
+const imageScanJavaDBCopy = "{ mkdir -p /tmp/trivy-cache/java-db && cp -r /opt/nudgebee/java-db/. /tmp/trivy-cache/java-db/; } " +
+	"|| echo 'this trivy image has no Java DB; images with JAR files will fail to scan'"
+
 // buildImageScanSpec produces the filesystem-scan JobSpec used by the legacy
 // agent's image scanner. Instead of `trivy image <ref>` (which pulls the image
 // from the registry as a client and so needs registry credentials for private
@@ -276,14 +294,10 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 			"--skip-dirs", "/sys",
 			"--skip-dirs", "/dev",
 			"--skip-dirs", "/run",
-			// `rootfs` (unlike `fs`) analyses JAR/WAR/EAR files and then needs the
-			// Java DB, but the Job starts with an empty cache and passes
-			// --skip-java-db-update, so trivy exits 1 on any image containing a
-			// JAR ("Unable to initialize the Java DB"). `fs` never read these
-			// files, so skipping them keeps the previous coverage.
-			"--skip-files", "**/*.jar",
-			"--skip-files", "**/*.war",
-			"--skip-files", "**/*.ear",
+			// JAR/WAR/EAR files are scanned: `rootfs` analyses them against the
+			// Java DB, and the init container stages the empty one shipped in the
+			// trivy image (see imageScanJavaDBCopy). --skip-java-db-update keeps
+			// trivy from downloading the ~1 GB upstream DB.
 			"/",
 		},
 		// Root so trivy can read every file in the scanned rootfs. Pointer literal
@@ -295,9 +309,10 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 				"name":            "trivy-get-binary",
 				"image":           TrivyImage(),
 				"imagePullPolicy": "IfNotPresent",
-				"command":         []string{"cp", "-v", "/usr/local/bin/trivy", imageScanVolumePath + "/trivy"},
+				"command":         []string{"sh", "-c", "cp -v /usr/local/bin/trivy " + imageScanVolumePath + "/trivy && { " + imageScanJavaDBCopy + "; }"},
 				"volumeMounts": []map[string]any{
 					{"name": "scan-volume", "mountPath": imageScanVolumePath},
+					{"name": "tmp-volume", "mountPath": "/tmp"},
 				},
 			},
 		},

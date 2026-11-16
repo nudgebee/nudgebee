@@ -104,6 +104,17 @@ func parseImageScanImpl(stdout string, account ScanAccount) ([]Recommendation, e
 				// such entries into one row per package and silently hides them.
 				continue
 			}
+			if pkgID == "" && result.Type == "jar" {
+				// Trivy reports Java archives without a PkgID, and the row key
+				// below is (image, PkgID, CVE): every JAR sharing a CVE would
+				// collapse into one row and keep whichever package came last.
+				// Key them by name@version, the shape OS packages' PkgID has.
+				// Only jar: JARs were never scanned before, so no existing row
+				// (or its dismissal) changes key.
+				if name := stringField(v, "PkgName"); name != "" {
+					pkgID = name + "@" + stringField(v, "InstalledVersion")
+				}
+			}
 			vuln := buildImageScanVulnerabilityRow(v, result.Type, vulnID, sev)
 
 			// recommendation.recommendation carries the per-image fields:
@@ -128,6 +139,9 @@ func parseImageScanImpl(stdout string, account ScanAccount) ([]Recommendation, e
 				if val, ok := v[k]; ok && val != nil {
 					bodyFields[k] = val
 				}
+			}
+			if existing, _ := bodyFields["PkgID"].(string); existing == "" && pkgID != "" {
+				bodyFields["PkgID"] = pkgID
 			}
 			body, err := json.Marshal(bodyFields)
 			if err != nil {

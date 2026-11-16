@@ -1,6 +1,7 @@
 package scan_orchestrator
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -70,13 +71,15 @@ func TestBuildImageScanSpec_FsScanShape(t *testing.T) {
 		}
 	}
 
-	// `rootfs` reads JARs and then needs the Java DB, which the empty-cache Job
-	// can't fetch (--skip-java-db-update), so trivy exits 1. JAR/WAR/EAR must be
-	// skipped, as `fs` never read them.
-	for _, glob := range []string{"**/*.jar", "**/*.war", "**/*.ear"} {
-		if !argPairPresent(spec.Args, "--skip-files", glob) {
-			t.Errorf("Args = %v; want `--skip-files %s`", spec.Args, glob)
+	// JAR/WAR/EAR files are scanned against the staged empty Java DB (#44404),
+	// so none may be skipped, and trivy must never download the upstream one.
+	for i := 0; i+1 < len(spec.Args); i++ {
+		if spec.Args[i] == "--skip-files" {
+			t.Errorf("Args skip files %q; Java archives must be scanned", spec.Args[i+1])
 		}
+	}
+	if !slices.Contains(spec.Args, "--skip-java-db-update") {
+		t.Errorf("Args = %v; want --skip-java-db-update (the ~1 GB Java DB must not be downloaded)", spec.Args)
 	}
 
 	// Init container stages the trivy binary into the shared volume.
@@ -85,6 +88,22 @@ func TestBuildImageScanSpec_FsScanShape(t *testing.T) {
 	}
 	if spec.InitContainers[0]["image"] != TrivyImage() {
 		t.Errorf("init container image = %v; want the trivy scanner image", spec.InitContainers[0]["image"])
+	}
+	// It also stages the empty Java DB into trivy's cache dir on the shared /tmp,
+	// best effort, while a failed binary copy still fails the init container.
+	initCmd, _ := spec.InitContainers[0]["command"].([]string)
+	if len(initCmd) != 3 || initCmd[0] != "sh" || initCmd[1] != "-c" {
+		t.Fatalf("init command = %v; want sh -c <script>", initCmd)
+	}
+	if !strings.Contains(initCmd[2], "cp -r /opt/nudgebee/java-db/. /tmp/trivy-cache/java-db/") {
+		t.Errorf("init script = %q; want it to stage the Java DB into /tmp/trivy-cache", initCmd[2])
+	}
+	if !argPairPresent(spec.Args, "--cache-dir", "/tmp/trivy-cache") {
+		t.Errorf("Args = %v; want --cache-dir /tmp/trivy-cache, where the Java DB is staged", spec.Args)
+	}
+	initMounts, _ := spec.InitContainers[0]["volumeMounts"].([]map[string]any)
+	if !slices.ContainsFunc(initMounts, func(m map[string]any) bool { return m["name"] == "tmp-volume" && m["mountPath"] == "/tmp" }) {
+		t.Errorf("init volumeMounts = %v; want tmp-volume at /tmp", initMounts)
 	}
 	// Two emptyDirs: the shared binary volume and a writable /tmp for trivy's cache.
 	if len(spec.Volumes) != 2 || len(spec.VolumeMounts) != 2 {
