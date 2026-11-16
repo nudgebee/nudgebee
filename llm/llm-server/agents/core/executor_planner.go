@@ -598,7 +598,7 @@ func (e *plannerExecutor) Call(ctx context.Context, inputValues map[string]any, 
 			// A run paused on a question has not answered yet.
 			if finish.Status != ConversationStatusWaiting && finish.Status != ConversationStatusWaitingForClientTool {
 				used, limit, _ := policyFor(e.ctx).BudgetSpent(e.ctx)
-				output = policyFor(e.ctx).FinishAnswer(e.ctx, e.agent, output, used, limit, false, false)
+				output = policyFor(e.ctx).FinishAnswer(e.ctx, e.agent, output, used, limit, false, false, "")
 			}
 			return map[string]any{
 				"output": output,
@@ -667,13 +667,14 @@ func (e *plannerExecutor) Call(ctx context.Context, inputValues map[string]any, 
 	result, err := e.summarizeConversation()
 	if err == nil && result != nil && len(result) > 0 {
 		e.recordUncritiquedSummary(inputs["input"], result)
-		// The run policy sees every final answer, and may mark one a cap cut short.
+		// The run policy sees every final answer, and may mark one a cap or a
+		// loop brake cut short.
 		if output, ok := result["output"].(string); ok {
-			cutShort := budgetStopped || ranOutOfTurns
+			cutShort := budgetStopped || ranOutOfTurns || e.stopReason != ""
 			if !budgetStopped {
 				budgetUsed, budgetLimit, _ = policyFor(e.ctx).BudgetSpent(e.ctx)
 			}
-			result["output"] = policyFor(e.ctx).FinishAnswer(e.ctx, e.agent, output, budgetUsed, budgetLimit, cutShort, budgetStopped)
+			result["output"] = policyFor(e.ctx).FinishAnswer(e.ctx, e.agent, output, budgetUsed, budgetLimit, cutShort, budgetStopped, e.stopReason)
 		}
 		return result, err
 	} else if err != nil {
