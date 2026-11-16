@@ -25,6 +25,7 @@ import (
 	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
+	"nudgebee/llm/historyscrub"
 	"nudgebee/llm/memory"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
@@ -376,6 +377,12 @@ func main() {
 	// Analyser filters on (#40241).
 	if err := budget.RegisterUsageAccountBackfillJob(); err != nil {
 		slog.Warn("main: failed to register usage account backfill job", "error", err)
+	}
+
+	// Masks credentials in chat history stored before tool output was masked
+	// (#43660). Dry run by default; see historyscrub.
+	if err := historyscrub.Register(); err != nil {
+		slog.Warn("main: failed to register chat history scrub job", "error", err)
 	}
 
 	// Periodically delete never-used and stale long-term memories.

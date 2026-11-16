@@ -50,6 +50,7 @@ Examples:
 - **Atlas applies out-of-order arrivals natively.** A file with ts < current tracker (cherry-pick / HF backmerge) is applied via `--exec-order non-linear` — the V756/V758/V760 silent-skip class is structurally impossible.
 - **`CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` are rejected by CI** (`.github/workflows/migrations-lint.yaml`). Atlas itself supports a per-file `-- atlas:txmode none` directive that would let a `CONCURRENTLY` statement run outside the `--tx-mode file` transaction, but OSS keeps the outright-reject lint for now. If you need a large-table index without the brief `ACCESS EXCLUSIVE` lock a plain statement takes, apply the `CONCURRENTLY` form manually via `psql` against the live DB *before* opening the PR, then write the migration with plain `CREATE INDEX IF NOT EXISTS` / `DROP INDEX IF EXISTS`.
 - Use `IF NOT EXISTS` / `IF EXISTS` where possible for idempotency.
+- A data rewrite that needs application code, or is too big for one transaction, is not a migration: see [`docs/data-backfills.md`](../../docs/data-backfills.md).
 
 ### Clickhouse (`migrations/clickhouse/`)
 

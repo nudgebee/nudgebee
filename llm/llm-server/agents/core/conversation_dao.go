@@ -16,6 +16,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/security/egressfilter"
 
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
@@ -2671,6 +2672,7 @@ func (chat *ConversationDao) UpdateConversationToolResponse(toolId, messageId, c
 		response = "Terminated by user"
 		status = toolcore.NBToolResponseStatusTerminated
 	}
+	response = egressfilter.RedactForStorage(response)
 
 	// Guard against overwriting terminal rows — see UpdateConversationAgentResponse
 	// for the rationale. 'terminated' is the user-termination marker; 'success' and
@@ -2710,6 +2712,7 @@ func (chat *ConversationDao) SaveConversationToolCall(conversationID, accountID,
 		toolResult = "Terminated by user"
 		status = toolcore.NBToolResponseStatusTerminated
 	}
+	toolResult = egressfilter.RedactForStorage(toolResult)
 
 	userIDSql := sql.NullString{
 		String: userID,

@@ -2,6 +2,7 @@ package egressfilter
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -89,5 +90,28 @@ func BenchmarkWrapper_GenerateContent_Disabled_IsZeroOverhead(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = wrapped.GenerateContent(ctx, msgs)
+	}
+}
+
+// keyDenseKubectlJSON is about 1 MB of `kubectl get pods -o json` whose env
+// and annotations are full of names that start with a secret word
+// (secretKeyRef, SECRET_NAME_1) but hold none: the worst case for the
+// tool-output rules.
+func keyDenseKubectlJSON() string {
+	var b strings.Builder
+	b.WriteString(`{"items":[`)
+	for i := 0; b.Len() < 1<<20; i++ {
+		fmt.Fprintf(&b, `{"metadata":{"name":"api-%d","annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{\"spec\":{\"containers\":[{\"env\":[{\"name\":\"SECRET_NAME_%d\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"s\",\"key\":\"k\"}}},{\"name\":\"LOG_LEVEL\",\"value\":\"info\"}]}]}}"}},"spec":{"containers":[{"env":[{"name":"API_TOKEN_REF","valueFrom":{"secretKeyRef":{"name":"t","key":"token"}}},{"name":"PORT","value":"8080"}]}]}},`, i, i)
+	}
+	b.WriteString(`{}]}`)
+	return b.String()
+}
+
+func BenchmarkRedactSecrets_KeyDenseKubectlJSON(b *testing.B) {
+	in := keyDenseKubectlJSON()
+	b.SetBytes(int64(len(in)))
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		RedactSecrets(in)
 	}
 }

@@ -64,6 +64,18 @@ func TestMergeToolResponseMetadata_MetadataOnlyMatchesLegacyShape(t *testing.T) 
 	assert.False(t, hasOriginalLen, "original_len=0 should be omitted via omitempty")
 }
 
+// #43660: kubectl's stderr is stored with the tool call, so it is masked like the output.
+func TestMergeToolResponseMetadata_MasksStderr(t *testing.T) {
+	enableToolOutputRedaction(t)
+	meta := &toolcore.NBToolResponseMetadata{Stderr: "error: DB_PASSWORD=s3cr3tValue9 rejected"}
+	blob, err := mergeToolResponseMetadata(meta, nil)
+	assert.NoError(t, err)
+	var got map[string]any
+	assert.NoError(t, json.Unmarshal(blob, &got))
+	assert.Equal(t, "error: DB_PASSWORD=[REDACTED:secret-assignment] rejected", got["stderr"])
+	assert.Equal(t, "error: DB_PASSWORD=s3cr3tValue9 rejected", meta.Stderr, "the caller's metadata is not changed")
+}
+
 // TestMergeToolResponseMetadata_DelegateTelemetryPersists is the regression
 // guard for the bug this helper fixes: delegate_agent emits per-call telemetry
 // (iterations_used / tools_used / budget_exhausted / iteration_budget /

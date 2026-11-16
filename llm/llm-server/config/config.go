@@ -215,6 +215,11 @@ type appConfig struct {
 	// regardless of mode. See egressfilter.RedactToolOutput.
 	LlmServerEgressFilterToolOutputRedactEnabled bool `mapstructure:"llm_server_egressfilter_tool_output_redact_enabled"`
 
+	// LlmServerHistoryScrubMode runs the chat-history secret scrub (#43660, historyscrub package):
+	// "off", "dry_run" (count what would be masked, change nothing) or "apply" (the default: dry run
+	// first, then rewrite).
+	LlmServerHistoryScrubMode string `mapstructure:"llm_server_history_scrub_mode"`
+
 	// LlmServerToolApprovalPolicyEnabled: tenant-admin rules can waive interactive confirmation; other safeguards stay.
 	LlmServerToolApprovalPolicyEnabled bool `mapstructure:"llm_server_tool_approval_policy_enabled"`
 
@@ -957,6 +962,7 @@ func init() {
 	viper.SetDefault("llm_server_egressfilter_secrets_enabled", true)
 	viper.SetDefault("llm_server_egressfilter_secrets_mode", "detect")
 	viper.SetDefault("llm_server_egressfilter_tool_output_redact_enabled", true)
+	viper.SetDefault("llm_server_history_scrub_mode", "apply")
 	// Required: Unmarshal skips keys with no default, so the env var is ignored without a .env (prod k8s).
 	viper.SetDefault("llm_server_egressfilter_allowlist", "")
 	viper.SetDefault("llm_server_egress_filter_entropy_enabled", false)

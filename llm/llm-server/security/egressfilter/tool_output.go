@@ -61,6 +61,20 @@ func RedactForLog(text string) string {
 	return RedactSecrets(text)
 }
 
+// RedactForStorage masks credentials in tool output about to be stored with a
+// conversation. Callers mask output for the model with RedactToolOutput, but
+// not every writer goes through that: sub-step rows, stderr and client-tool
+// results reached storage raw. Masking again where it is stored covers every
+// writer; text already masked is unchanged. It follows the global switches
+// like RedactForLog, not the tenant's allowlist or disabled rules, because
+// storage has no request context to resolve them from.
+func RedactForStorage(text string) string {
+	if !toolOutputRedactionEnabled() {
+		return text
+	}
+	return RedactSecrets(text)
+}
+
 // LazyRedact is a log attribute value masked only when the record is written,
 // for lines whose level is often off (Debug): slog resolves a LogValuer only
 // for records a handler accepts, so a disabled line costs nothing.
@@ -197,13 +211,22 @@ func toolOutputHits(text string) []Hit {
 	for i, seg := range segments {
 		if seg.text != "" {
 			hits = appendSegmentHits(hits, seg.text, offset)
-			// The Kubernetes env rule spans two lines: a `name:` segment and
-			// the `value:` segment after it. Only segments split at a newline
-			// pair.
-			if sep := seg.sep; (sep == "\n" || sep == `\n`) && i+1 < len(segments) {
-				lower := asciiLower(seg.text)
-				if strings.Contains(lower, "name:") && containsAny(lower, secretNameWords) {
-					hits = appendAssignmentHits(hits, k8sEnvSecretValue, seg.text+sep+segments[i+1].text, offset, RuleIDK8sEnvSecret)
+			// The Kubernetes env rules span two segments: the name, then the
+			// value after it. The YAML form pairs only segments split at a
+			// newline; the JSON form also pairs a long line cut at a comma.
+			if lower := asciiLower(seg.text); containsAny(lower, secretNameWords) {
+				pair := seg.text
+				if i+1 < len(segments) {
+					pair += seg.sep + segments[i+1].text
+				}
+				if sep := seg.sep; (sep == "\n" || sep == `\n`) && i+1 < len(segments) && strings.Contains(lower, "name:") {
+					hits = appendAssignmentHits(hits, k8sEnvSecretValue, pair, offset, RuleIDK8sEnvSecret)
+				}
+				if strings.Contains(lower, `name"`) {
+					hits = appendAssignmentHits(hits, jsonEnvSecretValue, pair, offset, RuleIDK8sEnvSecret)
+				}
+				if strings.Contains(lower, `name\"`) {
+					hits = appendAssignmentHits(hits, escapedJSONEnvSecretValue, pair, offset, RuleIDK8sEnvSecret)
 				}
 			}
 		}

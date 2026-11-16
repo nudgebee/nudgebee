@@ -66,7 +66,36 @@ func TestRedactToolOutput(t *testing.T) {
 		{"jwt as a flag value", "kubectl get pods --token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlX3BhcnQ -n shop",
 			"kubectl get pods --token [REDACTED] -n shop"},
 		{"private key", "-----BEGIN RSA PRIVATE KEY-----\nMIIEfake\n-----END RSA PRIVATE KEY-----", "[REDACTED]"},
+		{"aws presigned url", "Location: https://bkt.s3.amazonaws.com/o?X-Amz-Security-Token=IQoJsess%2Fion%2Bvalue&X-Amz-Credential=ASIAEXAMPLE1234567%2F20261110%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789&X-Amz-Date=20261110T120000Z",
+			"Location: https://bkt.s3.amazonaws.com/o?X-Amz-Security-Token=[REDACTED]&X-Amz-Credential=[REDACTED]&X-Amz-Signature=[REDACTED]&X-Amz-Date=20261110T120000Z"},
+		{"gcp presigned signature", "url?X-Goog-Signature=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789&x=1",
+			"url?X-Goog-Signature=[REDACTED]&x=1"},
+		{"lowercase aws signature", "url?x-amz-signature=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789&x=1",
+			"url?x-amz-signature=[REDACTED]&x=1"},
+		{"lowercase gcp signature", "url?x-goog-signature=ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789&x=1",
+			"url?x-goog-signature=[REDACTED]&x=1"},
+		{"long gcp rsa signature fully redacted", "url?X-Goog-Signature=" + strings.Repeat("ab", 256) + "&x=1",
+			"url?X-Goog-Signature=[REDACTED]&x=1"},
+		{"signed headers kept", "X-Amz-SignedHeaders=host;x-amz-date", "X-Amz-SignedHeaders=host;x-amz-date"},
+		{"bare 64 hex kept", "commit abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789 tree", "commit abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789 tree"},
 		{"plain text untouched", "pod/api-0 Running 3 restarts; see https://example.com/docs", "pod/api-0 Running 3 restarts; see https://example.com/docs"},
+		{"k8s env entry as json", `{"env":[{"name":"DB_PASSWORD","value":"plain-text-pass"},{"name":"DB_HOST","value":"db.local"}]}`,
+			`{"env":[{"name":"DB_PASSWORD","value":"[REDACTED]"},{"name":"DB_HOST","value":"db.local"}]}`},
+		{"k8s env entry as pretty json", "{\n  \"name\": \"DB_PASSWORD\",\n  \"value\": \"plain-text-pass\"\n}",
+			"{\n  \"name\": \"DB_PASSWORD\",\n  \"value\": \"[REDACTED]\"\n}"},
+		{"k8s env entry as escaped json", `{"last-applied":"{\"env\":[{\"name\":\"DB_PASSWORD\",\"value\":\"plain-text-pass\"}]}"}`,
+			`{"last-applied":"{\"env\":[{\"name\":\"DB_PASSWORD\",\"value\":\"[REDACTED]\"}]}"}`},
+		{"escaped json secret", `{"body":"{\"headers\":{\"X-ACTION-TOKEN\":\"a12BcD_3xy\"}}"}`,
+			`{"body":"{\"headers\":{\"X-ACTION-TOKEN\":\"[REDACTED]\"}}"}`},
+		{"lower-case header token", "curl -H 'X-Action-Token: abcdefghijklmnop' http://svc", "curl -H 'X-Action-Token: [REDACTED]' http://svc"},
+		{"env value that reads like a name", "CLICKHOUSE_PASSWORD=aBcDeFgHij\nDB_PASSWORD=dev_db_pass",
+			"CLICKHOUSE_PASSWORD=[REDACTED]\nDB_PASSWORD=[REDACTED]"},
+		{"url password that reads like a name", "postgres://app:dev_db_pass@db:5432/x", "postgres://app:[REDACTED]@db:5432/x"},
+		{"vault client token", `{"auth":{"client_token":"hvs.CAESIfakeToken123"}}`, `{"auth":{"client_token":"[REDACTED]"}}`},
+		{"rails secret key base", "SECRET_KEY_BASE=fake0123456789abcdef0123456789abcdef\n- name: SECRET_KEY_BASE\n  value: fake0123456789abcdef0123456789abcdef",
+			"SECRET_KEY_BASE=[REDACTED]\n- name: SECRET_KEY_BASE\n  value: [REDACTED]"},
+		{"rails secret key base as json", `{"name":"SECRET_KEY_BASE","value":"fake0123456789abcdef0123456789abcdef"}`,
+			`{"name":"SECRET_KEY_BASE","value":"[REDACTED]"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,13 +108,14 @@ func TestRedactToolOutput(t *testing.T) {
 // use it.
 func TestRedactToolOutputPlaceholderNamesRule(t *testing.T) {
 	cases := map[string]string{
-		"APP_DATABASE_URL=postgresql://u:s3cr3t-Value@h/db":               "APP_DATABASE_URL=postgresql://u:[REDACTED:url-password]@h/db",
-		"DB_PASSWORD=fakepass99":                                          "DB_PASSWORD=[REDACTED:secret-assignment]",
-		"- name: DB_PASSWORD\n  value: plain-text-pass":                   "- name: DB_PASSWORD\n  value: [REDACTED:k8s-env-secret]",
-		"key AKIAABCDEFGHIJKLMNOP":                                        "key [REDACTED:aws-access-key-id]",
-		"Authorization: Bearer abc.def.ghi-123456":                        "Authorization: Bearer [REDACTED:authorization-header]",
-		"x GOCSPX-Abcdefghijklmnopqrstuvw":                                "x [REDACTED:google-oauth-client-secret]",
-		"-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----": "[REDACTED:private-key-block]",
+		"APP_DATABASE_URL=postgresql://u:s3cr3t-Value@h/db":                                  "APP_DATABASE_URL=postgresql://u:[REDACTED:url-password]@h/db",
+		"DB_PASSWORD=fakepass99":                                                             "DB_PASSWORD=[REDACTED:secret-assignment]",
+		"- name: DB_PASSWORD\n  value: plain-text-pass":                                      "- name: DB_PASSWORD\n  value: [REDACTED:k8s-env-secret]",
+		"key AKIAABCDEFGHIJKLMNOP":                                                           "key [REDACTED:aws-access-key-id]",
+		"Authorization: Bearer abc.def.ghi-123456":                                           "Authorization: Bearer [REDACTED:authorization-header]",
+		"x GOCSPX-Abcdefghijklmnopqrstuvw":                                                   "x [REDACTED:google-oauth-client-secret]",
+		"o?X-Amz-Signature=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789": "o?X-Amz-Signature=[REDACTED:presigned-url-signature]",
+		"-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----":                    "[REDACTED:private-key-block]",
 	}
 	for in, want := range cases {
 		assert.Equal(t, want, redactToolOutput(context.Background(), "t", in), in)
@@ -147,6 +177,15 @@ func TestRedactToolOutputKeepsNonSecrets(t *testing.T) {
 		"token: GITHUB_TOKEN_KEY",
 		"COOKIE_DOMAIN=.example.com\nSESSION_COOKIE_SECURE=true",
 		"cookie_name: app_session",
+		// Page and retry markers named like tokens (AWS, CloudWatch, GCP).
+		`{"Items":[],"NextToken":"AAEAAbCdEf123xyz"}`,
+		`{"ClientToken":"a1b2c3d4-e5f6-7890-abcd-ef1234567890"}`,
+		`{"events":[],"nextForwardToken":"f/37126354Ab","nextPageToken":"CgwIABCDEF12"}`,
+		`{"out":"{\"NextToken\":\"AAEAAbCdEf123xyz\"}"}`,
+		"NextToken: AAEAAbCdEf123xyz",
+		`[{"name":"ALLOW_EMPTY_PASSWORD","value":"no"},{"name":"RABBITMQ_SECURE_PASSWORD","value":"yes"}]`,
+		`{"name":"DB_PASSWORD","valueFrom":{"secretKeyRef":{"name":"app-secrets","key":"password"}}}`,
+		"header x-api-key: required",
 	} {
 		assert.Equal(t, in, redactToolOutput(context.Background(), "t", in), in)
 	}
@@ -292,6 +331,28 @@ func TestRedactForLogFollowsTheSwitch(t *testing.T) {
 	}
 	config.Config.LlmServerEgressFilterToolOutputRedactEnabled = false
 	if got := RedactForLog(in); got != in {
+		t.Errorf("switch off: redacted anyway: %s", got)
+	}
+}
+
+func TestRedactForStorageFollowsTheSwitch(t *testing.T) {
+	in := `PGPASSWORD=s3cr3tValue9 psql -h db`
+	c := &config.Config
+	saved := [3]bool{c.LlmServerEgressFilterEnabled, c.LlmServerEgressFilterSecretsEnabled, c.LlmServerEgressFilterToolOutputRedactEnabled}
+	t.Cleanup(func() {
+		c.LlmServerEgressFilterEnabled, c.LlmServerEgressFilterSecretsEnabled, c.LlmServerEgressFilterToolOutputRedactEnabled = saved[0], saved[1], saved[2]
+	})
+
+	c.LlmServerEgressFilterEnabled, c.LlmServerEgressFilterSecretsEnabled, c.LlmServerEgressFilterToolOutputRedactEnabled = true, true, true
+	got := RedactForStorage(in)
+	if got == in {
+		t.Errorf("switch on: not redacted: %s", got)
+	}
+	if again := RedactForStorage(got); again != got {
+		t.Errorf("masking stored text twice changed it: %s", again)
+	}
+	c.LlmServerEgressFilterToolOutputRedactEnabled = false
+	if got := RedactForStorage(in); got != in {
 		t.Errorf("switch off: redacted anyway: %s", got)
 	}
 }
