@@ -356,6 +356,9 @@ type appConfig struct {
 
 	CloudCollectorServerUrl   string `mapstructure:"cloud_collector_server_url"`
 	CloudCollectorServerToken string `mapstructure:"cloud_collector_server_token"`
+	// CloudCollectorRequestTimeoutSeconds caps one cloud CLI call to cloud-collector (#43421).
+	// Above cloud-collector's own 130s request limit, below the workspace shim's 150s wait. 0 disables.
+	CloudCollectorRequestTimeoutSeconds int `mapstructure:"llm_server_cloud_collector_request_timeout_seconds"`
 
 	RabbitMqUsername string `mapstructure:"rabbit_mq_username"`
 	RabbitMqPassword string `mapstructure:"rabbit_mq_password"`
@@ -1144,6 +1147,7 @@ func init() {
 	viper.SetDefault("llm_server_relay_command_execution_timeout_seconds", 120)
 	viper.SetDefault("llm_server_relay_pod_execution_timeout_seconds", 120)
 	viper.SetDefault("llm_server_relay_max_output_bytes", 8<<20)
+	viper.SetDefault("llm_server_cloud_collector_request_timeout_seconds", 140)
 	viper.SetDefault("llm_server_mcp_discovery_timeout_seconds", 15)
 	viper.SetDefault("llm_server_mcp_execution_timeout_seconds", 120)
 	viper.SetDefault("llm_server_tool_circuit_breaker_enabled", false)

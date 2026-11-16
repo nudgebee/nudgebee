@@ -46,6 +46,7 @@ func TestLLMEnvKeysAreRegisteredWithViper(t *testing.T) {
 		"llm_server_watch_max_origin_per_tenant",
 		"llm_server_watch_max_origin_duration_sec",
 		"llm_server_relay_max_output_bytes",
+		"llm_server_cloud_collector_request_timeout_seconds",
 		"llm_kb_rerank_max_kept",
 		"llm_server_fetch_logs_count_mode_enabled",
 		"llm_server_agent_sql_scoped_role",

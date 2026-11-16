@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/relay"
+	"time"
 )
 
 // ExecutorRefusedError reports a command cloud-collector answered with a
@@ -47,12 +49,13 @@ func ExecuteV2(cloudCliRequest CloudExecuteCliCommandRequest) (CliExecutionResul
 	if config.Config.CloudCollectorServerToken != "" {
 		headersMap["X-ACTION-TOKEN"] = config.Config.CloudCollectorServerToken
 	}
+	timeout := time.Duration(config.Config.CloudCollectorRequestTimeoutSeconds) * time.Second
 	resp, err := common.HttpPost(fmt.Sprintf("%s/v1/cloud/execute_cli_v2", config.Config.CloudCollectorServerUrl), common.HttpWithHeaders(headersMap), common.HttpWithJsonBody(map[string]any{
 		"account_id": cloudCliRequest.AccountID,
 		"command":    cloudCliRequest.Command,
-	}))
+	}), common.HttpWithTimeout(timeout))
 	if err != nil {
-		return CliExecutionResult{}, fmt.Errorf("cloud CLI executor unavailable: %w", err)
+		return CliExecutionResult{}, fmt.Errorf("cloud CLI executor unavailable: %w", describeTimeout(err, timeout))
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -61,7 +64,7 @@ func ExecuteV2(cloudCliRequest CloudExecuteCliCommandRequest) (CliExecutionResul
 	}()
 	body, err := readReply(resp.Body)
 	if err != nil {
-		return CliExecutionResult{}, fmt.Errorf("cloud CLI response: %w", err)
+		return CliExecutionResult{}, fmt.Errorf("cloud CLI response: %w", describeTimeout(err, timeout))
 	}
 	if resp.StatusCode != http.StatusOK {
 		message := http.StatusText(resp.StatusCode)
@@ -143,3 +146,27 @@ func readReply(body io.Reader) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// describeTimeout tells the model what to do when cloud-collector did not answer
+// within the request timeout (#43421); other errors pass through unchanged.
+func describeTimeout(err error, timeout time.Duration) error {
+	var netErr net.Error
+	if timeout <= 0 || !errors.As(err, &netErr) || !netErr.Timeout() {
+		return err
+	}
+	slog.Warn("cloud: cloud-collector did not answer in time", "timeout", timeout, "error", err)
+	return &collectorTimeoutError{timeout: timeout, err: err}
+}
+
+// collectorTimeoutError shows the model only what to do; the transport error,
+// with cloud-collector's internal URL, stays in the log and behind Unwrap.
+type collectorTimeoutError struct {
+	timeout time.Duration
+	err     error
+}
+
+func (e *collectorTimeoutError) Error() string {
+	return fmt.Sprintf("no answer within %ds, so the call was stopped; run a narrower command (a shorter time range, a filter or a limit), or try again later if a small command also times out", int(e.timeout.Seconds()))
+}
+
+func (e *collectorTimeoutError) Unwrap() error { return e.err }
