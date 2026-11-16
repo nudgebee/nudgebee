@@ -111,3 +111,51 @@ func TestBuildImageScanSpec_MissingImagePlaceholder(t *testing.T) {
 		t.Errorf("Image = %q; want the {{IMAGE}} placeholder when TargetImage is empty", spec.Image)
 	}
 }
+
+// Scans download the Trivy DB from our mirror by default, or from an
+// air-gapped install's copy of it, and the scan target must stay the last argument.
+func TestBuildImageScanSpec_TrivyDBRepository(t *testing.T) {
+	account := ScanAccount{AccountID: "acc", TenantID: "ten", TargetImage: "app:v1"}
+
+	t.Run("unset uses our mirror", func(t *testing.T) {
+		t.Setenv("TRIVY_DB_REPOSITORY", "")
+		t.Setenv("TRIVY_DB_REPOSITORY_INSECURE", "")
+		spec := buildImageScanSpec(account, nil)
+		if !argPairPresent(spec.Args, "--db-repository", defaultTrivyDBRepository) {
+			t.Errorf("Args = %v; want --db-repository %s when TRIVY_DB_REPOSITORY is unset", spec.Args, defaultTrivyDBRepository)
+		}
+		if spec.Args[len(spec.Args)-1] != "/" {
+			t.Errorf("Args = %v; the scan target / must stay last", spec.Args)
+		}
+	})
+
+	t.Run("set passes the mirror", func(t *testing.T) {
+		t.Setenv("TRIVY_DB_REPOSITORY", "registry.corp.example/aquasecurity/trivy-db:2")
+		t.Setenv("TRIVY_DB_REPOSITORY_INSECURE", "")
+		spec := buildImageScanSpec(account, nil)
+		if !argPairPresent(spec.Args, "--db-repository", "registry.corp.example/aquasecurity/trivy-db:2") {
+			t.Errorf("Args = %v; want --db-repository pointing at the mirror", spec.Args)
+		}
+		for _, a := range spec.Args {
+			if a == "--insecure" {
+				t.Errorf("Args = %v; --insecure must be opt-in", spec.Args)
+			}
+		}
+		if spec.Args[len(spec.Args)-1] != "/" {
+			t.Errorf("Args = %v; the scan target / must stay last", spec.Args)
+		}
+	})
+
+	t.Run("insecure opt-in", func(t *testing.T) {
+		t.Setenv("TRIVY_DB_REPOSITORY", "registry.corp.example/aquasecurity/trivy-db:2")
+		t.Setenv("TRIVY_DB_REPOSITORY_INSECURE", "true")
+		spec := buildImageScanSpec(account, nil)
+		found := false
+		for _, a := range spec.Args {
+			found = found || a == "--insecure"
+		}
+		if !found || spec.Args[len(spec.Args)-1] != "/" {
+			t.Errorf("Args = %v; want --insecure before the / target", spec.Args)
+		}
+	})
+}

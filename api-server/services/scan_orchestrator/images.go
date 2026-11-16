@@ -41,3 +41,19 @@ func TrivyImage() string     { return envOr("TRIVY_IMAGE", defaultTrivyImage) }
 func PopeyeImage() string    { return envOr("POPEYE_IMAGE", defaultPopeyeImage) }
 func KubeBenchImage() string { return envOr("KUBE_BENCH_IMAGE", defaultKubeBenchImage) }
 func NovaImage() string      { return envOr("NOVA_IMAGE", defaultNovaImage) }
+
+// defaultTrivyDBRepository is our copy of ghcr.io/aquasecurity/trivy-db,
+// refreshed every 6 hours and pullable without credentials. Scans use it
+// instead of Trivy's public default (mirror.gcr.io, then ghcr.io) so they do
+// not depend on upstream availability or rate limits. Matches the chart's
+// TRIVY_DB_REPOSITORY, which the registry overlay moves for air-gapped installs.
+const defaultTrivyDBRepository = "registry.nudgebee.com/trivy-db:latest"
+
+// TrivyDBRepository is the OCI repository image scans download the Trivy
+// vulnerability DB from.
+func TrivyDBRepository() string { return envOr("TRIVY_DB_REPOSITORY", defaultTrivyDBRepository) }
+
+// TrivyDBRepositoryInsecure skips TLS verification for that download. The scan
+// runs inside the target image, so trivy trusts only that image's CA bundle,
+// which never holds a corporate CA. Only "true" turns it on.
+func TrivyDBRepositoryInsecure() bool { return os.Getenv("TRIVY_DB_REPOSITORY_INSECURE") == "true" }

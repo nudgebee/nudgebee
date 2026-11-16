@@ -44,7 +44,7 @@ RENDER_REQUIRED = [
     "nudgebee_secret.NEXTAUTH_SECRET=render",
     "nudgebee_secret.ACTION_API_SERVER_TOKEN=render",
 ]
-OFF_REGISTRY = re.compile(r"(ghcr\.io/nudgebee|docker\.io|mcr\.microsoft\.com|quay\.io)/\S+")
+OFF_REGISTRY = re.compile(r"(ghcr\.io/nudgebee|registry\.nudgebee\.com|docker\.io|mcr\.microsoft\.com|quay\.io)/\S+")
 GO_DEFAULT = re.compile(r'viper\.SetDefault\("(\w*image)",\s*"([^"]+)"\)', re.IGNORECASE)
 SCANNER_DEFAULT = re.compile(r'default(\w+)Image\s*=\s*"([^"]+)"')
 # Config file -> the chart block whose env that service reads.
@@ -58,6 +58,9 @@ SCANNER_DEFAULT_FILE = "api-server/services/scan_orchestrator/images.go"
 # k8s-agent chart; drop each entry once the bundled agent version carries it.
 KNOWN_NO_PULL_SECRET = {"StatefulSet nudgebee-clickhouse-shard0", "Job nudgebee-ch-schema-upgrade"}
 SCANNER_ENV = {"Trivy": "TRIVY_IMAGE", "Popeye": "POPEYE_IMAGE", "KubeBench": "KUBE_BENCH_IMAGE", "Nova": "NOVA_IMAGE"}
+# OCI refs pulled at runtime whose env key does not end in _IMAGE.
+RUNTIME_REF_KEYS = {"TRIVY_DB_REPOSITORY"}
+TRIVY_DB_DEFAULT = re.compile(r'defaultTrivyDBRepository\s*=\s*"([^"]+)"')
 
 
 def run(*cmd):
@@ -132,8 +135,13 @@ def collect(node, registry):
             if child:
                 overlay[key] = child
         elif isinstance(value, str) and value:
-            # Red Hat images some charts give as a plain string (e.g. global.testImage).
-            if value == GHCR or value.startswith((GHCR + "/", REDHAT + "/")) or key.endswith("_IMAGE"):
+            # Red Hat images some charts give as a plain string (e.g. the agent's clickhouseWaitImage, tests.image).
+            if (
+                value == GHCR
+                or value.startswith((GHCR + "/", REDHAT + "/"))
+                or key.endswith("_IMAGE")
+                or key in RUNTIME_REF_KEYS
+            ):
                 overlay[key] = retarget(value, registry)
     return overlay
 
@@ -204,12 +212,12 @@ def rendered_images(manifest):
 
 
 def runtime_images(values, found=None):
-    """Images launched at runtime: they appear only as *_IMAGE env values."""
+    """Images launched at runtime: they appear only as *_IMAGE (or RUNTIME_REF_KEYS) env values."""
     found = set() if found is None else found
     for key, value in values.items():
         if isinstance(value, dict):
             runtime_images(value, found)
-        elif isinstance(value, str) and value and key.endswith("_IMAGE"):
+        elif isinstance(value, str) and value and (key.endswith("_IMAGE") or key in RUNTIME_REF_KEYS):
             found.add(value)
     return found
 
@@ -236,6 +244,8 @@ def check_go_defaults(umbrella):
             defaults.append((rel, block, key.upper(), ref))
     for name, ref in SCANNER_DEFAULT.findall((REPO_ROOT / SCANNER_DEFAULT_FILE).read_text()):
         defaults.append((SCANNER_DEFAULT_FILE, "services-server", SCANNER_ENV[name], ref))
+    for ref in TRIVY_DB_DEFAULT.findall((REPO_ROOT / SCANNER_DEFAULT_FILE).read_text()):
+        defaults.append((SCANNER_DEFAULT_FILE, "services-server", "TRIVY_DB_REPOSITORY", ref))
     problems = []
     for rel, block, key, ref in defaults:
         actual = service_env(umbrella, block).get(key)

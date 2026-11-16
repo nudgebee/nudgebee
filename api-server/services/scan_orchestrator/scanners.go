@@ -313,6 +313,15 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 		},
 		TimeoutHintSeconds: 300,
 	}
+	// The DB comes from our mirror (or an air-gapped install's copy of it), never
+	// Trivy's public default. The flags go before the scan target, which must stay
+	// the last argument.
+	dbArgs := []string{"--db-repository", TrivyDBRepository()}
+	if TrivyDBRepositoryInsecure() {
+		dbArgs = append(dbArgs, "--insecure")
+	}
+	target := spec.Args[len(spec.Args)-1]
+	spec.Args = append(append(spec.Args[:len(spec.Args)-1], dbArgs...), target)
 	// A candidate has no node holding it, so it lands wherever there is room and
 	// must be bounded there. Always, because IfNotPresent can reuse a stale copy of
 	// a tag that moved. The architecture picks the variant of a multi-arch tag that

@@ -349,7 +349,20 @@ Copy each `<source> <target>` pair in `images.txt` to your registry, keeping mul
 
 The overlay pins that chart version's tags, so regenerate it and re-copy the images on every upgrade. Copy `:latest` images again as well: `code-analysis-agent` is not re-pulled by tag name alone.
 
-A pull secret reaches the platform pods and the agent's scanner and shell jobs. Profiler pods, the PVC mover, runbook Kubernetes script Jobs, and the agent's ClickHouse and its schema-upgrade Job do not use one yet, so an authenticated registry needs those images pullable another way. Image scans also fetch the Trivy vulnerability DB from its public default.
+A pull secret reaches the platform pods and the agent's scanner and shell jobs. Profiler pods, the PVC mover, runbook Kubernetes script Jobs, and the agent's ClickHouse and its schema-upgrade Job do not use one yet, so an authenticated registry needs those images pullable another way. `images.txt` also lists the Trivy vulnerability DB that image scans download; see [below](#image-scans-without-internet-access).
+
+### Image scans without internet access
+
+Image scans download the Trivy vulnerability DB from `registry.nudgebee.com/trivy-db:latest` on every scan. The overlay points `services-server.env.TRIVY_DB_REPOSITORY` at your registry, and `images.txt` lists the DB with the images, so the same copy step mirrors it. Your copy must be readable without credentials. If your registry's certificate is from a private CA, also set:
+
+```yaml
+services-server:
+  env:
+    # Scans run inside the image being scanned, which does not trust that CA.
+    TRIVY_DB_REPOSITORY_INSECURE: 'true'
+```
+
+We refresh the DB every 6 hours. Copy it again at least daily, since findings for CVEs published after your copy are missing until you do.
 
 ## Upgrade flow
 

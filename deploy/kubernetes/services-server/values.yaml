@@ -200,6 +200,14 @@ env:
   TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
   POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3'
   KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+  # Image scans download the Trivy vulnerability DB from here, our copy of
+  # ghcr.io/aquasecurity/trivy-db refreshed every 6 hours, never from Trivy's
+  # public default. The registry overlay moves it with the images. It must be
+  # pullable without credentials. Set the _INSECURE flag when the registry's
+  # certificate is from a private CA: scans run inside the scanned image, which
+  # does not trust it.
+  TRIVY_DB_REPOSITORY: 'registry.nudgebee.com/trivy-db:latest'
+  # TRIVY_DB_REPOSITORY_INSECURE: 'true'
   # Support diagnostics bundle (Settings > Diagnostics).
   # Self-hosted only; the install chart sets it in the shared secret.
   # DIAGNOSTICS_ENABLED: 'true'
