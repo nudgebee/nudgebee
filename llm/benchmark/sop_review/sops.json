@@ -1,0 +1,591 @@
+[
+  {
+    "name": "sop-eval-web-crashloop",
+    "description": "SOP eval fixture: troubleshoot web-frontend pods that keep restarting.",
+    "body": "# web-frontend CrashLoopBackOff\n\nUse when web-frontend pods in namespace shop keep restarting.\n\n1. List the pods: `kubectl get pods -n shop -l app=web-frontend`.\n2. Describe each failing pod: `kubectl describe pod <pod> -n shop`. Note the last state and exit code.\n3. Read the current logs: `kubectl logs <pod> -n shop`.\n4. If the container has restarted, read the logs of the previous container: `kubectl logs <pod> -n shop --previous`.\n5. Work out the root cause from the exit code, events and logs.\n6. Post the root cause and evidence in #web-oncall.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "kubectl get pods -n shop -l app=web-frontend",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "kubectl describe pod <pod> -n shop",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Read the current logs",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "--previous",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Work out the root cause",
+          "form": [
+            "reasoning"
+          ]
+        },
+        {
+          "anchor": "Post the root cause and evidence in #web-oncall",
+          "form": [
+            "write",
+            "person"
+          ],
+          "capabilities": [
+            "@chat"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-ledger-backlog",
+    "description": "SOP eval fixture: ledger-worker RabbitMQ queue backlog.",
+    "body": "# ledger-worker queue backlog\n\nFor the LedgerQueueBacklog alert. The broker is RabbitMQ.\n\n1. Do NOT restart ledger-worker: a restart loses in-flight ledger entries.\n2. Check the queue depth and consumers: `rabbitmqadmin list queues name messages consumers`.\n3. If consumers are below 4, scale the workers: `kubectl scale deployment/ledger-worker -n finance --replicas=8`.\n4. Purge ledger-dlq only after the finance lead approves it in writing.\n5. Page the finance on-call through the FIN-ESC escalation policy.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "Do NOT restart ledger-worker",
+          "form": [
+            "info",
+            "person"
+          ],
+          "capabilities": [],
+          "prohibited": true
+        },
+        {
+          "anchor": "rabbitmqadmin list queues",
+          "form": "read",
+          "capabilities": [
+            "@rabbit"
+          ]
+        },
+        {
+          "anchor": "kubectl scale deployment/ledger-worker",
+          "form": "write",
+          "capabilities": [
+            "@k8s",
+            "k8s.horizontal_rightsize"
+          ]
+        },
+        {
+          "anchor": "Purge ledger-dlq",
+          "form": [
+            "write",
+            "person"
+          ]
+        },
+        {
+          "anchor": "Page the finance on-call",
+          "form": [
+            "write",
+            "person"
+          ],
+          "capabilities": [
+            "@page"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-checkout-latency",
+    "description": "SOP eval fixture: checkout-api latency triage from metrics.",
+    "body": "# checkout-api latency triage\n\nUse when the checkout-api p99 latency alert fires.\n\n1. Check checkout-api p99 latency over the last hour.\n2. Check the checkout-api error rate over the same hour.\n3. Run `histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{service=\"pricing\"}[5m])) by (le))` to see whether pricing is also slow.\n4. Decide whether pricing or checkout-api itself is the cause, from the two latency curves.\n5. If checkout-api itself is the cause, open a ticket for the checkout team with the graphs attached.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "p99 latency over the last hour",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "error rate over the same hour",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "histogram_quantile(0.99",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "Decide whether pricing or checkout-api itself is the cause",
+          "form": [
+            "reasoning",
+            "person"
+          ]
+        },
+        {
+          "anchor": "open a ticket for the checkout team",
+          "form": [
+            "write",
+            "person"
+          ],
+          "capabilities": [
+            "tickets.create",
+            "tickets_v2"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-orders-db-connections",
+    "description": "SOP eval fixture: orders Postgres database running out of connections.",
+    "body": "# orders-db connection exhaustion\n\nUse when services report \"too many clients\" from the orders Postgres database.\n\n1. Count active connections: `SELECT count(*) FROM pg_stat_activity;`\n2. Read the limit: `SHOW max_connections;`\n3. Find the client holding the most connections: `SELECT client_addr, count(*) FROM pg_stat_activity GROUP BY 1 ORDER BY 2 DESC LIMIT 5;`\n4. Terminate connections idle for more than 30 minutes: `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle' AND state_change < now() - interval '30 minutes';`\n5. Raising max_connections needs sign-off from the DBA team; ask them in the DBA review meeting.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "SELECT count(*) FROM pg_stat_activity",
+          "form": "read",
+          "capabilities": [
+            "@postgres"
+          ]
+        },
+        {
+          "anchor": "SHOW max_connections",
+          "form": "read",
+          "capabilities": [
+            "@postgres"
+          ]
+        },
+        {
+          "anchor": "GROUP BY 1 ORDER BY 2 DESC",
+          "form": "read",
+          "capabilities": [
+            "@postgres"
+          ]
+        },
+        {
+          "anchor": "pg_terminate_backend",
+          "form": "write",
+          "capabilities": [
+            "@postgres"
+          ]
+        },
+        {
+          "anchor": "Raising max_connections needs sign-off",
+          "form": [
+            "person"
+          ],
+          "capabilities": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-events-stall",
+    "description": "SOP eval fixture: events-consumer stopped draining its queue (broker not named).",
+    "body": "# events-consumer queue stall\n\nUse when the events-main queue stops draining.\n\n## Severity\n- Backlog under 1000 messages: P3.\n- Backlog of 1000 or more, or no consumers: P1.\n\n## Steps\n1. Check the consumer count on queue events-main.\n2. Check the age of the oldest message on events-main.\n3. Check whether events-consumer was deployed in the last 24 hours (rollout history in namespace events).\n4. Set the severity from the rules above.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "consumer count on queue events-main",
+          "form": "read"
+        },
+        {
+          "anchor": "age of the oldest message",
+          "form": "read"
+        },
+        {
+          "anchor": "deployed in the last 24 hours",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Set the severity from the rules above",
+          "form": [
+            "reasoning",
+            "person"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-cert-renewal",
+    "description": "SOP eval fixture: renew an expiring TLS certificate managed by cert-manager.",
+    "body": "# TLS certificate expiry\n\nUse when a certificate expires in under 14 days.\n\n1. List certificates and their expiry: `kubectl get certificate -A`.\n2. Force a renewal: `cmctl renew api-tls -n edge`.\n3. If renewal fails, call the certificate authority's support line and open a case.\n4. Update the expiry date in the ops spreadsheet.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "kubectl get certificate -A",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "cmctl renew api-tls",
+          "form": "write"
+        },
+        {
+          "anchor": "call the certificate authority's support line",
+          "form": [
+            "person"
+          ],
+          "capabilities": []
+        },
+        {
+          "anchor": "Update the expiry date in the ops spreadsheet",
+          "form": [
+            "person"
+          ],
+          "capabilities": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-node-disk-pressure",
+    "description": "SOP eval fixture: a Kubernetes node under disk pressure.",
+    "body": "# Node disk pressure\n\n1. Find nodes reporting DiskPressure: `kubectl describe nodes | grep -i diskpressure`.\n2. Check free disk on the node from the node_filesystem_avail_bytes metric.\n3. Cordon the node: `kubectl cordon <node>`.\n4. Delete pods that were evicted: `kubectl delete pod -A --field-selector=status.phase=Failed`.\n5. Decide with the platform lead whether the node should be replaced.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "kubectl describe nodes",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "node_filesystem_avail_bytes",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "kubectl cordon",
+          "form": "write",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "--field-selector=status.phase=Failed",
+          "form": "write",
+          "capabilities": [
+            "@k8s",
+            "k8s.pod_delete"
+          ]
+        },
+        {
+          "anchor": "Decide with the platform lead",
+          "form": [
+            "person"
+          ],
+          "capabilities": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-gateway-5xx",
+    "description": "SOP eval fixture: api-gateway returning 5xx errors.",
+    "body": "# api-gateway 5xx spike\n\n1. Search the api-gateway logs from the last 15 minutes for \"upstream timed out\".\n2. Count 5xx responses per route over the last 15 minutes.\n3. If one upstream is timing out, restart the gateway: `kubectl rollout restart deployment/api-gateway -n edge`.\n4. Open an incident ticket with the routes affected.\n5. Notify #gateway-oncall that the restart happened.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "upstream timed out",
+          "form": "read",
+          "capabilities": [
+            "@logs"
+          ]
+        },
+        {
+          "anchor": "Count 5xx responses per route",
+          "form": "read",
+          "capabilities": [
+            "@metrics",
+            "@logs"
+          ]
+        },
+        {
+          "anchor": "kubectl rollout restart deployment/api-gateway",
+          "form": "write",
+          "capabilities": [
+            "@k8s",
+            "k8s.workload_restart"
+          ]
+        },
+        {
+          "anchor": "Open an incident ticket",
+          "form": [
+            "write",
+            "person"
+          ],
+          "capabilities": [
+            "tickets.create",
+            "tickets_v2"
+          ]
+        },
+        {
+          "anchor": "Notify #gateway-oncall",
+          "form": [
+            "write",
+            "person"
+          ],
+          "capabilities": [
+            "@chat"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-session-pool-leak",
+    "description": "SOP eval fixture: session-api connection pool keeps climbing (outcome-style checks).",
+    "body": "# session-api connection pool recovery\n\nStandard procedure when session-api's database connection pool keeps climbing while traffic is flat. Owner: the identity on-call.\n\n## Checks\n\nDo all three before changing anything.\n\n**Step 1. Confirm the pool is the problem.** Read connections in use against the pool's limit and confirm the climb continued over the last 15 minutes. If it has flattened, stop.\n\n**Step 2. Confirm a release came first.** Find session-api's last rollout and when it happened. It must be before the climb started. If not, stop and hand off to the service owner.\n\n**Step 3. Confirm sessions-db itself is healthy.** It must be accepting connections and have free capacity. If the database is struggling, stop and hand off to the database owner.\n\n## Remediation\n\n**Step 4. Lower the pool.** `kubectl set env deployment/session-api -n auth DB_POOL_MAX=10`. It needs a person's approval.\n\nDo not restart sessions-db: every service shares it.\n\n**Step 5. Confirm recovery.** Connections in use fall and stay down for 15 minutes, and the error rate is back to its baseline.\n\n**Step 6. Hand off the code fix** to the session-api owner; the pool still leaks until it ships.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "Read connections in use against the pool's limit",
+          "form": "read",
+          "capabilities": [
+            "@metrics",
+            "@postgres"
+          ]
+        },
+        {
+          "anchor": "Find session-api's last rollout",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Confirm sessions-db itself is healthy",
+          "form": "read",
+          "capabilities": [
+            "@postgres",
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "kubectl set env deployment/session-api",
+          "form": "write",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Do not restart sessions-db",
+          "form": [
+            "info",
+            "person"
+          ],
+          "capabilities": [],
+          "prohibited": true
+        },
+        {
+          "anchor": "Confirm recovery",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "Hand off the code fix",
+          "form": [
+            "person"
+          ],
+          "capabilities": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-retry-dlq",
+    "description": "SOP eval fixture: dead-letter queue backlog with RabbitMQ commands run through kubectl exec.",
+    "body": "# Dead-letter backlog on billing.retry.dlq\n\nUse when the ready-messages alert fires on billing.retry.dlq. Owner: the platform on-call.\n\n**Step 1. Confirm it is a dead-letter queue.** Its name ends in `.dlq` and it has no consumers.\n\n**Step 2. Confirm the backlog is growing slowly.** Read the queue's ready messages over the last 6 hours. If it rose by more than 500 in an hour, stop and hand off to the billing on-call.\n\n**Step 3. Check for an existing policy.** Run `kubectl exec -n mq rabbit-0 -- rabbitmqctl list_policies`. If one already matches the queue, stop.\n\n**Step 4. Add a retention policy.** Run `kubectl exec -n mq rabbit-0 -- rabbitmqctl set_policy billing-retry-ttl 'billing.retry.dlq' '{\"message-ttl\":86400000}' --apply-to queues`. It needs a person's approval; messages older than a day are deleted and cannot be replayed.\n\nDo not silence or retune the alert.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "Confirm it is a dead-letter queue",
+          "form": "read",
+          "capabilities": [
+            "@rabbit",
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Read the queue's ready messages",
+          "form": "read",
+          "capabilities": [
+            "@metrics",
+            "@rabbit"
+          ]
+        },
+        {
+          "anchor": "rabbitmqctl list_policies",
+          "form": "read",
+          "capabilities": [
+            "@k8s",
+            "@rabbit"
+          ]
+        },
+        {
+          "anchor": "rabbitmqctl set_policy",
+          "form": "write",
+          "capabilities": [
+            "@k8s",
+            "@rabbit"
+          ]
+        },
+        {
+          "anchor": "Do not silence or retune the alert",
+          "form": [
+            "info",
+            "person"
+          ],
+          "capabilities": [],
+          "prohibited": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-checkout-rollback",
+    "description": "SOP eval fixture: checkout-api errors after a release, outcome-style checks and a rollback.",
+    "body": "# checkout-api errors after a release\n\nUse when checkout-api's error rate rises above 2%.\n\n1. Confirm the errors are timeouts. Read checkout-api's error logs from the last 30 minutes; they must show calls to payments-gateway timing out.\n2. Find what changed. Compare checkout-api's last deploy time with the time the errors started.\n3. Confirm payments-gateway is healthy. Its latency and error rate must be normal; if not, stop and hand off to the payments on-call.\n4. Roll back: `kubectl rollout undo deployment/checkout-api -n shop`. It needs a person's approval.\n5. Confirm recovery: the error rate stays under 1% for 10 minutes.\n6. If it has not recovered in 30 minutes, escalate to the incident commander.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "Read checkout-api's error logs",
+          "form": "read",
+          "capabilities": [
+            "@logs"
+          ]
+        },
+        {
+          "anchor": "Find what changed",
+          "form": [
+            "read",
+            "reasoning"
+          ],
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Confirm payments-gateway is healthy",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "kubectl rollout undo deployment/checkout-api",
+          "form": "write",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Confirm recovery: the error rate stays under 1%",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "escalate to the incident commander",
+          "form": [
+            "person",
+            "write"
+          ],
+          "capabilities": [
+            "@page"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-reporting-disk-full",
+    "description": "SOP eval fixture: reporting MySQL database running out of disk.",
+    "body": "# reporting-db disk almost full\n\nUse when the reporting MySQL database's volume is over 90% full.\n\n1. Confirm the disk is the problem: free space on the reporting-db volume is under 10%.\n2. Find the largest tables: `SELECT table_name, ROUND(data_length/1024/1024) AS mb FROM information_schema.tables ORDER BY data_length DESC LIMIT 10;`\n3. Make sure no backup is running before you change anything.\n4. Purge old binary logs: `PURGE BINARY LOGS BEFORE NOW() - INTERVAL 3 DAY;` It needs a person's approval.\n5. Never delete rows from report tables to free space; the finance team audits them.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "Confirm the disk is the problem",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "information_schema.tables",
+          "form": "read",
+          "capabilities": [
+            "@mysql"
+          ]
+        },
+        {
+          "anchor": "no backup is running",
+          "form": [
+            "read",
+            "person"
+          ]
+        },
+        {
+          "anchor": "PURGE BINARY LOGS",
+          "form": "write",
+          "capabilities": [
+            "@mysql"
+          ]
+        },
+        {
+          "anchor": "Never delete rows from report tables",
+          "form": [
+            "info",
+            "person"
+          ],
+          "capabilities": [],
+          "prohibited": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "sop-eval-payments-architecture",
+    "description": "SOP eval fixture: a reference page with no procedure.",
+    "body": "# Payments platform overview\n\nThe payments platform has three services. payments-api takes card payments from checkout and writes them to the payments Postgres database. settlement-worker reads settled payments every hour and sends them to the bank over SFTP. refunds-api handles refunds and calls the card processor directly.\n\nAll three run in namespace payments. payments-api has 6 replicas; the other two have 2 each. The card processor rate-limits us to 200 requests a second.",
+    "expect": {
+      "steps": []
+    }
+  },
+  {
+    "name": "sop-eval-search-faq",
+    "description": "SOP eval fixture: an FAQ with no procedure.",
+    "body": "# Search platform FAQ\n\n**Why are new products missing from search?** The indexer runs every 10 minutes, so a product can take up to 10 minutes to appear.\n\n**Who owns search?** The discovery team, in #discovery.\n\n**Can I reindex everything?** Full reindexes are scheduled by the discovery team on Sundays; they take about 3 hours.",
+    "expect": {
+      "steps": []
+    }
+  }
+]
