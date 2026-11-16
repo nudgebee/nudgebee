@@ -255,6 +255,7 @@ query AccountAgentHealth {
       k8s_version
       version
       status
+      status_message
     }
   }
 }

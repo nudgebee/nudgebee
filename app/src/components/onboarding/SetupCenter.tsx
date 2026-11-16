@@ -69,6 +69,7 @@ import { Link } from '@ui/Link';
 import SetupSummary from './SetupSummary';
 import { toast as snackbar } from '@ui/Toast';
 import { snakeToTitleCase } from '@utils/common';
+import { accountHealthHref } from '@utils/accountHealthReason';
 import { Card } from '@ui/Card';
 import Tooltip, { OverflowTooltip } from '@ui/Tooltip';
 import { Callout } from '@ui/Callout';
@@ -732,6 +733,7 @@ const ItemRow = ({
   selectedModules,
   onReopenAgentInstall,
   onSetDefaultChannel,
+  canOpenAccountHealth = false,
 }: {
   item: OnboardingItemStatus;
   first: boolean;
@@ -777,6 +779,9 @@ const ItemRow = ({
   /** Opens where a chat app's default channel is picked — see
    *  `openDefaultChannelSetup`. Takes the provider's registry `route`. */
   onSetDefaultChannel?: (route: string) => void;
+  /** Whether a not-done account's reason links to its health page. False while
+   *  the tenant is locked to /setup — the gate would bounce the link straight back. */
+  canOpenAccountHealth?: boolean;
 }) => {
   const connected = item.connectedBy.length > 0;
   // A row with no alternatives to choose between opens its form directly — the
@@ -1018,6 +1023,47 @@ const ItemRow = ({
                 +{enrichedChips.length - CONNECTED_CHIP_CAP} more
               </Chip>
             )}
+          </Box>
+        )}
+
+        {/* Why each unfinished account isn't done — the same reason its health page
+            and Admin → Connections show (#41126) — so an amber or red chip is never
+            a bare color to guess at. */}
+        {item.accounts?.some((a) => a.reason) && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)', mt: 'var(--ds-space-2)' }}>
+            {item.accounts
+              .filter((a) => a.reason)
+              .map((a) => (
+                <Box
+                  key={`${a.id}-reason`}
+                  data-testid={`setup-account-reason-${a.id}`}
+                  sx={{ display: 'flex', alignItems: 'baseline', gap: 'var(--ds-space-2)', minWidth: 0 }}
+                >
+                  <Typography
+                    title={a.reason}
+                    sx={{
+                      fontSize: 'var(--ds-text-small)',
+                      color: 'var(--ds-gray-600)',
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <Box component='span' sx={{ fontWeight: 'var(--ds-font-weight-medium)', color: 'var(--ds-gray-700)' }}>
+                      {a.label}:
+                    </Box>{' '}
+                    {a.reason}
+                  </Typography>
+                  {canOpenAccountHealth && (
+                    <Box component='span' data-testid={`setup-account-health-link-${a.id}`} sx={{ flexShrink: 0 }}>
+                      <Link href={accountHealthHref(a.id, a.cloudProvider)} secondaryText>
+                        View health
+                      </Link>
+                    </Box>
+                  )}
+                </Box>
+              ))}
           </Box>
         )}
 
@@ -1290,6 +1336,7 @@ const PanelBody = ({
   selectedModules,
   onReopenAgentInstall,
   onSetDefaultChannel,
+  canOpenAccountHealth = false,
 }: {
   panel: OnboardingPanelStatus;
   /** Single-open accordion: only the expanded panel renders its items. */
@@ -1319,6 +1366,8 @@ const PanelBody = ({
   onReopenAgentInstall?: (account: ItemAccountRow) => void;
   /** Passed straight through to `ItemRow` — see its own doc comment. */
   onSetDefaultChannel?: (route: string) => void;
+  /** Passed straight through to `ItemRow` — see its own doc comment. */
+  canOpenAccountHealth?: boolean;
 }) => {
   // Accounts is the one panel where the item *is* the panel — its own name
   // would just repeat "Accounts and clusters" a second time. An explicit
@@ -1505,6 +1554,7 @@ const PanelBody = ({
                 selectedModules={selectedModules}
                 onReopenAgentInstall={onReopenAgentInstall}
                 onSetDefaultChannel={item.id === 'chat' ? onSetDefaultChannel : undefined}
+                canOpenAccountHealth={canOpenAccountHealth}
               />
             ))}
           </Box>
@@ -1587,7 +1637,7 @@ const SetupCenter = () => {
   // neither `/setup` nor `/home` — so on this page it answered "not an admin"
   // for everyone, real admins included, and the card rendered with nothing the
   // user could act on and no way out.
-  const { canManageSetup: canWrite, hasConnectedAccount, refresh: refreshGate, markSetupCompleted } = useSetupGate();
+  const { canManageSetup: canWrite, hasConnectedAccount, refresh: refreshGate, markSetupCompleted, locked } = useSetupGate();
 
   // Persists setup_completed='true' (SetupGateContext's own new "locked
   // until this is true" signal — see its doc comment) before leaving
@@ -2338,6 +2388,7 @@ const SetupCenter = () => {
                   connectedProviders={connectedProviders}
                   selectedModules={selectedModules}
                   onReopenAgentInstall={reopenAgentInstall}
+                  canOpenAccountHealth={!locked}
                 />
 
                 {followUps.length > 0 && (

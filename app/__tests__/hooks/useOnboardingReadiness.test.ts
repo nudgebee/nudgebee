@@ -315,6 +315,64 @@ describe('useOnboardingReadiness', () => {
     });
   });
 
+  // #41126: a not-done account row carries the reason its health page shows.
+  describe('account reasons', () => {
+    const accountRow = (result: { current: ReturnType<typeof useOnboardingReadiness> }, id: string) =>
+      result.current.readiness?.panels
+        .find((p) => p.id === 'accounts')
+        ?.items.find((i) => i.id === 'account')
+        ?.accounts?.find((a) => a.id === id);
+
+    it("gives a failed cloud account its sync's own error", async () => {
+      mockGetAllAccount.mockResolvedValue(payload([{ ...awsAccount('gcp-1'), cloud_provider: 'GCP' }]));
+      mockGetKnowledgeBases.mockResolvedValue({ data: [] });
+      mockListCloudAccountFirstSync.mockResolvedValue([
+        {
+          cloud_account_id: 'gcp-1',
+          status: 'NOT_CONNECTED',
+          status_message: 'failed to read BigQuery row: context canceled',
+          connection_status: { spends: { updated_at: new Date().toISOString() } },
+        },
+      ]);
+      const { result } = renderHook(() => useOnboardingReadiness());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      expect(accountRow(result, 'gcp-1')).toMatchObject({ state: 'error', reason: 'failed to read BigQuery row: context canceled' });
+    });
+
+    it('says no agent has connected for a self-hosted account with no agent row', async () => {
+      mockGetAllAccount.mockResolvedValue(payload([{ id: 'vm-1', cloud_provider: 'SelfHosted', account_name: 'vm-1', status: 'active' }]));
+      mockGetKnowledgeBases.mockResolvedValue({ data: [] });
+      const { result } = renderHook(() => useOnboardingReadiness());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      expect(accountRow(result, 'vm-1')).toMatchObject({ state: 'partial', reason: 'No agent has connected yet' });
+    });
+
+    it("uses a disconnected K8s agent's status message", async () => {
+      mockGetAllAccount.mockResolvedValue(payload([{ id: 'k8s-1', cloud_provider: 'K8s', account_name: 'k8s-1', status: 'active' }]));
+      mockGetKnowledgeBases.mockResolvedValue({ data: [] });
+      mockListK8sAccAgentHealth.mockResolvedValue({
+        data: { data: { agent: [{ cloud_account_id: 'k8s-1', status: 'NOT_CONNECTED', status_message: 'agent heartbeat missed' }] } },
+      });
+      const { result } = renderHook(() => useOnboardingReadiness());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      expect(accountRow(result, 'k8s-1')).toMatchObject({ state: 'partial', reason: 'agent heartbeat missed' });
+    });
+
+    it('gives a connected account no reason', async () => {
+      mockGetAllAccount.mockResolvedValue(payload([{ id: 'k8s-1', cloud_provider: 'K8s', account_name: 'k8s-1', status: 'active' }]));
+      mockGetKnowledgeBases.mockResolvedValue({ data: [] });
+      mockListK8sAccAgentHealth.mockResolvedValue(agentHealth(['k8s-1']));
+      const { result } = renderHook(() => useOnboardingReadiness());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      expect(accountRow(result, 'k8s-1')?.state).toBe('done');
+      expect(accountRow(result, 'k8s-1')?.reason).toBeUndefined();
+    });
+  });
+
   describe('enabled', () => {
     it('makes no request while disabled, then fetches once enabled', async () => {
       mockGetAllAccount.mockResolvedValue(payload([awsAccount('acc-1')]));
