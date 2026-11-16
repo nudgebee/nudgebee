@@ -277,6 +277,12 @@ def test_a_webhook_without_a_url_is_not_configured():
 
 
 class _Session:
+    new = dirty = deleted = ()
+    info = {}
+
+    def in_transaction(self):
+        return False
+
     def __init__(self):
         self.rollbacks = 0
 

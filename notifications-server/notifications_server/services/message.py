@@ -1722,6 +1722,22 @@ class MessageService:
         await MessageService._save_after_send(session)
 
     @staticmethod
+    async def _release_connection(session):
+        """End a transaction that has only read, so its connection goes back to the
+        pool instead of being held through a post that can take seconds. One holding
+        a write is left for the send's own commit."""
+        if session is None or session.new or session.dirty or session.deleted:
+            return
+        if session.info.get(STORED_TEAMS_CARDS) or not session.in_transaction():
+            return
+        if session.sync_session.expire_on_commit:
+            return
+        try:
+            await session.commit()
+        except SQLAlchemyError:
+            LOG.warning("Ending a read-only transaction before a post failed", exc_info=True)
+
+    @staticmethod
     async def _save_after_send(session, rows=()):
         """Commit rows recorded for posts that already went out. A failure is
         logged, not raised: raising would send the posts again on retry."""
@@ -1979,6 +1995,7 @@ class MessageService:
 
             # One destination's error must not stop the others or hide what they got.
             try:
+                await MessageService._release_connection(session)
                 response_data, sent_notification = await handler(session, tenant_id, ip, finding, fingerprint)
             except Exception as exc:
                 response_data, sent_notification = await MessageService._failed_send(session, ip, exc), None
@@ -2011,6 +2028,7 @@ class MessageService:
             thread_id = await self.slack_sender.check_if_sent_already(
                 session, fingerprint, ip.team_id, ip.to_channel, tenant_id
             )
+            await MessageService._release_connection(session)
         message, output_blocks, attachments = get_slack_finding_message(self.slack_app, ip, finding)
 
         # Empty text/blocks must be OMITTED: with no blocks Slack renders a
@@ -2083,6 +2101,7 @@ class MessageService:
                 session, tenant_id=tenant_id, platform=PlatformTypes.SLACK.value
             )
             installs_by_team = {ip.team_id: ip for ip in installs}
+            await MessageService._release_connection(session)
 
             responses = []
             stamped = False
@@ -2171,6 +2190,7 @@ class MessageService:
         team = await load_team_async(session, tenant_id, team_id)
         if team is None:
             raise AppNotInTeamError()
+        await MessageService._release_connection(session)
         sender = get_sender()
         await asyncio.to_thread(sender.check_channel, team, channel_id)
         conversation_id = thread_conversation_id(channel_id, root_message_id) if root_message_id else channel_id
@@ -2394,6 +2414,7 @@ class MessageService:
         thread_id = None
         if getattr(ip, "thread_repeats", True):
             thread_id = await self.discord_sender.check_if_sent_already(session, fingerprint, tenant_id, channel_id)
+            await MessageService._release_connection(session)
         if thread_id:
             result = await asyncio.to_thread(
                 DiscordClient.reply_in_thread,
@@ -2474,6 +2495,7 @@ class MessageService:
 
                 # One destination's error must not stop the others or hide what they got.
                 try:
+                    await MessageService._release_connection(session)
                     response = await self.send_template_messages_to_platforms(
                         ip, template_func, param_value, session, tenant
                     )
@@ -2550,6 +2572,7 @@ class MessageService:
 
         try:
             digest = await weekly_digest_report.fetch_digest(session, tenant_id, period_start)
+            await MessageService._release_connection(session)
             if not digest:
                 LOG.info("weekly digest: no stored digest for %s/%s, skipping the PDF", tenant_id, period_start)
                 return
@@ -2782,6 +2805,7 @@ class MessageService:
                     ),
                 }
 
+                await MessageService._release_connection(session)
                 return await handlers[platform]()
 
         except Exception as exc:
