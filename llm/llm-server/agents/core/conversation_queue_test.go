@@ -191,7 +191,7 @@ func TestDispatchNextQueuedMessageWaitsForTurnToEnd(t *testing.T) {
 	calls := 0
 	SetQueuedMessageDispatcher(func(*security.RequestContext, NBAgent, Conversation, ConversationMessage) { calls++ })
 
-	dispatchNextQueuedMessage(security.NewRequestContextForSuperAdmin(), nil, Conversation{ID: uuid.New()})
+	DispatchNextQueuedMessage(security.NewRequestContextForSuperAdmin(), nil, Conversation{ID: uuid.New()})
 	require.Zero(t, calls, "a resume that ends WAITING on another followup keeps the queue")
 }
 

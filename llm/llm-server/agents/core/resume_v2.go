@@ -285,7 +285,7 @@ func resumeFollowupLocked(ctx *security.RequestContext, req NBAgentRequest) (NBA
 				}
 			}()
 			if conversation, err := dao.GetConversation(req.ConversationId); err == nil {
-				dispatchNextQueuedMessage(ctx, nil, conversation)
+				DispatchNextQueuedMessage(ctx, nil, conversation)
 			}
 		}()
 	}()

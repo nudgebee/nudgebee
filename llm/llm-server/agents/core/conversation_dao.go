@@ -1640,6 +1640,10 @@ func (chat *ConversationDao) MarkInProgressConversationAsKilled() error {
 			return fmt.Errorf("history: failed to sync conversationMessage status: %w", err)
 		}
 
+		if _, err = chat.dbManager.Db.Exec(cancelQueuedMessages, c, queuedNotRunAfterKill); err != nil {
+			return fmt.Errorf("history: failed to cancel queued messages: %w", err)
+		}
+
 		conversationAgent := `UPDATE llm_conversation_agent SET status = 'fail', updated_at = now() WHERE status = 'in_progress' AND conversation_id = $1`
 		_, err = chat.dbManager.Db.Exec(conversationAgent, c)
 		if err != nil {
@@ -1992,7 +1996,8 @@ func (chat *ConversationDao) ClaimNextQueuedMessage(ctx context.Context, convers
 // Before #40734's fix a TERMINATED alert conversation was never idle, so once the waiting-expiry job ended an
 // unanswered approval, the alert's planning and follow-up turns never started again.
 const automaticTurnIdle = `(c.status IN ('COMPLETED', 'FAILED') OR (c.status = 'TERMINATED' AND (SELECT COALESCE(t.metadata->>'closed_reason', '') <> '' OR t.updated_at < $3::timestamp
-		FROM llm_conversation_messages t WHERE t.conversation_id = c.id AND t.status = 'TERMINATED' ORDER BY t.created_at DESC LIMIT 1) IS TRUE))
+		FROM llm_conversation_messages t WHERE t.conversation_id = c.id AND t.status = 'TERMINATED'
+		AND COALESCE(t.metadata->>'closed_reason', '') <> 'queue_cancelled' ORDER BY t.created_at DESC LIMIT 1) IS TRUE))
 	AND NOT EXISTS (SELECT 1 FROM llm_conversation_messages m
 		WHERE m.conversation_id = c.id AND m.status IN ('IN_PROGRESS', 'QUEUED', 'WAITING', 'WAITING_FOR_CLIENT_TOOL', 'PENDING'))`
 
@@ -2217,6 +2222,20 @@ const (
 	ClosedReasonSuperseded = "superseded"
 )
 
+// cancelQueuedMessages ends the messages still queued in conversation $1 with note $2, for when the conversation can
+// no longer reach them: NudgeBee closed the prompt they waited behind, or the conversation was killed. Without it they
+// stayed QUEUED for good, since only a COMPLETED or FAILED conversation claims its next queued message (#37948). The
+// queue_cancelled marker is skipped by automaticTurnIdle: who ended the conversation is told by the turn it ended, not
+// by the messages that never ran. A person's Stop leaves the queue paused for them to send or delete.
+const cancelQueuedMessages = `UPDATE llm_conversation_messages SET updated_at = now(), status = 'TERMINATED', response = $2,
+	metadata = COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object('closed_reason', 'queue_cancelled')
+	WHERE conversation_id = $1 AND status = 'QUEUED'`
+
+const (
+	queuedNotRunAfterClose = "Not run: Nubi was waiting for an answer to an earlier question, and that question was closed with no answer. Send this message again to run it."
+	queuedNotRunAfterKill  = "Not run: this conversation was interrupted before it reached this message. Send it again in a new conversation."
+)
+
 // ExpireWaitingConversation ends a conversation that is still WAITING, the same
 // way Stop does, with note shown in place of the unanswered prompt, and marks
 // the prompt lapsed. It returns false, and changes nothing, when the
@@ -2363,6 +2382,12 @@ func (chat *ConversationDao) terminateConversation(ctx *security.RequestContext,
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return nil, fmt.Errorf("history: failed to iterate terminated messages: %w", rowsErr)
+	}
+
+	if how.closedReason != "" {
+		if _, err = tx.Exec(cancelQueuedMessages, conversationId, queuedNotRunAfterClose); err != nil {
+			return nil, fmt.Errorf("history: failed to cancel queued messages: %w", err)
+		}
 	}
 
 	// Update the associated conversation status to TERMINATED

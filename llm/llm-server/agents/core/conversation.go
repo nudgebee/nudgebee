@@ -72,10 +72,10 @@ func QueueAcceptsStatus(status ConversationStatus) bool {
 	return false
 }
 
-// dispatchNextQueuedMessage starts the oldest queued message once the turn has
+// DispatchNextQueuedMessage starts the oldest queued message once the turn has
 // ended. The claim is a no-op unless the conversation is COMPLETED or FAILED and
 // no message is still running or waiting.
-func dispatchNextQueuedMessage(ctx *security.RequestContext, agent NBAgent, conversation Conversation) {
+func DispatchNextQueuedMessage(ctx *security.RequestContext, agent NBAgent, conversation Conversation) {
 	if queuedMessageDispatcher == nil {
 		return
 	}
@@ -2033,7 +2033,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 		runAfterAnswerSaved(ctx, request, status)
 
 		if status == ConversationStatusCompleted || status == ConversationStatusFailed {
-			dispatchNextQueuedMessage(ctx, agent, conversation)
+			DispatchNextQueuedMessage(ctx, agent, conversation)
 		}
 	} else {
 		ctx.GetLogger().Info("conversation: skipping save-back", "reason", skipReason, "message_id", request.MessageId)
@@ -2407,6 +2407,8 @@ func HandleConversationMessageRequest(ctx *security.RequestContext, accountId, c
 		err = history.UpdateConversationStatus(conversation.ID.String(), ConversationStatusFailed)
 		if err != nil {
 			slog.Error("conversation: unable to update conversation status", "error", err, "message", conversationMessage.ID.String())
+		} else {
+			DispatchNextQueuedMessage(ctx, nil, conversation)
 		}
 		return NBAgentResponse{
 			AgentName:      agentName,

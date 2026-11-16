@@ -155,6 +155,7 @@ func TestExpireWaitingConversation_WritesNoteLikeStop(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE llm_conversation_messages SET updated_at = now(), status = $2, response = $4`)).
 		WithArgs("conversation-1", string(ConversationStatusTerminated), "account-1", note, ClosedReasonLapsed).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectExec(regexp.QuoteMeta(cancelQueuedMessages)).WithArgs("conversation-1", queuedNotRunAfterClose).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("UPDATE llm_conversations SET status").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE llm_conversation_agent SET status").
 		WithArgs("conversation-1", "terminated", "in_progress", "waiting", note, "account-1").
