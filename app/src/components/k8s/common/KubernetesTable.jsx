@@ -5,6 +5,7 @@ import { Card } from '@ui/Card';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/router';
 import Chart from '@ui/Chart';
+import { utilisationEmptyReason } from './utilisationEmptyReason';
 import k8sApi from '@api1/kubernetes';
 import MarkDowns from '@shared/viewers/MarkDowns';
 // Dynamic imports break circular deps: these detail components import KubernetesTable back.
@@ -1370,6 +1371,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
   const [promQueries, setPromQueries] = useState({});
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getSpecificTime(60),
     endDate: new Date().getTime(),
@@ -1378,6 +1380,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
   const fetchData = async () => {
     setShowLoading(true);
     setData([]);
+    setEmptyReason('');
     setLabels([]);
 
     try {
@@ -1390,6 +1393,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
       });
 
       setPromQueries(buildPromQueries(response));
+      setEmptyReason(utilisationEmptyReason(response, ['network_receive_packet', 'network_transmit_packets']));
 
       const getSeriesData = (key) => {
         const found = response.find((r) => r.query_key === key);
@@ -1478,7 +1482,13 @@ export const KubernetesNetwork = ({ accountId, query }) => {
                   </Typography>
                   <MetricQueryInfo queries={promQueries} />
                 </Box>
-                <Chart.Line dataset={data} labels={labels} chartLabel={['Received', 'Transmitted']} loading={showLoading} />
+                <Chart.Line
+                  emptyMessage={emptyReason}
+                  dataset={data}
+                  labels={labels}
+                  chartLabel={['Received', 'Transmitted']}
+                  loading={showLoading}
+                />
               </Grid>
             </Grid>
           </Grid>
@@ -1504,6 +1514,7 @@ export const KubernetesDiskIO = ({ accountId, query }) => {
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
   const [promQueries, setPromQueries] = useState({});
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getSpecificTime(60),
     endDate: new Date().getTime(),
@@ -1512,6 +1523,7 @@ export const KubernetesDiskIO = ({ accountId, query }) => {
   const fetchData = async () => {
     setShowLoading(true);
     setData([]);
+    setEmptyReason('');
     setLabels([]);
 
     try {
@@ -1524,6 +1536,7 @@ export const KubernetesDiskIO = ({ accountId, query }) => {
       });
 
       setPromQueries(buildPromQueries(response));
+      setEmptyReason(utilisationEmptyReason(response, ['disk_read_bytes', 'disk_write_bytes']));
 
       const getSeriesData = (key) => {
         const found = response.find((r) => r.query_key === key);
@@ -1612,7 +1625,7 @@ export const KubernetesDiskIO = ({ accountId, query }) => {
                   </Typography>
                   <MetricQueryInfo queries={promQueries} />
                 </Box>
-                <Chart.Line dataset={data} labels={labels} chartLabel={['Read', 'Write']} loading={showLoading} />
+                <Chart.Line emptyMessage={emptyReason} dataset={data} labels={labels} chartLabel={['Read', 'Write']} loading={showLoading} />
               </Grid>
             </Grid>
           </Grid>
@@ -1632,6 +1645,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
   const [promQueries, setPromQueries] = useState({});
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getSpecificTime(60),
     endDate: new Date().getTime(),
@@ -1640,6 +1654,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
   const fetchData = async () => {
     setShowLoading(true);
     setData([]);
+    setEmptyReason('');
     setLabels([]);
 
     try {
@@ -1652,6 +1667,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
       });
 
       setPromQueries(buildPromQueries(response));
+      setEmptyReason(utilisationEmptyReason(response, ['disk_used', 'disk_total']));
 
       const getSeriesData = (key) => {
         const found = response.find((r) => r.query_key === key);
@@ -1740,7 +1756,13 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
                   </Typography>
                   <MetricQueryInfo queries={promQueries} />
                 </Box>
-                <Chart.Line dataset={data} labels={labels} chartLabel={['Disk Used', 'Disk Total']} loading={showLoading} />
+                <Chart.Line
+                  emptyMessage={emptyReason}
+                  dataset={data}
+                  labels={labels}
+                  chartLabel={['Disk Used', 'Disk Total']}
+                  loading={showLoading}
+                />
               </Grid>
             </Grid>
           </Grid>
@@ -1760,6 +1782,7 @@ export const KubernetesPVCUtilization = ({ accountId, query, heading }) => {
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
   const [promQueries, setPromQueries] = useState({});
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getLast30Days().getTime(),
     endDate: new Date().getTime(),
@@ -1770,6 +1793,7 @@ export const KubernetesPVCUtilization = ({ accountId, query, heading }) => {
       try {
         setShowLoading(true);
         setData([]);
+        setEmptyReason('');
 
         const response = await apiKubernetes1.utilisationApi({
           ...query,
@@ -1780,6 +1804,7 @@ export const KubernetesPVCUtilization = ({ accountId, query, heading }) => {
         });
 
         setPromQueries(buildPromQueries(response));
+        setEmptyReason(utilisationEmptyReason(response, ['pvc_usage', 'pvc_requests']));
 
         const getSeriesData = (key) => {
           const found = response.find((r) => r.query_key === key);
@@ -1856,6 +1881,7 @@ export const KubernetesPVCUtilization = ({ accountId, query, heading }) => {
           <MetricQueryInfo queries={promQueries} />
         </Box>
         <Chart.Line
+          emptyMessage={emptyReason}
           dataset={data}
           labels={labels}
           colors={resolveColors([ds.blue[400], ds.amber[500]])}
@@ -1878,6 +1904,7 @@ export const KubernetesNodeStorageUtilization = ({ accountId, query, heading }) 
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
   const [promQueries, setPromQueries] = useState({});
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getLast30Days().getTime(),
     endDate: new Date().getTime(),
@@ -1894,10 +1921,12 @@ export const KubernetesNodeStorageUtilization = ({ accountId, query, heading }) 
       nodeName: query.nodeName,
     };
     setData([]);
+    setEmptyReason('');
     apiKubernetes1
       .utilisationApi(requestBody)
       .then((response) => {
         setPromQueries(buildPromQueries(response));
+        setEmptyReason(utilisationEmptyReason(response, ['pvc_usage']));
         const pvcUsage = response?.find((data) => data.query_key === 'pvc_usage')?.payload || [];
         let data = [];
         if (pvcUsage.length > 0) {
@@ -1945,7 +1974,14 @@ export const KubernetesNodeStorageUtilization = ({ accountId, query, heading }) 
           </Typography>
           <MetricQueryInfo queries={promQueries} />
         </Box>
-        <Chart.Line dataset={data} labels={labels} chartLabel={['Usage']} colors={resolveColors([ds.amber[500]])} loading={showLoading} />
+        <Chart.Line
+          emptyMessage={emptyReason}
+          dataset={data}
+          labels={labels}
+          chartLabel={['Usage']}
+          colors={resolveColors([ds.amber[500]])}
+          loading={showLoading}
+        />
       </ListingLayout.Body>
     </ListingLayout>
   );

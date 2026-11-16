@@ -66,6 +66,9 @@ const escapeHtml = (str) => {
  * `yAxisRange` (opt-in) pins the y-axis bounds, leaving the rest of the axis as it is.
  * Give it when the scale is known (a percentage runs 0–100), so a flat 12% line is not
  * stretched across the whole chart and charts side by side can be compared.
+ *
+ * `emptyMessage` (opt-in) says why the chart is empty, under "No data to display".
+ * Give it when the cause is known (the metrics source does not provide this data).
  */
 const Charts = ({
   data = [],
@@ -94,8 +97,13 @@ const Charts = ({
   timeAxis = true,
   formatValue = undefined,
   yAxisRange = undefined,
+  emptyMessage = '',
 }) => {
   const uniqueId = id || uuidv4();
+  // Read by the empty-state plugin at draw time, so a reason that arrives after the
+  // chart was created is still drawn.
+  const emptyMessageRef = useRef(emptyMessage);
+  emptyMessageRef.current = emptyMessage;
   const legendContainerId = `legend-container-${uniqueId}`;
   const chartContainerRef = useRef(null);
   const chartRef = useRef(null);
@@ -308,10 +316,33 @@ const Charts = ({
         let ctx = chart.ctx;
         let width = chart.width;
         let height = chart.height;
+        ctx.save();
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = '30px Arial';
-        ctx.fillText('No data to display', width / 2, height / 2);
+        const reason = emptyMessageRef.current;
+        ctx.fillText('No data to display', width / 2, reason ? height / 2 - 16 : height / 2);
+        if (reason) {
+          // The reason, word-wrapped to the chart's width, under the heading.
+          ctx.font = '14px Arial';
+          ctx.fillStyle = resolveColor(ds.gray[500]);
+          const maxWidth = Math.max(120, width - 48);
+          const lines = [];
+          let line = '';
+          for (const word of String(reason).split(/\s+/)) {
+            const next = line ? `${line} ${word}` : word;
+            if (line && ctx.measureText(next).width > maxWidth) {
+              lines.push(line);
+              line = word;
+            } else {
+              line = next;
+            }
+          }
+          if (line) lines.push(line);
+          const shown = lines.slice(0, 3);
+          if (lines.length > 3) shown[2] = `${shown[2]}…`;
+          shown.forEach((l, i) => ctx.fillText(l, width / 2, height / 2 + 16 + i * 18));
+        }
         ctx.restore();
       }
     },
@@ -971,6 +1002,7 @@ Charts.propTypes = {
   timeAxis: PropTypes.bool,
   formatValue: PropTypes.func,
   yAxisRange: PropTypes.shape({ min: PropTypes.number, max: PropTypes.number, suggestedMax: PropTypes.number }),
+  emptyMessage: PropTypes.string,
 };
 
 export default withErrorBoundary(Charts);
