@@ -322,7 +322,7 @@ export const validateTaskData = (actionType: string, data: any, validationRules:
         ? [value]
         : [];
 
-      const invalid = valuesToCheck.find((v) => !emailRegex.test(v));
+      const invalid = valuesToCheck.find((v) => !isTemplateString(v) && !emailRegex.test(v));
       if (invalid) {
         errors[fieldName] = `"${invalid}" is not a valid email address`;
         isValid = false;

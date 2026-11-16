@@ -45,6 +45,7 @@ import {
   type SchemaProperty,
 } from './utils/fieldTypeUtils';
 import { getUpstreamSuggestedValues } from './utils/getUpstreamSuggestedValues';
+import { splitListInput } from './utils/splitListInput';
 import { parseDurationToSeconds, sanitizeTaskId } from './utils/taskUtils';
 import { EVENT_ACCOUNT_TEMPLATE, listensToSeveralAccounts } from './utils/listenAccounts';
 import { triggerInputFields } from './utils/triggerPayloadMock';
@@ -3095,14 +3096,7 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                     const stringified = arr
                       .map((v: any) => (typeof v === 'string' ? v : v?.value ?? v?.label ?? ''))
                       .filter((v: any) => typeof v === 'string' && v !== '');
-                    const expanded = stringified.flatMap((v: string) =>
-                      /[;,\s]/.test(v)
-                        ? v
-                            .split(/[;,\s]+/)
-                            .map((t) => t.trim())
-                            .filter(Boolean)
-                        : [v]
-                    );
+                    const expanded = stringified.flatMap((v: string) => splitListInput(v));
                     handleDataChange(fieldName, Array.from(new Set(expanded)));
                   }}
                   disabled={isReadOnly || viewOnlyMode}
