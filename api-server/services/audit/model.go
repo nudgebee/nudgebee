@@ -277,6 +277,8 @@ const (
 	EventTypeTriageRuleDisable         EventType = "TRIAGE_RULE_DISABLE"
 	EventTypeTriageStatusUpdate        EventType = "TRIAGE_STATUS_UPDATE"
 	EventTypeTriageBackfill            EventType = "TRIAGE_BACKFILL"
+	// A tuning suggestion (#44030) applied, reverted or dismissed.
+	EventTypeTriageTuningSuggestion EventType = "TRIAGE_TUNING_SUGGESTION"
 
 	EventTypeTenantOnboardingCreate EventType = "TENANT_ONBOARDING_CREATE"
 	EventTypeTenantOnboardingUpdate EventType = "TENANT_ONBOARDING_UPDATE"

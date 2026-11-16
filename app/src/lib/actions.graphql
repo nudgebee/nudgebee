@@ -1509,6 +1509,10 @@ type Mutation {
 }
 
 type Mutation {
+  events_apply_tuning_suggestion(id: String!, confirmed: Boolean, revert: Boolean): Json
+}
+
+type Mutation {
   incidents_list(
     cloud_account_ids: [String]
     incident_ids: [String]

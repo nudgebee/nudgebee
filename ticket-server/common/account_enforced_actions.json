@@ -143,6 +143,7 @@
   "eventrules_update_event_mute": "api-server",
   "eventrules_update_mute": "api-server",
   "events_apply_remediation_resolve": "api-server",
+  "events_apply_tuning_suggestion": "api-server",
   "events_check_rollback": "api-server",
   "events_dryrun_classification": "api-server",
   "events_dryrun_triage_rule": "api-server",

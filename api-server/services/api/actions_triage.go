@@ -134,6 +134,9 @@ func handleTriageAction(h *ActionRequest, c *gin.Context, tracer *trace.Tracer, 
 		handleEventApplyThresholdSuggestion(h, c, ctx)
 	case "event_revert_threshold_suggestion":
 		handleEventRevertThresholdSuggestion(h, c, ctx)
+	// Tuning suggestions from operator feedback (#44030, actions_tuning_suggestion.go)
+	case "events_apply_tuning_suggestion":
+		handleEventsApplyTuningSuggestion(h, c, ctx)
 	case "event_get_recurrence_info":
 		handleEventGetRecurrenceInfo(h, c, ctx)
 	// Workload criticality (Service Criticality review screen)

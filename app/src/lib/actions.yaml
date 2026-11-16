@@ -3932,6 +3932,21 @@ actions:
       - role: tenant_admin
       - role: account_admin
     comment: Revert a previously applied direct threshold change
+  - name: events_apply_tuning_suggestion
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(Update) on the loaded suggestion's account; the applied mechanism re-checks.
+      account_enforced: true
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: k8s_namespace_admin
+      - role: account_admin
+    comment: Apply a tuning suggestion (or revert one with revert=true), recording the old and new value
   - name: event_get_timeline
     definition:
       kind: synchronous

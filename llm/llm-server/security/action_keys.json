@@ -306,6 +306,7 @@
   "eventrules_update_event_mute": "eventrules:Write",
   "eventrules_update_mute": "eventrules:Write",
   "events_apply_remediation_resolve": "events:Execute",
+  "events_apply_tuning_suggestion": "events:Execute",
   "events_check_rollback": "events:Write",
   "events_dryrun_classification": "events:Execute",
   "events_dryrun_triage_rule": "events:Execute",
