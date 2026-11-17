@@ -229,9 +229,14 @@ const imageScanDBDownload = "/usr/local/bin/trivy image --download-db-only --cac
 
 // trivyDBEnv configures imageScanDBDownload through trivy's own environment
 // variables. The DB comes from our mirror (or an air-gapped install's copy of
-// it), never Trivy's public default.
+// it), never Trivy's public default, and the download makes no other request
+// (no version check or telemetry to check.trivy.dev).
 func trivyDBEnv() []map[string]any {
-	env := []map[string]any{{"name": "TRIVY_DB_REPOSITORY", "value": TrivyDBRepository()}}
+	env := []map[string]any{
+		{"name": "TRIVY_DB_REPOSITORY", "value": TrivyDBRepository()},
+		{"name": "TRIVY_SKIP_VERSION_CHECK", "value": "true"},
+		{"name": "TRIVY_DISABLE_TELEMETRY", "value": "true"},
+	}
 	if TrivyDBRepositoryInsecure() {
 		env = append(env, map[string]any{"name": "TRIVY_INSECURE", "value": "true"})
 	}
@@ -313,6 +318,13 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 			// minimal images (busybox, scratch, years-old bases) lack or have out
 			// of date, failing every scan of them with an x509 error.
 			"--skip-db-update",
+			// No other outbound request either: by default trivy calls
+			// check.trivy.dev on every run (version check + anonymous
+			// telemetry) and may look up unidentified dependencies remotely.
+			// From a customer's cluster that leaks a request to a third party,
+			// and where egress is silently dropped (air-gapped installs) it
+			// waits out a timeout on every scan.
+			"--skip-version-check", "--disable-telemetry", "--offline-scan",
 			"--skip-dirs", imageScanVolumePath,
 			"--skip-dirs", "/tmp",
 			"--skip-dirs", "/proc",

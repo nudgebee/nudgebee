@@ -165,6 +165,16 @@ func TestBuildImageScanSpec_TrivyDBDownload(t *testing.T) {
 		if !strings.Contains(script, "&& "+imageScanDBDownload+" && ") {
 			t.Errorf("init script = %q; want the DB download chained with &&", script)
 		}
+		// Neither container may make any other outbound request.
+		for _, f := range []string{"--skip-version-check", "--disable-telemetry", "--offline-scan"} {
+			if !slices.Contains(spec.Args, f) {
+				t.Errorf("Args = %v; want %s (no request to check.trivy.dev or remote lookups)", spec.Args, f)
+			}
+		}
+		env := initEnv(spec)
+		if env["TRIVY_SKIP_VERSION_CHECK"] != "true" || env["TRIVY_DISABLE_TELEMETRY"] != "true" {
+			t.Errorf("init env = %v; want version check and telemetry disabled for the DB download", env)
+		}
 		if !strings.Contains(imageScanDBDownload, "--cache-dir /tmp/trivy-cache") || !argPairPresent(spec.Args, "--cache-dir", "/tmp/trivy-cache") {
 			t.Errorf("init download and scan must share the cache dir /tmp/trivy-cache")
 		}
