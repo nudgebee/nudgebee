@@ -51,6 +51,11 @@ type NBQueryConfig struct {
 	WorkflowId         string         `json:"workflow_id,omitempty"`
 	ExecutionId        string         `json:"execution_id,omitempty"`
 	WorkflowDefinition map[string]any `json:"workflow_definition,omitempty"`
+	// The Worker Bee whose run asked (its agent, or one of its automations), sent by runbook-server. A pull
+	// request the code agent opens names the bee and links to that run.
+	Bee            string `json:"bee,omitempty"`
+	BeeDisplayName string `json:"bee_display_name,omitempty"`
+	BeeRunId       string `json:"bee_run_id,omitempty"`
 
 	// Cluster the user is viewing when opening an automation-builder chat -> builder defaults to it (#30162).
 	CurrentCluster   string `json:"current_cluster,omitempty"`    // display name
@@ -150,7 +155,7 @@ type ToolConfirmationRef struct {
 func (q NBQueryConfig) IsEmpty() bool {
 	return q.EventId == "" && q.RecommendationId == "" && len(q.KnowledgeHints) == 0 && q.Namespace == "" &&
 		q.Workload == "" && q.GitRepo == "" && q.AccountId == "" &&
-		q.WorkflowId == "" && q.ExecutionId == "" && len(q.WorkflowDefinition) == 0 && len(q.Labels) == 0 &&
+		q.WorkflowId == "" && q.ExecutionId == "" && len(q.WorkflowDefinition) == 0 && q.Bee == "" && q.BeeDisplayName == "" && q.BeeRunId == "" && len(q.Labels) == 0 &&
 		q.CurrentCluster == "" && q.CurrentClusterId == "" && q.K8sOrchestratorMode == "" && q.InvestigationDepth == "" &&
 		q.LlmProvider == "" && q.LlmModelName == "" && len(q.LlmTierModels) == 0 && q.LlmConfigSource == "" && !q.LlmConfigReset && len(q.ToolConfigs) == 0 && q.DelegatedTarget == nil &&
 		len(q.ClientTools) == 0 && q.Capabilities.IsEmpty() && len(q.ToolConfirmations) == 0 && len(q.ToolConfirmationRefs) == 0 &&
@@ -256,6 +261,10 @@ func (q *NBQueryConfig) MergeFrom(src NBQueryConfig) {
 	}
 	if q.WorkflowDefinition == nil {
 		q.WorkflowDefinition = src.WorkflowDefinition
+	}
+	// The bee is carried as one: a request that names its own bee run keeps its own bee.
+	if q.Bee == "" && q.BeeDisplayName == "" && q.BeeRunId == "" {
+		q.Bee, q.BeeDisplayName, q.BeeRunId = src.Bee, src.BeeDisplayName, src.BeeRunId
 	}
 	if q.CurrentCluster == "" {
 		q.CurrentCluster = src.CurrentCluster

@@ -665,6 +665,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			}))
 			return
 		}
+		trustBeeOrigin(c, &request.Config)
 		// The source as sent, before an empty one is filled from the stored
 		// conversation: a follow-up on an alert conversation is still a user turn.
 		callerSource := request.Source
@@ -1199,6 +1200,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			}))
 			return
 		}
+		trustBeeOrigin(c, &request.Config)
 		// Only /v1/completions/chat checks the step an answer names (recordKeyedApprovalAnswer); here it would be
 		// dropped and the agent would answer whatever it waits on now.
 		if strings.TrimSpace(request.ExpectedConfirmationKey) != "" {
@@ -1893,6 +1895,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			}))
 			return
 		}
+		trustBeeOrigin(c, &request.Config)
 
 		if request.Query == "" {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{
@@ -2012,6 +2015,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			}))
 			return
 		}
+		trustBeeOrigin(c, &request.Config)
 
 		if request.ConversationId == "" {
 			request.ConversationId = uuid.New().String()
@@ -2113,6 +2117,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			}))
 			return
 		}
+		trustBeeOrigin(c, &request.Config)
 
 		if request.Query == "" {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{

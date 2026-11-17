@@ -516,6 +516,9 @@ func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.
 		"event_id":           request.EventId,
 		"recommendation_id":  request.RecommendationId,
 		"workflow_id":        request.WorkflowId,
+		"bee":                request.Bee,
+		"bee_display_name":   request.BeeDisplayName,
+		"bee_run_id":         request.BeeRunId,
 		"account_id":         request.AccountId,
 		"conversation_id":    agentRequest.SessionId,
 		"message_id":         agentRequest.MessageId,
@@ -1453,6 +1456,11 @@ type CodeAgent2Request struct {
 	Namespace        string `json:"namespace"`
 	Workload         string `json:"workload"`
 
+	// The Worker Bee whose run asked; forwarded so a raised PR names the bee and links to that run.
+	Bee            string `json:"bee"`
+	BeeDisplayName string `json:"bee_display_name"`
+	BeeRunId       string `json:"bee_run_id"`
+
 	// PR followup fields — used when re-executing to address CI failures or review comments
 	Followup bool   `json:"followup"`
 	PRURL    string `json:"pr_url"`
@@ -1790,6 +1798,9 @@ func (l CodeAgent2) Execute(ctx *security.RequestContext, query core.NBAgentRequ
 	codeAgentRequest.EventId = eventId
 	codeAgentRequest.RecommendationId = recommendationId
 	codeAgentRequest.WorkflowId = workflowId
+	codeAgentRequest.Bee = query.QueryConfig.Bee
+	codeAgentRequest.BeeDisplayName = query.QueryConfig.BeeDisplayName
+	codeAgentRequest.BeeRunId = query.QueryConfig.BeeRunId
 	if codeAgentRequest.AccountId, err = codeAnalysisAccount(ctx, accountId, query.AccountId); err != nil {
 		return codeAccountRefusal(err), nil
 	}

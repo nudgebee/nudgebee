@@ -30,6 +30,9 @@ type SessionContext struct {
 	EventID          string                           // Event ID for linking back to NudgeBee event investigation
 	RecommendationID string                           // Recommendation ID for linking back to NudgeBee recommendation
 	WorkflowID       string                           // Workflow definition ID for linking a raised PR back to the originating workflow
+	Bee              string                           // Worker Bee whose run asked for this analysis; a raised PR names it
+	BeeDisplayName   string                           // That bee's display name
+	BeeRunID         string                           // The bee run that asked; a raised PR links to it on the bee's page
 	AccountID        string                           // Account ID for constructing recommendation URLs
 	BuildConfig      *BuildConfig                     // Optional custom build/lint/test commands for verification
 	Mode             string                           // "explore" (read-only) or "fix"; templates render mode-specific instructions

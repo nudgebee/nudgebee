@@ -126,7 +126,13 @@ type AgenticAnalyzeRequest struct {
 	RecommendationId string `json:"recommendation_id,omitempty"`
 	// WorkflowId is the originating workflow definition id. When set, the PR
 	// description links back to the workflow (/automation/<id>).
-	WorkflowId     string               `json:"workflow_id,omitempty"`
+	WorkflowId string `json:"workflow_id,omitempty"`
+	// Bee, BeeDisplayName and BeeRunId name the Worker Bee whose run asked.
+	// When set, the PR description says which bee opened it and links to
+	// that run (/bees/<bee>#activity/<run id>) in place of the workflow.
+	Bee            string               `json:"bee,omitempty"`
+	BeeDisplayName string               `json:"bee_display_name,omitempty"`
+	BeeRunId       string               `json:"bee_run_id,omitempty"`
 	AccountId      string               `json:"account_id,omitempty"`
 	ConversationId string               `json:"conversation_id,omitempty"`
 	MessageId      string               `json:"message_id,omitempty"`
@@ -1565,6 +1571,11 @@ func (ah *AgenticAnalyzeHandler) createQueryConfigWithPath(req AgenticAnalyzeReq
 	}
 	if req.WorkflowId != "" {
 		config["workflow_id"] = req.WorkflowId
+	}
+	if req.BeeRunId != "" {
+		config["bee"] = req.Bee
+		config["bee_display_name"] = req.BeeDisplayName
+		config["bee_run_id"] = req.BeeRunId
 	}
 	if req.AccountId != "" {
 		config["account_id"] = req.AccountId

@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"context"
 	"fmt"
 	"nudgebee/runbook/internal/tasks/types"
 	"nudgebee/runbook/services/llm"
@@ -77,6 +78,25 @@ func workflowTraceFields(taskCtx types.TaskContext, sessionScope string) (sessio
 	return
 }
 
+// BeeOrigin names the Worker Bee whose run started a workflow execution: its
+// canonical name, display name and the bee run that asked.
+type BeeOrigin struct {
+	Bee         string
+	DisplayName string
+	RunID       string
+}
+
+// beeOrigin resolves the bee that asked for a workflow execution. Registered
+// by the Worker Bees extension (RegisterBeeOrigin); nil in the OSS build.
+var beeOrigin func(ctx context.Context, tenantID, workflowID, executionID string) (BeeOrigin, error)
+
+// RegisterBeeOrigin sets the resolver applyWorkflowTrace uses to say which
+// bee asked for a run. It returns a zero BeeOrigin when no bee did. Call it
+// from an init(): it is not safe for concurrent use.
+func RegisterBeeOrigin(f func(ctx context.Context, tenantID, workflowID, executionID string) (BeeOrigin, error)) {
+	beeOrigin = f
+}
+
 // applyWorkflowTrace stamps SessionId/WorkflowId/ExecutionId/Labels on req from
 // taskCtx and returns the augmented request. Caller-supplied fields are left
 // untouched (only zero values are filled), so a task that already set a custom
@@ -96,6 +116,16 @@ func applyWorkflowTrace(taskCtx types.TaskContext, sessionScope string, req llm.
 	}
 	if req.Labels == nil {
 		req.Labels = labels
+	}
+	// A run a bee asked for says so, for a pull request the code agent opens.
+	// Only a link depends on it, so a failed lookup does not fail the step.
+	if req.BeeRunId == "" && beeOrigin != nil && workflowId != "" && executionId != "" {
+		origin, err := beeOrigin(taskCtx.GetContext(), taskCtx.GetTenantID(), workflowId, executionId)
+		if err != nil {
+			taskCtx.GetLogger().Warn("could not read which bee asked for this run", "workflow_id", workflowId, "execution_id", executionId, "error", err)
+		} else if origin.RunID != "" {
+			req.Bee, req.BeeDisplayName, req.BeeRunId = origin.Bee, origin.DisplayName, origin.RunID
+		}
 	}
 	return req
 }
