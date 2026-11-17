@@ -60,7 +60,7 @@ WORKDIR /app
 # W44 pulls ca-certificates 20261020, which drops the distrusted emSign ECC Root CA - G3.
 # microdnf has no --security flag, so this is a full upgrade. The base leaves USER 1001,
 # so switch to root for the upgrade and back below.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W47
 USER 0
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \
