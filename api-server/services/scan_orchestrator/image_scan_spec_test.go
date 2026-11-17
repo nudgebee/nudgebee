@@ -131,20 +131,56 @@ func TestBuildImageScanSpec_MissingImagePlaceholder(t *testing.T) {
 	}
 }
 
-// Scans download the Trivy DB from our mirror by default, or from an
-// air-gapped install's copy of it, and the scan target must stay the last argument.
-func TestBuildImageScanSpec_TrivyDBRepository(t *testing.T) {
+// The init container (the trivy image, with a current CA bundle) downloads the
+// Trivy DB from our mirror by default, or from an air-gapped install's copy of
+// it. The scan itself runs inside the target image and must never fetch the DB:
+// that would use the target image's CA bundle, which old and minimal images lack.
+func TestBuildImageScanSpec_TrivyDBDownload(t *testing.T) {
 	account := ScanAccount{AccountID: "acc", TenantID: "ten", TargetImage: "app:v1"}
+	initEnv := func(spec JobSpec) map[string]string {
+		out := map[string]string{}
+		env, _ := spec.InitContainers[0]["env"].([]map[string]any)
+		for _, e := range env {
+			out[e["name"].(string)], _ = e["value"].(string)
+		}
+		return out
+	}
+	scanNeverFetchesDB := func(t *testing.T, spec JobSpec) {
+		t.Helper()
+		if !slices.Contains(spec.Args, "--skip-db-update") {
+			t.Errorf("Args = %v; want --skip-db-update (the DB comes from the init container)", spec.Args)
+		}
+		for _, a := range spec.Args {
+			if a == "--db-repository" || a == "--insecure" {
+				t.Errorf("Args = %v; the scan must not fetch the DB (%s)", spec.Args, a)
+			}
+		}
+		if spec.Args[len(spec.Args)-1] != "/" {
+			t.Errorf("Args = %v; the scan target / must stay last", spec.Args)
+		}
+		initCmd, _ := spec.InitContainers[0]["command"].([]string)
+		script := initCmd[len(initCmd)-1]
+		// The download must succeed before the Java DB step, and its failure must
+		// fail the init container (joined with &&, not ;).
+		if !strings.Contains(script, "&& "+imageScanDBDownload+" && ") {
+			t.Errorf("init script = %q; want the DB download chained with &&", script)
+		}
+		if !strings.Contains(imageScanDBDownload, "--cache-dir /tmp/trivy-cache") || !argPairPresent(spec.Args, "--cache-dir", "/tmp/trivy-cache") {
+			t.Errorf("init download and scan must share the cache dir /tmp/trivy-cache")
+		}
+	}
 
 	t.Run("unset uses our mirror", func(t *testing.T) {
 		t.Setenv("TRIVY_DB_REPOSITORY", "")
 		t.Setenv("TRIVY_DB_REPOSITORY_INSECURE", "")
 		spec := buildImageScanSpec(account, nil)
-		if !argPairPresent(spec.Args, "--db-repository", defaultTrivyDBRepository) {
-			t.Errorf("Args = %v; want --db-repository %s when TRIVY_DB_REPOSITORY is unset", spec.Args, defaultTrivyDBRepository)
+		scanNeverFetchesDB(t, spec)
+		env := initEnv(spec)
+		if env["TRIVY_DB_REPOSITORY"] != defaultTrivyDBRepository {
+			t.Errorf("init env = %v; want TRIVY_DB_REPOSITORY=%s", env, defaultTrivyDBRepository)
 		}
-		if spec.Args[len(spec.Args)-1] != "/" {
-			t.Errorf("Args = %v; the scan target / must stay last", spec.Args)
+		if _, ok := env["TRIVY_INSECURE"]; ok {
+			t.Errorf("init env = %v; TRIVY_INSECURE must be opt-in", env)
 		}
 	})
 
@@ -152,16 +188,9 @@ func TestBuildImageScanSpec_TrivyDBRepository(t *testing.T) {
 		t.Setenv("TRIVY_DB_REPOSITORY", "registry.corp.example/aquasecurity/trivy-db:2")
 		t.Setenv("TRIVY_DB_REPOSITORY_INSECURE", "")
 		spec := buildImageScanSpec(account, nil)
-		if !argPairPresent(spec.Args, "--db-repository", "registry.corp.example/aquasecurity/trivy-db:2") {
-			t.Errorf("Args = %v; want --db-repository pointing at the mirror", spec.Args)
-		}
-		for _, a := range spec.Args {
-			if a == "--insecure" {
-				t.Errorf("Args = %v; --insecure must be opt-in", spec.Args)
-			}
-		}
-		if spec.Args[len(spec.Args)-1] != "/" {
-			t.Errorf("Args = %v; the scan target / must stay last", spec.Args)
+		scanNeverFetchesDB(t, spec)
+		if env := initEnv(spec); env["TRIVY_DB_REPOSITORY"] != "registry.corp.example/aquasecurity/trivy-db:2" {
+			t.Errorf("init env = %v; want the mirror", env)
 		}
 	})
 
@@ -169,12 +198,9 @@ func TestBuildImageScanSpec_TrivyDBRepository(t *testing.T) {
 		t.Setenv("TRIVY_DB_REPOSITORY", "registry.corp.example/aquasecurity/trivy-db:2")
 		t.Setenv("TRIVY_DB_REPOSITORY_INSECURE", "true")
 		spec := buildImageScanSpec(account, nil)
-		found := false
-		for _, a := range spec.Args {
-			found = found || a == "--insecure"
-		}
-		if !found || spec.Args[len(spec.Args)-1] != "/" {
-			t.Errorf("Args = %v; want --insecure before the / target", spec.Args)
+		scanNeverFetchesDB(t, spec)
+		if env := initEnv(spec); env["TRIVY_INSECURE"] != "true" {
+			t.Errorf("init env = %v; want TRIVY_INSECURE=true", env)
 		}
 	})
 }

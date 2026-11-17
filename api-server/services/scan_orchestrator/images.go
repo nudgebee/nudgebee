@@ -53,7 +53,7 @@ const defaultTrivyDBRepository = "ghcr.io/nudgebee/trivy-db:2"
 // vulnerability DB from.
 func TrivyDBRepository() string { return envOr("TRIVY_DB_REPOSITORY", defaultTrivyDBRepository) }
 
-// TrivyDBRepositoryInsecure skips TLS verification for that download. The scan
-// runs inside the target image, so trivy trusts only that image's CA bundle,
-// which never holds a corporate CA. Only "true" turns it on.
+// TrivyDBRepositoryInsecure skips TLS verification for that download, for a
+// mirror behind a corporate CA: the download runs in the trivy image, whose CA
+// bundle holds only public roots. Only "true" turns it on.
 func TrivyDBRepositoryInsecure() bool { return os.Getenv("TRIVY_DB_REPOSITORY_INSECURE") == "true" }

@@ -219,6 +219,25 @@ const imageScanVolumePath = "/var/trivy-operator"
 // Copies the directory's contents, so a retried init container (the /tmp
 // emptyDir outlives it) overwrites the files instead of nesting a second
 // java-db directory inside the first.
+// imageScanDBDownload runs in the init container — the trivy image, whose CA
+// bundle is current — and leaves the vulnerability DB in the cache dir on the
+// shared /tmp, where the scan reads it with --skip-db-update. The repository and
+// TLS opt-out come from trivyDBEnv, so no configured value is spliced into the
+// shell script. A failed download fails the init container, and with it the
+// scan, as a missing DB did before.
+const imageScanDBDownload = "/usr/local/bin/trivy image --download-db-only --cache-dir /tmp/trivy-cache --quiet"
+
+// trivyDBEnv configures imageScanDBDownload through trivy's own environment
+// variables. The DB comes from our mirror (or an air-gapped install's copy of
+// it), never Trivy's public default.
+func trivyDBEnv() []map[string]any {
+	env := []map[string]any{{"name": "TRIVY_DB_REPOSITORY", "value": TrivyDBRepository()}}
+	if TrivyDBRepositoryInsecure() {
+		env = append(env, map[string]any{"name": "TRIVY_INSECURE", "value": "true"})
+	}
+	return env
+}
+
 const imageScanJavaDBCopy = "{ mkdir -p /tmp/trivy-cache/java-db && cp -r /opt/nudgebee/java-db/. /tmp/trivy-cache/java-db/; } " +
 	"|| echo 'this trivy image has no Java DB; images with JAR files will fail to scan'"
 
@@ -288,6 +307,12 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 			"--list-all-pkgs=false",
 			"--cache-dir", "/tmp/trivy-cache",
 			"--format", "json", "--quiet", "--skip-java-db-update",
+			// The vulnerability DB is downloaded by the init container (see
+			// imageScanDBDownload) and is never fetched from inside the target
+			// image: that would use the target image's CA bundle, which old and
+			// minimal images (busybox, scratch, years-old bases) lack or have out
+			// of date, failing every scan of them with an x509 error.
+			"--skip-db-update",
 			"--skip-dirs", imageScanVolumePath,
 			"--skip-dirs", "/tmp",
 			"--skip-dirs", "/proc",
@@ -309,7 +334,8 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 				"name":            "trivy-get-binary",
 				"image":           TrivyImage(),
 				"imagePullPolicy": "IfNotPresent",
-				"command":         []string{"sh", "-c", "cp -v /usr/local/bin/trivy " + imageScanVolumePath + "/trivy && { " + imageScanJavaDBCopy + "; }"},
+				"command":         []string{"sh", "-c", "cp -v /usr/local/bin/trivy " + imageScanVolumePath + "/trivy && " + imageScanDBDownload + " && { " + imageScanJavaDBCopy + "; }"},
+				"env":             trivyDBEnv(),
 				"volumeMounts": []map[string]any{
 					{"name": "scan-volume", "mountPath": imageScanVolumePath},
 					{"name": "tmp-volume", "mountPath": "/tmp"},
@@ -328,15 +354,6 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 		},
 		TimeoutHintSeconds: 300,
 	}
-	// The DB comes from our mirror (or an air-gapped install's copy of it), never
-	// Trivy's public default. The flags go before the scan target, which must stay
-	// the last argument.
-	dbArgs := []string{"--db-repository", TrivyDBRepository()}
-	if TrivyDBRepositoryInsecure() {
-		dbArgs = append(dbArgs, "--insecure")
-	}
-	target := spec.Args[len(spec.Args)-1]
-	spec.Args = append(append(spec.Args[:len(spec.Args)-1], dbArgs...), target)
 	// A candidate has no node holding it, so it lands wherever there is room and
 	// must be bounded there. Always, because IfNotPresent can reuse a stale copy of
 	// a tag that moved. The architecture picks the variant of a multi-arch tag that
