@@ -505,7 +505,7 @@ const KubernetesDetails = () => {
         { id: 'pv', text: 'PV', value: 6, fragment: 'pv', icon: PVIcon },
         { id: 'dbms', text: 'Databases', value: 7, fragment: 'dbms', icon: DataBaseBlueIcon, betaIcon: true },
         { id: 'queue', text: 'Queues', value: 8, fragment: 'queue', icon: QueueBlueIcon, betaIcon: true },
-        { id: 'crds', text: 'CRDs', value: 9, fragment: 'crds', icon: AppNodesPodsIcon, betaIcon: true },
+        { id: 'crds', text: 'CRDs', value: 9, fragment: 'crds', icon: AppNodesPodsIcon },
       ],
     },
     {
