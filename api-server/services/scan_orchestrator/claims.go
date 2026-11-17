@@ -81,7 +81,7 @@ var (
 	claimScanFn         = claimScan
 	stampScanFailureFn  = UpsertScheduleJobFailure
 	stampImageFailureFn = func(ctx *security.RequestContext, account ScanAccount, cause error) {
-		if err := upsertImageScanSummary(ctx, account, imageScanStatusFailed, nil, cause); err != nil {
+		if err := upsertImageScanSummary(ctx, account, imageScanStatusFailed, nil, cause, summaryDetail{}); err != nil {
 			ctx.GetLogger().Error("scan_orchestrator: image scan summary persist error", "image", account.TargetImage, "error", err)
 		}
 	}

@@ -581,26 +581,49 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 				CASE WHEN recommendation->>'scanned_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
 					THEN (recommendation->>'scanned_at')::timestamptz
 				END AS last_scanned,
-				recommendation->>'status' AS last_status
+				recommendation->>'status' AS last_status,
+				recommendation->>'credential_key' AS ckey,
+				recommendation ? 'skipped_by' AS skipped,
+				recommendation->>'pull_failure' AS pull_failure
 			FROM recommendation
 			WHERE cloud_account_id = $1
 				AND tenant_id = $2
 				AND category = 'Security'
 				AND rule_name = 'image_scan_summary'
 				AND status != 'Archive'
+		),
+		key_state AS (
+			-- Per credential key: last successful scan and last real failed pull
+			-- that pauses the key (skipped rows and a missing tag never count).
+			-- Must match loadImageScanKeyHistory. See registryGate.
+			SELECT ckey,
+				max(last_scanned) FILTER (WHERE last_status IN ('clean', 'vulnerable')) AS last_ok,
+				max(last_scanned) FILTER (WHERE last_status = 'unscannable' AND NOT skipped
+				                            AND pull_failure IN ('auth', 'unknown')) AS last_fail
+			FROM scan_state
+			WHERE ckey IS NOT NULL
+			GROUP BY ckey
 		)
-		SELECT ri.image, ri.cloud_account_id, ri.tenant_id, ri.name, ri.namespace, ri.node, ri.kind
+		SELECT ri.image, ri.cloud_account_id, ri.tenant_id, ri.name, ri.namespace, ri.node, ri.kind,
+			coalesce(s.last_status, '') AS last_status
 		FROM running_images ri
 		LEFT JOIN scan_state s ON s.image = ri.image
+		LEFT JOIN key_state k ON k.ckey = s.ckey
 		WHERE s.last_scanned IS NULL
 			OR s.last_scanned < now() - (CASE
 			                                  WHEN s.last_status = 'unscannable' THEN make_interval(days => $3)
 			                                  WHEN s.last_status = 'failed'      THEN make_interval(days => $4)
 			                                  ELSE make_interval(days => $5) END)
+			-- A skipped image (no Job ran) is due again as soon as its key
+			-- scanned successfully since, or its pause has run out, instead of
+			-- waiting out the unscannable window above.
+			OR (s.skipped AND (k.last_ok > s.last_scanned
+			                   OR k.last_fail IS NULL
+			                   OR k.last_fail < now() - make_interval(hours => $8)))
 		ORDER BY (s.last_scanned IS NULL) DESC, s.last_scanned ASC
 		LIMIT $6
 	`, accountId, tenantId, imageScanUnscannableRetryDays, imageScanFailedRetryDays, imageScanFreshDays, imageScanBatchLimit,
-		pq.Array(settings.namespaceExclusions()))
+		pq.Array(settings.namespaceExclusions()), int(imageScanRegistryProbeInterval.Hours()))
 	if err != nil {
 		return fmt.Errorf("image_scanner: query pending images: %w", err)
 	}
@@ -608,7 +631,8 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 
 	// namespace + podName identify a pod running the image: the node to pin to and
 	// the source of the registry pull secret (when the agent's auto-copy is on).
-	type pendingImage struct{ image, node, namespace, podName string }
+	// lastStatus is the image's own last scan outcome ('' when never scanned).
+	type pendingImage struct{ image, node, namespace, podName, lastStatus string }
 	pending := []pendingImage{}
 	for rows.Next() {
 		row := make(map[string]any)
@@ -630,7 +654,8 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 		}
 		namespace, _ := row["namespace"].(string)
 		podName, _ := row["name"].(string)
-		pending = append(pending, pendingImage{image: img, node: node, namespace: namespace, podName: podName})
+		lastStatus, _ := row["last_status"].(string)
+		pending = append(pending, pendingImage{image: img, node: node, namespace: namespace, podName: podName, lastStatus: lastStatus})
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("image_scanner: iterate pending images: %w", err)
@@ -640,6 +665,14 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 	if len(pending) == 0 {
 		return nil
 	}
+
+	// A history read failure must not stop scanning: with no history the gate
+	// pauses nothing, which is how scans ran before it existed.
+	history, err := loadImageScanKeyHistory(dbms, accountId, tenantId)
+	if err != nil {
+		ctx.GetLogger().Warn("image_scanner: credential key history unavailable, scanning without pausing registries", "account_id", accountId, "error", err)
+	}
+	gate := newRegistryGate(history, time.Now())
 
 	sem := make(chan struct{}, imageScanMaxConcurrent)
 	var wg sync.WaitGroup
@@ -667,8 +700,34 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 				TargetNamespace: p.namespace,
 				TargetPodName:   p.podName,
 			}
-			if err := scan_orchestrator.RunOne(ctx, scanAccount, "image_scanner", nil); err != nil && !errors.Is(err, scan_orchestrator.ErrScanInProgress) {
+			// Admission is checked here, after a slot frees up, so a failure from
+			// a scan that just finished already pauses its key for this image.
+			// Only images without a successful scan of their own are held back.
+			// One that scanned before may scan again from the node's copy without
+			// any registry pull, which a paused key says nothing about; it keeps
+			// its normal re-scan window.
+			key := scan_orchestrator.ImageCredentialKey(p.image, p.namespace)
+			scannedBefore := p.lastStatus == "clean" || p.lastStatus == "vulnerable"
+			if !scannedBefore {
+				if ok, blockedBy := gate.admit(key); !ok {
+					if err := scan_orchestrator.RecordSkippedImageScan(ctx, scanAccount, blockedBy); err != nil {
+						ctx.GetLogger().Error("image_scanner: skipped-scan summary persist error", "image", p.image, "error", err)
+					}
+					return
+				}
+			}
+			err := scan_orchestrator.RunOne(ctx, scanAccount, "image_scanner", nil)
+			if err != nil && !errors.Is(err, scan_orchestrator.ErrScanInProgress) {
 				ctx.GetLogger().Error("image_scanner: per-image scan failed", "image", p.image, "node", p.node, "error", err)
+			}
+			// A pull failure pauses the key whichever image hit it. Only a gated
+			// image's outcome releases the key's test: an image that scanned
+			// before may have scanned from the node's copy, which proves
+			// nothing about the registry's credentials.
+			if scan_orchestrator.PullFailureBlocksRegistry(err) {
+				gate.trip(key, p.image)
+			} else if !scannedBefore {
+				gate.release(key, err == nil)
 			}
 		}()
 	}

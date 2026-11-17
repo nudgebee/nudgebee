@@ -145,10 +145,12 @@ func runOneAndPersist(ctx *security.RequestContext, account ScanAccount, scanner
 		// retries on the short window. Only image_scanner is per-image.
 		if scannerName == "image_scanner" {
 			status := imageScanStatusFailed
+			var detail summaryDetail
 			if isImagePullFailure(err) {
 				status = imageScanStatusUnscannable
+				detail.pullFailure = classifyPullFailure(err)
 			}
-			if sErr := upsertImageScanSummary(ctx, account, status, nil, err); sErr != nil {
+			if sErr := upsertImageScanSummary(ctx, account, status, nil, err, detail); sErr != nil {
 				logger.Error("scan_orchestrator: image scan summary persist error", "image", account.TargetImage, "status", status, "error", sErr)
 			}
 		}
@@ -169,7 +171,7 @@ func runOneAndPersist(ctx *security.RequestContext, account ScanAccount, scanner
 		if len(recs) > 0 {
 			status = imageScanStatusVulnerable
 		}
-		if sErr := upsertImageScanSummary(ctx, account, status, recs, nil); sErr != nil {
+		if sErr := upsertImageScanSummary(ctx, account, status, recs, nil, summaryDetail{}); sErr != nil {
 			logger.Error("scan_orchestrator: image scan summary persist error", "image", account.TargetImage, "error", sErr)
 		}
 	}
