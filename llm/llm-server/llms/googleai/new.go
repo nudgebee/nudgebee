@@ -37,23 +37,31 @@ func New(ctx context.Context, opts ...Option) (*GoogleAI, error) {
 		model: clientOptions.DefaultModel, // Store the default model
 	}
 
-	clientConfig := &genai.ClientConfig{
-		APIKey:  clientOptions.APIKey,
-		Backend: genai.BackendGeminiAPI,
-	}
-	// Retarget the client at the NB AI Gateway when a base URL is configured.
-	// Empty leaves the SDK default (Google directly) untouched.
-	if clientOptions.BaseURL != "" {
-		clientConfig.HTTPOptions.BaseURL = clientOptions.BaseURL
-	}
-
-	client, err := genai.NewClient(ctx, clientConfig)
+	client, err := genai.NewClient(ctx, geminiClientConfig(clientOptions))
 	if err != nil {
 		return gi, err
 	}
 
 	gi.client = client
 	return gi, nil
+}
+
+// geminiAPIVersion pins the Gemini API version: from genai v1.78.0 API-key
+// clients default to v1, where explicit caching and preview models fail.
+const geminiAPIVersion = "v1beta"
+
+func geminiClientConfig(clientOptions Options) *genai.ClientConfig {
+	clientConfig := &genai.ClientConfig{
+		APIKey:      clientOptions.APIKey,
+		Backend:     genai.BackendGeminiAPI,
+		HTTPOptions: genai.HTTPOptions{APIVersion: geminiAPIVersion},
+	}
+	// Retarget the client at the NB AI Gateway when a base URL is configured.
+	// Empty leaves the SDK default (Google directly) untouched.
+	if clientOptions.BaseURL != "" {
+		clientConfig.HTTPOptions.BaseURL = clientOptions.BaseURL
+	}
+	return clientConfig
 }
 
 // Close is a no-op for the new SDK client. The google.golang.org/genai client

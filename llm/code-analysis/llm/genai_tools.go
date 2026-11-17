@@ -291,15 +291,22 @@ func (c *Client) ensureGenAIClient() error {
 	if c.config.LLM.ApiKey == "" {
 		return fmt.Errorf("LLM_PROVIDER_API_KEY environment variable is required for GoogleAI provider")
 	}
-	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
-		APIKey:  c.config.LLM.ApiKey,
-		Backend: genai.BackendGeminiAPI,
-	})
+	client, err := genai.NewClient(context.Background(), geminiClientConfig(c.config.LLM.ApiKey))
 	if err != nil {
 		return fmt.Errorf("failed to create genai client: %w", err)
 	}
 	c.genaiClient = client
 	return nil
+}
+
+// geminiClientConfig pins v1beta: from genai v1.78.0 API-key clients default
+// to v1, where explicit caching and preview models fail.
+func geminiClientConfig(apiKey string) *genai.ClientConfig {
+	return &genai.ClientConfig{
+		APIKey:      apiKey,
+		Backend:     genai.BackendGeminiAPI,
+		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta"},
+	}
 }
 
 // ErrStructuredOutputUnsupported is returned by GenerateStructuredJSON when the
