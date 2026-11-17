@@ -432,6 +432,7 @@ func recordApprovedChatWrite(ctx *security.RequestContext, w agentcore.ApprovedW
 				step = fmt.Sprintf("%d:rollback", option-1)
 			}
 			data["plan_version"], data["option"], data["slot"], data["step"] = stored.Version, option, slot, step
+			withPlanStepFacts(data, stored.Plan, step)
 			stepKey = events.ApprovalKey(w.AccountId, eventId, stored.Version, step, write.Command)
 		}
 	}

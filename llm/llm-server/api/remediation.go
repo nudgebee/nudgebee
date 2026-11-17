@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -201,6 +202,31 @@ type RemediationAction struct {
 	Automation *PlanAutomation `json:"automation,omitempty"`
 	// Source, when set, is the runbook line this step follows, checked against the document (remediation_source.go).
 	Source *PlanSource `json:"source,omitempty"`
+	// CauseClass and FixKind are the planner's picks from fixed lists (planCauseClasses, planFixKinds; any other
+	// value is "other", none stays empty), and Risky whether the change is risky, with why (#44473, spec #44030 4.2).
+	// Frozen on the run when a person decides (withPlanStepFacts), where a missing Risky is written as true.
+	CauseClass  string `json:"cause_class,omitempty"`
+	FixKind     string `json:"fix_kind,omitempty"`
+	Risky       *bool  `json:"risky,omitempty"`
+	RiskyReason string `json:"risky_reason,omitempty"`
+}
+
+// The fixed lists of RemediationAction.CauseClass and FixKind.
+var (
+	planCauseClasses = []string{"oom", "cpu_throttle", "crashloop_config", "probe_failure", "image_pull",
+		"missing_config_or_secret", "permission", "capacity_or_scaling", "dependency_failure", "code_bug", "other"}
+	planFixKinds = []string{"restart", "scale_replicas", "raise_memory_limit", "raise_cpu_limit", "rollback",
+		"config_change", "rbac_change", "code_change_pr", "other"}
+)
+
+// oneOf is v trimmed and lower-cased when it is in list, "" when the planner left it out (kept apart from a pick of
+// "other" for the shadow review), else "other".
+func oneOf(v string, list []string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" || slices.Contains(list, v) {
+		return v
+	}
+	return "other"
 }
 
 // HardeningItem is an improvement the incident does not require; kept apart from actions so it never reads as the fix.
@@ -268,6 +294,8 @@ func normalizePlan(plan *RemediationPlan, availableArtifacts []string, alertRule
 	notes := []planValidationNote{}
 	for i := range plan.Actions {
 		notes = append(notes, applyArgv(&plan.Actions[i])...)
+		a := &plan.Actions[i]
+		a.CauseClass, a.FixKind = oneOf(a.CauseClass, planCauseClasses), oneOf(a.FixKind, planFixKinds)
 	}
 	// A step another step needs ("delete the job, then re-create it fixed") is part of a fix, not a
 	// trade-off. Only an after naming another action in the plan links two steps.

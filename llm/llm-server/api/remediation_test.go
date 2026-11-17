@@ -3061,7 +3061,8 @@ func TestRunStepConfirmsEachStep(t *testing.T) {
 func TestAlertToolsClassifyThemselves(t *testing.T) {
 	ctx := security.NewRequestContextForSuperAdmin()
 	for name, want := range map[string]toolcore.ToolRequestType{toolcore.ToolGetRemediationPlan: toolcore.ToolRequestTypeRead,
-		toolcore.ToolProposeFix: toolcore.ToolRequestTypeRead, toolcore.ToolScheduleRecheck: toolcore.ToolRequestTypeRead, toolcore.ToolRunStep: toolcore.ToolRequestTypeCreate} {
+		toolcore.ToolProposeFix: toolcore.ToolRequestTypeRead, toolcore.ToolScheduleRecheck: toolcore.ToolRequestTypeRead, toolcore.ToolRecordVerdict: toolcore.ToolRequestTypeRead,
+		toolcore.ToolRunStep: toolcore.ToolRequestTypeCreate} {
 		tool, ok := toolcore.GetNBTool("account-1", name)
 		require.True(t, ok, name)
 		inference, ok := tool.(toolcore.ToolRequestInference)

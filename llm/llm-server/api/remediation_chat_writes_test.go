@@ -157,6 +157,7 @@ func TestApprovedChatWriteRecordsC1(t *testing.T) {
 	assert.Equal(t, map[string]any{
 		"source": "chat", "tool": "kubectl", "command": "kubectl rollout undo deploy/api -n demo", "approved_by": "person-1",
 		"plan_version": "pv-1", "option": 2, "slot": "rollback", "step": "1:rollback",
+		"plan_facts": map[string]any{"action": "", "kind": "", "shown_confidence": 0, "risky": true},
 	}, d.Data)
 	// The plan step's own key goes beside the approval's, so the step does not run again from the
 	// panel or Slack under another approval.

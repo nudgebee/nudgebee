@@ -358,11 +358,43 @@ func FollowupProposedVersion(ctx context.Context, db *sqlx.DB, runId string) (st
 	return proposed, nil
 }
 
+// The follow-up agent's own verdict (#44473, spec #44030 4.1), kept under data.followup.agent while it runs in
+// shadow: data.followup.verdict, the code's, still drives Resolve, Slack, the card and the planner.
+const (
+	AgentVerdictFixed    = "fixed"
+	AgentVerdictNotFixed = "not_fixed"
+	AgentVerdictUnclear  = "unclear"
+)
+
+// agentVerdictSQL is data.followup.agent with verdict $v and reason $r merged in, at now(). A failed command is
+// not_fixed whatever the agent said (a hard fact, spec 3.6).
+func agentVerdictSQL(v, r string) string {
+	return `COALESCE(data->'followup'->'agent', '{}'::jsonb) || jsonb_build_object(
+		'verdict', CASE WHEN status = '` + RunStatusFailed + `' THEN '` + AgentVerdictNotFixed + `' ELSE ` + v + ` END,
+		'reason', CASE WHEN status = '` + RunStatusFailed + `' AND ` + v + ` <> '` + AgentVerdictNotFixed + `' THEN 'the command failed' ELSE ` + r + ` END,
+		'at', now())`
+}
+
+// RecordFollowupVerdict stores the follow-up turn's verdict on its run while the follow-up is open; a later turn's
+// replaces it. It returns the rows changed (0 when the follow-up has ended).
+func RecordFollowupVerdict(ctx context.Context, db *sqlx.DB, runId, verdict, reason string) (int64, error) {
+	n, err := affected(db.ExecContext(ctx, `UPDATE event_resolution
+		   SET data = jsonb_set(data, '{followup,agent}', `+agentVerdictSQL("$2::text", "$3::text")+`)
+		 WHERE id = $1 AND data->'followup' IS NOT NULL AND data->'followup'->>'done_at' IS NULL`, runId, verdict, reason))
+	if err != nil {
+		return 0, fmt.Errorf("RecordFollowupVerdict: %w", err)
+	}
+	return n, nil
+}
+
 // FinishFollowup records how a follow-up ended (patch, a JSON object), once; it returns the rows changed
-// (1 when this call ended it).
+// (1 when this call ended it). A follow-up that ends with no agent verdict stores unclear with the way it ended
+// (spec 3.9), so a skipped or failed turn is never read as a guess.
 func FinishFollowup(ctx context.Context, db *sqlx.DB, runId, patch string) (int64, error) {
 	n, err := affected(db.ExecContext(ctx, `UPDATE event_resolution
-		   SET data = jsonb_set(data, '{followup}', data->'followup' || $2::jsonb || jsonb_build_object('done_at', now()))
+		   SET data = jsonb_set(data, '{followup}', data->'followup' || $2::jsonb || jsonb_build_object('done_at', now(),
+		       'agent', CASE WHEN data->'followup'->'agent'->>'verdict' IS NOT NULL THEN data->'followup'->'agent'
+		                     ELSE `+agentVerdictSQL(`'`+AgentVerdictUnclear+`'`, `'no verdict recorded: ' || COALESCE($2::jsonb->>'outcome', 'ended')`)+` END))
 		 WHERE id = $1 AND data->'followup' IS NOT NULL AND data->'followup'->>'done_at' IS NULL`, runId, patch))
 	if err != nil {
 		return 0, fmt.Errorf("FinishFollowup: %w", err)

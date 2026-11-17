@@ -192,6 +192,7 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	// step's own; a plan object run through generation's validator; minutes and a reason.
 	"get_remediation_plan":             CapabilityScopeNarrow,
 	"propose_fix":                      CapabilityScopeNarrow,
+	"record_verdict":                   CapabilityScopeNarrow,
 	"run_step":                         CapabilityScopeNarrow,
 	"schedule_recheck":                 CapabilityScopeNarrow,
 	"search_docs":                      CapabilityScopeNarrow,

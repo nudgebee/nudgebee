@@ -526,12 +526,37 @@ func claimStepDecision(ctx *security.RequestContext, repo *events.EventAnalysisR
 	return repo.ClaimRemediationDecision(ctx.WithContext(claimCtx), stepDecision(request, userId, stored, step, command, ref, status, message, data))
 }
 
+// withPlanStepFacts freezes on a decision's data, as data.plan_facts, the facts of the plan step it carries out
+// (step "N:apply" or "N:rollback", N 0-based) as the person saw them (#44473): plans are replaced later. Not under
+// data.followup, whose absence is what makes a run due a follow-up. Nothing for a step the plan does not have.
+// cause_class and fix_kind are left out when the planner left them out.
+func withPlanStepFacts(data map[string]any, plan RemediationPlan, step string) {
+	i := stepOption(step) - 1
+	if i < 0 || i >= len(plan.Actions) {
+		return
+	}
+	a := plan.Actions[i]
+	// A step the planner did not label risky is risky (spec #44030 3.6), written out so no reader has to know the rule.
+	facts := map[string]any{"shown_confidence": int(a.Confidence), "action": a.Action, "kind": a.Kind, "risky": a.Risky == nil || *a.Risky}
+	if c := oneOf(a.CauseClass, planCauseClasses); c != "" {
+		facts["cause_class"] = c
+	}
+	if k := oneOf(a.FixKind, planFixKinds); k != "" {
+		facts["fix_kind"] = k
+	}
+	if r := strings.TrimSpace(a.RiskyReason); r != "" {
+		facts["risky_reason"] = r
+	}
+	data["plan_facts"] = facts
+}
+
 // stepDecision is the record of a decision on one plan step. A step decided in the alert's chat under a
 // person's approval (request.ChatApproval) is recorded as that approval's run (C1): keyed by the
 // approval, with who approved it, the CLI it runs with and the option (1-based) it is, and the step's own
 // key beside it so the step is still decided once from any surface.
 func stepDecision(request RemediationExecuteRequest, userId string, stored storedPlan, step, command, ref, status, message string, data map[string]any) events.RemediationDecision {
 	data["step"], data["plan_version"] = step, stored.Version
+	withPlanStepFacts(data, stored.Plan, step)
 	if request.Source != "" {
 		data["source"] = request.Source
 	}

@@ -30,6 +30,7 @@ func init() {
 	toolcore.RegisterNBToolFactory(toolcore.ToolRunStep, func(string) (toolcore.NBTool, error) { return RunStepTool{}, nil })
 	toolcore.RegisterNBToolFactory(toolcore.ToolProposeFix, func(string) (toolcore.NBTool, error) { return ProposeFixTool{}, nil })
 	toolcore.RegisterNBToolFactory(toolcore.ToolScheduleRecheck, func(string) (toolcore.NBTool, error) { return ScheduleRecheckTool{}, nil })
+	toolcore.RegisterNBToolFactory(toolcore.ToolRecordVerdict, func(string) (toolcore.NBTool, error) { return RecordVerdictTool{}, nil })
 }
 
 func toolErrorResponse(message string) toolcore.NBToolResponse {
@@ -74,6 +75,9 @@ Pass your findings (what you checked, what it showed, why the current plan does 
  "actions": [{"action": "short name", "title": "...", "hypothesis": "the hypothesis it addresses", "kind": "fix" or "mitigation", "confidence": 0-100,
    "execute_command": "one command", "verify_command": "a read that shows it worked", "rollback_command": "how to undo it",
    "after": "the action name of the step this one runs after, if any", "trade_off": "...",
+   "cause_class": "one of oom, cpu_throttle, crashloop_config, probe_failure, image_pull, missing_config_or_secret, permission, capacity_or_scaling, dependency_failure, code_bug, other",
+   "fix_kind": "one of restart, scale_replicas, raise_memory_limit, raise_cpu_limit, rollback, config_change, rbac_change, code_change_pr, other",
+   "risky": true when it widens RBAC or IAM, makes a required field or check optional, disables a probe, alert or security control, raises a limit more than 2x, or deletes data, "risky_reason": "which, with risky true",
    "source": {"handle": "the Handle of the document, from load_skills", "step": "the document's line this step follows, copied exactly"},
    "required_change": {"where": "code" | "deployment_source" | "infrastructure" | "dependency" | "process", "target": "the file, values key or resource", "change": "the exact change", "repo": "the repository, when known", "reason": "why it fixes the cause"}}],
  "cause_key": {"what": "...", "how": "...", "against": "..."},
@@ -164,6 +168,67 @@ func (ScheduleRecheckTool) Call(ctx toolcore.NbToolContext, input toolcore.NBToo
 		return fail(err)
 	}
 	return toolcore.NBToolResponse{Data: out, Status: toolcore.NBToolResponseStatusSuccess}, nil
+}
+
+// RecordVerdictTool is classified as a read: it writes only the follow-up's verdict on NudgeBee's own run record.
+type RecordVerdictTool struct{ toolcore.ReadOnlyTool }
+
+func (RecordVerdictTool) Name() string { return toolcore.ToolRecordVerdict }
+
+func (RecordVerdictTool) GetType() toolcore.NBToolType { return toolcore.NBToolTypeTool }
+
+func (RecordVerdictTool) Description() string {
+	return `Records your verdict on whether the remediation step fixed the alert's problem, during a follow-up check after the step. Call it once, before your report, with the same status as your Status line: fixed when the evidence after the step shows the problem gone, not_fixed when it persists or the step failed, unclear when you cannot tell yet or could not check. A later check in this follow-up records its own verdict, which replaces this one. Pass the reason: the evidence it rests on, in one or two sentences.`
+}
+
+func (RecordVerdictTool) InputSchema() toolcore.ToolSchema {
+	return toolcore.ToolSchema{
+		Type: toolcore.ToolSchemaTypeObject,
+		Properties: map[string]toolcore.ToolSchemaProperty{
+			"verdict": {Type: toolcore.ToolSchemaTypeString, Description: "fixed, not_fixed or unclear",
+				Enum: []any{events.AgentVerdictFixed, events.AgentVerdictNotFixed, events.AgentVerdictUnclear}},
+			"reason": {Type: toolcore.ToolSchemaTypeString, Description: "The evidence the verdict rests on, in one or two sentences"},
+		},
+		Required: []string{"verdict", "reason"},
+	}
+}
+
+func (RecordVerdictTool) Call(ctx toolcore.NbToolContext, input toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
+	verdict, _ := input.Arguments["verdict"].(string)
+	reason, _ := input.Arguments["reason"].(string)
+	out, err := recordVerdict(ctx, strings.TrimSpace(verdict), strings.TrimSpace(reason))
+	if err != nil {
+		return toolErrorResponse(err.Error()), err
+	}
+	return toolcore.NBToolResponse{Data: out, Status: toolcore.NBToolResponseStatusSuccess}, nil
+}
+
+// recordVerdictReasonMax bounds the stored reason.
+const recordVerdictReasonMax = 1000
+
+// recordVerdict is record_verdict (#44473): the follow-up agent's verdict on its run, stored under
+// data.followup.agent only (events.RecordFollowupVerdict); the code's data.followup.verdict is untouched.
+func recordVerdict(ctx toolcore.NbToolContext, verdict, reason string) (string, error) {
+	switch verdict {
+	case events.AgentVerdictFixed, events.AgentVerdictNotFixed, events.AgentVerdictUnclear:
+	default:
+		return "", fmt.Errorf("record_verdict: verdict must be fixed, not_fixed or unclear, got %q", verdict)
+	}
+	if reason == "" {
+		return "", errors.New("record_verdict: pass the reason: the evidence the verdict rests on")
+	}
+	db, run, err := followupRunOf(ctx, "record_verdict")
+	if err != nil {
+		return "", err
+	}
+	n, err := events.RecordFollowupVerdict(context.Background(), db, run.Id, verdict, truncate(reason, recordVerdictReasonMax))
+	if err != nil {
+		return "", fmt.Errorf("record_verdict: %w", err)
+	}
+	if n != 1 {
+		return "", errors.New("record_verdict: this follow-up has ended. Report your findings instead")
+	}
+	return "Recorded. End this turn with your report.", nil
 }
 
 // runStepRequest is a run_step call: a step of the plan version the model read, and what to do with it.

@@ -100,7 +100,7 @@ var requestSession = func(request core.NBAgentRequest) string {
 var (
 	remediationAlertPlanTools  = []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix, toolcore.ToolRunStep}
 	remediationAlertCheckTools = []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix, toolcore.ToolScheduleRecheck,
-		tools.ToolQueryPrometheus, tools.ToolGetEventById, tools.ToolGetEventRules}
+		toolcore.ToolRecordVerdict, tools.ToolQueryPrometheus, tools.ToolGetEventById, tools.ToolGetEventRules}
 	// remediationAlertPlanningTools: in NudgeBee's background planning turn (NBQueryConfig.RemediationPlanTurn), the
 	// check's reads and propose_fix; no re-check, which belongs to a follow-up.
 	remediationAlertPlanningTools = []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix,
@@ -221,10 +221,11 @@ func remediationAlertCheckPrompt() core.NBAgentPrompt {
 	return core.NBAgentPrompt{
 		Role: "A Remediation Assistant checking one alert after a remediation step, reading only",
 		Instructions: []string{
-			"You can only read: one read-only command at a time with the alert account's own CLI: kubectl_execute on its cluster, without a cluster argument, or on a cloud account aws_execute, azure_execute or gcloud_execute (their describe, show, list and log reads, without an account argument); prometheus_execute, get_event_by_id, get_event_rules and get_remediation_plan; and propose_fix and schedule_recheck. No person can answer during your turn.",
+			"You can only read: one read-only command at a time with the alert account's own CLI: kubectl_execute on its cluster, without a cluster argument, or on a cloud account aws_execute, azure_execute or gcloud_execute (their describe, show, list and log reads, without an account argument); prometheus_execute, get_event_by_id, get_event_rules and get_remediation_plan; and propose_fix, schedule_recheck and record_verdict. No person can answer during your turn.",
 			"The message quotes the step that ran and what it printed. Read the plan (get_remediation_plan), then find out whether the problem the alert reports is gone: the alert itself (get_event_by_id) and the workload or resource. Judge it by the signal that fired the alert, over a window that starts after the step. Prefer a few targeted reads, and stop once the evidence settles it.",
 			"Alert sources close alerts on their own schedule (the Kubernetes collector closes one about 11 minutes after every pod of the workload is ready, 60 or more after an out-of-memory kill), so a healthy workload with the alert still open is not proof the fix failed; say which you observed.",
 			"Then do one of these: it is gone: say so with the evidence and propose nothing. It is healthy but its alert is still open: call schedule_recheck for after its source should have closed it, counted from when the pods became ready, and propose nothing. The plan has steps still to run that explain what you find: say which step a person should run next and why. It persists, you know why and you are confident in a different, safe fix: write that plan and call propose_fix once (one command per step on this alert's account, with a read that checks it and a command that undoes it; order dependent steps with after). Too early to tell: call schedule_recheck with the minutes to wait at most and what the next check should confirm, and with until_command and until_expect when a read of the cluster or cloud account shows the moment to look again. Otherwise report what a person needs to decide.",
+			"Before your report, call record_verdict once with the same status as your Status line: fixed only when the evidence after the step shows the problem gone, not_fixed when it persists or the step failed, unclear when you cannot tell yet or could not check.",
 			"When a tool refuses or fails, read its reason, correct the call or try another read, and say what you could not check. Do not repeat a refused call unchanged.",
 		},
 		Constraints: []string{
