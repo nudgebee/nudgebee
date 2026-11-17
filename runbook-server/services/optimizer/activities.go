@@ -281,9 +281,14 @@ func (c *SimpleTaskContext) GetSourceWorkflowID() string                    { re
 func (c *SimpleTaskContext) GetWorkflowRunID() string                       { return c.ExecID }
 func (c *SimpleTaskContext) GetEventID() string                             { return "" }
 func (c *SimpleTaskContext) GetTaskID() string                              { return c.ExecID }
-func (c *SimpleTaskContext) GetNewRequestContext() *security.RequestContext { return c.ReqCtx }
+func (c *SimpleTaskContext) GetNewRequestContext() *security.RequestContext { return c.runCtx() }
 func (c *SimpleTaskContext) GetNewRequestContextForAccount(accountID string) *security.RequestContext {
-	return c.ReqCtx
+	return c.runCtx()
+}
+
+// runCtx names this execution as the automation run on calls made for it.
+func (c *SimpleTaskContext) runCtx() *security.RequestContext {
+	return c.ReqCtx.WithWorkflowRun("", c.ExecID)
 }
 func (c *SimpleTaskContext) IsDryRun() bool {
 	return c.DryRun

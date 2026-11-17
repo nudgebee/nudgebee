@@ -35,6 +35,10 @@ import {
   defaultProviderAuditSummary,
   defaultProviderAuditTarget,
   parseAuditLogParams,
+  isCloudAccessRecord,
+  cloudAccessContext,
+  cloudCredentialsSummary,
+  cloudAccessUserLabel,
 } from './common';
 import { toast as snackbar } from '@ui/Toast';
 import { Card } from '@ui/Card';
@@ -506,7 +510,8 @@ export const AuditsTable = () => {
     if (hasRecommendationId) {
       return <Text value={'Recommendation Applied via Command Execution'} showAutoEllipsis />;
     }
-    return <Text value={'Cloud Command Executed'} showAutoEllipsis />;
+    const context = isCloudAccessRecord(data) ? cloudAccessContext(data) : '';
+    return <Text value={`Cloud Command Executed${context}`} showAutoEllipsis />;
   }
 
   // Sign-in and tenant-switch rows (#43412). event_attr carries provider, reason
@@ -540,6 +545,9 @@ export const AuditsTable = () => {
   function getSummaryMessage(item, accountName) {
     if (item.event_action == 'READ' && (item.event_type == 'USER_AUTH_LOGIN' || item.event_type == 'TENANT_SWITCH')) {
       return getSummaryMessageForAccess(item);
+    }
+    if (item.event_type == 'CLI_CREDENTIALS') {
+      return <Text value={cloudCredentialsSummary(item.event_attr, item.event_status)} showAutoEllipsis />;
     }
     if (item.event_action == 'CREATE') {
       return getSummaryMessageForCreate(item);
@@ -577,7 +585,11 @@ export const AuditsTable = () => {
             let data = res.data?.audits?.map((item) => {
               // Machine/service-initiated audits (e.g. agent-run K8s tasks) carry no
               // user_id — fall back to the humanized actor so the column isn't blank.
-              let userEmail = usersMap[item.user_id] || item.user_id || formatAuditActor(item.event_actor);
+              // A cloud access row with no user named no real user: show that, not the collector.
+              let userEmail =
+                usersMap[item.user_id] ||
+                item.user_id ||
+                (isCloudAccessRecord(item.event_attr) ? cloudAccessUserLabel(item.event_attr) : formatAuditActor(item.event_actor));
               let userName = displayNameMap[item.user_id] || userEmail;
               let accountName = item.account_id;
               let targetName = item.event_target;

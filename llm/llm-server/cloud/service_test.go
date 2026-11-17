@@ -21,6 +21,7 @@ func TestExecuteV2PreservesProcessResult(t *testing.T) {
 		assert.Equal(t, "tenant", r.Header.Get("x-tenant-id"))
 		assert.Equal(t, "user", r.Header.Get("x-user-id"))
 		assert.Equal(t, "service-token", r.Header.Get("X-ACTION-TOKEN"))
+		assert.Equal(t, "llm-server", r.Header.Get("x-nb-source"))
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, "account", body["account_id"])

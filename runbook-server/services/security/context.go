@@ -36,6 +36,64 @@ type RequestContext struct {
 	// beeConversationID names the llm-server conversation the call comes from
 	// (X-Bee-Conversation-ID); the bee gate matches it with the run's.
 	beeConversationID string
+	// workflowID and workflowRunID name the automation run a request is made
+	// for. Sent to cloud-collector, which records them with every credential
+	// and command request (#43751).
+	workflowID    string
+	workflowRunID string
+	// trigger says what started a request made outside an automation run, such
+	// as TriggerTaskRunner. Sent to cloud-collector with the run ids.
+	trigger string
+}
+
+// TriggerTaskRunner marks a task a person runs by hand outside any automation
+// run: the "Run Task" tester and the MCP tool path.
+const TriggerTaskRunner = "task_runner"
+
+// WithWorkflowRun returns a copy of the context that names the automation run
+// it is made for.
+func (rc *RequestContext) WithWorkflowRun(workflowID, workflowRunID string) *RequestContext {
+	if rc == nil {
+		return nil
+	}
+	c := *rc
+	c.workflowID = workflowID
+	c.workflowRunID = workflowRunID
+	return &c
+}
+
+// WithTrigger returns a copy of the context that says what started it.
+func (rc *RequestContext) WithTrigger(trigger string) *RequestContext {
+	if rc == nil {
+		return nil
+	}
+	c := *rc
+	c.trigger = trigger
+	return &c
+}
+
+// Trigger returns what started a request made outside an automation run, or "".
+func (rc *RequestContext) Trigger() string {
+	if rc == nil {
+		return ""
+	}
+	return rc.trigger
+}
+
+// WorkflowID returns the automation the request is made for, or "".
+func (rc *RequestContext) WorkflowID() string {
+	if rc == nil {
+		return ""
+	}
+	return rc.workflowID
+}
+
+// WorkflowRunID returns the automation run the request is made for, or "".
+func (rc *RequestContext) WorkflowRunID() string {
+	if rc == nil {
+		return ""
+	}
+	return rc.workflowRunID
 }
 
 // BeeConversationID returns the conversation the request says it comes from, or "".

@@ -10,6 +10,22 @@ import (
 	"nudgebee/runbook/services/security"
 )
 
+// addCallerHeaders tells cloud-collector which service is asking and for which
+// automation run, so it can record and alert on credential and command
+// requests (#43751).
+func addCallerHeaders(ctx *security.RequestContext, headers map[string]string) {
+	headers["x-nb-source"] = "runbook-server"
+	if id := ctx.WorkflowID(); id != "" {
+		headers["x-nb-workflow-id"] = id
+	}
+	if id := ctx.WorkflowRunID(); id != "" {
+		headers["x-nb-workflow-run-id"] = id
+	}
+	if trigger := ctx.Trigger(); trigger != "" {
+		headers["x-nb-trigger"] = trigger
+	}
+}
+
 func ExecuteCli(ctx *security.RequestContext, cloudCliRequest CloudExecuteCliCommandRequest) (string, error) {
 	headersMap := map[string]string{
 		"Content-Type": "application/json",
@@ -24,6 +40,7 @@ func ExecuteCli(ctx *security.RequestContext, cloudCliRequest CloudExecuteCliCom
 	}
 	headersMap["x-tenant-id"] = ctx.GetSecurityContext().GetTenantId()
 	headersMap["x-user-id"] = ctx.GetSecurityContext().GetUserId()
+	addCallerHeaders(ctx, headersMap)
 
 	resp, err := common.HttpPost(fmt.Sprintf("%s/v1/cloud/execute_cli", config.Config.CloudCollectorServerUrl), common.HttpWithHeaders(headersMap), common.HttpWithJsonBody(map[string]any{
 		"account_id": cloudCliRequest.AccountID,

@@ -132,3 +132,14 @@ tolerations: []
 affinity: {}
 
 annotations: {}
+
+# -- PrometheusRule that alerts on cloud credentials handed to a caller that
+# named no automation run (#43751). Needs the Prometheus Operator and the
+# collector's OTLP metrics export (OTEL_METRICS_EXPORTER=otlp) reaching
+# Prometheus: the exporter defaults to noop, and without it only the
+# metrics-missing alert fires. Enable it once runbook-server sends the run
+# headers, or every script step that uses account credentials alerts.
+prometheusRule:
+  enabled: false
+  # -- Extra labels on the PrometheusRule, e.g. to match a ruleSelector.
+  labels: {}

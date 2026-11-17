@@ -42,6 +42,7 @@ func ExecuteV2(cloudCliRequest CloudExecuteCliCommandRequest) (CliExecutionResul
 		"Accept":       "application/json",
 		"x-tenant-id":  cloudCliRequest.TenantID,
 		"x-user-id":    cloudCliRequest.UserID,
+		"x-nb-source":  "llm-server",
 	}
 	if config.Config.CloudCollectorServerUrl == "" {
 		return CliExecutionResult{}, errors.New("cloud: cloud collector server url not set")
@@ -97,6 +98,7 @@ func Execute(cloudCliRequest CloudExecuteCliCommandRequest) (map[string]any, err
 	}
 	headersMap["x-tenant-id"] = cloudCliRequest.TenantID
 	headersMap["x-user-id"] = cloudCliRequest.UserID
+	headersMap["x-nb-source"] = "llm-server"
 
 	resp, err := common.HttpPost(fmt.Sprintf("%s/v1/cloud/execute_cli", config.Config.CloudCollectorServerUrl), common.HttpWithHeaders(headersMap), common.HttpWithJsonBody(map[string]any{
 		"account_id": cloudCliRequest.AccountID,

@@ -4404,7 +4404,7 @@ func (s *Service) ListAllTasks(ctx *security.RequestContext) model.ListTaskDefin
 // onto every isolated run — which surfaced as a Slack/Teams footer linking to a
 // bogus /workflow/<random-uuid> URL.
 func (s *Service) newIsolatedTaskContext(ctx *security.RequestContext, accountId string) types.TaskContext {
-	return types.NewTemporalTaskContext(
+	taskCtx := types.NewTemporalTaskContext(
 		ctx.GetContext(),
 		ctx.GetSecurityContext().GetTenantId(),
 		accountId,
@@ -4421,6 +4421,12 @@ func (s *Service) newIsolatedTaskContext(ctx *security.RequestContext, accountId
 		ctx.GetLogger(),
 		false, // dryRun
 	)
+	// cloud-collector alerts on credentials requested outside an automation
+	// run; a person testing a step by hand is told apart from that (#43751).
+	if tc, ok := taskCtx.(*types.TemporalTaskContext); ok {
+		tc.SetTrigger(security.TriggerTaskRunner)
+	}
+	return taskCtx
 }
 
 func (s *Service) ExecuteTask(ctx *security.RequestContext, accountId, taskType string, params map[string]any) (any, error) {
