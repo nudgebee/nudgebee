@@ -690,3 +690,61 @@ func TestSweepIncidents_LateAlertRedeliveredAfterCloseHasNoIncident(t *testing.T
 	require.NoError(t, TouchIncidentMemberRefire(context.Background(), f.db, f.tenant, f.account, child.Id))
 	assert.Zero(t, f.count(t, `SELECT count(*) FROM incidents WHERE cloud_account_id = $1 AND status <> 'closed'`))
 }
+
+// chronicMemberIncident opens an incident from PodCrash and a chronic Flap, with PodCrash
+// silent 90 minutes, and returns the Flap event and its member key.
+func (f incidentFixture) chronicMemberIncident(t *testing.T) (*models.Event, string) {
+	t.Helper()
+	start := time.Now().UTC().Add(-3 * time.Hour)
+	head := f.event(t, "PodCrash", "api", start)
+	flap := f.event(t, "Flap", "web", start.Add(time.Minute))
+	f.record(t, flap, head.Id, "", map[string]bool{*flap.Fingerprint: true})
+	f.exec(t, `UPDATE incidents SET created_at = now() - interval '3 hours' WHERE cloud_account_id = $1`)
+	f.exec(t, `UPDATE incident_members SET last_seen_at = now() - interval '90 minutes' WHERE cloud_account_id = $1 AND NOT is_chronic`)
+	var key string
+	require.NoError(t, f.db.Get(&key, `SELECT member_key FROM incident_members WHERE cloud_account_id = $1 AND is_chronic`, f.account))
+	return flap, key
+}
+
+func TestSweepIncidents_ProvenChronicAlertHoldsTheIncident(t *testing.T) {
+	cases := []struct {
+		name    string
+		verdict string // "" leaves the incident without an analysis
+		want    string
+	}{
+		{"chronic alert proven part of the problem, firing", incidentVerdictProven, "active"},
+		{"chronic alert only possibly related, firing", "possibly_related", "quiet"},
+		{"chronic alert, incident not analysed", "", "quiet"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIncidentFixture(t)
+			_, key := f.chronicMemberIncident(t)
+			f.exec(t, `UPDATE incident_members SET last_seen_at = now() WHERE cloud_account_id = $1 AND is_chronic`)
+			if tc.verdict != "" {
+				f.judge(t, map[string]string{key: tc.verdict})
+			}
+			assert.Equal(t, tc.want, f.sweptStatus(t))
+		})
+	}
+}
+
+func TestSweepIncidents_ProvenChronicAlertStillFiringHoldsTheIncident(t *testing.T) {
+	f := newIncidentFixture(t)
+	flap, key := f.chronicMemberIncident(t)
+	f.exec(t, `UPDATE incident_members SET last_seen_at = now() - interval '3 hours' WHERE cloud_account_id = $1`)
+	f.judge(t, map[string]string{key: incidentVerdictProven})
+	// Still FIRING, not delivered again since.
+	f.firingWithFingerprint(t, "Flap", "web", *flap.Fingerprint, "", time.Now().UTC().Add(-2*time.Hour))
+	assert.Equal(t, "active", f.sweptStatus(t))
+}
+
+func TestSweepIncidents_ProvenChronicAlertThatStartedLateDoesNotHoldIt(t *testing.T) {
+	f := newIncidentFixture(t)
+	_, key := f.chronicMemberIncident(t)
+	f.exec(t, `UPDATE incidents SET created_at = now() - interval '30 hours' WHERE cloud_account_id = $1`)
+	f.exec(t, `UPDATE incident_members SET first_seen_at = now() - interval '30 hours', last_seen_at = now() - interval '3 hours' WHERE cloud_account_id = $1 AND NOT is_chronic`)
+	f.exec(t, `UPDATE incident_members SET first_seen_at = now() - interval '5 hours', last_seen_at = now() WHERE cloud_account_id = $1 AND is_chronic`)
+	f.judge(t, map[string]string{key: incidentVerdictProven})
+	assert.Equal(t, "closed", f.sweptStatus(t))
+}

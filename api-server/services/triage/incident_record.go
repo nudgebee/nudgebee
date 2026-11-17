@@ -357,19 +357,28 @@ const incidentStillFiringCap = 24 * time.Hour
 // through one shared alert and kept an incident open for days after its own alerts stopped.
 const incidentLateMemberAfter = 2 * time.Hour
 
+// incidentMemberProvenSQL is true when the analysis of incident i proved member m part of
+// the problem. Only an alert with a report of its own can be proven, so unlike
+// possibly_related (the default for an alert without one) it is evidence, not a guess.
+const incidentMemberProvenSQL = `coalesce(i.analysis->'members', '[]'::jsonb)
+	@> jsonb_build_array(jsonb_build_object('member_key', m.member_key, 'verdict', '` + incidentVerdictProven + `'))`
+
 // incidentMemberCountsSQL is the condition for member m of incident i to count as
-// activity: not chronic, and started within incidentLateMemberAfter of the incident it
-// joined. A row moved by a merge is measured against the incident it came from. The
-// start is the alert's own, not when it joined, so an alert that started before the
-// incident counts whenever it joins. $4 is incidentLateMemberAfter in seconds.
-const incidentMemberCountsSQL = `NOT m.is_chronic
+// activity: not chronic unless the analysis proved it part of the problem, and started
+// within incidentLateMemberAfter of the incident it joined. A long outage makes its own
+// alerts chronic, so a proven chronic alert still firing means the problem is. A row moved
+// by a merge is measured against the incident it came from. The start is the alert's own,
+// not when it joined, so an alert that started before the incident counts whenever it
+// joins. $4 is incidentLateMemberAfter in seconds.
+const incidentMemberCountsSQL = `(NOT m.is_chronic OR ` + incidentMemberProvenSQL + `)
 	AND m.first_seen_at < coalesce((SELECT s.created_at FROM incidents s WHERE s.id = m.merged_from_incident_id), i.created_at)
 	                      + make_interval(secs => $4)`
 
 // SweepIncidents moves open incidents along their lifecycle from member firings. Chronic
-// members never count, so a flapping alert cannot hold an incident open, and neither do
-// alerts that started long after the incident opened (incidentMemberCountsSQL). Each account
-// runs under the grouping lock, so a join cannot land on an incident closing beneath it.
+// members count only when the analysis proved them part of the problem, so a flapping
+// alert cannot hold an incident open, and neither do alerts that started long after the
+// incident opened (incidentMemberCountsSQL). Each account runs under the grouping lock, so
+// a join cannot land on an incident closing beneath it.
 func SweepIncidents(ctx context.Context, db *sqlx.DB) error {
 	var accounts []string
 	if err := sqlx.SelectContext(ctx, db, &accounts,
@@ -437,8 +446,9 @@ func stillFiringMemberKeys(ctx context.Context, tx *sqlx.Tx, account string) ([]
 	}
 	if err := sqlx.SelectContext(ctx, tx, &rows, `
 		WITH open_alerts AS (
-			SELECT DISTINCT lower(trim(alert_name)) AS alert FROM incident_members
-			WHERE cloud_account_id = $1 AND is_open AND NOT is_chronic
+			SELECT DISTINCT lower(trim(m.alert_name)) AS alert
+			FROM incident_members m JOIN incidents i ON i.id = m.incident_id
+			WHERE m.cloud_account_id = $1 AND m.is_open AND (NOT m.is_chronic OR `+incidentMemberProvenSQL+`)
 		), one_off AS MATERIALIZED (`+oneOffAlertTypesSQL+`
 		), newest AS (
 			SELECT DISTINCT ON (coalesce(e.fingerprint, e.id::text)) e.source, e.aggregation_key, e.subject_name, e.subject_namespace,
