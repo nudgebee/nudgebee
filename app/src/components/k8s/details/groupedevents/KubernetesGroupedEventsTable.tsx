@@ -36,7 +36,6 @@ import k8sApi from '@api1/kubernetes';
 import apiUser from '@api1/user';
 import ticketsApi from '@api1/tickets';
 import { applyFiltersOnRouter } from '@lib/router';
-import { parseLabelFilter } from '@lib/eventSearch';
 import { hasWriteAccess, canCreateTicket, getCurrentTenant } from '@lib/auth';
 import {
   titleCaseForAggregationKey,
@@ -61,7 +60,7 @@ import CategoryOutlinedIcon from '@mui/icons-material/CategoryOutlined';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import { infoIcon, TicketsIcon } from '@assets';
 import WorkflowIcon from '@assets/WorkflowIcon';
-import ResourceTagFilter from '@components/events/ResourceTagFilter';
+import LabelFilter from '@components/events/LabelFilter';
 
 const INCIDENT_ROW_ACTION_TOOLTIP = 'Acts on one alert — open the row to triage each alert in this incident';
 
@@ -641,12 +640,11 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
     return (Array.isArray(param) ? param[0] : param) ?? '';
   });
   const [appliedSearchText, setAppliedSearchText] = useState<string>(searchText);
-  // Label / resource-tag filter ("application-name=Citrix"), applied on Enter.
-  const [labelText, setLabelText] = useState<string>(() => {
+  // Label / resource-tag filter ("application-name=Citrix"), kept in the URL.
+  const [appliedLabelText, setAppliedLabelText] = useState<string>(() => {
     const param = router?.query?.labelFilter;
     return (Array.isArray(param) ? param[0] : param) ?? '';
   });
-  const [appliedLabelText, setAppliedLabelText] = useState<string>(labelText);
 
   const sortByOptions = useMemo(() => {
     if (groupEventType === 'fingerprint') {
@@ -1381,10 +1379,6 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
   };
 
   const applyLabelFilter = (text: string) => {
-    const { invalid } = parseLabelFilter(text);
-    if (invalid.length) {
-      snackbar.error(`Use key=value, e.g. application-name=Citrix. Could not read: ${invalid.join(', ')}`);
-    }
     setAppliedLabelText(text);
     setCurrentPage(1);
     applyFiltersOnRouter(router, { labelFilter: text });
@@ -1638,30 +1632,13 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
               // SearchInput's X calls onChange('') first, which already drops the applied filter.
               onClear={() => setSearchText('')}
             />
-            <SearchInput
-              id='filter-search-labels-grouped-events'
-              label='Filter by label or tag (key=value)'
-              value={labelText}
-              onChange={(next: string) => {
-                if (labelText.trim() !== '' && next.trim() === '') {
-                  applyLabelFilter('');
-                }
-                setLabelText(next);
-              }}
-              onEnterPress={() => applyLabelFilter(labelText.trim())}
-              onClear={() => setLabelText('')}
-            />
-            <ResourceTagFilter
+            <LabelFilter
               idPrefix='filter-grouped-events'
               accountIds={selectedAccountId}
-              accounts={accounts}
               startDate={selectedDateRange.startDate}
               endDate={selectedDateRange.endDate}
               labelFilter={appliedLabelText}
-              onChange={(text) => {
-                setLabelText(text);
-                applyLabelFilter(text);
-              }}
+              onChange={applyLabelFilter}
             />
             {filterDropdownsLegacyShape.map((opt: any, idx: number) => (
               <FilterDropdown

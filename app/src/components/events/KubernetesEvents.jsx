@@ -47,7 +47,7 @@ import { Link } from '@ui/Link';
 import SafeIcon from '@shared/icons/SafeIcon';
 import Tooltip from '@ui/Tooltip';
 import EventClassifyModal from './EventClassifyModal';
-import ResourceTagFilter from './ResourceTagFilter';
+import LabelFilter from './LabelFilter';
 
 // API & Utils
 import k8sApi from '@api1/kubernetes';
@@ -65,7 +65,6 @@ import {
   deriveGroupAlertStatus,
 } from 'src/utils/common';
 import { applyFiltersOnRouter } from '@lib/router';
-import { parseLabelFilter } from '@lib/eventSearch';
 import { action } from 'src/utils/actionStyles';
 import { ds } from 'src/utils/colors';
 
@@ -548,11 +547,9 @@ const KubernetesEventsTable = ({
   const [selectedSource, setSelectedSource] = useState([]);
   const [selectedServiceName, setSelectedServiceName] = useState(() => persisted?.serviceName ?? '');
   const [selectedEventName, setSelectedEventName] = useState(() => persisted?.eventName ?? '');
-  const [searchByLabel, setSearchByLabel] = useState('');
   const [appliedSearchByLabel, setAppliedSearchByLabel] = useState('');
   // Free-text message search. Raw input vs the applied value that actually drives
-  // the refetch (mirrors the searchByLabel / appliedSearchByLabel pattern), seeded
-  // from the URL so the filter survives reload / share.
+  // the refetch, seeded from the URL so the filter survives reload / share.
   // getValidParam can return an array when the URL carries duplicate keys
   // (?messageSearch=a&messageSearch=b); normalize to the first string so a
   // later `.trim()` can't throw.
@@ -1097,12 +1094,6 @@ const KubernetesEventsTable = ({
       startDate: next.startDate,
       endDate: next.endDate,
     });
-  };
-
-  const handleClearFilters = () => {
-    setSearchByLabel('');
-    setAppliedSearchByLabel('');
-    setCurrentPage(0);
   };
 
   // --- Data Fetching ---
@@ -1969,42 +1960,13 @@ const KubernetesEventsTable = ({
               {!disabledFilters.includes('search_labels') && (
                 // Cloud alerts carry their resource's tags as labels, so this
                 // filter is for every account, not only Kubernetes (#41158).
-                <SearchInput
-                  id='filter-search-labels'
-                  label='Filter by label or tag (key=value)'
-                  value={searchByLabel}
-                  onChange={(next) => {
-                    setSearchByLabel((prev) => {
-                      if (prev.trim() !== '' && next.trim() === '') {
-                        setAppliedSearchByLabel('');
-                        setCurrentPage(0);
-                      }
-                      return next;
-                    });
-                  }}
-                  onEnterPress={() => {
-                    const { invalid } = parseLabelFilter(searchByLabel);
-                    if (invalid.length) {
-                      snackbar.error(`Use key=value, e.g. application-name=Citrix. Could not read: ${invalid.join(', ')}`);
-                    }
-                    setAppliedSearchByLabel(searchByLabel);
-                    setCurrentPage(0);
-                  }}
-                  onClear={() => {
-                    handleClearFilters();
-                  }}
-                />
-              )}
-              {!disabledFilters.includes('search_labels') && (
-                <ResourceTagFilter
+                <LabelFilter
                   idPrefix='filter-events'
                   accountIds={selectedAccountId}
-                  accounts={accounts}
                   startDate={selectedDateRange.startDate}
                   endDate={selectedDateRange.endDate}
                   labelFilter={appliedSearchByLabel}
                   onChange={(text) => {
-                    setSearchByLabel(text);
                     setAppliedSearchByLabel(text);
                     setCurrentPage(0);
                   }}

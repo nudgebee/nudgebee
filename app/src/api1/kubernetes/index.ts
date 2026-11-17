@@ -2283,6 +2283,47 @@ query k8s_event_groupings($limit:Int,$offset:Int){
     }
   },
 
+  // Label keys of the alerts in a window, with how many alerts carry each: the
+  // keys the label/tag filter offers. The backend reads one
+  // account or every accessible one, so a multi-account pick is one request per
+  // account, merged. Every alert in the window is read and the backend refuses
+  // windows over 31 days, so callers keep the window short.
+  async getEventLabelKeys(query: { account_id?: string[]; start_date: Date; end_date: Date }, limit = 500) {
+    const gql = `
+      query GetEventLabelKeys($request: EventFilterValuesRequest!) {
+        event_get_filter_values(request: $request) {
+          filters { values { value count } error }
+        }
+      }
+    `;
+    const accountIds: (string | null)[] = query.account_id?.length ? query.account_id : [null];
+    const responses = await Promise.all(
+      accountIds.map((accountId) =>
+        queryGraphQL(gql, 'GetEventLabelKeys', {
+          request: {
+            account_id: accountId,
+            filter_types: ['label_key'],
+            start_time: query.start_date.toISOString(),
+            end_time: query.end_date.toISOString(),
+            limit,
+          },
+        })
+      )
+    );
+    const counts = new Map<string, number>();
+    for (const response of responses) {
+      const filter = response?.data?.data?.event_get_filter_values?.filters?.[0];
+      const error = response?.data?.errors?.[0]?.message || filter?.error;
+      if (error) {
+        throw new Error(error);
+      }
+      for (const { value, count } of filter?.values ?? []) {
+        counts.set(value, (counts.get(value) ?? 0) + Number(count ?? 0));
+      }
+    }
+    return [...counts].map(([key, count]) => ({ key, count }));
+  },
+
   // Values of one label over the alerts in view, most frequent first, with how many
   // alerts carry each: the suggestions of the tag filter. json_key groups on one key
   // of the labels column; alerts without the label come back as a null value.
