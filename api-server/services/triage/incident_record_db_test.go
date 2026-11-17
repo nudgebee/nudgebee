@@ -604,3 +604,89 @@ func TestIncidentRecord_GroupOfOnlyChangesOpensNothing(t *testing.T) {
 	require.NoError(t, openLoneIncident(context.Background(), f.db, f.firing(t, b), "P1"))
 	assert.Equal(t, 0, f.count(t, `SELECT count(*) FROM incidents WHERE cloud_account_id = $1`))
 }
+
+// lateMemberIncident opens an incident from a PodCrash + RolloutStuck group, dates it
+// opened 30 hours ago with both alerts last firing 3 hours ago, and returns the RolloutStuck
+// member key so a case can turn it into the late or the firing one.
+func (f incidentFixture) lateMemberIncident(t *testing.T) (string, *models.Event) {
+	t.Helper()
+	start := time.Now().UTC().Add(-30 * time.Hour)
+	head := f.event(t, "PodCrash", "api", start)
+	child := f.event(t, "RolloutStuck", "web", start.Add(time.Minute))
+	f.record(t, child, head.Id, "", nil)
+	f.exec(t, `UPDATE incidents SET created_at = now() - interval '30 hours' WHERE cloud_account_id = $1`)
+	f.exec(t, `UPDATE incident_members SET first_seen_at = now() - interval '30 hours', last_seen_at = now() - interval '3 hours' WHERE cloud_account_id = $1`)
+	var key string
+	require.NoError(t, f.db.Get(&key, `SELECT member_key FROM incident_members WHERE cloud_account_id = $1 AND alert_name = 'RolloutStuck'`, f.account))
+	return key, child
+}
+
+func (f incidentFixture) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	_, err := f.db.Exec(query, append([]any{f.account}, args...)...)
+	require.NoError(t, err)
+}
+
+func TestSweepIncidents_AlertThatStartedLongAfterTheIncidentDoesNotHoldIt(t *testing.T) {
+	cases := []struct {
+		name      string
+		startedAt string // RolloutStuck's start, relative to now; the incident opened 30h ago
+		want      string
+	}{
+		{"started 25h after the incident, firing now", "5 hours", "closed"},
+		{"started within 2h of the incident, firing now", "29 hours", "active"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIncidentFixture(t)
+			key, _ := f.lateMemberIncident(t)
+			f.exec(t, `UPDATE incident_members SET first_seen_at = now() - $3::interval, last_seen_at = now()
+				WHERE cloud_account_id = $1 AND member_key = $2`, key, tc.startedAt)
+			assert.Equal(t, tc.want, f.sweptStatus(t))
+		})
+	}
+}
+
+func TestSweepIncidents_LateAlertStillFiringDoesNotHoldIt(t *testing.T) {
+	f := newIncidentFixture(t)
+	key, child := f.lateMemberIncident(t)
+	f.exec(t, `UPDATE incident_members SET first_seen_at = now() - interval '5 hours' WHERE cloud_account_id = $1 AND member_key = $2`, key)
+	// A live, not-yet-resolved RolloutStuck firing that its source does not repeat.
+	f.firingWithFingerprint(t, "RolloutStuck", "web", *child.Fingerprint, "", time.Now().UTC().Add(-4*time.Hour))
+	assert.Equal(t, "closed", f.sweptStatus(t))
+}
+
+func TestSweepIncidents_MergedAlertIsMeasuredAgainstItsOwnIncident(t *testing.T) {
+	f := newIncidentFixture(t)
+	key, _ := f.lateMemberIncident(t)
+	// RolloutStuck came in by a merge from an incident opened 6 hours ago, an hour before
+	// it started: it was part of that incident from the start.
+	var survivor string
+	require.NoError(t, f.db.Get(&survivor, `SELECT id FROM incidents WHERE cloud_account_id = $1`, f.account))
+	var source string
+	require.NoError(t, f.db.Get(&source, `
+		INSERT INTO incidents (tenant, cloud_account_id, title, status, merged_into, created_at, started_at, closed_at)
+		VALUES ($1, $2, 'source', 'merged', $3, now() - interval '6 hours', now() - interval '6 hours', now())
+		RETURNING id`, f.tenant, f.account, survivor))
+	f.exec(t, `UPDATE incident_members SET first_seen_at = now() - interval '5 hours', last_seen_at = now(), merged_from_incident_id = $3
+		WHERE cloud_account_id = $1 AND member_key = $2`, key, source)
+
+	tx := f.db.MustBegin()
+	require.NoError(t, sweepAccountIncidents(context.Background(), tx, f.account, time.Hour))
+	require.NoError(t, tx.Commit())
+	var status string
+	require.NoError(t, f.db.Get(&status, `SELECT status FROM incidents WHERE id = $1`, survivor))
+	assert.Equal(t, "active", status)
+}
+
+// A late alert that its source keeps redelivering as the same stored row has no incident
+// once its own closes: a redelivery is not triaged again, so it opens nothing new.
+func TestSweepIncidents_LateAlertRedeliveredAfterCloseHasNoIncident(t *testing.T) {
+	f := newIncidentFixture(t)
+	key, child := f.lateMemberIncident(t)
+	f.exec(t, `UPDATE incident_members SET first_seen_at = now() - interval '5 hours', last_seen_at = now() WHERE cloud_account_id = $1 AND member_key = $2`, key)
+	require.Equal(t, "closed", f.sweptStatus(t))
+
+	require.NoError(t, TouchIncidentMemberRefire(context.Background(), f.db, f.tenant, f.account, child.Id))
+	assert.Zero(t, f.count(t, `SELECT count(*) FROM incidents WHERE cloud_account_id = $1 AND status <> 'closed'`))
+}

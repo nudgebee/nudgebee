@@ -351,8 +351,24 @@ const incidentQuietWindow = time.Hour
 // it while it stays open; others never resolve theirs, so the hold has to end.
 const incidentStillFiringCap = 24 * time.Hour
 
+// incidentLateMemberAfter is how long after its incident opened an alert may start and
+// still hold the incident open. Measured on real incidents, alerts that started more than
+// a day after their incident opened were judged part of it 2 times in 87; most joined
+// through one shared alert and kept an incident open for days after its own alerts stopped.
+const incidentLateMemberAfter = 2 * time.Hour
+
+// incidentMemberCountsSQL is the condition for member m of incident i to count as
+// activity: not chronic, and started within incidentLateMemberAfter of the incident it
+// joined. A row moved by a merge is measured against the incident it came from. The
+// start is the alert's own, not when it joined, so an alert that started before the
+// incident counts whenever it joins. $4 is incidentLateMemberAfter in seconds.
+const incidentMemberCountsSQL = `NOT m.is_chronic
+	AND m.first_seen_at < coalesce((SELECT s.created_at FROM incidents s WHERE s.id = m.merged_from_incident_id), i.created_at)
+	                      + make_interval(secs => $4)`
+
 // SweepIncidents moves open incidents along their lifecycle from member firings. Chronic
-// members never count, so a flapping alert cannot hold an incident open. Each account
+// members never count, so a flapping alert cannot hold an incident open, and neither do
+// alerts that started long after the incident opened (incidentMemberCountsSQL). Each account
 // runs under the grouping lock, so a join cannot land on an incident closing beneath it.
 func SweepIncidents(ctx context.Context, db *sqlx.DB) error {
 	var accounts []string
@@ -375,7 +391,7 @@ func SweepIncidents(ctx context.Context, db *sqlx.DB) error {
 }
 
 func sweepAccountIncidents(ctx context.Context, tx *sqlx.Tx, account string, quiet time.Duration) error {
-	seconds := quiet.Seconds()
+	seconds, late := quiet.Seconds(), incidentLateMemberAfter.Seconds()
 	firing, err := stillFiringMemberKeys(ctx, tx, account)
 	if err != nil {
 		return err
@@ -384,9 +400,9 @@ func sweepAccountIncidents(ctx context.Context, tx *sqlx.Tx, account string, qui
 		UPDATE incidents i SET status = 'quiet', updated_at = now()
 		WHERE i.cloud_account_id = $1 AND i.status = 'active'
 		  AND NOT EXISTS (SELECT 1 FROM incident_members m
-		                  WHERE m.incident_id = i.id AND NOT m.is_chronic
+		                  WHERE m.incident_id = i.id AND `+incidentMemberCountsSQL+`
 		                    AND (m.last_seen_at >= now() - make_interval(secs => $2) OR m.member_key = ANY($3)))`,
-		account, seconds, pq.Array(firing)); err != nil {
+		account, seconds, pq.Array(firing), late); err != nil {
 		return fmt.Errorf("failed to mark incidents quiet: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -394,12 +410,12 @@ func sweepAccountIncidents(ctx context.Context, tx *sqlx.Tx, account string, qui
 			UPDATE incidents i SET status = 'closed', closed_at = now(), updated_at = now()
 			WHERE i.cloud_account_id = $1 AND i.status IN ('quiet', 'recovered')
 			  AND NOT EXISTS (SELECT 1 FROM incident_members m
-			                  WHERE m.incident_id = i.id AND NOT m.is_chronic
+			                  WHERE m.incident_id = i.id AND `+incidentMemberCountsSQL+`
 			                    AND (m.last_seen_at >= now() - make_interval(secs => $2 * 2) OR m.member_key = ANY($3)))
 			RETURNING i.id
 		)
 		UPDATE incident_members SET is_open = false WHERE incident_id IN (SELECT id FROM closed)`,
-		account, seconds, pq.Array(firing)); err != nil {
+		account, seconds, pq.Array(firing), late); err != nil {
 		return fmt.Errorf("failed to close incidents: %w", err)
 	}
 	return nil
