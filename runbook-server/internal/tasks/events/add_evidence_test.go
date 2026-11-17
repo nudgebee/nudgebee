@@ -138,3 +138,39 @@ func TestValidateAddEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildAuthoredEvidenceCarriesGroupAndVariant(t *testing.T) {
+	evidence := buildAuthoredEvidence(map[string]any{
+		"type": "html", "title": "Original alert email", "content": "<p>hi</p>",
+		"group": "  alert-email-msg-1 ", "variant": " Original ",
+	})
+	assert.Equal(t, "alert-email-msg-1", evidence.Group)
+	assert.Equal(t, "Original", evidence.Variant)
+	require.NoError(t, validateAuthoredEvidence(evidence))
+}
+
+func TestValidateAuthoredEvidenceGroupingFields(t *testing.T) {
+	base := map[string]any{"type": "markdown", "content": "body"}
+	with := func(extra map[string]any) error {
+		params := map[string]any{}
+		for k, v := range base {
+			params[k] = v
+		}
+		for k, v := range extra {
+			params[k] = v
+		}
+		return validateAuthoredEvidence(buildAuthoredEvidence(params))
+	}
+	require.ErrorContains(t, with(map[string]any{"variant": "Summary"}), "needs a group")
+	require.ErrorContains(t, with(map[string]any{"group": strings.Repeat("g", maxEvidenceGroupLength+1)}), "group is")
+	require.ErrorContains(t, with(map[string]any{"group": "g", "variant": strings.Repeat("v", maxEvidenceVariantLength+1)}), "variant is")
+	require.NoError(t, with(map[string]any{"group": "g"}))
+}
+
+func TestInputSchemaOffersGroupAndVariant(t *testing.T) {
+	props := authoredEvidenceProperties()
+	require.Contains(t, props, "group")
+	require.Contains(t, props, "variant")
+	assert.False(t, props["group"].Required)
+	assert.False(t, props["variant"].Required)
+}

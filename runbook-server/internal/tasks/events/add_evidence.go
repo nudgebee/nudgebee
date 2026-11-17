@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"nudgebee/runbook/internal/tasks/types"
 	"nudgebee/runbook/services/service"
@@ -65,8 +66,16 @@ func buildAuthoredEvidence(params map[string]any) service.AuthoredEvidence {
 		JsonData: jsonParam(params["json_data"]),
 		Headers:  stringsParam(params["headers"]),
 		Rows:     jsonParam(params["rows"]),
+		Group:    strings.TrimSpace(stringParam(params["group"])),
+		Variant:  strings.TrimSpace(stringParam(params["variant"])),
 	}
 }
+
+// The same bounds api-server enforces on the grouping fields.
+const (
+	maxEvidenceGroupLength   = 200
+	maxEvidenceVariantLength = 40
+)
 
 // validateAuthoredEvidence is a cheap structural check run before any side
 // effect. api-server's BuildAuthoredEvidence stays the authority on the card.
@@ -75,6 +84,16 @@ func validateAuthoredEvidence(evidence service.AuthoredEvidence) error {
 	case "", "Info", "High", "Critical":
 	default:
 		return errors.New("severity must be one of: Info, High, Critical")
+	}
+
+	if utf8.RuneCountInString(evidence.Group) > maxEvidenceGroupLength {
+		return fmt.Errorf("group is %d characters, over the %d limit", utf8.RuneCountInString(evidence.Group), maxEvidenceGroupLength)
+	}
+	if utf8.RuneCountInString(evidence.Variant) > maxEvidenceVariantLength {
+		return fmt.Errorf("variant is %d characters, over the %d limit", utf8.RuneCountInString(evidence.Variant), maxEvidenceVariantLength)
+	}
+	if evidence.Variant != "" && evidence.Group == "" {
+		return errors.New("variant names a choice within a group, so it needs a group")
 	}
 
 	switch evidence.Type {
@@ -141,7 +160,7 @@ func ValidateAddEvidence(params map[string]any) error {
 	if stringParam(params["type"]) == "" || params["evidences"] != nil {
 		return nil
 	}
-	for _, key := range []string{"type", "title", "summary", "severity", "content", "json_data", "headers", "rows"} {
+	for _, key := range []string{"type", "title", "summary", "severity", "content", "json_data", "headers", "rows", "group", "variant"} {
 		if hasTemplate(params[key]) {
 			return nil
 		}
@@ -366,6 +385,19 @@ func authoredEvidenceProperties() map[string]types.Property {
 			Order:        9,
 			VisibleWhen:  &types.VisibleWhen{Field: "type", Value: []string{EvidenceTypeMarkdown, EvidenceTypeHtml}},
 			RequiredWhen: &types.RequiredWhen{Field: "type", Value: []string{EvidenceTypeMarkdown, EvidenceTypeHtml}},
+		},
+		"group": {
+			Type: types.PropertyTypeString,
+			Description: "Optional. Cards this automation writes with the same group on one event are views of the same thing, such as an alert email as a summary and as sent; " +
+				"the event page shows them as one card with a switch. Leave blank for a card of its own. Up to 200 characters.",
+			Order:       11,
+			VisibleWhen: &types.VisibleWhen{Field: "type", Value: []string{EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable, EvidenceTypeHtml}},
+		},
+		"variant": {
+			Type:        types.PropertyTypeString,
+			Description: "Optional. This card's label on the group's switch, such as Summary or Original. Defaults to the card's title. Needs a group. Up to 40 characters.",
+			Order:       12,
+			VisibleWhen: &types.VisibleWhen{Field: "type", Value: []string{EvidenceTypeMarkdown, EvidenceTypeJson, EvidenceTypeTable, EvidenceTypeHtml}},
 		},
 		"json_data": {
 			Type:         types.PropertyTypeString,

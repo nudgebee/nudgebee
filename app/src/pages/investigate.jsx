@@ -85,6 +85,8 @@ import TextEnricherDynamicCard from '@components/k8s/investigate/cards/TextEnric
 import ShowingTableCard from '@components/k8s/investigate/cards/ShowingTableCard';
 import HtmlEvidenceCard from '@components/k8s/investigate/cards/HtmlEvidenceCard';
 import { AUTHORED_EVIDENCE_RENDERER, AUTHORED_HTML_EVIDENCE_RENDERER } from '@components/k8s/investigate/cards/authoredEvidence';
+import { authoredGroupKey, planAuthoredGroups } from '@components/k8s/investigate/cards/authoredEvidenceGroups';
+import GroupedEvidenceCard from '@components/k8s/investigate/cards/GroupedEvidenceCard';
 import LLMResponseCard from '@components/k8s/investigate/cards/LLMResponseCard';
 import WebhookEventDescription from '@components/k8s/investigate/cards/WebhookEventDescription';
 import KnowledgeGraphCard from '@components/k8s/investigate/cards/KnowledgeGraphCard';
@@ -1271,9 +1273,54 @@ const Investigate = () => {
         processEvidence(infoEvidence, infoCards);
       }
 
+      // Evidence an automation wrote (events.add_evidence). One dispatch key
+      // for every type it offers, switching on the element's own `type` from
+      // here — the author picks the type, and api-server refuses one this
+      // block cannot draw, so a saved card always appears. Only markdown goes
+      // to the markdown card: a type this block does not know is skipped
+      // rather than drawn into the page as markdown. An html card (an alert
+      // email as sent) has its own key, and is drawn only inside
+      // HtmlEvidenceFrame's sandbox.
+      const authoredCardFor = async (d, i) => {
+        const key = d?.additional_info?.actual_action_name;
+        let card;
+        if (key === AUTHORED_EVIDENCE_RENDERER) {
+          if (d.type === 'json') card = new ShowingObjectCard(d, row, i);
+          else if (d.type === 'table') card = new ShowingTableCard(d, i);
+          else if (d.type === 'markdown') card = new TextEnricherDynamicCard(d, i);
+        } else if (key === AUTHORED_HTML_EVIDENCE_RENDERER) {
+          card = new HtmlEvidenceCard(d, i);
+        }
+        return card && (await card.canRenderContent()) ? card : null;
+      };
+      // Cards an automation wrote as views of one thing (same group) become one
+      // card with a switch, placed where the group's first card was.
+      const authoredGroups = planAuthoredGroups(result);
+
       for (let i = 0; i < result.length; i++) {
         if (isGenCancelled()) break;
+        if (authoredGroups.laterMember.has(i)) continue;
         const d = result[i];
+        if (authoredGroups.firstOf.has(i)) {
+          const members = [];
+          for (const index of authoredGroups.firstOf.get(i)) {
+            const card = await authoredCardFor(result[index], index);
+            if (card) members.push({ card, evidence: result[index] });
+          }
+          // One card left (the others drew nothing) is shown on its own; either way
+          // the card goes through the same severity sorting as any other.
+          const card = members.length > 1 ? new GroupedEvidenceCard(members, row, authoredGroupKey(d)) : members[0]?.card;
+          if (card) {
+            dynamicCards.push(card);
+            if (isCloud) {
+              const severity = members.length > 1 ? card.severity() : members[0].evidence?.additional_info?.severity;
+              if (severity === 'Critical') criticalCards.push(card);
+              else if (severity === 'High') highCards.push(card);
+              else if (severity === 'Info') infoCards.push(card);
+            }
+          }
+          continue;
+        }
         const actionType =
           d?.additional_info?.actual_action_name || d?.additional_info?.action_name || d?.additional_info?.type || d.type || d.source;
         // Evidence an automation wrote carries its severity here, because it only
@@ -1293,28 +1340,9 @@ const Investigate = () => {
           }
         };
 
-        // Evidence an automation wrote (events.add_evidence). One dispatch key
-        // for every type it offers, switching on the element's own `type` from
-        // here — the author picks the type, and api-server refuses one this
-        // block cannot draw, so a saved card always appears. Only markdown goes
-        // to the markdown card: a type this block does not know is skipped
-        // rather than drawn into the page as markdown.
-        if (actionType === AUTHORED_EVIDENCE_RENDERER) {
-          let card;
-          if (d.type === 'json') {
-            card = new ShowingObjectCard(d, row, i);
-          } else if (d.type === 'table') {
-            card = new ShowingTableCard(d, i);
-          } else if (d.type === 'markdown') {
-            card = new TextEnricherDynamicCard(d, i);
-          }
-          if (card && (await card.canRenderContent())) pushCard(card);
-        }
-        // An html card (an alert email as sent) has its own key, and is drawn
-        // only inside HtmlEvidenceFrame's sandbox.
-        if (actionType === AUTHORED_HTML_EVIDENCE_RENDERER) {
-          const card = new HtmlEvidenceCard(d, i);
-          if (await card.canRenderContent()) pushCard(card);
+        if (actionType === AUTHORED_EVIDENCE_RENDERER || actionType === AUTHORED_HTML_EVIDENCE_RENDERER) {
+          const card = await authoredCardFor(d, i);
+          if (card) pushCard(card);
         }
 
         // Shared action types
