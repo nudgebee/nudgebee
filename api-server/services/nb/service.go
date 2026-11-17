@@ -1,6 +1,8 @@
 package nb
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"nudgebee/services/common"
@@ -95,6 +97,8 @@ type dataCleanupJob struct {
 	// MaxBatches overrides cleanupMaxBatches for batched jobs whose daily inflow
 	// is close to 100K, so a backlog would otherwise never drain.
 	MaxBatches int
+	// Run, when set, executes Query instead of the generic metastore runners.
+	Run func(ctx *security.RequestContext, jobName, query string) error
 }
 
 // orphanedEventResolutionsQuery deletes resolutions with no parent event. An Alert Tuning PR has
@@ -460,31 +464,13 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 				// - k8s_pods, k8s_workloads, k8s_nodes, insight, workload_criticality: no FK, so
 				//   deleting would leave dangling resource id links. k8s rows age out via the
 				//   k8s_* sweeps above, after which the resource becomes eligible on a later run.
-				// 50 batches (500K) clears a multi-million-row backlog in days instead of weeks.
-				Name:       "cloud_resources_inactive",
-				Metastore:  database.Metastore,
-				Batched:    true,
-				MaxBatches: 50,
-				Query: fmt.Sprintf(`WITH to_del AS (
-					SELECT cr.id FROM cloud_resourses cr
-					WHERE (cr.is_active = false OR cr.status IN ('Deleted', 'Inactive'))
-					  AND cr.updated_at < now() - interval '%d days'
-					  AND NOT EXISTS (SELECT 1 FROM spends s WHERE s.cloud_resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.cloud_resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM cloud_resource_metrics crm WHERE crm.cloud_resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM application_group_mapping agm WHERE agm.cloud_resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM cloud_resource_attributes cra WHERE cra.resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM recommendation r WHERE r.resource_id = cr.id)
-					  %s
-					  AND NOT EXISTS (SELECT 1 FROM dw_queries dwq WHERE dwq.resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM k8s_pods kp WHERE kp.cloud_resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM k8s_workloads kw WHERE kw.cloud_resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM k8s_nodes kn WHERE kn.cloud_resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM insight i WHERE i.resource_id = cr.id)
-					  AND NOT EXISTS (SELECT 1 FROM workload_criticality wc WHERE wc.cloud_resource_id = cr.id)
-					LIMIT %d
-				) DELETE FROM cloud_resourses WHERE id IN (SELECT id FROM to_del)`,
-					config.Config.NBRetentionDaysInactiveCloudResources, relationshipGuards(hasRelationships), cleanupBatchSize),
+				// Runs as a keyset scan over the primary key (see cleanupInactiveCloudResources),
+				// so one run reads the table once instead of restarting at the first id
+				// every batch.
+				Name:      "cloud_resources_inactive",
+				Metastore: database.Metastore,
+				Query:     inactiveCloudResourcesQuery(config.Config.NBRetentionDaysInactiveCloudResources, hasRelationships, inactiveResourcesWindow),
+				Run:       cleanupInactiveCloudResources,
 			},
 			{
 				// Pod/workload CPU and memory profiling dumps (JSONB profile payloads).
@@ -551,7 +537,9 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 		switch cj.Metastore {
 		case database.Metastore:
 			var err error
-			if cj.Batched {
+			if cj.Run != nil {
+				err = cj.Run(ctx, cj.Name, cj.Query)
+			} else if cj.Batched {
 				err = executeBatchedMetastoreJob(ctx, cj.Name, cj.Query, cj.MaxBatches)
 			} else {
 				err = executeMetastoreJob(ctx, cj.Name, cj.Query)
@@ -566,6 +554,122 @@ func CleanupData(ctx *security.RequestContext, job ...string) {
 			}
 		}
 	}
+}
+
+const (
+	// inactiveResourcesWindow is how many cloud_resourses ids one batch examines.
+	inactiveResourcesWindow = 20000
+	// inactiveResourcesMaxDeletes caps the rows one run deletes (the previous
+	// 50 x 10K budget), so a large backlog drains over several days.
+	inactiveResourcesMaxDeletes = 500000
+	// inactiveResourcesBatchTimeout bounds one batch statement.
+	inactiveResourcesBatchTimeout = 5 * time.Minute
+)
+
+// inactiveCloudResourcesQuery deletes inactive resources past retention that nothing
+// references, from the next `window` ids after the cursor ($1). It returns how many
+// ids it examined, the last examined id (the next cursor), and how many rows it deleted.
+//
+// The window has an exact row count, so the planner probes each guard table by
+// index for those ids instead of merge-joining whole indexes from the first id.
+//
+// Guards:
+//   - spends, events, metrics, mappings: preserve historical telemetry and app groups.
+//   - recommendation: prevents cascade-deleting recommendations on inactive resources,
+//     which would otherwise hit RESTRICT on recommendation_resolution(recommendation_id)
+//     and abort the batch.
+//   - cloud_resource_relationships (source_id & destination_id) and dw_queries:
+//     guards against NO ACTION / RESTRICT foreign key violations. The
+//     relationships table is legacy and missing on newer installs; see relationshipGuards.
+//   - k8s_pods, k8s_workloads, k8s_nodes, insight, workload_criticality: no FK, so
+//     deleting would leave dangling resource id links. k8s rows age out via the
+//     k8s_* sweeps, after which the resource becomes eligible on a later run.
+func inactiveCloudResourcesQuery(retentionDays int, hasRelationships bool, window int) string {
+	return fmt.Sprintf(`WITH win AS MATERIALIZED (
+		SELECT id FROM cloud_resourses WHERE id > $1::uuid ORDER BY id LIMIT %d
+	), del AS (
+		DELETE FROM cloud_resourses cr USING win
+		WHERE cr.id = win.id
+		  AND (cr.is_active = false OR cr.status IN ('Deleted', 'Inactive'))
+		  AND cr.updated_at < now() - interval '%d days'
+		  AND NOT EXISTS (SELECT 1 FROM spends s WHERE s.cloud_resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.cloud_resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM cloud_resource_metrics crm WHERE crm.cloud_resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM application_group_mapping agm WHERE agm.cloud_resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM cloud_resource_attributes cra WHERE cra.resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM recommendation r WHERE r.resource_id = cr.id)
+		  %s
+		  AND NOT EXISTS (SELECT 1 FROM dw_queries dwq WHERE dwq.resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM k8s_pods kp WHERE kp.cloud_resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM k8s_workloads kw WHERE kw.cloud_resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM k8s_nodes kn WHERE kn.cloud_resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM insight i WHERE i.resource_id = cr.id)
+		  AND NOT EXISTS (SELECT 1 FROM workload_criticality wc WHERE wc.cloud_resource_id = cr.id)
+		RETURNING cr.id
+	)
+	SELECT (SELECT count(*) FROM win),
+	       (SELECT id::text FROM win ORDER BY id DESC LIMIT 1),
+	       (SELECT count(*) FROM del)`,
+		window, retentionDays, relationshipGuards(hasRelationships))
+}
+
+// inactiveBatchResult is one batch of inactiveCloudResourcesQuery.
+type inactiveBatchResult struct {
+	scanned int64
+	lastID  sql.NullString
+	deleted int64
+}
+
+// runInactiveCloudResourcesBatches walks the id space with a keyset cursor until it
+// reaches the end of the table or the delete cap. runBatch executes one batch.
+func runInactiveCloudResourcesBatches(ctx *security.RequestContext, jobName string, window int, maxDeletes int64,
+	runBatch func(cursor string) (inactiveBatchResult, error)) error {
+	cursor := "00000000-0000-0000-0000-000000000000"
+	var scannedTotal, deletedTotal int64
+	started := time.Now()
+	for batch := 1; ; batch++ {
+		if err := ctx.GetContext().Err(); err != nil {
+			ctx.GetLogger().Warn("nb: stopping batched cleanup early", "error", err, "job", jobName, "batch", batch, "total_deleted", deletedTotal)
+			return err
+		}
+		if deletedTotal >= maxDeletes {
+			ctx.GetLogger().Info("nb: batched cleanup reached its per-run cap", "job", jobName, "batch", batch, "total_deleted", deletedTotal, "cursor", cursor)
+			break
+		}
+		batchStarted := time.Now()
+		res, err := runBatch(cursor)
+		if err != nil {
+			ctx.GetLogger().Error("nb: failed to execute batch", "error", err, "job", jobName, "batch", batch, "cursor", cursor)
+			return err
+		}
+		scannedTotal += res.scanned
+		deletedTotal += res.deleted
+		ctx.GetLogger().Info("nb: batch cleanup progress", "batch", batch, "rows_scanned", res.scanned, "rows_deleted", res.deleted,
+			"total_scanned", scannedTotal, "total_deleted", deletedTotal, "duration_ms", time.Since(batchStarted).Milliseconds(), "cursor", cursor, "job", jobName)
+		if !res.lastID.Valid || res.scanned < int64(window) {
+			break
+		}
+		cursor = res.lastID.String
+	}
+	ctx.GetLogger().Info("nb: cleaned up job", "rows_affected", deletedTotal, "rows_scanned", scannedTotal,
+		"duration_ms", time.Since(started).Milliseconds(), "job", jobName)
+	return nil
+}
+
+func cleanupInactiveCloudResources(ctx *security.RequestContext, jobName, query string) error {
+	databaseManager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		ctx.GetLogger().Error("nb: failed to get database manager", "error", err, "job", jobName)
+		return err
+	}
+	return runInactiveCloudResourcesBatches(ctx, jobName, inactiveResourcesWindow, inactiveResourcesMaxDeletes,
+		func(cursor string) (inactiveBatchResult, error) {
+			batchCtx, cancel := context.WithTimeout(ctx.GetContext(), inactiveResourcesBatchTimeout)
+			defer cancel()
+			var res inactiveBatchResult
+			err := databaseManager.Db.QueryRowContext(batchCtx, query, cursor).Scan(&res.scanned, &res.lastID, &res.deleted)
+			return res, err
+		})
 }
 
 // relationshipGuards keeps resources that a cloud_resource_relationships row points at.
