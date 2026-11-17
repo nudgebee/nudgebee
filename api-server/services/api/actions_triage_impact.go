@@ -473,6 +473,13 @@ func handleEventGetImpact(h *ActionRequest, c *gin.Context, ctx *security.Reques
 	// keyed "|nb-demo-db", so the seed can never find its own dependencies and the
 	// cause/impact tiers come back empty. Same normalisation the response scoping
 	// below applies, for the same reason.
+	// Outside a Kubernetes account the event's namespace is not a namespace: an
+	// email-ingested alert carries the customer tag there, and VM nodes carry
+	// none. Scoping by it dropped the subject's VM dependencies, so the backend
+	// alert behind a portal outage never reached the cause tier.
+	if ok && seedNamespaced && !isKubernetesAccount(dbms.Db, accountID) {
+		seedNamespaced = false
+	}
 	if ok && !seedNamespaced {
 		seedIdentity.SubjectNamespace = ""
 	}
@@ -1329,4 +1336,15 @@ func toTierItem(r windowRow, rates map[string]triage.Rate) tierItem {
 		item.Evidence = &tierEvidence{ExpectedInWindow: rt.Expected, ObservedInWindow: rt.Observed}
 	}
 	return item
+}
+
+// isKubernetesAccount reports whether accountID is a Kubernetes account. A
+// lookup failure counts as Kubernetes, which keeps the namespace scoping this
+// handler always applied.
+func isKubernetesAccount(db *sqlx.DB, accountID string) bool {
+	var accountType string
+	if err := db.Get(&accountType, `SELECT COALESCE(account_type, '') FROM cloud_accounts WHERE id = $1`, accountID); err != nil {
+		return true
+	}
+	return accountType == "kubernetes"
 }
