@@ -317,6 +317,8 @@ func queryOpenImageFindings(accountId, workloadName, namespace string) ([]map[st
 		recommendation::jsonb->>'PkgName' AS package_name,
 		recommendation::jsonb->>'InstalledVersion' AS installed_version,
 		recommendation::jsonb->>'FixedVersion' AS fixed_version,
+		recommendation::jsonb->>'Type' AS package_type,
+		NULLIF(array_to_string(ARRAY(SELECT jsonb_array_elements_text(recommendation::jsonb->'Paths')), ', '), '') AS found_in,
 		recommendation::jsonb->>'Title' AS title
 		FROM (` + SecurityView + `
 		AND cr.cloud_account_id = $1::uuid AND cr.workload_name = $2 AND cr.namespace = $3
