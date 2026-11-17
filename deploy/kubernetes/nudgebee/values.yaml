@@ -90,10 +90,6 @@ nudgebee_secret:
   # these when running an OSS fork or a single-tenant on-prem deployment.
   # ------------------------------------------------------------------
 
-  # RSA public key for verifying NUDGEBEE_LICENSE JWTs (commercial / on-prem).
-  # Leave empty for OSS — getLicenseDetails() short-circuits to licenseType='free'.
-  LICENSE_PUBLIC_KEY: ''
-
   # Azure AD application (client) ID for /.well-known/microsoft-identity-association.json.
   # Leave empty for OSS / dev — the endpoint will return an empty associations array.
   MICROSOFT_IDENTITY_APPLICATION_ID: ''
