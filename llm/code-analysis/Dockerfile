@@ -71,8 +71,12 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOBIN=/out/gh \
-    go install github.com/cli/cli/v2/cmd/gh@v2.103.3
+    git clone --depth 1 --branch v2.103.3 https://github.com/cli/cli.git /tmp/gh-src \
+    && cd /tmp/gh-src \
+    && go get golang.org/x/net@v0.62.0 \
+    && mkdir -p /out/gh \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/cli/cli/v2/internal/build.Version=v2.103.3" -o /out/gh/gh ./cmd/gh \
+    && rm -rf /tmp/gh-src
 
 # Everything the runtime installs from packages is assembled under /rootfs here.
 FROM registry.access.redhat.com/ubi9 AS rootfs-builder
