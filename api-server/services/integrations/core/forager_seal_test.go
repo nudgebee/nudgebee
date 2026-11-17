@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"nudgebee/services/config"
 	"nudgebee/services/relay"
 	"os"
@@ -365,7 +366,7 @@ func TestDualModeTypesMatchRelayServerQuery(t *testing.T) {
 	if err != nil {
 		t.Skipf("relay-server source not present (%v)", err)
 	}
-	m := regexp.MustCompile(`OR \(\s*i\.type IN \(([^)]*)\)`).FindSubmatch(src)
+	m := regexp.MustCompile(`OR \(\s*(?:--[^\n]*\n\s*)*lower\(i\.type\) IN \(([^)]*)\)`).FindSubmatch(src)
 	require.NotNil(t, m, "relay-server dual-mode type list not found")
 	relayTypes := map[string]bool{}
 	for _, part := range strings.Split(string(m[1]), ",") {
@@ -380,16 +381,88 @@ func TestDualModeTypesMatchRelayServerQuery(t *testing.T) {
 	}
 }
 
-// ForagerAuthFields exposes the table to the integrations package, whose
-// tests check it against the integration's own config keys.
-func TestForagerAuthFields(t *testing.T) {
-	fields, ok := ForagerAuthFields("grafana_tempo")
+// ForagerConfigKeys exposes the table to the integrations package, whose
+// tests check each key against the integration's own schema.
+func TestForagerConfigKeys(t *testing.T) {
+	keys, ok := ForagerConfigKeys("grafana_tempo")
 	require.True(t, ok)
-	assert.Equal(t, "tempo_url", fields["url"])
-	_, ok = ForagerAuthFields("prometheus")
+	assert.Equal(t, []string{"tempo_auth_type", "tempo_insecure_skip_verify", "tempo_password", "tempo_tenant_id",
+		"tempo_token", "tempo_url", "tempo_username"}, keys)
+	_, ok = ForagerConfigKeys("prometheus")
 	assert.False(t, ok)
-	raw, _ := json.Marshal(fields)
-	assert.NotEmpty(t, raw)
+}
+
+// Each auth shape the table offers becomes the forager credential it applies.
+func TestBuildForagerConfig_AuthShapes(t *testing.T) {
+	es := foragerAuthTypes["es"]
+	config, creds, err := buildForagerConfig("ES", es, map[string]string{"url": "https://es:9200", "auth_type": "api_key", "api_key": "aWQ6a2V5"})
+	require.NoError(t, err)
+	assert.Equal(t, "custom_header", config["auth_type"])
+	assert.Equal(t, "es", config["datasource_type"])
+	assert.Equal(t, map[string]string{"custom_header_name": "Authorization", "custom_header_value": "ApiKey aWQ6a2V5"}, creds)
+
+	_, _, err = buildForagerConfig("ES", es, map[string]string{"url": "https://es:9200", "auth_type": "cognito"})
+	assert.ErrorContains(t, err, "cannot be applied by the proxy agent")
+
+	config, creds, err = buildForagerConfig("ES", es, map[string]string{"url": "https://es:9200", "username": "nb", "password": "p"})
+	require.NoError(t, err, "an empty auth_type is ES's default, basic")
+	assert.Equal(t, "basic", config["auth_type"])
+	assert.Equal(t, map[string]string{"username": "nb", "password": "p"}, creds)
+
+	jaeger := foragerAuthTypes["jaeger"]
+	config, creds, err = buildForagerConfig("jaeger", jaeger, map[string]string{"jaeger_query_url": "http://jaeger:16686"})
+	require.NoError(t, err, "jaeger's token is optional")
+	assert.NotContains(t, config, "auth_type")
+	assert.Empty(t, creds)
+	config, creds, err = buildForagerConfig("jaeger", jaeger, map[string]string{"jaeger_query_url": "http://jaeger:16686", "jaeger_api_token": "t"})
+	require.NoError(t, err)
+	assert.Equal(t, "bearer", config["auth_type"])
+	assert.Equal(t, map[string]string{"bearer_token": "t"}, creds)
+
+	splunk := foragerAuthTypes["splunk_enterprise"]
+	config, _, err = buildForagerConfig("splunk_enterprise", splunk, map[string]string{"splunk_url": "https://splunk.corp:8089/splunk/", "splunk_token": "t"})
+	require.NoError(t, err)
+	assert.Equal(t, "https://splunk.corp:8089", config["base_url"], "the runtime drops the path, so the forager must too")
+	_, _, err = buildForagerConfig("splunk_enterprise", splunk, map[string]string{"splunk_url": "https://splunk:8089"})
+	assert.ErrorContains(t, err, "splunk_token is required", "token is Splunk's default auth")
+
+	headers := ForagerAuthEntry{URLKey: "u", AuthTypes: map[string]ForagerAuth{"": {Type: "custom_headers",
+		Headers: map[string]string{"DD-API-KEY": "api_key", "DD-APPLICATION-KEY": "app_key"}}}}
+	config, creds, err = buildForagerConfig("x", headers, map[string]string{"u": "https://h", "api_key": "a", "app_key": "b"})
+	require.NoError(t, err)
+	assert.Equal(t, "custom_headers", config["auth_type"])
+	assert.JSONEq(t, `{"DD-API-KEY":"a","DD-APPLICATION-KEY":"b"}`, creds["custom_headers"])
+	_, _, err = buildForagerConfig("x", headers, map[string]string{"u": "https://h", "api_key": "a"})
+	assert.ErrorContains(t, err, "app_key is required")
+}
+
+// A provider with no URL field derives it; a failure is the save's error.
+func TestBuildForagerConfig_DerivedBaseURL(t *testing.T) {
+	entry := ForagerAuthEntry{
+		BaseURL: func(v map[string]string) (string, error) {
+			if v["site"] == "" {
+				return "", fmt.Errorf("site is required")
+			}
+			return "https://api." + v["site"], nil
+		},
+		AuthTypes: map[string]ForagerAuth{"": {Type: "bearer", TokenKey: "tok"}},
+	}
+	config, _, err := buildForagerConfig("x", entry, map[string]string{"site": "example.com", "tok": "t"})
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.example.com", config["base_url"])
+	_, _, err = buildForagerConfig("x", entry, map[string]string{"tok": "t"})
+	assert.ErrorContains(t, err, "site is required")
+}
+
+func TestExpandProbePath(t *testing.T) {
+	got, err := expandProbePath("/api/{org_id}/streams", map[string]string{"org_id": "a/b"})
+	require.NoError(t, err)
+	assert.Equal(t, "/api/a%2Fb/streams", got, "a value cannot leave its segment")
+	_, err = expandProbePath("/api/{org_id}/streams", nil)
+	assert.ErrorContains(t, err, "org_id is required")
+	got, err = expandProbePath("/api/services", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "/api/services", got)
 }
 
 // v1 (sealing off): the forager needs no encryption key, the credentials are
@@ -593,4 +666,32 @@ func TestCapsLive_PerSession(t *testing.T) {
 	on := true
 	assert.True(t, capsLive(agentCapabilities{Connected: &on, LastSeen: recent}, now), "a record without the map uses the legacy fields")
 	assert.False(t, capsLive(agentCapabilities{Connected: &off, LastSeen: recent}, now))
+}
+
+func TestForagerHeaderRules(t *testing.T) {
+	strip, ok := ForagerHeaderRules("ES", map[string]string{"auth_type": "basic"})
+	require.True(t, ok)
+	assert.Equal(t, []string{"Authorization", "Proxy-Authorization"}, strip, "ES applies Authorization (basic, bearer, ApiKey)")
+
+	// One type, two modes: the forager applies the token, or the server logs in.
+	name := "test_two_modes"
+	foragerAuthTypes[name] = ForagerAuthEntry{AuthTypeKey: "auth_type", AuthTypes: map[string]ForagerAuth{
+		"api_token":      {Type: "custom_header", Header: "X-Api-Token", TokenKey: "tok"},
+		"email_password": {ClientAuth: true},
+	}}
+	t.Cleanup(func() { delete(foragerAuthTypes, name) })
+	strip, _ = ForagerHeaderRules(name, map[string]string{"auth_type": "api_token"})
+	assert.Equal(t, []string{"Authorization", "Proxy-Authorization", "X-Api-Token"}, strip)
+	strip, _ = ForagerHeaderRules(name, map[string]string{"auth_type": "email_password"})
+	assert.Equal(t, []string{"Proxy-Authorization", "X-Api-Token"}, strip, "the login-flow token passes through")
+
+	name2 := "test_custom_headers"
+	foragerAuthTypes[name2] = ForagerAuthEntry{AuthTypes: map[string]ForagerAuth{"": {Type: "custom_headers",
+		Headers: map[string]string{"DD-API-KEY": "a", "DD-APPLICATION-KEY": "b"}}}}
+	t.Cleanup(func() { delete(foragerAuthTypes, name2) })
+	strip, _ = ForagerHeaderRules(name2, nil)
+	assert.Equal(t, []string{"Authorization", "Dd-Api-Key", "Dd-Application-Key", "Proxy-Authorization"}, strip)
+
+	_, ok = ForagerHeaderRules("prometheus", nil)
+	assert.False(t, ok)
 }

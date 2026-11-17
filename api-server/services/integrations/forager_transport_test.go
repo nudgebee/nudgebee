@@ -25,7 +25,7 @@ func newTestForagerRT(t *testing.T, base string) (foragerRoundTripper, *fakeFora
 	u, err := url.Parse(strings.TrimRight(base, "/"))
 	require.NoError(t, err)
 	f := &fakeForager{}
-	return foragerRoundTripper{base: u, next: f}, f
+	return foragerRoundTripper{base: u, strip: []string{"Authorization", "Proxy-Authorization"}, next: f}, f
 }
 
 // The forager holds base_url, so only the path after it and the query travel;
@@ -96,6 +96,29 @@ func TestForagerRoundTripper_RefusesOtherTargets(t *testing.T) {
 }
 
 func TestNewForagerRoundTripper_RejectsBadBase(t *testing.T) {
-	_, err := newForagerRoundTripper("not a url", "acc", "ds", "")
+	_, err := newForagerRoundTripper("not a url", "acc", "ds", "", nil)
 	assert.Error(t, err)
+}
+
+// The headers a provider's table entry names are removed, not just
+// Authorization: a credential header the server set by mistake never reaches
+// the forager.
+func TestForagerRoundTripper_StripsTableHeaders(t *testing.T) {
+	rt, f := newTestForagerRT(t, "https://api.example.com")
+	rt.strip = []string{"Authorization", "Dd-Api-Key", "Proxy-Authorization"}
+	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/api/v1/x", nil)
+	req.Header.Set("DD-API-KEY", "leak")
+	req.Header.Set("Authorization", "Bearer leak")
+	req.Header.Set("Accept", "application/json")
+	resp, err := rt.RoundTrip(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Empty(t, f.got.Header.Get("DD-API-KEY"))
+	assert.Empty(t, f.got.Header.Get("Authorization"))
+	assert.Equal(t, "application/json", f.got.Header.Get("Accept"))
+}
+
+func TestForagerTransportFor_UnknownType(t *testing.T) {
+	_, err := ForagerTransportFor("prometheus", "int-1", nil, "acc", "http://prom:9090")
+	assert.ErrorContains(t, err, "cannot be reached through the proxy agent")
 }

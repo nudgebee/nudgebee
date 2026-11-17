@@ -365,6 +365,7 @@ func getElasticsearchConfigs(sc *security.RequestContext, accountId string) (*el
 	}
 
 	cfg := &elasticsearchConfig{AuthType: "basic"}
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -392,7 +393,13 @@ func getElasticsearchConfigs(sc *security.RequestContext, accountId string) (*el
 			cfg.KibanaUrl = value
 		case "es_tls_skip_verify":
 			cfg.TlsSkipVerify = strings.EqualFold(strings.TrimSpace(value), "true")
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Watcher and Kibana calls would dial the cluster from this process.
+		return nil, fmt.Errorf("elasticsearch alert rules are not available through the proxy agent yet")
 	}
 
 	// An API key is a complete credential on its own, so username/password are

@@ -43,7 +43,10 @@ var dualModeProxyMapping = map[string]struct {
 	"signoz":     {ProxyType: "http-proxy", DbType: ""},
 	// Forager-auth types (forager_seal.go): pushed only from the sealed
 	// forager_datasource value, never from their plaintext config.
-	"grafana_tempo": {ProxyType: "http-proxy", DbType: ""},
+	"grafana_tempo":     {ProxyType: "http-proxy", DbType: ""},
+	"jaeger":            {ProxyType: "http-proxy", DbType: ""},
+	"es":                {ProxyType: "http-proxy", DbType: ""},
+	"splunk_enterprise": {ProxyType: "http-proxy", DbType: ""},
 }
 
 // singleInstanceDualModeTypes are dual-mode types that keep the one-per-account
@@ -53,10 +56,13 @@ var dualModeProxyMapping = map[string]struct {
 // per-row target, and two of them would make the user-row pick ambiguous. Only
 // vm_agent rows (IsProxyIntegration) are proxy integrations.
 var singleInstanceDualModeTypes = map[string]bool{
-	"prometheus":    true,
-	"loki":          true,
-	"signoz":        true,
-	"grafana_tempo": true,
+	"prometheus":        true,
+	"loki":              true,
+	"signoz":            true,
+	"grafana_tempo":     true,
+	"jaeger":            true,
+	"es":                true,
+	"splunk_enterprise": true,
 }
 
 // prometheusProxyAuthTypes maps the integration's auth_type values to the
@@ -505,7 +511,9 @@ func queryProxyDatasources(accountID string) ([]relay.ProxyDatasourceConfig, err
 		AND (
 			i.type IN (%s)
 			OR (
-				i.type IN (%s)
+				-- lower(): types are keyed lower-case here, but some are stored
+				-- otherwise (Elasticsearch is "ES").
+				lower(i.type) IN (%s)
 				AND EXISTS (
 					SELECT 1 FROM integration_config_values icv
 					WHERE icv.integration_id = i.id

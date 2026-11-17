@@ -172,7 +172,8 @@ func (p *pgStore) listProxyIntegrations(ctx context.Context, accountID string) (
 		AND (
 			i.type IN ('http_proxy', 'mcp_proxy', 'mongodb_proxy', 'kafka_proxy')
 			OR (
-				i.type IN ('postgresql', 'mysql', 'clickhouse', 'mssql', 'oracle', 'redis', 'ssh', 'mcp', 'rabbitmq', 'prometheus', 'loki', 'signoz', 'grafana_tempo')
+				-- lower(): Elasticsearch is stored as "ES"; api-server keys types lower-case.
+				lower(i.type) IN ('postgresql', 'mysql', 'clickhouse', 'mssql', 'oracle', 'redis', 'ssh', 'mcp', 'rabbitmq', 'prometheus', 'loki', 'signoz', 'grafana_tempo', 'jaeger', 'es', 'splunk_enterprise')
 				AND EXISTS (
 					SELECT 1 FROM integration_config_values icv
 					WHERE icv.integration_id = i.id

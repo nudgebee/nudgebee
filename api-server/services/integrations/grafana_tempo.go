@@ -345,14 +345,7 @@ func GetGrafanaTempoConfig(sc *security.RequestContext, accountId string) (Grafa
 	if !cfg.ViaForager {
 		return cfg, nil
 	}
-	// Through the proxy agent: the datasource key is the integration id unless
-	// the agent registered the datasource itself.
-	values := grafanaTempoReadConfig(configs[0].Configs)
-	key := strings.TrimSpace(values["datasource_key"].Value)
-	if key == "" {
-		key = configs[0].Id
-	}
-	transport, err := newForagerRoundTripper(cfg.URL, accountId, key, strings.TrimSpace(values["agent_type"].Value))
+	transport, err := ForagerTransportFor(IntegrationGrafanaTempo, configs[0].Id, configs[0].Configs, accountId, cfg.URL)
 	if err != nil {
 		return GrafanaTempoConfig{}, err
 	}
