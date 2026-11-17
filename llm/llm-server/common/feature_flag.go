@@ -1,5 +1,7 @@
 package common
 
+import "fmt"
+
 func IsFeatureEnabled(feature string, tenant string) (bool, error) {
 	dbManager, err := GetDatabaseManager(Metastore)
 	if err != nil {
@@ -26,6 +28,27 @@ func IsFeatureEnabledWithDB(dbManager *DatabaseManager, feature string, tenant s
 	}
 
 	return false, nil
+}
+
+// IsFeatureEnabledByDefault is the default-on, tenant-wide reader: on unless the
+// tenant-wide row says 'disabled'. Unlike IsFeatureEnabledByDefaultForAccount it
+// returns false with the error on a failed lookup, so callers choose how to fail.
+func IsFeatureEnabledByDefault(feature string, tenant string) (bool, error) {
+	if tenant == "" {
+		return false, fmt.Errorf("IsFeatureEnabledByDefault: %s: no tenant", feature)
+	}
+	dbManager, err := GetDatabaseManager(Metastore)
+	if err != nil {
+		return false, fmt.Errorf("IsFeatureEnabledByDefault: get database manager: %w", err)
+	}
+	var statuses []string
+	err = dbManager.Db.Select(&statuses,
+		"SELECT status FROM feature_flag WHERE feature_id = $1 AND tenant_id = $2 AND account_id IS NULL",
+		feature, tenant)
+	if err != nil {
+		return false, fmt.Errorf("IsFeatureEnabledByDefault: query %s: %w", feature, err)
+	}
+	return len(statuses) == 0 || statuses[0] != "disabled", nil
 }
 
 // IsFeatureEnabledForAccount is the opt-in, account-aware reader.

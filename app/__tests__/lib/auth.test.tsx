@@ -28,7 +28,9 @@ import {
   isCustomRolesEnabled,
   isGrantsOnlyUser,
   canOpenGatewayConfig,
+  hasDefaultOnFeatureAccess,
 } from '@lib/auth';
+import { queryGraphQL } from '@lib/HttpService';
 
 // Render withAuth(...) once to push `session` into the module-global userData.
 function applySession(data: any) {
@@ -210,5 +212,42 @@ describe("canOpenGatewayConfig — the AI Gateway page's Configure link", () => 
   it('stays closed when the gateway is not deployed', () => {
     applySession({ roles: ['tenant_admin'], uiFeatures: {} });
     expect(canOpenGatewayConfig()).toBe(false);
+  });
+});
+
+describe('hasDefaultOnFeatureAccess — default_on tenant flags', () => {
+  // Flags are cached per tenant name, so each case uses its own tenant.
+  const withTenantFlags = (tenant: string, rows: any[]) => {
+    applySession({ roles: ['tenant_admin'], tenant: { name: tenant } });
+    (queryGraphQL as jest.Mock).mockResolvedValueOnce({ data: { data: { featureflags_list: { rows } } } });
+  };
+
+  it('is on when the tenant has no row', async () => {
+    withTenantFlags('t-none', []);
+    expect(await hasDefaultOnFeatureAccess('MEMORY_MODULE')).toBe(true);
+  });
+
+  it('is on when the tenant row is enabled', async () => {
+    withTenantFlags('t-enabled', [{ feature_id: 'MEMORY_MODULE', status: 'enabled' }]);
+    expect(await hasDefaultOnFeatureAccess('MEMORY_MODULE')).toBe(true);
+  });
+
+  it('is off only when the tenant row is disabled', async () => {
+    withTenantFlags('t-disabled', [
+      { feature_id: 'MEMORY_MODULE', status: 'disabled' },
+      { feature_id: 'OTHER', status: 'enabled' },
+    ]);
+    expect(await hasDefaultOnFeatureAccess('MEMORY_MODULE')).toBe(false);
+  });
+
+  it('rejects instead of reading "on" when the flags fail to load', async () => {
+    applySession({ roles: ['tenant_admin'], tenant: { name: 't-fetch-fails' } });
+    (queryGraphQL as jest.Mock).mockResolvedValueOnce({ data: { errors: [{ message: 'boom' }] } });
+    await expect(hasDefaultOnFeatureAccess('MEMORY_MODULE')).rejects.toThrow('boom');
+  });
+
+  it('rejects before the session has a tenant', async () => {
+    applySession({ roles: ['tenant_admin'] });
+    await expect(hasDefaultOnFeatureAccess('MEMORY_MODULE')).rejects.toThrow('Tenant not resolved');
   });
 });

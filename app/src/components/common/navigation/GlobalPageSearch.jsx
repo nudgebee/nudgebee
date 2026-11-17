@@ -36,7 +36,15 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { useData } from '@context/DataContext';
 import { navSections } from '@lib/authHooks';
-import { canViewGatewayUserAccess, getSessionAccountIds, hasFeatureAccess, hasReadAccess, isTenantWideRole, isUiFeatureEnabled } from '@lib/auth';
+import {
+  canViewGatewayUserAccess,
+  getSessionAccountIds,
+  hasDefaultOnFeatureAccess,
+  hasFeatureAccess,
+  hasReadAccess,
+  isTenantWideRole,
+  isUiFeatureEnabled,
+} from '@lib/auth';
 import { trackProductEvent } from '@lib/productAnalytics';
 import { useTenantBranding } from '@hooks/useTenantBranding';
 import { isOSSDeploymentMode } from '@hooks/useBCortexEnabled';
@@ -1193,10 +1201,19 @@ function GlobalPageSearch({ hasClusterDropdown = true }) {
   // memoryOnly tab exactly (visible unless bcortexEnabled === false).
   const [memoryModuleEnabled, setMemoryModuleEnabled] = useState(null);
   useEffect(() => {
-    hasFeatureAccess('MEMORY_MODULE')
-      .then((v) => setMemoryModuleEnabled(Boolean(v)))
+    let active = true;
+    setMemoryModuleEnabled(null);
+    hasDefaultOnFeatureAccess('MEMORY_MODULE')
+      .then((v) => {
+        if (active) {
+          setMemoryModuleEnabled(Boolean(v));
+        }
+      })
       .catch(() => {});
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [data?.tenant?.id]);
 
   // Same gate the sidebar's own "Admin" nav item uses (layout/index.jsx) — a
   // user who can't see that nav entry shouldn't find its pages (Users,

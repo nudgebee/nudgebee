@@ -1213,8 +1213,8 @@ func init() {
 
 	viper.SetDefault("llm_trace_enabled", false)
 
-	// Memory module: legacy notebook is the floor. MODULE_ENABLED=false -> legacy for all; true -> per tenant by the
-	// MEMORY_MODULE flag. Default true (OSS never ships ee/). Layers come from consent rows; RAG_ENABLED picks
+	// Memory module: legacy notebook is the floor. MODULE_ENABLED=false -> legacy for all; true -> on per tenant unless its
+	// MEMORY_MODULE flag is disabled. Default true (OSS never ships ee/). Layers come from consent rows; RAG_ENABLED picks
 	// RAG vs Postgres reads; RERANK_ENABLED applies on RAG only.
 	viper.SetDefault("llm_memory_module_enabled", true)
 	viper.SetDefault("llm_memory_compose_enabled", true)

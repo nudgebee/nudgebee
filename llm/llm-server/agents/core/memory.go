@@ -30,9 +30,8 @@ import (
 //
 // Per-tenant gating is preserved: IsMemoryV2ActiveFn calls through to
 // memory.ComposeEnabledFor(tenantID) in EE, which reads the MEMORY_MODULE
-// feature-flag row for the tenant. Tenants not enrolled in MEMORY_MODULE
-// still take the legacy path even on EE binaries — unchanged from before
-// the seam was introduced.
+// feature-flag row for the tenant. Tenants with MEMORY_MODULE disabled
+// still take the legacy path even on EE binaries.
 // MemoryPromptParts is what ComposeMemoryV2BlockFn hands the executor. The
 // two halves land in different places in the human message: Memory becomes
 // the <user_memory> reference block; Style is the user's <user_style> answer

@@ -171,8 +171,8 @@ const featureRecommendedContent = (baseTitle, assistantName) => ({
   MEMORY_MODULE: {
     description:
       'Lets the assistant carry context across sessions (your environment, decisions already made, patterns it has seen) instead of starting cold.',
-    whenToTurnOn: 'You use the assistant regularly and want it to improve with use.',
-    why: 'The difference between re-asking which cluster is production every session and knowing. It stores tenant-specific material, so enrolment is deliberate.',
+    whenToTurnOn: 'Leave on. Turn off only if your company must not have the assistant keep context between conversations.',
+    why: 'The difference between re-asking which cluster is production every session and knowing. Each user can still turn memory off for themselves in Privacy.',
   },
   AI_WORKFLOW_TOOLS: {
     description:

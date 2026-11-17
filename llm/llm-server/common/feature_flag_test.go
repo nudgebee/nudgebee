@@ -199,3 +199,41 @@ func TestIsFeatureEnabled_ReadsOnlyTenantWideRow(t *testing.T) {
 	assert.False(t, enabled)
 	assert.NoError(t, pkgMockDB.ExpectationsWereMet())
 }
+
+func TestIsFeatureEnabledByDefault(t *testing.T) {
+	cases := []struct {
+		name string
+		rows *sqlmock.Rows
+		want bool
+	}{
+		{"no row is on", sqlmock.NewRows([]string{"status"}), true},
+		{"enabled row is on", sqlmock.NewRows([]string{"status"}).AddRow("enabled"), true},
+		{"disabled row is off", sqlmock.NewRows([]string{"status"}).AddRow("disabled"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pkgMockDB.ExpectQuery(tenantQuery).WithArgs(testFeature, testTenant).WillReturnRows(tc.rows)
+			enabled, err := IsFeatureEnabledByDefault(testFeature, testTenant)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, enabled)
+			assert.NoError(t, pkgMockDB.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestIsFeatureEnabledByDefault_DBErrorReturnsError(t *testing.T) {
+	pkgMockDB.ExpectQuery(tenantQuery).WithArgs(testFeature, testTenant).
+		WillReturnError(errors.New("connection reset by peer"))
+
+	enabled, err := IsFeatureEnabledByDefault(testFeature, testTenant)
+	assert.False(t, enabled)
+	assert.Error(t, err)
+	assert.NoError(t, pkgMockDB.ExpectationsWereMet())
+}
+
+func TestIsFeatureEnabledByDefault_EmptyTenantFailsClosed(t *testing.T) {
+	enabled, err := IsFeatureEnabledByDefault(testFeature, "")
+	assert.False(t, enabled)
+	assert.Error(t, err)
+	assert.NoError(t, pkgMockDB.ExpectationsWereMet())
+}

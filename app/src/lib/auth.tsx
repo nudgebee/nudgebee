@@ -637,6 +637,25 @@ export async function hasFeatureAccess(featureName: string): Promise<boolean> {
   return false;
 }
 
+// For `default_on` features: on unless the tenant stores a tenant-wide 'disabled' row.
+// Rejects when the flags could not be loaded, so callers keep their pending state instead of reading "on".
+export async function hasDefaultOnFeatureAccess(featureName: string): Promise<boolean> {
+  const tenantKey = getTenantKey();
+  if (!tenantKey) {
+    throw new Error('Tenant not resolved yet');
+  }
+  let tenantFeatures: any[] | undefined = featureData[tenantKey];
+  if (!tenantFeatures) {
+    const loaded = await loadTenantFeatureFlags(tenantKey);
+    if (!Array.isArray(loaded)) {
+      throw new Error('Failed to load tenant feature flags');
+    }
+    tenantFeatures = loaded;
+    featureData[tenantKey] = tenantFeatures;
+  }
+  return !tenantFeatures.some((f) => f['feature_id'] === featureName && f['status'] === 'disabled');
+}
+
 /**
  * Synchronous read of the already-fetched tenant feature flags. Returns false if
  * the flags haven't been loaded yet — call `fetchFeatureFlagsForTenant()` first
