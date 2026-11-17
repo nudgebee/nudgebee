@@ -265,6 +265,12 @@ type Result struct {
 	// OOMRestarts6h is the container's restarts in the last 6h whose last exit was an
 	// OOM kill (memory only). Evidence: it never changes Status.
 	OOMRestarts6h int `json:"oom_restarts_6h,omitempty"`
+	// RecentPeakPct is, for an HourlyPeak preset, the highest raw sample of the last
+	// hour before the window's end; each sample is already a trailing-hour peak, so it
+	// covers the last two. Zero when unknown. The hourly buckets average those samples
+	// and CurrentPct averages six buckets, so both smooth away the minutes-long spike
+	// a limit alert fires on. Evidence only, not stored.
+	RecentPeakPct float64 `json:"-"`
 
 	Daily       []DailyRow `json:"daily"`
 	Provider    string     `json:"provider,omitempty"`

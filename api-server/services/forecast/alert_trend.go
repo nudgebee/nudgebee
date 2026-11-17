@@ -275,6 +275,11 @@ func (a *alertTrend) card(res Result, verdict trendVerdict, end time.Time) playb
 		rows = append(rows, []any{dayLabel(d.Date, start, end), trimFloat(d.ValuePct) + "%", amount(d.PerPodUsage, res.LimitUnit), amount(d.PerPodLimit, res.LimitUnit)})
 	}
 	rows = append(rows, []any{"now (last 6h)", trimFloat(res.CurrentPct) + "%", "", amount(res.PerPodLimit, res.LimitUnit)})
+	// The 6h mean averages away the spike the alert fired on; for hourly peaks, the
+	// peak itself is the figure to set against the alert's bar.
+	if Presets[res.Condition].HourlyPeak && res.RecentPeakPct > 0 {
+		rows = append(rows, []any{recentPeakLabel, trimFloat(res.RecentPeakPct) + "%", "", amount(res.PerPodLimit, res.LimitUnit)})
+	}
 	info := map[string]any{
 		"title":              a.title,
 		"action_name":        a.action,
@@ -427,11 +432,16 @@ func throttlingInsight(res Result, observed, whole []DailyRow, verdict trendVerd
 // memoryAlertBarPct is PodMemoryReachingLimit's bar: working set over 80% of the limit.
 const memoryAlertBarPct = 80
 
+// recentPeakLabel is the table row and insight wording for Result.RecentPeakPct.
+const recentPeakLabel = "peak (2h before the alert)"
+
 // memoryInsight reads RSS, not the working set the alert fires on: working set also
 // counts page cache, most of which the kernel reclaims before it OOM-kills. So a firing
-// with RSS under the alert's own bar is likely cache, and the card says so instead of
-// calling it a burst. It never says an OOM kill is not coming: memory-backed emptyDir
-// counts in working set, not in RSS, and is not reclaimed.
+// whose RSS peak stayed under the alert's own bar is likely cache, and the card says so
+// instead of calling it a burst. The peak decides, not the daily means: a container
+// whose RSS spikes over the bar for an hour keeps its daily means far under it, and
+// the working set over the bar is then RSS, not cache. It never says an OOM kill is not
+// coming: memory-backed emptyDir counts in working set, not in RSS, and is not reclaimed.
 func memoryInsight(res Result, observed, _ []DailyRow, verdict trendVerdict) playbooks.PlaybookActionResponseInsight {
 	history := fmt.Sprintf("Memory RSS of container %s by day (daily mean of hourly peaks, %% of its limit): %s; %s",
 		res.Container, dailyMeans(observed), nowAndTrend(res))
@@ -451,14 +461,25 @@ func memoryInsight(res Result, observed, _ []DailyRow, verdict trendVerdict) pla
 			threshold, history, quantity(res.PerPodLimit, res.LimitUnit))
 		severity = "warning"
 	case verdictBurst:
-		if maxDaily(observed) < memoryAlertBarPct {
-			msg = fmt.Sprintf("RSS stayed under %s of the limit, the alert's own bar, on every day of the window. %s. "+
+		bar := trimFloat(memoryAlertBarPct) + "%"
+		peak := fmt.Sprintf("its %s was %s%%", recentPeakLabel, trimFloat(res.RecentPeakPct))
+		switch {
+		case maxDaily(observed) < memoryAlertBarPct && res.RecentPeakPct <= 0:
+			// No sample in the last hour: whether RSS crossed the bar is unknown, so
+			// the card claims neither cache nor a spike.
+			msg = fmt.Sprintf("No multi-day climb in RSS behind this alert. %s.", history)
+		case maxDaily(observed) < memoryAlertBarPct && res.RecentPeakPct < memoryAlertBarPct:
+			msg = fmt.Sprintf("RSS stayed under %s of the limit, the alert's own bar, on every day of the window, and %s. %s. "+
 				"The alert measures working set, which also counts page cache; the kernel reclaims most of that before it "+
 				"OOM-kills, but not memory-backed emptyDir (tmpfs). So the working set over the bar is likely cache: "+
-				"check the pod's tmpfs use before raising the limit.", trimFloat(memoryAlertBarPct)+"%", history)
-		} else {
+				"check the pod's tmpfs use before raising the limit.", bar, peak, history)
+		case maxDaily(observed) < memoryAlertBarPct:
+			msg = fmt.Sprintf("RSS itself crossed the alert's %s bar: %s, while its daily means stayed under the bar. %s. "+
+				"This firing is a spike in RSS with no multi-day climb, not page cache; a larger spike can push it into an OOM kill.",
+				bar, peak, history)
+		default:
 			msg = fmt.Sprintf("RSS is close to the limit with no multi-day climb: it stayed between %s and %s of the limit. %s. "+
-				"A load spike can push it into an OOM kill.", trimFloat(memoryAlertBarPct)+"%", threshold, history)
+				"A load spike can push it into an OOM kill.", bar, threshold, history)
 		}
 		severity = "info"
 	default:
