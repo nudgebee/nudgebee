@@ -25,7 +25,11 @@ ARG RUNTIME_BASE=llm-base
 # depending on which execution path served the call.
 FROM ghcr.io/nudgebee/golang:1.27.3 AS gh-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
-RUN go install github.com/cli/cli/v2/cmd/gh@v2.103.3
+RUN git clone --depth 1 --branch v2.103.3 https://github.com/cli/cli.git /tmp/gh-src \
+    && cd /tmp/gh-src \
+    && go get golang.org/x/net@v0.62.0 \
+    && go build -trimpath -ldflags="-s -w -X github.com/cli/cli/v2/internal/build.Version=v2.103.3" -o /go/bin/gh ./cmd/gh \
+    && rm -rf /tmp/gh-src
 RUN go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
 
 # --- Base: chroot with packages and the browser ---
