@@ -128,7 +128,7 @@ var (
 			       COALESCE(meta->>'private_ip', meta->>'PrivateIpAddress', '') AS ip
 			FROM cloud_resourses
 			WHERE account = $1::uuid AND COALESCE(is_active, true)
-			  AND type IN ('VM', 'compute-instance')
+			  AND type IN ('VM', 'compute-instance', 'Microsoft.Compute/virtualMachines', 'compute.googleapis.com/Instance')
 			ORDER BY name, resourse_id`, accountId)
 		return rows, err
 	}

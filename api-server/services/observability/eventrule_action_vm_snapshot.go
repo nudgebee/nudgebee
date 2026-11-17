@@ -365,7 +365,7 @@ func vmSnapshotAudit(ctx playbooks.PlaybookActionContext, run vmSnapshotRun, out
 // snapshot's own: vm_execute's commands need not be shell.
 
 const vmSnapshotInventorySQL = `SELECT name, resourse_id, meta FROM cloud_resourses
-	WHERE id = $1 AND account = $2 AND tenant = $3 AND is_active IS TRUE AND type IN ('VM', 'compute-instance')`
+	WHERE id = $1 AND account = $2 AND tenant = $3 AND is_active IS TRUE AND type IN ('VM', 'compute-instance', 'Microsoft.Compute/virtualMachines', 'compute.googleapis.com/Instance')`
 
 const vmSnapshotSSHSourcesSQL = `SELECT i.id::text AS id, i.name, i.labels,
 	COALESCE((SELECT value FROM integration_config_values WHERE integration_id = i.id AND name = 'datasource_key'), '') AS datasource_key,

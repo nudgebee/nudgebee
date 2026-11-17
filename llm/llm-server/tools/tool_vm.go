@@ -33,7 +33,7 @@ func (VMListTool) Description() string {
 }
 func (VMListTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{
-		"search": {Type: core.ToolSchemaTypeString, Description: "Optional partial VM name or resource ID."},
+		"search": {Type: core.ToolSchemaTypeString, Description: "Optional partial VM name or resource ID, or an exact private IP address."},
 	}}
 }
 
@@ -43,6 +43,9 @@ type vmInventoryRow struct {
 	ResourceID      string     `db:"resourse_id" json:"inventory_id"`
 	InventoryStatus string     `db:"status" json:"inventory_status"`
 	LastSeen        *time.Time `db:"last_seen" json:"last_seen"`
+	// PrivateIP lets the model match a VM to an alert that names its address:
+	// a discovered cloud VM is filed under its cloud name, not its hostname.
+	PrivateIP string `db:"private_ip" json:"private_ip,omitempty"`
 }
 
 func vmAccount(ctx core.NbToolContext) (string, error) {
@@ -145,9 +148,11 @@ func (VMListTool) Call(ctx core.NbToolContext, input core.NBToolCallRequest) (co
 		return vmToolError(fmt.Errorf("vm list: database: %w", err))
 	}
 	rows := []vmInventoryRow{}
-	err = dbms.Db.SelectContext(ctx.GoContext(), &rows, `SELECT id::text AS id, name, resourse_id, COALESCE(status, '') AS status, last_seen FROM cloud_resourses
-		WHERE tenant = $1 AND account = $2 AND is_active IS TRUE AND type IN ('VM', 'compute-instance')
-		  AND ($3 = '' OR name ILIKE '%' || $3 || '%' OR resourse_id ILIKE '%' || $3 || '%')
+	err = dbms.Db.SelectContext(ctx.GoContext(), &rows, `SELECT id::text AS id, name, resourse_id, COALESCE(status, '') AS status, last_seen,
+		COALESCE(meta->>'PrivateIpAddress', meta->>'private_ip', '') AS private_ip FROM cloud_resourses
+		WHERE tenant = $1 AND account = $2 AND is_active IS TRUE AND type IN ('VM', 'compute-instance', 'Microsoft.Compute/virtualMachines', 'compute.googleapis.com/Instance')
+		  AND ($3 = '' OR name ILIKE '%' || $3 || '%' OR resourse_id ILIKE '%' || $3 || '%'
+		       OR COALESCE(meta->>'PrivateIpAddress', meta->>'private_ip', '') = $3)
 		ORDER BY name, id LIMIT 26`, tenantID, ctx.AccountId, search)
 	if err != nil {
 		return vmToolError(fmt.Errorf("vm list: inventory: %w", err))
@@ -254,7 +259,7 @@ func vmAddresses(target vmTarget) ([]netip.Addr, error) {
 // The VM lookup and its SSH datasource lookup. The same rules are copied in
 // api-server/services/observability/eventrule_action_vm_snapshot.go; both test
 // suites run testdata/vm_ssh_target.json so the copies cannot drift apart.
-const vmInventoryTargetSQL = `SELECT name, resourse_id, meta FROM cloud_resourses WHERE id = $1 AND account = $2 AND tenant = $3 AND is_active IS TRUE AND type IN ('VM', 'compute-instance')`
+const vmInventoryTargetSQL = `SELECT name, resourse_id, meta FROM cloud_resourses WHERE id = $1 AND account = $2 AND tenant = $3 AND is_active IS TRUE AND type IN ('VM', 'compute-instance', 'Microsoft.Compute/virtualMachines', 'compute.googleapis.com/Instance')`
 
 const vmSSHSourcesSQL = `SELECT i.id::text AS id, i.name, i.labels,
 		COALESCE((SELECT value FROM integration_config_values WHERE integration_id = i.id AND name = 'datasource_key'), '') AS datasource_key,
