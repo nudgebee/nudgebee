@@ -230,3 +230,53 @@ it('warns and confirms before switching AWS flow logs off', async () => {
     expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [], switchedOnFlowSources: [] })
   );
 });
+
+// #43881: queryGraphQL resolves (it does not throw) on an HTTP 500 or a network
+// failure, with no `errors` array and no payload. Read as "nothing saved", that
+// ticked every box over the tenant's real filter with Save enabled.
+describe('when a read fails without an errors array', () => {
+  const HTTP_500 = { data: '', status: 500 };
+  const NETWORK_FAILURE = {};
+
+  it.each([
+    ['the saved filter answers HTTP 500', 'getTenantFilter', HTTP_500],
+    ['the saved filter read hits a network failure', 'getTenantFilter', NETWORK_FAILURE],
+    ['the accounts read answers HTTP 500', 'getCloudAccounts', HTTP_500],
+  ])('%s: shows the load error, ticks nothing and cannot save', async (_, read, failedResponse) => {
+    mockLoad({ account_ids: ['a1'], flow_sources: ['ebpf'], switched_on_flow_sources: ['aws-vpc-flow'] });
+    apiKnowledgeGraph[read].mockResolvedValueOnce(failedResponse);
+    render(<KGCoverageTab open onClose={jest.fn()} onSaved={jest.fn()} />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load Knowledge Graph settings');
+    expect(screen.queryAllByRole('checkbox').filter((c) => c.checked)).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(apiKnowledgeGraph.upsertTenantFilter).not.toHaveBeenCalled();
+  });
+
+  it('Retry shows the saved partial selection once the read succeeds', async () => {
+    mockLoad({ account_ids: ['a1'], flow_sources: ['ebpf'], switched_on_flow_sources: ['aws-vpc-flow'] });
+    apiKnowledgeGraph.getTenantFilter.mockResolvedValueOnce(HTTP_500);
+    render(<KGCoverageTab open onClose={jest.fn()} onSaved={jest.fn()} />);
+    await screen.findByRole('alert');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByRole('checkbox', { name: /Prod AWS/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Staging GCP/ })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /eBPF/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Traces/ })).not.toBeChecked();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+  });
+
+  it('a tenant with nothing saved still ticks every box', async () => {
+    mockLoad({ exists: false, account_ids: [], flow_sources: [], switched_on_flow_sources: ['aws-vpc-flow'] });
+    await renderTab();
+
+    expect(screen.getByRole('checkbox', { name: /Prod AWS/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Staging GCP/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /eBPF/ })).toBeChecked();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});

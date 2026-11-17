@@ -88,7 +88,14 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
 
       const accountsErr = accountsRes?.data?.errors;
       const filterErr = filterRes?.data?.errors;
-      if (accountsErr?.length || filterErr?.length) {
+      // queryGraphQL resolves on an HTTP 500 or a network failure, with no
+      // `errors` and no payload. A successful read always carries both payloads
+      // (`exists: false` when nothing is saved), so a missing one is a failed
+      // read. Reading it as "nothing saved" would tick every box over the
+      // tenant's real filter, one Save away from overwriting it (#43881).
+      const accountsData = accountsRes?.data?.data?.cloud_accounts;
+      const filter = filterRes?.data?.data?.kg_get_tenant_filter;
+      if (accountsErr?.length || filterErr?.length || !accountsData || !filter) {
         const msg = accountsErr?.[0]?.message || filterErr?.[0]?.message || 'Failed to load Knowledge Graph settings.';
         setError(msg);
         setSelectedAccountIds(new Set());
@@ -102,7 +109,7 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
         return;
       }
 
-      const rows = accountsRes?.data?.data?.cloud_accounts?.rows ?? [];
+      const rows = accountsData.rows ?? [];
       // Newest-first; rows without created_at sink to the bottom so they
       // don't masquerade as recent.
       const accounts = [...rows].sort((a, b) => {
@@ -110,7 +117,6 @@ const KGCoverageTab = ({ open, onSaved, onClose }) => {
         const tb = b.created_at ? Date.parse(b.created_at) : 0;
         return tb - ta;
       });
-      const filter = filterRes?.data?.data?.kg_get_tenant_filter ?? null;
 
       setCloudAccounts(accounts);
 

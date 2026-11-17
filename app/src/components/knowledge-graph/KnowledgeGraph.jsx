@@ -1400,6 +1400,19 @@ const ServiceMapContent = ({ cardElevation, height }) => {
 
       const userFilters = acIds?.length > 0 || nIds?.length > 0 || nTypes?.length > 0 || !!lblFilters || !!attrFilters;
 
+      // The unfiltered view is chosen from the filter options' node count (too
+      // large to render, still building, or the whole graph). Without loaded
+      // options there is no count, and an unfiltered request shows a populated
+      // tenant as "Building your Knowledge Graph" (#43880). So every unfiltered
+      // load (Retry, Apply, Clear, history, Settings save) loads the options
+      // instead; once they arrive, the graph effect fetches. The skip flag is
+      // cleared so that effect fetch is not swallowed.
+      if (!userFilters && !kgFiltersReady) {
+        skipNextGraphEffectRef.current = false;
+        fetchFilterOptions();
+        return;
+      }
+
       setGraphLoadError(false);
 
       if (!userFilters && (kgNodeCount || 0) > MAX_NODE_LIMIT) {
@@ -1480,7 +1493,17 @@ const ServiceMapContent = ({ cardElevation, height }) => {
           setIsGraphLoading(false);
         });
     },
-    [selectedAccountIds, selectedNodes, selectedNodeTypes, selectedLevel, labelFilters, attributeFilters, kgNodeCount]
+    [
+      selectedAccountIds,
+      selectedNodes,
+      selectedNodeTypes,
+      selectedLevel,
+      labelFilters,
+      attributeFilters,
+      kgNodeCount,
+      kgFiltersReady,
+      fetchFilterOptions,
+    ]
   );
 
   // Snapshot the current applied state onto the history stack (max 20 entries)
