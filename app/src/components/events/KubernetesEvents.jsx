@@ -816,6 +816,10 @@ const KubernetesEventsTable = ({
 
   const isK8sFilterVisible = resolvedAccountType === 'K8s' && (!isTroubleshootPage || selectedAccountId.length > 0);
   const isCloudFilterVisible = ['AWS', 'GCP', 'Azure'].includes(resolvedAccountType) && (!isTroubleshootPage || selectedAccountId.length > 0);
+  // Event type (aggregation_key) applies to every account type, so on the
+  // all-accounts Troubleshoot view it stays available even though the
+  // K8s-only filters (namespace, workload, subject type) are hidden.
+  const isEventTypeFilterVisible = isK8sFilterVisible || (isTroubleshootPage && selectedAccountId.length === 0);
 
   const onPageChange = (page, limit) => {
     setCurrentPage(page - 1);
@@ -1138,15 +1142,17 @@ const KubernetesEventsTable = ({
       } else if (!scopedByCaller('subject_namespace')) {
         delete query.subject_namespace;
       }
-      if (selectedAggregationKey?.length > 0) {
-        query.aggregation_key = selectedAggregationKey.map((f) => f.value || f);
-      } else {
-        delete query.aggregation_key;
-      }
       if (selectedWorkload) {
         query.subject_name = selectedWorkload;
       } else if (!scopedByCaller('subject_name')) {
         delete query.subject_name;
+      }
+    }
+    if (isEventTypeFilterVisible) {
+      if (selectedAggregationKey?.length > 0) {
+        query.aggregation_key = selectedAggregationKey.map((f) => f.value || f);
+      } else {
+        delete query.aggregation_key;
       }
     }
     if (selectedSubjectType && isK8sFilterVisible) {
@@ -1699,8 +1705,11 @@ const KubernetesEventsTable = ({
     if (isK8sFilterVisible) {
       if (selectedNamespace) query.subject_namespace = selectedNamespace;
       if (selectedSubjectType) query.subject_type = selectedSubjectType;
-      if (selectedAggregationKey?.length > 0) query.aggregation_key = selectedAggregationKey.map((f) => f.value || f);
       if (selectedWorkload) query.subject_name = selectedWorkload;
+    }
+
+    if (isEventTypeFilterVisible && selectedAggregationKey?.length > 0) {
+      query.aggregation_key = selectedAggregationKey.map((f) => f.value || f);
     }
 
     if (isCloudFilterVisible) {
@@ -1788,6 +1797,7 @@ const KubernetesEventsTable = ({
     showTrendChart,
     isTroubleshootPage,
     isK8sFilterVisible,
+    isEventTypeFilterVisible,
     isCloudFilterVisible,
     selectedServiceName,
     selectedEventName,
@@ -2035,19 +2045,19 @@ const KubernetesEventsTable = ({
                       isOptionsLoading={isOptionsLoading.subjectType}
                     />
                   )}
-                  {!disabledFilters.includes('aggregationKey') && (
-                    <FilterDropdown
-                      id='filter-event-type'
-                      label='Event Type'
-                      multiple
-                      options={ensureSelectedInOptions(aggregationKeyFilter, selectedAggregationKey)}
-                      value={selectedAggregationKey}
-                      onSelect={onAggregationKeyFilterChange}
-                      isOptionsLoading={isOptionsLoading.aggregationKey}
-                    />
-                  )}
                 </>
               ) : null}
+              {isEventTypeFilterVisible && !disabledFilters.includes('aggregationKey') && (
+                <FilterDropdown
+                  id='filter-event-type'
+                  label='Event Type'
+                  multiple
+                  options={ensureSelectedInOptions(aggregationKeyFilter, selectedAggregationKey)}
+                  value={selectedAggregationKey}
+                  onSelect={onAggregationKeyFilterChange}
+                  isOptionsLoading={isOptionsLoading.aggregationKey}
+                />
+              )}
 
               {isCloudFilterVisible ? (
                 <>
