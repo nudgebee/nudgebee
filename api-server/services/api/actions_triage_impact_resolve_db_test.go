@@ -90,6 +90,61 @@ func TestResolveEventSubjectNodeID_DB(t *testing.T) {
 		require.Equal(t, nodeID, got)
 	})
 
+	// A service declared by hand at the tenant level: stored with
+	// cloud_account_id = tenant id, while its alert arrives on a VM account.
+	const (
+		svcNodeID   = "77777777-7777-7777-7777-777777777777"
+		svcName     = "web-portal"
+		svcNS       = "shop"
+		otherAcct   = "88888888-8888-8888-8888-888888888888"
+		otherNodeID = "99999999-9999-9999-9999-999999999999"
+	)
+	mustExec(`INSERT INTO knowledge_graph_node
+	          (id, tenant_id, cloud_account_id, node_type, level, is_active, query_attributes, properties, unique_key, source)
+	          VALUES ($1,$2,$2,'Service','Tenant',true,
+	                  jsonb_build_object('name',$3::text,'namespace',$4::text),
+	                  jsonb_build_object('name',$3::text,'namespace',$4::text), $5, 'manual')`,
+		svcNodeID, tenantID, svcName, svcNS, "external:"+tenantID+"::Service:"+svcNS+":"+svcName)
+
+	t.Run("tenant-level declared service resolves for an alert on a VM account", func(t *testing.T) {
+		got, namespaced, ok := resolveEventSubjectNodeID(
+			kg, tenantID, accountID, svcName, svcNS, "website", "", "")
+		require.True(t, ok,
+			"the declared service did not resolve, so the panel says it is not in the "+
+				"service map while the Service Dependencies card lists its dependencies (#44523)")
+		require.Equal(t, svcNodeID, got)
+		require.True(t, namespaced)
+	})
+
+	t.Run("a same-named node in the alert's own account wins over the tenant-level one", func(t *testing.T) {
+		const ownID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+		mustExec(`INSERT INTO knowledge_graph_node
+		          (id, tenant_id, cloud_account_id, node_type, level, is_active, query_attributes, properties, unique_key)
+		          VALUES ($1,$2,$3,'Service','Tenant',true,
+		                  jsonb_build_object('name',$4::text,'namespace',$5::text),
+		                  jsonb_build_object('name',$4::text,'namespace',$5::text), $6)`,
+			ownID, tenantID, accountID, svcName, svcNS, "vm:"+accountID+":Service:"+svcName)
+		t.Cleanup(func() { _, _ = dbms.Db.Exec(`DELETE FROM knowledge_graph_node WHERE id = $1`, ownID) })
+
+		got, _, ok := resolveEventSubjectNodeID(kg, tenantID, accountID, svcName, svcNS, "website", "", "")
+		require.True(t, ok)
+		require.Equal(t, ownID, got)
+	})
+
+	t.Run("a node in another account is never used", func(t *testing.T) {
+		// The fallback is the tenant-level scope only; another account can hold
+		// an unrelated node of the same name.
+		mustExec(`INSERT INTO knowledge_graph_node
+		          (id, tenant_id, cloud_account_id, node_type, level, is_active, query_attributes, properties, unique_key)
+		          VALUES ($1,$2,$3,'Service','Tenant',true,
+		                  jsonb_build_object('name','billing','namespace',$4::text),
+		                  jsonb_build_object('name','billing','namespace',$4::text), $5)`,
+			otherNodeID, tenantID, otherAcct, svcNS, "vm:"+otherAcct+":Service:billing")
+
+		_, _, ok := resolveEventSubjectNodeID(kg, tenantID, accountID, "billing", svcNS, "website", "", "")
+		require.False(t, ok)
+	})
+
 	t.Run("unknown subject stays unresolved", func(t *testing.T) {
 		// Reporting "unknown coverage" is the honest answer; inventing a seed
 		// would produce a blast radius for the wrong resource.

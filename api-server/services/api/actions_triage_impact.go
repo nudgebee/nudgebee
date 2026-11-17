@@ -176,29 +176,8 @@ func resolveEventSubjectNodeID(kg *core.Service, tenantID, accountID, name, name
 	// resources: an AWS resource routinely shares its name with a security group
 	// (`nb-demo-db` is both a Database and a SecurityGroup), so a combined group
 	// would return 2 and resolve nothing.
-	groups := seedNodeTypeGroups()
-	for _, cand := range candidates {
-		for _, group := range groups {
-			params := core.SearchNodesParams{
-				Name: cand,
-				// Kubernetes names are unique only within a namespace, so the
-				// namespace must be part of the match. Cloud events carry the
-				// provider's service code there instead (AmazonRDS, AWSELB) while
-				// cloud nodes carry no namespace at all, so matching on it could
-				// only ever fail — those groups are searched namespace-blind, and
-				// the node-type filter keeps that from reaching K8s nodes.
-				Namespace: group.namespace(namespace),
-				NodeTypes: []core.NodeType{group.nodeType},
-				Limit:     2,
-			}
-			if accountID != "" {
-				params.AccountIDs = []string{accountID}
-			}
-			res, err := kg.SearchNodes(tenantID, params)
-			if err == nil && res != nil && len(res.Nodes) == 1 {
-				return res.Nodes[0].ID, group.namespaced, true
-			}
-		}
+	if nodeID, namespaced, ok := searchSeedByName(kg, tenantID, accountID, namespace, candidates); ok {
+		return nodeID, namespaced, true
 	}
 
 	// Every candidate above is a name. A cloud alarm names its subject by the
@@ -215,6 +194,52 @@ func resolveEventSubjectNodeID(kg *core.Service, tenantID, accountID, name, name
 	for _, cand := range candidates {
 		if nodeID, ok := kg.ResolveNodeByProviderIdentifier(tenantID, accountID, cand); ok {
 			return nodeID, false, true
+		}
+	}
+
+	// Services and databases declared by hand are not stored in any account:
+	// a VM account can only hold VMs, so they are declared at the tenant level
+	// and stored with cloud_account_id = tenant id. An alert on such a service
+	// arrives on the VM account, so every lookup above misses it and the panel
+	// said the service was not in the service map while the Service
+	// Dependencies card on the same page listed its dependencies (#44523).
+	//
+	// Searched only after the account itself, so a same-named node in the
+	// alert's own account still wins, and only the tenant-level scope, never
+	// other accounts, which can hold an unrelated node of the same name.
+	if accountID != "" && accountID != tenantID {
+		if nodeID, namespaced, ok := searchSeedByName(kg, tenantID, tenantID, namespace, candidates); ok {
+			return nodeID, namespaced, true
+		}
+	}
+	return "", false, false
+}
+
+// searchSeedByName tries each candidate name against each seed node type, in
+// priority order, within one account scope (empty scope means tenant-wide).
+func searchSeedByName(kg *core.Service, tenantID, scopeAccountID, namespace string, candidates []string) (nodeID string, namespaced bool, ok bool) {
+	groups := seedNodeTypeGroups()
+	for _, cand := range candidates {
+		for _, group := range groups {
+			params := core.SearchNodesParams{
+				Name: cand,
+				// Kubernetes names are unique only within a namespace, so the
+				// namespace must be part of the match. Cloud events carry the
+				// provider's service code there instead (AmazonRDS, AWSELB) while
+				// cloud nodes carry no namespace at all, so matching on it could
+				// only ever fail — those groups are searched namespace-blind, and
+				// the node-type filter keeps that from reaching K8s nodes.
+				Namespace: group.namespace(namespace),
+				NodeTypes: []core.NodeType{group.nodeType},
+				Limit:     2,
+			}
+			if scopeAccountID != "" {
+				params.AccountIDs = []string{scopeAccountID}
+			}
+			res, err := kg.SearchNodes(tenantID, params)
+			if err == nil && res != nil && len(res.Nodes) == 1 {
+				return res.Nodes[0].ID, group.namespaced, true
+			}
 		}
 	}
 	return "", false, false
