@@ -125,6 +125,8 @@ const UNANSWERED_READS_BEFORE_NOTICE = 3;
 // How long a run read as killed is still read, for every tenant: a restart picks a killed run up within minutes, so
 // one still killed after this is taken as ended.
 const KILLED_READ_MAX_MS = 30 * 60 * 1000;
+// What the card says when generateAiRecommendation returns '' (the request got no answer it could read).
+const NO_ANSWER_REASON = 'Could not reach the server. Please try again.';
 
 // How an analysis run started, as recorded by llm-server (events.AnalysisTrigger).
 const ANALYSIS_TRIGGER_LABELS = {
@@ -260,7 +262,7 @@ class AskAiCard {
       const isFailedStatus = this.aiData?.status?.toLowerCase() === 'failed';
       const isMissing = !this.aiData;
       if (!this.aiData?.analysis && !this.aiData?.summary && (isStringError || isFailedStatus || isMissing)) {
-        const detail = isStringError ? this.aiData : this.aiData?.status_reason || 'Unknown error';
+        const detail = isStringError ? this.aiData || NO_ANSWER_REASON : this.aiData?.status_reason || 'Unknown error';
         this.errorMessage = `Failed to generate investigation- ${detail}`;
       }
       if (this.aiData?.status?.toLowerCase() === 'completed') {
@@ -283,7 +285,7 @@ class AskAiCard {
   // so we don't fake an in-progress run that polls the limit forever.
   showInvestigationError = (res) => {
     this.aiData = res;
-    this.errorMessage = res ? `Failed to generate investigation- ${res}` : 'Failed to generate investigation';
+    this.errorMessage = `Failed to generate investigation- ${res || NO_ANSWER_REASON}`;
     this.isRefreshing = false;
     // Match the normal refresh cleanup: an errored run offers no fix to resolve,
     // so drop any resolve affordance a prior completed run left on (gitDiff).
