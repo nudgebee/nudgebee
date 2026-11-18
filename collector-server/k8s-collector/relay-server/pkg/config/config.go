@@ -11,6 +11,19 @@ import (
 
 const SERVICE_NAME = "relay-server"
 
+// DefaultWSMaxMessageBytes is the default for WS.MaxMessageBytes.
+const DefaultWSMaxMessageBytes = 32 << 20
+
+// Defaults for WS.PingInterval and WS.ReadTimeout. When an agent's connection
+// is cut on the internet side (a reset that never reaches the relay), the
+// session lives on, still taking the account's requests, until the read
+// timeout. Frequent pings keep a live session's reads well inside a short
+// timeout, so a dead one is found sooner.
+const (
+	DefaultWSPingInterval = 5 * time.Second
+	DefaultWSReadTimeout  = 15 * time.Second
+)
+
 // DefaultRabbitMQMaxMessageBytes is the default for RabbitMQ.MaxMessageBytes:
 // RabbitMQ 4's own default max_message_size.
 const DefaultRabbitMQMaxMessageBytes = 16 << 20
@@ -33,6 +46,16 @@ type Config struct {
 		// llm-server already refuses relay replies over 32 MiB, so a reply past
 		// that is of no use to it.
 		MaxMessageBytes int64 `mapstructure:"max_message_bytes"`
+
+		// PingInterval is how often the relay pings each agent. The agent's
+		// pong refreshes the read deadline. Env: RELAY_WS_PING_INTERVAL.
+		PingInterval time.Duration `mapstructure:"ping_interval"`
+
+		// ReadTimeout ends a session that has sent nothing (no frame, no
+		// bytes of a message) for this long. Kept at least two ping
+		// intervals. Agents older than 0.1.0 always get the old 40s.
+		// Env: RELAY_WS_READ_TIMEOUT.
+		ReadTimeout time.Duration `mapstructure:"read_timeout"`
 	} `mapstructure:"ws"`
 
 	Health struct {
@@ -219,6 +242,8 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("http.read_timeout", "RELAY_HTTP_READ_TIMEOUT")
 	_ = v.BindEnv("http.write_timeout", "RELAY_HTTP_WRITE_TIMEOUT")
 	_ = v.BindEnv("ws.max_message_bytes", "RELAY_WS_MAX_MESSAGE_BYTES")
+	_ = v.BindEnv("ws.ping_interval", "RELAY_WS_PING_INTERVAL")
+	_ = v.BindEnv("ws.read_timeout", "RELAY_WS_READ_TIMEOUT")
 	_ = v.BindEnv("health.session_probe_interval", "RELAY_SESSION_PROBE_INTERVAL")
 
 	_ = v.BindEnv("agent.http_fallback", "RELAY_AGENT_HTTP_FALLBACK")
@@ -244,6 +269,8 @@ func Load() (*Config, error) {
 	v.SetDefault("http.read_timeout", "180s")
 	v.SetDefault("http.write_timeout", "180s")
 	v.SetDefault("ws.max_message_bytes", DefaultWSMaxMessageBytes)
+	v.SetDefault("ws.ping_interval", DefaultWSPingInterval)
+	v.SetDefault("ws.read_timeout", DefaultWSReadTimeout)
 
 	// Per pod. Counts against Postgres max_connections with every other pool
 	// (docs/sizing-and-tiers.md, "Postgres connection budget").
@@ -299,6 +326,16 @@ func Load() (*Config, error) {
 	// not a request for unbounded reads.
 	if cfg.WS.MaxMessageBytes <= 0 {
 		cfg.WS.MaxMessageBytes = DefaultWSMaxMessageBytes
+	}
+	if cfg.WS.PingInterval <= 0 {
+		cfg.WS.PingInterval = DefaultWSPingInterval
+	}
+	// A timeout within two pings would end healthy sessions on one late pong.
+	if cfg.WS.ReadTimeout < 2*cfg.WS.PingInterval {
+		cfg.WS.ReadTimeout = max(DefaultWSReadTimeout, 3*cfg.WS.PingInterval)
+	}
+	if cfg.RabbitMQ.MaxMessageBytes <= 0 {
+		cfg.RabbitMQ.MaxMessageBytes = DefaultRabbitMQMaxMessageBytes
 	}
 
 	if cfg.Otel.ExporterOtlpEndpoint == "" {

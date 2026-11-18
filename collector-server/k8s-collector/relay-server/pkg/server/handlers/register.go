@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -95,10 +96,17 @@ var envelopeRequestIDAtEnd = regexp.MustCompile(`"request_id"\s*:\s*"([^"\\]*)"(
 // why this does not use the connection's SetReadLimit: gorilla answers a
 // message over that limit by closing the connection, which fails every other
 // request in flight to the agent, not just the one with the huge reply.
-func readAgentMessage(ws *websocket.Conn, limit int64) ([]byte, *oversizedMessage, error) {
+//
+// onProgress, if set, runs each time part of the message arrives. The caller
+// uses it to push the read deadline out, so the deadline bounds silence on
+// the socket rather than how long a large message takes to arrive.
+func readAgentMessage(ws *websocket.Conn, limit int64, onProgress func()) ([]byte, *oversizedMessage, error) {
 	_, r, err := ws.NextReader()
 	if err != nil {
 		return nil, nil, err
+	}
+	if onProgress != nil {
+		r = progressReader{r: r, onProgress: onProgress}
 	}
 	head, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
@@ -121,6 +129,41 @@ func readAgentMessage(ws *websocket.Conn, limit int64) ([]byte, *oversizedMessag
 		}
 	}
 	return nil, &oversizedMessage{RequestID: id, Size: int64(len(head)) + rest}, nil
+}
+
+// progressReader calls onProgress after every read that returned data.
+type progressReader struct {
+	r          io.Reader
+	onProgress func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.onProgress()
+	}
+	return n, err
+}
+
+// legacyReadTimeout is the read timeout for agents older than 0.1.0, and for
+// every session until its greeting says which agent it is. Those agents' ping
+// handling is not known to keep up with a short timeout, so they keep the
+// value the relay always had.
+const legacyReadTimeout = 40 * time.Second
+
+// readTimeoutFor picks the read timeout for a session from the agent version
+// its greeting reported. 0.1.0 and later (the Go k8s agent, and every proxy
+// agent) answer pings from their own reader goroutine while requests run, so
+// they get the configured timeout.
+func readTimeoutFor(agentType, version string, configured time.Duration) time.Duration {
+	if agentType == db.AgentTypeProxy {
+		return configured
+	}
+	v := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if v == "" || strings.HasPrefix(v, "0.0.") {
+		return legacyReadTimeout
+	}
+	return configured
 }
 
 // oversizedReply is the reply handed to the request whose agent reply was
@@ -281,11 +324,13 @@ func RegisterHandler(
 		}
 		defer ws.Close() // nolint:errcheck
 
-		const (
-			writeWait = 10 * time.Second
-			pongWait  = 40 * time.Second
-		)
-		ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
+		const writeWait = 10 * time.Second
+		// Until the greeting names the agent, assume an old one.
+		pongWait := legacyReadTimeout
+		extendReadDeadline := func() {
+			ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
+		}
+		extendReadDeadline()
 
 		// wsMu serializes all writes (WriteMessage + WriteControl) to the
 		// websocket connection.  gorilla/websocket requires that callers
@@ -295,7 +340,7 @@ func RegisterHandler(
 		// 1) Handle client pings: reset deadline & reply with Pong
 		ws.SetPingHandler(func(appData string) error {
 			// reset our read deadline
-			ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
+			extendReadDeadline()
 			// send back a Pong frame with the same payload
 			wsMu.Lock()
 			defer wsMu.Unlock()
@@ -306,9 +351,9 @@ func RegisterHandler(
 			)
 		})
 
-		// 2) (Optional) If you ever send pings to the client, keep this to reset on their Pong:
+		// 2) The agent's pongs to our pings (see the pinger) refresh it too.
 		ws.SetPongHandler(func(string) error {
-			ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
+			extendReadDeadline()
 			return nil
 		})
 		ws.SetCloseHandler(func(code int, text string) error {
@@ -319,7 +364,7 @@ func RegisterHandler(
 
 		// —— initial greeting ——
 		maxMessageBytes := cfg.WS.MaxMessageBytes
-		greet, over, err := readAgentMessage(ws, maxMessageBytes)
+		greet, over, err := readAgentMessage(ws, maxMessageBytes, extendReadDeadline)
 		if err != nil {
 			logger.Error("greeting read failed", "err", err)
 			return
@@ -340,6 +385,7 @@ func RegisterHandler(
 			ProtocolVersion string `json:"protocol_version"`
 			Version         string `json:"version"` // legacy single-field form
 		}
+		greetedVersion := ""
 		if err := json.Unmarshal(greet, &greeting); err != nil {
 			logger.Warn("greeting parse failed, skipping version persistence", "err", err)
 		} else {
@@ -347,6 +393,7 @@ func RegisterHandler(
 			if version == "" {
 				version = greeting.Version
 			}
+			greetedVersion = version
 			if err := store.UpdateAgentVersion(ctx, accountID, agentType, version, greeting.AgentCommit, greeting.AgentBuildTime, greeting.ProtocolVersion); err != nil {
 				logger.Error("failed to persist agent version from greeting", "err", err, "account", accountID, "agent_type", agentType)
 			} else if version != "" || greeting.AgentCommit != "" {
@@ -359,6 +406,11 @@ func RegisterHandler(
 				)
 			}
 		}
+
+		// The reader goroutine below is the only one that reads pongWait after
+		// this point; the handlers run inside its reads.
+		pongWait = readTimeoutFor(agentType, greetedVersion, cfg.WS.ReadTimeout)
+		extendReadDeadline()
 
 		// —— update relay connection status when agent connects successfully ——
 		connTransitioned, connTenant, connectedAt, cerr := store.UpdateRelayConnectionStatus(ctx, accountID, agentType, true, sessionStart)
@@ -477,8 +529,7 @@ func RegisterHandler(
 
 		// —— pinger: send periodic pings to keep the connection alive through LBs ——
 		eg.Go(func() error {
-			const pingInterval = 30 * time.Second
-			ticker := time.NewTicker(pingInterval)
+			ticker := time.NewTicker(cfg.WS.PingInterval)
 			defer ticker.Stop()
 			for {
 				select {
@@ -555,8 +606,8 @@ func RegisterHandler(
 		eg.Go(func() error {
 			var dispatch datasourceDispatch
 			for {
-				ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
-				raw, over, err := readAgentMessage(ws, maxMessageBytes)
+				extendReadDeadline()
+				raw, over, err := readAgentMessage(ws, maxMessageBytes, extendReadDeadline)
 				if err != nil {
 					if ce, ok := err.(*websocket.CloseError); ok {
 						logger.Info("ws read closed", "code", ce.Code)

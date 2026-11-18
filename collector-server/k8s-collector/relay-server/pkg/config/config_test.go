@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 )
 
 func captureLogs(fn func()) string {
@@ -91,6 +92,31 @@ func TestLoadWSMaxMessageBytes(t *testing.T) {
 		}
 		if cfg.WS.MaxMessageBytes != tc.want {
 			t.Errorf("RELAY_WS_MAX_MESSAGE_BYTES=%q: MaxMessageBytes = %d, want %d", tc.env, cfg.WS.MaxMessageBytes, tc.want)
+		}
+	}
+}
+
+func TestLoadWSPingAndReadTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		ping, read         string
+		wantPing, wantRead time.Duration
+	}{
+		{"", "", DefaultWSPingInterval, DefaultWSReadTimeout},
+		{"10s", "45s", 10 * time.Second, 45 * time.Second},
+		{"0", "-1s", DefaultWSPingInterval, DefaultWSReadTimeout},
+		// A timeout under two pings is raised.
+		{"5s", "8s", 5 * time.Second, DefaultWSReadTimeout},
+		{"30s", "", 30 * time.Second, 90 * time.Second},
+	} {
+		t.Setenv("RELAY_WS_PING_INTERVAL", tc.ping)
+		t.Setenv("RELAY_WS_READ_TIMEOUT", tc.read)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if cfg.WS.PingInterval != tc.wantPing || cfg.WS.ReadTimeout != tc.wantRead {
+			t.Errorf("ping=%q read=%q: got %s/%s, want %s/%s", tc.ping, tc.read,
+				cfg.WS.PingInterval, cfg.WS.ReadTimeout, tc.wantPing, tc.wantRead)
 		}
 	}
 }
