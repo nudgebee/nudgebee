@@ -159,7 +159,9 @@ const KubernetesHelmUpgradeRecommendation = ({ accountId, showUpdatedEmptyData =
             component: (
               <Stack>
                 <Text value={item.recommendation.Installed?.version || '-'} />
-                <Datetime value={item.recommendation.Installed.date} />
+                {item.recommendation.Installed?.date && item.recommendation.Installed.date != '0001-01-01T00:00:00Z' && (
+                  <Datetime value={item.recommendation.Installed.date} />
+                )}
               </Stack>
             ),
           });
@@ -167,7 +169,9 @@ const KubernetesHelmUpgradeRecommendation = ({ accountId, showUpdatedEmptyData =
             component: (
               <Stack>
                 <Text value={item.recommendation.Latest?.version || '-'} />
-                {item.recommendation.Latest.date != '0001-01-01T00:00:00Z' && <Datetime value={item.recommendation.Latest.date} />}
+                {item.recommendation.Latest?.date && item.recommendation.Latest.date != '0001-01-01T00:00:00Z' && (
+                  <Datetime value={item.recommendation.Latest.date} />
+                )}
               </Stack>
             ),
           });

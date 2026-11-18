@@ -27,7 +27,7 @@ const (
 	defaultTrivyImage     = "ghcr.io/nudgebee/trivy:0.76.1-nb2"
 	defaultPopeyeImage    = "ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2"
 	defaultKubeBenchImage = "ghcr.io/nudgebee/kube-bench:v0.16.0-nb2"
-	defaultNovaImage      = "ghcr.io/nudgebee/nova:2026-11-01T06-52-28_672e9c0c399afd5b92709ce34a52434e6f05d603"
+	defaultNovaImage      = "ghcr.io/nudgebee/nova:2026-11-18T11-12-50_61d38c02d15ce03f7c09d22891e7fc2193a8b139"
 )
 
 func envOr(key, fallback string) string {
