@@ -702,6 +702,11 @@ services-server:
   fullnameOverride: services-server
   # Carries ADMIN_EMAIL and the bundled agent's credential when either is in use.
   extraEnvFromSecret: 'nudgebee-bootstrap'
+  # Pod-log access for the diagnostics bundle. Keep in step with
+  # nudgebee_secret.DIAGNOSTICS_ENABLED: set both to false to drop the Role.
+  diagnostics:
+    rbac:
+      create: true
   env:
     NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf'
     TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb3'

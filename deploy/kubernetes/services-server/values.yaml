@@ -220,6 +220,10 @@ env:
 # Read-only Role on this namespace's pods, pod logs and events, used by the
 # support diagnostics bundle. Without it the bundle still generates; its pods
 # and logs sections report a permission error.
+# Off by default: the feature is off by default (DIAGNOSTICS_ENABLED), and the
+# Role lets the API server's token read every pod's logs. The self-hosted
+# install chart (deploy/kubernetes/nudgebee) turns it on; turn it off there
+# together with DIAGNOSTICS_ENABLED.
 diagnostics:
   rbac:
-    create: true
+    create: false
