@@ -73,3 +73,49 @@ describe('FollowupHistory', () => {
     expect(screen.getAllByText('delete from t')).toHaveLength(2);
   });
 });
+
+describe('FollowupHistory write review (#44555)', () => {
+  const approval = (review) => ({
+    type: 'followup-question',
+    tool: 'followup-question',
+    asked_at: '2026-10-03T09:16:00Z',
+    last_updated_at: '2026-10-03T09:17:00Z',
+    response: {
+      text: 'yes',
+      status: 'COMPLETED',
+      message_config: JSON.stringify({
+        followupType: 'tool_confirmation',
+        toolName: 'kubectl_execute',
+        question: 'Tool(kubectl_execute) is trying to update cluster resources.\nCommand - kubectl scale deploy web --replicas=3',
+        ...(review ? { review } : {}),
+      }),
+    },
+  });
+
+  it('shows no assessment for an approval without a review, and keeps the command', () => {
+    render(<FollowupHistory followups={[approval()]} />);
+    expect(screen.queryByTestId('followup-review')).not.toBeInTheDocument();
+    expect(screen.getByText('kubectl scale deploy web --replicas=3')).toBeInTheDocument();
+  });
+
+  it("shows the approval's assessment beside the command", () => {
+    render(
+      <FollowupHistory
+        followups={[
+          approval({
+            impact: 'Scales web to 3 replicas.',
+            undo: 'kubectl scale deploy web --replicas=2',
+            reversible: 'yes',
+            prior_state_seen: false,
+          }),
+        ]}
+      />
+    );
+    const block = screen.getByTestId('followup-review');
+    expect(block).toHaveTextContent("Assistant's assessment — may be wrong");
+    expect(block).toHaveTextContent('Affects: Scales web to 3 replicas.');
+    expect(block).toHaveTextContent('Undo: kubectl scale deploy web --replicas=2');
+    expect(screen.getByTestId('followup-review-prior-state')).toBeInTheDocument();
+    expect(screen.getByText('kubectl scale deploy web --replicas=3')).toBeInTheDocument();
+  });
+});

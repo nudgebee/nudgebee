@@ -8,6 +8,7 @@ import { Chip } from '@ui/Chip';
 import Divider from '@ui/Divider';
 import { ds } from '@utils/colors';
 import { describeFollowup } from '../utils/followupRecord';
+import FollowupReview from './FollowupReview';
 
 const OUTCOME = {
   approved: { text: 'Approved', tone: 'success' },
@@ -107,6 +108,7 @@ const FollowupRow = ({ followup }) => {
           </Box>
         </Tooltip>
       )}
+      <FollowupReview review={record.review} />
       <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], minWidth: 0 }}>
         <Label tone={outcome.tone}>{outcome.text}</Label>
         {record.detail && (
