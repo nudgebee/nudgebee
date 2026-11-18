@@ -528,6 +528,7 @@ var narrowCapabilityReads = map[string]bool{
 	"im_message_send":   false,
 	"memory_write":      false,
 	"propose_fix":       false, // records a new plan version
+	"record_verdict":    false, // records the follow-up run's verdict
 	"recommendation_record_ticket_resolution": false,
 	"remediation_generate":                    false, // only drafts a plan, but declared OriginBoundWrite (tools/tool_account_scopes.go)
 	"recommendation_set_dismissal":            false,
