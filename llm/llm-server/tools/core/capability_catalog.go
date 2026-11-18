@@ -531,6 +531,7 @@ var narrowCapabilityReads = map[string]bool{
 	"recommendation_record_ticket_resolution": false,
 	"remediation_generate":                    false, // only drafts a plan, but declared OriginBoundWrite (tools/tool_account_scopes.go)
 	"recommendation_set_dismissal":            false,
+	"record_verdict":                          false, // records the follow-up verdict on the run
 	"run_step":                                false,
 	"schedule_recheck":                        false,
 	"trigger_cis_scan":                        false, // starts a scan, though it declares itself a read
