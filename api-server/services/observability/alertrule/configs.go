@@ -458,11 +458,12 @@ func getSignozCredentials(sc *security.RequestContext, accountId string) (signoz
 	return creds, nil
 }
 
-// listSignozWebhookTokens returns the tokens of the account's enabled SigNoz
-// webhook integrations. A SigNoz notification channel belongs to this account
-// only when its URL carries one of them: the token, not the path, is what the
-// webhook receiver resolves the account from.
-func listSignozWebhookTokens(sc *security.RequestContext, accountId string) ([]string, error) {
+// listWebhookTokens returns the tokens of the account's enabled webhook
+// integrations of integrationType (signoz_webhook, splunk_observability_webhook).
+// A provider-side notification channel belongs to this account only when its URL
+// carries one of them: the token, not the path, is what the webhook receiver
+// resolves the account from.
+func listWebhookTokens(sc *security.RequestContext, accountId, integrationType string) ([]string, error) {
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get database manager: %w", err)
@@ -473,11 +474,11 @@ func listSignozWebhookTokens(sc *security.RequestContext, accountId string) ([]s
 		FROM integrations i
 		JOIN integrations_cloud_accounts ica ON ica.integration_id = i.id
 		JOIN integration_config_values icv ON icv.integration_id = i.id AND icv.name = 'token'
-		WHERE i.type = 'signoz_webhook' AND i.status = 'enabled'
+		WHERE i.type = $3 AND i.status = 'enabled'
 		  AND i.tenant_id = $1 AND ica.cloud_account_id = $2 AND icv.value <> ''`,
-		sc.GetSecurityContext().GetTenantId(), accountId)
+		sc.GetSecurityContext().GetTenantId(), accountId, integrationType)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list signoz webhook integrations: %w", err)
+		return nil, fmt.Errorf("failed to list %s integrations: %w", integrationType, err)
 	}
 	return tokens, nil
 }

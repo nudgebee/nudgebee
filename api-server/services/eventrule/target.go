@@ -207,6 +207,9 @@ var muteEventSources = map[string][]string{
 	// Splunk Observability Cloud events carry the detector name as aggregation_key,
 	// as the rule does.
 	"splunk_observability_webhook": {"splunk_observability_webhook"},
+	// A detector Nudgebee authored in Splunk Observability Cloud notifies that same
+	// webhook, and its row's alert is the detector name the webhook keys events on.
+	"splunk": {"splunk_observability_webhook"},
 }
 
 // MuteEventSources returns the event sources a mute of this rule source covers,
