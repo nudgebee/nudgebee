@@ -28,6 +28,13 @@ type ObservabilityTraceMetadata struct {
 	Provider  string `json:"provider"`
 }
 
+// The values of ObservabilityLogResponse.EmptyReason, as services-server sends them.
+const (
+	LogEmptyNoMatch       = "no_match"
+	LogEmptyStreamUnknown = "stream_unknown"
+	LogEmptyUnknownLabel  = "unknown_label"
+)
+
 type ObservabilityLogResponse struct {
 	Logs     []ObservabilityLog       `json:"logs"`
 	Metadata ObservabilityLogMetadata `json:"metadata"`
@@ -44,6 +51,12 @@ type ObservabilityLogResponse struct {
 	// widened a narrow one, or defaulted or reset a missing or inverted one.
 	// Empty when the read ran over the window asked for.
 	WindowNote string `json:"window_note,omitempty"`
+	// EmptyReason and EmptyIsAuthoritative are services-server's account of an empty
+	// line read, passed through unchanged: why it is empty (LogEmptyNoMatch,
+	// LogEmptyStreamUnknown, LogEmptyUnknownLabel; "" when not known) and whether the
+	// source holds every workload's logs, so that an empty no-match is the answer.
+	EmptyReason          string `json:"empty_reason,omitempty"`
+	EmptyIsAuthoritative bool   `json:"empty_is_authoritative,omitempty"`
 
 	// Mode is LogResultModeCount when the backend answered a count-mode request
 	// (QueryBuilder.Count) with counts instead of lines; empty for a line read. The

@@ -194,7 +194,7 @@ func fetchLogCount(ctx *security.RequestContext, source LogSource, req FetchLogR
 	// and it is also what a mistyped label or value produces. Count mode always checks
 	// before returning one, whether or not the request set validate_request.
 	if runErr != nil || rows.Total == 0 {
-		if suggestion := diagnoseEmptyLogQuery(ctx, source, q.Request, prep.referencedLabels, prep.referencedValues, prep.filteringMap, runErr, runErr == nil); suggestion != "" {
+		if suggestion, _ := diagnoseEmptyLogQuery(ctx, source, q.Request, prep.referencedLabels, prep.referencedValues, prep.filteringMap, runErr, runErr == nil); suggestion != "" {
 			result.Suggestion = suggestion
 			if runErr == nil {
 				result.setCountTotal(0)

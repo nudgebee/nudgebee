@@ -187,3 +187,16 @@ func TestReadOnlyCheckResults_ReportsAValidationRejection(t *testing.T) {
 
 	assert.Contains(t, agent.readOnlyCheckResults(stepBudgetTestContext(), wf), "- The server rejects this definition as saved: ")
 }
+
+// TestDefaultLogProviderContext: a LogQL provider's line names the language. An
+// automation built on a ClickHouse-logs cluster must not get its log step in SQL (#43219).
+func TestDefaultLogProviderContext(t *testing.T) {
+	for _, provider := range []string{"loki", "otel_clickhouse"} {
+		line := defaultLogProviderContext(provider)
+		assert.Contains(t, line, "Default log provider: "+provider)
+		assert.Contains(t, line, "LogQL, never SQL", provider)
+	}
+	line := defaultLogProviderContext("datadog")
+	assert.Contains(t, line, "query syntax depends on provider")
+	assert.NotContains(t, line, "LogQL")
+}

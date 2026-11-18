@@ -1127,6 +1127,25 @@ type PartialLogSource interface {
 	QueryLogsPartial(ctx *security.RequestContext, req FetchLogRequest) ([]OutputLog, bool, error)
 }
 
+// AuthoritativeEmptyLogSource is a LogSource that holds every workload's logs for the
+// account (its collector ships every pod's output), so an empty result that matched
+// nothing is the answer. A source without it makes no such claim.
+type AuthoritativeEmptyLogSource interface {
+	EmptyResultIsAuthoritative() bool
+}
+
+// setEmptyResultFields fills EmptyReason and EmptyIsAuthoritative on an empty
+// lines-mode result: reason is the diagnosis' finding, or "" when none ran.
+func setEmptyResultFields(result *FetchLogsResult, source LogSource, reason string) {
+	if result.Mode != LogResultModeLines || len(result.Logs) > 0 || result.Partial {
+		return
+	}
+	result.EmptyReason = reason
+	if a, ok := source.(AuthoritativeEmptyLogSource); ok {
+		result.EmptyIsAuthoritative = a.EmptyResultIsAuthoritative()
+	}
+}
+
 func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_ FetchLogsResult, retErr error) {
 	defer func() {
 		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
@@ -1213,10 +1232,21 @@ func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_
 	// message in Suggestion rather than an error: the diagnosis successfully determined
 	// what to fix, it didn't fail.
 	countsOnly := countsQueryMatched(details)
+	emptyReason := ""
 	if fetchLogRequest.ValidateRequest && (err != nil || (len(logs) == 0 && !countsOnly)) {
-		if suggestion := diagnoseEmptyLogQuery(ctx, source, fetchLogRequest, referencedLabels, referencedValues, filteringMap, err, len(logs) == 0); suggestion != "" {
-			return FetchLogsResult{Mode: mode, Logs: []OutputLog{}, Query: usedQuery, Provider: provider, Suggestion: suggestion}, nil
+		suggestion, reason := diagnoseEmptyLogQuery(ctx, source, fetchLogRequest, referencedLabels, referencedValues, filteringMap, err, len(logs) == 0)
+		if suggestion != "" {
+			result := FetchLogsResult{Mode: mode, Logs: []OutputLog{}, Query: usedQuery, Provider: provider, Suggestion: suggestion}
+			setEmptyResultFields(&result, source, reason)
+			return result, nil
 		}
+		// An expanded workload filter (app = redis across every kind) is never value
+		// checked, and a read paged past the last match is not "nothing matched": in
+		// either case the target is not confirmed.
+		if len(expandedKeys) > 0 || fetchLogRequest.Offset > 0 {
+			reason = ""
+		}
+		emptyReason = reason
 	}
 	if err != nil {
 		// Carry the executed query and resolved provider even on failure: the
@@ -1230,6 +1260,7 @@ func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_
 
 	result := FetchLogsResult{Mode: mode, Logs: logs, Query: usedQuery, Provider: provider, Partial: partial}
 	applyLogQueryDetails(&result, details, fetchLogRequest.Limit, fetchLogRequest.Offset, partial, fetchLogRequest.IncludeRaw)
+	setEmptyResultFields(&result, source, emptyReason)
 	return result, nil
 }
 
@@ -1311,7 +1342,10 @@ func snapshotReferencedWhere(source LogSource, where query.QueryWhereClause, exp
 }
 
 // diagnoseEmptyLogQuery explains a query that matched nothing or failed, and returns the
-// actionable message, or "" when it finds nothing to blame.
+// actionable message, or "" when it finds nothing to blame, with the FetchLogsResult
+// EmptyReason the finding stands for: LogEmptyNoMatch only when the value check
+// confirmed every referenced value present on an empty (non-errored) result, "" when
+// there is no result to describe or a check failed open.
 //
 // Such a result is frequently caused by a mistyped label NAME (e.g. "service_nam") or a
 // mistyped label VALUE (e.g. namespace="prodd"). Some backends silently return zero rows
@@ -1320,7 +1354,7 @@ func snapshotReferencedWhere(source LogSource, where query.QueryWhereClause, exp
 // unknown label names, then (2) unknown label values with closest-match suggestions.
 // Best-effort: each check fails open when it can't establish the provider's label/value
 // set, so a legitimately-empty query falls through unchanged.
-func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req FetchLogRequest, referencedLabels map[string]struct{}, referencedValues map[string][]whereFieldValue, filteringMap map[string]string, backendErr error, empty bool) string {
+func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req FetchLogRequest, referencedLabels map[string]struct{}, referencedValues map[string][]whereFieldValue, filteringMap map[string]string, backendErr error, empty bool) (string, string) {
 	// One structured line per diagnosis run, so the trigger rate and hit rate are
 	// queryable in Loki (filter on msg="log_query_empty_result_diagnosis"). "outcome"
 	// distinguishes which check produced the hint the agent then rewrites against
@@ -1339,7 +1373,7 @@ func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req F
 
 	if verr := validateReferencedLabels(ctx, source, req, referencedLabels, filteringMap); verr != nil {
 		outcome = "unknown_label_name"
-		return verr.Error()
+		return verr.Error(), LogEmptyUnknownLabel
 	}
 	// The otel_clickhouse translator refuses a value its column never holds before the
 	// query runs (a level outside the six its level expression produces, such as "err"),
@@ -1350,19 +1384,23 @@ func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req F
 	var refused *logql2ch.Error
 	if errors.As(backendErr, &refused) && refused.Kind == logql2ch.KindUnknownValue {
 		outcome = "translator_refused"
-		return refused.Error()
+		return refused.Error(), LogEmptyUnknownLabel
 	}
 	// Value suggestions only apply to a query that ran cleanly but matched nothing.
 	// On a backend error the empty result isn't a "wrong value" signal — the value-set
 	// fetch would be unreliable and the real error is the more useful thing to surface —
 	// so gate this specifically on an empty (non-errored) result.
 	if backendErr == nil && empty {
-		if verr := validateReferencedLabelValues(ctx, source, req, referencedValues); verr != nil {
+		confirmed, verr := checkReferencedLabelValues(ctx, source, req, referencedValues)
+		if verr != nil {
 			outcome = "unknown_label_value"
-			return verr.Error()
+			return verr.Error(), LogEmptyStreamUnknown
+		}
+		if confirmed {
+			return "", LogEmptyNoMatch
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // resolveResultLogProvider names the provider a result came from. The canonical (v2)
@@ -1924,8 +1962,17 @@ func labelValueExists(ctx *security.RequestContext, source LogSource, fetchLogRe
 // legitimately-empty query is never blocked. `referencedValues` is in provider label space
 // (mapping was applied upstream in FetchLogs), matching the space QueryLabelValues expects.
 func validateReferencedLabelValues(ctx *security.RequestContext, source LogSource, fetchLogRequest FetchLogRequest, referencedValues map[string][]whereFieldValue) error {
+	_, err := checkReferencedLabelValues(ctx, source, fetchLogRequest, referencedValues)
+	return err
+}
+
+// checkReferencedLabelValues is validateReferencedLabelValues, also reporting whether
+// every referenced label value was confirmed present: at least one label was checked,
+// and every check got a listing and matched it. A check that failed open (a lookup
+// error, an empty listing) or a query with nothing to check is not confirmed.
+func checkReferencedLabelValues(ctx *security.RequestContext, source LogSource, fetchLogRequest FetchLogRequest, referencedValues map[string][]whereFieldValue) (bool, error) {
 	if len(referencedValues) == 0 {
-		return nil
+		return false, nil
 	}
 
 	lineContent := make(map[string]struct{}, len(lineContentFields))
@@ -1959,6 +2006,7 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 	// did, deterministically, regardless of which probe happens to finish first.
 	_, scoped := source.(ScopedLogLabelValuesSource)
 	errs := make([]error, len(labels))
+	checked := make([]bool, len(labels))
 	eg := new(errgroup.Group)
 	eg.SetLimit(labelValidationMaxConcurrency)
 	for i := range labels {
@@ -1997,6 +2045,7 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 			if err != nil || len(labelValues) == 0 {
 				return nil
 			}
+			checked[i] = true
 			// A page returned at exactly the cap is truncated. Its values are still real, so a
 			// filter missing from it is still worth confirming — but the closest match to a wrong
 			// value may be one of the ones we never saw, so it must not be offered as a suggestion.
@@ -2012,10 +2061,14 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 
 	for _, err := range errs {
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	confirmed := len(labels) > 0
+	for _, c := range checked {
+		confirmed = confirmed && c
+	}
+	return confirmed, nil
 }
 
 // otherExactFilters returns the labels other than label that the query pins to a

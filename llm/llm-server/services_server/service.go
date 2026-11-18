@@ -441,6 +441,10 @@ func QueryLogs(ctx security.RequestContext, request LogQueryRequest) (core.Obser
 		SeriesNote string                                 `json:"series_note"`
 		Truncated  bool                                   `json:"truncated"`
 		Count      *core.ObservabilityLogCountDetails     `json:"count"`
+		// EmptyReason / EmptyIsAuthoritative: why an empty line read is empty, and
+		// whether the source holds every workload's logs. Absent from older servers.
+		EmptyReason          string `json:"empty_reason"`
+		EmptyIsAuthoritative bool   `json:"empty_is_authoritative"`
 	}
 	if err = common.UnmarshalJson(jsonBody, &body); err != nil {
 		return observabilityResp, err
@@ -448,6 +452,8 @@ func QueryLogs(ctx security.RequestContext, request LogQueryRequest) (core.Obser
 
 	observabilityResp.Logs = body.Logs
 	observabilityResp.Suggestion = body.Suggestion
+	observabilityResp.EmptyReason = body.EmptyReason
+	observabilityResp.EmptyIsAuthoritative = body.EmptyIsAuthoritative
 	if body.Query != "" {
 		observabilityResp.Metadata.Query = body.Query
 	}
