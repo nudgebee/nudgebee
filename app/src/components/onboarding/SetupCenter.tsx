@@ -79,6 +79,7 @@ import { Chip } from '@ui/Chip';
 import { Label } from '@ui/Label';
 import { Select } from '@ui/Select';
 import { Modal } from '@ui/Modal';
+import { CodeBlock } from '@ui/CodeBlock';
 import { ProgressBar } from '@ui/ProgressBar';
 import { Skeleton } from '@ui/Skeleton';
 import { EmptyState } from '@ui/EmptyState';
@@ -259,6 +260,22 @@ const DEDICATED_ACCOUNT_MODALS: Record<string, React.ComponentType<any>> = {
 const CHAT_OAUTH_INSTALL_URLS: Record<string, string> = {
   SLACK: '/api/integrations/slack/install',
 };
+
+/**
+ * OpenTelemetry (`otel_clickhouse`) is agent-only: its schema holds just the
+ * two default-provider flags, which is why the Integrations page offers no Add
+ * for it (`ListIntegrations.jsx`'s `canAddAccount`). The agent creates the row
+ * itself once it reports traces, so Setup shows how to turn that on (#41895).
+ * The install commands (`K8sAccountModal`, `K8sAgentInstallDialog`) set both
+ * values to false in their minimal install; this turns them back on. The repo
+ * lines come first because the agent may have been installed from another machine.
+ */
+const OTEL_AGENT_ENABLE_COMMAND = `helm repo add nudgebee-agent https://nudgebee.github.io/k8s-agent/
+helm repo update
+helm upgrade nudgebee-agent nudgebee-agent/nudgebee-agent \\
+  --namespace nudgebee-agent --reuse-values \\
+  --set opentelemetry-collector.enabled=true \\
+  --set clickhouse.enabled=true`;
 
 /**
  * A knowledge base row, as `apiKnowledgeBase.getKnowledgeBases('')` (the same
@@ -2568,6 +2585,32 @@ const SetupCenter = () => {
               Add {brandTitle ? `the ${brandTitle} app` : 'the app'} to a team in Microsoft Teams, then open the link it posts (or @mention it) to
               connect that team. Come back to this tab afterwards - it picks up the new team on its own.
             </Typography>
+          </Modal>
+        ) : integrationModal.type === 'otel_clickhouse' && !integrationModal.editData ? (
+          <Modal
+            open
+            handleClose={() => closeIntegrationModal(false)}
+            title='Connect OpenTelemetry'
+            subtitle='Traces come in through the agent on your cluster - nothing to fill in here.'
+            actionButtons={
+              <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--ds-space-3)', p: `var(--ds-space-3) var(--ds-space-5)` }}>
+                <Button id='close-otel-connect-btn' tone='secondary' size='md' onClick={() => closeIntegrationModal(false)}>
+                  Close
+                </Button>
+              </Box>
+            }
+          >
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)', p: 'var(--ds-space-5)', pt: 0 }}>
+              <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', lineHeight: 1.5 }}>
+                The agent&apos;s OpenTelemetry collector receives your services&apos; traces and stores them in ClickHouse on the cluster. The agent
+                install command turns both off, so turn them on:
+              </Typography>
+              <CodeBlock code={OTEL_AGENT_ENABLE_COMMAND} language='bash' />
+              <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', lineHeight: 1.5 }}>
+                Then send your services&apos; traces to the collector over OTLP. Traces is marked done here once the agent reports them, which can
+                take a few minutes.
+              </Typography>
+            </Box>
           </Modal>
         ) : DedicatedAccountModal ? (
           <DedicatedAccountModal

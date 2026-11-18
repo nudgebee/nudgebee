@@ -848,6 +848,23 @@ describe('SetupCenter', () => {
     open.mockRestore();
   });
 
+  // #41895: OpenTelemetry is agent-only, so its schema form held nothing but the
+  // two default-provider checkboxes. Setup shows how to turn it on instead.
+  it('shows how to turn on the agent OpenTelemetry collector instead of the empty form', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    render(<SetupCenter />);
+
+    fireEvent.click(await screen.findByText('Telemetry'));
+    fireEvent.click(await screen.findByTestId('setup-provider-otel'));
+
+    expect(await screen.findByTestId('ds-modal-stub-title')).toHaveTextContent('Connect OpenTelemetry');
+    expect(screen.getByText(/--set opentelemetry-collector.enabled=true/)).toBeInTheDocument();
+    expect(screen.queryByTestId('integration-modal')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Close'));
+    await waitFor(() => expect(screen.queryByTestId('ds-modal-stub')).not.toBeInTheDocument());
+  });
+
   it('refreshes readiness once the Slack/Teams popup closes', async () => {
     mockGetAllAccount.mockResolvedValue(payload([k8s]));
     render(<SetupCenter />);
