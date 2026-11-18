@@ -25,6 +25,8 @@ from benchmark_server.models.benchmark_run import (
 )
 from benchmark_server.utils import run_manager
 
+_real_reconcile = run_manager.reconcile_waiting_tests
+
 
 @compiles(JSONB, "sqlite")
 def _jsonb_on_sqlite(type_, compiler, **kw):
@@ -789,3 +791,157 @@ def test_a_failed_skip_comes_back_as_an_error_not_a_crash(monkeypatch):
     )
 
     assert result.error_category == ErrorCategory.NETWORK and result.data is None
+
+
+# --- runs that must finish on their own -------------------------------------
+
+
+class _Resp:
+    status_code = 200
+
+    def __init__(self, body):
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+def test_a_wait_with_no_pending_question_keeps_polling(monkeypatch):
+    from benchmark_server.utils import llm_client
+
+    question = {"question": "Allow this change?", "agent_id": "a1"}
+    pending = iter([[], [question]])
+    monkeypatch.setattr(llm_client.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_client, "_service_token", lambda: "")
+    monkeypatch.setattr(llm_client, "_transform_conversation_response", lambda c: c)
+    monkeypatch.setattr(llm_client, "_extract_followup_data", lambda c: None)
+    monkeypatch.setattr(llm_client, "_extract_all_followups", lambda c: next(pending))
+    monkeypatch.setattr(
+        llm_client.requests,
+        "post",
+        lambda *a, **k: _Resp({"data": {"status": "WAITING"}}),
+    )
+
+    result = llm_client._poll_for_result(
+        {"data": {"conversation_id": "c1"}}, "a", "t", "u", timeout=60, poll_interval=0
+    )
+
+    assert result.status == "WAITING" and result.followups == [question]
+
+
+def _reconcile(monkeypatch, conversation):
+    from benchmark_server.utils import llm_client
+
+    monkeypatch.setattr(llm_client, "fetch_conversation", lambda *a: conversation)
+    monkeypatch.setattr(run_manager, "_stamp_answer_duration", lambda *a: None)
+    return _real_reconcile("run1", nudge_complete=False)
+
+
+def _age_test(Session, seconds):
+    db = Session()
+    db.query(BenchmarkTestResult).filter_by(run_id="run1").update(
+        {"updated_at": datetime.now() - timedelta(seconds=seconds)},
+        synchronize_session=False,
+    )
+    db.commit()
+    db.close()
+
+
+def test_a_wait_with_no_pending_question_is_still_running(sqlite_db, monkeypatch):
+    from benchmark_server.utils.llm_client import LLMResult
+
+    _add_run(sqlite_db)
+    _add_test(sqlite_db, "run1", 0, "waiting", conversation_id="c1")
+
+    _reconcile(monkeypatch, LLMResult(status="WAITING", followups=[]))
+
+    assert _statuses(sqlite_db) == {0: "running"}
+
+
+def test_an_unattended_run_gives_up_on_a_test_stuck_too_long(sqlite_db, monkeypatch):
+    from benchmark_server.utils.llm_client import LLMResult
+
+    monkeypatch.delenv("BENCHMARK_HARD_TIMEOUT_SEC", raising=False)
+    _add_run(sqlite_db, unattended=True)
+    _add_test(sqlite_db, "run1", 0, "running", conversation_id="c1")
+    _age_test(sqlite_db, run_manager.UNATTENDED_HARD_TIMEOUT_SEC + 60)
+
+    _reconcile(monkeypatch, LLMResult(status="IN_PROGRESS"))
+
+    assert _statuses(sqlite_db) == {0: "timeout"}
+
+
+def test_a_dashboard_run_keeps_waiting_for_a_person(sqlite_db, monkeypatch):
+    from benchmark_server.utils.llm_client import LLMResult
+
+    monkeypatch.delenv("BENCHMARK_HARD_TIMEOUT_SEC", raising=False)
+    _add_run(sqlite_db)
+    _add_test(sqlite_db, "run1", 0, "running", conversation_id="c1")
+    _age_test(sqlite_db, run_manager.UNATTENDED_HARD_TIMEOUT_SEC + 60)
+
+    _reconcile(monkeypatch, LLMResult(status="IN_PROGRESS"))
+
+    assert _statuses(sqlite_db) == {0: "running"}
+
+
+class _InlineThread:
+    def __init__(self, target, args=(), daemon=None):
+        self._target, self._args = target, args
+
+    def start(self):
+        self._target(*self._args)
+
+
+def test_finishing_a_run_emails_the_report_once(sqlite_db, monkeypatch):
+    sent = []
+    monkeypatch.setattr(run_manager, "_send_report_email", sent.append)
+    monkeypatch.setattr(run_manager.threading, "Thread", _InlineThread)
+    _add_run(sqlite_db)
+    _add_test(sqlite_db, "run1", 0, "pass")
+
+    assert run_manager.complete_run("run1") is True
+    assert run_manager.complete_run("run1") is True
+
+    assert sent == ["run1"]
+
+
+def test_a_run_with_a_waiting_test_sends_nothing_yet(sqlite_db, monkeypatch):
+    sent = []
+    monkeypatch.setattr(run_manager, "_send_report_email", sent.append)
+    monkeypatch.setattr(run_manager.threading, "Thread", _InlineThread)
+    _add_run(sqlite_db)
+    _add_test(sqlite_db, "run1", 0, "waiting")
+
+    assert run_manager.complete_run("run1") is False
+    assert sent == []
+
+
+def test_the_report_goes_to_the_runs_owner_and_ccs(sqlite_db, monkeypatch):
+    import os as _os
+
+    from benchmark_server.utils import db_utils, email_utils
+
+    _add_run(sqlite_db, cc_emails=["cc@example.com"])
+    report = {
+        "metadata": {"run_name": "Weekly Nubi benchmark", "agent": "nubi"},
+        "summary": {"overall_accuracy": 91.5},
+    }
+    monkeypatch.setattr(run_manager, "get_report", lambda run_id: report)
+    monkeypatch.setattr(db_utils, "get_user_email", lambda uid: f"{uid}@example.com")
+    sent = []
+
+    def _capture(to, subject, body, attachments, cc):
+        sent.append((to, subject, cc, _os.path.exists(attachments[0])))
+
+    monkeypatch.setattr(email_utils, "_send_email_sync", _capture)
+
+    run_manager._send_report_email("run1")
+
+    assert sent == [
+        (
+            "u@example.com",
+            "Weekly Nubi benchmark Benchmark Report - 91.5% Accuracy",
+            ["cc@example.com"],
+            True,
+        )
+    ]

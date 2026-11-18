@@ -477,6 +477,15 @@ def _poll_for_result(
                         single = None
                     if single:
                         followups = [single]
+                if not followups:
+                    # Status still shows the followup we just answered; the agent
+                    # hasn't resumed yet. Keep polling (the loop sleeps at its top)
+                    # instead of reporting a wait nobody can act on.
+                    logger.info(
+                        "Conversation %s WAITING with no pending followup yet",
+                        conversation_id,
+                    )
+                    continue
                 logger.info(
                     "Conversation %s WAITING for %d followup(s): %s",
                     conversation_id,

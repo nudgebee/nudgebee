@@ -372,8 +372,6 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
         f"Starting {agent} agent benchmark for user {user_id} (account: {account_id})"
     )
 
-    benchmark_trigger_time = datetime.now()
-
     # Fetch user email from DB
     email = get_user_email(user_id)
     if not email:
@@ -470,7 +468,7 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
             is_complete = await asyncio.to_thread(run_manager.complete_run, run_id)
             if not is_complete:
                 logger.info(
-                    "Run %s has tests waiting for followups, skipping report email",
+                    "Run %s has tests waiting for followups; report is emailed once they finish",
                     run_id,
                 )
                 return
@@ -486,37 +484,8 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
                 )
                 return
 
-            summary = report_data.get("summary", {})
-            email_body = build_benchmark_email(
-                report_data,
-                display_date=benchmark_trigger_time.strftime("%B %d, %Y at %H:%M UTC"),
-            )
-
-            import tempfile
-
-            report_file = os.path.join(
-                tempfile.gettempdir(), f"benchmark_report_{agent}_{run_id}.json"
-            )
-            with open(report_file, "w") as f:
-                json.dump(report_data, f, indent=2)
-
-            run_label = report_data.get("metadata", {}).get("run_name") or agent.upper()
-            await send_email_async(
-                email,
-                f"{run_label} Benchmark Report - {summary.get('overall_accuracy', 'N/A')}% Accuracy",
-                email_body,
-                attachments=[report_file],
-                cc_emails=cc_emails,
-            )
-
-            try:
-                os.unlink(report_file)
-            except OSError:
-                pass
-
-            logger.info(
-                "Orchestrator: completed %s benchmark, emailed %s", agent, email
-            )
+            # complete_run emails the report.
+            logger.info("Orchestrator: completed %s benchmark", agent)
             return
 
         except Exception as e:
@@ -717,7 +686,8 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
         is_complete = await asyncio.to_thread(run_manager.complete_run, run_id)
         if not is_complete:
             logger.info(
-                "Run %s has tests waiting for followups, skipping report email", run_id
+                "Run %s has tests waiting for followups; report is emailed once they finish",
+                run_id,
             )
             return
 
@@ -735,43 +705,8 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
             )
             return
 
-        summary = report_data.get("summary", {})
-
-        # Create email body
-        email_body = build_benchmark_email(
-            report_data,
-            display_date=benchmark_trigger_time.strftime("%B %d, %Y at %H:%M UTC"),
-        )
-
-        # Write report to temp file for email attachment
-        import tempfile
-
-        report_file = os.path.join(
-            tempfile.gettempdir(),
-            f"benchmark_report_{agent}_{run_id}.json",
-        )
-        with open(report_file, "w") as f:
-            json.dump(report_data, f, indent=2)
-
-        # Send email
-        run_label = report_data.get("metadata", {}).get("run_name") or agent.upper()
-        await send_email_async(
-            email,
-            f"{run_label} Benchmark Report - {summary.get('overall_accuracy', 'N/A')}% Accuracy",
-            email_body,
-            attachments=[report_file],
-            cc_emails=cc_emails,
-        )
-
-        # Clean up temp file
-        try:
-            os.unlink(report_file)
-        except OSError:
-            pass
-
-        logger.info(
-            f"Successfully completed {agent} benchmark and sent email to {email}"
-        )
+        # complete_run emails the report.
+        logger.info("Completed %s benchmark", agent)
 
     except Exception as e:
         logger.exception(f"Error during {agent} benchmark execution or notification")
