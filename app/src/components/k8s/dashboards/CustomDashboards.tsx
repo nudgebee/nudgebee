@@ -192,7 +192,10 @@ const CustomDashboards: React.FC = () => {
       nubiDraftHandled.current = false;
       return;
     }
-    if (nubiDraftHandled.current) return;
+    // The permission check below reads the accounts, so wait until they have
+    // loaded (null until then). An empty list still takes the draft, so a user
+    // with no accounts is told why and it cannot reopen later.
+    if (nubiDraftHandled.current || allCluster == null) return;
     nubiDraftHandled.current = true;
     const [pathAndQuery, hash] = (router.asPath || '').split('#');
     const [path, queryString] = (pathAndQuery || '').split('?');
@@ -206,8 +209,14 @@ const CustomDashboards: React.FC = () => {
       snackbar.error('The generated dashboard was not found. Open it again from the conversation.');
       return;
     }
-    if (!hasWriteAccess(stashed.accountId)) {
-      snackbar.error('You do not have permission to create dashboards for that account.');
+    // The same rule as New dashboard → Generate on this page and as the save:
+    // write access to some account, and the panels' account one this user can see.
+    if (!canWrite) {
+      snackbar.error('You do not have permission to create dashboards.');
+      return;
+    }
+    if (!accountOptions.some((o) => o.value === stashed.accountId)) {
+      snackbar.error('The account this dashboard was generated for is not available to you.');
       return;
     }
     // The preview lives on the listing; a draft already open in the editor is
@@ -215,7 +224,7 @@ const CustomDashboards: React.FC = () => {
     setDraftDashboard(null);
     setMode({ name: 'list' });
     setNubiDraft(stashed);
-  }, [nubiDraftRequested, router]);
+  }, [nubiDraftRequested, router, allCluster, accountOptions, canWrite]);
 
   /** Opens a dashboard for authoring — the same screen as viewing it, already in edit mode. */
   const openForEdit = (id: string) => {

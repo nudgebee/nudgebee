@@ -18,7 +18,7 @@ import KubernetesSecurityDetails from '@components/recommendations/security/Kube
 import { Box, Grid, Typography } from '@mui/material';
 import SafeIcon from '@shared/icons/SafeIcon';
 import PropTypes from 'prop-types';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ds } from '@utils/colors';
 import { unwrapTypedValueString } from '@utils/common';
 import { convertToReadableFormat } from 'src/utils/common';
@@ -36,7 +36,12 @@ import { toast } from '@ui/Toast';
 import { useRouter } from 'next/router';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import { useOptionalNubiGlobalChat } from '@context/NubiGlobalChatContext';
-import { DASHBOARD_BUILDER_SOURCE, NUBI_DRAFT_PARAM, stashGeneratedDashboard } from '@components/k8s/dashboards/generatedDashboard';
+import {
+  DASHBOARD_BUILDER_SOURCE,
+  NUBI_DRAFT_PARAM,
+  extractGeneratedDashboard,
+  stashGeneratedDashboard,
+} from '@components/k8s/dashboards/generatedDashboard';
 
 const KubernetesLLMRequestResponse = (props) => {
   const [sentFeedback, setSentFeedback] = useState({});
@@ -51,8 +56,16 @@ const KubernetesLLMRequestResponse = (props) => {
   // Each answer opens its own turn: after a follow-up the latest turn may not be
   // a dashboard, and the one shown above this button still is.
   const conversationRow = props.conversationJson?.data?.llm_conversations?.[0];
-  const thisMessage = conversationRow?.llm_conversation_messages?.find((m) => m?.id === props.toolCall?.id);
-  const canOpenAsDashboard = conversationRow?.source === DASHBOARD_BUILDER_SOURCE && thisMessage?.status === 'COMPLETED';
+  // The source marks the whole conversation, not this turn: a follow-up asked in
+  // it is answered as plain chat. So the button is offered only where this turn's
+  // own answer reads as a dashboard (which also requires the turn to have completed).
+  const canOpenAsDashboard = useMemo(
+    () =>
+      conversationRow?.source === DASHBOARD_BUILDER_SOURCE &&
+      Boolean(props.toolCall?.id) &&
+      'model' in extractGeneratedDashboard(conversationRow, props.toolCall.id),
+    [conversationRow, props.toolCall?.id]
+  );
   const handleOpenAsDashboard = () => {
     const error = stashGeneratedDashboard(conversationRow, props.toolCall?.id);
     if (error) {
