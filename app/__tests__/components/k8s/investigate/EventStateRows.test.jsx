@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
 import apiKubernetes from '@api1/kubernetes';
 import { EventOccurrenceRows, EventStateRows, useEventOccurrence } from '@components/k8s/investigate/EventStateRows';
 
@@ -39,6 +40,15 @@ describe('EventStateRows', () => {
     // "Closed"; the duration sits beside it.
     expect(screen.getByText('Closed')).toBeInTheDocument();
     expect(screen.getByText('lasted 5m')).toBeInTheDocument();
+  });
+
+  // State and the triage Status row read as the same thing, so the State row always says what it
+  // means, even when there is nothing specific to add (no end time).
+  it('explains what the State row means, with or without a per-state hint', async () => {
+    const user = userEvent.setup();
+    render(<EventStateRows row={{ ...row, ends_at: null }} />);
+    await user.hover(screen.getByTestId('event-lifecycle-state-hint'));
+    expect(await screen.findByText(/as reported by its source/)).toBeInTheDocument();
   });
 });
 

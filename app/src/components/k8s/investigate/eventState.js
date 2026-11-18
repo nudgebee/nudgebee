@@ -18,6 +18,11 @@ const DAY = 24 * HOUR;
 
 const ENDED_STATUSES = ['CLOSED', 'RESOLVED'];
 
+// What the "State" row means at all, shown before the per-state hint. Users read State and the
+// triage Status row as the same thing; this says which one answers which question.
+export const EVENT_STATE_INFO =
+  'Whether the alert is still going on, as reported by its source. Closed means the source reported an end, or someone closed it by hand. It does not say whether your team has dealt with it; that is the Status row.';
+
 export const OPEN_EVENT_HINT =
   'The source has not reported this as ended. One-time signals such as an OOM kill or a crash are never reported as ended and stay open until they are closed automatically, so check whether it recurred to know if it is still happening.';
 

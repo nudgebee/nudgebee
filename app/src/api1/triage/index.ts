@@ -1122,6 +1122,9 @@ export const TRIAGE_SCORE_INFO =
 export const SOURCE_SEVERITY_INFO =
   "The original urgency level assigned by the source monitoring/alerting system, based on that tool's built-in rules or your configured thresholds";
 
+export const TRIAGE_STATUS_INFO =
+  'Where your team is with this event: not reviewed yet, needs action, snoozed, or resolved. It is separate from State, so an alert that has stopped firing can still be Open here until someone reviews it.';
+
 export const TRIAGE_STATUS_TOOLTIPS: Record<string, string> = {
   OPEN: 'No triage done yet. Awaiting review.',
   ACTION_REQUIRED: 'Triaged. Waiting on action from your team.',
@@ -1129,7 +1132,7 @@ export const TRIAGE_STATUS_TOOLTIPS: Record<string, string> = {
   SUPPRESSED: 'Events from this issue will not trigger alerts.',
   DROPPED: 'Issue dismissed and excluded from triage.',
   DUPLICATE: 'Automatically identified as a duplicate.',
-  RESOLVED: 'Issue has been resolved.',
+  RESOLVED: 'Marked as fixed, or as needing no further action.',
 };
 
 export function getTriageStatusTooltip(status: string, snoozedUntil?: string): string {

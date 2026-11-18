@@ -27,7 +27,7 @@ import { AlertNotifications, useAlertDeliveries } from '@components/k8s/investig
 import { eventWhen } from '@components/k8s/investigate/eventState';
 import k8sApi from '@api1/kubernetes';
 import AlertPlaybookDrawer, { OPEN_ALERT_PLAYBOOK, useAlertPlaybookSummary } from '@components/k8s/investigate/AlertPlaybookDrawer';
-import { SOURCE_SEVERITY_INFO } from '@api1/triage';
+import { SOURCE_SEVERITY_INFO, TRIAGE_STATUS_INFO, getTriageStatusTooltip } from '@api1/triage';
 import { describeContainerMemory } from '@components/k8s/investigate/podFacts';
 import { hasWriteAccess, getUserSession, isTenantAdmin } from '@lib/auth';
 import { snackbar } from '@shared/snackbarService';
@@ -583,11 +583,13 @@ function InvestigateSidebar({
           )}
           {/* The triage-status dropdown is its own field, not part of the score — split
               out of the Triage row per the triage-score design handoff. */}
-          <Row label='Status'>
+          <Row label='Status' info={TRIAGE_STATUS_INFO}>
             <NBStatusBadge
               eventId={row?.id}
               currentStatus={row?.nb_status || 'OPEN'}
               snoozedUntil={row?.snoozed_until}
+              disableSnoozeTooltip
+              tooltipTitle={getTriageStatusTooltip(row?.nb_status || 'OPEN', row?.snoozed_until)}
               onStatusChange={(newStatus, snoozedUntil) => {
                 onRowChange((prev) => ({ ...prev, nb_status: newStatus, snoozed_until: snoozedUntil ?? null }));
               }}
