@@ -434,8 +434,10 @@ const Tabs = ({
                         margin: 0,
                       },
                       textTransform: 'none',
-                      ...(opt.disabled ? { opacity: 0.5 } : {}),
-                      ...(hardDisabled ? { cursor: 'not-allowed' } : {}),
+                      // A soft-disabled (permission-gated) tab stays navigable, so
+                      // it reads the same as any other tab -- only a hard-disabled
+                      // one (no tooltip, genuinely unreachable) dims.
+                      ...(hardDisabled ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
                     }}
                   />
                 );

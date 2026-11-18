@@ -247,7 +247,12 @@ const VmPage = () => {
     );
   }
 
-  if (canReadCloud && !accounts.length) {
+  // Same empty state whether there are genuinely zero self-hosted accounts or
+  // the caller lacks cloud:Read (getSelfHostedAccounts' catch above already
+  // resolves either case to []): VmEmptyState's own hasWriteAccess() check
+  // already swaps its CTA for "Need admin permission..." for the latter, so a
+  // grants-only user without cloud:Read gets that instead of the bare 403.
+  if (!accounts.length) {
     return (
       <Box sx={{ p: ds.space[6] }}>
         <VmEmptyState onAccountCreated={() => loadAccounts(true)} />

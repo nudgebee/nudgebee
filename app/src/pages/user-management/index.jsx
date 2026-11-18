@@ -324,6 +324,21 @@ export default function UserManagement() {
     });
   }, [session, baseTitle, bcortexEnabled]);
 
+  // hasAdminSurfaceAccess() (not hasReadAccess()) — any one admin-module
+  // grant passes this; per-tab gating above then hides the rest.
+  const pageAccessible = hasAdminSurfaceAccess();
+
+  // Forces every tab disabled when access is fully denied — Overview has no
+  // `module`, so the per-tab gating above never catches it on its own.
+  const visibleFilterOptions = React.useMemo(() => {
+    if (pageAccessible) return filterOptions;
+    return filterOptions.map((opt) => ({
+      ...opt,
+      disabled: true,
+      tabOptions: opt.tabOptions?.map((sub) => ({ ...sub, disabled: true })),
+    }));
+  }, [filterOptions, pageAccessible]);
+
   const [selectedFilter, setSelectedFilter] = React.useState(null);
   // Which sub-tab is active within the selected top-level filter, when it has
   // tabOptions (only Access & Users today). Meaningless — and ignored — otherwise.
@@ -354,7 +369,7 @@ export default function UserManagement() {
   };
 
   useEffect(() => {
-    if (!filterOptions.length) return;
+    if (!visibleFilterOptions.length) return;
     const syncFromHash = () => {
       const hashRaw =
         (typeof window !== 'undefined' && window.location.hash) || (router.asPath.includes('#') ? `#${router.asPath.split('#')[1]}` : '');
@@ -370,7 +385,7 @@ export default function UserManagement() {
       // instead of this effect silently steering the user elsewhere. Only a
       // hash that matches nothing at all falls through to the "steer to the
       // first reachable tab" branch below.
-      const current = filterOptions.find((opt) => opt.fragment === fragment);
+      const current = visibleFilterOptions.find((opt) => opt.fragment === fragment);
       if (current) {
         setSelectedFilter(current.value);
         setSelectedSubFilter(resolveSubFilter(current, subFragment));
@@ -380,7 +395,7 @@ export default function UserManagement() {
       // the user can actually open (e.g. an Audit-Read-only user lands on Audit
       // Log, not a disabled default) and sync the hash, so AnchorComponent's
       // highlight follows the body instead of sitting on the disabled default.
-      const firstEnabled = filterOptions.find((opt) => !opt.disabled);
+      const firstEnabled = visibleFilterOptions.find((opt) => !opt.disabled);
       if (!firstEnabled) {
         setSelectedFilter(0);
         setSelectedSubFilter(0);
@@ -400,17 +415,9 @@ export default function UserManagement() {
     syncFromHash();
     window.addEventListener('hashchange', syncFromHash);
     return () => window.removeEventListener('hashchange', syncFromHash);
-  }, [filterOptions, router.asPath]);
+  }, [visibleFilterOptions, router.asPath]);
 
-  // Same gate the sidebar's own "Admin" nav item uses (layout/index.jsx) — a
-  // user who can't see that nav entry shouldn't be able to reach any of its
-  // tabs (Access & Users — Users/Groups/Roles/Ownership/Audit Log — Notification
-  // Rules, Integrations, Tenant Settings) via a typed/bookmarked URL either.
-  // hasAdminSurfaceAccess() (not hasReadAccess()) is what the sidebar uses, so a custom-role holder with a grant on an
-  // Admin-page module (e.g. audits:Read) can open the page — the per-section
-  // disabled-tab gating above then hides sections they lack Read on.
-
-  const selectedOption = filterOptions[selectedFilter];
+  const selectedOption = visibleFilterOptions[selectedFilter];
   const activeSubOption = selectedOption?.tabOptions?.[selectedSubFilter];
   const SelectedBody = activeSubOption?.Body ?? selectedOption?.Body;
   const activeDescription = activeSubOption?.description ?? selectedOption?.description;
@@ -420,16 +427,12 @@ export default function UserManagement() {
     return <Loader />;
   }
 
-  if (!hasAdminSurfaceAccess()) {
-    return <PermissionDeniedContent />;
-  }
-
   return (
     <>
       <AnchorComponent
         manageRoute={true}
         options={selectedOption?.options || []}
-        filterOptions={filterOptions}
+        filterOptions={visibleFilterOptions}
         onChangeFilter={(val, subVal) => {
           setSelectedFilter(val);
           setSelectedSubFilter(subVal ?? 0);

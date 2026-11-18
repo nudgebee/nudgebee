@@ -140,6 +140,23 @@ type TableDefinition struct {
 	// clause still bounds the result. Leave false for tables whose NULL-account
 	// rows are sensitive or global-only.
 	TenantWideReadable bool
+	// TenantWideOpenToAll lets ANY authenticated tenant member read this
+	// table's tenant-wide rows (account_id IS NULL) with no module grant or
+	// built-in role at all — for data that carries nothing account-scoped
+	// (e.g. feature flags: every role has to read its own tenant's flags to
+	// render feature-gated UI, hasFeatureAccess). An ungranted caller is
+	// restricted to exactly those rows regardless of what their own request
+	// asked for (service.go reuses accountScopeClause with zero accounts, the
+	// same resolution an account-scoped role with no accounts gets) — which
+	// only resolves to the NULL-account rows when TenantWideReadable is ALSO
+	// true; without it the fallback silently returns zero rows instead, so set
+	// both together. Requires AccountIdColumnName. Set this only when the
+	// NULL-account rows themselves carry nothing sensitive or account-scoped
+	// — same bar as GlobalCatalog below, one level narrower. This is strictly
+	// more permissive than TenantWideReadable (it removes the grant
+	// requirement entirely, not just widens an existing grant's reach), so
+	// weigh it the same way: wrong on a sensitive table, right on a handful.
+	TenantWideOpenToAll bool
 	// GlobalCatalog marks a table that holds no tenant data (feature list,
 	// anomaly types, alert-rule knowledge base), so any caller may read it
 	// without a tenant filter. A table with no TenantIdColumnName that is not a
@@ -10966,15 +10983,24 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		// Feature flags are tenant settings — the standalone `featureflags` module
-		// was folded into `tenants`. Keep in lockstep with MODULE_ALIASES in
-		// app/src/lib/permissionCatalog.ts: featureflags_list classifies as
-		// tenants:Read at the gateway, so the query engine must accept the same
-		// grant or the call clears the gateway and 403s here.
+		// was folded into `tenants`. GetTenantFeatureFlags and GetAccountFeatureFlags
+		// (app/src/lib/auth.tsx) are two GraphQL operation names over the SAME
+		// `featureflags_list` action, which is `tenant_agnostic: true` in
+		// actions.yaml — the gateway no longer checks this module for either one.
+		// This PermissionModule is what actually still gates a specific-account
+		// read: TenantWideOpenToAll below only opens the account_id IS NULL rows,
+		// so a caller without tenants:Read asking for one account's flags still
+		// gets Access Denied here, in the query engine, not at the gateway.
 		PermissionModule: "tenants",
 		// Tenant-wide feature flags (account_id IS NULL) must be readable by
 		// account-scoped users; otherwise b-Cortex tabs show "not enabled for
 		// your tenant" for Account Admin/Readonly roles (#34510).
 		TenantWideReadable: true,
+		// Every role has to read its own tenant's flags to render feature-gated
+		// UI (hasFeatureAccess's GetTenantFeatureFlags, which asks only for
+		// account_id IS NULL rows) — not an account-scoped read, so no grant
+		// should be required for it either.
+		TenantWideOpenToAll: true,
 		Columns: map[string]ColumnDefinition{
 			"id":                {Type: ColumnDefinitionTypeString, Def: "id"},
 			"feature_id":        {Type: ColumnDefinitionTypeString, Def: "feature_id"},

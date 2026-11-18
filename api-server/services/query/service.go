@@ -95,8 +95,9 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 				// this table's module (dynamic RBAC). A Read grant — or Write, which
 				// implies Read — authorizes a tenant-wide read (the tenant_id filter
 				// above is the only restriction), so it skips this account-restriction
-				// block entirely. Everyone else must hold an account/namespace role to
-				// read a subset.
+				// block entirely. Everyone else must hold an account/namespace role or
+				// a scoped grant to read a subset — or, for a TenantWideOpenToAll
+				// table, falls back to its tenant-wide rows instead of being denied.
 				accountIdColumnName := tableDef.AccountIdColumnName
 				if accountIdColumnName == "" {
 					return QueryResponse{
@@ -107,10 +108,10 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 					}, nil
 				}
 
-				// A built-in account/namespace role reads its accounts PLUS the
-				// accounts the caller's grants for this table's module are bound to:
-				// account_admin on A and a grant bound to B reads both (#43860).
 				if slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_ADMIN_ROLE) || slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_READ_ADMIN_ROLE) {
+					// A built-in account/namespace role reads its accounts PLUS the
+					// accounts the caller's grants for this table's module are bound to:
+					// account_admin on A and a grant bound to B reads both (#43860).
 					accountIds := context.GetSecurityContext().ListAccountIdsWithGrants(tableDef.PermissionModule)
 					if tableDef.AccountScope != nil {
 						accountScope = tableAccountScope(tableDef, accountIds)
@@ -156,6 +157,14 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 						})
 					}
 					accountScope = withExtraAccountScope(accountScope, tableDef, scopedAccountIds, context.GetSecurityContext().GetUserId())
+				} else if tableDef.TenantWideOpenToAll {
+					// No account access of any kind on this table's module: fall
+					// back to its tenant-wide (account_id IS NULL) rows rather than
+					// denying outright — the same resolution accountScopeClause
+					// gives an account-scoped role with zero accounts. A caller
+					// with real account access (the branches above) still sees
+					// that account's own rows too.
+					query.Where.And = append(query.Where.And, accountScopeClause(accountIdColumnName, nil, tableDef.TenantWideReadable))
 				} else {
 					return QueryResponse{
 						Errors: []common.Error{

@@ -322,7 +322,7 @@
   "executions_aggregate": "workflows:Read",
   "executions_list": "workflows:Read",
   "featureflag_upsert": "tenants:Write",
-  "featureflags_list": "tenants:Read",
+  "featureflags_list": "",
   "features_list": "tenants:Read",
   "forecast_generate": "metrics:Execute",
   "gcp_list_projects": "gcp:Read",

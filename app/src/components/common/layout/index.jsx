@@ -16,7 +16,6 @@ import { LayoutHeaderActionSlot } from '@shared/layout/LayoutHeaderActionSlot';
 import {
   getUserSession,
   withAuth,
-  hasAdminSurfaceAccess,
   hasReadAccess,
   hasFeatureAccess,
   isGrantsOnlyUser,
@@ -245,9 +244,9 @@ const SubNavFlyout = ({ item, anchorEl, onMouseEnter, onMouseLeave, onNavigate }
               e.preventDefault();
               onNavigate(resolveNavPath(sub.path, router));
             }}
-            // Permission-gated sub-items stay dimmed but navigable -- see the
-            // matching comment on the rail button above.
-            sx={{ ...styles.flyoutItem, ...(sub.disabled ? { opacity: 0.5 } : {}) }}
+            // Permission-gated sub-items stay navigable and read the same as any
+            // other item -- see the matching comment on the rail button above.
+            sx={styles.flyoutItem}
           >
             <Box component='span' className='flyout-item-icon' sx={styles.flyoutItemIcon}>
               <SafeIcon src={sub.icon} alt='' width={FLYOUT_ICON_PX} height={FLYOUT_ICON_PX} />
@@ -316,10 +315,10 @@ const SideDrawerButton = ({ item = {}, isFlyoutOpen = false, onHoverOpen, onHove
         ...styles.railButton,
         ...(isActive ? styles.activeButton : {}),
         ...(isFlyoutOpen ? styles.railButtonFlyoutOpen : {}),
-        // Permission-gated items stay dimmed but navigable -- the destination
-        // page renders its own 403 (PermissionDeniedContent) for a module the
-        // caller actually lacks, rather than this rail blocking the click.
-        ...(item.disabled ? { opacity: 0.4 } : {}),
+        // Permission-gated items stay navigable and read the same as any other
+        // item -- the destination page renders its own 403
+        // (PermissionDeniedContent) for a module the caller actually lacks,
+        // rather than this rail signaling it ahead of the click.
       }}
     >
       {isActive && <Box sx={styles.activeIndicator} />}
@@ -733,89 +732,96 @@ const PageLayout = ({ children }) => {
         ],
       },
     ];
-    if (hasAdminSurfaceAccess()) {
-      items.push({
-        path: '/user-management',
-        activePaths: ['/accounts'],
-        icon: AdminIcon,
-        text: 'Admin',
-        id: 'admin-sidenav',
-        subItems: [
-          // The admin landing dashboard — first here and first in the page's tab
-          // strip, so it is the default at /user-management. No `module`: it is
-          // visible to anyone who can see the Admin nav item at all.
-          {
-            text: 'Overview',
-            path: '/user-management#overview',
-            id: 'sidenav-admin-overview',
-            icon: SummaryIconBlue,
-          },
-          // Users, Groups, Ownership, Roles and Audit Log all live under this one
-          // Access & Users tab as sub-tabs (#access-users, #access-users/groups,
-          // #access-users/ownership, #access-users/roles, #access-users/audit-log)
-          // — this flyout carries only top-level tabs (see "Keeping Global Search
-          // in sync" in app/CLAUDE.md), so they get one row, not five.
-          {
-            text: 'Access & Users',
-            path: '/user-management#access-users',
-            id: 'sidenav-admin-access-users',
-            modules: ['users', 'usergroups', 'ownership', 'audits'],
-            icon: User1,
-          },
-          {
-            text: 'Integrations',
-            path: '/user-management#integrations',
-            id: 'sidenav-admin-integrations',
-            module: 'integrations',
-            icon: IntegrationsIcon,
-          },
-          {
-            text: 'Notification Rules',
-            path: '/user-management#notification-rules',
-            id: 'sidenav-admin-notifications',
-            module: 'notifications',
-            icon: NotificationIcon1,
-          },
-          // Agents, Tools & MCP, Functions, Providers, Gateway, Egress Filter,
-          // Budgets & Limits, Memory Policy and RCA Format all live under this
-          // one AI & Tools tab as sub-tabs (docs/ia-consolidation-plan.md, PR 3)
-          // — same "one row, not nine" rule as Access & Users above.
-          {
-            text: 'AI & Tools',
-            path: '/user-management#ai-tools',
-            id: 'sidenav-admin-ai-tools',
-            modules: AI_TOOLS_MODULES,
-            icon: AgentIcon,
-          },
-          {
-            text: 'Tenant Settings',
-            path: '/user-management#tenant-settings',
-            id: 'sidenav-admin-tenant-settings',
-            module: 'tenants',
-            icon: SettingsIcon,
-          },
-          // Admin sections registered by extensions (Billing) rather than
-          // hardcoded above. Read from the SAME registry the /user-management
-          // page builds its tabs from, so the flyout cannot drift from the tab
-          // list for anything that's still top-level. Roles is excluded — it
-          // merges into Access & Users as a sub-tab (see filterOptions in
-          // user-management/index.jsx), same reason Ownership isn't listed here
-          // either.
-          //
-          // No `module` is set on purpose: these self-gate via their own
-          // shouldShow(session) and are HIDDEN when it fails, whereas the base
-          // sections above always exist and render disabled-with-a-tooltip.
-          ...userManagementFilters(session)
-            .filter((f) => f.fragment !== 'roles')
-            .map((f) => ({
-              text: f.name,
-              path: `/user-management#${f.fragment}`,
-              id: `sidenav-admin-${f.fragment}`,
-              icon: f.icon,
-            })),
-        ],
-      });
-    }
+    // Users, Groups, Ownership, Roles and Audit Log all live under this one
+    // Access & Users tab as sub-tabs (#access-users, #access-users/groups,
+    // #access-users/ownership, #access-users/roles, #access-users/audit-log)
+    // — this flyout carries only top-level tabs (see "Keeping Global Search
+    // in sync" in app/CLAUDE.md), so they get one row, not five.
+    const adminSubItems = [
+      {
+        text: 'Access & Users',
+        path: '/user-management#access-users',
+        id: 'sidenav-admin-access-users',
+        modules: ['users', 'usergroups', 'ownership', 'audits'],
+        icon: User1,
+      },
+      {
+        text: 'Integrations',
+        path: '/user-management#integrations',
+        id: 'sidenav-admin-integrations',
+        module: 'integrations',
+        icon: IntegrationsIcon,
+      },
+      {
+        text: 'Notification Rules',
+        path: '/user-management#notification-rules',
+        id: 'sidenav-admin-notifications',
+        module: 'notifications',
+        icon: NotificationIcon1,
+      },
+      // Agents, Tools & MCP, Functions, Providers, Gateway, Egress Filter,
+      // Budgets & Limits, Memory Policy and RCA Format all live under this
+      // one AI & Tools tab as sub-tabs (docs/ia-consolidation-plan.md, PR 3)
+      // — same "one row, not nine" rule as Access & Users above.
+      {
+        text: 'AI & Tools',
+        path: '/user-management#ai-tools',
+        id: 'sidenav-admin-ai-tools',
+        modules: AI_TOOLS_MODULES,
+        icon: AgentIcon,
+      },
+      {
+        text: 'Tenant Settings',
+        path: '/user-management#tenant-settings',
+        id: 'sidenav-admin-tenant-settings',
+        module: 'tenants',
+        icon: SettingsIcon,
+      },
+      // Admin sections registered by extensions (Billing) rather than
+      // hardcoded above. Read from the SAME registry the /user-management
+      // page builds its tabs from, so the flyout cannot drift from the tab
+      // list for anything that's still top-level. Roles is excluded — it
+      // merges into Access & Users as a sub-tab (see filterOptions in
+      // user-management/index.jsx), same reason Ownership isn't listed here
+      // either.
+      //
+      // No `module` is set on purpose: these self-gate via their own
+      // shouldShow(session) and are HIDDEN when it fails, whereas the base
+      // sections above always exist and render disabled-with-a-tooltip.
+      ...userManagementFilters(session)
+        .filter((f) => f.fragment !== 'roles')
+        .map((f) => ({
+          text: f.name,
+          path: `/user-management#${f.fragment}`,
+          id: `sidenav-admin-${f.fragment}`,
+          icon: f.icon,
+        })),
+    ];
+    // Always rendered (no hasAdminSurfaceAccess() gate) — the page itself
+    // 403s a user without access; this used to hide the whole tab instead,
+    // e.g. for a custom-role holder with only a per-integration grant.
+    items.push({
+      path: '/user-management',
+      activePaths: ['/accounts'],
+      icon: AdminIcon,
+      text: 'Admin',
+      id: 'admin-sidenav',
+      subItems: [
+        {
+          text: 'Overview',
+          path: '/user-management#overview',
+          id: 'sidenav-admin-overview',
+          icon: SummaryIconBlue,
+          // The admin landing dashboard — first here and first in the page's
+          // tab strip, so it is the default at /user-management. Gated on
+          // every module below it (any one unlocks it, matching
+          // hasAdminSurfaceAccess()'s own "any admin module" check), rather
+          // than its own: nothing here is exclusively Overview's to read.
+          modules: [...new Set(adminSubItems.flatMap((sub) => sub.modules ?? (sub.module ? [sub.module] : [])))],
+        },
+        ...adminSubItems,
+      ],
+    });
     for (const section of extraSections) {
       const at = items.findIndex((item) => item.id === section.before);
       items.splice(at === -1 ? items.length : at, 0, section);

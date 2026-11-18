@@ -244,15 +244,10 @@ const AnchorComponent = ({
             fontWeight: 'var(--ds-font-weight-medium)',
           },
           '&.Mui-selected:hover': { backgroundColor: 'var(--ds-overlay-item-selected-bg)' },
-          // Permission-gated items stay dimmed but navigable -- the destination
-          // page renders its own 403 (PermissionDeniedContent) for a module the
-          // caller actually lacks, rather than this menu blocking the click.
-          ...(item.disabled
-            ? {
-                opacity: 0.5,
-                color: 'var(--ds-gray-500)',
-              }
-            : {}),
+          // Permission-gated items stay navigable and read the same as any
+          // other item -- the destination page renders its own 403
+          // (PermissionDeniedContent) for a module the caller actually lacks,
+          // rather than this menu signaling it ahead of the click.
         }}
       >
         <Box component='span' sx={{ display: 'inline-flex', alignItems: 'center', color: 'inherit', flexShrink: 0 }}>
@@ -608,11 +603,11 @@ const AnchorComponent = ({
                             outline: 'none',
                             boxShadow: '0 0 0 3px var(--ds-blue-100)',
                           },
-                          // Permission-gated tabs stay dimmed but navigable -- the
-                          // destination page renders its own 403
-                          // (PermissionDeniedContent) for a module the caller
-                          // actually lacks, rather than this strip blocking the click.
-                          ...(opt.disabled ? { opacity: 0.5 } : {}),
+                          // Permission-gated tabs stay navigable and read the same
+                          // as any other tab -- the destination page renders its
+                          // own 403 (PermissionDeniedContent) for a module the
+                          // caller actually lacks, rather than this strip
+                          // signaling it ahead of the click.
                         }}
                         aria-disabled={opt.disabled || undefined}
                         aria-owns={anchorEl && !disableHoverSubmenu ? 'mouse-over-popover' : undefined}

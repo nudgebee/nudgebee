@@ -8765,9 +8765,18 @@ actions:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/query'
       forward_client_headers: true
+      # Every signed-in role has to call this to render feature-gated UI
+      # (hasFeatureAccess) — gating it behind tenants:Read false-denied any
+      # grants-only custom-role user without that grant. See forwardAction in
+      # src/lib/rpcGateway.ts.
+      tenant_agnostic: true
       headers:
         - name: X-ACTION-TOKEN
           value_from_env: ACTION_API_SERVER_TOKEN
+    # The role list below is never consulted now (tenant_agnostic skips it
+    # entirely, like product_updates_list above) — kept as documentation of
+    # who used to reach it. The query engine's own PermissionModule still
+    # gates a specific-account read; see feature_flag_v2 in metadata.go.
     permissions:
       - role: tenant_admin
       - role: tenant_admin_readonly

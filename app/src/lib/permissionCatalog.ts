@@ -100,13 +100,14 @@ const MODULE_ALIASES: Record<string, string> = {
   // workflows grant (ResolveAccountScope), so they classify there too.
   executions: 'workflows',
   event: 'events',
-  // Feature flags are tenant settings, not a domain of their own. Their two
-  // reads (featureflags_list, features_list) are app-bootstrap calls EVERY role
-  // has to make to render feature-gated UI, so a separate `featureflags:Read`
-  // checkbox was a grant an admin could only ever get wrong; the one write
-  // (featureflag_upsert) is a Tenant Settings mutation. Folded into `tenants` —
-  // the class still derives from the verb, so the reads land on tenants:Read and
-  // the upsert on tenants:Write, NOT on Read. Keep in lockstep with
+  // Feature flags are tenant settings, not a domain of their own. The one read
+  // an admin actually configures from (features_list, the flag catalog) and the
+  // write (featureflag_upsert) are Tenant Settings concerns, so a separate
+  // `featureflags:Read` checkbox was a grant an admin could only ever get
+  // wrong — folded into `tenants`, the class still deriving from the verb.
+  // featureflags_list (hasFeatureAccess) is EVERY role's bootstrap call to
+  // render feature-gated UI, so it's tenant_agnostic in actions.yaml instead —
+  // see its NON_GRANTABLE_ACTIONS entry below. Keep in lockstep with
   // feature_flag_v2's PermissionModule (api-server/services/query/metadata.go).
   featureflag: 'tenants',
   featureflags: 'tenants',
@@ -343,6 +344,12 @@ const NON_GRANTABLE_MODULES = new Set<string>([
 //     Built-in super_admin_readonly is unaffected — it passes on the
 //     `permissions:` role match, which does not go through classifyAction.
 //
+//   featureflags_list — `tenant_agnostic: true` in actions.yaml (every role's
+//     hasFeatureAccess bootstrap call), so the gateway never consults its
+//     classification. Excluded here too so the role editor doesn't advertise a
+//     tenants:Read grant as the thing unlocking it, when holding it is not
+//     required at all.
+//
 //   customroles_* WRITES — role authoring and role ASSIGNMENT are privilege
 //     administration. A `customroles:Write` grant would let its holder edit the
 //     very role that carries it and tick every module in the matrix, i.e. grant
@@ -354,6 +361,7 @@ const NON_GRANTABLE_MODULES = new Set<string>([
 //     read-only view of the Roles tab.
 const NON_GRANTABLE_ACTIONS = new Set<string>([
   'tenant_list_all',
+  'featureflags_list',
   'customroles_create',
   'customroles_update',
   'customroles_delete',
