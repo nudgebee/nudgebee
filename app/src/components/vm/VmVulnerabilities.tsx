@@ -124,8 +124,26 @@ const STATUS_OPTIONS = [
   { label: 'Dismissed / snoozed', value: 'Dismissed' },
 ];
 
-/** Markdown body for a ticket raised off one CVE finding. */
-const ticketDescription = (finding: VmVulnerability) => {
+/**
+ * Absolute link back to one finding: the Vulnerabilities tab of the finding's
+ * own account, narrowed to its VM and CVE. Built from the finding's account,
+ * not the table's — on the cross-account Security tab that prop is a list.
+ * A link to another tenant's account is handled by /vm's AccountGuard.
+ */
+export const findingHref = (finding: VmVulnerability, origin = typeof window === 'undefined' ? '' : window.location.origin) => {
+  const query = new URLSearchParams({ accountId: finding.account_id });
+  if (finding.resource_id) query.set('vmId', finding.resource_id);
+  if (finding.recommendation?.vuln_id) query.set('vulnId', finding.recommendation.vuln_id);
+  return `${origin}/vm?${query.toString()}#vulnerabilities`;
+};
+
+/**
+ * Markdown body for a ticket raised off one CVE finding. The link back is a bare
+ * URL: Jira gets the body as wiki markup and ServiceNow as plain text, where a
+ * markdown [text](url) would show literally. GitHub and Jira auto-link a bare
+ * URL, and ServiceNow keeps it intact.
+ */
+export const ticketDescription = (finding: VmVulnerability) => {
   const payload = finding.recommendation || {};
   const lines = [
     `**Vulnerability**: ${payload.vuln_id || '-'}`,
@@ -137,6 +155,7 @@ const ticketDescription = (finding: VmVulnerability) => {
   if (payload.cvss_v3_score != null) lines.push(`**CVSS v3**: ${payload.cvss_v3_score}`);
   if (payload.kev) lines.push('**Known exploited vulnerability**: yes');
   if (payload.description) lines.push(`\n${payload.description}`);
+  if (finding.account_id) lines.push(`\n**View finding**: ${findingHref(finding)}`);
   return lines.join('\n');
 };
 
