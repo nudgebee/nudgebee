@@ -12,6 +12,14 @@ type GetConversationDeltaRequest struct {
 	ConversationId string     `json:"conversation_id,omitempty"`
 	SessionId      string     `json:"session_id,omitempty"`
 	Since          *time.Time `json:"since,omitempty"`
+	// ToolCallIds, when set, returns the whole runs (generation messages with
+	// their agents and tool calls) that contain these tool calls, whichever
+	// conversation they are in now and whether or not they are in the first-load
+	// window. The conversation is resolved from the tool calls, so
+	// ConversationId/SessionId may be empty; account and tenant checks still apply.
+	// One read covers one conversation: when the ids span several, only the
+	// runs in the first (by conversation id) are returned. The UI sends one id.
+	ToolCallIds []string `json:"tool_call_ids,omitempty"`
 }
 
 // GetConversationDeltaResponse is the flat-array response shape. Frontend
@@ -25,6 +33,9 @@ type GetConversationDeltaResponse struct {
 	// Cursor is max(updated_at) across all rows in this response. Frontend
 	// stores it and sends it back as `since` on the next poll.
 	Cursor time.Time `json:"cursor"`
+	// OlderRunsOmitted is true when the first load left out older runs (see
+	// initialLoadMessageLimit).
+	OlderRunsOmitted bool `json:"older_runs_omitted"`
 }
 
 type ConversationShell struct {

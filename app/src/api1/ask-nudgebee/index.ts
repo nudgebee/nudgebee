@@ -211,6 +211,7 @@ const GET_LLM_CONVERSATION_V3_QUERY = `
         updated_at
       }
       cursor
+      older_runs_omitted
     }
   }
 `;
@@ -221,6 +222,7 @@ type ConversationV3RawPayload = {
   agents: ConversationV3Agent[];
   tool_calls: ConversationV3ToolCall[];
   cursor: string | null;
+  older_runs_omitted?: boolean;
 };
 
 async function _callConversationV3(opts: {
@@ -228,9 +230,11 @@ async function _callConversationV3(opts: {
   conversationId?: string;
   sessionId?: string;
   since?: string | null;
+  toolCallIds?: string[];
   signal?: AbortSignal;
 }): Promise<{ rawResponse: any; payload: ConversationV3RawPayload | null }> {
   const request: any = { account_id: opts.accountId };
+  if (opts.toolCallIds?.length) request.tool_call_ids = opts.toolCallIds;
   if (opts.conversationId) request.conversation_id = opts.conversationId;
   if (opts.sessionId) request.session_id = opts.sessionId;
   if (opts.since) request.since = opts.since;
@@ -317,6 +321,20 @@ function _assembleConversationLegacyEnvelope(
   return rawResponse;
 }
 
+// The whole runs that hold these tool calls, as the legacy envelope (llm_conversations[0]), whichever
+// conversation they are in now — for a citation into a run the first load left out, or one archived.
+export async function getConversationRunsByToolCalls(opts: { accountId: string; toolCallIds: string[]; signal?: AbortSignal }) {
+  const { rawResponse, payload } = await _callConversationV3({ accountId: opts.accountId, toolCallIds: opts.toolCallIds, signal: opts.signal });
+  const byId = <T extends { id: string }>(rows: T[] | undefined) => new Map((rows ?? []).map((r) => [r.id, r] as [string, T]));
+  return _assembleConversationLegacyEnvelope(
+    rawResponse,
+    payload?.conversation ?? null,
+    byId(payload?.messages),
+    byId(payload?.agents),
+    byId(payload?.tool_calls)
+  );
+}
+
 // True when a cached conversation's last turn failed (every agent status contains 'fail'/'error') — a stale failure callers regenerate instead of re-serving; success/in-progress stay cached.
 export function isFailedCachedConversation(conversations: any[]): boolean {
   const messages = conversations?.[0]?.llm_conversation_messages ?? [];
@@ -347,11 +365,15 @@ export type ConversationFetcher = {
   reset: () => void;
 };
 
+const ACTIVE_MESSAGE_STATUSES = ['IN_PROGRESS', 'WAITING', 'WAITING_FOR_CLIENT_TOOL', 'QUEUED'];
+
 export function createConversationFetcher(): ConversationFetcher {
   let bound: { accountId?: string; conversationId?: string; sessionId?: string } = {};
   let generation = 0;
   let cursor: string | null = null;
   let shell: ConversationV3Shell | null = null;
+  // The first load left out older runs (the server caps it); carried on every envelope.
+  let olderRunsOmitted = false;
   const messages = new Map<string, ConversationV3Message>();
   const agents = new Map<string, ConversationV3Agent>();
   const toolCalls = new Map<string, ConversationV3ToolCall>();
@@ -361,6 +383,7 @@ export function createConversationFetcher(): ConversationFetcher {
     bound = {};
     cursor = null;
     shell = null;
+    olderRunsOmitted = false;
     messages.clear();
     agents.clear();
     toolCalls.clear();
@@ -377,6 +400,7 @@ export function createConversationFetcher(): ConversationFetcher {
     let { rawResponse, payload } = await _callConversationV3({ ...opts, since: cursor });
     if (requestGeneration !== generation) return rawResponse;
     const wasDelta = Boolean(cursor);
+    if (payload?.older_runs_omitted) olderRunsOmitted = true;
     if (payload) {
       if (payload.conversation) shell = payload.conversation;
       payload.messages.forEach((m) => messages.set(m.id, m));
@@ -388,22 +412,35 @@ export function createConversationFetcher(): ConversationFetcher {
       if (
         wasDelta &&
         ['COMPLETED', 'FAILED', 'KILLED', 'TERMINATED'].includes(shell?.status || '') &&
-        [...messages.values()].some((m) => ['IN_PROGRESS', 'WAITING', 'WAITING_FOR_CLIENT_TOOL', 'QUEUED'].includes(m.status))
+        [...messages.values()].some((m) => ACTIVE_MESSAGE_STATUSES.includes(m.status))
       ) {
         const full = await _callConversationV3({ ...opts, since: null });
         if (requestGeneration !== generation || !full.payload?.conversation) return full.rawResponse;
         rawResponse = full.rawResponse;
         payload = full.payload;
+        // The snapshot is only the newest runs (the server caps a first load), so it is merged over
+        // what is loaded rather than replacing it: clearing would drop the older turns this tab shows.
+        // A different conversation behind the same session (one regenerated or archived) is replaced.
+        if (shell?.id !== payload.conversation?.id) {
+          messages.clear();
+          agents.clear();
+          toolCalls.clear();
+          olderRunsOmitted = false;
+        }
+        if (payload.older_runs_omitted) olderRunsOmitted = true;
         shell = payload.conversation;
-        messages.clear();
-        agents.clear();
-        toolCalls.clear();
+        const snapshotIds = new Set(payload.messages.map((m) => m.id));
+        // A cached row still marked active that the snapshot left out is stale: the shell is terminal.
+        [...messages.values()].forEach((m) => {
+          if (!snapshotIds.has(m.id) && ACTIVE_MESSAGE_STATUSES.includes(m.status)) messages.delete(m.id);
+        });
         payload.messages.forEach((m) => messages.set(m.id, m));
         payload.agents.forEach((a) => agents.set(a.id, a));
         payload.tool_calls.forEach((t) => toolCalls.set(t.id, t));
       }
       if (payload.cursor) cursor = payload.cursor;
     }
+    if (rawResponse?.data?.data) rawResponse.data.data.older_runs_omitted = olderRunsOmitted;
     return _assembleConversationLegacyEnvelope(rawResponse, shell, messages, agents, toolCalls);
   };
 

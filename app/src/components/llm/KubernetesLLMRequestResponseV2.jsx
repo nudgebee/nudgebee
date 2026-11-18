@@ -116,14 +116,18 @@ const KubernetesLLMRequestResponse = (props) => {
 
   // Download the full conversation JSON. props.conversationJson is the raw
   // createConversationFetcher() response body the parent already fetched, threaded
-  // down here — so this dumps the entire API response with no extra network call.
+  // down here — so this dumps the loaded conversation with no extra network call.
   const handleDownloadConversation = () => {
     if (!props.conversationJson) {
       toast.error('No conversation data to download');
       return;
     }
     const downloadId = props.sessionId || props.conversationId || props.toolCall?.id || 'conversation';
-    const blob = new Blob([JSON.stringify(props.conversationJson, null, 2)], { type: 'application/json' });
+    // The first load returns only the newest runs; say so in the file rather than let it pass as complete.
+    const body = props.conversationJson?.data?.older_runs_omitted
+      ? { note: 'Only the newest runs of this conversation are included; older runs were not loaded.', ...props.conversationJson }
+      : props.conversationJson;
+    const blob = new Blob([JSON.stringify(body, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

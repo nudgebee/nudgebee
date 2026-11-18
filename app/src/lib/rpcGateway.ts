@@ -547,7 +547,24 @@ export async function forwardAction(opts: ForwardOptions): Promise<ForwardResult
   const upstreamCT = upstream.headers.get('content-type') || '';
   let rawBody: string;
   try {
-    rawBody = await upstream.text();
+    const body = await readUpstreamBodyCapped(upstream, maxUpstreamResponseBytes());
+    if (body === null) {
+      // Buffering, parsing and re-serialising a body this size is what OOM-killed the app pod (a 165 MB
+      // ai_get_conversation_v3): fail this one request instead of every request the pod is serving.
+      const detail = `upstream response exceeded ${maxUpstreamResponseBytes()} bytes`;
+      console.error('%s', `[graphql-gateway] upstream_response_too_large method=${opts.method} url=${upstreamUrl} status=${upstream.status}`);
+      return {
+        ok: false,
+        error: {
+          kind: 'upstream_error',
+          method: opts.method,
+          url: upstreamUrl,
+          status: 502,
+          payload: { message: `${opts.method} failed: ${detail}` },
+        },
+      };
+    }
+    rawBody = body;
   } catch (err: unknown) {
     if (opts.signal?.aborted) return { ok: false, error: abortedError(opts, upstreamUrl) };
     const detail = err instanceof Error ? err.message : String(err);
@@ -599,6 +616,44 @@ export async function forwardAction(opts: ForwardOptions): Promise<ForwardResult
     };
   }
   return { ok: true, payload };
+}
+
+const DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES = 50 * 1024 * 1024;
+
+// Largest upstream body the gateway will buffer; RPC_MAX_UPSTREAM_RESPONSE_BYTES overrides the default.
+export function maxUpstreamResponseBytes(): number {
+  const v = Number(process.env.RPC_MAX_UPSTREAM_RESPONSE_BYTES);
+  return Number.isFinite(v) && v > 0 ? v : DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES;
+}
+
+// Reads the body as text, or returns null (and stops reading) once it passes maxBytes.
+export async function readUpstreamBodyCapped(res: Response, maxBytes: number): Promise<string | null> {
+  if (Number(res.headers.get('content-length')) > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return res.text();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  // Web APIs rather than Buffer: client bundles (auth.tsx, api1/ownership) import this module too.
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    bytes.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 // --- GraphQL bypass --------------------------------------------------------

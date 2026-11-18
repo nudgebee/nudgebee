@@ -1,5 +1,5 @@
 import apiKubernetes from '@api1/kubernetes';
-import apiAskNudgebee, { createConversationFetcher } from '@api1/ask-nudgebee';
+import apiAskNudgebee, { createConversationFetcher, getConversationRunsByToolCalls } from '@api1/ask-nudgebee';
 import MarkDowns from '@shared/viewers/MarkDowns';
 import { Typography, Box, CircularProgress } from '@mui/material';
 import { Link } from '@ui/Link';
@@ -44,6 +44,8 @@ const evidenceList = (steps, analysisMessageId, note) => {
   }
   return { open: true, tasks: analysis?.tasks || [], conversationId: steps.conversationId, note };
 };
+
+const STEP_GONE_NOTE = 'That step is not in this analysis any more, so here are all the steps it took.';
 
 // The URL-hash citations already opened on this page visit (see the hash effect in the card).
 const openedHashCitations = new Set();
@@ -833,10 +835,27 @@ class AskAiCard {
                 })),
               };
               evidenceStepsRef.current = { ...evidenceStepsRef.current, [sessionId]: steps };
-              setEvidence(
-                evidenceForCitation(citation, steps, localAiData?.message_id) ||
-                  evidenceList(steps, localAiData?.message_id, 'That step is not in this analysis any more, so here are all the steps it took.')
-              );
+              const found = evidenceForCitation(citation, steps, localAiData?.message_id);
+              if (found || !citation.rowId) {
+                setEvidence(found || evidenceList(steps, localAiData?.message_id, STEP_GONE_NOTE));
+                return;
+              }
+              // The cited step's run is not among the loaded ones: older than what the first load
+              // returns, or in a conversation archived since. Read that run by the cited step's id.
+              return getConversationRunsByToolCalls({ accountId: event.cloud_account_id, toolCallIds: [citation.rowId] }).then((runRes) => {
+                if (!isMountedRef.current) return;
+                const runConversation = runRes?.data?.data?.llm_conversations?.[0];
+                const runSteps = {
+                  conversationId: runConversation?.id,
+                  messages: (runConversation?.llm_conversation_messages || []).map((m) => ({
+                    id: m.id,
+                    tasks: buildDrawerTasks(m.llm_conversation_agents, m),
+                  })),
+                };
+                setEvidence(
+                  evidenceForCitation(citation, runSteps, localAiData?.message_id) || evidenceList(steps, localAiData?.message_id, STEP_GONE_NOTE)
+                );
+              });
             })
             .catch(() => {
               if (isMountedRef.current) setEvidence({ open: true, tasks: [], note: 'The steps could not be loaded. Close this and try again.' });
