@@ -2,6 +2,7 @@ package optimizer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/temporal"
 )
 
 type Activities struct {
@@ -156,7 +158,12 @@ func (a *Activities) ExecuteTaskActivity(ctx context.Context, taskID string) err
 	// Update DB Status
 	now := time.Now().UTC()
 	task.UpdatedAt = now
-	if taskErr != nil {
+	if refusal, ok := limitRefusal(taskErr); ok {
+		// The rule's own replica limit held: nothing changed, and nothing failed.
+		slog.Info("Task skipped: the rule's limit refused the change", "task_id", taskID, "reason", refusal)
+		task.Status = string(model.AutopilotTaskStatusSkipped)
+		task.Reason = &refusal
+	} else if taskErr != nil {
 		slog.Error("Task failed", "task_id", taskID, "error", taskErr)
 		task.Status = string(model.AutopilotTaskStatusFailed)
 		errMsg := taskErr.Error()
@@ -303,4 +310,14 @@ func (c *SimpleTaskContext) GetDataConverter() converter.DataConverter {
 
 func contains(s, substr string) bool {
 	return strings.Contains(s, substr)
+}
+
+// limitRefusal reports whether a task refused its change because the change
+// went past a limit the task was given, and why.
+func limitRefusal(err error) (string, bool) {
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != k8s.ErrTypeReplicaLimitExceeded {
+		return "", false
+	}
+	return appErr.Message(), true
 }

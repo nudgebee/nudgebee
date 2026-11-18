@@ -1,11 +1,15 @@
 package optimizer
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"nudgebee/runbook/internal/model"
+	"nudgebee/runbook/internal/tasks/k8s"
 
 	"github.com/stretchr/testify/assert"
+	"go.temporal.io/sdk/temporal"
 )
 
 // Only a task that applied the change itself resolves its recommendation.
@@ -36,5 +40,23 @@ func TestClosesRecommendation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, closesRecommendation(tc.taskStatus, tc.output))
 		})
+	}
+}
+
+// A rule's own replica limit holding is a skip with its reason, not a failure;
+// every other error is still a failure.
+func TestLimitRefusal(t *testing.T) {
+	refused := temporal.NewNonRetryableApplicationError("refused: scaling Deployment shop/checkout from 3 to 50 replicas is above this step's max of 10", k8s.ErrTypeReplicaLimitExceeded, nil)
+
+	reason, ok := limitRefusal(refused)
+	assert.True(t, ok)
+	assert.Equal(t, "refused: scaling Deployment shop/checkout from 3 to 50 replicas is above this step's max of 10", reason)
+
+	_, ok = limitRefusal(fmt.Errorf("wrapped: %w", refused))
+	assert.True(t, ok, "a wrapped refusal is still a refusal")
+
+	for _, err := range []error{nil, errors.New("failed to apply patch"), temporal.NewNonRetryableApplicationError("agent not connected", "AgentNotConnected", nil)} {
+		_, ok := limitRefusal(err)
+		assert.False(t, ok, "%v", err)
 	}
 }
