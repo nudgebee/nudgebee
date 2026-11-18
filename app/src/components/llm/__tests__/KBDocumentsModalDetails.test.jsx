@@ -345,6 +345,73 @@ describe('KBDocumentsModal automation plan', () => {
     expect(within(background).getByText('Info only')).toBeInTheDocument();
   });
 
+  it('shows what each step should find, a step too vague to check with its rewrite, and the pages it points at', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({
+      data: {
+        ...PLAN,
+        steps: [
+          {
+            number: 1,
+            title: 'Check the rollout',
+            excerpt: 'all pods Running',
+            excerpt_found: true,
+            step_type: 'check',
+            bucket: 'automatic',
+            expected: 'all pods Running',
+            expected_source: 'document',
+          },
+          {
+            number: 2,
+            title: 'Check the logs',
+            excerpt: 'check the logs',
+            excerpt_found: true,
+            step_type: 'check',
+            bucket: 'no_capability',
+            expected: 'no ERROR lines',
+            expected_source: 'suggested',
+            vague: true,
+            suggested_rewrite: 'Read the last 15 minutes of checkout logs and go on only if there are no ERROR lines.',
+          },
+          {
+            number: 3,
+            title: 'Roll back',
+            excerpt: 'see the Deployment runbook',
+            excerpt_found: true,
+            step_type: 'prose',
+            bucket: 'informational',
+            references: [
+              { text: 'Deployment runbook', status: 'missing' },
+              { text: 'Escalation policy', status: 'found', document_title: 'Escalation Policy' },
+              { text: 'Release notes', status: 'unchecked' },
+            ],
+          },
+        ],
+      },
+      errors: [],
+    });
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+
+    const rollout = (await within(body).findByText('Check the rollout')).closest('tr');
+    expect(rollout).toHaveTextContent('Should find: all pods Running');
+    expect(rollout).not.toHaveTextContent('(suggested)');
+    const logs = within(body).getByText('Check the logs').closest('tr');
+    expect(logs).toHaveTextContent('Should find: no ERROR lines (suggested)');
+    expect(within(logs).getByTestId('kb-document-plan-vague')).toHaveTextContent(
+      'Too vagueSuggested: Read the last 15 minutes of checkout logs and go on only if there are no ERROR lines.'
+    );
+    const rollBack = within(body).getByText('Roll back').closest('tr');
+    expect(within(rollBack).getByTestId('kb-document-plan-reference-missing')).toHaveTextContent(
+      'Reference missing“Deployment runbook” is not in any knowledge base'
+    );
+    expect(rollBack).toHaveTextContent('Refers to “Escalation Policy”, in the knowledge base');
+    expect(rollBack).toHaveTextContent('Refers to “Release notes”; the knowledge bases could not be checked');
+  });
+
   it('shows 0% rather than undefined% when the coverage has no percentage', async () => {
     const { automatable_percent: _dropped, ...coverage } = PLAN.coverage;
     apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(reviewed({ ...PLAN, coverage }));
@@ -563,5 +630,44 @@ describe('sopAutomationBrief', () => {
     expect(brief).not.toContain('orders consumers');
     expect(brief).not.toContain('Never scale');
     expect(brief).toContain('stop the run when an approval is rejected');
+  });
+  it('passes what each step should find as its success condition, and the pages no knowledge base holds', () => {
+    const brief = sopAutomationBrief({
+      title: 'Checkout deploy',
+      summary: '',
+      steps: [
+        {
+          number: 1,
+          title: 'Check the rollout',
+          step_type: 'check',
+          bucket: 'automatic',
+          capability: 'kubectl_execute',
+          expected: 'all pods Running',
+          expected_source: 'document',
+        },
+        { number: 2, title: 'Check the error rate', step_type: 'check', bucket: 'no_capability', expected: 'under 1%', expected_source: 'suggested' },
+        { number: 3, title: 'Check the logs', step_type: 'check', bucket: 'no_capability', vague: true },
+        {
+          number: 4,
+          title: 'Roll back',
+          step_type: 'prose',
+          bucket: 'informational',
+          references: [
+            { text: 'Deployment runbook', status: 'missing' },
+            { text: 'Escalation policy', status: 'found', document_title: 'Escalation policy' },
+            { text: 'Release notes', status: 'unchecked' },
+          ],
+        },
+      ],
+    });
+    expect(brief).toContain('It only reads, so it can run without approval. Success condition: all pods Running.');
+    expect(brief).toContain('Success condition (suggested by the review, not in the SOP): under 1%.');
+    expect(brief).toContain('3. Check the logs: no platform capability does this yet');
+    expect(brief).toContain('The SOP does not say what this step should find, so ask me what counts as success.');
+    expect(brief).toContain('The SOP points to these pages, which are not in any knowledge base.');
+    expect(brief).toContain('- Deployment runbook');
+    // Only a page verified missing is passed on as missing.
+    expect(brief).not.toContain('Escalation policy');
+    expect(brief).not.toContain('Release notes');
   });
 });

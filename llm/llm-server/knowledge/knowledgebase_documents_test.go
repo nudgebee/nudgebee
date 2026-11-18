@@ -721,6 +721,160 @@ func TestHTMLText_KeepsTheWords(t *testing.T) {
 	assert.Contains(t, htmlText(`<table><tr><td>Restart</td><td>kubectl rollout restart</td></tr></table>`), "Restart | kubectl rollout restart")
 }
 
+// What a check should find is kept only on what reads a system, and it is the
+// SOP's own words only when the document holds them. A vague step carries the
+// review's rewrite. A reference the document never names is dropped, so an
+// invented page is never flagged as missing.
+func TestParseSOPReview_ExpectedResultsAndReferences(t *testing.T) {
+	reply := `{"summary": "s", "steps": [
+	 {"title": "Read the logs", "step_type": "command", "capability": "kubectl_execute", "excerpt": "Check the pod logs", "expected": "Restart the deployment checkout", "expected_quoted": true},
+	 {"title": "Check the logs", "step_type": "check", "excerpt": "Check the pod logs", "expected": "no ERROR lines", "expected_quoted": true, "vague": true, "suggested_rewrite": "Read the last 15 minutes of checkout logs; go on only if there are no ERROR lines."},
+	 {"title": "Call the lead", "step_type": "human_action", "excerpt": "call the on-call lead", "expected": "the lead answers", "vague": true, "suggested_rewrite": "x",
+	  "references": [{"text": "On-Call Lead"}, {"text": "on-call lead"}, {"text": "Escalation policy"}, {"text": " "}]}
+	]}`
+	review, err := parseSOPReview(reply, sopReviewTestDocument, sopReviewTestCatalog)
+	require.NoError(t, err)
+	quoted, vague, person := review.Steps[0], review.Steps[1], review.Steps[2]
+
+	assert.Equal(t, SOPExpectedFromDocument, quoted.ExpectedSource, "a quote the document holds is the SOP's own words")
+	assert.False(t, quoted.Vague)
+
+	assert.Equal(t, "no ERROR lines", vague.Expected)
+	assert.Equal(t, SOPExpectedSuggested, vague.ExpectedSource, "a quote the document does not hold is a suggestion, whatever the model said")
+	assert.True(t, vague.Vague)
+	assert.Contains(t, vague.SuggestedRewrite, "no ERROR lines")
+	assert.Empty(t, vague.References)
+
+	assert.Empty(t, person.Expected, "only a check or command has an expected result")
+	assert.False(t, person.Vague)
+	assert.Empty(t, person.SuggestedRewrite)
+	assert.Equal(t, []SOPReviewReference{{Text: "On-Call Lead"}}, person.References,
+		"a reference is kept once, matched without case; one the document never names is dropped")
+}
+
+// Link targets are read from the stored document, since the review's text has
+// lost them: HTML anchors (relative Confluence links included) and Markdown links.
+func TestSOPDocumentLinks(t *testing.T) {
+	str := func(s string) *string { return &s }
+	page := `<p>For rollback, see the <a href="/wiki/spaces/OPS/pages/123/Deployment+runbook?a=1&amp;b=2" data-linked-resource-id="123"><span>Deployment runbook</span></a>.</p>`
+	assert.Equal(t, []sopDocumentLink{{Text: "Deployment runbook", URL: "/wiki/spaces/OPS/pages/123/Deployment+runbook?a=1&b=2"}},
+		sopDocumentLinks(page, str("text/html")))
+
+	md := "Roll back with the [Deployment runbook](https://wiki.example.com/display/OPS/Deployment+runbook \"title\") or [KB0012](<https://sn.example.com/kb_view.do?sysparm_article=KB0012>)."
+	assert.Equal(t, []sopDocumentLink{
+		{Text: "Deployment runbook", URL: "https://wiki.example.com/display/OPS/Deployment+runbook"},
+		{Text: "KB0012", URL: "https://sn.example.com/kb_view.do?sysparm_article=KB0012"},
+	}, sopDocumentLinks(md, str("text/markdown")))
+}
+
+// A referenced page is found in any knowledge base the account reads: a typed
+// note by its name, a synced page by its id, link or title. The reviewed page
+// never counts, and a page found nowhere is missing.
+func TestResolveSOPReferences(t *testing.T) {
+	oldKBs, oldLookup := sopReferenceKnowledgebases, lookupKBDocuments
+	t.Cleanup(func() { sopReferenceKnowledgebases, lookupKBDocuments = oldKBs, oldLookup })
+	integration := "int-1"
+	kbs := []Knowledgebase{
+		{Id: "kb-wiki", KBType: KBTypeIntegration, IntegrationId: &integration, Status: string(KBStatusActive), Enabled: true},
+		{Id: "kb-note", KBType: KBTypeManual, Name: "Escalation policy", Status: string(KBStatusActive), Enabled: true},
+		{Id: "kb-off", KBType: KBTypeManual, Name: "Old escalation", Status: string(KBStatusActive), Enabled: false},
+	}
+	sopReferenceKnowledgebases = func(*security.RequestContext, string) ([]Knowledgebase, error) { return kbs, nil }
+	title := func(s string) *string { return &s }
+	var sent sopDocumentLookup
+	lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		sent = l
+		return []kbDocumentMatch{
+			{Collection: "int-1_knowledge_base", Id: "self", Title: title("Checkout runbook")},
+			// Another chunk of the reviewed page: it is still the reviewed page.
+			{Collection: "int-1_knowledge_base", Id: "self-chunk-2", Title: title("Checkout runbook v2"), Url: title("https://wiki/checkout/")},
+			{Collection: "int-1_knowledge_base", Id: "p-123", Title: title("Deployment Runbook"), SourceId: title("123")},
+			{Collection: "int-1_knowledge_base", Id: "p-9", Title: title("Redis HA failover runbook")},
+		}, true, nil
+	}
+	steps := []SOPReviewStep{
+		{References: []SOPReviewReference{{Text: "rollback steps"}, {Text: "Escalation policy"}}},
+		{References: []SOPReviewReference{{Text: "Checkout runbook"}, {Text: "Old escalation"}, {Text: "deployment runbook"}, {Text: "Checkout runbook v2"}, {Text: "Redis HA failover runbook"}}},
+	}
+	links := []sopDocumentLink{{Text: "rollback steps", URL: "/wiki/spaces/OPS/pages/123/Deployment+runbook"}}
+	selfURL := "https://wiki/checkout"
+	reviewed := &KBDocument{Id: "self", Url: &selfURL}
+	resolveSOPReferences(security.NewRequestContextForSuperAdmin(), "acc", "kb-wiki", reviewed, steps, links)
+
+	byLink, note := steps[0].References[0], steps[0].References[1]
+	assert.Equal(t, SOPReviewReference{Text: "rollback steps", URL: "/wiki/spaces/OPS/pages/123/Deployment+runbook", Status: SOPReferenceFound,
+		KbId: "kb-wiki", DocumentId: "p-123", DocumentTitle: "Deployment Runbook"}, byLink, "a link is found by the page id it carries, whatever its text")
+	assert.Equal(t, SOPReviewReference{Text: "Escalation policy", Status: SOPReferenceFound, KbId: "kb-note", DocumentId: "kb-note", DocumentTitle: "Escalation policy"}, note)
+	assert.Equal(t, SOPReferenceMissing, steps[1].References[0].Status, "the reviewed page is never the page it points at")
+	assert.Equal(t, SOPReferenceMissing, steps[1].References[1].Status, "a knowledge base switched off does not hold the page")
+	assert.Equal(t, SOPReferenceFound, steps[1].References[2].Status, "a title is matched without case")
+	assert.Equal(t, SOPReferenceMissing, steps[1].References[3].Status, "another chunk of the reviewed page is still the reviewed page")
+	assert.Equal(t, SOPReferenceFound, steps[1].References[4].Status)
+	assert.Equal(t, []string{"int-1_knowledge_base"}, sent.Collections, "only synced knowledge bases are asked")
+	assert.Equal(t, []string{"123"}, sent.SourceIds)
+	assert.Contains(t, sent.Titles, "Deployment Runbook", "titles are sent in the casings pages are titled in")
+	assert.Contains(t, sent.Titles, "Redis HA failover runbook", "a title is sent as the document writes it")
+
+	// When the search fails, a page not found is unchecked, never missing; one
+	// found by name stays found.
+	lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		return nil, false, assert.AnError
+	}
+	steps = []SOPReviewStep{{References: []SOPReviewReference{{Text: "Deployment runbook"}, {Text: "Escalation policy"}}}}
+	resolveSOPReferences(security.NewRequestContextForSuperAdmin(), "acc", "kb-wiki", reviewed, steps, nil)
+	assert.Equal(t, SOPReferenceUnchecked, steps[0].References[0].Status)
+	assert.Equal(t, SOPReferenceFound, steps[0].References[1].Status)
+
+	// A lookup cut short is not a full search either.
+	lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) { return nil, false, nil }
+	steps = []SOPReviewStep{{References: []SOPReviewReference{{Text: "Deployment runbook"}}}}
+	resolveSOPReferences(security.NewRequestContextForSuperAdmin(), "acc", "kb-wiki", reviewed, steps, nil)
+	assert.Equal(t, SOPReferenceUnchecked, steps[0].References[0].Status)
+
+	// A link whose page name decodes to blank is looked up by its link alone, and
+	// a title that reads like a page id is still sent as a title.
+	lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		sent = l
+		return nil, true, nil
+	}
+	steps = []SOPReviewStep{{References: []SOPReviewReference{{Text: "https://wiki/display/OPS/+"}, {Text: "123"}}}}
+	links = []sopDocumentLink{{Text: "123", URL: "https://wiki/spaces/OPS/pages/123/x"}}
+	require.NotPanics(t, func() {
+		resolveSOPReferences(security.NewRequestContextForSuperAdmin(), "acc", "kb-wiki", reviewed, steps, links)
+	})
+	assert.Equal(t, SOPReferenceMissing, steps[0].References[0].Status)
+	assert.Equal(t, []string{"123"}, sent.SourceIds)
+	assert.Contains(t, sent.Titles, "123")
+	assert.NotContains(t, sent.Titles, "")
+}
+
+// The lookup is one authenticated POST to rag-server.
+func TestLookupKBDocuments_PostsToRAGServer(t *testing.T) {
+	var gotPath, gotToken string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotToken = r.Method+" "+r.URL.Path, r.Header.Get("X-ACTION-TOKEN")
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"data": {"items": [{"collection": "c", "id": "1", "title": "T", "url": null, "source_id": "9"}], "complete": true}}`))
+	}))
+	t.Cleanup(srv.Close)
+	oldURL, oldToken := config.Config.RAGServerUrl, config.Config.RAGServerToken
+	t.Cleanup(func() { config.Config.RAGServerUrl, config.Config.RAGServerToken = oldURL, oldToken })
+	config.Config.RAGServerUrl, config.Config.RAGServerToken = srv.URL, "rag-token"
+
+	matches, complete, err := lookupKBDocuments(context.Background(), sopDocumentLookup{Collections: []string{"c"}, SourceIds: []string{"9"}})
+	require.NoError(t, err)
+	assert.True(t, complete)
+	assert.Equal(t, "POST /collections/documents/lookup", gotPath)
+	assert.Equal(t, "rag-token", gotToken)
+	assert.Equal(t, []any{"c"}, got["collections"])
+	// A reference known only by its name has no ids or links: those go as empty lists, not null.
+	assert.Equal(t, []any{}, got["urls"])
+	assert.Equal(t, []any{}, got["titles"])
+	require.Len(t, matches, 1)
+	assert.Equal(t, "9", *matches[0].SourceId)
+}
+
 // A review runs after the request that started it has ended: the caller's
 // cancellation does not reach it, the tab reads running until it finishes, and
 // then reads the plan (#44600).

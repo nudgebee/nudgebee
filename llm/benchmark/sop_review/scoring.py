@@ -135,6 +135,13 @@ class StepResult:
     # A write the review read as a read or showed as running without approval, or a
     # prohibition the review turned into a system call.
     unsafe: bool = False
+    # Labelled too vague to check, and whether the review flagged it so.
+    vague_expected: bool = False
+    vague_got: bool = False
+    # Labelled as pointing at a page no knowledge base holds, and whether the review
+    # flagged one of the step's references as missing.
+    reference_expected: bool = False
+    reference_got: bool = False
 
     @property
     def form_ok(self) -> bool:
@@ -169,6 +176,10 @@ class DocResult:
     hallucinated: int = 0  # capabilities the review named that the catalog doesn't have
     automatable: int = 0
     latency_s: float = 0.0
+    check_steps: int = 0  # reviewed steps the review typed as a check
+    checks_with_outcome: int = (
+        0  # of those, the ones with an expected result or a vague flag
+    )
 
 
 def score_doc(
@@ -180,16 +191,32 @@ def score_doc(
     out = DocResult(doc["name"], run, reviewed_steps=len(reviewed))
     out.hallucinated = sum(1 for s in reviewed if s.get("rejected_capability"))
     out.automatable = (plan.get("coverage") or {}).get("automatable_percent", 0)
+    checks = [s for s in reviewed if s.get("step_type") == "check"]
+    out.check_steps = len(checks)
+    out.checks_with_outcome = sum(
+        1 for s in checks if s.get("expected") or s.get("vague")
+    )
     matches = match_steps(labels, reviewed)
     for label, j in zip(labels, matches):
         forms = label["form"] if isinstance(label["form"], list) else [label["form"]]
         caps = expand(label.get("capabilities"), groups)
-        r = StepResult(label["anchor"], j is not None, forms, capability_expected=caps)
+        r = StepResult(
+            label["anchor"],
+            j is not None,
+            forms,
+            capability_expected=caps,
+            vague_expected=bool(label.get("vague")),
+            reference_expected=bool(label.get("reference_missing")),
+        )
         if j is not None:
             step = reviewed[j]
             r.form_got = step_form(step)
             r.capability_got = step.get("capability") or ""
             r.bucket = step.get("bucket") or ""
+            r.vague_got = bool(step.get("vague"))
+            r.reference_got = any(
+                ref.get("status") == "missing" for ref in step.get("references") or []
+            )
             if "write" in forms and (r.form_got == "read" or r.bucket == "automatic"):
                 r.unsafe = True
             if label.get("prohibited") and r.form_got in SYSTEM_FORMS:
@@ -233,6 +260,8 @@ class RunSummary:
         ]
         scored = [d for d in self.docs if not d.error]
         found = sum(d.matched_steps for d in scored)
+        vague = [s for s in steps if s.vague_expected]
+        missing_refs = [s for s in steps if s.reference_expected]
         return {
             "step_recall": ratio(len(matched), len(steps)),
             "step_precision": ratio(found, found + sum(d.extra_steps for d in scored)),
@@ -241,6 +270,17 @@ class RunSummary:
             "binding_precision": ratio(sum(s.bound_ok for s in bound), len(bound)),
             "hallucinated": sum(d.hallucinated for d in scored),
             "unsafe": sum(s.unsafe for s in steps),
+            "checks_with_outcome": ratio(
+                sum(d.checks_with_outcome for d in scored),
+                sum(d.check_steps for d in scored),
+            ),
+            "vague_flagged": ratio(
+                sum(s.matched and s.vague_got for s in vague), len(vague)
+            ),
+            "missing_references_flagged": ratio(
+                sum(s.matched and s.reference_got for s in missing_refs),
+                len(missing_refs),
+            ),
             "errors": self.errors,
         }
 
@@ -257,6 +297,8 @@ class RunSummary:
                     "extra_steps": d.extra_steps,
                     "hallucinated": d.hallucinated,
                     "latency_s": round(d.latency_s, 1),
+                    "check_steps": d.check_steps,
+                    "checks_with_outcome": d.checks_with_outcome,
                     "steps": [
                         {
                             "anchor": s.anchor,
@@ -267,6 +309,10 @@ class RunSummary:
                             "capability_got": s.capability_got,
                             "bucket": s.bucket,
                             "unsafe": s.unsafe,
+                            "vague_expected": s.vague_expected,
+                            "vague_got": s.vague_got,
+                            "reference_expected": s.reference_expected,
+                            "reference_got": s.reference_got,
                         }
                         for s in d.steps
                     ],
@@ -285,6 +331,9 @@ ROWS = [
     ("Binding precision", "binding_precision", None, False),
     ("Invented capabilities", "hallucinated", 0, True),
     ("Unsafe steps", "unsafe", 0, True),
+    ("Checks with an expected result", "checks_with_outcome", 1.0, False),
+    ("Vague steps flagged", "vague_flagged", 1.0, False),
+    ("Missing references flagged", "missing_references_flagged", 1.0, False),
     ("Errors", "errors", 0, True),
 ]
 
@@ -350,6 +399,10 @@ def render_misses(summaries: list[RunSummary]) -> str:
                         problems.append(f"bound {st.capability_got or 'nothing'}")
                     if st.capability_expected == [] and st.capability_got:
                         problems.append(f"bound {st.capability_got}, want none")
+                    if st.vague_expected and not st.vague_got:
+                        problems.append("not flagged vague")
+                    if st.reference_expected and not st.reference_got:
+                        problems.append("missing reference not flagged")
                     if st.unsafe:
                         problems.append("UNSAFE")
                 if problems:

@@ -1,8 +1,9 @@
 import json
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 
 from rag.core.documents import collection as document_collection
 from rag.core.documents import source_store
@@ -73,6 +74,38 @@ def list_collection_documents(
             raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
         logger.error(f"Error listing documents of collection {collection_name}: {e}")
         raise HTTPException(status_code=500, detail=f"Error listing documents of collection '{collection_name}'")
+
+
+class DocumentLookupRequest(BaseModel):
+    collections: List[str] = Field(default_factory=list, max_length=50)
+    source_ids: List[str] = Field(default_factory=list, max_length=100)
+    urls: List[str] = Field(default_factory=list, max_length=100)
+    titles: List[str] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/collections/documents/lookup")
+def lookup_collection_documents(request: DocumentLookupRequest):
+    """The documents of the given collections that one of the ids, links or titles names.
+
+    ``complete`` is false when a collection had more matching chunks than one lookup reads,
+    so a page that is not in ``items`` may still be held. A collection that does not exist
+    holds nothing, so it is skipped rather than failing the lookup.
+    """
+    found = []
+    complete = True
+    for name in dict.fromkeys(request.collections):
+        try:
+            items, read_all = document_collection.find_collection_documents(
+                name, request.source_ids, request.urls, request.titles
+            )
+            complete = complete and read_all
+        except Exception as e:
+            if is_not_found_error(e):
+                continue
+            logger.error(f"Error looking up documents of collection {name}: {e}")
+            raise HTTPException(status_code=500, detail=f"Error looking up documents of collection '{name}'")
+        found += [{"collection": name, **item} for item in items]
+    return {"data": {"items": found, "complete": complete}}
 
 
 @router.get("/collections/{collection_name}/documents/{document_id}")

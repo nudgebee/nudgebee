@@ -141,3 +141,82 @@ def test_points_indexed_before_chunk_index_still_list():
 
     assert _is_listed_point(legacy) is True
     assert _is_listed_point(unchunked) is True
+
+
+def _lookup_client(monkeypatch, points, missing=()):
+    calls = []
+
+    def scroll(**kwargs):
+        # Mimic Qdrant: points in order, the offset as an index, the next index as cursor.
+        calls.append(kwargs)
+        if kwargs["collection_name"] in missing:
+            raise Exception("Not found: Collection `%s` doesn't exist!" % kwargs["collection_name"])
+        start = kwargs["offset"] or 0
+        end = start + kwargs["limit"]
+        return points[start:end], (end if end < len(points) else None)
+
+    monkeypatch.setattr(collection, "get_qdrant_client", lambda: SimpleNamespace(scroll=scroll))
+    app = FastAPI()
+    app.include_router(collection_controller.router)
+    return TestClient(app), calls
+
+
+def test_lookup_finds_a_page_by_id_link_or_title_without_reading_content(monkeypatch):
+    chunks = [
+        _point(11, "part 2", {"title": "Deployment runbook", "page_id": "123", "parent_id": "d", "chunk_index": 1}),
+        _point(10, "part 1", {"title": "Deployment runbook", "page_id": "123", "parent_id": "d", "chunk_index": 0}),
+    ]
+    http, calls = _lookup_client(monkeypatch, chunks, missing={"gone_knowledge_base"})
+    body = {
+        "collections": ["c_knowledge_base", "gone_knowledge_base", "c_knowledge_base"],
+        "source_ids": ["123"],
+        "urls": ["https://wiki/x"],
+        "titles": ["Deployment runbook"],
+    }
+    response = http.post("/collections/documents/lookup", json=body)
+    assert response.status_code == 200
+    # One entry per document, through its first chunk; a missing collection holds nothing.
+    assert response.json()["data"] == {
+        "items": [
+            {
+                "collection": "c_knowledge_base",
+                "id": "10",
+                "title": "Deployment runbook",
+                "url": None,
+                "source_id": "123",
+            }
+        ],
+        "complete": True,
+    }
+    assert [c["collection_name"] for c in calls] == ["c_knowledge_base", "gone_knowledge_base"]
+    conditions = calls[0]["scroll_filter"].should
+    # A numeric id is looked for as a number too: Confluence stores page_id as one.
+    assert [(c.key, c.match.any) for c in conditions if c.key == "metadata.page_id"] == [
+        ("metadata.page_id", ["123"]),
+        ("metadata.page_id", [123]),
+    ]
+    assert [c.key for c in conditions][-2:] == ["metadata.url", "metadata.title"]
+    assert "metadata.parent_content" not in calls[0]["with_payload"].include
+    assert calls[0]["with_vectors"] is False
+
+
+def test_lookup_with_nothing_to_look_for_reads_nothing(monkeypatch):
+    http, calls = _lookup_client(monkeypatch, [])
+    response = http.post("/collections/documents/lookup", json={"collections": ["c_knowledge_base"]})
+    assert response.json()["data"] == {"items": [], "complete": True}
+    assert calls == []
+
+
+def test_lookup_reads_every_page_and_says_when_it_stopped_short(monkeypatch):
+    chunks = [_point(i, "x", {"title": f"Page {i}", "page_id": str(i)}) for i in range(5)]
+    http, calls = _lookup_client(monkeypatch, chunks)
+    monkeypatch.setattr(collection, "_DOCUMENT_LOOKUP_BATCH", 2)
+    body = {"collections": ["c_knowledge_base"], "titles": ["Page 4"]}
+    data = http.post("/collections/documents/lookup", json=body).json()["data"]
+    assert [item["id"] for item in data["items"]] == ["0", "1", "2", "3", "4"]
+    assert data["complete"] is True
+    assert len(calls) == 3
+
+    monkeypatch.setattr(collection, "_DOCUMENT_LOOKUP_LIMIT", 4)
+    data = http.post("/collections/documents/lookup", json=body).json()["data"]
+    assert data["complete"] is False, "a lookup cut short must not let an unread page read as absent"

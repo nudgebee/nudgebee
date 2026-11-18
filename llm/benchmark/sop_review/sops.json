@@ -587,5 +587,52 @@
     "expect": {
       "steps": []
     }
+  },
+  {
+    "name": "sop-eval-inventory-deploy-check",
+    "description": "SOP eval fixture: verify an inventory-api deploy, with a vague check and a link to a page no knowledge base holds.",
+    "body": "# inventory-api deploy verification\n\nUse after every inventory-api deploy to namespace stock.\n\n1. Check the rollout finished: `kubectl rollout status deployment/inventory-api -n stock`. It must report \"successfully rolled out\".\n2. Check the logs.\n3. Confirm the error rate of inventory-api is below 1% over the 15 minutes after the deploy.\n4. If the deploy is bad, roll it back by following the [sop-eval inventory rollback procedure](https://wiki.example.com/wiki/spaces/STOCK/pages/990001/sop-eval+inventory+rollback+procedure).\n5. Post the result in #stock-deploys.",
+    "expect": {
+      "steps": [
+        {
+          "anchor": "kubectl rollout status deployment/inventory-api -n stock",
+          "form": "read",
+          "capabilities": [
+            "@k8s"
+          ]
+        },
+        {
+          "anchor": "Check the logs",
+          "form": "read",
+          "vague": true
+        },
+        {
+          "anchor": "error rate of inventory-api is below 1%",
+          "form": "read",
+          "capabilities": [
+            "@metrics"
+          ]
+        },
+        {
+          "anchor": "roll it back by following",
+          "form": [
+            "write",
+            "person",
+            "info"
+          ],
+          "reference_missing": true
+        },
+        {
+          "anchor": "Post the result in #stock-deploys",
+          "form": [
+            "write",
+            "person"
+          ],
+          "capabilities": [
+            "@chat"
+          ]
+        }
+      ]
+    }
   }
 ]

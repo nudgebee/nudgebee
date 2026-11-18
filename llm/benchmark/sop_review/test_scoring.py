@@ -388,3 +388,52 @@ def test_cleanup_continues_past_a_failed_delete(monkeypatch):
     store.created = {"a": "id-a", "b": "id-b"}
     assert store.remove_created() == 1
     assert store.created == {"a": "id-a"}  # still listed, so it's reported
+
+
+def test_expected_results_vague_steps_and_missing_references_are_scored():
+    doc = {
+        "name": "deploy",
+        "expect": {
+            "steps": [
+                {"anchor": "kubectl rollout status", "form": "read"},
+                {"anchor": "Check the logs", "form": "read", "vague": True},
+                {
+                    "anchor": "roll it back by following",
+                    "form": ["info", "person"],
+                    "reference_missing": True,
+                },
+            ]
+        },
+    }
+    reviewed = plan(
+        step("kubectl rollout status", "check", expected="successfully rolled out"),
+        step("Check the logs", "check"),  # neither an expected result nor a vague flag
+        step(
+            "roll it back by following",
+            "prose",
+            references=[{"text": "rollback", "status": "found"}],
+        ),
+        step("Check the error rate", "check", vague=True),
+    )
+    s = RunSummary(1, [score_doc(doc, reviewed, GROUPS)])
+    m = s.metrics()
+    assert m["checks_with_outcome"] == 2 / 3
+    assert m["vague_flagged"] == 0.0
+    assert m["missing_references_flagged"] == 0.0
+    misses = render_misses([s])
+    assert "Check the logs”: not flagged vague" in misses
+    assert "missing reference not flagged" in misses
+
+    reviewed["steps"][1]["vague"] = True
+    reviewed["steps"][2]["references"][0]["status"] = "missing"
+    m = RunSummary(1, [score_doc(doc, reviewed, GROUPS)]).metrics()
+    assert m["checks_with_outcome"] == 1.0
+    assert m["vague_flagged"] == 1.0
+    assert m["missing_references_flagged"] == 1.0
+
+
+def test_a_set_with_no_vague_or_reference_labels_reports_no_ratio():
+    m = RunSummary(1, [score_doc(DOC, plan(), GROUPS)]).metrics()
+    assert m["vague_flagged"] is None
+    assert m["missing_references_flagged"] is None
+    assert m["checks_with_outcome"] is None

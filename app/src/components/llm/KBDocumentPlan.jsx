@@ -53,13 +53,43 @@ const stepCapability = (step) => {
   return <Caption>—</Caption>;
 };
 
+// Another page the step points at, and whether a knowledge base the account reads holds it.
+const stepReference = (reference) => {
+  if (reference.status === 'found') {
+    return <Caption key={reference.text}>{`Refers to “${reference.document_title || reference.text}”, in the knowledge base`}</Caption>;
+  }
+  if (reference.status === 'missing') {
+    return (
+      <Box
+        key={reference.text}
+        sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1], flexWrap: 'wrap' }}
+        data-testid='kb-document-plan-reference-missing'
+      >
+        <Label tone='critical'>Reference missing</Label>
+        <Caption>{`“${reference.text}” is not in any knowledge base`}</Caption>
+      </Box>
+    );
+  }
+  return <Caption key={reference.text}>{`Refers to “${reference.text}”; the knowledge bases could not be checked`}</Caption>;
+};
+
 // The step as the document wrote it. An excerpt that is not in the document is called out, since the
-// model paraphrased or invented it and the step needs a closer look.
+// model paraphrased or invented it and the step needs a closer look. Below it: what the step should find
+// (the SOP's words, or the review's suggestion), a step too vague to tell whether it worked with a
+// suggested rewrite, and the pages it points at.
 const stepSource = (step) => (
   <Box>
     <Typography sx={{ fontSize: 'var(--ds-text-small)' }}>{step.title}</Typography>
     {step.excerpt && <Caption>{`“${step.excerpt}”`}</Caption>}
     {step.excerpt && !step.excerpt_found && <Caption>Quote not found in the document</Caption>}
+    {step.expected && <Caption>{`Should find: ${step.expected}${step.expected_source === 'document' ? '' : ' (suggested)'}`}</Caption>}
+    {step.vague && (
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1], flexWrap: 'wrap' }} data-testid='kb-document-plan-vague'>
+        <Label tone='warning'>Too vague</Label>
+        {step.suggested_rewrite && <Caption>{`Suggested: ${step.suggested_rewrite}`}</Caption>}
+      </Box>
+    )}
+    {(step.references || []).map(stepReference)}
   </Box>
 );
 

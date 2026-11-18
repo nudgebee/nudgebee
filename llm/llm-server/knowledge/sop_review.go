@@ -1,14 +1,19 @@
 package knowledge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
+	"io"
+	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	llmruntime "nudgebee/llm/llms/runtime"
 
@@ -48,6 +53,19 @@ const (
 	SOPBucketHuman         = "human"          // a person has to do or decide it
 	SOPBucketNoCapability  = "no_capability"  // it should be automatable but nothing in the catalog does it
 	SOPBucketInformational = "informational"  // nothing to do
+)
+
+// Where a step's expected result comes from.
+const (
+	SOPExpectedFromDocument = "document"  // the SOP states it, and the text is in the document
+	SOPExpectedSuggested    = "suggested" // the review proposes it
+)
+
+// What became of another document a step points at.
+const (
+	SOPReferenceFound     = "found"     // a knowledge base the account reads holds the page
+	SOPReferenceMissing   = "missing"   // none of them does
+	SOPReferenceUnchecked = "unchecked" // the knowledge bases could not be searched
 )
 
 // sopReviewMaxDocumentChars caps the document text sent to the model. A longer
@@ -90,6 +108,33 @@ type SOPReviewStep struct {
 	// can be one, so a rule never becomes something to run.
 	Constraint bool   `json:"constraint,omitempty"`
 	Bucket     string `json:"bucket"`
+	// Expected is what a check or command should find when things are as they
+	// should be. ExpectedSource says whether the SOP states it (checked against
+	// the document) or the review suggests it.
+	Expected       string `json:"expected,omitempty"`
+	ExpectedSource string `json:"expected_source,omitempty"`
+	// Vague marks a check or command that says neither what to look at nor what
+	// result is good enough; SuggestedRewrite is the review's wording for it. It
+	// is only a suggestion: the SOP's source is never edited.
+	Vague            bool   `json:"vague,omitempty"`
+	SuggestedRewrite string `json:"suggested_rewrite,omitempty"`
+	// References are other documents the step tells the reader to follow.
+	References []SOPReviewReference `json:"references,omitempty"`
+}
+
+// SOPReviewReference is another document a step points at, and whether a
+// knowledge base the account reads holds it. The model only names the page;
+// the code finds it, so "missing" is never the model's guess.
+type SOPReviewReference struct {
+	// Text is the document's own words for the page: its name, link text or URL.
+	Text string `json:"text"`
+	// URL is the link the text carries in the document, when it has one.
+	URL    string `json:"url,omitempty"`
+	Status string `json:"status"`
+	// Where the page was found.
+	KbId          string `json:"kb_id,omitempty"`
+	DocumentId    string `json:"document_id,omitempty"`
+	DocumentTitle string `json:"document_title,omitempty"`
 }
 
 // SOPReviewCoverage counts steps per bucket. Automatable is the share of steps
@@ -206,6 +251,7 @@ func ReviewKBDocument(sc *security.RequestContext, accountId, kbId, documentId s
 		sc.GetLogger().Warn("kb: unreadable SOP review reply", "error", err, "kb_id", kbId)
 		return nil, ErrSOPReviewModel
 	}
+	resolveSOPReferences(sc, accountId, kbId, doc, review.Steps, sopDocumentLinks(*doc.Content, doc.ContentType))
 	review.DocumentId = doc.Id
 	review.DocumentKey = doc.DocumentKey
 	review.Title = doc.Title
@@ -283,6 +329,9 @@ Read the document and list its steps in order. For each step decide:
 - effect: for a command or check, "read" when the input only reads (get, describe, logs, list, query, show, or looking at a metric or a status) and "write" when it changes anything or you are not sure. Empty for other steps.
 - human_reason: when a person has to act or approve, one sentence saying why. Empty otherwise.
 - excerpt: the shortest exact text from the document that the step comes from, copied character for character.
+- expected: for a "check", and for a "command" whose output is read to decide what happens next, what the step should find when things are as they should be, or the result that decides whether to go on ("all pods Running and Ready", "no ERROR lines in the last 15 minutes", "replication lag under 30 seconds"). When the document states it, copy its words exactly and set expected_quoted to true. When it does not, suggest what a careful operator would look for and set expected_quoted to false. Empty for other steps.
+- vague: true for a "check" or "command" that says neither what to look at nor what result is good enough, so nobody could tell whether it worked ("check the logs", "make sure everything looks fine"). Then suggested_rewrite is the step rewritten so it can be checked: what to read, where, and which result means go on. False and empty otherwise.
+- references: each other document the step tells the reader to follow or read ("for rollback, see the Deployment runbook", "follow KB0012345", a link to another wiki page), as {"text": "<the page's name or the link's text, copied exactly from the document, without words around it such as 'see the'; the URL only when the document gives neither>"}. Not dashboards, consoles, tools or systems to run something against. An empty list when the step points at no other document. A reference does not change what the step is: "roll it back by following the rollback runbook" is the rollback, typed and bound as that action, never "analysis" because its instructions are on another page.
 - constraint: true for a rule that forbids an action outright, such as "Do not restart X", "Never delete rows from Y" or "Do not silence the alert". Each such rule is its own step with step_type "prose", wherever it appears: in a list, inside another step or in a closing note. Whoever automates the procedure must keep it, so never drop it. An action the document allows under a condition ("Purge X only after the lead approves", "Scale up only if consumers are below 4") is not a rule: it is a step to do, with its condition in the title or human_reason. False for every step that is not such a rule.
 
 Choosing a capability:
@@ -291,7 +340,7 @@ Choosing a capability:
 - Headings, introductions and notes are not steps unless they ask for something to be done or set a rule (see "constraint").
 
 Reply with JSON only, no prose and no code fence:
-{"summary": "<one sentence on what this procedure is for>", "steps": [{"title": "<short imperative title>", "step_type": "<type>", "capability": "<catalog name or empty>", "input": "<input or empty>", "effect": "<read, write or empty>", "human_reason": "<reason or empty>", "excerpt": "<exact document text>", "constraint": false}]}
+{"summary": "<one sentence on what this procedure is for>", "steps": [{"title": "<short imperative title>", "step_type": "<type>", "capability": "<catalog name or empty>", "input": "<input or empty>", "effect": "<read, write or empty>", "human_reason": "<reason or empty>", "excerpt": "<exact document text>", "constraint": false, "expected": "<expected result or empty>", "expected_quoted": false, "vague": false, "suggested_rewrite": "<rewrite or empty>", "references": [{"text": "<page name or link text>"}]}]}
 If the document is reference material with no procedure, reply with an empty "steps" list and say so in "summary".`
 
 func sopReviewMessages(title, text string, catalog []CapabilityDetail) []llms.MessageContent {
@@ -322,14 +371,21 @@ func oneLine(s string) string {
 type sopReviewReply struct {
 	Summary string `json:"summary"`
 	Steps   []struct {
-		Title       string `json:"title"`
-		StepType    string `json:"step_type"`
-		Capability  string `json:"capability"`
-		Input       string `json:"input"`
-		Effect      string `json:"effect"`
-		HumanReason string `json:"human_reason"`
-		Excerpt     string `json:"excerpt"`
-		Constraint  bool   `json:"constraint"`
+		Title            string `json:"title"`
+		StepType         string `json:"step_type"`
+		Capability       string `json:"capability"`
+		Input            string `json:"input"`
+		Effect           string `json:"effect"`
+		HumanReason      string `json:"human_reason"`
+		Excerpt          string `json:"excerpt"`
+		Constraint       bool   `json:"constraint"`
+		Expected         string `json:"expected"`
+		ExpectedQuoted   bool   `json:"expected_quoted"`
+		Vague            bool   `json:"vague"`
+		SuggestedRewrite string `json:"suggested_rewrite"`
+		References       []struct {
+			Text string `json:"text"`
+		} `json:"references"`
 	} `json:"steps"`
 }
 
@@ -350,6 +406,7 @@ func parseSOPReview(reply, documentText string, catalog []CapabilityDetail) (*SO
 		byName[c.Name] = c
 	}
 	normalizedDoc := oneLine(documentText)
+	foldedDoc := strings.ToLower(normalizedDoc)
 
 	review := &SOPReview{Summary: strings.TrimSpace(parsed.Summary), Steps: []SOPReviewStep{}}
 	for i, s := range parsed.Steps {
@@ -364,6 +421,31 @@ func parseSOPReview(reply, documentText string, catalog []CapabilityDetail) (*SO
 		}
 		step.Constraint = s.Constraint && step.StepType == SOPStepProse
 		step.ExcerptFound = step.Excerpt != "" && strings.Contains(normalizedDoc, oneLine(step.Excerpt))
+		// What a step should find applies to what reads a system. A quote the
+		// document does not hold is the model's suggestion, whatever it said.
+		if step.StepType == SOPStepCheck || step.StepType == SOPStepCommand {
+			if step.Expected = strings.TrimSpace(s.Expected); step.Expected != "" {
+				step.ExpectedSource = SOPExpectedSuggested
+				if s.ExpectedQuoted && strings.Contains(normalizedDoc, oneLine(step.Expected)) {
+					step.ExpectedSource = SOPExpectedFromDocument
+				}
+			}
+			if step.Vague = s.Vague; step.Vague {
+				step.SuggestedRewrite = strings.TrimSpace(s.SuggestedRewrite)
+			}
+		}
+		// A page the document never names is not a reference: dropping it keeps an
+		// invented one from being flagged as missing.
+		seen := map[string]bool{}
+		for _, r := range s.References {
+			text := oneLine(r.Text)
+			key := strings.ToLower(text)
+			if text == "" || seen[key] || !strings.Contains(foldedDoc, key) {
+				continue
+			}
+			seen[key] = true
+			step.References = append(step.References, SOPReviewReference{Text: text})
+		}
 		if name := strings.TrimSpace(s.Capability); name != "" {
 			if c, ok := byName[name]; ok {
 				step.Capability, step.Surface, step.Scope = c.Name, c.Surface, c.Scope
@@ -443,6 +525,318 @@ func sopReviewCoverage(steps []SOPReviewStep) SOPReviewCoverage {
 		cov.Automatable = (cov.Automatic + cov.Agent + cov.NeedsApproval) * 100 / actionable
 	}
 	return cov
+}
+
+// sopDocumentLink is a link written into the document: its text and target.
+type sopDocumentLink struct {
+	Text string
+	URL  string
+}
+
+var (
+	htmlAnchorRe   = regexp.MustCompile(`(?is)<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>`)
+	markdownLinkRe = regexp.MustCompile(`\[([^\]\n]+)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`)
+)
+
+// sopDocumentLinks reads the links out of the stored document, before the
+// review's text drops HTML markup and with it every link target: the model
+// names a page by its link text, and the target is what identifies it.
+func sopDocumentLinks(content string, contentType *string) []sopDocumentLink {
+	var links []sopDocumentLink
+	if contentType != nil && strings.Contains(strings.ToLower(*contentType), "html") {
+		for _, m := range htmlAnchorRe.FindAllStringSubmatch(content, -1) {
+			links = append(links, sopDocumentLink{Text: oneLine(htmlText(m[2])), URL: strings.TrimSpace(html.UnescapeString(m[1]))})
+		}
+		return links
+	}
+	for _, m := range markdownLinkRe.FindAllStringSubmatch(content, -1) {
+		links = append(links, sopDocumentLink{Text: oneLine(m[1]), URL: m[2]})
+	}
+	return links
+}
+
+// How a link names a page in the systems knowledge bases are synced from (the
+// same shapes tools/runbook_resolver.go reads): a Confluence page id or a
+// Data Center title link, a ServiceNow article number or record id.
+var (
+	sopConfluencePageIDRe  = regexp.MustCompile(`/pages/(\d+)`)
+	sopConfluencePageQPRe  = regexp.MustCompile(`[?&]pageId=(\d+)`)
+	sopConfluenceDisplayRe = regexp.MustCompile(`/display/[^/?#]+/([^/?#]+)`)
+	sopServiceNowNumberRe  = regexp.MustCompile(`(?i)(?:sysparm_article|number)=(KB\d+)`)
+	sopServiceNowSysIDRe   = regexp.MustCompile(`(?i)(?:sys_id|kb)=([0-9a-f]{32})`)
+)
+
+// sopReferenceKeys is what identifies the page a reference names: scraper ids
+// and links read from its URL, and titles as the document writes them.
+type sopReferenceKeys struct {
+	sourceIDs []string
+	urls      []string
+	titles    []string
+}
+
+func isHTTPURL(s string) bool {
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+func referenceKeys(ref SOPReviewReference) sopReferenceKeys {
+	var k sopReferenceKeys
+	if u := ref.URL; u != "" {
+		for _, re := range []*regexp.Regexp{sopConfluencePageIDRe, sopConfluencePageQPRe, sopServiceNowSysIDRe} {
+			if m := re.FindStringSubmatch(u); m != nil {
+				k.sourceIDs = append(k.sourceIDs, m[1])
+			}
+		}
+		if m := sopServiceNowNumberRe.FindStringSubmatch(u); m != nil {
+			k.sourceIDs = append(k.sourceIDs, strings.ToUpper(m[1]))
+		}
+		if m := sopConfluenceDisplayRe.FindStringSubmatch(u); m != nil {
+			if title, err := url.QueryUnescape(m[1]); err == nil && strings.TrimSpace(title) != "" {
+				k.titles = append(k.titles, oneLine(title))
+			}
+		}
+		if isHTTPURL(u) {
+			k.urls = append(k.urls, strings.TrimSuffix(u, "/"))
+		}
+	}
+	if !isHTTPURL(ref.Text) && strings.TrimSpace(ref.Text) != "" {
+		k.titles = append(k.titles, ref.Text)
+	}
+	return k
+}
+
+// kbDocumentMatch is a document rag-server found for a lookup.
+type kbDocumentMatch struct {
+	Collection string  `json:"collection"`
+	Id         string  `json:"id"`
+	Title      *string `json:"title"`
+	Url        *string `json:"url"`
+	SourceId   *string `json:"source_id"`
+}
+
+// sopDocumentLookup asks rag-server which documents of these collections one of
+// the ids, links or titles names. Titles match exactly there, so each is sent
+// in the casings a page title is usually written in.
+type sopDocumentLookup struct {
+	Collections []string `json:"collections"`
+	SourceIds   []string `json:"source_ids"`
+	Urls        []string `json:"urls"`
+	Titles      []string `json:"titles"`
+}
+
+// The most values one lookup sends of each kind, as rag-server accepts them.
+const (
+	sopLookupMaxCollections = 50
+	sopLookupMaxIds         = 100
+	sopLookupMaxTitles      = 200
+)
+
+// sopReferenceKnowledgebases lists the knowledge bases a reference may be found
+// in: every one the account reads. A variable so tests need no database.
+var sopReferenceKnowledgebases = ListKnowledgebases
+
+// lookupKBDocuments runs a lookup on rag-server. complete is false when a
+// collection had more matches than one lookup reads, so a page not returned may
+// still be held. A variable so tests can replace the call.
+var lookupKBDocuments = func(ctx context.Context, lookup sopDocumentLookup) (matches []kbDocumentMatch, complete bool, err error) {
+	// rag-server takes every field as a list: an empty one would go out as null and be refused.
+	for _, list := range []*[]string{&lookup.Collections, &lookup.SourceIds, &lookup.Urls, &lookup.Titles} {
+		if *list == nil {
+			*list = []string{}
+		}
+	}
+	body, err := json.Marshal(lookup)
+	if err != nil {
+		return nil, false, fmt.Errorf("kb: failed to encode document lookup: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, getRAGServerURL()+"collections/documents/lookup", bytes.NewReader(body))
+	if err != nil {
+		return nil, false, fmt.Errorf("kb: failed to prepare document lookup: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	addRAGAuth(req)
+	resp, err := ragClient.Do(req)
+	if err != nil {
+		return nil, false, fmt.Errorf("kb: failed to reach search index: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, false, fmt.Errorf("kb: failed to read document lookup: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, fmt.Errorf("kb: document lookup failed (status %d)", resp.StatusCode)
+	}
+	var envelope struct {
+		Data struct {
+			Items    []kbDocumentMatch `json:"items"`
+			Complete bool              `json:"complete"`
+		} `json:"data"`
+	}
+	if err = json.Unmarshal(data, &envelope); err != nil {
+		return nil, false, fmt.Errorf("kb: failed to parse document lookup: %w", err)
+	}
+	return envelope.Data.Items, envelope.Data.Complete, nil
+}
+
+// titleCasings returns a title as written, capitalised and in title case, the
+// ways a page title is usually written, since rag-server matches titles exactly.
+func titleCasings(title string) []string {
+	if strings.TrimSpace(title) == "" {
+		return nil
+	}
+	upperFirst := func(w string) string {
+		r := []rune(w)
+		r[0] = unicode.ToUpper(r[0])
+		return string(r)
+	}
+	words := strings.Fields(title)
+	titled := make([]string, len(words))
+	for i, w := range words {
+		titled[i] = upperFirst(w)
+	}
+	return []string{title, upperFirst(title), strings.Join(titled, " ")}
+}
+
+func appendNew(list []string, seen map[string]bool, values ...string) []string {
+	for _, v := range values {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			list = append(list, v)
+		}
+	}
+	return list
+}
+
+// resolveSOPReferences says, for each page the steps point at, whether a
+// knowledge base the account reads holds it: a typed note by its name, a synced
+// page by its id, link or title. The reviewed document never counts as the
+// page. Unless every knowledge base was searched in full, a page not found is
+// "unchecked", never "missing".
+func resolveSOPReferences(sc *security.RequestContext, accountId, kbId string, doc *KBDocument, steps []SOPReviewStep, links []sopDocumentLink) {
+	var refs []*SOPReviewReference
+	for i := range steps {
+		for j := range steps[i].References {
+			refs = append(refs, &steps[i].References[j])
+		}
+	}
+	if len(refs) == 0 {
+		return
+	}
+	keys := make([]sopReferenceKeys, len(refs))
+	for i, ref := range refs {
+		if isHTTPURL(ref.Text) {
+			ref.URL = ref.Text
+		} else {
+			for _, link := range links {
+				if strings.EqualFold(link.Text, ref.Text) {
+					ref.URL = link.URL
+					break
+				}
+			}
+		}
+		keys[i] = referenceKeys(*ref)
+	}
+
+	kbs, err := sopReferenceKnowledgebases(sc, accountId)
+	if err != nil {
+		sc.GetLogger().Warn("kb: cannot list knowledge bases to check SOP references", "error", err, "kb_id", kbId)
+		for _, ref := range refs {
+			ref.Status = SOPReferenceUnchecked
+		}
+		return
+	}
+	kbByCollection := map[string]string{}
+	selfCollection := ""
+	var lookup sopDocumentLookup
+	seenCollections := map[string]bool{}
+	// complete stays true only while nothing is left out of the search.
+	complete := true
+	for _, kb := range kbs {
+		collection := KnowledgebaseCollectionName(kb)
+		if kb.Id == kbId {
+			selfCollection = collection
+		}
+		if kb.KBType != KBTypeIntegration || !kb.UsableForAgents() || seenCollections[collection] {
+			continue
+		}
+		if len(lookup.Collections) >= sopLookupMaxCollections {
+			complete = false
+			continue
+		}
+		kbByCollection[collection] = kb.Id
+		lookup.Collections = appendNew(lookup.Collections, seenCollections, collection)
+	}
+	seenIDs, seenURLs, seenTitles := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, k := range keys {
+		lookup.SourceIds = appendNew(lookup.SourceIds, seenIDs, k.sourceIDs...)
+		lookup.Urls = appendNew(lookup.Urls, seenURLs, k.urls...)
+		for _, t := range k.titles {
+			lookup.Titles = appendNew(lookup.Titles, seenTitles, titleCasings(t)...)
+		}
+	}
+	if len(lookup.SourceIds) > sopLookupMaxIds || len(lookup.Urls) > sopLookupMaxIds || len(lookup.Titles) > sopLookupMaxTitles {
+		complete = false
+		lookup.SourceIds = lookup.SourceIds[:min(len(lookup.SourceIds), sopLookupMaxIds)]
+		lookup.Urls = lookup.Urls[:min(len(lookup.Urls), sopLookupMaxIds)]
+		lookup.Titles = lookup.Titles[:min(len(lookup.Titles), sopLookupMaxTitles)]
+	}
+
+	var matches []kbDocumentMatch
+	if len(lookup.Collections) > 0 {
+		var read bool
+		if matches, read, err = lookupKBDocuments(sc.GetContext(), lookup); err != nil {
+			sc.GetLogger().Warn("kb: cannot look up SOP references", "error", err, "kb_id", kbId)
+		}
+		complete = complete && err == nil && read
+	}
+	// The reviewed page, by its id or its link: a lookup may name it through another of its chunks.
+	isSelf := func(m kbDocumentMatch) bool {
+		return m.Collection == selfCollection && (m.Id == doc.Id ||
+			(doc.Url != nil && *doc.Url != "" && m.Url != nil && strings.TrimSuffix(*m.Url, "/") == strings.TrimSuffix(*doc.Url, "/")))
+	}
+
+	for i, ref := range refs {
+		k := keys[i]
+		ref.Status = SOPReferenceMissing
+		if !complete {
+			ref.Status = SOPReferenceUnchecked
+		}
+		for _, kb := range kbs {
+			if kb.KBType == KBTypeManual && kb.UsableForAgents() && kb.Id != kbId && containsFold(k.titles, kb.Name) {
+				ref.Status, ref.KbId, ref.DocumentId, ref.DocumentTitle = SOPReferenceFound, kb.Id, kb.Id, kb.Name
+				break
+			}
+		}
+		if ref.Status == SOPReferenceFound {
+			continue
+		}
+		for _, m := range matches {
+			if isSelf(m) {
+				continue
+			}
+			named := (m.SourceId != nil && containsFold(k.sourceIDs, *m.SourceId)) ||
+				(m.Url != nil && containsFold(k.urls, strings.TrimSuffix(*m.Url, "/"))) ||
+				(m.Title != nil && containsFold(k.titles, *m.Title))
+			if !named {
+				continue
+			}
+			ref.Status, ref.KbId, ref.DocumentId, ref.DocumentTitle = SOPReferenceFound, kbByCollection[m.Collection], m.Id, ref.Text
+			if m.Title != nil && *m.Title != "" {
+				ref.DocumentTitle = *m.Title
+			}
+			break
+		}
+	}
+}
+
+func containsFold(list []string, value string) bool {
+	value = oneLine(value)
+	for _, v := range list {
+		if strings.EqualFold(v, value) {
+			return true
+		}
+	}
+	return false
 }
 
 // A review is one model call that can take longer than the app holds a request
