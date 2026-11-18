@@ -149,7 +149,9 @@ func (s *Server) handleTriggerAutoOptimize(c *gin.Context, sc *security.RequestC
 		return
 	}
 
-	if !sc.GetSecurityContext().HasAccountAccess(accountID, security.SecurityAccessTypeUpdate) {
+	// CanAccessAccount, not bare HasAccountAccess: a custom-role autooptimize:Execute
+	// holder must be allowed here too, grant-aware like the other two call sites (#44285).
+	if !sc.GetSecurityContext().CanAccessAccount(accountID, security.SecurityAccessTypeUpdate) {
 		c.JSON(http.StatusUnauthorized, buildApiResponse(nil, []error{errors.New("unauthorized to trigger auto optimize")}))
 		return
 	}

@@ -105,6 +105,8 @@ func TestGrantableActionsHonourCustomGrants(t *testing.T) {
 		ops.On("UpdateAutoOptimize", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&id, nil).Maybe()
 		ops.On("ChangeStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		ops.On("DecideApproval", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("ok", nil).Maybe()
+		ops.On("SkipExecution", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("ok", nil).Maybe()
+		ops.On("ExecuteAutoOptimize", mock.Anything, mock.Anything).Return(nil).Maybe()
 		ws := new(MockWorkflowService)
 		server := NewServer(ws, new(MockConfigService))
 		server.SetWorkflowService(ws)
@@ -140,6 +142,26 @@ func TestGrantableActionsHonourCustomGrants(t *testing.T) {
 				assert.Empty(t, ops.Calls, "refused before the service is called")
 			})
 		}
+	}
+
+	// autooptimize_skip, autooptimize_trigger, and auto_optimize_trigger (the
+	// legacy /rpc-dispatched handleTriggerAutoOptimize) had the same
+	// bare-HasAccountAccess bug (#44285), fixed the same way. None of the
+	// three is registered in actions.yaml/action_keys.json (nothing calls any
+	// of them today), so there is no autooptimize grant for CanAccessAccount
+	// to resolve against; only the built-in-role path is checkable here.
+	for _, tc := range []struct{ action, path string }{
+		{"autooptimize_skip", "/autopilot/execution/skip"},
+		{"autooptimize_trigger", "/autopilot/trigger"},
+		{"auto_optimize_trigger", "/rpc"},
+	} {
+		t.Run(tc.action+"/built-in_tenant_admin", func(t *testing.T) {
+			_, code := serve(t, tenantAdmin, tc.path, map[string]any{
+				"action": map[string]any{"name": tc.action},
+				"input":  map[string]any{"account_id": gateAcctA, "id": other},
+			})
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+		})
 	}
 
 	syncCases := map[string]call{

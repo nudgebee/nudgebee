@@ -113,7 +113,12 @@ func (s *Server) autoPilotExecutionSkip(c *gin.Context) {
 		return
 	}
 
-	if !sc.GetSecurityContext().HasAccountAccess(accountID, security.SecurityAccessTypeUpdate) {
+	// CanAccessAccount, not bare HasAccountAccess: this second check re-tests
+	// Update specifically (the first, above, only confirmed Read), and must
+	// stay grant-aware like the first -- a custom-role autooptimize:Execute
+	// holder was refused here even though getActionRequestDetails already let
+	// them through (#44285).
+	if !sc.GetSecurityContext().CanAccessAccount(accountID, security.SecurityAccessTypeUpdate) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized to skip execution"})
 		return
 	}
@@ -287,7 +292,9 @@ func (s *Server) autoOptimizerTrigger(c *gin.Context) {
 		return
 	}
 
-	if !sc.GetSecurityContext().HasAccountAccess(accountID, security.SecurityAccessTypeUpdate) {
+	// CanAccessAccount, not bare HasAccountAccess -- same reasoning as
+	// autoPilotExecutionSkip above (#44285).
+	if !sc.GetSecurityContext().CanAccessAccount(accountID, security.SecurityAccessTypeUpdate) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized to trigger auto optimize"})
 		return
 	}
