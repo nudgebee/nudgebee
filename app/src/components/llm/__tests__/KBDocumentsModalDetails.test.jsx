@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import KBDocumentsModal from '@components/llm/KBDocumentsModal';
 import apiKnowledgeBase from '@api1/knowledge-base';
@@ -17,6 +17,7 @@ jest.mock('@api1/knowledge-base', () => ({
     retriggerKB: jest.fn(),
     setKBDocumentCategory: jest.fn(),
     generateKBDocumentPlan: jest.fn(),
+    getKBDocumentPlan: jest.fn(),
   },
 }));
 
@@ -64,6 +65,8 @@ const toggle = (title, open = false) => screen.findByRole('button', { name: `${o
 beforeEach(() => {
   jest.clearAllMocks();
   listing([RUNBOOK, SECOND, NOTE]);
+  // Opening the plan tab reads the document's latest review: none unless a test says otherwise.
+  apiKnowledgeBase.getKBDocumentPlan.mockResolvedValue({ data: { status: 'none' }, errors: [] });
 });
 
 describe('KBDocumentsModal accordion rows', () => {
@@ -253,9 +256,12 @@ const PLAN = {
   coverage: { total: 3, automatic: 0, needs_approval: 1, human: 1, no_capability: 1, informational: 0, automatable_percent: 33 },
 };
 
+// The review runs in the background: starting it returns its state, done here unless a test polls.
+const reviewed = (plan) => ({ data: { status: 'done', plan }, errors: [] });
+
 describe('KBDocumentsModal automation plan', () => {
   it('reviews the page on request and shows coverage, who acts on each step and what is not in the catalog', async () => {
-    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: PLAN, errors: [] });
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(reviewed(PLAN));
     const user = userEvent.setup();
     renderModal({ canEdit: true });
     await user.click(await toggle(RUNBOOK.title));
@@ -274,8 +280,8 @@ describe('KBDocumentsModal automation plan', () => {
   });
 
   it('shows read-only general-purpose steps as automatic and counts the assistant reasoning', async () => {
-    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({
-      data: {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(
+      reviewed({
         ...PLAN,
         steps: [
           {
@@ -293,9 +299,8 @@ describe('KBDocumentsModal automation plan', () => {
           { number: 2, title: 'Correlate the evidence', excerpt: 'Correlate the logs', excerpt_found: true, step_type: 'analysis', bucket: 'agent' },
         ],
         coverage: { total: 2, automatic: 1, agent: 1, needs_approval: 0, human: 0, no_capability: 0, informational: 0, automatable_percent: 100 },
-      },
-      errors: [],
-    });
+      })
+    );
     const user = userEvent.setup();
     renderModal({ canEdit: true });
     await user.click(await toggle(RUNBOOK.title));
@@ -310,7 +315,7 @@ describe('KBDocumentsModal automation plan', () => {
 
   it('shows 0% rather than undefined% when the coverage has no percentage', async () => {
     const { automatable_percent: _dropped, ...coverage } = PLAN.coverage;
-    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: { ...PLAN, coverage }, errors: [] });
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(reviewed({ ...PLAN, coverage }));
     const user = userEvent.setup();
     renderModal({ canEdit: true });
     await user.click(await toggle(RUNBOOK.title));
@@ -332,8 +337,76 @@ describe('KBDocumentsModal automation plan', () => {
     expect(within(body).queryByTestId('kb-document-plan-coverage')).not.toBeInTheDocument();
   });
 
+  // The review outlives the request that starts it (#44600): the tab polls until it ends.
+  describe('while the review runs in the background', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const startReview = async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      renderModal({ canEdit: true });
+      await user.click(await toggle(RUNBOOK.title));
+      const body = await screen.findByTestId('kb-document-detail-body');
+      await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+      await user.click(within(body).getByTestId('kb-document-plan-generate'));
+      return body;
+    };
+    const nextPoll = () => act(async () => jest.advanceTimersByTime(4000));
+
+    it('says it is reviewing, then shows the plan once the review is done', async () => {
+      apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: { status: 'running' }, errors: [] });
+      apiKnowledgeBase.getKBDocumentPlan.mockResolvedValueOnce({ data: { status: 'running' }, errors: [] }).mockResolvedValueOnce(reviewed(PLAN));
+      const body = await startReview();
+      expect(await within(body).findByTestId('kb-document-plan-running')).toBeInTheDocument();
+      await nextPoll();
+      await nextPoll();
+      expect(await within(body).findByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+      expect(within(body).queryByTestId('kb-document-plan-running')).not.toBeInTheDocument();
+      expect(apiKnowledgeBase.getKBDocumentPlan).toHaveBeenCalledTimes(2);
+      expect(apiKnowledgeBase.getKBDocumentPlan).toHaveBeenCalledWith('acct-1', 'kb-1', 'p1');
+    });
+
+    it('picks up a review still running when the plan tab is opened again', async () => {
+      apiKnowledgeBase.getKBDocumentPlan
+        .mockResolvedValueOnce({ data: { status: 'running' }, errors: [] })
+        .mockResolvedValueOnce({ data: null, errors: [{ message: 'network error' }] })
+        .mockResolvedValueOnce(reviewed(PLAN));
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      renderModal({ canEdit: true });
+      await user.click(await toggle(RUNBOOK.title));
+      const body = await screen.findByTestId('kb-document-detail-body');
+      await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+      expect(await within(body).findByTestId('kb-document-plan-running')).toBeInTheDocument();
+      // One failed poll does not end the wait.
+      await nextPoll();
+      await nextPoll();
+      expect(await within(body).findByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+      expect(apiKnowledgeBase.generateKBDocumentPlan).not.toHaveBeenCalled();
+    });
+
+    it('shows why a review failed, and says so when a review is lost', async () => {
+      apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: { status: 'running' }, errors: [] });
+      // The first read is the plan tab opening, before any review.
+      apiKnowledgeBase.getKBDocumentPlan.mockResolvedValueOnce({ data: { status: 'none' }, errors: [] });
+      apiKnowledgeBase.getKBDocumentPlan.mockResolvedValueOnce({
+        data: { status: 'failed', error: 'kb: the model could not produce a plan for this document; try again' },
+        errors: [],
+      });
+      const body = await startReview();
+      await nextPoll();
+      expect(await within(body).findByText('kb: the model could not produce a plan for this document; try again')).toBeInTheDocument();
+      expect(within(body).queryByTestId('kb-document-plan-coverage')).not.toBeInTheDocument();
+
+      // A review whose state expired (the server restarted mid-review) reads as none.
+      apiKnowledgeBase.getKBDocumentPlan.mockResolvedValueOnce({ data: { status: 'none' }, errors: [] });
+      await act(async () => within(body).getByTestId('kb-document-plan-generate').click());
+      await nextPoll();
+      expect(await within(body).findByText('The review stopped before it finished. Try again.')).toBeInTheDocument();
+    });
+  });
+
   it('keeps the plan when the user switches tabs, without another review', async () => {
-    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: PLAN, errors: [] });
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(reviewed(PLAN));
     const user = userEvent.setup();
     renderModal({ canEdit: true });
     await user.click(await toggle(RUNBOOK.title));
@@ -359,7 +432,7 @@ describe('KBDocumentsModal automation plan', () => {
 
 describe('KBDocumentsModal build automation hand-off', () => {
   it('opens the automation builder on this account with the plan as its brief', async () => {
-    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: PLAN, errors: [] });
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(reviewed(PLAN));
     const user = userEvent.setup();
     renderModal({ canEdit: true });
     await user.click(await toggle(RUNBOOK.title));

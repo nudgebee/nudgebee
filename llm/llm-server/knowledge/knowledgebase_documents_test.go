@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
@@ -691,4 +692,60 @@ func TestHTMLText_KeepsTheWords(t *testing.T) {
 
 	// Table cells stay apart, so a quoted "Restart | kubectl ..." row is found.
 	assert.Contains(t, htmlText(`<table><tr><td>Restart</td><td>kubectl rollout restart</td></tr></table>`), "Restart | kubectl rollout restart")
+}
+
+// A review runs after the request that started it has ended: the caller's
+// cancellation does not reach it, the tab reads running until it finishes, and
+// then reads the plan (#44600).
+func TestKBDocumentReview_OutlivesTheRequestAndKeepsThePlan(t *testing.T) {
+	release := make(chan struct{})
+	reviewErr := make(chan error, 1)
+	prev := reviewKBDocumentFn
+	t.Cleanup(func() { reviewKBDocumentFn = prev })
+	reviewKBDocumentFn = func(sc *security.RequestContext, accountId, kbId, documentId string) (*SOPReview, error) {
+		<-release
+		reviewErr <- sc.GetContext().Err()
+		return &SOPReview{DocumentId: documentId, Title: "Pod OOMKilled"}, nil
+	}
+	base := security.NewRequestContextForSuperAdmin()
+	reqCtx, cancelRequest := context.WithCancel(base.GetContext())
+	sc := security.NewRequestContext(reqCtx, base.GetSecurityContext(), base.GetLogger(), base.GetTracer(), base.GetMeter())
+
+	state, err := StartKBDocumentReview(sc, "account-a", "kb-1", "doc-outlives", func(err error) string { return err.Error() })
+	require.NoError(t, err)
+	assert.Equal(t, KBDocumentReviewRunning, state.Status)
+	cancelRequest()
+	assert.Equal(t, KBDocumentReviewRunning, GetKBDocumentReview("account-a", "kb-1", "doc-outlives").Status)
+
+	close(release)
+	assert.NoError(t, <-reviewErr, "the review saw the request's cancellation")
+	require.Eventually(t, func() bool {
+		return GetKBDocumentReview("account-a", "kb-1", "doc-outlives").Status == KBDocumentReviewDone
+	}, 5*time.Second, 10*time.Millisecond)
+	got := GetKBDocumentReview("account-a", "kb-1", "doc-outlives")
+	require.NotNil(t, got.Plan)
+	assert.Equal(t, "Pod OOMKilled", got.Plan.Title)
+	// Another account naming the same knowledge base and document reads nothing.
+	assert.Equal(t, KBDocumentReviewNone, GetKBDocumentReview("account-b", "kb-1", "doc-outlives").Status)
+}
+
+// A failed review is kept with the message the caller chose for the user, and a
+// document never reviewed reads as none.
+func TestKBDocumentReview_FailureKeepsTheUserMessage(t *testing.T) {
+	prev := reviewKBDocumentFn
+	t.Cleanup(func() { reviewKBDocumentFn = prev })
+	reviewKBDocumentFn = func(*security.RequestContext, string, string, string) (*SOPReview, error) {
+		return nil, ErrSOPReviewModel
+	}
+	assert.Equal(t, KBDocumentReviewNone, GetKBDocumentReview("account-a", "kb-1", "doc-fails").Status)
+
+	_, err := StartKBDocumentReview(security.NewRequestContextForSuperAdmin(), "account-a", "kb-1", "doc-fails",
+		func(err error) string { return "shown: " + err.Error() })
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return GetKBDocumentReview("account-a", "kb-1", "doc-fails").Status == KBDocumentReviewFailed
+	}, 5*time.Second, 10*time.Millisecond)
+	got := GetKBDocumentReview("account-a", "kb-1", "doc-fails")
+	assert.Equal(t, "shown: "+ErrSOPReviewModel.Error(), got.Error)
+	assert.Nil(t, got.Plan)
 }

@@ -559,6 +559,12 @@ type Mutation {
   ): GenerateKBDocumentPlanResponse
 }
 
+type Query {
+  ai_get_kb_document_plan(
+    request: GetKBDocumentRequest!
+  ): GetKBDocumentPlanResponse
+}
+
 type Mutation {
   ai_sync_kb(
     request: RetriggerKBRequest!
@@ -10899,6 +10905,11 @@ type GetKBDocumentResponse {
 }
 
 type GenerateKBDocumentPlanResponse {
+  data: jsonb
+  errors: [Error]
+}
+
+type GetKBDocumentPlanResponse {
   data: jsonb
   errors: [Error]
 }

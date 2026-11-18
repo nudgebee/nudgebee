@@ -26,6 +26,7 @@ var BoundGrantOwners = map[string]string{
 	"ai_get_agent_defaults":                 "api",
 	"ai_get_followup_response":              "api",
 	"ai_get_kb_document_source":             "api",
+	"ai_get_kb_document_plan":               "api",
 	"ai_get_kb_limits":                      "api",
 	"ai_get_model_config":                   "api",
 	"ai_get_rca":                            "api",

@@ -61,6 +61,7 @@
   "ai_get_gc": "ai_guardrails:Read",
   "ai_get_kb": "ai_kbs:Read",
   "ai_get_kb_document": "ai_kbs:Read",
+  "ai_get_kb_document_plan": "ai_kbs:Read",
   "ai_get_kb_document_source": "ai_kbs:Read",
   "ai_get_kb_limits": "ai_kbs:Read",
   "ai_get_kb_load_history": "ai_kbs:Read",

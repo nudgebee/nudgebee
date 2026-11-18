@@ -1841,7 +1841,22 @@ actions:
     permissions:
       - role: account_admin
       - role: tenant_admin
-    comment: Review one knowledge base document as an SOP and return its automation plan (steps, matching capability, who acts, coverage)
+    comment: Start reviewing one knowledge base document as an SOP in the background; ai_get_kb_document_plan returns its automation plan (steps, matching capability, who acts, coverage)
+  - name: ai_get_kb_document_plan
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbGetDocumentPlan: HasAccountAccess(Read) || granted(account_id, ai_kbs, Read/Write); the review is keyed by account_id.
+      account_enforced: true
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: account_admin
+      - role: account_admin_readonly
+      - role: tenant_admin
+    comment: Get the state of a knowledge base document's latest SOP review (running, done with its automation plan, failed, or none)
   - name: ai_list_kb_run_documents
     definition:
       kind: "synchronous"

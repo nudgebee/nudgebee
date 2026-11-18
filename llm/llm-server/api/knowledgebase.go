@@ -846,9 +846,10 @@ func kbGetDocument(c *gin.Context, context *security.RequestContext, payload map
 	c.JSON(200, BuildApiResponse(resp, nil))
 }
 
-// kbGenerateDocumentPlan reviews one document as an SOP and returns its
-// automation plan (#38459). It is a job that costs a model call, so it needs
-// the same Execute access as syncing a knowledge base, not just read access.
+// kbGenerateDocumentPlan starts reviewing one document as an SOP (#38459) and
+// returns at once with the review's state; ai_get_kb_document_plan reads the
+// plan when it is done (#44600). It is a job that costs a model call, so it
+// needs the same Execute access as syncing a knowledge base, not just read access.
 func kbGenerateDocumentPlan(c *gin.Context, context *security.RequestContext, payload map[string]any) {
 	var request kbDocumentsRequest
 	if err := common.DecodeMapToStruct(payload, &request); err != nil {
@@ -867,19 +868,46 @@ func kbGenerateDocumentPlan(c *gin.Context, context *security.RequestContext, pa
 	if budget.CheckBudgetAndRespond(c, context.GetSecurityContext().GetTenantId(), request.AccountId, budget.ModuleUserInvestigation, context.GetLogger()) {
 		return
 	}
-	resp, err := knowledge.ReviewKBDocument(context, request.AccountId, request.KbId, request.DocumentId)
+	state, err := knowledge.StartKBDocumentReview(context, request.AccountId, request.KbId, request.DocumentId, kbDocumentPlanMessage)
 	if err != nil {
-		context.GetLogger().Error("kb: failed to review document", "error", err, "kb_id", request.KbId)
-		status := kbDocumentPlanStatus(err)
-		message := err.Error()
-		if status >= 500 && !errors.Is(err, knowledge.ErrSOPReviewNoCatalog) && !errors.Is(err, knowledge.ErrSOPReviewModel) {
-			// An unexpected failure (database, search index) keeps its detail in the log only.
-			message = "kb: the document could not be reviewed; try again"
+		context.GetLogger().Error("kb: failed to start document review", "error", err, "kb_id", request.KbId)
+		if errors.Is(err, knowledge.ErrKBDocumentReviewBusy) || errors.Is(err, knowledge.ErrKBDocumentReviewFinishing) {
+			c.JSON(503, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+			return
 		}
-		c.JSON(status, BuildApiResponse(nil, []error{common.Error{Message: message}}))
+		c.JSON(500, BuildApiResponse(nil, []error{common.Error{Message: "kb: the review could not be started; try again"}}))
 		return
 	}
-	c.JSON(200, BuildApiResponse(resp, nil))
+	c.JSON(200, BuildApiResponse(state, nil))
+}
+
+// kbGetDocumentPlan returns the state of a document's latest review: running,
+// done with the plan, failed with its message, or none (#44600).
+func kbGetDocumentPlan(c *gin.Context, context *security.RequestContext, payload map[string]any) {
+	var request kbDocumentsRequest
+	if err := common.DecodeMapToStruct(payload, &request); err != nil {
+		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+		return
+	}
+	if request.AccountId == "" || request.KbId == "" || request.DocumentId == "" {
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: account_id, kb_id and document_id are required")}))
+		return
+	}
+	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) &&
+		!granted(context.GetSecurityContext(), request.AccountId, moduleAiKbs, "Read", "Write") {
+		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorKBUserAccessMessage}}))
+		return
+	}
+	c.JSON(200, BuildApiResponse(knowledge.GetKBDocumentReview(request.AccountId, request.KbId, request.DocumentId), nil))
+}
+
+// kbDocumentPlanMessage is the text a failed review shows the user. An
+// unexpected failure (database, search index) keeps its detail in the log only.
+func kbDocumentPlanMessage(err error) string {
+	if kbDocumentPlanStatus(err) >= 500 && !errors.Is(err, knowledge.ErrSOPReviewNoCatalog) && !errors.Is(err, knowledge.ErrSOPReviewModel) {
+		return "kb: the document could not be reviewed; try again"
+	}
+	return err.Error()
 }
 
 // kbDocumentPlanStatus maps the review's own errors to a status; anything else
@@ -1216,6 +1244,9 @@ func handleKnowledgebaseApis(r *gin.Engine, tracer trace.Tracer, meter metric.Me
 		case "ai_generate_kb_document_plan":
 			common.MetricsApiRequestsTotal("kb_generate_document_plan")
 			kbGenerateDocumentPlan(c, context, payload)
+		case "ai_get_kb_document_plan":
+			common.MetricsApiRequestsTotal("kb_get_document_plan")
+			kbGetDocumentPlan(c, context, payload)
 		case "ai_list_kb_run_documents":
 			common.MetricsApiRequestsTotal("kb_list_run_documents")
 			kbListRunDocuments(c, context, payload)

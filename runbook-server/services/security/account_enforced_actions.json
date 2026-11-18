@@ -36,6 +36,7 @@
   "ai_get_gc": "llm-server",
   "ai_get_kb": "llm-server",
   "ai_get_kb_document": "llm-server",
+  "ai_get_kb_document_plan": "llm-server",
   "ai_get_kb_document_source": "llm-server",
   "ai_get_kb_load_history": "llm-server",
   "ai_get_model_config": "llm-server",

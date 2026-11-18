@@ -70,6 +70,11 @@ const PdfDocument = ({ base64, title }) => {
 PdfDocument.propTypes = { base64: PropTypes.string.isRequired, title: PropTypes.string };
 
 const errorMessage = (response, fallback) => response?.errors?.[0]?.message || fallback;
+// The review behind an automation plan runs in the background: poll it every few seconds, and stop
+// waiting a little after the server's own 10-minute limit on a review.
+const PLAN_POLL_MS = 4000;
+const PLAN_POLL_LIMIT_MS = 12 * 60 * 1000;
+const PLAN_POLL_ERRORS_ALLOWED = 3;
 
 // Records each document's mark from a freshly loaded page. A mark the user
 // has just changed is kept: the page may have been fetched before that write
@@ -266,9 +271,12 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
   // Bumped whenever the modal target changes so late responses for a previous
   // KB (or a closed modal) are dropped instead of overwriting fresh state.
   const requestKey = useRef(0);
+  // Pending automation-plan polls, cleared with requestKey's bump so a closed modal stops polling at once.
+  const planPolls = useRef(new Set());
 
   useEffect(() => {
     const key = ++requestKey.current;
+    const polls = planPolls.current;
     setDocuments([]);
     setNextOffset(null);
     setError(null);
@@ -305,6 +313,8 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
     // Drop late responses once the target changes or the modal unmounts.
     return () => {
       requestKey.current += 1;
+      polls.forEach(clearTimeout);
+      polls.clear();
     };
   }, [open, accountId, kbId]);
 
@@ -385,18 +395,46 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
     }
   };
 
+  // Follows a document's review until it ends. The review runs in the background (it can take minutes), so
+  // `first` is the request that starts the wait: starting a review, or, when the plan tab opens, reading one
+  // already under way. A resumed read shows a finished plan or keeps waiting on a running one, and otherwise
+  // leaves the tab as it was. A poll that fails a few times in a row (a dropped connection) does not end the wait.
+  const followPlan = (documentId, first, resume) => {
+    const key = requestKey.current;
+    const giveUpAt = Date.now() + PLAN_POLL_LIMIT_MS;
+    let polling = false;
+    let pollErrors = 0;
+    const settle = (value) => setPlans((prev) => ({ ...prev, [documentId]: value }));
+    const poll = () => {
+      const timer = setTimeout(() => {
+        planPolls.current.delete(timer);
+        apiKnowledgeBase.getKBDocumentPlan(accountId, kbId, documentId).then(follow);
+      }, PLAN_POLL_MS);
+      planPolls.current.add(timer);
+    };
+    const follow = (response) => {
+      if (key !== requestKey.current) return;
+      const review = response.data;
+      if (!review && polling && ++pollErrors < PLAN_POLL_ERRORS_ALLOWED) return poll();
+      if (resume && !polling && review?.status !== 'running' && review?.status !== 'done') return settle(undefined);
+      if (!review) return settle({ error: errorMessage(response, 'Failed to review the document') });
+      pollErrors = 0;
+      if (review.status === 'done' && review.plan) return settle({ plan: review.plan });
+      if (review.status === 'failed') return settle({ error: review.error || 'Failed to review the document' });
+      if (review.status !== 'running') return settle({ error: 'The review stopped before it finished. Try again.' });
+      if (Date.now() > giveUpAt) return settle({ error: 'The review is taking longer than expected. Try again later.' });
+      if (!polling) settle({ loading: true });
+      polling = true;
+      poll();
+    };
+    first.then(follow);
+  };
+
   // A failed re-review drops the earlier plan: it would otherwise sit under the error looking current.
   const generatePlan = (documentId) => {
     if (plans[documentId]?.loading) return;
-    const key = requestKey.current;
     setPlans((prev) => ({ ...prev, [documentId]: { loading: true } }));
-    apiKnowledgeBase.generateKBDocumentPlan(accountId, kbId, documentId).then((response) => {
-      if (key !== requestKey.current) return;
-      setPlans((prev) => ({
-        ...prev,
-        [documentId]: response.data ? { plan: response.data } : { error: errorMessage(response, 'Failed to review the document') },
-      }));
-    });
+    followPlan(documentId, apiKnowledgeBase.generateKBDocumentPlan(accountId, kbId, documentId), false);
   };
 
   // The index can be dropped without the knowledge base row noticing, so offer the
@@ -448,7 +486,11 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
       }
       return next;
     });
-  const setDetailTab = (documentId, tab) => setOpenDetails((current) => ({ ...current, [documentId]: tab }));
+  const setDetailTab = (documentId, tab) => {
+    setOpenDetails((current) => ({ ...current, [documentId]: tab }));
+    // A review started before the dialog was closed may still be running, or done and kept: pick it up.
+    if (tab === 'plan' && !plans[documentId]) followPlan(documentId, apiKnowledgeBase.getKBDocumentPlan(accountId, kbId, documentId), true);
+  };
 
   const renderContent = (documentId, sourceUrl) => {
     const state = contents[documentId];

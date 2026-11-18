@@ -58,8 +58,9 @@ const stepSource = (step) => (
   </Box>
 );
 
-// The reviewable automation plan for one knowledge-base document, generated on request and never stored, so
-// it reflects the document and catalog as they are now. The caller holds the plan so it survives tab changes.
+// The reviewable automation plan for one knowledge-base document, generated on request, so it reflects the
+// document and catalog as they are now. The review runs in the background and the caller polls it; the caller
+// holds the plan so it survives tab changes.
 const KBDocumentPlan = ({ state, onGenerate, onBuildAutomation, canEdit }) => {
   const plan = state?.plan;
   const loading = Boolean(state?.loading);
@@ -99,6 +100,11 @@ const KBDocumentPlan = ({ state, onGenerate, onBuildAutomation, canEdit }) => {
           )}
         </Box>
       </Box>
+      {loading && (
+        <Box data-testid='kb-document-plan-running'>
+          <Caption>Reviewing the document. This can take a few minutes.</Caption>
+        </Box>
+      )}
       {error && <Banner tone='critical' message={error} />}
       {plan?.truncated && <Banner tone='warning' message='Only part of this document was available or reviewed, so the plan may be missing steps.' />}
       {coverage && (

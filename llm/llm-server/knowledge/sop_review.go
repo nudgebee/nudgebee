@@ -8,6 +8,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"time"
 
 	llmruntime "nudgebee/llm/llms/runtime"
 
@@ -433,4 +434,147 @@ func sopReviewCoverage(steps []SOPReviewStep) SOPReviewCoverage {
 		cov.Automatable = (cov.Automatic + cov.Agent + cov.NeedsApproval) * 100 / actionable
 	}
 	return cov
+}
+
+// A review is one model call that can take longer than the app holds a request
+// open (its proxy's read timeout is 120s, and a model call may run 5 minutes), so
+// it runs in the background and the Automation plan tab polls its state (#44600).
+const (
+	KBDocumentReviewRunning = "running"
+	KBDocumentReviewDone    = "done"
+	KBDocumentReviewFailed  = "failed"
+	// KBDocumentReviewNone: no review of the document is running or kept, including
+	// one lost to a restart once its running state has expired.
+	KBDocumentReviewNone = "none"
+
+	kbDocumentReviewCacheNS = "kb_document_review"
+	// kbDocumentReviewTimeout bounds one review from the click, queue wait
+	// included. The model call inside it is capped separately
+	// (llm_server_max_individual_call_timeout_minutes, 5 by default).
+	kbDocumentReviewTimeout = 10 * time.Minute
+	// kbDocumentReviewKeep is how long a finished review can still be read.
+	kbDocumentReviewKeep = time.Hour
+)
+
+// ErrKBDocumentReviewBusy is returned when the review queue is full.
+var ErrKBDocumentReviewBusy = errors.New("kb: too many document reviews are running; try again in a minute")
+
+// ErrKBDocumentReviewFinishing is returned when the document's previous review
+// still holds its lock but is no longer running: it is recording its result.
+var ErrKBDocumentReviewFinishing = errors.New("kb: the previous review of this document is just finishing; try again in a moment")
+
+// KBDocumentReviewState is what the Automation plan tab polls: running, then
+// done with the plan or failed with the message to show.
+type KBDocumentReviewState struct {
+	Status string     `json:"status"`
+	Plan   *SOPReview `json:"plan,omitempty"`
+	Error  string     `json:"error,omitempty"`
+}
+
+var (
+	kbDocumentReviewPool *common.WorkerPool
+	// reviewKBDocumentFn is a variable so tests can replace the review.
+	reviewKBDocumentFn = ReviewKBDocument
+)
+
+func init() {
+	// A short queue: the deadline counts from the click, so a review queued
+	// behind several 5-minute ones would only start to time out. Refusing it
+	// up front ("try again in a minute") is the honest answer.
+	kbDocumentReviewPool = common.NewWorkerPool("kb_document_review", 4, 4)
+	common.CacheCreateNamespace(kbDocumentReviewCacheNS, common.CacheNamespaceWithExpiration(kbDocumentReviewKeep))
+}
+
+func kbDocumentReviewKey(accountId, kbId, documentId string) string {
+	return accountId + ":" + kbId + ":" + documentId
+}
+
+// StartKBDocumentReview starts reviewing a document in the background and
+// returns its state. A review of the same document that is already running
+// (another click, tab or replica) is reported instead of paying for a second.
+// publicMessage turns a failed review's error into the text the user sees.
+func StartKBDocumentReview(sc *security.RequestContext, accountId, kbId, documentId string, publicMessage func(error) string) (KBDocumentReviewState, error) {
+	key := kbDocumentReviewKey(accountId, kbId, documentId)
+	lockKey := kbDocumentReviewCacheNS + ":" + key
+	running := KBDocumentReviewState{Status: KBDocumentReviewRunning}
+	// The lock and the running state outlive the review's deadline by a minute,
+	// enough to record its result; after that a lost review reads as none.
+	hold := kbDocumentReviewTimeout + time.Minute
+	token, acquired := common.CacheTryLock(sc.GetContext(), lockKey, hold)
+	if !acquired {
+		// The lock is held while a review runs and briefly after it records its
+		// result. Only a review still running is joined: answering "running" over
+		// a finished one would hand the caller that older plan as a fresh one.
+		if current := GetKBDocumentReview(accountId, kbId, documentId); current.Status == KBDocumentReviewRunning {
+			return current, nil
+		}
+		return KBDocumentReviewState{}, ErrKBDocumentReviewFinishing
+	}
+	if err := putKBDocumentReview(key, running, hold); err != nil {
+		common.CacheUnlock(context.Background(), lockKey, token)
+		return KBDocumentReviewState{}, fmt.Errorf("kb: failed to record the review as running: %w", err)
+	}
+	// The request ends when this returns: the review keeps the caller's identity,
+	// trace and values, but not the request's cancellation.
+	reviewCtx, cancel := context.WithTimeout(context.WithoutCancel(sc.GetContext()), kbDocumentReviewTimeout)
+	reviewSC := security.NewRequestContext(reviewCtx, sc.GetSecurityContext(), sc.GetLogger(), sc.GetTracer(), sc.GetMeter())
+	submitCtx, cancelSubmit := context.WithTimeout(sc.GetContext(), 5*time.Second)
+	defer cancelSubmit()
+	err := kbDocumentReviewPool.Submit(submitCtx, func() {
+		defer cancel()
+		runKBDocumentReview(reviewSC, accountId, kbId, documentId, lockKey, token, publicMessage)
+	})
+	if err != nil {
+		cancel()
+		_ = common.CacheDelete(kbDocumentReviewCacheNS, key)
+		common.CacheUnlock(context.Background(), lockKey, token)
+		sc.GetLogger().Warn("kb: document review not queued", "error", err, "kb_id", kbId)
+		return KBDocumentReviewState{}, ErrKBDocumentReviewBusy
+	}
+	return running, nil
+}
+
+func runKBDocumentReview(sc *security.RequestContext, accountId, kbId, documentId, lockKey, token string, publicMessage func(error) string) {
+	key := kbDocumentReviewKey(accountId, kbId, documentId)
+	defer common.CacheUnlock(context.Background(), lockKey, token)
+	state := KBDocumentReviewState{Status: KBDocumentReviewFailed}
+	// Runs before the unlock: the result is readable before another review can start.
+	defer func() {
+		if r := recover(); r != nil {
+			sc.GetLogger().Error("kb: document review panicked", "panic", r, "kb_id", kbId)
+			state = KBDocumentReviewState{Status: KBDocumentReviewFailed, Error: publicMessage(fmt.Errorf("kb: document review panicked: %v", r))}
+		}
+		if err := putKBDocumentReview(key, state, kbDocumentReviewKeep); err != nil {
+			sc.GetLogger().Error("kb: failed to record the document review", "error", err, "kb_id", kbId)
+		}
+	}()
+	review, err := reviewKBDocumentFn(sc, accountId, kbId, documentId)
+	if err != nil {
+		sc.GetLogger().Error("kb: failed to review document", "error", err, "kb_id", kbId)
+		state.Error = publicMessage(err)
+		return
+	}
+	state = KBDocumentReviewState{Status: KBDocumentReviewDone, Plan: review}
+}
+
+// GetKBDocumentReview returns the state of the document's latest review, or
+// none when no review is running or kept.
+func GetKBDocumentReview(accountId, kbId, documentId string) KBDocumentReviewState {
+	raw, ok := common.CacheGet(kbDocumentReviewCacheNS, kbDocumentReviewKey(accountId, kbId, documentId))
+	if !ok {
+		return KBDocumentReviewState{Status: KBDocumentReviewNone}
+	}
+	var state KBDocumentReviewState
+	if err := json.Unmarshal(raw, &state); err != nil || state.Status == "" {
+		return KBDocumentReviewState{Status: KBDocumentReviewNone}
+	}
+	return state
+}
+
+func putKBDocumentReview(key string, state KBDocumentReviewState, ttl time.Duration) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("kb: failed to encode the document review: %w", err)
+	}
+	return common.CacheSet(kbDocumentReviewCacheNS, key, raw, common.CacheSetWithExpiration(ttl))
 }
