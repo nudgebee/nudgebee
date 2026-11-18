@@ -111,7 +111,28 @@ func NewProxyConfigPushHandler(
 			"request_id", reqID,
 		)
 
-		resp, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
+		// Every session of the account gets its own copy through the sync
+		// exchange — a forager running as several replicas needs the change in
+		// each. The save succeeds only if none of them reports a failure: the
+		// call waits for as many answers as the account has live sessions
+		// (see mq.RPCClient.CallFanout). A count we cannot read is not fatal;
+		// the call then settles a short grace after the first ok.
+		sessions, err := store.CountLiveAgentSessions(ctx, req.AccountID, db.AgentTypeProxy)
+		if err != nil {
+			logger.Warn("could not count live proxy agent sessions; settling on the first answers", "account_id", req.AccountID, "err", err)
+			sessions = 0
+		}
+		//
+		// Unroutable means no session has a sync queue bound: either none is
+		// connected, or each is held by a relay that predates sync queues (a
+		// rolling deploy). Fall back to the shared queue, which reaches one
+		// session as before. The message never reached anyone, so the same
+		// request id and signed payload are safe to send again.
+		resp, err := rpcClient.CallFanout(ctx, mq.SyncExchangeName(cfg.RabbitMQ.ExchangeName), mq.SyncRoutingKey(req.AccountID, db.AgentTypeProxy), payload, reqID, sessions)
+		if errors.Is(err, mq.ErrUnroutable) {
+			logger.Info("no session bound for config sync fan-out, sending to the shared queue", "account_id", req.AccountID, "request_id", reqID)
+			resp, err = rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
+		}
 		if err != nil {
 			if errors.Is(err, mq.ErrUnroutable) {
 				logger.Info("agent not connected", "account_id", req.AccountID, "request_id", reqID, "err", err)

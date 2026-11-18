@@ -284,22 +284,43 @@ func RegisterHandler(
 		// per-account queue, as before.
 		sessionQueues := sessionQueueNames(accountID, agentType, agentID)
 		sharedQueue := mq.RelayQueueName(accountID, agentType)
+
+		// syncQueue is this session's own copy of the account's datasource
+		// config syncs (proxy agents only). A forager may run as several
+		// replicas of one agent, each with its own session, possibly on other
+		// relay pods, and every replica must apply every sync — while the
+		// request queues above hand each message to just one of them. So each
+		// session binds a queue of its own to the sync exchange, and
+		// POST /proxy/config/push publishes there (see mq.SyncExchangeName).
+		// Its deliveries take the same path as requests below.
+		var syncQueue string
+		syncKey := mq.SyncRoutingKey(accountID, agentType)
+		syncExchange := mq.SyncExchangeName(exchange)
+		consumedQueues := sessionQueues
+		if agentType == db.AgentTypeProxy {
+			syncQueue = mq.SyncQueueName(accountID, agentType, uuid.NewString())
+			consumedQueues = append(slices.Clone(sessionQueues), syncQueue)
+		}
+
 		// ensureQueue declares a session queue; per-agent queues expire once
 		// no session has consumed them for a while (see mq.EnsureAgentQueue).
 		ensureQueue := func(ctx context.Context, q string) error {
-			if q == sharedQueue {
+			switch q {
+			case sharedQueue:
 				return topo.EnsureQueue(ctx, q)
+			case syncQueue:
+				return topo.EnsureSyncQueue(ctx, q, syncKey)
 			}
 			return topo.EnsureAgentQueue(ctx, q)
 		}
-		logger.Info("[Register] starting session", "account", accountID, "agent_type", agentType, "agent_id", agentID, "queues", sessionQueues)
+		logger.Info("[Register] starting session", "account", accountID, "agent_type", agentType, "agent_id", agentID, "queues", consumedQueues)
 
 		// A session that has gone away is not a stuck session. Without this the
 		// last failure of a disconnecting agent would keep the relay unhealthy
 		// forever and restart the pod over a tenant that simply left.
-		for _, q := range sessionQueues {
+		for _, q := range consumedQueues {
 			defer healthTracker.SessionEnded(q)
-			if q != sharedQueue {
+			if q != sharedQueue && q != syncQueue {
 				// Stop this replica routing to the per-agent queue the moment
 				// its consumer goes away, rather than trusting a cached
 				// "has consumers" answer for a few more seconds.
@@ -448,7 +469,7 @@ func RegisterHandler(
 		}
 
 		// —— ensure tenant topology ——
-		for _, q := range sessionQueues {
+		for _, q := range consumedQueues {
 			if err := ensureQueue(ctx, q); err != nil {
 				logger.Error("ensure tenant failed", "err", err, "agent_type", agentType, "queue", q)
 				return
@@ -696,11 +717,74 @@ func RegisterHandler(
 			})
 		}
 
+		// pushFullConfigSync sends this session's agent every proxy datasource
+		// of the account and waits (bounded) for its ack. It runs when the
+		// session starts and again whenever the session's sync queue is
+		// consumed anew after a broker channel drop: the queue is auto-delete,
+		// so syncs published while it was gone reached the other replicas but
+		// not this one.
+		pushFullConfigSync := func(reason string) {
+			datasources, err := store.QueryProxyDatasources(egCtx, accountID)
+			if err != nil {
+				if egCtx.Err() == nil { // not just the session ending
+					logger.Error("failed to query proxy datasources for config sync", "account_id", accountID, "reason", reason, "err", err)
+				}
+				return
+			}
+			if len(datasources) == 0 && reason == "initial" {
+				logger.Info("no proxy datasources to sync on connect", "account_id", accountID)
+				return
+			}
+
+			reqID := uuid.NewString()
+			pushMsg := map[string]any{
+				"action":      "datasource_config_sync",
+				"request_id":  reqID,
+				"account_id":  accountID,
+				"datasources": datasources,
+			}
+			payload, err := json.Marshal(pushMsg)
+			if err != nil {
+				logger.Error("failed to marshal config sync", "reason", reason, "err", err)
+				return
+			}
+
+			// Register to wait for ack
+			ch, release := replies.register(reqID)
+			defer release()
+
+			payload = signPayload(payload, signer, logger)
+			safeSend(payload)
+			logger.Info("sent full config sync to proxy agent",
+				"account_id", accountID,
+				"reason", reason,
+				"datasource_count", len(datasources),
+				"request_id", reqID,
+			)
+
+			select {
+			case <-ch:
+				logger.Info("proxy agent acknowledged full config sync", "account_id", accountID, "reason", reason, "request_id", reqID)
+			case <-time.After(30 * time.Second):
+				logger.Warn("proxy agent did not ack full config sync within timeout", "account_id", accountID, "reason", reason, "request_id", reqID)
+			case <-egCtx.Done():
+			}
+		}
+
 		// —— consumer + dispatch with auto‐reconnect, one per session queue ——
-		for qi, queue := range sessionQueues {
+		for qi, queue := range consumedQueues {
 			consumerTag := fmt.Sprintf("reg-%s-%d-%d", accountID, time.Now().UnixNano(), qi)
 			eg.Go(func() error {
-				return consumeSessionQueue(egCtx, connMgr, topo, healthTracker, ensureQueue, queue, consumerTag, cfg.RabbitMQ.PrefetchCount, logger,
+				var reattached func()
+				if queue == syncQueue {
+					reattached = func() {
+						eg.Go(func() error {
+							pushFullConfigSync("sync queue re-attached")
+							return nil
+						})
+					}
+				}
+				return consumeSessionQueue(egCtx, connMgr, topo, healthTracker, ensureQueue, queue, consumerTag, cfg.RabbitMQ.PrefetchCount, logger, reattached,
 					func(_ *amqp.Channel, d amqp.Delivery) {
 						// dispatch each delivery in its own goroutine
 						eg.Go(func() error {
@@ -736,6 +820,12 @@ func RegisterHandler(
 								"action", actionName,
 								"account", accountID,
 							)
+
+							// A config sync fanned out to every session of the
+							// account (see syncQueue). The caller settles on all
+							// their answers (mq.RPCClient.CallFanout); one that
+							// comes after that finds it already settled.
+							fanout := d.Exchange == syncExchange
 
 							deliveryLogger.Info("processing action")
 							// A redelivery of a request this session is still
@@ -795,8 +885,13 @@ func RegisterHandler(
 							// expires. Watching it releases the prefetch slot at
 							// the caller's real abort instead of holding it for
 							// the remainder of a wait nobody is left for.
+							//
+							// Not for a fanned-out sync: once the caller has
+							// settled (another session reported a failure, say),
+							// this agent still has to apply the sync, and its
+							// answer is the only sign it has.
 							var abandoned <-chan struct{}
-							if instance, _ := d.Headers[mq.HeaderRelayInstance].(string); rpcClient != nil && instance == rpcClient.InstanceID() {
+							if instance, _ := d.Headers[mq.HeaderRelayInstance].(string); !fanout && rpcClient != nil && instance == rpcClient.InstanceID() {
 								abandoned = rpcClient.AbandonCh(d.CorrelationId)
 							}
 
@@ -820,9 +915,19 @@ func RegisterHandler(
 								// for our own consumer to discard.
 								if delivered, isLocal := deliverReplyLocally(rpcClient, d, reply); isLocal {
 									route := "local"
-									if delivered {
+									switch {
+									case delivered:
 										deliveryLogger.Info("reply delivered in-process")
-									} else {
+									case fanout:
+										route = "dropped"
+										// The caller already settled; a failure from this
+										// replica is still worth seeing (it did not apply the sync).
+										if mq.FanoutReplyFailed(reply) {
+											deliveryLogger.Warn("a local replica answered after another and reported a failure", "body", string(reply))
+										} else {
+											deliveryLogger.Debug("config sync already answered by another session, dropping reply")
+										}
+									default:
 										route = "dropped"
 										deliveryLogger.Warn("local caller gone, dropping reply")
 									}
@@ -840,11 +945,16 @@ func RegisterHandler(
 									metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
 										metrics.AttrAccount(accountID), attribute.String("reason", "over_broker_limit")))
 								}
+								var replyHeaders amqp.Table
+								if fanout {
+									replyHeaders = amqp.Table{mq.HeaderRelayFanout: true}
+								}
 								err := replyCh.publish(d.ReplyTo, amqp.Publishing{
 									ContentType:   "application/json",
 									Body:          reply,
 									CorrelationId: d.CorrelationId,
 									Timestamp:     time.Now(),
+									Headers:       replyHeaders,
 								})
 								if err != nil {
 									deliveryLogger.Error("publish failed in register", "err", err)
@@ -910,49 +1020,7 @@ func RegisterHandler(
 				case <-egCtx.Done():
 					return egCtx.Err()
 				}
-
-				datasources, err := store.QueryProxyDatasources(egCtx, accountID)
-				if err != nil {
-					logger.Error("failed to query proxy datasources for initial sync", "account_id", accountID, "err", err)
-					return nil
-				}
-				if len(datasources) == 0 {
-					logger.Info("no proxy datasources to sync on connect", "account_id", accountID)
-					return nil
-				}
-
-				reqID := uuid.NewString()
-				pushMsg := map[string]any{
-					"action":      "datasource_config_sync",
-					"request_id":  reqID,
-					"account_id":  accountID,
-					"datasources": datasources,
-				}
-				payload, err := json.Marshal(pushMsg)
-				if err != nil {
-					logger.Error("failed to marshal initial config sync", "err", err)
-					return nil
-				}
-
-				// Register to wait for ack
-				ch, release := replies.register(reqID)
-				defer release()
-
-				payload = signPayload(payload, signer, logger)
-				safeSend(payload)
-				logger.Info("sent initial config sync to proxy agent",
-					"account_id", accountID,
-					"datasource_count", len(datasources),
-					"request_id", reqID,
-				)
-
-				select {
-				case <-ch:
-					logger.Info("proxy agent acknowledged initial config sync", "account_id", accountID, "request_id", reqID)
-				case <-time.After(30 * time.Second):
-					logger.Warn("proxy agent did not ack initial config sync within timeout", "account_id", accountID, "request_id", reqID)
-				case <-egCtx.Done():
-				}
+				pushFullConfigSync("initial")
 				return nil
 			})
 		}

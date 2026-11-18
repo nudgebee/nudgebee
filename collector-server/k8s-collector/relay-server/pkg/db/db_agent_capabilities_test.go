@@ -47,3 +47,17 @@ func TestTouchAgentSession(t *testing.T) {
 
 	require.NoError(t, store.TouchAgentSession(context.Background(), "acct-1", "proxy", "", "s"), "no agent id: nothing to write")
 }
+
+// A fanned-out config sync expects an answer from each live session of the
+// account's agents: entries inside the live window, across the agent rows.
+func TestCountLiveAgentSessions(t *testing.T) {
+	store, mock := newMockStore(t)
+	mock.ExpectQuery(`SELECT count\(\*\).*FROM agent a.*jsonb_each_text\(.*capabilities'->'sessions'.*cloud_account_id = \$1 AND a."type" = \$2.*now\(\) - interval '25 minutes'`).
+		WithArgs("acct-1", "proxy").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+
+	n, err := store.CountLiveAgentSessions(context.Background(), "acct-1", "proxy")
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

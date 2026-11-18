@@ -123,6 +123,10 @@ type AgentStore interface {
 	// TouchAgentSession records that session of agentID is alive now, in the
 	// per-session liveness map, independent of the facts' session ordering.
 	TouchAgentSession(ctx context.Context, accountID, agentType, agentID, session string) error
+	// CountLiveAgentSessions counts the sessions of the account's agents of
+	// agentType whose liveness entry is younger than liveSessionWindow — the
+	// replicas a fanned-out config sync expects an answer from.
+	CountLiveAgentSessions(ctx context.Context, accountID, agentType string) (int, error)
 	// MarkAgentDisconnected sets capabilities.connected=false on agentID's row
 	// only while the stored session is the one that ended.
 	MarkAgentDisconnected(ctx context.Context, accountID, agentType, agentID, session string) error
@@ -644,6 +648,28 @@ func (p *pgStore) TouchAgentSession(ctx context.Context, accountID, agentType, a
 		return fmt.Errorf("failed to touch session of agent %s: %w", agentID, err)
 	}
 	return nil
+}
+
+// liveSessionWindow is how recent a session's liveness entry must be to count
+// as live: two missed 10-minute heartbeats and some slack, the same window
+// api-server uses (foragerLiveWindow).
+const liveSessionWindow = "25 minutes"
+
+// CountLiveAgentSessions counts the account's live sessions of agentType. See
+// the AgentStore interface.
+func (p *pgStore) CountLiveAgentSessions(ctx context.Context, accountID, agentType string) (int, error) {
+	var n int
+	err := p.db.GetContext(ctx, &n, `
+		SELECT count(*)
+		FROM agent a,
+		     jsonb_each_text(COALESCE(a.connection_status->'capabilities'->'sessions', '{}'::jsonb)) AS e
+		WHERE a.cloud_account_id = $1 AND a."type" = $2
+		  AND e.value::timestamptz > now() - interval '`+liveSessionWindow+`'
+	`, accountID, agentType)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count live sessions of %s agents on account %s: %w", agentType, accountID, err)
+	}
+	return n, nil
 }
 
 // MarkAgentDisconnected records that agentID's session ended: its liveness

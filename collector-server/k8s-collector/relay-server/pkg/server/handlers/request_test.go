@@ -42,6 +42,11 @@ type fakeStore struct {
 	caps                  map[string]db.AgentCapabilities // agent id → last recorded capabilities
 	sessionTouches        map[string][]string             // agent id → sessions whose liveness was touched
 	disconnects           map[string]string               // agent id → session that ended
+	liveSessions          int                             // what CountLiveAgentSessions reports
+}
+
+func (f *fakeStore) CountLiveAgentSessions(ctx context.Context, accountID, agentType string) (int, error) {
+	return f.liveSessions, f.err
 }
 
 func (f *fakeStore) AccountTenant(ctx context.Context, accountID, agentType string) (string, error) {
@@ -152,6 +157,10 @@ func (f fakeRPCClient) Call(
 ) ([]byte, error) {
 	f.calls = append(f.calls, rpcCall{exchange, routingKey, payload, requestID}) //nolint:staticcheck
 	return f.resp, f.err
+}
+
+func (f fakeRPCClient) CallFanout(ctx context.Context, exchange, routingKey string, payload []byte, requestID string, _ int) ([]byte, error) {
+	return f.Call(ctx, exchange, routingKey, payload, requestID)
 }
 
 func (f fakeRPCClient) InstanceID() string { return "fake-instance" }

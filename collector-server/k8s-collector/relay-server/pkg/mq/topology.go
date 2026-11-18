@@ -28,6 +28,10 @@ type Topology struct {
 	declared    sync.Map // queue name → *declaration
 	ttlMs       int32    // x-message-ttl in milliseconds
 
+	// syncExchange fans config syncs out to every session; see
+	// SyncExchangeName.
+	syncExchange string
+
 	// consumerProbes caches HasConsumers answers per queue name
 	// (queue name → consumerProbe) so the /request hot path does not open a
 	// broker channel per call.
@@ -62,13 +66,15 @@ func NewTopology(connMgr *ConnectionManager, cfg *config.Config) (*Topology, err
 	exchange := cfg.RabbitMQ.ExchangeName
 
 	dlx := exchange + ".dlx"
+	syncExchange := SyncExchangeName(exchange)
 
 	// Create topology first to use retry mechanism
 	topology := &Topology{
-		connMgr:     connMgr,
-		exchange:    exchange,
-		dlxExchange: dlx,
-		ttlMs:       ttl,
+		connMgr:      connMgr,
+		exchange:     exchange,
+		dlxExchange:  dlx,
+		syncExchange: syncExchange,
+		ttlMs:        ttl,
 	}
 
 	// one-time exchange declarations with retry
@@ -78,6 +84,9 @@ func NewTopology(connMgr *ConnectionManager, cfg *config.Config) (*Topology, err
 		}
 		if err := ch.ExchangeDeclare(exchange, "direct", true, false, false, false, nil); err != nil {
 			return fmt.Errorf("declare exchange %q: %w", exchange, err)
+		}
+		if err := ch.ExchangeDeclare(syncExchange, "direct", true, false, false, false, nil); err != nil {
+			return fmt.Errorf("declare sync exchange %q: %w", syncExchange, err)
 		}
 		return nil
 	})
@@ -370,6 +379,41 @@ func (t *Topology) declareTenant(ctx context.Context, qName, dlqName string, exp
 	})
 }
 
+// syncQueueExpiry is x-expires on a session's sync queue (SyncQueueName). The
+// queue is auto-delete, so the broker removes it once its last consumer goes —
+// a session ending, or the relay pod dying with its connection. x-expires only
+// covers a queue that never got a consumer (the session died between declaring
+// it and consuming it), which auto-delete never removes. Declare-to-consume is
+// milliseconds, so a minute is ample.
+const syncQueueExpiry = time.Minute
+
+// EnsureSyncQueue declares one session's sync queue and binds it to the sync
+// exchange under routingKey (SyncRoutingKey). Unlike EnsureQueue it is not
+// cached: each session's queue is its own, it is declared once when the session
+// starts and again only when consuming it fails, and an auto-delete queue may
+// be gone by then.
+//
+// No DLQ: a sync is fanned out to every session, so a copy that expires in one
+// session's queue has nobody of its own to answer — the caller is answered by
+// whichever session acknowledges first.
+func (t *Topology) EnsureSyncQueue(ctx context.Context, qName, routingKey string) error {
+	return t.retryRabbitMQOperation(ctx, func(ch *amqp.Channel) error {
+		args := amqp.Table{
+			"x-message-ttl": t.ttlMs,
+			"x-expires":     int32(syncQueueExpiry.Milliseconds()),
+		}
+		// Durable although it lives no longer than its session: RabbitMQ 4
+		// deprecates transient non-exclusive queues.
+		if _, err := ch.QueueDeclare(qName, true, true, false, false, args); err != nil {
+			return fmt.Errorf("declare sync queue %q: %w", qName, err)
+		}
+		if err := ch.QueueBind(qName, routingKey, t.syncExchange, false, nil); err != nil {
+			return fmt.Errorf("bind sync queue %q→%q: %w", qName, t.syncExchange, err)
+		}
+		return nil
+	})
+}
+
 // HasConsumers reports whether qName currently has at least one consumer
 // attached on the broker. A queue that does not exist has none. Answers are
 // cached for consumerProbeTTL.
@@ -431,4 +475,29 @@ func RelayQueueName(id, agentType string) string {
 		return "relay_requests_" + id
 	}
 	return "relay_requests_" + id + "_" + agentType
+}
+
+// SyncExchangeName is the exchange account-wide config syncs are published to.
+//
+// Requests compete: each is consumed by exactly one session, through the shared
+// or per-agent request queues. A datasource config sync must instead reach every
+// session of the account — a forager can run as several replicas of one agent,
+// each with its own session, and each holds its own copy of the datasource
+// list. So every proxy session also binds a queue of its own (SyncQueueName) to
+// this exchange under SyncRoutingKey, and one publish puts a copy in each.
+func SyncExchangeName(exchange string) string {
+	return exchange + ".sync"
+}
+
+// SyncRoutingKey is the key every session of the account binds its sync queue
+// with: sync.{id}.{agentType}.
+func SyncRoutingKey(id, agentType string) string {
+	return "sync." + id + "." + agentType
+}
+
+// SyncQueueName is one session's sync queue:
+// relay_sync_{id}_{agentType}_{sessionID}. sessionID must be unique per
+// session across relay pods.
+func SyncQueueName(id, agentType, sessionID string) string {
+	return "relay_sync_" + id + "_" + agentType + "_" + sessionID
 }

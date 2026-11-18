@@ -3,6 +3,7 @@ package mq
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -29,6 +30,12 @@ const HeaderRelayInstance = "x-relay-instance"
 // spent waiting.
 const HeaderRelayDeadline = "x-relay-deadline-unix-nano"
 
+// HeaderRelayFanout marks a reply to a request that was fanned out to several
+// sessions (see SyncExchangeName). Every session answers and the caller
+// settles on them as CallFanout describes; an answer that arrives after that
+// finds the correlation ID retired — expected, so not worth a warning each.
+const HeaderRelayFanout = "x-relay-fanout"
+
 // DeadlineFromHeaders reads the publisher's deadline back off a delivery,
 // reporting false when the header is absent — which is both the pre-upgrade
 // wire format and any caller whose context carried no deadline. Callers fall
@@ -54,6 +61,13 @@ func DeadlineFromHeaders(headers amqp.Table) (time.Time, bool) {
 // RPCClient defines a simple RabbitMQ-backed RPC interface.
 type RPCClient interface {
 	Call(ctx context.Context, exchange, routingKey string, payload []byte, corrID string) ([]byte, error)
+	// CallFanout publishes a request that several sessions answer (the sync
+	// exchange) and settles it from all their answers: once every one of the
+	// sessions expected has answered — or, short of that, fanoutReplyGrace
+	// after the first answer — it returns them merged (MergeFanoutReplies), so
+	// a datasource any replica failed to apply reads as failed. An error
+	// envelope settles it at once. sessions <= 0 means the number is unknown.
+	CallFanout(ctx context.Context, exchange, routingKey string, payload []byte, corrID string, sessions int) ([]byte, error)
 	// InstanceID identifies this client, and so this process, on the wire.
 	InstanceID() string
 	// DeliverLocal hands a reply straight to a caller blocked in Call within
@@ -101,7 +115,23 @@ type pendingCall struct {
 	resp    chan []byte
 	abandon chan struct{}
 	err     chan error
+
+	// fanout is set for a call published to every session of an account
+	// (CallFanout). Every replica must apply it, so the call collects their
+	// answers until all expected sessions have answered (or fanoutReplyGrace
+	// after the first, for sessions that never answer) and settles on them
+	// merged.
+	fanout   bool
+	expected int
+	mu       sync.Mutex
+	replies  [][]byte
 }
+
+// fanoutReplyGrace is how long a fanned-out call waits, after its first
+// answer, for the other sessions it expects. A session that never answers — its
+// relay predates sync queues, or its liveness entry outlived it — costs a
+// save this much, not the call's whole deadline.
+var fanoutReplyGrace = 3 * time.Second
 
 // ClientImpl manages the AMQP connection, channels, and request/response dispatch.
 type ClientImpl struct {
@@ -259,7 +289,19 @@ func (c *ClientImpl) dispatchLoop(msgs <-chan amqp.Delivery) {
 		// atomically — whichever path reaches the caller first wins, and the
 		// other cannot send on an already-closed channel.
 		if !c.deliver(d.CorrelationId, d.Body) {
-			c.logger.Warn("RPCClient: no pending channel for corrID", "corrID", d.CorrelationId)
+			if fanout, _ := d.Headers[HeaderRelayFanout].(bool); fanout {
+				// The call was already settled by other sessions' answers. A
+				// late one that reports a failure is still worth seeing: that
+				// replica did not apply the change.
+				if FanoutReplyFailed(d.Body) {
+					c.logger.Warn("RPCClient: a replica answered after another and reported a failure", "corrID", d.CorrelationId,
+						"body", truncateForLog(d.Body, 512))
+				} else {
+					c.logger.Debug("RPCClient: fanned-out request already answered by another session", "corrID", d.CorrelationId)
+				}
+			} else {
+				c.logger.Warn("RPCClient: no pending channel for corrID", "corrID", d.CorrelationId)
+			}
 		}
 		// Ack regardless: an undelivered reply has nowhere else to go, and
 		// leaving it unacked would consume a prefetch slot permanently.
@@ -304,7 +346,47 @@ func (c *ClientImpl) deliverErr(corrID string, err error) bool {
 // deliver hands body to the caller waiting on corrID, reporting whether there
 // was one. The response channel is buffered, so this never blocks even if the
 // caller has already given up.
+//
+// For a fanned-out call an answer is collected rather than delivered: the
+// call settles on all answers merged once every expected session has
+// answered, or fanoutReplyGrace after the first. An error envelope (the
+// replica's agent went away, say) settles it at once — that replica applied
+// nothing. A collected answer still reports true, so the caller is not logged
+// as gone.
 func (c *ClientImpl) deliver(corrID string, body []byte) bool {
+	callAny, ok := c.pending.Load(corrID)
+	if !ok {
+		return false
+	}
+	call := callAny.(*pendingCall)
+	if !call.fanout || isErrorEnvelope(body) {
+		return c.retire(corrID, body)
+	}
+	call.mu.Lock()
+	call.replies = append(call.replies, body)
+	n := len(call.replies)
+	merged := MergeFanoutReplies(call.replies)
+	call.mu.Unlock()
+	switch {
+	case call.expected > 0 && n >= call.expected:
+		return c.retire(corrID, merged)
+	case n == 1:
+		time.AfterFunc(fanoutReplyGrace, func() {
+			call.mu.Lock()
+			got := len(call.replies)
+			merged := MergeFanoutReplies(call.replies)
+			call.mu.Unlock()
+			if c.retire(corrID, merged) && c.logger != nil {
+				c.logger.Warn("RPCClient: not every session answered a fanned-out request in time; settling on the answers received",
+					"corrID", corrID, "expected", call.expected, "answers", got)
+			}
+		})
+	}
+	return true
+}
+
+// retire hands body to the caller waiting on corrID and removes the entry.
+func (c *ClientImpl) retire(corrID string, body []byte) bool {
 	callAny, ok := c.pending.LoadAndDelete(corrID)
 	if !ok {
 		return false
@@ -354,14 +436,34 @@ func (c *ClientImpl) Call(
 	payload []byte,
 	corrID string,
 ) ([]byte, error) {
+	return c.call(ctx, exchange, routingKey, payload, corrID, &pendingCall{})
+}
+
+// CallFanout sends a request every session of an account answers. See the
+// RPCClient interface.
+func (c *ClientImpl) CallFanout(
+	ctx context.Context,
+	exchange, routingKey string,
+	payload []byte,
+	corrID string,
+	sessions int,
+) ([]byte, error) {
+	return c.call(ctx, exchange, routingKey, payload, corrID, &pendingCall{fanout: true, expected: sessions})
+}
+
+func (c *ClientImpl) call(
+	ctx context.Context,
+	exchange, routingKey string,
+	payload []byte,
+	corrID string,
+	call *pendingCall,
+) ([]byte, error) {
 	// topology should already exist from register call
 
 	// prepare a response channel
-	call := &pendingCall{
-		resp:    make(chan []byte, 1),
-		abandon: make(chan struct{}),
-		err:     make(chan error, 1),
-	}
+	call.resp = make(chan []byte, 1)
+	call.abandon = make(chan struct{})
+	call.err = make(chan error, 1)
 	c.pending.Store(corrID, call)
 
 	// Inject the active W3C trace context into the AMQP headers so the
@@ -427,4 +529,108 @@ func (c *ClientImpl) Close() {
 	if c.connMgr != nil {
 		c.connMgr.Close()
 	}
+}
+
+// isErrorEnvelope reports whether body is a relay error envelope rather than
+// an agent's answer.
+func isErrorEnvelope(body []byte) bool {
+	var r struct {
+		Action string `json:"action"`
+	}
+	return json.Unmarshal(body, &r) == nil && r.Action == "error"
+}
+
+// MergeFanoutReplies combines the config sync acks of several replicas into
+// one, so the caller — which judges each datasource by its entry in the
+// ack's "datasources" — sees a datasource as failed when any replica failed
+// to apply it, not only when the replica that happened to answer first did.
+//
+// The first reply is the base. Each datasource entry is replaced by the first
+// non-ok entry for the same id from any reply, and entries only some replies
+// carry are added. status is "partial" when any entry, or any reply's own
+// status, is not ok. A reply that
+// is not a parseable ack is returned as it is when it reports a failure (it
+// cannot be merged, and must not be lost).
+func MergeFanoutReplies(replies [][]byte) []byte {
+	if len(replies) == 0 {
+		return nil
+	}
+	if len(replies) == 1 {
+		return replies[0]
+	}
+	type entry = map[string]any
+	var base map[string]any
+	var order []string
+	byID := map[string]entry{}
+	status := "ok"
+	for _, body := range replies {
+		var ack map[string]any
+		if json.Unmarshal(body, &ack) != nil {
+			if FanoutReplyFailed(body) {
+				return body
+			}
+			continue
+		}
+		if base == nil {
+			base = ack
+		}
+		if s, _ := ack["status"].(string); s != "" && s != "ok" {
+			status = "partial"
+		}
+		list, _ := ack["datasources"].([]any)
+		for _, item := range list {
+			e, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, _ := e["id"].(string)
+			prev, seen := byID[id]
+			if !seen {
+				order = append(order, id)
+			}
+			if !seen || (prev["status"] == "ok" && e["status"] != "ok") {
+				byID[id] = e
+			}
+		}
+	}
+	if base == nil {
+		return replies[0]
+	}
+	merged := make([]any, 0, len(order))
+	for _, id := range order {
+		e := byID[id]
+		if e["status"] != "ok" {
+			status = "partial"
+		}
+		merged = append(merged, e)
+	}
+	if len(merged) > 0 {
+		base["datasources"] = merged
+	}
+	base["status"] = status
+	out, err := json.Marshal(base)
+	if err != nil {
+		return replies[0]
+	}
+	return out
+}
+
+// FanoutReplyFailed reports whether a replica's reply to a fanned-out request
+// is an error envelope or an ack that lists datasources it did not apply.
+func FanoutReplyFailed(body []byte) bool {
+	var r struct {
+		Action string `json:"action"`
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(body, &r) != nil {
+		return false
+	}
+	return r.Action == "error" || (r.Status != "" && r.Status != "ok")
+}
+
+func truncateForLog(b []byte, n int) string {
+	if len(b) > n {
+		return string(b[:n]) + "…"
+	}
+	return string(b)
 }
