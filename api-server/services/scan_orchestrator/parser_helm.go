@@ -3,6 +3,8 @@ package scan_orchestrator
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 )
 
 // Nova `./nova find` output shape:
@@ -30,12 +32,27 @@ import (
 // output — Robusta added it via the playbook wrap, not Nova). Rows with
 // outdated=false are skipped entirely.
 
+// helmErrorHeadBytes caps how much of Nova's non-JSON output goes into a parse
+// error, so the log line says why Nova failed without dumping a whole report.
+const helmErrorHeadBytes = 300
+
 // ParseHelmChartUpgrade turns Nova `find` stdout into Recommendation rows.
 // Only outdated releases get a row; current releases produce nothing.
+//
+// The "stdout" is the pod log, which mixes Nova's stdout and stderr. Nova logs
+// through klog to stderr, so klog lines ("I1117 ...", "W1117 ...") can come
+// before the JSON report, and when Nova fails (klog.Exit) the output is only an
+// "F1117 ..." line with no report at all. The report is read from the first
+// line that starts with "[" or is "null"; klog lines never do. Without one,
+// the error quotes the start of the output so the log shows Nova's own error.
 func ParseHelmChartUpgrade(stdout string, account ScanAccount) ([]Recommendation, error) {
+	start := helmReportStart(stdout)
+	if start < 0 {
+		return nil, fmt.Errorf("helm_chart_upgrade: nova printed no JSON report: %q", outputHead(stdout))
+	}
 	var releases []map[string]any
-	if err := json.Unmarshal([]byte(stdout), &releases); err != nil {
-		return nil, fmt.Errorf("helm_chart_upgrade: parse json: %w", err)
+	if err := json.NewDecoder(strings.NewReader(stdout[start:])).Decode(&releases); err != nil {
+		return nil, fmt.Errorf("helm_chart_upgrade: parse json: %w; output starts: %q", err, outputHead(stdout))
 	}
 	out := make([]Recommendation, 0)
 	for _, release := range releases {
@@ -67,6 +84,35 @@ func ParseHelmChartUpgrade(stdout string, account ScanAccount) ([]Recommendation
 		})
 	}
 	return out, nil
+}
+
+// helmReportStart returns the offset of the first line whose first non-space
+// character is "[", or that is "null" (a nil release list, i.e. no releases),
+// or -1 when there is none.
+func helmReportStart(out string) int {
+	offset := 0
+	for _, line := range strings.SplitAfter(out, "\n") {
+		trimmed := strings.TrimLeft(line, " \t\r")
+		if strings.HasPrefix(trimmed, "[") || strings.TrimSpace(trimmed) == "null" {
+			return offset + len(line) - len(trimmed)
+		}
+		offset += len(line)
+	}
+	return -1
+}
+
+// outputHead returns the trimmed output cut to at most helmErrorHeadBytes,
+// backing off to a rune boundary so a multi-byte character is not split.
+func outputHead(out string) string {
+	out = strings.TrimSpace(out)
+	if len(out) <= helmErrorHeadBytes {
+		return out
+	}
+	cut := helmErrorHeadBytes
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	return out[:cut] + "..."
 }
 
 // formatHelmObjectID matches the collector's
