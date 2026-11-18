@@ -1327,7 +1327,7 @@ func handleEventDeleteTriageRule(h *ActionRequest, c *gin.Context, ctx *security
 	err = triage.DeleteTriageRule(ctx.GetContext(), dbms.Db, ruleID, hardDelete, cloudAccountID, tenantID)
 	if err != nil {
 		ctx.GetLogger().Error("Failed to delete triage rule", "error", err, "rule_id", ruleID)
-		errStr := err.Error()
+		errStr := "failed to delete triage rule"
 		c.JSON(http.StatusInternalServerError, triage.DeleteTriageRuleResponse{
 			Success: false,
 			Error:   &errStr,
