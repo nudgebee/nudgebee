@@ -559,9 +559,9 @@ func TestApplyWriterOutputReconfirmation(t *testing.T) {
 func TestWriterViewHidesChainCalls(t *testing.T) {
 	doc := &playbookDoc{Findings: []playbookFinding{{Id: "f1", Chain: []string{"logs show FATAL (E7: 0f1e2d3c-4b5a-4968-8776-655443322110)",
 		"env null #task-0f1e2d3c-4b5a-4968-8776-655443322110", "bare 0f1e2d3c-4b5a-4968-8776-655443322110 id"}}}}
-	assert.Equal(t, []string{"logs show FATAL", "env null", "bare id"}, writerPlaybookView(doc).Findings[0].Chain)
+	assert.Equal(t, []string{"logs show FATAL", "env null", "bare id"}, writerPlaybookView(doc, nil).Findings[0].Chain)
 	doc.Findings[0].Chain = []string{"pods crashed (see 0f1e2d3c-4b5a-4968-8776-655443322110) then oom"}
-	assert.Equal(t, []string{"pods crashed then oom"}, writerPlaybookView(doc).Findings[0].Chain)
+	assert.Equal(t, []string{"pods crashed then oom"}, writerPlaybookView(doc, nil).Findings[0].Chain)
 }
 
 func TestChatStanceFromQuestionIsRefused(t *testing.T) {
@@ -620,4 +620,90 @@ func TestApplyWriterOutputSetsAsideOwnNonLiveCalls(t *testing.T) {
 	}}, map[string]map[string]bool{}, t0)
 	assert.Equal(t, playbookStatusConfirmed, doc.Findings[0].LastStatus)
 	assert.Contains(t, res.Changes[1].Op, "downgraded", "no live call of its own")
+}
+
+func TestNormalizePlaybookWorkload(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"gke node keeps its pool", "subject:node/gke-cluster-a-spot-pool-02132c6e-gl25", "subject:node/gke-cluster-a-spot-pool"},
+		{"gke node of another pool", "subject:node/gke-cluster-a-std-pool-fdda4ae6-maoo", "subject:node/gke-cluster-a-std-pool"},
+		{"aks node keeps its pool", "subject:node/aks-nodepool1-12345678-vmss00000a", "subject:node/aks-nodepool1"},
+		{"eks node has no pool in its name", "subject:node/ip-192-0-2-10.ec2.internal", "subject:node/ip-192-0-2-10.ec2.internal"},
+		{"uuid-named pod", "ns/session-0d9c2b1e-5a7f-4c3d-9e8b-1f2a3b4c5d6e", "ns/session"},
+		{"hex suffix of a workload of unknown kind is kept", "ns/api-9fceff12", "ns/api-9fceff12"},
+		{"plain workload untouched", "victoria/vmsingle-victoria-victoria-metrics-k8s-stack", "victoria/vmsingle-victoria-victoria-metrics-k8s-stack"},
+		{"dependabot package list", "subject:repository/org/repo/uv in /llm/rag-server for fastapi, qdrant-client, lxml - Update/Dependabot", "subject:repository/org/repo/uv in /llm/rag-server - Update/Dependabot"},
+		{"dependabot single package", "subject:repository/org/repo/pip in /ml-k8s-server for opentelemetry-api - Update/Dependabot", "subject:repository/org/repo/pip in /ml-k8s-server - Update/Dependabot"},
+		{"ci job untouched", "subject:repository/org/repo/OSS / EE Boundary/oss-snapshot", "subject:repository/org/repo/OSS / EE Boundary/oss-snapshot"},
+		{"cloud subject untouched", "subject:db/AmazonRDS/db-01", "subject:db/AmazonRDS/db-01"},
+		{"alert as a whole", playbookAlertWorkload, playbookAlertWorkload},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := normalizePlaybookWorkload(c.in)
+			assert.Equal(t, c.want, got)
+			assert.Equal(t, got, normalizePlaybookWorkload(got), "idempotent")
+		})
+	}
+	ev := events.Event{SubjectType: "node", SubjectName: "gke-cluster-a-spot-pool-02132c6e-gplm"}
+	assert.Equal(t, "subject:node/gke-cluster-a-spot-pool", playbookWorkloadKey(ev, "", ""), "the key an event gets is normalized")
+	assert.Equal(t, "ns/trivy-image-scan", playbookWorkloadKey(events.Event{SubjectOwnerKind: "Job"}, "ns", "trivy-image-scan-30d37ab6"), "a Job's per-run hash")
+	assert.Equal(t, "ns/trivy-image-scan", playbookWorkloadKey(events.Event{SubjectType: "pod", SubjectNamespace: "ns", SubjectName: "trivy-image-scan-30d37ab6"}, "", ""), "an ownerless pod's per-run hash")
+	assert.Equal(t, "ns/build-20261118", playbookWorkloadKey(events.Event{SubjectOwnerKind: "Deployment"}, "ns", "build-20261118"), "a Deployment's name is kept")
+	assert.Equal(t, "ns/postgres-abcdefab", playbookWorkloadKey(events.Event{SubjectOwnerKind: "Job"}, "ns", "postgres-abcdefab"), "letters only: not a hash")
+}
+
+func TestDecodePlaybookDocRekeysStoredFindings(t *testing.T) {
+	data := []byte(`{"key":"node_pressure","findings":[{"id":"f1","scope":"workload","workload":"subject:node/gke-c-pool-02132c6e-gl25"},{"id":"f2","scope":"alert","workload":"_alert"}]}`)
+	doc, err := decodePlaybookDoc(data)
+	require.NoError(t, err)
+	assert.Equal(t, "subject:node/gke-c-pool", doc.Findings[0].Workload)
+	assert.Equal(t, playbookAlertWorkload, doc.Findings[1].Workload)
+	assert.Contains(t, renderPlaybookBlock(&playbookDoc{Findings: []playbookFinding{{Id: "f1", Scope: playbookScopeWorkload, Workload: doc.Findings[0].Workload, Cause: "trivy jobs without limits"}}},
+		playbookWorkloadKey(events.Event{SubjectType: "node", SubjectName: "gke-c-pool-02132c6e-zz99"}, "", "")), "trivy jobs without limits",
+		"a finding from one node of the pool is given to a firing on another")
+}
+
+func TestWriterViewScopesFindingsToTheBatch(t *testing.T) {
+	now := time.Now().UTC()
+	doc := &playbookDoc{Key: "k"}
+	doc.Findings = append(doc.Findings,
+		playbookFinding{Id: "f1", Scope: playbookScopeWorkload, Workload: "ns/a", Kind: playbookKindStanding, Cause: "a cause", Verify: "v", Chain: []string{"x"}},
+		playbookFinding{Id: "f2", Scope: playbookScopeAlert, Workload: playbookAlertWorkload, Kind: playbookKindStanding, Cause: "alert cause"},
+		playbookFinding{Id: "f3", Scope: playbookScopeWorkload, Workload: "ns/b", Kind: playbookKindTrigger, Cause: "b cause", ConfirmedControl: 1, LastSeenAt: now},
+		playbookFinding{Id: "f4", Scope: playbookScopeWorkload, Workload: "ns/c", Kind: playbookKindStanding, Cause: "c cause", ConfirmedInject: 5, LastSeenAt: now.Add(-time.Hour)},
+		playbookFinding{Id: "f5", Scope: playbookScopeWorkload, Workload: "ns/d", Kind: playbookKindStanding, Cause: "ruled out", ConfirmedInject: 9, Person: &playbookPerson{State: playbookPersonWrong}},
+	)
+	for i := 0; i < 30; i++ {
+		doc.Findings = append(doc.Findings, playbookFinding{Id: fmt.Sprintf("x%d", i), Scope: playbookScopeWorkload, Workload: fmt.Sprintf("ns/x%d", i), Cause: "x"})
+	}
+	v := writerPlaybookView(doc, batchWorkloads([]foldItem{{Workload: "ns/a"}}))
+	var ids []string
+	for _, f := range v.Findings {
+		ids = append(ids, f.Id)
+	}
+	assert.Equal(t, []string{"f1", "f2"}, ids, "in full: the batch's workload and the alert scope only")
+	require.Len(t, v.OtherWorkloadCauses, playbookWriterOtherCauses)
+	assert.Equal(t, "ns/c", v.OtherWorkloadCauses[0].Workload, "most confirmed first")
+	assert.Equal(t, "ns/b", v.OtherWorkloadCauses[1].Workload)
+	for _, o := range v.OtherWorkloadCauses {
+		assert.NotEqual(t, "ns/d", o.Workload, "a cause a person ruled out is not offered")
+	}
+	assert.Len(t, writerPlaybookView(doc, nil).Findings, len(doc.Findings), "nil set: every finding in full")
+
+	input, err := buildWriterInput(doc, []foldItem{{Workload: "ns/a", Source: events.FoldSourceRun}})
+	require.NoError(t, err)
+	assert.NotContains(t, input, `"id":"f3"`, "another workload's finding is not given with its id")
+	assert.Contains(t, input, `"other_workload_causes"`)
+}
+
+func TestEvictFindingsKeepsUpToTheCap(t *testing.T) {
+	now := time.Now().UTC()
+	doc := &playbookDoc{}
+	for i := 0; i < playbookMaxFindings+5; i++ {
+		doc.Findings = append(doc.Findings, playbookFinding{Id: fmt.Sprintf("f%d", i), Scope: playbookScopeWorkload, Workload: fmt.Sprintf("ns/w%d", i), LastSeenAt: now.Add(time.Duration(i) * time.Minute)})
+	}
+	evicted := evictFindings(doc)
+	assert.Len(t, doc.Findings, playbookMaxFindings)
+	assert.Len(t, evicted, 5)
+	assert.Equal(t, "f5", doc.Findings[0].Id, "the least recently seen go first")
 }

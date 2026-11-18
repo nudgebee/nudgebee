@@ -409,7 +409,7 @@ func readAlertPlaybookView(ctx context.Context, db *sqlx.DB, accountId, eventId,
 			continue
 		}
 		if fold.Source == events.FoldSourceRun && fold.Workload != "" {
-			view.Workload = fold.Workload
+			view.Workload = normalizePlaybookWorkload(fold.Workload)
 		}
 		view.EventChanges = append(view.EventChanges, alertPlaybookEventChange{Source: fold.Source, State: fold.State, Reason: fold.Reason,
 			FinishedAt: fold.FinishedAt, AppliedOps: nullIfEmpty(fold.AppliedOps), Counted: nullIfEmpty(fold.Counted)})

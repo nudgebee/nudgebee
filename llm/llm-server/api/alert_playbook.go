@@ -34,7 +34,7 @@ const (
 const (
 	playbookMaxGuideItems       = 12
 	playbookMaxChecks           = 12
-	playbookMaxFindings         = 30
+	playbookMaxFindings         = 100
 	playbookMaxPerWorkload      = 3
 	playbookMaxItemChars        = 350
 	playbookMaxCauseChars       = 450
@@ -145,10 +145,15 @@ func (f playbookFinding) confirmed() int {
 	return f.ConfirmedInject + f.ConfirmedControl + f.ConfirmedChat
 }
 
+// decodePlaybookDoc reads a stored playbook. Findings stored under a workload key from before a key rule existed are
+// read under today's key, so they match the next firing of the same workload; the next fold writes them back that way.
 func decodePlaybookDoc(data []byte) (*playbookDoc, error) {
 	var d playbookDoc
 	if err := json.Unmarshal(data, &d); err != nil {
 		return nil, err
+	}
+	for i := range d.Findings {
+		d.Findings[i].Workload = normalizePlaybookWorkload(d.Findings[i].Workload)
 	}
 	return &d, nil
 }
@@ -175,6 +180,51 @@ var (
 	statefulSetPodSuffix = regexp.MustCompile(`-\d+$`)
 )
 
+// Parts of a workload key that change from one firing of the same workload to the next.
+var (
+	// A name ending in a UUID: a per-session or per-run object (workspace-<uuid>).
+	uuidNameSuffix = regexp.MustCompile(`-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	// A name ending in 8 hex characters: a Job created per run (trivy-image-scan-30d37ab6). Stripped only from a Job's
+	// name or a pod's whose owner is unknown; a Deployment's pod-template hash is 9-10 characters and stripped elsewhere.
+	hexRunSuffix = regexp.MustCompile(`-[0-9a-f]{8}$`)
+	// A GKE node: gke-<cluster>-<pool>-<instance group hash>-<4 chars>; nodes come and go, the pool stays.
+	gkeNodeName = regexp.MustCompile(`^(gke-.+)-[0-9a-f]{8}-[a-z0-9]{4}$`)
+	// An AKS node: aks-<pool>-<number>-vmss<6 chars>.
+	aksNodeName = regexp.MustCompile(`^(aks-[a-z0-9]+)-\d+-vmss[0-9a-z]{6}$`)
+	// A Dependabot run is named after the packages it updates; the ecosystem and directory are what repeat.
+	dependabotWorkflow = regexp.MustCompile(`^(subject:repository/.+? in \S+) for .+ - Update/Dependabot$`)
+)
+
+// normalizePlaybookWorkload strips from a workload key what changes between firings of the same workload: a node's
+// instance (kept by its node pool), a trailing UUID or per-run hex suffix, a Dependabot run's package list. It is
+// idempotent, so keys already stored can be read through it.
+func normalizePlaybookWorkload(key string) string {
+	if key == "" || key == playbookAlertWorkload {
+		return key
+	}
+	if m := dependabotWorkflow.FindStringSubmatch(key); m != nil {
+		return m[1] + " - Update/Dependabot"
+	}
+	if name, ok := strings.CutPrefix(key, "subject:node/"); ok {
+		if m := gkeNodeName.FindStringSubmatch(name); m != nil {
+			return "subject:node/" + m[1]
+		}
+		if m := aksNodeName.FindStringSubmatch(name); m != nil {
+			return "subject:node/" + m[1]
+		}
+		return key
+	}
+	return uuidNameSuffix.ReplaceAllString(key, "")
+}
+
+// trimHexRunSuffix strips a per-run hex suffix; only for a name known to be a Job's or a pod's whose owner is unknown.
+func trimHexRunSuffix(name string) string {
+	if m := hexRunSuffix.FindString(name); m != "" && hasLetterAndDigit(m) {
+		return strings.TrimSuffix(name, m)
+	}
+	return name
+}
+
 func hasLetterAndDigit(s string) bool {
 	var letter, digit bool
 	for _, r := range s {
@@ -196,15 +246,20 @@ func stableWorkloadName(name, ownerKind string) string {
 			return strings.TrimSuffix(name, m)
 		}
 	case "job":
-		return cronJobRunSuffix.ReplaceAllString(name, "")
+		return trimHexRunSuffix(cronJobRunSuffix.ReplaceAllString(name, ""))
 	}
 	return name
 }
 
 // playbookWorkloadKey is the workload an event's findings are kept under: <namespace>/<workload> from the shared
 // resolver (resolveEventWorkload) made stable across rollouts; for a pod whose owner is unknown, its name without
-// the pod suffix; for a non-Kubernetes subject, subject:<type>/<name>; otherwise the alert as a whole.
+// the pod suffix; for a non-Kubernetes subject, subject:<type>/<name>; otherwise the alert as a whole. Parts that
+// change between firings are stripped (normalizePlaybookWorkload).
 func playbookWorkloadKey(ev events.Event, namespace, workload string) string {
+	return normalizePlaybookWorkload(rawPlaybookWorkloadKey(ev, namespace, workload))
+}
+
+func rawPlaybookWorkloadKey(ev events.Event, namespace, workload string) string {
 	ownerKind := ev.SubjectOwnerKind
 	if workload == ev.SubjectOwner && ownerKind == "" {
 		ownerKind = "replicaset" // an owner of unknown kind may still carry a hash; stripped only when it looks like one
@@ -223,6 +278,7 @@ func playbookWorkloadKey(ev events.Event, namespace, workload string) string {
 		case daemonSetPodSuffix.MatchString(name) && hasLetterAndDigit(daemonSetPodSuffix.FindString(name)):
 			name = daemonSetPodSuffix.ReplaceAllString(name, "")
 		}
+		name = trimHexRunSuffix(name)
 		return ev.SubjectNamespace + "/" + name
 	}
 	if subjectType == "repository" && (ev.SubjectName != "" || ev.SubjectNamespace != "") {

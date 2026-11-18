@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/tmc/langchaingo/llms"
@@ -28,6 +29,9 @@ const (
 	playbookMaxCallsPerItem    = 40
 	playbookLabelsChars        = 2000
 	playbookLabelValueMaxChars = 300
+	// playbookWriterOtherCauses is how many other workloads' causes the writer sees, as one line each, so it can
+	// still tell when one cause holds for the alert whichever workload fires it.
+	playbookWriterOtherCauses = 15
 )
 
 var errPlaybookWriterOutput = errors.New("alert playbook writer: reply is not the expected JSON")
@@ -37,6 +41,15 @@ type writerInputPlaybook struct {
 	DataGuide  []writerInputItem    `json:"data_guide"`
 	Checks     []writerInputItem    `json:"checks"`
 	Findings   []writerInputFinding `json:"findings"`
+	// OtherWorkloadCauses are causes kept for workloads none of the runs is about: read-only context.
+	OtherWorkloadCauses []writerOtherCause `json:"other_workload_causes,omitempty"`
+}
+
+type writerOtherCause struct {
+	Workload  string `json:"workload"`
+	Kind      string `json:"kind"`
+	Cause     string `json:"cause"`
+	Confirmed int    `json:"confirmed"`
 }
 
 type writerInputItem struct {
@@ -71,7 +84,20 @@ type writerInputRun struct {
 	Answer        string         `json:"answer,omitempty"`
 }
 
-func writerPlaybookView(doc *playbookDoc) writerInputPlaybook {
+// batchWorkloads is the set of workloads the items are about.
+func batchWorkloads(items []foldItem) map[string]bool {
+	set := make(map[string]bool, len(items))
+	for _, it := range items {
+		set[it.Workload] = true
+	}
+	return set
+}
+
+// writerPlaybookView is the playbook as the writer sees it: in full for the alert-scope findings and the findings of
+// the batch's workloads (the only ones a run may change), and as one line each for up to playbookWriterOtherCauses
+// other workloads' causes, so the writer's input does not grow with the number of workloads the alert has fired on.
+// A nil workloads set gives every finding in full.
+func writerPlaybookView(doc *playbookDoc, workloads map[string]bool) writerInputPlaybook {
 	v := writerInputPlaybook{Definition: doc.Definition, DataGuide: []writerInputItem{}, Checks: []writerInputItem{}, Findings: []writerInputFinding{}}
 	for _, g := range doc.DataGuide {
 		v.DataGuide = append(v.DataGuide, writerInputItem{Id: g.Id, Text: g.Text, Person: itemPersonNote(g)})
@@ -79,9 +105,27 @@ func writerPlaybookView(doc *playbookDoc) writerInputPlaybook {
 	for _, c := range doc.Checks {
 		v.Checks = append(v.Checks, writerInputItem{Id: c.Id, Text: c.Text, Person: itemPersonNote(c)})
 	}
+	var others []playbookFinding
 	for _, f := range doc.Findings {
+		if workloads != nil && f.Scope != playbookScopeAlert && !workloads[f.Workload] {
+			if f.Person == nil || f.Person.State != playbookPersonWrong { // a person ruled it out: not offered as a pattern
+				others = append(others, f)
+			}
+			continue
+		}
 		v.Findings = append(v.Findings, writerInputFinding{Id: f.Id, Scope: f.Scope, Workload: f.Workload, Kind: f.Kind, Cause: f.Cause,
 			Confirmed: f.confirmed(), Contradicted: f.Contradicted, User: f.User, Person: personNote(f), Verify: f.Verify, Chain: chainTextOnly(f.Chain)})
+	}
+	// Most confirmed first, then most recently seen: the causes most likely to hold beyond one workload.
+	sort.SliceStable(others, func(a, b int) bool {
+		if ca, cb := others[a].confirmed(), others[b].confirmed(); ca != cb {
+			return ca > cb
+		}
+		return others[a].LastSeenAt.After(others[b].LastSeenAt)
+	})
+	for _, f := range others[:min(len(others), playbookWriterOtherCauses)] {
+		v.OtherWorkloadCauses = append(v.OtherWorkloadCauses, writerOtherCause{Workload: f.Workload, Kind: f.Kind,
+			Cause: truncateRunesTo(f.Cause, 200), Confirmed: f.confirmed()})
 	}
 	return v
 }
@@ -113,7 +157,7 @@ func buildWriterInput(doc *playbookDoc, batch []foldItem) (string, error) {
 	for i, it := range batch {
 		runs = append(runs, writerRun(i, it))
 	}
-	b, err := json.Marshal(map[string]any{"alert_key": doc.Key, "current_playbook": writerPlaybookView(doc), "runs": runs})
+	b, err := json.Marshal(map[string]any{"alert_key": doc.Key, "current_playbook": writerPlaybookView(doc, batchWorkloads(batch)), "runs": runs})
 	if err != nil {
 		return "", err
 	}

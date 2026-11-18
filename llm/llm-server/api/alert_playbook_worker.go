@@ -369,7 +369,7 @@ func changesFor(changes []appliedChange, i int) []appliedChange {
 // sizePlaybookBatch keeps the oldest runs whose writer input fits playbookWriterInputBudget with the playbook; a
 // single run over the budget is cut further (fewer calls, shorter text) rather than dropped.
 func sizePlaybookBatch(doc *playbookDoc, items []foldItem) ([]foldItem, []foldItem) {
-	base, _ := json.Marshal(writerPlaybookView(doc))
+	base, _ := json.Marshal(writerPlaybookView(doc, batchWorkloads(items)))
 	used := len(base) + 200
 	var batch []foldItem
 	for i, it := range items {
@@ -500,7 +500,7 @@ func loadFoldItems(ctx *security.RequestContext, db *sqlx.DB, folds []events.Pla
 func loadFoldItem(ctx *security.RequestContext, db *sqlx.DB, f events.PlaybookFold) (foldItem, string, error) {
 	rctx, cancel := context.WithTimeout(ctx.GetContext(), playbookDBTimeout)
 	defer cancel()
-	it := foldItem{Fold: f, EventId: f.EventId, Workload: f.Workload, Arm: f.Arm, Source: f.Source, OwnCalls: map[string]bool{}, AllCalls: map[string]bool{}}
+	it := foldItem{Fold: f, EventId: f.EventId, Workload: normalizePlaybookWorkload(f.Workload), Arm: f.Arm, Source: f.Source, OwnCalls: map[string]bool{}, AllCalls: map[string]bool{}}
 	var msg struct {
 		Message  string `db:"message"`
 		Response string `db:"response"`
