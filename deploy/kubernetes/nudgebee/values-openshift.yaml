@@ -51,6 +51,17 @@ rabbitmq:
   containerSecurityContext:
     runAsUser: null
 
+# Qdrant: the default values.yaml sets fsGroup 1001 so volumes left root-owned
+# by the old Debian image stay writable. restricted-v2 only admits an fsGroup
+# from the namespace range, so drop it here. The data volume is mounted over
+# /qdrant/storage, so the image's group-0 permissions do not reach it; what keeps it
+# writable for the assigned uid is the namespace's own fsGroup, which restricted-v2
+# adds automatically.
+nudgebee-qdrant-server:
+  podSecurityContext:
+    fsGroup: null
+    fsGroupChangePolicy: null
+
 temporal:
   server:
     # false, not null: the chart guards the block with `with`, and older Helm

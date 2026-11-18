@@ -4,11 +4,10 @@
 replicaCount: 1
 
 image:
-  # ghcr clone of docker.io/qdrant/qdrant — avoids Docker Hub rate limits.
-  # Copied via deploy/kubernetes/nudgebee-mirrors/clone-third-party.sh (crane).
+  # UBI 9 rebuild of docker.io/qdrant/qdrant, built by infra-mirrors-image.yaml.
   repository: ghcr.io/nudgebee/qdrant
   pullPolicy: IfNotPresent
-  tag: "v1.19.2"
+  tag: "v1.19.2-nb2"
 
 imagePullSecrets: [ ]
 nameOverride: ""

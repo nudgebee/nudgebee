@@ -663,7 +663,18 @@ nudgebee-qdrant-server:
     # Patched ghcr mirror of docker.io/qdrant/qdrant, built by
     # deploy/kubernetes/nudgebee-mirrors/qdrant. Also avoids Docker Hub rate limits.
     repository: ghcr.io/nudgebee/qdrant
-    tag: 'v1.19.2-nb1'
+    tag: 'v1.19.2-nb2'
+  # The UBI image (-nb2) runs as uid 1001, but volumes from installs on the old
+  # Debian image (-nb1) hold root-owned files, so the pod crash-looped with
+  # `Wal error: Can't init WAL ... Permission denied` on helm upgrade. fsGroup
+  # makes the volume group-writable. Always, not OnRootMismatch: an interrupted
+  # first walk leaves the root directory correct and files inside it still
+  # root-owned, which OnRootMismatch would then skip. The cost is a recursive
+  # chown on every mount of a large volume. Rolling back to -nb1 is safe: it
+  # runs as root.
+  podSecurityContext:
+    fsGroup: 1001
+    fsGroupChangePolicy: Always
 temporal:
   enabled: true
   fullnameOverride: temporal
