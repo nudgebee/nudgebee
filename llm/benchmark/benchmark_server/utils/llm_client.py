@@ -232,6 +232,76 @@ def call_llm(
     )
 
 
+def skip_followup(
+    conversation_id,
+    agent_id,
+    account_id,
+    tenant_id,
+    user_id,
+    timeout=LLM_POLL_TIMEOUT,
+    poll_interval=LLM_POLL_INTERVAL,
+) -> LLMResult:
+    """Skip the agent's pending question, as the chat's Skip button does.
+
+    The llm-server resumes the agent telling it the question went unanswered
+    (or ends the conversation for question types it can't skip), then this
+    polls the conversation until it settles.
+    """
+    payload = {
+        "resolution": "dismiss",
+        "reason": "Unattended benchmark run: nobody is available to answer.",
+        "conversation_id": conversation_id,
+        "agent_id": agent_id,
+        "account_id": account_id,
+        "tenant_id": tenant_id,
+        "user_id": user_id,
+    }
+    headers = {
+        "x-tenant-id": tenant_id,
+        "x-user-id": user_id,
+        "Content-Type": "application/json",
+    }
+    action_token = _service_token()
+    if action_token:
+        headers["x-action-token"] = action_token
+    try:
+        # The skipped agent is resumed inside this request, so allow it as
+        # long as a whole answer may take.
+        response = requests.post(
+            Config.llm_server_url + "/v1/completions/chat",
+            headers=headers,
+            data=json.dumps(payload),
+            timeout=timeout,
+        )
+    except requests.RequestException as e:
+        logger.error("Skipping follow-up failed: %s", e)
+        return LLMResult(
+            error_category=ErrorCategory.NETWORK,
+            error_message=str(e),
+        )
+    if response.status_code >= 400:
+        msg = (
+            f"Skipping follow-up returned {response.status_code}: {response.text[:300]}"
+        )
+        logger.error(msg)
+        return LLMResult(
+            error_category=(
+                ErrorCategory.SERVER_ERROR
+                if response.status_code >= 500
+                else ErrorCategory.CLIENT_ERROR
+            ),
+            error_message=msg,
+        )
+    return _poll_for_result(
+        {"data": {"conversation_id": conversation_id}},
+        account_id,
+        tenant_id,
+        user_id,
+        timeout,
+        poll_interval,
+    )
+
+
 def fetch_conversation(
     conversation_id: str,
     account_id: str,

@@ -407,6 +407,7 @@ def test_resumed_orchestrator_counts_progress_from_where_it_stopped(monkeypatch)
 
     progress = []
     monkeypatch.setattr(orchestrator, "_load_agent_config", lambda p: {"agent": "x"})
+    monkeypatch.setattr(orchestrator, "is_unattended_run", lambda run_id: False)
     monkeypatch.setattr(
         orchestrator,
         "find_test_cases",
@@ -434,6 +435,7 @@ def test_resume_with_nothing_left_is_not_an_error(monkeypatch):
 
     errors = []
     monkeypatch.setattr(orchestrator, "_load_agent_config", lambda p: {"agent": "x"})
+    monkeypatch.setattr(orchestrator, "is_unattended_run", lambda run_id: False)
     monkeypatch.setattr(orchestrator, "find_test_cases", lambda *a, **kw: [])
     monkeypatch.setattr(orchestrator, "add_error", lambda *a: errors.append(a))
 
@@ -591,3 +593,199 @@ def test_a_racing_duplicate_key_keeps_the_first_run(pg_db):
     assert run_manager.find_run_by_idempotency_key("k", "t") == first
     assert _run(pg_db, second) is None
     assert run_manager.find_run_by_idempotency_key("k", "t2") == other_tenant
+
+
+# --- unattended runs skip the agent's questions ---------------------------
+
+
+def _waiting(cid="conv-1", agent="agent-1"):
+    from benchmark_server.utils.llm_client import LLMResult
+
+    return LLMResult(
+        status="WAITING",
+        data={"data": {"conversation_id": cid}},
+        followups=[{"question": "Which namespace?", "agent_id": agent}],
+    )
+
+
+@pytest.fixture
+def skips(monkeypatch):
+    from benchmark_server import orchestrator
+    from benchmark_server.utils.llm_client import LLMResult
+
+    calls = []
+
+    def fake_skip(cid, agent_id, account_id, tenant_id, user_id):
+        calls.append((cid, agent_id))
+        return LLMResult(status="COMPLETED", data={"data": {"conversation_id": cid}})
+
+    monkeypatch.setattr(orchestrator, "skip_followup", fake_skip)
+    return calls
+
+
+class _Session:
+    account_id, tenant_id, user_id = "a", "t", "u"
+
+
+def test_unattended_run_skips_an_unanswered_question(skips):
+    from benchmark_server import orchestrator
+
+    result = orchestrator._skip_unanswered_questions(
+        _waiting(), {"__id__": "97"}, _Session(), {"unattended": True}
+    )
+
+    assert skips == [("conv-1", "agent-1")]
+    assert result.status == "COMPLETED"
+
+
+def test_dashboard_run_still_waits_for_a_person(skips):
+    from benchmark_server import orchestrator
+
+    waiting = _waiting()
+    result = orchestrator._skip_unanswered_questions(
+        waiting, {"__id__": "97"}, _Session(), {"unattended": False}
+    )
+
+    assert skips == [] and result is waiting
+
+
+def test_a_fixture_can_opt_out_of_skipping(skips):
+    from benchmark_server import orchestrator
+
+    waiting = _waiting()
+    result = orchestrator._skip_unanswered_questions(
+        waiting,
+        {"__id__": "97", "auto_skip_questions": False},
+        _Session(),
+        {"unattended": True},
+    )
+
+    assert skips == [] and result is waiting
+
+
+def test_skipping_stops_after_three_questions(monkeypatch):
+    from benchmark_server import orchestrator
+
+    calls = []
+
+    def keeps_asking(cid, agent_id, *a):
+        calls.append(cid)
+        return _waiting(cid)
+
+    monkeypatch.setattr(orchestrator, "skip_followup", keeps_asking)
+
+    result = orchestrator._skip_unanswered_questions(
+        _waiting(), {"__id__": "97"}, _Session(), {"unattended": True}
+    )
+
+    assert len(calls) == 3 and result.status == "WAITING"
+
+
+def test_skip_followup_sends_a_dismiss_then_polls(monkeypatch):
+    from benchmark_server.utils import llm_client
+
+    sent, polled = [], []
+
+    class _Resp:
+        status_code = 200
+        text = "{}"
+
+    def fake_post(url, headers, data, timeout):
+        import json
+
+        sent.append((url, json.loads(data)))
+        return _Resp()
+
+    monkeypatch.setattr(llm_client.requests, "post", fake_post)
+    monkeypatch.setattr(
+        llm_client,
+        "_poll_for_result",
+        lambda initial, *a: polled.append(initial)
+        or llm_client.LLMResult(status="COMPLETED"),
+    )
+
+    result = llm_client.skip_followup("conv-1", "agent-1", "a", "t", "u")
+
+    url, body = sent[0]
+    assert url.endswith("/v1/completions/chat")
+    assert body["resolution"] == "dismiss"
+    assert (body["conversation_id"], body["agent_id"]) == ("conv-1", "agent-1")
+    assert polled == [{"data": {"conversation_id": "conv-1"}}]
+    assert result.status == "COMPLETED"
+
+
+def test_only_service_key_runs_are_unattended(sqlite_db):
+    workflow = run_manager.create_run("nubi", tenant_id="t", unattended=True)
+    dashboard = run_manager.create_run("nubi", tenant_id="t")
+
+    assert run_manager.is_unattended_run(workflow) is True
+    assert run_manager.is_unattended_run(dashboard) is False
+
+
+def test_service_key_login_marks_the_caller_unattended(monkeypatch):
+    from benchmark_server.middleware import auth
+
+    monkeypatch.setenv("BENCHMARK_SERVICE_KEY", "k")
+    monkeypatch.setenv("BENCHMARK_SERVICE_USER_ID", "svc-user")
+
+    assert auth._extract_user_from_service_key("k").via_service_key is True
+    assert auth.AuthUser(user_id="person").via_service_key is False
+
+
+# --- a test that expects a question scores the question --------------------
+
+
+def test_a_test_expecting_a_question_scores_the_question():
+    from benchmark_server import orchestrator
+
+    assert (
+        orchestrator._question_as_answer(_waiting(), {"expects_question": True})
+        == "Which namespace?"
+    )
+
+
+def test_other_tests_never_treat_a_question_as_the_answer():
+    from benchmark_server import orchestrator
+
+    assert orchestrator._question_as_answer(_waiting(), {}) is None
+
+
+def test_a_finished_answer_is_scored_as_usual():
+    from benchmark_server import orchestrator
+    from benchmark_server.utils.llm_client import LLMResult
+
+    done = LLMResult(status="COMPLETED", data={"data": {}})
+
+    assert orchestrator._question_as_answer(done, {"expects_question": True}) is None
+
+
+def test_the_clarification_test_is_marked_as_expecting_a_question():
+    from pathlib import Path
+
+    from llm.agents.common.fixtures import load_test_case
+
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "llm/agents/nubi/fixtures/97_logs_clarification_needed/test_case.yaml"
+    )
+
+    assert load_test_case(str(fixture))["expects_question"] is True
+
+
+def test_a_failed_skip_comes_back_as_an_error_not_a_crash(monkeypatch):
+    from benchmark_server import orchestrator
+    from benchmark_server.utils.llm_client import ErrorCategory, LLMResult
+
+    monkeypatch.setattr(
+        orchestrator,
+        "skip_followup",
+        lambda *a: LLMResult(
+            error_category=ErrorCategory.NETWORK, error_message="timed out"
+        ),
+    )
+
+    result = orchestrator._skip_unanswered_questions(
+        _waiting(), {"__id__": "97"}, _Session(), {"unattended": True}
+    )
+
+    assert result.error_category == ErrorCategory.NETWORK and result.data is None

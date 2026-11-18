@@ -19,7 +19,7 @@ import subprocess
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -33,10 +33,12 @@ from benchmark_server.utils.llm_client import (
     extract_conversation_id,
     extract_response_text,
     extract_tool_command,
+    skip_followup,
 )
 from benchmark_server.utils.run_manager import (
     RunPhase,
     add_error,
+    is_unattended_run,
     reserve_test_rows,
     set_phase,
     should_proceed,
@@ -434,6 +436,52 @@ def _execute_locked(
             fixture_lock.release(test_case, lock_holder)
 
 
+def _question_as_answer(llm_result, test_case):
+    """For a test that expects the agent to ask a question, the question is the
+    answer: score it instead of waiting for someone to reply. Returns the
+    question text, or None when this test or result doesn't qualify.
+    """
+    if not test_case.get("expects_question") or llm_result.status != "WAITING":
+        return None
+    questions = [
+        str(f.get("question") or "").strip() for f in (llm_result.followups or [])
+    ]
+    return " ".join(q for q in questions if q) or None
+
+
+def _skip_unanswered_questions(llm_result, test_case, session, config):
+    """Skip the agent's questions in an unattended run, as the chat's Skip
+    button does, so a question nobody can answer doesn't leave the run waiting
+    forever. The agent carries on and states its open question in the answer.
+    Fixtures opt out with ``auto_skip_questions: false``.
+    """
+    if not config.get("unattended") or not test_case.get("auto_skip_questions", True):
+        return llm_result
+    test_id = test_case.get("__id__", "unknown")
+    for round_no in range(1, 4):
+        if (
+            llm_result.status != "WAITING"
+            or not llm_result.followups
+            or not llm_result.data
+        ):
+            break
+        fu = llm_result.followups[0]
+        logger.info(
+            "[%s] skipping unanswered question (round %d): %s",
+            test_id,
+            round_no,
+            str(fu.get("question") or "")[:120],
+        )
+        llm_result = skip_followup(
+            extract_conversation_id(llm_result.data),
+            str(fu.get("agent_id") or ""),
+            session.account_id,
+            session.tenant_id,
+            session.user_id,
+        )
+    return llm_result
+
+
 def _run_test_core(
     test_case: Dict[str, Any],
     session: SessionState,
@@ -589,6 +637,26 @@ def _run_test_core(
         )
         elapsed = round(time.time() - llm_start, 2)
         docs = extractor(llm_result.data, session.account_id, tool_names, db_tool_name)
+
+    question = _question_as_answer(llm_result, test_case)
+    if question:
+        logger.info("[%s] scoring the agent's question as its answer", test_id)
+        llm_result = replace(llm_result, status="COMPLETED")
+        docs = [question]
+
+    skipped = _skip_unanswered_questions(llm_result, test_case, session, config)
+    if skipped is not llm_result:
+        llm_result = skipped
+        elapsed = round(time.time() - llm_start, 2)
+        # A failed skip has no data: fall through to the normal error/retry path
+        # rather than scoring text extracted before the skip.
+        docs = (
+            []
+            if llm_result.error_category
+            else extractor(
+                llm_result.data, session.account_id, tool_names, db_tool_name
+            )
+        )
 
     # Handle WAITING status
     if llm_result.status == "WAITING":
@@ -1086,6 +1154,7 @@ class TestOrchestrator:
         config["llm_provider"] = llm_provider
         config["llm_model_name"] = llm_model_name
         config["llm_tier_models"] = llm_tier_models
+        config["unattended"] = is_unattended_run(run_id)
 
         # 2. Discover tests
         test_cases_raw = find_test_cases(

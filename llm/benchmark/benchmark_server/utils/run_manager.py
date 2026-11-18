@@ -588,6 +588,7 @@ def create_run(
     llm_model_name: str = None,
     llm_tier_models: dict = None,
     idempotency_key: str = None,
+    unattended: bool = False,
 ) -> str:
     """Create a new benchmark run and return its ID."""
     run_id = uuid.uuid4().hex[:12]
@@ -622,6 +623,7 @@ def create_run(
             llm_model_name=llm_model_name,
             llm_tier_models=llm_tier_models,
             idempotency_key=idempotency_key,
+            unattended=unattended,
             errors=[],
         )
         db.add(run)
@@ -633,6 +635,23 @@ def create_run(
     finally:
         db.close()
     return run_id
+
+
+def is_unattended_run(run_id: str) -> bool:
+    """True when nobody can answer the agent's questions for ``run_id``."""
+    if not run_id:
+        return False
+    db = get_db()
+    if not db:
+        return False
+    try:
+        return bool(
+            db.query(BenchmarkRun.unattended)
+            .filter(BenchmarkRun.run_id == run_id)
+            .scalar()
+        )
+    finally:
+        db.close()
 
 
 def find_run_by_idempotency_key(key: str, tenant_id: str) -> Optional[str]:

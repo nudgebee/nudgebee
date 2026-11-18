@@ -913,6 +913,7 @@ async def trigger_agent_benchmark(
         llm_model_name=request.llm_model_name,
         llm_tier_models=request.llm_tier_models,
         idempotency_key=request.idempotency_key,
+        unattended=user.via_service_key,
     )
     if request.idempotency_key:
         # A concurrent request with the same key may have won the insert.
