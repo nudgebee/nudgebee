@@ -162,6 +162,11 @@ type TableDefinition struct {
 	// whose column Defs refer to the def's columns unqualified or through this
 	// name. Requests it cannot serve are generated as before; see canProjectLate.
 	LateProjectionAlias string
+
+	// TransformRows, when set, rewrites the rows a query returns before they
+	// leave the service: it runs on the page only, after the SQL, whatever the
+	// request's shape. The audit tables use it to hide tenant ids (#43412).
+	TransformRows func(ctx *security.RequestContext, rows []QueryRow) []QueryRow
 }
 
 var AzureTraceTableDefinition = map[string]ColumnDefinition{
@@ -3168,6 +3173,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		PermissionModule:    "audits",
+		TransformRows:       hideTenantIdsInRows,
 		UpdateFilters: func(ctx *security.RequestContext, request QueryRequest) (QueryRequest, error) {
 			if binaryClause, ok := request.Where.Binary["username"]; ok {
 				if usernameAny, ok := binaryClause[Eq]; ok {
@@ -3257,6 +3263,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		PermissionModule:    "audits",
+		TransformRows:       hideTenantIdsInRows,
 		UpdateFilters: func(ctx *security.RequestContext, request QueryRequest) (QueryRequest, error) {
 			if binaryClause, ok := request.Where.Binary["username"]; ok {
 				if usernameAny, ok := binaryClause[Eq]; ok {

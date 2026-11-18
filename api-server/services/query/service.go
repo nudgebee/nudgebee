@@ -281,6 +281,9 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 	if hasMore {
 		rowsMap = rowsMap[:effectiveLimit]
 	}
+	if tableDef.TransformRows != nil {
+		rowsMap = tableDef.TransformRows(context, rowsMap)
+	}
 	return QueryResponse{
 		Rows:            rowsMap,
 		HasMore:         hasMore,
