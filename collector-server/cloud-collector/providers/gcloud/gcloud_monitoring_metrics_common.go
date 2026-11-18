@@ -12,6 +12,8 @@ import (
 	"cloud.google.com/go/monitoring/apiv3/v2/monitoringpb"
 	"golang.org/x/sync/semaphore"
 	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -258,6 +260,29 @@ func listGcloudMonitoringMetrics(request providers.ListMetricsRequest) (provider
 	return providers.ListMetricsResponse{Metrics: metrics}, nil
 }
 
+// missingDefaultCredentials is the substring the Google auth library uses when no
+// credentials could be resolved at all. It has no gRPC status of its own — the call
+// never reaches the service — so it is matched on text.
+const missingDefaultCredentials = "could not find default credentials"
+
+// isMetricReadFault reports whether err means the metric read could not be performed
+// at all — revoked or invalid credentials, a missing role, exhausted quota — as
+// opposed to a metric this project simply never emitted (NotFound) or a filter the
+// metric does not accept (InvalidArgument). Only a fault may be reported to the
+// caller: everything else is a legitimate empty result.
+func isMetricReadFault(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, _, _, ok := IsGCPPermissionError(err); ok {
+		return true
+	}
+	if status.Code(err) == codes.ResourceExhausted {
+		return true
+	}
+	return strings.Contains(err.Error(), missingDefaultCredentials)
+}
+
 // getGcloudMonitoringMetrics retrieves metrics from Google Cloud Monitoring (formerly Stackdriver)
 func getGcloudMonitoringMetrics(ctx providers.CloudProviderContext, account providers.Account, filter providers.QueryMetricsRequest) (providers.QueryMetricsResponse, error) {
 	session, err := getGcloudSessionFromAccount(ctx, account)
@@ -345,12 +370,14 @@ func getGcloudMonitoringMetrics(ctx providers.CloudProviderContext, account prov
 	// If specific metric names are provided (or auto-detected), query each one.
 	// The per-metric ListTimeSeries calls run in parallel (bounded) rather than
 	// serially: a service like Cloud SQL can select 200+ metrics, and querying
-	// them one at a time blows past the caller's 30s deadline. Per-metric errors
-	// stay swallowed (logged + recorded), matching the previous behaviour.
+	// them one at a time blows past the caller's 30s deadline. A per-metric error is
+	// swallowed (logged + recorded) as long as the read itself worked; one that means
+	// the read could not run at all is kept in faultErr and reported below.
 	if len(metricNames) > 0 {
 		var (
-			mu sync.Mutex
-			wg sync.WaitGroup
+			mu       sync.Mutex
+			wg       sync.WaitGroup
+			faultErr error
 		)
 		sem := semaphore.NewWeighted(metricQueryConcurrency)
 
@@ -385,19 +412,29 @@ func getGcloudMonitoringMetrics(ctx providers.CloudProviderContext, account prov
 
 				items, err := queryMetric(ctx, client, session.ProjectId, metricType, filter, startTime, endTime, step, statistic)
 				if err != nil {
-					errStr := err.Error()
 					_, _, _, isPermErr := IsGCPPermissionError(err)
-					// "code = NotFound" — metric type doesn't exist in this project (e.g. workload
+					// NotFound — metric type doesn't exist in this project (e.g. workload
 					// hasn't emitted it yet, or our default-metrics list is wider than what the
-					// project supports). "code = InvalidArgument" — filter+resource pair invalid
+					// project supports). InvalidArgument — filter+resource pair invalid
 					// for this metric. Both are project-config / data-shape conditions, not faults.
-					isMissingMetric := strings.Contains(errStr, "code = NotFound") || strings.Contains(errStr, "code = InvalidArgument")
-					if isPermErr || isMissingMetric || strings.Contains(errStr, "could not find default credentials") {
+					// Read off the gRPC status rather than the error text: the message is the
+					// library's to change, and the code is what tells a missing metric apart
+					// from a credential failure.
+					code := status.Code(err)
+					isMissingMetric := code == codes.NotFound || code == codes.InvalidArgument
+					if isPermErr || isMissingMetric || strings.Contains(err.Error(), missingDefaultCredentials) {
 						ctx.GetLogger().Warn("failed to query metric", "error", err, "metric", metricName)
 					} else {
 						ctx.GetLogger().Error("failed to query metric", "error", err, "metric", metricName)
 					}
 					RecordGCPPermissionError(ctx, err)
+					if isMetricReadFault(err) {
+						mu.Lock()
+						if faultErr == nil {
+							faultErr = err
+						}
+						mu.Unlock()
+					}
 					return
 				}
 				mu.Lock()
@@ -406,6 +443,15 @@ func getGcloudMonitoringMetrics(ctx providers.CloudProviderContext, account prov
 			}(metricName)
 		}
 		wg.Wait()
+
+		// A read that failed on credentials, permissions or quota is not "no data".
+		// Returning an empty success here is what let a GCP credential failure render
+		// as "No metrics yet" and a `-` CPU column on every screen, with nothing
+		// saying the fetch never happened (#43824). A partial success still returns
+		// the series that did come back, and a benign miss still returns empty.
+		if len(metricItems) == 0 && faultErr != nil {
+			return providers.QueryMetricsResponse{}, faultErr
+		}
 	} else {
 		// No metrics could be auto-detected, log warning
 		ctx.GetLogger().Warn("gcp:QueryMetrics no metrics available",

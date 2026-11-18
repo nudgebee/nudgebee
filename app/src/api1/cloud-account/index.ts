@@ -1175,16 +1175,20 @@ const apiCloudAccount = {
   /**
    * Fetch live CPU/memory metrics directly from cloud provider APIs.
    * Uses 5-min window + 300s step for a single data point per metric (instant query pattern).
-   * Returns a map: { [cloud_resource_id]: { cpu: { value, timestamp }, memory: { value, timestamp } } }
+   * Returns `metrics`: { [cloud_resource_id]: { cpu: { value, timestamp }, memory: { value, timestamp } } },
+   * plus `error` when the provider refused the read (bad credentials, missing role,
+   * spent quota). The caller must show that error: without it a refused read looks
+   * exactly like an instance that reports no utilization, which is how a GCP
+   * credential failure sat behind a `-` CPU column unnoticed (#43824).
    */
   getLiveMetricsForResources: async function (data: {
     account_id: string;
     service_name: string;
     resources: { resourse_id: string; region: string; meta?: any }[];
-  }): Promise<Record<string, Record<string, { value: number; timestamp: string }>>> {
+  }): Promise<{ metrics: Record<string, Record<string, { value: number; timestamp: string }>>; error?: string }> {
     try {
       if (!data.resources.length || data.account_id === 'demo') {
-        return {};
+        return { metrics: {} };
       }
 
       const CPU_NAMES = ['cpu/utilization', 'CPUUtilization', 'Percentage CPU'];
@@ -1265,8 +1269,17 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const responses = await Promise.all(regionPromises);
       const result: Record<string, Record<string, { value: number; timestamp: string }>> = {};
+      // The gateway answers HTTP 200 with an `errors` array for a backend failure,
+      // so a refused read arrives here as a resolved response and never reaches the
+      // catch below. Keep the first message and still read every region's items: one
+      // region's refusal must not drop another's series.
+      let error: string | undefined;
 
       for (const resp of responses) {
+        const respError = resp?.data?.errors?.[0]?.message;
+        if (respError && !error) {
+          error = respError;
+        }
         const items = resp?.data?.data?.cloud_list_metrics?.items || [];
         for (const item of items) {
           if (!item.resource_id || !item.values?.length) {
@@ -1310,10 +1323,14 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
         }
       }
 
-      return result;
+      return { metrics: result, error };
     } catch (error) {
+      // Only a thrown failure lands here — a network break, or the cancellation
+      // queryGraphQL rethrows when this request is superseded. Neither is the
+      // provider refusing the read, and a superseded request must not leave an
+      // error on screen, so this stays silent as before.
       console.log('failed to fetch live metrics-', error);
-      return {};
+      return { metrics: {} };
     }
   },
   /**

@@ -26,6 +26,7 @@ import RunSsmCommandDialog from '@components/cloudaccount/RunSsmCommandDialog';
 import SsmCommandResultDialog, { type SsmCommandResult } from '@components/cloudaccount/SsmCommandResultDialog';
 import ResourceActionHistory from '@components/cloudaccount/ResourceActionHistory';
 import { ListingLayout } from '@ui/ListingLayout';
+import { Banner } from '@ui/Banner';
 import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
 import { Button as DsButton } from '@ui/Button';
@@ -446,6 +447,8 @@ const InstancesView = (props: {
   const [ec2Instances, setEC2Instances] = useState([]);
   const [ec2InstancesCount, setEC2InstancesCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  // Why the utilization columns are empty, when the provider refused the read.
+  const [metricsError, setMetricsError] = useState<string | null>(null);
   // Two-state pattern (per ManualInvestigated.jsx): `selectedInstanceIdName`
   // tracks what the user is typing; `appliedInstanceIdName` is what the API
   // actually filters by. Fetch fires only on Enter or Clear.
@@ -600,12 +603,15 @@ const InstancesView = (props: {
 
       // Fetch live CPU and memory metrics directly from cloud provider APIs
       let metricsMap: Record<string, Record<string, { value: number; timestamp: string }>> = {};
+      let liveMetricsError: string | null = null;
       if (resources.length > 0) {
-        metricsMap = await apiCloudAccount.getLiveMetricsForResources({
+        const liveMetrics = await apiCloudAccount.getLiveMetricsForResources({
           account_id: props.accountId,
           service_name: props.serviceName,
           resources: resources.map((item: any) => ({ resourse_id: item.resourse_id, region: item.region, meta: item.meta })),
         });
+        metricsMap = liveMetrics.metrics;
+        liveMetricsError = liveMetrics.error ?? null;
       }
 
       const ec2ResourceData = resources.map((item: any) => {
@@ -697,6 +703,9 @@ const InstancesView = (props: {
       }
       setEC2Instances(ec2ResourceData);
       setEC2InstancesCount(ec2ResourceCount);
+      // Set with the rows, not when the fetch returns: a superseded request whose
+      // rows are discarded above must not leave its error on the newer request's table.
+      setMetricsError(liveMetricsError);
     } catch (error) {
       console.error(error);
     } finally {
@@ -787,6 +796,14 @@ const InstancesView = (props: {
       </ListingLayout.Toolbar>
 
       <ListingLayout.Body>
+        {metricsError && (
+          <Banner
+            tone='critical'
+            title='Utilization could not be read'
+            message={`${metricsError} CPU and memory are blank for this reason, not because the instances are idle.`}
+            surface='section'
+          />
+        )}
         <CloudAccountTable
           id={ec2OptimizeInstancesTable}
           headers={INSTANCE_HEADER}
