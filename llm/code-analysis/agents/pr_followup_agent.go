@@ -157,7 +157,10 @@ type PRFollowupResult struct {
 	// submit_analysis), "step_cap", "stalled", "tool_failures", or "no_submit".
 	// Empty when the planner did not run.
 	StopReason string `json:"stop_reason,omitempty"`
-	Error      string `json:"error,omitempty"`
+	// Verification is the deterministic changed-file check run before the
+	// fallback auto-commit (nil when that path did not run).
+	Verification *VerificationResult `json:"verification,omitempty"`
+	Error        string              `json:"error,omitempty"`
 	// NoOp signals that the run found nothing actionable (no unaddressed
 	// comments, no CI failures) or the planner ran but produced no observable
 	// change (no commit, no metadata edit, no comment reply sent). The cron
@@ -546,7 +549,12 @@ func (a *PRFollowupAgent) Execute(ctx context.Context, req PRFollowupRequest) (*
 		}
 	} else if !committed {
 		var autoCommitted bool
-		autoCommitted, postHead = a.autoCommitOrDiscard(preHead, req.Branch, result.Summary, mrTerm, prNumber)
+		var editedByTools []string
+		if ep, ok := planner.(interface{ EditedFiles() []string }); ok {
+			editedByTools = ep.EditedFiles()
+		}
+		allowlist := buildAllowlist(a.workspaceDir, editedByTools, result.FilesModified)
+		autoCommitted, postHead, result.Verification = a.autoCommitOrDiscard(ctx, preHead, req.Branch, result.Summary, mrTerm, prNumber, allowlist)
 		if autoCommitted {
 			committed = true
 			result.Success = true
@@ -1289,19 +1297,39 @@ func (a *PRFollowupAgent) headPushedToRemote(head, branch string) bool {
 // a real followup fix (see autoCommitMaxFiles). Returns whether the commit
 // landed on the remote, and the resulting HEAD (unchanged from preHead if
 // discarded or if nothing was pushed).
-func (a *PRFollowupAgent) autoCommitOrDiscard(preHead, branch, summary, mrTerm, prNumber string) (committed bool, head string) {
-	dirty, _ := a.runCommandInDir("git", "status", "--porcelain")
-	dirty = strings.TrimSpace(dirty)
-	if dirty == "" {
-		return false, preHead
+func (a *PRFollowupAgent) autoCommitOrDiscard(ctx context.Context, preHead, branch, summary, mrTerm, prNumber string, allowlist map[string]bool) (committed bool, head string, verification *VerificationResult) {
+	// The LLM may have staged files or made local commits before stopping
+	// partway through add/commit/push; `git commit` would commit that whole
+	// index and `git push` would send those commits, both past the allowlist
+	// and the verifier. A mixed reset leaves every change as unstaged
+	// working-tree state so all of it goes through the allowlist below.
+	if preHead != "" {
+		if _, err := a.runCommandInDir("git", "reset", "-q", preHead); err != nil {
+			a.logger.Error(common.EventStepFailure, "Auto-commit: failed to unstage before applying the allowlist", err, map[string]any{"pr_number": prNumber})
+			return false, preHead, nil
+		}
 	}
 
-	changedFiles := len(strings.Split(dirty, "\n"))
-	if changedFiles > autoCommitMaxFiles {
-		a.logger.Error(common.EventStepFailure, "Refusing to auto-commit — working tree touches too many files to be a real followup fix; discarding", nil, map[string]any{
-			"changed_files": changedFiles,
+	// Stage only files in this run's allowlist. A dirty file outside it — a
+	// verify step's lockfile churn, a build artifact — is left untouched and
+	// never committed, and does not count toward the size limit.
+	statusZ, _ := a.runCommandInDir("git", "status", "--porcelain", "-z", "--untracked-files=all")
+	var toStage, unexpected []string
+	for _, p := range parsePorcelainZ(statusZ) {
+		if allowlist[normalizeRepoPath(a.workspaceDir, p)] {
+			toStage = append(toStage, p)
+		} else {
+			unexpected = append(unexpected, p)
+		}
+	}
+	if len(unexpected) > 0 {
+		a.logger.Log(common.EventStepFailure, "Auto-commit: leaving unexpected dirty files unstaged", map[string]any{"unexpected": unexpected})
+	}
+	if len(toStage) > autoCommitMaxFiles {
+		a.logger.Error(common.EventStepFailure, "Refusing to auto-commit — allowlisted changes touch too many files to be a real followup fix; discarding", nil, map[string]any{
+			"changed_files": len(toStage),
 			"limit":         autoCommitMaxFiles,
-			"status":        dirty,
+			"files":         toStage,
 		})
 		if _, err := a.runCommandInDir("git", "reset", "--hard", preHead); err != nil {
 			a.logger.Error(common.EventStepFailure, "Failed to reset workspace after refusing an oversized diff", err, nil)
@@ -1309,11 +1337,26 @@ func (a *PRFollowupAgent) autoCommitOrDiscard(preHead, branch, summary, mrTerm, 
 		if _, err := a.runCommandInDir("git", "clean", "-fd"); err != nil {
 			a.logger.Error(common.EventStepFailure, "Failed to clean workspace after refusing an oversized diff", err, nil)
 		}
-		return false, preHead
+		return false, preHead, nil
+	}
+	if len(toStage) == 0 {
+		a.logger.Log(common.EventStepComplete, "Auto-commit: no allowlisted changes to commit", map[string]any{"pr_number": prNumber})
+		return false, preHead, nil
+	}
+
+	// Verify exactly the files about to be committed, deterministically, and
+	// keep the verbatim evidence on the result. Only a real failure blocks the
+	// commit; "unverified" (no toolchain, no known module) is reported, not fatal.
+	v := a.fixVerifier().VerifyFiles(ctx, a.workspaceDir, normalizeAll(a.workspaceDir, toStage))
+	verification = &v
+	a.logger.Log(common.EventStepComplete, "Auto-commit: changed-file verification", verification.ToMap())
+	if verification.Status == VerificationFailed {
+		a.logger.Error(common.EventStepFailure, "Auto-commit: refusing to commit — changed files failed verification", nil, map[string]any{"pr_number": prNumber})
+		return false, preHead, verification
 	}
 
 	msg := commitSubject(summary, mrTerm, prNumber)
-	if _, err := a.runCommandInDir("git", "add", "-A"); err != nil {
+	if _, err := a.runCommandInDir("git", append([]string{"add", "-A", "--"}, toStage...)...); err != nil {
 		a.logger.Error(common.EventStepFailure, "Auto-commit: git add failed", err, map[string]any{"pr_number": prNumber})
 	} else if _, err := a.runCommandInDir("git", "commit", "-m", msg); err != nil {
 		a.logger.Error(common.EventStepFailure, "Auto-commit: git commit failed", err, map[string]any{"pr_number": prNumber})
@@ -1324,9 +1367,23 @@ func (a *PRFollowupAgent) autoCommitOrDiscard(preHead, branch, summary, mrTerm, 
 	postHead, _ := a.runCommandInDir("git", "rev-parse", "HEAD")
 	postHead = strings.TrimSpace(postHead)
 	if preHead != "" && postHead != "" && postHead != preHead && a.headPushedToRemote(postHead, branch) {
-		return true, postHead
+		return true, postHead, verification
 	}
-	return false, postHead
+	return false, postHead, verification
+}
+
+func (a *PRFollowupAgent) fixVerifier() *FixVerifier {
+	return NewFixVerifier(a.logger, 0)
+}
+
+func normalizeAll(workspaceDir string, paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if n := normalizeRepoPath(workspaceDir, p); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // commitSubject builds a one-line, human-readable commit subject from the
