@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -2933,13 +2934,18 @@ func investigationConversationTitle(eventId string) string {
 // conversation is the alert's one conversation (its plans, approvals and runs too), so it is never deleted: the
 // run's own messages are told apart by its run id (stage recovery), and the title names the event now investigated
 // so the Investigations tab lists it. Only a flag read as off deletes: when the flag cannot be read nothing is
-// changed, and false says the run must not start now (it is retried, as a stuck analysis is).
+// changed, and false says the run must not start now (it is retried, as a stuck analysis is). A conversation it
+// keeps that has grown past alertConversationRotateAfter is archived instead (rotateAlertConversation).
 func resetInvestigationConversation(ctx *security.RequestContext, request EventAnalysisRequest, session string, conv core.Conversation) bool {
 	deletes := request.Regenerate || conv.ID == uuid.Nil || conv.Status == core.ConversationStatusFailed
 	loopOn, err := events.RemediationLoopRead(request.AccountId)
 	if err != nil {
 		ctx.GetLogger().Warn("analyzer: remediation loop flag not read, the alert's conversation is left as it is", "error", err, "session_id", session)
 		return !deletes || conv.ID == uuid.Nil
+	}
+	if conv.ID != uuid.Nil && (loopOn || !deletes) && rotateAlertConversation(ctx, request.AccountId, request.EventId, session, conv, loopOn) {
+		// The stages create a fresh conversation in session, titled with this event.
+		return true
 	}
 	if loopOn {
 		title := investigationConversationTitle(request.EventId)
@@ -2955,6 +2961,72 @@ func resetInvestigationConversation(ctx *security.RequestContext, request EventA
 			ctx.GetLogger().Error("analyzer: unable to delete conversation", "error", err)
 		}
 	}
+	return true
+}
+
+// alertConversationRotateAfter is how many generation messages (one per stage turn) an alert's conversation
+// holds before the next investigation run archives it and starts a fresh one, so it stops growing with every firing
+// (#44529: 600 runs, and loading them took the app down). The app's first load shows the same window (#44530).
+const alertConversationRotateAfter = 50
+
+// rotateAlertConversation archives the alert's conversation conv (in session, event-<fingerprint>) when it holds
+// more than alertConversationRotateAfter generation messages, and reports whether it did. Archiving renames its
+// session_id to events.SessionIdPrefixEventArchived + <fingerprint> + "-" + <unix ms> in one UPDATE: nothing is
+// deleted or moved, every row stays with its conversation (its cost history too), and renaming it back undoes it.
+// Its stages ran without conversation history and found their messages by run id, so the next run needs nothing
+// from it. It is never archived while a turn runs or waits in it, and with the remediation loop on only when
+// nothing of the alert is open (investigationBlocked) and no plan was proposed in its chat within 24 hours, which
+// the proposal cap counts by session (chatProposalCount). A conversation that already has a turn for eventId is
+// kept: this is a retry of that event's run, whose stages recover what they wrote from it (messagesForEvent). Any
+// read that fails leaves it as it is.
+func rotateAlertConversation(ctx *security.RequestContext, accountId, eventId, session string, conv core.Conversation, loopOn bool) bool {
+	switch conv.Status {
+	case core.ConversationStatusInProgress, core.ConversationStatusWaiting, core.ConversationStatusWaitingForClientTool:
+		return false
+	}
+	fingerprint, ok := events.AlertFingerprintOfSession(session)
+	if !ok || eventId == "" {
+		return false
+	}
+	dbManager, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		ctx.GetLogger().Warn("analyzer: alert conversation not checked for archiving", "error", err, "session_id", session)
+		return false
+	}
+	if loopOn {
+		reason, err := investigationBlocked(ctx.GetContext(), dbManager.Db, accountId, fingerprint)
+		if err != nil {
+			ctx.GetLogger().Warn("analyzer: alert conversation not archived, its open remediation not read", "error", err, "session_id", session)
+			return false
+		}
+		if reason != "" {
+			return false
+		}
+		proposed, err := chatProposalCount(ctx.GetContext(), dbManager.Db, session, accountId)
+		if err != nil {
+			ctx.GetLogger().Warn("analyzer: alert conversation not archived, its chat proposals not counted", "error", err, "session_id", session)
+			return false
+		}
+		if proposed > 0 {
+			return false
+		}
+	}
+	archived := events.SessionIdPrefixEventArchived + fingerprint + "-" + strconv.FormatInt(time.Now().UnixMilli(), 10)
+	// The status is checked again in the UPDATE: a person's turn may start in the conversation meanwhile.
+	result, err := dbManager.Db.ExecContext(ctx.GetContext(), `UPDATE llm_conversations SET session_id = $2
+		 WHERE id = $1::uuid AND session_id = $3 AND status NOT IN ('IN_PROGRESS', 'WAITING', 'WAITING_FOR_CLIENT_TOOL')
+		   AND EXISTS (SELECT 1 FROM llm_conversation_messages WHERE conversation_id = $1::uuid AND message_type = 'generation' OFFSET $4)
+		   AND NOT EXISTS (SELECT 1 FROM llm_conversation_messages WHERE conversation_id = $1::uuid AND message_type = 'generation' AND strpos(message, $5) > 0)`,
+		conv.ID.String(), archived, session, alertConversationRotateAfter, eventId)
+	if err != nil {
+		ctx.GetLogger().Warn("analyzer: alert conversation not archived", "error", err, "session_id", session)
+		return false
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false
+	}
+	ctx.GetLogger().Info("analyzer: alert conversation archived, the run starts a fresh one", "session_id", session,
+		"archived_session_id", archived, "conversation_id", conv.ID.String())
 	return true
 }
 

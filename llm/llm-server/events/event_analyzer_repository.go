@@ -124,6 +124,10 @@ const (
 	SessionIdPrefixEvent    = "event-"
 	SessionIdPrefixIncident = "incident-"
 	SessionIdPrefixEventRCA = "event-rca-"
+	// An alert's conversation past its size is renamed event-archived-<fingerprint>-<unix ms> and the next run
+	// starts a fresh event-<fingerprint> (#44529). The event- prefix keeps its cost under the investigation budget;
+	// it is no longer the alert's conversation (AlertFingerprintOfSession).
+	SessionIdPrefixEventArchived = "event-archived-"
 )
 
 // AnalysisStatus defines the status of an analysis.
@@ -1408,9 +1412,10 @@ func (r *EventAnalysisRepository) SetAccountRCAFormat(ctx *security.RequestConte
 }
 
 // AlertFingerprintOfSession is the alert fingerprint of an alert's conversation, event-<fingerprint>, and
-// whether session is one. An RCA session (event-rca-<fingerprint>) is not.
+// whether session is one. An RCA session (event-rca-<fingerprint>) is not, nor is an archived conversation
+// (SessionIdPrefixEventArchived).
 func AlertFingerprintOfSession(session string) (string, bool) {
-	if strings.HasPrefix(session, SessionIdPrefixEventRCA) {
+	if strings.HasPrefix(session, SessionIdPrefixEventRCA) || strings.HasPrefix(session, SessionIdPrefixEventArchived) {
 		return "", false
 	}
 	fingerprint, ok := strings.CutPrefix(session, SessionIdPrefixEvent)

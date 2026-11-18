@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"go/ast"
@@ -10,10 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -204,6 +208,121 @@ func TestRegenerate_FlagUnreadNeverDeletes(t *testing.T) {
 		"nothing to delete: the run goes ahead")
 	require.NoError(t, f.db.Get(&n, `SELECT count(*) FROM llm_conversations WHERE id = $1`, chat))
 	assert.Equal(t, 1, n)
+}
+
+// rotationDB is a mocked metastore for the archiving of an alert's conversation (rotateAlertConversation); every
+// statement a test expects must run, and any other fails it.
+func rotationDB(t *testing.T) sqlmock.Sqlmock {
+	t.Helper()
+	raw, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	withMetastore(t, sqlx.NewDb(raw, "sqlmock"))
+	t.Cleanup(func() { assert.NoError(t, mock.ExpectationsWereMet()) })
+	return mock
+}
+
+// archivedSession matches the archive name of event-fp-1: event-archived-fp-1-<unix ms>.
+type archivedSession struct{}
+
+func (archivedSession) Match(v driver.Value) bool {
+	s, ok := v.(string)
+	return ok && regexp.MustCompile(`^event-archived-fp-1-\d{13}$`).MatchString(s)
+}
+
+const rotateSQL = `UPDATE llm_conversations SET session_id`
+
+func rotationConversation(status core.ConversationStatus) core.Conversation {
+	title := "Event details - e-1"
+	return core.Conversation{ID: uuid.New(), Status: status, Title: &title}
+}
+
+// #44529: a run archives the alert's conversation past alertConversationRotateAfter generation messages, in one
+// guarded UPDATE, and starts in a fresh one; with the loop on only once nothing of the alert is open.
+func TestRotateAlertConversation_ArchivesPastTheThreshold(t *testing.T) {
+	for _, loopOn := range []bool{true, false} {
+		mock := rotationDB(t)
+		stubLoopOn(t, loopOn)
+		swap(t, &investigationBlocked, func(context.Context, *sqlx.DB, string, string) (string, error) { return "", nil })
+		conv := rotationConversation(core.ConversationStatusCompleted)
+		if loopOn {
+			mock.ExpectQuery(`FROM llm_conversation_tool_calls`).WithArgs("event-fp-1", "acc-1", toolcore.ToolProposeFix).
+				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		}
+		mock.ExpectExec(rotateSQL).WithArgs(conv.ID.String(), archivedSession{}, "event-fp-1", alertConversationRotateAfter, "e-2").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		assert.True(t, resetInvestigationConversation(security.NewRequestContextForSuperAdmin(), EventAnalysisRequest{AccountId: "acc-1", EventId: "e-2"}, "event-fp-1", conv))
+		assert.NoError(t, mock.ExpectationsWereMet(), "loop on: %v", loopOn)
+	}
+}
+
+// At or below the threshold the UPDATE matches no row (its EXISTS ... OFFSET) and the conversation is kept.
+func TestRotateAlertConversation_KeepsItBelowTheThreshold(t *testing.T) {
+	mock := rotationDB(t)
+	stubLoopOn(t, false)
+	conv := rotationConversation(core.ConversationStatusCompleted)
+	mock.ExpectExec(`(?s)` + rotateSQL + `.*message_type = 'generation' OFFSET \$4`).WillReturnResult(sqlmock.NewResult(0, 0))
+	assert.False(t, rotateAlertConversation(security.NewRequestContextForSuperAdmin(), "acc-1", "e-2", "event-fp-1", conv, false))
+}
+
+// A retry of an event's run keeps the conversation that holds its earlier turns: its stages recover what they
+// wrote from it by the event id. The UPDATE matches no row then.
+func TestRotateAlertConversation_KeepsItForARetryOfTheSameEvent(t *testing.T) {
+	mock := rotationDB(t)
+	conv := rotationConversation(core.ConversationStatusCompleted)
+	mock.ExpectExec(`(?s)`+rotateSQL+`.*NOT EXISTS .*strpos\(message, \$5\) > 0`).
+		WithArgs(conv.ID.String(), archivedSession{}, "event-fp-1", alertConversationRotateAfter, "e-2").WillReturnResult(sqlmock.NewResult(0, 0))
+	assert.False(t, rotateAlertConversation(security.NewRequestContextForSuperAdmin(), "acc-1", "e-2", "event-fp-1", conv, false))
+	rotationDB(t)
+	assert.False(t, rotateAlertConversation(security.NewRequestContextForSuperAdmin(), "acc-1", "", "event-fp-1", conv, false), "no event id, nothing to tell a retry by")
+}
+
+// Never while a turn runs or waits in it, never for a session that is not an alert's conversation, and with the
+// loop on never while something of the alert is open or a plan was proposed in its chat within 24 hours (the cap
+// counts by session).
+func TestRotateAlertConversation_KeepsItWhileInUse(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	for _, status := range []core.ConversationStatus{core.ConversationStatusInProgress, core.ConversationStatusWaiting, core.ConversationStatusWaitingForClientTool} {
+		rotationDB(t)
+		assert.False(t, rotateAlertConversation(ctx, "acc-1", "e-2", "event-fp-1", rotationConversation(status), false), status)
+	}
+	rotationDB(t)
+	assert.False(t, rotateAlertConversation(ctx, "acc-1", "e-2", "event-rca-fp-1", rotationConversation(core.ConversationStatusCompleted), false))
+
+	// Each gate below is the only thing that stops it: the database would archive it.
+	gated := func(name string, gate func(context.Context, *sqlx.DB, string, string) (string, error)) {
+		raw, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		withMetastore(t, sqlx.NewDb(raw, "sqlmock"))
+		mock.ExpectQuery(`FROM llm_conversation_tool_calls`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectExec(rotateSQL).WillReturnResult(sqlmock.NewResult(0, 1))
+		swap(t, &investigationBlocked, gate)
+		assert.False(t, rotateAlertConversation(ctx, "acc-1", "e-2", "event-fp-1", rotationConversation(core.ConversationStatusCompleted), true), name)
+		assert.Error(t, mock.ExpectationsWereMet(), "%s: the conversation was not to be read or archived", name)
+	}
+	for _, reason := range []string{gateReasonApproval, gateReasonQuestion, gateReasonRun, gateReasonTurn} {
+		gated(reason, func(context.Context, *sqlx.DB, string, string) (string, error) { return reason, nil })
+	}
+	gated("gate unread", func(context.Context, *sqlx.DB, string, string) (string, error) {
+		return gateReasonUnread, errors.New("db down")
+	})
+
+	raw, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	withMetastore(t, sqlx.NewDb(raw, "sqlmock"))
+	swap(t, &investigationBlocked, func(context.Context, *sqlx.DB, string, string) (string, error) { return "", nil })
+	mock.ExpectQuery(`FROM llm_conversation_tool_calls`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectExec(rotateSQL).WillReturnResult(sqlmock.NewResult(0, 1))
+	assert.False(t, rotateAlertConversation(ctx, "acc-1", "e-2", "event-fp-1", rotationConversation(core.ConversationStatusCompleted), true))
+	assert.Error(t, mock.ExpectationsWereMet(), "a plan proposed in its chat within 24 hours keeps it")
+}
+
+// A flag that cannot be read changes nothing: no conversation is archived.
+func TestRotateAlertConversation_FlagUnreadIsANoOp(t *testing.T) {
+	rotationDB(t)
+	stubLoopOn(t, true)
+	events.RemediationLoopRead = func(string) (bool, error) { return false, errors.New("tenant not found") }
+	assert.True(t, resetInvestigationConversation(security.NewRequestContextForSuperAdmin(), EventAnalysisRequest{AccountId: "acc-1", EventId: "e-2"},
+		"event-fp-1", rotationConversation(core.ConversationStatusCompleted)))
 }
 
 // AC8: with the loop off nothing of this is in play: no run on stage turns, no gate.
