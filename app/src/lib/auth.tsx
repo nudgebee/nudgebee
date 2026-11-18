@@ -412,6 +412,37 @@ export function hasPermission(module: string, permissionClass: 'Read' | 'Write' 
   return userData?.permissions?.includes(`${module}:${permissionClass}`) ?? false;
 }
 
+// Holding a type-level (integrations.<type>, e.g. the GitHub provider grant)
+// or entry-level (one specific integration, scoped via the Integrations tab
+// in the user/group modal) integrations grant is read access to the
+// Integrations area in spirit, even without the bare tenant-wide
+// integrations:Read a module-gated tab/page checks for. A scoped-only holder
+// gets this baked into session.permissions as `scoped:integrations.<type>:
+// <class>` (api-server GetScopedIntegrationPermissionKeys); a type-wide
+// holder gets the bare `integrations.<type>:<class>` key. Treat either as
+// satisfying the bare module check, so every surface that gates on
+// `integrations:Read` doesn't have to re-derive this on its own (account-form.jsx,
+// the Integrations nav tab in pages/user-management/index.jsx).
+//
+// permissions, when passed, is used INSTEAD of the module-global userData —
+// pass the caller's own reactive session.permissions when this is read inside
+// a useMemo/useCallback: userData is a plain mutable variable another
+// component's render assigns as a side effect, invisible to React's
+// dependency tracking, so a memo that doesn't also depend on whatever
+// triggers that assignment can compute once against a stale (possibly still
+// empty) userData and never re-run. A plain (non-memoized) render reads
+// userData fresh every time and has no such risk — see account-form.jsx,
+// which calls this with no argument.
+export function hasAnyIntegrationGrant(permissions?: string[]): boolean {
+  if (!isCustomRolesEnabled()) {
+    return false;
+  }
+  return (permissions ?? userData?.permissions ?? []).some((p: string) => {
+    const bare = p.startsWith('scoped:') ? p.slice('scoped:'.length) : p;
+    return bare.startsWith('integrations.');
+  });
+}
+
 // Modules whose UI surfaces a grant bound to an account fully reaches: each
 // action an account role may call is a /rpc/query read or flagged
 // `account_enforced` / `account_agnostic` in actions.yaml, but for the few held
@@ -582,15 +613,22 @@ const ADMIN_SURFACE_MODULES = [
 // True for tenant-wide admins (hasReadAccess) and for any custom-role holder
 // with a grant on an Admin-page module — e.g. an Audit-Read-only reviewer. The
 // per-section visibility inside the page is gated separately (disabled tabs).
-export function hasAdminSurfaceAccess(): boolean {
+// A type-level or entry-level integrations.<type> grant (no bare
+// integrations:Read) opens the page too — same reasoning as
+// hasAnyIntegrationGrant, which this delegates to since ADMIN_SURFACE_MODULES'
+// bare 'integrations' never matches a module beyond that exact string. Takes
+// the same optional `permissions` as hasAnyIntegrationGrant — pass the
+// caller's own reactive session.permissions when called from a useMemo (see
+// that function's doc comment); a plain render can call this with no argument.
+export function hasAdminSurfaceAccess(permissions?: string[]): boolean {
   if (hasReadAccess()) {
     return true;
   }
   if (!isCustomRolesEnabled()) {
     return false;
   }
-  const perms: string[] = userData?.permissions ?? [];
-  return perms.some((p) => ADMIN_SURFACE_MODULES.includes(p.split(':')[0]));
+  const perms: string[] = permissions ?? userData?.permissions ?? [];
+  return perms.some((p) => ADMIN_SURFACE_MODULES.includes(p.split(':')[0])) || hasAnyIntegrationGrant(perms);
 }
 
 /**

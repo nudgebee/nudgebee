@@ -118,10 +118,22 @@ export function providerGrantModule(integrationType: string | null | undefined):
   return PROVIDER_BY_TYPE.has(type) ? PROVIDER_GRANT_MODULE_PREFIX + type : null;
 }
 
+// Account-scoped AND integration-scoped grants are baked into the session as
+// `scoped:<module>:<Class>` keys (api-server ScopedPermissionPrefix /
+// GetScopedPermissionKeys / GetScopedIntegrationPermissionKeys). Keep this
+// value in lockstep with that Go constant and with rpcGateway.ts's own copy.
+const SCOPED_PERMISSION_PREFIX = 'scoped:';
+
 // Whether `module` is an observability provider's grant module — the only
-// modules whose Write the gateway honours.
+// modules whose Write the gateway honours. Strips a leading `scoped:` first:
+// the gateway cannot tell an integration-scoped grant (narrows the write to
+// one entry — the API server decides which, by id) from an account-scoped one
+// (stays inert for this module, same as an unscoped grant does today) just
+// from the module name, so it admits either and leaves the real decision to
+// canManageIntegrationProvider.
 export function isProviderGrantModule(module: string): boolean {
-  return module.startsWith(PROVIDER_GRANT_MODULE_PREFIX) && PROVIDER_BY_TYPE.has(module.slice(PROVIDER_GRANT_MODULE_PREFIX.length));
+  const bare = module.startsWith(SCOPED_PERMISSION_PREFIX) ? module.slice(SCOPED_PERMISSION_PREFIX.length) : module;
+  return bare.startsWith(PROVIDER_GRANT_MODULE_PREFIX) && PROVIDER_BY_TYPE.has(bare.slice(PROVIDER_GRANT_MODULE_PREFIX.length));
 }
 
 // Display name for an integration grant module (`integrations.es` →
@@ -138,6 +150,50 @@ export function integrationGrantLabel(module: string): string | null {
 export function actionHasProviderGrant(actionName: string, permissions: string[]): boolean {
   if (!PROVIDER_GRANT_ACTIONS.has(actionName)) return false;
   return permissions.some((p) => p.endsWith(':Write') && isProviderGrantModule(p.slice(0, -':Write'.length)));
+}
+
+// The read-only "browse the catalog" actions classified to the bare
+// `integrations` module (actionHasCustomGrant checks that exact key, so a
+// type-level or entry-level integrations.<type> grant — no matching bare
+// key — admits nothing there). Their handlers (admin_get_integrations_v2 /
+// _grouping_v2) carry a ScopedRowFilter that restricts the rows to exactly
+// such a grant's types/entries, so admitting the ACTION here just lets the
+// request reach the handler that already does the real, precise filtering —
+// same shape as actionHasProviderGrant for the write side.
+const INTEGRATION_LIST_ACTIONS = new Set<string>(['integrations_list', 'integrations_aggregate']);
+
+// Unlike isProviderGrantModule, this is deliberately NOT limited to
+// PROVIDER_BY_TYPE (observability providers): a use-only type (github, jira,
+// postgresql, …) still names a type-level or entry-level grant, which is
+// exactly what the backend's GrantedIntegrationTypes/ScopedIntegrationIds
+// (api-server SecurityContext) also don't restrict by.
+function hasAnyIntegrationModuleGrant(permissions: string[]): boolean {
+  return permissions.some((p) => {
+    const bare = p.startsWith(SCOPED_PERMISSION_PREFIX) ? p.slice(SCOPED_PERMISSION_PREFIX.length) : p;
+    return bare.startsWith(PROVIDER_GRANT_MODULE_PREFIX);
+  });
+}
+
+export function actionHasIntegrationListGrant(actionName: string, permissions: string[]): boolean {
+  if (!INTEGRATION_LIST_ACTIONS.has(actionName)) return false;
+  return hasAnyIntegrationModuleGrant(permissions);
+}
+
+// Distinct display labels for every type the holder has a type-level or
+// entry-level grant on (bare or scoped:) — for telling a grants-only holder
+// which integrations they can see, on a page (the Integrations catalog,
+// accounts/integration.jsx) that itself has no per-provider permission
+// awareness: it shows every provider's tiles uniformly to whoever can reach
+// it at all, so without this the holder has no way to tell which of those
+// tiles their own grant actually covers.
+export function grantedIntegrationTypeLabels(permissions: string[]): string[] {
+  const labels = new Set<string>();
+  for (const p of permissions) {
+    const bare = p.startsWith(SCOPED_PERMISSION_PREFIX) ? p.slice(SCOPED_PERMISSION_PREFIX.length) : p;
+    const label = integrationGrantLabel(bare.split(':')[0]);
+    if (label) labels.add(label);
+  }
+  return [...labels].sort((a, b) => a.localeCompare(b));
 }
 
 // The USE boxes' tooltip. No RPC action is classified to them, so there is no

@@ -1,6 +1,7 @@
 import { Box, Stack, Typography } from '@mui/material';
 import { Divider } from '@ui/Divider';
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { useSession } from 'next-auth/react';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import apiAccount from '@api1/account';
 import { normalizeIntegrationAccounts } from '@lib/integrationsSummary';
@@ -14,6 +15,8 @@ import { ListingLayout } from '@ui/ListingLayout';
 import { Card } from '@ui/Card';
 import Chip from '@ui/Chip';
 import { Label } from '@ui/Label';
+import { Banner } from '@ui/Banner';
+import { grantedIntegrationTypeLabels } from '@lib/integrationProviderGrants';
 import {
   CloudAccountIcon,
   MessageBlueIcon,
@@ -690,11 +693,31 @@ const accountHelpers = {
 
 const Integrations = () => {
   const router = useRouter();
+  const { data: session } = useSession();
   const [sectionsData, setSectionsData] = useState([]);
   const [loading, setLoading] = useState(false);
   const { refreshKey, refresh } = useRefresh();
   const [selectedTab, setSelectedTab] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
+
+  // This page shows every provider's tiles uniformly to anyone who can reach
+  // it at all (see accountHelpers/generateSectionData below — none of it is
+  // permission-aware), so a holder of only a type- or entry-level grant (no
+  // bare integrations:Read) has no way to tell which tiles their own access
+  // actually covers. Hint at that rather than leaving every tile looking
+  // equally reachable. Not naming the granted types themselves: a role can
+  // cover many, and spelling them all out here would just repeat the Roles
+  // page's own detail.
+  const hasLimitedIntegrationAccess = useMemo(() => {
+    const roles = session?.roles ?? [];
+    const hasFullAccess =
+      roles.includes('tenant_admin') ||
+      roles.includes('tenant_admin_readonly') ||
+      !!session?.isSuperAdmin ||
+      (session?.permissions ?? []).includes('integrations:Read');
+    if (hasFullAccess) return false;
+    return grantedIntegrationTypeLabels(session?.permissions ?? []).length > 0;
+  }, [session]);
 
   const tabOptions = useMemo(
     () => ({
@@ -926,6 +949,14 @@ const Integrations = () => {
 
   return (
     <>
+      {hasLimitedIntegrationAccess && (
+        <Banner
+          tone='info'
+          surface='section'
+          title='Limited integration access'
+          message="Your role may only grant access to specific integrations below, or even specific connections within one — not everything shown. Opening something you don't have access to will show no data."
+        />
+      )}
       <Box sx={{ width: '100%', mb: ds.space[3], overflow: 'auto' }}>
         <Tabs value={selectedTab} onChange={handleTabChange} options={tabOptions} variant='secondary' behavior='filter' p='0px' />
       </Box>

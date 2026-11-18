@@ -4,6 +4,7 @@ import { Box } from '@mui/material';
 import { EditIcon } from '@assets';
 import { TourLauncher } from '@components/common/tour';
 import apiUserManagement from '@api1/user';
+import apiIntegrations from '@api1/integrations';
 import { useSession } from 'next-auth/react';
 import { canManage, isTenantWideRole, hasPermission, canReadCustomRoles } from '@lib/auth';
 import useAdminAction from './useAdminAction';
@@ -319,6 +320,27 @@ const AllUsers = () => {
   }, []);
   const accountNameById = useMemo(() => new Map(accounts.map((a) => [a.id, a.account_name || a.id])), [accounts]);
 
+  // Integration labels for the Role cell's integration-scoped custom-role
+  // badges, same purpose as accountNameById above. Suffixed with the type
+  // ("nudgebee (github)") since two different providers can share a name —
+  // same "name (type)" convention the Integrations tab's own picker already
+  // uses (UserModal.jsx/GroupModal.jsx integrationOptions). No built-in role
+  // is integration-scoped, so unlike the accounts fetch this is only useful
+  // once canReadCustomRoles() is true — gated the same as fetchCustomRoles
+  // below, to skip the call otherwise.
+  const [integrations, setIntegrations] = useState([]);
+  useEffect(() => {
+    if (!canReadCustomRoles()) return;
+    apiIntegrations.listIntegrations({ limit: 1000 }).then((res) => {
+      const rows = res?.data?.data?.integrations_list?.rows;
+      if (Array.isArray(rows)) setIntegrations(rows);
+    });
+  }, []);
+  const integrationNameById = useMemo(
+    () => new Map(integrations.map((i) => [i.id, i.type ? `${i.name || i.id} (${i.type})` : i.name || i.id])),
+    [integrations]
+  );
+
   useEffect(() => {
     apiUserManagement.getAllStatuses().then((res) => {
       let responseStatusList = res?.data?.user_status_type || [];
@@ -402,8 +424,13 @@ const AllUsers = () => {
   // user id → the custom roles assigned directly to them, one entry per role
   // — tenant-global (role.user_ids, accountNames: null) or account-scoped
   // (role.user_account_assignments grouped by account, accountNames: the
-  // bound accounts) so a role bound to several accounts renders as one chip
-  // with a "+N" accounts badge instead of being repeated per account.
+  // bound accounts) or integration-scoped (role.user_integration_assignments,
+  // same shape, reusing the accountNames field for the bound integrations'
+  // names — RoleChip's badge is generic, nothing in it says "account") so a
+  // role bound to several accounts/integrations renders as one chip with a
+  // "+N" badge instead of being repeated per entry. A role bound to both an
+  // account and an integration for the same user renders as two chips, same
+  // as tenant-global + account-scoped already does below.
   // Group-derived custom roles are deliberately NOT folded in: they belong to
   // the group and are shown on the Groups tab, and merging them here would
   // read as a direct assignment that the Edit User modal doesn't show.
@@ -425,9 +452,17 @@ const AllUsers = () => {
       for (const [userId, accountNames] of accountsByUser) {
         add(userId, { name: role.name, accountNames });
       }
+      const integrationsByUser = new Map();
+      for (const assignment of role.user_integration_assignments ?? []) {
+        if (!integrationsByUser.has(assignment.principal_id)) integrationsByUser.set(assignment.principal_id, []);
+        integrationsByUser.get(assignment.principal_id).push(integrationNameById.get(assignment.entity_id) ?? assignment.entity_id);
+      }
+      for (const [userId, accountNames] of integrationsByUser) {
+        add(userId, { name: role.name, accountNames });
+      }
     }
     return map;
-  }, [customRoles, accountNameById]);
+  }, [customRoles, accountNameById, integrationNameById]);
 
   // user id → built-in account-scoped role bindings, grouped by role so e.g.
   // three "Account Admin" bindings across different accounts render as one
@@ -465,13 +500,33 @@ const AllUsers = () => {
   const effectivePermissionsByUser = useMemo(() => {
     // Pre-build user id → their custom-role grants first, rather than scanning
     // every role for every user (O(users × roles) got noticeably slow once
-    // both lists grew).
+    // both lists grew). A role reaches a user tenant-globally (user_ids),
+    // account-scoped (user_account_assignments) or integration-scoped
+    // (user_integration_assignments). Tenant-wide and account-scoped count
+    // every grant the role carries, same as before. An integration-scoped
+    // binding counts only its integrations.<type> grants: that is the only
+    // module shape anything (canManageIntegrationProvider, MayUseIntegration,
+    // the Integrations list's row filter) ever checks against an integration
+    // id — a grant on any other module (accounts, events, security, ...) does
+    // nothing once bound to one entry, so counting it here would show
+    // capability the binding doesn't actually confer. Same reasoning as
+    // UserGroup.jsx's effectivePermissions.
     const customGrantsByUserId = new Map();
+    const addGrants = (userId, perms) => {
+      if (!customGrantsByUserId.has(userId)) customGrantsByUserId.set(userId, []);
+      customGrantsByUserId.get(userId).push(...perms);
+    };
     for (const role of customRoles) {
       const perms = (role.permissions ?? []).map((p) => `${p.module}:${p.class}`);
+      const integrationPerms = perms.filter((key) => key.startsWith('integrations.'));
       for (const userId of role.user_ids ?? []) {
-        if (!customGrantsByUserId.has(userId)) customGrantsByUserId.set(userId, []);
-        customGrantsByUserId.get(userId).push(...perms);
+        addGrants(userId, perms);
+      }
+      for (const assignment of role.user_account_assignments ?? []) {
+        addGrants(assignment.principal_id, perms);
+      }
+      for (const assignment of role.user_integration_assignments ?? []) {
+        addGrants(assignment.principal_id, integrationPerms);
       }
     }
     const map = new Map();
@@ -530,8 +585,10 @@ const AllUsers = () => {
                   now built during render (it used to be built inside the fetch
                   callback, by which time the session had resolved), so an
                   unresolved `currentUser` would make `undefined !== username`
-                  true and flash an Edit button on the user's own row. */}
-              {canManage('users', 'Write') && currentUser?.user?.email && currentUser.user.email !== user.username ? (
+                  true and flash an Edit button on the user's own row. A bee
+                  account's profile edit is refused server-side (user.refuseBee)
+                  — the Edit User modal has nothing to save for it. */}
+              {canManage('users', 'Write') && currentUser?.user?.email && currentUser.user.email !== user.username && user.kind !== 'bee' ? (
                 <DsButton
                   tone='ghost'
                   composition='icon-only'

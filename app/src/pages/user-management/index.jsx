@@ -17,7 +17,7 @@ import { AuditIcon, NotificationIcon1, User1, UserGroupIcon, IntegrationsIcon, S
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/router';
 import { userManagementFilters } from '@lib/authHooks';
-import { hasAdminSurfaceAccess, missingPermissionMessage, isUiFeatureEnabled } from '@lib/auth';
+import { hasAdminSurfaceAccess, hasAnyIntegrationGrant, missingPermissionMessage, isUiFeatureEnabled } from '@lib/auth';
 import Loader from '@shared/Loader';
 import { ds } from '@utils/colors';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
@@ -226,8 +226,17 @@ export default function UserManagement() {
   const filterOptions = React.useMemo(() => {
     const roles = session?.roles ?? [];
     const isAdmin = roles.includes('tenant_admin') || roles.includes('tenant_admin_readonly') || !!session?.isSuperAdmin;
-    // Dynamic-RBAC grants ("<module>:<class>") the signed-in user holds.
-    const perms = session?.permissions ?? [];
+    // Dynamic-RBAC grants ("<module>:<class>") the signed-in user holds. A
+    // type-level or entry-level integrations.<type> grant (no bare
+    // integrations:Read) still opens the Integrations tab this file gates on
+    // that bare module — see hasAnyIntegrationGrant — so it's synthesized in
+    // here once rather than special-cased at every module check below. Passed
+    // session.permissions explicitly (not the no-arg global-userData form):
+    // this whole block is inside useMemo, which only reacts to `session` —
+    // reading the global userData instead can compute once against a stale
+    // value and never re-run (see hasAnyIntegrationGrant's doc comment).
+    const sessionPerms = session?.permissions ?? [];
+    const perms = hasAnyIntegrationGrant(sessionPerms) ? [...sessionPerms, 'integrations:Read'] : sessionPerms;
     // userManagementFilters(session) already applies each entry's own
     // shouldShow(session) — an entry is simply absent when it fails (OSS build,
     // or e.g. CUSTOM_ROLES off for this tenant), not present-but-disabled. Roles

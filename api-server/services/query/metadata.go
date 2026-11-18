@@ -195,6 +195,16 @@ type TableDefinition struct {
 	// whose column Defs refer to the def's columns unqualified or through this
 	// name. Requests it cannot serve are generated as before; see canProjectLate.
 	LateProjectionAlias string
+	// ScopedRowFilter, when set, is the last resort before Access Denied for a
+	// caller with neither a tenant-wide nor an account-scoped grant for
+	// PermissionModule: it lets the table define its OWN fallback scope from a
+	// grant dimension the engine's generic account-restriction can't express —
+	// e.g. a type-level or entry-level integrations.<type> custom-role grant,
+	// which the query engine has no generic "scoped by X" support for the way
+	// it does for accounts. Returns the extra WHERE clause to AND onto the
+	// query and whether any such scope applies at all; reporting false denies
+	// exactly as if this field were unset.
+	ScopedRowFilter func(ctx *security.RequestContext) (QueryWhereClause, bool)
 
 	// TransformRows, when set, rewrites the rows a query returns before they
 	// leave the service: it runs on the page only, after the SQL, whatever the
@@ -7884,6 +7894,7 @@ var table_metadata = map[string]TableDefinition{
 		Name:               "admin_get_integrations_v2",
 		PostProcessRows:    enrichIntegrationHealth,
 		UpdateFilters:      rejectIntegrationHealthFilters,
+		ScopedRowFilter:    integrationScopeRowFilter,
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
 			// Extract optional config_value_name and config_value_value filters
 			// These allow filtering integrations by their config values at the DB level
@@ -8078,6 +8089,11 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName: "tenant_id",
 		PermissionModule:   "integrations",
 		Name:               "admin_get_integrations_grouping_v2",
+		// Mirrors admin_get_integrations_v2's filter — this is its row-count
+		// companion (integrations_aggregate alongside integrations_list), and
+		// an inconsistent count would either break the response or mislead
+		// pagination for a caller only reachable through this fallback.
+		ScopedRowFilter: integrationScopeRowFilter,
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
 			// Mirror the cloud_account_id and category pushdown from admin_get_integrations_v2
 			// so the row count stays in sync with the filtered row set when the
@@ -11448,6 +11464,21 @@ func GetTableMetadata(name string) (TableDefinition, bool) {
 	return def, ok
 }
 
+// accountScopableModulesCache is computed once — table_metadata never changes
+// at runtime, so recomputing this on every query (ExecuteQuery calls
+// AccountScopableModules on its own hot path) would be wasted work.
+var accountScopableModulesCache = computeAccountScopableModules()
+
+func computeAccountScopableModules() map[string]bool {
+	out := make(map[string]bool)
+	for _, def := range table_metadata {
+		if def.PermissionModule != "" && def.AccountIdColumnName != "" {
+			out[def.PermissionModule] = true
+		}
+	}
+	return out
+}
+
 // AccountScopableModules returns the set of dynamic-RBAC modules that own at
 // least one query-engine table carrying BOTH a PermissionModule and a per-account
 // column (AccountIdColumnName). These are the only modules for which an
@@ -11456,15 +11487,10 @@ func GetTableMetadata(name string) (TableDefinition, bool) {
 // whose PermissionModule table has no account column (tenant-catalog tables like
 // notifications) cannot be scoped to an account. Derived from table_metadata so
 // the customrole write-path guard can never drift from the actual enforcement
-// surface. See query/service.go's scoped-grant branch.
+// surface. See query/service.go's scoped-grant branch. The returned map is
+// shared and must not be mutated by callers.
 func AccountScopableModules() map[string]bool {
-	out := make(map[string]bool)
-	for _, def := range table_metadata {
-		if def.PermissionModule != "" && def.AccountIdColumnName != "" {
-			out[def.PermissionModule] = true
-		}
-	}
-	return out
+	return accountScopableModulesCache
 }
 
 func getColumnTypeFromClickhouseType(chType string) ColumnDefinitionType {

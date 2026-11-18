@@ -917,6 +917,12 @@ type ObservabilityProvider struct {
 	// Wire key must be snake_case to match api-server's DefaultProviderResponse.
 	IntegrationSource string `json:"integration_source"`
 	Provider          string `json:"provider"`
+	// IntegrationId is the integrations.id behind Provider+IntegrationSource,
+	// empty only for a provider with no integration row behind it (the
+	// cluster agent's own backend, a cloud provider's monitoring). Lets a
+	// caller check an integration-scoped grant against the exact entry
+	// instead of only its type.
+	IntegrationId string `json:"integration_id"`
 	// DefaultIndex is the backend's account-default log index/pattern as
 	// returned by the get_default_provider action (empty for backends that
 	// have no index concept, e.g. Loki). Surfaced into the query-generator
@@ -933,15 +939,28 @@ type ObservabilityProvider struct {
 // DefaultProvider.Provider on the api-server side (used by the logs tab's
 // provider switcher). Empty keeps the existing default-provider behavior.
 func GetObservabilityProvider(ctx security.RequestContext, accountId, provider, requestedProvider string) (ObservabilityProvider, error) {
+	return getObservabilityProviderForSource(ctx, accountId, provider, requestedProvider, "")
+}
+
+// getObservabilityProviderForSource is GetObservabilityProvider, plus source
+// to pin resolution to one exact row (mirrors DefaultProvider.ProviderSource
+// on the api-server side) instead of the account's unpinned default — used by
+// checkObservabilityUse, which already knows the source and needs the id of
+// the one row it names rather than whichever row would otherwise win as
+// default. Kept unexported and separate from GetObservabilityProvider so its
+// nine existing, unrelated callers (none of which have a source to pin) keep
+// their exact current behavior untouched.
+func getObservabilityProviderForSource(ctx security.RequestContext, accountId, provider, requestedProvider, source string) (ObservabilityProvider, error) {
 	queryPayload := map[string]any{
 		"action": map[string]any{
 			"name": "get_default_provider",
 		},
 		"input": map[string]any{
 			"request": map[string]any{
-				"account_id":    accountId,
-				"provider_type": provider,
-				"provider":      requestedProvider,
+				"account_id":      accountId,
+				"provider_type":   provider,
+				"provider":        requestedProvider,
+				"provider_source": source,
 			},
 		},
 	}

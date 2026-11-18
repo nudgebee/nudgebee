@@ -96,10 +96,28 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 				// implies Read — authorizes a tenant-wide read (the tenant_id filter
 				// above is the only restriction), so it skips this account-restriction
 				// block entirely. Everyone else must hold an account/namespace role or
-				// a scoped grant to read a subset — or, for a TenantWideOpenToAll
-				// table, falls back to its tenant-wide rows instead of being denied.
+				// a scoped grant to read a subset — or, for a table with its own
+				// ScopedRowFilter fallback (see below, needs no account column at
+				// all), or for a TenantWideOpenToAll table, falls back to its
+				// tenant-wide rows instead of being denied.
 				accountIdColumnName := tableDef.AccountIdColumnName
-				if accountIdColumnName == "" {
+				// A scoped custom-role grant only restricts a read by account for a
+				// module AccountScopableModules actually recognizes as having one —
+				// e.g. "integrations" owns no account column on any of its tables
+				// (an entry relates to accounts via a junction table, never a
+				// column), so an account-scoped integrations grant is inert here
+				// exactly as it already is for writes (canManageIntegrationProvider).
+				// Its real scoping is tenant-wide or per-entry, via ScopedRowFilter.
+				scopedAccountIds := context.GetSecurityContext().ScopedAccountIdsForModule(tableDef.PermissionModule)
+				if !AccountScopableModules()[tableDef.PermissionModule] {
+					scopedAccountIds = nil
+				}
+				needsAccountColumn := slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_ADMIN_ROLE) ||
+					slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_READ_ADMIN_ROLE) ||
+					slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_ADMIN_ROLE) ||
+					slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE) ||
+					len(scopedAccountIds) > 0
+				if accountIdColumnName == "" && needsAccountColumn {
 					return QueryResponse{
 						Errors: []common.Error{
 							common.ErrorBadRequest(fmt.Sprintf("account id column not found in table %s", query.Table)),
@@ -136,7 +154,7 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 						return queryResponse, err
 					}
 					query = queryWithNamespace
-				} else if scopedAccountIds := context.GetSecurityContext().ScopedAccountIdsForModule(tableDef.PermissionModule); len(scopedAccountIds) > 0 {
+				} else if len(scopedAccountIds) > 0 {
 					// Account-scoped custom-role grant (V778 scope-on-grant): the
 					// caller holds no built-in account/namespace role but has a
 					// scoped grant for this table's module. Restrict the read to
@@ -157,6 +175,17 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 						})
 					}
 					accountScope = withExtraAccountScope(accountScope, tableDef, scopedAccountIds, context.GetSecurityContext().GetUserId())
+				} else if tableDef.ScopedRowFilter != nil {
+					if clause, ok := tableDef.ScopedRowFilter(context); ok {
+						query.Where.And = append(query.Where.And, clause)
+					} else {
+						return QueryResponse{
+							Errors: []common.Error{
+								common.ErrorUnauthorized("Access Denied"),
+							},
+							ExecutionTimeMs: time.Since(startTime).Milliseconds(),
+						}, nil
+					}
 				} else if tableDef.TenantWideOpenToAll {
 					// No account access of any kind on this table's module: fall
 					// back to its tenant-wide (account_id IS NULL) rows rather than

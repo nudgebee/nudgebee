@@ -1,6 +1,8 @@
 package core
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
@@ -152,4 +154,82 @@ func GetIntegrationTypeByID(ctx *security.RequestContext, integrationId string) 
 		return "", nil
 	}
 	return types[0], nil
+}
+
+// GetAccountDefaultFlag reads the current value of one of the
+// default_*_provider flags for one account's link to an integration — false
+// if unlinked or unset. Read-side mirror of writeAccountDefault's own lookup
+// (account_default.go).
+func GetAccountDefaultFlag(ctx *security.RequestContext, integrationId, accountId, name string) (bool, error) {
+	var column string
+	switch name {
+	case DefaultLogProvider:
+		column = "default_log_provider"
+	case DefaultTraceProvider:
+		column = "default_traces_provider"
+	case DefaultMetricsProvider:
+		column = "default_metrics_provider"
+	default:
+		return false, fmt.Errorf("GetAccountDefaultFlag: unknown default-provider flag %q", name)
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return false, fmt.Errorf("GetAccountDefaultFlag: failed to get database manager: %w", err)
+	}
+	var on bool
+	err = dbms.Db.QueryRowx(fmt.Sprintf(`
+		SELECT %s FROM integrations_cloud_accounts
+		WHERE integration_id = $1 AND cloud_account_id = $2 AND tenant_id = $3 AND link_role = 'own'`,
+		column),
+		integrationId, accountId, ctx.GetSecurityContext().GetTenantId(),
+	).Scan(&on)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("GetAccountDefaultFlag: query failed: %w", err)
+	}
+	return on, nil
+}
+
+// GetIntegrationIdByConfig returns the id of the caller's tenant's integration
+// identified by type + config name + source, or "" when there is no such
+// integration. The reverse of GetIntegrationTypeByID: used to authorize a
+// write that identifies the row by (type, name, source) — as
+// integrations_delete_config and integrations_update_status do — against an
+// integration-scoped grant, which is keyed by id. An empty source defaults to
+// "user", the same default DeleteIntegrationConfig and
+// UpdateIntegrationConfigStatus apply, so this authz lookup can never resolve
+// a different row than the handler it is checking goes on to act on.
+func GetIntegrationIdByConfig(ctx *security.RequestContext, integrationType string, integrationConfigName string, source string) (string, error) {
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return "", fmt.Errorf("GetIntegrationIdByConfig: failed to get database manager: %w", err)
+	}
+
+	tenantId := ctx.GetSecurityContext().GetTenantId()
+
+	if source == "" {
+		source = "user"
+	}
+	var ids []string
+	err = dbms.Db.Select(&ids, `
+		SELECT id::text
+		FROM integrations
+		WHERE tenant_id = $1
+		  AND lower(type) = lower($2)
+		  AND lower(name) = lower($3)
+		  AND lower(source) = lower($4)
+	`, tenantId, integrationType, integrationConfigName, source)
+	if err != nil {
+		return "", fmt.Errorf("GetIntegrationIdByConfig: query failed: %w", err)
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	if len(ids) > 1 {
+		// Two rows can differ only by case (the constraint is case-sensitive).
+		return "", fmt.Errorf("GetIntegrationIdByConfig: ambiguous match for type=%s name=%s source=%s", integrationType, integrationConfigName, source)
+	}
+	return ids[0], nil
 }

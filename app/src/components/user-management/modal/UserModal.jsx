@@ -4,7 +4,8 @@ import { useForm } from 'react-hook-form';
 import { useRouter } from 'next/router';
 import PropTypes from 'prop-types';
 import apiUserManagement from '@api1/user';
-import { listCustomRoles, updateRoleUserAssignments, updateRoleUserAccountAssignments } from '@api1/roles';
+import { listCustomRoles, updateRoleUserAssignments, updateRoleUserAccountAssignments, updateRoleUserIntegrationAssignments } from '@api1/roles';
+import apiIntegrations from '@api1/integrations';
 import { isCustomRolesEnabled, isTenantAdmin } from '@lib/auth';
 import { textValidation, emailValidation } from '@lib/validation';
 import { Modal } from '@ui/Modal';
@@ -26,6 +27,32 @@ import { builtInRoleLabel } from '@lib/systemRoleGrants';
 
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
+// The integration types (module suffixes) a role actually grants a permission
+// for, e.g. a role with only `integrations.github:Execute` covers {'github'}.
+// Scoping a role to an entry of a type it carries no permission for would be a
+// dead binding (see canManageIntegrationProvider/MayUseIntegration — neither
+// checks a module the role doesn't have), so the Integrations tab uses this to
+// keep the role picker to roles that cover at least one type, and the entry
+// picker to entries of the types the selected role actually covers.
+function integrationTypesForRole(role) {
+  const types = new Set();
+  for (const p of role?.permissions ?? []) {
+    if (p?.module?.startsWith('integrations.')) {
+      types.add(p.module.slice('integrations.'.length));
+    }
+  }
+  return types;
+}
+
+// A Worker Bee's own role (role.is_bee_managed) is never a fit for binding to
+// an integration entry here: its grants change out from under whoever it's
+// bound to every time the bee is updated (customrole.guardNotBeeManagedRole
+// refuses the generic edit paths on it for the same reason). Backed by a
+// server-set flag, never the role's own name/description — both are
+// user-editable and can't be trusted to tell a bee role apart from one a
+// person made.
+const isBeeManagedRole = (role) => Boolean(role?.is_bee_managed);
+
 // Built-in account-scoped roles — mirrors GroupModal's ACCOUNT_ROLE_OPTIONS.
 // Backed by the same user_roles table (entity_type='account') the group path
 // already uses, via the userroles_upsert_account_user action. Labels come from
@@ -42,6 +69,7 @@ const ACCESS_TABS = {
   tabOptions: [
     { value: 'tenant', text: 'Tenant' },
     { value: 'account', text: 'Account' },
+    { value: 'integration', text: 'Integrations' },
   ],
 };
 
@@ -116,6 +144,14 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
   const [selectedAccounts, setSelectedAccounts] = useState([]);
   const [selectedAccountRole, setSelectedAccountRole] = useState('');
   const [showSelectedAccounts, setShowSelectedAccounts] = useState([]);
+  // Integration-entry-scoped custom-role assignment ("Role R on integration
+  // entry X for this user") — the Access card's Integrations tab. Every row's
+  // roleId is a custom role id; there is no built-in integration role.
+  const [integrations, setIntegrations] = useState([]);
+  const [integrationOptions, setIntegrationOptions] = useState([]);
+  const [selectedIntegrations, setSelectedIntegrations] = useState([]);
+  const [selectedIntegrationRole, setSelectedIntegrationRole] = useState('');
+  const [showSelectedIntegrations, setShowSelectedIntegrations] = useState([]);
   const [groupList, setGroupList] = useState([]);
   const [userGroups, setUserGroups] = useState([]);
   const [userStatus, setUserStatus] = useState('active');
@@ -136,6 +172,9 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     setSelectedAccounts([]);
     setSelectedAccountRole('');
     setShowSelectedAccounts([]);
+    setSelectedIntegrations([]);
+    setSelectedIntegrationRole('');
+    setShowSelectedIntegrations([]);
     setUserGroups([]);
     setUserStatus('active');
     setValidationError({});
@@ -242,6 +281,54 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     setShowSelectedAccounts((prev) => prev.filter((row) => !selectedCustomRoles.includes(row.roleId)));
   }, [selectedCustomRoles]);
 
+  // Integrations for the Access card's Integrations tab, fetched once per open
+  // (mirrors the account fetch above). Gated on isCustomRolesEnabled: unlike
+  // accounts, no built-in role uses this tab, so there is nothing to show
+  // without custom roles.
+  useEffect(() => {
+    if (open && isCustomRolesEnabled() && integrations.length === 0) {
+      apiIntegrations.listIntegrations({ limit: 1000 }).then((res) => {
+        const rows = res?.data?.data?.integrations_list?.rows;
+        if (!Array.isArray(rows)) {
+          console.error('Failed to load integrations for the Integrations tab:', res);
+          handleSnackBarData({ message: 'Failed to load integrations', severity: 'error' });
+          return;
+        }
+        setIntegrations(rows);
+        // Lower-cased: integrationTypesForRole's types are lower-cased too.
+        setIntegrationOptions(rows.map((i) => ({ label: `${i.name} (${i.type})`, value: i.id, group: i.type?.toLowerCase() })));
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Hydrates the Integrations tab's table from this user's existing
+  // integration-scoped bindings (customRolesList's user_integration_assignments).
+  // Mirrors the Account tab's hydration above — no built-in half, since no
+  // built-in role is integration-scoped.
+  useEffect(() => {
+    if (!open || !isEditMode || !userData?.id || integrations.length === 0) return;
+    const customRows = customRolesList
+      .filter((r) => !selectedCustomRoles.includes(r.id))
+      .flatMap((r) =>
+        (r.user_integration_assignments ?? [])
+          .filter((a) => a.principal_id === userData.id)
+          .map((a) => ({
+            roleId: r.id,
+            roleName: r.name,
+            integrationId: a.entity_id,
+            integrationName: integrations.find((i) => i.id === a.entity_id)?.name || a.entity_id,
+          }))
+      );
+    setShowSelectedIntegrations(customRows);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customRolesList, integrations, isEditMode, userData?.id, open]);
+
+  // Same reasoning as the Account tab's equivalent effect above.
+  useEffect(() => {
+    setShowSelectedIntegrations((prev) => prev.filter((row) => !selectedCustomRoles.includes(row.roleId)));
+  }, [selectedCustomRoles]);
+
   useEffect(() => {
     if (open && isAddMode) {
       setLoading(true);
@@ -330,6 +417,47 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
 
   function handleAccountRoleDelete(accountId, roleId) {
     setShowSelectedAccounts((prev) => prev.filter((row) => !(row.accountId === accountId && row.roleId === roleId)));
+  }
+
+  // Adds the selected integrations × role to the Integrations tab's table.
+  // Simpler than handleAccountRoleAdd: every row is a custom role (no
+  // built-in role to merge with), so one role can only ever be set once per
+  // integration — no "replace" case.
+  function handleIntegrationRoleAdd() {
+    if (!selectedIntegrations.length || !selectedIntegrationRole) return;
+    const option = customRolesList.find((r) => r.id === selectedIntegrationRole);
+    if (!option) return;
+
+    const alreadyCount = selectedIntegrations.filter((integrationId) =>
+      showSelectedIntegrations.some((row) => row.integrationId === integrationId && row.roleId === selectedIntegrationRole)
+    ).length;
+    if (alreadyCount === selectedIntegrations.length) {
+      handleSnackBarData({ message: 'Selected integration(s) already have this role assigned.', severity: 'warning' });
+      return;
+    }
+
+    setShowSelectedIntegrations((prev) => {
+      const existing = new Set(prev.map((row) => `${row.integrationId}:${row.roleId}`));
+      const added = selectedIntegrations
+        .filter((integrationId) => !existing.has(`${integrationId}:${selectedIntegrationRole}`))
+        .map((integrationId) => ({
+          roleId: selectedIntegrationRole,
+          roleName: option.name,
+          integrationId,
+          integrationName: integrations.find((i) => i.id === integrationId)?.name || integrationId,
+        }));
+      return [...prev, ...added];
+    });
+
+    if (alreadyCount > 0) {
+      handleSnackBarData({ message: 'Some integrations already had this role and were skipped.', severity: 'warning' });
+    }
+    setSelectedIntegrations([]);
+    setSelectedIntegrationRole('');
+  }
+
+  function handleIntegrationRoleDelete(integrationId, roleId) {
+    setShowSelectedIntegrations((prev) => prev.filter((row) => !(row.integrationId === integrationId && row.roleId === roleId)));
   }
 
   const handleKeyDown = (event) => {
@@ -519,6 +647,37 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     }
   }
 
+  // Apply integration-entry-scoped custom-role assignments ("Role R on
+  // integration entry X for this user"). Mirrors applyAccountRoleAssignments
+  // exactly — no built-in half, since no built-in role is integration-scoped.
+  async function applyIntegrationRoleAssignments(userId) {
+    if (!userId) return true;
+    // Unloaded integrations means showSelectedIntegrations is `[]` regardless
+    // of what's actually assigned — writing it now would wipe it.
+    if (integrations.length === 0) return true;
+    try {
+      const tenantWideRoleIds = new Set(selectedCustomRoles);
+      const desiredByRole = new Map();
+      for (const row of showSelectedIntegrations) {
+        if (tenantWideRoleIds.has(row.roleId)) continue;
+        const list = desiredByRole.get(row.roleId) ?? [];
+        list.push(row.integrationId);
+        desiredByRole.set(row.roleId, list);
+      }
+      const initiallyScoped = new Set(
+        customRolesList.filter((r) => (r.user_integration_assignments ?? []).some((a) => a.principal_id === userId)).map((r) => r.id)
+      );
+      const roleIds = [...new Set([...desiredByRole.keys(), ...initiallyScoped])];
+      if (roleIds.length > 0) {
+        await Promise.all(roleIds.map((roleId) => updateRoleUserIntegrationAssignments(roleId, userId, desiredByRole.get(roleId) ?? [])));
+      }
+      return true;
+    } catch {
+      handleSnackBarData({ message: 'Failed to update integration-scoped roles', severity: 'error' });
+      return false;
+    }
+  }
+
   // Assigning roles — built-in or custom — is privilege administration, and both
   // write paths (users_create / users_update_profile's role sync, and
   // customroles_update_user_assignments) are tenant-admin-only on purpose. A
@@ -532,6 +691,43 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     () => customRolesList.filter((r) => !selectedCustomRoles.includes(r.id)),
     [customRolesList, selectedCustomRoles]
   );
+  // Same reasoning as accountScopableRoles, for the Integrations tab — plus a
+  // role with no integrations.* permission at all is excluded outright: there
+  // is nothing for scoping it to an entry to ever activate.
+  const integrationScopableRoles = useMemo(
+    () => customRolesList.filter((r) => !selectedCustomRoles.includes(r.id) && integrationTypesForRole(r).size > 0 && !isBeeManagedRole(r)),
+    [customRolesList, selectedCustomRoles]
+  );
+  // The selected role's covered types narrow the entry picker below to entries
+  // of a type the role can actually gate — null (no role picked yet) means no
+  // narrowing, so the picker still works pick-entries-first.
+  const selectedIntegrationRoleTypes = useMemo(() => {
+    const role = customRolesList.find((r) => r.id === selectedIntegrationRole);
+    return role ? integrationTypesForRole(role) : null;
+  }, [customRolesList, selectedIntegrationRole]);
+  const filteredIntegrationOptions = selectedIntegrationRoleTypes
+    ? integrationOptions.filter((o) => selectedIntegrationRoleTypes.has(o.group))
+    : integrationOptions;
+  // The reverse direction: entries picked before a role narrow the Role
+  // dropdown to roles covering every type among the current selection — a
+  // role missing even one would still be refused server-side
+  // (roleGrantsIntegrationType checks each entry individually), so offering
+  // it here would let Add build a combination Save then rejects outright.
+  const selectedIntegrationEntryTypes = useMemo(() => {
+    const types = new Set();
+    for (const id of selectedIntegrations) {
+      const type = integrations.find((i) => i.id === id)?.type?.toLowerCase();
+      if (type) types.add(type);
+    }
+    return types;
+  }, [selectedIntegrations, integrations]);
+  const filteredIntegrationScopableRoles =
+    selectedIntegrationEntryTypes.size > 0
+      ? integrationScopableRoles.filter((r) => {
+          const roleTypes = integrationTypesForRole(r);
+          return [...selectedIntegrationEntryTypes].every((t) => roleTypes.has(t));
+        })
+      : integrationScopableRoles;
 
   const submitForm = async (data) => {
     setLoading(true);
@@ -589,6 +785,10 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
             setLoading(false);
             return;
           }
+          if (!(await applyIntegrationRoleAssignments(newUserId))) {
+            setLoading(false);
+            return;
+          }
           handleSnackBarData({ message: 'User Added Successfully', icon: '', severity: 'success' });
           handleClose(true);
           resetForm();
@@ -617,6 +817,10 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
               return;
             }
             if (!(await applyAccountBuiltinRoleAssignments(userData?.id))) {
+              setLoading(false);
+              return;
+            }
+            if (!(await applyIntegrationRoleAssignments(userData?.id))) {
               setLoading(false);
               return;
             }
@@ -667,6 +871,11 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     setSelectedAccounts([]);
     setSelectedAccountRole('');
     setShowSelectedAccounts([]);
+    setIntegrations([]);
+    setIntegrationOptions([]);
+    setSelectedIntegrations([]);
+    setSelectedIntegrationRole('');
+    setShowSelectedIntegrations([]);
     handleClose();
   };
 
@@ -908,6 +1117,110 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
                   <Box sx={{ font: "400 11.5px/1.4 'Roboto'", color: ds.gray[400] }}>
                     Built-in roles grant access to the selected accounts; custom roles add extra action permissions, scoped to the selected accounts
                     only.
+                  </Box>
+                </Box>
+              )}
+
+              {accessTab === 'integration' && (
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-2)' }} data-testid='user-modal-integration-roles'>
+                  <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 'var(--ds-space-2)' }}>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      {fieldLabel('Integrations')}
+                      <Select
+                        id='user-modal-integration'
+                        multiple
+                        value={selectedIntegrations}
+                        options={filteredIntegrationOptions}
+                        grouped
+                        onChange={(next) => {
+                          setSelectedIntegrations(next);
+                          // Drop the picked role if it no longer covers every
+                          // selected entry's type — the other direction of the
+                          // Role picker's own onChange below.
+                          if (selectedIntegrationRole) {
+                            const role = customRolesList.find((r) => r.id === selectedIntegrationRole);
+                            const roleTypes = role ? integrationTypesForRole(role) : null;
+                            const stillCovers =
+                              roleTypes && next.every((id) => roleTypes.has(integrations.find((i) => i.id === id)?.type?.toLowerCase()));
+                            if (!stillCovers) setSelectedIntegrationRole('');
+                          }
+                        }}
+                        placeholder='Select integrations'
+                        minWidth='100%'
+                        maxChips={2}
+                        disabled={!canAssignRoles}
+                      />
+                    </Box>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      {fieldLabel('Role')}
+                      <Select
+                        id='user-modal-integration-role'
+                        value={selectedIntegrationRole || ''}
+                        options={filteredIntegrationScopableRoles.map((r) => ({ value: r.id, label: r.name }))}
+                        onChange={(next) => {
+                          setSelectedIntegrationRole(next);
+                          // Drop any already-picked entries of a type the newly
+                          // picked role doesn't cover — they'd be a dead binding.
+                          const role = customRolesList.find((r) => r.id === next);
+                          const types = role ? integrationTypesForRole(role) : null;
+                          if (types) {
+                            setSelectedIntegrations((prev) =>
+                              prev.filter((id) => types.has(integrations.find((i) => i.id === id)?.type?.toLowerCase()))
+                            );
+                          }
+                        }}
+                        placeholder='Select role'
+                        minWidth='100%'
+                        disabled={!canAssignRoles}
+                      />
+                    </Box>
+                    <Box sx={{ flexShrink: 0 }}>
+                      <Button
+                        type='button'
+                        size='md'
+                        onClick={handleIntegrationRoleAdd}
+                        disabled={!canAssignRoles || selectedIntegrations.length === 0 || !selectedIntegrationRole}
+                      >
+                        Add
+                      </Button>
+                    </Box>
+                  </Box>
+                  {showSelectedIntegrations.length > 0 && (
+                    <Box sx={tableWrapperSx}>
+                      <CustomTable
+                        id='user-integration-roles'
+                        headers={[
+                          { name: 'Integration', width: '45%' },
+                          { name: 'Role', width: '40%' },
+                          { name: '', width: '15%' },
+                        ]}
+                        tableData={showSelectedIntegrations.map((row) => [
+                          { component: <Text value={row.integrationName} /> },
+                          { component: <Text value={row.roleName} /> },
+                          {
+                            component: (
+                              <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+                                <Button
+                                  tone='ghost'
+                                  size='md'
+                                  composition='icon-only'
+                                  aria-label='Remove integration role'
+                                  icon={<SafeIcon alt='delete icon' src={DeleteIcon} height='20' width='20' />}
+                                  onClick={() => handleIntegrationRoleDelete(row.integrationId, row.roleId)}
+                                  disabled={!canAssignRoles}
+                                />
+                              </Box>
+                            ),
+                          },
+                        ])}
+                        showExpandable={false}
+                        showEmptyStateText={true}
+                      />
+                    </Box>
+                  )}
+                  <Box sx={{ font: "400 11.5px/1.4 'Roboto'", color: ds.gray[400] }}>
+                    Custom roles add extra action permissions, scoped to the selected integration entries only. A tenant-wide or account-scoped grant
+                    of the same module elsewhere still applies on top of this.
                   </Box>
                 </Box>
               )}

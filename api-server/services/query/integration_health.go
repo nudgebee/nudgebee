@@ -823,6 +823,34 @@ func rejectIntegrationHealthFilters(_ *security.RequestContext, request QueryReq
 	return request, nil
 }
 
+// integrationScopeRowFilter is admin_get_integrations_v2's ScopedRowFilter: for
+// a caller with neither a tenant-wide nor account-scoped bare "integrations"
+// grant, it restricts the list to rows the caller's integrations.<type>
+// grants can actually see — every entry of a type they manage or use
+// tenant-wide (GrantedIntegrationTypes), plus any specific entry named by a
+// narrower, entry-level grant (ScopedIntegrationIds) even of a type they hold
+// no type-wide grant for. Reports false (deny) when neither applies, same as
+// if this filter were not set.
+func integrationScopeRowFilter(ctx *security.RequestContext) (QueryWhereClause, bool) {
+	sc := ctx.GetSecurityContext()
+	types := sc.GrantedIntegrationTypes()
+	ids := sc.ScopedIntegrationIds()
+	if len(types) == 0 && len(ids) == 0 {
+		return QueryWhereClause{}, false
+	}
+	var or []QueryWhereClause
+	if len(types) > 0 {
+		or = append(or, QueryWhereClause{Binary: BinaryWhereClause{"type": {In: types}}})
+	}
+	if len(ids) > 0 {
+		or = append(or, QueryWhereClause{Binary: BinaryWhereClause{"id": {In: ids}}})
+	}
+	if len(or) == 1 {
+		return or[0], true
+	}
+	return QueryWhereClause{Or: or}, true
+}
+
 func whereMentions(w QueryWhereClause, column string) bool {
 	if _, ok := w.Binary[column]; ok {
 		return true

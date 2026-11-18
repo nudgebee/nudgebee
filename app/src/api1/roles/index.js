@@ -17,6 +17,7 @@ query ListCustomRoles {
       id
       name
       description
+      is_bee_managed
       permissions { module class entity_type entity_id }
       user_ids
       group_ids
@@ -30,6 +31,11 @@ query ListCustomRoles {
       # same reasoning as group_account_assignments, for the user modal's
       # Account tab.
       user_account_assignments { principal_id entity_type entity_id }
+      # Integration-entry-scoped group/user bindings ("Group/User holds this
+      # role on integration entry X") — same reasoning as the account ones,
+      # for the group/user modals' Integrations tab.
+      group_integration_assignments { principal_id entity_type entity_id }
+      user_integration_assignments { principal_id entity_type entity_id }
     }
   }
 }
@@ -182,6 +188,50 @@ export async function updateRoleUserAccountAssignments(id, userId, accountIds) {
     account_ids: accountIds ?? [],
   });
   return unwrapGraphQL(response, 'Failed to update account assignments')?.customroles_update_user_account_assignments;
+}
+
+export const UPDATE_ROLE_GROUP_INTEGRATION_ASSIGNMENTS = `
+mutation UpdateRoleGroupIntegrationAssignments($id: String!, $group_id: String!, $integration_ids: [String!]) {
+  customroles_update_group_integration_assignments(id: $id, group_id: $group_id, integration_ids: $integration_ids) {
+    status
+    message
+  }
+}
+`;
+
+// Replace the integration entries a group holds a custom role on ("Group G
+// holds Role R on these integration entries"). Disjoint from
+// updateRoleGroupAssignments and updateRoleGroupAccountAssignments — the three
+// can be saved independently.
+export async function updateRoleGroupIntegrationAssignments(id, groupId, integrationIds) {
+  const response = await queryGraphQL(UPDATE_ROLE_GROUP_INTEGRATION_ASSIGNMENTS, 'UpdateRoleGroupIntegrationAssignments', {
+    id,
+    group_id: groupId,
+    integration_ids: integrationIds ?? [],
+  });
+  return unwrapGraphQL(response, 'Failed to update integration assignments')?.customroles_update_group_integration_assignments;
+}
+
+export const UPDATE_ROLE_USER_INTEGRATION_ASSIGNMENTS = `
+mutation UpdateRoleUserIntegrationAssignments($id: String!, $user_id: String!, $integration_ids: [String!]) {
+  customroles_update_user_integration_assignments(id: $id, user_id: $user_id, integration_ids: $integration_ids) {
+    status
+    message
+  }
+}
+`;
+
+// Replace the integration entries a user holds a custom role on ("User U
+// holds Role R on these integration entries"). Disjoint from
+// updateRoleUserAssignments and updateRoleUserAccountAssignments — the three
+// can be saved independently.
+export async function updateRoleUserIntegrationAssignments(id, userId, integrationIds) {
+  const response = await queryGraphQL(UPDATE_ROLE_USER_INTEGRATION_ASSIGNMENTS, 'UpdateRoleUserIntegrationAssignments', {
+    id,
+    user_id: userId,
+    integration_ids: integrationIds ?? [],
+  });
+  return unwrapGraphQL(response, 'Failed to update integration assignments')?.customroles_update_user_integration_assignments;
 }
 
 // The permission matrix the role editor renders + the built-in roles' grant

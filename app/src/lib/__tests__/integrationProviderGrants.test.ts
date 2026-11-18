@@ -64,9 +64,18 @@ describe('integrationProviderGrants', () => {
       // A use grant is not a manage grant.
       expect(actionHasProviderGrant('integrations_create_config', ['integrations.datadog:Execute'])).toBe(false);
       expect(actionHasProviderGrant('integrations_create_config', ['integrations.jira:Write'])).toBe(false);
-      // Account-bound grants are inert for integrations, as for the integrations module.
-      expect(actionHasProviderGrant('integrations_create_config', ['scoped:integrations.datadog:Write'])).toBe(false);
       expect(actionHasProviderGrant('integrations_create_config', [])).toBe(false);
+    });
+
+    it('admits a scoped-only grant at the gateway, leaving the real decision to the API server', () => {
+      // The gateway cannot tell an integration-scoped grant (narrows the write
+      // to one entry, which only canManageIntegrationProvider can resolve by
+      // id) from an account-scoped one (inert for this module, same as an
+      // unscoped grant — accounts and integration entries are different
+      // scoping dimensions) just from the key name, so it admits either
+      // through to the handler rather than rejecting a legitimately-scoped
+      // holder before the handler gets a chance to decide.
+      expect(actionHasProviderGrant('integrations_create_config', ['scoped:integrations.datadog:Write'])).toBe(true);
     });
   });
 

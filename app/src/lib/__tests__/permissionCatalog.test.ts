@@ -86,6 +86,8 @@ describe('permissionCatalog', () => {
     'customroles_update_group_assignments',
     'customroles_update_group_account_assignments',
     'customroles_update_user_account_assignments',
+    'customroles_update_group_integration_assignments',
+    'customroles_update_user_integration_assignments',
     // tenant_list_all: cross-tenant enumeration, super-admin only. Excluded by
     // name (its module `tenants` stays grantable for tenant-scoped reads).
     'tenant_list_all',
@@ -202,6 +204,8 @@ describe('permissionCatalog', () => {
       'customroles_update_group_assignments',
       'customroles_update_group_account_assignments',
       'customroles_update_user_account_assignments',
+      'customroles_update_group_integration_assignments',
+      'customroles_update_user_integration_assignments',
       // A write added later is refused by its class, not by being listed.
       'customroles_create_something_new',
     ]) {

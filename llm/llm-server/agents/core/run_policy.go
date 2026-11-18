@@ -150,6 +150,11 @@ type ToolCall struct {
 	// BoundIntegrationID is the integration the call resolved; set with
 	// BoundIntegrationType.
 	BoundIntegrationID string
+	// BoundIntegrationId is the integrations.id of the row the call resolved
+	// (toolContext.ToolConfig.Id), "" when the call resolved to no specific
+	// row (e.g. an MCP tool with no per-call config). Set for StartToolCall
+	// only, alongside BoundIntegrationType.
+	BoundIntegrationId string
 }
 
 // ToolVerdictKind is how a tool call goes ahead.

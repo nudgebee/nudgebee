@@ -2924,9 +2924,14 @@ func GetDefaultProvider(context *security.RequestContext, accountId, providerTyp
 		return nil, err
 	}
 	caps := getProviderCapabilities(context, accountId, defaultProvider, integrationSource, providerType)
+	integrationId := ""
+	if integrationDto != nil {
+		integrationId = integrationDto.Id
+	}
 	return &DefaultProviderResponse{
 		Provider:           defaultProvider,
 		IntegrationSource:  integrationSource,
+		IntegrationId:      integrationId,
 		DefaultIndex:       readIndexFromIntegration(context, integrationDto, providerType, accountId),
 		Capabilities:       caps,
 		AvailableProviders: listAvailableProviders(context, accountId, providerType),

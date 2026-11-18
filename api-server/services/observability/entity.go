@@ -562,10 +562,17 @@ type AvailableProvider struct {
 
 // DefaultProviderResponse is the response for the get_default_provider action.
 type DefaultProviderResponse struct {
-	Provider          string               `json:"provider"`
-	IntegrationSource string               `json:"integration_source"`
-	DefaultIndex      string               `json:"default_index"`
-	Capabilities      ProviderCapabilities `json:"capabilities"`
+	Provider          string `json:"provider"`
+	IntegrationSource string `json:"integration_source"`
+	// IntegrationId is the integrations.id resolved behind Provider+
+	// IntegrationSource (the same row DefaultIndex reads from), empty only
+	// when there is no integration row backing the resolved provider — the
+	// agent's own backend, or a cloud provider's monitoring. Lets a caller
+	// check an integration-scoped grant against the exact entry, not just its
+	// type (llm-server's checkObservabilityUse, #43707).
+	IntegrationId string               `json:"integration_id"`
+	DefaultIndex  string               `json:"default_index"`
+	Capabilities  ProviderCapabilities `json:"capabilities"`
 	// AvailableProviders lists the account's active providers (user-configured
 	// integrations plus the agent-detected provider) that can serve the
 	// requested provider_type, each with its supported operators for that type.

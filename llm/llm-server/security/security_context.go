@@ -73,6 +73,15 @@ type SecurityContext struct {
 	// scPub.ScopedCustomPermissions wire field — kept in sync (see wire test).
 	// See HasScopedPermission. Additive; never widens data scope.
 	scopedCustomPermissions map[string]map[string]bool
+	// scopedIntegrationPermissions holds integration-entry-scoped custom-role
+	// grants (integrations.id -> "<module>:<class>" -> true). Mirrors
+	// api-server's scPub.ScopedIntegrationPermissions wire field — kept in
+	// sync (see wire test). See HasIntegrationScopedPermission. Additive;
+	// never widens data scope. Deliberately NOT carried by WorkspaceGrants:
+	// MayUseIntegration is never checked on a context rebuilt from a workspace
+	// execution token (that path authorizes kubectl/cloud CLI commands, a
+	// different grant surface), so there is nothing for it to lose there.
+	scopedIntegrationPermissions map[string]map[string]bool
 	// isServerInternal marks contexts constructed by NewSecurityContextForSuperAdmin
 	// for synthetic server-side calls. Set only inside this package — never
 	// derived from a user's role string — so a user assigned a stray role
@@ -81,34 +90,36 @@ type SecurityContext struct {
 }
 
 type scPub struct {
-	TenantId                string
-	AccountIds              []string
-	UserId                  string
-	DisplayName             string
-	Roles                   []string
-	ScopedEntityIds         map[string][]string
-	K8sUser                 map[string]string
-	K8sGroup                map[string][]string
-	K8sNamespaces           map[string][]string
-	CustomPermissions       map[string]bool
-	ScopedCustomPermissions map[string]map[string]bool
-	IsServerInternal        bool
+	TenantId                     string
+	AccountIds                   []string
+	UserId                       string
+	DisplayName                  string
+	Roles                        []string
+	ScopedEntityIds              map[string][]string
+	K8sUser                      map[string]string
+	K8sGroup                     map[string][]string
+	K8sNamespaces                map[string][]string
+	CustomPermissions            map[string]bool
+	ScopedCustomPermissions      map[string]map[string]bool
+	ScopedIntegrationPermissions map[string]map[string]bool
+	IsServerInternal             bool
 }
 
 func (sc *SecurityContext) MarshalJSON() ([]byte, error) {
 	data := scPub{
-		TenantId:                sc.tenantId,
-		AccountIds:              sc.accountIds,
-		UserId:                  sc.userId,
-		DisplayName:             sc.displayName,
-		Roles:                   sc.roles,
-		ScopedEntityIds:         sc.scopedEntityIds,
-		K8sUser:                 sc.k8sUser,
-		K8sGroup:                sc.k8sGroup,
-		K8sNamespaces:           sc.k8sNamespaces,
-		CustomPermissions:       sc.customPermissions,
-		ScopedCustomPermissions: sc.scopedCustomPermissions,
-		IsServerInternal:        sc.isServerInternal,
+		TenantId:                     sc.tenantId,
+		AccountIds:                   sc.accountIds,
+		UserId:                       sc.userId,
+		DisplayName:                  sc.displayName,
+		Roles:                        sc.roles,
+		ScopedEntityIds:              sc.scopedEntityIds,
+		K8sUser:                      sc.k8sUser,
+		K8sGroup:                     sc.k8sGroup,
+		K8sNamespaces:                sc.k8sNamespaces,
+		CustomPermissions:            sc.customPermissions,
+		ScopedCustomPermissions:      sc.scopedCustomPermissions,
+		ScopedIntegrationPermissions: sc.scopedIntegrationPermissions,
+		IsServerInternal:             sc.isServerInternal,
 	}
 
 	j, err := common.MarshalJson(data)
@@ -135,6 +146,7 @@ func (sc *SecurityContext) UnmarshalJSON(data []byte) error {
 	sc.k8sNamespaces = scPub1.K8sNamespaces
 	sc.customPermissions = scPub1.CustomPermissions
 	sc.scopedCustomPermissions = scPub1.ScopedCustomPermissions
+	sc.scopedIntegrationPermissions = scPub1.ScopedIntegrationPermissions
 	sc.isServerInternal = scPub1.IsServerInternal
 
 	return nil
@@ -263,6 +275,46 @@ func (sc *SecurityContext) HasScopedPermission(accountId string, module string, 
 		return false
 	}
 	return perAccount[module+":"+class]
+}
+
+// HasIntegrationScopedPermission reports whether the holder has a custom-role
+// grant for (module, class) applying to this integration entry — tenant-global
+// (HasPermission) OR an integration-scoped grant for integrationId. Mirrors
+// HasScopedPermission, but keyed by integrations.id rather than account id:
+// unlike accounts, the context carries no "every integration in the tenant"
+// list, so this does not re-check tenant membership for the tenant-global
+// branch — callers must resolve integrationId through a tenant-scoped lookup
+// first (as every integration lookup in this codebase already is).
+func (sc *SecurityContext) HasIntegrationScopedPermission(integrationId string, module string, class string) bool {
+	if sc.HasPermission(module, class) {
+		return true
+	}
+	if sc.scopedIntegrationPermissions == nil {
+		return false
+	}
+	perIntegration, ok := sc.scopedIntegrationPermissions[integrationId]
+	if !ok {
+		return false
+	}
+	return perIntegration[module+":"+class]
+}
+
+// HasAnyIntegrationScopedPermission reports whether the holder has an
+// integration-scoped grant for (module, class) on ANY entry, without naming
+// one. Lets a caller that doesn't yet know (or hasn't paid to resolve) which
+// entry a request targets skip that resolution when the holder has no such
+// grant at all — the common case for a request whose provider+source already
+// answers everything a tenant-wide or account-scoped grant needs. Ignores
+// tenant-global and account-scoped grants: callers check those separately.
+// Mirrors the api-server accessor of the same name.
+func (sc *SecurityContext) HasAnyIntegrationScopedPermission(module string, class string) bool {
+	key := module + ":" + class
+	for _, perms := range sc.scopedIntegrationPermissions {
+		if perms[key] {
+			return true
+		}
+	}
+	return false
 }
 
 // GetCustomPermissions returns the holder's custom-role grant keys

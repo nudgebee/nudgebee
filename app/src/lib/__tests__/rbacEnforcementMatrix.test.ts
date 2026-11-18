@@ -464,8 +464,13 @@ describe('RBAC enforcement matrix — per-provider integration grants', () => {
     expect(denied(await forward('integrations_get_schema', datadogOnly))).toBe(false);
   });
 
-  it('does not admit an account-bound provider grant', async () => {
-    expect(denied(await forward('integrations_create_config', ['integrations:Read', 'scoped:integrations.datadog:Write']))).toBe(true);
+  it('admits a scoped provider grant, leaving account-vs-integration scope to the API server', async () => {
+    // The gateway cannot tell an account-bound grant (inert for this module)
+    // from an integration-entry-scoped one (narrows the write to one entry,
+    // resolved by id) just from the key name — see
+    // integrationProviderGrants.ts isProviderGrantModule. It admits either and
+    // leaves the real decision to canManageIntegrationProvider.
+    expect(denied(await forward('integrations_create_config', ['integrations:Read', 'scoped:integrations.datadog:Write']))).toBe(false);
   });
 
   it('is not an API-key scope', () => {

@@ -350,7 +350,8 @@ const NON_GRANTABLE_MODULES = new Set<string>([
 //     tenants:Read grant as the thing unlocking it, when holding it is not
 //     required at all.
 //
-//   customroles_* WRITES — role authoring and role ASSIGNMENT are privilege
+//   customroles_* WRITES — role authoring and role ASSIGNMENT (tenant-global,
+//     account-scoped, and integration-entry-scoped) are privilege
 //     administration. A `customroles:Write` grant would let its holder edit the
 //     very role that carries it and tick every module in the matrix, i.e. grant
 //     themselves the whole tenant. The handlers are already IsTenantAdmin()-only
@@ -368,6 +369,8 @@ const NON_GRANTABLE_ACTIONS = new Set<string>([
   'customroles_update_user_assignments',
   'customroles_update_group_assignments',
   'customroles_update_group_account_assignments',
+  'customroles_update_group_integration_assignments',
+  'customroles_update_user_integration_assignments',
   // AI Gateway administration is tenant-admin only (#38963, #38965); usage stays grantable
   'llm_gateway_get_settings',
   'llm_gateway_update_settings',

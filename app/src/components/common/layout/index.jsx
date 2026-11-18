@@ -23,6 +23,7 @@ import {
   hasPermission,
   canOpenGatewayConfig,
   hasGrantOnAccount,
+  hasAnyIntegrationGrant,
   missingPermissionMessage,
 } from '@lib/auth';
 import {
@@ -842,7 +843,20 @@ const PageLayout = ({ children }) => {
         : missingPermissionMessage(`${modules[0]}:Read`);
     const gate = (entry) => {
       const modules = entry.modules ?? (entry.module ? [entry.module] : []);
-      if (modules.length === 0 || modules.some((m) => hasPermission(m, 'Read') || hasGrantOnAccount(m, 'Read', selectedCluster?.value))) {
+      // A type-level or entry-level integrations.<type> grant (no bare
+      // integrations:Read) still unlocks the Integrations entry — same
+      // reasoning as hasAnyIntegrationGrant's other callers (account-form.jsx,
+      // user-management/index.jsx), and without it this gate greys out
+      // Integrations for exactly the per-integration grants #43707 added.
+      if (
+        modules.length === 0 ||
+        modules.some(
+          (m) =>
+            hasPermission(m, 'Read') ||
+            hasGrantOnAccount(m, 'Read', selectedCluster?.value) ||
+            (m === 'integrations' && hasAnyIntegrationGrant(session?.permissions))
+        )
+      ) {
         return entry;
       }
       return { ...entry, disabled: true, disabledTooltip: tooltipForModules(modules) };

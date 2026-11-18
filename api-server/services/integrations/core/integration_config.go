@@ -1611,6 +1611,11 @@ func DeleteGoogleChatSpaceBinding(spaceID string) (bool, error) {
 	if _, err = tx.Exec(`DELETE FROM integration_config_values WHERE integration_id = $1`, id); err != nil {
 		return false, err
 	}
+	// Same cleanup DeleteIntegrationConfig does — see its comment.
+	if _, err = tx.Exec(`DELETE FROM custom_role_assignments WHERE entity_type = $1 AND entity_id = $2`,
+		security.RBAC_ENTITY_TYPE_INTEGRATION, id); err != nil {
+		return false, err
+	}
 	if _, err = tx.Exec(`DELETE FROM integrations WHERE id = $1`, id); err != nil {
 		return false, err
 	}
@@ -1776,6 +1781,20 @@ func DeleteIntegrationConfig(
 		return err
 	}
 
+	// A custom-role binding scoped to this integration (entity_type='integration',
+	// entity_id=this row's id) outlives the row with no FK to catch it — entity_id
+	// is polymorphic (account id, now also integration id), so it can't carry one.
+	// Mirrors the cleanup account/service.go's accountRowDeletePlan does for a
+	// deleted cloud account's own entity_type='account' rows.
+	_, err = tx.Exec(`
+        DELETE FROM custom_role_assignments
+        WHERE entity_type = $1 AND entity_id = $2
+    `, security.RBAC_ENTITY_TYPE_INTEGRATION, integrationId)
+	if err != nil {
+		slog.Error("integrations: failed to delete scoped custom-role assignments", "error", err)
+		return err
+	}
+
 	// Delete proxy agent if this is the last vm_agent integration using it
 	if integrationType == "vm_agent" {
 		var accessKey string
@@ -1849,6 +1868,15 @@ func DeleteIntegrationConfig(
 					return execErr
 				}
 				if execErr := deleteToolApprovalRulesForIntegration(ctx, tx, tenantId, intID); execErr != nil {
+					return execErr
+				}
+				// Same reasoning as the main integration's cleanup below — this
+				// linked datasource is its own row with its own id, so a scoped
+				// grant could name it independently of the vm_agent integration.
+				if _, execErr := tx.Exec(`DELETE FROM custom_role_assignments WHERE entity_type = $1 AND entity_id = $2`,
+					security.RBAC_ENTITY_TYPE_INTEGRATION, intID); execErr != nil {
+					slog.Error("integrations: failed to delete scoped custom-role assignments for linked datasource",
+						"integration_id", intID, "error", execErr)
 					return execErr
 				}
 				if _, execErr := tx.Exec(`DELETE FROM integrations WHERE id = $1`, intID); execErr != nil {
@@ -1977,7 +2005,13 @@ func UpdateIntegrationConfigStatus(
 
 	// Find integration id. A name is unique per (tenant, source, type), so the
 	// agent's own row and a hand-added one can share type and name; the source
-	// says which of the two the caller means.
+	// says which of the two the caller means. Defaults to "user", as
+	// DeleteIntegrationConfig does, so this agrees with the authz check
+	// (GetIntegrationIdByConfig) that ran before this handler instead of
+	// independently picking an arbitrary row when source is empty.
+	if source == "" {
+		source = "user"
+	}
 	var integrationId, integrationSource string
 	err = tx.QueryRowx(`
         SELECT id, source
@@ -1985,7 +2019,7 @@ func UpdateIntegrationConfigStatus(
         WHERE tenant_id = $1
           AND lower(type) = lower($2)
           AND lower(name) = lower($3)
-          AND ($4 = '' OR source = $4)
+          AND lower(source) = lower($4)
     `, tenantId, integrationType, integrationConfigName, source).Scan(&integrationId, &integrationSource)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

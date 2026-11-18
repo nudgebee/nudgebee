@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import apiUserManagement from '@api1/user';
+import apiIntegrations from '@api1/integrations';
 import CustomTable from '@shared/tables/CustomTable2';
 import { Box } from '@mui/material';
 import { EditIcon } from '@assets';
@@ -38,6 +39,7 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
   const [currentPage, setCurrentPage] = useState(0);
   const [perPage, setPerPage] = useState(apiUserManagement.getUserPreferencesTablePageSize());
   const [accounts, setAccounts] = useState({});
+  const [integrationLabels, setIntegrationLabels] = useState({});
   const [groupFdqn, setGroupFdqn] = useState([]);
   // Dynamic-RBAC custom roles held by each group. These live in
   // custom_role_assignments, NOT in the group_roles blob usergroups_list
@@ -89,6 +91,25 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
         }, {});
         setAccounts(result || {});
       }
+    });
+  }, []);
+
+  // Integration labels for the Roles cell's integration-scoped custom-role
+  // badges, "name (type)" — same convention AllUsers.jsx uses and the
+  // Integrations tab's own picker already shows. No built-in role is
+  // integration-scoped, so unlike the accounts fetch this is only useful once
+  // canReadCustomRoles() is true — gated the same as fetchCustomRoles below.
+  useEffect(() => {
+    if (!canReadCustomRoles()) return;
+    apiIntegrations.listIntegrations({ limit: 1000 }).then((res) => {
+      const rows = res?.data?.data?.integrations_list?.rows;
+      if (!Array.isArray(rows)) return;
+      setIntegrationLabels(
+        rows.reduce((acc, i) => {
+          acc[i.id] = i.type ? `${i.name || i.id} (${i.type})` : i.name || i.id;
+          return acc;
+        }, {})
+      );
     });
   }, []);
 
@@ -211,9 +232,11 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
   };
 
   // group id → the custom roles bound to it. A role reaches a group either
-  // tenant-globally (`group_ids`) or bound to specific accounts
-  // (`group_account_assignments`); both are shown, the latter named with its
-  // account so the two aren't confused.
+  // tenant-globally (`group_ids`), bound to specific accounts
+  // (`group_account_assignments`), or bound to specific integration entries
+  // (`group_integration_assignments`); all three are shown, the latter two
+  // named with their account/integration so they aren't confused with a
+  // tenant-wide grant of the same role.
   const customRolesByGroup = useMemo(() => {
     const map = new Map();
     const add = (groupId, entry) => {
@@ -223,10 +246,13 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
     };
     for (const role of customRoles) {
       for (const groupId of role.group_ids ?? []) {
-        add(groupId, { roleId: role.id, name: role.name, accountId: null });
+        add(groupId, { roleId: role.id, name: role.name, accountId: null, integrationId: null });
       }
       for (const binding of role.group_account_assignments ?? []) {
-        add(binding.principal_id, { roleId: role.id, name: role.name, accountId: binding.entity_id });
+        add(binding.principal_id, { roleId: role.id, name: role.name, accountId: binding.entity_id, integrationId: null });
+      }
+      for (const binding of role.group_integration_assignments ?? []) {
+        add(binding.principal_id, { roleId: role.id, name: role.name, accountId: null, integrationId: binding.entity_id });
       }
     }
     return map;
@@ -273,10 +299,15 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
       const builtinNamespaceRoles = groupByRole(namespaceAccountMap, (item) => `${item.entity_name} / ${item.entity_namespace}`);
       // Custom roles, one chip per role — tenant-global (accountNames: null)
       // or account-scoped (accountNames: the bound accounts), same grouping
-      // idea as the built-in roles above.
+      // idea as the built-in roles above. Integration-scoped bindings are
+      // handled in their own pass below: merging them in here would let a
+      // tenant-global binding for the role wrongly null out an unrelated
+      // integration-scoped one's badge (or vice versa), since this pass keys
+      // purely on accountId being falsy to mean "tenant-global".
       const customRoleEntries = (() => {
         const byRole = new Map();
         for (const h of customRolesByGroup.get(groupId) ?? []) {
+          if (h.integrationId) continue;
           if (!byRole.has(h.roleId)) {
             byRole.set(h.roleId, { name: h.name, accountNames: h.accountId ? [accounts[h.accountId] || h.accountId] : null });
           } else {
@@ -288,7 +319,13 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
             }
           }
         }
-        return [...byRole.values()];
+        const byIntegrationRole = new Map();
+        for (const h of customRolesByGroup.get(groupId) ?? []) {
+          if (!h.integrationId) continue;
+          if (!byIntegrationRole.has(h.roleId)) byIntegrationRole.set(h.roleId, { name: h.name, accountNames: [] });
+          byIntegrationRole.get(h.roleId).accountNames.push(integrationLabels[h.integrationId] || h.integrationId);
+        }
+        return [...byRole.values(), ...byIntegrationRole.values()];
       })();
       const visibleCustomRoleEntries = customRoleEntries.slice(0, MAX_VISIBLE_CUSTOM_ROLES);
       const hiddenCustomRoleEntries = customRoleEntries.slice(MAX_VISIBLE_CUSTOM_ROLES);
@@ -297,7 +334,15 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
       // account, tenant) plus every bound custom role's grants — as
       // "<module>:<class>" keys. Shown on hover so an admin can read the
       // group's effective access without reconstructing it from the role list
-      // by hand (same idea as AllUsers.jsx's Role cell).
+      // by hand (same idea as AllUsers.jsx's Role cell). An integration-scoped
+      // binding (entry.integrationId) only counts its integrations.<type>
+      // grants: that is the only module shape anything (canManageIntegrationProvider,
+      // MayUseIntegration, the Integrations list's row filter) ever checks
+      // against an integration id — a grant on any other module (accounts,
+      // events, security, ...) does nothing once bound to one entry, so
+      // counting it here would show capability the binding doesn't actually
+      // confer. Tenant-wide and account-scoped bindings still count every
+      // grant the role carries.
       const effectivePermissions = (() => {
         const grants = new Set();
         for (const p of [...namespacePermission, ...accountPermission, ...tenantPermission]) {
@@ -305,7 +350,10 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
         }
         for (const entry of customRolesByGroup.get(groupId) ?? []) {
           const role = customRoles.find((r) => r.id === entry.roleId);
-          for (const p of role?.permissions ?? []) grants.add(`${p.module}:${p.class}`);
+          for (const p of role?.permissions ?? []) {
+            if (entry.integrationId && !p.module.startsWith('integrations.')) continue;
+            grants.add(`${p.module}:${p.class}`);
+          }
         }
         return groupEffectivePermissions(grants);
       })();
@@ -403,7 +451,7 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
     });
 
     setUserGroupList(updatedUserGroupList);
-  }, [accounts, groupFdqn, customRolesByGroup, customRoles, systemRolePermsByKey]);
+  }, [accounts, integrationLabels, groupFdqn, customRolesByGroup, customRoles, systemRolePermsByKey]);
 
   const userGroupTableHeaders = [
     { name: 'Group Name', width: '15%' },

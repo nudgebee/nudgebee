@@ -19,7 +19,7 @@ import { pickDefaultRole } from '@lib/rolePriority';
 import { resolveSessionContext } from '@lib/sessionContext';
 import { stripSuperAdminRoles } from '@lib/superAdminRoles';
 import { isTokenScopeBlockedAction } from '@lib/permissionCatalog';
-import { actionHasProviderGrant } from '@lib/integrationProviderGrants';
+import { actionHasIntegrationListGrant, actionHasProviderGrant } from '@lib/integrationProviderGrants';
 import { TAB_TENANT_HEADER } from '@lib/tabTenant';
 
 // Shared primitives for the RPC-bypass path. Used by both /api/rpc
@@ -429,7 +429,13 @@ export async function forwardAction(opts: ForwardOptions): Promise<ForwardResult
   const permissions = opts.sessionVariables.permissions || [];
   // A per-provider integration grant admits its write actions here; which
   // provider it covers is decided by the API server against the stored type.
-  const hasPermission = actionHasCustomGrant(route, permissions) || actionHasProviderGrant(opts.method, permissions);
+  // A type-level or entry-level integration grant admits the read-only
+  // catalog actions too, the same way — the handler's ScopedRowFilter decides
+  // which rows that grant actually covers.
+  const hasPermission =
+    actionHasCustomGrant(route, permissions) ||
+    actionHasProviderGrant(opts.method, permissions) ||
+    actionHasIntegrationListGrant(opts.method, permissions);
   // Tenant-agnostic actions (actions.yaml `tenant_agnostic: true`) authorize on
   // the authenticated user's identity alone, not on a role within the active
   // tenant, so both gates below are skipped for them. This is what keeps

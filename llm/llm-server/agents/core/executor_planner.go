@@ -5199,7 +5199,7 @@ func callNbTool(nbRequestContext *security.RequestContext, agentRequest NBAgentR
 		if hinter, ok := tool.(toolcore.MCPReadOnlyHinter); ok && requestType == "" && hinter.MCPReadOnlyHint() {
 			write = false
 		}
-		if useErr := security.CheckIntegrationUse(nbRequestContext, account, toolcore.BoundIntegrationType(tool, toolContext.ToolConfig), write); useErr != nil {
+		if useErr := security.CheckIntegrationUse(nbRequestContext, account, toolcore.BoundIntegrationType(tool, toolContext.ToolConfig), toolContext.ToolConfig.Id, write); useErr != nil {
 			nbRequestContext.GetLogger().Info("plannerexecutor: integration use refused", "tool", tool.Name(), "account_id", account, "error", useErr)
 			return toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError, Data: useErr.Error() + ". Do not retry this call; answer with what you have, or list what you could not check."}, nil
 		}
@@ -5245,6 +5245,7 @@ func callNbTool(nbRequestContext *security.RequestContext, agentRequest NBAgentR
 		}
 		pending.call.BoundIntegrationType = toolcore.BoundIntegrationType(tool, toolContext.ToolConfig)
 		pending.call.BoundIntegrationID = toolContext.ToolConfig.Id
+		pending.call.BoundIntegrationId = toolContext.ToolConfig.Id
 		if start := policyFor(nbRequestContext).StartToolCall(nbRequestContext, pending.call, account); !start.Run {
 			nbRequestContext.GetLogger().Info("plannerexecutor: run policy did not run the call", "tool", tool.Name(), "account_id", account)
 			return toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError, Data: start.Observation}, nil
