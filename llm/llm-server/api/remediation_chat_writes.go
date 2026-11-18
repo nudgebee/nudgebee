@@ -577,16 +577,19 @@ func planOptionOf(plan RemediationPlan, command string) (option int, slot string
 
 // chatWriteCardQuestion is agentcore.ApprovalCardQuestion: in an alert's conversation with the loop
 // on, an infra write's (or a plan step's) approval card says which option of the plan it is, where it
-// runs and the exact command, instead of the tool's raw input. "" keeps the default card.
-func chatWriteCardQuestion(ctx *security.RequestContext, w agentcore.ApprovedWrite) string {
+// runs and the exact command, instead of the tool's raw input. "" keeps the default card. fromPlan is
+// true for a plan step and for a write that is one of the plan's options: the plan holds its checked
+// rollback, so the card must not carry a second, model-written one.
+func chatWriteCardQuestion(ctx *security.RequestContext, w agentcore.ApprovedWrite) (question string, fromPlan bool) {
 	command, label, step, undo, ok := cardSubject(w)
 	if !ok || !events.RemediationLoopOn(w.AccountId) {
-		return ""
+		return "", false
 	}
 	session := alertSessionOfConversation(w.ConversationId)
 	if session == "" {
-		return ""
+		return "", false
 	}
+	fromPlan = w.Tool == toolcore.ToolRunStep
 	where := strings.TrimSpace(w.Destination)
 	if where == "" {
 		readCtx, cancel := context.WithTimeout(ctx.GetContext(), decisionDBTimeout)
@@ -607,8 +610,11 @@ func chatWriteCardQuestion(ctx *security.RequestContext, w agentcore.ApprovedWri
 	if eventId, err := chatWriteStore.alertEvent(ctx.WithContext(readCtx), w.AccountId, session); err == nil {
 		if stored, found := chatWriteStore.plan(ctx.WithContext(readCtx), w.AccountId, eventId); found {
 			option = planOptionText(stored.Plan, command, step, undo)
-			if index, _, found := planOptionOf(stored.Plan, command); found && stored.Plan.Actions[index-1].Automation != nil {
-				automation = automationLine(*stored.Plan.Actions[index-1].Automation)
+			if index, _, found := planOptionOf(stored.Plan, command); found {
+				fromPlan = true
+				if stored.Plan.Actions[index-1].Automation != nil {
+					automation = automationLine(*stored.Plan.Actions[index-1].Automation)
+				}
 			}
 		}
 	}
@@ -616,7 +622,7 @@ func chatWriteCardQuestion(ctx *security.RequestContext, w agentcore.ApprovedWri
 		// The automation and its inputs, on a line of their own the Remediation tab reads back (questionAutomation).
 		option = strings.TrimSpace(option + "\n" + automationCardPrefix + automation)
 	}
-	return approvalCardText(label, where, option, command)
+	return approvalCardText(label, where, option, command), fromPlan
 }
 
 // cardSubject is what an approval card describes: the exact command and what runs it; for run_step,

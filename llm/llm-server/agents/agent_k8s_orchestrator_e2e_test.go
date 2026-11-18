@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ============================================================
@@ -772,6 +773,44 @@ func TestK8sAgent_ApprovalFlows(t *testing.T) {
 		}
 		runTestMinimal(t, agent, tc)
 	})
+}
+
+// TestK8sAgent_WriteCardShowsImpactAndUndo: a scale's approval card carries the assistant's
+// assessment of what it affects and how to undo it. Rejected, so nothing changes.
+func TestK8sAgent_WriteCardShowsImpactAndUndo(t *testing.T) {
+	skipIfNoFixtureEnv(t)
+	agent := newK8sOrchestratorAgent(os.Getenv("TEST_ACCOUNT"))
+	previous := config.Config.WriteCardReviewEnabled
+	config.Config.WriteCardReviewEnabled = true
+	t.Cleanup(func() { config.Config.WriteCardReviewEnabled = previous })
+
+	const ns, deploy = "nudgebee", "rag-server"
+	orig, err := getDeploymentReplicas(t, ns, deploy)
+	if err != nil {
+		t.Skipf("cannot read replicas of %s/%s (%v)", ns, deploy, err)
+	}
+	tc := k8sTestCase{
+		Name:      "write_card_review",
+		SessionId: "ut-approval-card-review-0",
+		AccountId: os.Getenv("TEST_ACCOUNT"),
+		UserId:    os.Getenv("TEST_USER"),
+		Query:     fmt.Sprintf("Scale rag-server in nudgebee namespace to %d replicas", orig+1),
+	}
+	sc := newSC(tc)
+	assert.Nil(t, core.DeleteConversationBySession(tc.SessionId, tc.AccountId, tc.UserId))
+	resp, err := core.HandleConversationSessionRequest(sc, agent, tc.UserId, tc.AccountId, tc.SessionId, tc.Query, buildRequestOpts(tc)...)
+	require.NoError(t, err)
+	require.Equal(t, core.ConversationStatusWaiting, resp.Status, "the scale asks for approval")
+	t.Cleanup(func() { _, _ = sendApproval(t, sc, agent, resp, tc, "no") })
+
+	card := resp.FollowupRequest
+	fmt.Printf("[%s] card: %s\nreview: %+v\n", tc.Name, card.Question, card.Review)
+	require.NotNil(t, card.Review, "the card carries the assistant's assessment")
+	assert.NotEmpty(t, card.Review.Undo)
+	assert.NotEqual(t, core.ReviewReversibleNo, card.Review.Reversible, "a scale can be undone")
+	if card.Review.PriorStateSeen {
+		assert.Contains(t, card.Review.Undo, fmt.Sprint(orig), "the undo restores the count the agent read")
+	}
 }
 
 // TestK8sAgent_PostgresApprovalFlow tests a multi-round approval for database selection.

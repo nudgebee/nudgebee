@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -161,9 +162,9 @@ func TestApprovedWriteWhoseApprovalIsUsedIsAskedAgain(t *testing.T) {
 		return ApprovedWriteClaim{Reask: true}
 	})
 	previousCard := ApprovalCardQuestion
-	ApprovalCardQuestion = func(_ *security.RequestContext, w ApprovedWrite) string {
+	ApprovalCardQuestion = func(_ *security.RequestContext, w ApprovedWrite) (string, bool) {
 		assert.Empty(t, w.Ref.MessageId, "the card is built before anything is approved")
-		return "Approve this change?\nCommand - kubectl scale deploy/x --replicas=0 -n demo"
+		return "Approve this change?\nCommand - kubectl scale deploy/x --replicas=0 -n demo", false
 	}
 	t.Cleanup(func() { ApprovalCardQuestion = previousCard })
 
@@ -301,4 +302,131 @@ func TestWriteApprovedByARuleIsRecorded(t *testing.T) {
 	assert.Equal(t, &RuleApproval{RuleID: ruleID.String(), RuleName: "restart api", Revision: 3, ToolCallID: "w-1"}, claims[0].Rule)
 	assert.Empty(t, claims[0].Ref.MessageId)
 	assert.Equal(t, approvedKubectlKey, claims[0].ConfirmationKey)
+}
+
+// stubWriteCardReview turns the card review on and answers it with review (or err), counting calls
+// and keeping the steps it was given.
+func stubWriteCardReview(t *testing.T, review *WriteCardReview, err error) (calls *int, gotSteps *[]NBAgentPlannerToolActionStep) {
+	t.Helper()
+	previousEnabled, previousFn := config.Config.WriteCardReviewEnabled, generateWriteCardReviewFn
+	config.Config.WriteCardReviewEnabled = true
+	n, steps := 0, []NBAgentPlannerToolActionStep{}
+	generateWriteCardReviewFn = func(_ *security.RequestContext, _ NBAgentRequest, card FollowupRequest, s []NBAgentPlannerToolActionStep) (*WriteCardReview, error) {
+		n++
+		steps = s
+		assert.Contains(t, card.Question, "Command - ", "the review reads the card the person will see")
+		return review, err
+	}
+	t.Cleanup(func() {
+		config.Config.WriteCardReviewEnabled, generateWriteCardReviewFn = previousEnabled, previousFn
+	})
+	return &n, &steps
+}
+
+// raiseReaskedCard raises an approval card for the kubectl write through the re-ask path, with the
+// card the hook gives.
+func raiseReaskedCard(t *testing.T, dao IConversationDao, fromPlan bool, steps []NBAgentPlannerToolActionStep) *NBAgentPlannerFinishAction {
+	t.Helper()
+	previousDao := GetConversationDao()
+	SetConversationDao(dao)
+	t.Cleanup(func() { SetConversationDao(previousDao) })
+	stubRecorder(t, func(*security.RequestContext, ApprovedWrite) ApprovedWriteClaim {
+		return ApprovedWriteClaim{Reask: true}
+	})
+	previousCard := ApprovalCardQuestion
+	ApprovalCardQuestion = func(*security.RequestContext, ApprovedWrite) (string, bool) {
+		return "Approve this change?\nCommand - kubectl scale deploy/x --replicas=5 -n demo", fromPlan
+	}
+	t.Cleanup(func() { ApprovalCardQuestion = previousCard })
+
+	tool := newCountingWriteTool()
+	executor, action := approvedKubectlExecutor(tool, map[string]toolcore.ToolConfirmationRef{approvedKubectlKey: {MessageId: "followup-1"}})
+	executor.steps = steps
+	_, finish, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), action, "")
+	require.NoError(t, err)
+	require.NotNil(t, finish)
+	assert.Zero(t, tool.runs)
+	return finish
+}
+
+// The card carries the assistant's assessment, built from the agent's own steps, and it is stored
+// with the card's config so every surface and the audit read the same one.
+func TestWriteCardReviewRidesOnTheCard(t *testing.T) {
+	want := &WriteCardReview{Impact: "Deployment demo/x goes from 3 to 5 pods.", Undo: "kubectl scale deploy/x --replicas=3 -n demo", Reversible: ReviewReversibleYes, PriorStateSeen: true}
+	calls, gotSteps := stubWriteCardReview(t, want, nil)
+	read := NBAgentPlannerToolActionStep{Action: NBAgentPlannerToolAction{Tool: "kubectl_execute", ToolInput: `{"command":"kubectl get deploy x -n demo"}`}, Observation: "x 3/3", Status: ToolStatusSuccess}
+	dao := &reaskDao{followup: uuid.New()}
+
+	finish := raiseReaskedCard(t, dao, false, []NBAgentPlannerToolActionStep{read})
+
+	assert.Equal(t, 1, *calls)
+	assert.Equal(t, want, finish.Followup.Review)
+	assert.Equal(t, []NBAgentPlannerToolActionStep{read}, *gotSteps, "the review reads the agent's own steps")
+	require.NotEmpty(t, dao.updated)
+	assert.Equal(t, want, dao.updated[0].Review, "stored with the card")
+	assert.Equal(t, want, followupMessageConfig(finish.Followup)["review"])
+}
+
+// A plan's option or step gets no review: the plan holds its checked rollback, and a second,
+// model-written undo on the same card could disagree with it.
+func TestWriteCardReviewSkipsPlanWrites(t *testing.T) {
+	calls, _ := stubWriteCardReview(t, &WriteCardReview{Undo: "x", Reversible: ReviewReversibleYes}, nil)
+
+	finish := raiseReaskedCard(t, &reaskDao{followup: uuid.New()}, true, nil)
+
+	assert.Zero(t, *calls)
+	assert.Nil(t, finish.Followup.Review)
+}
+
+// Off by default; a failed review raises the card without one.
+func TestWriteCardReviewOffOrFailedRaisesTheCardAsBefore(t *testing.T) {
+	t.Run("flag off", func(t *testing.T) {
+		calls, _ := stubWriteCardReview(t, &WriteCardReview{Undo: "x"}, nil)
+		config.Config.WriteCardReviewEnabled = false
+		finish := raiseReaskedCard(t, &reaskDao{followup: uuid.New()}, false, nil)
+		assert.Zero(t, *calls)
+		assert.Nil(t, finish.Followup.Review)
+	})
+	t.Run("review failed", func(t *testing.T) {
+		calls, _ := stubWriteCardReview(t, nil, errors.New("context deadline exceeded"))
+		finish := raiseReaskedCard(t, &reaskDao{followup: uuid.New()}, false, nil)
+		assert.Equal(t, 1, *calls)
+		assert.Nil(t, finish.Followup.Review)
+		assert.Equal(t, "Approve this change?\nCommand - kubectl scale deploy/x --replicas=5 -n demo", finish.Followup.Question)
+	})
+}
+
+// pendingReviewDao is a reaskDao whose pending card already carries a review.
+type pendingReviewDao struct {
+	reaskDao
+	config string
+}
+
+func (d *pendingReviewDao) GetConversationMessage(_, _, _ string) (ConversationMessage, error) {
+	return ConversationMessage{ID: d.followup, Status: ConversationStatusWaiting, MessageConfig: &d.config}, nil
+}
+
+// The same card raised again while it is still pending keeps the review it shows; a pending card
+// for another write does not lend it its review.
+func TestWriteCardReviewIsKeptForTheSamePendingCard(t *testing.T) {
+	shown := &WriteCardReview{Undo: "kubectl scale deploy/x --replicas=3 -n demo", Reversible: ReviewReversibleYes, PriorStateSeen: true}
+	fresh := &WriteCardReview{Undo: "kubectl scale deploy/x --replicas=4 -n demo", Reversible: ReviewReversibleYes, PriorStateSeen: true}
+	pendingConfig := func(key string) string {
+		cfg, err := json.Marshal(followupMessageConfig(FollowupRequest{FollowupType: FollowupTypeToolConfirmation, ConfirmationKey: key, Review: shown}))
+		require.NoError(t, err)
+		return string(cfg)
+	}
+
+	t.Run("same write", func(t *testing.T) {
+		calls, _ := stubWriteCardReview(t, fresh, nil)
+		finish := raiseReaskedCard(t, &pendingReviewDao{reaskDao: reaskDao{followup: uuid.New()}, config: pendingConfig(approvedKubectlKey)}, false, nil)
+		assert.Zero(t, *calls)
+		assert.Equal(t, shown, finish.Followup.Review)
+	})
+	t.Run("another write", func(t *testing.T) {
+		calls, _ := stubWriteCardReview(t, fresh, nil)
+		finish := raiseReaskedCard(t, &pendingReviewDao{reaskDao: reaskDao{followup: uuid.New()}, config: pendingConfig("kubectl_execute:other")}, false, nil)
+		assert.Equal(t, 1, *calls)
+		assert.Equal(t, fresh, finish.Followup.Review)
+	})
 }

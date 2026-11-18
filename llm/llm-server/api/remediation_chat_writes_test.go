@@ -332,21 +332,26 @@ func TestChatWriteCardQuestion(t *testing.T) {
 	stubChatWrites(t, true, store)
 	w := approvedKubectl("alert-conversation")
 	w.Ref, w.Destination = toolcore.ToolConfirmationRef{}, "Kubernetes cluster **prod-east**"
-	assert.Equal(t, "Approve this change on Kubernetes cluster **prod-east** (kubectl)?\nOption 2 of the plan: Roll back (undo)\nCommand - kubectl rollout undo deploy/api -n demo",
-		chatWriteCardQuestion(testCtx(), w))
+	question, fromPlan := chatWriteCardQuestion(testCtx(), w)
+	assert.Equal(t, "Approve this change on Kubernetes cluster **prod-east** (kubectl)?\nOption 2 of the plan: Roll back (undo)\nCommand - kubectl rollout undo deploy/api -n demo", question)
+	assert.True(t, fromPlan, "one of the plan's options")
 
 	w.Input = `{"command":"kubectl delete pod api-1 -n demo"}`
-	assert.Equal(t, "Approve this change on Kubernetes cluster **prod-east** (kubectl)?\nNot one of the plan's options.\nCommand - kubectl delete pod api-1 -n demo",
-		chatWriteCardQuestion(testCtx(), w))
+	question, fromPlan = chatWriteCardQuestion(testCtx(), w)
+	assert.Equal(t, "Approve this change on Kubernetes cluster **prod-east** (kubectl)?\nNot one of the plan's options.\nCommand - kubectl delete pod api-1 -n demo", question)
+	assert.False(t, fromPlan, "not one of the plan's options, so the card gets its own review")
 
 	step := w
 	step.Tool, step.Input = toolcore.ToolRunStep, `{"plan_version":"pv-1","step":1,"action":"apply","command":"kubectl scale deploy/api --replicas=3 -n demo"}`
-	assert.Equal(t, "Approve this change on Kubernetes cluster **prod-east** (apply)?\nOption 1 of the plan: Scale up\nCommand - kubectl scale deploy/api --replicas=3 -n demo",
-		chatWriteCardQuestion(testCtx(), step))
+	question, fromPlan = chatWriteCardQuestion(testCtx(), step)
+	assert.Equal(t, "Approve this change on Kubernetes cluster **prod-east** (apply)?\nOption 1 of the plan: Scale up\nCommand - kubectl scale deploy/api --replicas=3 -n demo", question)
+	assert.True(t, fromPlan, "a plan step")
 
-	assert.Empty(t, chatWriteCardQuestion(testCtx(), approvedKubectl("rca-conversation")), "not an alert's conversation")
+	question, _ = chatWriteCardQuestion(testCtx(), approvedKubectl("rca-conversation"))
+	assert.Empty(t, question, "not an alert's conversation")
 	stubLoopOn(t, false)
-	assert.Empty(t, chatWriteCardQuestion(testCtx(), w), "loop off")
+	question, _ = chatWriteCardQuestion(testCtx(), w)
+	assert.Empty(t, question, "loop off")
 }
 
 // A write a tool-approval rule approved is recorded like a person-approved one, in the rule's name and under the

@@ -2957,13 +2957,13 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// recorded under once they did.
 			write := e.approvedWriteFor(tool, action, confirmationKey, target, destination)
 			cardWrite := write
-			cardQuestion := func() string {
+			cardQuestion := func() approvalCard {
 				if ApprovalCardQuestion != nil {
-					if q := ApprovalCardQuestion(e.ctx, cardWrite); q != "" {
-						return q
+					if q, fromPlan := ApprovalCardQuestion(e.ctx, cardWrite); q != "" {
+						return approvalCard{question: q, fromPlan: fromPlan}
 					}
 				}
-				return confirmationQuestion
+				return approvalCard{question: confirmationQuestion}
 			}
 			isFollowupFound := false
 			if e.agentRequest.QueryConfig.ToolConfirmations != nil {
@@ -3539,13 +3539,23 @@ func (e *plannerExecutor) matchesAnyPriorSameToolObservation(action NBAgentPlann
 // shouldn't fire).
 const noProgressLoopThreshold = 3
 
-func (e *plannerExecutor) followupForToolOperationConfirmation(action NBAgentPlannerToolAction, toolRequestType toolcore.ToolRequestType, confirmationKey string, questionOverride string, target *FollowupTarget, crossAccount bool) ([]NBAgentPlannerToolActionStep, *NBAgentPlannerFinishAction, error) {
-	followupRequest, err := FollowupRequestForToolOperationConfirmation(e.ctx, e.agentRequest, e.agent, action, toolRequestType, confirmationKey, questionOverride)
+// approvalCard is a write's approval card text, and whether the write is an option or step of a
+// remediation plan (see ApprovalCardQuestion).
+type approvalCard struct {
+	question string
+	fromPlan bool
+}
+
+func (e *plannerExecutor) followupForToolOperationConfirmation(action NBAgentPlannerToolAction, toolRequestType toolcore.ToolRequestType, confirmationKey string, card approvalCard, target *FollowupTarget, crossAccount bool) ([]NBAgentPlannerToolActionStep, *NBAgentPlannerFinishAction, error) {
+	followupRequest, err := FollowupRequestForToolOperationConfirmation(e.ctx, e.agentRequest, e.agent, action, toolRequestType, confirmationKey, card.question)
 	if err != nil {
 		e.ctx.GetLogger().Error(logErrUnableToGenerateFup, "error", err)
 		return nil, nil, err
 	}
 	followupRequest.Target, followupRequest.CrossAccount = target, crossAccount && target != nil
+	if !card.fromPlan {
+		followupRequest.Review = e.writeCardReview(action, followupRequest, confirmationKey)
+	}
 	followupId, err := GenerateFollowup(e.ctx, e.agentRequest, followupRequest)
 	if err != nil {
 		e.ctx.GetLogger().Error(logErrUnableToGenerateFup, "error", err)

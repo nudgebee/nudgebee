@@ -417,6 +417,13 @@ type appConfig struct {
 	AsyncRefWorkerCount                int  `mapstructure:"llm_server_async_ref_worker_count"`
 	PlannerParallelExecEnabled         bool `mapstructure:"llm_server_planner_parallel_exec_enabled"`
 
+	// WriteCardReviewEnabled turns on the assistant's assessment on a write's approval card (what
+	// the change affects and how to undo it): one extra LLM call per card raised.
+	WriteCardReviewEnabled bool `mapstructure:"llm_server_write_card_review_enabled"`
+	// WriteCardReviewTimeoutSeconds bounds that call; past it the card is raised without the
+	// assessment. <= 0 -> default.
+	WriteCardReviewTimeoutSeconds int `mapstructure:"llm_server_write_card_review_timeout_seconds"`
+
 	// DropExtraAgentMentions: "@a @b q" -> "@b q" (false, default) or "q" (true). Routing always uses the first mention.
 	DropExtraAgentMentions bool `mapstructure:"llm_server_drop_extra_agent_mentions"`
 
@@ -1090,6 +1097,8 @@ func init() {
 	viper.SetDefault("llm_server_async_api_timeout_seconds", 15)
 	viper.SetDefault("llm_server_async_operation_timeout_seconds", 5)
 	viper.SetDefault("llm_server_answer_confidence_task_timeout_seconds", 120)
+	viper.SetDefault("llm_server_write_card_review_enabled", false)
+	viper.SetDefault("llm_server_write_card_review_timeout_seconds", 20)
 	viper.SetDefault("llm_server_agent_codeagent_namespace", "nudgebee")
 	viper.SetDefault("llm_server_agent_codeagent_secret", "nudgebee")
 	viper.SetDefault("llm_server_agent_codeagent_image", "ghcr.io/nudgebee/code-analysis-agent:latest")
