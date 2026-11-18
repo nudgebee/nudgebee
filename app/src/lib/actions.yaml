@@ -3502,6 +3502,10 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: dashboardWriteAllowed
+      # (HasScopedPermission) then dashboardPanelAccountsAllowed (CanReadAccountData)
+      # per panel account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3516,6 +3520,10 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: dashboardWriteAllowed
+      # (HasScopedPermission) then dashboardPanelAccountsAllowed (CanReadAccountData)
+      # per panel account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3591,6 +3599,10 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: dashboardWriteAllowed
+      # (HasScopedPermission), then the existing dashboard's RestrictedAccounts
+      # (CanReadAccountData, same as the save path) per panel account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN

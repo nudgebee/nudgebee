@@ -466,6 +466,7 @@ export const ACCOUNT_BOUND_MODULES = new Set([
   'autooptimize',
   'cloud',
   'clusters',
+  'dashboards',
   'database',
   'eventrules',
   'events',

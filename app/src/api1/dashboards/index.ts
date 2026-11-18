@@ -32,7 +32,8 @@ const DASHBOARD_FIELDS = `
     created_at
     updated_at
     version
-    updated_by_name`;
+    updated_by_name
+    restricted_accounts`;
 
 // Starts a dashboard generation on llm-server. Async: the answer arrives on the
 // conversation, polled by session id (useLlmAsyncPolling), as the metrics tab's

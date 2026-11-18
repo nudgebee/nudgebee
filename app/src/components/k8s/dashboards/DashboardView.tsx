@@ -16,6 +16,7 @@ import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordi
 import { Button } from '@ui/Button';
 import FilterDropdown from '@ui/FilterDropdown';
 import { Chip } from '@ui/Chip';
+import { Label } from '@ui/Label';
 import { DropdownMenu } from '@ui/DropdownMenu';
 import { EmptyState } from '@ui/EmptyState';
 import { Input } from '@ui/Input';
@@ -1061,6 +1062,13 @@ const DashboardView: React.FC<Props> = ({ dashboard, accounts, context, onBack, 
             <Chip size='2xs' tone='subtle'>
               Built-in
             </Chip>
+          )}
+          {!!dashboard.restricted_accounts?.length && (
+            <Tooltip title="Some panels use an account you can't access. You can still view what loaded; editing is blocked until you have access to every account it uses.">
+              <Box component='span' sx={{ display: 'inline-flex' }}>
+                <Label tone='warning' size='sm' text='Restricted' data-testid='dashboard-restricted' />
+              </Box>
+            </Tooltip>
           )}
           <Box sx={{ flex: 1, minWidth: 0 }} />
           {actions}

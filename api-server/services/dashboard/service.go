@@ -419,9 +419,25 @@ func List(ctx *security.RequestContext, req ListRequest) ([]Dashboard, error) {
 		if err != nil {
 			return nil, err
 		}
+		d.RestrictedAccounts = restrictedPanelAccounts(ctx, d.Definition)
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// restrictedPanelAccounts reports the first of def's panel accounts the caller
+// cannot read, for List/Get's "needs access" flag — every caller only checks
+// whether this is empty, so it stops at the first one rather than checking
+// every panel account. Nil when every panel account is readable (including
+// when there are none).
+func restrictedPanelAccounts(ctx *security.RequestContext, def Definition) []string {
+	sc := ctx.GetSecurityContext()
+	for _, accountId := range PanelAccountIds(def) {
+		if !sc.CanReadAccountData(accountId, "dashboards") {
+			return []string{accountId}
+		}
+	}
+	return nil
 }
 
 func Get(ctx *security.RequestContext, req GetRequest) (*Dashboard, error) {
@@ -451,6 +467,7 @@ func Get(ctx *security.RequestContext, req GetRequest) (*Dashboard, error) {
 	}
 	d.Version = version
 	d.UpdatedByName = updatedByName.String
+	d.RestrictedAccounts = restrictedPanelAccounts(ctx, d.Definition)
 	return &d, nil
 }
 
