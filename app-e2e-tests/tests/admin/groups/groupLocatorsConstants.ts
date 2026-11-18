@@ -108,13 +108,6 @@ export const GROUP_TOASTS = {
   membersUpdated: "Members updated",
 } as const;
 
-// The picker offers labels, but the selected-accounts table renders the stored value for a built-in role -
-// only custom roles show their display name there. Confirmed against the rendered table.
-export const ACCOUNT_ROLE_VALUES = {
-  "ReadOnly Admin": "account_admin_readonly",
-  Admin: "account_admin",
-} as const;
-
 // Usernames are email addresses, so they carry regex metacharacters that must be escaped.
 function escapeForRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -249,10 +242,10 @@ export class GroupLocators extends CommonLocators {
 
   // An option in whichever dropdown is currently open, matched on its exact label.
   //
-  // Scoped to the open listbox rather than the page, because the tenant and the account role pickers offer the
-  // SAME two labels ("Admin", "ReadOnly Admin") - a page-wide match can resolve into the wrong picker, and both
-  // are mounted inside the same dialog. The ds Select gives an option no id, testid or data attribute carrying
-  // its value (it passes only a React key), so the label is the only thing there is to match on.
+  // Scoped to the open listbox rather than the page, because the tenant and the account role pickers are both
+  // mounted inside the same dialog and a page-wide match can resolve into the wrong one. The ds Select gives an
+  // option no id, testid or data attribute carrying its value (it passes only a React key), so the label is the
+  // only thing there is to match on.
   //
   // `.first()` resolves the other collision, between a built-in role and a custom role of the same name: the
   // modal builds its options as [...BUILT_INS, ...customRoles], and a single-select list renders them in that
@@ -369,8 +362,8 @@ export class GroupLocators extends CommonLocators {
     return this.selectedAccountsTable.locator("tbody tr").filter({ hasText: accountName });
   }
 
-  // Role is the second cell. Read it on its own because "account_admin" is a prefix of
-  // "account_admin_readonly", so a substring assertion on the whole row passes for either role.
+  // Role is the second cell. Read it on its own because "Account Admin" is a prefix of
+  // "Account Admin (Read-only)", so a substring assertion on the whole row passes for either role.
   getAccountRoleCell(accountName: string): Locator {
     return this.getAccountRoleRow(accountName).getByRole("cell").nth(1);
   }
