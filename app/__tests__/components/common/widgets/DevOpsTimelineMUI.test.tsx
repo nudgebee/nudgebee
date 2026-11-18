@@ -89,4 +89,44 @@ describe('DevOpsTimelineMUI', () => {
       expect(screen.getByText('No timeline events found.')).toBeInTheDocument();
     });
   });
+
+  test('labels repeat firings, the hidden-occurrences marker and another alert on the same resource', () => {
+    const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+    const prefetched = {
+      event_id: 'event-123',
+      timeline: [
+        { timestamp: '2026-11-17T14:40:52Z', ref_type: 'event', ref_id: 'event-123', action: 'fired', summary: 'Site down · occurrence 1 of 4' },
+        {
+          timestamp: '2026-11-17T14:45:18Z',
+          ref_type: 'event',
+          ref_id: 'evt-2',
+          action: 'repeat_fired',
+          summary: 'Occurrence 2 of 4 · resolved after 2m 9s',
+        },
+        {
+          timestamp: '2026-11-17T14:45:19Z',
+          ref_type: 'event',
+          ref_id: '',
+          action: 'occurrences_hidden',
+          summary: '2 more occurrences not shown (4 in total)',
+        },
+        { timestamp: '2026-11-17T15:11:54Z', ref_type: 'event', ref_id: 'evt-9', action: 'related_resource_event', summary: 'Site down' },
+      ],
+    };
+    render(<DevOpsTimelineMUI eventId='event-123' prefetched={prefetched} />);
+
+    expect(screen.getByText('Fired Again')).toBeInTheDocument();
+    expect(screen.getByText('More Occurrences')).toBeInTheDocument();
+    expect(screen.getByText('Other Alert')).toBeInTheDocument();
+    expect(screen.queryByText('Event')).not.toBeInTheDocument();
+    // The gap row has no time of its own: three rows carry a time, the marker does not.
+    expect(screen.getAllByText(/17 Nov/)).toHaveLength(3);
+
+    // The marker has no record behind it, so clicking it opens nothing.
+    screen.getByText('2 more occurrences not shown (4 in total)').click();
+    expect(open).not.toHaveBeenCalled();
+    screen.getByText('Occurrence 2 of 4 · resolved after 2m 9s').click();
+    expect(open).toHaveBeenCalledWith('/investigate?id=evt-2', '_blank');
+    open.mockRestore();
+  });
 });

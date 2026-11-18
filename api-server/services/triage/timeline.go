@@ -124,6 +124,7 @@ func BuildEventTimeline(ctx context.Context, db *sqlx.DB, eventID string, tenant
 //	configuration_changed  — tells the user what actually changed
 //	first_occurrence       — duplicate chain origin (long-lived context)
 //	fired                  — the main event row
+//	repeat_fired           — another firing of the same alert (duplicate chain)
 //	alert_fired            — candidate came from the correlation edge
 //	resolved               — main event resolution
 //	created                — workload / deploy creation
@@ -132,6 +133,7 @@ var timelineActionPriority = map[string]int{
 	"configuration_changed":  0,
 	"first_occurrence":       1,
 	"fired":                  2,
+	"repeat_fired":           2,
 	"alert_fired":            3,
 	"resolved":               4,
 	"created":                5,
@@ -210,42 +212,21 @@ func getEventByID(ctx context.Context, db *sqlx.DB, eventID string, tenantID str
 	return &event, nil
 }
 
-// getMainEventEntries returns entries for the main event (fired and resolved)
-// Also shows first occurrence if this event is part of a duplicate chain
+// getMainEventEntries returns entries for the main event (fired and resolved), and
+// every other firing of the same alert: the occurrences of its duplicate chain.
 func getMainEventEntries(ctx context.Context, db *sqlx.DB, event *models.Event, tenantID string) []TimelineEntry {
 	var entries []TimelineEntry
 
-	// Check if this event has a first occurrence (is part of duplicate chain)
-	var firstOccurrence struct {
-		FirstEventID  string    `db:"first_event_id"`
-		FirstStartsAt time.Time `db:"first_starts_at"`
-		OccurrenceNum int       `db:"occurrence_number"`
+	chain, err := getChainOccurrences(ctx, db, event.Id, tenantID)
+	if err != nil {
+		slog.WarnContext(ctx, "Failed to get duplicate chain", "error", err, "event_id", event.Id)
 	}
-
-	err := db.GetContext(ctx, &firstOccurrence, `
-		SELECT
-			ed.first_event_id,
-			e.starts_at as first_starts_at,
-			ed.occurrence_number
-		FROM event_duplicates ed
-		JOIN events e ON e.id = ed.first_event_id
-		WHERE ed.event_id = $1 AND ed.tenant_id = $2
-	`, event.Id, tenantID)
-
-	// If this event is part of a duplicate chain and not the first occurrence, show first occurrence
-	if err == nil && firstOccurrence.FirstEventID != event.Id && firstOccurrence.OccurrenceNum > 1 {
-		entries = append(entries, TimelineEntry{
-			Timestamp: firstOccurrence.FirstStartsAt,
-			RefType:   "event",
-			RefID:     firstOccurrence.FirstEventID,
-			Action:    "first_occurrence",
-			Summary:   event.Title,
-		})
-	}
+	chainEntries, current := chainOccurrenceEntries(chain, event.Id)
+	entries = append(entries, chainEntries...)
 
 	// Fallback: Check for older events with same fingerprint (handles events created before duplicate tracking)
-	// This runs when: (1) not in event_duplicates, OR (2) marked as occurrence #1 but might have older untracked events
-	if event.Fingerprint != nil && event.CloudAccountId != nil && event.StartsAt != nil {
+	// This runs only when the event has no recorded repeats of its own.
+	if len(chain) <= 1 && event.Fingerprint != nil && event.CloudAccountId != nil && event.StartsAt != nil {
 		var olderEvent struct {
 			ID       string    `db:"id"`
 			StartsAt time.Time `db:"starts_at"`
@@ -263,10 +244,7 @@ func getMainEventEntries(ctx context.Context, db *sqlx.DB, event *models.Event, 
 			LIMIT 1
 		`, *event.Fingerprint, *event.CloudAccountId, *event.StartsAt, event.Id)
 
-		// If found an older event with same fingerprint, show it as first occurrence
-		// Only add if we didn't already add a first occurrence from event_duplicates
-		alreadyAddedFromDuplicates := err == nil && firstOccurrence.FirstEventID != event.Id
-		if fallbackErr == nil && !alreadyAddedFromDuplicates {
+		if fallbackErr == nil {
 			entries = append(entries, TimelineEntry{
 				Timestamp: olderEvent.StartsAt,
 				RefType:   "event",
@@ -279,12 +257,16 @@ func getMainEventEntries(ctx context.Context, db *sqlx.DB, event *models.Event, 
 
 	// Always show the current event's fired entry
 	if event.StartsAt != nil {
+		summary := event.Title
+		if current != nil && current.Total > 1 {
+			summary = fmt.Sprintf("%s · occurrence %d of %d", event.Title, current.Pos, current.Total)
+		}
 		entries = append(entries, TimelineEntry{
 			Timestamp: *event.StartsAt,
 			RefType:   "event",
 			RefID:     event.Id,
 			Action:    "fired",
-			Summary:   event.Title,
+			Summary:   summary,
 		})
 	}
 
@@ -297,6 +279,182 @@ func getMainEventEntries(ctx context.Context, db *sqlx.DB, event *models.Event, 
 	}
 
 	return entries
+}
+
+// maxChainOccurrences is how many firings of the duplicate chain the timeline lists: the
+// chain's first and latest, and the rest nearest the viewed one. A chain this size or
+// smaller is listed in full; a chronic alert can repeat thousands of times, and the
+// firings left out are counted in one row per gap.
+const maxChainOccurrences = 12
+
+// chainOccurrence is one firing of the viewed alert's duplicate chain.
+type chainOccurrence struct {
+	ID       string     `db:"id"`
+	StartsAt time.Time  `db:"starts_at"`
+	EndsAt   *time.Time `db:"ends_at"`
+	Status   *string    `db:"status"`
+	IsRoot   bool       `db:"is_root"`
+	Pos      int        `db:"pos"`   // 1-based position in the chain, by occurrence order
+	Total    int        `db:"total"` // occurrences recorded in the chain
+}
+
+// getChainOccurrences returns the firings of the duplicate chain the event belongs to that
+// the timeline lists: the chain's first and latest, then those nearest the event, up to
+// maxChainOccurrences. Empty when the event is in no chain.
+func getChainOccurrences(ctx context.Context, db *sqlx.DB, eventID, tenantID string) ([]chainOccurrence, error) {
+	var out []chainOccurrence
+	// The window is picked from event_duplicates alone and only the picked rows are read
+	// from events: a chronic chain has thousands of rows, and reading each event cold
+	// is what makes the timeline slow. occurrence_number is not reliable on its own
+	// (concurrent writers have produced duplicates, and some chains have no row for the
+	// first event), so positions are ranked here, the first event always first.
+	err := db.SelectContext(ctx, &out, `
+		WITH cur AS (
+			-- The event's own row names its chain; a chain's first event can lack a row
+			-- of its own, and is then found as the first_event_id of its repeats.
+			(SELECT first_event_id FROM event_duplicates
+			 WHERE event_id = $1 AND tenant_id = $2
+			 LIMIT 1)
+			UNION ALL
+			(SELECT $1::uuid
+			 WHERE NOT EXISTS (SELECT 1 FROM event_duplicates WHERE event_id = $1 AND tenant_id = $2)
+			   AND EXISTS (SELECT 1 FROM event_duplicates WHERE first_event_id = $1 AND tenant_id = $2))
+		), members AS (
+			SELECT ed.event_id, ed.occurrence_number, ed.created_at
+			FROM event_duplicates ed
+			JOIN cur ON ed.first_event_id = cur.first_event_id
+			WHERE ed.tenant_id = $2
+			UNION ALL
+			SELECT cur.first_event_id, 0, NULL FROM cur
+			WHERE NOT EXISTS (
+				SELECT 1 FROM event_duplicates d
+				WHERE d.event_id = cur.first_event_id AND d.first_event_id = cur.first_event_id
+			)
+		), ranked AS (
+			SELECT m.event_id,
+			       row_number() OVER (
+			           ORDER BY (m.event_id = cur.first_event_id) DESC, m.occurrence_number, m.created_at
+			       ) AS pos,
+			       count(*) OVER () AS total
+			FROM members m, cur
+		), me AS (
+			SELECT pos FROM ranked WHERE event_id = $1
+		), picked AS (
+			SELECT r.event_id, r.pos, r.total
+			FROM ranked r, me
+			ORDER BY (r.pos = 1 OR r.pos = r.total) DESC, abs(r.pos - me.pos), r.pos
+			LIMIT $3
+		)
+		SELECT e.id, e.starts_at, e.ends_at, e.status, (p.pos = 1) AS is_root, p.pos, p.total
+		FROM picked p
+		JOIN events e ON e.id = p.event_id AND e.tenant = $2
+		WHERE e.starts_at IS NOT NULL
+	`, eventID, tenantID, maxChainOccurrences)
+	return out, err
+}
+
+// chainOccurrenceEntries turns the chain's firings into timeline rows: the chain's first
+// occurrence (when it is not the viewed event) as first_occurrence, every other repeat as
+// repeat_fired, and one occurrences_hidden row for each run of firings not listed. The
+// viewed event is not emitted here — it keeps its own fired/resolved/history rows — but its
+// position is returned for its fired row's summary.
+func chainOccurrenceEntries(chain []chainOccurrence, currentID string) ([]TimelineEntry, *chainOccurrence) {
+	if len(chain) <= 1 {
+		return nil, nil
+	}
+	shown := append([]chainOccurrence(nil), chain...)
+	sort.Slice(shown, func(i, j int) bool { return shown[i].Pos < shown[j].Pos })
+	total := shown[0].Total
+
+	var entries []TimelineEntry
+	var current *chainOccurrence
+	for i := range shown {
+		o := shown[i]
+		// The firings between this row and the previous one listed (or the chain's start).
+		prevPos := 0
+		if i > 0 {
+			prevPos = shown[i-1].Pos
+		}
+		if gap := o.Pos - prevPos - 1; gap > 0 {
+			at := o.StartsAt.Add(-time.Millisecond)
+			if i > 0 {
+				at = shown[i-1].StartsAt.Add(time.Millisecond)
+			}
+			entries = append(entries, hiddenOccurrencesEntry(at, gap, total))
+		}
+		if o.ID == currentID {
+			current = &shown[i]
+			continue
+		}
+		action, summary := "repeat_fired", fmt.Sprintf("Occurrence %d of %d", o.Pos, o.Total)
+		if o.IsRoot {
+			action, summary = "first_occurrence", "First occurrence"
+		}
+		if outcome := occurrenceOutcome(o); outcome != "" {
+			summary += " · " + outcome
+		}
+		entries = append(entries, TimelineEntry{
+			Timestamp: o.StartsAt,
+			RefType:   "event",
+			RefID:     o.ID,
+			Action:    action,
+			Summary:   summary,
+		})
+	}
+	if last := shown[len(shown)-1]; last.Pos < total {
+		entries = append(entries, hiddenOccurrencesEntry(last.StartsAt.Add(time.Millisecond), total-last.Pos, total))
+	}
+	return entries, current
+}
+
+func hiddenOccurrencesEntry(at time.Time, n, total int) TimelineEntry {
+	noun := "occurrences"
+	if n == 1 {
+		noun = "occurrence"
+	}
+	return TimelineEntry{
+		Timestamp: at,
+		RefType:   "event",
+		Action:    "occurrences_hidden",
+		Summary:   fmt.Sprintf("%d more %s not shown (%d in total)", n, noun, total),
+	}
+}
+
+// occurrenceOutcome says how a repeat ended: resolved after how long, or still firing.
+func occurrenceOutcome(o chainOccurrence) string {
+	status := ""
+	if o.Status != nil {
+		status = *o.Status
+	}
+	if isCloseStatusValue(status) {
+		if o.EndsAt != nil && o.EndsAt.After(o.StartsAt) {
+			return "resolved after " + formatSpan(o.EndsAt.Sub(o.StartsAt))
+		}
+		return "resolved"
+	}
+	if strings.EqualFold(status, "FIRING") {
+		return "still firing"
+	}
+	return ""
+}
+
+// formatSpan renders a duration as its two largest units: 45s, 2m 9s, 1h 5m, 3d 2h.
+func formatSpan(d time.Duration) string {
+	d = d.Round(time.Second)
+	days := int(d / (24 * time.Hour))
+	hours := int(d % (24 * time.Hour) / time.Hour)
+	mins := int(d % time.Hour / time.Minute)
+	secs := int(d % time.Minute / time.Second)
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	case mins > 0:
+		return fmt.Sprintf("%dm %ds", mins, secs)
+	default:
+		return fmt.Sprintf("%ds", secs)
+	}
 }
 
 // closeCoveredWindow is how near ends_at a visible status row must be to count
@@ -645,6 +803,14 @@ func getSameResourceEventEntries(ctx context.Context, db *sqlx.DB, event *models
 		conditions = append(conditions, fmt.Sprintf("e.subject_name = $%d", len(args)))
 	}
 
+	// Firings of this same alert are listed from its duplicate chain; matched here too, they
+	// would collapse to one row per fingerprint and read as a different event.
+	sameAlertFilter := ""
+	if event.Fingerprint != nil && *event.Fingerprint != "" {
+		args = append(args, *event.Fingerprint)
+		sameAlertFilter = fmt.Sprintf("AND e.fingerprint IS DISTINCT FROM $%d", len(args))
+	}
+
 	// Collapse each recurring alert (same fingerprint) to its MOST RECENT
 	// occurrence inside the window via DISTINCT ON, instead of keeping only
 	// occurrence #1. A recurring infra alert's first occurrence is frequently
@@ -665,10 +831,11 @@ func getSameResourceEventEntries(ctx context.Context, db *sqlx.DB, event *models
 			  AND e.starts_at >= $4
 			  AND e.starts_at <= $5
 			  AND (%s)
+			  %s
 			ORDER BY COALESCE(NULLIF(e.fingerprint, ''), e.id::text), e.starts_at DESC
 		) sub
 		ORDER BY sub.starts_at ASC
-		LIMIT 20`, strings.Join(conditions, " OR "))
+		LIMIT 20`, strings.Join(conditions, " OR "), sameAlertFilter)
 
 	var relatedEvents []struct {
 		ID          string    `db:"id"`
