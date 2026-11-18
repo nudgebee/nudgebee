@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -138,6 +139,15 @@ func TestParseAnswerConfidence_TruncatesLongText(t *testing.T) {
 // load-bearing: each call must carry its input and output (the grader checks
 // claims against them, not tool counts), and an empty trace must read as
 // "nothing was gathered" rather than as an absent section the grader can ignore.
+func TestConfidenceAnswerText(t *testing.T) {
+	assert.Equal(t, "short answer", confidenceAnswerText("  short answer \n"))
+
+	long := strings.Repeat("a", maxConfidenceAnswerChars+50)
+	got := confidenceAnswerText(long)
+	assert.True(t, strings.HasPrefix(got, strings.Repeat("a", maxConfidenceAnswerChars)+"\n\n[Shortened for this review"))
+	assert.Contains(t, got, fmt.Sprintf("first %d of %d bytes", maxConfidenceAnswerChars, len(long)))
+}
+
 func TestFormatExecutionTrace(t *testing.T) {
 	t.Run("empty trace is explicit, not blank", func(t *testing.T) {
 		assert.Contains(t, formatExecutionTrace(nil), "no tools were executed")

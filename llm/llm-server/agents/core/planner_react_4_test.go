@@ -62,6 +62,13 @@ func TestReAct4_ParseCompletion_FinalAnswer(t *testing.T) {
 	assert.NotNil(t, finish)
 	assert.Equal(t, "root cause is OOMKill", finish.Data)
 	assert.True(t, finish.IsTerminal)
+
+	// A revision whose thought quotes the wrapper keeps its real answer, not "..." (#44202).
+	_, finish, err = o.parseCompletion(&llms.ContentChoice{Content: "<final_answer>\n<thought>Wrap the output in <final_answer><thought>...</thought><content>...</content></final_answer>.</thought>\n<content>\n200 failure modes follow.\n</content>\n</final_answer>"})
+	assert.NoError(t, err)
+	if assert.NotNil(t, finish) {
+		assert.Equal(t, "200 failure modes follow.", finish.Data)
+	}
 }
 
 // TestReAct4_HumanText_TodayIncludesTimeOfDay guards against a real bug found

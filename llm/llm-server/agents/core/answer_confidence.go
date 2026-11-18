@@ -134,7 +134,7 @@ func generateAnswerConfidence(
 	input := fmt.Sprintf(
 		"## User question\n%s\n\n## Final answer\n%s\n\n## Execution trace\n<execution_trace>\n%s\n</execution_trace>\n",
 		strings.TrimSpace(question),
-		TruncateHead(strings.TrimSpace(answer), maxConfidenceAnswerChars),
+		confidenceAnswerText(answer),
 		formatExecutionTrace(calls),
 	)
 
@@ -203,6 +203,17 @@ const PromptAnswerConfidenceAgent = "answer_confidence"
 // fenceTagPattern matches an execution_trace fence tag appearing inside the
 // rendered trace, so raw tool output cannot forge or close the fence.
 var fenceTagPattern = regexp.MustCompile(`(?i)</?\s*execution_trace\s*>`)
+
+// confidenceAnswerText is the answer as the grader sees it. A cut answer says so: without the note the grader read the
+// end of the cut as the end of the answer and marked it down for stopping partway (#44202).
+func confidenceAnswerText(answer string) string {
+	answer = strings.TrimSpace(answer)
+	if len(answer) <= maxConfidenceAnswerChars {
+		return answer
+	}
+	return fmt.Sprintf("%s\n\n[Shortened for this review: the first %d of %d bytes. The user received the whole answer, so do not mark it down for ending here.]",
+		TruncateHead(answer, maxConfidenceAnswerChars), maxConfidenceAnswerChars, len(answer))
+}
 
 // formatExecutionTrace renders the tool calls in order — tool, status, input
 // and (bounded) output — so the grader can check the answer's claims against

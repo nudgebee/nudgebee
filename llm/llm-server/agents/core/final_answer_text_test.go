@@ -48,6 +48,25 @@ func TestSplitFinalAnswer(t *testing.T) {
 			notes:  "I need a <thought> tag and a <content> tag. The text inside the <content> tag MUST follow this specific format: one line.",
 		},
 		{
+			// A revision quoted the whole wrapper in its thought and "..." reached the user (#44202).
+			name:   "thought that quotes the whole wrapper",
+			in:     "<final_answer>\n<thought>\nThe review asked me to:\n1. Wrap the output in <final_answer><thought>...</thought><content>...</content></final_answer>.\n</thought>\n<content>\n" + summary + "\n</content>\n</final_answer>",
+			answer: summary,
+			notes:  "The review asked me to:\n1. Wrap the output in <final_answer><thought>...</thought><content>...</content></final_answer>.",
+		},
+		{
+			name:   "content that quotes the wrapper keeps its start",
+			in:     "<final_answer><thought>real</thought><content>Use this format: <thought>x</thought><content>y</content> done</content></final_answer>",
+			answer: "Use this format: <thought>x</thought><content>y",
+			notes:  "real",
+		},
+		{
+			name:   "short answer in the wrapper",
+			in:     "<final_answer><thought>t</thought><content>yes</content></final_answer>",
+			answer: "yes",
+			notes:  "t",
+		},
+		{
 			name:   "thought that quotes the content tag, with no content tag after it",
 			in:     "<final_answer><thought>I need a <content> tag.</thought>" + summary + "</final_answer>",
 			answer: summary,
@@ -124,5 +143,11 @@ func TestReAct3FinalAnswerSkipsContentTagQuotedInThought(t *testing.T) {
 	if assert.NotNil(t, action) {
 		assert.Equal(t, "Scaled the worker to 2 replicas.", action.Data)
 		assert.Contains(t, action.Log, "MUST follow this specific format")
+	}
+	// A thought quoting the whole wrapper (#44202).
+	out = "<final_answer><thought>Use <thought>...</thought><content>...</content>.</thought><content>Scaled the worker to 2 replicas.</content></final_answer>"
+	action = (&NBReActPlanner3{}).processFinalAnswer(out)
+	if assert.NotNil(t, action) {
+		assert.Equal(t, "Scaled the worker to 2 replicas.", action.Data)
 	}
 }
