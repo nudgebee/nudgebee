@@ -37,7 +37,7 @@ jest.mock('@shared/tables/CustomTable', () => ({
       <thead>
         <tr>
           {(headers || []).map((h) => (
-            <th key={h}>{h}</th>
+            <th key={h.name ?? h}>{h.name ?? h}</th>
           ))}
         </tr>
       </thead>
@@ -414,5 +414,57 @@ describe('toScheduledJob status', () => {
   it('does not report an unknown code as Done', () => {
     expect(statusOf(9).text).toBe('—');
     expect(statusOf(undefined).text).toBe('—');
+  });
+});
+
+// failure_reason is written by api-server's scan_orchestrator on a FAILED run only.
+describe('toScheduledJob failure reason', () => {
+  const reasonOf = (state) => toScheduledJob({ state }).failureReason;
+
+  it('carries the reason of a failed run', () => {
+    expect(reasonOf({ job_status: 3, failure_reason: 'Scan job timed out' })).toBe('Scan job timed out');
+  });
+
+  it('says so when a failed run predates recorded reasons', () => {
+    expect(reasonOf({ job_status: 3 })).toBe('Not recorded');
+  });
+
+  it('shows no reason on a run that did not fail', () => {
+    expect(reasonOf({ job_status: 2, failure_reason: 'Scan job timed out' })).toBe('');
+  });
+});
+
+describe('Scheduled jobs table', () => {
+  const job = (name, state) => ({
+    runnable_params: { action_func_name: name },
+    scheduling_params: { cron_expression: '0 0 * * *' },
+    state: { exec_count: 1, last_exec_time_sec: Math.floor(Date.now() / 1000), ...state },
+  });
+
+  it('shows the reason under a Failed status only', async () => {
+    k8sApi.getLatestVersions.mockResolvedValue({ data: { nudgebee_list_versions: { agent_version_latest: '0.1.22' } } });
+    k8sApi.getAgentHealth.mockResolvedValue({
+      data: [
+        {
+          type: 'k8s',
+          status: 'CONNECTED',
+          version: '0.1.22',
+          connection_status: {
+            ...agentOnlyStatus,
+            schedule_jobs: [
+              job('trivy_cis_scan', { job_status: 3, failure_reason: 'Scanner output could not be parsed' }),
+              job('popeye_scan', { job_status: 2 }),
+            ],
+          },
+        },
+      ],
+    });
+    render(<AgentHealth />);
+    await screen.findByText('Trivy Cis Scan');
+    const rows = screen.getAllByTestId('row');
+    const trivy = rows.find((row) => row.textContent.startsWith('Trivy Cis Scan'));
+    const popeye = rows.find((row) => row.textContent.startsWith('Popeye Scan'));
+    expect(trivy).toHaveTextContent('Reason - Scanner output could not be parsed');
+    expect(popeye).not.toHaveTextContent('Reason -');
   });
 });

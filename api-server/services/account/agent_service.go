@@ -167,7 +167,8 @@ type AgentDetailsFeatures struct {
 	// connection_status -> 'schedule_jobs'. Repopulated by scan_orchestrator
 	// after each server-side scan run; existing UI parsers already understand
 	// the shape (job_id, runnable_params.action_func_name, scheduling_params,
-	// state.{exec_count, job_status, last_exec_time_sec}).
+	// state.{exec_count, job_status, last_exec_time_sec}, plus failure_reason on
+	// a FAILED entry).
 	ScheduleJobs []map[string]any `json:"schedule_jobs,omitempty" mapstructure:"schedule_jobs"`
 }
 

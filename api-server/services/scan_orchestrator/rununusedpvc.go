@@ -28,15 +28,15 @@ func RunUnusedPVCScan(ctx *security.RequestContext, account ScanAccount) error {
 
 	pods, err := fetchK8sList(account.AccountID, "pods", "", "v1", true)
 	if err != nil {
-		return fmt.Errorf("unused_pvc: list pods: %w", err)
+		return withReason(reasonResourcesNotRead, fmt.Errorf("unused_pvc: list pods: %w", err))
 	}
 	pvcs, err := fetchK8sList(account.AccountID, "persistentvolumeclaims", "", "v1", true)
 	if err != nil {
-		return fmt.Errorf("unused_pvc: list pvcs: %w", err)
+		return withReason(reasonResourcesNotRead, fmt.Errorf("unused_pvc: list pvcs: %w", err))
 	}
 	pvs, err := fetchK8sList(account.AccountID, "persistentvolumes", "", "v1", false)
 	if err != nil {
-		return fmt.Errorf("unused_pvc: list pvs: %w", err)
+		return withReason(reasonResourcesNotRead, fmt.Errorf("unused_pvc: list pvs: %w", err))
 	}
 	// StorageClasses refine the per-GB rate; a fetch failure (old agent, RBAC)
 	// must not fail the scan — pricing degrades to provider defaults.

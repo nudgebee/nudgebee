@@ -31,7 +31,7 @@ func RunCertificateScan(ctx *security.RequestContext, account ScanAccount) error
 
 	certs, err := fetchCertManagerCertificates(account.AccountID)
 	if err != nil {
-		return fmt.Errorf("certificate_scanner: fetch: %w", err)
+		return withReason(reasonResourcesNotRead, fmt.Errorf("certificate_scanner: fetch: %w", err))
 	}
 	logger.Info("certificate_scanner: fetched", "cert_count", len(certs))
 

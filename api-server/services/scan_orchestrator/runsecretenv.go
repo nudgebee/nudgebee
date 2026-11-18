@@ -32,7 +32,7 @@ func RunSecretEnvExposureScan(ctx *security.RequestContext, account ScanAccount)
 
 	pods, err := fetchK8sList(account.AccountID, "pods", "", "v1", true)
 	if err != nil {
-		return fmt.Errorf("secret_env_exposure: list pods: %w", err)
+		return withReason(reasonResourcesNotRead, fmt.Errorf("secret_env_exposure: list pods: %w", err))
 	}
 
 	// ReplicaSets are the pod → Deployment hop. A cluster where this fetch
