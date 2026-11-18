@@ -258,12 +258,13 @@ func TestMergeFrom_InvestigationRunIdInheritsWithinTurn(t *testing.T) {
 
 // configFieldsNotMerged are the NBQueryConfig fields MergeFrom leaves behind, each on purpose.
 var configFieldsNotMerged = map[string]string{
-	"LlmConfigReset":    "one-shot: applies to the request that set it",
-	"OriginalUserQuery": "set by the planner from each request's own query",
-	"SystemNote":        "that message only",
-	"DelegatedTarget":   "per child-agent call, saved on the agent row",
-	"ReadOnlyAgent":     "per child-agent call, saved on the agent row",
-	"SelectedAccounts":  "read from the conversation on every turn",
+	"LlmConfigReset":         "one-shot: applies to the request that set it",
+	"OriginalUserQuery":      "set by the planner from each request's own query",
+	"SystemNote":             "that message only",
+	"PreviousConversationId": "that message only, like SystemNote",
+	"DelegatedTarget":        "per child-agent call, saved on the agent row",
+	"ReadOnlyAgent":          "per child-agent call, saved on the agent row",
+	"SelectedAccounts":       "read from the conversation on every turn",
 }
 
 // A new NBQueryConfig field has to choose: MergeFrom carries it, or it is listed above with the reason. A field that

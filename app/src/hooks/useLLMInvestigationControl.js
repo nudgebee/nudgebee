@@ -10,7 +10,7 @@ import { configKeyForSource, isWholeConfigSource } from '@utils/llmConfigSource'
 import { getUpstreamStatus, mapUpstreamError } from '@lib/errorMessages';
 import { collectAutoApprovals } from '@components/llm/utils/followupRecord';
 import { buildMessagePlan } from '@components/llm/plan/planState';
-import { systemNoteOf } from '@components/llm/utils/systemNote';
+import { previousConversationOf, systemNoteOf } from '@components/llm/utils/systemNote';
 import { withStepRowIds } from '@components/llm/utils/stepReferences';
 
 // metadata arrives as a JSON string or an already-parsed object.
@@ -386,6 +386,7 @@ const parseConversationMessages = (conversationMessages, accountId) => {
           plan: messagePlan || undefined,
           // The platform's own turn: shown as a one-line note, not as a person's message.
           systemNote: systemNoteOf(conversationMessage.message_config) || undefined,
+          previousConversationId: previousConversationOf(conversationMessage.message_config) || undefined,
         };
 
         if (conversationMessage.ack_message?.trim()) {

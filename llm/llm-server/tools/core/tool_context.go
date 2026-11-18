@@ -123,6 +123,10 @@ type NBQueryConfig struct {
 	// -> stage recovery stays in one run, history skips it. Never inherited by the next turn.
 	InvestigationRunId string `json:"investigation_run_id,omitempty"`
 
+	// PreviousConversationId: the alert's conversation this run archived before it started in a fresh one (#44529),
+	// on the run's stage turns so the app links the earlier investigations from the note. Never inherited.
+	PreviousConversationId string `json:"previous_conversation_id,omitempty"`
+
 	// Memory overrides the server-wide memory settings for this request.
 	Memory *MemoryOverrides `json:"memory,omitempty"`
 
@@ -159,7 +163,7 @@ func (q NBQueryConfig) IsEmpty() bool {
 		q.CurrentCluster == "" && q.CurrentClusterId == "" && q.K8sOrchestratorMode == "" && q.InvestigationDepth == "" &&
 		q.LlmProvider == "" && q.LlmModelName == "" && len(q.LlmTierModels) == 0 && q.LlmConfigSource == "" && !q.LlmConfigReset && len(q.ToolConfigs) == 0 && q.DelegatedTarget == nil &&
 		len(q.ClientTools) == 0 && q.Capabilities.IsEmpty() && len(q.ToolConfirmations) == 0 && len(q.ToolConfirmationRefs) == 0 &&
-		len(q.ToolConfigMetadata) == 0 && q.LogProviderOverride == "" && !q.SkipConversationHistory && !q.ReadOnlyRun && !q.StrictReadOnly && q.RemediationPlanTurn == "" && q.SystemNote == "" && q.InvestigationRunId == "" &&
+		len(q.ToolConfigMetadata) == 0 && q.LogProviderOverride == "" && !q.SkipConversationHistory && !q.ReadOnlyRun && !q.StrictReadOnly && q.RemediationPlanTurn == "" && q.SystemNote == "" && q.InvestigationRunId == "" && q.PreviousConversationId == "" &&
 		len(q.DiscoveredTools) == 0 && q.Memory.IsEmpty()
 }
 

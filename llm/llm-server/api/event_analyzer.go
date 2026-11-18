@@ -82,6 +82,9 @@ type EventAnalysisRequest struct {
 	// run is the investigation run the pipeline is on, with the remediation loop on (set by
 	// analyzeEventUsingAgentsAndUpdateDb; zero otherwise): its stage turns carry it and stage recovery reads only it.
 	run events.EventRun
+	// previousConversation is the alert's conversation this run archived (rotateAlertConversation), named on its
+	// stage turns; "" when it did not.
+	previousConversation string
 }
 
 type EventRCAAnalysisRequest struct {
@@ -2936,7 +2939,7 @@ func investigationConversationTitle(eventId string) string {
 // so the Investigations tab lists it. Only a flag read as off deletes: when the flag cannot be read nothing is
 // changed, and false says the run must not start now (it is retried, as a stuck analysis is). A conversation it
 // keeps that has grown past alertConversationRotateAfter is archived instead (rotateAlertConversation).
-func resetInvestigationConversation(ctx *security.RequestContext, request EventAnalysisRequest, session string, conv core.Conversation) bool {
+func resetInvestigationConversation(ctx *security.RequestContext, request *EventAnalysisRequest, session string, conv core.Conversation) bool {
 	deletes := request.Regenerate || conv.ID == uuid.Nil || conv.Status == core.ConversationStatusFailed
 	loopOn, err := events.RemediationLoopRead(request.AccountId)
 	if err != nil {
@@ -2944,7 +2947,8 @@ func resetInvestigationConversation(ctx *security.RequestContext, request EventA
 		return !deletes || conv.ID == uuid.Nil
 	}
 	if conv.ID != uuid.Nil && (loopOn || !deletes) && rotateAlertConversation(ctx, request.AccountId, request.EventId, session, conv, loopOn) {
-		// The stages create a fresh conversation in session, titled with this event.
+		// The stages create a fresh conversation in session, titled with this event, and name the archived one.
+		request.previousConversation = conv.ID.String()
 		return true
 	}
 	if loopOn {
@@ -3372,7 +3376,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 	}
 
 	// If regenerating, or if no conversation exists, or if conversation failed, we might need to delete old conversation
-	if !resetInvestigationConversation(ctx, request, parentConversationId, conv) {
+	if !resetInvestigationConversation(ctx, &request, parentConversationId, conv) {
 		return EventAnalysisResponse{Status: string(events.AnalysisStatusInProgress)}, nil
 	}
 
