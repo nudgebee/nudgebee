@@ -448,3 +448,33 @@ func TestClassifyCapability_UnconfirmedStayUnclassified(t *testing.T) {
 		assert.Equal(t, CapabilityScopeUnclassified, scope, "capability %q", name)
 	}
 }
+
+// Narrow means typed inputs, not read-only. Every narrow capability records
+// whether it only reads, so a new one cannot run without approval until someone
+// reads its source; the two with no registered source stay unknown.
+func TestNarrowCapabilityReads_EveryNarrowCapabilityHasAnEffect(t *testing.T) {
+	noSource := map[string]bool{"datadog_log_query": true, "signoz_log_query_generator": true}
+	for name, scope := range capabilityScopeTable {
+		if scope != CapabilityScopeNarrow {
+			continue
+		}
+		_, recorded := narrowCapabilityReads[name]
+		assert.Equal(t, !noSource[name], recorded, "narrow capability %q: record whether it only reads, after reading its source", name)
+	}
+	for name := range narrowCapabilityReads {
+		assert.Equal(t, CapabilityScopeNarrow, capabilityScopeTable[name], "%q has an effect but is not narrow", name)
+	}
+}
+
+func TestNarrowCapabilityReads(t *testing.T) {
+	for _, name := range []string{"metrics_list", "get_event_by_id", "tickets.get", "network.dns"} {
+		assert.True(t, NarrowCapabilityReads(name), name)
+	}
+	for _, name := range []string{
+		"k8s.workload_restart", "k8s.horizontal_rightsize", "im_message_send", "run_step", "trigger_cis_scan",
+		"datadog_log_query",              // narrow, effect unknown
+		"kubectl_execute", "not_a_thing", // not narrow
+	} {
+		assert.False(t, NarrowCapabilityReads(name), name)
+	}
+}

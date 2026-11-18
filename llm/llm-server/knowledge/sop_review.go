@@ -381,8 +381,9 @@ func parseSOPReview(reply, documentText string, catalog []CapabilityDetail) (*SO
 // sopStepBucket places a checked step, failing closed.
 //
 // A command or check runs unattended only when the model says it reads and the
-// code can stand behind that: on a narrow capability (typed inputs), or on a
-// general-purpose one whose input core.IsReadOnlyCommand also judges read-only.
+// code can stand behind that: on a narrow capability (typed inputs) the catalog
+// records as a read, or on a general-purpose one whose input
+// core.IsReadOnlyCommand also judges read-only.
 // The model's "read" label alone never makes a step automatic: a crafted SOP or
 // a model mistake could label "kubectl delete" a read. A step whose quote is not
 // in the document is not trusted to run unattended either. Writes, unclassified
@@ -412,7 +413,8 @@ func sopStepBucket(step SOPReviewStep) string {
 		return SOPBucketNeedsApproval
 	case step.HumanReason != "" || step.Effect != "read" || !step.ExcerptFound:
 		return SOPBucketNeedsApproval
-	case step.Scope == "narrow", step.Scope == "pass_through" && core.IsReadOnlyCommand(step.Input):
+	case step.Scope == "narrow" && core.NarrowCapabilityReads(step.Capability),
+		step.Scope == "pass_through" && core.IsReadOnlyCommand(step.Input):
 		return SOPBucketAutomatic
 	default:
 		return SOPBucketNeedsApproval

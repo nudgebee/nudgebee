@@ -435,6 +435,185 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"vertical_rightsize_generate":       CapabilityScopeNarrow,
 }
 
+// narrowCapabilityReads records, for each narrow capability, whether a call
+// only reads (true) or can change something (false). Narrow means typed,
+// bounded inputs, not read-only: k8s.workload_restart is narrow and restarts a
+// workload. A change is anything that writes to a customer system, sends a
+// message, starts a job or a scan, or writes a record in Nudgebee (tickets,
+// events, memory, workflows, notebooks, plans).
+//
+// Set from source like capabilityScopeTable, never from a name: for an agent
+// tool, its InferToolRequestType or ReadOnlyTool and what its Call does; for an
+// agent exposed as a tool, the tools it can call; for a workflow task, its tier
+// in runbook-server/internal/tasks/authz.go and what Execute does (a TierRead
+// task that files a ticket or stores an event is a change here). A capability
+// missing from this table has an unknown effect and is treated as a change.
+// datadog_log_query and signoz_log_query_generator are left out: nothing
+// registers them any more, so there is no source to read.
+var narrowCapabilityReads = map[string]bool{
+	// --- Agent tools: read-only by their own declaration and Call ---
+	"aggregate_events":                      true,
+	"analyze_metric_series":                 true,
+	"cloud_resource_search_execute":         true,
+	"datadog_hosts_execute":                 true,
+	"dryrun_triage_rule":                    true, // previews a rule, does not create it
+	"finops_savings":                        true,
+	"get_event_by_id":                       true,
+	"get_event_classification":              true,
+	"get_event_evidence":                    true,
+	"get_event_incident_assembly":           true,
+	"get_event_rules":                       true,
+	"get_event_triage_explanation":          true,
+	"get_remediation_plan":                  true,
+	"get_triage_rule_events":                true,
+	"get_triage_rules":                      true,
+	"kg_get_node":                           true,
+	"kg_search_nodes":                       true,
+	"kg_traverse":                           true,
+	"list_events":                           true,
+	"list_threshold_suggestions":            true,
+	"load_skills":                           true,
+	"memory_read":                           true,
+	"mermaid_validation":                    true, // parses the given text only
+	"metric_forecast":                       true,
+	"metrics_label_values":                  true,
+	"metrics_labels_list":                   true,
+	"metrics_list":                          true,
+	"metrics_series_match":                  true,
+	"mongodb_current_op_get":                true, // fixed diagnostic commands via the proxy
+	"mongodb_replset_status_get":            true,
+	"mongodb_server_status_get":             true,
+	"nudgebee_account_get":                  true,
+	"nudgebee_accounts_count":               true,
+	"nudgebee_accounts_list":                true,
+	"nudgebee_agent_health_get":             true,
+	"nudgebee_docs_search":                  true,
+	"nudgebee_integration_diagnose":         true, // connectivity probe, stores nothing
+	"nudgebee_integration_get_status":       true,
+	"nudgebee_integrations_count":           true,
+	"nudgebee_integrations_list":            true,
+	"nudgebee_notification_deliveries_list": true,
+	"nudgebee_notification_rules_list":      true,
+	"propose_recommendation_apply":          true, // returns a link for a person to apply
+	"resource_search_execute":               true,
+	"search_docs":                           true,
+	"search_metrics":                        true,
+	"search_skills":                         true,
+	"service_dependency_graph_execute":      true,
+	"spend_allocation":                      true,
+	"spend_anomalies":                       true,
+	"spend_forecast":                        true,
+	"spend_summary":                         true,
+	"spend_tags":                            true,
+	"think":                                 true,
+	"vm_list_execute":                       true, // inventory query
+	"watch_list":                            true,
+	"watch_status":                          true,
+	"workflow_config_get":                   true,
+	"workflow_config_list":                  true,
+	"workflow_examples":                     true,
+	"workflow_execution_get":                true,
+	"workflow_executions":                   true,
+	"workflow_get":                          true,
+	"workflow_get_version":                  true,
+	"workflow_list":                         true,
+	"workflow_list_versions":                true,
+	"workflow_search":                       true,
+	"workflow_state":                        true,
+	"workflow_task_list":                    true,
+	"workflow_task_schema":                  true,
+
+	// --- Agent tools that change something ---
+	"ask_clarification": false, // asks the user and waits
+	"im_message_send":   false,
+	"memory_write":      false,
+	"propose_fix":       false, // records a new plan version
+	"recommendation_record_ticket_resolution": false,
+	"remediation_generate":                    false, // only drafts a plan, but declared OriginBoundWrite (tools/tool_account_scopes.go)
+	"recommendation_set_dismissal":            false,
+	"run_step":                                false,
+	"schedule_recheck":                        false,
+	"trigger_cis_scan":                        false, // starts a scan, though it declares itself a read
+	"trigger_image_scan":                      false,
+	"update_notebook":                         false,
+	"update_notebook_v2":                      false,
+	"watch_cancel":                            false,
+	"workflow_config_delete":                  false,
+	"workflow_delete":                         false,
+	"workflow_delete_version":                 false,
+	"workflow_execution_cancel":               false,
+	"workflow_pause":                          false,
+	"workflow_resume":                         false,
+	"workflow_update_version_metadata":        false,
+
+	// --- Agents exposed as tools, by the tools they can call ---
+	"clarification":            false, // asks the user and waits
+	"datadog_containers_query": true,  // no tools; drafts a query
+	"llm":                      true,  // no tools
+	"loganalysis":              true,  // no tools; reads the data it is given
+	"nudgebee":                 true,  // nudgebee_* reads only (agents/agent_nudgebee.go)
+	"service_dependency_graph": true,  // resource search and knowledge-graph reads
+	"visualizer":               true,  // no tools
+
+	// --- Workflow tasks ---
+	"core.print":                        true,
+	"core.switch":                       true,
+	"core.wait":                         true,
+	"crypto.decode":                     true,
+	"crypto.decrypt":                    true,
+	"crypto.encode":                     true,
+	"crypto.encrypt":                    true,
+	"crypto.hash":                       true,
+	"network.dns":                       true,
+	"network.ntp":                       true,
+	"network.ping":                      true,
+	"network.ssl":                       true,
+	"network.traceroute":                true,
+	"network.whois":                     true,
+	"notifications.read_thread":         true,
+	"observability.log_groups":          true,
+	"security.get_image_candidate_scan": true,
+	"tickets.get":                       true,
+	"tickets.get_comments":              true,
+
+	"core.approval":                     false, // posts the approval request
+	"events.add_evidence":               false,
+	"events.store":                      false,
+	"google_chat.join_space":            false,
+	"k8s.continuous_rightsize":          false,
+	"k8s.horizontal_rightsize":          false,
+	"k8s.node_graceful_shutdown":        false,
+	"k8s.pod_delete":                    false,
+	"k8s.profile":                       false,
+	"k8s.pv_rightsize":                  false,
+	"k8s.vertical_rightsize":            false,
+	"k8s.workload_restart":              false,
+	"notifications.add_channel_members": false,
+	"notifications.add_reaction":        false,
+	"notifications.create_channel":      false,
+	"notifications.dm":                  false,
+	"notifications.email":               false,
+	"notifications.im":                  false,
+	"security.scan_image_candidate":     false, // pulls an image onto a node
+	"slack.join_channel":                false,
+	"tickets.acknowledge":               false,
+	"tickets.add_comment":               false,
+	"tickets.assign":                    false,
+	"tickets.create":                    false,
+	"tickets.escalate":                  false,
+	"tickets.resolve":                   false,
+	"tickets.transition":                false,
+	"tickets.update":                    false,
+	"vertical_rightsize_generate":       false, // queues a rightsizing scan
+}
+
+// NarrowCapabilityReads reports whether a narrow capability only reads. False
+// for one that can change something and for one whose effect is unknown, so a
+// caller deciding what may run without approval fails closed.
+func NarrowCapabilityReads(name string) bool {
+	return capabilityScopeTable[name] == CapabilityScopeNarrow && narrowCapabilityReads[name]
+}
+
 // ClassifyCapability returns the checked-in scope for a capability name.
 // found is false for anything not yet in capabilityScopeTable; callers must
 // treat that as CapabilityScopeUnclassified, never assume narrow.

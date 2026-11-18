@@ -576,8 +576,15 @@ func TestSOPStepBucket_ReadsAndReasoning(t *testing.T) {
 	unquoted.ExcerptFound = false
 	assert.Equal(t, SOPBucketNeedsApproval, sopStepBucket(unquoted), "a step not found in the document is not trusted to run unattended")
 
-	narrowRead := SOPReviewStep{StepType: SOPStepCheck, Capability: "promql_query", Scope: "narrow", Effect: "read", ExcerptFound: true}
+	narrowRead := SOPReviewStep{StepType: SOPStepCheck, Capability: "metrics_list", Scope: "narrow", Effect: "read", ExcerptFound: true}
 	assert.Equal(t, SOPBucketAutomatic, sopStepBucket(narrowRead))
+
+	narrowMislabelled := SOPReviewStep{StepType: SOPStepCommand, Capability: "k8s.workload_restart", Scope: "narrow", Effect: "read", ExcerptFound: true}
+	assert.Equal(t, SOPBucketNeedsApproval, sopStepBucket(narrowMislabelled), "the model's read label never lets a narrow capability that changes things run unattended")
+
+	narrowUnknown := narrowRead
+	narrowUnknown.Capability = "datadog_log_query"
+	assert.Equal(t, SOPBucketNeedsApproval, sopStepBucket(narrowUnknown), "a narrow capability whose effect is unknown needs approval")
 
 	narrowWrite := SOPReviewStep{StepType: SOPStepCommand, Capability: "k8s.workload_restart", Scope: "narrow", Effect: "write", ExcerptFound: true}
 	assert.Equal(t, SOPBucketNeedsApproval, sopStepBucket(narrowWrite), "a narrow capability that writes needs approval")
