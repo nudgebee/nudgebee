@@ -10,6 +10,7 @@ import (
 
 	"nudgebee/collector/cloud/common"
 
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -25,6 +26,14 @@ func TestExecuteCliErrorStatus(t *testing.T) {
 	// before its own 180s timeout.
 	requestDeadline := fmt.Errorf("AWS CLI command failed: command cancelled: %w", context.DeadlineExceeded)
 	pipedFailure := fmt.Errorf("gcloud CLI command failed: pipeline stage %q failed: %w", "grep bar", &common.CommandExitError{ExitCode: 1})
+	credFailure := &smithy.GenericAPIError{Code: "AccessDenied", Message: "User is not authorized to perform: sts:AssumeRole"}
+	// The shape awsCliEnv gets from cfg.Credentials.Retrieve when the cross-account
+	// role can't be assumed: the credentials cache wraps the STS operation error.
+	assumeRoleDenied := fmt.Errorf("failed to refresh cached credentials, %w", &smithy.OperationError{
+		ServiceID:     "STS",
+		OperationName: "AssumeRole",
+		Err:           credFailure,
+	})
 
 	tests := []struct {
 		name string
@@ -39,6 +48,8 @@ func TestExecuteCliErrorStatus(t *testing.T) {
 		{"a command outcome wins over a hang-up", hungUp, exitFailure, http.StatusUnprocessableEntity},
 		{"a command stopped by the request deadline ran out of time", live, requestDeadline, http.StatusGatewayTimeout},
 		{"a piped command that exited non-zero", live, pipedFailure, http.StatusUnprocessableEntity},
+		{"a credential retrieval failure is not a server error", live, credFailure, http.StatusUnprocessableEntity},
+		{"a denied AssumeRole from the credentials cache is not a server error", live, assumeRoleDenied, http.StatusUnprocessableEntity},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1622,7 +1622,7 @@ func executeCliErrorStatus(requestCtx context.Context, err error) int {
 	// rather than a typed timeout; both mean it ran out of time.
 	case errors.As(err, &timeoutErr), errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout
-	case common.IsCommandOutcome(err):
+	case common.IsCommandOutcome(err), account.IsAuthFailure(err):
 		return http.StatusUnprocessableEntity
 	case requestCtx.Err() != nil:
 		return statusClientClosedRequest

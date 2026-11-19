@@ -10,11 +10,15 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
-// isAuthFailure reports whether err indicates a credential or permission
+// IsAuthFailure reports whether err indicates a credential or permission
 // problem (revoked SP, expired key, missing role) requiring operator action.
 // 429s, 5xx, timeouts, and unknown errors return false and are treated as
 // transient — the agent stays CONNECTED so the per-feature error is recorded
 // in connection_status but no false "agent disconnected" alert fires.
+func IsAuthFailure(err error) bool {
+	return isAuthFailure(err)
+}
+
 func isAuthFailure(err error) bool {
 	if err == nil {
 		return false
