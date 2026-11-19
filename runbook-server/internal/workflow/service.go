@@ -4485,7 +4485,12 @@ func (s *Service) ExecuteTask(ctx *security.RequestContext, accountId, taskType 
 			// Separate configs and secrets
 			configMap := make(map[string]any)
 			secretMap := make(map[string]any)
+			// Same rule as a run (RestrictToAccountConfigs): no tenant read, no tenant-scoped rows.
+			restrictToAccount := !sc.HasTenantAccess(security.SecurityAccessTypeRead)
 			for _, cfg := range configs {
+				if restrictToAccount && cfg.IsTenantScoped() {
+					continue
+				}
 				if cfg.Type == model.ConfigTypeSecret {
 					secretMap[cfg.Key] = cfg.Value
 				} else {
