@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import {
   chooseFilter,
+  expectColumnSorted,
   expandableServiceRow,
   firstFilterOption,
   isResourcesListing,
@@ -8,8 +9,6 @@ import {
   nextQueryMatching,
   openDrilldown,
   openServicesTab,
-  orderBy,
-  parseCurrency,
   regionFilter,
   serviceNameAt,
   serviceNameFilter,
@@ -26,7 +25,6 @@ import {
   RESOURCE_COLUMNS,
   ROW_ACTIONS,
   SERVICE_COLUMNS,
-  SORT_FIELD,
 } from "./servicesConstants";
 
 // Infra > Cloud > AWS > Services — the per-service cost listing rendered by
@@ -47,7 +45,7 @@ const NO_RESOURCE_ROWS_HINT =
   "No listed service carries a positive resource count outside the ECS special case, so the Resources drill-down " +
   "has no row to open. Point AWS_CLUSTER_NAME at an account with inventoried resources to cover this journey.";
 
-test("AWS Services sanity - open the AWS account, select the Services tab, verify the six named columns, the date range, the download control and the Service Name, Region and Tag Key filters render", { tag: ["@dev", "@sanity", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services sanity - open the AWS account, select the Services tab, verify the six named columns, the date range, the download control and the Service Name, Region and Tag Key filters render", { tag: ["@dev", "@test", "@sanity", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const services = await openServicesTab(page);
@@ -74,7 +72,7 @@ test("AWS Services sanity - open the AWS account, select the Services tab, verif
   });
 });
 
-test("AWS Services sanity - open the Services tab, verify every listed row names a service, shows a resource count and a currency total cost, and the footer reports the row range", { tag: ["@dev", "@sanity", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services sanity - open the Services tab, verify every listed row names a service, shows a resource count and a currency total cost, and the footer reports the row range", { tag: ["@dev", "@test", "@sanity", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const services = await openServicesTab(page);
@@ -102,7 +100,7 @@ test("AWS Services sanity - open the Services tab, verify every listed row names
   });
 });
 
-test("AWS Services - pick a service in the Service Name filter, verify the listing request carries that service and only its row stays listed, clear the filter, verify the full listing returns", { tag: ["@dev", "@regression", "@search", "@oss"] }, async ({ page }) => {
+test("AWS Services - pick a service in the Service Name filter, verify the listing request carries that service and only its row stays listed, clear the filter, verify the full listing returns", { tag: ["@dev", "@test", "@regression", "@search", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const log = trackGroupingsQueries(page);
@@ -137,7 +135,7 @@ test("AWS Services - pick a service in the Service Name filter, verify the listi
   });
 });
 
-test("AWS Services - pick the first region in the Region filter, verify the listing request carries that region, the trigger shows it and no more rows than before stay listed", { tag: ["@dev", "@regression", "@search", "@oss"] }, async ({ page }) => {
+test("AWS Services - pick the first region in the Region filter, verify the listing request carries that region, the trigger shows it and no more rows than before stay listed", { tag: ["@dev", "@test", "@regression", "@search", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const log = trackGroupingsQueries(page);
@@ -162,61 +160,39 @@ test("AWS Services - pick the first region in the Region filter, verify the list
   expect(await services.servicesRows.count()).toBeLessThanOrEqual(baseline);
 });
 
-test("AWS Services - click the Total Cost header, verify the listing re-requests costs ascending and the listed costs rise down the page, click it again, verify they fall", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services - click the Total Cost header, verify the listed costs rise down the page, click it again, verify they fall", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
-  const log = trackGroupingsQueries(page);
   const services = await openServicesTab(page);
   const rowCount = await serviceRowCount(services);
   test.skip(rowCount < 2, "Sorting needs at least two listed services to compare.");
 
-  // The listing mounts sorted by Total Cost descending (CloudAccountServices.tsx:104-107),
-  // so the first click flips it to ascending (CustomTable.jsx:836-846).
-  const readCosts = async (): Promise<number[]> => {
-    const texts = await services.columnCells(COLUMN.totalCost).allInnerTexts();
-    return texts.map(parseCurrency).filter((v): v is number => v !== null);
-  };
-  const isSorted = (values: number[], ascending: boolean): boolean =>
-    values.every((v, i) => i === 0 || (ascending ? v >= values[i - 1] : v <= values[i - 1]));
-
+  // The listing mounts sorted by Total Cost descending, so the first click flips it to ascending.
+  // Sort and page slice run in the browser since #39707, so the check is the rendered order, not a request.
   await test.step("First click sorts ascending", async () => {
-    const before = log.entries.length;
     await services.sortHandle("Total Cost").click();
-    const sent = await nextQueryMatching(log, before, (e) => isServicesListing(e) && orderBy(e.query)?.order === "asc_nulls_last", "an ascending listing");
-    expect(orderBy(sent.query)).toEqual({ column: SORT_FIELD["Total Cost"], order: "asc_nulls_last" });
-    await waitForServices(services);
-    expect(isSorted(await readCosts(), true)).toBe(true);
+    await expectColumnSorted(services, COLUMN.totalCost, true);
   });
 
   await test.step("Second click sorts descending", async () => {
-    const before = log.entries.length;
     await services.sortHandle("Total Cost").click();
-    const sent = await nextQueryMatching(log, before, (e) => isServicesListing(e) && orderBy(e.query)?.order === "desc_nulls_last", "a descending listing");
-    expect(orderBy(sent.query)).toEqual({ column: SORT_FIELD["Total Cost"], order: "desc_nulls_last" });
-    await waitForServices(services);
-    expect(isSorted(await readCosts(), false)).toBe(true);
+    await expectColumnSorted(services, COLUMN.totalCost, false);
   });
 });
 
-test("AWS Services - click the Estimated Savings header, verify the listing request switches its order column to estimated savings ascending", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services - click the Estimated Savings header, verify the listed savings rise down the page", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
-  const log = trackGroupingsQueries(page);
   const services = await openServicesTab(page);
   const rowCount = await serviceRowCount(services);
   test.skip(rowCount === 0, NO_SERVICES_HINT);
 
-  const before = log.entries.length;
-  await services.sortHandle("Estimated Savings").click();
-
   // A column that was not the active sort starts ascending (CustomTable.jsx:841).
-  const sent = await nextQueryMatching(log, before, (e) => isServicesListing(e) && orderBy(e.query)?.column === SORT_FIELD["Estimated Savings"], "a listing ordered by savings");
-  expect(orderBy(sent.query)).toEqual({ column: SORT_FIELD["Estimated Savings"], order: "asc_nulls_last" });
-  await waitForServices(services);
-  await expect(services.servicesRows.first().or(services.servicesEmpty)).toBeVisible();
+  await services.sortHandle("Estimated Savings").click();
+  await expectColumnSorted(services, COLUMN.estimatedSavings, true);
 });
 
-test("AWS Services - expand a service row, verify the Resources drill-down requests that service's resources and lists them under the seven resource columns with Type, Region and Tag Key filters, collapse the row, verify the drill-down closes", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services - expand a service row, verify the Resources drill-down requests that service's resources and lists them under the seven resource columns with Type, Region and Tag Key filters, collapse the row, verify the drill-down closes", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const log = trackGroupingsQueries(page);
@@ -251,7 +227,7 @@ test("AWS Services - expand a service row, verify the Resources drill-down reque
   });
 });
 
-test("AWS Services - expand a service row and open Cost Trend, verify the card titles itself Cost Trend and renders its Frequency filter and chart canvas", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services - expand a service row and open Cost Trend, verify the card titles itself Cost Trend and renders its Frequency filter and chart canvas", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const services = await openServicesTab(page);
@@ -269,7 +245,7 @@ test("AWS Services - expand a service row and open Cost Trend, verify the card t
   await expect(services.drilldownTab(DRILLDOWN_TABS[1])).toHaveAttribute("aria-selected", "true");
 });
 
-test("AWS Services - expand a service row and open Recommendations, verify the drill-down renders its Category filter and six columns or empty panel, set Category to Security, verify the trigger commits it and the table settles", { tag: ["@dev", "@regression", "@search", "@oss"] }, async ({ page }) => {
+test("AWS Services - expand a service row and open Recommendations, verify the drill-down renders its Category filter and six columns or empty panel, set Category to Security, verify the trigger commits it and the table settles", { tag: ["@dev", "@test", "@regression", "@search", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const services = await openServicesTab(page);
@@ -303,7 +279,7 @@ test("AWS Services - expand a service row and open Recommendations, verify the d
   });
 });
 
-test("AWS Services - expand a service row, expand its first resource in the Resources drill-down, verify the Details panel renders the resource's identity blocks, collapse it, verify the panel closes", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services - expand a service row, expand its first resource in the Resources drill-down, verify the Details panel renders the resource's identity blocks, collapse it, verify the panel closes", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const services = await openServicesTab(page);
@@ -326,7 +302,7 @@ test("AWS Services - expand a service row, expand its first resource in the Reso
   await expect(services.resourceDetailsPanel).toBeHidden({ timeout: 15000 });
 });
 
-test("AWS Services - open the date range and choose Last Month, verify the trigger reads Last Month and the listing re-requests a spend window covering the previous calendar month", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services - open the date range and choose Last Month, verify the trigger reads Last Month and the listing re-requests a spend window covering the previous calendar month", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const log = trackGroupingsQueries(page);
@@ -362,7 +338,7 @@ test("AWS Services - open the date range and choose Last Month, verify the trigg
   await expect(services.servicesRows.first().or(services.servicesEmpty)).toBeVisible();
 });
 
-test("AWS Services - open a service row's actions menu, verify the Start, Stop, Terminate and Add Alarms actions are listed but every one is disabled, press Escape, verify the menu closes with the listing untouched", { tag: ["@dev", "@regression", "@negative", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services - open a service row's actions menu, verify the Start, Stop, Terminate and Add Alarms actions are listed but every one is disabled, press Escape, verify the menu closes with the listing untouched", { tag: ["@dev", "@test", "@regression", "@negative", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const services = await openServicesTab(page);
@@ -384,10 +360,9 @@ test("AWS Services - open a service row's actions menu, verify the Start, Stop, 
   await expect(services.servicesRows).toHaveCount(rowCount);
 });
 
-test("AWS Services - read the footer's total, when it exceeds one page go to page 2 and verify the request offsets by ten and the footer starts at row 11, otherwise verify no second page is offered", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("AWS Services - read the footer's total, when it exceeds one page go to page 2 and verify the footer starts at row 11 and lists other services, otherwise verify no second page is offered", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
-  const log = trackGroupingsQueries(page);
   const services = await openServicesTab(page);
   const rowCount = await serviceRowCount(services);
   test.skip(rowCount === 0, NO_SERVICES_HINT);
@@ -402,11 +377,13 @@ test("AWS Services - read the footer's total, when it exceeds one page go to pag
     return;
   }
 
-  const before = log.entries.length;
+  // Whole rows, not names: one service can be listed once per linked account.
+  const firstPage = await services.servicesRows.allInnerTexts();
   await services.pageButton(2).click();
-  const sent = await nextQueryMatching(log, before, (e) => isServicesListing(e) && e.variables.offset === rowCount, "a second-page listing");
-  expect(sent.variables.offset).toBe(rowCount);
   await expect(services.paginationSummary).toHaveText(new RegExp(`^Showing ${rowCount + 1}-`), { timeout: 30000 });
   await expect(services.currentPageButton(2)).toHaveAttribute("aria-current", /true|page/);
   await expect(services.pageButton(2)).toHaveCount(0);
+  const secondPage = await services.servicesRows.allInnerTexts();
+  expect(secondPage.length).toBeGreaterThan(0);
+  expect(secondPage.filter((row) => firstPage.includes(row))).toEqual([]);
 });

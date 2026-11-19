@@ -1,4 +1,5 @@
 import { Page, Locator, expect } from "@playwright/test";
+import { AccountProvider, ResolvedAccount, resolveCloudAccount } from "./utils/cloudAccountResolver";
 
 export class CommonLocators {
   protected page: Page;
@@ -57,6 +58,21 @@ export class CommonLocators {
 
   async openCloudAccountsFromSidenav() {
     await this.openInfraSection(this.SidenavInfraCloud, /cloud-account/);
+  }
+
+  // Opens the account's page by id instead of typing its name: the header dropdown adopts the URL's account.
+  // `wanted` is the env name; when it no longer matches, the closest active account of that provider is used.
+  async openCloudAccount(provider: AccountProvider, wanted: string | undefined): Promise<ResolvedAccount> {
+    const account = await resolveCloudAccount(this.page, provider, wanted);
+    if (!account) {
+      throw new Error(`No active ${provider} account on ${process.env.BASE_URL} (wanted '${wanted ?? "(not set)"}')`);
+    }
+    const target = provider === "SelfHosted" ? `/vm?accountId=${account.id}#summary` : `/cloud-account/details/${account.id}#summary`;
+    await this.page.goto(target);
+    const escaped = account.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    await expect(this.page.locator("#global-cluster-filter #auto-complete-global-cluster")).toHaveValue(new RegExp(escaped, "i"), { timeout: 30000 });
+    console.log(`Selected cloud account: ${account.name}`);
+    return account;
   }
 
   // Picks a cloud account in the global account autocomplete.

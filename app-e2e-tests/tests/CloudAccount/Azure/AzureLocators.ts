@@ -159,12 +159,7 @@ export class AzureLocators extends CommonLocators {
       return;
     }
 
-    await this.openCloudAccountsFromSidenav();
-    console.log("Navigated to cloud account via sidenav");
-
-    const azureSearchTerm = process.env.AZURE_CLUSTER_NAME || "iteration-azure";
-    await this.page.waitForTimeout(500);
-    await this.selectCloudAccount(azureSearchTerm);
+    await this.openCloudAccount("Azure", process.env.AZURE_CLUSTER_NAME || "iteration-azure");
 
     await this.page.waitForURL(/cloud-account/, { timeout: 15000 });
     await this.page.waitForLoadState("networkidle");
