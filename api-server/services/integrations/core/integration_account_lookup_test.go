@@ -231,3 +231,52 @@ func TestGetIntegrationIdByConfig(t *testing.T) {
 		assert.NoError(t, pkgMock.ExpectationsWereMet())
 	})
 }
+
+func TestIntegrationNameByID(t *testing.T) {
+	nameQuery := `(?s)SELECT name\s+FROM integrations\s+WHERE tenant_id = \$1\s+AND id = \$2`
+
+	t.Run("returns the stored name for the tenant's integration", func(t *testing.T) {
+		pkgMock.ExpectQuery(nameQuery).
+			WithArgs(testTenant, "id-1").
+			WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("nb_dev_vertex_hosted_qwen"))
+
+		got, err := integrationNameByID(ctxForTenant(t, testTenant), "id-1")
+		require.NoError(t, err)
+		assert.Equal(t, "nb_dev_vertex_hosted_qwen", got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("no row in this tenant returns empty", func(t *testing.T) {
+		pkgMock.ExpectQuery(nameQuery).
+			WithArgs(testTenant, "other-tenant-id").
+			WillReturnRows(sqlmock.NewRows([]string{"name"}))
+
+		got, err := integrationNameByID(ctxForTenant(t, testTenant), "other-tenant-id")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("empty id skips the query", func(t *testing.T) {
+		got, err := integrationNameByID(ctxForTenant(t, testTenant), "")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("nil context fails closed without querying", func(t *testing.T) {
+		_, err := integrationNameByID(nil, "id-1")
+		require.Error(t, err)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("query error is wrapped", func(t *testing.T) {
+		dbErr := errors.New("connection refused")
+		pkgMock.ExpectQuery(nameQuery).WithArgs(testTenant, "id-1").WillReturnError(dbErr)
+
+		_, err := integrationNameByID(ctxForTenant(t, testTenant), "id-1")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, dbErr)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+}

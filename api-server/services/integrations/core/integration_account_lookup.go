@@ -156,6 +156,36 @@ func GetIntegrationTypeByID(ctx *security.RequestContext, integrationId string) 
 	return types[0], nil
 }
 
+// integrationNameByID returns the stored name of the caller's tenant's integration
+// with that id, or "" when there is no such integration.
+func integrationNameByID(ctx *security.RequestContext, integrationId string) (string, error) {
+	if integrationId == "" {
+		return "", nil
+	}
+	if ctx == nil || ctx.GetSecurityContext() == nil {
+		return "", errors.New("integrationNameByID: missing security context")
+	}
+
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return "", fmt.Errorf("integrationNameByID: failed to get database manager: %w", err)
+	}
+
+	var names []string
+	if err := dbms.Db.Select(&names, `
+		SELECT name
+		FROM integrations
+		WHERE tenant_id = $1
+		  AND id = $2
+	`, ctx.GetSecurityContext().GetTenantId(), integrationId); err != nil {
+		return "", fmt.Errorf("integrationNameByID: query failed: %w", err)
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	return names[0], nil
+}
+
 // GetAccountDefaultFlag reads the current value of one of the
 // default_*_provider flags for one account's link to an integration — false
 // if unlinked or unset. Read-side mirror of writeAccountDefault's own lookup

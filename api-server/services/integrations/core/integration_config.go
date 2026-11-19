@@ -2451,6 +2451,16 @@ func TestIntegrationConnectionByConfig(
 	}
 	if integrationID != "" {
 		configValues = append(configValues, IntegrationConfigValue{Name: IntegrationID, Value: integrationID})
+		// Like the save path, give ValidateConfig the edited row's name so it can exclude itself.
+		if !slices.ContainsFunc(configValues, func(v IntegrationConfigValue) bool { return v.Name == IntegrationConfigName }) {
+			name, err := integrationNameByID(ctx, integrationID)
+			if err != nil {
+				return nil, err
+			}
+			if name != "" {
+				configValues = append(configValues, IntegrationConfigValue{Name: IntegrationConfigName, Value: name})
+			}
+		}
 	}
 	validationErrors := integration.ValidateConfig(ctx.GetSecurityContext(), configValues, accountID)
 	if len(validationErrors) > 0 {
