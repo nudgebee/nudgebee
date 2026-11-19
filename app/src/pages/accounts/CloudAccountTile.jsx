@@ -17,6 +17,7 @@ import { Label } from '@ui/Label';
 import Tooltip from '@ui/Tooltip';
 import { eventBridgeStatus, newestTimestamp } from '@lib/eventBridgeStatus';
 import { stackRemovedReason } from '@lib/awsStackStatus';
+import { accountConnectionStatus } from '@lib/accountConnectionStatus';
 import { hasWriteAccess, canManage } from '@lib/auth';
 import { ListingLayout } from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
@@ -69,13 +70,14 @@ const EVENTBRIDGE_INSTRUCTIONS = `### Enable Real-Time Resource Events
    - The stack automatically covers all enabled AWS regions.`;
 
 const TABLE_HEADERS = [
-  { name: 'Name', width: '20%' },
-  { name: 'Created At', width: '11%' },
-  { name: 'Created By', width: '11%' },
-  { name: 'Account Number', width: '17%' },
+  { name: 'Name', width: '18%' },
+  { name: 'Created At', width: '10%' },
+  { name: 'Created By', width: '10%' },
+  { name: 'Account Number', width: '15%' },
   { name: 'Status', width: '9%' },
-  { name: 'Environment', width: '13%' },
-  { name: 'Real-Time Events', width: '14%' },
+  { name: 'Connection', width: '12%' },
+  { name: 'Environment', width: '11%' },
+  { name: 'Real-Time Events', width: '10%' },
   { name: '', width: '5%' },
 ];
 
@@ -100,6 +102,23 @@ const renderStatus = (item) => {
     }
   }
   return <Label text={item.status || '-'} />;
+};
+
+// The Connection cell: whether Nudgebee can still reach the account. The Status
+// cell is the user's enable switch, so it reads "active" for an account whose
+// credentials the provider has rejected (#44702). '-' until an agent reports.
+const renderConnection = (item) => {
+  const status = accountConnectionStatus(item.agents);
+  if (!status) {
+    return <Text value='-' />;
+  }
+  return (
+    <Tooltip title={status.tooltip}>
+      <span>
+        <Label text={status.text} tone={status.tone} />
+      </span>
+    </Tooltip>
+  );
 };
 
 // Per-provider wording for the Rotate credential modal. A credential belongs to
@@ -572,6 +591,7 @@ const CloudAccountTile = ({ cloudProvider, title, AddAccountModalComponent, addA
         { component: <Text value={item?.created_by_name || '-'} /> },
         { component: <Text value={item.account_number || '-'} /> },
         { component: renderStatus(item) },
+        { component: renderConnection(item) },
         { component: <AccountEnvText accountName={item.account_name} accountEnv={item.account_env} /> },
         { component: renderRealtimeEvents(item) },
         { component: <ThreeDotsMenu sx={{ ...action.primary }} menuItems={getMenuItems(item)} data={item} onMenuClick={onMenuClick} /> },

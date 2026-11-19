@@ -69,6 +69,7 @@ import CopyButton from '@shared/buttons/CopyButton';
 import AccountEnvToggle, { accountEnvTooltip, DEFAULT_ACCOUNT_ENV } from '@shared/forms/AccountEnvToggle';
 import AccountEnvText from '@shared/format/AccountEnvText';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
+import { accountConnectionStatus } from '@lib/accountConnectionStatus';
 import RefreshButton from '@shared/buttons/RefreshButton';
 import { EmptyState } from '@ui/EmptyState';
 import AddIcon from '@mui/icons-material/Add';
@@ -87,16 +88,37 @@ const MAX_REPLICAS_ATTR = 'max_replicas';
 // The status each page opens on; relaxed to "all" once if it returns nothing.
 const DEFAULT_STATUS_FILTER = 'active';
 
+// The Connection cell: whether the cluster's agent is still reporting. The
+// Status cell is the user's enable switch, so it reads "active" for a cluster
+// whose agent stopped connecting (#44702). '-' until the agent health arrives,
+// which it does on a later fetch than the account list.
+const connectionCell = (health) => {
+  const status = accountConnectionStatus(health ? [health] : []);
+  if (!status) {
+    return { text: '-' };
+  }
+  return {
+    component: (
+      <Tooltip title={status.tooltip}>
+        <span>
+          <Label text={status.text} tone={status.tone} />
+        </span>
+      </Tooltip>
+    ),
+  };
+};
+
 const K8sIntegrationTile = () => {
   const headers = [
     'Name',
     { name: 'Status', width: '10%' },
-    { name: 'Environment', width: '10%' },
-    { name: 'Installed At', width: '10%' },
+    { name: 'Connection', width: '11%' },
+    { name: 'Environment', width: '9%' },
+    { name: 'Installed At', width: '9%' },
     { name: 'Last Connected At', width: '10%' },
-    { name: 'Created By', width: '15%' },
-    { name: 'K8s Version', width: '10%' },
-    { name: 'Installed Agent Version', width: '20%' },
+    { name: 'Created By', width: '12%' },
+    { name: 'K8s Version', width: '9%' },
+    { name: 'Installed Agent Version', width: '15%' },
     '',
   ];
 
@@ -285,6 +307,7 @@ const K8sIntegrationTile = () => {
               {
                 component: <Label text={item.status} />,
               },
+              connectionCell(health),
               {
                 component: <AccountEnvText accountName={item.account_name} accountEnv={item.account_env} />,
               },
@@ -352,12 +375,13 @@ const K8sIntegrationTile = () => {
         prevData.map((itemData) => {
           const item = healthByAccountId.get(itemData[0].drilldownQuery.id);
           const updatedItemData = [...itemData];
-          // Column indices below account for the Environment column inserted at
-          // index 2 (after Status): Last Connected At → 4, K8s Version → 6,
-          // Installed Agent Version → 7.
-          updatedItemData[4] = item?.last_connected_at ? { component: <Datetime value={item.last_connected_at} /> } : { text: '-' };
-          updatedItemData[6] = { text: item?.k8s_version || '-' };
-          updatedItemData[7] = { text: item?.version || '-' };
+          // Column indices below account for the Connection column at index 2
+          // and the Environment column at index 3 (both after Status): Last
+          // Connected At → 5, K8s Version → 7, Installed Agent Version → 8.
+          updatedItemData[2] = connectionCell(item);
+          updatedItemData[5] = item?.last_connected_at ? { component: <Datetime value={item.last_connected_at} /> } : { text: '-' };
+          updatedItemData[7] = { text: item?.k8s_version || '-' };
+          updatedItemData[8] = { text: item?.version || '-' };
           return updatedItemData;
         })
       );
