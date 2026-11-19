@@ -17,6 +17,17 @@
         "rds:Describe*"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "PerformanceInsightsReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "pi:GetResourceMetrics",
+        "pi:DescribeDimensionKeys",
+        "pi:ListAvailableResourceMetrics",
+        "pi:GetDimensionKeyDetails"
+      ],
+      "Resource": "*"
     }
   ]
 }
