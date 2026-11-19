@@ -292,8 +292,8 @@ describe('RBAC enforcement matrix — built-in (system) roles', () => {
   // actions.yaml grants them a handful of mutation-classified actions, so the
   // built-in role viewer legitimately shows Write/Execute ticks for them. Most
   // are self-service (own API tokens, own default tenant, chat conversations,
-  // ticket creation) and several are re-gated in their handler
-  // (users_update_status → canAdministerUsers).
+  // ticket creation) and several are re-gated in their handler — see
+  // systemRoleGrants.ts's CANMANAGE_GATED_ACTIONS and ACCOUNT_WRITE_GATED_ACTIONS.
   //
   // This is a CHARACTERIZATION pin, not an aspiration: it freezes the current
   // mutation surface of each read-only role so that granting one a NEW mutation
@@ -302,11 +302,8 @@ describe('RBAC enforcement matrix — built-in (system) roles', () => {
     tenant_admin_readonly: [
       'ai_conversations:Write',
       'ai_generation:Execute',
-      'ai_memory:Execute',
       'ai_memory:Write',
       'ai_misc:Execute',
-      'ai_rca:Write',
-      'applications:Execute',
       // dashboards_execute_query: running a panel's queries, a read in effect.
       'dashboards:Execute',
       'events:Execute',
@@ -315,16 +312,13 @@ describe('RBAC enforcement matrix — built-in (system) roles', () => {
       'ml:Execute',
       'tickets:Write',
       'users:Write',
-      'workflows:Execute',
     ],
     account_admin_readonly: [
       'ai_conversations:Write',
       'ai_generation:Execute',
-      'ai_memory:Execute',
       'ai_memory:Write',
       'ai_misc:Execute',
-      'ai_rca:Write',
-      'applications:Execute',
+      'applications:Execute', // applications_convert_profile only
       // dashboards_execute_query: running a panel's queries, a read in effect.
       'dashboards:Execute',
       'events:Execute',
@@ -334,20 +328,16 @@ describe('RBAC enforcement matrix — built-in (system) roles', () => {
       'recommendations:Execute',
       'tickets:Write',
       'users:Write',
-      'workflows:Execute',
     ],
     k8s_namespace_admin_readonly: [
       'ai_conversations:Write',
       'ai_generation:Execute',
       'ai_misc:Execute',
-      'ai_rca:Write',
-      'applications:Execute',
       // dashboards_execute_query: running a panel's queries, a read in effect.
       'dashboards:Execute',
       'ml:Execute',
       'tickets:Write',
       'users:Write',
-      'workflows:Execute',
     ],
   };
 

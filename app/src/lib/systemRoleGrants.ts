@@ -85,7 +85,12 @@ const CANMANAGE_GATED = new Set<string>([
 // with no gate let every non-admin role holding it deactivate any user in
 // the tenant, including the tenant admin. Its users:Write siblings scope to
 // the caller's own row and carry no such gate, so only this action excludes.
-const CANMANAGE_GATED_ACTIONS = new Set<string>(['users_update_status']);
+// `ai_memory_generate_export` gates on requireTenantAdmin (llm-server) — same shape.
+const CANMANAGE_GATED_ACTIONS = new Set<string>(['users_update_status', 'ai_memory_generate_export']);
+
+// Gated on HasAccountAccess(Update/Create), which admits every full-admin tier
+// but only Read for any `_readonly` role — the mirror image of CANMANAGE_GATED_ACTIONS.
+const ACCOUNT_WRITE_GATED_ACTIONS = new Set<string>(['ai_upsert_rcaformat', 'applications_execute_profile', 'workflow_replay_execution']);
 
 export type ActionDef = { name?: string; comment?: string; permissions?: Array<{ role?: string }> };
 
@@ -115,6 +120,7 @@ export function deriveSystemRoleGrants(actions: ActionDef[]): SystemRoleGrant[] 
       // other than tenant_admin is shown holding this action only where its
       // own CanManage(...) gate would actually let it through.
       if (p.role !== 'tenant_admin' && CANMANAGE_GATED_ACTIONS.has(action.name)) continue;
+      if (p.role.endsWith('_readonly') && ACCOUNT_WRITE_GATED_ACTIONS.has(action.name)) continue;
       const byKey = byRole.get(p.role)!;
       if (!byKey.has(key)) byKey.set(key, new Map());
       byKey.get(key)!.set(action.name, action.comment?.trim() || action.name);

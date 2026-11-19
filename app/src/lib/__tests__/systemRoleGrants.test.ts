@@ -72,4 +72,29 @@ describe('systemRoleGrants', () => {
       }
     }
   });
+
+  it('excludes ai_memory_generate_export for every role except tenant_admin', () => {
+    const rows = deriveSystemRoleGrants(actions);
+    for (const role of DERIVED_SYSTEM_ROLE_KEYS) {
+      const memoryExecute = rows.find((r) => r.systemKey === role && r.module === 'ai_memory' && r.class === 'Execute');
+      const held = memoryExecute?.actions.some((a) => a.name === 'ai_memory_generate_export') ?? false;
+      expect(held).toBe(role === 'tenant_admin');
+    }
+  });
+
+  it('excludes account-write-gated actions for every readonly role, but keeps them for the matching full-admin tier', () => {
+    const accountWriteGated: Array<{ module: string; class: 'Write' | 'Execute'; action: string }> = [
+      { module: 'ai_rca', class: 'Write', action: 'ai_upsert_rcaformat' },
+      { module: 'applications', class: 'Execute', action: 'applications_execute_profile' },
+      { module: 'workflows', class: 'Execute', action: 'workflow_replay_execution' },
+    ];
+    const rows = deriveSystemRoleGrants(actions);
+    for (const role of DERIVED_SYSTEM_ROLE_KEYS) {
+      for (const { module, class: cls, action } of accountWriteGated) {
+        const row = rows.find((r) => r.systemKey === role && r.module === module && r.class === cls);
+        const held = row?.actions.some((a) => a.name === action) ?? false;
+        expect(held).toBe(!role.endsWith('_readonly'));
+      }
+    }
+  });
 });
