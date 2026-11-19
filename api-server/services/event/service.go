@@ -2968,6 +2968,25 @@ func dbTimePtr(t *time.Time) *time.Time {
 	return &u
 }
 
+// defaultEventTimes defaults created_at to now, and starts_at to created_at,
+// when the producer left them unset (#44687). Events from the investigate path
+// (trigger_investigation) carry no start time, and a NULL starts_at hides the
+// event from every starts_at-filtered read (the LLM events tools, triage
+// dedupe/correlation/chronic). It reports whether the caller set starts_at, so
+// an update without one keeps the stored value instead of overwriting it.
+func defaultEventTimes(event *Event) (startsAtGiven bool) {
+	if event.CreatedAt == nil {
+		t0 := time.Now().UTC()
+		event.CreatedAt = &t0
+	}
+	if event.StartsAt != nil {
+		return true
+	}
+	t := *event.CreatedAt
+	event.StartsAt = &t
+	return false
+}
+
 func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 	var cfg insertConfig
 	for _, o := range opts {
@@ -3048,7 +3067,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 				, subject_namespace = EXCLUDED.subject_namespace
 				, subject_name = EXCLUDED.subject_name
 				, status = EXCLUDED.status
-				, starts_at = EXCLUDED.starts_at
+				, starts_at = CASE WHEN $32 THEN EXCLUDED.starts_at ELSE COALESCE(events.starts_at, EXCLUDED.starts_at) END
 				, source = EXCLUDED.source
 				, service_key = EXCLUDED.service_key
 				, priority = EXCLUDED.priority
@@ -3099,10 +3118,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		Valid:  event.CloudResourceId != "",
 	}
 
-	if event.CreatedAt == nil {
-		t0 := time.Now().UTC()
-		event.CreatedAt = &t0
-	}
+	startsAtGiven := defaultEventTimes(&event)
 	// Stored in UTC whatever offset the sender used, so a resolve's end time and
 	// every other stored start compare on one clock (eventtypes.DBTime).
 	event.StartsAt = dbTimePtr(event.StartsAt)
@@ -3124,7 +3140,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 	// otherwise be handed, and publish, an id that names no event (#40181).
 	var storedId string
 	var isInsert bool
-	err = dbms.Db.QueryRow(query, id, event.FindingId, event.Title, event.Description, event.Source, event.AggregationKey, event.Priority, event.SubjectType, event.SubjectName, event.SubjectNamespace, event.SubjectNode, event.ServiceKey, event.Fingerprint, evidences, event.Tenant, event.AccountId, event.Status, event.FindingType, event.Cluster, event.StartsAt, labels, time.Now().UTC(), event.EndsAt, nullableCloudResourceId, event.Category, event.CreatedAt, event.Urgency, event.SubjectOwner, event.SubjectOwnerKind, nbStatus, cfg.deferPostProcess != nil).Scan(&storedId, &isInsert)
+	err = dbms.Db.QueryRow(query, id, event.FindingId, event.Title, event.Description, event.Source, event.AggregationKey, event.Priority, event.SubjectType, event.SubjectName, event.SubjectNamespace, event.SubjectNode, event.ServiceKey, event.Fingerprint, evidences, event.Tenant, event.AccountId, event.Status, event.FindingType, event.Cluster, event.StartsAt, labels, time.Now().UTC(), event.EndsAt, nullableCloudResourceId, event.Category, event.CreatedAt, event.Urgency, event.SubjectOwner, event.SubjectOwnerKind, nbStatus, cfg.deferPostProcess != nil, startsAtGiven).Scan(&storedId, &isInsert)
 	if err != nil {
 		slog.Error("event: failed to insert event", "error", err)
 		return id, err
