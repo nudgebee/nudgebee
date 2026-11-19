@@ -528,6 +528,85 @@ func TestNudgebeeNotificationDeliveriesListWithoutAnAlertReadsATimeWindow(t *tes
 	assert.NotContains(t, out, "note")
 }
 
+func TestNudgebeeNotificationDeliveriesListMatchesAnAlertName(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		where, _ := input["where"].(map[string]any)
+		switch {
+		case action == "notifications_list_deliveries":
+			assert.Equal(t, []any{
+				map[string]any{"title": map[string]any{"_ilike": "%QA44040LinkDown%"}},
+				map[string]any{"fingerprint": map[string]any{"_ilike": "%QA44040LinkDown%"}},
+			}, where["_or"])
+			assert.Equal(t, map[string]any{"_eq": "slack"}, where["platform"])
+			assert.Equal(t, map[string]any{"_eq": true}, where["is_final"])
+			since, err := time.Parse(time.RFC3339, where["created_at"].(map[string]any)["_gte"].(string))
+			require.NoError(t, err)
+			assert.WithinDuration(t, time.Now().Add(-48*time.Hour), since, time.Minute)
+			return http.StatusOK, `{"rows":[]}`
+		case input["group_by"] != nil:
+			t.Fatalf("an alert-name lookup reads no summary: the grouped table has no title")
+		}
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{
+		"alert": "QA44040LinkDown", "platform": "slack", "hours": float64(48),
+	}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	assert.Contains(t, out["note"], "No delivery in this window has a title or fingerprint containing this alert name")
+	assert.NotContains(t, out["note"], "only HIGH-priority alerts", "a name miss is not an event with no notification")
+}
+
+func TestNudgebeeNotificationDeliveriesListFlagsATruncatedWindow(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		if action == "notifications_list_deliveries" {
+			assert.Equal(t, float64(3), input["limit"])
+			return http.StatusOK, `{"rows":[{"status":"sent"},{"status":"sent"},{"status":"sent"}]}`
+		}
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{
+		"platform": "slack", "limit": float64(2),
+	}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	assert.Equal(t, true, out["truncated"])
+	assert.Len(t, out["deliveries"], 2)
+	assert.Contains(t, out["note"], "only the newest 2 deliveries in the window")
+	assert.Contains(t, out["note"], "NOT shown to be unsent")
+}
+
+// A name match can also be cut off at the limit; the missing firing must not
+// read as unsent then either.
+func TestNudgebeeNotificationDeliveriesListFlagsATruncatedAlertNameRead(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		if action == "notifications_list_deliveries" {
+			return http.StatusOK, `{"rows":[{"status":"sent"},{"status":"sent"},{"status":"sent"}]}`
+		}
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{
+		"alert": "QA44040LinkDown", "limit": float64(2),
+	}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	assert.Equal(t, true, out["truncated"])
+	assert.Contains(t, out["note"], "newest 2 deliveries matching that alert name")
+	assert.Contains(t, out["note"], "NOT shown to be unsent")
+}
+
 func TestNudgebeeNotificationDeliveriesListReportsAFailedRead(t *testing.T) {
 	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
 		return http.StatusForbidden, `{"error":"permission denied"}`

@@ -1244,6 +1244,12 @@ var nudgebeeNotificationRuleColumns = []string{
 	"delivery_mode", "notification_rule_mappings",
 }
 
+const nudgebeeNoAlertNameDeliveryNote = "No delivery in this window has a title or fingerprint containing this alert name. That does not show the alert was not sent: the name may differ from the delivery title, or the send may be older than the window (raise hours). Look up the alert's event_id or fingerprint and pass it instead."
+
+const nudgebeeDeliveryAlertTruncatedNote = "These are only the newest %d deliveries matching that alert name in the window, not all of them, so a firing missing from this list is NOT shown to be unsent. To check one firing, pass its event_id or fingerprint."
+
+const nudgebeeDeliveryWindowTruncatedNote = "These are only the newest %d deliveries in the window, not all of them, so an alert missing from this list is NOT shown to be unsent. To check one alert, pass its event_id, fingerprint or alert name."
+
 const nudgebeeNoAlertDeliveryNote = "No notification is recorded for this alert. Either it fired before delivery history starts (history_starts_at), or Nudgebee did not try to send it: it sends only HIGH-priority alerts that triage did not silence, and sends SLO breaches as SLO alerts. Check the alert's priority and triage status before concluding that a rule or channel is missing."
 
 // NudgebeeNotificationDeliveriesListTool reads delivery history: one row per
@@ -1259,12 +1265,13 @@ func (NudgebeeNotificationDeliveriesListTool) InferToolRequestType(ctx *security
 	return nudgebeeReadRequestType(ctx, input, conversation)
 }
 func (NudgebeeNotificationDeliveriesListTool) Description() string {
-	return "List what Nudgebee did with its notifications, newest first: one row per message and destination (a Slack, Microsoft Teams or Google Chat channel, a webhook, an email). status is sent, failed or not_sent; reason and error_code say why. routed_by is the decision made when the message was sent: the notification rules that sent it to that destination, \"default\" when it went to the default channel, \"requested\" when the sender named the channel, or the rule that stopped it. Use this first to answer why an alert did or did not reach a channel: pass the alert's event_id, and its fingerprint when you have it. Without them it reads a recent time window: summary counts its deliveries per status and destination with the latest reason, so one call shows failures and skipped sends; deliveries are the newest rows. history_starts_at is the oldest delivery still kept. Read-only."
+	return "List what Nudgebee did with its notifications, newest first: one row per message and destination (a Slack, Microsoft Teams or Google Chat channel, a webhook, an email). status is sent, failed or not_sent; reason and error_code say why. routed_by is the decision made when the message was sent: the notification rules that sent it to that destination, \"default\" when it went to the default channel, \"requested\" when the sender named the channel, or the rule that stopped it. Use this first to answer why an alert did or did not reach a channel: pass the alert's event_id, and its fingerprint when you have it; with only the alert's name, pass alert. Without them it reads a recent time window: summary counts its deliveries per status and destination with the latest reason, so one call shows failures and skipped sends; deliveries are the newest rows. history_starts_at is the oldest delivery still kept. Read-only."
 }
 func (NudgebeeNotificationDeliveriesListTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{
 		"event_id":    nudgebeeStringProperty("Id of the alert (event) whose notifications to read."),
 		"fingerprint": nudgebeeStringProperty("Fingerprint of the alert; matches every firing of it."),
+		"alert":       nudgebeeStringProperty("Alert name or part of it, for example QA44040LinkDown or a resource name; case-insensitive match on the delivery title or fingerprint within the hours window."),
 		"account_id":  nudgebeeStringProperty("Optional exact Nudgebee account id."),
 		"platform":    nudgebeeStringProperty("Optional platform, for example slack, ms_teams or google_chat."),
 		"status":      nudgebeeStringProperty("Optional status: sent, failed or not_sent."),
@@ -1285,6 +1292,13 @@ func (t NudgebeeNotificationDeliveriesListTool) Call(nbCtx core.NbToolContext, i
 	} {
 		if value != "" {
 			where[key] = map[string]any{"_eq": value}
+		}
+	}
+	alert := nudgebeeStringArg(input, "alert")
+	if alert != "" {
+		where["_or"] = []any{
+			map[string]any{"title": map[string]any{"_ilike": "%" + alert + "%"}},
+			map[string]any{"fingerprint": map[string]any{"_ilike": "%" + alert + "%"}},
 		}
 	}
 	if eventID == "" && fingerprint == "" {
@@ -1337,9 +1351,10 @@ func (t NudgebeeNotificationDeliveriesListTool) Call(nbCtx core.NbToolContext, i
 		}
 	}
 	result := map[string]any{"deliveries": parsed.Rows, "truncated": truncated, "limit": limit}
-	if eventID == "" && fingerprint == "" {
+	if eventID == "" && fingerprint == "" && alert == "" {
 		// The newest rows of a busy window are mostly sent; the summary shows the
-		// failures and skipped sends behind them without another call.
+		// failures and skipped sends behind them without another call. An alert-name
+		// lookup has none: the grouped table carries no title to filter on.
 		if summary := nudgebeeDeliverySummary(nbCtx, where); summary != nil {
 			result["summary"] = summary
 		}
@@ -1347,8 +1362,15 @@ func (t NudgebeeNotificationDeliveriesListTool) Call(nbCtx core.NbToolContext, i
 	if start := nudgebeeDeliveryHistoryStart(nbCtx); start != "" {
 		result["history_starts_at"] = start
 	}
-	if len(parsed.Rows) == 0 && (eventID != "" || fingerprint != "") {
+	switch {
+	case len(parsed.Rows) == 0 && (eventID != "" || fingerprint != ""):
 		result["note"] = nudgebeeNoAlertDeliveryNote
+	case len(parsed.Rows) == 0 && alert != "":
+		result["note"] = nudgebeeNoAlertNameDeliveryNote
+	case truncated && eventID == "" && fingerprint == "" && alert != "":
+		result["note"] = fmt.Sprintf(nudgebeeDeliveryAlertTruncatedNote, limit)
+	case truncated && eventID == "" && fingerprint == "":
+		result["note"] = fmt.Sprintf(nudgebeeDeliveryWindowTruncatedNote, limit)
 	}
 	nbCtx.Ctx.GetLogger().Info("nudgebee: read tool completed", "tool", t.Name(), "action", "notifications_list_deliveries")
 	out, err := json.Marshal(result)
