@@ -214,6 +214,12 @@ const featureRecommendedContent = (baseTitle, assistantName) => ({
     whenToTurnOn: 'Responders act on investigation answers directly and you want the weakly-supported ones to say so before someone does.',
     why: 'A separate grading pass, so a model that wrote a thin answer cannot also mark it confident. It costs one extra AI call per investigation, which is why it is per-tenant rather than always on.',
   },
+  LLM_TENANT_CONVERSATIONS: {
+    description:
+      'Lets a conversation start on several accounts at once. The assistant starts on the picked accounts and asks before using another one.',
+    whenToTurnOn: 'Questions in your company often span clusters or clouds, and the people asking can read the accounts involved.',
+    why: 'A conversation is hidden from anyone who cannot read every account it was given or used, so the team view shrinks as conversations span more accounts.',
+  },
   CUSTOM_ROLES: {
     description: 'Tenant-defined roles carrying module-level Read, Write and Execute grants, additive to the built-in roles.',
     whenToTurnOn:
@@ -269,6 +275,10 @@ const FEATURE_NAVIGATION = {
   AI_ANSWER_CONFIDENCE: {
     path: 'Ask {Assistant} › a completed investigation answer',
     reason: 'The badge sits on the answer itself, so it only appears once an investigation has run.',
+  },
+  LLM_TENANT_CONVERSATIONS: {
+    path: 'Ask {Assistant} › account picker',
+    reason: 'Lives inside the chat assistant panel — there is no dedicated screen to link to.',
   },
   WEBHOOK_LLM_RESOLUTION: { reason: 'Backend-only behavior — there is no screen it turns on or off.' },
   TRIAGE_LLM_SCORING: { reason: 'Backend-only behavior — there is no screen it turns on or off.' },
