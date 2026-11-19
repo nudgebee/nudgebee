@@ -7525,6 +7525,7 @@ type EventGroupingsRowResponse {
   distinct_aggregation_key: Json
   distinct_subject_name: Json
   distinct_subject_namespace: Json
+  distinct_subject_owner: Json
   count_priority_high: Int
   count_priority_medium: Int
   count_priority_low: Int

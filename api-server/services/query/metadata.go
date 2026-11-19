@@ -2101,6 +2101,13 @@ var table_metadata = map[string]TableDefinition{
 				Def:          "jsonb_agg(distinct subject_namespace)::text",
 				IsAggregated: true,
 			},
+			// The workloads a group's events fired on: a pod alert names the pod in
+			// subject_name, so count_subject_name counts replicas, not workloads.
+			"distinct_subject_owner": {
+				Type:         "json",
+				Def:          "jsonb_agg(distinct " + foldOwnerSQL + ")::text",
+				IsAggregated: true,
+			},
 			"count_priority_high": {
 				Type:         ColumnDefinitionTypeInt,
 				Def:          "count(case when priority = 'HIGH' then 1 end)",

@@ -48,6 +48,7 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import Tooltip from '@ui/Tooltip';
 import EventClassifyModal from './EventClassifyModal';
 import LabelFilter from './LabelFilter';
+import { asJsonArray, uniqueEventSubject, uniqueEventSubjectLabels } from './uniqueEventSubject';
 
 // API & Utils
 import k8sApi from '@api1/kubernetes';
@@ -261,6 +262,7 @@ const UNIQUE_COLS = [
   'distinct_status',
   'distinct_subject_name',
   'distinct_subject_namespace',
+  'distinct_subject_owner',
   'count_subject_name',
   'max_created_at',
   'fingerprint_first_seen_at',
@@ -268,20 +270,13 @@ const UNIQUE_COLS = [
 ];
 const UNIQUE_SORT_MAP = { computed_score: 'latest_computed_score', created_at: 'max_created_at', starts_at: 'max_created_at' };
 
-const asJsonArray = (value) => {
-  if (Array.isArray(value)) {
-    return value;
-  }
-  const parsed = safeJSONParse(value);
-  return Array.isArray(parsed) ? parsed : [];
-};
 const firstOfJson = (value) => asJsonArray(value)[0];
 
 // One fingerprint-grouped row -> the flat event shape buildRowData expects.
-// Fields that vary within a fingerprint show the latest occurrence, or a
-// "N workloads" summary when the fingerprint spans several subjects.
+// Fields that vary within a fingerprint show the latest occurrence; the subject
+// is the workload, with its pod/resource count (uniqueEventSubject).
 const mapUniqueRowToEvent = (g) => {
-  const multiSubject = (g.count_subject_name || 0) > 1;
+  const subject = uniqueEventSubject(g);
   const statusArr = asJsonArray(g.distinct_status);
   return {
     id: g.latest_event_id,
@@ -299,8 +294,9 @@ const mapUniqueRowToEvent = (g) => {
     status: deriveGroupAlertStatus(statusArr),
     created_at: g.max_created_at,
     starts_at: g.max_created_at,
-    subject_name: multiSubject ? `${g.count_subject_name} workloads` : firstOfJson(g.distinct_subject_name),
-    subject_namespace: multiSubject ? undefined : firstOfJson(g.distinct_subject_namespace),
+    subject_name: subject.name,
+    subject_namespace: subject.namespace,
+    unique_subject: subject,
     is_new_issue: g.is_new_issue,
     fingerprint_first_seen_at: g.fingerprint_first_seen_at,
     incident_member_count: 0,
@@ -1297,6 +1293,7 @@ const KubernetesEventsTable = ({
           const account = accountById?.get(item.account_id) ?? null;
           const cloudProvider = account?.cloud_provider || resolvedAccountType;
           const namespaceLabel = cloudProvider && cloudProvider !== 'K8s' ? 'svc' : 'ns';
+          const uniqueLabels = item.unique_subject ? uniqueEventSubjectLabels(item.unique_subject, namespaceLabel === 'ns') : null;
           row.push({
             component: (
               <Box
@@ -1309,7 +1306,7 @@ const KubernetesEventsTable = ({
                 }}
               >
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
-                  <Text showAutoEllipsis value={item.subject_name} />
+                  <Text showAutoEllipsis value={uniqueLabels ? uniqueLabels.title : item.subject_name} />
                   {item.is_new_issue && (
                     <Tooltip
                       title={`First seen: ${
@@ -1358,6 +1355,9 @@ const KubernetesEventsTable = ({
                 )}
                 {item.subject_owner && <Text value={`workload: ${item.subject_owner}`} secondaryText showAutoEllipsis />}
                 {item.subject_namespace && <Text value={`${namespaceLabel}: ${item.subject_namespace}`} secondaryText showAutoEllipsis />}
+                {uniqueLabels?.affected && (
+                  <Text value={uniqueLabels.affected} secondaryText showAutoEllipsis data-testid='unique-subject-affected' />
+                )}
               </Box>
             ),
           });
