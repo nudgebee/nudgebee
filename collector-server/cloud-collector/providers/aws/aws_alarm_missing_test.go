@@ -276,6 +276,100 @@ func TestQueueServiceRecommendsMissingAlarms(t *testing.T) {
 	}, alarmRules)
 }
 
+// RDS alarm recommendations keep the rule names, alarm names, dimension and data
+// keys the inline RDS builder produced, so existing rows are updated in place.
+func TestRdsAlarmRecommendations(t *testing.T) {
+	ctx := providers.NewCloudProviderContext(context.Background())
+	instance := func(meta map[string]any) providers.Resource {
+		base := map[string]any{"DBInstanceClass": "db.t3.small", "Engine": "postgres"}
+		for k, v := range meta {
+			base[k] = v
+		}
+		return providers.Resource{
+			Id:          "orders-db",
+			Arn:         "arn:aws:rds:us-east-1:111122223333:db:orders-db",
+			ServiceName: ServiceNameRDS,
+			Region:      "us-east-1",
+			Meta:        base,
+		}
+	}
+	rules := func(recs []providers.Recommendation) []string {
+		names := []string{}
+		for _, rec := range recs {
+			names = append(names, rec.RuleName)
+		}
+		return names
+	}
+	primary := []string{
+		"aws_rds_cpu_utilization_alarm_missing",
+		"aws_rds_freeable_memory_alarm_missing",
+		"aws_rds_free_storage_space_alarm_missing",
+		"aws_rds_disk_queue_depth_alarm_missing",
+		"aws_rds_read_latency_alarm_missing",
+		"aws_rds_write_latency_alarm_missing",
+		"aws_rds_database_connections_alarm_missing",
+	}
+
+	t.Run("a primary instance with no alarms", func(t *testing.T) {
+		recs := rdsAlarmRecommendations(ctx, instance(map[string]any{"AlarmDetails": []any{}}))
+		assert.ElementsMatch(t, primary, rules(recs))
+		for _, rec := range recs {
+			assert.False(t, rec.Unevaluated, rec.RuleName)
+			template := alarmTemplate(t, "rds", rec.RuleName)
+			assert.Equal(t, providers.RecommendationCategoryConfiguration, rec.CategoryName)
+			assert.Equal(t, providers.RecommendationSeverityFromString(template.Severity), rec.Severity, rec.RuleName)
+			assert.Equal(t, providers.RecommendationActionModify, rec.Action)
+			assert.Zero(t, rec.Savings)
+			assert.Equal(t, ServiceNameRDS, rec.ResourceServiceName)
+			assert.Equal(t, "orders-db", rec.ResourceId)
+			assert.Equal(t, template.Configuration.MetricName, rec.Data["metric_name"])
+			assert.Equal(t, template.AlarmType, rec.Data["alarm_type"])
+			assert.Equal(t, template.Description, rec.Data["reason"])
+			keys := []string{}
+			for k := range rec.Data {
+				keys = append(keys, k)
+			}
+			assert.ElementsMatch(t, []string{
+				"db_instance_id", "db_instance_arn", "db_instance_class", "db_instance_region", "db_instance_engine",
+				"metric_name", "threshold", "alarm_config", "alarm_type", "reason",
+			}, keys, rec.RuleName)
+			assert.Equal(t, "orders-db", rec.Data["db_instance_id"])
+			assert.Equal(t, "arn:aws:rds:us-east-1:111122223333:db:orders-db", rec.Data["db_instance_arn"])
+			assert.Equal(t, "db.t3.small", rec.Data["db_instance_class"])
+			assert.Equal(t, "us-east-1", rec.Data["db_instance_region"])
+			assert.Equal(t, "postgres", rec.Data["db_instance_engine"])
+			alarmConfig, ok := rec.Data["alarm_config"].(providers.AlarmCreationConfig)
+			require.True(t, ok, rec.RuleName)
+			assert.Equal(t, rec.RuleName+"-orders-db", alarmConfig.AlarmName)
+			assert.Equal(t, []providers.AlarmDimension{{Name: "DBInstanceIdentifier", Value: "orders-db"}}, alarmConfig.Dimensions)
+			assert.NoError(t, ValidateAlarmConfig(alarmConfig), rec.RuleName)
+		}
+	})
+
+	t.Run("an alarm on the instance covers its template", func(t *testing.T) {
+		recs := rdsAlarmRecommendations(ctx, instance(map[string]any{"AlarmDetails": []any{
+			storedAlarm(t, simpleAlarm("AWS/RDS", "CPUUtilization", alarmDim("DBInstanceIdentifier", "orders-db"))),
+		}}))
+		assert.NotContains(t, rules(recs), "aws_rds_cpu_utilization_alarm_missing")
+		assert.Len(t, recs, len(primary)-1)
+	})
+
+	t.Run("aurora has no free storage alarm and a replica gets replica lag", func(t *testing.T) {
+		aurora := rules(rdsAlarmRecommendations(ctx, instance(map[string]any{"Engine": "aurora-postgresql", "AlarmDetails": []any{}})))
+		assert.NotContains(t, aurora, "aws_rds_free_storage_space_alarm_missing")
+		replica := rules(rdsAlarmRecommendations(ctx, instance(map[string]any{"ReadReplicaSourceDBInstanceIdentifier": "orders-db-primary", "AlarmDetails": []any{}})))
+		assert.ElementsMatch(t, append(append([]string{}, primary...), "aws_rds_replica_lag_alarm_missing"), replica)
+	})
+
+	t.Run("an instance without an alarm listing is not evaluated", func(t *testing.T) {
+		recs := rdsAlarmRecommendations(ctx, instance(nil))
+		assert.ElementsMatch(t, primary, rules(recs))
+		for _, rec := range recs {
+			assert.True(t, rec.Unevaluated, rec.RuleName)
+		}
+	})
+}
+
 // Apply creates an alarm only for the service's own alarm-missing rules; anything
 // else stays unsupported, as before.
 func TestAlarmMissingApplyRoutesOnlyOwnRules(t *testing.T) {
