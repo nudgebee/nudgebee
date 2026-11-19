@@ -66,12 +66,25 @@ export const OBSERVABILITY_INTEGRATION_PROVIDERS: ReadonlyArray<{ section: strin
 
 export const PROVIDER_GRANT_MODULE_PREFIX = 'integrations.';
 
-// The write actions a provider grant covers. Keep in lockstep with
-// providerGrantActions in actions_integration_authz.go.
-export const PROVIDER_GRANT_ACTIONS = new Set<string>(['integrations_create_config', 'integrations_delete_config', 'integrations_update_status']);
+// The actions a provider grant covers: the 3 writes, plus the reads behind
+// the add/edit form that the gateway now also admits for a provider-only
+// holder (integrations_get_schema, integrations_check_connection,
+// integrations_check_connection_config) — the API server decides whether the
+// specific grant (tenant-wide, or scoped to one entry, or to any entry of the
+// type) actually covers the request. Keep in lockstep with providerGrantActions
+// in actions_integration_authz.go.
+export const PROVIDER_GRANT_ACTIONS = new Set<string>([
+  'integrations_create_config',
+  'integrations_delete_config',
+  'integrations_update_status',
+  'integrations_get_schema',
+  'integrations_check_connection',
+  'integrations_check_connection_config',
+]);
 
 // What a provider-only role needs besides its provider (Write) grants: the
-// integration list and the reads behind the add/edit form.
+// integration list (actionHasIntegrationListGrant, below) and anything not in
+// PROVIDER_GRANT_ACTIONS.
 export const PROVIDER_GRANT_REQUIRES = 'integrations:Read';
 
 const PROVIDER_BY_TYPE = new Map(OBSERVABILITY_INTEGRATION_PROVIDERS.map((p) => [p.type, p]));

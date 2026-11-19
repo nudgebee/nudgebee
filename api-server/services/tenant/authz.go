@@ -219,5 +219,6 @@ func buildSessionContext(tenantId string, sc *security.SecurityContext) *Session
 		Permissions:                  sc.SessionPermissionKeys(),
 		CustomRolesEnabled:           security.CustomRolesEnabled(tenantId),
 		BoundGrants:                  sc.GetScopedPermissionsByAccount(),
+		IntegrationBoundGrants:       sc.GetScopedPermissionsByIntegration(),
 	}
 }

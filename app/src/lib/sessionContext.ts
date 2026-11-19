@@ -50,6 +50,11 @@ export type SessionContext = {
   // `permissions` only says a `scoped:` key is held somewhere; this says on
   // which accounts. Read by hasGrantOnAccount() in @lib/auth.
   boundGrants: Record<string, string[]>;
+  // Integration-entry-scoped custom-role grants per integration ({integrations
+  // id: ["<module>:<class>"]}), same shape as boundGrants but keyed by
+  // integration entry instead of account. Read by hasIntegrationScopedPermission()
+  // in @lib/auth — the per-row gate behind ListIntegrations.jsx's Edit/Delete menu.
+  integrationBoundGrants: Record<string, string[]>;
 };
 
 export class SessionContextUnavailableError extends Error {
@@ -165,6 +170,15 @@ function deriveSessionFromContext(context: any): SessionContext | null {
     held.forEach((key) => scopedKeys.add(key));
     if (held.length > 0) boundGrants[accountId] = held;
   }
+  const integrationBoundGrants: Record<string, string[]> = {};
+  for (const [integrationId, perIntegration] of Object.entries(context.ScopedIntegrationPermissions ?? {})) {
+    const held = Object.entries((perIntegration as Record<string, unknown>) ?? {})
+      .filter(([, isHeld]) => isHeld === true)
+      .map(([key]) => key)
+      .sort();
+    held.forEach((key) => scopedKeys.add(key));
+    if (held.length > 0) integrationBoundGrants[integrationId] = held;
+  }
   for (const key of scopedKeys) {
     permissions.push(SCOPED_PERMISSION_PREFIX + key);
   }
@@ -184,6 +198,7 @@ function deriveSessionFromContext(context: any): SessionContext | null {
     // still authorizes each request.
     customRolesEnabled: permissions.length > 0,
     boundGrants,
+    integrationBoundGrants,
   };
 }
 
@@ -202,6 +217,7 @@ function parseSessionContext(payload: any): SessionContext | null {
     permissions: asStringArray(session.permissions),
     customRolesEnabled: session.custom_roles_enabled === true,
     boundGrants: asStringArrayMap(session.bound_grants),
+    integrationBoundGrants: asStringArrayMap(session.integration_bound_grants),
   };
 }
 

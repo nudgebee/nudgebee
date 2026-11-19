@@ -59,7 +59,10 @@ describe('integrationProviderGrants', () => {
     it('admits nothing else', () => {
       const grants = ['integrations:Read', 'integrations.datadog:Write'];
       expect(actionHasProviderGrant('integrations_upsert_discovery_target', grants)).toBe(false);
-      expect(actionHasProviderGrant('integrations_get_schema', grants)).toBe(false);
+      // Not yet threaded through: its request carries no integration type to
+      // key the provider check on (see providerGrantTypeScopedActions comment
+      // in the Go authz).
+      expect(actionHasProviderGrant('integrations_autogen_options', grants)).toBe(false);
       expect(actionHasProviderGrant('integrations_create_config', ['integrations.datadog:Read'])).toBe(false);
       // A use grant is not a manage grant.
       expect(actionHasProviderGrant('integrations_create_config', ['integrations.datadog:Execute'])).toBe(false);

@@ -22,7 +22,7 @@ import { Label } from '@ui/Label';
 import { Modal } from '@ui/Modal';
 import { toast as snackbar } from '@ui/Toast';
 import CustomTable from '@shared/tables/CustomTable';
-import { canManageIntegration } from '@lib/auth';
+import { canManageIntegration, hasReadAccess, hasWriteAccess } from '@lib/auth';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
 import { buildWebhookUrl, getWebhookToken } from '@lib/webhookUrl';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -311,14 +311,35 @@ const ListIntegrations = ({ integrationName }) => {
 
   const linkedAccounts = (item) => (Array.isArray(item?.integrations_cloud_accounts) ? item.integrations_cloud_accounts : []);
 
+  // Restricted: the caller DOES hold Manage (Write) on this integration —
+  // tenant-wide, per-provider, or entry-scoped — but is linked to an account
+  // they have no access to at all (neither read nor write). Account access is
+  // only the reason to show when it's the actual thing standing between the
+  // caller and managing the row; a caller with no Manage grant at all (only
+  // the Read/Execute USE grants, or nothing) was never going to manage this
+  // row regardless of accounts, so for them it's Read Only, not Restricted —
+  // see isReadOnlyIntegration below, which is what actually decides the chip.
+  // Mirrors the k8s dashboards' Restricted chip (DashboardView.tsx/
+  // CustomDashboards.tsx, restricted_accounts), applied here regardless of
+  // integration-level grant shape (including a bare tenant-wide
+  // integrations:Write) — intentionally stricter than canRunIntegrationAction
+  // on the backend, which currently lets integrations:Write skip the account
+  // check entirely. See api-server/services/api/actions_integration_authz.go
+  // canRunIntegrationAction / canManageIntegrationProvider before loosening this.
+  const isIntegrationRestricted = (item) =>
+    canManageIntegration(integrationName, item?.id) &&
+    linkedAccounts(item).some((a) => a?.cloud_account_id && !hasReadAccess(a.cloud_account_id) && !hasWriteAccess(a.cloud_account_id));
+
   const getMenuItems = (item) => {
     // Same gate as the Add-integration button below (canManageIntegration). It
     // used to be a bare hasWriteAccess(), which only consults the built-in
     // roles: a pure custom-role holder with integrations:Write could add an
     // integration but got an empty row menu — no Edit, Enable/Disable or Delete
     // on the thing they had just created. A per-provider grant (e.g. Datadog
-    // only) counts for its own provider's list.
-    if (!canManageIntegration(integrationName)) return [];
+    // only) counts for its own provider's list. item.id lets an entry-scoped
+    // grant (bound to just this one row, via the Integrations tab in the
+    // user/group modal) show the menu on that row even without a type-wide grant.
+    if (!canManageIntegration(integrationName, item?.id) || isIntegrationRestricted(item)) return [];
     const status = item.status || 'enabled';
     const items = [];
     // Webhook integrations get an Activity Log entry point — the incoming events
@@ -532,19 +553,38 @@ const ListIntegrations = ({ integrationName }) => {
   // it is a property of this config, not of any one account it serves: the
   // tenant default, used by every account without its own default.
   const nameCell = (item) => {
-    if (!isLLMIntegration || !isTenantDefault(item)) {
-      return { text: item.name };
+    const showDefaultChip = isLLMIntegration && isTenantDefault(item);
+    const restricted = isIntegrationRestricted(item);
+    // Read Only: listed, but the caller can't manage it, and that isn't
+    // already explained by Restricted (an inaccessible linked account) —
+    // either a Read-only custom-role grant, or no custom grant at all beyond
+    // list visibility.
+    const readOnly = !restricted && !canManageIntegration(integrationName, item?.id);
+    if (!showDefaultChip && !restricted && !readOnly) {
+      return { text: item?.name };
     }
     return {
       component: (
         <Stack direction='row' spacing={0.5} alignItems='center' useFlexGap flexWrap='wrap'>
-          <span>{item.name}</span>
-          <Chip size='sm' variant='tag' tone='success'>
-            Default
-          </Chip>
-          <Tooltip title="Accounts that don't have their own default use this config.">
-            <InfoOutlinedIcon sx={{ fontSize: ds.text.body, color: ds.gray[500], cursor: 'help' }} />
-          </Tooltip>
+          <span>{item?.name}</span>
+          {showDefaultChip && (
+            <>
+              <Chip size='sm' variant='tag' tone='success'>
+                Default
+              </Chip>
+              <Tooltip title="Accounts that don't have their own default use this config.">
+                <InfoOutlinedIcon sx={{ fontSize: ds.text.body, color: ds.gray[500], cursor: 'help' }} />
+              </Tooltip>
+            </>
+          )}
+          {restricted && (
+            <Tooltip title="Linked to an account you don't have access to. You can still see it; managing it is blocked until you have access to every account it uses.">
+              <Box component='span' sx={{ display: 'inline-flex' }}>
+                <Label tone='warning' size='sm' text='Restricted' data-testid={`integration-restricted-${item?.id}`} />
+              </Box>
+            </Tooltip>
+          )}
+          {readOnly && <Label tone='neutral' size='sm' text='Read Only' data-testid={`integration-readonly-${item?.id}`} />}
         </Stack>
       ),
     };

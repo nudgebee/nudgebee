@@ -459,10 +459,21 @@ describe('RBAC enforcement matrix — per-provider integration grants', () => {
     expect(denied(await forward('integrations_upsert_discovery_target', datadogOnly))).toBe(true);
   });
 
-  it('leaves reads to integrations:Read', async () => {
-    expect(denied(await forward('integrations_get_schema', ['integrations.datadog:Write']))).toBe(true);
-    expect(denied(await forward('integrations_get_schema', datadogOnly))).toBe(false);
+  it('leaves reads a provider grant does not cover to integrations:Read', async () => {
+    expect(denied(await forward('integrations_list_es_indexes', ['integrations.datadog:Write']))).toBe(true);
+    expect(denied(await forward('integrations_list_es_indexes', datadogOnly))).toBe(false);
   });
+
+  it.each(['integrations_get_schema', 'integrations_check_connection', 'integrations_check_connection_config'])(
+    // The gateway only asks "does the caller hold any provider grant" — whether
+    // THIS grant covers the request's actual type/entry is the API server's
+    // call (actions_integration_authz.go canReadIntegrationProviderType /
+    // canManageIntegrationProvider), which this suite can't observe.
+    'admits %s behind the add/edit form for a provider grant, without needing integrations:Read',
+    async (method) => {
+      expect(denied(await forward(method, ['integrations.datadog:Write']))).toBe(false);
+    }
+  );
 
   it('admits a scoped provider grant, leaving account-vs-integration scope to the API server', async () => {
     // The gateway cannot tell an account-bound grant (inert for this module)

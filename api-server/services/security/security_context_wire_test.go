@@ -424,4 +424,16 @@ func TestGetScopedIntegrationPermissionKeys(t *testing.T) {
 	if got["notifications:Write"] {
 		t.Errorf("tenant-global grant must not appear in scoped integration keys")
 	}
+
+	// Per integration entry, as the session serves it to the UI (ListIntegrations.jsx's
+	// per-row Edit/Delete menu).
+	byIntegration := sc.GetScopedPermissionsByIntegration()
+	if len(byIntegration) != 2 || strings.Join(byIntegration["pg-1"], ",") != "integrations.postgresql:Execute" ||
+		strings.Join(byIntegration["pg-2"], ",") != "integrations.postgresql:Execute,integrations.postgresql:Write" {
+		t.Errorf("scoped keys by integration = %v", byIntegration)
+	}
+	var nilSc *SecurityContext
+	if got := nilSc.GetScopedPermissionsByIntegration(); len(got) != 0 {
+		t.Errorf("nil context: scoped keys by integration = %v, want empty", got)
+	}
 }

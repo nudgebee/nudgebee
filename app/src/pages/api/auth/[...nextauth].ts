@@ -99,6 +99,11 @@ export interface NudgebeeSession extends Session {
   // @lib/sessionContext like the rest of the grant set. Never stored in the
   // token. Read by hasGrantOnAccount().
   boundGrants?: Record<string, string[]>;
+  // Integration-entry-bound grants per integration ({integrations id:
+  // ["<module>:<class>"]}), same shape as boundGrants but keyed by integration
+  // entry instead of account. Never stored in the token. Read by
+  // hasIntegrationScopedPermission().
+  integrationBoundGrants?: Record<string, string[]>;
   // License tier from services-server. Used by EE-bundle components to
   // self-gate at render time — needed when the EE bundle is present in
   // the monorepo build but the deployment is configured as a non-saas tier.
@@ -1342,6 +1347,7 @@ async function applySessionAuthorization(nudgeBeeSession: NudgebeeSession, token
     nudgeBeeSession.permissions = [];
     nudgeBeeSession.customRolesEnabled = false;
     nudgeBeeSession.boundGrants = {};
+    nudgeBeeSession.integrationBoundGrants = {};
     if (userId && tenantId) {
       nudgeBeeSession.error = 'AuthorizationUnavailable';
     }
@@ -1362,6 +1368,7 @@ async function applySessionAuthorization(nudgeBeeSession: NudgebeeSession, token
   nudgeBeeSession.permissions = ctx.permissions;
   nudgeBeeSession.customRolesEnabled = ctx.customRolesEnabled;
   nudgeBeeSession.boundGrants = ctx.boundGrants;
+  nudgeBeeSession.integrationBoundGrants = ctx.integrationBoundGrants;
 }
 
 // Grant-set claims older sessions carry in the token. The grant set is resolved

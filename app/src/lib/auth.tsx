@@ -489,17 +489,41 @@ export const ACCOUNT_BOUND_MODULES = new Set([
   'workload',
 ]);
 
+// Write-implies-Read membership check shared by every "does this key set hold
+// (module, class)" test below — the tenant-wide set (userData.permissions) and
+// the per-entity bound-grant maps (boundGrants, integrationBoundGrants) alike.
+function holdsGrant(keys: string[] | undefined, module: string, permissionClass: 'Read' | 'Write' | 'Execute'): boolean {
+  return !!keys?.includes(`${module}:${permissionClass}`) || (permissionClass === 'Read' && !!keys?.includes(`${module}:Write`));
+}
+
 // Dynamic-RBAC: does the current user hold (module, class) on accountId — a
 // tenant-wide grant, or one bound to that account (session.boundGrants)? Write
 // implies Read, as at the gateway. UI-gating helper only; the gateway and the
 // handler decide.
 export function hasGrantOnAccount(module: string, permissionClass: 'Read' | 'Write' | 'Execute', accountId?: string): boolean {
-  const holds = (keys: string[] | undefined) =>
-    !!keys?.includes(`${module}:${permissionClass}`) || (permissionClass === 'Read' && !!keys?.includes(`${module}:Write`));
   if (!isCustomRolesEnabled()) return false;
-  if (holds(userData?.permissions)) return true;
+  if (holdsGrant(userData?.permissions, module, permissionClass)) return true;
   if (!accountId || !ACCOUNT_BOUND_MODULES.has(module)) return false;
-  return holds(userData?.boundGrants?.[accountId]);
+  return holdsGrant(userData?.boundGrants?.[accountId], module, permissionClass);
+}
+
+// Dynamic-RBAC: does the current user hold (module, class) on integrationId —
+// a tenant-wide grant, or one bound to that specific integration entry
+// (session.integrationBoundGrants, from a role assigned scoped to one entry via
+// the Integrations tab in the user/group modal)? Mirrors hasGrantOnAccount for
+// the integration entity dimension — session.permissions alone only says a
+// `scoped:` key is held on SOME entry, not which. UI-gating helper only;
+// canManageIntegrationProvider (api-server) is the real decision on every
+// write. No ACCOUNT_BOUND_MODULES-style allowlist: unlike arbitrary modules on
+// an account, every module an integration-entity-scoped assignment can carry
+// is already verified server-side by HasIntegrationScopedPermission, so there
+// is nothing to restrict here that canManageIntegrationProvider doesn't also
+// check on the real request.
+export function hasIntegrationScopedPermission(module: string, permissionClass: 'Read' | 'Write' | 'Execute', integrationId?: string): boolean {
+  if (!isCustomRolesEnabled()) return false;
+  if (holdsGrant(userData?.permissions, module, permissionClass)) return true;
+  if (!integrationId) return false;
+  return holdsGrant(userData?.integrationBoundGrants?.[integrationId], module, permissionClass);
 }
 
 // May the current user do `permissionClass` on `module` for accountId: their
@@ -567,14 +591,20 @@ export function canManage(module: string, permissionClass: 'Read' | 'Write' | 'E
   return isTenantAdmin() || isSuperAdmin() || hasPermission(module, permissionClass);
 }
 
-// Write gate for one integration type: canManage('integrations','Write'), or a
-// per-provider grant (`integrations.<type>:Write`) for an observability
-// provider. Mirrors canRunIntegrationAction in
-// api-server/services/api/actions_integration_authz.go.
-export function canManageIntegration(integrationType: string | null | undefined): boolean {
+// Write gate for one integration type: canManage('integrations','Write'), a
+// tenant-wide per-provider grant (`integrations.<type>:Write`) for an
+// observability provider, or — when integrationId is given — that same
+// provider grant bound to just that one entry (an entry-scoped role
+// assignment). Mirrors canRunIntegrationAction /
+// canManageIntegrationProvider in api-server/services/api/actions_integration_authz.go.
+// integrationId is optional: callers deciding whether a brand-new entry may be
+// created (there is no entity yet to scope to) omit it and get the tenant/type-wide
+// answer only.
+export function canManageIntegration(integrationType: string | null | undefined, integrationId?: string): boolean {
   if (canManage('integrations', 'Write')) return true;
   const module = providerGrantModule(integrationType);
-  return module !== null && hasPermission(module, 'Write');
+  if (module === null) return false;
+  return hasIntegrationScopedPermission(module, 'Write', integrationId);
 }
 
 // EDIT gate for the Tenant Settings Admin tab — mirrors CanManage("tenants","Write") in

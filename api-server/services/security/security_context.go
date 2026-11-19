@@ -455,17 +455,15 @@ func (sc *SecurityContext) GetK8sNamespaces() map[string][]string {
 	return sc.k8sNamespaces
 }
 
-// GetScopedPermissionsByAccount returns the holder's account-scoped grant keys
-// per account ("<account id>" -> sorted "<module>:<class>" keys). Served to the
-// browser in the session JSON, never baked into the token, so the UI can enable a
-// surface on the accounts a bound grant covers and only on those. Advisory: the
-// gateway and the handlers still decide.
-func (sc *SecurityContext) GetScopedPermissionsByAccount() map[string][]string {
+// scopedPermissionsByEntity flattens an entity-keyed scoped-grant map
+// (accountId/integrationId -> ("<module>:<class>" -> true)) into entity ->
+// sorted "<module>:<class>" keys, dropping entries with no granted key.
+// Shared by GetScopedPermissionsByAccount and GetScopedPermissionsByIntegration
+// so the two entity dimensions (account, integration) project into the session
+// the same way without duplicating the flatten/sort logic.
+func scopedPermissionsByEntity(scoped map[string]map[string]bool) map[string][]string {
 	out := map[string][]string{}
-	if sc == nil {
-		return out
-	}
-	for accountId, perms := range sc.scopedCustomPermissions {
+	for entityId, perms := range scoped {
 		keys := []string{}
 		for k, ok := range perms {
 			if ok {
@@ -474,10 +472,37 @@ func (sc *SecurityContext) GetScopedPermissionsByAccount() map[string][]string {
 		}
 		if len(keys) > 0 {
 			slices.Sort(keys)
-			out[accountId] = keys
+			out[entityId] = keys
 		}
 	}
 	return out
+}
+
+// GetScopedPermissionsByAccount returns the holder's account-scoped grant keys
+// per account ("<account id>" -> sorted "<module>:<class>" keys). Served to the
+// browser in the session JSON, never baked into the token, so the UI can enable a
+// surface on the accounts a bound grant covers and only on those. Advisory: the
+// gateway and the handlers still decide.
+func (sc *SecurityContext) GetScopedPermissionsByAccount() map[string][]string {
+	if sc == nil {
+		return map[string][]string{}
+	}
+	return scopedPermissionsByEntity(sc.scopedCustomPermissions)
+}
+
+// GetScopedPermissionsByIntegration returns the holder's integration-scoped
+// grant keys per integration entry ("<integrations.id>" -> sorted
+// "<module>:<class>" keys). Served to the browser in the session JSON, same as
+// GetScopedPermissionsByAccount, so the UI can show a per-row affordance (e.g.
+// the Edit/Delete menu in ListIntegrations.jsx) only on the entries a bound
+// grant actually covers — session.permissions alone only says the holder has
+// SOME integration-scoped grant for the type, not which entry. Advisory: the
+// gateway and canManageIntegrationProvider still decide.
+func (sc *SecurityContext) GetScopedPermissionsByIntegration() map[string][]string {
+	if sc == nil {
+		return map[string][]string{}
+	}
+	return scopedPermissionsByEntity(sc.scopedIntegrationPermissions)
 }
 
 // CanManage gates a non-privilege tenant-config operation: a full tenant admin,

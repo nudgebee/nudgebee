@@ -92,13 +92,49 @@ var observabilityIntegrationTypes = map[string]bool{
 
 const providerGrantModulePrefix = "integrations."
 
-// providerGrantActions are the writes a per-provider grant covers. Everything
-// else keeps the tenant-wide integrations rule: reads need integrations:Read,
-// and discovery targets and config pushes are not per-provider.
+// providerGrantActions are the actions a per-provider grant covers: the 3
+// writes, plus integrations_check_connection, which (like the writes) carries
+// an integration_id and so is resolved to one entry by
+// canManageIntegrationProvider. Everything else keeps the tenant-wide
+// integrations rule: reads need integrations:Read, and discovery targets and
+// config pushes are not per-provider.
 var providerGrantActions = map[string]bool{
-	"integrations_create_config": true,
-	"integrations_delete_config": true,
-	"integrations_update_status": true,
+	"integrations_create_config":           true,
+	"integrations_delete_config":           true,
+	"integrations_update_status":           true,
+	"integrations_check_connection":        true,
+	"integrations_get_schema":              true,
+	"integrations_check_connection_config": true,
+}
+
+// providerGrantTypeScopedActions are the providerGrantActions that carry no
+// integration_id to resolve a single entry from: integrations_get_schema is
+// keyed only by type (same static form schema for every entry of it), and
+// integrations_check_connection_config dry-runs values the request itself
+// supplies, which may not belong to any saved entry yet. Neither touches a
+// saved entry's stored secret or returns anything entry-specific, so — unlike
+// canManageIntegrationProvider's per-entry writes — a grant on ANY one entry
+// of the type is enough; there is no specific entry in the request to match
+// it against. Checked in canRunIntegrationAction before providerGrantActions.
+var providerGrantTypeScopedActions = map[string]bool{
+	"integrations_get_schema":              true,
+	"integrations_check_connection_config": true,
+}
+
+// canReadIntegrationProviderType reports whether a grant on the provider
+// type — tenant-wide, or scoped to any one entry of it — covers a
+// providerGrantTypeScopedActions read.
+func canReadIntegrationProviderType(ctx *security.RequestContext, target integrationActionTarget) bool {
+	integrationType := strings.ToLower(target.IntegrationName)
+	if !observabilityIntegrationTypes[integrationType] {
+		return false
+	}
+	module := providerGrantModulePrefix + integrationType
+	sc := ctx.GetSecurityContext()
+	if sc == nil {
+		return false
+	}
+	return sc.HasPermission(module, "Write") || sc.HasAnyIntegrationScopedPermission(module, "Write")
 }
 
 // getStoredIntegrationType returns the stored type of the tenant's integration
@@ -249,6 +285,9 @@ func canRunIntegrationAction(ctx *security.RequestContext, actionName string, ta
 	// Everything below decides by what the request targets.
 	if target.Ambiguous {
 		return false
+	}
+	if providerGrantTypeScopedActions[actionName] && canReadIntegrationProviderType(ctx, target) {
+		return true
 	}
 	if providerGrantActions[actionName] && canManageIntegrationProvider(ctx, actionName, target) {
 		return true

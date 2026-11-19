@@ -193,8 +193,12 @@ func TestCanRunIntegrationAction(t *testing.T) {
 		{"provider grant does not cover the provider's webhook", `"CustomPermissions":{"integrations.datadog_webhook:Write":true}`, "integrations_create_config", provider("datadog_webhook", ""), false},
 		{"provider grant bound to an account is inert", datadogOnAccountA, "integrations_create_config", provider("datadog", ""), false},
 		{"provider Read grant does not write", datadogRead, "integrations_create_config", provider("datadog", ""), false},
-		{"provider grant alone does not read", `"CustomPermissions":{"integrations.datadog:Write":true}`, "integrations_get_schema", provider("datadog", ""), false},
+		{"provider grant alone reads its own type's schema", `"CustomPermissions":{"integrations.datadog:Write":true}`, "integrations_get_schema", provider("datadog", ""), true},
+		{"provider grant alone cannot read another type's schema", `"CustomPermissions":{"integrations.datadog:Write":true}`, "integrations_get_schema", provider("ES", ""), false},
+		{"provider grant alone checks connection config of its own type", `"CustomPermissions":{"integrations.datadog:Write":true}`, "integrations_check_connection_config", provider("datadog", ""), true},
 		{"provider grant with integrations:Read reads", datadogOnly, "integrations_get_schema", provider("ES", ""), true},
+		{"provider grant checks connection of its own provider", `"CustomPermissions":{"integrations.datadog:Write":true}`, "integrations_check_connection", provider("datadog", "datadog-row"), true},
+		{"provider grant cannot check connection of another provider", `"CustomPermissions":{"integrations.datadog:Write":true}`, "integrations_check_connection", provider("es", "es-row"), false},
 		{"provider grant refuses a request that spells the type twice", datadogOnly, "integrations_delete_config", integrationActionTarget{IntegrationName: "datadog", IntegrationConfigName: "cfg", Ambiguous: true}, false},
 
 		// Integration-scoped grants: integrations.<type>:Write covers one
@@ -209,6 +213,17 @@ func TestCanRunIntegrationAction(t *testing.T) {
 		{"integration-scoped grant refused when the id-by-config lookup fails", datadogOnEntryX, "integrations_delete_config", providerNamed("datadog", "id-lookup-fails"), false},
 		{"integration-scoped grant refused for an unresolved name", datadogOnEntryX, "integrations_delete_config", providerNamed("datadog", "unknown-cfg"), false},
 		{"integration-scoped grant does not cover another provider's entry", datadogOnEntryX, "integrations_create_config", provider("es", "entry-x"), false},
+		// get_schema/check_connection_config carry no integration_id to resolve
+		// an entry from (see providerGrantTypeScopedActions) — an entry-scoped
+		// grant on ANY one entry of the type covers them, the same as a
+		// tenant-wide grant would.
+		{"integration-scoped grant reads its type's schema though it names no entry", datadogOnEntryX, "integrations_get_schema", provider("datadog", ""), true},
+		{"integration-scoped grant checks connection config of its type though it names no entry", datadogOnEntryX, "integrations_check_connection_config", provider("datadog", ""), true},
+		{"integration-scoped grant does not read another type's schema", datadogOnEntryX, "integrations_get_schema", provider("es", ""), false},
+		// check_connection DOES carry an integration_id (it tests one saved
+		// entry's stored secret), so it stays entry-matched like the writes.
+		{"integration-scoped grant checks connection of its own entry", datadogOnEntryX, "integrations_check_connection", provider("datadog", "entry-x"), true},
+		{"integration-scoped grant cannot check connection of a sibling entry", datadogOnEntryX, "integrations_check_connection", provider("datadog", "entry-y"), false},
 
 		{"provider grant cannot link an account it has no access to", datadogOnly, "integrations_create_config", providerWithAccounts("datadog", "", authzAcctA), false},
 		{"provider grant links an account it has access to", datadogOnlyPlusAcctA, "integrations_create_config", providerWithAccounts("datadog", "", authzAcctA), true},

@@ -22,6 +22,7 @@ function sessionPayload(overrides: Record<string, unknown> = {}) {
       permissions: ['events:Read', 'scoped:slo:Write'],
       custom_roles_enabled: true,
       bound_grants: { 'acct-write': ['slo:Write'] },
+      integration_bound_grants: { 'pg-1': ['integrations.postgresql:Write'] },
       ...overrides,
     },
   };
@@ -55,6 +56,7 @@ describe('resolveSessionContext', () => {
       permissions: ['events:Read', 'scoped:slo:Write'],
       customRolesEnabled: true,
       boundGrants: { 'acct-write': ['slo:Write'] },
+      integrationBoundGrants: { 'pg-1': ['integrations.postgresql:Write'] },
     });
 
     const [url, init] = fetchMock.mock.calls[0];
@@ -192,6 +194,7 @@ describe('resolveSessionContext', () => {
           K8sNamespaces: { 'acct-ns': ['kube-system'] },
           CustomPermissions: { 'notifications:Write': true, 'events:Delete': false },
           ScopedCustomPermissions: { 'acct-write': { 'events:Read': true } },
+          ScopedIntegrationPermissions: { 'pg-1': { 'integrations.postgresql:Write': true } },
         },
       })
     );
@@ -203,8 +206,9 @@ describe('resolveSessionContext', () => {
     expect(ctx.readOnlyAccountIds).toEqual([]);
     expect(ctx.namespacedAccountIds).toEqual(['acct-ns']);
     expect(ctx.k8sNamespaces).toEqual({ 'acct-ns': ['kube-system'] });
-    expect(ctx.permissions.sort()).toEqual(['notifications:Write', 'scoped:events:Read']);
+    expect(ctx.permissions.sort()).toEqual(['notifications:Write', 'scoped:events:Read', 'scoped:integrations.postgresql:Write']);
     expect(ctx.boundGrants).toEqual({ 'acct-write': ['events:Read'] });
+    expect(ctx.integrationBoundGrants).toEqual({ 'pg-1': ['integrations.postgresql:Write'] });
     expect(ctx.customRolesEnabled).toBe(true);
   });
 
@@ -242,6 +246,7 @@ describe('resolveSessionContext', () => {
     expect(ctx.accountIds).toEqual(['a']);
     expect(ctx.k8sNamespaces).toEqual({ acct: [] });
     expect(ctx.boundGrants).toEqual({});
+    expect(ctx.integrationBoundGrants).toEqual({});
     expect(ctx.customRolesEnabled).toBe(false);
   });
 });
