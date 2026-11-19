@@ -478,3 +478,30 @@ func TestNarrowCapabilityReads(t *testing.T) {
 		assert.False(t, NarrowCapabilityReads(name), name)
 	}
 }
+
+// A narrow capability's operation reads exactly when the approval gate says it
+// reads, so the label can never disagree with what runs without approval; the
+// create and delete labels are only ever given to narrow capabilities that change
+// something.
+func TestCapabilityOperation_NarrowAgreesWithReads(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	for name, scope := range capabilityScopeTable {
+		if scope != CapabilityScopeNarrow {
+			continue
+		}
+		op := CapabilityOperation(ctx, "", name, "anything")
+		assert.Equal(t, NarrowCapabilityReads(name), op == ToolRequestTypeRead, "narrow capability %q is labelled %q", name, op)
+	}
+	for name := range narrowCapabilityWriteOperations {
+		assert.Equal(t, CapabilityScopeNarrow, capabilityScopeTable[name], "%q has a write label but is not narrow", name)
+		reads, recorded := narrowCapabilityReads[name]
+		assert.True(t, recorded && !reads, "%q has a write label but is not recorded as a change", name)
+	}
+	assert.Equal(t, ToolRequestTypeDelete, CapabilityOperation(ctx, "", "k8s.pod_delete", ""))
+	assert.Equal(t, ToolRequestTypeCreate, CapabilityOperation(ctx, "", "tickets.create", ""))
+	assert.Equal(t, ToolRequestTypeUpdate, CapabilityOperation(ctx, "", "k8s.workload_restart", ""))
+	assert.Equal(t, ToolRequestTypeUpdate, CapabilityOperation(ctx, "", "datadog_log_query", ""), "a narrow capability with an unknown effect")
+	assert.Equal(t, ToolRequestTypeRead, CapabilityOperation(ctx, "", "metrics_list", ""))
+	assert.Equal(t, ToolRequestTypeRead, CapabilityOperation(ctx, "", "observability.metrics", "rate(errors[5m])"))
+	assert.Equal(t, ToolRequestTypeUpdate, CapabilityOperation(ctx, "", "not_a_capability", "kubectl get pods"), "nothing to judge it by")
+}

@@ -3,6 +3,7 @@ package services_server
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 
 	"nudgebee/llm/security"
@@ -160,4 +161,27 @@ func TestObservabilityMetadataIsHeldToTheSameGrant(t *testing.T) {
 	assert.ErrorContains(t, err, "integrations.datadog:Read")
 	_, err = QueryTraceLabels(*bee, "acct-a", ObservabilityProvider{Provider: "datadog", IntegrationSource: "user"})
 	assert.ErrorContains(t, err, "integrations.datadog:Read")
+}
+
+// Whether an account has a provider of a kind is read only from a successful
+// answer: a refused request decodes to an empty provider, which must not read
+// as "this account has no metrics tool".
+func TestAccountHasObservabilityProvider(t *testing.T) {
+	ctx := security.NewRequestContextForTenantAccountAdmin("tenant-1", "user-1", []string{"acc-1"})
+	for _, tc := range []struct {
+		status  int
+		body    string
+		want    bool
+		wantErr bool
+	}{
+		{http.StatusOK, `{"provider":"prometheus","integration_source":"agent"}`, true, false},
+		{http.StatusOK, `{"provider":"","available_providers":[]}`, false, false},
+		{http.StatusBadRequest, `{"message":"choose a default metrics provider"}`, false, true},
+		{http.StatusInternalServerError, `{"message":"boom"}`, false, true},
+	} {
+		forecastServer(t, tc.status, tc.body)
+		has, err := AccountHasObservabilityProvider(*ctx, "acc-1", "metrics")
+		assert.Equal(t, tc.wantErr, err != nil, "status %d", tc.status)
+		assert.Equal(t, tc.want, has, "status %d", tc.status)
+	}
 }

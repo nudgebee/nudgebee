@@ -951,6 +951,46 @@ func GetObservabilityProvider(ctx security.RequestContext, accountId, provider, 
 // nine existing, unrelated callers (none of which have a source to pin) keep
 // their exact current behavior untouched.
 func getObservabilityProviderForSource(ctx security.RequestContext, accountId, provider, requestedProvider, source string) (ObservabilityProvider, error) {
+	status, jsonBody, err := requestObservabilityProvider(ctx, accountId, provider, requestedProvider, source)
+	if err != nil {
+		return ObservabilityProvider{}, err
+	}
+	if status == 401 {
+		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider unauthorized: %v", string(jsonBody))
+	}
+	if status == 500 {
+		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider internal Server Error from Services Server, %v", string(jsonBody))
+	}
+	var response ObservabilityProvider
+	if err := common.UnmarshalJson(jsonBody, &response); err != nil {
+		return ObservabilityProvider{}, err
+	}
+
+	return response, nil
+}
+
+// AccountHasObservabilityProvider reports whether services-server resolves a
+// provider of providerType ("metrics", "logs" or "traces") for the account.
+// Unlike GetObservabilityProvider, any answer but 200 is an error, so a refused
+// or failed lookup never reads as "no provider".
+func AccountHasObservabilityProvider(ctx security.RequestContext, accountId, providerType string) (bool, error) {
+	status, jsonBody, err := requestObservabilityProvider(ctx, accountId, providerType, "", "")
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, fmt.Errorf("services: get_default_provider returned status %d", status)
+	}
+	var response ObservabilityProvider
+	if err := common.UnmarshalJson(jsonBody, &response); err != nil {
+		return false, fmt.Errorf("services: failed to parse get_default_provider: %w", err)
+	}
+	return response.Provider != "", nil
+}
+
+// requestObservabilityProvider calls services-server's get_default_provider and
+// returns its status and body.
+func requestObservabilityProvider(ctx security.RequestContext, accountId, provider, requestedProvider, source string) (int, []byte, error) {
 	queryPayload := map[string]any{
 		"action": map[string]any{
 			"name": "get_default_provider",
@@ -969,13 +1009,13 @@ func getObservabilityProviderForSource(ctx security.RequestContext, accountId, p
 	if tenant == "" {
 		tenant1, err := security.GetTenantIdFromAccountId(accountId)
 		if err != nil {
-			return ObservabilityProvider{}, err
+			return 0, nil, err
 		}
 		tenant = tenant1
 	}
 
 	if tenant == "" {
-		return ObservabilityProvider{}, errors.New("tenant id is empty")
+		return 0, nil, errors.New("tenant id is empty")
 	}
 
 	resp, err := common.HttpPost(fmt.Sprintf("%s/rpc/provider", config.Config.ServiceEndpoint), common.HttpWithHeaders(map[string]string{
@@ -985,7 +1025,7 @@ func getObservabilityProviderForSource(ctx security.RequestContext, accountId, p
 		"x-tenant-id":    tenant,
 	}), common.HttpWithJsonBody(queryPayload))
 	if err != nil {
-		return ObservabilityProvider{}, fmt.Errorf("services: GetObservabilityProvider unable to process request: %v", err)
+		return 0, nil, fmt.Errorf("services: GetObservabilityProvider unable to process request: %v", err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -997,21 +1037,9 @@ func getObservabilityProviderForSource(ctx security.RequestContext, accountId, p
 
 	jsonBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return ObservabilityProvider{}, err
+		return 0, nil, err
 	}
-
-	if resp.StatusCode == 401 {
-		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider unauthorized: %v", string(jsonBody))
-	}
-	if resp.StatusCode == 500 {
-		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider internal Server Error from Services Server, %v", string(jsonBody))
-	}
-	var response ObservabilityProvider
-	if err := common.UnmarshalJson(jsonBody, &response); err != nil {
-		return ObservabilityProvider{}, err
-	}
-
-	return response, nil
+	return resp.StatusCode, jsonBody, nil
 }
 
 func CreateIntegrationConfig(ctx security.RequestContext, serviceRequest IntegrationCreateConfig) (map[string]any, error) {

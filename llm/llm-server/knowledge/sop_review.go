@@ -19,6 +19,7 @@ import (
 
 	"nudgebee/llm/common"
 	"nudgebee/llm/security"
+	"nudgebee/llm/services_server"
 	"nudgebee/llm/tools/core"
 
 	"github.com/tmc/langchaingo/llms"
@@ -52,6 +53,7 @@ const (
 	SOPBucketNeedsApproval = "needs_approval" // a capability can do it, but only with a person's approval
 	SOPBucketHuman         = "human"          // a person has to do or decide it
 	SOPBucketNoCapability  = "no_capability"  // it should be automatable but nothing in the catalog does it
+	SOPBucketNoIntegration = "no_integration" // a capability does it, but it needs an integration the account has not connected
 	SOPBucketInformational = "informational"  // nothing to do
 )
 
@@ -101,6 +103,15 @@ type SOPReviewStep struct {
 	// Effect is the model's read of what the step does to a system: "read" or
 	// "write". Anything else is treated as a write.
 	Effect string `json:"effect,omitempty"`
+	// Operation says whether the capability, called with Input, reads, creates,
+	// updates or deletes ("read", "create", "update", "delete"), as the catalog
+	// and tool approval's classifiers judge it. Set whenever Capability is. It is
+	// for display: what runs without approval is decided by Bucket alone.
+	Operation string `json:"operation,omitempty"`
+	// MissingIntegration names what the account has to connect before the
+	// capability can run (an integration such as "Datadog", or "a database");
+	// set only on a step in the no_integration bucket.
+	MissingIntegration string `json:"missing_integration,omitempty"`
 	// HumanReason says why a person must act or approve, in the model's words.
 	HumanReason string `json:"human_reason,omitempty"`
 	// Constraint marks a rule the procedure sets ("Do not restart X"): nothing to
@@ -139,8 +150,8 @@ type SOPReviewReference struct {
 
 // SOPReviewCoverage counts steps per bucket. Automatable is the share of steps
 // with something to do (informational ones excluded) that the platform can carry
-// out: by a capability, with or without approval, or by the assistant's own
-// reasoning.
+// out on this account: by a capability, with or without approval, or by the
+// assistant's own reasoning. A step whose integration is not connected is not.
 type SOPReviewCoverage struct {
 	Total         int `json:"total"`
 	Automatic     int `json:"automatic"`
@@ -148,6 +159,7 @@ type SOPReviewCoverage struct {
 	NeedsApproval int `json:"needs_approval"`
 	Human         int `json:"human"`
 	NoCapability  int `json:"no_capability"`
+	NoIntegration int `json:"no_integration"`
 	Informational int `json:"informational"`
 	Automatable   int `json:"automatable_percent"`
 }
@@ -252,6 +264,8 @@ func ReviewKBDocument(sc *security.RequestContext, accountId, kbId, documentId s
 		return nil, ErrSOPReviewModel
 	}
 	resolveSOPReferences(sc, accountId, kbId, doc, review.Steps, sopDocumentLinks(*doc.Content, doc.ContentType))
+	labelSOPOperations(sc, accountId, review.Steps)
+	markSOPIntegrationGaps(sc, accountId, review)
 	review.DocumentId = doc.Id
 	review.DocumentKey = doc.DocumentKey
 	review.Title = doc.Title
@@ -471,7 +485,9 @@ func parseSOPReview(reply, documentText string, catalog []CapabilityDetail) (*SO
 // in the document is not trusted to run unattended either. Writes, unclassified
 // capabilities and steps the model gave a human reason need approval. Analysis
 // is the assistant's own reasoning; a decision is a person's. A step type the
-// model was not asked for needs approval.
+// model was not asked for needs approval. A step whose capability needs an
+// integration the account has not connected (MissingIntegration, set by
+// markSOPIntegrationGaps) is no_integration, wherever it would otherwise run.
 func sopStepBucket(step SOPReviewStep) string {
 	switch step.StepType {
 	case SOPStepProse:
@@ -486,11 +502,14 @@ func sopStepBucket(step SOPReviewStep) string {
 		if step.Capability == "" {
 			return SOPBucketHuman
 		}
-		return SOPBucketNeedsApproval
 	}
 	switch {
 	case step.Capability == "":
 		return SOPBucketNoCapability
+	case step.MissingIntegration != "":
+		return SOPBucketNoIntegration
+	case step.StepType == SOPStepDecision:
+		return SOPBucketNeedsApproval
 	case step.StepType != SOPStepCommand && step.StepType != SOPStepCheck && step.StepType != SOPStepAnalysis:
 		return SOPBucketNeedsApproval
 	case step.HumanReason != "" || step.Effect != "read" || !step.ExcerptFound:
@@ -517,6 +536,8 @@ func sopReviewCoverage(steps []SOPReviewStep) SOPReviewCoverage {
 			cov.Human++
 		case SOPBucketNoCapability:
 			cov.NoCapability++
+		case SOPBucketNoIntegration:
+			cov.NoIntegration++
 		case SOPBucketInformational:
 			cov.Informational++
 		}
@@ -525,6 +546,82 @@ func sopReviewCoverage(steps []SOPReviewStep) SOPReviewCoverage {
 		cov.Automatable = (cov.Automatic + cov.Agent + cov.NeedsApproval) * 100 / actionable
 	}
 	return cov
+}
+
+// Account lookups behind a review's operation labels and integration checks.
+// Variables so tests need neither registered tools nor a database.
+var (
+	sopCapabilityOperation = core.CapabilityOperation
+	sopIntegrationGap      = core.CapabilityIntegrationGap
+	// sopAccountIntegrations is what this account has connected, as chat's tool
+	// gate sees it: a cloud provider on another account of the tenant does not
+	// count. The Kubernetes agent counts wherever the account is a cluster, its
+	// agent online or not. summary is a copy, so the cached one is unchanged.
+	sopAccountIntegrations = func(sc *security.RequestContext, accountId string) (core.AccountConfigSummary, error) {
+		summary, err := core.GetAccountConfigSummary(sc, accountId)
+		if err != nil {
+			return summary, fmt.Errorf("kb: failed to read the account's integrations: %w", err)
+		}
+		summary.HasAgent = summary.HasAgent || summary.CloudProviders["k8s"]
+		return summary, nil
+	}
+	sopHasObservabilityProvider = func(sc *security.RequestContext, accountId, kind string) (bool, error) {
+		return services_server.AccountHasObservabilityProvider(*sc, accountId, kind)
+	}
+)
+
+// sopObservabilityNeeds is what to connect for a step that reads whichever
+// provider of a kind the account has.
+var sopObservabilityNeeds = map[string]string{"metrics": "a metrics tool", "logs": "a logging tool", "traces": "a tracing tool"}
+
+// labelSOPOperations says, for each step with a capability, whether it reads,
+// creates, updates or deletes.
+func labelSOPOperations(sc *security.RequestContext, accountId string, steps []SOPReviewStep) {
+	for i := range steps {
+		if steps[i].Capability != "" {
+			steps[i].Operation = string(sopCapabilityOperation(sc, accountId, steps[i].Capability, steps[i].Input))
+		}
+	}
+}
+
+// markSOPIntegrationGaps moves a step the platform could otherwise carry out to
+// no_integration when its capability needs an integration the account has not
+// connected, and recounts coverage. A lookup that fails flags nothing: only a
+// gap known to be there is shown.
+func markSOPIntegrationGaps(sc *security.RequestContext, accountId string, review *SOPReview) {
+	summary, err := sopAccountIntegrations(sc, accountId)
+	if err != nil {
+		sc.GetLogger().Warn("kb: SOP steps not checked for integrations", "error", err)
+		return
+	}
+	providers := map[string]bool{}
+	hasProvider := func(kind string) bool {
+		if has, ok := providers[kind]; ok {
+			return has
+		}
+		has, err := sopHasObservabilityProvider(sc, accountId, kind)
+		if err != nil {
+			sc.GetLogger().Warn("kb: cannot tell whether the account has an observability provider", "kind", kind, "error", err)
+			has = true
+		}
+		providers[kind] = has
+		return has
+	}
+	for i := range review.Steps {
+		step := &review.Steps[i]
+		if step.Capability == "" || (step.Bucket != SOPBucketAutomatic && step.Bucket != SOPBucketNeedsApproval) {
+			continue
+		}
+		missing := sopIntegrationGap(sc, accountId, step.Capability, summary)
+		if kind := core.CapabilityObservabilityKind(step.Capability); missing == "" && kind != "" && !hasProvider(kind) {
+			missing = sopObservabilityNeeds[kind]
+		}
+		if missing != "" {
+			step.MissingIntegration = missing
+			step.Bucket = sopStepBucket(*step)
+		}
+	}
+	review.Coverage = sopReviewCoverage(review.Steps)
 }
 
 // sopDocumentLink is a link written into the document: its text and target.

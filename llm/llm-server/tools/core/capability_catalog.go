@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"strings"
 
@@ -613,6 +614,290 @@ var narrowCapabilityReads = map[string]bool{
 // caller deciding what may run without approval fails closed.
 func NarrowCapabilityReads(name string) bool {
 	return capabilityScopeTable[name] == CapabilityScopeNarrow && narrowCapabilityReads[name]
+}
+
+// narrowCapabilityWriteOperations says which narrow capabilities that change
+// something create or delete; any other change is an update. Each key is false
+// in narrowCapabilityReads, which stays the only source of "it reads". Where a
+// tool declares its own request type (InferToolRequestType) this agrees with it,
+// except trigger_cis_scan, which declares a read but starts a scan.
+var narrowCapabilityWriteOperations = map[string]ToolRequestType{
+	"ask_clarification": ToolRequestTypeCreate,
+	"clarification":     ToolRequestTypeCreate,
+	"im_message_send":   ToolRequestTypeCreate,
+	"memory_write":      ToolRequestTypeCreate,
+	"propose_fix":       ToolRequestTypeCreate,
+	"recommendation_record_ticket_resolution": ToolRequestTypeCreate,
+	"record_verdict":            ToolRequestTypeCreate,
+	"remediation_generate":      ToolRequestTypeCreate,
+	"schedule_recheck":          ToolRequestTypeCreate,
+	"trigger_cis_scan":          ToolRequestTypeCreate,
+	"trigger_image_scan":        ToolRequestTypeCreate,
+	"workflow_config_delete":    ToolRequestTypeDelete,
+	"workflow_delete":           ToolRequestTypeDelete,
+	"workflow_delete_version":   ToolRequestTypeDelete,
+	"workflow_execution_cancel": ToolRequestTypeDelete,
+
+	"core.approval":                 ToolRequestTypeCreate,
+	"events.add_evidence":           ToolRequestTypeCreate,
+	"events.store":                  ToolRequestTypeCreate,
+	"k8s.pod_delete":                ToolRequestTypeDelete,
+	"k8s.profile":                   ToolRequestTypeCreate,
+	"notifications.add_reaction":    ToolRequestTypeCreate,
+	"notifications.create_channel":  ToolRequestTypeCreate,
+	"notifications.dm":              ToolRequestTypeCreate,
+	"notifications.email":           ToolRequestTypeCreate,
+	"notifications.im":              ToolRequestTypeCreate,
+	"security.scan_image_candidate": ToolRequestTypeCreate,
+	"tickets.add_comment":           ToolRequestTypeCreate,
+	"tickets.create":                ToolRequestTypeCreate,
+	"vertical_rightsize_generate":   ToolRequestTypeCreate,
+}
+
+// readOnlyAgentCapabilities are pass-through capabilities that only read
+// although no classifier says so: agents exposed as tools whose own tools all
+// read (pass_through only through the shell_execute every such agent gets
+// injected), and the workflow tasks that query the account's observability
+// provider. Read from GetSupportedTools and the task source, not from names;
+// "logs" is not here because its own tools include shell_execute.
+var readOnlyAgentCapabilities = map[string]bool{
+	"events":                    true,
+	"prometheus":                true,
+	"promql_query":              true,
+	"metrics":                   true, // routes to the provider's metrics agent
+	"traces":                    true, // routes to the provider's traces agents
+	"datadog_containers":        true,
+	"datadog_events":            true,
+	"datadog_hosts":             true,
+	"datadog_incident":          true,
+	"datadog_metrics":           true,
+	"datadog_metrics_query":     true,
+	"datadog_orchestrator":      true,
+	"datadog_service":           true,
+	"datadog_software_catalog":  true,
+	"datadog_traces":            true,
+	"elastic_search_metrics":    true,
+	"sciencelogic_metrics":      true,
+	"solarwinds_metrics":        true,
+	"splunk_enterprise_metrics": true,
+	"observability.logs":        true,
+	"observability.metrics":     true,
+	"observability.traces":      true,
+}
+
+// passThroughTaskTools maps a workflow task that runs a free-text command to
+// the agent tool that runs the same kind of command, so both are labelled, and
+// checked for an integration, the same way.
+var passThroughTaskTools = map[string]string{
+	"k8s.cli":              "kubectl_execute",
+	"cloud.k8s.cli":        "kubectl_execute",
+	"aws.cli":              "aws_execute",
+	"cloud.aws.cli":        "aws_execute",
+	"gcp.cli":              "gcloud_execute",
+	"cloud.gcp.cli":        "gcloud_execute",
+	"azure.cli":            "azure_execute",
+	"cloud.azure.cli":      "azure_execute",
+	"dbms.query":           "postgres_query_execute", // the SQL tools share one classifier
+	"dbms.redis.cli":       "redis_command_executer",
+	"mq.rabbitmqadmin.cli": "rabbit_execute",
+	"scm.github.cli":       "github_execute",
+	"scm.gitlab.cli":       "gitlab_execute",
+	"cicd.argocd.cli":      "argocd_execute",
+}
+
+// systemTool builds a registered system tool. Unlike GetNBTool it never looks
+// for custom or MCP tools, which needs the database.
+func systemTool(accountId, name string) (NBTool, bool) {
+	factory := nbSystemTools[strings.ToLower(name)]
+	if factory == nil {
+		return nil, false
+	}
+	tool, err := factory(accountId)
+	return tool, err == nil && tool != nil
+}
+
+// sopPlaceholderRe matches a placeholder an SOP writes for a value to fill in,
+// such as <pod> or <db-id>. The approval classifiers read "<" as a shell
+// redirect and give up on the command, so for the label each one is replaced
+// with a plain word. A real redirect ("> out.txt") has no closing bracket.
+var sopPlaceholderRe = regexp.MustCompile(`<[^<>\s]+>`)
+
+// CapabilityOperation says whether a call of a catalog capability with this
+// input reads, creates, updates or deletes, for display: it never decides what
+// may run without approval. A narrow capability always gets the same answer.
+// A pass-through one is judged from its input by the classifier tool approval
+// uses, so the same command always gets the same answer. Anything those cannot
+// tell is an update.
+func CapabilityOperation(ctx *security.RequestContext, accountId, name, input string) ToolRequestType {
+	if capabilityScopeTable[name] == CapabilityScopeNarrow {
+		if NarrowCapabilityReads(name) {
+			return ToolRequestTypeRead
+		}
+		if op, ok := narrowCapabilityWriteOperations[name]; ok {
+			return op
+		}
+		return ToolRequestTypeUpdate
+	}
+	if readOnlyAgentCapabilities[name] {
+		return ToolRequestTypeRead
+	}
+	if sibling, ok := passThroughTaskTools[name]; ok {
+		name = sibling
+	}
+	if tool, ok := systemTool(accountId, name); ok {
+		if inference, ok := tool.(ToolRequestInference); ok {
+			op, err := inference.InferToolRequestType(ctx, name, sopPlaceholderRe.ReplaceAllString(input, "placeholder"))
+			if err == nil && (op == ToolRequestTypeRead || op == ToolRequestTypeCreate || op == ToolRequestTypeUpdate || op == ToolRequestTypeDelete) {
+				return op
+			}
+		}
+	}
+	return ToolRequestTypeUpdate
+}
+
+// capabilityIntegrationTools names, for a capability that is not itself an
+// agent tool with a config schema (a workflow task, or an agent exposed as a
+// tool), the agent tools whose integration it needs: it can run when any one
+// of them is configured. name, when set, is how the plan names what to
+// connect. Written from runbook-server's task schemas and the agents' supported
+// tools; nothing checks it against them.
+var capabilityIntegrationTools = map[string]struct {
+	tools []string
+	name  string
+}{
+	"k8s.continuous_rightsize":          {tools: []string{"kubectl_execute"}},
+	"k8s.horizontal_rightsize":          {tools: []string{"kubectl_execute"}},
+	"k8s.node_graceful_shutdown":        {tools: []string{"kubectl_execute"}},
+	"k8s.pod_delete":                    {tools: []string{"kubectl_execute"}},
+	"k8s.profile":                       {tools: []string{"kubectl_execute"}},
+	"k8s.pv_rightsize":                  {tools: []string{"kubectl_execute"}},
+	"k8s.vertical_rightsize":            {tools: []string{"kubectl_execute"}},
+	"k8s.workload_restart":              {tools: []string{"kubectl_execute"}},
+	"security.scan_image_candidate":     {tools: []string{"kubectl_execute"}},
+	"security.get_image_candidate_scan": {tools: []string{"kubectl_execute"}},
+	"dbms.query": {
+		tools: []string{"postgres_query_execute", "mysql_query_execute", "mssql_query_execute", "oracle_query_execute", "clickhouse_query_execute"},
+		name:  "a database",
+	},
+	"integrations.ssh":     {tools: []string{"server_command_executor"}},
+	"tickets.add_comment":  {tools: []string{"ticket_master_v2"}},
+	"tickets.assign":       {tools: []string{"ticket_master_v2"}},
+	"tickets.create":       {tools: []string{"ticket_master_v2"}},
+	"tickets.get":          {tools: []string{"ticket_master_v2"}},
+	"tickets.get_comments": {tools: []string{"ticket_master_v2"}},
+	"tickets.transition":   {tools: []string{"ticket_master_v2"}},
+	"tickets.update":       {tools: []string{"ticket_master_v2"}},
+
+	"datadog_containers":       {tools: []string{"datadog_containers_execute"}},
+	"datadog_events":           {tools: []string{"datadog_events_execute"}},
+	"datadog_hosts":            {tools: []string{"datadog_hosts_execute"}},
+	"datadog_incident":         {tools: []string{"datadog_incident_execute"}},
+	"datadog_metrics":          {tools: []string{"datadog_metrics_execute"}},
+	"datadog_metrics_query":    {tools: []string{"datadog_metrics_execute"}},
+	"datadog_orchestrator":     {tools: []string{"datadog_resource_search_execute"}},
+	"datadog_service":          {tools: []string{"datadog_services_execute"}},
+	"datadog_software_catalog": {tools: []string{"datadog_software_catalog_execute"}},
+	"datadog_traces":           {tools: []string{"datadog_traces_execute"}},
+	"postgres":                 {tools: []string{"postgres_query_execute"}},
+	"mysql":                    {tools: []string{"mysql_query_execute"}},
+	"mssql":                    {tools: []string{"mssql_query_execute"}},
+	"oracle":                   {tools: []string{"oracle_query_execute"}},
+	"clickhouse":               {tools: []string{"clickhouse_query_execute"}},
+	"github":                   {tools: []string{"github_execute"}},
+	"gitlab":                   {tools: []string{"gitlab_execute"}},
+}
+
+// incidentTasks act only through these integration types (runbook-server
+// tickets.IncidentPlatforms). No agent tool is limited to them, so they are
+// checked by type, tenant-wide like every ticket integration.
+var (
+	incidentTasks                = map[string]bool{"tickets.acknowledge": true, "tickets.escalate": true, "tickets.resolve": true}
+	incidentTaskIntegrationTypes = []string{"pagerduty", "zenduty"}
+)
+
+// capabilityObservabilityKinds are the capabilities that read whichever
+// provider of one kind the account has, so they need a provider of that kind
+// rather than a particular integration.
+var capabilityObservabilityKinds = map[string]string{
+	"observability.metrics": "metrics",
+	"observability.logs":    "logs",
+	"observability.traces":  "traces",
+	"metrics":               "metrics",
+	"logs":                  "logs",
+	"traces":                "traces",
+}
+
+// CapabilityObservabilityKind returns "metrics", "logs" or "traces" for a
+// capability that reads the account's provider of that kind, else "".
+func CapabilityObservabilityKind(name string) string {
+	return capabilityObservabilityKinds[name]
+}
+
+// integrationDisplayNames is how a plan names a config type to connect.
+var integrationDisplayNames = map[string]string{
+	"argocd": "Argo CD", "aws": "AWS", "azure": "Azure", "clickhouse": "ClickHouse", "datadog": "Datadog",
+	"gcp": "Google Cloud", "github": "GitHub", "gitlab": "GitLab", "k8s": "Kubernetes", "mongodb_proxy": "MongoDB",
+	"mssql": "SQL Server", "mysql": "MySQL", "newrelic": "New Relic", "oracle": "Oracle", "postgresql": "PostgreSQL",
+	"rabbitmq": "RabbitMQ", "redis": "Redis", "ssh": "SSH",
+}
+
+func integrationDisplayName(schema ToolConfigSchema) string {
+	switch schema.ConfigSource {
+	case ToolConfigSourceTicketAll:
+		return "a ticketing tool"
+	case ToolConfigSourceAccountAgent, ToolConfigSourceAccountAgentAll:
+		return "the Kubernetes agent"
+	}
+	if name, ok := integrationDisplayNames[strings.ToLower(schema.ConfigType)]; ok {
+		return name
+	}
+	return schema.ConfigType
+}
+
+// CapabilityIntegrationGap returns what the account has to connect before a
+// catalog capability can run, or "" when nothing is missing or nothing can be
+// told. It asks the gate that decides which tools chat may use
+// (IsToolConfigured), about the capability's own agent tool or about the agent
+// tools a workflow task or an agent exposed as a tool goes through.
+func CapabilityIntegrationGap(ctx *security.RequestContext, accountId, name string, summary AccountConfigSummary) string {
+	if incidentTasks[name] {
+		for _, t := range incidentTaskIntegrationTypes {
+			if summary.TenantIntegrationTypes[t] {
+				return ""
+			}
+		}
+		return "PagerDuty or Zenduty"
+	}
+	tools, display := []string{name}, ""
+	if sibling, ok := passThroughTaskTools[name]; ok {
+		tools = []string{sibling}
+	}
+	if entry, ok := capabilityIntegrationTools[name]; ok {
+		tools, display = entry.tools, entry.name
+	}
+	missing := ""
+	for _, toolName := range tools {
+		tool, ok := systemTool(accountId, toolName)
+		if !ok {
+			continue
+		}
+		// An agent exposed as a tool builds its config schema from the agent,
+		// which needs the database; those go through capabilityIntegrationTools.
+		if _, agent := tool.(DelegatedTargetSupport); agent {
+			continue
+		}
+		configured, ok := tool.(NBToolConfig)
+		if !ok || IsToolConfigured(ctx, accountId, tool, summary) {
+			return ""
+		}
+		if missing == "" {
+			missing = integrationDisplayName(configured.ConfigSchema(ctx))
+		}
+	}
+	if missing != "" && display != "" {
+		return display
+	}
+	return missing
 }
 
 // ClassifyCapability returns the checked-in scope for a capability name.

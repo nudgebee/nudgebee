@@ -25,6 +25,10 @@ export interface SOPPlanStep {
   surface?: string;
   input?: string;
   effect?: string;
+  // What the capability does with the input: 'read' | 'create' | 'update' | 'delete'. A label only.
+  operation?: string;
+  // What the account has to connect before the capability can run; set on a 'no_integration' step.
+  missing_integration?: string;
   human_reason?: string;
   excerpt?: string;
   // The excerpt was found in the document, so it is the SOP's own words rather than the model's.
@@ -68,6 +72,10 @@ const stepAction = (step: SOPPlanStep, index: number): string => {
       }`;
     case 'no_capability':
       return `${n}: no platform capability does this yet, so notify a person to do it and continue when they confirm.`;
+    case 'no_integration':
+      return `${n}:${via}. It needs ${
+        step.missing_integration || 'an integration'
+      }, which this account has not connected, so notify a person to do it and continue when they confirm.`;
     default:
       return `${n}.`;
   }

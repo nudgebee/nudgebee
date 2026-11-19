@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools/core"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -616,6 +618,135 @@ func TestSOPReviewCoverage_CountsAgentReasoning(t *testing.T) {
 	})
 	assert.Equal(t, 1, cov.Agent)
 	assert.Equal(t, 66, cov.Automatable, "2 of the 3 steps with something to do")
+}
+
+// stubSOPAccountChecks replaces the account lookups behind a review's labels and
+// integration checks: gaps maps a capability to what it is missing, providers a
+// kind of observability provider to whether the account has one.
+func stubSOPAccountChecks(t *testing.T, summaryErr error, gaps map[string]string, providers map[string]bool, providerErr error) *[]string {
+	t.Helper()
+	oldOperation, oldGap, oldIntegrations, oldProvider := sopCapabilityOperation, sopIntegrationGap, sopAccountIntegrations, sopHasObservabilityProvider
+	t.Cleanup(func() {
+		sopCapabilityOperation, sopIntegrationGap, sopAccountIntegrations, sopHasObservabilityProvider = oldOperation, oldGap, oldIntegrations, oldProvider
+	})
+	sopCapabilityOperation = func(_ *security.RequestContext, _, name, input string) core.ToolRequestType {
+		if strings.Contains(input, "delete") {
+			return core.ToolRequestTypeDelete
+		}
+		return core.ToolRequestTypeRead
+	}
+	sopAccountIntegrations = func(*security.RequestContext, string) (core.AccountConfigSummary, error) {
+		return core.AccountConfigSummary{}, summaryErr
+	}
+	sopIntegrationGap = func(_ *security.RequestContext, _, name string, _ core.AccountConfigSummary) string {
+		return gaps[name]
+	}
+	var asked []string
+	sopHasObservabilityProvider = func(_ *security.RequestContext, _, kind string) (bool, error) {
+		asked = append(asked, kind)
+		return providers[kind], providerErr
+	}
+	return &asked
+}
+
+func sopIntegrationTestReview() *SOPReview {
+	steps := []SOPReviewStep{
+		{Number: 1, StepType: SOPStepCheck, Capability: "datadog_metrics_execute", Scope: "pass_through", Input: "avg:trace.errors{service:checkout}", Bucket: SOPBucketNeedsApproval},
+		{Number: 2, StepType: SOPStepCommand, Capability: "kubectl_execute", Scope: "pass_through", Input: "kubectl delete pod checkout-7d9", Bucket: SOPBucketNeedsApproval},
+		{Number: 3, StepType: SOPStepCheck, Capability: "observability.metrics", Scope: "pass_through", Input: "error rate", Bucket: SOPBucketNeedsApproval},
+		{Number: 4, StepType: SOPStepHumanAction, Capability: "tickets.escalate", Scope: "narrow", Bucket: SOPBucketHuman},
+		{Number: 5, StepType: SOPStepAnalysis, Bucket: SOPBucketAgent},
+	}
+	return &SOPReview{Steps: steps, Coverage: sopReviewCoverage(steps)}
+}
+
+// A step whose capability needs an integration the account has not connected
+// is not counted as automatable, and says what to connect; a step on a
+// connected integration, a person's step and the assistant's own reasoning keep
+// their bucket. A capability that reads whichever metrics provider the account
+// has is flagged only when the account has none.
+func TestMarkSOPIntegrationGaps(t *testing.T) {
+	sc := security.NewRequestContextForSuperAdmin()
+	asked := stubSOPAccountChecks(t, nil, map[string]string{"datadog_metrics_execute": "Datadog", "tickets.escalate": "PagerDuty or Zenduty"}, map[string]bool{"metrics": false}, nil)
+
+	review := sopIntegrationTestReview()
+	labelSOPOperations(sc, "acc", review.Steps)
+	markSOPIntegrationGaps(sc, "acc", review)
+
+	datadog := review.Steps[0]
+	assert.Equal(t, SOPBucketNoIntegration, datadog.Bucket)
+	assert.Equal(t, "Datadog", datadog.MissingIntegration)
+	assert.Equal(t, "read", datadog.Operation)
+	kubectl := review.Steps[1]
+	assert.Equal(t, SOPBucketNeedsApproval, kubectl.Bucket)
+	assert.Empty(t, kubectl.MissingIntegration)
+	assert.Equal(t, "delete", kubectl.Operation)
+	assert.Equal(t, SOPBucketNoIntegration, review.Steps[2].Bucket)
+	assert.Equal(t, "a metrics tool", review.Steps[2].MissingIntegration)
+	assert.Equal(t, SOPBucketHuman, review.Steps[3].Bucket, "a person's step stays a person's")
+	assert.Empty(t, review.Steps[3].MissingIntegration)
+	assert.Empty(t, review.Steps[4].Operation, "a step with no capability has no operation")
+	assert.Equal(t, []string{"metrics"}, *asked)
+
+	assert.Equal(t, SOPReviewCoverage{
+		Total: 5, Agent: 1, NeedsApproval: 1, Human: 1, NoIntegration: 2,
+		Automatable: 40, // 2 of the 5 steps with something to do
+	}, review.Coverage)
+}
+
+// Only a gap known to be there is shown: a failed lookup of the account's
+// integrations, or of its providers, flags nothing.
+func TestMarkSOPIntegrationGaps_FailedLookupsFlagNothing(t *testing.T) {
+	sc := security.NewRequestContextForSuperAdmin()
+	stubSOPAccountChecks(t, errors.New("db down"), map[string]string{"datadog_metrics_execute": "Datadog"}, nil, nil)
+	review := sopIntegrationTestReview()
+	markSOPIntegrationGaps(sc, "acc", review)
+	for _, step := range review.Steps {
+		assert.NotEqual(t, SOPBucketNoIntegration, step.Bucket, "step %d", step.Number)
+	}
+
+	stubSOPAccountChecks(t, nil, nil, nil, errors.New("services-server returned 400"))
+	review = sopIntegrationTestReview()
+	markSOPIntegrationGaps(sc, "acc", review)
+	assert.Equal(t, SOPBucketNeedsApproval, review.Steps[2].Bucket, "a provider lookup that fails is not read as no provider")
+
+	stubSOPAccountChecks(t, nil, nil, map[string]bool{"metrics": true}, nil)
+	review = sopIntegrationTestReview()
+	markSOPIntegrationGaps(sc, "acc", review)
+	assert.Equal(t, SOPBucketNeedsApproval, review.Steps[2].Bucket)
+	assert.Zero(t, review.Coverage.NoIntegration)
+}
+
+// A review counts what this account has, as chat's tool gate does, plus the
+// Kubernetes agent wherever the account is a cluster, its agent online or not.
+// It does so on a copy: the summary chat's tool gate reads from the cache keeps
+// HasAgent false.
+func TestSOPAccountIntegrations_LeavesTheCachedSummaryAlone(t *testing.T) {
+	const accountID = "acct-sop-offline-agent"
+	cached, err := common.MarshalJson(core.AccountConfigSummary{CloudProviders: map[string]bool{"k8s": true}})
+	require.NoError(t, err)
+	require.NoError(t, common.CacheSet(core.CacheNamespaceLlmToolConfig, "account_config_summary:v3:"+accountID, cached,
+		common.CacheSetWithTags(core.ToolConfigAccountTag(accountID))))
+	t.Cleanup(func() { core.InvalidateAccountIntegrationCache(accountID) })
+
+	summary, err := sopAccountIntegrations(security.NewRequestContextForSuperAdmin(), accountID)
+	require.NoError(t, err)
+	assert.True(t, summary.HasAgent, "a cluster counts as an installed agent, online or not")
+	assert.Equal(t, map[string]bool{"k8s": true}, summary.CloudProviders, "only this account's providers")
+
+	fresh, err := core.GetAccountConfigSummary(nil, accountID)
+	require.NoError(t, err)
+	assert.False(t, fresh.HasAgent)
+}
+
+// The integration check sits next to the capability check: a decision a narrow
+// capability gathers input for is flagged too, and a step with no capability
+// stays a capability gap.
+func TestSOPStepBucket_NoIntegration(t *testing.T) {
+	assert.Equal(t, SOPBucketNoIntegration, sopStepBucket(SOPReviewStep{StepType: SOPStepDecision, Capability: "k8s.workload_restart", Scope: "narrow", MissingIntegration: "Kubernetes"}))
+	assert.Equal(t, SOPBucketNoIntegration, sopStepBucket(SOPReviewStep{StepType: SOPStepCheck, Capability: "metrics_list", Scope: "narrow", Effect: "read", ExcerptFound: true, MissingIntegration: "a metrics tool"}))
+	assert.Equal(t, SOPBucketNoCapability, sopStepBucket(SOPReviewStep{StepType: SOPStepCommand, MissingIntegration: "Datadog"}))
+	assert.Equal(t, SOPBucketHuman, sopStepBucket(SOPReviewStep{StepType: SOPStepHumanAction, Capability: "tickets.escalate", MissingIntegration: "PagerDuty or Zenduty"}))
 }
 
 // The model's casing of a step type does not change where the step lands.

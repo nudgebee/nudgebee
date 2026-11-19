@@ -15,33 +15,65 @@ export const PLAN_BUCKETS = [
   { key: 'needs_approval', label: 'Needs approval', tone: 'warning' },
   { key: 'human', label: 'Person', tone: 'info' },
   { key: 'no_capability', label: 'No capability', tone: 'critical' },
+  { key: 'no_integration', label: 'No integration', tone: 'critical' },
   { key: 'informational', label: 'Info only', tone: 'neutral' },
 ];
 
 const bucketOf = (key) => PLAN_BUCKETS.find((bucket) => bucket.key === key) || { label: key, tone: 'neutral' };
 
 // Who acts on a step. A rule the SOP sets ("Do not restart X") has nothing to run but must not read as
-// filler, so it is labelled as a rule.
-const stepWho = (step) =>
-  step.constraint ? <Label tone='warning'>Rule</Label> : <Label tone={bucketOf(step.bucket).tone}>{bucketOf(step.bucket).label}</Label>;
+// filler, so it is labelled as a rule. A step the account cannot run yet says what to connect.
+const stepWho = (step) => {
+  if (step.constraint) {
+    return <Label tone='warning'>Rule</Label>;
+  }
+  const bucket = bucketOf(step.bucket);
+  if (step.bucket === 'no_integration' && step.missing_integration) {
+    return (
+      <Label tone={bucket.tone} textTransform='none'>
+        {`${bucket.label}: connect ${step.missing_integration}`}
+      </Label>
+    );
+  }
+  return <Label tone={bucket.tone}>{bucket.label}</Label>;
+};
 
 const Caption = ({ children }) => <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)' }}>{children}</Typography>;
 
 Caption.propTypes = { children: PropTypes.node };
 
-// What a command does to the system, as the review judged it. A read through a general-purpose capability is
-// what lets it run without approval, so it is shown.
+// What a command does to the system, as the review judged it. Shown only for a plan reviewed before steps
+// carried an operation.
 const EFFECT_LABELS = { read: 'read-only', write: 'changes the system' };
+
+// What the capability does when called with the step's input. A label only: whether the step needs approval is
+// its bucket.
+const OPERATION_LABELS = {
+  read: { label: 'Read', tone: 'neutral' },
+  create: { label: 'Create', tone: 'info' },
+  update: { label: 'Update', tone: 'warning' },
+  delete: { label: 'Delete', tone: 'critical' },
+};
 
 // What the step would run, or why it cannot: the matched capability, a name the model proposed that is
 // not in the catalog, or nothing.
 const stepCapability = (step) => {
   if (step.capability) {
+    const operation = OPERATION_LABELS[step.operation];
     return (
       <Box>
-        <Typography sx={{ fontSize: 'var(--ds-text-small)', fontFamily: 'var(--ds-font-mono)' }}>{step.capability}</Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1], flexWrap: 'wrap' }}>
+          <Typography sx={{ fontSize: 'var(--ds-text-small)', fontFamily: 'var(--ds-font-mono)' }}>{step.capability}</Typography>
+          {operation && (
+            <Box data-testid='kb-document-plan-operation'>
+              <Label tone={operation.tone}>{operation.label}</Label>
+            </Box>
+          )}
+        </Box>
         <Caption>
-          {[step.surface === 'workflow_task' ? 'Workflow task' : 'Agent tool', step.scope, EFFECT_LABELS[step.effect]].filter(Boolean).join(' · ')}
+          {[step.surface === 'workflow_task' ? 'Workflow task' : 'Agent tool', step.scope, !operation && EFFECT_LABELS[step.effect]]
+            .filter(Boolean)
+            .join(' · ')}
         </Caption>
         {step.input && <Caption>{step.input}</Caption>}
       </Box>

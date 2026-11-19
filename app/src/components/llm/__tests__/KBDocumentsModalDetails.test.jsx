@@ -313,6 +313,61 @@ describe('KBDocumentsModal automation plan', () => {
     expect(body).toHaveTextContent('Agent tool · pass_through · read-only');
   });
 
+  it('says what to connect for a step the account cannot run, and what each tool does', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(
+      reviewed({
+        ...PLAN,
+        steps: [
+          {
+            number: 1,
+            title: 'Check the checkout error rate',
+            excerpt: 'check the error rate in Datadog',
+            excerpt_found: true,
+            step_type: 'check',
+            capability: 'datadog_metrics_execute',
+            surface: 'agent_tool',
+            scope: 'pass_through',
+            effect: 'read',
+            operation: 'read',
+            missing_integration: 'Datadog',
+            bucket: 'no_integration',
+          },
+          {
+            number: 2,
+            title: 'Delete the stuck pod',
+            excerpt: 'kubectl delete pod checkout-7d9',
+            excerpt_found: true,
+            step_type: 'command',
+            capability: 'kubectl_execute',
+            surface: 'agent_tool',
+            scope: 'pass_through',
+            effect: 'write',
+            operation: 'delete',
+            bucket: 'needs_approval',
+          },
+        ],
+        coverage: { total: 2, needs_approval: 1, no_integration: 1, informational: 0, automatable_percent: 50 },
+      })
+    );
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+
+    const coverage = await within(body).findByTestId('kb-document-plan-coverage');
+    expect(coverage).toHaveTextContent('50% automatable');
+    expect(coverage).toHaveTextContent('1 no integration');
+    const datadog = within(body).getByText('Check the checkout error rate').closest('tr');
+    expect(datadog).toHaveTextContent('No integration: connect Datadog');
+    expect(within(datadog).getByTestId('kb-document-plan-operation')).toHaveTextContent('Read');
+    const pod = within(body).getByText('Delete the stuck pod').closest('tr');
+    expect(within(pod).getByTestId('kb-document-plan-operation')).toHaveTextContent('Delete');
+    // The operation replaces the model's own read/write caption.
+    expect(pod).not.toHaveTextContent('changes the system');
+  });
+
   it('labels a rule the SOP sets as a rule, not as information only', async () => {
     apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({
       data: {
@@ -630,6 +685,26 @@ describe('sopAutomationBrief', () => {
     expect(brief).not.toContain('orders consumers');
     expect(brief).not.toContain('Never scale');
     expect(brief).toContain('stop the run when an approval is rejected');
+  });
+  it('tells the builder a step needs an integration the account has not connected', () => {
+    const brief = sopAutomationBrief({
+      title: 'Checkout errors',
+      summary: '',
+      steps: [
+        {
+          number: 1,
+          title: 'Check the error rate',
+          step_type: 'check',
+          bucket: 'no_integration',
+          capability: 'datadog_metrics_execute',
+          surface: 'agent_tool',
+          missing_integration: 'Datadog',
+        },
+      ],
+    });
+    expect(brief).toContain(
+      '1. Check the error rate: using datadog_metrics_execute (agent tool). It needs Datadog, which this account has not connected, so notify a person to do it and continue when they confirm.'
+    );
   });
   it('passes what each step should find as its success condition, and the pages no knowledge base holds', () => {
     const brief = sopAutomationBrief({
