@@ -116,17 +116,24 @@ const KubernetesLLMRequestResponse = (props) => {
 
   // Download the full conversation JSON. props.conversationJson is the raw
   // createConversationFetcher() response body the parent already fetched, threaded
-  // down here — so this dumps the loaded conversation with no extra network call.
-  const handleDownloadConversation = () => {
+  // down here. Critiques are fetched only here: nothing on screen shows them, and on a
+  // long alert conversation they run to megabytes.
+  const handleDownloadConversation = async () => {
     if (!props.conversationJson) {
       toast.error('No conversation data to download');
       return;
     }
     const downloadId = props.sessionId || props.conversationId || props.toolCall?.id || 'conversation';
+    const critiques = conversationRow?.id
+      ? await apiAskNudgebee.listConversationCritiques({ accountId: conversationRow.account_id, conversationId: conversationRow.id })
+      : null;
+    // listConversationCritiques never throws; it logs and returns its errors.
+    if (critiques?.errors?.length) toast.error('Could not load critiques; the file is downloaded without them.');
+    const json = { ...props.conversationJson, data: { ...props.conversationJson.data, critiques: critiques?.data ?? [] } };
     // The first load returns only the newest runs; say so in the file rather than let it pass as complete.
-    const body = props.conversationJson?.data?.older_runs_omitted
-      ? { note: 'Only the newest runs of this conversation are included; older runs were not loaded.', ...props.conversationJson }
-      : props.conversationJson;
+    const body = json.data.older_runs_omitted
+      ? { note: 'Only the newest runs of this conversation are included; older runs were not loaded.', ...json }
+      : json;
     const blob = new Blob([JSON.stringify(body, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');

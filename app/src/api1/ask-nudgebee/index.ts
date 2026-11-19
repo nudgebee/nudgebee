@@ -240,21 +240,6 @@ async function _callConversationV3(opts: {
   if (opts.since) request.since = opts.since;
   const rawResponse = await queryGraphQL(GET_LLM_CONVERSATION_V3_QUERY, 'AiGetConversationV3', { request }, undefined, opts.signal);
   const payload = rawResponse?.data?.data?.ai_get_conversation_v3 ?? null;
-
-  if (payload?.conversation?.status === 'COMPLETED') {
-    const critiques = await api.listConversationCritiques({
-      accountId: opts.accountId,
-      conversationId: payload.conversation.id,
-    });
-    // Ride along on the same object that becomes rawConversationRef.current in
-    // useLLMInvestigationControl.js, so the "download conversation JSON" button
-    // (KubernetesLLMRequestResponseV2.jsx:handleDownloadConversation) includes it
-    // without a separate fetch.
-    if (rawResponse?.data?.data) {
-      rawResponse.data.data.critiques = critiques?.data ?? [];
-    }
-  }
-
   return { rawResponse, payload };
 }
 
