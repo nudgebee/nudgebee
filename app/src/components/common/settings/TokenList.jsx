@@ -26,7 +26,9 @@ export const limitsText = (limits) =>
     .map((l) => `${limitAmount(l)}${limitWindow(l)}${l.model ? ` (${l.model})` : ''}${l.soft_pct ? ` · warn ${l.soft_pct}%` : ''}`)
     .join(', ') || '—';
 
-export const usageText = (usage) => (usage ? `$${(usage.cost_usd ?? 0).toFixed(2)} · ${usage.requests ?? 0} reqs` : '—');
+// Spend is UTC month-to-date (token_admin.go), at the 3 decimals AI Gateway → Monitor → Keys uses.
+export const USAGE_HEADER = 'This month (UTC)';
+export const usageText = (usage) => (usage ? `$${(usage.cost_usd ?? 0).toFixed(3)} · ${usage.requests ?? 0} reqs` : '—');
 
 // Keys made before #38965 have no stored suffix.
 export const suffixText = (t) => (t.token_suffix ? `…${t.token_suffix}` : '—');
@@ -100,7 +102,7 @@ const TokenList = ({ tokens, onRevoke, onEditAccess }) => {
     return <EmptyState title='No API tokens yet' size='section' />;
   }
 
-  const headers = ['Name', 'Type', 'Created', 'Last used', 'Expires', 'Access', 'Limits', 'This month', ''];
+  const headers = ['Name', 'Type', 'Created', 'Last used', 'Expires', 'Access', 'Limits', USAGE_HEADER, ''];
 
   const tableData = tokens.map((t) => {
     const label = KIND_LABELS[t.kind] ?? t.kind;
