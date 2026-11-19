@@ -56,6 +56,8 @@ type WorkflowService interface {
 	SearchAIInvocableWorkflowsInOtherAccounts(ctx *security.RequestContext, excludeAccountId, query string, limit int) (model.AIWorkflowSearchResponse, error)
 	ListAIToolSettings(ctx *security.RequestContext, accountIds []string) (model.ListAIToolSettingsResponse, error)
 	UpdateAISettings(ctx *security.RequestContext, accountId, id string, aiInvocable, aiAutoApprove bool) (model.AIToolSetting, error)
+	CheckApprovalSkip(ctx *security.RequestContext, accountId, id, taskId string) (model.ApprovalSkipCheck, error)
+	UpdateApprovalSkip(ctx *security.RequestContext, accountId, id, taskId string, enabled bool, undo string) (*model.ApprovalSkip, error)
 	GetWorkflow(ctx *security.RequestContext, accountId, id string) (*model.Workflow, error)
 	GetWorkflowAccount(ctx *security.RequestContext, id string) (string, error)
 	UpdateWorkflow(ctx *security.RequestContext, accountId, id string, workflow model.Workflow) (model.Workflow, error)
@@ -1618,6 +1620,14 @@ func (s *Service) RetriggerWorkflowExecution(ctx *security.RequestContext, accou
 		wf.Definition = execDef
 		memo = liveMemo
 	}
+	// As runWorkflow does: an AI-started retry is marked, so it is measured and
+	// none of its approvals answers from a mark (#44556).
+	if ctx.IsAITriggered() {
+		if memo == nil {
+			memo = map[string]any{}
+		}
+		memo[model.MemoWorkflowAITriggered] = true
+	}
 
 	// 4. Merge inputs
 	mergedInputs := make(map[string]any)
@@ -2481,6 +2491,13 @@ func (s *Service) GetWorkflow(ctx *security.RequestContext, accountId, id string
 		wf.Definition.Version = "v1"
 	}
 
+	// The approval steps marked to run without asking, for the editor.
+	if skips, err := s.store.ListApprovalSkips(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountId, id); err != nil {
+		ctx.GetLogger().Warn("approval skip: marks not read", "workflow_id", id, "error", err)
+	} else if len(skips) > 0 {
+		wf.ApprovalSkips = s.namedApprovalSkips(ctx, skips)
+	}
+
 	// If the workflow has a schedule, try to get the next execution time.
 	// We scan all possible schedules (legacy and indexed) and pick the earliest next run.
 	var earliestNextRun *time.Time
@@ -2660,6 +2677,8 @@ func (s *Service) updateWorkflowInternal(ctx *security.RequestContext, accountId
 	if err != nil {
 		return model.Workflow{}, err
 	}
+	// A save that changes what a mark was checked on takes the mark away.
+	s.clearStaleApprovalSkips(ctx, accountId, id, workflow.Definition)
 
 	// Cleanup removed webhook triggers
 	newWebhookTriggers := make(map[string]bool)
@@ -6164,4 +6183,253 @@ func (s *Service) DeleteWorkflowVersion(ctx *security.RequestContext, accountId,
 		map[string]any{"version_number": versionNumber, "version_id": target.ID},
 	)
 	return nil
+}
+
+// approvalSkipState is a mark's audit state: whether the step runs without asking.
+func approvalSkipState(taskID string, on bool) map[string]any {
+	return map[string]any{"task_id": taskID, "runs_without_approval": on}
+}
+
+// isAccountAdmin: a super admin, a tenant admin of the account's tenant, or a
+// holder of the account_admin role on it. Never HasAccountAccess, which also
+// passes a k8s namespace admin.
+func isAccountAdmin(sc *security.SecurityContext, accountID string) bool {
+	if sc == nil || accountID == "" {
+		return false
+	}
+	if sc.IsSuperAdmin() {
+		return true
+	}
+	if !slices.Contains(sc.ListAccountIds(), accountID) {
+		return false
+	}
+	return sc.IsTenantAdmin() || sc.HasScopedRole(security.AUTH_ACCOUNT_ADMIN_ROLE, accountID)
+}
+
+func approvalSkipCaller(ctx *security.RequestContext, accountID string) error {
+	sc := ctx.GetSecurityContext()
+	if !isAccountAdmin(sc, accountID) {
+		return common.ErrorUnauthorized("only an account admin can let a step run without approval")
+	}
+	if ctx.IsAITriggered() {
+		return common.ErrorUnauthorized("the AI assistant cannot let a step run without approval")
+	}
+	if user := sc.GetUserId(); user == "" || user == security.GetSystemUserId() {
+		return common.ErrorUnauthorized("a signed-in person is required to let a step run without approval")
+	}
+	return nil
+}
+
+const (
+	// approvalSkipScanRuns is how many of the newest runs are read to find
+	// the clean ones; older runs, and runs past the server's run retention,
+	// do not count.
+	approvalSkipScanRuns = 20
+	// approvalSkipMaxUndo is the longest undo note a mark takes, in characters.
+	approvalSkipMaxUndo = 1000
+)
+
+// loadRecentRuns returns the newest finished runs of a workflow with their
+// steps, newest first, and fails when any of them cannot be read (readRuns).
+// A var so tests can supply runs.
+var loadRecentRuns = func(s *Service, ctx *security.RequestContext, accountID, workflowID string) ([]*model.WorkflowExecutionDetails, error) {
+	list, err := s.ListWorkflowExecutions(ctx, accountID, workflowID, model.ListWorkflowExecutionRequest{Limit: approvalSkipScanRuns})
+	if err != nil {
+		return nil, err
+	}
+	return readRuns(list.Executions, func(executionID string) (*model.WorkflowExecutionDetails, error) {
+		return s.GetDetailedWorkflowExecution(ctx, accountID, workflowID, executionID)
+	})
+}
+
+type approvalSkipEval struct {
+	check  model.ApprovalSkipCheck
+	target model.ApprovalSkipTarget
+	runs   []model.ApprovalSkipRun
+}
+
+// evaluateApprovalSkip judges an approval step against the live version and,
+// when nothing else stands in the way, counts its clean runs. A run that
+// cannot be read is an error, not a run passed over.
+func (s *Service) evaluateApprovalSkip(ctx *security.RequestContext, accountID, workflowID, taskID string) (approvalSkipEval, error) {
+	tenantID := ctx.GetSecurityContext().GetTenantId()
+	wf, err := s.store.Find(ctx.GetContext(), tenantID, accountID, workflowID)
+	if err != nil {
+		return approvalSkipEval{}, err
+	}
+	ev := approvalSkipEval{check: model.ApprovalSkipCheck{TaskID: taskID, RequiredRuns: approvalSkipRequiredRuns, Reasons: []string{}}}
+	add := func(rs ...string) {
+		for _, r := range rs {
+			if !slices.Contains(ev.check.Reasons, r) {
+				ev.check.Reasons = append(ev.check.Reasons, r)
+			}
+		}
+	}
+	on, flagErr := featureEnabledForAccount(common.FeatureApprovalSkip, tenantID, accountID)
+	if flagErr != nil {
+		ctx.GetLogger().Warn("approval skip: feature flag lookup failed", "account_id", accountID, "error", flagErr)
+	}
+	if !on || flagErr != nil {
+		add(skipFeatureOff)
+	}
+	if wf.Binding != nil {
+		add(skipAgentAutomation)
+	}
+	live, _, err := s.resolveLiveExecution(ctx.GetContext(), workflowID)
+	switch {
+	case errors.Is(err, model.ErrNoLiveVersion):
+		add(skipNotPublished)
+	case err != nil:
+		return ev, err
+	default:
+		target, reasons := approvalSkipTarget(live, accountID, taskID)
+		add(reasons...)
+		ev.target = target
+		ev.check.GatedTaskID, ev.check.Answer = target.GatedTaskID, target.Answer
+		if target.Hash != "" && definitionHash(wf.Definition) != target.Hash {
+			add(skipDraftDiffers)
+		}
+		if len(reasons) == 0 {
+			ev.check.Change = approvalSkipChange(live, target.GatedTaskID)
+			runs, err := loadRecentRuns(s, ctx, accountID, workflowID)
+			if err != nil {
+				return ev, err
+			}
+			ev.check.ScannedRuns = len(runs)
+			ev.runs = cleanApprovedRuns(runs, taskID, target)
+			ev.check.CleanRuns = len(ev.runs)
+			if len(ev.runs) < approvalSkipRequiredRuns {
+				add(skipTooFewCleanRuns)
+			}
+		}
+	}
+	ev.check.Eligible = len(ev.check.Reasons) == 0
+	skip, err := s.store.FindApprovalSkip(ctx.GetContext(), tenantID, accountID, workflowID, taskID)
+	if err != nil {
+		return ev, err
+	}
+	if skip != nil {
+		named := s.namedApprovalSkips(ctx, []model.ApprovalSkip{*skip})
+		ev.check.Skip = &named[0]
+	}
+	return ev, nil
+}
+
+// CheckApprovalSkip says whether an approval step may run without asking,
+// counting its clean runs. Account admins only: it reads the run history.
+func (s *Service) CheckApprovalSkip(ctx *security.RequestContext, accountID, workflowID, taskID string) (model.ApprovalSkipCheck, error) {
+	if accountID == "" || workflowID == "" || taskID == "" {
+		return model.ApprovalSkipCheck{}, common.ErrorBadRequest("account_id, id and task_id are required")
+	}
+	if err := approvalSkipCaller(ctx, accountID); err != nil {
+		return model.ApprovalSkipCheck{}, err
+	}
+	ev, err := s.evaluateApprovalSkip(ctx, accountID, workflowID, taskID)
+	return ev.check, err
+}
+
+// UpdateApprovalSkip marks an approval step to run without asking, or removes
+// the mark. Marking re-checks everything against the live version and needs
+// the admin's note on how to undo the change; removing always works, and the
+// next run asks.
+func (s *Service) UpdateApprovalSkip(ctx *security.RequestContext, accountID, workflowID, taskID string, enabled bool, undo string) (*model.ApprovalSkip, error) {
+	if accountID == "" || workflowID == "" || taskID == "" {
+		return nil, common.ErrorBadRequest("account_id, id and task_id are required")
+	}
+	if err := approvalSkipCaller(ctx, accountID); err != nil {
+		return nil, err
+	}
+	tenantID := ctx.GetSecurityContext().GetTenantId()
+	if !enabled {
+		if _, err := s.store.Find(ctx.GetContext(), tenantID, accountID, workflowID); err != nil {
+			return nil, err
+		}
+		deleted, err := s.store.DeleteApprovalSkip(ctx.GetContext(), tenantID, accountID, workflowID, taskID)
+		if err != nil {
+			return nil, err
+		}
+		if deleted {
+			emitWorkflowAudit(ctx, accountID, audit.EventTypeAutomationUpdate, audit.EventActionDelete, audit.EventStatusSuccess,
+				workflowID, approvalSkipState(taskID, true), approvalSkipState(taskID, false), map[string]any{"change": "approval_skip"})
+		}
+		return nil, nil
+	}
+	undo = strings.TrimSpace(undo)
+	if undo == "" {
+		return nil, common.ErrorBadRequest("say how to undo the change before letting it run without approval")
+	}
+	if len([]rune(undo)) > approvalSkipMaxUndo {
+		return nil, common.ErrorBadRequest(fmt.Sprintf("the undo note is longer than %d characters", approvalSkipMaxUndo))
+	}
+	ev, err := s.evaluateApprovalSkip(ctx, accountID, workflowID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if !ev.check.Eligible {
+		return nil, common.ErrorBadRequest("this step cannot run without approval: " + strings.Join(ev.check.Reasons, ", "))
+	}
+	skip := model.ApprovalSkip{
+		TaskID:         taskID,
+		GatedTaskID:    ev.target.GatedTaskID,
+		Answer:         ev.target.Answer,
+		StepHash:       ev.target.Hash,
+		Undo:           undo,
+		CleanRuns:      len(ev.runs),
+		QualifyingRuns: ev.runs,
+		AllowedBy:      ctx.GetSecurityContext().GetUserId(),
+		AllowedAt:      time.Now().UTC(),
+	}
+	if err := s.store.UpsertApprovalSkip(ctx.GetContext(), tenantID, accountID, workflowID, skip); err != nil {
+		return nil, err
+	}
+	emitWorkflowAudit(ctx, accountID, audit.EventTypeAutomationUpdate, audit.EventActionUpdate, audit.EventStatusSuccess,
+		workflowID, approvalSkipState(taskID, false),
+		map[string]any{"task_id": taskID, "runs_without_approval": true, "gated_task_id": skip.GatedTaskID, "answer": skip.Answer, "undo": undo, "clean_runs": skip.CleanRuns, "qualifying_runs": skip.QualifyingRuns},
+		map[string]any{"change": "approval_skip"})
+	named := s.namedApprovalSkips(ctx, []model.ApprovalSkip{skip})
+	return &named[0], nil
+}
+
+// namedApprovalSkips fills in who allowed each mark.
+func (s *Service) namedApprovalSkips(ctx *security.RequestContext, skips []model.ApprovalSkip) []model.ApprovalSkip {
+	ids := make([]string, 0, len(skips))
+	for _, sk := range skips {
+		ids = append(ids, sk.AllowedBy)
+	}
+	names, err := s.store.GetUserNames(ctx.GetContext(), ids)
+	if err != nil {
+		ctx.GetLogger().Warn("approval skip: user names not read", "error", err)
+	}
+	for i := range skips {
+		skips[i].AllowedByName = names[skips[i].AllowedBy]
+	}
+	return skips
+}
+
+// clearStaleApprovalSkips deletes the marks a saved draft no longer binds: any
+// edit to the definition other than moving nodes changes the hash. A failure
+// is logged, not returned: a stale mark never answers, since the run hashes
+// what it executes.
+func (s *Service) clearStaleApprovalSkips(ctx *security.RequestContext, accountID, workflowID string, def model.WorkflowDefinition) {
+	tenantID := ctx.GetSecurityContext().GetTenantId()
+	skips, err := s.store.ListApprovalSkips(ctx.GetContext(), tenantID, accountID, workflowID)
+	if err != nil {
+		ctx.GetLogger().Warn("approval skip: marks not read after a save", "workflow_id", workflowID, "error", err)
+		return
+	}
+	for _, sk := range skips {
+		target, reasons := approvalSkipTarget(def, accountID, sk.TaskID)
+		if len(reasons) == 0 && target.Hash == sk.StepHash && target.GatedTaskID == sk.GatedTaskID && target.Answer == sk.Answer {
+			continue
+		}
+		deleted, err := s.store.DeleteApprovalSkip(ctx.GetContext(), tenantID, accountID, workflowID, sk.TaskID)
+		if err != nil {
+			ctx.GetLogger().Warn("approval skip: stale mark not deleted", "workflow_id", workflowID, "task_id", sk.TaskID, "error", err)
+			continue
+		}
+		if deleted {
+			emitWorkflowAudit(ctx, accountID, audit.EventTypeAutomationUpdate, audit.EventActionDelete, audit.EventStatusSuccess,
+				workflowID, approvalSkipState(sk.TaskID, true), approvalSkipState(sk.TaskID, false), map[string]any{"change": "approval_skip", "reason": "step_edited"})
+		}
+	}
 }

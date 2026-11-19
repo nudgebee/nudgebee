@@ -11,10 +11,13 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	commonpb "go.temporal.io/api/common/v1"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 
 	"nudgebee/runbook/internal/model"
 	"nudgebee/runbook/internal/tasks"
+	"nudgebee/runbook/internal/tasks/types"
 )
 
 // One approval step that runs without asking (#44556).
@@ -33,6 +36,11 @@ import (
 //   - Any edit to the definition other than moving nodes changes the hash, so
 //     saving it deletes the mark. A run that answered from a mark and then
 //     failed deletes it too. The next run asks.
+//   - That run-end demotion can miss (its activity runs out of retries, a run
+//     is terminated, a worker dies), so the answer path also refuses after any
+//     failed latest run and deletes the mark then (tasks.answerFromMark).
+//   - A run the AI assistant started never answers from a mark
+//     (runMayAnswerFromMarks).
 
 const (
 	approvalSkipRequiredRuns = 3
@@ -220,11 +228,7 @@ func gatedStepReasons(gated model.Task, approvalID string, options []string, fix
 			templated = true
 		}
 	}
-	direction, _ := p["direction"].(string)
-	if up, ok := p["scale_up"].(bool); direction == "" && ok {
-		direction = map[bool]string{true: "up", false: "down"}[up]
-	}
-	direction = strings.ToLower(direction)
+	direction := scaleDirection(p)
 	if direction != "up" && direction != "down" {
 		templated = true
 	}
@@ -245,6 +249,47 @@ func gatedStepReasons(gated model.Task, approvalID string, options []string, fix
 		reasons = append(reasons, skipNoLimit)
 	}
 	return answer, reasons
+}
+
+// scaleDirection is "up" or "down" as a horizontal rightsize reads its
+// params, or whatever else was written there, lower-cased.
+func scaleDirection(p map[string]any) string {
+	direction, _ := p["direction"].(string)
+	if up, ok := p["scale_up"].(bool); direction == "" && ok {
+		direction = map[bool]string{true: "up", false: "down"}[up]
+	}
+	return strings.ToLower(direction)
+}
+
+// approvalSkipChange describes the gated top-level step of def for the admin
+// who marks it. Call it only when approvalSkipTarget found no reason: its
+// params are then written out, with a limit in the direction it scales.
+func approvalSkipChange(def model.WorkflowDefinition, gatedID string) *model.ApprovalSkipChange {
+	for _, t := range def.Tasks {
+		if t.ID != gatedID {
+			continue
+		}
+		p := t.Params
+		c := &model.ApprovalSkipChange{StepID: t.ID, Direction: scaleDirection(p)}
+		c.Kind, _ = p["kind"].(string)
+		c.Namespace, _ = p["namespace"].(string)
+		c.Name, _ = p["name"].(string)
+		if n, ok := numberParam(p["change_by"]); ok {
+			v := int64(n)
+			c.ChangeBy = &v
+		} else if n, ok := numberParam(p["change_to"]); ok {
+			v := int64(n)
+			c.ChangeTo = &v
+		}
+		if n, ok := numberParam(p[map[string]string{"up": "max", "down": "min"}[c.Direction]]); ok {
+			c.Limit = int64(n)
+		}
+		if g, ok := p["gitops_config"].(map[string]any); ok {
+			c.PullRequest, _ = g["enabled"].(bool)
+		}
+		return c
+	}
+	return nil
 }
 
 // approvalSkipTarget is the one rule for whether def lets the top-level
@@ -408,6 +453,29 @@ func approvalSkipTargets(wf *model.Workflow) map[string]model.ApprovalSkipTarget
 		}
 	}
 	return out
+}
+
+// runMayAnswerFromMarks reports whether a run may answer approvals from marks,
+// judged on its start memo. Not when the AI assistant started it
+// (MemoWorkflowAITriggered): a person asks for an AI-started change. Nor when
+// another run's core.call-workflow started it (MemoKeyCallWorkflowDepth): that
+// caller may have been the assistant, or a Task Runner call the assistant
+// made, and the run carries no marker of it. A marker that cannot be read
+// counts as set.
+func runMayAnswerFromMarks(memo *commonpb.Memo, dc converter.DataConverter) bool {
+	fields := memo.GetFields()
+	if _, called := fields[types.MemoKeyCallWorkflowDepth]; called {
+		return false
+	}
+	p, ok := fields[model.MemoWorkflowAITriggered]
+	if !ok {
+		return true
+	}
+	var ai bool
+	if dc == nil || dc.FromPayload(p, &ai) != nil {
+		return false
+	}
+	return !ai
 }
 
 // approvalSkipParam is what the run passes the approval step task so it may

@@ -56,6 +56,26 @@ func TestApprovalSkipTargetEligible(t *testing.T) {
 	assert.Empty(t, reasons, "the automation's own account, named")
 }
 
+// The admin confirms the change the step really makes: what it scales, by or
+// to how much, and the limit that holds it.
+func TestApprovalSkipChangeDescribesTheGatedStep(t *testing.T) {
+	five, one := int64(5), int64(1)
+	assert.Equal(t, &model.ApprovalSkipChange{
+		StepID: "scale", Kind: "Deployment", Namespace: "shop", Name: "checkout", Direction: "up", ChangeTo: &five, Limit: 10,
+	}, approvalSkipChange(skipDefinition(), "scale"))
+
+	down := skipDefinition()
+	taskByID(&down, "scale").Params = map[string]any{
+		"namespace": "shop", "kind": "Deployment", "name": "checkout", "scale_up": false, "change_by": float64(1), "min": float64(2), "max": float64(9),
+		"gitops_config": map[string]any{"enabled": true},
+	}
+	assert.Equal(t, &model.ApprovalSkipChange{
+		StepID: "scale", Kind: "Deployment", Namespace: "shop", Name: "checkout", Direction: "down", ChangeBy: &one, Limit: 2, PullRequest: true,
+	}, approvalSkipChange(down, "scale"), "a scale down is held by its min, and a GitOps step opens a pull request")
+
+	assert.Nil(t, approvalSkipChange(skipDefinition(), "missing"))
+}
+
 func TestApprovalSkipTargetRefuses(t *testing.T) {
 	restart := func(deps []string, cond string) model.Task {
 		return model.Task{ID: "restart", Type: "k8s.workload_restart", DependsOn: deps, If: cond, Params: map[string]any{"name": "checkout"}}

@@ -226,6 +226,27 @@ type ApprovalSkipCheck struct {
 	Eligible     bool          `json:"eligible"`
 	Reasons      []string      `json:"reasons"`
 	Skip         *ApprovalSkip `json:"skip"`
+	// Change is what the gated step does, set when the definition passes the
+	// rule, so an admin confirms the real change before marking.
+	Change *ApprovalSkipChange `json:"change,omitempty"`
+}
+
+// ApprovalSkipChange is the one change a marked approval step lets through:
+// a horizontal rightsize, by or to a replica count, held by a limit.
+type ApprovalSkipChange struct {
+	StepID    string `json:"step_id"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Direction string `json:"direction"`
+	// Exactly one of ChangeBy and ChangeTo is set, in replicas.
+	ChangeBy *int64 `json:"change_by,omitempty"`
+	ChangeTo *int64 `json:"change_to,omitempty"`
+	// Limit is the max when scaling up, the min when scaling down.
+	Limit int64 `json:"limit"`
+	// PullRequest is true when the step opens a GitOps pull request instead
+	// of changing the cluster.
+	PullRequest bool `json:"pull_request"`
 }
 
 // WorkflowUser represents user information for created_by/updated_by fields.

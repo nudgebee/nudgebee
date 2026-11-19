@@ -62,6 +62,17 @@ func (m *MockWorkflowService) UpdateAISettings(ctx *security.RequestContext, acc
 	return args.Get(0).(model.AIToolSetting), args.Error(1)
 }
 
+func (m *MockWorkflowService) CheckApprovalSkip(ctx *security.RequestContext, accountId, id, taskId string) (model.ApprovalSkipCheck, error) {
+	args := m.Called(ctx, accountId, id, taskId)
+	return args.Get(0).(model.ApprovalSkipCheck), args.Error(1)
+}
+
+func (m *MockWorkflowService) UpdateApprovalSkip(ctx *security.RequestContext, accountId, id, taskId string, enabled bool, undo string) (*model.ApprovalSkip, error) {
+	args := m.Called(ctx, accountId, id, taskId, enabled, undo)
+	res, _ := args.Get(0).(*model.ApprovalSkip)
+	return res, args.Error(1)
+}
+
 func (m *MockWorkflowService) ListWorkflows(ctx *security.RequestContext, accountIds []string, request model.ListWorkflowRequest) (model.ListWorkflowResponse, error) {
 	args := m.Called(ctx, accountIds, request)
 	return args.Get(0).(model.ListWorkflowResponse), args.Error(1)

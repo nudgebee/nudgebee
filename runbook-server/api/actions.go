@@ -135,6 +135,10 @@ func (s *Server) handleAction(c *gin.Context) {
 		s.handleListAIToolSettings(c, sc, args)
 	case "workflows_update_ai_settings":
 		s.handleUpdateAISettings(c, sc, args)
+	case "workflows_check_approval_skip":
+		s.handleCheckApprovalSkip(c, sc, args)
+	case "workflows_update_approval_skip":
+		s.handleUpdateApprovalSkip(c, sc, args)
 	case "workflows_delete_version":
 		s.handleDeleteWorkflowVersion(c, sc, args)
 	default:
@@ -325,6 +329,49 @@ func (s *Server) handleUpdateAISettings(c *gin.Context, sc *security.RequestCont
 		return
 	}
 	c.JSON(http.StatusOK, updated)
+}
+
+// handleCheckApprovalSkip says whether an approval step may run without
+// asking, counting its clean runs.
+func (s *Server) handleCheckApprovalSkip(c *gin.Context, sc *security.RequestContext, args map[string]any) {
+	accountID, _ := args["account_id"].(string)
+	workflowID, _ := args["id"].(string)
+	taskID, _ := args["task_id"].(string)
+	check, err := s.workflowService.CheckApprovalSkip(sc, accountID, workflowID, taskID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, buildApiResponse(nil, []error{errors.New("workflow not found")}))
+			return
+		}
+		handleServiceError(c, err, "failed to check whether the step can run without approval")
+		return
+	}
+	c.JSON(http.StatusOK, check)
+}
+
+// handleUpdateApprovalSkip marks an approval step to run without asking, or
+// removes the mark. enabled is required, so an omitted flag never removes one.
+func (s *Server) handleUpdateApprovalSkip(c *gin.Context, sc *security.RequestContext, args map[string]any) {
+	accountID, _ := args["account_id"].(string)
+	workflowID, _ := args["id"].(string)
+	taskID, _ := args["task_id"].(string)
+	enabled, enabledSet := args["enabled"].(bool)
+	undo, _ := args["undo"].(string)
+	if !enabledSet {
+		c.JSON(http.StatusBadRequest, buildApiResponse(nil, []error{errors.New("account_id, id, task_id and enabled are required")}))
+		return
+	}
+	skip, err := s.workflowService.UpdateApprovalSkip(sc, accountID, workflowID, taskID, enabled, undo)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, buildApiResponse(nil, []error{errors.New("workflow not found")}))
+			return
+		}
+		s.logger.Error("failed to update approval skip via RPC", "workflowID", workflowID, "taskID", taskID, "error", err)
+		handleServiceError(c, err, "failed to update whether the step runs without approval")
+		return
+	}
+	c.JSON(http.StatusOK, skip)
 }
 
 // parseAccountFilter reads the optional account scope shared by the tenant-level
