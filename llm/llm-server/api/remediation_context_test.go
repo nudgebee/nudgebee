@@ -153,15 +153,15 @@ func TestRenderAttemptCarriesTheOutcomeCheck(t *testing.T) {
 	require.Empty(t, checkNotes([]byte(`null`)))
 }
 
-// The follow-up's verdict is code's read of the alert after the change; the planner must see it even when the
-// agent's summary says nothing useful. Shape copied from a dev row (verdict not_fixed, turn killed).
-func TestRenderAttemptCarriesTheFollowupVerdict(t *testing.T) {
+// The code's verdict is provisional (it said not_fixed on dev while the alert was still settling), so the
+// planner never sees it; the agent's findings still go in. Shape copied from a dev row (verdict not_fixed).
+func TestRenderAttemptLeavesOutTheCodeVerdict(t *testing.T) {
 	line := renderAttempt(attempt{Kind: "CommandExecution", Ref: "kubectl rollout restart deployment/app -n web", Status: "Success", At: time.Now(),
 		Data: []byte(`{"exit_code_reported":true,"followup":{"verdict":"not_fixed","verdict_reason":"fired_again_after_change",` +
-			`"summary":"It looks like this conversation was interrupted before I could respond."}}`)})
-	require.Contains(t, line, `-> success; NudgeBee's verdict from the alert's firings: not fixed (fired again after change); NudgeBee's follow-up check after it found: "It looks like`)
-	require.Contains(t, followupNote([]byte(`{"followup":{"verdict":"fixed","verdict_reason":"cleared_after_change_and_held"}}`)),
-		"verdict from the alert's firings: fixed (cleared after change and held)")
+			`"summary":"The pod restarted and the alert cleared."}}`)})
+	require.Contains(t, line, `-> success; NudgeBee's follow-up check after it found: "The pod restarted`)
+	require.NotContains(t, line, "verdict")
+	require.Empty(t, followupNote([]byte(`{"followup":{"verdict":"fixed","verdict_reason":"cleared_after_change_and_held"}}`)))
 	require.Empty(t, followupNote([]byte(`{"followup":{"claimed_at":"2026-10-22T21:23:07Z"}}`)), "an open follow-up says nothing yet")
 }
 

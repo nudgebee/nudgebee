@@ -848,32 +848,24 @@ func renderAttempt(a attempt) string {
 }
 
 // followupNote is what NudgeBee's own follow-up check found after a run (remediation_followup.go): the
-// verdict code read from the alert's firings (remediation_verdict.go), and the findings it proposed a new
-// plan with, or its report. The findings are quoted, because the agent wrote them.
+// findings it proposed a new plan with, or its report. The findings are quoted, because the agent wrote
+// them. The code's verdict (remediation_verdict.go) is left out: it is provisional and was wrong on dev
+// while the alert was still settling; firedAfterNote gives the planner the real firings instead.
 func followupNote(data []byte) string {
 	var d struct {
 		Followup *struct {
-			Findings      string `json:"findings"`
-			Summary       string `json:"summary"`
-			Verdict       string `json:"verdict"`
-			VerdictReason string `json:"verdict_reason"`
+			Findings string `json:"findings"`
+			Summary  string `json:"summary"`
 		} `json:"followup"`
 	}
 	if json.Unmarshal(data, &d) != nil || d.Followup == nil {
 		return ""
 	}
-	note := ""
-	if v := d.Followup.Verdict; v != "" {
-		note = "; NudgeBee's verdict from the alert's firings: " + strings.ReplaceAll(v, "_", " ")
-		if r := d.Followup.VerdictReason; r != "" {
-			note += " (" + strings.ReplaceAll(r, "_", " ") + ")"
-		}
-	}
 	found := strings.TrimSpace(firstNonEmpty(d.Followup.Findings, d.Followup.Summary))
 	if found == "" {
-		return note
+		return ""
 	}
-	return note + fmt.Sprintf("; NudgeBee's follow-up check after it found: %q", truncate(found, 400))
+	return fmt.Sprintf("; NudgeBee's follow-up check after it found: %q", truncate(found, 400))
 }
 
 // runOutcomeText is how a NudgeBee run ended, for the planner. A success the agent did not confirm with
