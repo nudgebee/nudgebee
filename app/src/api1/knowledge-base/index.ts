@@ -1133,7 +1133,10 @@ const apiKnowledgeBase = {
 
   /**
    * Read the state of a document's latest review, which runs in the background after
-   * generateKBDocumentPlan starts it: { status: 'running' | 'done' | 'failed' | 'none', plan?, error? }.
+   * generateKBDocumentPlan starts it: { status: 'running' | 'done' | 'failed' | 'none', plan?, error?,
+   * reviewed_by?, reviewed_at?, version? }. A finished review is stored, so a reviewed document reads
+   * as done with who reviewed it, when, and the version of the document the plan was made from; a
+   * failed one carries the last stored plan.
    */
   getKBDocumentPlan: async (accountId: string, kbId: string, documentId: string) => {
     const GET_KB_DOCUMENT_PLAN = `

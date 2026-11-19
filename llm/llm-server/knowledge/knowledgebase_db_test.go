@@ -4,19 +4,25 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tmc/langchaingo/llms"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 )
 
@@ -589,4 +595,160 @@ func TestKBMigrationV1037FunctionsToSkills_DB(t *testing.T) {
 	var again int
 	require.NoError(t, tx.Get(&again, `SELECT count(*) FROM llm_knowledgebases WHERE tenant_id = $1`, s.tenant))
 	assert.Equal(t, 3, again, "re-running adds nothing")
+}
+
+// stubSOPReviewModel replaces the catalog and the model call for a review. Each
+// call answers with a different summary, so a second review is told from the first.
+func stubSOPReviewModel(t *testing.T) *int {
+	t.Helper()
+	calls := 0
+	prevCatalog, prevModel := platformCapabilities, generateSOPReview
+	t.Cleanup(func() { platformCapabilities, generateSOPReview = prevCatalog, prevModel })
+	platformCapabilities = func(context.Context) ([]CapabilityDetail, error) { return sopReviewTestCatalog, nil }
+	generateSOPReview = func(*security.RequestContext, string, []llms.MessageContent) (string, error) {
+		calls++
+		return fmt.Sprintf(`{"summary": "Review %d", "steps": [
+			{"title": "Read the pod logs", "step_type": "command", "capability": "kubectl_execute", "input": "kubectl logs checkout-7d9 -n shop", "excerpt": "Check the pod logs"},
+			{"title": "Call the on-call lead", "step_type": "human_action", "human_reason": "The runbook says so.", "excerpt": "call the on-call lead"}]}`, calls), nil
+	}
+	return &calls
+}
+
+// reviewToTheEnd starts a review and waits until it is no longer running.
+func reviewToTheEnd(t *testing.T, sc *security.RequestContext, account, kb, document string) KBDocumentReviewState {
+	t.Helper()
+	t.Cleanup(func() { _ = common.CacheDelete(kbDocumentReviewCacheNS, kbDocumentReviewKey(account, kb, document)) })
+	_, err := StartKBDocumentReview(sc, account, kb, document, func(err error) string { return err.Error() })
+	require.NoError(t, err)
+	var state KBDocumentReviewState
+	require.Eventually(t, func() bool {
+		state, err = GetKBDocumentReview(sc, account, kb, document)
+		require.NoError(t, err)
+		return state.Status != KBDocumentReviewRunning
+	}, 10*time.Second, 20*time.Millisecond)
+	return state
+}
+
+// A finished SOP review is stored (#44657): reopening the document reads the same
+// plan with who reviewed it and the version it was made from, without a model
+// call; reviewing again adds a version and keeps the old one. Stored reviews are
+// only read through the document as the account sees it, so an organisation KB
+// the account switched off reads as none, even beside a failed re-review.
+func TestSOPReviewsAreStoredAndAuthorised_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	calls := stubSOPReviewModel(t)
+	kb := seedKB(t, db, s.tenant, kbSeedRow{name: "Pod runbook", enabled: true, visibility: "organisation"})
+	mustExec(t, db, `UPDATE llm_knowledgebases SET data = $2 WHERE id = $1`, kb, sopReviewTestDocument)
+	sc := security.NewRequestContextForTenantAccountAdmin(s.tenant, s.user, []string{s.a, s.b})
+	read := func(account string) KBDocumentReviewState {
+		t.Helper()
+		state, err := GetKBDocumentReview(sc, account, kb, kb)
+		require.NoError(t, err)
+		return state
+	}
+
+	first := reviewToTheEnd(t, sc, s.a, kb, kb)
+	require.Equal(t, KBDocumentReviewDone, first.Status, first.Error)
+	assert.Equal(t, "Review 1", first.Plan.Summary)
+	assert.Equal(t, "KB test user", first.ReviewedBy)
+	assert.NotEmpty(t, first.ReviewedAt)
+	assert.Equal(t, sopReviewVersion(sopContentHash(sopReviewTestDocument)), first.Version, "the version is the hash of the text reviewed")
+	assert.Equal(t, first, read(s.a), "reopening reads the same stored plan")
+	assert.Equal(t, 1, *calls, "reopening called the model")
+	assert.Equal(t, KBDocumentReviewNone, read(s.b).Status, "a review is the account's own")
+
+	mustExec(t, db, `UPDATE llm_knowledgebases SET data = $2 WHERE id = $1`, kb, sopReviewTestDocument+"\n4. Tell the channel.")
+	second := reviewToTheEnd(t, sc, s.a, kb, kb)
+	require.Equal(t, KBDocumentReviewDone, second.Status, second.Error)
+	assert.Equal(t, "Review 2", second.Plan.Summary)
+	assert.NotEqual(t, first.Version, second.Version, "a changed document is a new version")
+
+	var rows []struct {
+		Ref        string `db:"document_ref"`
+		Hash       string `db:"content_hash"`
+		Truncated  bool   `db:"truncated"`
+		ReviewedBy string `db:"reviewed_by"`
+		Summary    string `db:"summary"`
+		Total      int    `db:"total"`
+	}
+	require.NoError(t, db.Select(&rows, `SELECT document_ref, content_hash, truncated, reviewed_by::text,
+		review->>'summary' AS summary, (review->'coverage'->>'total')::int AS total
+		FROM llm_sop_reviews WHERE account_id = $1 AND kb_id = $2 ORDER BY created_at`, s.a, kb))
+	require.Len(t, rows, 2, "reviewing again keeps the earlier review")
+	assert.Equal(t, []string{"Review 1", "Review 2"}, []string{rows[0].Summary, rows[1].Summary})
+	got := rows[1]
+	assert.Equal(t, "kb:"+kb, got.Ref, "a knowledge base that is one document is kept under its own id")
+	assert.Len(t, got.Hash, 64)
+	assert.Equal(t, second.Version, got.Hash[:6])
+	assert.False(t, got.Truncated)
+	assert.Equal(t, 2, got.Total, "the stored plan keeps its coverage")
+	assert.Equal(t, s.user, got.ReviewedBy)
+
+	// A failed re-review shows the stored plan next to the failure.
+	key := kbDocumentReviewKey(s.a, kb, kb)
+	require.NoError(t, putKBDocumentReview(key, KBDocumentReviewState{Status: KBDocumentReviewFailed, Error: "model down"}, time.Minute))
+	failed := read(s.a)
+	assert.Equal(t, KBDocumentReviewFailed, failed.Status)
+	require.NotNil(t, failed.Plan)
+	assert.Equal(t, "Review 2", failed.Plan.Summary)
+
+	// Switched off for A after the reviews: neither read reaches the stored plan.
+	seedOverride(t, db, s.tenant, kb, s.a, false)
+	failed = read(s.a)
+	assert.Equal(t, KBDocumentReviewFailed, failed.Status)
+	assert.Nil(t, failed.Plan, "a failed review leaked the plan of a KB the account switched off")
+	require.NoError(t, common.CacheDelete(kbDocumentReviewCacheNS, key))
+	assert.Equal(t, KBDocumentReviewNone, read(s.a).Status, "a KB the account switched off still shows its plan")
+
+	// Deleting the knowledge base deletes its review history.
+	mustExec(t, db, `DELETE FROM llm_knowledgebases WHERE id = $1`, kb)
+	var left int
+	require.NoError(t, db.Get(&left, `SELECT count(*) FROM llm_sop_reviews WHERE kb_id = $1`, kb))
+	assert.Zero(t, left)
+}
+
+// An integration document's point id changes when it is re-synced with new
+// content; its stored plan is found by the document's Fact/SOP key instead. That
+// key names the collection, so a knowledge-base row sharing the collection (the
+// account's own integration row beside the organisation's) shows the same plan.
+func TestSOPReviewSurvivesAResync_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	stubSOPReviewModel(t)
+	integration := seedIntegration(t, db, s.tenant, "enabled", s.a)
+	kb := seedKB(t, db, s.tenant, kbSeedRow{integration: integration, name: "Confluence", enabled: true, visibility: "organisation"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if !strings.Contains(r.URL.Path, "/documents/") || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"id": id, "title": "Pod runbook", "source_id": "page-1",
+			"content": sopReviewTestDocument, "content_source": "indexed", "content_type": "text/markdown",
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	oldURL := config.Config.RAGServerUrl
+	t.Cleanup(func() { config.Config.RAGServerUrl = oldURL })
+	config.Config.RAGServerUrl = srv.URL
+	sc := security.NewRequestContextForTenantAccountAdmin(s.tenant, s.user, []string{s.a})
+
+	reviewed := reviewToTheEnd(t, sc, s.a, kb, "point-before-resync")
+	require.Equal(t, KBDocumentReviewDone, reviewed.Status, reviewed.Error)
+	var ref string
+	require.NoError(t, db.Get(&ref, `SELECT document_ref FROM llm_sop_reviews WHERE kb_id = $1`, kb))
+	assert.Equal(t, integration+"_knowledge_base|page-1", ref)
+
+	after, err := GetKBDocumentReview(sc, s.a, kb, "point-after-resync")
+	require.NoError(t, err)
+	require.Equal(t, KBDocumentReviewDone, after.Status)
+	assert.Equal(t, reviewed.Version, after.Version)
+
+	legacy := seedKB(t, db, s.tenant, kbSeedRow{account: s.a, integration: integration, name: "Confluence", enabled: true, visibility: "account"})
+	viaLegacy, err := GetKBDocumentReview(sc, s.a, legacy, "point-after-resync")
+	require.NoError(t, err)
+	require.Equal(t, KBDocumentReviewDone, viaLegacy.Status, "a review made through one KB row was not found through another row of its collection")
+	assert.Equal(t, reviewed.Version, viaLegacy.Version)
 }

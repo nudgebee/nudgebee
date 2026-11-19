@@ -258,6 +258,17 @@ const PLAN = {
 
 // The review runs in the background: starting it returns its state, done here unless a test polls.
 const reviewed = (plan) => ({ data: { status: 'done', plan }, errors: [] });
+// A review kept from earlier, with who ran it and the version of the document it was made from.
+const STORED = { reviewed_by: 'Asha Rao', reviewed_at: '2026-11-18T09:00:00Z', version: '3f9a1c' };
+const stored = (status, extra = {}) => ({ data: { status, plan: PLAN, ...STORED, ...extra }, errors: [] });
+
+const openPlanTab = async (user) => {
+  renderModal({ canEdit: true });
+  await user.click(await toggle(RUNBOOK.title));
+  const body = await screen.findByTestId('kb-document-detail-body');
+  await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+  return body;
+};
 
 describe('KBDocumentsModal automation plan', () => {
   it('reviews the page on request and shows coverage, who acts on each step and what is not in the catalog', async () => {
@@ -538,6 +549,21 @@ describe('KBDocumentsModal automation plan', () => {
       expect(apiKnowledgeBase.generateKBDocumentPlan).not.toHaveBeenCalled();
     });
 
+    it('keeps the stored plan in view while reviewing again, and shows a failure above it', async () => {
+      apiKnowledgeBase.getKBDocumentPlan.mockResolvedValueOnce(stored('done'));
+      apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: { status: 'running' }, errors: [] });
+      apiKnowledgeBase.getKBDocumentPlan.mockResolvedValueOnce(stored('failed', { error: 'kb: the model could not produce a plan' }));
+      const body = await openPlanTab(userEvent.setup({ advanceTimers: jest.advanceTimersByTime }));
+      await within(body).findByTestId('kb-document-plan-coverage');
+      await act(async () => within(body).getByTestId('kb-document-plan-generate').click());
+      expect(await within(body).findByTestId('kb-document-plan-running')).toBeInTheDocument();
+      expect(within(body).getByTestId('kb-document-plan-reviewed')).toHaveTextContent('version 3f9a1c');
+      await nextPoll();
+      expect(await within(body).findByText('kb: the model could not produce a plan')).toBeInTheDocument();
+      expect(within(body).getByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+      expect(within(body).getByTestId('kb-document-plan-reviewed')).toHaveTextContent('Reviewed by Asha Rao');
+    });
+
     it('shows why a review failed, and says so when a review is lost', async () => {
       apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: { status: 'running' }, errors: [] });
       // The first read is the plan tab opening, before any review.
@@ -572,6 +598,26 @@ describe('KBDocumentsModal automation plan', () => {
     await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
     expect(within(body).getByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
     expect(apiKnowledgeBase.generateKBDocumentPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the stored plan with who reviewed it and which version when the plan tab opens, without a review', async () => {
+    apiKnowledgeBase.getKBDocumentPlan.mockResolvedValue(stored('done'));
+    const body = await openPlanTab(userEvent.setup());
+    expect(await within(body).findByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+    const line = within(body).getByTestId('kb-document-plan-reviewed');
+    expect(line).toHaveTextContent('Reviewed by Asha Rao');
+    expect(line).toHaveTextContent('18 Nov 2026');
+    expect(line).toHaveTextContent('version 3f9a1c');
+    expect(within(body).getByTestId('kb-document-plan-generate')).toHaveTextContent('Review again');
+    expect(apiKnowledgeBase.generateKBDocumentPlan).not.toHaveBeenCalled();
+  });
+
+  it('shows the stored plan when the last review of the document failed', async () => {
+    apiKnowledgeBase.getKBDocumentPlan.mockResolvedValue(stored('failed', { error: 'kb: the model could not produce a plan' }));
+    const body = await openPlanTab(userEvent.setup());
+    expect(await within(body).findByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+    expect(within(body).getByTestId('kb-document-plan-reviewed')).toHaveTextContent('version 3f9a1c');
+    expect(within(body).queryByText('kb: the model could not produce a plan')).not.toBeInTheDocument();
   });
 
   it('does not let a read-only user start a review', async () => {

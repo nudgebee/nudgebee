@@ -6,9 +6,11 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1006,18 +1008,80 @@ func TestLookupKBDocuments_PostsToRAGServer(t *testing.T) {
 	assert.Equal(t, "9", *matches[0].SourceId)
 }
 
+// sopReviewStoreStub stands in for the llm_sop_reviews table: saves are
+// recorded, and a saved review reads back as the document's latest.
+type sopReviewStoreStub struct {
+	mu        sync.Mutex
+	stored    map[string]*KBDocumentReviewState
+	reviewers []string
+	saveErr   error
+	readErr   error
+	// saveCtxErr is the save context's error when the save ran.
+	saveCtxErr error
+}
+
+func stubSOPReviewStore(t *testing.T) *sopReviewStoreStub {
+	t.Helper()
+	stub := &sopReviewStoreStub{stored: map[string]*KBDocumentReviewState{}}
+	prevSave, prevRead := saveSOPReview, storedKBDocumentReview
+	t.Cleanup(func() { saveSOPReview, storedKBDocumentReview = prevSave, prevRead })
+	saveSOPReview = func(ctx context.Context, accountId, kbId, reviewedBy string, review *SOPReview) error {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		stub.reviewers = append(stub.reviewers, reviewedBy)
+		stub.saveCtxErr = ctx.Err()
+		if stub.saveErr != nil {
+			return stub.saveErr
+		}
+		stub.stored[kbDocumentReviewKey(accountId, kbId, review.DocumentId)] = &KBDocumentReviewState{
+			Status: KBDocumentReviewDone, Plan: review, ReviewedBy: "Stored reviewer",
+			ReviewedAt: "2026-11-19T10:00:00Z", Version: sopReviewVersion(review.ContentHash),
+		}
+		return nil
+	}
+	storedKBDocumentReview = func(_ *security.RequestContext, accountId, kbId, documentId string) (*KBDocumentReviewState, error) {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		if stub.readErr != nil {
+			return nil, stub.readErr
+		}
+		return stub.stored[kbDocumentReviewKey(accountId, kbId, documentId)], nil
+	}
+	return stub
+}
+
+// clearCachedReview removes a document's review state from the cache.
+func clearCachedReview(t *testing.T, accountId, kbId, documentId string) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = common.CacheDelete(kbDocumentReviewCacheNS, kbDocumentReviewKey(accountId, kbId, documentId))
+	})
+}
+
+func getReview(t *testing.T, accountId, kbId, documentId string) KBDocumentReviewState {
+	t.Helper()
+	state, err := GetKBDocumentReview(security.NewRequestContextForSuperAdmin(), accountId, kbId, documentId)
+	require.NoError(t, err)
+	return state
+}
+
 // A review runs after the request that started it has ended: the caller's
 // cancellation does not reach it, the tab reads running until it finishes, and
-// then reads the plan (#44600).
+// then reads the plan (#44600). The plan is stored, with who asked for it, so
+// reading it again is not another model call (#44657).
 func TestKBDocumentReview_OutlivesTheRequestAndKeepsThePlan(t *testing.T) {
+	store := stubSOPReviewStore(t)
+	clearCachedReview(t, "account-a", "kb-1", "doc-outlives")
 	release := make(chan struct{})
 	reviewErr := make(chan error, 1)
+	calls := 0
 	prev := reviewKBDocumentFn
 	t.Cleanup(func() { reviewKBDocumentFn = prev })
 	reviewKBDocumentFn = func(sc *security.RequestContext, accountId, kbId, documentId string) (*SOPReview, error) {
+		calls++
 		<-release
 		reviewErr <- sc.GetContext().Err()
-		return &SOPReview{DocumentId: documentId, Title: "Pod OOMKilled"}, nil
+		return &SOPReview{DocumentId: documentId, Title: "Pod OOMKilled", ContentHash: "3f9a1c0d"}, nil
 	}
 	base := security.NewRequestContextForSuperAdmin()
 	reqCtx, cancelRequest := context.WithCancel(base.GetContext())
@@ -1027,37 +1091,144 @@ func TestKBDocumentReview_OutlivesTheRequestAndKeepsThePlan(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, KBDocumentReviewRunning, state.Status)
 	cancelRequest()
-	assert.Equal(t, KBDocumentReviewRunning, GetKBDocumentReview("account-a", "kb-1", "doc-outlives").Status)
+	assert.Equal(t, KBDocumentReviewRunning, getReview(t, "account-a", "kb-1", "doc-outlives").Status)
 
 	close(release)
 	assert.NoError(t, <-reviewErr, "the review saw the request's cancellation")
 	require.Eventually(t, func() bool {
-		return GetKBDocumentReview("account-a", "kb-1", "doc-outlives").Status == KBDocumentReviewDone
+		return getReview(t, "account-a", "kb-1", "doc-outlives").Status == KBDocumentReviewDone
 	}, 5*time.Second, 10*time.Millisecond)
-	got := GetKBDocumentReview("account-a", "kb-1", "doc-outlives")
+	got := getReview(t, "account-a", "kb-1", "doc-outlives")
 	require.NotNil(t, got.Plan)
 	assert.Equal(t, "Pod OOMKilled", got.Plan.Title)
+	assert.Equal(t, "Stored reviewer", got.ReviewedBy, "read from the store, not the cache")
+	assert.Equal(t, "3f9a1c", got.Version)
+	_, cached := common.CacheGet(kbDocumentReviewCacheNS, kbDocumentReviewKey("account-a", "kb-1", "doc-outlives"))
+	assert.False(t, cached, "a stored review is not kept in the cache as well")
+	store.mu.Lock()
+	assert.Equal(t, []string{sc.GetSecurityContext().GetUserId()}, store.reviewers)
+	assert.NoError(t, store.saveCtxErr, "the save ran on a cancelled context")
+	store.mu.Unlock()
+	assert.Equal(t, 1, calls, "reading the plan again called the model")
 	// Another account naming the same knowledge base and document reads nothing.
-	assert.Equal(t, KBDocumentReviewNone, GetKBDocumentReview("account-b", "kb-1", "doc-outlives").Status)
+	assert.Equal(t, KBDocumentReviewNone, getReview(t, "account-b", "kb-1", "doc-outlives").Status)
 }
 
 // A failed review is kept with the message the caller chose for the user, and a
 // document never reviewed reads as none.
 func TestKBDocumentReview_FailureKeepsTheUserMessage(t *testing.T) {
+	store := stubSOPReviewStore(t)
+	clearCachedReview(t, "account-a", "kb-1", "doc-fails")
 	prev := reviewKBDocumentFn
 	t.Cleanup(func() { reviewKBDocumentFn = prev })
 	reviewKBDocumentFn = func(*security.RequestContext, string, string, string) (*SOPReview, error) {
 		return nil, ErrSOPReviewModel
 	}
-	assert.Equal(t, KBDocumentReviewNone, GetKBDocumentReview("account-a", "kb-1", "doc-fails").Status)
+	assert.Equal(t, KBDocumentReviewNone, getReview(t, "account-a", "kb-1", "doc-fails").Status)
 
 	_, err := StartKBDocumentReview(security.NewRequestContextForSuperAdmin(), "account-a", "kb-1", "doc-fails",
 		func(err error) string { return "shown: " + err.Error() })
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		return GetKBDocumentReview("account-a", "kb-1", "doc-fails").Status == KBDocumentReviewFailed
+		return getReview(t, "account-a", "kb-1", "doc-fails").Status == KBDocumentReviewFailed
 	}, 5*time.Second, 10*time.Millisecond)
-	got := GetKBDocumentReview("account-a", "kb-1", "doc-fails")
+	got := getReview(t, "account-a", "kb-1", "doc-fails")
 	assert.Equal(t, "shown: "+ErrSOPReviewModel.Error(), got.Error)
 	assert.Nil(t, got.Plan)
+	store.mu.Lock()
+	assert.Empty(t, store.reviewers, "a failed review was stored")
+	store.mu.Unlock()
+}
+
+// A finished review that cannot be stored is still the plan the caller paid for:
+// it stays readable from the cache for the hour, with its version, rather than
+// being reported as a failure.
+func TestKBDocumentReview_UnsavedPlanStaysInTheCache(t *testing.T) {
+	store := stubSOPReviewStore(t)
+	store.saveErr = errors.New("database unavailable")
+	clearCachedReview(t, "account-a", "kb-1", "doc-unsaved")
+	prev := reviewKBDocumentFn
+	t.Cleanup(func() { reviewKBDocumentFn = prev })
+	reviewKBDocumentFn = func(_ *security.RequestContext, _, _, documentId string) (*SOPReview, error) {
+		return &SOPReview{DocumentId: documentId, Title: "Disk full", ContentHash: "abcdef0123"}, nil
+	}
+	_, err := StartKBDocumentReview(security.NewRequestContextForSuperAdmin(), "account-a", "kb-1", "doc-unsaved",
+		func(err error) string { return err.Error() })
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return getReview(t, "account-a", "kb-1", "doc-unsaved").Status == KBDocumentReviewDone
+	}, 5*time.Second, 10*time.Millisecond)
+	got := getReview(t, "account-a", "kb-1", "doc-unsaved")
+	require.NotNil(t, got.Plan)
+	assert.Equal(t, "Disk full", got.Plan.Title)
+	assert.Equal(t, "abcdef", got.Version)
+	assert.NotEmpty(t, got.ReviewedAt)
+}
+
+// What a read returns when the cache and the store both know something: a
+// running review wins, a failed one carries the stored plan, a cached plan (one
+// whose save failed) is newer than the stored one, and a store that cannot be
+// read is an error rather than "none", which would invite a paid re-review.
+func TestKBDocumentReview_ReadOrder(t *testing.T) {
+	store := stubSOPReviewStore(t)
+	stored := &KBDocumentReviewState{Status: KBDocumentReviewDone, Plan: &SOPReview{Title: "Stored"}, ReviewedBy: "Asha", ReviewedAt: "2026-11-18T09:00:00Z", Version: "111111"}
+	store.stored[kbDocumentReviewKey("account-a", "kb-1", "doc-order")] = stored
+	key := kbDocumentReviewKey("account-a", "kb-1", "doc-order")
+	clearCachedReview(t, "account-a", "kb-1", "doc-order")
+
+	assert.Equal(t, *stored, getReview(t, "account-a", "kb-1", "doc-order"), "nothing in flight: the stored plan")
+
+	require.NoError(t, putKBDocumentReview(key, KBDocumentReviewState{Status: KBDocumentReviewRunning}, time.Minute))
+	assert.Equal(t, KBDocumentReviewState{Status: KBDocumentReviewRunning}, getReview(t, "account-a", "kb-1", "doc-order"))
+
+	require.NoError(t, putKBDocumentReview(key, KBDocumentReviewState{Status: KBDocumentReviewFailed, Error: "model down"}, time.Minute))
+	got := getReview(t, "account-a", "kb-1", "doc-order")
+	assert.Equal(t, KBDocumentReviewFailed, got.Status)
+	assert.Equal(t, "model down", got.Error)
+	require.NotNil(t, got.Plan)
+	assert.Equal(t, "Stored", got.Plan.Title)
+	assert.Equal(t, "Asha", got.ReviewedBy)
+	assert.Equal(t, "111111", got.Version)
+
+	unsaved := KBDocumentReviewState{Status: KBDocumentReviewDone, Plan: &SOPReview{Title: "Unsaved"}, Version: "222222"}
+	require.NoError(t, putKBDocumentReview(key, unsaved, time.Minute))
+	assert.Equal(t, unsaved, getReview(t, "account-a", "kb-1", "doc-order"))
+
+	require.NoError(t, common.CacheDelete(kbDocumentReviewCacheNS, key))
+	store.readErr = errors.New("rag-server unavailable")
+	_, err := GetKBDocumentReview(security.NewRequestContextForSuperAdmin(), "account-a", "kb-1", "doc-order")
+	assert.Error(t, err)
+
+	// A failed review is still reported when the older plan cannot be read.
+	require.NoError(t, putKBDocumentReview(key, KBDocumentReviewState{Status: KBDocumentReviewFailed, Error: "model down"}, time.Minute))
+	got = getReview(t, "account-a", "kb-1", "doc-order")
+	assert.Equal(t, KBDocumentReviewFailed, got.Status)
+	assert.Nil(t, got.Plan)
+}
+
+// A document's reviews are kept under an identity that survives a re-sync: the
+// point id changes with the content, the Fact/SOP key does not.
+func TestSOPDocumentRef(t *testing.T) {
+	assert.Equal(t, "coll|page-1", sopDocumentRef("kb-1", &KBDocument{Id: "point-a", DocumentKey: "coll|page-1"}))
+	assert.Equal(t, "kb:kb-1", sopDocumentRef("kb-1", &KBDocument{Id: "kb-1"}), "a knowledge base that is one document")
+	assert.Equal(t, "point-a", sopDocumentRef("kb-1", &KBDocument{Id: "point-a"}), "no key: the point id")
+	assert.Len(t, sopContentHash("text"), 64)
+	assert.Equal(t, "3f9a1c", sopReviewVersion("3f9a1cffff"))
+}
+
+// A document the caller cannot read has no stored review to show: no account
+// named, a knowledge base gone or hidden, or a document no longer held. Anything
+// else (a database or search index failure) is an error, never "none".
+func TestKBDocumentUnreadable(t *testing.T) {
+	for _, err := range []error{ErrKBAccountIDRequired, ErrKBUnauthorized, ErrKBNotFound, ErrKBDocumentNotFound,
+		fmt.Errorf("kb: wrapped: %w", ErrKBNotFound)} {
+		assert.True(t, kbDocumentUnreadable(err), err.Error())
+	}
+	assert.False(t, kbDocumentUnreadable(errors.New(errKBNotFound)), "matched by text, not by the error")
+	assert.False(t, kbDocumentUnreadable(errors.New("kb: failed to reach search index")))
+
+	// With no account the read stops before the database: none, not an error.
+	state, err := storedKBDocumentReview(security.NewRequestContextForSuperAdmin(), "", "kb-1", "doc-1")
+	require.NoError(t, err)
+	assert.Nil(t, state)
 }

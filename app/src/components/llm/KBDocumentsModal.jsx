@@ -391,9 +391,17 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
     const plan = plans[documentId]?.plan;
     if (!plan) return;
     if (!openAutomationBuilder(accountId, plan)) {
-      setPlans((prev) => ({ ...prev, [documentId]: { plan, error: 'Could not hand the plan to the automation builder in this browser.' } }));
+      setPlans((prev) => ({
+        ...prev,
+        [documentId]: { ...prev[documentId], error: 'Could not hand the plan to the automation builder in this browser.' },
+      }));
     }
   };
+
+  // A stored plan, with who reviewed the document, when, and the version of it the plan was made from. A review
+  // that failed carries the document's last stored plan, so a reviewed document always shows one.
+  const reviewedPlan = (review) =>
+    review?.plan ? { plan: review.plan, reviewedBy: review.reviewed_by, reviewedAt: review.reviewed_at, version: review.version } : {};
 
   // Follows a document's review until it ends. The review runs in the background (it can take minutes), so
   // `first` is the request that starts the wait: starting a review, or, when the plan tab opens, reading one
@@ -405,6 +413,8 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
     let polling = false;
     let pollErrors = 0;
     const settle = (value) => setPlans((prev) => ({ ...prev, [documentId]: value }));
+    // An error keeps the plan already shown: it is the document's last stored one, not this review's result.
+    const settleError = (error) => setPlans((prev) => ({ ...prev, [documentId]: { ...prev[documentId], loading: false, error } }));
     const poll = () => {
       const timer = setTimeout(() => {
         planPolls.current.delete(timer);
@@ -416,24 +426,30 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
       if (key !== requestKey.current) return;
       const review = response.data;
       if (!review && polling && ++pollErrors < PLAN_POLL_ERRORS_ALLOWED) return poll();
+      if (resume && !polling && review?.status === 'failed' && review.plan) return settle(reviewedPlan(review));
       if (resume && !polling && review?.status !== 'running' && review?.status !== 'done') return settle(undefined);
-      if (!review) return settle({ error: errorMessage(response, 'Failed to review the document') });
+      if (!review) return settleError(errorMessage(response, 'Failed to review the document'));
       pollErrors = 0;
-      if (review.status === 'done' && review.plan) return settle({ plan: review.plan });
-      if (review.status === 'failed') return settle({ error: review.error || 'Failed to review the document' });
-      if (review.status !== 'running') return settle({ error: 'The review stopped before it finished. Try again.' });
-      if (Date.now() > giveUpAt) return settle({ error: 'The review is taking longer than expected. Try again later.' });
-      if (!polling) settle({ loading: true });
+      if (review.status === 'done' && review.plan) return settle(reviewedPlan(review));
+      if (review.status === 'failed') {
+        return review.plan
+          ? settle({ ...reviewedPlan(review), error: review.error || 'Failed to review the document' })
+          : settleError(review.error || 'Failed to review the document');
+      }
+      if (review.status !== 'running') return settleError('The review stopped before it finished. Try again.');
+      if (Date.now() > giveUpAt) return settleError('The review is taking longer than expected. Try again later.');
+      if (!polling) setPlans((prev) => ({ ...prev, [documentId]: { ...prev[documentId], loading: true } }));
       polling = true;
       poll();
     };
     first.then(follow);
   };
 
-  // A failed re-review drops the earlier plan: it would otherwise sit under the error looking current.
+  // The earlier plan stays in view while the document is reviewed again: it is labelled with who reviewed it and
+  // which version, so it does not read as the new review's result.
   const generatePlan = (documentId) => {
     if (plans[documentId]?.loading) return;
-    setPlans((prev) => ({ ...prev, [documentId]: { loading: true } }));
+    setPlans((prev) => ({ ...prev, [documentId]: { ...prev[documentId], loading: true, error: undefined } }));
     followPlan(documentId, apiKnowledgeBase.generateKBDocumentPlan(accountId, kbId, documentId), false);
   };
 

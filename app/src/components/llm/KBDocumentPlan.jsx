@@ -1,4 +1,5 @@
 import PropTypes from 'prop-types';
+import dayjs from 'dayjs';
 import { Box, Typography } from '@mui/material';
 import { Button } from '@ui/Button';
 import { Banner } from '@ui/Banner';
@@ -125,9 +126,19 @@ const stepSource = (step) => (
   </Box>
 );
 
-// The reviewable automation plan for one knowledge-base document, generated on request, so it reflects the
-// document and catalog as they are now. The review runs in the background and the caller polls it; the caller
-// holds the plan so it survives tab changes.
+// Who reviewed the document, when, and the version of it the plan was made from.
+const reviewedLine = ({ reviewedBy, reviewedAt, version }) =>
+  [
+    reviewedBy ? `Reviewed by ${reviewedBy}` : 'Reviewed',
+    reviewedAt && dayjs(reviewedAt).isValid() ? dayjs(reviewedAt).format('D MMM YYYY, HH:mm') : '',
+    version ? `version ${version}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+// The reviewable automation plan for one knowledge-base document. A review is generated on request and stored, so
+// reopening the document shows the last one with who reviewed it and from which version of the document. The
+// review runs in the background and the caller polls it; the caller holds the plan so it survives tab changes.
 const KBDocumentPlan = ({ state, onGenerate, onBuildAutomation, canEdit }) => {
   const plan = state?.plan;
   const loading = Boolean(state?.loading);
@@ -167,6 +178,11 @@ const KBDocumentPlan = ({ state, onGenerate, onBuildAutomation, canEdit }) => {
           )}
         </Box>
       </Box>
+      {plan && (state.reviewedAt || state.version) && (
+        <Box data-testid='kb-document-plan-reviewed'>
+          <Caption>{reviewedLine(state)}</Caption>
+        </Box>
+      )}
       {loading && (
         <Box data-testid='kb-document-plan-running'>
           <Caption>Reviewing the document. This can take a few minutes.</Caption>
@@ -206,7 +222,14 @@ const KBDocumentPlan = ({ state, onGenerate, onBuildAutomation, canEdit }) => {
 };
 
 KBDocumentPlan.propTypes = {
-  state: PropTypes.shape({ plan: PropTypes.object, loading: PropTypes.bool, error: PropTypes.string }),
+  state: PropTypes.shape({
+    plan: PropTypes.object,
+    loading: PropTypes.bool,
+    error: PropTypes.string,
+    reviewedBy: PropTypes.string,
+    reviewedAt: PropTypes.string,
+    version: PropTypes.string,
+  }),
   onGenerate: PropTypes.func.isRequired,
   onBuildAutomation: PropTypes.func,
   canEdit: PropTypes.bool,

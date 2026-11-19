@@ -882,7 +882,8 @@ func kbGenerateDocumentPlan(c *gin.Context, context *security.RequestContext, pa
 }
 
 // kbGetDocumentPlan returns the state of a document's latest review: running,
-// done with the plan, failed with its message, or none (#44600).
+// done with the plan, failed with its message, or none (#44600). A finished
+// review is stored, so it is still there when the document is reopened (#44657).
 func kbGetDocumentPlan(c *gin.Context, context *security.RequestContext, payload map[string]any) {
 	var request kbDocumentsRequest
 	if err := common.DecodeMapToStruct(payload, &request); err != nil {
@@ -898,7 +899,14 @@ func kbGetDocumentPlan(c *gin.Context, context *security.RequestContext, payload
 		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorKBUserAccessMessage}}))
 		return
 	}
-	c.JSON(200, BuildApiResponse(knowledge.GetKBDocumentReview(request.AccountId, request.KbId, request.DocumentId), nil))
+	state, err := knowledge.GetKBDocumentReview(context, request.AccountId, request.KbId, request.DocumentId)
+	if err != nil {
+		// Not "none": that would offer a new, paid review of a document that has one.
+		context.GetLogger().Error("kb: failed to read document review", "error", err, "kb_id", request.KbId)
+		c.JSON(500, BuildApiResponse(nil, []error{common.Error{Message: "kb: the document's review could not be read; try again"}}))
+		return
+	}
+	c.JSON(200, BuildApiResponse(state, nil))
 }
 
 // kbDocumentPlanMessage is the text a failed review shows the user. An

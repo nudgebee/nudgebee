@@ -3,6 +3,9 @@ package knowledge
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +25,7 @@ import (
 	"nudgebee/llm/services_server"
 	"nudgebee/llm/tools/core"
 
+	"github.com/google/uuid"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -173,6 +177,11 @@ type SOPReview struct {
 	Truncated   bool              `json:"truncated"`
 	Steps       []SOPReviewStep   `json:"steps"`
 	Coverage    SOPReviewCoverage `json:"coverage"`
+	// ContentHash is the sha256 of the text the model reviewed, and DocumentRef the
+	// document's identity across re-syncs (sopDocumentRef). Both are stored with the
+	// review (#44657), not shown in the plan.
+	ContentHash string `json:"-"`
+	DocumentRef string `json:"-"`
 }
 
 // Errors the API maps to a status. Model failures are reported to the user as
@@ -272,6 +281,8 @@ func ReviewKBDocument(sc *security.RequestContext, accountId, kbId, documentId s
 	// A fragment is one chunk served because no source was kept: a plan from it
 	// is partial just like one from a cut document.
 	review.Truncated = truncated || (doc.ContentSource != nil && *doc.ContentSource == "fragment")
+	review.ContentHash = sopContentHash(text)
+	review.DocumentRef = sopDocumentRef(kbId, doc)
 	return review, nil
 }
 
@@ -952,8 +963,13 @@ const (
 	// included. The model call inside it is capped separately
 	// (llm_server_max_individual_call_timeout_minutes, 5 by default).
 	kbDocumentReviewTimeout = 10 * time.Minute
-	// kbDocumentReviewKeep is how long a finished review can still be read.
+	// kbDocumentReviewKeep is how long a failed review, or a finished one that
+	// could not be stored, can still be read from the cache.
 	kbDocumentReviewKeep = time.Hour
+	// kbDocumentReviewSaveTimeout bounds storing a finished review. It does not
+	// count against the review's own deadline: a review that took the whole of it
+	// must still be stored.
+	kbDocumentReviewSaveTimeout = 10 * time.Second
 )
 
 // ErrKBDocumentReviewBusy is returned when the review queue is full.
@@ -964,11 +980,16 @@ var ErrKBDocumentReviewBusy = errors.New("kb: too many document reviews are runn
 var ErrKBDocumentReviewFinishing = errors.New("kb: the previous review of this document is just finishing; try again in a moment")
 
 // KBDocumentReviewState is what the Automation plan tab polls: running, then
-// done with the plan or failed with the message to show.
+// done with the plan or failed with the message to show. A plan carries who
+// reviewed the document, when, and the version of the document it was made from.
+// A failed review carries the document's latest stored plan, when it has one.
 type KBDocumentReviewState struct {
-	Status string     `json:"status"`
-	Plan   *SOPReview `json:"plan,omitempty"`
-	Error  string     `json:"error,omitempty"`
+	Status     string     `json:"status"`
+	Plan       *SOPReview `json:"plan,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	ReviewedBy string     `json:"reviewed_by,omitempty"`
+	ReviewedAt string     `json:"reviewed_at,omitempty"`
+	Version    string     `json:"version,omitempty"`
 }
 
 var (
@@ -1005,7 +1026,7 @@ func StartKBDocumentReview(sc *security.RequestContext, accountId, kbId, documen
 		// The lock is held while a review runs and briefly after it records its
 		// result. Only a review still running is joined: answering "running" over
 		// a finished one would hand the caller that older plan as a fresh one.
-		if current := GetKBDocumentReview(accountId, kbId, documentId); current.Status == KBDocumentReviewRunning {
+		if current := cachedKBDocumentReview(accountId, kbId, documentId); current.Status == KBDocumentReviewRunning {
 			return current, nil
 		}
 		return KBDocumentReviewState{}, ErrKBDocumentReviewFinishing
@@ -1038,11 +1059,18 @@ func runKBDocumentReview(sc *security.RequestContext, accountId, kbId, documentI
 	key := kbDocumentReviewKey(accountId, kbId, documentId)
 	defer common.CacheUnlock(context.Background(), lockKey, token)
 	state := KBDocumentReviewState{Status: KBDocumentReviewFailed}
+	// A stored review is read from Postgres, so its cache entry is removed rather
+	// than rewritten; anything else is left in the cache for kbDocumentReviewKeep.
+	cached := true
 	// Runs before the unlock: the result is readable before another review can start.
 	defer func() {
 		if r := recover(); r != nil {
 			sc.GetLogger().Error("kb: document review panicked", "panic", r, "kb_id", kbId)
 			state = KBDocumentReviewState{Status: KBDocumentReviewFailed, Error: publicMessage(fmt.Errorf("kb: document review panicked: %v", r))}
+			cached = true
+		}
+		if !cached {
+			return
 		}
 		if err := putKBDocumentReview(key, state, kbDocumentReviewKeep); err != nil {
 			sc.GetLogger().Error("kb: failed to record the document review", "error", err, "kb_id", kbId)
@@ -1054,12 +1082,66 @@ func runKBDocumentReview(sc *security.RequestContext, accountId, kbId, documentI
 		state.Error = publicMessage(err)
 		return
 	}
-	state = KBDocumentReviewState{Status: KBDocumentReviewDone, Plan: review}
+	state = KBDocumentReviewState{
+		Status:     KBDocumentReviewDone,
+		Plan:       review,
+		ReviewedBy: sc.GetSecurityContext().GetDisplayName(),
+		ReviewedAt: time.Now().UTC().Format(time.RFC3339),
+		Version:    sopReviewVersion(review.ContentHash),
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(sc.GetContext()), kbDocumentReviewSaveTimeout)
+	defer cancel()
+	if err := saveSOPReview(saveCtx, accountId, kbId, sc.GetSecurityContext().GetUserId(), review); err != nil {
+		// The plan is paid for: it stays readable from the cache for the hour
+		// rather than being reported as a failed review.
+		sc.GetLogger().Error("kb: failed to store the document review", "error", err, "kb_id", kbId)
+		return
+	}
+	if err := common.CacheDelete(kbDocumentReviewCacheNS, key); err != nil {
+		// Left running, the entry would hide the stored plan until it expired:
+		// the finished plan is written over it instead.
+		sc.GetLogger().Warn("kb: failed to clear the stored review from the cache", "error", err, "kb_id", kbId)
+		return
+	}
+	cached = false
 }
 
-// GetKBDocumentReview returns the state of the document's latest review, or
-// none when no review is running or kept.
-func GetKBDocumentReview(accountId, kbId, documentId string) KBDocumentReviewState {
+// GetKBDocumentReview returns the state of the document's latest review: one
+// running, one that failed (with the latest stored plan, if any), a finished one
+// kept in the cache because it could not be stored, the latest stored one, or none.
+// A finished review is only in the cache after its save failed (or when an older
+// release wrote it), so it is newer than anything stored.
+//
+// Every stored review is read through the document as the caller may see it: a
+// knowledge base the account no longer sees, or a document it no longer holds,
+// reads as none.
+func GetKBDocumentReview(sc *security.RequestContext, accountId, kbId, documentId string) (KBDocumentReviewState, error) {
+	inflight := cachedKBDocumentReview(accountId, kbId, documentId)
+	switch inflight.Status {
+	case KBDocumentReviewRunning, KBDocumentReviewDone:
+		return inflight, nil
+	case KBDocumentReviewFailed:
+		stored, err := storedKBDocumentReview(sc, accountId, kbId, documentId)
+		if err != nil {
+			// The failure is what the caller is waiting for; the older plan is extra.
+			sc.GetLogger().Warn("kb: failed to read the stored document review", "error", err, "kb_id", kbId)
+		} else if stored != nil {
+			inflight.Plan, inflight.ReviewedBy, inflight.ReviewedAt, inflight.Version = stored.Plan, stored.ReviewedBy, stored.ReviewedAt, stored.Version
+		}
+		return inflight, nil
+	}
+	stored, err := storedKBDocumentReview(sc, accountId, kbId, documentId)
+	if err != nil {
+		return KBDocumentReviewState{}, err
+	}
+	if stored != nil {
+		return *stored, nil
+	}
+	return KBDocumentReviewState{Status: KBDocumentReviewNone}, nil
+}
+
+// cachedKBDocumentReview returns the review state kept in the cache, or none.
+func cachedKBDocumentReview(accountId, kbId, documentId string) KBDocumentReviewState {
 	raw, ok := common.CacheGet(kbDocumentReviewCacheNS, kbDocumentReviewKey(accountId, kbId, documentId))
 	if !ok {
 		return KBDocumentReviewState{Status: KBDocumentReviewNone}
@@ -1077,4 +1159,120 @@ func putKBDocumentReview(key string, state KBDocumentReviewState, ttl time.Durat
 		return fmt.Errorf("kb: failed to encode the document review: %w", err)
 	}
 	return common.CacheSet(kbDocumentReviewCacheNS, key, raw, common.CacheSetWithExpiration(ttl))
+}
+
+// sopContentHash identifies the text a review was made from.
+func sopContentHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// sopReviewVersion is the version a plan is shown with: the start of its content hash.
+func sopReviewVersion(contentHash string) string {
+	if len(contentHash) > 6 {
+		return contentHash[:6]
+	}
+	return contentHash
+}
+
+// sopDocumentRef is what a document's stored reviews are kept under. The document
+// id is the vector-index point id, which is derived from the content and changes
+// when the document is re-synced, so it is the last resort: the document's
+// Fact/SOP key when it has one, then the knowledge base itself for a knowledge
+// base that is one document, then the id.
+func sopDocumentRef(kbId string, doc *KBDocument) string {
+	switch {
+	case doc.DocumentKey != "":
+		return doc.DocumentKey
+	case doc.Id == kbId:
+		return "kb:" + kbId
+	default:
+		return doc.Id
+	}
+}
+
+// kbDocumentUnreadable says the caller cannot see the document: no account was
+// named, its knowledge base is gone or not visible to the account, or it no
+// longer holds the document.
+func kbDocumentUnreadable(err error) bool {
+	return errors.Is(err, ErrKBAccountIDRequired) || errors.Is(err, ErrKBUnauthorized) ||
+		errors.Is(err, ErrKBNotFound) || errors.Is(err, ErrKBDocumentNotFound)
+}
+
+// storedKBDocumentReview returns the document's latest stored review as a done
+// state, or nil when it has none or the caller cannot see the document. The
+// document is loaded the way the caller reads it, which both authorises the read
+// and gives its stable identity. The review is looked up by that identity, not by
+// knowledge base: it names the collection, which several knowledge-base rows can
+// share (an account's own integration row and the organisation's), so each of
+// them shows the same review. A variable so tests can replace the store.
+var storedKBDocumentReview = func(sc *security.RequestContext, accountId, kbId, documentId string) (*KBDocumentReviewState, error) {
+	doc, err := GetKBDocument(sc, accountId, kbId, documentId)
+	if err != nil {
+		if kbDocumentUnreadable(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	dbms, err := knowledgeDatabase(common.Metastore)
+	if err != nil {
+		return nil, fmt.Errorf("kb: failed to get database manager: %w", err)
+	}
+	var row struct {
+		Review      []byte    `db:"review"`
+		ContentHash string    `db:"content_hash"`
+		ReviewedBy  string    `db:"reviewed_by"`
+		CreatedAt   time.Time `db:"created_at"`
+	}
+	err = dbms.Db.GetContext(sc.GetContext(), &row,
+		`SELECT r.review, r.content_hash, COALESCE(u.display_name, '') AS reviewed_by, r.created_at
+		   FROM public.llm_sop_reviews r
+		   LEFT JOIN public.users u ON u.id = r.reviewed_by
+		  WHERE r.account_id = $1 AND r.document_ref = $2
+		  ORDER BY r.created_at DESC
+		  LIMIT 1`, accountId, sopDocumentRef(kbId, doc))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kb: failed to read the stored document review: %w", err)
+	}
+	var review SOPReview
+	if err := json.Unmarshal(row.Review, &review); err != nil {
+		return nil, fmt.Errorf("kb: failed to decode the stored document review: %w", err)
+	}
+	return &KBDocumentReviewState{
+		Status:     KBDocumentReviewDone,
+		Plan:       &review,
+		ReviewedBy: row.ReviewedBy,
+		ReviewedAt: row.CreatedAt.UTC().Format(time.RFC3339),
+		Version:    sopReviewVersion(row.ContentHash),
+	}, nil
+}
+
+// saveSOPReview stores a finished review as a new row; earlier reviews of the
+// document are kept. reviewedBy is the user who asked for it, stored only when it
+// is a known user. A variable so tests can replace the store.
+var saveSOPReview = func(ctx context.Context, accountId, kbId, reviewedBy string, review *SOPReview) error {
+	raw, err := json.Marshal(review)
+	if err != nil {
+		return fmt.Errorf("kb: failed to encode the document review: %w", err)
+	}
+	var reviewer *string
+	if _, err := uuid.Parse(reviewedBy); err == nil {
+		reviewer = &reviewedBy
+	}
+	dbms, err := knowledgeDatabase(common.Metastore)
+	if err != nil {
+		return fmt.Errorf("kb: failed to get database manager: %w", err)
+	}
+	_, err = dbms.Db.ExecContext(ctx,
+		`INSERT INTO public.llm_sop_reviews
+		    (account_id, kb_id, document_ref, document_id, document_key, content_hash, truncated, review, reviewed_by)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, (SELECT u.id FROM public.users u WHERE u.id = $9::uuid))`,
+		accountId, kbId, review.DocumentRef, review.DocumentId, review.DocumentKey, review.ContentHash, review.Truncated, string(raw), reviewer)
+	if err != nil {
+		return fmt.Errorf("kb: failed to store the document review: %w", err)
+	}
+	return nil
 }
