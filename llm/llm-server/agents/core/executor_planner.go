@@ -2419,11 +2419,18 @@ func writeConfirmationRequired(tool toolcore.NBTool, requestType *toolcore.ToolR
 func unresolvedTargetMessage(ctx *security.RequestContext, tool toolcore.NBTool, accountId string, toolContext toolcore.NbToolContext) string {
 	generic := fmt.Sprintf("Tool %s requires configuration but none was found", tool.Name())
 	subject := subjectOfRequest(toolContext)
-	if subject == "" {
+	if subject == "" && !security.IsGrantScopedRun(ctx) {
 		return generic
 	}
 	configs, err := toolcore.ListToolConfigs(ctx, accountId, tool)
 	if err != nil || len(configs) == 0 {
+		return generic
+	}
+	// A bee's run is told when it may use none of them, else shown only those it may use.
+	if denied := toolcore.NoUsableIntegrationMessage(ctx, toolContext.DataAccountID(), tool, configs); denied != "" {
+		return denied
+	}
+	if configs, err = toolcore.UsableToolConfigs(ctx, toolContext.DataAccountID(), tool, configs); err != nil || subject == "" {
 		return generic
 	}
 	names := make([]string, 0, len(configs))
@@ -3886,7 +3893,16 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 		return nil, nil, nil
 	}
 	// Get available configs for the tool
-	configs, err := toolcore.ListToolConfigs(e.ctx, e.agentRequest.AccountId, tool)
+	allConfigs, err := toolcore.ListToolConfigs(e.ctx, e.agentRequest.AccountId, tool)
+	useAccount := e.agentRequest.AccountId
+	if target := e.agentRequest.QueryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
+		useAccount = target.AccountID
+	}
+	configs := allConfigs
+	if err == nil {
+		// A bee's run chooses only among the entries it may use.
+		configs, err = toolcore.UsableToolConfigs(e.ctx, useAccount, tool, allConfigs)
+	}
 	shellTarget := strings.EqualFold(action.Tool, toolcore.ToolExecuteShellCommand)
 	if shellTarget {
 		configs, err = tools.ShellTargetConfigs(e.ctx, e.agentRequest.AccountId, tool)
@@ -3948,6 +3964,9 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 			}
 		}
 		errMsg := fmt.Sprintf("Tool %s requires configuration (e.g., an integration) but none has been set up for this account. Please configure the integration first.", tool.Name())
+		if denied := toolcore.NoUsableIntegrationMessage(e.ctx, useAccount, tool, allConfigs); !shellTarget && denied != "" {
+			errMsg = denied
+		}
 		return []NBAgentPlannerToolActionStep{
 			{
 				Action:      action,
@@ -4296,6 +4315,9 @@ func (e *plannerExecutor) followupForTargetIntegration(tool toolcore.NBTool, act
 		return nil, nil, nil
 	}
 	configs, err := toolcore.ListToolConfigs(e.ctx, account, tool)
+	if err == nil {
+		configs, err = toolcore.UsableToolConfigs(e.ctx, account, tool, configs)
+	}
 	if err != nil {
 		return nil, nil, nil
 	}

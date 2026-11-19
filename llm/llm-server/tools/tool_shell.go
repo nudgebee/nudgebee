@@ -874,6 +874,14 @@ func resolveScmToolConfig(nbRequestContext core.NbToolContext, accountId, toolNa
 	if err != nil {
 		return nil, fmt.Errorf("shell: %s tool config lookup failed: %w", toolName, err)
 	}
+	// A bee's command is bound only to an entry it may use.
+	useAccount := accountId
+	if nbRequestContext.TargetAccountId != "" {
+		useAccount = nbRequestContext.TargetAccountId
+	}
+	if configs, err = core.UsableToolConfigs(nbRequestContext.Ctx, useAccount, scmTool, configs); err != nil {
+		return nil, fmt.Errorf("shell: %s tool config lookup failed: %w", toolName, err)
+	}
 	if len(configs) == 0 {
 		return nil, nil
 	}

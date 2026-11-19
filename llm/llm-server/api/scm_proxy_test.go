@@ -2,6 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -9,8 +13,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
 )
@@ -70,4 +76,60 @@ func TestScmUpstreamKnowsSelfHostedServers(t *testing.T) {
 	}
 	_, err := gitlabUpstream(toolcore.ToolConfig{})
 	assert.Error(t, err, "an integration without a token is not used")
+}
+
+// A bee given Read on one of two GitHub integrations (G2) gets only G2's
+// credential at the proxy: the token's binding names an entry by name and the
+// proxy checks the bee's grant on it by id. A person's command is not checked
+// here, and a token minted before it carried entry grants reaches no entry.
+func TestResolveScmUpstreamHonoursAnEntryOnlyBeeToken(t *testing.T) {
+	config.Config.LlmServerJwtSecret = "test-secret"
+	security.SetTenantIdCacheForTest("scm-workspace", "scm-tenant")
+	stubTenantAccounts(t, "scm-workspace")
+	schema := toolcore.ToolConfigSchema{ConfigSource: toolcore.ToolConfigSourceTicket, ConfigType: "github"}
+	data, err := json.Marshal([]toolcore.ToolConfig{
+		{Id: "entry-g1", Name: "gh-one", Schema: schema, Values: []toolcore.ToolConfigValue{{Name: "password", Value: "tok-1"}}},
+		{Id: "entry-g2", Name: "gh-two", Schema: schema, Values: []toolcore.ToolConfigValue{{Name: "password", Value: "tok-2"}}},
+	})
+	require.NoError(t, err)
+	key := "list_tool_configs:scm-workspace:" + tools.ToolExecuteGithubCliCommand
+	require.NoError(t, common.CacheSet(toolcore.CacheNamespaceLlmToolConfig, key, data))
+	t.Cleanup(func() { _ = common.CacheDelete(toolcore.CacheNamespaceLlmToolConfig, key) })
+
+	var sc security.SecurityContext
+	require.NoError(t, json.Unmarshal([]byte(`{"TenantId":"scm-tenant","UserId":"bee","AccountIds":["scm-workspace"],"ScopedIntegrationPermissions":{"entry-g2":{"integrations.github:Read":true}}}`), &sc))
+	person := security.NewRequestContext(context.Background(), &sc, slog.Default(), nil, nil)
+	bee := security.WithGrantScopedRun(person)
+
+	resolve := func(ctx *security.RequestContext, name string, withoutEntryGrants bool) (*scmUpstream, error) {
+		raw, err := workspace.ExecutionToken(ctx, "scm-workspace", "", "", time.Minute)
+		require.NoError(t, err)
+		claims := &workspace.WorkspaceTokenClaims{}
+		_, err = jwt.ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return []byte("test-secret"), nil })
+		require.NoError(t, err)
+		claims.Scm = &workspace.ScmClaims{Github: &workspace.ScmBinding{Tool: tools.ToolExecuteGithubCliCommand, Config: name}}
+		if withoutEntryGrants {
+			claims.Grants.ScopedIntegrationPermissions = nil
+		}
+		signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("test-secret"))
+		require.NoError(t, err)
+		proxyCtx, verified, err := authorizeScmToken(httptest.NewRequest(http.MethodGet, "/", nil), signed)
+		require.NoError(t, err)
+		return resolveScmUpstream(proxyCtx, verified, workspace.ScmProviderGithub, verified.Scm.Github)
+	}
+
+	up, err := resolve(bee, "gh-two", false)
+	require.NoError(t, err)
+	assert.Equal(t, "tok-2", up.token)
+
+	_, err = resolve(bee, "gh-one", false)
+	require.ErrorContains(t, err, "permission denied")
+	assert.ErrorContains(t, err, "integrations.github:Read")
+
+	up, err = resolve(person, "gh-one", false)
+	require.NoError(t, err, "a person's command is not checked at the proxy")
+	assert.Equal(t, "tok-1", up.token)
+
+	_, err = resolve(bee, "gh-two", true)
+	assert.ErrorContains(t, err, "permission denied", "a token without entry grants reaches no entry")
 }

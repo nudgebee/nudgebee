@@ -1515,6 +1515,36 @@
       "want": false
     },
     {
+      "name": "integration-scoped GitHub Read grant reads through its own entry",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-g2": {
+            "integrations.github:Read": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "github",
+      "integration_id": "entry-g2",
+      "write": false,
+      "want": true
+    },
+    {
+      "name": "integration-scoped GitHub Read grant does not reach another GitHub entry",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-g2": {
+            "integrations.github:Read": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "github",
+      "integration_id": "entry-g1",
+      "write": false,
+      "want": false
+    },
+    {
       "name": "integration-scoped Write (manage) grant does not let the holder use its entry",
       "context": {
         "ScopedIntegrationPermissions": {

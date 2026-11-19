@@ -449,11 +449,21 @@ func NewNbToolContext(ctx *security.RequestContext, tool NBTool, accountId strin
 		}
 	}
 
+	targetAccountID := accountId
+	if target := queryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
+		targetAccountID = target.AccountID
+	}
+
 	var toolConfig ToolConfig
 	if tool != nil {
 		configs, err := ListToolConfigs(ctx, accountId, tool)
 		if err != nil {
 			ctx.GetLogger().Error("tools: unable to build context", "erorr", err)
+		}
+		// A bee's run uses only an entry it may use; with none, the call is
+		// left without a config and refused.
+		if configs, err = UsableToolConfigs(ctx, targetAccountID, tool, configs); err != nil {
+			ctx.GetLogger().Error("tools: unable to build context", "error", err)
 		}
 		if len(configs) == 1 && toolConfigs[tool.Name()] == "" {
 			toolConfig = configs[0]
@@ -466,11 +476,6 @@ func NewNbToolContext(ctx *security.RequestContext, tool NBTool, accountId strin
 				}
 			}
 		}
-	}
-
-	targetAccountID := accountId
-	if target := queryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
-		targetAccountID = target.AccountID
 	}
 
 	toolContext := NbToolContext{

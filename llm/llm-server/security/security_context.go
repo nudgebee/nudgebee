@@ -77,10 +77,11 @@ type SecurityContext struct {
 	// grants (integrations.id -> "<module>:<class>" -> true). Mirrors
 	// api-server's scPub.ScopedIntegrationPermissions wire field — kept in
 	// sync (see wire test). See HasIntegrationScopedPermission. Additive;
-	// never widens data scope. Deliberately NOT carried by WorkspaceGrants:
-	// MayUseIntegration is never checked on a context rebuilt from a workspace
-	// execution token (that path authorizes kubectl/cloud CLI commands, a
-	// different grant surface), so there is nothing for it to lose there.
+	// never widens data scope. Carried by WorkspaceGrants: the SCM proxy checks
+	// a bee's command against the entry it is bound to (MayUseIntegration on a
+	// context rebuilt from the execution token). Like the custom grants beside
+	// them they are grants the user holds, and cannot express super-admin or
+	// server-internal authority.
 	scopedIntegrationPermissions map[string]map[string]bool
 	// isServerInternal marks contexts constructed by NewSecurityContextForSuperAdmin
 	// for synthetic server-side calls. Set only inside this package — never

@@ -254,6 +254,14 @@ func FollowupRequestForMultipleToolConfigs(ctx *security.RequestContext, query N
 			continue
 		}
 		configs, err := toolcore.ListToolConfigs(ctx, query.AccountId, tool)
+		if err == nil {
+			// A bee's run is never offered an entry it may not use.
+			useAccount := query.AccountId
+			if target := query.QueryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
+				useAccount = target.AccountID
+			}
+			configs, err = toolcore.UsableToolConfigs(ctx, useAccount, tool, configs)
+		}
 		if err != nil {
 			ctx.GetLogger().Error("followup: unable to list tool configs", "error", err, "tool", tool.Name())
 			return FollowupRequest{}, err

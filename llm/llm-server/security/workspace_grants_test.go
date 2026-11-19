@@ -1,6 +1,7 @@
 package security
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -89,4 +90,36 @@ func TestNewSecurityContextFromWorkspaceGrants(t *testing.T) {
 	require.Error(t, err, "user is required")
 	_, err = NewSecurityContextFromWorkspaceGrants("", WorkspaceGrants{UserId: "u1"})
 	require.Error(t, err, "tenant is required")
+}
+
+// A grant on one integration entry survives the execution token: the SCM
+// proxy checks a bee's command against the entry it is bound to. A token
+// minted before the field existed carries none, so that entry is not usable.
+func TestWorkspaceGrantsCarryIntegrationEntryGrants(t *testing.T) {
+	stubWorkspaceTenantAccounts(t, map[string][]string{"t1": {"a1"}})
+	entry := map[string]map[string]bool{"entry-g2": {"integrations.github:Read": true}}
+	sc := &SecurityContext{tenantId: "t1", userId: "bee", accountIds: []string{"a1"}, scopedIntegrationPermissions: entry}
+
+	g, err := WorkspaceGrantsFor(sc, "t1")
+	require.NoError(t, err)
+	assert.Equal(t, entry, g.ScopedIntegrationPermissions)
+	raw, err := json.Marshal(g)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"scoped_integration_permissions":{"entry-g2":{"integrations.github:Read":true}}`)
+
+	var decoded WorkspaceGrants
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	rebuilt, err := NewSecurityContextFromWorkspaceGrants("t1", decoded)
+	require.NoError(t, err)
+	assert.True(t, rebuilt.MayUseIntegration("a1", "github", "entry-g2", false))
+	assert.False(t, rebuilt.MayUseIntegration("a1", "github", "entry-g1", false), "only its own entry")
+
+	decoded.ScopedIntegrationPermissions = nil
+	old, err := NewSecurityContextFromWorkspaceGrants("t1", decoded)
+	require.NoError(t, err)
+	assert.False(t, old.MayUseIntegration("a1", "github", "entry-g2", false), "a token without entry grants uses no entry")
+
+	noEntries, err := json.Marshal(WorkspaceGrants{UserId: "u"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(noEntries), "scoped_integration_permissions", "omitted when empty")
 }

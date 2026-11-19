@@ -21,6 +21,10 @@ type WorkspaceGrants struct {
 	ScopedEntityIds         map[string][]string        `json:"scoped_entity_ids,omitempty"`
 	CustomPermissions       map[string]bool            `json:"custom_permissions,omitempty"`
 	ScopedCustomPermissions map[string]map[string]bool `json:"scoped_custom_permissions,omitempty"`
+	// ScopedIntegrationPermissions are the grants the user holds on single
+	// integration entries, so the SCM proxy can check a bee's command against
+	// the entry it is bound to.
+	ScopedIntegrationPermissions map[string]map[string]bool `json:"scoped_integration_permissions,omitempty"`
 	// GrantScoped carries WithGrantScopedRun: the command belongs to a run
 	// whose principal acts only through its custom-role grants.
 	GrantScoped bool `json:"grant_scoped,omitempty"`
@@ -58,12 +62,13 @@ func WorkspaceGrantsFor(sc *SecurityContext, tenantId string) (WorkspaceGrants, 
 		return WorkspaceGrants{}, fmt.Errorf("workspace grants: context tenant %q does not own this workspace", sc.tenantId)
 	}
 	return WorkspaceGrants{
-		UserId:                  userId,
-		Roles:                   slices.Clone(sc.roles),
-		AccountIds:              slices.Clone(sc.accountIds),
-		ScopedEntityIds:         sc.scopedEntityIds,
-		CustomPermissions:       sc.customPermissions,
-		ScopedCustomPermissions: sc.scopedCustomPermissions,
+		UserId:                       userId,
+		Roles:                        slices.Clone(sc.roles),
+		AccountIds:                   slices.Clone(sc.accountIds),
+		ScopedEntityIds:              sc.scopedEntityIds,
+		CustomPermissions:            sc.customPermissions,
+		ScopedCustomPermissions:      sc.scopedCustomPermissions,
+		ScopedIntegrationPermissions: sc.scopedIntegrationPermissions,
 	}, nil
 }
 
@@ -96,12 +101,13 @@ func NewSecurityContextFromWorkspaceGrants(tenantId string, g WorkspaceGrants) (
 		}
 	}
 	return &SecurityContext{
-		tenantId:                tenantId,
-		userId:                  g.UserId,
-		roles:                   slices.Clone(g.Roles),
-		accountIds:              accountIds,
-		scopedEntityIds:         g.ScopedEntityIds,
-		customPermissions:       g.CustomPermissions,
-		scopedCustomPermissions: g.ScopedCustomPermissions,
+		tenantId:                     tenantId,
+		userId:                       g.UserId,
+		roles:                        slices.Clone(g.Roles),
+		accountIds:                   accountIds,
+		scopedEntityIds:              g.ScopedEntityIds,
+		customPermissions:            g.CustomPermissions,
+		scopedCustomPermissions:      g.ScopedCustomPermissions,
+		scopedIntegrationPermissions: g.ScopedIntegrationPermissions,
 	}, nil
 }
