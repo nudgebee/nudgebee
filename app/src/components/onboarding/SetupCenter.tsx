@@ -84,6 +84,7 @@ import { ProgressBar } from '@ui/ProgressBar';
 import { Skeleton } from '@ui/Skeleton';
 import { EmptyState } from '@ui/EmptyState';
 import { fillBrandTokens, useBrandingConfig } from '@hooks/useTenantBranding';
+import { resolveInstallSources } from '@lib/agentInstallSources';
 import { useSetupGate } from '@context/SetupGateContext';
 import { useOnboardingReadiness } from '@hooks/useOnboardingReadiness';
 import {
@@ -267,12 +268,10 @@ const CHAT_OAUTH_INSTALL_URLS: Record<string, string> = {
  * for it (`ListIntegrations.jsx`'s `canAddAccount`). The agent creates the row
  * itself once it reports traces, so Setup shows how to turn that on (#41895).
  * The install commands (`K8sAccountModal`, `K8sAgentInstallDialog`) set both
- * values to false in their minimal install; this turns them back on. The repo
- * lines come first because the agent may have been installed from another machine.
+ * values to false in their minimal install; this turns them back on. `agentChart`
+ * is the install's OCI agent chart (@lib/agentInstallSources), pulled directly.
  */
-const OTEL_AGENT_ENABLE_COMMAND = `helm repo add nudgebee-agent https://nudgebee.github.io/k8s-agent/
-helm repo update
-helm upgrade nudgebee-agent nudgebee-agent/nudgebee-agent \\
+const otelAgentEnableCommand = (agentChart: string): string => `helm upgrade nudgebee-agent ${agentChart} \\
   --namespace nudgebee-agent --reuse-values \\
   --set opentelemetry-collector.enabled=true \\
   --set clickhouse.enabled=true`;
@@ -1694,7 +1693,9 @@ const SetupCenter = () => {
 
   // Read the brand where it renders: /api/public/app_config is a real round trip,
   // so a value snapshotted into state would keep the house name on a partner tenant.
-  const { title: brandTitle } = useBrandingConfig();
+  const brandingConfig = useBrandingConfig();
+  const { title: brandTitle } = brandingConfig;
+  const { agentChart } = resolveInstallSources(brandingConfig);
   // Shared with `SetupProgressBanner` (see the hook's own doc comment) so the
   // two can never disagree on "X of N connected" for the same tenant.
   const { readiness, loading, refresh: refreshReadinessInputs, accounts } = useOnboardingReadiness(selectedModules);
@@ -2605,7 +2606,7 @@ const SetupCenter = () => {
                 The agent&apos;s OpenTelemetry collector receives your services&apos; traces and stores them in ClickHouse on the cluster. The agent
                 install command turns both off, so turn them on:
               </Typography>
-              <CodeBlock code={OTEL_AGENT_ENABLE_COMMAND} language='bash' />
+              <CodeBlock code={otelAgentEnableCommand(agentChart)} language='bash' />
               <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', lineHeight: 1.5 }}>
                 Then send your services&apos; traces to the collector over OTLP. Traces is marked done here once the agent reports them, which can
                 take a few minutes.

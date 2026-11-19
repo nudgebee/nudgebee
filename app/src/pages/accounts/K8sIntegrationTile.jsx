@@ -26,6 +26,7 @@ import {
 import { Divider } from '@ui/Divider';
 import K8sAccountModal from '@components/integrations/modal/K8sAccountModal';
 import { buildK8sTokenRenewCommand } from '@components/integrations/k8sInstallCommand';
+import { resolveInstallSources } from '@lib/agentInstallSources';
 import { ListingLayout } from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
@@ -72,7 +73,7 @@ import RefreshButton from '@shared/buttons/RefreshButton';
 import { EmptyState } from '@ui/EmptyState';
 import AddIcon from '@mui/icons-material/Add';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
-import { toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
+import { toAssistantLabel, useBrandingConfig, whenBrandingReady } from '@hooks/useTenantBranding';
 
 // Agents connect asynchronously minutes after an account is created, so the
 // health columns are still empty on the fetch that follows install. Poll to
@@ -235,9 +236,14 @@ const K8sIntegrationTile = () => {
       setAccountEnv(data.account_env || DEFAULT_ACCOUNT_ENV);
       setInitialAccountEnv(data.account_env || DEFAULT_ACCOUNT_ENV);
     } else if (menuItem.id === 'renew-token') {
-      apiAccount.generateAgentToken(data.id).then((res) => {
+      // The chart is read once the server config has loaded, so a click before it
+      // arrives cannot hand out the public default on a self-hosted install.
+      Promise.all([apiAccount.generateAgentToken(data.id), whenBrandingReady()]).then(([res, config]) => {
         if (res?.data?.data?.agents_create_token?.access_secret) {
-          setK8sCurlCommand(buildK8sTokenRenewCommand(res.data.data.agents_create_token.access_key, res.data.data.agents_create_token.access_secret));
+          const { agentChart } = resolveInstallSources(config || {});
+          setK8sCurlCommand(
+            buildK8sTokenRenewCommand(res.data.data.agents_create_token.access_key, res.data.data.agents_create_token.access_secret, agentChart)
+          );
         }
       });
     } else if (menuItem.id === 'toggle-enabled') {

@@ -37,6 +37,12 @@ export default async function handler(req, res) {
     relayUrl: process.env.RELAY_WSSERVER_ENDPOINT || '',
     k8sCollectorUrl: process.env.K8S_COLLECTOR_ENDPOINT || '',
     signingPublicKey: process.env.SIGNING_PUBLIC_KEY || '',
+    // Where the agent install commands fetch from (see @lib/agentInstallSources).
+    // Empty unless the install pulls from its own registry.
+    foragerDownloadUrl: process.env.FORAGER_DOWNLOAD_URL || '',
+    foragerImage: process.env.FORAGER_IMAGE || '',
+    foragerChart: process.env.FORAGER_CHART || '',
+    agentChart: process.env.AGENT_CHART || '',
     // Background-watch feature flag. Mirrors LLM_SERVER_WATCH_ENABLED on
     // llm-server, which is on unless set to false (remediation waits run on
     // watches), so this is on unless set to false too. A llm-server with watches
