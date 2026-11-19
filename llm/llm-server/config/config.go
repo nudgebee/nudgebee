@@ -340,7 +340,7 @@ type appConfig struct {
 	// per-command env & prompt hints. Off (experimental).
 	LlmServerWorkspaceNbctlEnabled bool `mapstructure:"llm_server_workspace_nbctl_enabled"`
 	// LlmServerWorkspaceScmEnabled keeps GitHub/GitLab tokens out of the workspace (#41852): gh/glab get a per-command
-	// token for the proxy's TLS port, which adds the real one. Also starts that listener. Off until verified on dev.
+	// token for the proxy's TLS port, which adds the real one. Also starts that listener. Default on.
 	LlmServerWorkspaceScmEnabled bool `mapstructure:"llm_server_workspace_scm_enabled"`
 	// LlmServerWorkspaceProxyTLSPort: workspace proxy TLS port for gh/glab, which need their own https host.
 	LlmServerWorkspaceProxyTLSPort int `mapstructure:"llm_server_workspace_proxy_tls_port"`
@@ -950,7 +950,7 @@ func init() {
 	viper.SetDefault("llm_server_max_tool_error_output_len", 16384)
 	viper.SetDefault("llm_server_save_truncated_tool_output", true)
 	viper.SetDefault("llm_server_workspace_nbctl_enabled", false)
-	viper.SetDefault("llm_server_workspace_scm_enabled", false)
+	viper.SetDefault("llm_server_workspace_scm_enabled", true)
 	viper.SetDefault("llm_server_workspace_proxy_tls_port", 8443)
 	viper.SetDefault("llm_server_workspace_proxy_tls_host", "")
 	viper.SetDefault("llm_server_workspace_nbctl_max_requests", 30)

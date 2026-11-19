@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,6 +12,15 @@ import (
 	"nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
 )
+
+// TestMain turns the SCM proxy off for this package's tests: with it on (the
+// default), every shell and remediation call looks up the account's
+// GitHub/GitLab integrations in the database, which unit tests do not have.
+// The SCM proxy tests turn it on themselves.
+func TestMain(m *testing.M) {
+	config.Config.LlmServerWorkspaceScmEnabled = false
+	os.Exit(m.Run())
+}
 
 func TestScmProxyEnvGrantsWritesOnlyToApprovedWrites(t *testing.T) {
 	gh := &core.ToolConfig{Name: "acme-github"}
