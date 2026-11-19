@@ -3,11 +3,12 @@ import { Box, Typography } from '@mui/material';
 import apiTriage, { type IncidentMember, type IncidentSummary } from '@api1/triage';
 import { queryGraphQL } from '@lib/HttpService';
 import Text from '@shared/format/Text';
-import { IncidentAlerts, MemberRow, SectionTitle } from '@components/troubleshoot/IncidentsTab';
+import { IncidentAlerts } from '@components/troubleshoot/IncidentsTab';
+import AlertsTable, { type AlertsTableSection } from '@components/troubleshoot/AlertsTable';
 import { ds } from 'src/utils/colors';
 
 // What an opened Triage Inbox row shows, whatever the row is: a line on top (the cause or
-// what the alerts are), then the alerts as compact rows in the Incidents tab's style.
+// what the alerts are), then the alerts in one table, in sections, in the inbox's own columns.
 // An incident shows its analysis; an alert group its grouped alerts; a lone alert its firings.
 
 type Props = {
@@ -85,7 +86,7 @@ function toMembers(events: any[], keyOf: (e: any) => string, subjectOf: (e: any)
 }
 
 const Lead = ({ children }: { children: React.ReactNode }) => (
-  <Typography sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[700] }}>{children}</Typography>
+  <Typography sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[700], marginBottom: 'var(--ds-space-2)' }}>{children}</Typography>
 );
 
 function IncidentPanel({ incidentId }: { incidentId: string }) {
@@ -107,7 +108,8 @@ function IncidentPanel({ incidentId }: { incidentId: string }) {
 }
 
 function GroupPanel({ eventId, accountId }: { eventId: string; accountId: string }) {
-  const [state, setState] = useState<{ leader: any; members: IncidentMember[] } | null>(null);
+  // Sections are built once per load, so the table's memos hold across renders.
+  const [state, setState] = useState<{ leader: any; sections: AlertsTableSection[] } | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
@@ -117,17 +119,23 @@ function GroupPanel({ eventId, accountId }: { eventId: string; accountId: string
       if (first && !(first.incident_member_count > 0) && first.incident_leader_id) {
         leader = (await queryGraphQL(RESOLVE_GROUP, 'inbox_row_group', { id: first.incident_leader_id }))?.data?.data?.events?.rows?.[0];
       }
-      if (!leader) return { leader: null, members: [] };
+      if (!leader) return { leader: null, sections: [] };
       const [children, own] = await Promise.all([
         listEvents(`{incident_leader_id: {_eq: "${leader.id}"}}`),
         listEvents(`{id: {_eq: "${leader.id}"}}`, 1),
       ]);
-      const members = toMembers(
-        [...own, ...children],
-        (e) => `${e.aggregation_key}|${e.subject_owner || e.subject_name}`,
-        (e) => e.subject_owner || e.subject_name || ''
-      );
-      return { leader, members };
+      const subjectOf = (e: any) => e.subject_owner || e.subject_name || '';
+      // The leader is its own row even when a grouped firing is the same alert, so the
+      // grouped section lists every firing filed under it.
+      const sections: AlertsTableSection[] = [
+        { key: 'leader', title: 'Leading alert', rows: toMembers(own, () => 'leader', subjectOf).map((member) => ({ member })) },
+        {
+          key: 'grouped',
+          title: 'Grouped under it',
+          rows: toMembers(children, (e) => `${e.aggregation_key}|${subjectOf(e)}`, subjectOf).map((member) => ({ member })),
+        },
+      ];
+      return { leader, sections };
     })()
       .then((s) => active && setState(s))
       .catch(() => active && setFailed(true));
@@ -142,10 +150,7 @@ function GroupPanel({ eventId, accountId }: { eventId: string; accountId: string
       <Lead>
         <strong>Grouped under:</strong> {state.leader?.title ?? 'this alert'}
       </Lead>
-      <SectionTitle>Alerts in this group</SectionTitle>
-      {state.members.map((m) => (
-        <MemberRow key={m.member_key} member={m} accountId={accountId} />
-      ))}
+      <AlertsTable accountId={accountId} sections={state.sections} />
     </Box>
   );
 }
@@ -161,7 +166,7 @@ function AlertPanel({
   startTime?: number;
   endTime?: number;
 }) {
-  const [members, setMembers] = useState<IncidentMember[] | null>(null);
+  const [state, setState] = useState<{ lead?: IncidentMember; sections: AlertsTableSection[] } | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
@@ -179,24 +184,34 @@ function AlertPanel({
           (e) => e.subject_name || e.subject_owner || ''
         )
       )
-      .then((m) => active && setMembers(m))
+      .then(
+        (members) =>
+          active &&
+          setState({
+            lead: members[0],
+            sections: [
+              {
+                key: 'firings',
+                title: members.length > 1 ? `Firings on ${members.length} subjects` : 'Firings',
+                rows: members.map((member) => ({ member })),
+              },
+            ],
+          })
+      )
       .catch(() => active && setFailed(true));
     return () => {
       active = false;
     };
   }, [fingerprint, accountId, startTime, endTime]);
   if (failed) return <Text secondaryText value='Could not load the firings of this alert.' />;
-  if (!members) return <Text secondaryText value='Loading…' />;
-  const lead = members[0];
+  if (!state) return <Text secondaryText value='Loading…' />;
+  const { lead } = state;
   return (
     <Box>
       <Lead>
         <strong>{lead?.investigated ? 'Investigated:' : 'Not investigated yet:'}</strong> {lead?.title || lead?.alert_name}
       </Lead>
-      <SectionTitle>Firings{members.length > 1 ? ` on ${members.length} subjects` : ''}</SectionTitle>
-      {members.map((m) => (
-        <MemberRow key={m.member_key} member={m} accountId={accountId} />
-      ))}
+      <AlertsTable accountId={accountId} sections={state.sections} />
     </Box>
   );
 }

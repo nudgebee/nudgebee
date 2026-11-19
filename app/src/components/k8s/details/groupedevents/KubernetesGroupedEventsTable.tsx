@@ -62,6 +62,9 @@ import { infoIcon, TicketsIcon } from '@assets';
 import WorkflowIcon from '@assets/WorkflowIcon';
 import LabelFilter from '@components/events/LabelFilter';
 
+// "3 ALERTS", "1 ALERT": the count on an incident or group chip.
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 'S'}`;
+
 const INCIDENT_ROW_ACTION_TOOLTIP = 'Acts on one alert — open the row to triage each alert in this incident';
 
 const INBOX_VIEW_OPTIONS = [
@@ -264,14 +267,13 @@ const transformTableData = (
                 <Text showAutoEllipsis value={item.subject_owner} style={{ fontWeight: 'var(--ds-font-weight-medium)' }} />
                 {item.fold_incident_id && (
                   <Tooltip
-                    title={`${item.incident_title} (${
-                      (INCIDENT_STATUS[item.incident_status] ?? { label: item.incident_status }).label
-                    }) — expand for the incident`}
+                    title={`${item.incident_title} (${(INCIDENT_STATUS[item.incident_status] ?? { label: item.incident_status }).label}): ${
+                      item.incident_proven_count ?? 0
+                    } proven part of it, ${item.incident_possibly_count ?? 0} possibly related — expand for the incident`}
                   >
                     <span>
                       <Chip variant='tag' tone='info' size='xs' data-testid='inbox-incident-chip'>
-                        INCIDENT · {item.incident_proven_count ?? 0} PROVEN
-                        {item.incident_possibly_count ? ` · ${item.incident_possibly_count} POSSIBLY RELATED` : ''}
+                        INCIDENT · {plural((item.incident_proven_count ?? 0) + (item.incident_possibly_count ?? 0), 'ALERT')}
                       </Chip>
                     </span>
                   </Tooltip>
@@ -291,13 +293,13 @@ const transformTableData = (
                 )}
                 {item.incident_group_size > 0 && (
                   <Tooltip
-                    title={`${item.incident_group_size} related alert${
+                    title={`This alert and ${item.incident_group_size} related firing${
                       item.incident_group_size > 1 ? 's' : ''
-                    } grouped under this alert — expand for Grouped Alerts`}
+                    } grouped under it — expand for the group`}
                   >
                     <span>
-                      <Chip variant='tag' tone='warning' size='xs' data-testid='inbox-group-leader-chip'>
-                        +{item.incident_group_size} GROUPED
+                      <Chip variant='tag' tone='info' size='xs' data-testid='inbox-group-leader-chip'>
+                        GROUP · {plural(item.incident_group_size + 1, 'FIRING')}
                       </Chip>
                     </span>
                   </Tooltip>
@@ -340,7 +342,16 @@ const transformTableData = (
           // Triage actions act on one event; on an incident row that would change one alert of
           // many, so they live on each alert in the opened row instead.
           component: item.fold_incident_id ? (
-            <Text secondaryText value='Per alert, inside' />
+            // Triage status is set per alert; the incident row says how many still wait on the team.
+            <Tooltip title='Triage status is set on each alert — expand the row to triage them'>
+              <span data-testid='inbox-incident-open-count'>
+                {Number(item.open_alert_count) > 0 ? (
+                  <Label tone='warning' text={`${item.open_alert_count} open`} />
+                ) : (
+                  <Label tone='success' text='All triaged' />
+                )}
+              </span>
+            </Tooltip>
           ) : (
             <NBStatusBadge
               eventId={item.latest_event_id}
@@ -1121,6 +1132,7 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
           'incident_cause',
           'incident_proven_count',
           'incident_possibly_count',
+          'open_alert_count',
           'row_score',
           'row_priority',
           'row_subject_owner',

@@ -2046,6 +2046,13 @@ var table_metadata = map[string]TableDefinition{
 				Def:          "(array_agg(title ORDER BY events.created_at DESC))[1]",
 				IsAggregated: true,
 			},
+			// Alerts of the row still waiting on the team (one per alert + workload, as the
+			// Incidents tab counts them), so an incident row can say how much is left to triage.
+			"open_alert_count": {
+				Type:         ColumnDefinitionTypeInt,
+				Def:          "count(DISTINCT " + IncidentMemberKeySQL + ") FILTER (WHERE nb_status IN ('OPEN', 'ACTION_REQUIRED'))",
+				IsAggregated: true,
+			},
 			"latest_snoozed_until": {
 				Type:         ColumnDefinitionTypeDatetime,
 				Def:          "(array_agg(events.snoozed_until ORDER BY events.created_at DESC))[1]",

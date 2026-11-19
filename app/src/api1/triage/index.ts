@@ -322,6 +322,8 @@ export interface IncidentAnalysis {
   confidence: 'proven' | 'likely' | 'unknown';
   members: IncidentAnalysisMember[];
   other_problems: string[];
+  /** other_problems with the alerts each is about; absent on analyses stored before it existed. */
+  other_problem_alerts?: { title: string; member_keys: string[] }[];
   conflicts: string[];
 }
 

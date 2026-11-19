@@ -10,23 +10,38 @@ jest.mock('@api1/home', () => ({
   default: { getCloudAccounts: jest.fn().mockResolvedValue([{ id: 'a1', label: 'prod-cluster' }]) },
 }));
 jest.mock('@api1/user', () => ({ __esModule: true, default: { getUserPreferencesTablePageSize: () => 20 } }));
-// The table itself is shared and tested on its own; this stand-in renders every cell.
-jest.mock('@shared/tables/CustomTable', () => ({
-  __esModule: true,
-  default: ({ tableData, emptyStateText }: any) => (
-    <div>
-      {tableData.length === 0
-        ? emptyStateText
-        : tableData.map((row: any[], i: number) => (
-            <div key={i}>
-              {row.map((c, j) => (
-                <div key={j}>{c.component}</div>
+// The table itself is shared and tested on its own; this stand-in renders every cell, and
+// a full-width line (section header, "Show N more") through the caller's row component.
+jest.mock('@shared/tables/CustomTable', () => {
+  const Cells = ({ row }: any) => (
+    <tr>
+      {row.map((c: any, j: number) => (
+        <td key={j}>{c.component}</td>
+      ))}
+    </tr>
+  );
+  return {
+    __esModule: true,
+    ExpandableTableRow: Cells,
+    default: ({ tableData, emptyStateText, rowComponent: Row = Cells }: any) => (
+      <div>
+        {tableData.length === 0 ? (
+          emptyStateText
+        ) : (
+          <table>
+            <tbody>
+              {tableData.map((row: any[], i: number) => (
+                <Row key={i} row={row} itemNo={i} />
               ))}
-            </div>
-          ))}
-    </div>
-  ),
-}));
+            </tbody>
+          </table>
+        )}
+      </div>
+    ),
+  };
+});
+// The alert table looks up each alert's source severity and state.
+jest.mock('@lib/HttpService', () => ({ queryGraphQL: jest.fn(() => new Promise(() => undefined)) }));
 
 const listIncidents = apiTriage.listIncidents as jest.Mock;
 
@@ -145,7 +160,8 @@ describe('IncidentAlerts', () => {
     render(<IncidentAlerts incident={incident} />);
     expect(screen.getByText('Cause not analysed yet.')).toBeTruthy();
     expect(screen.getByText('Pod has been in a non-ready state on notifications')).toBeTruthy();
-    expect(screen.getByText('Flap on cubeapm, fires often')).toBeTruthy();
+    expect(screen.getByText('Flap on cubeapm')).toBeTruthy();
+    expect(screen.getByText('FIRES OFTEN')).toBeTruthy();
     expect(screen.getByText('P0')).toBeTruthy();
     expect(screen.getByText('Investigate').closest('a')?.getAttribute('href')).toBe('/investigate?id=e2&accountId=a1');
   });
@@ -174,16 +190,47 @@ describe('IncidentAlerts', () => {
     );
     expect(screen.getByText('Likely cause:')).toBeTruthy();
     expect(screen.getByText(/Key denied by policy/)).toBeTruthy();
-    [
-      'Proven part of this problem',
-      'Possibly related',
-      'Not part of this incident',
-      'Not judged yet',
-      'Other problems found',
-      'Reports disagree',
-    ].forEach((t) => expect(screen.getByText(t)).toBeTruthy());
+    ['Proven part of this problem', 'Possibly related', 'Not part of this incident', 'Not judged yet', 'Reports disagree:'].forEach((t) =>
+      expect(screen.getByText(t)).toBeTruthy()
+    );
+    // An analysis stored before problems carried their alerts still names them.
+    expect(screen.getByTestId('incident-unlinked-problems').textContent).toContain('Cache memory limit too low');
     expect(screen.getByText('same deny')).toBeTruthy();
-    expect(screen.getByText('(cause last time)')).toBeTruthy();
+    expect(screen.getByText('(judged from a report older than this incident)')).toBeTruthy();
+  });
+
+  it('lists the alerts of another problem under it, not under the verdicts', () => {
+    const m = (key: string, alert: string) => member({ member_key: key, alert_name: alert, title: '', subject: key, event_id: key });
+    const v = (key: string, verdict: string) => ({ member_key: key, alert_name: '', subject: key, verdict, reason: '', old_report: false });
+    render(
+      <IncidentAlerts
+        incident={{
+          ...incident,
+          members: [m('a', 'PullFailed'), m('b', 'Restart'), m('c', 'Memory')],
+          analysis: {
+            cause: 'Key denied',
+            began_at: '',
+            confidence: 'likely',
+            members: [v('a', 'proven'), v('b', 'possibly_related'), v('c', 'not_part')],
+            other_problems: ['Cache limit too low'],
+            other_problem_alerts: [{ title: 'Cache limit too low', member_keys: ['c', 'a'] }],
+            conflicts: [],
+          },
+        }}
+      />
+    );
+    const sections = screen.getAllByTestId('alerts-table-section').map((el) => el.textContent);
+    // 'a' is proven, so it stays there; 'c' moves under the problem; no empty sections.
+    expect(sections).toEqual(['Proven part of this problem · 1', 'Possibly related · 1', 'Another problem: Cache limit too low · 1']);
+    expect(screen.queryByTestId('incident-unlinked-problems')).toBeNull();
+  });
+
+  it('shows five alerts of a section, then the rest on request', () => {
+    const members = Array.from({ length: 7 }, (_, i) => member({ member_key: `k${i}`, title: `Alert ${i}`, subject: 's', event_id: `e${i}` }));
+    render(<IncidentAlerts incident={{ ...incident, members }} />);
+    expect(screen.queryByText('Alert 5 on s')).toBeNull();
+    fireEvent.click(screen.getByText('Show 2 more'));
+    expect(screen.getByText('Alert 6 on s')).toBeTruthy();
   });
 });
 
