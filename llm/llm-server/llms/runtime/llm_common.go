@@ -4289,6 +4289,7 @@ func queryLLMIntegrations(ctx *security.RequestContext, dbManager *common.Databa
 		if isEncrypted.Valid && isEncrypted.Bool && plain != "" {
 			decrypted, decErr := common.Decrypt(plain)
 			if decErr != nil {
+				common.MetricsDecryptFailed("integration_config_values")
 				slog.Warn("LLM integration config: failed to decrypt encrypted field; skipping row",
 					"error", decErr, "scope", logId, "integrationId", id, "key", key.String)
 				continue
@@ -4470,6 +4471,7 @@ func execLLMIntegrationConfigQuery(ctx *security.RequestContext, dbManager *comm
 		if isEncrypted.Valid && isEncrypted.Bool && plain != "" {
 			decrypted, decErr := common.Decrypt(plain)
 			if decErr != nil {
+				common.MetricsDecryptFailed("integration_config_values")
 				slog.Warn("LLM integration config: failed to decrypt encrypted field; skipping row",
 					"error", decErr, "id", logId, "integrationId", id, "key", name.String)
 				continue

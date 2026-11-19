@@ -26,6 +26,7 @@ from rag.core.documents import (
     module_retag_migration,
     platform_capability_sync,
 )
+from rag.core.utils.db_query import check_encryption_keys
 from rag.core.documents.processing import (
     integration_kbs_due_for_catchup,
     mark_kb_catchup_attempt,
@@ -250,6 +251,7 @@ async def lifespan(app: FastAPI):
     Replaces @app.on_event("startup") and @app.on_event("shutdown").
     """
     # Startup
+    check_encryption_keys()
     set_global_trace()
     # Propagate the traceparent on outbound HTTP (embedding / LLM providers,
     # document scraping) so downstream services continue the same trace.

@@ -201,13 +201,44 @@ func BuildError(code int, message string) *models.ErrorEnvelope {
 	}
 }
 
-func Decrypt(encryptionKey string, encryptedMsg string) (string, error) {
-	key, err := hex.DecodeString(encryptionKey)
+// Decrypt opens a hex(nonce‖ct‖tag) value with each non-empty key in order
+// (NUDGEBEE_ENCRYPTION_KEY, then NUDGEBEE_ENCRYPTION_KEY_PREVIOUS during a key
+// rotation) and returns the first success. The format carries no key id; GCM
+// authenticates, so trying each key is safe. On failure it returns the first
+// key's error.
+func Decrypt(keys []string, encryptedMsg string) (string, error) {
+	data, err := hex.DecodeString(encryptedMsg)
 	if err != nil {
 		return "", err
 	}
 
-	data, err := hex.DecodeString(encryptedMsg)
+	nonceSize := 12
+	if len(data) < nonceSize {
+		return "", fmt.Errorf("ciphertext too short")
+	}
+	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
+
+	var firstErr error
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		dec, err := openWithKey(k, nonce, ciphertext)
+		if err == nil {
+			return dec, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		firstErr = fmt.Errorf("no encryption key configured")
+	}
+	return "", firstErr
+}
+
+func openWithKey(encryptionKey string, nonce, ciphertext []byte) (string, error) {
+	key, err := hex.DecodeString(encryptionKey)
 	if err != nil {
 		return "", err
 	}
@@ -217,12 +248,6 @@ func Decrypt(encryptionKey string, encryptedMsg string) (string, error) {
 		return "", err
 	}
 
-	nonceSize := 12
-	if len(data) < nonceSize {
-		return "", fmt.Errorf("ciphertext too short")
-	}
-
-	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
 	aesGCM, err := cipher.NewGCM(block)
 	if err != nil {
 		return "", err

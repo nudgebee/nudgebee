@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -107,6 +110,9 @@ type Config struct {
 		SecretKey string `mapstructure:"secret_key"`
 		// NUDGEBEE_ENCRYPTION_KEY
 		EncryptionKey string `mapstructure:"encryption_key"`
+		// NUDGEBEE_ENCRYPTION_KEY_PREVIOUS - optional second key Decrypt tries
+		// during key rotation.
+		EncryptionKeyPrevious string `mapstructure:"encryption_key_previous"`
 		// RELAY_WORKSPACE_JWT_SECRET - shared with llm-server's LLM_SERVER_JWT_SECRET
 		WorkspaceJWTSecret string `mapstructure:"workspace_jwt_secret"`
 		// RELAY_PROXY_BLOCK_PRIVATE_TARGETS - when true, the generic /api/proxy
@@ -211,6 +217,7 @@ func Load() (*Config, error) {
 	// 3) Bind our special env vars
 	_ = v.BindEnv("postgres.dsn", "COLLECTOR_DB_URL")
 	_ = v.BindEnv("security.encryption_key", "NUDGEBEE_ENCRYPTION_KEY")
+	_ = v.BindEnv("security.encryption_key_previous", "NUDGEBEE_ENCRYPTION_KEY_PREVIOUS")
 	_ = v.BindEnv("security.secret_key", "RELAY_SERVER_SECRET_KEY")
 	_ = v.BindEnv("security.workspace_jwt_secret", "RELAY_WORKSPACE_JWT_SECRET")
 	_ = v.BindEnv("security.block_private_proxy_targets", "RELAY_PROXY_BLOCK_PRIVATE_TARGETS")
@@ -382,5 +389,39 @@ func Load() (*Config, error) {
 		slog.Warn("config: SECURITY — security.secret_key is empty; ClientAuthMiddleware authenticates ANY request without an X-SECRET-KEY header. Set RELAY_SERVER_SECRET_KEY to a strong random value before exposing this service.")
 	}
 
+	if err := checkEncryptionKeys(cfg.Security.EncryptionKey, cfg.Security.EncryptionKeyPrevious); err != nil {
+		return nil, err
+	}
+
 	return &cfg, nil
+}
+
+// checkEncryptionKeys fails when NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is set but is
+// not 64 hex chars, and logs the fingerprints of the configured keys (never the
+// keys).
+func checkEncryptionKeys(primary, previous string) error {
+	if previous != "" {
+		if b, err := hex.DecodeString(previous); err != nil || len(b) != 32 {
+			return errors.New("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS must be 64 hex chars (32 bytes)")
+		}
+	}
+	attrs := []any{"encryption_key_fp", keyFingerprint(primary)}
+	if previous != "" {
+		attrs = append(attrs, "encryption_key_previous_fp", keyFingerprint(previous))
+	}
+	slog.Info("encryption keys loaded", attrs...)
+	return nil
+}
+
+// keyFingerprint is the first 8 hex chars of sha256 over the decoded key bytes.
+func keyFingerprint(hexKey string) string {
+	if hexKey == "" {
+		return "unset"
+	}
+	key, err := hex.DecodeString(hexKey)
+	if err != nil {
+		return fmt.Sprintf("invalid(len=%d)", len(hexKey))
+	}
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])[:8]
 }

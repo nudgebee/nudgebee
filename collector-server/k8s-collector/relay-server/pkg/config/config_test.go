@@ -96,6 +96,37 @@ func TestLoadWSMaxMessageBytes(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsInvalidPreviousEncryptionKey(t *testing.T) {
+	keyA := strings.Repeat("11", 32)
+	t.Setenv("NUDGEBEE_ENCRYPTION_KEY", strings.Repeat("22", 32))
+
+	t.Setenv("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS", keyA)
+	var cfg *Config
+	logs := captureLogs(func() {
+		var err error
+		cfg, err = Load()
+		if err != nil {
+			t.Fatalf("valid PREVIOUS: %v", err)
+		}
+	})
+	if cfg.Security.EncryptionKeyPrevious != keyA {
+		t.Fatalf("EncryptionKeyPrevious not read from NUDGEBEE_ENCRYPTION_KEY_PREVIOUS")
+	}
+	if !strings.Contains(logs, "encryption_key_fp=9f72ea0c") || !strings.Contains(logs, "encryption_key_previous_fp=02d449a3") {
+		t.Fatalf("fingerprints not logged: %s", logs)
+	}
+	if strings.Contains(logs, keyA) {
+		t.Fatalf("a key value reached the logs")
+	}
+
+	for _, bad := range []string{"zz", keyA[:62], keyA + "11", "g" + keyA[1:]} {
+		t.Setenv("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS", bad)
+		if _, err := Load(); err == nil {
+			t.Fatalf("PREVIOUS=%q accepted, want an error", bad)
+		}
+	}
+}
+
 func TestLoadWSPingAndReadTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		ping, read         string

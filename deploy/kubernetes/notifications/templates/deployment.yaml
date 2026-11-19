@@ -51,13 +51,12 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ include "nudgebee.secretName" . | quote }}
-          {{- with .Values.env }}
           env:
-            {{- range $key, $value := . }}
+            {{- include "nudgebee.encryptionKeyEnv" . | nindent 12 }}
+            {{- range $key, $value := .Values.env }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}
-          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}

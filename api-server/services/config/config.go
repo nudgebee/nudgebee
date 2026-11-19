@@ -1,6 +1,10 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -77,6 +81,11 @@ type appConfig struct {
 	ServiceEndpoint                  string `mapstructure:"service_api_server_url"`
 
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
+	// NudgebeeEncryptionKeyPrevious is an optional second key, 64 hex chars, used
+	// only to decrypt. It lets a key rotation run without downtime: values written
+	// under either key stay readable while they are re-encrypted under
+	// NudgebeeEncryptionKey. Unset outside a rotation.
+	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
 	// Credential the server chart generates for the in-cluster agent it bundles
 	// (agent.enabled). The same key/secret is handed to the agent itself, so
@@ -698,6 +707,7 @@ func init() {
 	viper.SetDefault("app_database_query_timeout_seconds", "120")
 	viper.SetDefault("app_database_query_cancel_on_disconnect", "false")
 	viper.SetDefault("nudgebee_encryption_key", "")
+	viper.SetDefault("nudgebee_encryption_key_previous", "")
 
 	viper.SetDefault("rabbit_mq_notifications_queue", "notifications")
 	viper.SetDefault("rabbit_mq_notifications_exchange", "notifications_exchange")
@@ -1017,6 +1027,16 @@ func init() {
 		}
 	}
 
+	if err := validateEncryptionKeyPrevious(Config.NudgebeeEncryptionKeyPrevious); err != nil {
+		slog.Error("FATAL: invalid NUDGEBEE_ENCRYPTION_KEY_PREVIOUS", "error", err)
+		os.Exit(1)
+	}
+	// Fingerprints, never keys: they let an operator confirm which keys each pod
+	// holds during a rotation.
+	slog.Info("encryption keys loaded",
+		"encryption_key_fp", EncryptionKeyFingerprint(Config.NudgebeeEncryptionKey),
+		"encryption_key_previous_fp", EncryptionKeyFingerprint(Config.NudgebeeEncryptionKeyPrevious))
+
 	mqShardDefaults := map[string]int{MqShardingEventEnrich: Config.RabbitMqEventEnrichConcurrency}
 	mqSharding, err := ParseMqSharding(Config.MqShardingRaw, mqShardDefaults)
 	if err == nil {
@@ -1054,4 +1074,35 @@ func init() {
 		Config.OtelMetricesExporter = Config.OtelExporter
 	}
 
+}
+
+// validateEncryptionKeyPrevious accepts an unset value or exactly 64 hex chars
+// (a 32-byte AES-256 key). Anything else is refused at startup: a malformed
+// decrypt-only key would otherwise surface as every old row failing to decrypt.
+func validateEncryptionKeyPrevious(v string) error {
+	if v == "" {
+		return nil
+	}
+	if len(v) != 64 {
+		return fmt.Errorf("must be 64 hex characters, got %d", len(v))
+	}
+	if _, err := hex.DecodeString(v); err != nil {
+		return errors.New("must be hex-encoded")
+	}
+	return nil
+}
+
+// EncryptionKeyFingerprint returns the first 8 hex chars of sha256 over the
+// hex-decoded key bytes: the only form in which a key may be logged. It returns
+// "" for an unset key and "invalid" for one that is not hex.
+func EncryptionKeyFingerprint(hexKey string) string {
+	if hexKey == "" {
+		return ""
+	}
+	key, err := hex.DecodeString(hexKey)
+	if err != nil {
+		return "invalid"
+	}
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])[:8]
 }

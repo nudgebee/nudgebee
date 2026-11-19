@@ -211,6 +211,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "BOOT: refusing to start: %v\n", err)
 		os.Exit(1)
 	}
+	if err := common.CheckEncryptionKeys(); err != nil {
+		slog.Error("main: invalid encryption key configuration", "error", err)
+		os.Exit(1)
+	}
 	tp, mp, err := initOtel()
 	if err != nil {
 		slog.Error(err.Error())

@@ -86,6 +86,7 @@ var (
 	metricsPRFollowupReclaimedTotal metric.Int64Counter
 	metricsPRFollowupWebhookTotal   metric.Int64Counter
 	metricsReplicaBroadcastTotal    metric.Int64Counter
+	metricsDecryptFailed            metric.Int64Counter
 )
 
 // Histogram bucket boundaries for event and playbook processing.
@@ -260,6 +261,12 @@ func InitMetrics() {
 		meter,
 		"nb_services_kg_build_aborted",
 		"Knowledge graph builds aborted before saving, by tenant and reason (too_large: the graph exceeded kg_build_max_nodes or kg_build_max_edges)",
+	)
+
+	metricsDecryptFailed = mustCreateInt64Counter(
+		meter,
+		"nb_services_decrypt_failed",
+		"Stored secrets that no configured encryption key could decrypt, by service and store, at sites that carry on without the value",
 	)
 
 	metricsKGRoute53Unmatched = mustCreateInt64Counter(
@@ -716,6 +723,20 @@ func MetricsCronRun(ctx context.Context, job, outcome string) {
 	metricsCronRuns.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("cron_job", job),
 		attribute.String(MetricKeyOutcome, outcome),
+	))
+}
+
+// MetricsDecryptFailed counts one stored secret that neither
+// NUDGEBEE_ENCRYPTION_KEY nor NUDGEBEE_ENCRYPTION_KEY_PREVIOUS could decrypt.
+// store is the table the value came from. It should stay at zero through a key
+// rotation; a rise means a pod is missing a key.
+func MetricsDecryptFailed(ctx context.Context, store string) {
+	if metricsDecryptFailed == nil {
+		return
+	}
+	metricsDecryptFailed.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("service", config.SERVICE_NAME),
+		attribute.String("store", store),
 	))
 }
 

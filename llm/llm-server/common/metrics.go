@@ -31,6 +31,7 @@ var (
 	metricsLLMCachedTokensTotal       metric.Int64Counter
 	metricsLLMCacheInvalidationsTotal metric.Int64Counter
 	metricsReplicaBroadcastTotal      metric.Int64Counter
+	metricsDecryptFailedTotal         metric.Int64Counter
 	metricsLLMCircuitBreakerTripped   metric.Int64Counter
 	metricsLLMRateLimitHitsTotal      metric.Int64Counter
 
@@ -282,6 +283,15 @@ func InitMetrics() {
 		)
 		if err != nil {
 			slog.Error("metrics: failed to create nb_llm_replica_broadcast metric", "error", err)
+		}
+
+		// Stored secrets that failed to decrypt where the caller carries on anyway
+		metricsDecryptFailedTotal, err = meter.Int64Counter(
+			"nb_llm_decrypt_failed",
+			metric.WithDescription("Stored secrets that failed to decrypt at a call site that continues without them, by store"),
+		)
+		if err != nil {
+			slog.Error("metrics: failed to create nb_llm_decrypt_failed metric", "error", err)
 		}
 
 		// LLM circuit breaker trips
@@ -850,6 +860,20 @@ func MetricsToolCacheLookup(toolType, outcome string) {
 	metricsToolCacheLookup.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("type", toolType),
 		attribute.String("outcome", outcome),
+	))
+}
+
+// MetricsDecryptFailed counts one stored secret that failed to decrypt at a
+// call site that swallows the error, so a key mismatch is visible instead of
+// surfacing later as a provider auth error. store names the table read.
+func MetricsDecryptFailed(store string) {
+	InitMetrics()
+	if metricsDecryptFailedTotal == nil {
+		return
+	}
+	metricsDecryptFailedTotal.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("service", config.DefaultServiceName),
+		attribute.String("store", store),
 	))
 }
 

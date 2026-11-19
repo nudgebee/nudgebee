@@ -39,13 +39,16 @@ import (
 
 // buildEncryptionCodec assembles the Temporal payload encryption codec from
 // config. The legacy single key (nudgebee_encryption_key) is registered under
-// the empty-string id and is the default primary; nudgebee_encryption_keys adds
-// versioned keys for rotation, and nudgebee_encryption_primary_key_id promotes
-// one of them to seal new writes while older keys keep decrypting history.
+// the empty-string id and is the default primary; nudgebee_encryption_key_previous
+// joins it in that slot, decrypt-only, so payloads without a key-id written under
+// either key stay readable across a rotation. nudgebee_encryption_keys adds
+// versioned keys, and nudgebee_encryption_primary_key_id promotes one of them to
+// seal new writes while older keys keep decrypting history.
 // Returns nil (with a warning) when no key is configured. Exits on misconfig.
-func buildEncryptionCodec() converter.PayloadCodec {
+func buildEncryptionCodec() *workflow.EncryptionCodec {
 	keys := map[string][]byte{}
 	primaryID := ""
+	var legacyPrevious []byte
 
 	decodeKey := func(id, hexKey string) []byte {
 		decoded, err := hex.DecodeString(hexKey)
@@ -59,12 +62,17 @@ func buildEncryptionCodec() converter.PayloadCodec {
 	if key := config.Config.NudgebeeEncryptionKey; key != "" {
 		keys[""] = decodeKey("", key) // legacy/default primary
 	}
+	if key := config.Config.NudgebeeEncryptionKeyPrevious; key != "" {
+		legacyPrevious = decodeKey("previous", key)
+	}
+	fingerprints := []any{}
 	for id, hexKey := range config.Config.NudgebeeEncryptionKeys {
 		if id == "" {
 			slog.Error("nudgebee_encryption_keys must not use the empty-string id (reserved for the legacy key)")
 			os.Exit(1)
 		}
 		keys[id] = decodeKey(id, hexKey)
+		fingerprints = append(fingerprints, "key_fp_"+id, common.KeyFingerprint(hexKey))
 	}
 	if id := config.Config.NudgebeeEncryptionPrimaryKeyID; id != "" {
 		primaryID = id
@@ -75,11 +83,12 @@ func buildEncryptionCodec() converter.PayloadCodec {
 		return nil
 	}
 
-	codec, err := workflow.NewEncryptionCodec(keys, primaryID)
+	codec, err := workflow.NewEncryptionCodec(keys, primaryID, legacyPrevious)
 	if err != nil {
 		slog.Error("unable to create Temporal payload encryption codec", "error", err)
 		os.Exit(1)
 	}
+	slog.Info("Temporal payload encryption keyring loaded", append([]any{"primary_key_id", primaryID}, fingerprints...)...)
 	return codec
 }
 
@@ -94,7 +103,12 @@ func buildEncryptionCodec() converter.PayloadCodec {
 func main() {
 	logger := newLogger()
 	slog.SetDefault(logger)
+	if err := config.LoadError(); err != nil {
+		slog.Error("invalid configuration; refusing to start", "error", err)
+		os.Exit(1)
+	}
 	config.LogSecurityWarnings()
+	common.LogEncryptionKeyFingerprints()
 
 	allowedCIDRs, err := safehttp.SetAllowedCIDRs(config.Config.TaskAllowedCIDRs)
 	if err != nil {
@@ -162,7 +176,8 @@ func main() {
 	// second) yields compress-then-encrypt on write and decrypt-then-decompress
 	// on read — compressing before encryption preserves the compression ratio.
 	codecs := []converter.PayloadCodec{}
-	if encCodec := buildEncryptionCodec(); encCodec != nil {
+	encCodec := buildEncryptionCodec()
+	if encCodec != nil {
 		codecs = append(codecs, encCodec)
 	}
 	codecs = append(codecs, workflow.NewCompressionCodec(1024)) // Compress payloads larger than 1KB
@@ -399,6 +414,9 @@ func main() {
 	s := api.NewServerWithObservability(nil, configService, &tracer, &meter)
 
 	s.SetWorkflowService(workflowService)
+	if encCodec != nil {
+		s.SetScheduleResealer(workflow.NewScheduleResealer(temporalClient.ScheduleClient(), encCodec))
+	}
 	s.SetOptimizerService(optimizerService)
 	if templateSyncer != nil {
 		s.SetTemplateSyncer(templateSyncer)

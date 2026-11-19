@@ -45,6 +45,14 @@ global:
   # deleting the old PVCs, and letting the StatefulSets recreate them.
   storageClass: ''
   existingNudgebeeSecretName: ''
+  # NUDGEBEE_ENCRYPTION_KEY (and NUDGEBEE_ENCRYPTION_KEY_PREVIOUS) are mounted
+  # only into the services that use them, from this Secret. The chart renders
+  # it from nudgebee_secret. When existingNudgebeeSecretName is set, the key is
+  # read from that Secret instead. To keep the key out of a Secret every pod
+  # loads, put it in a Secret of its own and set existingEncryptionSecretName,
+  # which wins over both.
+  encryptionSecretName: 'nudgebee-encryption'
+  existingEncryptionSecretName: ''
 nudgebee_registry_secret:
   enabled: false
   username: 'nudgebee'
@@ -78,6 +86,12 @@ nudgebee_secret:
   # rows unreadable, so generate once and store securely. Generate with:
   # openssl rand -hex 32
   NUDGEBEE_ENCRYPTION_KEY: '__REPLACE__'
+  # For key rotation: mounted, when set, next to NUDGEBEE_ENCRYPTION_KEY into
+  # the services that hold the key, which then also try it when decrypting.
+  # Leave empty outside a rotation. Must be 64 hex chars when set. With
+  # global.existingEncryptionSecretName or existingNudgebeeSecretName, put it
+  # into that Secret instead.
+  NUDGEBEE_ENCRYPTION_KEY_PREVIOUS: ''
   NUDGEBEE_LICENSE: ''
   RELAY_SERVER_SECRET_KEY: ''
   # Signs llm-server's workspace execution JWTs. Generated on first install and

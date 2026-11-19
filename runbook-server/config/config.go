@@ -1,6 +1,9 @@
 package config
 
 import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -26,13 +29,22 @@ type appConfig struct {
 	RunIntegrationTests string `mapstructure:"RUN_INTEGRATION_TESTS"`
 
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
+	// NudgebeeEncryptionKeyPrevious is an optional second key that decryption
+	// falls back to; encryption never uses it. It lets a key be rotated without
+	// a window where stored values or in-flight workflows can't be read.
+	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
 	// Temporal payload encryption key rotation (optional). NudgebeeEncryptionKeys
 	// maps a key id to a hex-encoded AES key; NudgebeeEncryptionPrimaryKeyID
 	// selects which one seals new writes. All listed keys remain available for
 	// decrypting existing history. When unset, the codec uses NudgebeeEncryptionKey
 	// alone (legacy single-key mode).
-	NudgebeeEncryptionKeys         map[string]string `mapstructure:"nudgebee_encryption_keys"`
+	//
+	// The env var NUDGEBEE_ENCRYPTION_KEYS holds the map as a JSON object
+	// ({"k2026b": "<hex>"}); load() parses it, because viper cannot decode a map
+	// from an env string.
+	NudgebeeEncryptionKeysJSON     string            `mapstructure:"nudgebee_encryption_keys"`
+	NudgebeeEncryptionKeys         map[string]string `mapstructure:"-"`
 	NudgebeeEncryptionPrimaryKeyID string            `mapstructure:"nudgebee_encryption_primary_key_id"`
 
 	ServiceApiServerToken          string `mapstructure:"action_api_server_token"`
@@ -211,6 +223,9 @@ func init() {
 	viper.SetDefault("runbook_server_bee_approval_timeout_minutes", 240)
 
 	viper.SetDefault("nudgebee_encryption_key", "")
+	viper.SetDefault("nudgebee_encryption_key_previous", "")
+	viper.SetDefault("nudgebee_encryption_keys", "")
+	viper.SetDefault("nudgebee_encryption_primary_key_id", "")
 
 	viper.SetDefault("action_api_server_token_header", "X-ACTION-TOKEN")
 	viper.SetDefault("llm_server_token_header", "X-ACTION-TOKEN")
@@ -330,9 +345,8 @@ func init() {
 		fmt.Println("Unable to read config file:", err)
 	}
 
-	err = viper.Unmarshal(&Config)
-	if err != nil {
-		fmt.Println("Error unmarshalling config:", err)
+	if loadErr = load(); loadErr != nil {
+		fmt.Println("Error loading config:", loadErr)
 	}
 
 	if data, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
@@ -341,6 +355,57 @@ func init() {
 			Config.NudgebeeNamespace = namespace
 		}
 	}
+}
+
+// loadErr holds an encryption-settings error from the config load in init, if
+// any. main refuses to start on it: a bad key setting would otherwise silently
+// mean "no keyring" or a missing previous key.
+var loadErr error
+
+// LoadError returns the error from loading config at startup, or nil.
+func LoadError() error { return loadErr }
+
+// load decodes viper's settings into Config and validates the encryption keys.
+// Only the encryption settings are fatal: a decode error elsewhere is printed
+// and startup continues, as before, so an install carrying an unrelated
+// malformed value doesn't stop starting after an upgrade.
+func load() error {
+	if err := viper.Unmarshal(&Config); err != nil {
+		fmt.Println("Error unmarshalling config:", err)
+	}
+	keys, err := parseEncryptionKeys(Config.NudgebeeEncryptionKeysJSON)
+	if err != nil {
+		return err
+	}
+	Config.NudgebeeEncryptionKeys = keys
+	if prev := Config.NudgebeeEncryptionKeyPrevious; prev != "" {
+		if !isAES256HexKey(prev) {
+			return errors.New("nudgebee_encryption_key_previous must be 64 hex characters (a 32-byte key)")
+		}
+		if Config.NudgebeeEncryptionKey == "" {
+			return errors.New("nudgebee_encryption_key_previous is set but nudgebee_encryption_key is not")
+		}
+	}
+	return nil
+}
+
+// parseEncryptionKeys decodes NUDGEBEE_ENCRYPTION_KEYS, a JSON object of key
+// id to hex key. Empty means no keyring.
+func parseEncryptionKeys(raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var keys map[string]string
+	if err := json.Unmarshal([]byte(raw), &keys); err != nil {
+		// The error text never includes the value, so no key reaches the log.
+		return nil, errors.New("nudgebee_encryption_keys must be a JSON object of key id to hex key")
+	}
+	return keys, nil
+}
+
+func isAES256HexKey(s string) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == 32
 }
 
 const insecureRelaySecret = "default"

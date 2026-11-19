@@ -4,8 +4,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-
-	"nudgebee/relay-server/pkg/utils"
 )
 
 // QueryProxyDatasources queries all proxy integration configs for an account,
@@ -47,7 +45,7 @@ func (p *pgStore) QueryProxyDatasources(ctx context.Context, accountID string) (
 				}
 
 				if isEncrypted && value != "" {
-					decrypted, err := utils.Decrypt(p.encryptionKey, value)
+					decrypted, err := p.decrypt(value)
 					if err != nil {
 						continue
 					}

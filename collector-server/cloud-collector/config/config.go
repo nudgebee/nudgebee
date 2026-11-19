@@ -39,6 +39,8 @@ type appConfig struct {
 	BaseUrl string `mapstructure:"base_url"`
 
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
+	// Optional second key Decrypt tries during key rotation; Encrypt never uses it.
+	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
 	OtelServiceName          string `mapstructure:"otel_service_name"`
 	OtelExporterOtlpEndpoint string `mapstructure:"otel_exporter_otlp_endpoint"`
@@ -214,6 +216,7 @@ func init() {
 
 	viper.SetDefault("cloud_collector_server_token", "")
 	viper.SetDefault("nudgebee_encryption_key", "")
+	viper.SetDefault("nudgebee_encryption_key_previous", "")
 
 	viper.SetDefault("cloud_collector_server_db_url", "postgresql://postgres:postgres@localhost:5432/nudgebee?sslmode=disable")
 	// Per pod. Counts against Postgres max_connections with every other pool

@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
-	"nudgebee/relay-server/pkg/utils"
 )
 
 // ErrMCPIntegrationNotFound means the integration does not exist, is not an
@@ -61,7 +59,7 @@ func (p *pgStore) GetMCPIntegrationAuth(ctx context.Context, accountID, integrat
 			if p.encryptionKey == "" {
 				return MCPIntegrationAuth{}, fmt.Errorf("config %q is encrypted but the relay has no encryption key", name)
 			}
-			decrypted, err := utils.Decrypt(p.encryptionKey, value)
+			decrypted, err := p.decrypt(value)
 			if err != nil {
 				return MCPIntegrationAuth{}, fmt.Errorf("decrypting config %q: %w", name, err)
 			}

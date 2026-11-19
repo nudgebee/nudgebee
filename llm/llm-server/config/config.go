@@ -68,6 +68,9 @@ type appConfig struct {
 	AIAssistantCompany string `mapstructure:"llm_server_ai_assistant_company"`
 
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
+	// NudgebeeEncryptionKeyPrevious: optional second key Decrypt tries during key
+	// rotation. Encrypt never uses it.
+	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
 	ServiceApiServerToken       string `mapstructure:"action_api_server_token"`
 	ServiceApiServerTokenHeader string `mapstructure:"action_api_server_token_header"`
@@ -871,6 +874,7 @@ func init() {
 	viper.SetDefault("llm_server_ai_assistant_company", "Nudgebee")
 
 	viper.SetDefault("nudgebee_encryption_key", "")
+	viper.SetDefault("nudgebee_encryption_key_previous", "")
 
 	viper.SetDefault("action_api_server_token_header", "X-ACTION-TOKEN")
 	viper.SetDefault("llm_server_token_header", "X-ACTION-TOKEN")

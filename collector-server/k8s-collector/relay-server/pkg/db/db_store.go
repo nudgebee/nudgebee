@@ -90,8 +90,9 @@ type AgentStore interface {
 
 // pgStore is a PostgreSQL implementation of AgentStore.
 type pgStore struct {
-	db            *sqlx.DB
-	encryptionKey string
+	db                    *sqlx.DB
+	encryptionKey         string
+	encryptionKeyPrevious string
 
 	agentCache sync.Map    // map[accessKey]agentCacheEntry
 	wsCache    cache.Cache // shared cache (Redis or in-memory) for agent connection status
@@ -149,7 +150,7 @@ const relayApplicationName = "relay-server"
 
 // NewPostgresStore opens the DB and returns a pgStore.
 func NewPostgresStore(
-	dsn, encryptionKey string,
+	dsn, encryptionKey, encryptionKeyPrevious string,
 	maxOpenConns, maxIdleConns int,
 	connMaxLifetime time.Duration,
 	wsCache cache.Cache,
@@ -165,7 +166,12 @@ func NewPostgresStore(
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("pinging db: %w", err)
 	}
-	return &pgStore{db: db, encryptionKey: encryptionKey, wsCache: wsCache, agentHTTPFallback: agentHTTPFallback}, nil
+	return &pgStore{db: db, encryptionKey: encryptionKey, encryptionKeyPrevious: encryptionKeyPrevious, wsCache: wsCache, agentHTTPFallback: agentHTTPFallback}, nil
+}
+
+// decrypt opens a stored secret with the primary key, then the previous one.
+func (p *pgStore) decrypt(value string) (string, error) {
+	return utils.Decrypt([]string{p.encryptionKey, p.encryptionKeyPrevious}, value)
 }
 
 func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (bool, string, string, string, error) {
@@ -1226,7 +1232,7 @@ func (p *pgStore) GetWorkspaceToolConfig(ctx context.Context, accountID, integra
 			return nil, fmt.Errorf("GetWorkspaceToolConfig scan: %w", err)
 		}
 		if isEncrypted && p.encryptionKey != "" {
-			decrypted, derr := utils.Decrypt(p.encryptionKey, value)
+			decrypted, derr := p.decrypt(value)
 			if derr != nil {
 				slog.Error("GetWorkspaceToolConfig: failed to decrypt config value, skipping", "name", name, "err", derr)
 				continue // do not expose encrypted ciphertext as plaintext

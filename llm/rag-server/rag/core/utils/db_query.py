@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import threading
 import time
@@ -21,7 +22,11 @@ _embeddings_integrations_cache: dict[str, dict] = {}
 def decrypt_value(encrypted_value: str) -> str:
     """
     Decrypt an encrypted value using AES-GCM.
-    Matches the Go implementation in api-server/services/common/secrets.go
+    Matches the Go implementation in api-server/services/common/secrets.go.
+
+    Tries NUDGEBEE_ENCRYPTION_KEY, then NUDGEBEE_ENCRYPTION_KEY_PREVIOUS when set,
+    so stored values stay readable while the key is rotated. On failure it
+    returns the input unchanged (callers rely on that) and logs event=decrypt_failed.
     """
     if not encrypted_value:
         return ""
@@ -30,23 +35,53 @@ def decrypt_value(encrypted_value: str) -> str:
         logger.error("NUDGEBEE_ENCRYPTION_KEY not set, cannot decrypt values")
         return encrypted_value
 
+    keys = [Config.nudgebee_encryption_key]
+    if Config.nudgebee_encryption_key_previous:
+        keys.append(Config.nudgebee_encryption_key_previous)
+
+    error = None
+    for hex_key in keys:
+        try:
+            # First 12 bytes are the nonce (IV), rest is ciphertext
+            encrypted_data = bytes.fromhex(encrypted_value)
+            plaintext = AESGCM(bytes.fromhex(hex_key)).decrypt(encrypted_data[:12], encrypted_data[12:], None)
+            return plaintext.decode("utf-8")
+        except Exception as e:
+            error = error or e
+
+    logger.warning(
+        "event=decrypt_failed service=rag-server store=integration_config_values error=%s",
+        type(error).__name__,
+        extra={"event": "decrypt_failed", "service": "rag-server", "store": "integration_config_values"},
+    )
+    return encrypted_value
+
+
+def _key_fingerprint(hex_key: str) -> str:
+    """First 8 hex chars of sha256 over the decoded key bytes; never the key."""
+    if not hex_key:
+        return "unset"
     try:
-        # Decode hex strings
-        encrypted_data = bytes.fromhex(encrypted_value)
-        key = bytes.fromhex(Config.nudgebee_encryption_key)
+        return hashlib.sha256(bytes.fromhex(hex_key)).hexdigest()[:8]
+    except ValueError:
+        return f"invalid(len={len(hex_key)})"
 
-        # First 12 bytes are the nonce (IV), rest is ciphertext
-        nonce = encrypted_data[:12]
-        ciphertext = encrypted_data[12:]
 
-        # Decrypt using AES-GCM
-        aesgcm = AESGCM(key)
-        plaintext = aesgcm.decrypt(nonce, ciphertext, None)
-
-        return plaintext.decode("utf-8")
-    except Exception as e:
-        logger.error(f"Failed to decrypt value: {e}")
-        return encrypted_value
+def check_encryption_keys() -> None:
+    """Raise when NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is set but is not 64 hex chars,
+    and log the key fingerprints (never the keys). Called once at startup."""
+    previous = Config.nudgebee_encryption_key_previous
+    if previous:
+        try:
+            valid = len(previous) == 64 and len(bytes.fromhex(previous)) == 32
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS must be 64 hex chars (32 bytes)")
+    fields = {"encryption_key_fp": _key_fingerprint(Config.nudgebee_encryption_key)}
+    if previous:
+        fields["encryption_key_previous_fp"] = _key_fingerprint(previous)
+    logger.info("encryption keys loaded %s", " ".join(f"{k}={v}" for k, v in fields.items()), extra=fields)
 
 
 def get_confluence_integrations(cloud_account_id):

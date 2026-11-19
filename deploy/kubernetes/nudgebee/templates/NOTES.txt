@@ -128,14 +128,25 @@ Offline render (Argo CD, Flux) must set agent.accessKey/accessSecret.
 {{- end }}
 {{- end }}
 
-{{- $existing := lookup "v1" "Secret" .Release.Namespace "nudgebee" }}
-{{- if $existing }}
+{{- /* Only when this chart renders the key's Secret. The key used to live in
+       the shared `nudgebee` Secret, so check there when its own Secret does
+       not exist yet (the first upgrade after the move). */}}
+{{- $encG := .Values.global }}
+{{- if not (or .Values.nudgebee_secret.existingSecretName $encG.existingEncryptionSecretName $encG.existingNudgebeeSecretName) }}
 {{- $existingKey := "" }}
-{{- if and $existing.data (index $existing.data "NUDGEBEE_ENCRYPTION_KEY") }}
-{{- $existingKey = index $existing.data "NUDGEBEE_ENCRYPTION_KEY" | b64dec }}
+{{- $keySecretName := "" }}
+{{- range $name := list $encG.encryptionSecretName "nudgebee" }}
+{{- if not $existingKey }}
+{{- $s := lookup "v1" "Secret" $.Release.Namespace $name }}
+{{- if and $s $s.data (index $s.data "NUDGEBEE_ENCRYPTION_KEY") }}
+{{- $existingKey = index $s.data "NUDGEBEE_ENCRYPTION_KEY" | b64dec }}
+{{- $keySecretName = $name }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- $configuredKey := .Values.nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY }}
-{{- if and $existingKey $configuredKey (ne $existingKey $configuredKey) }}
+{{- /* A planned rotation keeps the stored key as the previous key: no warning then. */}}
+{{- if and $existingKey $configuredKey (ne $existingKey $configuredKey) (ne $existingKey (toString .Values.nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY_PREVIOUS)) }}
 
 ⚠️  WARNING: NUDGEBEE_ENCRYPTION_KEY CHANGED ⚠️
 ============================================================================
@@ -147,7 +158,7 @@ If this was unintentional, abort with:
    helm rollback {{ .Release.Name }}
 
 To recover the old key from the current cluster Secret:
-   kubectl get secret nudgebee -n {{ .Release.Namespace }} \
+   kubectl get secret {{ $keySecretName }} -n {{ .Release.Namespace }} \
      -o jsonpath='{.data.NUDGEBEE_ENCRYPTION_KEY}' | base64 --decode
 
 Then re-run helm upgrade with --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=<old-value>.

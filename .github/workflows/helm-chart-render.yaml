@@ -68,6 +68,40 @@ jobs:
           fi
           echo "OK: chart renders for default, small, medium, large, monitoring and openshift."
 
+      - name: Render each encryption-key mode
+        working-directory: deploy/kubernetes/nudgebee
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/render-enc.yaml"
+          required=(--set nudgebee_secret.NUDGEBEE_LICENSE=ci --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef)
+          prev=--set-string=nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY_PREVIOUS=1111111111111111111111111111111111111111111111111111111111111111
+          render() { echo "helm template $*"; helm template nudgebee . -n nudgebee "${required[@]}" "$@" > "$out"; }
+          must_fail() {
+            echo "helm template $* (must fail)"
+            if helm template nudgebee . -n nudgebee "${required[@]}" "$@" > /dev/null 2>&1; then
+              echo "::error::helm template $* rendered, but must fail."
+              exit 1
+            fi
+          }
+          # The 11 workloads that read the key mount it, and nothing else does.
+          # The services-server worker is off by default, so turn it on here.
+          render --set services-server.worker.enabled=true
+          n=$(grep -c 'key: NUDGEBEE_ENCRYPTION_KEY$' "$out" || true)
+          if [ "$n" != 11 ]; then
+            echo "::error::NUDGEBEE_ENCRYPTION_KEY is mounted into $n containers, expected 11 with the worker on (see nudgebee.encryptionKeyEnv)."
+            exit 1
+          fi
+          render "$prev"
+          grep -q 'NUDGEBEE_ENCRYPTION_KEY_PREVIOUS: ' "$out" || { echo "::error::NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is not in the rendered Secret."; exit 1; }
+          render --set global.existingEncryptionSecretName=my-enc
+          render --set global.existingNudgebeeSecretName=my-nb
+          render --set global.existingNudgebeeSecretName=nudgebee --set nudgebee_secret.existingSecretName=nudgebee
+          must_fail --set nudgebee_secret.existingSecretName=my-nb
+          must_fail --set global.existingNudgebeeSecretName=nudgebee
+          must_fail --set global.existingEncryptionSecretName=my-enc "$prev"
+          must_fail --set-string nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY_PREVIOUS=not-hex
+          echo "OK: every encryption-key mode renders or fails as expected."
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

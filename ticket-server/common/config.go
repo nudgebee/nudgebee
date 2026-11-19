@@ -19,6 +19,8 @@ type appConfig struct {
 	ServiceEndpoint        string `mapstructure:"service_api_server_url"`
 
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
+	// Optional second key Decrypt tries during key rotation; Encrypt never uses it.
+	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
 	Port int `mapstructure:"port"`
 
@@ -67,6 +69,7 @@ func init() {
 	viper.SetDefault("ticket_server_db_max_connection", 10)
 	viper.SetDefault("ticket_server_db_min_connection", 2)
 	viper.SetDefault("nudgebee_encryption_key", "")
+	viper.SetDefault("nudgebee_encryption_key_previous", "")
 
 	viper.SetDefault("otel_exporter", "noop")
 	viper.SetDefault("otel_exporter_otlp_endpoint", "127.0.0.1:4317")

@@ -60,6 +60,18 @@ If you supply the shared `nudgebee` Secret yourself, include non-empty `ACTION_A
 
 The bundled datastores' passwords are generated the same way — see [Datastore passwords](#datastore-passwords).
 
+#### Where the encryption key is delivered
+
+The chart puts `NUDGEBEE_ENCRYPTION_KEY` (and `NUDGEBEE_ENCRYPTION_KEY_PREVIOUS`, the optional second key every decrypt helper also tries during a key rotation; leave it empty otherwise) in its own Secret, `nudgebee-encryption`. Only the services that read or write encrypted values mount it: services-server (and its worker), llm-server, workflow-server, ticket-server, cloud-collector-server, relay-server, notifications, rag-server, llm-gateway and app. It is no longer in the shared `nudgebee` Secret that every pod loads.
+
+If you manage the Secrets yourself:
+
+| You set | The key is read from |
+|---|---|
+| `global.existingEncryptionSecretName` | that Secret. Use it to keep the key out of the shared Secret. `nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY` is then not required. Put `NUDGEBEE_ENCRYPTION_KEY_PREVIOUS` into that Secret too during a rotation. Give it a name other than `nudgebee-encryption`: the chart's own `nudgebee-encryption` Secret is kept (`helm.sh/resource-policy: keep`) when it stops rendering it. |
+| `global.existingNudgebeeSecretName` | your shared Secret, as before. Every pod that loads it still sees the key; move the key to its own Secret and set `global.existingEncryptionSecretName` to stop that. It must be a Secret you manage: naming the chart's own `nudgebee` Secret without `nudgebee_secret.existingSecretName` fails the render, since that Secret no longer holds the key. |
+| only `nudgebee_secret.existingSecretName` | the chart stops with an error asking for one of the two values above, since it can't tell which Secret holds the key. |
+
 ### Often-set
 
 | Value                                       | Purpose                                                                   |

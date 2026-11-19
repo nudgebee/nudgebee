@@ -2221,7 +2221,12 @@ func storedConfigValues(ctx *security.RequestContext, integrationId string) ([]I
 		return nil, fmt.Errorf("integrations: failed to load stored config values: %w", err)
 	}
 	for i := range stored {
-		stored[i].Value = storedValuePlaintext(stored[i].Value)
+		// These values are only compared and validated, never saved. An
+		// unreadable one keeps its raw value, so its row still counts as stored
+		// and no schema default is injected over it.
+		if plaintext, err := storedValuePlaintext(stored[i].Value, stored[i].IsEncrypted); err == nil {
+			stored[i].Value = plaintext
+		}
 		stored[i].IsEncrypted = false
 	}
 	return stored, nil

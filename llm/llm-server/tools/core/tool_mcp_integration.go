@@ -905,6 +905,7 @@ func scanMCPIntegrationConfigs(rows *sqlx.Rows) ([]mcpIntegrationConfig, error) 
 			decrypted, err := common.Decrypt(val)
 			if err != nil {
 				slog.Error("mcp-integration: failed to decrypt config", "error", err, "key", *configKey)
+				common.MetricsDecryptFailed("integration_config_values")
 			} else {
 				val = decrypted
 			}

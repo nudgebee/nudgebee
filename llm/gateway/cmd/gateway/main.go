@@ -100,6 +100,11 @@ func main() {
 
 	slog.SetDefault(logger)
 
+	if err := config.CheckEncryptionKeys(); err != nil {
+		slog.Error("main: invalid encryption key configuration", "error", err)
+		os.Exit(1)
+	}
+
 	tp, mp, err := initOtel()
 	if err != nil {
 		slog.Error("main: otel init failed", "error", err)

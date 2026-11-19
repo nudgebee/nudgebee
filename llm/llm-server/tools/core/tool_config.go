@@ -852,6 +852,7 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 					decrypted, err := common.Decrypt(*configValue)
 					if err != nil {
 						slog.Error("tools: failed to decrypt tool config value", "error", err, "config_id", *configId, "key", *configKey)
+						common.MetricsDecryptFailed("integration_config_values")
 						// proceed with encrypted value if decryption fails, but log it
 					} else {
 						val.Value = decrypted
@@ -1060,6 +1061,7 @@ func ListAllToolConfigs(context *security.RequestContext, accountId string) ([]T
 				decrypted, err := common.Decrypt(*configValue)
 				if err != nil {
 					slog.Error("tools: failed to decrypt tool config value", "error", err, "config_id", *configId, "key", *configKey)
+					common.MetricsDecryptFailed("integration_config_values")
 					// proceed with encrypted value if decryption fails, but log it
 				} else {
 					val.Value = decrypted

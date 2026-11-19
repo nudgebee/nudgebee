@@ -71,6 +71,7 @@ func SetupRouter(cfg *config.Config, tracer *trace.Tracer, meter *metric.Meter, 
 	store, err := db.NewPostgresStore(
 		cfg.Postgres.DSN,
 		cfg.Security.EncryptionKey,
+		cfg.Security.EncryptionKeyPrevious,
 		cfg.Postgres.MaxOpenConns,
 		cfg.Postgres.MaxIdleConns,
 		cfg.Postgres.ConnMaxLifetime,

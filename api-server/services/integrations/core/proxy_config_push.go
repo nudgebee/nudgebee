@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -443,6 +444,7 @@ func queryProxyDatasources(accountID string) ([]relay.ProxyDatasourceConfig, err
 				if isEncrypted && value != "" {
 					decrypted, err := common.Decrypt(value)
 					if err != nil {
+						common.MetricsDecryptFailed(context.Background(), "integration_config_values")
 						slog.Error("integrations: failed to decrypt config value",
 							"integration_id", integrationID, "name", name, "error", err)
 						continue
