@@ -227,7 +227,7 @@ export const queryGraphQL = async (
     // Skip 401 — that's the expected auth-expiry redirect below, not a failure.
     // Skip a stale-tab refusal too: the tab's banner handles it, and a stale tab
     // left polling would otherwise file one report per poll.
-    if (!isServer() && status !== 401 && !isTenantChangedResponse(status, e?.response?.data)) {
+    if (!isServer() && status !== 401 && status !== 429 && !isTenantChangedResponse(status, e?.response?.data)) {
       reportClientError({
         kind: 'api-failure',
         message: e?.message ?? 'api call failed',
