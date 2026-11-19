@@ -47,7 +47,9 @@ import {
 import { getUpstreamSuggestedValues } from './utils/getUpstreamSuggestedValues';
 import { splitListInput } from './utils/splitListInput';
 import { parseDurationToSeconds, sanitizeTaskId } from './utils/taskUtils';
-import { EVENT_ACCOUNT_TEMPLATE, listensToSeveralAccounts } from './utils/listenAccounts';
+import { describeScriptRunLocation, executorSupportsAccount, scriptLogin, ScriptAccountProvider } from './utils/scriptRunLocation';
+import type { RunTaskOutcome } from './utils/runTaskResult';
+import { EVENT_ACCOUNT_TEMPLATE, followPageAccount, listensToSeveralAccounts } from './utils/listenAccounts';
 import { triggerInputFields } from './utils/triggerPayloadMock';
 import { describeScriptRunLocation, executorSupportsAccount, scriptLogin, ScriptAccountProvider } from './utils/scriptRunLocation';
 import type { RunTaskOutcome } from './utils/runTaskResult';
@@ -699,21 +701,6 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
     }
   }, [selectedActionType, taskDefinitions, applyAutoDefault]);
 
-  // Prepopulate account_id from the workflow's accountId when the task schema
-  // declares an account_id field of type "account" and the user hasn't picked
-  // one yet. This keeps the logs task (and every other task with an account
-  // dropdown) in sync with the account the workflow belongs to.
-  useEffect(() => {
-    if (!accountId || !open) return;
-    const schema = taskDefinitions.find((td: any) => td.name === selectedActionType);
-    if (!schema?.input_schema?.account_id) return;
-    // Only prepopulate when the field is empty (don't overwrite user selection)
-    if (localDataRef.current?.account_id) return;
-
-    const updated = { ...localDataRef.current, account_id: accountId };
-    applyAutoDefault(updated);
-  }, [open, accountId, selectedActionType, taskDefinitions, applyAutoDefault]);
-
   // Resolve a cloud account ID to a normalized provider type token for use in
   // the synthetic `account_provider_type` form field. Tasks use this to drive
   // VisibleWhen on provider-specific fields (e.g. region/log_group for AWS,
@@ -1259,6 +1246,23 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
       }
     }
   }, [cloudAccounts, currentTaskDefinition?.input_schema, handleDataChange]);
+
+  // Prepopulate account_id from the page's accountId, and when that changes (Task Runner
+  // picker) move a value prefilled from the old one too, so no stale account is sent (#44459).
+  const prevAccountIdRef = useRef(accountId);
+  useEffect(() => {
+    if (!accountId || !open) return;
+    const prevAccountId = prevAccountIdRef.current;
+    prevAccountIdRef.current = accountId;
+    const schema = taskDefinitions.find((td: any) => td.name === selectedActionType);
+    if (!schema?.input_schema?.account_id) return;
+    const current = localDataRef.current?.account_id;
+    const next = followPageAccount(current, prevAccountId, accountId);
+    if (!next) return;
+    // Replacing a value goes through handleDataChange so the old account's dependent fields clear.
+    if (current) handleDataChange('account_id', next);
+    else applyAutoDefault({ ...localDataRef.current, account_id: next });
+  }, [open, accountId, selectedActionType, taskDefinitions, applyAutoDefault, handleDataChange]);
 
   // Handle dry-run for previous tasks only (left column)
   const handleDryRunPreviousTasks = async () => {
