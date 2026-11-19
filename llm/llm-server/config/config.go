@@ -72,9 +72,8 @@ type appConfig struct {
 	// rotation. Encrypt never uses it.
 	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
-	ServiceApiServerToken       string `mapstructure:"action_api_server_token"`
-	ServiceApiServerTokenHeader string `mapstructure:"action_api_server_token_header"`
-	ServiceEndpoint             string `mapstructure:"service_api_server_url"`
+	ServiceApiServerToken string `mapstructure:"action_api_server_token"`
+	ServiceEndpoint       string `mapstructure:"service_api_server_url"`
 	// ServiceApiServerTimeoutSeconds caps the time allowed for calls to the main services-server API.
 	ServiceApiServerTimeoutSeconds int `mapstructure:"service_api_server_timeout_seconds"`
 
@@ -108,15 +107,13 @@ type appConfig struct {
 
 	OtelMetricsExporter             string `mapstructure:"otel_metrics_exporter"`
 	OtelExporterOtlpMetricsEndpoint string `mapstructure:"otel_exporter_otlp_metrics_endpoint"`
-	OtelLogsExporter                string `mapstructure:"otel_logs_exporter"`
 
 	// OtelGrpcTimeoutSeconds caps the duration of any individual gRPC call to the OTEL collector.
 	OtelGrpcTimeoutSeconds int `mapstructure:"otel_grpc_timeout_seconds"`
 	OtelGrpcMaxMsgSize     int `mapstructure:"otel_grpc_max_msg_size"`
 
-	LogsStreamToFetch int    `mapstructure:"logs_stream_to_fetch"`
-	RAGServerUrl      string `mapstructure:"rag_server_url"`
-	RAGServerToken    string `mapstructure:"rag_server_token"`
+	RAGServerUrl   string `mapstructure:"rag_server_url"`
+	RAGServerToken string `mapstructure:"rag_server_token"`
 
 	// PII detector: wrapper installs under LlmServerEgressFilterEnabled, but scrubbing is per-tenant opt-in
 	// (tenant_config.pii_enabled, EffectivePIIEnabled). NER & timeout are the platform default tenants can override;
@@ -204,7 +201,7 @@ type appConfig struct {
 	LlmServerLogValidateRequestEnabled bool `mapstructure:"llm_server_log_validate_request_enabled"`
 
 	// LlmServerFetchLogsCountModeEnabled: a canonical log query may ask a backend with supports_log_count to count lines
-	// instead of returning them. Default true; off takes the form out of the prompts and drops a well-formed `count` the model emits (a malformed one is an error either way).
+	// instead of returning them. Default false (each environment turns it on once its counts are checked); off takes the form out of the prompts and drops a well-formed `count` the model emits (a malformed one is an error either way).
 	LlmServerFetchLogsCountModeEnabled bool `mapstructure:"llm_server_fetch_logs_count_mode_enabled"`
 
 	// LlmServerTraceValidateRequestEnabled: trace counterpart of LlmServerLogValidateRequestEnabled. Default true.
@@ -217,8 +214,8 @@ type appConfig struct {
 	// Off -> the conversation's account needs it too.
 	LlmServerTargetWriteAccess bool `mapstructure:"llm_server_target_write_access"`
 
-	// Secrets detector (needs LlmServerEgressFilterEnabled): mode "audit" logs & counts hits; "enforce" returns
-	// EgressFilterError. Unknown -> "audit".
+	// Secrets detector (needs LlmServerEgressFilterEnabled): mode "detect" (default; legacy alias "audit") logs & counts
+	// hits; "enforce" returns EgressFilterError; "redact" masks hits before the call. Unknown -> "detect".
 	LlmServerEgressFilterSecretsEnabled bool   `mapstructure:"llm_server_egressfilter_secrets_enabled"`
 	LlmServerEgressFilterSecretsMode    string `mapstructure:"llm_server_egressfilter_secrets_mode"`
 
@@ -349,10 +346,6 @@ type appConfig struct {
 	// LlmServerWorkspaceNbctlMaxRequests caps proxied nbctl requests per shell command (per token, per replica).
 	LlmServerWorkspaceNbctlMaxRequests int `mapstructure:"llm_server_workspace_nbctl_max_requests"`
 
-	// Image attachment support
-	LlmServerImageMaxPerMessage int     `mapstructure:"llm_server_image_max_per_message"`
-	LlmServerImageMaxSizeMB     float64 `mapstructure:"llm_server_image_max_size_mb"`
-
 	ServerName string `mapstructure:"llm_server_name"`
 	// SchedulerLeaderEligible: "auto" (default) = in-cluster only; "true"/"false" force it. The election has no
 	// preemption, so a laptop that wins it silently stops every leader job in the cluster.
@@ -373,10 +366,8 @@ type appConfig struct {
 	RabbitMqHost     string `mapstructure:"rabbit_mq_host"`
 	RabbitMqPort     int    `mapstructure:"rabbit_mq_port"`
 
-	RabbitMqTroubleshootExchange    string `mapstructure:"rabbit_mq_troubleshoot_exchange"`
-	RabbitMqTroubleshootQueue       string `mapstructure:"rabbit_mq_troubleshoot_queue"`
-	LlmServerMqTroubleshootExchange string `mapstructure:"llm_server_mq_troubleshoot_exchange"`
-	LlmServerMqTroubleshootQueue    string `mapstructure:"llm_server_mq_troubleshoot_queue"`
+	RabbitMqTroubleshootExchange string `mapstructure:"rabbit_mq_troubleshoot_exchange"`
+	RabbitMqTroubleshootQueue    string `mapstructure:"rabbit_mq_troubleshoot_queue"`
 
 	// Investigation completion, published when a troubleshoot request carries a task_token (suspended runbook activity).
 	RabbitMqEventInvestigateCompletedExchange   string `mapstructure:"rabbit_mq_event_investigate_completed_exchange"`
@@ -394,8 +385,7 @@ type appConfig struct {
 	RabbitMqNotificationsExchange string `mapstructure:"rabbit_mq_notifications_exchange"`
 	RabbitMqNotificationsQueue    string `mapstructure:"rabbit_mq_notifications_queue"`
 
-	LlmServerShellImage             string `mapstructure:"llm_server_tool_shell_image"`
-	LlmToolCrawlDevtoolWebsocketUrl string `mapstructure:"llm_server_tool_crawl_devtool_websocket_url"`
+	LlmServerShellImage string `mapstructure:"llm_server_tool_shell_image"`
 
 	ConversationTaskWorkerCount    int `mapstructure:"llm_server_conversation_task_worker_count"`
 	AsyncApiWorkerCount            int `mapstructure:"llm_server_async_api_worker_count"`
@@ -534,7 +524,6 @@ type appConfig struct {
 	// LlmServerToolCircuitBreakerCooldownSeconds: open time before a probe. 0 -> 60s.
 	LlmServerToolCircuitBreakerCooldownSeconds int `mapstructure:"llm_server_tool_circuit_breaker_cooldown_seconds"`
 
-	LlmServerLlmRetryAttempts int `mapstructure:"llm_server_llm_retry_attempts"`
 	// LlmServerLlmInitialBackoffSeconds: first LLM retry backoff.
 	LlmServerLlmInitialBackoffSeconds int `mapstructure:"llm_server_llm_initial_backoff_seconds"`
 
@@ -548,8 +537,6 @@ type appConfig struct {
 	// SecurityContextInitialBackoffSeconds: first security-context retry backoff.
 	SecurityContextInitialBackoffSeconds int `mapstructure:"security_context_initial_backoff_seconds"`
 
-	SummarizationWorkers   int `mapstructure:"llm_server_summarization_workers"`
-	SummarizationQueueSize int `mapstructure:"llm_server_summarization_queue_size"`
 	// KBSyncIntervalMinutes: knowledge base sync interval.
 	KBSyncIntervalMinutes int `mapstructure:"kb_sync_interval_minutes"`
 	// KBProcessingStaleMinutes: an integration KB 'processing' longer than this -> 'error'. Keep well above the longest scrape.
@@ -578,7 +565,7 @@ type appConfig struct {
 	// (api/remediation_followup.go); past it the follow-up only says a person must decide. <= 0 = no cap.
 	RemediationFollowupMaxRuns      int  `mapstructure:"llm_server_remediation_followup_max_runs"`
 	LlmSummarizationParallelEnabled bool `mapstructure:"llm_server_summarization_parallel_enabled"`
-	// LlmServerPreflightMaxMessageBytes: per-message hard truncation before every LLM call. 0 -> 1.5 MB; -1 disables.
+	// LlmServerPreflightMaxMessageBytes: per-message hard truncation before every LLM call. 0 -> 512 KB; -1 disables.
 	LlmServerPreflightMaxMessageBytes       int  `mapstructure:"llm_server_preflight_max_message_bytes"`
 	ConversationContextEnabled              bool `mapstructure:"conversation_context_enabled"`
 	EnableLLMReferenceTitleGeneration       bool `mapstructure:"enable_llm_reference_title_generation"`
@@ -670,7 +657,6 @@ type appConfig struct {
 	MaxDailyCostLimitAccount         float64 `mapstructure:"llm_max_daily_cost_limit_account"`
 	MaxMonthlyCountLimit             int     `mapstructure:"llm_max_monthly_count_limit"`
 	MaxDailyCountLimit               int     `mapstructure:"llm_max_daily_count_limit"`
-	MaxMemoryFactsPerConversation    int     `mapstructure:"max_memory_facts_per_conversation"`
 	QueuedMessagesEnabled            bool    `mapstructure:"llm_server_queued_messages_enabled"`
 	MaxQueuedMessagesPerConversation int     `mapstructure:"llm_server_max_queued_messages_per_conversation"`
 	ProductivityMetricsEnabled       bool    `mapstructure:"llm_server_productivity_metrics_enabled"`
@@ -779,7 +765,6 @@ type appConfig struct {
 	LlmServerAlertPlaybookExcludedKeys string `mapstructure:"llm_server_alert_playbook_excluded_keys"`
 	MemoryRagProjectorBatchSize        int    `mapstructure:"llm_memory_rag_projector_batch_size"`
 	MemoryRagProjectorIntervalMs       int    `mapstructure:"llm_memory_rag_projector_interval_ms"`
-	MemoryRagProjectorWorkers          int    `mapstructure:"llm_memory_rag_projector_workers"`
 
 	// Phase 2 layer toggles
 	MemoryLayerPatternsEnabled   bool `mapstructure:"llm_memory_layer_patterns_enabled"`
@@ -877,7 +862,6 @@ func init() {
 	viper.SetDefault("nudgebee_encryption_key", "")
 	viper.SetDefault("nudgebee_encryption_key_previous", "")
 
-	viper.SetDefault("action_api_server_token_header", "X-ACTION-TOKEN")
 	viper.SetDefault("llm_server_token_header", "X-ACTION-TOKEN")
 	viper.SetDefault("llm_server_url", "http://llm-server:8000")
 
@@ -896,14 +880,11 @@ func init() {
 	viper.SetDefault("llm_server_jwt_secret", "default-jwt-secret")
 
 	viper.SetDefault("otel_service_name", SERVICE_NAME)
-	viper.SetDefault("otel_provider", "noop")
 
 	viper.SetDefault("llm_server_db_url", "")
-	viper.SetDefault("logs_stream_to_fetch", 5)
 	viper.SetDefault("rag_server_url", "http://127.0.0.1:9999")
 	viper.SetDefault("rag_server_token", "")
 	viper.SetDefault("llm_server_egressfilter_pii_ner_enabled", false)
-	viper.SetDefault("llm_server_platform_aware_answers_enabled", false)
 	viper.SetDefault("llm_server_egressfilter_pii_timeout_seconds", 10)
 	viper.SetDefault("llm_server_egressfilter_pii_mode", "detect")
 	// inprocess since 2026-08-04 (parity on dev: 5 secrets + 7 PII, zero false-fires). NER tenants: set it to http.
@@ -1022,7 +1003,6 @@ func init() {
 	// SLM specific configs for agents
 	viper.SetDefault("llm_provider_promql_query", "")
 	viper.SetDefault("llm_model_name_promql_query", "")
-	viper.SetDefault("llm_tool_support_promql_query", "false") // Whether promql SLM supports tool calls or not
 	viper.SetDefault("llm_provider_api_endpoint_promql_query", "")
 	viper.SetDefault("llm_provider_api_key_promql_query", "")
 	viper.SetDefault("llm_provider_api_version_promql_query", "")
@@ -1031,18 +1011,6 @@ func init() {
 	viper.SetDefault("llm_provider_require_adapter_id_promql_query", "false") // whether promql SLM supports adapter or not
 	viper.SetDefault("llm_provider_adapter_id_promql_query", "")              // adapter repo id
 
-	viper.SetDefault("llm_provider_logql_query", "")
-	viper.SetDefault("llm_model_name_logql_query", "")
-	viper.SetDefault("llm_tool_support_logql_query", "false")     // Whether logql SLM supports tool calls or not
-	viper.SetDefault("llm_provider_api_endpoint_logql_query", "") // slm emdpoint
-	viper.SetDefault("llm_provider_api_key_logql_query", "")
-	viper.SetDefault("llm_provider_api_version_logql_query", "")
-	viper.SetDefault("llm_provider_api_type_logql_query", "")
-	viper.SetDefault("llm_provider_region_logql_query", "")
-	viper.SetDefault("llm_provider_require_adapter_id_logql_query", "false") // whether logql SLM supports adapter or not
-	viper.SetDefault("llm_provider_adapter_id_logql_query", "")              // adapter repo id
-
-	viper.SetDefault("otel_service_name", SERVICE_NAME)
 	viper.SetDefault("otel_exporter", "noop")
 	viper.SetDefault("otel_exporter_otlp_endpoint", "127.0.0.1:4317")
 	viper.SetDefault("otel_grpc_timeout_seconds", 5)
@@ -1081,8 +1049,6 @@ func init() {
 
 	viper.SetDefault("rabbit_mq_troubleshoot_exchange", "llm_server_event_investigate")
 	viper.SetDefault("rabbit_mq_troubleshoot_queue", "llm_server_event_investigate")
-	viper.SetDefault("llm_server_mq_troubleshoot_exchange", "llm_server_event_investigate")
-	viper.SetDefault("llm_server_mq_troubleshoot_queue", "llm_server_event_investigate")
 	viper.SetDefault("rabbit_mq_llm_server_tasks_exchange", "llm_server_tasks")
 	viper.SetDefault("rabbit_mq_llm_server_tasks_queue", "llm_server_tasks")
 	viper.SetDefault("rabbit_mq_memory_maintenance_queue", "llm_server_memory_maintenance")
@@ -1094,8 +1060,6 @@ func init() {
 	// Must stay identical to api-server's defaults for these keys.
 	viper.SetDefault("rabbit_mq_notifications_exchange", "notifications_exchange")
 	viper.SetDefault("rabbit_mq_notifications_queue", "notifications")
-
-	viper.SetDefault("LLM_SERVER_TOOL_CRAWL_DEVTOOL_WEBSOCKET_URL", "")
 
 	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.2")
 
@@ -1156,7 +1120,6 @@ func init() {
 	viper.SetDefault("notification_service_url", "http://notifications:8080")
 	viper.SetDefault("ticket_server_url", "http://ticket-server:8080")
 
-	viper.SetDefault("llm_server_llm_retry_attempts", 5)
 	viper.SetDefault("llm_server_max_concurrent_llm_calls", 20)
 	viper.SetDefault("llm_server_llm_initial_backoff_seconds", 1)
 	viper.SetDefault("llm_hf_enable_thinking", false)
@@ -1174,8 +1137,6 @@ func init() {
 	viper.SetDefault("security_context_retry_attempts", 3)
 	viper.SetDefault("security_context_initial_backoff_seconds", 1)
 
-	viper.SetDefault("llm_server_summarization_workers", 2)
-	viper.SetDefault("llm_server_summarization_queue_size", 100)
 	viper.SetDefault("remediation_agent_enabled", false)
 	viper.SetDefault("llm_server_remediation_followup_max_runs", 3)
 
@@ -1192,7 +1153,7 @@ func init() {
 	viper.SetDefault("redis_user_name", "")
 	viper.SetDefault("redis_user_password", "")
 
-	// Feature flags - default to false to use old implementation
+	// Feature flags
 	viper.SetDefault("feature_conversation_target_visibility_enabled", false)
 	viper.SetDefault("llm_server_summarization_parallel_enabled", true)
 	viper.SetDefault("conversation_context_enabled", true)
@@ -1242,7 +1203,6 @@ func init() {
 	viper.SetDefault("llm_max_daily_cost_limit_account", 250.0)
 	viper.SetDefault("llm_max_monthly_count_limit", 5000)
 	viper.SetDefault("llm_max_daily_count_limit", 500)
-	viper.SetDefault("max_memory_facts_per_conversation", 30)
 	viper.SetDefault("llm_server_queued_messages_enabled", true)
 	viper.SetDefault("llm_server_budget_usage_rollup_enabled", true)
 	viper.SetDefault("llm_server_max_queued_messages_per_conversation", 5)
@@ -1297,7 +1257,6 @@ func init() {
 	viper.SetDefault("llm_memory_rag_overfetch_multiplier", 3)
 	viper.SetDefault("llm_memory_rag_projector_batch_size", 50)
 	viper.SetDefault("llm_memory_rag_projector_interval_ms", 1000)
-	viper.SetDefault("llm_memory_rag_projector_workers", 4)
 	viper.SetDefault("llm_memory_layer_soul_enabled", true)
 	viper.SetDefault("llm_memory_layer_preferences_enabled", true)
 	viper.SetDefault("llm_memory_tenant_allowlist", "")
