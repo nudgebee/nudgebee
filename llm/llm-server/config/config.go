@@ -231,7 +231,8 @@ type appConfig struct {
 	// first, then rewrite).
 	LlmServerHistoryScrubMode string `mapstructure:"llm_server_history_scrub_mode"`
 
-	// LlmServerToolApprovalPolicyEnabled: tenant-admin rules can waive interactive confirmation; other safeguards stay.
+	// LlmServerToolApprovalPolicyEnabled (default true): tenant-admin rules can waive interactive confirmation; other safeguards stay.
+	// With no rules for a tenant, behaviour is unchanged: every write still asks.
 	LlmServerToolApprovalPolicyEnabled bool `mapstructure:"llm_server_tool_approval_policy_enabled"`
 
 	// LlmServerEgressFilterAllowlist: comma-separated values never flagged (vendor doc samples like AKIAIOSFODNN7EXAMPLE),
@@ -1166,7 +1167,7 @@ func init() {
 	viper.SetDefault("llm_server_mcp_discovery_timeout_seconds", 15)
 	viper.SetDefault("llm_server_mcp_execution_timeout_seconds", 120)
 	viper.SetDefault("llm_server_tool_circuit_breaker_enabled", false)
-	viper.SetDefault("llm_server_tool_approval_policy_enabled", false)
+	viper.SetDefault("llm_server_tool_approval_policy_enabled", true)
 	viper.SetDefault("llm_server_tool_circuit_breaker_failure_threshold", 3)
 	viper.SetDefault("llm_server_tool_circuit_breaker_cooldown_seconds", 60)
 
