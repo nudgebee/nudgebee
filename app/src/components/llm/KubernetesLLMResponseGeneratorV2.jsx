@@ -30,7 +30,7 @@ import { Divider } from '@ui/Divider';
 import { Card } from '@ui/Card';
 import { useRouter } from 'next/router';
 import PropTypes from 'prop-types';
-import { useEffect, useRef, useReducer, useMemo, useCallback, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useReducer, useMemo, useCallback, useState } from 'react';
 import { ds } from '@utils/colors';
 import AutoSuggestTextarea from '@components/k8s/common/TextAreaV2';
 import { SummaryBlock } from '@components/k8s/KubernetesClusterSummary';
@@ -314,6 +314,9 @@ const KubernetesLLMResponseGenerator = ({
     setCurrentlyProcessingQuestion,
     resetInvestigationState,
     fetchConversation,
+    hasEarlierRuns,
+    isLoadingEarlierRuns,
+    loadEarlierRuns,
     isLoading: isConversationLoading,
     messages,
     setMessages,
@@ -1078,6 +1081,32 @@ const KubernetesLLMResponseGenerator = ({
   useEffect(() => {
     if (draft) setGenerateQuestionText(draft);
   }, [draft, sessionId, setGenerateQuestionText]);
+
+  // Older runs go in above what the reader is looking at, so keep their place by the distance
+  // from the bottom (Safari has no scroll anchoring). Full-page chat scrolls the window, a
+  // popup scrolls the container — the same split as the jump to the latest message below.
+  const earlierRunsScrollRef = useRef(null);
+  const handleLoadEarlierRuns = useCallback(() => {
+    const el = scrollContainerRef.current;
+    const inContainer = Boolean(el && el.scrollHeight > el.clientHeight + 4);
+    const height = inContainer ? el.scrollHeight : document.documentElement.scrollHeight;
+    const top = inContainer ? el.scrollTop : window.scrollY;
+    earlierRunsScrollRef.current = { inContainer, fromBottom: height - top };
+    loadEarlierRuns();
+  }, [loadEarlierRuns]);
+  useLayoutEffect(() => {
+    const saved = earlierRunsScrollRef.current;
+    if (!saved || isLoadingEarlierRuns) {
+      return;
+    }
+    earlierRunsScrollRef.current = null;
+    const el = scrollContainerRef.current;
+    if (saved.inContainer && el) {
+      el.scrollTop = el.scrollHeight - saved.fromBottom;
+    } else {
+      window.scrollTo({ top: document.documentElement.scrollHeight - saved.fromBottom, behavior: 'auto' });
+    }
+  }, [messages, isLoadingEarlierRuns]);
 
   // Open an existing conversation already at the bottom: when its history finishes loading,
   // jump to the latest message instantly (behavior: 'auto'), once per session — so there's no
@@ -2350,6 +2379,21 @@ const KubernetesLLMResponseGenerator = ({
                 </Typography>
                 <Button tone='primary' size='md' sx={{ mt: ds.space[2] }} onClick={handleNewChat}>
                   Start New Conversation
+                </Button>
+              </Box>
+            )}
+
+            {/* Full-page chat: clear the fixed header (same height); the first question below keeps its own top margin. */}
+            {hasEarlierRuns && messages.length > 0 && (
+              <Box sx={{ display: 'flex', justifyContent: 'center', pt: isChatScreen && !popup ? ds.space.mul(0, 26) : 0 }}>
+                <Button
+                  tone='secondary'
+                  size='sm'
+                  loading={isLoadingEarlierRuns}
+                  onClick={handleLoadEarlierRuns}
+                  data-testid='conversation-load-earlier-runs'
+                >
+                  Load earlier runs
                 </Button>
               </Box>
             )}

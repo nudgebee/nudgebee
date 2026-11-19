@@ -72,3 +72,103 @@ it('reads a run by tool-call id without a session', async () => {
   expect(result.data.data.llm_conversations[0].id).toBe('archived');
   expect(ids(result)).toEqual(['run']);
 });
+
+// Older pages (#44652): read by conversation id with the server's cursor, merged into the same state.
+const requests = () => query.mock.calls.filter((c) => c[1] === 'AiGetConversationV3').map((c) => c[2].request);
+
+it('reads older pages with the server cursor, by conversation id, and leaves the delta cursor alone', async () => {
+  replies.push(
+    response('COMPLETED', [msg('new', 'COMPLETED', '2026-01-03T00:00:00Z')], 'poll-1', { older_runs_omitted: true, older_runs_before: 'c1' }),
+    response('COMPLETED', [msg('mid', 'COMPLETED', '2026-01-02T00:00:00Z')], 'page-1', { older_runs_omitted: true, older_runs_before: 'c2' }),
+    response('COMPLETED', [msg('old', 'COMPLETED', '2026-01-01T00:00:00Z')], 'page-2', { older_runs_omitted: false }),
+    response('COMPLETED', [], 'poll-2')
+  );
+  const fetcher = createConversationFetcher();
+  const first = await fetcher.fetch(opts);
+  expect(first.data.data.older_runs_before).toBe('c1');
+
+  const page1 = await fetcher.loadOlder();
+  expect(ids(page1)).toEqual(['mid', 'new']);
+  expect(page1.data.data).toMatchObject({ older_runs_omitted: true, older_runs_before: 'c2' });
+
+  const page2 = await fetcher.loadOlder();
+  expect(ids(page2)).toEqual(['old', 'mid', 'new']);
+  expect(page2.data.data).toMatchObject({ older_runs_omitted: false, older_runs_before: null });
+  // Nothing older is left to read.
+  expect(await fetcher.loadOlder()).toBeNull();
+
+  await fetcher.fetch(opts);
+  expect(requests()).toEqual([
+    { account_id: 'account', session_id: 'event-fp' },
+    { account_id: 'account', conversation_id: 'conv', before: 'c1' },
+    { account_id: 'account', conversation_id: 'conv', before: 'c2' },
+    // The poll after the pages still sends the first load's cursor.
+    { account_id: 'account', session_id: 'event-fp', since: 'poll-1' },
+  ]);
+});
+
+it('keeps older-page rows through a full reconcile, and the snapshot does not bring the omitted runs back', async () => {
+  const live = msg('live', 'IN_PROGRESS', '2026-01-03T00:00:00Z');
+  replies.push(
+    response('IN_PROGRESS', [live], 'one', { older_runs_omitted: true, older_runs_before: 'c1' }),
+    // The only older page, holding a run still marked in progress.
+    response('IN_PROGRESS', [msg('old', 'IN_PROGRESS', '2026-01-01T00:00:00Z')], 'page', { older_runs_omitted: false }),
+    response('COMPLETED', [], 'two'),
+    response('COMPLETED', [{ ...live, status: 'COMPLETED' }], 'three', { older_runs_omitted: true, older_runs_before: 'c1' }),
+    response('COMPLETED', [], 'four')
+  );
+  const fetcher = createConversationFetcher();
+  await fetcher.fetch(opts);
+  await fetcher.loadOlder();
+  // The live row triggers the reconcile; the older-page row survives it.
+  const reconciled = await fetcher.fetch(opts);
+  expect(ids(reconciled)).toEqual(['old', 'live']);
+  expect(reconciled.data.data).toMatchObject({ older_runs_omitted: false, older_runs_before: null });
+  // The older-page row alone does not trigger another full read.
+  await fetcher.fetch(opts);
+  expect(requests().filter((r) => !r.since && !r.before)).toHaveLength(2);
+});
+
+it('applies a page that lands while a poll runs, and drops one that lands after a reset', async () => {
+  replies.push(
+    response('IN_PROGRESS', [msg('new', 'IN_PROGRESS', '2026-01-03T00:00:00Z')], 'one', { older_runs_omitted: true, older_runs_before: 'c1' })
+  );
+  const fetcher = createConversationFetcher();
+  await fetcher.fetch(opts);
+
+  let releasePage: (v: any) => void = () => undefined;
+  query.mockImplementationOnce(() => new Promise((resolve) => (releasePage = resolve)));
+  const page = fetcher.loadOlder();
+  replies.push(response('IN_PROGRESS', [], 'two'));
+  await fetcher.fetch(opts);
+  releasePage(response('IN_PROGRESS', [msg('old', 'COMPLETED', '2026-01-01T00:00:00Z')], 'page', { older_runs_omitted: false }));
+  expect(ids(await page)).toEqual(['old', 'new']);
+
+  replies.push(
+    response('IN_PROGRESS', [msg('new', 'IN_PROGRESS', '2026-01-03T00:00:00Z')], 'one', { older_runs_omitted: true, older_runs_before: 'c1' })
+  );
+  fetcher.reset();
+  await fetcher.fetch(opts);
+  query.mockImplementationOnce(() => new Promise((resolve) => (releasePage = resolve)));
+  const stale = fetcher.loadOlder();
+  fetcher.reset();
+  releasePage(response('IN_PROGRESS', [msg('old', 'COMPLETED', '2026-01-01T00:00:00Z')], 'page', { older_runs_omitted: false }));
+  expect(await stale).toBeNull();
+});
+
+it('reads a page once when asked twice, and throws when the read fails', async () => {
+  replies.push(
+    response('COMPLETED', [msg('new', 'COMPLETED', '2026-01-03T00:00:00Z')], 'one', { older_runs_omitted: true, older_runs_before: 'c1' }),
+    response('COMPLETED', [msg('mid', 'COMPLETED', '2026-01-02T00:00:00Z')], 'page', { older_runs_omitted: true, older_runs_before: 'c2' }),
+    response('COMPLETED', [msg('mid', 'COMPLETED', '2026-01-02T00:00:00Z')], 'page', { older_runs_omitted: true, older_runs_before: 'c2' }),
+    { data: { data: { ai_get_conversation_v3: null }, errors: [{ message: 'boom' }] } }
+  );
+  const fetcher = createConversationFetcher();
+  await fetcher.fetch(opts);
+  const [a, b] = await Promise.all([fetcher.loadOlder(), fetcher.loadOlder()]);
+  expect(ids(a)).toEqual(['mid', 'new']);
+  expect(b).toBeNull();
+  await expect(fetcher.loadOlder()).rejects.toThrow('boom');
+  // The failed page can be asked for again.
+  expect(requests().slice(-1)[0]).toEqual({ account_id: 'account', conversation_id: 'conv', before: 'c2' });
+});

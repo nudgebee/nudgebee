@@ -40,10 +40,10 @@ func TestFetchMessages_ScansFollowupWaitSeconds(t *testing.T) {
 	)
 
 	mock.ExpectQuery(`(?s)SELECT.*followup_wait_seconds.*FROM llm_conversation_messages m`).
-		WithArgs("tenant-1", "conv-1", sqlmock.AnyArg(), sqlmock.AnyArg(), nil).
+		WithArgs("tenant-1", "conv-1", sqlmock.AnyArg(), sqlmock.AnyArg(), nil, nil).
 		WillReturnRows(rows)
 
-	messages, err := fetchMessages(context.Background(), db, "tenant-1", "conv-1", time.Time{}, epoch, nil)
+	messages, err := fetchMessages(context.Background(), db, "tenant-1", "conv-1", time.Time{}, epoch, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, messages, 2)
 	assert.Equal(t, 1024.29, messages[0].FollowupWaitSeconds)
@@ -63,32 +63,77 @@ func TestFetchWindowStart(t *testing.T) {
 	t2, t3 := t1.Add(-time.Hour), t1.Add(-2*time.Hour)
 	q := `(?s)SELECT created_at.*message_type = 'generation'.*ORDER BY created_at DESC.*LIMIT \$2`
 	// Three runs, limit 2: the extra row says an older run exists.
-	mock.ExpectQuery(q).WithArgs("conv-big", 3).WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(t1).AddRow(t2).AddRow(t3))
+	mock.ExpectQuery(q).WithArgs("conv-big", 3, nil).WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(t1).AddRow(t2).AddRow(t3))
 	// Exactly two runs, limit 2: nothing is left out.
-	mock.ExpectQuery(q).WithArgs("conv-two", 3).WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(t1).AddRow(t2))
-	mock.ExpectQuery(q).WithArgs("conv-empty", 3).WillReturnRows(sqlmock.NewRows([]string{"created_at"}))
+	mock.ExpectQuery(q).WithArgs("conv-two", 3, nil).WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(t1).AddRow(t2))
+	mock.ExpectQuery(q).WithArgs("conv-empty", 3, nil).WillReturnRows(sqlmock.NewRows([]string{"created_at"}))
 
-	from, err := fetchWindowStart(context.Background(), db, "conv-big", 2)
+	from, err := fetchWindowStart(context.Background(), db, "conv-big", 2, nil)
 	require.NoError(t, err)
 	assert.Equal(t, t2, from)
 	for _, id := range []string{"conv-two", "conv-empty"} {
-		from, err = fetchWindowStart(context.Background(), db, id, 2)
+		from, err = fetchWindowStart(context.Background(), db, id, 2, nil)
 		require.NoError(t, err)
 		assert.Equal(t, epoch, from, id)
 	}
 	// No query for a non-positive limit.
-	from, err = fetchWindowStart(context.Background(), db, "conv-big", 0)
+	from, err = fetchWindowStart(context.Background(), db, "conv-big", 0, nil)
 	require.NoError(t, err)
 	assert.Equal(t, epoch, from)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-// Every delta query takes the window floor on the message's created_at, so
-// agents and tool calls of runs outside the window are left out with them.
+// An older page counts only the runs created before `before`: the bound reaches
+// the query, the window starts at the limit-th newest of those, and a page that
+// holds the oldest run is not windowed.
+func TestFetchWindowStart_OlderPage(t *testing.T) {
+	rawDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rawDB.Close() })
+	db := sqlx.NewDb(rawDB, "postgres")
+
+	before := time.Date(2026, 11, 17, 12, 0, 0, 123456000, time.UTC)
+	t1, t2, t3 := before.Add(-time.Hour), before.Add(-2*time.Hour), before.Add(-3*time.Hour)
+	q := `(?s)SELECT created_at.*message_type = 'generation'.*AND \(\$3::timestamp IS NULL OR created_at < \$3::timestamp\).*LIMIT \$2`
+	mock.ExpectQuery(q).WithArgs("conv", 3, before).WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(t1).AddRow(t2).AddRow(t3))
+	mock.ExpectQuery(q).WithArgs("conv", 3, t2).WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(t3))
+
+	from, err := fetchWindowStart(context.Background(), db, "conv", 2, &before)
+	require.NoError(t, err)
+	assert.Equal(t, t2, from)
+	from, err = fetchWindowStart(context.Background(), db, "conv", 2, &t2)
+	require.NoError(t, err)
+	assert.Equal(t, epoch, from)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Every delta query takes the window floor, and an older page's ceiling, on the
+// message's created_at, so agents and tool calls of runs outside the window are
+// left out with them.
 func TestDeltaQueriesFilterByWindow(t *testing.T) {
 	for name, q := range map[string]string{"messages": messagesQuery, "agents": agentsQuery, "tool_calls": toolCallsQuery} {
 		assert.Contains(t, q, "AND m.created_at >= $4", name)
 		assert.Contains(t, q, "AND ($5::uuid[] IS NULL OR m.id = ANY($5::uuid[]))", name)
+		assert.Contains(t, q, "AND ($6::timestamp IS NULL OR m.created_at < $6::timestamp)", name)
+	}
+}
+
+func TestBeforeArg(t *testing.T) {
+	assert.Nil(t, beforeArg(nil))
+	at := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	assert.Equal(t, at, beforeArg(&at))
+}
+
+// An older page is a window of the conversation, not a delta or a by-tool-call
+// read; mixing them is refused before anything is read.
+func TestGetConversationDelta_RejectsBeforeWithSinceOrToolCalls(t *testing.T) {
+	at := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	for name, req := range map[string]GetConversationDeltaRequest{
+		"since":         {AccountId: "a", ConversationId: "c", Since: &at, Before: &at},
+		"tool_call_ids": {AccountId: "a", ToolCallIds: []string{"11111111-1111-1111-1111-111111111111"}, Before: &at},
+	} {
+		_, err := GetConversationDelta(nil, req)
+		assert.EqualError(t, err, "before cannot be combined with since or tool_call_ids", name)
 	}
 }
 

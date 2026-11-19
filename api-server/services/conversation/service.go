@@ -27,8 +27,9 @@ var epoch = time.Unix(0, 0).UTC()
 // initialLoadMessageLimit bounds the first load (no `since`) to the newest
 // generation messages and their agents/tool_calls. An alert's conversation
 // takes a new run on every firing, and loading all of them at once produced a
-// 165 MB response that OOM-killed the app pod. Older runs stay in the DB; delta
-// polls (with `since`) are not windowed.
+// 165 MB response that OOM-killed the app pod. Older runs stay in the DB and are
+// read the same number at a time (`before`); delta polls (with `since`) are not
+// windowed.
 const initialLoadMessageLimit = 50
 
 // GetConversationDelta returns a conversation shell plus messages/agents/tool_calls
@@ -53,6 +54,9 @@ func GetConversationDelta(rc *security.RequestContext, req GetConversationDeltaR
 	}
 	if req.ConversationId == "" && req.SessionId == "" && len(req.ToolCallIds) == 0 {
 		return nil, errors.New("one of conversation_id, session_id or tool_call_ids is required")
+	}
+	if req.Before != nil && (req.Since != nil || len(req.ToolCallIds) > 0) {
+		return nil, errors.New("before cannot be combined with since or tool_call_ids")
 	}
 	tenantId := rc.GetSecurityContext().GetTenantId()
 	// Fail-fast: every query below filters by tenant_id, so an empty value
@@ -119,11 +123,19 @@ func GetConversationDelta(rc *security.RequestContext, req GetConversationDeltaR
 		return emptyDelta(since), nil
 	}
 
-	// Initial load only: start the window at the oldest of the newest
-	// initialLoadMessageLimit generation messages (epoch = no window).
+	// First load or older page only: start the window at the oldest of the
+	// newest initialLoadMessageLimit generation messages, counting only those
+	// created before `before` on a page (epoch = no window).
 	from := epoch
+	var before *time.Time
+	if req.Before != nil {
+		// created_at is a timestamp without time zone holding UTC, and Postgres
+		// drops a parameter's offset when it reads one; send the UTC wall clock.
+		b := req.Before.UTC()
+		before = &b
+	}
 	if req.Since == nil && runIds == nil {
-		from, err = fetchWindowStart(ctx, dbms.Db, shell.Id, initialLoadMessageLimit)
+		from, err = fetchWindowStart(ctx, dbms.Db, shell.Id, initialLoadMessageLimit, before)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch window start: %w", err)
 		}
@@ -141,7 +153,7 @@ func GetConversationDelta(rc *security.RequestContext, req GetConversationDeltaR
 		toolCalls []ToolCall
 	)
 	g.Go(func() error {
-		m, err := fetchMessages(gctx, dbms.Db, tenantId, shell.Id, since, from, runIds)
+		m, err := fetchMessages(gctx, dbms.Db, tenantId, shell.Id, since, from, before, runIds)
 		if err != nil {
 			return fmt.Errorf("failed to fetch messages: %w", err)
 		}
@@ -149,7 +161,7 @@ func GetConversationDelta(rc *security.RequestContext, req GetConversationDeltaR
 		return nil
 	})
 	g.Go(func() error {
-		a, err := fetchAgents(gctx, dbms.Db, tenantId, shell.Id, since, from, runIds)
+		a, err := fetchAgents(gctx, dbms.Db, tenantId, shell.Id, since, from, before, runIds)
 		if err != nil {
 			return fmt.Errorf("failed to fetch agents: %w", err)
 		}
@@ -157,7 +169,7 @@ func GetConversationDelta(rc *security.RequestContext, req GetConversationDeltaR
 		return nil
 	})
 	g.Go(func() error {
-		t, err := fetchToolCalls(gctx, dbms.Db, tenantId, shell.Id, since, from, runIds)
+		t, err := fetchToolCalls(gctx, dbms.Db, tenantId, shell.Id, since, from, before, runIds)
 		if err != nil {
 			return fmt.Errorf("failed to fetch tool calls: %w", err)
 		}
@@ -168,7 +180,7 @@ func GetConversationDelta(rc *security.RequestContext, req GetConversationDeltaR
 		return nil, err
 	}
 
-	return &GetConversationDeltaResponse{
+	resp := &GetConversationDeltaResponse{
 		Conversation: shell,
 		Messages:     messages,
 		Agents:       agents,
@@ -176,7 +188,11 @@ func GetConversationDelta(rc *security.RequestContext, req GetConversationDeltaR
 		Cursor:       computeCursor(since, shell.UpdatedAt, messages, agents, toolCalls),
 		// A runs-by-tool-call read is not a window of the conversation.
 		OlderRunsOmitted: !from.Equal(epoch),
-	}, nil
+	}
+	if resp.OlderRunsOmitted {
+		resp.OlderRunsBefore = &from
+	}
+	return resp, nil
 }
 
 // emptyDelta is the response for a conversation that does not exist (yet) or
@@ -408,29 +424,32 @@ WHERE c.tenant_id = $1::uuid
   AND m.updated_at > $3
   AND m.created_at >= $4
   AND ($5::uuid[] IS NULL OR m.id = ANY($5::uuid[]))
+  AND ($6::timestamp IS NULL OR m.created_at < $6::timestamp)
 ORDER BY m.created_at ASC
 `
 
 // windowStartQuery returns the created_at of the newest $2 generation messages
-// (runs), newest first; the caller asks for one more than it keeps, so a full
-// extra row says older runs exist.
+// (runs) created before $3 (NULL = any), newest first; the caller asks for one
+// more than it keeps, so a full extra row says older runs exist.
 const windowStartQuery = `
 SELECT created_at
 FROM llm_conversation_messages
 WHERE conversation_id = $1::uuid
   AND message_type = 'generation'
+  AND ($3::timestamp IS NULL OR created_at < $3::timestamp)
 ORDER BY created_at DESC
 LIMIT $2
 `
 
 // fetchWindowStart returns the created_at of the oldest of the newest `limit`
-// runs, or epoch (no window) when the conversation has no more than `limit`.
-func fetchWindowStart(ctx context.Context, db *sqlx.DB, conversationId string, limit int) (time.Time, error) {
+// runs created before `before` (nil = any), or epoch (no window) when there are
+// no more than `limit` of them.
+func fetchWindowStart(ctx context.Context, db *sqlx.DB, conversationId string, limit int, before *time.Time) (time.Time, error) {
 	if limit <= 0 {
 		return epoch, nil
 	}
 	var newest []time.Time
-	if err := db.SelectContext(ctx, &newest, windowStartQuery, conversationId, limit+1); err != nil {
+	if err := db.SelectContext(ctx, &newest, windowStartQuery, conversationId, limit+1, beforeArg(before)); err != nil {
 		return epoch, err
 	}
 	if len(newest) <= limit {
@@ -448,9 +467,18 @@ func runIdsArg(runIds []string) any {
 	return pq.Array(runIds)
 }
 
-func fetchMessages(ctx context.Context, db *sqlx.DB, tenantId, conversationId string, since, from time.Time, runIds []string) ([]Message, error) {
+// beforeArg is the exclusive upper bound on a run's created_at: NULL (no bound)
+// for nil.
+func beforeArg(before *time.Time) any {
+	if before == nil {
+		return nil
+	}
+	return *before
+}
+
+func fetchMessages(ctx context.Context, db *sqlx.DB, tenantId, conversationId string, since, from time.Time, before *time.Time, runIds []string) ([]Message, error) {
 	messages := []Message{}
-	if err := db.SelectContext(ctx, &messages, messagesQuery, tenantId, conversationId, since, from, runIdsArg(runIds)); err != nil {
+	if err := db.SelectContext(ctx, &messages, messagesQuery, tenantId, conversationId, since, from, runIdsArg(runIds), beforeArg(before)); err != nil {
 		return nil, err
 	}
 	// json_agg can't be struct-scanned by sqlx; unmarshal the raw blob.
@@ -497,12 +525,13 @@ WHERE c.tenant_id = $1::uuid
   AND a.updated_at > $3
   AND m.created_at >= $4
   AND ($5::uuid[] IS NULL OR m.id = ANY($5::uuid[]))
+  AND ($6::timestamp IS NULL OR m.created_at < $6::timestamp)
 ORDER BY a.created_at ASC
 `
 
-func fetchAgents(ctx context.Context, db *sqlx.DB, tenantId, conversationId string, since, from time.Time, runIds []string) ([]Agent, error) {
+func fetchAgents(ctx context.Context, db *sqlx.DB, tenantId, conversationId string, since, from time.Time, before *time.Time, runIds []string) ([]Agent, error) {
 	agents := []Agent{}
-	if err := db.SelectContext(ctx, &agents, agentsQuery, tenantId, conversationId, since, from, runIdsArg(runIds)); err != nil {
+	if err := db.SelectContext(ctx, &agents, agentsQuery, tenantId, conversationId, since, from, runIdsArg(runIds), beforeArg(before)); err != nil {
 		return nil, err
 	}
 	return agents, nil
@@ -533,12 +562,13 @@ WHERE c.tenant_id = $1::uuid
   AND t.updated_at > $3
   AND m.created_at >= $4
   AND ($5::uuid[] IS NULL OR m.id = ANY($5::uuid[]))
+  AND ($6::timestamp IS NULL OR m.created_at < $6::timestamp)
 ORDER BY t.created_at ASC
 `
 
-func fetchToolCalls(ctx context.Context, db *sqlx.DB, tenantId, conversationId string, since, from time.Time, runIds []string) ([]ToolCall, error) {
+func fetchToolCalls(ctx context.Context, db *sqlx.DB, tenantId, conversationId string, since, from time.Time, before *time.Time, runIds []string) ([]ToolCall, error) {
 	toolCalls := []ToolCall{}
-	if err := db.SelectContext(ctx, &toolCalls, toolCallsQuery, tenantId, conversationId, since, from, runIdsArg(runIds)); err != nil {
+	if err := db.SelectContext(ctx, &toolCalls, toolCallsQuery, tenantId, conversationId, since, from, runIdsArg(runIds), beforeArg(before)); err != nil {
 		return nil, err
 	}
 	return toolCalls, nil

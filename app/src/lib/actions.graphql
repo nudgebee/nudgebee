@@ -5209,6 +5209,7 @@ input AiGetConversationV3Request {
   session_id: String
   since: timestamptz
   tool_call_ids: [String!]
+  before: timestamptz
 }
 
 input RagDataInput {
@@ -9145,6 +9146,7 @@ type AiGetConversationV3Response {
   tool_calls: [AiConversationToolCall!]!
   cursor: timestamptz!
   older_runs_omitted: Boolean
+  older_runs_before: timestamptz
 }
 
 type AiConversationShell {

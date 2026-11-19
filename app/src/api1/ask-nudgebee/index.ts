@@ -212,6 +212,7 @@ const GET_LLM_CONVERSATION_V3_QUERY = `
       }
       cursor
       older_runs_omitted
+      older_runs_before
     }
   }
 `;
@@ -223,6 +224,7 @@ type ConversationV3RawPayload = {
   tool_calls: ConversationV3ToolCall[];
   cursor: string | null;
   older_runs_omitted?: boolean;
+  older_runs_before?: string | null;
 };
 
 async function _callConversationV3(opts: {
@@ -231,6 +233,7 @@ async function _callConversationV3(opts: {
   sessionId?: string;
   since?: string | null;
   toolCallIds?: string[];
+  before?: string | null;
   signal?: AbortSignal;
 }): Promise<{ rawResponse: any; payload: ConversationV3RawPayload | null }> {
   const request: any = { account_id: opts.accountId };
@@ -238,6 +241,7 @@ async function _callConversationV3(opts: {
   if (opts.conversationId) request.conversation_id = opts.conversationId;
   if (opts.sessionId) request.session_id = opts.sessionId;
   if (opts.since) request.since = opts.since;
+  if (opts.before) request.before = opts.before;
   const rawResponse = await queryGraphQL(GET_LLM_CONVERSATION_V3_QUERY, 'AiGetConversationV3', { request }, undefined, opts.signal);
   const payload = rawResponse?.data?.data?.ai_get_conversation_v3 ?? null;
   return { rawResponse, payload };
@@ -345,8 +349,14 @@ export function isFailedCachedConversation(conversations: any[]): boolean {
 // NOT thread-safe — concurrent fetch() calls can race the state mutation.
 // The polling consumers in this codebase wait for the previous response before
 // firing the next call, so this is fine in practice.
+//
+// loadOlder() reads the next page of older runs (the first load holds only the
+// newest) into the same state and resolves to the envelope; null when there is
+// nothing older to read or the state moved on while it was reading. It throws
+// when the read fails. It may run alongside fetch().
 export type ConversationFetcher = {
   fetch: (opts: { accountId: string; conversationId?: string; sessionId?: string; signal?: AbortSignal }) => Promise<any>;
+  loadOlder: (opts?: { signal?: AbortSignal }) => Promise<any>;
   reset: () => void;
 };
 
@@ -357,21 +367,66 @@ export function createConversationFetcher(): ConversationFetcher {
   let generation = 0;
   let cursor: string | null = null;
   let shell: ConversationV3Shell | null = null;
-  // The first load left out older runs (the server caps it); carried on every envelope.
+  // The server left out older runs (it caps a load); carried on every envelope, with
+  // olderRunsBefore, the server's cursor for the next older page (null: none to read).
   let olderRunsOmitted = false;
+  let olderRunsBefore: string | null = null;
+  // Once loadOlder has read a page, what is loaded reaches further back than any
+  // newest-runs snapshot, so a snapshot no longer changes the two above.
+  let readOlderPage = false;
+  // Messages that came only from an older page. A newest-runs snapshot cannot hold
+  // them, so the full reconcile below neither runs for them nor drops them as stale.
+  // A poll that returns one makes it an ordinary row again.
+  const olderPageMessageIds = new Set<string>();
+  // Bumped by reset() only: `generation` moves on every fetch, so loadOlder cannot use it.
+  let resets = 0;
   const messages = new Map<string, ConversationV3Message>();
   const agents = new Map<string, ConversationV3Agent>();
   const toolCalls = new Map<string, ConversationV3ToolCall>();
 
+  const clearOlderRuns = () => {
+    olderRunsOmitted = false;
+    olderRunsBefore = null;
+    readOlderPage = false;
+    olderPageMessageIds.clear();
+  };
+
   const reset = () => {
     generation += 1;
+    resets += 1;
     bound = {};
     cursor = null;
     shell = null;
-    olderRunsOmitted = false;
+    clearOlderRuns();
     messages.clear();
     agents.clear();
     toolCalls.clear();
+  };
+
+  // A newest-runs load (first load or full snapshot) names the older runs it left out.
+  // The first cursor is kept: every run newer than it is loaded, and polls keep it so.
+  const adoptOlderRuns = (p: ConversationV3RawPayload) => {
+    if (readOlderPage || !p.older_runs_omitted) return;
+    olderRunsOmitted = true;
+    if (!olderRunsBefore) olderRunsBefore = p.older_runs_before ?? null;
+  };
+
+  const merge = (p: ConversationV3RawPayload, fromOlderPage = false) => {
+    p.messages.forEach((m) => {
+      if (!fromOlderPage) olderPageMessageIds.delete(m.id);
+      else if (!messages.has(m.id)) olderPageMessageIds.add(m.id);
+      messages.set(m.id, m);
+    });
+    p.agents.forEach((a) => agents.set(a.id, a));
+    p.tool_calls.forEach((t) => toolCalls.set(t.id, t));
+  };
+
+  const envelope = (rawResponse: any) => {
+    if (rawResponse?.data?.data) {
+      rawResponse.data.data.older_runs_omitted = olderRunsOmitted;
+      rawResponse.data.data.older_runs_before = olderRunsBefore;
+    }
+    return _assembleConversationLegacyEnvelope(rawResponse, shell, messages, agents, toolCalls);
   };
 
   const fetch = async (opts: { accountId: string; conversationId?: string; sessionId?: string; signal?: AbortSignal }) => {
@@ -385,19 +440,17 @@ export function createConversationFetcher(): ConversationFetcher {
     let { rawResponse, payload } = await _callConversationV3({ ...opts, since: cursor });
     if (requestGeneration !== generation) return rawResponse;
     const wasDelta = Boolean(cursor);
-    if (payload?.older_runs_omitted) olderRunsOmitted = true;
     if (payload) {
+      adoptOlderRuns(payload);
       if (payload.conversation) shell = payload.conversation;
-      payload.messages.forEach((m) => messages.set(m.id, m));
-      payload.agents.forEach((a) => agents.set(a.id, a));
-      payload.tool_calls.forEach((t) => toolCalls.set(t.id, t));
+      merge(payload);
       // Parallel delta queries can miss an update behind their shared cursor.
       // Reconcile a terminal shell with cached active rows from a full snapshot
       // so a missed completion cannot keep the composer running indefinitely.
       if (
         wasDelta &&
         ['COMPLETED', 'FAILED', 'KILLED', 'TERMINATED'].includes(shell?.status || '') &&
-        [...messages.values()].some((m) => ACTIVE_MESSAGE_STATUSES.includes(m.status))
+        [...messages.values()].some((m) => ACTIVE_MESSAGE_STATUSES.includes(m.status) && !olderPageMessageIds.has(m.id))
       ) {
         const full = await _callConversationV3({ ...opts, since: null });
         if (requestGeneration !== generation || !full.payload?.conversation) return full.rawResponse;
@@ -410,26 +463,45 @@ export function createConversationFetcher(): ConversationFetcher {
           messages.clear();
           agents.clear();
           toolCalls.clear();
-          olderRunsOmitted = false;
+          clearOlderRuns();
         }
-        if (payload.older_runs_omitted) olderRunsOmitted = true;
+        adoptOlderRuns(payload);
         shell = payload.conversation;
         const snapshotIds = new Set(payload.messages.map((m) => m.id));
         // A cached row still marked active that the snapshot left out is stale: the shell is terminal.
         [...messages.values()].forEach((m) => {
-          if (!snapshotIds.has(m.id) && ACTIVE_MESSAGE_STATUSES.includes(m.status)) messages.delete(m.id);
+          if (!snapshotIds.has(m.id) && !olderPageMessageIds.has(m.id) && ACTIVE_MESSAGE_STATUSES.includes(m.status)) {
+            messages.delete(m.id);
+          }
         });
-        payload.messages.forEach((m) => messages.set(m.id, m));
-        payload.agents.forEach((a) => agents.set(a.id, a));
-        payload.tool_calls.forEach((t) => toolCalls.set(t.id, t));
+        merge(payload);
       }
       if (payload.cursor) cursor = payload.cursor;
     }
-    if (rawResponse?.data?.data) rawResponse.data.data.older_runs_omitted = olderRunsOmitted;
-    return _assembleConversationLegacyEnvelope(rawResponse, shell, messages, agents, toolCalls);
+    return envelope(rawResponse);
   };
 
-  return { fetch, reset };
+  const loadOlder = async (opts: { signal?: AbortSignal } = {}) => {
+    const before = olderRunsBefore;
+    const conversationId = shell?.id;
+    const accountId = bound.accountId;
+    if (!before || !conversationId || !accountId) return null;
+    const startedAt = resets;
+    // By conversation id: the session may name a newer conversation by now (an alert's is rotated).
+    // The delta cursor is left alone: a page is not a poll.
+    const { rawResponse, payload } = await _callConversationV3({ accountId, conversationId, before, signal: opts.signal });
+    // Reset, another conversation behind the session, or this page already read by another call.
+    if (startedAt !== resets || shell?.id !== conversationId || olderRunsBefore !== before) return null;
+    const errors = rawResponse?.data?.errors;
+    if (errors?.length || !payload?.conversation) throw new Error(errors?.[0]?.message || 'Could not load earlier runs');
+    merge(payload, true);
+    readOlderPage = true;
+    olderRunsOmitted = Boolean(payload.older_runs_omitted);
+    olderRunsBefore = payload.older_runs_omitted ? payload.older_runs_before ?? null : null;
+    return envelope(rawResponse);
+  };
+
+  return { fetch, loadOlder, reset };
 }
 
 const api = {
