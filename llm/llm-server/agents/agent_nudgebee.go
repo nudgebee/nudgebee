@@ -1,6 +1,9 @@
 package agents
 
 import (
+	"fmt"
+	"strings"
+
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools"
@@ -84,8 +87,8 @@ func (a *NudgebeeAgent) GetSupportedTools(ctx *security.RequestContext) []toolco
 	return result
 }
 
-func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAgentRequest) core.NBAgentPrompt {
-	return core.NBAgentPrompt{
+func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, request core.NBAgentRequest) core.NBAgentPrompt {
+	prompt := core.NBAgentPrompt{
 		Role: "Nubi, Nudgebee's self-aware product assistant",
 		Instructions: []string{
 			"Classify each part of the question as product knowledge or current Nudgebee state.",
@@ -167,4 +170,22 @@ func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAge
 		},
 		OutputFormat: "Lead with the direct answer. Clearly distinguish facts from documentation from current tenant data. Keep lists concise and state when results are limited by the requesting user's permissions.",
 	}
+	if q := delegatingUserQuestion(request); q != "" {
+		prompt.Constraints = append(prompt.Constraints, fmt.Sprintf(
+			"You were called by another agent. The user's own question was: %q. Whenever a rule depends on what the user asked (such as running nudgebee_integration_diagnose), decide from this question, not from the task you were given.", q))
+	}
+	return prompt
+}
+
+// delegatingUserQuestion returns the person's question when this agent runs on
+// a task another agent wrote. An orchestrator can phrase a task as "Diagnose
+// integration X" after a plain "is X working?", and the task alone then reads as
+// the explicit request the diagnose rule waits for (#42309). Empty for a direct
+// call, or when the original text was generated rather than typed.
+func delegatingUserQuestion(request core.NBAgentRequest) string {
+	original := strings.TrimSpace(request.OriginalQuery)
+	if original == "" || !request.OriginalQueryFromUser || strings.EqualFold(original, strings.TrimSpace(request.Query)) {
+		return ""
+	}
+	return original
 }

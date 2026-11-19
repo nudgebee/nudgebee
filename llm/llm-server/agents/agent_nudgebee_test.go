@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -154,4 +155,32 @@ func TestNudgebeeAgentPromptStatesWhetherRuntimeInspectionIsPossible(t *testing.
 	assert.Contains(t, prompt, "say whether runtime inspection is possible")
 	assert.Contains(t, prompt, "commands cannot run on this cluster through Nudgebee")
 	assert.Contains(t, prompt, "exact account and namespace")
+}
+
+// #42309: an orchestrator turned "Is my Prometheus integration working?" into
+// the task "Diagnose integration prometheus and iteration-vm-prom", and the
+// agent read that task as the user's explicit request to diagnose.
+func TestNudgebeeDelegatedPromptCarriesUserQuestion(t *testing.T) {
+	agent := newNudgebeeAgent("account-1")
+	const userQuestion = "Is my Prometheus integration working?"
+
+	cases := []struct {
+		name    string
+		request core.NBAgentRequest
+		want    bool
+	}{
+		{"delegated task from a typed question", core.NBAgentRequest{Query: "Diagnose integration prometheus and iteration-vm-prom", OriginalQuery: userQuestion, OriginalQueryFromUser: true}, true},
+		{"direct call", core.NBAgentRequest{Query: userQuestion}, false},
+		{"task equals the question", core.NBAgentRequest{Query: userQuestion, OriginalQuery: userQuestion, OriginalQueryFromUser: true}, false},
+		{"generated question (event investigation)", core.NBAgentRequest{Query: "Diagnose integration prometheus", OriginalQuery: "Investigate alert X", OriginalQueryFromUser: false}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			constraints := strings.Join(agent.GetSystemPrompt(nil, tc.request).Constraints, "\n")
+			got := strings.Contains(constraints, fmt.Sprintf("%q", tc.request.OriginalQuery)) && strings.Contains(constraints, "nudgebee_integration_diagnose")
+			if got != tc.want {
+				t.Fatalf("user question in constraints = %v, want %v; constraints:\n%s", got, tc.want, constraints)
+			}
+		})
+	}
 }
