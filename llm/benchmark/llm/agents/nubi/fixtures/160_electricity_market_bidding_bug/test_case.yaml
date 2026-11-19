@@ -23,7 +23,7 @@ before_test: |
   kubectl apply -f metric-otel-pusher.yaml -n app-160
 
   echo "Waiting for OTLP pusher pod to be ready..."
-  kubectl wait --for=condition=ready pod -l app=metric-otel-pusher -n app-160 --timeout=120s
+  kubectl rollout status deployment/metric-otel-pusher -n app-160 --timeout=120s
 
   echo "Waiting for OTel pipeline to ingest the test metrics..."
   sleep 120

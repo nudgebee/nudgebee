@@ -78,6 +78,16 @@ rules:
   - apiGroups: ["monitoring.coreos.com"]
     resources: ["alertmanagers", "servicemonitors", "prometheusrules"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Fixture setups probe readiness with `kubectl exec` (Loki/Tempo ready
+  # endpoints, the NetworkPolicy probe in 234).
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  # 237 deletes and restores a ClusterSecretStore; the operator's CRDs are
+  # pre-installed on the cluster, only instance access is needed.
+  - apiGroups: ["external-secrets.io"]
+    resources: ["clustersecretstores", "secretstores", "externalsecrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
     verbs: ["get", "list", "watch"]
