@@ -11,6 +11,8 @@ import (
 )
 
 type storageAccountService struct {
+	// fetchBlobConfig is overridden in tests; nil means fetchBlobServiceSecurityConfigs.
+	fetchBlobConfig blobServiceConfigFetcher
 }
 
 func (s *storageAccountService) Name() string {
@@ -204,6 +206,12 @@ func (s *storageAccountService) QueryMetrices(ctx providers.CloudProviderContext
 func (s *storageAccountService) GetRecommendations(ctx providers.CloudProviderContext, account providers.Account, filter providers.ListRecommendationsRequest, existingResources []providers.Resource) ([]providers.Recommendation, error) {
 	var allRecommendations []providers.Recommendation
 	pricingCache := GetPricingCache()
+
+	fetchBlobConfig := s.fetchBlobConfig
+	if fetchBlobConfig == nil {
+		fetchBlobConfig = fetchBlobServiceSecurityConfigs
+	}
+	blobConfigs := fetchBlobConfig(ctx, account, existingResources)
 
 	for _, resource := range existingResources {
 		meta := resource.Meta
@@ -477,6 +485,8 @@ func (s *storageAccountService) GetRecommendations(ctx providers.CloudProviderCo
 					})
 				}
 			}
+
+			allRecommendations = append(allRecommendations, storageAccountDataProtectionRecommendations(resource, meta, props, blobConfigs[strings.ToLower(resource.Id)])...)
 
 			// Check for storage tier optimization opportunities
 			if sku, ok := meta["sku"].(map[string]interface{}); ok {
