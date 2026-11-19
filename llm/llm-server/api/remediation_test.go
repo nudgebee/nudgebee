@@ -2964,6 +2964,28 @@ func TestPlanAfterInvestigationOfDuplicateAsksForMainEvent(t *testing.T) {
 	assert.Equal(t, []string{"main", "own"}, asked)
 }
 
+// #44696: an investigation whose automatic plan is gated draws the Slack thread's Prepare the fix, only for an alert
+// already posted to Slack; any other refusal, or an alert never posted, draws nothing.
+func TestPlanAfterInvestigationGatedOffersTheAsk(t *testing.T) {
+	refusal, posted := autoPlanLowReason, true
+	var synced []string
+	swap(t, &primaryEventId, func(*security.RequestContext, string, string) string { return "" })
+	swap(t, &requestPlanAfterInvestigation, func(_ *security.RequestContext, _, eventId string, _ planRequestInput) (events.PlanningRequest, string, error) {
+		return events.PlanningRequest{}, refusal, nil
+	})
+	swap(t, &alertPostedToChat, func(_ context.Context, _, _ string) (bool, error) { return posted, nil })
+	swap(t, &syncAlertThread, func(_ *security.RequestContext, _, eventId string) { synced = append(synced, eventId) })
+	ctx := security.NewRequestContextForSuperAdmin()
+	planAfterInvestigation(ctx, "acct", "low")
+	refusal = autoPlanUnusedReason
+	planAfterInvestigation(ctx, "acct", "unused")
+	refusal = "the alert already has fixes prepared from this investigation"
+	planAfterInvestigation(ctx, "acct", "has-plan")
+	refusal, posted = autoPlanLowReason, false
+	planAfterInvestigation(ctx, "acct", "not-posted")
+	assert.Equal(t, []string{"low", "unused"}, synced)
+}
+
 // One plan build per alert at a time: a second caller waits and is told it waited; a caller that gives up is told so.
 func TestPlanBuildGuard(t *testing.T) {
 	g := &planBuildGuard{busy: map[string]chan struct{}{}}

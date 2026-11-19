@@ -113,6 +113,9 @@ type alertThreadView struct {
 	NbStatus        string
 	ResolvedAt      *time.Time
 	ResolvedBy      alertResolvedBy
+	// Posted: the alert was posted to a chat (Slack or Microsoft Teams), read only while it has no plan. The ask
+	// message is posted only then: a send for an alert with no thread waits for one, and most never get one.
+	Posted bool
 }
 
 // remediationThreadSeqSQL is the next number of the alert-thread state order (migration V1068).
@@ -228,6 +231,11 @@ func readAlertThreadView(ctx *security.RequestContext, db *sqlx.DB, accountId, e
 	_ = json.Unmarshal([]byte(state.ResolvedBy), &view.ResolvedBy)
 	view.Plan, view.PlanVersion, view.HasPlan = loadSlackPlan(ctx, accountId, planEvent)
 	view.Loop = readThreadLoop(ctx, accountId, planEvent, info, view.Plan)
+	if !view.HasPlan {
+		if view.Posted, err = alertPostedToChat(readCtx, accountId, planEvent); err != nil {
+			ctx.GetLogger().Warn("remediation_slack: whether the alert was posted to a chat not read", "error", err, "event_id", planEvent)
+		}
+	}
 	if view.Runs, err = readThreadRuns(readCtx, db, planEvent); err != nil {
 		return view, err
 	}
@@ -352,6 +360,9 @@ const threadVerdictsShown = 3
 // first.
 func alertThreadPosts(view alertThreadView) []threadPost {
 	var out []threadPost
+	if post, ok := askPost(view); ok {
+		out = append(out, post)
+	}
 	if view.HasPlan {
 		if rev := view.Plan.Revision; rev != nil && rev.PreviousVersion != "" && rev.PreviousVersion != view.PlanVersion {
 			out = append(out, threadPost{Key: optionsKey(view.PlanEventId, rev.PreviousVersion), Edit: true, OnlyIfPosted: true,
@@ -363,6 +374,39 @@ func alertThreadPosts(view alertThreadView) []threadPost {
 }
 
 func optionsKey(eventId, version string) string { return "options:" + eventId + ":" + version }
+
+func askKey(eventId string) string { return "ask:" + eventId }
+
+// askPost is the message that lets a person ask for fixes when the alert has none (#44696): automatic plans are
+// written only for P0–P2 alerts whose last fixes were used, so the rest wait for someone to press Prepare the fix.
+// It is posted only for an alert posted to a chat. Once fixes are being prepared or are ready, whoever asked, the
+// message (where it was posted) is edited to say so, without its button.
+func askPost(view alertThreadView) (threadPost, bool) {
+	post := threadPost{Key: askKey(view.PlanEventId), Edit: true,
+		Token: fmt.Sprintf("%s%s:%s:%s:%s", threadPlanTokenPrefix, view.TenantId, view.AccountId, view.PlanEventId, askTokenVersion)}
+	state := threadStateOf(view)
+	switch {
+	case view.HasPlan:
+		post.OnlyIfPosted, post.Text = true, "### Fixes\n_Fix options are below._"
+	case state.Preparing:
+		post.OnlyIfPosted, post.Text = true, "### Fixes\n_Nubi is preparing fixes. They are posted here when ready._"
+	case view.Loop == nil || view.Loop.PlanStatus != PlanStatusNone || state.Resolved || !view.Posted:
+		return threadPost{}, false
+	default:
+		post.Text = "### Fixes\nNo fixes were prepared automatically for this alert."
+		if reason := strings.TrimSpace(view.Loop.PlanStatusReason); reason != "" && reason != noPlanAskedReason {
+			post.Text += " " + sentenceOf(reason)
+		}
+		post.Status = "**Prepare the fix** asks Nubi to write fix options for this alert. Nothing runs without approval."
+		post.Buttons = []threadButton{{Kind: "plan", Label: "Prepare the fix", Style: "primary"}}
+		return post, true
+	}
+	post.Buttons = []threadButton{}
+	return post, true
+}
+
+// askTokenVersion stands in for the plan version in the ask message's token: there is no plan yet.
+const askTokenVersion = "none"
 
 // threadState is the state the options message's footer and buttons follow, computed as the tab computes it.
 type threadState struct {
@@ -536,6 +580,10 @@ func optionsPost(view alertThreadView) threadPost {
 		post.Sections = append(post.Sections, section)
 	}
 	post.Buttons = []threadButton{}
+	if state.Stale && !state.Resolved && !state.Preparing && !state.Busy && len(state.Web) == 0 && len(state.Thread) == 0 {
+		// Out-of-date fixes are not replaced automatically unless the last ones were used (#44696): ask here.
+		post.Buttons = append(post.Buttons, threadButton{Kind: "recheck", Label: "Prepare new fixes"})
+	}
 	if picking || (state.Chosen != nil && phaseOver(state.Phase) && !state.Resolved && !state.Preparing &&
 		len(state.Web) == 0 && len(state.Thread) == 0 && !state.Busy) {
 		post.Buttons = append(post.Buttons, threadButton{Kind: "other", Label: "Other fixes…"})

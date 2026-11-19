@@ -95,9 +95,15 @@ func TestAutomaticRequestForOutOfDateFixes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, refusal, "already has fixes prepared")
 
+	_, refusal, err = requestBackgroundPlan(f.ctx(), f.account, f.event, planRequestInput{Kind: planTurnAuto, OutOfDate: true})
+	require.NoError(t, err)
+	assert.Equal(t, autoPlanUnusedReason, refusal, "out of date, but nobody used them: not replaced automatically (#44696)")
+
+	_, err = f.db.Exec(`INSERT INTO event_resolution (event_id, type, type_reference_id, resolver_type, resolver_id, data, status) VALUES ($1, 'CommandExecution', 'kubectl rollout restart deploy/api', 'User', 'user-1', '{}', 'Success')`, f.event)
+	require.NoError(t, err)
 	row, refusal, err := requestBackgroundPlan(f.ctx(), f.account, f.event, planRequestInput{Kind: planTurnAuto, OutOfDate: true})
 	require.NoError(t, err)
-	require.Empty(t, refusal)
+	require.Empty(t, refusal, "used since: replaced automatically")
 	assert.Equal(t, planTurnAuto, row.Kind)
 	assert.NotEmpty(t, row.BaseVersion, "made against the plan it replaces")
 }

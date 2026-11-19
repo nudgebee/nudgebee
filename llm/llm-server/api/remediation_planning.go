@@ -161,6 +161,62 @@ var readPlanningEvent = func(ctx context.Context, db *sqlx.DB, accountId, eventI
 	return e, true, nil
 }
 
+// Automatic plans (#44696). Each costs a planning turn, and most were never used: few planned alerts had a fix
+// run, and alerts that keep firing got a new plan every time the last went stale. So an automatic plan
+// is asked only for a high-priority alert (P0–P2), and again only when a person used the alert's last plan (a fix
+// was picked, run or recorded by a person, or a person asked for a plan; an automation's run does not count) or that plan is older than autoPlanQuietAfter.
+// Anything else waits for a person to ask ("Prepare the fix" on the Remediation tab or in the Slack thread).
+const (
+	autoPlanQuietAfter   = 7 * 24 * time.Hour
+	autoPlanLowReason    = "fixes are prepared automatically only for P0–P2 alerts; ask for a fix to get one"
+	autoPlanUnusedReason = "nobody used this alert's last fixes, so new ones are prepared only when someone asks"
+)
+
+// autoPlanRefusal is why an automatic plan is not asked for eventId (alert is its fingerprint, or its id), or "".
+// A var so tests can stub it.
+var autoPlanRefusal = func(ctx context.Context, db sqlx.QueryerContext, accountId, eventId, alert string) (string, error) {
+	var facts struct {
+		High    bool       `db:"high"`
+		PlanAt  *time.Time `db:"plan_at"`
+		Engaged bool       `db:"engaged"`
+	}
+	// The alert's priority is its highest over the planned event and its firings of the last day: a repeat can
+	// score lower (duplicate penalty) than the incident it belongs to.
+	// The alert is matched as fingerprint = $3, or, for an alert without a fingerprint (alert is then its event's id),
+	// as event id = $4: both sides stay plain columns so the fingerprint and event id indexes apply.
+	var noFingerprintId *string
+	if _, err := uuid.Parse(alert); err == nil {
+		noFingerprintId = &alert
+	}
+	err := sqlx.GetContext(ctx, db, &facts, `WITH last_plan AS (
+		SELECT max(COALESCE(a.updated_at, a.recorded_at)) AS at FROM event_log_analysis a
+		 WHERE a.cloud_account_id = $1::uuid AND a.analysis_type = 'remediation'
+		   AND (a.event_fingerprint = $3 OR (a.event_id = $4::uuid AND COALESCE(a.event_fingerprint, '') = '')))
+		SELECT EXISTS (SELECT 1 FROM events e
+		         WHERE e.cloud_account_id = $1::uuid AND e.computed_priority IN ('P0', 'P1', 'P2')
+		           AND (e.id = $2::uuid OR (e.fingerprint = $3 AND e.created_at > LOCALTIMESTAMP - interval '1 day'))) AS high,
+		       (SELECT at FROM last_plan) AS plan_at,
+		       EXISTS (SELECT 1 FROM event_resolution r JOIN events e ON e.id = r.event_id
+		         WHERE e.cloud_account_id = $1::uuid AND (e.fingerprint = $3 OR e.id = $4::uuid) AND r.resolver_type = 'User'
+		           AND r.created_at > (SELECT at FROM last_plan))
+		       OR EXISTS (SELECT 1 FROM event_log_analysis a
+		         WHERE a.cloud_account_id = $1::uuid AND a.analysis_type = '`+string(events.AnalysisTypeRemediationPlanning)+`'
+		           AND (a.event_fingerprint = $3 OR (a.event_id = $4::uuid AND COALESCE(a.event_fingerprint, '') = ''))
+		           AND a.recorded_at > (SELECT at FROM last_plan)
+		           AND (CASE WHEN a.analysis_type = '`+string(events.AnalysisTypeRemediationPlanning)+`' THEN (a.analysis::jsonb)->>'kind' END) <> '`+planTurnAuto+`') AS engaged`,
+		accountId, eventId, alert, noFingerprintId)
+	if err != nil {
+		return "", fmt.Errorf("autoPlanRefusal: %w", err)
+	}
+	switch {
+	case !facts.High:
+		return autoPlanLowReason, nil
+	case facts.PlanAt != nil && time.Since(facts.PlanAt.UTC()) < autoPlanQuietAfter && !facts.Engaged:
+		return autoPlanUnusedReason, nil
+	}
+	return "", nil
+}
+
 // noPlanAskedReason is why an event has no plan when Nubi was never asked for one.
 const noPlanAskedReason = "Nubi has not prepared a fix for this event yet"
 
@@ -196,6 +252,11 @@ func requestBackgroundPlan(ctx *security.RequestContext, accountId, eventId stri
 	stored, hasPlan := loadSavedPlan(ctx, accountId, eventId)
 	if in.Kind == planTurnAuto && hasPlan && !stored.Stale && !in.OutOfDate {
 		return events.PlanningRequest{}, "the alert already has fixes prepared from this investigation", nil
+	}
+	if in.Kind == planTurnAuto {
+		if refusal, err := autoPlanRefusal(readCtx, db, accountId, eventId, ev.Alert); err != nil || refusal != "" {
+			return events.PlanningRequest{}, refusal, err
+		}
 	}
 	if in.Kind == planTurnRecheck && !hasPlan {
 		in.Kind = planTurnAsk

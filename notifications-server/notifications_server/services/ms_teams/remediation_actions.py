@@ -168,7 +168,15 @@ async def handle(common_service, activity, user_email, aad_tenant_id) -> None:
     kind = str(params.get("kind") or "")
     if kind == ANSWER:
         return await _answer(click, reply)
-    handler = {"pick": _pick, "pr": _pick, "manual": _manual, "other": _replan, "resolve": _resolve}.get(kind)
+    handler = {
+        "pick": _pick,
+        "pr": _pick,
+        "manual": _manual,
+        "other": _replan,
+        "resolve": _resolve,
+        "plan": _ask,
+        "recheck": _ask,
+    }.get(kind)
     if handler is None:
         LOG.warning("Teams remediation click with an unknown kind %r", kind)
         return await reply(CANT_READ)
@@ -321,6 +329,29 @@ def _replan(click: Click) -> Optional[str]:
     if response.status_code >= 300:
         return f"Not asked: {slack_actions._error_message(response) or 'the request was refused'}"
     return REPLAN_SENT.format(brand=_brand())
+
+
+def _ask(click: Click) -> Optional[str]:
+    """Prepare the fix (no fixes yet) or Prepare new fixes (out of date): the tab's plan or re-check request."""
+    parsed = slack_actions.parse_plan_token(click.params.get("token"))
+    if not parsed or parsed[0] != click.tenant_id:
+        return CANT_READ
+    tenant_id, account_id, event_id, _ = parsed
+    request = {"account_id": account_id, "event_id": event_id, "mode": slack_actions.ASK_MODES[click.params["kind"]]}
+    try:
+        response = requests.post(
+            settings.services.llm_server + slack_actions.PLAN_PATH,
+            headers=_headers(click),
+            json={"input": {"request": request}},
+            timeout=slack_actions.HTTP_TIMEOUT,
+        )
+    except requests.RequestException as e:
+        LOG.warning("Teams remediation ask: llm-server unreachable: %s", e)
+        return UNREACHABLE.format(brand=_brand())
+    _resync(click, account_id, event_id)
+    if response.status_code >= 300:
+        return f"Not asked: {slack_actions._error_message(response) or 'the request was refused'}"
+    return slack_actions.ASK_SENT.format(brand=_brand())
 
 
 def _resolve(click: Click) -> Optional[str]:

@@ -82,7 +82,10 @@ func allKinds(post threadPost) []string {
 func TestThreadOptionsWhilePicking(t *testing.T) {
 	view := threadView()
 	posts := alertThreadPosts(view)
-	require.Len(t, posts, 2, "the replaced plan's message, then the current one; no verdict")
+	require.Len(t, posts, 3, "the ask message's retirement, the replaced plan's message, then the current one; no verdict")
+	assert.Equal(t, "ask:e", posts[0].Key)
+	assert.True(t, posts[0].OnlyIfPosted, "edited only where it was posted (#44696)")
+	posts = posts[1:]
 	assert.Equal(t, threadPost{Key: "options:e:pv-1", Edit: true, OnlyIfPosted: true, Text: "### Fix options (replaced)\n_Replaced by newer fix options below._"}, posts[0],
 		"the older plan's options lose their buttons, and are never posted fresh")
 	options := posts[1]
@@ -168,7 +171,7 @@ func TestThreadOptionsFooterPerState(t *testing.T) {
 		{"preparing", func(v *alertThreadView) { v.Loop.PlanStatus = PlanStatusPreparing }, []string{"being prepared"}, []string{}},
 		{"stale", func(v *alertThreadView) {
 			v.Loop.Relevance = &planRelevance{Stale: true, StaleReason: "the alert fired again with a new cause"}
-		}, []string{"**These fixes are out of date**: the alert fired again with a new cause."}, []string{}},
+		}, []string{"**These fixes are out of date**: the alert fired again with a new cause."}, []string{"recheck"}},
 		{"conversation busy (a pick just sent)", func(v *alertThreadView) { v.Loop.ConversationBusy = true }, []string{"Nubi is working"}, []string{}},
 		{"approved in Slack, running", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "InProgress", threadAt, `{"option":1,"plan_version":"pv-2","approved_by":"u-1","approved_from":"slack","approval_note":"after the freeze"}`)}
@@ -405,7 +408,7 @@ func TestSyncAlertThread_DB(t *testing.T) {
 	for _, p := range c.calls[0].Posts {
 		keys = append(keys, p.Key)
 	}
-	assert.Equal(t, []string{"options:" + f.main + ":pv-1", "verdict:" + run}, keys)
+	assert.Equal(t, []string{"ask:" + f.main, "options:" + f.main + ":pv-1", "verdict:" + run}, keys)
 	first := c.calls[0].StateSeq
 
 	syncAlertThread(security.NewRequestContextForSuperAdmin(), f.account, f.main)
@@ -517,4 +520,55 @@ func TestRemediationApprovalDetails(t *testing.T) {
 	assert.Nil(t, remediationApprovalDetails(ctx, core.NBAgentRequest{AccountId: "acct", SessionId: "C1-1"}, core.FollowupRequest{}))
 	slackOn(t, "acct", false)
 	assert.Nil(t, remediationApprovalDetails(ctx, request, core.FollowupRequest{}))
+}
+
+// No fixes prepared automatically (#44696): the thread of an alert posted to a chat offers Prepare the fix; once fixes
+// are being prepared or are ready, whoever asked, the message (where posted) loses its button.
+func TestThreadAskPost(t *testing.T) {
+	noPlan := func() alertThreadView {
+		v := threadView()
+		v.HasPlan, v.PlanVersion, v.Plan, v.Posted = false, "", RemediationPlan{}, true
+		v.Loop = &remediationLoopState{PlanStatus: PlanStatusNone, PlanStatusReason: noPlanAskedReason}
+		return v
+	}
+	posts := alertThreadPosts(noPlan())
+	require.Len(t, posts, 1)
+	ask := posts[0]
+	assert.Equal(t, "ask:e", ask.Key)
+	assert.Equal(t, "remediation-plan:t:a:e:none", ask.Token)
+	assert.False(t, ask.OnlyIfPosted)
+	assert.Equal(t, "### Fixes\nNo fixes were prepared automatically for this alert.", ask.Text)
+	assert.Equal(t, []threadButton{{Kind: "plan", Label: "Prepare the fix", Style: "primary"}}, ask.Buttons)
+
+	failed := noPlan()
+	failed.Loop.PlanStatusReason = "it answered without proposing one"
+	assert.Contains(t, alertThreadPosts(failed)[0].Text, " It answered without proposing one.", "why the last request wrote nothing")
+
+	notPosted := noPlan()
+	notPosted.Posted = false
+	assert.Empty(t, alertThreadPosts(notPosted), "an alert never posted to a chat has no thread to ask in")
+	resolved := noPlan()
+	resolved.NbStatus = "RESOLVED"
+	assert.Empty(t, alertThreadPosts(resolved), "nothing to ask for on a resolved alert")
+	unread := noPlan()
+	unread.Loop = nil
+	assert.Empty(t, alertThreadPosts(unread))
+
+	for _, mode := range []string{planTurnAsk, planTurnAuto} {
+		preparing := noPlan()
+		preparing.Loop.PlanStatus, preparing.Loop.LastRequestMode = PlanStatusPreparing, mode
+		posts = alertThreadPosts(preparing)
+		require.Len(t, posts, 1, mode)
+		assert.True(t, posts[0].OnlyIfPosted, mode)
+		assert.Empty(t, posts[0].Buttons, mode)
+		assert.Contains(t, posts[0].Text, "preparing fixes", mode)
+
+		ready := threadView()
+		ready.Loop.LastRequestMode = mode
+		posts = alertThreadPosts(ready)
+		require.Equal(t, "ask:e", posts[0].Key, mode)
+		assert.True(t, posts[0].OnlyIfPosted, mode)
+		assert.Empty(t, posts[0].Buttons, mode)
+		assert.Equal(t, "### Fixes\n_Fix options are below._", posts[0].Text, "automatic fixes landing retire the button too: "+mode)
+	}
 }

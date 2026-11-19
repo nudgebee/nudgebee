@@ -451,7 +451,8 @@ func newPlanningFixture(t *testing.T) *planningFixture {
 	db := remediationScratchDB(t, "planning", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
 		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, tenant text NOT NULL DEFAULT 'tenant-1', fingerprint text,
 			aggregation_key text DEFAULT 'agg', status text DEFAULT 'FIRING', nb_status text DEFAULT 'OPEN', starts_at timestamp, ends_at timestamp,
-			nb_status_changed_at timestamp, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP, labels jsonb, finding_type text);
+			nb_status_changed_at timestamp, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP, labels jsonb, finding_type text,
+			computed_priority text DEFAULT 'P1');
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant text);
 		CREATE TABLE feature_flag (feature_id text, tenant_id text, account_id uuid, status text);
 		INSERT INTO feature_flag VALUES ('`+events.RemediationLoopFeature+`', 'tenant-1', NULL, 'enabled');
@@ -1534,4 +1535,60 @@ func TestStoredPlanCitesTheDocumentItsTurnLoaded(t *testing.T) {
 		"a knowledge base written in the app links to its page in the app")
 	assert.Nil(t, storedSource("skill"), "a row with no handle was not a loaded document")
 	assert.Nil(t, storedSource("another-turn"))
+}
+
+// Automatic plans (#44696): only for P0–P2 alerts, and again only when the alert's last plan was used or is a week old.
+func TestAutoPlanRefusal(t *testing.T) {
+	f := newPlanningFixture(t)
+	ctx := f.ctx().GetContext()
+	refusal := func() string {
+		t.Helper()
+		r, err := autoPlanRefusal(ctx, f.db, f.account, f.event, "fp-1")
+		require.NoError(t, err)
+		return r
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := f.db.Exec(query, args...)
+		require.NoError(t, err)
+	}
+
+	assert.Empty(t, refusal(), "a P1 alert with no plan yet gets one")
+
+	exec(`UPDATE events SET computed_priority = 'P3' WHERE id = $1`, f.event)
+	assert.Equal(t, autoPlanLowReason, refusal(), "P3: only when someone asks")
+	_, got, err := requestBackgroundPlan(f.ctx(), f.account, f.event, planRequestInput{Kind: planTurnAuto})
+	require.NoError(t, err)
+	assert.Equal(t, autoPlanLowReason, got, "the automatic request is refused")
+	_, got, err = requestBackgroundPlan(f.ctx(), f.account, f.event, planRequestInput{Kind: planTurnAsk, By: "user-1"})
+	require.NoError(t, err)
+	assert.Empty(t, got, "a person's ask is never gated")
+	exec(`DELETE FROM event_log_analysis`)
+
+	exec(`INSERT INTO events (id, cloud_account_id, fingerprint, computed_priority, created_at) VALUES ($1, $2, 'fp-1', 'P1', LOCALTIMESTAMP - interval '2 hours')`, uuid.NewString(), f.account)
+	assert.Empty(t, refusal(), "a repeat scored lower still belongs to a P1 incident")
+	exec(`UPDATE events SET computed_priority = 'P2'`)
+
+	f.storePlan(30 * time.Hour)
+	assert.Equal(t, autoPlanUnusedReason, refusal(), "nobody used the last plan")
+
+	exec(`INSERT INTO event_log_analysis (event_id, event_fingerprint, analysis, cloud_account_id, analysis_type) VALUES ($1, 'fp-1', '{"kind":"auto","state":"done"}', $2, $3)`,
+		f.event, f.account, string(events.AnalysisTypeRemediationPlanning))
+	assert.Equal(t, autoPlanUnusedReason, refusal(), "an automatic request is not a use")
+
+	exec(`INSERT INTO event_log_analysis (event_id, event_fingerprint, analysis, cloud_account_id, analysis_type) VALUES ($1, 'fp-1', '{"kind":"ask","state":"done"}', $2, $3)`,
+		f.event, f.account, string(events.AnalysisTypeRemediationPlanning))
+	assert.Empty(t, refusal(), "a person asked for a plan since the last one")
+	exec(`DELETE FROM event_log_analysis WHERE analysis_type = $1`, string(events.AnalysisTypeRemediationPlanning))
+
+	exec(`INSERT INTO event_resolution (event_id, type, type_reference_id, resolver_type, resolver_id, data, status) VALUES ($1, 'CommandExecution', 'kubectl rollout restart deploy/api', 'User', 'user-1', '{}', 'Success')`, f.event)
+	assert.Empty(t, refusal(), "a fix ran since the last plan")
+	exec(`UPDATE event_resolution SET resolver_type = 'AutoRunbook'`)
+	assert.Equal(t, autoPlanUnusedReason, refusal(), "an automation's run is not a person using the plan")
+	exec(`UPDATE event_resolution SET resolver_type = 'User', created_at = LOCALTIMESTAMP - interval '40 hours'`)
+	assert.Equal(t, autoPlanUnusedReason, refusal(), "a run before the last plan is not a use of it")
+
+	exec(`UPDATE event_log_analysis SET updated_at = LOCALTIMESTAMP - interval '8 days' WHERE analysis_type = 'remediation'`)
+	exec(`DELETE FROM event_resolution`)
+	assert.Empty(t, refusal(), "an alert back after a quiet week gets a plan again")
 }

@@ -1050,3 +1050,37 @@ def test_drawing_one_accounts_slack_thread_keeps_the_other_accounts_waiting_upda
     assert rt.deliver(send_of(ACCOUNT, 5)) == "posted"
     assert [(a, seq) for _, a, seq in waiting_rows(db)] == [(OTHER_ACCOUNT, 3)], "still waiting for its own thread"
     assert len(slack.of("post")) == 1
+
+
+# #44696: Prepare the fix (no fixes yet) and Prepare new fixes (out of date) ask the plan endpoint as the clicker.
+@pytest.mark.parametrize("kind,mode", [("plan", "plan"), ("recheck", "recheck")])
+def test_prepare_the_fix_asks_for_a_plan_as_the_linked_user(db, slack, http, kind, mode):
+    link(db)
+    service, told, _, _ = click_service(db, slack)
+    token = f"remediation-plan:{TENANT}:{ACCOUNT}:{EVENT}:none" if kind == "plan" else PLAN_TOKEN
+    ra.handle_block_action(service, block_action({"k": kind}, token=token, action_id=f"remediation_{kind}_0"))
+    ask, sync = http.calls
+    assert ask["url"].endswith(ra.PLAN_PATH) and ask["headers"]["x-user-id"] == USER
+    assert ask["json"]["input"]["request"] == {"account_id": ACCOUNT, "event_id": EVENT, "mode": mode}
+    assert sync["url"].endswith(ra.SYNC_PATH)
+    assert "Asked" in told[-1] and "posted in this thread" in told[-1]
+
+
+def test_a_refused_prepare_the_fix_is_told_to_the_clicker(db, slack, http):
+    link(db)
+    service, told, _, _ = click_service(db, slack)
+    http.answers.append(
+        FakeResponse(409, {"errors": [{"message": "remediation: Nubi is already writing this alert's plan."}]})
+    )
+    token = f"remediation-plan:{TENANT}:{ACCOUNT}:{EVENT}:none"
+    ra.handle_block_action(service, block_action({"k": "plan"}, token=token, action_id="remediation_plan_0"))
+    assert told == ["Not done: Nubi is already writing this alert's plan."]
+    assert http.calls[1]["url"].endswith(ra.SYNC_PATH), "the thread is drawn again"
+
+
+def test_prepare_the_fix_by_an_unlinked_clicker_sends_nothing(db, slack, http):
+    service, told, _, _ = click_service(db, slack)
+    token = f"remediation-plan:{TENANT}:{ACCOUNT}:{EVENT}:none"
+    ra.handle_block_action(service, block_action({"k": "plan"}, token=token, action_id="remediation_plan_0"))
+    assert http.calls == []
+    assert "Link your Slack account" in told[-1]

@@ -411,6 +411,18 @@ def test_other_fixes_sends_the_reasons_and_note_from_the_card(db, teams, clicker
     assert request["reasons"] == ["Too risky"] and request["note"] == "after the freeze"
 
 
+@pytest.mark.parametrize("kind", ["plan", "recheck"])
+def test_prepare_the_fix_asks_for_a_plan_as_the_clicker(db, teams, clicker, monkeypatch, kind):
+    http = Http(200)
+    monkeypatch.setattr(tra.requests, "post", http.post)
+    replies = Replies()
+    asyncio.run(
+        tra.handle(replies, click({"tenant_id": TENANT, "kind": kind, "token": PLAN_TOKEN}), "priya@example.com", "aad")
+    )
+    request = http.calls[0][2]["input"]["request"]
+    assert request["mode"] == kind and request["event_id"] == EVENT
+
+
 def test_resolve_is_api_servers_resolve_as_the_clicker(db, teams, clicker, monkeypatch):
     http = Http(200)
     monkeypatch.setattr(tra.requests, "post", http.post)

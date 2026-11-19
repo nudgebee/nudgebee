@@ -15,7 +15,8 @@ import (
 // The re-check an investigation newer than the plan asks for: at once with nothing pending; parked behind a
 // waiting approval; run when the approval is answered without a run; dropped when the approved step ran.
 
-// recheckFixture has a plan written an hour ago, an investigation completed since, and the alert's chat.
+// recheckFixture has a plan written an hour ago that a person used (a step ran half an hour ago, so an automatic
+// re-check is allowed, #44696), an investigation completed since, and the alert's chat.
 type recheckFixture struct {
 	*planningFixture
 	chat    string
@@ -26,7 +27,11 @@ func newRecheckFixture(t *testing.T, approvalWaiting bool) *recheckFixture {
 	t.Helper()
 	f := &recheckFixture{planningFixture: newPlanningFixture(t), chat: uuid.NewString(), waiting: uuid.NewString()}
 	f.storePlan(time.Hour)
-	_, err := f.db.Exec(`INSERT INTO event_log_analysis (event_id, event_fingerprint, analysis, summary, status, cloud_account_id, event_aggregation_key, analysis_type)
+	_, err := f.db.Exec(`INSERT INTO event_resolution (event_id, type, type_reference_id, resolver_type, resolver_id, data, status, created_at, updated_at)
+		VALUES ($1, 'CommandExecution', 'kubectl rollout restart deploy/api -n shop', 'User', 'user-1', '{}', 'Success',
+			LOCALTIMESTAMP - interval '30 minutes', LOCALTIMESTAMP - interval '30 minutes')`, f.event)
+	require.NoError(t, err)
+	_, err = f.db.Exec(`INSERT INTO event_log_analysis (event_id, event_fingerprint, analysis, summary, status, cloud_account_id, event_aggregation_key, analysis_type)
 		VALUES ($1, 'fp-1', '{}', 'INV: the image tag is wrong', 'COMPLETED', $2, 'agg', 'investigation')`, f.event, f.account)
 	require.NoError(t, err)
 	_, err = f.db.Exec(`INSERT INTO llm_conversations VALUES ($1, 'event-fp-1', $2)`, f.chat, f.account)
