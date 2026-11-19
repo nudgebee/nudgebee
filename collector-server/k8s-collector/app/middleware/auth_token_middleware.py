@@ -1,4 +1,5 @@
 import base64
+import binascii
 import hmac
 import json
 import logging
@@ -219,10 +220,14 @@ class AuthTokenMiddleware(BaseController):
         api_secret = api_secret.strip().removeprefix("Basic ").strip()
         try:
             # Decode the base64-encoded credentials
-            decoded_credentials = base64.b64decode(api_secret).decode("utf-8")
-            # Split on the first colon only — the secret itself may contain colons
-            # (e.g. base64url tokens), and splitting on every colon raises ValueError.
-            key, api_secret = decoded_credentials.split(":", 1)
+            try:
+                decoded_credentials = base64.b64decode(api_secret).decode("utf-8")
+                # Split on the first colon only — the secret itself may contain colons
+                # (e.g. base64url tokens), and splitting on every colon raises ValueError.
+                key, api_secret = decoded_credentials.split(":", 1)
+            except (ValueError, binascii.Error, UnicodeDecodeError):
+                logging.warning("Agent auth failed: malformed credentials (%s)", _caller())
+                raise UnauthorizedError(INVALID_SECRET)
 
             if key is None or api_secret is None:
                 raise BadRequestError("Invalid cred format provided")
