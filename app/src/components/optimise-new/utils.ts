@@ -4,7 +4,7 @@ import { snakeToTitleCase } from '@utils/common';
 
 // ─── Shared types ───
 
-export type SortField = 'severity' | 'estimated_savings' | 'updated_at' | 'finops_score' | 'safety_band' | 'category';
+export type SortField = 'severity_weight' | 'estimated_savings' | 'updated_at' | 'finops_score' | 'safety_band' | 'category';
 export type SortDirection = 'asc' | 'desc';
 
 // ─── Shared constants ───
