@@ -42,7 +42,7 @@ import {
 } from '@lib/UserService';
 import { toast as snackbar } from '@ui/Toast';
 import { parseHttpResponseBodyMessage, safeJSONParse } from 'src/utils/common';
-import { canEditTenantSettings, fetchFeatureFlagsForTenant, missingPermissionMessage } from '@lib/auth';
+import { canEditSignInSettings, canEditTenantSettings, fetchFeatureFlagsForTenant, missingPermissionMessage } from '@lib/auth';
 import { HIDDEN_FEATURES, displayedFromStored, effectiveFeatureChoice } from '@lib/featureFlags';
 import { fuzzyTokenMatches, MIN_FUZZY_TOKEN_LENGTH, wordsOf } from '@lib/navSearchPages';
 import { useSession } from 'next-auth/react';
@@ -453,6 +453,8 @@ const TenantSettings = () => {
 
   // Read-only for anyone but a tenant admin, super admin, or `tenants:Write` holder -- mirrors the backend CanManage gate every write goes through.
   const canEdit = canEditTenantSettings();
+  // Self-onboarding decides which tenant a new sign-in joins and its role: tenant admin only (#44752).
+  const canEditSignIn = canEdit && canEditSignInSettings();
 
   // Must mirror every field handleSaveSettings writes; drives the Save button's dirty state.
   const currentSnapshot = useMemo(
@@ -644,7 +646,15 @@ const TenantSettings = () => {
       }
 
       // Feature flags aren't saved here -- each toggle persists on change via handleFeatureChoice.
-      if (checkboxEnabled) {
+      // Self-onboarding is written only when it changed: the backend refuses these keys to a
+      // tenants:Write holder, so re-sending them unchanged would fail that user's every Save (#44752).
+      const saved = savedSnapshot ? JSON.parse(savedSnapshot) : null;
+      const signInChanged =
+        !saved ||
+        saved.checkboxEnabled !== checkboxEnabled ||
+        saved.allowDomainValue !== allowDomainValue ||
+        saved.defaultAuthRole !== defaultAuthRole;
+      if (signInChanged && checkboxEnabled) {
         const updateAllowedLoginDomainResponse = await upsertTenantAttributes([
           {
             name: 'allowed_domains',
@@ -666,7 +676,7 @@ const TenantSettings = () => {
           snackbar.error(`Failed to save allowed login domain - ${parseHttpResponseBodyMessage(updateAllowedLoginDomainResponse.data)}`);
           return;
         }
-      } else if (!checkboxEnabled) {
+      } else if (signInChanged && !checkboxEnabled) {
         const deleteAllowedLoginDomainResponse = await deleteTenantAttributes(['allowed_domains', 'auth_default_role']);
         if (deleteAllowedLoginDomainResponse?.data?.errors) {
           snackbar.error(`Failed to delete allowed login domain - ${parseHttpResponseBodyMessage(deleteAllowedLoginDomainResponse.data)}`);
@@ -868,13 +878,20 @@ const TenantSettings = () => {
               </Box>
 
               <Box display='flex' flexDirection='column' gap={ds.space[3]}>
-                <SectionHeader title='Self-Onboarding' description='Self-onboarding rules for users joining this tenant.' />
+                <SectionHeader
+                  title='Self-Onboarding'
+                  description={
+                    canEdit && !canEditSignIn
+                      ? 'Self-onboarding rules for users joining this tenant. Only a tenant admin can change them.'
+                      : 'Self-onboarding rules for users joining this tenant.'
+                  }
+                />
                 <Checkbox
                   size='sm'
                   checked={checkboxEnabled}
                   label='Allow self-onboarding via domain login'
                   onChange={() => setCheckboxEnabled((prev) => !prev)}
-                  disabled={!canEdit}
+                  disabled={!canEditSignIn}
                 />
                 <Box display='flex' flexDirection='column' gap={ds.space[3]}>
                   <Input
@@ -882,7 +899,7 @@ const TenantSettings = () => {
                     label='Allowed Domains'
                     value={allowDomainValue}
                     onChange={setAllowDomainValue}
-                    disabled={!canEdit || !checkboxEnabled}
+                    disabled={!canEditSignIn || !checkboxEnabled}
                     placeholder='Enter allowed login domains, such as gmail.com'
                   />
                   <Input
@@ -891,7 +908,7 @@ const TenantSettings = () => {
                     value={defaultAuthRole}
                     instructionText='Only "tenant_admin" or "tenant_admin_readonly" are allowed'
                     onChange={(value) => setDefaultAuthRole(value?.trim())}
-                    disabled={!canEdit || !checkboxEnabled}
+                    disabled={!canEditSignIn || !checkboxEnabled}
                     placeholder='Enter default auth role for self-onboarding'
                   />
                 </Box>

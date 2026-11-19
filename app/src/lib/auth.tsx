@@ -622,6 +622,13 @@ export function canEditTenantSettings(): boolean {
   return canManage('tenants', 'Write');
 }
 
+// EDIT gate for the tab's Self-Onboarding section (allowed_domains,
+// auth_default_role). Those keys decide which tenant a new sign-in joins and its
+// role, so they are privileged keys a `tenants:Write` grant cannot write (#44752).
+export function canEditSignInSettings(): boolean {
+  return isTenantAdmin() || isSuperAdmin();
+}
+
 // 'ai', 'llm' and 'egressfilter' cover Admin → AI & Tools (docs/ia-consolidation-plan.md,
 // PR 3) — the dynamic-RBAC modules its own sub-tabs gate on (see baseFilters
 // in pages/user-management/index.jsx). Keep this list in sync with those

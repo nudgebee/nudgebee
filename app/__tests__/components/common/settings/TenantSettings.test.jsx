@@ -28,6 +28,7 @@ jest.mock('@lib/auth', () => ({
   // enabled fields) keep describing a tenant admin. The read-only persona is
   // covered by its own describe block below.
   canEditTenantSettings: jest.fn(() => true),
+  canEditSignInSettings: jest.fn(() => true),
   missingPermissionMessage: jest.fn((perm) => `You need the "${perm}" permission. Ask an admin to grant it.`),
 }));
 
@@ -112,9 +113,9 @@ jest.mock('@ui/Input', () => ({
 
 jest.mock('@ui/Checkbox', () => ({
   __esModule: true,
-  Checkbox: ({ label, checked, onChange }) => (
+  Checkbox: ({ label, checked, onChange, disabled }) => (
     <label>
-      <input type='checkbox' checked={checked} onChange={onChange} />
+      <input type='checkbox' checked={checked} onChange={onChange} disabled={disabled} />
       {label}
     </label>
   ),
@@ -407,6 +408,102 @@ describe('TenantSettings', () => {
     it('renders the trace label inputs read-only', async () => {
       await openTab('Label Mapping', 'Traces');
       expect(screen.getByTestId('trace-label-service_name')).toBeDisabled();
+    });
+  });
+
+  // #44752: allowed_domains and auth_default_role decide which tenant a new sign-in
+  // joins and its role, so the backend refuses them to anyone but a tenant admin.
+  describe('self-onboarding (tenant admin only)', () => {
+    const { canEditSignInSettings } = require('@lib/auth');
+    const { getTenantAttributes, upsertTenantAttributes, deleteTenantAttributes } = require('@lib/UserService');
+    const storedSignIn = [
+      { name: 'allowed_domains', value: '["example.com"]' },
+      { name: 'auth_default_role', value: 'tenant_admin_readonly' },
+    ];
+    const sentSignInKeys = () =>
+      upsertTenantAttributes.mock.calls
+        .flatMap(([attrs]) => attrs.map(({ name }) => name))
+        .filter((n) => n === 'allowed_domains' || n === 'auth_default_role');
+
+    const renameAndSave = async () => {
+      await waitFor(() => expect(screen.getByTestId('field-Tenant Name')).toBeInTheDocument());
+      fireEvent.change(screen.getByTestId('field-Tenant Name'), { target: { value: 'Renamed' } });
+      fireEvent.click(screen.getByTestId('btn-Save'));
+      // The finally block refreshes attributes with force=true once every write is done.
+      await waitFor(() => expect(getTenantAttributes).toHaveBeenCalledWith(true));
+    };
+
+    describe('for a tenants:Write holder who is not a tenant admin', () => {
+      beforeEach(() => canEditSignInSettings.mockReturnValue(false));
+      afterEach(() => canEditSignInSettings.mockReturnValue(true));
+
+      it('locks the section and says only a tenant admin can change it', async () => {
+        getTenantAttributes.mockResolvedValueOnce(storedSignIn);
+        await act(async () => {
+          render(<TenantSettings />);
+        });
+        expect(screen.getByRole('checkbox')).toBeDisabled();
+        expect(screen.getByTestId('field-Allowed Domains')).toBeDisabled();
+        expect(screen.getByTestId('field-Default Auth Role')).toBeDisabled();
+        expect(screen.getByText(/Only a tenant admin can change them/)).toBeInTheDocument();
+        expect(screen.getByTestId('field-Tenant Name')).not.toBeDisabled();
+      });
+
+      it('saves other settings without sending the sign-in keys', async () => {
+        getTenantAttributes.mockResolvedValueOnce(storedSignIn);
+        await act(async () => {
+          render(<TenantSettings />);
+        });
+        await renameAndSave();
+        expect(upsertTenantAttributes).toHaveBeenCalled();
+        expect(sentSignInKeys()).toEqual([]);
+        expect(deleteTenantAttributes).not.toHaveBeenCalled();
+      });
+
+      it('does not delete the sign-in keys when self-onboarding is off', async () => {
+        await act(async () => {
+          render(<TenantSettings />);
+        });
+        await renameAndSave();
+        expect(deleteTenantAttributes).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('for a tenant admin', () => {
+      it('leaves unchanged sign-in settings alone', async () => {
+        getTenantAttributes.mockResolvedValueOnce(storedSignIn);
+        await act(async () => {
+          render(<TenantSettings />);
+        });
+        expect(screen.queryByText(/Only a tenant admin can change them/)).not.toBeInTheDocument();
+        await renameAndSave();
+        expect(sentSignInKeys()).toEqual([]);
+        expect(deleteTenantAttributes).not.toHaveBeenCalled();
+      });
+
+      it('writes them when changed', async () => {
+        await act(async () => {
+          render(<TenantSettings />);
+        });
+        await waitFor(() => expect(screen.getByTestId('btn-Save')).toBeInTheDocument());
+        fireEvent.click(screen.getByRole('checkbox'));
+        fireEvent.change(screen.getByTestId('field-Allowed Domains'), { target: { value: 'example.com' } });
+        fireEvent.click(screen.getByTestId('btn-Save'));
+        await waitFor(() => expect(sentSignInKeys()).toEqual(['allowed_domains', 'auth_default_role']));
+        const domains = upsertTenantAttributes.mock.calls.flatMap(([attrs]) => attrs).find(({ name }) => name === 'allowed_domains');
+        expect(JSON.parse(domains.value)).toEqual(['example.com']);
+      });
+
+      it('deletes them when self-onboarding is switched off', async () => {
+        getTenantAttributes.mockResolvedValueOnce(storedSignIn);
+        await act(async () => {
+          render(<TenantSettings />);
+        });
+        await waitFor(() => expect(screen.getByRole('checkbox')).toBeChecked());
+        fireEvent.click(screen.getByRole('checkbox'));
+        fireEvent.click(screen.getByTestId('btn-Save'));
+        await waitFor(() => expect(deleteTenantAttributes).toHaveBeenCalledWith(['allowed_domains', 'auth_default_role']));
+      });
     });
   });
 });

@@ -1653,6 +1653,15 @@ func DeleteTenantAttributes(ctx *security.RequestContext, request TenantAttribut
 	if !ctx.GetSecurityContext().CanManage("tenants", "Write") {
 		return TenantAttributeDeleteResponse{}, common.ErrorUnauthorized("Not Allowed")
 	}
+	// Same denylist as UpsertTenantAttributes: deleting a privileged key changes
+	// what its reader decides just as writing it does (privileged_config.go).
+	if !ctx.GetSecurityContext().IsTenantAdmin() && !ctx.GetSecurityContext().IsSuperAdmin() {
+		for _, name := range request.Names {
+			if isPrivilegedTenantAttribute(name) {
+				return TenantAttributeDeleteResponse{}, common.ErrorUnauthorized("Deleting '" + name + "' requires a tenant admin")
+			}
+		}
+	}
 	err := common.ValidateStruct(request)
 	if err != nil {
 		return TenantAttributeDeleteResponse{}, err
