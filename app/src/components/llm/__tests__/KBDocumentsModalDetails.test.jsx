@@ -630,6 +630,31 @@ describe('KBDocumentsModal automation plan', () => {
   });
 });
 
+describe('KBDocumentsModal opened on one document (the SOP list)', () => {
+  it("loads the listing as usual, then opens that document's plan", async () => {
+    apiKnowledgeBase.getKBDocumentPlan.mockResolvedValue(reviewed(PLAN));
+    renderModal({ focusDocument: { id: SECOND.id, title: SECOND.title, document_key: SECOND.document_key } });
+
+    const body = await screen.findByTestId('kb-document-detail-body');
+    expect(await within(body).findByTestId('kb-document-plan-coverage')).toBeInTheDocument();
+    expect(apiKnowledgeBase.getKBDocuments).toHaveBeenCalledWith('acct-1', 'kb-1');
+    expect(apiKnowledgeBase.getKBDocumentPlan).toHaveBeenCalledWith('acct-1', 'kb-1', SECOND.id);
+    expect(screen.getAllByTestId('kb-document-row')).toHaveLength(3);
+  });
+
+  it('puts a document past the first page at the top, with the mark the list read for it', async () => {
+    const later = { id: 'p9', title: 'Disk full runbook', url: 'https://wiki.example.com/p9', document_key: KEY(9), note_category: 'sop' };
+    renderModal({ focusDocument: later, canEdit: false });
+
+    await screen.findByTestId('kb-document-detail-body');
+    const rows = screen.getAllByTestId('kb-document-row');
+    expect(rows).toHaveLength(4);
+    expect(within(rows[0]).getByText(later.title)).toBeInTheDocument();
+    expect(within(rows[0]).getByText('SOP')).toBeInTheDocument();
+    expect(apiKnowledgeBase.getKBDocumentPlan).toHaveBeenCalledWith('acct-1', 'kb-1', 'p9');
+  });
+});
+
 describe('KBDocumentsModal build automation hand-off', () => {
   it('opens the automation builder on this account with the plan as its brief', async () => {
     apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(reviewed(PLAN));

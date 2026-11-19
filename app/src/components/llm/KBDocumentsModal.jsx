@@ -240,7 +240,7 @@ StoredHtml.propTypes = {
   hasSourceLink: PropTypes.bool,
 };
 
-const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, knowledgeBase }) => {
+const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, knowledgeBase, focusDocument }) => {
   const [documents, setDocuments] = useState([]);
   const [nextOffset, setNextOffset] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -299,10 +299,20 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
       .then((response) => {
         if (key !== requestKey.current) return;
         if (response.data) {
-          setDocuments(response.data.items);
-          setCategories(seedCategories({}, response.data.items));
+          // Opened from the SOP list: that document's plan opens once the listing is in. A document past the first
+          // page is put at the top, with the mark the list read for it.
+          const items =
+            focusDocument && !response.data.items.some((item) => item.id === focusDocument.id)
+              ? [focusDocument, ...response.data.items]
+              : response.data.items;
+          setDocuments(items);
+          setCategories(seedCategories({}, items));
           setNextOffset(response.data.nextOffset);
           setIndexed(response.data.indexed);
+          if (focusDocument) {
+            setOpenDetails({ [focusDocument.id]: 'plan' });
+            followPlan(focusDocument.id, apiKnowledgeBase.getKBDocumentPlan(accountId, kbId, focusDocument.id), true);
+          }
         } else {
           setError(errorMessage(response, 'Failed to load documents'));
         }
@@ -316,7 +326,8 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
       polls.forEach(clearTimeout);
       polls.clear();
     };
-  }, [open, accountId, kbId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- focusDocument by its id: the SOP list builds a new object each render
+  }, [open, accountId, kbId, focusDocument?.id]);
 
   const loadMore = () => {
     const key = requestKey.current;
@@ -741,6 +752,15 @@ KBDocumentsModal.propTypes = {
     shapes: PropTypes.arrayOf(PropTypes.string),
     capabilities: PropTypes.arrayOf(PropTypes.string),
     capability_details: PropTypes.arrayOf(PropTypes.object),
+  }),
+  // A document to open on its automation plan once the listing loads (the SOP list's row). Its mark is seeded from
+  // note_category when the document is not on the first page.
+  focusDocument: PropTypes.shape({
+    id: PropTypes.string.isRequired,
+    title: PropTypes.string,
+    url: PropTypes.string,
+    document_key: PropTypes.string,
+    note_category: PropTypes.string,
   }),
 };
 

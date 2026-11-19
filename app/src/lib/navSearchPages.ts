@@ -711,6 +711,7 @@ export const bCortexSearchFragments: BCortexSearchFragment[] = [
   { label: 'Preferences - Typed', slug: 'bcortex/preferences/typed', tab: 'typed' },
 
   { label: 'Knowledge Base', slug: 'bcortex/knowledge/knowledge-base', tab: 'knowledge-base' },
+  { label: 'SOPs', slug: 'bcortex/knowledge/sops', tab: 'sops' },
   {
     label: 'Account Context',
     slug: 'bcortex/knowledge/account-context',
