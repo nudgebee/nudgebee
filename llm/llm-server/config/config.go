@@ -568,7 +568,7 @@ type appConfig struct {
 	// LlmServerPlannerEngine: "auto" (default; ReAct4 if native tool calling is supported, else ReAct3) | react3 | react4.
 	LlmServerPlannerEngine string `mapstructure:"llm_server_planner_engine"`
 	// NotebookV2Enabled: ReAct4 top-level built-in agents use the structured update_notebook_v2 plan, and finishing with
-	// open steps sends the answer back. Spec: #41443.
+	// open steps sends the answer back. On by default since 2026-11-19 (on in dev/test since 2026-10-21). Spec: #41443.
 	NotebookV2Enabled bool `mapstructure:"llm_server_notebook_v2_enabled"`
 	// LlmServerThinkToolEnabled: `think` tool for the six orchestrators. Off since 2026-07-12: 88% of calls were
 	// narration (#33080) and none changed the next action. Delete the tool if signal stays flat.
@@ -1238,7 +1238,7 @@ func init() {
 	viper.SetDefault("llm_memory_refs_in_answer", true)
 	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli,Investigation,InstantNotification")
 	viper.SetDefault("llm_memory_prestep_enabled", false)
-	viper.SetDefault("llm_server_notebook_v2_enabled", false)
+	viper.SetDefault("llm_server_notebook_v2_enabled", true)
 	viper.SetDefault("llm_memory_prestep_timeout_seconds", 5)
 	viper.SetDefault("llm_memory_rag_timeout_ms", 800)
 	viper.SetDefault("llm_memory_rag_overfetch_multiplier", 3)
