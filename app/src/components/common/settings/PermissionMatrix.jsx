@@ -95,7 +95,7 @@ export function formatModuleName(name) {
 // name (see permissionCatalog.buildCatalog). Every action is listed — a long
 // list (`events:Read` covers 16) scrolls inside the tooltip rather than being
 // truncated, so nothing is hidden.
-function GrantActionList({ actions }) {
+export function GrantActionList({ actions }) {
   return (
     <Box component='ul' sx={{ m: 0, pl: 'var(--ds-space-4)', maxHeight: '260px', overflowY: 'auto' }}>
       {actions.map((a) => (

@@ -51,11 +51,25 @@ describe('systemRoleGrants', () => {
 
   // NOTE: there is intentionally NO broader "account roles must not have
   // privilege modules" assertion. At module granularity, users/usergroups/roles/
-  // customroles/userroles conflate self-service + read-only actions
-  // (users_update_profile, roles_list, userroles_sync) with privilege-admin ones,
+  // customroles/userroles conflate self-service with privilege-admin actions,
   // so account/k8s roles faithfully carry e.g. users:Write — exactly as
-  // actions.yaml grants them today. Those grants are INERT: privilege-admin
-  // handlers gate on IsTenantAdmin() directly (never CanManage/HasPermission, the
-  // only customPermissions consumers). Custom (tenant-defined) roles are kept
-  // from these modules by the grantable-catalog exclusion in PR6.
+  // actions.yaml grants them today. Custom roles are kept from these modules
+  // by the grantable-catalog exclusion in PR6. Most such grants are inert for
+  // a non-tenant_admin built-in role (handlers gate on IsTenantAdmin()
+  // directly), but not users_update_status — see the test below.
+  it('excludes users_update_status for every role except tenant_admin, but keeps its self-service siblings', () => {
+    const rows = deriveSystemRoleGrants(actions);
+    for (const role of DERIVED_SYSTEM_ROLE_KEYS) {
+      const usersWrite = rows.find((r) => r.systemKey === role && r.module === 'users' && r.class === 'Write');
+      if (role === 'tenant_admin') {
+        expect(usersWrite?.actions.some((a) => a.name === 'users_update_status')).toBe(true);
+        continue;
+      }
+      expect(usersWrite?.actions.some((a) => a.name === 'users_update_status')).toBe(false);
+      // Confirms the exclusion is per-action, not a module-wide strip.
+      if (role === 'account_admin' || role === 'account_admin_readonly') {
+        expect(usersWrite?.actions.some((a) => a.name === 'users_update_default_tenant')).toBe(true);
+      }
+    }
+  });
 });
