@@ -109,6 +109,40 @@ func WaitForConversation(sc *security.RequestContext, request ConversationApiReq
 	return pollConversation(sc, request.ConversationId, request.AccountId, llmRequestHeaders(sc, request.UserId))
 }
 
+// StopConversationTimeout bounds one chat_stop call; a caller's own deadline
+// should leave room for it.
+const StopConversationTimeout = 30 * time.Second
+
+// StopConversation ends a running conversation the way Stop in Nubi does. In
+// llm-server that also cancels the code analysis the conversation started in
+// the account's workspace, and the queued messages behind it never run.
+func StopConversation(sc *security.RequestContext, accountID, conversationID string) error {
+	if accountID == "" || conversationID == "" {
+		return errors.New("llm: account_id and conversation_id are required to stop a conversation")
+	}
+	stopReq := llmChatRequest{
+		Action: llmAction{Name: "chat_stop"},
+		Input: llmChatInput{
+			Request: llmChatInputRequest{ConversationId: conversationID, AccountId: accountID},
+		},
+	}
+	resp, err := common.HttpPost(fmt.Sprintf("%s/v1/completions/chat_stop", config.Config.LLMServerEndpoint),
+		common.HttpWithHeaders(llmRequestHeaders(sc, "")),
+		common.HttpWithJsonBody(stopReq),
+		common.HttpWithTimeout(StopConversationTimeout),
+		common.HttpWithContext(sc.GetContext()))
+	if err != nil {
+		return fmt.Errorf("llm: chat_stop failed: %w", err)
+	}
+	if closeErr := resp.Body.Close(); closeErr != nil {
+		sc.GetLogger().Warn("llm.StopConversation: error closing response body", "error", closeErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("llm: chat_stop returned %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // pollConversation polls chat_get until the conversation completes, stops, fails,
 // or the retry budget runs out.
 func pollConversation(sc *security.RequestContext, convId, accountID string, headers map[string]string) (*ChatCompletionResponse, error) {

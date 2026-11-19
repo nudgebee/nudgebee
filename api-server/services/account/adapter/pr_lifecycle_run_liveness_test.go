@@ -135,10 +135,13 @@ func TestFollowupRunHeartbeatAndConversation_AreGuardedByToken_DB(t *testing.T) 
 	f := newRunLivenessFixture(t)
 	f.seed(seedRow{id: "r", state: "addressing", token: tokenA, heartbeatMinsAgo: mins(10)})
 
-	require.NoError(t, heartbeatFollowupRunInTable(f.dbms, f.tbl, "r", tokenB))
+	_, err := heartbeatFollowupRunInTable(f.dbms, f.tbl, "r", tokenB)
+	require.NoError(t, err)
 	assert.Greater(t, f.row("r").heartbeatAgeMins, 9.0, "a poller that does not own the run cannot refresh it")
 
-	require.NoError(t, heartbeatFollowupRunInTable(f.dbms, f.tbl, "r", tokenA))
+	prDone, err := heartbeatFollowupRunInTable(f.dbms, f.tbl, "r", tokenA)
+	require.NoError(t, err)
+	assert.False(t, prDone, "an addressing row's PR is still open")
 	assert.Less(t, f.row("r").heartbeatAgeMins, 1.0)
 
 	require.NoError(t, saveRunConversationInTable(f.dbms, f.tbl, "r", tokenB, "wrong"))
@@ -326,4 +329,30 @@ func TestApplyFollowupOutcomeForRun_OnlyTheOwningRunFinalizes_DB(t *testing.T) {
 		assert.True(t, applied, "tracking failing to start must not leave the row stuck in addressing")
 		assert.NotEqual(t, "addressing", f.row("r").state)
 	})
+}
+
+// The close webhook retires the row but keeps the run's token, so the run's own
+// heartbeat is what tells it the PR is done and it should stop (#44485).
+func TestFollowupRunHeartbeat_ReportsPRClosedOrMerged_DB(t *testing.T) {
+	f := newRunLivenessFixture(t)
+	f.seed(seedRow{id: "closed", state: "closed", token: tokenA, heartbeatMinsAgo: mins(1)})
+	f.seed(seedRow{id: "merged", state: "merged", token: tokenA, heartbeatMinsAgo: mins(1)})
+	f.seed(seedRow{id: "stale", state: "stale", token: tokenA, heartbeatMinsAgo: mins(1)})
+
+	for id, want := range map[string]bool{"closed": true, "merged": true, "stale": false} {
+		prDone, err := heartbeatFollowupRunInTable(f.dbms, f.tbl, id, tokenA)
+		require.NoError(t, err, id)
+		assert.Equal(t, want, prDone, id)
+	}
+
+	prDone, err := heartbeatFollowupRunInTable(f.dbms, f.tbl, "closed", tokenB)
+	require.NoError(t, err)
+	assert.False(t, prDone, "a poller that lost the row is not told to stop someone else's run")
+
+	// A run whose claim was overtaken by the close never got a token; it checks the
+	// row instead and does not start.
+	assert.True(t, prDoneInTable(f.dbms, f.tbl, "closed"))
+	assert.True(t, prDoneInTable(f.dbms, f.tbl, "merged"))
+	assert.False(t, prDoneInTable(f.dbms, f.tbl, "stale"))
+	assert.False(t, prDoneInTable(f.dbms, f.tbl, "missing"), "a lookup that finds nothing never blocks a run")
 }
