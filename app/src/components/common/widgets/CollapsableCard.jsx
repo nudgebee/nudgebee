@@ -175,17 +175,21 @@ function CollapsableCard({
               alt='Your Image'
               className='icon'
             />
-            <Typography
+            {/* The highlight and action tracks beside it are fixed widths keyed off the viewport,
+                so a card narrowed by the open event panel squeezes the title's track and the title
+                paints over its neighbour. Clamped like the highlights next to it, tooltip and all. */}
+            <Text
+              value={text}
+              defaultVal=''
+              showAutoEllipsis
+              lineClamp={2}
               sx={{
                 fontFamily: 'var(--ds-font-display)',
                 fontWeight: 'var(--ds-font-weight-medium)',
                 fontSize: 'var(--ds-text-small)',
                 color: 'var(--ds-gray-700)',
               }}
-              variant='body1'
-            >
-              {text}
-            </Typography>
+            />
             {isBeta && <SafeIcon src={BetaIcon} alt='beta-icon' priority={true} />}
             {/* Present only on evidence an automation attached (stamped server-side by
                 event.AddEvidence). Enricher cards carry no stamp and render unchanged.
