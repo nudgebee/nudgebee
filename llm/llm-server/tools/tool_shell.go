@@ -372,7 +372,10 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 	if manager == nil {
 		manager = wm
 	}
+	env[workspace.ENV_NB_NBCTL_REPORT] = "1"
 	response, err := manager.ExecuteOrLazyCreate(nbRequestContext.Ctx, nbRequestContext.AccountId, nbRequestContext.ConversationId, command, env)
+	// nbctl requests that returned no data, which a script can hide (#44718).
+	response, nbctlReport := workspace.SplitNbctlReport(response)
 
 	// Scrub any sensitive credential values from the output to prevent accidental
 	// exposure (e.g. if the LLM runs "env" or "printenv" on a cloud account).
@@ -393,7 +396,7 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 		// below instead, so the dynamic-file hint in shellErrorHint actually
 		// fires (this is the dominant real-world shape of the fetch_logs
 		// file_ref race — Call A/Call B are piped by design, see agent_logs.go).
-		if isNoMatchExit(err, originalCommand) && !looksLikeMissingDynamicFile(response) {
+		if isNoMatchExit(err, originalCommand) && !looksLikeMissingDynamicFile(response) && nbctlReport == "" {
 			nbRequestContext.Ctx.GetLogger().Info("shell: reclassifying exit 1 as no-matches",
 				"command_preview", cmdLog, "first_token", firstShellToken(strings.ToLower(originalCommand)))
 			return successResponseNoMatches(nbRequestContext, response)
@@ -402,6 +405,9 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 		nbRequestContext.Ctx.GetLogger().Error("shell: unable to execute shell command", "error", err.Error(), "command_preview", cmdLog)
 		if response == "" {
 			response = err.Error()
+		}
+		if nbctlReport != "" {
+			response = nbctlReport + "\n\n" + response
 		}
 		return core.NBToolResponse{
 			Data:   wrapShellError(ScrubCredentials(response, env), originalCommand),
@@ -414,7 +420,7 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 		"stdout": response,
 	}
 	// Keys marshal sorted, so the note leads the output and survives truncation.
-	if note := maskedFailureNote(response, originalCommand); note != "" {
+	if note := strings.TrimSpace(maskedFailureNote(response, originalCommand) + " " + nbctlReport); note != "" {
 		outputformat[ShellFailedCommandsKey] = note
 	}
 	outputformatBytes, err := common.MarshalJson(outputformat)

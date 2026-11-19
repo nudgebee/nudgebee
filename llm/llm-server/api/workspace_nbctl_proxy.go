@@ -389,6 +389,7 @@ func handleWorkspaceNbctlGraphQL(c *gin.Context, tracer trace.Tracer, meter metr
 	// loop of refused requests is capped like any other.
 	if !nbctlSpendBudget(token, config.Config.LlmServerWorkspaceNbctlMaxRequests, time.Now()) {
 		recordWorkspaceNbctl(c.Request.Context(), "other", "budget")
+		workspace.RecordNbctlOutcome(ctx, token, "budget")
 		nbctlGraphQLError(c, http.StatusTooManyRequests, fmt.Sprintf("request budget for this command used up (%d requests); run fewer queries per command", config.Config.LlmServerWorkspaceNbctlMaxRequests))
 		return
 	}
@@ -396,11 +397,13 @@ func handleWorkspaceNbctlGraphQL(c *gin.Context, tracer trace.Tracer, meter metr
 	var req nbctlGraphQLRequest
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, nbctlMaxRequestBytes)
 	if err := c.ShouldBindJSON(&req); err != nil {
+		workspace.RecordNbctlOutcome(ctx, token, "bad_request")
 		nbctlGraphQLError(c, http.StatusBadRequest, "invalid GraphQL request body")
 		return
 	}
 	op, err := parseNbctlOperation(req.Query, req.Variables)
 	if err != nil {
+		workspace.RecordNbctlOutcome(ctx, token, "bad_request")
 		nbctlGraphQLError(c, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -410,7 +413,10 @@ func handleWorkspaceNbctlGraphQL(c *gin.Context, tracer trace.Tracer, meter metr
 	if !allowed {
 		actionLabel = "other"
 	}
-	record := func(outcome string) { recordWorkspaceNbctl(c.Request.Context(), actionLabel, outcome) }
+	record := func(outcome string) {
+		recordWorkspaceNbctl(c.Request.Context(), actionLabel, outcome)
+		workspace.RecordNbctlOutcome(ctx, token, outcome)
+	}
 	if !allowed {
 		record("refused_action")
 		writeWorkspaceExecuteAudit(ctx, audit, "nbctl", unverified.AccountId, false)

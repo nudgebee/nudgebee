@@ -29,6 +29,48 @@ func (m *captureShellWorkspaceManager) ExecuteOrLazyCreate(_ *security.RequestCo
 	return "ok", nil
 }
 
+type nbctlReportWorkspaceManager struct {
+	workspace.WorkspaceManager
+	env    map[string]string
+	output string
+	err    error
+}
+
+func (m *nbctlReportWorkspaceManager) ExecuteOrLazyCreate(_ *security.RequestContext, _, _ string, _ string, env map[string]string) (string, error) {
+	m.env = env
+	return m.output, m.err
+}
+
+// nbctl requests a script swallowed reach the model as failed_commands, not as
+// an empty result (#44718).
+func TestShellCallReportsNbctlRequestsThatReturnedNoData(t *testing.T) {
+	const report = "245 of the 275 nbctl requests in this command returned no data: 244 refused."
+	call := func(m *nbctlReportWorkspaceManager, command string) core.NBToolResponse {
+		tool := ShellTool{workspaceManager: m}
+		ctx := core.NewNbToolContext(security.NewRequestContextForSuperAdmin(), tool, "", "", "conversation", "", "", "", nil, "", core.NBQueryConfig{}, "")
+		response, _ := tool.Call(ctx, core.NBToolCallRequest{Command: command})
+		return response
+	}
+
+	m := &nbctlReportWorkspaceManager{output: "Found 0 devices\n" + workspace.NbctlReportMarker + report}
+	response := call(m, "python3 check.py")
+	assert.Equal(t, "1", m.env[workspace.ENV_NB_NBCTL_REPORT], "the shell tool asks for the report")
+	assert.Equal(t, core.NBToolResponseStatusSuccess, response.Status)
+	var envelope map[string]any
+	require.NoError(t, common.UnmarshalJson([]byte(response.Data), &envelope))
+	assert.Equal(t, "Found 0 devices\n", envelope["stdout"])
+	assert.Equal(t, report, envelope[ShellFailedCommandsKey])
+
+	m = &nbctlReportWorkspaceManager{output: workspace.NbctlReportMarker + report, err: &workspace.CommandFailure{Status: "failed", StdErr: "exit status 1"}}
+	response = call(m, "grep cpu devices.txt")
+	assert.Equal(t, core.NBToolResponseStatusError, response.Status, "no matches is not a result when nbctl requests failed")
+	assert.Contains(t, response.Data, report)
+
+	m = &nbctlReportWorkspaceManager{output: "ok"}
+	response = call(m, "printf ok")
+	assert.NotContains(t, response.Data, ShellFailedCommandsKey)
+}
+
 func TestShellCallDoesNotSourceWritableProfile(t *testing.T) {
 	capture := &captureShellWorkspaceManager{}
 	tool := ShellTool{workspaceManager: capture}

@@ -1198,12 +1198,16 @@ func (w *workspaceManager) ExecuteCommand(ctx *security.RequestContext, accountI
 	}
 	logger.Info("workspace: executing command", "command_preview", cmdLog, "account_id", accountId, "conversation_id", conversationId)
 
+	reportNbctl := config.Config.LlmServerWorkspaceNbctlEnabled && env[ENV_NB_NBCTL_REPORT] != ""
 	env, err = w.commandEnv(ctx, accountId, conversationId, env)
 	if err != nil {
 		return "", err
 	}
 	token := env[ENV_NB_WORKSPACE_TOKEN]
 	defer func() {
+		if reportNbctl && token != "" {
+			out = appendNbctlReport(ctx, out, token)
+		}
 		out = scrubToken(out, token)
 		if err != nil && token != "" && strings.Contains(err.Error(), token) {
 			err = fmt.Errorf("%s", scrubToken(err.Error(), token))
