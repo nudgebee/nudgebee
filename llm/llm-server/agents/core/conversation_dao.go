@@ -96,8 +96,11 @@ type ConversationMessage struct {
 	LlmProvider     *string            `json:"llm_provider,omitempty" db:"llm_provider"`
 	LlmModel        *string            `json:"llm_model,omitempty" db:"llm_model"`
 	// InvestigationRunId is metadata.investigation_run_id, written with the message and never rewritten (message_config
-	// is, at the end of every turn). Only ListConversationMessages selects it.
+	// is, at the end of every turn). Only ListConversationMessages and ListConversationMessageHeaders select it.
 	InvestigationRunId *string `json:"-" db:"investigation_run_id"`
+	// MentionsEvent is whether the message text quotes the event id ListConversationMessageHeaders was asked about.
+	// Only that query selects it.
+	MentionsEvent bool `json:"-" db:"mentions_event"`
 }
 
 type ConversationAgent struct {
@@ -169,6 +172,10 @@ type IConversationDao interface {
 	SaveConversation(id, sessionID, tenantId, accountID, userId, context, title string, status ConversationStatus, source ConversationSource, llmProvider, llmModel string, llmTierOverrides *llmruntime.ConversationTierOverrides, llmConfigSource string, runProfile *RunProfile) (uuid.UUID, error)
 	UpdateConversationStatus(conversationId string, status ConversationStatus) error
 	ListConversationMessages(status ConversationStatus, workerName string, conversationId string, deadWorker bool) ([]ConversationMessage, error)
+	// ListConversationMessageHeaders is ListConversationMessages for one conversation without the text columns
+	// (message, response, config, context, suggestions), which grow with every turn; MentionsEvent tells whether
+	// a message quotes eventId. Read the one message you need with GetConversationMessage.
+	ListConversationMessageHeaders(conversationId string, eventId string) ([]ConversationMessage, error)
 	// GetLatestMessageConfig is the message_config of the conversation's latest
 	// generation message that saved one; "" when none did.
 	GetLatestMessageConfig(conversationId string) (string, error)
@@ -2640,6 +2647,19 @@ func (chat *ConversationDao) GetLatestMessageConfig(conversationId string) (stri
 		return "", fmt.Errorf("history: failed to get latest message config: %w", err)
 	}
 	return messageConfig, nil
+}
+
+func (chat *ConversationDao) ListConversationMessageHeaders(conversationId string, eventId string) ([]ConversationMessage, error) {
+	query := `select id, conversation_id, created_at, role, account_id, user_id, message_type, updated_at, responded_at,
+				status, worker_name, agent_name, llm_provider, llm_model,
+				metadata->>'investigation_run_id' AS investigation_run_id,
+				COALESCE($2 <> '' AND strpos(message, $2) > 0, false) AS mentions_event
+			  from llm_conversation_messages WHERE conversation_id = $1 ORDER BY created_at`
+	var messages []ConversationMessage
+	if err := chat.dbManager.Db.Select(&messages, query, conversationId, eventId); err != nil {
+		return nil, fmt.Errorf("history: failed to list message headers: %w", err)
+	}
+	return messages, nil
 }
 
 func (chat *ConversationDao) ListConversationMessages(status ConversationStatus, workerName string, conversationId string, deadWorker bool) ([]ConversationMessage, error) {

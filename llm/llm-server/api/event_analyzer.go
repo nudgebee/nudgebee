@@ -1436,11 +1436,8 @@ func getAgentResponseFromConversation(ctx *security.RequestContext, sessionId st
 	if err != nil || conv.ID == uuid.Nil {
 		return "", false
 	}
-	messages, err := dao.ListConversationMessages("", "", conv.ID.String(), false)
-	if err != nil {
-		return "", false
-	}
-	return latestAgentGenerationResponse(messagesForEvent(messagesOfRun(messages, run), eventId), agentName)
+	msg, ok := latestStageMessage(ctx, dao, accountId, conv.ID.String(), agentName, eventId, run)
+	return msg.Response, ok
 }
 
 // followedProceduresFromConversation names the procedures the stored investigation for this
@@ -1455,11 +1452,7 @@ func followedProceduresFromConversation(ctx *security.RequestContext, sessionId,
 	if err != nil || conv.ID == uuid.Nil {
 		return nil
 	}
-	messages, err := dao.ListConversationMessages("", "", conv.ID.String(), false)
-	if err != nil {
-		return nil
-	}
-	msg, ok := latestAgentGenerationMessage(messagesForEvent(messagesOfRun(messages, run), eventId), agentName)
+	msg, ok := latestStageMessage(ctx, dao, accountId, conv.ID.String(), agentName, eventId, run)
 	if !ok {
 		return nil
 	}
@@ -1469,6 +1462,32 @@ func followedProceduresFromConversation(ctx *security.RequestContext, sessionId,
 		return nil
 	}
 	return titles
+}
+
+// latestStageMessage is agentName's latest generation in the conversation, scoped by run and event as
+// messagesOfRun and messagesForEvent describe, and accepted only as latestAgentGenerationMessage allows. The scoping
+// reads message headers only; the text of the one message it returns is read on its own, so a conversation with
+// hundreds of runs is never loaded whole (#44638).
+func latestStageMessage(ctx *security.RequestContext, dao core.IConversationDao, accountId, conversationId, agentName, eventId string, run events.EventRun) (core.ConversationMessage, bool) {
+	headers, err := dao.ListConversationMessageHeaders(conversationId, eventId)
+	if err != nil {
+		ctx.GetLogger().Warn("analyzer: stage answer not recovered, messages not read", "error", err, "conversation_id", conversationId, "agent", agentName)
+		return core.ConversationMessage{}, false
+	}
+	scoped := messagesForEvent(messagesOfRun(headers, run), eventId)
+	for i := len(scoped) - 1; i >= 0; i-- {
+		h := scoped[i]
+		if h.MessageType != string(core.MessageTypeGeneration) || h.AgentName == nil || *h.AgentName != agentName {
+			continue
+		}
+		msg, err := dao.GetConversationMessage(h.ID.String(), accountId, conversationId)
+		if err != nil {
+			ctx.GetLogger().Warn("analyzer: stage answer not recovered, its message not read", "error", err, "conversation_id", conversationId, "message_id", h.ID.String(), "agent", agentName)
+			return core.ConversationMessage{}, false
+		}
+		return latestAgentGenerationMessage([]core.ConversationMessage{msg}, agentName)
+	}
+	return core.ConversationMessage{}, false
 }
 
 // reusedInvestigationSource is the event, and its run, whose messages hold a reused investigation.
@@ -1506,16 +1525,16 @@ func messagesForEvent(messages []core.ConversationMessage, eventId string) []cor
 		return messages
 	}
 	for i, msg := range messages {
-		if strings.Contains(msg.Message, eventId) {
+		if msg.MentionsEvent {
 			return messages[i:]
 		}
 	}
 	return nil
 }
 
-// latestAgentGenerationResponse returns the latest generation's answer only
+// latestAgentGenerationMessage returns the latest generation only
 // when that generation completed with content. Messages are ordered oldest
-// first by ListConversationMessages. Never skip a newer unfinished/failed
+// first by ListConversationMessageHeaders. Never skip a newer unfinished/failed
 // generation to recover an older answer for the same agent (#37865).
 // Only `generation` rows carry an agent answer: a `followup` row is
 // the tool-approval prompt the agent raised, and its Response column holds the
@@ -1523,12 +1542,6 @@ func messagesForEvent(messages []core.ConversationMessage, eventId string) []cor
 // after the generation row it answers, an unfiltered backwards scan picks it
 // first — that is how event a1ffed9c stored "yes" as its whole investigation and
 // synthesised a "root cause undetermined" report on top of a completed RCA.
-func latestAgentGenerationResponse(messages []core.ConversationMessage, agentName string) (string, bool) {
-	msg, ok := latestAgentGenerationMessage(messages, agentName)
-	return msg.Response, ok
-}
-
-// latestAgentGenerationMessage is latestAgentGenerationResponse returning the whole message.
 func latestAgentGenerationMessage(messages []core.ConversationMessage, agentName string) (core.ConversationMessage, bool) {
 	for i := len(messages) - 1; i >= 0; i-- {
 		msg := messages[i]
