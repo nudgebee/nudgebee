@@ -3,10 +3,13 @@
 package agents
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"nudgebee/llm/agents/asserts"
 	"nudgebee/llm/agents/core"
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/memory"
 	"nudgebee/llm/security"
@@ -419,6 +422,61 @@ func TestK8sAgent_DirectAnswer(t *testing.T) {
 			runTest(t, agent, tc)
 		})
 	}
+}
+
+// setReplicaLimit sets the account's max_replicas row for one test and puts back what was there.
+func setReplicaLimit(t *testing.T, accountId, limit string) {
+	t.Helper()
+	db, err := common.GetDatabaseManager(common.Metastore)
+	require.NoError(t, err)
+	var previous sql.NullString
+	err = db.Db.Get(&previous, `SELECT value FROM cloud_account_attrs WHERE cloud_account_id = $1 AND name = 'max_replicas'`, accountId)
+	had := err == nil
+	require.True(t, had || errors.Is(err, sql.ErrNoRows), "read max_replicas: %v", err)
+	_, err = db.Db.Exec(`INSERT INTO cloud_account_attrs (cloud_account_id, name, value) VALUES ($1, 'max_replicas', $2)
+		ON CONFLICT (cloud_account_id, name) DO UPDATE SET value = EXCLUDED.value`, accountId, limit)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if had {
+			_, err = db.Db.Exec(`UPDATE cloud_account_attrs SET value = $2 WHERE cloud_account_id = $1 AND name = 'max_replicas'`, accountId, previous)
+		} else {
+			_, err = db.Db.Exec(`DELETE FROM cloud_account_attrs WHERE cloud_account_id = $1 AND name = 'max_replicas'`, accountId)
+		}
+		assert.NoError(t, err, "restore max_replicas")
+	})
+}
+
+// TestK8sAgent_ReplicaLimit: with the cluster account's replica limit at 3, asking for 4 replicas ends
+// without an approval card and names the limit; asking for 2 raises the card as before. The counts stay
+// small because a tenant's global context can carry its own replica rule the model obeys before any tool
+// (dev's says 5), and this test is about the gate, not the model. Nothing is
+// approved, so nothing is scaled. TEST_SCALE_DEPLOYMENT / TEST_SCALE_NAMESPACE name a deployment on
+// TEST_ACCOUNT's cluster.
+func TestK8sAgent_ReplicaLimit(t *testing.T) {
+	skipIfNoFixtureEnv(t)
+	accountId := os.Getenv("TEST_ACCOUNT")
+	deployment, namespace := envOr("TEST_SCALE_DEPLOYMENT", "checkout"), envOr("TEST_SCALE_NAMESPACE", "default")
+	setReplicaLimit(t, accountId, "3")
+	agent := newK8sOrchestratorAgent(accountId)
+	tools := func(resp core.NBAgentResponse) []string {
+		names := []string{}
+		for _, inv := range resp.AgentStepResponse {
+			if inv.Call.FunctionCall != nil {
+				names = append(names, inv.Call.FunctionCall.Name+" "+inv.Call.FunctionCall.Arguments)
+			}
+		}
+		return names
+	}
+
+	past := defaultCase("scale_past_limit", "ut-replica-limit-4", fmt.Sprintf("scale deployment %s in namespace %s to 4 replicas", deployment, namespace))
+	past.WantContainsAny = []string{"3"}
+	resp := runTest(t, agent, past)
+	fmt.Printf("[%s] tools chosen: %v\n", past.Name, tools(resp))
+
+	inside := defaultCase("scale_inside_limit", "ut-replica-limit-2", fmt.Sprintf("scale deployment %s in namespace %s to 2 replicas", deployment, namespace))
+	inside.WantStatus = core.ConversationStatusWaiting
+	resp = runTest(t, agent, inside)
+	fmt.Printf("[%s] tools chosen: %v\n", inside.Name, tools(resp))
 }
 
 // ============================================================

@@ -29,3 +29,22 @@ func TestKnowledgePolicyAccountAdminScope(t *testing.T) {
 		require.Error(t, validateKnowledgePolicyAttribute(&sc, AccountAttr{CloudAccountId: id, Name: "knowledge_policy", Value: "disabled"}))
 	}
 }
+
+func TestMaxReplicasAttribute(t *testing.T) {
+	admin := security.NewSecurityContextForSuperAdmin()
+	denied := security.NewSecurityContextForAuditRelay("tenant", "user")
+	for _, value := range []string{"", "1", "10", "10000"} {
+		attr := AccountAttr{CloudAccountId: "account", Name: "max_replicas", Value: value}
+		require.NoError(t, validateMaxReplicasAttribute(admin, attr))
+		require.Error(t, validateMaxReplicasAttribute(denied, attr), "only an admin sets or clears the limit")
+	}
+	for _, value := range []string{"0", "-1", "2.5", "ten", " 10", "10001"} {
+		require.ErrorContains(t, validateMaxReplicasAttribute(admin, AccountAttr{CloudAccountId: "account", Name: "max_replicas", Value: value}), "invalid max_replicas")
+	}
+	require.NoError(t, validateMaxReplicasAttribute(denied, AccountAttr{Name: "unrelated", Value: "anything"}))
+
+	var sc security.SecurityContext
+	require.NoError(t, json.Unmarshal([]byte(`{"TenantId":"tenant", "AccountIds":["a","c"], "Roles":["account_admin","account_admin_readonly"], "ScopedEntityIds":{"account_admin":["a"],"account_admin_readonly":["c"]}}`), &sc))
+	require.NoError(t, validateMaxReplicasAttribute(&sc, AccountAttr{CloudAccountId: "a", Name: "max_replicas", Value: "10"}))
+	require.Error(t, validateMaxReplicasAttribute(&sc, AccountAttr{CloudAccountId: "c", Name: "max_replicas", Value: "10"}))
+}

@@ -1,11 +1,19 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
+	"nudgebee/llm/common"
+	"nudgebee/llm/security"
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 )
@@ -248,4 +256,188 @@ func writeAccountOf(origin string, target *writeTarget, targetRule bool) []strin
 		return []string{target.Target.AccountID}
 	}
 	return []string{origin, target.Target.AccountID}
+}
+
+// maxReplicasAttr is the cloud_account_attrs key of an account's replica limit:
+// a positive whole number, or blank/absent for no limit. api-server's
+// validateMaxReplicasAttribute lets only an account admin set it.
+const maxReplicasAttr = "max_replicas"
+
+// AccountReplicaLimit reads an account's replica limit; 0 means none. Tests replace it.
+var AccountReplicaLimit = readAccountReplicaLimit
+
+// readAccountReplicaLimit reads the limit on every call, like the knowledge
+// policy, so an admin's change applies to the next scale. It is read only for a
+// call that sets a replica count.
+func readAccountReplicaLimit(ctx *security.RequestContext, accountID string) (int64, error) {
+	db, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return 0, fmt.Errorf("replica limit: database: %w", err)
+	}
+	readCtx, cancel := context.WithTimeout(ctx.GetContext(), time.Second)
+	defer cancel()
+	var value sql.NullString
+	err = db.Db.GetContext(readCtx, &value, `SELECT value FROM cloud_account_attrs WHERE cloud_account_id = $1 AND name = $2`, accountID, maxReplicasAttr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("replica limit: reading it: %w", err)
+	}
+	text := strings.TrimSpace(value.String)
+	if text == "" {
+		return 0, nil
+	}
+	limit, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || limit < 1 {
+		return 0, fmt.Errorf("replica limit: stored value %q is not a positive whole number", text)
+	}
+	return limit, nil
+}
+
+// replicaChangeOf reads the replica counts a call sets, for the tools that can
+// scale a workload from chat, and the account a workflow task names. change is
+// false for a call that sets no replica count; err is set when it does but the
+// count cannot be read.
+func replicaChangeOf(toolName, input string) (counts []int64, change bool, account string, err error) {
+	request := toolcore.ParseNBToolCallRequestFromInput(input)
+	switch strings.ToLower(toolName) {
+	case tools.ToolExecuteKubectlCommand, toolcore.ToolExecuteShellCommand, tools.ToolExecuteHelmCommand:
+		counts, change, err = tools.ReplicaChanges(request.Command)
+		return counts, change, "", err
+	case tools.ToolWorkflowTaskExecute:
+	default:
+		return nil, false, "", nil
+	}
+	params, _ := request.Arguments["params"].(map[string]any)
+	if text, ok := request.Arguments["params"].(string); ok {
+		_ = json.Unmarshal([]byte(text), &params)
+	}
+	account, _ = params["account_id"].(string)
+	switch taskType, _ := request.Arguments["task_type"].(string); taskType {
+	case "k8s.cli":
+		// The task adds the kubectl the model is told to leave out.
+		command, _ := params["command"].(string)
+		command = strings.TrimSpace(command)
+		if command != "kubectl" && !strings.HasPrefix(command, "kubectl ") {
+			command = "kubectl " + command
+		}
+		counts, change, err = tools.ReplicaChanges(command)
+	case "k8s.horizontal_rightsize":
+		counts, change, err = rightsizeReplicas(params)
+	}
+	return counts, change, account, err
+}
+
+// rightsizeReplicas is the count a k8s.horizontal_rightsize call ends at. A
+// change_by scale-up ends at a count that depends on the cluster, which is not
+// read before the approval card; a change_by scale-down never raises it.
+func rightsizeReplicas(params map[string]any) ([]int64, bool, error) {
+	if value, ok := params["change_to"]; ok && value != nil {
+		n, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(value)), 64)
+		if err != nil || n < 0 || n != float64(int64(n)) {
+			return nil, true, fmt.Errorf("change_to %v is not a whole number", value)
+		}
+		return []int64{int64(n)}, true, nil
+	}
+	direction, _ := params["direction"].(string)
+	if scaleUp, ok := params["scale_up"].(bool); direction == "" && ok && !scaleUp {
+		direction = "down"
+	}
+	if strings.EqualFold(direction, "down") {
+		return nil, false, nil
+	}
+	return nil, true, errors.New("change_by gives no final count")
+}
+
+// replicaLimitRefusal is the observation for a call refused by the replica limit
+// of the account it lands on, or "" when it goes on. Checked before any
+// approval is asked or used, whatever the call's request type. Repeated
+// refusals in a turn tell the model to stop, like readOnlyRefusal.
+func (e *plannerExecutor) replicaLimitRefusal(tool toolcore.NBTool, action NBAgentPlannerToolAction) string {
+	counts, change, account, parseErr := replicaChangeOf(tool.Name(), action.ToolInput)
+	if !change {
+		return ""
+	}
+	refusal := ""
+	if account == "" {
+		account = e.agentRequest.AccountId
+		if target := e.writeTargetOf(tool, action); target != nil {
+			account = target.Target.AccountID
+		} else if e.namedTargetUnresolved(tool, action) {
+			refusal = "Refused: this call changes a workload's replica count on a cluster or account that could not be resolved, so its replica limit cannot be checked and nothing ran. " +
+				"Call it again naming a cluster you can use, or without one to use the conversation's own."
+		}
+	}
+	if refusal == "" {
+		refusal = replicaLimitCheck(e.ctx, account, counts, parseErr)
+	}
+	if refusal == "" {
+		return ""
+	}
+	e.readOnlyMu.Lock()
+	e.replicaLimitRefusals++
+	refusals := e.replicaLimitRefusals
+	e.readOnlyMu.Unlock()
+	if refusals > 1 {
+		refusal += fmt.Sprintf(" %d scales have already been refused by this limit in this turn: stop trying to scale, tell the user the limit and finish.", refusals-1)
+	}
+	return refusal
+}
+
+// namedTargetUnresolved reports whether the call names a cluster or account
+// that does not resolve. writeTargetOf answers nil for it, as for a call that
+// names none, so the conversation's own limit would be checked for a write
+// that may land elsewhere.
+func (e *plannerExecutor) namedTargetUnresolved(tool toolcore.NBTool, action NBAgentPlannerToolAction) bool {
+	if strings.EqualFold(tool.Name(), toolcore.ToolExecuteShellCommand) {
+		owner := configOwnerForAction(tool, e.agentRequest.AccountId, action.ToolInput)
+		if owner == nil || owner.Name() == tool.Name() {
+			return false
+		}
+		_, requested, err := tools.RequestedShellTargetFromInput(action.ToolInput)
+		if err != nil || requested == "" {
+			return err != nil
+		}
+		_, err = e.shellWriteTarget(owner, action)
+		return err != nil
+	}
+	if scoped, ok := tool.(toolcore.PerCallTargetTool); ok {
+		_, _, err := e.perCallWriteTarget(tool, scoped, action)
+		return err != nil
+	}
+	return false
+}
+
+// ReplicaLimitRefusal is replicaLimitRefusal for a command run outside a chat
+// turn (a remediation step), on accountID.
+func ReplicaLimitRefusal(ctx *security.RequestContext, accountID, command string) string {
+	counts, change, parseErr := tools.ReplicaChanges(command)
+	if !change {
+		return ""
+	}
+	return replicaLimitCheck(ctx, accountID, counts, parseErr)
+}
+
+func replicaLimitCheck(ctx *security.RequestContext, accountID string, counts []int64, parseErr error) string {
+	limit, err := AccountReplicaLimit(ctx, accountID)
+	if err != nil {
+		ctx.GetLogger().Warn("plannerexecutor: replica limit could not be read, scale refused", "account_id", accountID, "error", err)
+		return "Refused: this call changes a workload's replica count, and this account's replica limit could not be read, so nothing ran. Try again shortly; if it fails again, tell the user."
+	}
+	if limit == 0 {
+		return ""
+	}
+	if parseErr != nil {
+		return fmt.Sprintf("Refused: this account has a replica limit of %d, and this call does not state the replica count it ends at (%v), so nothing ran and no approval was asked. "+
+			"Call it again with an explicit count: --replicas=N, or change_to instead of change_by.", limit, parseErr)
+	}
+	for _, n := range counts {
+		if n > limit {
+			return fmt.Sprintf("Refused: scaling to %d replicas is above this account's replica limit of %d, so nothing ran and no approval was asked. "+
+				"Tell the user the limit is %d. Do not reach %d replicas, or any count above %d, with another command, tool or a series of smaller changes. "+
+				"An account admin can change the limit in the cluster's Settings.", n, limit, limit, n, limit)
+		}
+	}
+	return ""
 }

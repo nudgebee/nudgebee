@@ -922,3 +922,117 @@ func TestInjectKubectlAutoTail(t *testing.T) {
 
 // TestGetErrorLinesFromLogStringWithCoverage covers the other half of #40196:
 // the condenser drops most of what it reads, and said so nowhere.
+
+func TestReplicaChanges(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		counts  []int64
+		change  bool
+		wantErr bool
+	}{
+		{name: "scale", command: "kubectl scale deploy/checkout --replicas=50 -n shop", counts: []int64{50}, change: true},
+		{name: "scale with a separate value", command: "kubectl scale deploy checkout --replicas 50", counts: []int64{50}, change: true},
+		{name: "current-replicas is not the target", command: "kubectl scale deploy/x --current-replicas=3 --replicas=50", counts: []int64{50}, change: true},
+		{name: "target after current-replicas", command: "kubectl scale deploy/x --replicas=5 --current-replicas=50", counts: []int64{5}, change: true},
+		{name: "several targets", command: "kubectl scale deploy/a deploy/b --replicas=8", counts: []int64{8}, change: true},
+		{name: "global flag before the verb", command: "kubectl -n shop scale deploy/x --replicas=8", counts: []int64{8}, change: true},
+		{name: "path to kubectl", command: "/usr/bin/kubectl scale deploy/x --replicas=8", counts: []int64{8}, change: true},
+		{name: "wrapper", command: "timeout 30 kubectl scale deploy/x --replicas=50", counts: []int64{50}, change: true},
+		{name: "env wrapper", command: "env A=1 kubectl scale deploy/x --replicas=50", counts: []int64{50}, change: true},
+		{name: "after a read in a chain", command: "kubectl get pods && kubectl scale deploy/x --replicas=50", counts: []int64{50}, change: true},
+		{name: "loop body", command: "for d in a b; do kubectl scale deploy/$d --replicas=50; done", counts: []int64{50}, change: true},
+		{name: "xargs", command: "echo a | xargs -I{} kubectl scale deploy/{} --replicas=50", counts: []int64{50}, change: true},
+		{name: "bash -c", command: "bash -c 'kubectl scale deploy/x --replicas=50'", counts: []int64{50}, change: true},
+		{name: "command substitution", command: "echo $(kubectl scale deploy/x --replicas=50)", counts: []int64{50}, change: true},
+		{name: "backtick substitution", command: "echo `kubectl scale deploy/x --replicas=50`", counts: []int64{50}, change: true},
+		{name: "count from a substitution", command: "kubectl scale deploy/x --replicas=$(echo 50)", change: true, wantErr: true},
+		{name: "autoscale max", command: "kubectl autoscale deploy/x --min=2 --max=50", counts: []int64{50, 2}, change: true},
+		{name: "patch", command: `kubectl patch deploy x -p '{"spec":{"replicas":50}}'`, counts: []int64{50}, change: true},
+		{name: "patch with spaces", command: `kubectl patch deploy x -p '{"spec": {"replicas": 8}}'`, counts: []int64{8}, change: true},
+		{name: "helm set", command: "helm upgrade checkout ./chart --set replicaCount=50", counts: []int64{50}, change: true},
+		{name: "helm set hpa max", command: "helm upgrade checkout ./chart --set autoscaling.maxReplicas=50", counts: []int64{50}, change: true},
+		{name: "read is not a change", command: "kubectl get deploy x -o jsonpath='{.spec.replicas}'", change: false},
+		{name: "scale is a name, not the verb", command: "kubectl get deploy scale", change: false},
+		{name: "helm read", command: "helm get values checkout | grep replicaCount", change: false},
+		{name: "other write", command: "kubectl rollout restart deploy/x", change: false},
+		{name: "count from a variable", command: "kubectl scale deploy/x --replicas=$N", change: true, wantErr: true},
+		{name: "no count", command: "kubectl scale deploy/x", change: true, wantErr: true},
+		{name: "not a number", command: "kubectl scale deploy/x --replicas=abc", change: true, wantErr: true},
+		{name: "negative", command: "kubectl scale deploy/x --replicas=-1", change: true, wantErr: true},
+		{name: "fraction", command: "kubectl scale deploy/x --replicas=2.5", change: true, wantErr: true},
+		{name: "piped manifest", command: "echo 'spec: {replicas: 500}' | kubectl apply -f -", counts: []int64{500}, change: true},
+		{name: "heredoc manifest", command: "kubectl apply -f - <<EOF\nspec:\n  replicas: 500\nEOF", counts: []int64{500}, change: true},
+		{name: "manifest written then applied", command: "cat <<EOF > /tmp/x.yaml\nkind: Deployment\nspec:\n  replicas: 500\nEOF\nkubectl apply -f /tmp/x.yaml", counts: []int64{500}, change: true},
+		{name: "helm template piped to apply", command: "helm template r c --set replicaCount=500 | kubectl apply -f -", counts: []int64{500}, change: true},
+		{name: "piped manifest with a variable", command: "echo \"spec: {replicas: $N}\" | kubectl apply -f -", change: true, wantErr: true},
+		{name: "json patch", command: `kubectl patch deploy a --type=json -p '[{"op":"replace","path":"/spec/replicas","value":500}]'`, counts: []int64{500}, change: true},
+		{name: "json patch inside the limit", command: `kubectl patch deploy a --type=json -p '[{"op":"replace","path":"/spec/replicas","value":3}]'`, counts: []int64{3}, change: true},
+		{name: "json patch on an hpa max", command: `kubectl patch hpa a --type=json -p '[{"op":"replace","path":"/spec/maxReplicas","value":50}]'`, counts: []int64{50}, change: true},
+		{name: "json patch removing replicas", command: `kubectl patch deploy a --type=json -p '[{"op":"remove","path":"/spec/replicas"}]'`, change: true, wantErr: true},
+		{name: "scale help", command: "kubectl scale --help", change: false},
+		{name: "autoscale help", command: "kubectl autoscale -h", change: false},
+		{name: "replicaset env", command: "kubectl set env replicaset/web-abc A=b", change: false},
+		{name: "replicaset patch", command: `kubectl patch replicaset web-abc -p '{"metadata":{"labels":{"a":"b"}}}'`, change: false},
+		{name: "edit replicasets", command: "kubectl edit replicasets", change: false},
+		{name: "image of a replicas-named deployment", command: "kubectl set image deploy/replicas-api c=img:1", change: false},
+		{name: "apply a replicas-named file", command: "kubectl apply -f replicas-config.yaml", change: false},
+		{name: "helm release named replicas", command: "helm upgrade replicas-app c", change: false},
+		{name: "helm value that reads replicas", command: "helm upgrade r c --set image.tag=replicas", change: false},
+		{name: "prose annotation", command: `kubectl annotate deploy/x note="replicas stay at 3"`, change: false},
+		{name: "patch without a literal", command: `kubectl patch deploy x --patch-file p.json --type merge -p '{"spec":{"replicas":$R}}'`, change: true, wantErr: true},
+		// #44671 review: minimum keys force the count up.
+		{name: "patch hpa minReplicas", command: `kubectl patch hpa web -p '{"spec":{"minReplicas":50}}'`, counts: []int64{50}, change: true},
+		{name: "helm set hpa min", command: "helm upgrade r c --set autoscaling.minReplicas=50", counts: []int64{50}, change: true},
+		{name: "keda minReplicaCount heredoc", command: "kubectl apply -f - <<EOF\napiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nspec:\n  minReplicaCount: 50\n  maxReplicaCount: 5\nEOF", counts: []int64{50, 5}, change: true},
+		{name: "autoscale min", command: "kubectl autoscale deploy/web --min=50 --max=5", counts: []int64{5, 50}, change: true},
+		{name: "autoscale min separate value", command: "kubectl autoscale deploy/web --max 5 --min 50", counts: []int64{5, 50}, change: true},
+		{name: "autoscale min from a variable", command: "kubectl autoscale deploy/web --max=5 --min=$N", change: true, wantErr: true},
+		// create with --replicas.
+		{name: "create deployment replicas", command: "kubectl create deployment web --image=nginx --replicas=50", counts: []int64{50}, change: true},
+		{name: "create deployment short replicas", command: "kubectl create deployment web --image=nginx -r 50", counts: []int64{50}, change: true},
+		{name: "create deployment without replicas", command: "kubectl create deployment web --image=nginx", change: false},
+		{name: "create configmap", command: "kubectl create configmap x --from-literal=a=b", change: false},
+		// Patch payloads that cannot be read.
+		{name: "patch from command substitution", command: `kubectl patch deploy web -p "$(cat /tmp/p.json)"`, change: true, wantErr: true},
+		{name: "patch from backticks", command: "kubectl patch deploy web -p \"`cat /tmp/p.json`\"", change: true, wantErr: true},
+		{name: "patch from a variable", command: `kubectl patch deploy web -p "$P"`, change: true, wantErr: true},
+		{name: "patch flag form from a variable", command: `kubectl patch deploy web --patch="$P"`, change: true, wantErr: true},
+		{name: "patch file", command: "kubectl patch deploy web --patch-file /tmp/p.json", change: true, wantErr: true},
+		{name: "patch file flag form", command: "kubectl patch deploy web --type merge --patch-file=/tmp/p.json", change: true, wantErr: true},
+		{name: "label patch with a literal", command: `kubectl patch deploy web -p '{"metadata":{"labels":{"a":"b"}}}'`, change: false},
+		// kubectl that is not written literally, and oc.
+		{name: "kubectl in a variable", command: "K=kubectl; $K scale deploy x --replicas=50", change: true, wantErr: true},
+		{name: "kubectl in braces", command: "K=kubectl; ${K} -n shop patch deploy x -p '{}'", change: true, wantErr: true},
+		{name: "kubectl from a substitution", command: "$(echo kubectl) scale deploy x --replicas=50", change: true, wantErr: true},
+		{name: "kubectl from backticks", command: "`which kubectl` apply -f /tmp/x.yaml", change: true, wantErr: true},
+		{name: "kubectl variable after an assignment", command: "NS=shop $K -n $NS scale deploy x --replicas=3", change: true, wantErr: true},
+		{name: "kubectl variable in bash -c", command: `bash -c "$(echo kubectl) scale deploy x --replicas=3"`, change: true, wantErr: true},
+		{name: "oc scale", command: "oc scale deploy x --replicas=50", counts: []int64{50}, change: true},
+		{name: "oc patch", command: `oc patch hpa web -p '{"spec":{"maxReplicas":50}}'`, counts: []int64{50}, change: true},
+		{name: "oc read", command: "oc get pods", change: false},
+		{name: "variable read", command: "echo $KUBECONFIG", change: false},
+		{name: "variable command reading", command: "$K get pods -n shop", change: false},
+		{name: "kubectl get hpa", command: "kubectl get hpa", change: false},
+		{name: "kubectl describe", command: "kubectl describe deploy web", change: false},
+		// Direct Kubernetes API writes.
+		{name: "curl patch scale", command: `curl -X PATCH -H 'Content-Type: application/merge-patch+json' https://k8s/apis/apps/v1/namespaces/a/deployments/web/scale -d '{"spec":{"replicas":50}}'`, change: true, wantErr: true},
+		{name: "curl put deployment", command: "curl --request PUT https://k8s/apis/apps/v1/namespaces/a/deployments/web -d @d.json", change: true, wantErr: true},
+		{name: "curl patch joined method", command: "curl -XPATCH https://k8s/apis/autoscaling/v2/namespaces/a/horizontalpodautoscalers/web", change: true, wantErr: true},
+		{name: "wget put scale", command: "wget --method=PUT --body-file=s.json https://k8s/api/v1/namespaces/a/replicationcontrollers/web/scale", change: true, wantErr: true},
+		{name: "curl read of scale", command: "curl https://k8s/apis/apps/v1/namespaces/a/deployments/web/scale", change: false},
+		{name: "curl patch elsewhere", command: "curl -X PATCH https://api.example.com/v1/items/1 -d '{}'", change: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			counts, change, err := ReplicaChanges(tc.command)
+			assert.Equal(t, tc.change, change)
+			if tc.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.counts, counts)
+		})
+	}
+}

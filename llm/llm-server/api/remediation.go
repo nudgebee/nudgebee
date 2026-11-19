@@ -1441,7 +1441,7 @@ func processRemediationExecute(c *gin.Context, tracer trace.Tracer, meter metric
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: "remediation: " + reason}}))
 		return
 	}
-	if reason := commandRunRejection(ctx, command); reason != "" {
+	if reason := commandRunRejection(ctx, request.AccountId, command); reason != "" {
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: reason}}))
 		return
 	}
@@ -1541,7 +1541,7 @@ func decideStep(ctx *security.RequestContext, request RemediationExecuteRequest,
 	if reason := remediationCommandRejection(command); reason != "" {
 		return refuse(400, reason)
 	}
-	if reason := commandRunRejection(ctx, command); reason != "" {
+	if reason := commandRunRejection(ctx, request.AccountId, command); reason != "" {
 		return refuse(400, reason)
 	}
 	if !strings.EqualFold(slot, RemediationSlotRollback) {
@@ -1581,7 +1581,7 @@ func loopRunRefusal(request RemediationExecuteRequest) (int, string) {
 const loopRunFlagUnread = "remediation: could not check this account's settings, so nothing ran; try again"
 
 // commandRunRejection says why a command of the plan is not sent as written, or "".
-func commandRunRejection(ctx *security.RequestContext, command string) string {
+func commandRunRejection(ctx *security.RequestContext, accountId, command string) string {
 	// A placeholder must never reach the cluster: the panel runs commands verbatim, and the audit found
 	// `kubectl set env deployment/app-prod GITHUB_WEBHOOK_SECRET=GITHUB_WEBHOOK_SECRET_PLACEHOLDER` offered
 	// against production. normalizePlan only demotes such an action; this is the block.
@@ -1592,6 +1592,11 @@ func commandRunRejection(ctx *security.RequestContext, command string) string {
 	if err := tools.ValidateCommandSafety(command); err != nil {
 		ctx.GetLogger().Warn("remediation_execute: unsafe command rejected", "error", err)
 		return err.Error()
+	}
+	// A step that scales a workload holds to the account's replica limit, as a chat write does.
+	if refusal := agentcore.ReplicaLimitRefusal(ctx, accountId, command); refusal != "" {
+		ctx.GetLogger().Info("remediation_execute: scale refused by the account's replica limit", "account_id", accountId)
+		return "remediation: " + refusal
 	}
 	return ""
 }

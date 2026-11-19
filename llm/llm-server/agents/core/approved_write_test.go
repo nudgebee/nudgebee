@@ -430,3 +430,206 @@ func TestWriteCardReviewIsKeptForTheSamePendingCard(t *testing.T) {
 		assert.Equal(t, fresh, finish.Followup.Review)
 	})
 }
+
+// Package tests have no database: without a limit read, every scale they run would be refused as
+// unreadable. They run with no limit unless a test stubs one.
+func init() {
+	AccountReplicaLimit = func(*security.RequestContext, string) (int64, error) { return 0, nil }
+}
+
+// stubReplicaLimit gives each account its replica limit (absent = none) for one test, and counts the reads.
+func stubReplicaLimit(t *testing.T, limits map[string]int64, err error) *int {
+	t.Helper()
+	reads := 0
+	previous := AccountReplicaLimit
+	AccountReplicaLimit = func(_ *security.RequestContext, account string) (int64, error) {
+		reads++
+		return limits[account], err
+	}
+	t.Cleanup(func() { AccountReplicaLimit = previous })
+	return &reads
+}
+
+// scaleExecutor is a chat on approvalTestAccount with nothing approved yet, whose approval cards are stored.
+func scaleExecutor(t *testing.T, toolName string) (*plannerExecutor, *countingWriteTool) {
+	t.Helper()
+	previousDao := GetConversationDao()
+	SetConversationDao(&reaskDao{followup: uuid.New()})
+	t.Cleanup(func() { SetConversationDao(previousDao) })
+	tool := newCountingWriteTool()
+	tool.NameVal = toolName
+	executor, _ := approvedKubectlExecutor(tool, nil)
+	executor.agentRequest.QueryConfig.ToolConfirmations = nil
+	return executor, tool
+}
+
+func runScaleCall(t *testing.T, toolName, input string) (NBAgentPlannerToolActionStep, *NBAgentPlannerFinishAction, *countingWriteTool) {
+	t.Helper()
+	executor, tool := scaleExecutor(t, toolName)
+	step, finish, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), NBAgentPlannerToolAction{ToolID: "s-1", Tool: toolName, ToolInput: input}, "")
+	require.NoError(t, err)
+	return step, finish, tool
+}
+
+func assertCardRaised(t *testing.T, finish *NBAgentPlannerFinishAction, tool *countingWriteTool) {
+	t.Helper()
+	require.NotNil(t, finish, "the approval card is raised as before")
+	assert.Equal(t, ConversationStatusWaiting, finish.Status)
+	assert.Zero(t, tool.runs)
+}
+
+func assertRefusedBeforeTheCard(t *testing.T, step NBAgentPlannerToolActionStep, finish *NBAgentPlannerFinishAction, tool *countingWriteTool, want ...string) {
+	t.Helper()
+	assert.Nil(t, finish, "no approval card")
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Zero(t, tool.runs)
+	for _, w := range want {
+		assert.Contains(t, step.Observation, w)
+	}
+}
+
+const scaleTo50 = `{"command":"kubectl scale deploy/checkout --replicas=50 -n shop"}`
+
+// With a limit of 10, a scale to 50 is refused before any card, naming the limit; a second try in the
+// turn is told to stop. A scale to 8 raises the card as before.
+func TestReplicaLimitRefusesAScalePastItBeforeTheCard(t *testing.T) {
+	stubReplicaLimit(t, map[string]int64{approvalTestAccount: 10}, nil)
+	executor, tool := scaleExecutor(t, "kubectl_execute")
+	nameToTool := getNameToTool([]toolcore.NBTool{tool})
+
+	step, finish, err := executor.doAction(nameToTool, NBAgentPlannerToolAction{ToolID: "s-1", Tool: "kubectl_execute", ToolInput: scaleTo50}, "")
+	require.NoError(t, err)
+	assertRefusedBeforeTheCard(t, step, finish, tool, "50 replicas", "replica limit of 10", "Tell the user")
+	assert.NotContains(t, step.Observation, "already been refused")
+
+	step, finish, err = executor.doAction(nameToTool, NBAgentPlannerToolAction{ToolID: "s-2", Tool: "kubectl_execute", ToolInput: `{"command":"kubectl scale deploy/checkout --replicas=11 -n shop"}`}, "")
+	require.NoError(t, err)
+	assertRefusedBeforeTheCard(t, step, finish, tool, "already been refused", "stop")
+
+	_, finish, tool = runScaleCall(t, "kubectl_execute", `{"command":"kubectl scale deploy/checkout --replicas=8 -n shop"}`)
+	assertCardRaised(t, finish, tool)
+}
+
+// An approval recorded before the limit was set does not carry a scale past it.
+func TestReplicaLimitHoldsOverARecordedApproval(t *testing.T) {
+	stubReplicaLimit(t, map[string]int64{approvalTestAccount: 10}, nil)
+	claims := 0
+	stubRecorder(t, func(*security.RequestContext, ApprovedWrite) ApprovedWriteClaim {
+		claims++
+		return ApprovedWriteClaim{}
+	})
+	tool := newCountingWriteTool()
+	executor, action := approvedKubectlExecutor(tool, nil)
+	action.ToolInput = scaleTo50
+	nameToTool := getNameToTool([]toolcore.NBTool{tool})
+	executor.agentRequest.QueryConfig.ToolConfirmations = map[string]string{executor.confirmationKeyOf(nameToTool, action): "yes"}
+
+	step, finish, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assertRefusedBeforeTheCard(t, step, finish, tool, "replica limit of 10")
+	assert.Zero(t, claims)
+}
+
+// No limit set: every scale behaves as today, even one whose count cannot be read.
+func TestNoReplicaLimitBehavesAsToday(t *testing.T) {
+	stubReplicaLimit(t, nil, nil)
+	for _, input := range []string{scaleTo50, `{"command":"kubectl scale deploy/checkout --replicas=$N"}`} {
+		_, finish, tool := runScaleCall(t, "kubectl_execute", input)
+		assertCardRaised(t, finish, tool)
+	}
+}
+
+// With a limit set, a scale whose count cannot be read is refused, and so is any scale when the limit
+// itself cannot be read. A write that sets no replica count never reads the limit.
+func TestReplicaLimitRefusesWhatItCannotRead(t *testing.T) {
+	stubReplicaLimit(t, map[string]int64{approvalTestAccount: 10}, nil)
+	step, finish, tool := runScaleCall(t, "kubectl_execute", `{"command":"kubectl scale deploy/checkout --replicas=$N"}`)
+	assertRefusedBeforeTheCard(t, step, finish, tool, "replica limit of 10", "explicit count")
+
+	reads := stubReplicaLimit(t, nil, errors.New("connection refused"))
+	step, finish, tool = runScaleCall(t, "kubectl_execute", scaleTo50)
+	assertRefusedBeforeTheCard(t, step, finish, tool, "could not be read")
+
+	*reads = 0
+	_, finish, tool = runScaleCall(t, "kubectl_execute", `{"command":"kubectl rollout restart deploy/checkout"}`)
+	assertCardRaised(t, finish, tool)
+	assert.Zero(t, *reads)
+}
+
+// The narrow capability and the prefix-less k8s.cli form, both through workflow_task_execute.
+func TestReplicaLimitCoversWorkflowTasks(t *testing.T) {
+	stubReplicaLimit(t, map[string]int64{approvalTestAccount: 10}, nil)
+	rightsize := func(params string) string {
+		return `{"task_type":"k8s.horizontal_rightsize","params":{"kind":"Deployment","namespace":"shop","name":"checkout",` + params + `}}`
+	}
+	for name, input := range map[string]string{
+		"change_to past the limit": rightsize(`"change_to":50,"direction":"up"`),
+		"change_by up":             rightsize(`"change_by":2,"direction":"up"`),
+		"k8s.cli without kubectl":  `{"task_type":"k8s.cli","params":{"command":"scale deploy/checkout --replicas=50 -n shop"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			step, finish, tool := runScaleCall(t, "workflow_task_execute", input)
+			assertRefusedBeforeTheCard(t, step, finish, tool, "replica limit of 10")
+		})
+	}
+	step, _, _ := runScaleCall(t, "workflow_task_execute", rightsize(`"change_by":2,"direction":"up"`))
+	assert.Contains(t, step.Observation, "change_to instead of change_by")
+	for name, input := range map[string]string{
+		"change_to inside the limit": rightsize(`"change_to":8,"direction":"up"`),
+		"change_by down":             rightsize(`"change_by":2,"scale_up":false`),
+		"another task":               `{"task_type":"core.print","params":{"message":"replicas: 50"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, finish, tool := runScaleCall(t, "workflow_task_execute", input)
+			assertCardRaised(t, finish, tool)
+		})
+	}
+}
+
+// The limit is the one of the account the scale lands on (params.account_id), not the chat's.
+func TestReplicaLimitIsTheLandingAccounts(t *testing.T) {
+	const other = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+	onOther := `{"task_type":"k8s.cli","params":{"account_id":"` + other + `","command":"kubectl scale deploy/checkout --replicas=50"}}`
+
+	stubReplicaLimit(t, map[string]int64{other: 10}, nil)
+	step, finish, tool := runScaleCall(t, "workflow_task_execute", onOther)
+	assertRefusedBeforeTheCard(t, step, finish, tool, "replica limit of 10")
+
+	stubReplicaLimit(t, map[string]int64{approvalTestAccount: 10}, nil)
+	_, finish, tool = runScaleCall(t, "workflow_task_execute", onOther)
+	assertCardRaised(t, finish, tool)
+}
+
+const helmTo50 = `{"command":"helm upgrade checkout ./chart --set replicaCount=50"}`
+
+// targetNamingTool names a cluster on every call, as kubectl's --context does.
+type targetNamingTool struct {
+	countingWriteTool
+	requested string
+}
+
+func (t *targetNamingTool) RequestedTarget(string) (string, error) { return t.requested, nil }
+
+// A scale that names a cluster which does not resolve cannot have its limit checked, so it is refused
+// even when its classifier called it a read; one that names none uses the conversation's own account.
+func TestReplicaLimitRefusesAScaleWhoseClusterDoesNotResolve(t *testing.T) {
+	reads := stubReplicaLimit(t, nil, nil)
+	tool := &targetNamingTool{countingWriteTool: *newCountingWriteTool(), requested: "no-such-cluster"}
+	tool.NameVal = "helm_execute"
+	tool.RequestType = toolcore.ToolRequestTypeRead
+	executor, _ := approvedKubectlExecutor(tool, nil)
+	executor.agentRequest.QueryConfig.ToolConfirmations = nil
+	step, finish, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), NBAgentPlannerToolAction{ToolID: "s-1", Tool: "helm_execute", ToolInput: helmTo50}, "")
+	require.NoError(t, err)
+	assert.Nil(t, finish)
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "could not be resolved")
+	assert.Zero(t, tool.runs)
+	assert.Zero(t, *reads)
+
+	tool.requested = ""
+	step, _, err = executor.doAction(getNameToTool([]toolcore.NBTool{tool}), NBAgentPlannerToolAction{ToolID: "s-2", Tool: "helm_execute", ToolInput: helmTo50}, "")
+	require.NoError(t, err)
+	assert.NotContains(t, step.Observation, "could not be resolved")
+	assert.Equal(t, 1, *reads, "the conversation's own limit is read")
+}

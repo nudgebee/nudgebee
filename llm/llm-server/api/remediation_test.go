@@ -3425,3 +3425,18 @@ func TestRemediationReadOnlyRejection(t *testing.T) {
 		assert.Empty(t, remediationReadOnlyRejection(ctx, slot, "acc-read-only"), slot)
 	}
 }
+
+// A plan step (Run from the panel, a Slack card or the alert's chat run_step, or an undo) holds to the
+// account's replica limit like a chat write: a scale past it is refused before it is sent.
+func TestCommandRunRejectionHoldsTheReplicaLimit(t *testing.T) {
+	limits := map[string]int64{"limited": 10}
+	swap(t, &core.AccountReplicaLimit, func(_ *security.RequestContext, account string) (int64, error) { return limits[account], nil })
+	ctx := security.NewRequestContextForSuperAdmin()
+
+	reason := commandRunRejection(ctx, "limited", "kubectl scale deploy/checkout --replicas=50 -n shop")
+	assert.True(t, strings.HasPrefix(reason, "remediation: Refused: scaling to 50 replicas"), reason)
+	assert.Contains(t, reason, "replica limit of 10")
+	assert.Empty(t, commandRunRejection(ctx, "limited", "kubectl scale deploy/checkout --replicas=8 -n shop"))
+	assert.Empty(t, commandRunRejection(ctx, "unlimited", "kubectl scale deploy/checkout --replicas=50 -n shop"))
+	assert.Empty(t, commandRunRejection(ctx, "limited", runCommand), "a step that sets no replica count is not checked")
+}

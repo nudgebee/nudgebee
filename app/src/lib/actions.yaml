@@ -3289,7 +3289,7 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
-      # Bound grants reach it: UpsertAccountAttrs: CanAccessAccount(id, Update) on every object's cloud_account_id; the four policy attributes still need a built-in admin role.
+      # Bound grants reach it: UpsertAccountAttrs: CanAccessAccount(id, Update) on every object's cloud_account_id; the five policy attributes still need a built-in admin role.
       account_enforced: true
       forward_client_headers: true
       headers:

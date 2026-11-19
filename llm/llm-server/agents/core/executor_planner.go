@@ -446,6 +446,9 @@ type plannerExecutor struct {
 	// actions refuse concurrently, hence the lock.
 	readOnlyMu       sync.Mutex
 	readOnlyRefusals int
+	// replicaLimitRefusals counts scales refused by the account's replica
+	// limit in this turn; guarded by readOnlyMu.
+	replicaLimitRefusals int
 	// stopReason says why a loop brake ended the run before it finished, for
 	// the summary to tell the reader; empty when no brake fired (#40199).
 	stopReason string
@@ -2913,6 +2916,15 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			Observation: observation,
 			Status:      ToolStatusFailure,
 		}, nil, nil
+	}
+	// The account's replica limit holds before any approval is asked, used or
+	// waived, so neither a card nor a rule nor a policy can carry a scale past it.
+	if refusal := e.replicaLimitRefusal(tool, action); refusal != "" {
+		e.ctx.GetLogger().Info("plannerexecutor: scale refused by the account's replica limit", "tool", action.Tool, "toolId", action.ToolID)
+		common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), "replica_limit_refused", e.agentRequest.AccountId)
+		step := NBAgentPlannerToolActionStep{Action: action, Observation: refusal, Status: ToolStatusFailure}
+		e.recordRefusedCall(step)
+		return step, nil, nil
 	}
 	// Set when a person's recorded approval lets this write run: the call is
 	// recorded under that approval before it runs (ApprovedWriteRecorder), and
