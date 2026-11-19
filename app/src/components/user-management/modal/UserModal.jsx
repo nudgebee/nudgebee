@@ -44,15 +44,6 @@ function integrationTypesForRole(role) {
   return types;
 }
 
-// A Worker Bee's own role (role.is_bee_managed) is never a fit for binding to
-// an integration entry here: its grants change out from under whoever it's
-// bound to every time the bee is updated (customrole.guardNotBeeManagedRole
-// refuses the generic edit paths on it for the same reason). Backed by a
-// server-set flag, never the role's own name/description — both are
-// user-editable and can't be trusted to tell a bee role apart from one a
-// person made.
-const isBeeManagedRole = (role) => Boolean(role?.is_bee_managed);
-
 // Built-in account-scoped roles — mirrors GroupModal's ACCOUNT_ROLE_OPTIONS.
 // Backed by the same user_roles table (entity_type='account') the group path
 // already uses, via the userroles_upsert_account_user action. Labels come from
@@ -695,7 +686,7 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
   // role with no integrations.* permission at all is excluded outright: there
   // is nothing for scoping it to an entry to ever activate.
   const integrationScopableRoles = useMemo(
-    () => customRolesList.filter((r) => !selectedCustomRoles.includes(r.id) && integrationTypesForRole(r).size > 0 && !isBeeManagedRole(r)),
+    () => customRolesList.filter((r) => !selectedCustomRoles.includes(r.id) && integrationTypesForRole(r).size > 0),
     [customRolesList, selectedCustomRoles]
   );
   // The selected role's covered types narrow the entry picker below to entries

@@ -17,7 +17,6 @@ query ListCustomRoles {
       id
       name
       description
-      is_bee_managed
       permissions { module class entity_type entity_id }
       user_ids
       group_ids
