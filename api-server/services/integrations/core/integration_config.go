@@ -292,6 +292,11 @@ func CreateIntegrationConfig(
 
 	integrationConfigValues = applySchemaDefaults(integration, integrationConfigValues, storedNames)
 
+	// The sealed forager datasource is rebuilt from the stored credentials on
+	// every save; a client cannot set it, and a UI that round-trips it must not
+	// fail the schema check below.
+	integrationConfigValues = dropServerOwnedConfig(integrationConfigValues)
+
 	// validate config field names against schema
 	// (index-based loop so the TrimSpace persists to the slice — downstream code
 	// like IsProxyIntegration relies on normalized names/values)
@@ -506,10 +511,43 @@ func CreateIntegrationConfig(
 		}
 	}
 
+	// A forager-auth integration in vm_agent mode is saved only when every
+	// linked account has the one forager its sealed credentials go to — even
+	// when the client asked to skip validation, since without it nothing can
+	// be sealed. The sealing view is the sent values over the stored ones, so
+	// an update that omits a secret it is not changing still seals it.
+	// v1 serves HTTP datasources through one forager per account (replicas of
+	// that forager are fine): a second proxy agent is refused while the account
+	// has any, so their credentials never split across two agents.
+	if intgerationType == "vm_agent" && integrationId == "" {
+		for _, accId := range accountIds {
+			if blockErr := refuseSecondForager(accId); blockErr != nil {
+				return IntegrationDto{}, blockErr
+			}
+		}
+	}
+
+	if refErr := refuseUnrestrictedSecretRef(intgerationType, integrationId, isUpdate, storedValues, integrationConfigValues, accountIds); refErr != nil {
+		return IntegrationDto{}, refErr
+	}
+
+	foragerSealed := IsForagerAuthType(intgerationType) && IsProxyIntegration(intgerationType, integrationConfigValues)
+	foragerSealValues := integrationConfigValues
+	if foragerSealed {
+		if isUpdate {
+			foragerSealValues = overlayOnStored(storedValues, integrationConfigValues)
+		}
+		for _, accId := range accountIds {
+			if _, gateErr := foragerForAccount(accId); gateErr != nil {
+				return IntegrationDto{}, gateErr
+			}
+		}
+	}
+
 	// For proxy integrations, test actual connectivity via the proxy agent before saving
 	if !skipValidation && IsProxyIntegration(intgerationType, integrationConfigValues) {
 		for _, accId := range accountIds {
-			dsConfig, buildErr := BuildSingleDatasourceConfig(intgerationType, integrationConfigValues)
+			dsConfig, buildErr := BuildTestDatasourceConfig(intgerationType, accId, foragerSealValues)
 			if buildErr != nil {
 				return IntegrationDto{}, fmt.Errorf("failed to build datasource config for testing: %w", buildErr)
 			}
@@ -754,6 +792,22 @@ func CreateIntegrationConfig(
 	parameters := []string{DefaultLogProvider, DefaultMetricsProvider, DefaultTraceProvider, DefaultLLMProvider}
 	if !isUpdate && intgerationType == "mcp" {
 		integrationConfigValues = withMCPWriteByDefault(integrationConfigValues)
+	}
+
+	// Seal the forager datasource now that the integration id is known; the
+	// loop below stores it with the other values. Leaving vm_agent mode drops
+	// it, so nothing sealed outlives the mode it was made for.
+	if foragerSealed {
+		sealed, sealErr := sealForagerDatasource(intgerationType, configId, foragerSealValues, accountIds)
+		if sealErr != nil {
+			return IntegrationDto{}, sealErr
+		}
+		integrationConfigValues = append(integrationConfigValues, IntegrationConfigValue{Name: ForagerDatasourceConfigName, Value: sealed})
+	} else if isUpdate && IsForagerAuthType(intgerationType) {
+		if _, delErr := tx.Exec(`DELETE FROM integration_config_values WHERE integration_id = $1 AND name = $2`,
+			configId, ForagerDatasourceConfigName); delErr != nil {
+			return IntegrationDto{}, fmt.Errorf("failed to drop sealed forager datasource: %w", delErr)
+		}
 	}
 	// insert config values
 	for i, v := range integrationConfigValues {
@@ -1095,8 +1149,15 @@ func CreateIntegrationConfig(
 		}
 	}
 
-	// Trigger proxy config push if this is, or just stopped being, a proxy integration
-	if wasProxy || IsProxyIntegration(intgerationType, integrationConfigValues) {
+	// Trigger proxy config push if this is, or just stopped being, a proxy integration.
+	// A forager-auth integration in vm_agent mode waits for the forager's ack
+	// and fails the save when the forager could not apply it, rather than
+	// reporting success for a datasource that is not serving.
+	if IsForagerAuthType(intgerationType) && IsProxyIntegration(intgerationType, integrationConfigValues) {
+		if applyErr := pushAndConfirm(configId, accountIds); applyErr != nil {
+			return IntegrationDto{}, applyErr
+		}
+	} else if wasProxy || IsProxyIntegration(intgerationType, integrationConfigValues) {
 		for _, accId := range accountIds {
 			TriggerProxyConfigPush(accId)
 		}
@@ -1105,7 +1166,7 @@ func CreateIntegrationConfig(
 	// The slice now holds plaintext secrets (typed ones, and kept ones resolved
 	// above) — never send those back.
 	return IntegrationDto{
-		Configs: redactSecretConfigValues(intgerationType, integrationConfigSchema, integrationConfigValues),
+		Configs: redactSecretConfigValues(intgerationType, integrationConfigSchema, dropServerOwnedConfig(integrationConfigValues)),
 		Name:    integrationConfigName,
 		Tags:    tags,
 		Schema:  integrationConfigSchema,
@@ -2437,7 +2498,7 @@ func TestIntegrationConnectionByConfig(
 
 	// For proxy integrations, test via relay proxy agent
 	if IsProxyIntegration(integrationType, configValues) {
-		dsConfig, buildErr := BuildSingleDatasourceConfig(integrationType, configValues)
+		dsConfig, buildErr := BuildTestDatasourceConfig(integrationType, accountID, configValues)
 		if buildErr != nil {
 			return nil, fmt.Errorf("failed to build datasource config: %w", buildErr)
 		}
@@ -2658,7 +2719,7 @@ func testIntegrationConnection(ctx *security.RequestContext, integrationID, requ
 
 	// For proxy integrations, test via relay proxy agent
 	if IsProxyIntegration(integrationType, configValues) {
-		dsConfig, buildErr := BuildSingleDatasourceConfig(integrationType, configValues)
+		dsConfig, buildErr := BuildTestDatasourceConfig(integrationType, testAccountID, configValues)
 		if buildErr != nil {
 			return fmt.Errorf("failed to build datasource config: %w", buildErr)
 		}

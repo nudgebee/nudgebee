@@ -38,7 +38,10 @@ type fakeStore struct {
 	datasourceOwners      map[string]string // datasource key → owning agent id
 	ownerErr              error
 	upsertAgentID         string
-	tenants               map[string]string // account id → owning tenant
+	tenants               map[string]string               // account id → owning tenant
+	caps                  map[string]db.AgentCapabilities // agent id → last recorded capabilities
+	sessionTouches        map[string][]string             // agent id → sessions whose liveness was touched
+	disconnects           map[string]string               // agent id → session that ended
 }
 
 func (f *fakeStore) AccountTenant(ctx context.Context, accountID, agentType string) (string, error) {
@@ -74,6 +77,30 @@ func (f *fakeStore) TouchRelaySession(ctx context.Context, accountID, agentType 
 }
 
 func (f *fakeStore) UpdateAgentVersion(ctx context.Context, accountID, agentType, version, commit, buildTime, protocolVersion string) error {
+	return f.err
+}
+
+func (f *fakeStore) MarkAgentDisconnected(ctx context.Context, accountID, agentType, agentID, session string) error {
+	if f.disconnects == nil {
+		f.disconnects = map[string]string{}
+	}
+	f.disconnects[agentID] = session
+	return f.err
+}
+
+func (f *fakeStore) TouchAgentSession(ctx context.Context, accountID, agentType, agentID, session string) error {
+	if f.sessionTouches == nil {
+		f.sessionTouches = map[string][]string{}
+	}
+	f.sessionTouches[agentID] = append(f.sessionTouches[agentID], session)
+	return f.err
+}
+
+func (f *fakeStore) UpdateAgentCapabilities(ctx context.Context, accountID, agentType, agentID string, caps db.AgentCapabilities) error {
+	if f.caps == nil {
+		f.caps = map[string]db.AgentCapabilities{}
+	}
+	f.caps[agentID] = caps
 	return f.err
 }
 

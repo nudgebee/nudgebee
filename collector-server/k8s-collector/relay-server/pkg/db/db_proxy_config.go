@@ -24,7 +24,7 @@ func (p *pgStore) QueryProxyDatasources(ctx context.Context, accountID string) (
 
 		configMap := map[string]any{}
 		credentials := map[string]string{}
-		var proxyType, credentialSource, credentialRef string
+		var proxyType, credentialSource, credentialRef, foragerDS string
 
 		if err := func() error {
 			configRows, err := p.db.QueryxContext(ctx, `
@@ -59,6 +59,8 @@ func (p *pgStore) QueryProxyDatasources(ctx context.Context, accountID string) (
 					credentialSource = value
 				case "secret_ref":
 					credentialRef = value
+				case foragerDatasourceConfigName:
+					foragerDS = value
 				case "username", "password", "bearer_token", "custom_header_name", "custom_header_value",
 					"private_key", "passphrase", "sasl_username", "sasl_password":
 					credentials[name] = value
@@ -74,6 +76,19 @@ func (p *pgStore) QueryProxyDatasources(ctx context.Context, accountID string) (
 			}
 			return nil
 		}(); err != nil {
+			continue
+		}
+
+		// A forager-auth integration (api-server forager_seal.go) is pushed
+		// only from its sealed forager_datasource value: the relay never reads
+		// its plaintext credentials. Any type this builder does not know the
+		// old way gets the same treatment, so a type added to the query
+		// before this switch learns it is left out rather than pushed from
+		// its plaintext config.
+		if foragerDS != "" || !legacyProxyTypes[strings.ToLower(integrationType)] {
+			if ds, ok := foragerAuthDatasource(integrationID, integrationType, integrationName, accountID, foragerDS, p.decrypt); ok {
+				datasources = append(datasources, ds)
+			}
 			continue
 		}
 
@@ -157,7 +172,7 @@ func (p *pgStore) listProxyIntegrations(ctx context.Context, accountID string) (
 		AND (
 			i.type IN ('http_proxy', 'mcp_proxy', 'mongodb_proxy', 'kafka_proxy')
 			OR (
-				i.type IN ('postgresql', 'mysql', 'clickhouse', 'mssql', 'oracle', 'redis', 'ssh', 'mcp', 'rabbitmq', 'prometheus', 'loki', 'signoz')
+				i.type IN ('postgresql', 'mysql', 'clickhouse', 'mssql', 'oracle', 'redis', 'ssh', 'mcp', 'rabbitmq', 'prometheus', 'loki', 'signoz', 'grafana_tempo')
 				AND EXISTS (
 					SELECT 1 FROM integration_config_values icv
 					WHERE icv.integration_id = i.id

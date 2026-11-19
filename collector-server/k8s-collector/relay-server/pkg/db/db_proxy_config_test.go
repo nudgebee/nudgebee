@@ -30,13 +30,69 @@ func expectProxyIntegrationRows(mock sqlmock.Sqlmock, id, typ, name string, conf
 // logs datasources whenever the forager restarted.
 func TestQueryProxyDatasources_ListsHTTPProxyTypes(t *testing.T) {
 	store, mock := newMockStore(t)
-	mock.ExpectQuery(`i\.type IN \('postgresql'.*'rabbitmq', 'prometheus', 'loki', 'signoz'\)`).
+	mock.ExpectQuery(`i\.type IN \('postgresql'.*'rabbitmq', 'prometheus', 'loki', 'signoz', 'grafana_tempo'\)`).
 		WithArgs("acct-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "name"}))
 
 	_, err := store.QueryProxyDatasources(context.Background(), "acct-1")
 	require.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A forager-auth integration is pushed only from its sealed
+// forager_datasource value: the account's blob is copied through as
+// credentials_enc, the allow-listed config is used as is, and the
+// integration's plaintext values — decrypted secrets included — never reach
+// the push.
+func TestQueryProxyDatasources_SealedDatasourceOnly(t *testing.T) {
+	store, mock := newMockStore(t)
+	sealed := `{"config":{"base_url":"https://tempo.internal","auth_type":"bearer","datasource_type":"grafana_tempo"},` +
+		`"accounts":{"acct-1":{"blob":"c2VhbGVk","key_id":"0123456789abcdef"},"acct-2":{"blob":"b3RoZXI=","key_id":"fedcba9876543210"}}}`
+	expectProxyIntegrationRows(mock, "int-1", "grafana_tempo", "tempo", [][3]any{
+		{"connection_mode", "vm_agent", false},
+		{"tempo_url", "https://tempo.internal", false},
+		{"tempo_token", "tk-plain", false},
+		{"forager_datasource", sealed, false},
+	})
+
+	got, err := store.QueryProxyDatasources(context.Background(), "acct-1")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	ds := got[0]
+	assert.Equal(t, "http-proxy", ds.ProxyType)
+	assert.Equal(t, "c2VhbGVk", ds.CredentialsEnc, "the account's own blob")
+	assert.Equal(t, "0123456789abcdef", ds.EncKeyID)
+	assert.Empty(t, ds.Credentials)
+	assert.Equal(t, map[string]any{"base_url": "https://tempo.internal", "auth_type": "bearer", "datasource_type": "grafana_tempo"}, ds.Config)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A forager-auth type with nothing sealed for the account — or a type this
+// builder does not know — is left out of the push, never built from its
+// plaintext config.
+func TestQueryProxyDatasources_NoSealedValueIsNotPushed(t *testing.T) {
+	cases := []struct {
+		name, typ string
+		config    [][3]any
+	}{
+		{"forager-auth type without a sealed value", "grafana_tempo", [][3]any{
+			{"connection_mode", "vm_agent", false}, {"tempo_url", "https://tempo.internal", false}, {"tempo_token", "tk", false}}},
+		{"sealed for another account only", "grafana_tempo", [][3]any{
+			{"forager_datasource", `{"config":{"base_url":"https://t"},"accounts":{"acct-9":{"blob":"eA==","key_id":"k"}}}`, false}}},
+		{"unreadable sealed value", "grafana_tempo", [][3]any{{"forager_datasource", "not json", false}}},
+		{"type the builder does not know", "some_future_type", [][3]any{
+			{"connection_mode", "vm_agent", false}, {"password", "secret", false}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, mock := newMockStore(t)
+			expectProxyIntegrationRows(mock, "int-1", tc.typ, "x", tc.config)
+			got, err := store.QueryProxyDatasources(context.Background(), "acct-1")
+			require.NoError(t, err)
+			assert.Empty(t, got)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 // The integration list used to stay open while each integration's config was

@@ -183,6 +183,10 @@ type appConfig struct {
 
 	RelayServerEndpoint  string `mapstructure:"relay_server_endpoint"`
 	RelayServerSecretKey string `mapstructure:"relay_server_secret_key"`
+	// ForagerSealCredentials seals a forager-auth integration's credentials to
+	// the account's forager key at save (#44486). Off (v1): they are stored
+	// encrypted at rest like any secret and pushed over TLS, as Prometheus is.
+	ForagerSealCredentials bool `mapstructure:"forager_seal_credentials"`
 	// RelayMaxResponseBytes caps how much of one relay response is read. A response
 	// is decoded into generic maps, which costs several times its size in memory, so
 	// an oversized one is rejected instead of read. 0 or less disables the cap.
@@ -735,6 +739,7 @@ func init() {
 	viper.SetDefault("auto_pilot_url", "http://auto-pilot-server:9988")
 
 	viper.SetDefault("relay_server_endpoint", "http://localhost:52832")
+	viper.SetDefault("forager_seal_credentials", false)
 	viper.SetDefault("relay_server_secret_key", "")
 	viper.SetDefault("relay_max_response_bytes", 64<<20)
 	viper.SetDefault("observability_provider_max_response_bytes", 64<<20)

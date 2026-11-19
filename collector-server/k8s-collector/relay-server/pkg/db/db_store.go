@@ -51,6 +51,53 @@ type ProxyDatasource struct {
 	Credentials      map[string]string `json:"credentials,omitempty"`
 	CredentialSource string            `json:"credential_source"`
 	CredentialRef    string            `json:"credential_ref,omitempty"`
+
+	// CredentialsEnc carries credentials api-server sealed to the forager's
+	// own key at save time (stored as the `credentials_enc` config value);
+	// EncKeyID names that key. The relay copies both through and never has
+	// the plaintext.
+	CredentialsEnc string `json:"credentials_enc,omitempty"`
+	EncKeyID       string `json:"enc_key_id,omitempty"`
+}
+
+// AgentCapabilities is what a forager reports about itself in its greeting
+// and repeats on health ticks. It is kept per agent row — not per
+// (account, type) like connection status — so an account running several
+// foragers keeps one record each. api-server reads it before pushing
+// credentials to an account (connection_status->'capabilities').
+type AgentCapabilities struct {
+	// SigningEnforced is true when the forager rejects unsigned messages.
+	// Nil (a liveness-only write, or a legacy agent) leaves the stored value
+	// untouched; api-server reads a missing value as false.
+	SigningEnforced *bool `json:"signing_enforced,omitempty"`
+	// SecretRefAllowlistSet is true when the forager restricts which
+	// secret-manager refs http-proxy datasources may read; api-server refuses a
+	// new or re-pointed secret_ref while it is false. Nil leaves it untouched.
+	SecretRefAllowlistSet *bool `json:"secret_ref_allowlist_set,omitempty"`
+	// EncPublicKey is the X25519 key credentials must be sealed to; EncKeyID
+	// names it the way a push does.
+	EncPublicKey string `json:"enc_public_key,omitempty"`
+	EncKeyID     string `json:"enc_key_id,omitempty"`
+	// Features is the forager's capability map from the greeting.
+	Features map[string]bool `json:"features,omitempty"`
+	// Connected is true from the agent's greeting until its session ends;
+	// LastSeen (RFC 3339) is the greeting or the latest health tick. Together
+	// they tell api-server which of an account's foragers is connected now —
+	// the per-(account, type) relay status cannot, since every proxy row of an
+	// account flips with any one session.
+	Connected *bool  `json:"connected,omitempty"`
+	LastSeen  string `json:"last_seen,omitempty"`
+	// Sessions maps each live relay session of this agent to its last_seen
+	// (RFC 3339). Replicas of one forager share the agent row, so liveness is
+	// per session: the agent is live while any session ticked recently.
+	// Written only by TouchAgentSession and cleared per session on disconnect.
+	Sessions map[string]string `json:"sessions,omitempty"`
+	// Session identifies the relay session that wrote the record (its start
+	// time, fixed-width so it orders as a string). A write from an older
+	// session than the stored one is ignored, and a disconnect only applies
+	// to the session that is ending — so a half-open old session cannot mark
+	// a reconnected agent disconnected.
+	Session string `json:"session,omitempty"`
 }
 
 // AgentStore defines what handlers need from the DB layer.
@@ -69,6 +116,16 @@ type AgentStore interface {
 	UpdateRelayConnectionStatus(ctx context.Context, accountID, agentType string, relayConnected bool, sessionMark time.Time) (transitioned bool, tenantID string, connectedAt time.Time, err error)
 	TouchRelaySession(ctx context.Context, accountID, agentType string) error
 	UpdateAgentVersion(ctx context.Context, accountID, agentType, version, commit, buildTime, protocolVersion string) error
+	// UpdateAgentCapabilities records what the agent identified by agentID
+	// reported about itself (merged into connection_status.capabilities of
+	// that one row). A no-op when nothing changed.
+	UpdateAgentCapabilities(ctx context.Context, accountID, agentType, agentID string, caps AgentCapabilities) error
+	// TouchAgentSession records that session of agentID is alive now, in the
+	// per-session liveness map, independent of the facts' session ordering.
+	TouchAgentSession(ctx context.Context, accountID, agentType, agentID, session string) error
+	// MarkAgentDisconnected sets capabilities.connected=false on agentID's row
+	// only while the stored session is the one that ended.
+	MarkAgentDisconnected(ctx context.Context, accountID, agentType, agentID, session string) error
 	UpdateDatasourceHealth(ctx context.Context, accountID, agentType string, datasources map[string]any) error
 	// UpsertAgentDatasources registers the reporting agent's inventory and
 	// removes integrations that agent (agentID) owned but no longer reports.
@@ -514,6 +571,109 @@ func (p *pgStore) TouchRelaySession(ctx context.Context, accountID, agentType st
 // - commit/buildTime/protocolVersion nest under connection_status.agentBuild.
 // Empty fields are preserved so partial reports (e.g. health ticks that only carry version+commit)
 // don't clobber values already recorded from the initial greeting.
+// UpdateAgentCapabilities merges caps into connection_status.capabilities of
+// the one agent row agentID names. Keyed by id on purpose: connection status
+// and version are written per (account, type) and so describe whichever
+// agent spoke last, which is exactly what a capability record must not do.
+//
+// Fields caps leaves empty (omitempty) are not touched, so a health tick
+// that repeats only the signing and key facts keeps the feature map from the
+// greeting. The UPDATE short-circuits when the row already contains caps.
+func (p *pgStore) UpdateAgentCapabilities(ctx context.Context, accountID, agentType, agentID string, caps AgentCapabilities) error {
+	if agentID == "" {
+		return nil
+	}
+	capsJSON, err := json.Marshal(caps)
+	if err != nil {
+		return fmt.Errorf("failed to marshal agent capabilities: %w", err)
+	}
+
+	query := `
+		UPDATE agent
+		SET connection_status = COALESCE(connection_status, '{}'::jsonb)
+		                        || jsonb_build_object(
+		                             'capabilities',
+		                             COALESCE(connection_status->'capabilities', '{}'::jsonb) || $2::jsonb
+		                           )
+		WHERE id::text = $1
+		  AND NOT (COALESCE(connection_status->'capabilities', '{}'::jsonb) @> $2::jsonb)
+		  AND ($3 = '' OR COALESCE(connection_status->'capabilities'->>'session', '') <= $3)
+	`
+	res, err := p.db.ExecContext(ctx, query, agentID, string(capsJSON), caps.Session)
+	if err != nil {
+		return fmt.Errorf("failed to update capabilities for agent %s: %w", agentID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	if err := p.wsCache.Delete(ctx, wsCacheKey(accountID, agentType)); err != nil {
+		slog.Warn("failed to invalidate agent status cache after capability update", "account_id", accountID, "agent_type", agentType, "err", err)
+	}
+	return nil
+}
+
+// sessionLivenessTTL bounds how long a session's liveness entry survives
+// without a tick (a relay pod that died without a disconnect); api-server's
+// own live window is shorter.
+const sessionLivenessTTL = "1 hour"
+
+// TouchAgentSession sets capabilities.sessions[session] to now and drops
+// entries older than sessionLivenessTTL. It has no session-ordering guard:
+// every replica's session keeps its own entry fresh.
+func (p *pgStore) TouchAgentSession(ctx context.Context, accountID, agentType, agentID, session string) error {
+	if agentID == "" || session == "" {
+		return nil
+	}
+	_, err := p.db.ExecContext(ctx, `
+		UPDATE agent
+		SET connection_status = jsonb_set(
+		      COALESCE(connection_status, '{}'::jsonb),
+		      '{capabilities}',
+		      COALESCE(connection_status->'capabilities', '{}'::jsonb) || jsonb_build_object('sessions',
+		        COALESCE((
+		          SELECT jsonb_object_agg(e.key, e.value)
+		          FROM jsonb_each(COALESCE(connection_status->'capabilities'->'sessions', '{}'::jsonb)) AS e
+		          WHERE e.key <> $2 AND (e.value #>> '{}')::timestamptz > now() - interval '`+sessionLivenessTTL+`'
+		        ), '{}'::jsonb)
+		        || jsonb_build_object($2::text, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+		      ),
+		      true)
+		WHERE id::text = $1
+	`, agentID, session)
+	if err != nil {
+		return fmt.Errorf("failed to touch session of agent %s: %w", agentID, err)
+	}
+	return nil
+}
+
+// MarkAgentDisconnected records that agentID's session ended: its liveness
+// entry is removed, and the legacy connected flag is cleared only while no
+// newer session has written the record since.
+func (p *pgStore) MarkAgentDisconnected(ctx context.Context, accountID, agentType, agentID, session string) error {
+	if agentID == "" {
+		return nil
+	}
+	res, err := p.db.ExecContext(ctx, `
+		UPDATE agent
+		SET connection_status = CASE
+		      WHEN COALESCE(connection_status->'capabilities'->>'session', '') = $2
+		        THEN jsonb_set(connection_status #- ARRAY['capabilities', 'sessions', $2::text], '{capabilities,connected}', 'false'::jsonb, true)
+		      ELSE connection_status #- ARRAY['capabilities', 'sessions', $2::text]
+		    END
+		WHERE id::text = $1
+		  AND connection_status ? 'capabilities'
+	`, agentID, session)
+	if err != nil {
+		return fmt.Errorf("failed to record disconnect for agent %s: %w", agentID, err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if err := p.wsCache.Delete(ctx, wsCacheKey(accountID, agentType)); err != nil {
+			slog.Warn("failed to invalidate agent status cache after disconnect", "account_id", accountID, "err", err)
+		}
+	}
+	return nil
+}
+
 func (p *pgStore) UpdateAgentVersion(ctx context.Context, accountID, agentType, version, commit, buildTime, protocolVersion string) error {
 	if version == "" && commit == "" && buildTime == "" && protocolVersion == "" {
 		return nil

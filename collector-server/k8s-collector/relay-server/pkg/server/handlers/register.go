@@ -308,6 +308,8 @@ func RegisterHandler(
 		}
 
 		sessionStart := time.Now()
+		// Orders as a string: a per-agent write from an older session loses.
+		agentSession := sessionStart.UTC().Format("2006-01-02T15:04:05.000000000Z")
 		if metrics.AsyncMetricsInstance != nil {
 			metrics.AsyncMetricsInstance.IncWSSessions(metrics.AttrAccount(accountID))
 			defer func() {
@@ -384,6 +386,7 @@ func RegisterHandler(
 			AgentBuildTime  string `json:"agent_build_time"`
 			ProtocolVersion string `json:"protocol_version"`
 			Version         string `json:"version"` // legacy single-field form
+			agentFacts
 		}
 		greetedVersion := ""
 		if err := json.Unmarshal(greet, &greeting); err != nil {
@@ -405,6 +408,7 @@ func RegisterHandler(
 					"protocol_version", greeting.ProtocolVersion,
 				)
 			}
+			persistAgentCapabilities(ctx, store, accountID, agentType, agentID, agentSession, greeting.agentFacts, logger)
 		}
 
 		// The reader goroutine below is the only one that reads pongWait after
@@ -516,6 +520,10 @@ func RegisterHandler(
 				case <-egCtx.Done():
 					return egCtx.Err()
 				case <-ticker.C:
+					// Per-agent liveness rides the same tick: a forager with no
+					// datasources sends no health reports, and would otherwise
+					// look gone 25 minutes after it connected.
+					touchAgentLiveness(egCtx, store, accountID, agentType, agentID, agentSession, logger)
 					if err := store.TouchRelaySession(egCtx, accountID, agentType); err != nil && egCtx.Err() == nil {
 						// Not fatal to the session: the socket is fine and the
 						// next tick retries. Only the cron's view goes stale.
@@ -639,7 +647,7 @@ func RegisterHandler(
 
 				// Handle unsolicited agent messages (no request_id, has action)
 				if msg.Action == "datasource_health_update" {
-					go handleDatasourceHealthUpdate(egCtx, store, accountID, agentType, raw, logger)
+					go handleDatasourceHealthUpdate(egCtx, store, accountID, agentType, agentID, agentSession, raw, logger)
 					continue
 				}
 				if msg.Action == "datasource_inventory" {
@@ -962,6 +970,10 @@ func RegisterHandler(
 			logger.Info("register session ended cleanly", "account", accountID)
 		}
 
+		// This proxy agent's own record: its session ended, whatever the
+		// account-level status below says about the account's other agents.
+		markAgentDisconnected(context.Background(), store, accountID, agentType, agentID, agentSession, logger)
+
 		// —— mark agent as disconnected (only if no newer session has connected) ——
 		discTransitioned, discTenant, _, derr := store.UpdateRelayConnectionStatus(context.Background(), accountID, agentType, false, sessionMark)
 		if derr != nil {
@@ -1034,15 +1046,20 @@ func runAfterDatasourceMessages(ctx context.Context, handle func(), previous ...
 // update, pod restart, network flap) opens a new websocket session, which re-fires
 // the greeting and re-captures the version. Writing the same value every tick would
 // just add churn to a hot row.
-func handleDatasourceHealthUpdate(ctx context.Context, store db.AgentStore, accountID, agentType string, raw []byte, logger *slog.Logger) {
+func handleDatasourceHealthUpdate(ctx context.Context, store db.AgentStore, accountID, agentType, agentID, session string, raw []byte, logger *slog.Logger) {
 	var msg struct {
 		Action      string         `json:"action"`
 		Datasources map[string]any `json:"datasources"`
+		agentFacts
 	}
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		logger.Error("failed to parse datasource health update", "err", err)
 		return
 	}
+
+	// The facts ride on every tick so the relay's record cannot go stale;
+	// the store short-circuits when nothing changed.
+	persistAgentCapabilities(ctx, store, accountID, agentType, agentID, session, msg.agentFacts, logger)
 
 	if len(msg.Datasources) == 0 {
 		return
@@ -1054,6 +1071,86 @@ func handleDatasourceHealthUpdate(ctx context.Context, store db.AgentStore, acco
 	}
 
 	logger.Info("datasource health updated", "account_id", accountID, "datasource_count", len(msg.Datasources))
+}
+
+// agentFacts are the fields a forager reports about itself in its greeting
+// and repeats on every health tick: whether it rejects unsigned messages,
+// the key credentials must be sealed to, and its capability map. Legacy
+// agents send only the capability map, or nothing.
+type agentFacts struct {
+	SigningEnforced       *bool           `json:"signing_enforced"`
+	SecretRefAllowlistSet *bool           `json:"secret_ref_allowlist_set"`
+	EncPublicKey          string          `json:"enc_public_key"`
+	EncKeyID              string          `json:"enc_key_id"`
+	Capabilities          map[string]bool `json:"capabilities"`
+}
+
+// capabilities converts the reported facts to the stored record. A legacy
+// agent that reports none still gets a record (liveness only), so api-server
+// can tell "connected but too old" from "not connected".
+func (f agentFacts) capabilities() db.AgentCapabilities {
+	return db.AgentCapabilities{
+		SigningEnforced:       f.SigningEnforced,
+		SecretRefAllowlistSet: f.SecretRefAllowlistSet,
+		EncPublicKey:          f.EncPublicKey,
+		EncKeyID:              f.EncKeyID,
+		Features:              f.Capabilities,
+	}
+}
+
+// persistAgentCapabilities records that the proxy agent agentID is connected
+// now, with what it reported about itself, on its own agent row. Only proxy
+// agents carry a per-agent record; the k8s agent's status stays per account.
+func persistAgentCapabilities(ctx context.Context, store db.AgentStore, accountID, agentType, agentID, session string, facts agentFacts, logger *slog.Logger) {
+	if agentID == "" || agentType != db.AgentTypeProxy {
+		return
+	}
+	caps := facts.capabilities()
+	stampLiveness(&caps, session)
+	if err := store.UpdateAgentCapabilities(ctx, accountID, agentType, agentID, caps); err != nil {
+		logger.Error("failed to persist agent capabilities", "err", err, "account", accountID, "agent_id", agentID)
+		return
+	}
+	if err := store.TouchAgentSession(ctx, accountID, agentType, agentID, session); err != nil {
+		logger.Error("failed to record agent session liveness", "err", err, "account", accountID, "agent_id", agentID)
+	}
+	logger.Debug("agent capabilities recorded", "account", accountID, "agent_id", agentID, "enc_key_id", caps.EncKeyID)
+}
+
+// touchAgentLiveness refreshes only connected/last_seen, leaving the facts
+// the agent reported as they are.
+func touchAgentLiveness(ctx context.Context, store db.AgentStore, accountID, agentType, agentID, session string, logger *slog.Logger) {
+	if agentID == "" || agentType != db.AgentTypeProxy {
+		return
+	}
+	var caps db.AgentCapabilities
+	stampLiveness(&caps, session)
+	if err := store.UpdateAgentCapabilities(ctx, accountID, agentType, agentID, caps); err != nil && ctx.Err() == nil {
+		logger.Warn("failed to refresh agent liveness", "err", err, "account", accountID, "agent_id", agentID)
+	}
+	// The record above is dropped when a newer replica session wrote last;
+	// this per-session entry is not, so every replica keeps the agent live.
+	if err := store.TouchAgentSession(ctx, accountID, agentType, agentID, session); err != nil && ctx.Err() == nil {
+		logger.Warn("failed to refresh agent session liveness", "err", err, "account", accountID, "agent_id", agentID)
+	}
+}
+
+func stampLiveness(caps *db.AgentCapabilities, session string) {
+	connected := true
+	caps.Connected = &connected
+	caps.LastSeen = time.Now().UTC().Format(time.RFC3339)
+	caps.Session = session
+}
+
+// markAgentDisconnected records that proxy agent agentID's session ended —
+// only if no newer session of the same agent has written since.
+func markAgentDisconnected(ctx context.Context, store db.AgentStore, accountID, agentType, agentID, session string, logger *slog.Logger) {
+	if agentID == "" || agentType != db.AgentTypeProxy {
+		return
+	}
+	if err := store.MarkAgentDisconnected(ctx, accountID, agentType, agentID, session); err != nil {
+		logger.Error("failed to record agent disconnect", "err", err, "account", accountID, "agent_id", agentID)
+	}
 }
 
 // handleDatasourceInventory processes inventory messages from proxy agents

@@ -924,6 +924,13 @@ type ProxyDatasourceConfig struct {
 	Credentials      map[string]string `json:"credentials,omitempty"`
 	CredentialSource string            `json:"credential_source"`
 	CredentialRef    string            `json:"credential_ref,omitempty"`
+
+	// CredentialsEnc carries credentials sealed to the forager's own key at
+	// save time (the `credentials_enc` config value); EncKeyID names that
+	// key. Set instead of Credentials for integrations whose credentials
+	// must never be readable by the relay or the broker.
+	CredentialsEnc string `json:"credentials_enc,omitempty"`
+	EncKeyID       string `json:"enc_key_id,omitempty"`
 }
 
 // PushProxyConfig sends the full datasource config list for an account to the relay server,
@@ -1001,6 +1008,33 @@ func TestProxyDatasourceConfig(accountID string, datasource ProxyDatasourceConfi
 }
 
 func pushProxyConfigAsync(accountID string, datasources []ProxyDatasourceConfig) {
+	failed, queued, err := pushProxyConfig(accountID, datasources)
+	switch {
+	case err != nil:
+		slog.Error("relay: proxy config push failed", "account_id", accountID, "error", err)
+	case queued:
+		slog.Info("relay: proxy config push queued; the agent is offline and syncs on reconnect", "account_id", accountID)
+	default:
+		for _, f := range failed {
+			slog.Error("relay: forager did not apply a datasource",
+				"account_id", accountID, "datasource_id", f.ID, "error_code", f.ErrorCode, "error", f.Error)
+		}
+		slog.Info("relay: proxy config push successful", "account_id", accountID, "failed_datasources", len(failed))
+	}
+}
+
+// PushProxyConfigSync pushes like PushProxyConfig but waits for the
+// forager's per-datasource ack, so a save can fail when the forager could
+// not apply its datasource. queued means the agent was offline and the
+// config syncs on reconnect (no ack yet).
+func PushProxyConfigSync(accountID string, datasources []ProxyDatasourceConfig) (failed []ProxyDatasourceResult, queued bool, err error) {
+	return pushProxyConfig(accountID, datasources)
+}
+
+// ProxyDatasourceResult is one datasource a forager reported as not applied.
+type ProxyDatasourceResult = configSyncDatasourceResult
+
+func pushProxyConfig(accountID string, datasources []ProxyDatasourceConfig) ([]configSyncDatasourceResult, bool, error) {
 	payload := map[string]any{
 		"account_id":  accountID,
 		"datasources": datasources,
@@ -1018,8 +1052,7 @@ func pushProxyConfigAsync(accountID string, datasources []ProxyDatasourceConfig)
 		common.HttpWithTimeout(30*time.Second),
 	)
 	if err != nil {
-		slog.Error("relay: failed to push proxy config", "account_id", accountID, "error", err)
-		return
+		return nil, false, err
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -1027,12 +1060,80 @@ func pushProxyConfigAsync(accountID string, datasources []ProxyDatasourceConfig)
 		}
 	}()
 
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted {
-		slog.Info("relay: proxy config push successful", "account_id", accountID, "status", resp.StatusCode)
-	} else {
-		body, _ := io.ReadAll(resp.Body)
-		slog.Error("relay: proxy config push failed", "account_id", accountID, "status", resp.StatusCode, "body", string(body))
+	switch resp.StatusCode {
+	case http.StatusOK:
+		// 200 carries the forager's ack; it lists each datasource's outcome
+		// (foragers before per-datasource acks send none).
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		// The relay answers 200 with an error envelope when the agent's session
+		// ended before it acked ("agent connection lost"); that is no ack.
+		if reason, isErr := relayErrorReply(body); isErr {
+			return nil, false, fmt.Errorf("the proxy agent did not confirm the config: %s", reason)
+		}
+		failed, sealRejected := parseConfigSyncAck(body)
+		if sealRejected && OnForagerSealRejected != nil {
+			OnForagerSealRejected(accountID)
+		}
+		return failed, false, nil
+	case http.StatusAccepted:
+		return nil, true, nil
+	default:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return nil, false, fmt.Errorf("relay returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+}
+
+// OnForagerSealRejected, when set, is told the account whose forager refused
+// sealed credentials because they were sealed to another key, so they can be
+// sealed again to the key it holds now (see core.RequestForagerReseal).
+var OnForagerSealRejected func(accountID string)
+
+// configSyncDatasourceResult is one datasource's outcome in a forager's
+// config sync ack.
+type configSyncDatasourceResult struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	ErrorCode string `json:"error_code"`
+	Error     string `json:"error"`
+}
+
+// relayErrorReply reports whether a reply is the relay's error envelope
+// ({"action":"error","status_code":502,"data":"…"}) rather than an agent ack.
+func relayErrorReply(body []byte) (string, bool) {
+	var env struct {
+		Action     string `json:"action"`
+		StatusCode int    `json:"status_code"`
+		Data       any    `json:"data"`
+	}
+	if json.Unmarshal(body, &env) != nil {
+		return "", false
+	}
+	if env.Action == "error" || env.StatusCode >= 400 {
+		return fmt.Sprint(env.Data), true
+	}
+	return "", false
+}
+
+// parseConfigSyncAck returns the datasources a forager's ack reports as not
+// applied, and whether any was refused for being sealed to another key.
+func parseConfigSyncAck(body []byte) (failed []configSyncDatasourceResult, sealRejected bool) {
+	var ack struct {
+		Datasources []configSyncDatasourceResult `json:"datasources"`
+	}
+	if json.Unmarshal(body, &ack) != nil {
+		return nil, false
+	}
+	for _, d := range ack.Datasources {
+		if d.Status == "ok" {
+			continue
+		}
+		failed = append(failed, d)
+		switch d.ErrorCode {
+		case "key_mismatch", "sealed_for_other_datasource", "no_encryption_key":
+			sealRejected = true
+		}
+	}
+	return failed, sealRejected
 }
 
 // ExecuteProxy sends a request to the proxy agent (forager) via the relay server.

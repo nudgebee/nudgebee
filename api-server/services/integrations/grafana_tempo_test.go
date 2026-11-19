@@ -140,3 +140,23 @@ func TestGetGrafanaTempoConfig_RequiresAccount(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "account_id is required")
 }
+
+// The forager-auth table in core reads Tempo's config by its own key names;
+// a renamed key here would make it build the forager datasource from an
+// empty value.
+func TestGrafanaTempo_ForagerAuthFieldsMatchSchema(t *testing.T) {
+	fields, ok := core.ForagerAuthFields("grafana_tempo")
+	require.True(t, ok)
+	assert.Equal(t, GrafanaTempoConfigURL, fields["url"])
+	assert.Equal(t, GrafanaTempoConfigAuthType, fields["auth_type"])
+	assert.Equal(t, GrafanaTempoConfigUsername, fields["username"])
+	assert.Equal(t, GrafanaTempoConfigPassword, fields["password"])
+	assert.Equal(t, GrafanaTempoConfigToken, fields["token"])
+	assert.Equal(t, GrafanaTempoConfigInsecure, fields["tls_skip_verify"])
+
+	schema := GrafanaTempo{}.ConfigSchema()
+	for role, key := range fields {
+		_, inSchema := schema.Properties[key]
+		assert.True(t, inSchema, "%s key %q is not in Tempo's schema", role, key)
+	}
+}

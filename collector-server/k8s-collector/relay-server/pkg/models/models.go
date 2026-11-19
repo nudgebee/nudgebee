@@ -178,6 +178,13 @@ type DatasourceConfig struct {
 	Credentials      map[string]string `json:"credentials,omitempty"`    // username, password, bearer_token, etc.
 	CredentialSource string            `json:"credential_source"`        // cloud_push, local, aws_sm, gcp_sm, azure_kv
 	CredentialRef    string            `json:"credential_ref,omitempty"` // secret name/path for cloud SM sources
+
+	// CredentialsEnc is the credentials api-server sealed to the forager's key
+	// (#44486), and EncKeyID names that key. The relay passes both through
+	// unopened; without them here, decoding api-server's push or pre-save
+	// test would drop the sealed credentials silently.
+	CredentialsEnc string `json:"credentials_enc,omitempty"`
+	EncKeyID       string `json:"enc_key_id,omitempty"`
 }
 
 // DatasourceConfigPush is the message sent to proxy agents over WebSocket
