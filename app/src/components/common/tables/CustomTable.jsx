@@ -207,7 +207,7 @@ export const buildResizeTableSx = ({ totalTableWidth, isResizing, stickyFirstCol
     zIndex: 3,
     // Match the header fill so the sticky last column doesn't expose a white
     // strip while other columns scroll underneath.
-    background: `color-mix(in srgb, ${ds.teal[50]} 50%, var(--ds-background-100))`,
+    background: ds.blue[100],
   },
   'tbody tr td:last-of-type': {
     position: 'sticky',
@@ -1211,7 +1211,7 @@ const CustomTable = ({
                   fontFamily: 'var(--ds-font-display)',
                   lineHeight: '17px',
                   color: ds.gray[700],
-                  background: ds.teal[50],
+                  background: ds.blue[100],
                   // Suppress MUI's default TableCell bottom border — the
                   // outline is painted via box-shadow below so it can follow
                   // the rounded corners (borders on td/th with
