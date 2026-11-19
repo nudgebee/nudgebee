@@ -12,6 +12,7 @@ import Auth0Provider from 'next-auth/providers/auth0';
 import { Client } from 'ldapts';
 import axios from 'axios';
 import { isSessionRevoked, logRevokeFailed, revokeAllUserSessions } from '@lib/sessionRevocation';
+import { throttleEmailSignIn } from '@lib/signInThrottle';
 
 import {
   updateUserAccountAccessed,
@@ -1762,7 +1763,7 @@ export const authOptions: NextAuthOptions = {
   },
 };
 
-export default (req: NextApiRequest, res: NextApiResponse) => {
+export default async (req: NextApiRequest, res: NextApiResponse) => {
   // Protect magic link tokens from email security scanners (SafeLinks, Proofpoint, etc.)
   // Scanners first send HEAD, then follow up with GET using a spoofed browser user-agent.
   // The HEAD guard alone is insufficient — scanners consume the one-time token via GET
@@ -1807,6 +1808,12 @@ export default (req: NextApiRequest, res: NextApiResponse) => {
       return;
     }
   }
+  // Bound magic-link emails per client and per address before NextAuth writes
+  // a verification token or sends anything.
+  if (await throttleEmailSignIn(req, res)) {
+    return;
+  }
+
   // Audit events raised in the NextAuth callbacks read the client address from here.
   return runWithAuthRequest(req, () => NextAuth(req, res, authOptions));
 };

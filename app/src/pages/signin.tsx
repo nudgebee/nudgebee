@@ -220,11 +220,14 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
         // NextAuth's email request step passes the Error itself, so a suspended
         // user's error reads "Error: User Account is suspended".
         const suspended = result.error.includes('User Account is suspended');
+        // 'TooManyRequests' comes from the magic-link throttle (@lib/signInThrottle).
         const errorMessage =
           result.error === 'AccessDenied'
             ? 'Unable to find user.'
             : suspended
             ? 'This account has been suspended. Please contact your administrator.'
+            : result.error === 'TooManyRequests'
+            ? 'Too many sign-in links requested. Wait a few minutes, then try again.'
             : 'Unable to send email. Please try again later or contact your administrator.';
         setHelperText((prev) => ({
           ...prev,

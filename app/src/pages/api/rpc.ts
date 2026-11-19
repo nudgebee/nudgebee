@@ -11,7 +11,8 @@ import {
   traceIdFromTraceparent,
 } from '@lib/rpcGateway';
 import { TENANT_CHANGED_CODE, TENANT_CHANGED_MESSAGE } from '@lib/tabTenant';
-import { clientGone } from '@lib/graphqlGatewayHandler';
+import { clientGone, jwtSubject } from '@lib/graphqlGatewayHandler';
+import { checkIdentityRateLimit, checkPreAuthRateLimit } from '@lib/rateLimitHooks';
 
 // JSON-RPC 2.0 gateway. Thin protocol shell — auth, route lookup, envelope
 // construction and upstream forwarding live in @lib/rpcGateway, shared with
@@ -26,6 +27,7 @@ const RPC_AUTH_ERROR = -32001;
 const RPC_UPSTREAM_ERROR = -32002;
 const RPC_FORBIDDEN = -32003;
 const RPC_TENANT_CHANGED = -32004;
+const RPC_RATE_LIMITED = -32005;
 
 const SLOW_THRESHOLD_MS = 500;
 
@@ -36,6 +38,13 @@ function rpcError(id: unknown, code: number, message: string, data?: unknown) {
 }
 function rpcResult(id: unknown, result: unknown) {
   return { jsonrpc: '2.0', id: id ?? null, result };
+}
+
+// 429 with Retry-After, so a script that reads status codes can back off. The
+// budgets are EE (see @lib/rateLimitHooks); an OSS build never reaches this.
+function sendRateLimited(res: NextApiResponse, id: unknown, retryAfterSec: number) {
+  res.setHeader('Retry-After', String(retryAfterSec));
+  res.status(429).json(rpcError(id, RPC_RATE_LIMITED, 'rate_limited', { retry_after_sec: retryAfterSec }));
 }
 
 // bodyParser sizeLimit kept in sync with /api/graphql so non-browser callers
@@ -78,6 +87,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const timing: Record<string, number> = {};
     let methodForLog = 'unknown';
     let rpcId: unknown = null;
+    // Who made the call, for the per-request log line: lets an alert count
+    // calls per user or tenant, and shows which calls came from an API key.
+    let authKind = 'none';
+    let userIdForLog = '';
+    let tenantIdForLog = '';
 
     res.setHeader('traceparent', traceParent);
     res.setHeader('X-Request-ID', requestId);
@@ -106,6 +120,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // Optional passthrough of the GraphQL selection string for handlers that
       // still parse `request_query` to determine which columns to return.
       const requestQuery = typeof body._query === 'string' ? (body._query as string) : '';
+
+      // --- Throttle before authentication ---
+      // authenticateRequest hashes and looks up a bearer token on every call,
+      // so an unauthenticated flood should not get that far.
+      const preAuthCheck = await checkPreAuthRateLimit(req, 'rpc');
+      if (!preAuthCheck.allowed) {
+        span.setAttribute('ratelimit.denied', preAuthCheck.deniedBy ?? 'preauth');
+        sendRateLimited(res, rpcId, preAuthCheck.retryAfterSec);
+        return;
+      }
 
       // --- Authenticate ---
       const authSpan = tracer.startSpan('authenticateUser', undefined, trace.setSpan(context.active(), span));
@@ -145,6 +169,22 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         res.status(401).json(rpcError(rpcId, RPC_AUTH_ERROR, 'not_authenticated'));
         return;
       }
+      // A bearer is only ever an `sk-nb-` API key here; the browser sends a cookie.
+      authKind = auth.token ? 'api_key' : 'session';
+      const sessionVariables = buildSessionVariables(auth.jwt);
+      const tenantId = sessionVariables.tenant_id;
+      const userId = sessionVariables.user_id;
+      userIdForLog = userId;
+      tenantIdForLog = tenantId;
+
+      // --- Per-caller budget ---
+      const userCheck = await checkIdentityRateLimit(req, jwtSubject(auth.jwt), 'rpc');
+      if (!userCheck.allowed) {
+        span.setAttribute('ratelimit.denied', userCheck.deniedBy ?? 'user');
+        sendRateLimited(res, rpcId, userCheck.retryAfterSec);
+        return;
+      }
+
       // A tab left on a tenant that another tab switched away from: refuse
       // rather than act for the cookie's tenant on the old tenant's ids.
       const staleTenant = staleTabTenant(req, auth.jwt);
@@ -152,10 +192,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         res.status(409).json(rpcError(rpcId, RPC_TENANT_CHANGED, TENANT_CHANGED_MESSAGE, { code: TENANT_CHANGED_CODE, tenant: staleTenant }));
         return;
       }
-      const sessionVariables = buildSessionVariables(auth.jwt);
-      const tenantId = sessionVariables.tenant_id;
-      const userId = sessionVariables.user_id;
-
       // --- Forward to upstream ---
       const fetchSpan = tracer.startSpan('rpc-upstream', undefined, trace.setSpan(context.active(), span));
       const tFetch = performance.now();
@@ -265,7 +301,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // trace_id from the forwarded traceparent (00-<trace_id>-<span_id>-<flags>)
       // so this line joins the backend services' logs for the same request in Loki.
       const traceId = traceParent.split('-')[1] || '';
-      logFn(`[rpc-proxy] ${methodForLog} ${totalMs}ms trace_id=${traceId}`, JSON.stringify(timing));
+      logFn(
+        `[rpc-proxy] ${methodForLog} ${totalMs}ms trace_id=${traceId} status=${res.statusCode} auth=${authKind} user_id=${userIdForLog} tenant_id=${tenantIdForLog}`,
+        JSON.stringify(timing)
+      );
       span.end();
     }
   });
