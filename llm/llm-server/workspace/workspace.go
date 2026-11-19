@@ -595,8 +595,10 @@ func (w *workspaceManager) CreateWorkspace(ctx *security.RequestContext, account
 	// Operator-configured extra env (comma-separated KEY=VALUE) — the rollout
 	// knob for code-analysis feature flags. Existing pods keep their env until
 	// replaced; delete workspace pods after changing this to apply it.
-	if config.Config.LlmServerCodeAgentExtraEnv != "" {
-		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, ParseExtraEnv(config.Config.LlmServerCodeAgentExtraEnv)...)
+	extraEnv := ParseExtraEnv(config.Config.LlmServerCodeAgentExtraEnv)
+	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, extraEnv...)
+	if env, ok := goMemLimitEnv(config.Config.LlmServerWorkspaceResourceLimitMemory, extraEnv); ok {
+		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, env)
 	}
 
 	if config.Config.LlmServerCodeAgentImagePullSecret != "" {
@@ -770,6 +772,26 @@ func workspaceStorageSizeLimit() (*resource.Quantity, error) {
 		return nil, err
 	}
 	return &limit, nil
+}
+
+// goMemLimitEnv returns GOMEMLIMIT at 90% of the workspace memory limit. Go does
+// not read the cgroup cap, so without it the agent's heap grows until the pod is
+// OOMKilled instead of collecting harder near the limit. A GOMEMLIMIT in the
+// operator's extra env wins, and no memory limit means none is set.
+func goMemLimitEnv(memoryLimit string, extraEnv []corev1.EnvVar) (corev1.EnvVar, bool) {
+	for _, e := range extraEnv {
+		if e.Name == "GOMEMLIMIT" {
+			return corev1.EnvVar{}, false
+		}
+	}
+	if memoryLimit == "" {
+		return corev1.EnvVar{}, false
+	}
+	limit, err := resource.ParseQuantity(memoryLimit)
+	if err != nil || limit.Value() <= 0 {
+		return corev1.EnvVar{}, false
+	}
+	return corev1.EnvVar{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}, true
 }
 
 func buildWorkspaceResources() corev1.ResourceRequirements {
