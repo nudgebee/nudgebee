@@ -167,6 +167,69 @@ def test_a_post_is_markdown_converted_as_an_investigation_is():
     assert "```\nkubectl patch cm a\n```" in section and "`TALLY_MODE`" in section
 
 
+def test_a_long_root_cause_is_chunked_not_truncated():
+    long_text = " ".join(f"word{i}" for i in range(1000))
+    post = rt.Post(text=long_text, sections=[rt.Section(text="Option A")])
+    result = rt.blocks(post)
+
+    text_blocks = [b for b in result if b["type"] == "section" and "Option A" not in b["text"]["text"]]
+    assert len(text_blocks) > 1, "a long write-up must span more than one block"
+    assert all(len(b["text"]["text"]) <= 3000 for b in text_blocks), "each block must respect Slack's own limit"
+    rejoined = "".join(b["text"]["text"] for b in text_blocks)
+    assert rejoined.replace(" ", "").replace("\n", "") == long_text.replace(" ", ""), "no words were dropped"
+    assert any("Option A" in b["text"]["text"] for b in result), "the fix option still follows the write-up"
+
+
+def test_a_long_fix_option_is_chunked_not_truncated():
+    long_option = " ".join(f"step{i}" for i in range(1000))
+    button = rt.Button(kind="pick", label="Use this fix", option=1)
+    post = rt.Post(text="short", sections=[rt.Section(text=long_option, button=button)])
+    result = rt.blocks(post)
+
+    option_blocks = [b for b in result if b["type"] == "section" and "short" not in b["text"]["text"]]
+    assert len(option_blocks) > 1, "a long option must span more than one block"
+    assert all(len(b["text"]["text"]) <= 3000 for b in option_blocks)
+    rejoined = "".join(b["text"]["text"] for b in option_blocks)
+    assert rejoined.replace(" ", "").replace("\n", "") == long_option.replace(" ", ""), "no words were dropped"
+    assert sum("accessory" in b for b in option_blocks) == 1, "the button sits on exactly one of the option's blocks"
+    assert "accessory" in option_blocks[-1], "the button sits on the option's last block"
+
+
+def test_options_that_do_not_fit_leave_a_note_instead_of_dropping_silently(monkeypatch):
+    monkeypatch.setattr(rt, "MAX_SECTIONS", 1)
+    long_option = " ".join(f"step{i}" for i in range(1000))  # needs more than one block
+    post = rt.Post(text="short", sections=[rt.Section(text=long_option), rt.Section(text="Option B")])
+    result = rt.blocks(post)
+
+    section_texts = [b["text"]["text"] for b in result if b["type"] == "section"]
+    assert not any("step0" in t or "Option B" in t for t in section_texts), "neither option that didn't fit is shown"
+    assert any("2 more options didn't fit in this message" in t for t in section_texts)
+
+
+def test_the_note_still_shows_when_budget_lands_on_exactly_zero(monkeypatch):
+    """The included options can exactly exhaust the budget (not just overshoot it); the note must still show,
+    not only when a block of slack happens to be left over."""
+    monkeypatch.setattr(rt, "MAX_SECTIONS", 1)
+    post = rt.Post(text="short", sections=[rt.Section(text="Option A"), rt.Section(text="Option B")])
+    result = rt.blocks(post)
+
+    section_texts = [b["text"]["text"] for b in result if b["type"] == "section"]
+    assert "Option A" in section_texts, "the option that fit is shown"
+    assert "Option B" not in section_texts, "the option that didn't fit is dropped"
+    assert any("1 more option didn't fit in this message" in t for t in section_texts)
+
+
+def test_a_long_status_footer_is_chunked_not_truncated():
+    long_status = " ".join(f"note{i}" for i in range(1000))
+    post = rt.Post(text="short", status=long_status)
+    result = rt.blocks(post)
+
+    context_blocks = [b for b in result if b["type"] == "context"]
+    assert len(context_blocks) > 1, "a long status must span more than one context block"
+    rejoined = "".join(b["elements"][0]["text"] for b in context_blocks)
+    assert rejoined.replace(" ", "").replace("\n", "") == long_status.replace(" ", ""), "no words were dropped"
+
+
 def test_a_plan_is_posted_once_in_the_alerts_thread(db, slack):
     alert_row(db)
     assert rt.deliver(posts()) == "posted"

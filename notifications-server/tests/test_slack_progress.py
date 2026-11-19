@@ -193,6 +193,12 @@ class TestTaskTitle:
     def test_thought_whitespace_collapsed(self):
         assert slack_progress._task_title("get_pod_logs", "checking\nlogs   for  crash") == "Checking logs for crash"
 
+    def test_trailing_full_stop_is_dropped(self):
+        assert slack_progress._task_title("get_pod_logs", "checking logs for crash.") == "Checking logs for crash"
+
+    def test_trailing_question_mark_is_dropped(self):
+        assert slack_progress._task_title("get_pod_logs", "is the pod healthy?") == "Is the pod healthy"
+
     def test_thought_truncated_with_ellipsis(self):
         title = slack_progress._task_title("get_pod_logs", "x" * 100)
         assert len(title) == slack_progress._TASK_TITLE_CHAR_LIMIT

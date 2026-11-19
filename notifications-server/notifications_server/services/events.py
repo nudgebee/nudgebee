@@ -2048,6 +2048,16 @@ class Events:
                     ContextBlock(text="_Reply by mentioning me in this thread with your answer._")
                 )
 
+            # An event-analysis clarification (surfaced from the event-<fingerprint> conversation by
+            # actions_common._surface_event_clarification, not a real llm-server webhook) carries its own
+            # investigation link on the payload -- the final write-up always has one, but this path otherwise
+            # posted with none at all when the clarification was the first thing shown in the thread.
+            investigation_url = getattr(payload, "investigation_url", None)
+            if investigation_url:
+                blocks += Transformer.to_slack(
+                    ContextBlock(text=f"<{investigation_url}|View in {settings.urls.branding_name}>")
+                )
+
             if cached_entry:
                 event_cache.update_event_entry(thread_ts, agent_id=agent_id, message_id=message_id)
                 # An "Ask Nubi to Analyse!" run resumes a distinct

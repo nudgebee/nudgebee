@@ -679,6 +679,10 @@ def _task_title(tool_name, thought=None, status=None, parameters=None):
         title = _AND_WORD.sub("&", title)
         title = _MARKDOWN_WRAPPER_CHARS.sub("", title) or title
         title = title[:1].upper() + title[1:]
+        # The thought is free LLM prose (a full sentence, trailing "."), but a
+        # task title is a heading - drop the sentence-ending punctuation it
+        # carries over.
+        title = title.rstrip(".!?") or title
     else:
         command = _command_from_parameters(parameters, tool_name)
         if command:

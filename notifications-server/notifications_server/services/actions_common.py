@@ -898,6 +898,9 @@ def _surface_event_clarification(service, context, user_id, fingerprint):
                 ),
                 conversation_id=session_id,
                 session_id=session_id,
+                # handle_followup_response has no other way to reach this: a clarification surfaced here has no
+                # final write-up to carry the link if this is the first thing posted in the thread.
+                investigation_url=investigation_url(context.event_id),
             )
             service.event_service.handle_followup_response(
                 payload, entry, context.channel_id, context.thread_ts, context.team_id
