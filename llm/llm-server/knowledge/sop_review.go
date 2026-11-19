@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -26,6 +28,7 @@ import (
 	"nudgebee/llm/tools/core"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -1273,6 +1276,354 @@ var saveSOPReview = func(ctx context.Context, accountId, kbId, reviewedBy string
 		accountId, kbId, review.DocumentRef, review.DocumentId, review.DocumentKey, review.ContentHash, review.Truncated, string(raw), reviewer)
 	if err != nil {
 		return fmt.Errorf("kb: failed to store the document review: %w", err)
+	}
+	return nil
+}
+
+// SOPListSummary is the header of an account's SOP list. It is counted from
+// Postgres alone, so it reads the same whether or not the search index answers.
+// AverageCoverage is the mean of the reviewed SOPs' coverage, unweighted.
+type SOPListSummary struct {
+	SOPs              int `json:"sops"`
+	Reviewed          int `json:"reviewed"`
+	AverageCoverage   int `json:"average_coverage"`
+	NoCapabilitySteps int `json:"no_capability_steps"`
+}
+
+// SOPListItem is one SOP of the list, with its latest stored review when it has
+// one. DocumentId is the document's current id, empty when the search index could
+// not say what it is; the plan can only be opened with it.
+type SOPListItem struct {
+	KbId               string  `json:"kb_id"`
+	KbName             string  `json:"kb_name"`
+	KbType             string  `json:"kb_type"`
+	IntegrationId      *string `json:"integration_id"`
+	OrgKB              bool    `json:"org_kb"`
+	DocumentId         string  `json:"document_id"`
+	DocumentRef        string  `json:"document_ref"`
+	DocumentKey        string  `json:"document_key"`
+	NoteCategory       string  `json:"note_category"`
+	Title              string  `json:"title"`
+	Url                *string `json:"url"`
+	Reviewed           bool    `json:"reviewed"`
+	Version            string  `json:"version"`
+	ReviewedAt         string  `json:"reviewed_at"`
+	ReviewedBy         string  `json:"reviewed_by"`
+	AutomatablePercent int     `json:"automatable_percent"`
+	NeedsApproval      int     `json:"needs_approval"`
+	NoCapability       int     `json:"no_capability"`
+	NoIntegration      int     `json:"no_integration"`
+}
+
+// SOPList is every SOP of the account's knowledge bases (#44658). Truncated says
+// only the first sopListMaxItems rows are listed; the summary still counts all.
+type SOPList struct {
+	Summary   SOPListSummary `json:"summary"`
+	Items     []SOPListItem  `json:"items"`
+	Truncated bool           `json:"truncated"`
+}
+
+const (
+	sopListMaxItems = 500
+	// Ids sent per lookup, and the smallest batch an incomplete lookup is retried in.
+	sopListLookupBatch    = 25
+	sopListLookupMinBatch = 5
+)
+
+// sopListRow is one SOP as Postgres has it: the document, its mark, and its
+// latest stored review (zero when it has none).
+type sopListRow struct {
+	Ref           string         `db:"ref"`
+	NoteCategory  string         `db:"note_category"`
+	ReviewKbId    sql.NullString `db:"review_kb_id"`
+	DocumentId    sql.NullString `db:"document_id"`
+	Title         sql.NullString `db:"title"`
+	ContentHash   sql.NullString `db:"content_hash"`
+	ReviewedBy    sql.NullString `db:"reviewed_by"`
+	ReviewedAt    sql.NullTime   `db:"reviewed_at"`
+	Automatable   int            `db:"automatable_percent"`
+	NeedsApproval int            `db:"needs_approval"`
+	NoCapability  int            `db:"no_capability"`
+	NoIntegration int            `db:"no_integration"`
+}
+
+type sopListKB struct {
+	Id            string  `db:"id"`
+	Name          string  `db:"name"`
+	KBType        string  `db:"kb_type"`
+	IntegrationId *string `db:"integration_id"`
+	NoteCategory  string  `db:"note_category"`
+	OrgKB         bool    `db:"org_kb"`
+}
+
+// ListSOPReviews lists every SOP in the knowledge bases the account reads, with
+// each one's latest stored review, under a summary of them.
+//
+// A document is an SOP by the precedence knowledgeDocumentPurpose follows: the
+// user's mark (the account's over the tenant's), else a manual knowledge base's
+// category, else the classifier's kind on an integration page. A document with a
+// stored review is listed too, unless the user marked it fact or excluded. Pages
+// that read as procedures only by their title are not listed until marked or
+// reviewed (docs/architecture-decisions.md).
+//
+// Marks, labels and reviews are all read for the knowledge bases visible to the
+// account, through the scope kbDocumentsCollection authorises with. Reviews are
+// the account's own and found by document_ref, so a review made through one
+// knowledge base row is seen through another row of the same collection.
+func ListSOPReviews(sc *security.RequestContext, accountId string) (*SOPList, error) {
+	if accountId == "" {
+		return nil, ErrKBAccountIDRequired
+	}
+	if !sc.GetSecurityContext().CanReadAccountData(accountId, kbModule) {
+		return nil, ErrKBUnauthorized
+	}
+	dbms, err := knowledgeDatabase(common.Metastore)
+	if err != nil {
+		return nil, fmt.Errorf("kb: failed to get database manager: %w", err)
+	}
+	scope, scopeArgs := KBAccountScope("kb", 1, 2, VisibleOrgKnowledgebaseIDs(sc.GetContext(), accountId))
+	var kbs []sopListKB
+	if err := dbms.Db.SelectContext(sc.GetContext(), &kbs,
+		`SELECT kb.id, kb.name, kb.kb_type, kb.integration_id, COALESCE(kb.note_category, '') AS note_category,
+		        (kb.account_id IS NULL) AS org_kb
+		   FROM llm_knowledgebases kb
+		  WHERE `+scope+` AND kb.status <> 'archived'
+		  ORDER BY (kb.account_id IS NULL) DESC, kb.name, kb.id`,
+		append([]any{accountId}, scopeArgs...)...); err != nil {
+		return nil, fmt.Errorf("kb: failed to list knowledge bases for the SOP list: %w", err)
+	}
+
+	// One knowledge base row per collection, the organisation's first: a legacy
+	// per-account row of the same integration holds the same documents.
+	byId := map[string]sopListKB{}
+	byCollection := map[string]sopListKB{}
+	// Empty rather than nil: a nil slice is sent as NULL, and "<> ALL(NULL)" excludes every row.
+	collections, manualRefs, manualSOPs, manualFacts, kbIds := []string{}, []string{}, []string{}, []string{}, []string{}
+	for _, kb := range kbs {
+		byId[kb.Id] = kb
+		kbIds = append(kbIds, kb.Id)
+		switch kb.KBType {
+		case KBTypeManual:
+			ref := "kb:" + kb.Id
+			manualRefs = append(manualRefs, ref)
+			switch kb.NoteCategory {
+			case KBNoteCategorySOP:
+				manualSOPs = append(manualSOPs, ref)
+			case KBNoteCategoryFact:
+				manualFacts = append(manualFacts, ref)
+			}
+		case KBTypeIntegration:
+			collection := kbCollectionName(kb.KBType, kb.IntegrationId, kb.Id)
+			if _, seen := byCollection[collection]; !seen && markableCollection(collection) {
+				byCollection[collection] = kb
+				collections = append(collections, collection)
+			}
+		}
+	}
+
+	var rows []sopListRow
+	err = dbms.Db.SelectContext(sc.GetContext(), &rows, `
+		WITH marks AS (
+			SELECT DISTINCT ON (document_key) document_key, note_category
+			  FROM llm_kb_capability_entries
+			 WHERE entry_type = 'kb_document_mark' AND split_part(document_key, '|', 1) = ANY($2::text[])
+			   AND (account_id = $1
+			        OR (account_id IS NULL AND tenant_id = (SELECT tenant FROM cloud_accounts WHERE id = $1)))
+			 ORDER BY document_key, account_id NULLS LAST
+		), reviews AS (
+			SELECT DISTINCT ON (r.document_ref) r.document_ref, r.kb_id, r.document_id, r.review->>'title' AS title,
+			       r.content_hash, COALESCE(u.display_name, '') AS reviewed_by, r.created_at,
+			       COALESCE((r.review->'coverage'->>'automatable_percent')::int, 0) AS automatable_percent,
+			       COALESCE((r.review->'coverage'->>'needs_approval')::int, 0) AS needs_approval,
+			       COALESCE((r.review->'coverage'->>'no_capability')::int, 0) AS no_capability,
+			       COALESCE((r.review->'coverage'->>'no_integration')::int, 0) AS no_integration
+			  FROM llm_sop_reviews r
+			  LEFT JOIN users u ON u.id = r.reviewed_by
+			 WHERE r.account_id = $1
+			   AND (split_part(r.document_ref, '|', 1) = ANY($2::text[])
+			        OR r.document_ref = ANY($3::text[])
+			        OR (strpos(r.document_ref, '|') = 0 AND r.document_ref NOT LIKE 'kb:%' AND r.kb_id::text = ANY($6::text[])))
+			 ORDER BY r.document_ref, r.created_at DESC
+		), sops AS (
+			SELECT document_key AS ref FROM marks WHERE note_category = 'sop'
+			UNION
+			SELECT l.document_key FROM llm_kb_capability_entries l
+			 WHERE l.entry_type = 'kb_document' AND l.collection_name = ANY($2::text[]) AND l.kinds[1] = 'sop'
+			   AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.document_key = l.document_key)
+			UNION
+			SELECT unnest($4::text[])
+			UNION
+			SELECT r.document_ref FROM reviews r
+			 WHERE r.document_ref <> ALL($5::text[])
+			   AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.document_key = r.document_ref
+			                                         AND m.note_category IN ('fact', 'excluded'))
+		)
+		SELECT s.ref, COALESCE(m.note_category, '') AS note_category, r.kb_id::text AS review_kb_id, r.document_id,
+		       r.title, r.content_hash, r.reviewed_by, r.created_at AS reviewed_at,
+		       COALESCE(r.automatable_percent, 0) AS automatable_percent, COALESCE(r.needs_approval, 0) AS needs_approval,
+		       COALESCE(r.no_capability, 0) AS no_capability, COALESCE(r.no_integration, 0) AS no_integration
+		  FROM sops s
+		  LEFT JOIN marks m ON m.document_key = s.ref
+		  LEFT JOIN reviews r ON r.document_ref = s.ref`,
+		accountId, pq.Array(collections), pq.Array(manualRefs), pq.Array(manualSOPs), pq.Array(manualFacts), pq.Array(kbIds))
+	if err != nil {
+		return nil, fmt.Errorf("kb: failed to list the account's SOPs: %w", err)
+	}
+
+	list := &SOPList{Items: []SOPListItem{}}
+	coverage := 0
+	for _, row := range rows {
+		item, ok := sopListItem(row, byId, byCollection)
+		if !ok {
+			continue
+		}
+		list.Items = append(list.Items, item)
+		list.Summary.SOPs++
+		if item.Reviewed {
+			list.Summary.Reviewed++
+			coverage += item.AutomatablePercent
+			list.Summary.NoCapabilitySteps += item.NoCapability
+		}
+	}
+	if list.Summary.Reviewed > 0 {
+		list.Summary.AverageCoverage = int(math.Round(float64(coverage) / float64(list.Summary.Reviewed)))
+	}
+	// Reviewed first, newest review first; then the rest by knowledge base and document.
+	sort.SliceStable(list.Items, func(i, j int) bool {
+		a, b := list.Items[i], list.Items[j]
+		if a.Reviewed != b.Reviewed {
+			return a.Reviewed
+		}
+		if a.ReviewedAt != b.ReviewedAt {
+			return a.ReviewedAt > b.ReviewedAt
+		}
+		if a.KbName != b.KbName {
+			return a.KbName < b.KbName
+		}
+		return a.DocumentRef < b.DocumentRef
+	})
+	if len(list.Items) > sopListMaxItems {
+		list.Items, list.Truncated = list.Items[:sopListMaxItems], true
+	}
+	resolveSOPListDocuments(sc, list.Items)
+	return list, nil
+}
+
+// sopListItem places a row in its knowledge base. ok is false when the row's
+// knowledge base is not one the account sees, which the query already rules out.
+func sopListItem(row sopListRow, byId, byCollection map[string]sopListKB) (SOPListItem, bool) {
+	item := SOPListItem{DocumentRef: row.Ref, NoteCategory: row.NoteCategory, Title: row.Title.String}
+	var kb sopListKB
+	var ok bool
+	switch {
+	case strings.HasPrefix(row.Ref, "kb:"):
+		// A manual knowledge base is one document, opened by the knowledge base's own id.
+		kb, ok = byId[strings.TrimPrefix(row.Ref, "kb:")]
+		item.DocumentId, item.Title = kb.Id, kb.Name
+	case strings.Contains(row.Ref, "|"):
+		collection, rest, _ := strings.Cut(row.Ref, "|")
+		kb, ok = byCollection[collection]
+		item.DocumentKey = row.Ref
+		if item.Title == "" {
+			item.Title = rest
+		}
+	default:
+		// A page with no stable key was reviewed under its point id, the only id it has.
+		kb, ok = byId[row.ReviewKbId.String]
+		item.DocumentId = row.Ref
+		if item.Title == "" {
+			item.Title = row.Ref
+		}
+	}
+	if !ok {
+		return item, false
+	}
+	item.KbId, item.KbName, item.KbType, item.IntegrationId, item.OrgKB = kb.Id, kb.Name, kb.KBType, kb.IntegrationId, kb.OrgKB
+	if row.ReviewedAt.Valid {
+		item.Reviewed = true
+		item.ReviewedAt = row.ReviewedAt.Time.UTC().Format(time.RFC3339)
+		item.ReviewedBy = row.ReviewedBy.String
+		item.Version = sopReviewVersion(row.ContentHash.String)
+		item.AutomatablePercent, item.NeedsApproval = row.Automatable, row.NeedsApproval
+		item.NoCapability, item.NoIntegration = row.NoCapability, row.NoIntegration
+	}
+	return item, true
+}
+
+// resolveSOPListDocuments asks the search index for each integration page's
+// current id, title and link: a page's id changes when it is re-synced, and a
+// page never reviewed has no title in Postgres. It only decorates the rows; a
+// page the index does not return keeps its row, with no id to open it by.
+func resolveSOPListDocuments(sc *security.RequestContext, items []SOPListItem) {
+	wanted := map[string][]int{}
+	byCollection := map[string][]string{}
+	var collections []string
+	for i, item := range items {
+		if item.DocumentKey == "" {
+			continue
+		}
+		collection, value, _ := strings.Cut(item.DocumentKey, "|")
+		if _, seen := byCollection[collection]; !seen {
+			collections = append(collections, collection)
+		}
+		if _, seen := wanted[item.DocumentKey]; !seen {
+			byCollection[collection] = append(byCollection[collection], value)
+		}
+		wanted[item.DocumentKey] = append(wanted[item.DocumentKey], i)
+	}
+	for _, collection := range collections {
+		if err := lookupSOPListBatch(sc, collection, byCollection[collection], sopListLookupBatch, items, wanted); err != nil {
+			sc.GetLogger().Warn("kb: cannot look up the SOP list's documents", "error", err, "collection", collection)
+		}
+	}
+}
+
+// lookupSOPListBatch looks up one collection's pages size at a time. A lookup
+// that read only part of what matched is sent again for the pages it missed, in
+// halves, down to sopListLookupMinBatch.
+func lookupSOPListBatch(sc *security.RequestContext, collection string, values []string, size int, items []SOPListItem, wanted map[string][]int) error {
+	for start := 0; start < len(values); start += size {
+		batch := values[start:min(start+size, len(values))]
+		lookup := sopDocumentLookup{Collections: []string{collection}}
+		for _, v := range batch {
+			if isHTTPURL(v) {
+				lookup.Urls = append(lookup.Urls, v)
+			} else {
+				lookup.SourceIds = append(lookup.SourceIds, v)
+			}
+		}
+		matches, complete, err := lookupKBDocuments(sc.GetContext(), lookup)
+		if err != nil {
+			return err
+		}
+		for _, m := range matches {
+			var sourceID string
+			if m.SourceId != nil {
+				sourceID = *m.SourceId
+			}
+			key := DocumentKey(m.Collection, sourceID, m.Url)
+			for _, i := range wanted[key] {
+				if items[i].DocumentId != "" {
+					continue
+				}
+				items[i].DocumentId, items[i].Url = m.Id, m.Url
+				if m.Title != nil && *m.Title != "" {
+					items[i].Title = *m.Title
+				}
+			}
+		}
+		if complete || size <= sopListLookupMinBatch {
+			continue
+		}
+		var missed []string
+		for _, v := range batch {
+			if idx := wanted[collection+"|"+v]; len(idx) > 0 && items[idx[0]].DocumentId == "" {
+				missed = append(missed, v)
+			}
+		}
+		if err := lookupSOPListBatch(sc, collection, missed, max(size/2, sopListLookupMinBatch), items, wanted); err != nil {
+			return err
+		}
 	}
 	return nil
 }

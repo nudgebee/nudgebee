@@ -1232,3 +1232,200 @@ func TestKBDocumentUnreadable(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, state)
 }
+
+// mockSOPList answers ListSOPReviews' two queries: the visible knowledge bases,
+// then the SOPs with their latest reviews.
+func mockSOPList(t *testing.T, kbs, sops *sqlmock.Rows) sqlmock.Sqlmock {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	oldDatabase, oldVisible := knowledgeDatabase, VisibleOrgKnowledgebaseIDs
+	knowledgeDatabase = func(common.DatabaseManagerType) (*common.DatabaseManager, error) {
+		return &common.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
+	}
+	VisibleOrgKnowledgebaseIDs = func(context.Context, string) []string { return nil }
+	t.Cleanup(func() { knowledgeDatabase, VisibleOrgKnowledgebaseIDs = oldDatabase, oldVisible })
+	mock.ExpectQuery(`FROM llm_knowledgebases kb`).WithArgs("account-a").WillReturnRows(kbs)
+	mock.ExpectQuery(`WITH marks AS`).WillReturnRows(sops)
+	return mock
+}
+
+var sopListColumns = []string{"ref", "note_category", "review_kb_id", "document_id", "title", "content_hash", "reviewed_by",
+	"reviewed_at", "automatable_percent", "needs_approval", "no_capability", "no_integration"}
+
+func sopListKBRows() *sqlmock.Rows {
+	integration := "int-1"
+	return sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "note_category", "org_kb"}).
+		AddRow("kb-wiki", "Confluence", "integration", integration, "", true).
+		AddRow("kb-note", "Disk runbook", "manual", nil, "sop", false).
+		AddRow("kb-fact", "Glossary", "manual", nil, "fact", false).
+		// The pre-#40605 per-account row of the same integration: same collection, same documents.
+		AddRow("kb-legacy", "Confluence (old)", "integration", integration, "", false)
+}
+
+func TestListSOPReviews_NumbersComeFromPostgresAlone(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 11, 19, h, 0, 0, 0, time.UTC) }
+	sopRows := func() *sqlmock.Rows {
+		return sqlmock.NewRows(sopListColumns).
+			// Reviewed through the legacy row: still listed under the organisation's row of the collection.
+			AddRow("int-1_knowledge_base|p1", "sop", "kb-legacy", "stale-point", "Restart checkout", strings.Repeat("ab", 32), "Asha", at(10), 60, 1, 2, 0).
+			AddRow("int-1_knowledge_base|p2", "", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0).
+			AddRow("int-1_knowledge_base|https://wiki/p3", "sop", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0).
+			AddRow("kb:kb-note", "", "kb-note", "kb-note", "Disk runbook", strings.Repeat("cd", 32), "Asha", at(12), 80, 0, 1, 0).
+			// No stable key, so reviewed under its point id.
+			AddRow("point-9", "", "kb-wiki", "point-9", "Rotate certs", strings.Repeat("ef", 32), "", at(11), 30, 2, 0, 1)
+	}
+	title := func(s string) *string { return &s }
+
+	t.Run("search index up", func(t *testing.T) {
+		mock := mockSOPList(t, sopListKBRows(), sopRows())
+		oldLookup := lookupKBDocuments
+		t.Cleanup(func() { lookupKBDocuments = oldLookup })
+		var sent []sopDocumentLookup
+		lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+			sent = append(sent, l)
+			return []kbDocumentMatch{
+				{Collection: "int-1_knowledge_base", Id: "pt-1", Title: title("Restart checkout v2"), SourceId: title("p1")},
+				{Collection: "int-1_knowledge_base", Id: "pt-2", Title: title("Drain a node"), SourceId: title("p2")},
+				{Collection: "int-1_knowledge_base", Id: "pt-3", Title: title("Fail over Redis"), Url: title("https://wiki/p3")},
+			}, true, nil
+		}
+
+		list, err := ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		assert.Equal(t, SOPListSummary{SOPs: 5, Reviewed: 3, AverageCoverage: 57, NoCapabilitySteps: 3}, list.Summary)
+		assert.False(t, list.Truncated)
+		require.Len(t, sent, 1, "one collection, one lookup")
+		assert.Equal(t, []string{"int-1_knowledge_base"}, sent[0].Collections)
+		assert.ElementsMatch(t, []string{"p1", "p2"}, sent[0].SourceIds)
+		assert.Equal(t, []string{"https://wiki/p3"}, sent[0].Urls)
+
+		refs := make([]string, len(list.Items))
+		for i, item := range list.Items {
+			refs[i] = item.DocumentRef
+		}
+		assert.Equal(t, []string{"kb:kb-note", "point-9", "int-1_knowledge_base|p1", "int-1_knowledge_base|https://wiki/p3", "int-1_knowledge_base|p2"}, refs,
+			"reviewed first, newest first; then by knowledge base and document")
+
+		note := list.Items[0]
+		assert.Equal(t, SOPListItem{KbId: "kb-note", KbName: "Disk runbook", KbType: "manual", DocumentId: "kb-note", DocumentRef: "kb:kb-note",
+			Title: "Disk runbook", Reviewed: true, Version: "cdcdcd", ReviewedAt: "2026-11-19T12:00:00Z", ReviewedBy: "Asha",
+			AutomatablePercent: 80, NoCapability: 1}, note)
+		p1 := list.Items[2]
+		assert.Equal(t, "kb-wiki", p1.KbId, "a review made through the legacy row shows under the collection's organisation row")
+		assert.True(t, p1.OrgKB)
+		assert.Equal(t, "pt-1", p1.DocumentId, "the page's current id, not the one it was reviewed under")
+		assert.Equal(t, "Restart checkout v2", p1.Title)
+		assert.Equal(t, "int-1_knowledge_base|p1", p1.DocumentKey)
+		assert.Equal(t, "sop", p1.NoteCategory)
+		assert.Equal(t, []int{60, 1, 2, 0}, []int{p1.AutomatablePercent, p1.NeedsApproval, p1.NoCapability, p1.NoIntegration})
+		p2 := list.Items[4]
+		assert.False(t, p2.Reviewed, "an unreviewed SOP says so")
+		assert.Equal(t, "pt-2", p2.DocumentId)
+		assert.Equal(t, "Drain a node", p2.Title)
+		p3 := list.Items[3]
+		assert.Equal(t, "pt-3", p3.DocumentId)
+		require.NotNil(t, p3.Url)
+		assert.Equal(t, "https://wiki/p3", *p3.Url)
+		assert.Equal(t, "point-9", list.Items[1].DocumentId)
+		assert.Equal(t, 1, list.Items[1].NoIntegration)
+	})
+
+	t.Run("search index down", func(t *testing.T) {
+		mock := mockSOPList(t, sopListKBRows(), sopRows())
+		oldLookup := lookupKBDocuments
+		t.Cleanup(func() { lookupKBDocuments = oldLookup })
+		lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+			return nil, false, errors.New("rag down")
+		}
+
+		list, err := ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		assert.Equal(t, SOPListSummary{SOPs: 5, Reviewed: 3, AverageCoverage: 57, NoCapabilitySteps: 3}, list.Summary, "the header does not depend on the index")
+		require.Len(t, list.Items, 5, "no row is dropped")
+		p1 := list.Items[2]
+		assert.Empty(t, p1.DocumentId, "no current id: the row cannot be opened")
+		assert.Equal(t, "Restart checkout", p1.Title, "titled from its stored review")
+		assert.Equal(t, "p2", list.Items[4].Title, "titled from its key")
+		assert.Equal(t, "kb-note", list.Items[0].DocumentId, "a manual knowledge base needs no index to be opened")
+	})
+}
+
+func TestListSOPReviews_RetriesAnIncompleteLookupInSmallerBatches(t *testing.T) {
+	sops := sqlmock.NewRows(sopListColumns)
+	for i := 0; i < 30; i++ {
+		sops.AddRow(fmt.Sprintf("int-1_knowledge_base|p%d", i), "sop", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0)
+	}
+	mock := mockSOPList(t, sopListKBRows(), sops)
+	oldLookup := lookupKBDocuments
+	t.Cleanup(func() { lookupKBDocuments = oldLookup })
+	var sizes []int
+	lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		sizes = append(sizes, len(l.SourceIds))
+		if len(l.SourceIds) > 6 {
+			// Too many chunks matched: rag-server read only part of them, and returned none of these.
+			return nil, false, nil
+		}
+		var found []kbDocumentMatch
+		for _, id := range l.SourceIds {
+			found = append(found, kbDocumentMatch{Collection: "int-1_knowledge_base", Id: "pt-" + id, SourceId: &id})
+		}
+		return found, true, nil
+	}
+
+	list, err := ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	for _, item := range list.Items {
+		assert.Equal(t, "pt-"+strings.TrimPrefix(item.DocumentRef, "int-1_knowledge_base|"), item.DocumentId)
+	}
+	assert.Equal(t, 25, sizes[0], "the first lookup sends 25 ids")
+	for _, n := range sizes {
+		assert.LessOrEqual(t, n, 25)
+	}
+
+	// A lookup that never completes stops at batches of five.
+	sops = sqlmock.NewRows(sopListColumns)
+	for i := 0; i < 30; i++ {
+		sops.AddRow(fmt.Sprintf("int-1_knowledge_base|p%d", i), "sop", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0)
+	}
+	mock = mockSOPList(t, sopListKBRows(), sops)
+	sizes = nil
+	lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		sizes = append(sizes, len(l.SourceIds))
+		return nil, false, nil
+	}
+	list, err = ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Len(t, list.Items, 30, "rows stay without an id")
+	assert.Less(t, len(sizes), 40, "the retries end")
+	assert.Equal(t, 5, sizes[len(sizes)-1])
+}
+
+func TestListSOPReviews_CapsTheRowsNotTheSummary(t *testing.T) {
+	sops := sqlmock.NewRows(sopListColumns)
+	for i := 0; i < sopListMaxItems+1; i++ {
+		sops.AddRow(fmt.Sprintf("int-1_knowledge_base|p%d", i), "sop", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0)
+	}
+	mock := mockSOPList(t, sopListKBRows(), sops)
+	oldLookup := lookupKBDocuments
+	t.Cleanup(func() { lookupKBDocuments = oldLookup })
+	lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) { return nil, true, nil }
+
+	list, err := ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.True(t, list.Truncated)
+	assert.Len(t, list.Items, sopListMaxItems)
+	assert.Equal(t, sopListMaxItems+1, list.Summary.SOPs)
+}
+
+func TestListSOPReviews_RefusesAnAccountItCannotRead(t *testing.T) {
+	sc := security.NewRequestContextForTenantAccountAdmin("tenant-1", "user-1", []string{"account-a"})
+	_, err := ListSOPReviews(sc, "account-b")
+	assert.ErrorIs(t, err, ErrKBUnauthorized)
+}

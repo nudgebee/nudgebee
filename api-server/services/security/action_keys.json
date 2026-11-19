@@ -98,6 +98,7 @@
   "ai_list_models": "ai_models:Read",
   "ai_list_own_conversation_feedback": "ai_conversations:Read",
   "ai_list_references": "ai_conversations:Read",
+  "ai_list_sop_reviews": "ai_kbs:Read",
   "ai_list_tenant_models": "ai_models:Read",
   "ai_list_tool_account_overrides": "ai_tools:Read",
   "ai_list_tool_calls": "ai_tools:Read",

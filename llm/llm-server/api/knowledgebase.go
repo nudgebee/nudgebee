@@ -909,6 +909,32 @@ func kbGetDocumentPlan(c *gin.Context, context *security.RequestContext, payload
 	c.JSON(200, BuildApiResponse(state, nil))
 }
 
+// kbListSOPReviews lists every SOP in the account's knowledge bases with its
+// coverage from the latest stored review, under a summary of them (#44658).
+func kbListSOPReviews(c *gin.Context, context *security.RequestContext, payload map[string]any) {
+	var request kbDocumentsRequest
+	if err := common.DecodeMapToStruct(payload, &request); err != nil {
+		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+		return
+	}
+	if request.AccountId == "" {
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: account_id is required")}))
+		return
+	}
+	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) &&
+		!granted(context.GetSecurityContext(), request.AccountId, moduleAiKbs, "Read", "Write") {
+		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorKBUserAccessMessage}}))
+		return
+	}
+	list, err := knowledge.ListSOPReviews(context, request.AccountId)
+	if err != nil {
+		context.GetLogger().Error("kb: failed to list SOP reviews", "error", err)
+		c.JSON(kbDocumentsStatus(err), BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+		return
+	}
+	c.JSON(200, BuildApiResponse(list, nil))
+}
+
 // kbDocumentPlanMessage is the text a failed review shows the user. An
 // unexpected failure (database, search index) keeps its detail in the log only.
 func kbDocumentPlanMessage(err error) string {
@@ -1255,6 +1281,9 @@ func handleKnowledgebaseApis(r *gin.Engine, tracer trace.Tracer, meter metric.Me
 		case "ai_get_kb_document_plan":
 			common.MetricsApiRequestsTotal("kb_get_document_plan")
 			kbGetDocumentPlan(c, context, payload)
+		case "ai_list_sop_reviews":
+			common.MetricsApiRequestsTotal("kb_list_sop_reviews")
+			kbListSOPReviews(c, context, payload)
 		case "ai_list_kb_run_documents":
 			common.MetricsApiRequestsTotal("kb_list_run_documents")
 			kbListRunDocuments(c, context, payload)

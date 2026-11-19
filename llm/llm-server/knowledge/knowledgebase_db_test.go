@@ -752,3 +752,128 @@ func TestSOPReviewSurvivesAResync_DB(t *testing.T) {
 	require.Equal(t, KBDocumentReviewDone, viaLegacy.Status, "a review made through one KB row was not found through another row of its collection")
 	assert.Equal(t, reviewed.Version, viaLegacy.Version)
 }
+
+// seedSOPReview stores a review the way saveSOPReview does, at a chosen time.
+func seedSOPReview(t *testing.T, db kbExecer, s kbTenant, account, kb, ref string, percent, noCapability int, at time.Time) {
+	t.Helper()
+	review := fmt.Sprintf(`{"title": %q, "coverage": {"automatable_percent": %d, "no_capability": %d, "needs_approval": 1}}`, ref, percent, noCapability)
+	mustExec(t, db, `INSERT INTO llm_sop_reviews (account_id, kb_id, document_ref, document_id, content_hash, review, reviewed_by, created_at)
+		VALUES ($1, $2, $3, $3, $4, $5::jsonb, $6, $7)`, account, kb, ref, strings.Repeat("a", 64), review, s.user, at)
+}
+
+// The SOP list reads marks, classifier labels and reviews through the same
+// visibility as the documents themselves, and counts its header from them.
+func TestListSOPReviews_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	oldLookup := lookupKBDocuments
+	t.Cleanup(func() { lookupKBDocuments = oldLookup })
+	lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) { return nil, true, nil }
+
+	integration := seedIntegration(t, db, s.tenant, "enabled", s.a)
+	wiki := seedKB(t, db, s.tenant, kbSeedRow{integration: integration, name: "Confluence", enabled: true, visibility: "organisation"})
+	collection := integration + "_knowledge_base"
+	key := func(id string) string { return collection + "|" + id }
+	disk := seedKB(t, db, s.tenant, kbSeedRow{account: s.a, name: "Disk runbook", enabled: true, visibility: "account"})
+	glossary := seedKB(t, db, s.tenant, kbSeedRow{account: s.a, name: "Glossary", enabled: true, visibility: "account"})
+	notes := seedKB(t, db, s.tenant, kbSeedRow{account: s.a, name: "Notes", enabled: true, visibility: "account"})
+	other := seedKB(t, db, s.tenant, kbSeedRow{account: s.b, name: "B's runbook", enabled: true, visibility: "account"})
+	mustExec(t, db, `UPDATE llm_knowledgebases SET note_category = 'sop' WHERE id IN ($1, $2)`, disk, other)
+	mustExec(t, db, `UPDATE llm_knowledgebases SET note_category = 'fact' WHERE id = $1`, glossary)
+
+	label := func(coll, documentKey string) {
+		mustExec(t, db, `INSERT INTO llm_kb_capability_entries (entry_type, collection_name, document_key, kinds)
+			VALUES ('kb_document', $1, $2, ARRAY['sop'])`, coll, documentKey)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM llm_kb_capability_entries WHERE entry_type = 'kb_document' AND collection_name IN ($1, $2)`, collection, "kb_"+notes)
+	})
+	seedMark(t, db, s.tenant, s.a, wiki, key("p1"), "sop")
+	label(collection, key("p2"))
+	seedMark(t, db, s.tenant, s.a, wiki, key("p2"), "fact") // the user's mark beats the classifier
+	label(collection, key("p3"))
+	seedMark(t, db, s.tenant, "", wiki, key("p4"), "sop")
+	seedMark(t, db, s.tenant, s.a, wiki, key("p4"), "excluded") // the account's mark beats the tenant's
+	seedMark(t, db, s.tenant, "", wiki, key("p5"), "sop")
+	seedMark(t, db, s.tenant, s.a, wiki, key("p7"), "fact")
+	label("kb_"+notes, "kb_"+notes) // a classifier label never makes a manual KB an SOP
+
+	now := time.Now().UTC().Truncate(time.Second)
+	seedSOPReview(t, db, s, s.a, wiki, key("p1"), 40, 5, now.Add(-time.Hour))
+	seedSOPReview(t, db, s, s.a, wiki, key("p1"), 70, 1, now) // the latest review is the one counted
+	seedSOPReview(t, db, s, s.b, wiki, key("p1"), 90, 0, now) // another account's
+	seedSOPReview(t, db, s, s.a, wiki, key("p6"), 50, 2, now) // reviewed, not marked: listed
+	seedSOPReview(t, db, s, s.a, wiki, key("p7"), 10, 9, now) // reviewed but marked fact: not listed
+	seedSOPReview(t, db, s, s.a, disk, "kb:"+disk, 80, 0, now)
+	seedSOPReview(t, db, s, s.a, glossary, "kb:"+glossary, 10, 9, now) // a fact KB: not listed
+
+	sc := security.NewRequestContextForTenantAccountAdmin(s.tenant, s.user, []string{s.a, s.b})
+	refsOf := func(list *SOPList) []string {
+		var refs []string
+		for _, item := range list.Items {
+			refs = append(refs, item.DocumentRef)
+		}
+		return refs
+	}
+	list, err := ListSOPReviews(sc, s.a)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{key("p1"), key("p3"), key("p5"), key("p6"), "kb:" + disk}, refsOf(list))
+	assert.Equal(t, SOPListSummary{SOPs: 5, Reviewed: 3, AverageCoverage: 67, NoCapabilitySteps: 3}, list.Summary)
+	for _, item := range list.Items {
+		if item.DocumentRef == key("p1") {
+			assert.Equal(t, 70, item.AutomatablePercent)
+			assert.Equal(t, 1, item.NeedsApproval)
+			assert.Equal(t, "KB test user", item.ReviewedBy)
+			assert.Equal(t, wiki, item.KbId)
+			assert.True(t, item.OrgKB)
+		}
+	}
+
+	// Switched off for A: marks, labels and reviews of that knowledge base all leave the list.
+	seedOverride(t, db, s.tenant, wiki, s.a, false)
+	list, err = ListSOPReviews(sc, s.a)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kb:" + disk}, refsOf(list))
+	assert.Equal(t, SOPListSummary{SOPs: 1, Reviewed: 1, AverageCoverage: 80}, list.Summary)
+}
+
+// A review made through one knowledge base row of a collection is listed, and
+// opened, through another row of the same collection.
+func TestListSOPReviews_ReviewThroughAnotherRow_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	integration := seedIntegration(t, db, s.tenant, "enabled", s.a)
+	org := seedKB(t, db, s.tenant, kbSeedRow{integration: integration, name: "Confluence", enabled: true, visibility: "organisation"})
+	legacy := seedKB(t, db, s.tenant, kbSeedRow{account: s.a, integration: integration, name: "Confluence (old)", enabled: true, visibility: "account"})
+	ref := integration + "_knowledge_base|page-1"
+	seedSOPReview(t, db, s, s.a, legacy, ref, 75, 0, time.Now())
+
+	oldLookup := lookupKBDocuments
+	t.Cleanup(func() { lookupKBDocuments = oldLookup })
+	pageID := "page-1"
+	lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		return []kbDocumentMatch{{Collection: integration + "_knowledge_base", Id: "point-now", SourceId: &pageID}}, true, nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"id": "point-now", "title": "Pod runbook", "source_id": "page-1", "content": sopReviewTestDocument,
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	oldURL := config.Config.RAGServerUrl
+	t.Cleanup(func() { config.Config.RAGServerUrl = oldURL })
+	config.Config.RAGServerUrl = srv.URL
+	sc := security.NewRequestContextForTenantAccountAdmin(s.tenant, s.user, []string{s.a})
+
+	list, err := ListSOPReviews(sc, s.a)
+	require.NoError(t, err)
+	require.Len(t, list.Items, 1)
+	item := list.Items[0]
+	assert.Equal(t, org, item.KbId, "listed under the organisation's row")
+	assert.Equal(t, "point-now", item.DocumentId)
+	assert.True(t, item.Reviewed)
+
+	state, err := GetKBDocumentReview(sc, s.a, item.KbId, item.DocumentId)
+	require.NoError(t, err)
+	assert.Equal(t, KBDocumentReviewDone, state.Status, "opening the row shows the review made through the other row")
+}

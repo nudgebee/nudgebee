@@ -185,6 +185,9 @@ const ACTION_OVERRIDES: Record<string, PermissionClass> = {
 // name → normalized module. The class still derives from the verb/`_v2` rule —
 // this only re-homes the module. Keep minimal; prefer renaming the action.
 const MODULE_OVERRIDES: Record<string, string> = {
+  // The account's SOPs are knowledge-base documents: read with the knowledge-base grant, as the
+  // per-document plan (ai_get_kb_document_plan) is.
+  ai_list_sop_reviews: 'ai_kbs',
   // A forecast of a metric: the handler reads it with the metrics grant, as the
   // AI's metric_forecast tool does.
   forecast_generate: 'metrics',

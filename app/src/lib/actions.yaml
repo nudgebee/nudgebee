@@ -1901,6 +1901,21 @@ actions:
       - role: account_admin_readonly
       - role: tenant_admin
     comment: Get the state of a knowledge base document's latest SOP review (running, done with its automation plan, failed, or none)
+  - name: ai_list_sop_reviews
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbListSOPReviews: HasAccountAccess(Read) || granted(account_id, ai_kbs, Read/Write); every read is scoped to account_id.
+      account_enforced: true
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: account_admin
+      - role: account_admin_readonly
+      - role: tenant_admin
+    comment: List every SOP in the account's knowledge bases with its coverage from the latest stored review, under a summary of them
   - name: ai_list_kb_run_documents
     definition:
       kind: "synchronous"

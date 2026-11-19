@@ -60,6 +60,7 @@
   "ai_list_models": "llm-server",
   "ai_list_own_conversation_feedback": "api-server",
   "ai_list_references": "llm-server",
+  "ai_list_sop_reviews": "llm-server",
   "ai_list_tool_calls": "llm-server",
   "ai_list_tools": "llm-server",
   "ai_list_watches_by_conversation": "llm-server",

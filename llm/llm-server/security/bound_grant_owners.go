@@ -38,6 +38,7 @@ var BoundGrantOwners = map[string]string{
 	"ai_list_memory":                        "api",
 	"ai_list_models":                        "api",
 	"ai_list_references":                    "api",
+	"ai_list_sop_reviews":                   "api",
 	"ai_list_tools":                         "api",
 	"ai_list_watches_by_conversation":       "api",
 	"ai_remediation_generate":               "api",

@@ -594,6 +594,12 @@ type Query {
   ): GetKBDocumentPlanResponse
 }
 
+type Query {
+  ai_list_sop_reviews(
+    request: ListKBRequest!
+  ): ListSOPReviewsResponse
+}
+
 type Mutation {
   ai_sync_kb(
     request: RetriggerKBRequest!
@@ -10950,6 +10956,11 @@ type GenerateKBDocumentPlanResponse {
 }
 
 type GetKBDocumentPlanResponse {
+  data: jsonb
+  errors: [Error]
+}
+
+type ListSOPReviewsResponse {
   data: jsonb
   errors: [Error]
 }
