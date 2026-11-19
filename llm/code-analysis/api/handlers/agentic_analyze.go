@@ -58,6 +58,7 @@ type AgenticAnalyzeHandler struct {
 	config      *config.Config
 	gitClient   *git.GitClient
 	CredHandler *credentials.CredentialHandler
+	runSlots    *runSlots
 }
 
 func NewAgenticAnalyzeHandler(cfg *config.Config, gitClient *git.GitClient, credHandler *credentials.CredentialHandler) (*AgenticAnalyzeHandler, error) {
@@ -77,6 +78,7 @@ func NewAgenticAnalyzeHandler(cfg *config.Config, gitClient *git.GitClient, cred
 		config:      cfg,
 		gitClient:   gitClient,
 		CredHandler: credHandler,
+		runSlots:    newRunSlots(cfg.Analysis.MaxConcurrentRuns, cfg.Analysis.MaxConcurrentFixRuns),
 	}, nil
 }
 
@@ -518,7 +520,10 @@ func (ah *AgenticAnalyzeHandler) HandleAnalyze(c *gin.Context) {
 	analysisID := newAnalysisID()
 
 	common.InitAnalysis(analysisID)
-	analysisCtx, cancel := context.WithTimeout(context.Background(), ah.config.Analysis.MaxProcessingTime)
+	// Cancellable from the start (cancel endpoint, lease), but the processing
+	// deadline starts only once the run has a slot: time spent waiting behind
+	// other runs is not the run's own.
+	analysisCtx, cancel := context.WithCancel(context.Background())
 	common.SetCancelFunc(analysisID, cancel)
 	cancelLogger := common.NewLogger(analysisID, req.GitRepository.URL, req.Tenant, nil)
 	cancelLogger.SetConversationID(req.ConversationId)
@@ -528,11 +533,38 @@ func (ah *AgenticAnalyzeHandler) HandleAnalyze(c *gin.Context) {
 	req.AnalysisID = analysisID
 
 	go func() {
+		defer cancel()
+		// Keep result available for 5 minutes after the run ends, then clean up.
+		defer func() {
+			time.AfterFunc(5*time.Minute, func() {
+				common.CleanupAnalysis(analysisID)
+			})
+		}()
+
+		queued := false
+		releaseSlot, err := ah.runSlots.acquire(analysisCtx, isFixRun(req), func() {
+			queued = true
+			log.Printf("INFO: analysis %s waiting for a free run slot (fix_run=%v)", analysisID, isFixRun(req))
+			common.SetProgress(analysisID, queuedProgress)
+		})
+		if err != nil {
+			common.FailAnalysis(analysisID, "stopped while waiting for another code run in this workspace to finish")
+			ah.logAnalysisStoppedIfCancelled(cancelLogger, analysisID, "cancelled_while_queued")
+			return
+		}
+		defer releaseSlot()
+		if queued {
+			log.Printf("INFO: analysis %s got a run slot, starting", analysisID)
+			common.SetProgress(analysisID, startedProgress)
+		}
+
+		runCtx, runCancel := context.WithTimeout(analysisCtx, ah.config.Analysis.MaxProcessingTime)
+		defer runCancel()
+
 		releaseWorkspace := workspaceGCFor(ah.config.Analysis.WorkspaceDir).Acquire(analysisID)
 		defer releaseWorkspace()
-		defer cancel()
 
-		response, err := ah.HandleAgenticAnalyze(analysisCtx, req)
+		response, err := ah.HandleAgenticAnalyze(runCtx, req)
 		switch {
 		case err != nil:
 			common.FailAnalysis(analysisID, err.Error())
@@ -550,11 +582,6 @@ func (ah *AgenticAnalyzeHandler) HandleAnalyze(c *gin.Context) {
 			common.CompleteAnalysis(analysisID, response)
 		}
 		ah.logAnalysisStoppedIfCancelled(cancelLogger, analysisID, "cancelled_context_returned")
-
-		// Keep result available for 5 minutes after completion, then clean up
-		time.AfterFunc(5*time.Minute, func() {
-			common.CleanupAnalysis(analysisID)
-		})
 	}()
 
 	// The caller is expected to check in through /status. If the caller dies,
