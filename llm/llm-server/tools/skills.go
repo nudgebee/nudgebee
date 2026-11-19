@@ -185,7 +185,7 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	}
 	skillName := resolveSkillCandidatePath(ctx, m.ParseSkillName(input))
 	if skill, ok := splitSkillFolderName(skillName); ok {
-		return m.callSkillFolder(ctx, skill)
+		return m.callSkillFolder(ctx, input, skill)
 	}
 	if skill, file, ok := splitSkillFileName(skillName); ok {
 		return m.callSkillFile(ctx, input, skill, file)
@@ -501,8 +501,15 @@ var resolveSourceKBIDFn = knowledge.ResolveSourceKBID
 // the per-document Fact/SOP marks are applied here rather than by each caller:
 // a candidate's purpose is fixed when it is cached.
 func cacheSearchKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSearchResults) []string {
+	results, _ := cacheKnowledgeCandidates(ctx, docs)
+	return results
+}
+
+// cacheKnowledgeCandidates is cacheSearchKnowledgeCandidates that also returns
+// the handle of each listed candidate, in the same order.
+func cacheKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSearchResults) ([]string, []string) {
 	docs = resolveDocumentCategoriesFn(ctx.Ctx, ctx.AccountId, docs)
-	var results []string
+	var results, ids []string
 	// One lookup per collection per call: a search returns several hits from one knowledge base.
 	ownerByCollection := map[string]string{}
 	for _, doc := range docs {
@@ -553,8 +560,9 @@ func cacheSearchKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSe
 		}
 		results = append(results, fmt.Sprintf("<result system=\"rag\" source=\"%s\" id=\"%s\" title=\"%s\" purpose=\"%s\">\n%s\nUse load_skills with skill_name=%s to read this candidate.\n</result>",
 			html.EscapeString(source), id, html.EscapeString(candidate.Title), resultPurpose(candidate.Purpose), html.EscapeString(candidate.Snippet), id))
+		ids = append(ids, id)
 	}
-	return results
+	return results, ids
 }
 
 // ragSkillUsable counts the hits cacheSearchKnowledgeCandidates can turn into

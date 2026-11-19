@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -128,9 +129,13 @@ func TestLoadSkillsCopiesASkillFolderOnce(t *testing.T) {
 	}
 	folder.SkillName = "PromQL Helper"
 
+	// Without a synced folder, "<name>/" loads the skill named <name>.
+	db, mock := skillFetchingDB(t)
+	defer func() { _ = db.Close() }()
+	mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "", "unknown").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	resp = call("unknown/")
 	assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
-	assert.Contains(t, resp.Data, `no skill synced from a repository is named "unknown"`)
+	assert.Contains(t, resp.Data, `no knowledge base or skill is named "unknown"`)
 
 	config.Config.LlmServerKnowledgeWorkspaceEnabled = false
 	resp = call("PromQL Helper/")

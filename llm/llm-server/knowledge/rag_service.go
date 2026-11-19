@@ -297,7 +297,17 @@ func QueryRAGRerankedFilteredContext(ctx context.Context, userId, accountId, que
 // set this account/tenant could already search — naming a collection outside
 // that set returns nothing rather than reading it.
 func QueryRAGCollectionReranked(ctx context.Context, userId, accountId, query, module, collectionName string, numberOfResults int, conversationID string, messageId string, agentId string, trackTokenUsage bool) RAGSearchResults {
-	yes := true
+	return queryRAGOneCollection(ctx, userId, accountId, query, module, collectionName, numberOfResults, conversationID, messageId, agentId, trackTokenUsage, true)
+}
+
+// QueryRAGCollectionUnranked is QueryRAGCollectionReranked without the
+// reranker, whose relevance cutoff can drop every hit. It suits a caller that
+// already named the document and needs any of its chunks as a handle.
+func QueryRAGCollectionUnranked(ctx context.Context, userId, accountId, query, module, collectionName string, numberOfResults int, conversationID string, messageId string, agentId string, trackTokenUsage bool) RAGSearchResults {
+	return queryRAGOneCollection(ctx, userId, accountId, query, module, collectionName, numberOfResults, conversationID, messageId, agentId, trackTokenUsage, false)
+}
+
+func queryRAGOneCollection(ctx context.Context, userId, accountId, query, module, collectionName string, numberOfResults int, conversationID string, messageId string, agentId string, trackTokenUsage, rerank bool) RAGSearchResults {
 	payload := ragQueryRequest{
 		AccountID:            accountId,
 		Query:                query,
@@ -310,7 +320,7 @@ func QueryRAGCollectionReranked(ctx context.Context, userId, accountId, query, m
 		AgentID:              agentId,
 		TrackTokenUsage:      &trackTokenUsage,
 		UserID:               userId,
-		UseReranking:         &yes,
+		UseReranking:         &rerank,
 	}
 	response, err := executeRAGCall(ctx, payload)
 	if err != nil {

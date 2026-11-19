@@ -487,13 +487,15 @@ func TestKnowledgePDFNamedLoadPreservesPurpose(t *testing.T) {
 			mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases`).WithArgs(ctx.AccountId, sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "data_format", "note_category"}).AddRow("pdf-test", "PDF guide", "", "pdf", category))
 			rag := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `[{"document":"Last page scope","metadata":{"collection":"kb_pdf-test","retrieval_id":"page-6","content_sha256":"abc","content_bytes":15},"similarity_score":0.9}]`)
+				// Indexed one document per page (before #43237): several documents, so a menu.
+				_, _ = io.WriteString(w, `[{"document":"Last page scope","metadata":{"collection":"kb_pdf-test","retrieval_id":"page-6","content_sha256":"abc","content_bytes":15},"similarity_score":0.9},{"document":"First page","metadata":{"collection":"kb_pdf-test","retrieval_id":"page-1","content_sha256":"def","content_bytes":10},"similarity_score":0.8}]`)
 			}))
 			defer rag.Close()
 			config.Config.RAGServerUrl = rag.URL + "/"
 			resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "PDF guide"}})
 			require.NoError(t, err)
 			require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, fmt.Sprint(resp.Data))
+			require.Contains(t, fmt.Sprint(resp.Data), "Select an exact indexed document")
 			require.Contains(t, fmt.Sprint(resp.Data), knowledge.KnowledgePurposeGuidance(knowledge.KnowledgePurpose("manual", category)))
 			id := regexp.MustCompile(`knowledge:[a-f0-9]+`).FindString(fmt.Sprint(resp.Data))
 			candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id)
@@ -501,6 +503,83 @@ func TestKnowledgePDFNamedLoadPreservesPurpose(t *testing.T) {
 			require.Equal(t, knowledge.KnowledgePurpose("manual", category), candidate.Purpose)
 			require.Empty(t, candidate.KBID)
 			require.Equal(t, "page-6", candidate.DocumentID)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+// A PDF is indexed as one document (#43237), so naming it, with or without a
+// trailing slash, reads that document whole like its handle does, not a menu
+// with one excerpt (#44592). A large PDF still reads within the read window.
+func TestKnowledgePDFNamedLoadReadsTheWholeDocument(t *testing.T) {
+	chunk := "Page 2: flush the warm-up key, then restart the zebra-sync sidecar."
+	small := "Page 1: Zebra runbook.\n\n" + chunk + "\n\nPage 3: escalation code CHARLIE-THREE-7731.\n"
+	large := "Page 1: Zebra runbook.\n\n" + chunk + "\n\n" + strings.Repeat("filler line\n", 2000) + "Page 3: escalation code CHARLIE-THREE-7731.\n"
+	for _, tc := range []struct {
+		name, skill, pdf string
+		whole            bool
+	}{
+		{"exact name", "qa_zebra_runbook", small, true},
+		{"trailing slash", "qa_zebra_runbook/", small, true},
+		{"larger than the read window", "qa_zebra_runbook", large, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, oldGet := config.Config, getSkillFolderFn
+			t.Cleanup(func() { config.Config, getSkillFolderFn = old, oldGet })
+			config.Config.LlmServerKnowledgeWorkspaceEnabled = true
+			getSkillFolderFn = func(*security.RequestContext, string, string) (*knowledge.SkillFolder, error) { return nil, nil }
+			db, mock := skillFetchingDB(t)
+			defer func() { _ = db.Close() }()
+			ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg", Query: "what is the escalation code?"}
+			mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "", "qa_zebra_runbook").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "bytes", "note_category", "data_format"}).AddRow("pdf-test", "qa_zebra_runbook", "manual", nil, "version", 100, "sop", "pdf"))
+			mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases`).WithArgs(ctx.AccountId, sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "data_format", "note_category"}).AddRow("pdf-test", "qa_zebra_runbook", "", "pdf", "sop"))
+			var requests []map[string]any
+			document := ragDocumentServer(t, chunk, tc.pdf, true, &requests)
+			defer document.Close()
+			rag := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "knowledge/document") {
+					document.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				var search map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&search))
+				// The reranker's cutoff could drop the only hit of a named PDF.
+				require.Equal(t, false, search["use_reranking"])
+				require.Equal(t, true, search["restrict_to_collection"])
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `[{"document":%q,"metadata":{"collection":"kb_pdf-test","retrieval_id":"chunk-2","content_sha256":"%x","content_bytes":%d},"similarity_score":0.9}]`, chunk, sha256.Sum256([]byte(chunk)), len(chunk))
+			}))
+			defer rag.Close()
+			config.Config.RAGServerUrl = rag.URL + "/"
+			var saved string
+			ws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					var body map[string]string
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					saved = body["content"]
+					_, _ = io.WriteString(w, `{}`)
+					return
+				}
+				_, _ = io.WriteString(w, saved)
+			}))
+			defer ws.Close()
+			config.Config.LlmServerWorkspaceLocalUrl = ws.URL
+
+			resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": tc.skill}})
+			require.NoError(t, err)
+			data := fmt.Sprint(resp.Data)
+			require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, data)
+			require.NotContains(t, data, "Select an exact indexed document")
+			require.Contains(t, data, "Page 1: Zebra runbook.")
+			require.Contains(t, data, knowledge.KnowledgePurposeGuidance(knowledge.KnowledgePurpose("manual", "sop")))
+			require.Equal(t, true, requests[len(requests)-1]["whole_document"])
+			if tc.whole {
+				require.Contains(t, data, "CHARLIE-THREE-7731")
+			} else {
+				require.Equal(t, tc.pdf, saved, "the whole PDF is saved to the workspace")
+				require.NotContains(t, data, "CHARLIE-THREE-7731")
+				require.Contains(t, data, "Continue this document with start_byte=")
+			}
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
