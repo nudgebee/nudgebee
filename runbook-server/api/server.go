@@ -174,7 +174,8 @@ func (s *Server) setupRoutes() {
 	// Tenant-wide fan-out: dispatches a single webhook payload to every active
 	// workflow whose webhook trigger subscribes to this integration. The path
 	// identifier is the integration name (== trigger.params.integration_name).
-	s.router.POST("/webhook/by-integration/:integrationName", s.handleWebhookFanOut)
+	// Catch-all: Gin routes on the decoded path, so a name with "/" spans segments.
+	s.router.POST("/webhook/by-integration/*integrationName", s.handleWebhookFanOut)
 
 	approvals := s.router.Group("/approvals")
 	{

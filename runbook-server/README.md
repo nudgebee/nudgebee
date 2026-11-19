@@ -483,7 +483,7 @@ Both `/runs/*` and `/executions/*` are accepted (aliases of each other).
 | Method | Path | What it does |
 |---|---|---|
 | `POST` | `/webhook/:workflowId` | Trigger one specific workflow with the body as input. |
-| `POST` | `/webhook/by-integration/:integrationName` | Fan out: trigger every active workflow whose webhook trigger is bound to that integration. |
+| `POST` | `/webhook/by-integration/*integrationName` | Fan out: trigger every active workflow whose webhook trigger is bound to that integration. The name is path-escaped and may contain `/`. |
 
 ### Approvals
 

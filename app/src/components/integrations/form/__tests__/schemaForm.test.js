@@ -9,6 +9,7 @@ import {
   savedConfigFlags,
   autogenValue,
   autogenFormValues,
+  isBlankFormValue,
 } from '../schemaForm';
 import { ENCRYPTED_MASK } from '@api1/integrations/helpers';
 
@@ -193,5 +194,15 @@ describe('autogenFormValues', () => {
     });
     expect(autogenValue({ is_encrypted: true }, 'typed-secret')).toBe('typed-secret');
     expect(autogenValue({}, ENCRYPTED_MASK)).toBe(ENCRYPTED_MASK);
+  });
+});
+
+// #42404: a webhook named with only spaces passed the required check and saved blank.
+describe('isBlankFormValue', () => {
+  it.each([[''], ['   '], ['\t\n'], [null], [undefined], [[]]])('treats %p as blank', (value) => {
+    expect(isBlankFormValue(value)).toBe(true);
+  });
+  it.each([['a'], ['  a b  '], ['QA-189-1106 a/b'], [0], [false], [['x']]])('treats %p as filled', (value) => {
+    expect(isBlankFormValue(value)).toBe(false);
   });
 });

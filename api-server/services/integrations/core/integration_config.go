@@ -152,7 +152,8 @@ func CreateIntegrationConfig(
 		return IntegrationDto{}, errors.New("integrations: integrationName is required")
 	}
 
-	if integrationConfigName == "" {
+	// A name of only spaces saves as a blank name nothing can reference (#42404).
+	if strings.TrimSpace(integrationConfigName) == "" {
 		return IntegrationDto{}, errors.New("integrations: integrationConfig.name is required")
 	}
 

@@ -26,6 +26,7 @@ import {
   hasSavedConfigValue,
   isKeptSecret,
   autogenValue,
+  isBlankFormValue,
 } from '@components/integrations/form/schemaForm';
 import { ds } from 'src/utils/colors';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -1357,7 +1358,7 @@ const IntegrationDynamicFormModal = ({
         !(Array.isArray(formValues[key]) && formValues[key].length === 0)
     );
     const requiredVisibleFields = visibleFields.filter((key) => isFieldRequired(key, config.properties[key]));
-    const missingElements = requiredVisibleFields.filter((item) => !filledKeys.includes(item));
+    const missingElements = requiredVisibleFields.filter((item) => isBlankFormValue(formValues[item]));
     if (missingElements.length > 0) {
       setErrors(Object.fromEntries(missingElements.map((key) => [key, `${key} param is required`])));
       return false;

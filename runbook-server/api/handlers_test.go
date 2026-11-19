@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"context"
@@ -768,6 +769,25 @@ func (s *APITestSuite) TestWebhookFanOutSucceedsWithoutAccountID() {
 	s.server.router.ServeHTTP(w, req)
 
 	s.Equal(http.StatusOK, w.Code)
+}
+
+// TestWebhookFanOutNameWithSlash: api-server path-escapes the name, but Gin routes on the
+// decoded path, so "a/b" used to miss the route (404) and no run started (#42404).
+func (s *APITestSuite) TestWebhookFanOutNameWithSlash() {
+	for _, name := range []string{"QA-189-1106 a/b", "a//b/", "plain"} {
+		s.workflowService.On("FanOutWebhookEvent", mock.Anything, name, mock.AnythingOfType("[]uint8")).
+			Return(workflow.FanOutResult{Fired: 1, Subscribers: []workflow.FanOutSubscriberResult{}}, nil).Once()
+
+		req, _ := http.NewRequest(http.MethodPost, "/webhook/by-integration/"+url.PathEscape(name), strings.NewReader(`{}`))
+		req.Header.Set(serviceTokenHeader, testServiceToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Tenant-ID", "test-tenant")
+		w := httptest.NewRecorder()
+		s.server.router.ServeHTTP(w, req)
+
+		s.Equal(http.StatusOK, w.Code, name)
+		s.Contains(w.Body.String(), `"fired":1`, name)
+	}
 }
 
 // TestWebhookFanOutRejectsMissingTenant verifies the new tenant-only auth
