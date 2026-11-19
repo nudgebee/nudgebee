@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,6 +20,13 @@ const (
 
 	// zendutyHTTPTimeout is the timeout for the ZenDuty HTTP client.
 	zendutyHTTPTimeout = 30 * time.Second
+
+	// zendutyMaxRetries bounds 429 (rate-limit) retries.
+	zendutyMaxRetries = 3
+
+	// zendutyMaxRetryWait caps how long we honor a Retry-After header so a large
+	// value can't stall the caller indefinitely.
+	zendutyMaxRetryWait = 30 * time.Second
 )
 
 // NormalizeZenDutyURL turns the stored ZenDuty "url" config value into a base
@@ -84,43 +92,80 @@ func CreateZenDutyClient(apiKey, rawConfigURL string) *ZenDutyClient {
 	}
 }
 
-// doRequest performs an HTTP request to the ZenDuty API.
+// zendutyRetryWait resolves the wait before a 429 retry: the Retry-After header
+// (seconds) when present and sane, otherwise exponential backoff (1s, 2s, 4s…).
+// Capped at zendutyMaxRetryWait.
+func zendutyRetryWait(header string, attempt int) time.Duration {
+	wait := time.Duration(1<<attempt) * time.Second
+	if header != "" {
+		if secs, err := strconv.Atoi(strings.TrimSpace(header)); err == nil && secs > 0 {
+			wait = time.Duration(secs) * time.Second
+		}
+	}
+	if wait > zendutyMaxRetryWait {
+		wait = zendutyMaxRetryWait
+	}
+	return wait
+}
+
+// doRequest performs an HTTP request to the ZenDuty API, retrying on HTTP 429 Too Many Requests.
 func (c *ZenDutyClient) doRequest(ctx context.Context, method, endpoint string, body interface{}) ([]byte, error) {
 	url := c.baseURL + endpoint
 
-	var reqBody io.Reader
+	var jsonData []byte
 	if body != nil {
-		jsonData, err := json.Marshal(body)
+		var err error
+		jsonData, err = json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}
-		reqBody = bytes.NewReader(jsonData)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+	for attempt := 0; ; attempt++ {
+		var reqBody io.Reader
+		if jsonData != nil {
+			reqBody = bytes.NewReader(jsonData)
+		}
+
+		req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create request: %w", err)
+		}
+
+		req.Header.Set("Authorization", "Token "+c.apiKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("request failed: %w", err)
+		}
+
+		respBody, err := io.ReadAll(resp.Body)
+		retryAfter := resp.Header.Get("Retry-After")
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read response: %w", err)
+		}
+
+		// Retry on rate limit while attempts remain.
+		if resp.StatusCode == http.StatusTooManyRequests && attempt < zendutyMaxRetries {
+			wait := zendutyRetryWait(retryAfter, attempt)
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			}
+			continue
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, ZenDutyStatusError{StatusCode: resp.StatusCode, Body: string(respBody)}
+		}
+
+		return respBody, nil
 	}
-
-	req.Header.Set("Authorization", "Token "+c.apiKey)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, ZenDutyStatusError{StatusCode: resp.StatusCode, Body: string(respBody)}
-	}
-
-	return respBody, nil
 }
 
 // getJSON performs a GET request and unmarshals the response.
