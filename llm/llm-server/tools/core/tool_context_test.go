@@ -350,3 +350,29 @@ func TestNBQueryConfig_KnowledgeHints(t *testing.T) {
 		t.Fatalf("MergeFrom: existing hints must be preserved, got %v", keep.KnowledgeHints)
 	}
 }
+
+// A sub-agent's tool context has no conversation source. The person's chat is
+// still known from the flag the top level recorded with the original question,
+// and without it every tool call under a delegated agent read as unattended.
+func TestHasLiveUser(t *testing.T) {
+	cases := []struct {
+		name     string
+		ctx      NbToolContext
+		expected bool
+	}{
+		{"user chat", NbToolContext{Source: "UserInvestigation"}, true},
+		{"cli chat", NbToolContext{Source: "UserInvestigationCli"}, true},
+		{"event investigation", NbToolContext{Source: "Investigation"}, false},
+		{"automation", NbToolContext{Source: "Automation"}, false},
+		{"sub-agent of a user chat", NbToolContext{OriginalQueryFromUser: true}, true},
+		{"sub-agent of an unattended run", NbToolContext{}, false},
+		{"a stated source wins over the flag", NbToolContext{Source: "Automation", OriginalQueryFromUser: true}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.ctx.HasLiveUser(); got != c.expected {
+				t.Errorf("HasLiveUser() = %v, want %v", got, c.expected)
+			}
+		})
+	}
+}

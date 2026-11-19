@@ -429,9 +429,10 @@ var userConversationSources = map[string]struct{}{
 }
 
 // HasLiveUser reports whether someone waits on this call; false for event analysis, automations, etc.
+// A sub-agent's request carries no source, so there the flag recorded with the original question decides.
 func (c NbToolContext) HasLiveUser() bool {
 	_, ok := userConversationSources[c.Source]
-	return ok
+	return ok || (c.Source == "" && c.OriginalQueryFromUser)
 }
 
 func NewNbToolContext(ctx *security.RequestContext, tool NBTool, accountId string, userId string, conversationId string, messageId string, agenId string, query string, history []llms.MessageContent, queryContext string, queryConfig NBQueryConfig, toolCallId string, source ...string) NbToolContext {

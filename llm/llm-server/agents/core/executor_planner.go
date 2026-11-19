@@ -4122,6 +4122,7 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 		// carry more specific info (e.g. explicit "instance" field in JSON args).
 		toolContext := toolcore.NewNbToolContext(e.ctx, tool, e.agentRequest.AccountId, e.agentRequest.UserId, e.agentRequest.ConversationId, e.agentRequest.MessageId, e.agentRequest.AgentId, originalUserQuery, nil, e.agentRequest.QueryContext, e.agentRequest.QueryConfig, action.ToolID, string(e.agentRequest.ConversationSource))
 		toolContext.SessionId = e.agentRequest.SessionId
+		toolContext.OriginalQueryFromUser = e.agentRequest.OriginalQueryFromUser
 
 		request := toolcore.NBToolCallRequest{Command: action.ToolInput}
 
