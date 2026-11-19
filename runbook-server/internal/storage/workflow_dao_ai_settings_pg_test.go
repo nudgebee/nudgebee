@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
+
+	"nudgebee/runbook/internal/model"
 
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
@@ -131,4 +134,59 @@ func TestUpdateAISettingsIsScoped(t *testing.T) {
 	assert.True(t, row.Auto)
 	assert.Equal(t, aiUser, row.UpdatedBy)
 	assert.Equal(t, "restart", row.Name)
+}
+
+// Marks on approval steps are scoped to the workflow's tenant and account,
+// round-trip their runs, and go with the workflow.
+func TestApprovalSkipsAreScoped(t *testing.T) {
+	db := aiSettingsTestDB(t)
+	_, err := db.Exec(`CREATE TABLE workflow_approval_skips (
+		workflow_id uuid NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+		approval_task_id text NOT NULL, tenant_id uuid NOT NULL, account_id uuid NOT NULL,
+		gated_task_id text NOT NULL, answer text NOT NULL, step_hash text NOT NULL, undo text NOT NULL,
+		clean_runs integer NOT NULL, qualifying_runs jsonb NOT NULL DEFAULT '[]'::jsonb,
+		allowed_by uuid NOT NULL, allowed_at timestamptz NOT NULL DEFAULT now(),
+		PRIMARY KEY (workflow_id, approval_task_id))`)
+	require.NoError(t, err)
+	const id = "c0000000-0000-0000-0000-000000000001"
+	insertAIWorkflow(t, db, id, aiTenant, aiAccount, "scale", false, "", "", false)
+	dao := &WorkflowDao{db: db}
+	ctx := context.Background()
+	mark := model.ApprovalSkip{TaskID: "approve", GatedTaskID: "scale", Answer: "approve", StepHash: "v1:abc", Undo: "Scale back.",
+		CleanRuns: 3, QualifyingRuns: []model.ApprovalSkipRun{{ExecutionID: "r1", Approver: aiUser}}, AllowedBy: aiUser,
+		AllowedAt: time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)}
+
+	assert.ErrorIs(t, dao.UpsertApprovalSkip(ctx, aiTenant, aiOtherAcct, id, mark), sql.ErrNoRows, "another account's workflow")
+	assert.ErrorIs(t, dao.UpsertApprovalSkip(ctx, aiOtherTen, aiAccount, id, mark), sql.ErrNoRows, "another tenant's workflow")
+	require.NoError(t, dao.UpsertApprovalSkip(ctx, aiTenant, aiAccount, id, mark))
+	mark.Undo = "Scale back to 3."
+	require.NoError(t, dao.UpsertApprovalSkip(ctx, aiTenant, aiAccount, id, mark), "marking again replaces")
+
+	got, err := dao.FindApprovalSkip(ctx, aiTenant, aiAccount, id, "approve")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, mark.Undo, got.Undo)
+	assert.Equal(t, mark.StepHash, got.StepHash)
+	assert.Equal(t, mark.QualifyingRuns, got.QualifyingRuns)
+	assert.True(t, mark.AllowedAt.Equal(got.AllowedAt))
+	other, err := dao.FindApprovalSkip(ctx, aiTenant, aiOtherAcct, id, "approve")
+	require.NoError(t, err)
+	assert.Nil(t, other, "another account reads none")
+	list, err := dao.ListApprovalSkips(ctx, aiTenant, aiAccount, id)
+	require.NoError(t, err)
+	assert.Len(t, list, 1)
+
+	deleted, err := dao.DeleteApprovalSkip(ctx, aiTenant, aiOtherAcct, id, "approve")
+	require.NoError(t, err)
+	assert.False(t, deleted, "another account deletes none")
+	deleted, err = dao.DeleteApprovalSkip(ctx, aiTenant, aiAccount, id, "approve")
+	require.NoError(t, err)
+	assert.True(t, deleted)
+
+	require.NoError(t, dao.UpsertApprovalSkip(ctx, aiTenant, aiAccount, id, mark))
+	_, err = db.Exec(`DELETE FROM workflows WHERE id = $1`, id)
+	require.NoError(t, err)
+	list, err = dao.ListApprovalSkips(ctx, aiTenant, aiAccount, id)
+	require.NoError(t, err)
+	assert.Empty(t, list, "the marks go with the workflow")
 }

@@ -832,6 +832,94 @@ func (s *WorkflowDao) UpdateAISettings(ctx context.Context, tenantID, accountID,
 	return nil
 }
 
+const approvalSkipColumns = `approval_task_id, gated_task_id, answer, step_hash, undo, clean_runs, qualifying_runs, allowed_by::text, allowed_at`
+
+func scanApprovalSkip(row interface{ Scan(...any) error }) (model.ApprovalSkip, error) {
+	var skip model.ApprovalSkip
+	var runs []byte
+	if err := row.Scan(&skip.TaskID, &skip.GatedTaskID, &skip.Answer, &skip.StepHash, &skip.Undo, &skip.CleanRuns, &runs, &skip.AllowedBy, &skip.AllowedAt); err != nil {
+		return skip, err
+	}
+	if err := json.Unmarshal(runs, &skip.QualifyingRuns); err != nil {
+		return skip, fmt.Errorf("failed to decode approval skip runs: %w", err)
+	}
+	return skip, nil
+}
+
+// ListApprovalSkips returns a workflow's approval steps marked to run without
+// asking, ordered by step id.
+func (s *WorkflowDao) ListApprovalSkips(ctx context.Context, tenantID, accountID, workflowID string) ([]model.ApprovalSkip, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+approvalSkipColumns+` FROM workflow_approval_skips
+		WHERE tenant_id = $1 AND account_id = $2 AND workflow_id = $3 ORDER BY approval_task_id`, tenantID, accountID, workflowID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list approval skips: %w", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			log.Printf("workflow_dao: failed to close rows: %v", cerr)
+		}
+	}()
+	var out []model.ApprovalSkip
+	for rows.Next() {
+		skip, err := scanApprovalSkip(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan approval skip: %w", err)
+		}
+		out = append(out, skip)
+	}
+	return out, rows.Err()
+}
+
+// FindApprovalSkip returns the mark on one approval step, nil when there is none.
+func (s *WorkflowDao) FindApprovalSkip(ctx context.Context, tenantID, accountID, workflowID, taskID string) (*model.ApprovalSkip, error) {
+	skip, err := scanApprovalSkip(s.db.QueryRowContext(ctx, `SELECT `+approvalSkipColumns+` FROM workflow_approval_skips
+		WHERE tenant_id = $1 AND account_id = $2 AND workflow_id = $3 AND approval_task_id = $4`, tenantID, accountID, workflowID, taskID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read approval skip: %w", err)
+	}
+	return &skip, nil
+}
+
+// UpsertApprovalSkip writes the mark on one approval step. The workflow must
+// belong to the tenant and account; sql.ErrNoRows when it does not.
+func (s *WorkflowDao) UpsertApprovalSkip(ctx context.Context, tenantID, accountID, workflowID string, skip model.ApprovalSkip) error {
+	runs, err := json.Marshal(skip.QualifyingRuns)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO workflow_approval_skips (workflow_id, approval_task_id, tenant_id, account_id, gated_task_id, answer, step_hash, undo, clean_runs, qualifying_runs, allowed_by, allowed_at)
+		SELECT w.id, $4, w.tenant_id, w.account_id, $5, $6, $7, $8, $9, $10, $11, $12
+		FROM workflows w WHERE w.id = $3 AND w.tenant_id = $1 AND w.account_id = $2
+		ON CONFLICT (workflow_id, approval_task_id) DO UPDATE SET
+			gated_task_id = EXCLUDED.gated_task_id, answer = EXCLUDED.answer, step_hash = EXCLUDED.step_hash,
+			undo = EXCLUDED.undo, clean_runs = EXCLUDED.clean_runs, qualifying_runs = EXCLUDED.qualifying_runs,
+			allowed_by = EXCLUDED.allowed_by, allowed_at = EXCLUDED.allowed_at
+	`, tenantID, accountID, workflowID, skip.TaskID, skip.GatedTaskID, skip.Answer, skip.StepHash, skip.Undo, skip.CleanRuns, runs, skip.AllowedBy, skip.AllowedAt)
+	if err != nil {
+		return fmt.Errorf("failed to save approval skip: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DeleteApprovalSkip removes the mark on one approval step and reports
+// whether there was one.
+func (s *WorkflowDao) DeleteApprovalSkip(ctx context.Context, tenantID, accountID, workflowID, taskID string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM workflow_approval_skips
+		WHERE tenant_id = $1 AND account_id = $2 AND workflow_id = $3 AND approval_task_id = $4`, tenantID, accountID, workflowID, taskID)
+	if err != nil {
+		return false, fmt.Errorf("failed to delete approval skip: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // nullableString maps an optional string field to a NULL-able column value, so
 // "not set" round-trips as SQL NULL rather than an empty string.
 func nullableString(s *string) sql.NullString {

@@ -737,6 +737,35 @@ func (m *MockWorkflowStore) UpdateAISettings(ctx context.Context, tenantID, acco
 	return m.Called(ctx, tenantID, accountID, id, updatedBy, aiInvocable, aiAutoApprove).Error(0)
 }
 
+// The approval-skip methods answer "none" unless a test sets an expectation,
+// so tests that never think about marks keep working.
+func (m *MockWorkflowStore) ListApprovalSkips(ctx context.Context, tenantID, accountID, workflowID string) ([]model.ApprovalSkip, error) {
+	if !m.hasExpectation("ListApprovalSkips") {
+		return nil, nil
+	}
+	args := m.Called(ctx, tenantID, accountID, workflowID)
+	res, _ := args.Get(0).([]model.ApprovalSkip)
+	return res, args.Error(1)
+}
+
+func (m *MockWorkflowStore) FindApprovalSkip(ctx context.Context, tenantID, accountID, workflowID, taskID string) (*model.ApprovalSkip, error) {
+	if !m.hasExpectation("FindApprovalSkip") {
+		return nil, nil
+	}
+	args := m.Called(ctx, tenantID, accountID, workflowID, taskID)
+	res, _ := args.Get(0).(*model.ApprovalSkip)
+	return res, args.Error(1)
+}
+
+func (m *MockWorkflowStore) UpsertApprovalSkip(ctx context.Context, tenantID, accountID, workflowID string, skip model.ApprovalSkip) error {
+	return m.Called(ctx, tenantID, accountID, workflowID, skip).Error(0)
+}
+
+func (m *MockWorkflowStore) DeleteApprovalSkip(ctx context.Context, tenantID, accountID, workflowID, taskID string) (bool, error) {
+	args := m.Called(ctx, tenantID, accountID, workflowID, taskID)
+	return args.Bool(0), args.Error(1)
+}
+
 func (m *MockWorkflowStore) ListCallers(ctx context.Context, tenantID, accountID, calleeName string) ([]model.WorkflowCaller, error) {
 	args := m.Called(ctx, tenantID, accountID, calleeName)
 	if args.Get(0) == nil {

@@ -181,6 +181,53 @@ type FailurePolicy struct {
 	Action string               `yaml:"action,omitempty" json:"action,omitempty"` // e.g. "continue", "fail" (default)
 }
 
+// ApprovalSkip is an account admin's mark on one approval step: it answers
+// itself with Answer, the option its one change step (GatedTaskID) waits for,
+// while the definition a run executes hashes to StepHash (#44556).
+type ApprovalSkip struct {
+	TaskID      string `json:"task_id"`
+	GatedTaskID string `json:"gated_task_id"`
+	Answer      string `json:"answer"`
+	StepHash    string `json:"-"`
+	// Undo is the admin's note on how to undo the change, written when marking.
+	Undo      string `json:"undo"`
+	CleanRuns int    `json:"clean_runs"`
+	// QualifyingRuns are the approved runs with no failure the mark was set on.
+	QualifyingRuns []ApprovalSkipRun `json:"qualifying_runs"`
+	AllowedBy      string            `json:"allowed_by"`
+	AllowedByName  string            `json:"allowed_by_name,omitempty"`
+	AllowedAt      time.Time         `json:"allowed_at"`
+}
+
+// ApprovalSkipRun is one approved run with no failure a mark was set on.
+type ApprovalSkipRun struct {
+	ExecutionID string `json:"execution_id"`
+	Approver    string `json:"approver"`
+}
+
+// ApprovalSkipTarget is what a definition lets one approval step answer from
+// a mark: the hash of the whole definition, the change step it gates and the
+// option that step waits for.
+type ApprovalSkipTarget struct {
+	Hash        string `json:"hash"`
+	GatedTaskID string `json:"gated_task_id"`
+	Answer      string `json:"answer"`
+}
+
+// ApprovalSkipCheck says whether an approval step may run without asking,
+// and why not.
+type ApprovalSkipCheck struct {
+	TaskID       string        `json:"task_id"`
+	GatedTaskID  string        `json:"gated_task_id,omitempty"`
+	Answer       string        `json:"answer,omitempty"`
+	CleanRuns    int           `json:"clean_runs"`
+	RequiredRuns int           `json:"required_runs"`
+	ScannedRuns  int           `json:"scanned_runs"`
+	Eligible     bool          `json:"eligible"`
+	Reasons      []string      `json:"reasons"`
+	Skip         *ApprovalSkip `json:"skip"`
+}
+
 // WorkflowUser represents user information for created_by/updated_by fields.
 type WorkflowUser struct {
 	ID          string `json:"id"`
@@ -280,6 +327,19 @@ type Workflow struct {
 	// once its approval gate accepted an approval. Never serialized, so no
 	// input can set it.
 	ApprovalGatePassed bool `json:"-" yaml:"-"`
+	// ApprovalSkips are the approval steps an account admin let run without
+	// asking (workflow_approval_skips), filled in for the editor on read. Never
+	// read from a request body: only UpdateApprovalSkip writes them.
+	ApprovalSkips []ApprovalSkip `json:"approval_skips,omitempty" yaml:"-"`
+	// ApprovalSkipTargets is set when a run starts, in the run's own memory:
+	// each top-level approval step this run's definition lets answer from a
+	// mark, keyed by its id. Never serialized, so no input can set it.
+	ApprovalSkipTargets map[string]ApprovalSkipTarget `json:"-" yaml:"-"`
+	// ApprovalSkipDemotions is set when a run ends: the approvals it answered
+	// from a mark whose gated step, or the run, then failed. The run's final
+	// status update deletes those marks. Serialized only to reach that
+	// activity; the executor clears it when a run starts.
+	ApprovalSkipDemotions []string `json:"approval_skip_demotions,omitempty" yaml:"-"`
 	// RestrictToAccountConfigs is set when the triggering user lacks tenant read
 	// access. When true, FetchWorkflowConfigsActivity drops tenant-scoped configs
 	// from the run so a `{{ Configs.<tenant_key> }}` reference cannot resolve.
