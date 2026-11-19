@@ -237,3 +237,17 @@ func TestReadOnlyMetastorePoolIsCappedAtTenAndReadFromTheEnvironment(t *testing.
 		t.Errorf("default app_database_readonly_max_connection = %d, want 10", Config.ServiceDBReadOnlyMaxConnection)
 	}
 }
+
+// Triage scoring calibration (#44723) is on by default and can be switched off from the
+// environment: without a viper default the kill switch would never be read.
+func TestTriageScoringCalibrationIsOnByDefaultAndReadFromTheEnvironment(t *testing.T) {
+	if !slices.Contains(viper.AllKeys(), "feature_triage_scoring_calibration_enabled") {
+		t.Error("feature_triage_scoring_calibration_enabled has no viper default, so FEATURE_TRIAGE_SCORING_CALIBRATION_ENABLED is ignored")
+	}
+	if v, ok := os.LookupEnv("FEATURE_TRIAGE_SCORING_CALIBRATION_ENABLED"); ok {
+		t.Skipf("FEATURE_TRIAGE_SCORING_CALIBRATION_ENABLED=%q is set in the environment; the compiled-in default is not observable here", v)
+	}
+	if !Config.FeatureTriageScoringCalibrationEnabled {
+		t.Error("default feature_triage_scoring_calibration_enabled = false, want true")
+	}
+}

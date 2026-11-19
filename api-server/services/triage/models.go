@@ -347,6 +347,11 @@ type SuppressionResult struct {
 type ScoreAdjustment struct {
 	Adjustment int    `json:"adjustment"`
 	Reason     string `json:"reason"`
+	// SystemAdjustment is the part of Adjustment that came from global system rules (the
+	// seeded Service Tier rules). AI-scored alerts skip it when calibration is on (#44723).
+	SystemAdjustment int `json:"system_adjustment,omitempty"`
+	// RuleIDs are all matched scoring rules, in evaluation order.
+	RuleIDs []string `json:"rule_ids,omitempty"`
 }
 
 // AutoClassification holds auto-classification rule result

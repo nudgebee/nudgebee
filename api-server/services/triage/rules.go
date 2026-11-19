@@ -204,6 +204,10 @@ func checkTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occ
 			} else {
 				scoreAdjustment.Adjustment += adj.Adjustment
 			}
+			scoreAdjustment.RuleIDs = append(scoreAdjustment.RuleIDs, rule.ID)
+			if rule.IsSystemRule {
+				scoreAdjustment.SystemAdjustment += adj.Adjustment
+			}
 			// Send rule ID to batch channel
 			select {
 			case matchCountChan <- rule.ID:
@@ -1839,6 +1843,11 @@ func applyScoreAdjustmentToExistingEvents(ctx context.Context, db *sqlx.DB, rule
 		        WHEN ns.new_score >= 40 THEN 'P2'
 		        ELSE 'P3'
 		    END,
+		    -- Keep the breakdown adding up to the stored score (#44723).
+		    score_factors = COALESCE(e.score_factors, '{}'::jsonb) || jsonb_build_object(
+		        'final_score', ns.new_score,
+		        'rule_adjustment', COALESCE((e.score_factors->>'rule_adjustment')::int, 0) + (ns.new_score - COALESCE(e.computed_score, 50))
+		    ),
 		    updated_at = NOW()
 		FROM new_scores ns
 		WHERE e.id = ns.id

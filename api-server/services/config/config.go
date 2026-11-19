@@ -490,6 +490,11 @@ type appConfig struct {
 	// lazily re-minted on serve (the stale verdict keeps serving until replaced; pinned classes are
 	// never re-minted). Default off — enable per-tenant once a mint budget is in place.
 	FeatureLLMTriageRemintEnabled bool `mapstructure:"feature_llm_triage_remint_enabled"`
+	// When true, AI-scored alerts are calibrated against the inflation measured in #44723: global
+	// Service Tier scoring rules don't add on top of the class verdict, and an escalating repeat
+	// is scored as noise once the alert was already chronic before today (+6 at most outside prod).
+	// On by default; set false to restore the previous scoring.
+	FeatureTriageScoringCalibrationEnabled bool `mapstructure:"feature_triage_scoring_calibration_enabled"`
 
 	// When true, the knowledge graph reads cloud topology (ENIs, Route 53 zones and
 	// records, load-balancer target groups, GCP LB components) from the
@@ -924,6 +929,9 @@ func init() {
 	viper.SetDefault("rabbit_mq_event_post_process_concurrency", 5)
 
 	// Event enrichment queue configuration
+	// Default on: it only removes measured inflation (#44723). The switch is a kill switch —
+	// FEATURE_TRIAGE_SCORING_CALIBRATION_ENABLED=false restores the previous scoring.
+	viper.SetDefault("feature_triage_scoring_calibration_enabled", true)
 	viper.SetDefault("feature_event_async_enrichment_enabled", true)
 	viper.SetDefault("rabbit_mq_event_enrich_exchange", "event_enrich_exchange")
 	viper.SetDefault("rabbit_mq_event_enrich_queue", "event_enrich")

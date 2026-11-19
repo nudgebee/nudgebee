@@ -10,12 +10,39 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/services/config"
 	"nudgebee/services/internal/database/models"
 	"nudgebee/services/tenant"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 )
+
+// ruleAdjustmentFor returns how much the matched scoring rules move this result, and records
+// it on the breakdown. An AI-scored result skips the global system rules' share when
+// calibration is on: those Service Tier rules add +10..+40 by service name in every
+// environment on top of a class verdict that already weighs blast radius and workload
+// criticality, and were the largest single cause of inflated priorities (#44723).
+// Every other path (legacy, shadow, legacy-awaiting-verdict) applies the full total.
+func ruleAdjustmentFor(result *ScoreResult, adj *ScoreAdjustment) int {
+	if result.Factors == nil {
+		result.Factors = map[string]interface{}{}
+	}
+	applied := adj.Adjustment
+	// Only an upward system share is skipped: the calibration removes inflation, it must not
+	// undo a system rule that lowers a score.
+	if config.Config.FeatureTriageScoringCalibrationEnabled && adj.SystemAdjustment > 0 {
+		if path, _ := result.Factors["scoring_path"].(string); path == "llm_verdict" {
+			applied -= adj.SystemAdjustment
+			result.Factors["system_rule_adjustment_skipped"] = adj.SystemAdjustment
+		}
+	}
+	result.Factors["rule_adjustment"] = applied
+	if len(adj.RuleIDs) > 0 {
+		result.Factors["rule_ids"] = adj.RuleIDs
+	}
+	return applied
+}
 
 // ProcessEvent triages an event again: the re-score paths (a class verdict that
 // was just minted). It reads the event's stored KB policy decision and never asks
@@ -126,7 +153,8 @@ func processEvent(ctx context.Context, db *sqlx.DB, event *models.Event, fromCon
 		// broad +N/-N rule would silently undo the human's pin. ResolveScore already chose the
 		// final number; respect it.
 		if ruleResult != nil && ruleResult.ScoreAdjustment != nil && !IsHumanAuthority(result) {
-			result.Score = clamp(result.Score+ruleResult.ScoreAdjustment.Adjustment, 0, 100)
+			applied := ruleAdjustmentFor(result, ruleResult.ScoreAdjustment)
+			result.Score = clamp(result.Score+applied, 0, 100)
 			// Re-assert the LLM verdict's priority band: an additive rule must not push the score
 			// past the ceiling the model chose (a dev disk alert capped at P1 must not land at P0).
 			// No-op for legacy-scored events (no band in factors). ComputeScore re-clamps after
@@ -135,7 +163,7 @@ func processEvent(ctx context.Context, db *sqlx.DB, event *models.Event, fromCon
 			result.Priority = scoreToPriority(result.Score)
 			slog.InfoContext(ctx, "Applied score adjustment from rule",
 				"event_id", event.Id,
-				"adjustment", ruleResult.ScoreAdjustment.Adjustment,
+				"adjustment", applied,
 				"new_score", result.Score,
 			)
 		}
@@ -143,6 +171,13 @@ func processEvent(ctx context.Context, db *sqlx.DB, event *models.Event, fromCon
 		// A maintenance window pauses the alert's notifications; it does not change
 		// its score. Recorded on the breakdown so the alert shows why.
 		annotateMaintenance(result, maintenance)
+
+		// The breakdown's final_score is the score being stored: the verdict wrote its own
+		// before the correlation term and the rules above moved it (#44723).
+		if result.Factors == nil {
+			result.Factors = map[string]interface{}{}
+		}
+		result.Factors["final_score"] = result.Score
 
 		scoreSaved := true
 		if err := UpdateEventScore(ctx, db, event.Id, result); err != nil {

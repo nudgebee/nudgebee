@@ -128,6 +128,42 @@ func recurrenceAdjustment(count int, semantics string) int {
 	return tier // escalating (and any unknown semantics default to neutral handling above)
 }
 
+// RecurrencePriorWeekThreshold is how many firings of the same alert (fingerprint) in the
+// week before the last 24 hours make an `escalating` repeat chronic: it was already firing
+// that often before today, so one more firing is not escalation (#44723). Deliberately not
+// chronic.go's definition, which counts by subject over events and is too slow per event.
+const RecurrencePriorWeekThreshold = 10
+
+// nonProdRecurrenceCap is the most an escalating repeat can add in a non-prod environment.
+const nonProdRecurrenceCap = 6
+
+// recurrenceFacts is what the recurrence term reads. calibrated turns on the #44723 rules;
+// priorWeekRepeats is only meaningful when calibrated (-1 = unknown, treat as not chronic).
+type recurrenceFacts struct {
+	count            int
+	priorWeekRepeats int
+	calibrated       bool
+}
+
+// calibratedRecurrence applies the #44723 limits to a positive (escalating) recurrence term.
+// An alert that was already chronic before today is scored as noise (the same tier, negative):
+// the class verdict calls crash loops, OOMs and CPU alarms "escalating", but one that has fired
+// 10+ times a week for days is the background the operator has already seen, and only zeroing
+// the bonus left it at P2 in a replay of judged alerts. Outside prod the bonus is at most +6. Negative
+// and zero terms pass through. Returns the term and whether the chronic rule applied.
+func calibratedRecurrence(recur int, envCategory string, f recurrenceFacts) (int, bool) {
+	if !f.calibrated || recur <= 0 {
+		return recur, false
+	}
+	if f.priorWeekRepeats >= RecurrencePriorWeekThreshold {
+		return -recur, true
+	}
+	if strings.EqualFold(envCategory, "non_prod") && recur > nonProdRecurrenceCap {
+		return nonProdRecurrenceCap, false
+	}
+	return recur, false
+}
+
 // correlationTypeAdjustment maps a legacy pairwise correlation type to a cascade adjustment:
 // a likely root cause stays prominent; downstream/upstream symptoms and same-resource/
 // same-service co-occurrences are dampened so a cascade collapses toward its root instead of
@@ -218,6 +254,12 @@ func applyCriticalityBand(floorP, ceilP string, tier workloadTier) (string, stri
 // `tier` is the event's own workload criticality, applied here rather than as grounding baked into
 // the shared class verdict — see criticalityAdj for why that distinction is the whole point.
 func computeVerdictScore(v *SignalVerdict, envCategory string, recurrenceCount int, tier workloadTier) (int, string, map[string]interface{}) {
+	return computeVerdictScoreWith(v, envCategory, recurrenceFacts{count: recurrenceCount, priorWeekRepeats: -1}, tier)
+}
+
+// computeVerdictScoreWith is computeVerdictScore with the full recurrence facts. Pure.
+func computeVerdictScoreWith(v *SignalVerdict, envCategory string, rf recurrenceFacts, tier workloadTier) (int, string, map[string]interface{}) {
+	recurrenceCount := rf.count
 	base, ok := intrinsicBase[strings.ToLower(v.Intrinsic)]
 	if !ok {
 		base = intrinsicBase["low"]
@@ -235,6 +277,8 @@ func computeVerdictScore(v *SignalVerdict, envCategory string, recurrenceCount i
 
 	blast := blastAdj[strings.ToLower(v.Blast)] // missing -> 0 (single_workload)
 	recur := recurrenceAdjustment(recurrenceCount, strings.ToLower(v.RecurrenceSemantics))
+	uncalibratedRecur := recur
+	recur, chronic := calibratedRecurrence(recur, envCategory, rf)
 	crit := criticalityAdj[strings.ToLower(tier.level)] // missing / no row -> 0 (the medium default)
 
 	raw := base + envTerm + blast + recur + crit
@@ -266,6 +310,17 @@ func computeVerdictScore(v *SignalVerdict, envCategory string, recurrenceCount i
 		"verdict_confidence": v.Confidence,
 		"reasoning":          v.Reasoning, // human-readable "why" for the UI/score breakdown
 		"final_score":        score,
+	}
+	if rf.calibrated && rf.priorWeekRepeats >= 0 {
+		factors["recurrence_prior_week"] = rf.priorWeekRepeats
+	}
+	if recur != uncalibratedRecur {
+		factors["recurrence_adjust_uncalibrated"] = uncalibratedRecur
+		if chronic {
+			factors["recurrence_chronic"] = true
+		} else {
+			factors["recurrence_capped"] = "non_prod"
+		}
 	}
 	if tier.level != "" {
 		factors["criticality"] = tier.level
