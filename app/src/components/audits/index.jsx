@@ -492,6 +492,9 @@ export const AuditsTable = () => {
       if (item.event_type === 'AUTOMATION_TASK_MANUAL_RUN') {
         return <Text value={'Automation Approval Task Completed'} showAutoEllipsis />;
       }
+      if (item.event_type === 'AUTOMATION_APPROVAL_SKIPPED') {
+        return <Text value={'Automation Approval Step Ran Without Approval'} showAutoEllipsis />;
+      }
       let state = {};
       try {
         state = JSON.parse(item.event_state) || {};

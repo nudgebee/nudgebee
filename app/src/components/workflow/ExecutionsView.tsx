@@ -4,6 +4,7 @@ import { useRouter } from 'next/router';
 import { Box, Typography } from '@mui/material';
 import { Select } from '@ui/Select';
 import { Banner } from '@ui/Banner';
+import { Callout } from '@ui/Callout';
 import { Button } from '@ui/Button';
 import {
   ContentCopy,
@@ -74,6 +75,7 @@ import { findExecutionTaskForNode, getSwitchAncestorChain, getSwitchChildNodeIds
 import { getDuration, getStatusColor, getStatusTone, isExecutionCompleted } from './utils/executionStatus';
 import { getLlmSessionId, getLlmAccountId, buildAskNudgebeeHref } from './utils/llmChat';
 import { resolveApprovalOptions, describePendingApproval } from './utils/approvalOptions';
+import { ranWithoutApprovalText } from './components/ApprovalSkipPanel';
 import { useTenantBranding } from '@hooks/useTenantBranding';
 
 // Function to get appropriate icon based on task type (matches ActionNode.tsx exactly)
@@ -2046,6 +2048,17 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
                     </Box>
                   </Box>
                 </Box>
+
+                {/* An approval step that answered from an admin's mark instead of asking (#44556) */}
+                {selectedTaskData.type === 'core.approval' && ranWithoutApprovalText(selectedTaskData.output) && (
+                  <Box sx={{ mt: ds.space[3] }}>
+                    <Callout
+                      tone='info'
+                      data-testid='execution-task-ran-without-approval'
+                      message={ranWithoutApprovalText(selectedTaskData.output)}
+                    />
+                  </Box>
+                )}
 
                 {/* Input & Output side by side with independent scroll */}
                 <Box sx={{ flex: 1, display: 'flex', overflow: 'hidden', marginTop: 'var(--ds-space-3)' }}>

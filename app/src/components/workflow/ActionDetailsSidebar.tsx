@@ -72,6 +72,8 @@ import {
 } from './components/WorkflowFieldComponents';
 import { StableTextField, StableTextarea, StableNumberField } from './components/StableFormFields';
 import FieldGuidance from './components/FieldGuidance';
+import ApprovalSkipPanel from './components/ApprovalSkipPanel';
+import type { ApprovalSkip } from '@api1/workflow/types';
 
 // Built-in dynamic variables exposed to subject/body of the workflow email action.
 // Mirrors the keys added to the Gonja context in runbook-server templating.go so the
@@ -217,6 +219,12 @@ interface ActionDetailsSidebarProps {
   variant?: 'dialog' | 'inline';
   // Error the last server validation reported for this step, if any.
   serverError?: string | null;
+  // An approval step's "run without approval" mark (#44556), and the notebook
+  // callback that keeps the workflow's marks in step with the panel.
+  approvalSkip?: ApprovalSkip | null;
+  onApprovalSkipChange?: (taskId: string, skip: ApprovalSkip | null) => void;
+  // Changes on every save or publish, so the panel drops a check of an older definition.
+  approvalSkipDefinitionVersion?: string;
 }
 
 const DEFAULT_FORM_FIELD_PROPS = {
@@ -315,6 +323,9 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
   onPendingDataConsumed,
   variant = 'dialog',
   serverError,
+  approvalSkip,
+  onApprovalSkipChange,
+  approvalSkipDefinitionVersion,
 }) => {
   const [localData, setLocalData] = useState(taskData || {});
 
@@ -5006,6 +5017,17 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
         {/* Tab Content */}
         <Box sx={{ flex: 1, overflow: 'auto', p: ds.space[4] }}>
           {activeTab === 'parameters' && renderParametersTab()}
+          {activeTab === 'parameters' && isApprovalTask && currentWorkflowId && accountId && selectedNode && (
+            <ApprovalSkipPanel
+              key={selectedNode.id}
+              accountId={accountId}
+              workflowId={currentWorkflowId}
+              taskId={selectedNode.id}
+              skip={approvalSkip}
+              onSkipChange={onApprovalSkipChange}
+              definitionVersion={approvalSkipDefinitionVersion}
+            />
+          )}
           {activeTab === 'condition' && renderConditionTab()}
           {activeTab === 'settings' && renderSettingsTab()}
         </Box>

@@ -96,6 +96,7 @@ import { useExecutionData } from './hooks/useExecutionData';
 import { useWorkflowInteractions } from './hooks/useWorkflowInteractions';
 import { validateTaskData } from './hooks/useTaskValidation';
 import apiWorkflow from '@api1/workflow';
+import type { ApprovalSkip } from '@api1/workflow/types';
 import { toast as snackbar } from '@ui/Toast';
 import { parseHttpResponseBodyMessage } from 'src/utils/common';
 import { Button } from '@ui/Button';
@@ -170,6 +171,8 @@ interface WorkflowData {
   description?: string;
   ai_invocable?: boolean;
   ai_auto_approve?: boolean;
+  // Approval steps an account admin let run without asking (#44556).
+  approval_skips?: ApprovalSkip[];
   created_from_session_id?: string | null;
   live_version_id?: string | null;
   live_version_number?: number | null;
@@ -3453,15 +3456,28 @@ const WorkflowBuilderNoteBook: React.FC<WorkflowBuilderNotebookProps> = ({ mode 
     []
   );
 
+  const approvalSkips = workflowData?.approval_skips;
   const nodesWithServerErrors = useMemo(() => {
     return nodes.map((node) => ({
       ...node,
       data: {
         ...node.data,
         serverError: serverErrors[node.id] || null,
+        runsWithoutApproval: !!approvalSkips?.some((sk) => sk.task_id === node.id),
       },
     }));
-  }, [nodes, serverErrors]);
+  }, [nodes, serverErrors, approvalSkips]);
+
+  // A mark set, removed or found gone in the sidebar's "Run without approval"
+  // section. Marks live beside the workflow, not in its definition, so this
+  // never makes the editor dirty.
+  const handleApprovalSkipChange = useCallback((taskId: string, skip: ApprovalSkip | null) => {
+    setWorkflowData((prev) => {
+      if (!prev) return prev;
+      const others = (prev.approval_skips ?? []).filter((sk) => sk.task_id !== taskId);
+      return { ...prev, approval_skips: skip ? [...others, skip] : others };
+    });
+  }, []);
 
   // Update node statuses from workflow task execution data
   const updateNodeStatusesFromTasks = (tasks: any[]) => {
@@ -4721,6 +4737,9 @@ const WorkflowBuilderNoteBook: React.FC<WorkflowBuilderNotebookProps> = ({ mode 
                     workflowInputs={workflowSettings.inputs}
                     workflowTimeout={workflowSettings.timeout}
                     currentWorkflowId={workflowData?.id || (workflowId !== 'new' ? workflowId : undefined)}
+                    approvalSkip={sidebarSelectedNode ? approvalSkips?.find((sk) => sk.task_id === sidebarSelectedNode.id) ?? null : null}
+                    onApprovalSkipChange={handleApprovalSkipChange}
+                    approvalSkipDefinitionVersion={`${workflowData?.updated_at ?? ''}|${workflowData?.live_version_id ?? ''}`}
                     onRequestCloseWithUnsaved={(data) => {
                       const nodeId = sidebarSelectedNodeIdRef.current;
                       if (nodeId) {

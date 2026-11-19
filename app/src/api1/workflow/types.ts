@@ -418,3 +418,46 @@ export interface WorkflowValidateRequest {
   account_id: string;
   workflow: WorkflowRequest;
 }
+
+/** An approval step an account admin let run without asking (#44556). */
+export interface ApprovalSkip {
+  task_id: string;
+  gated_task_id: string;
+  answer: string;
+  /** The admin's note on how to undo the change the gated step makes. */
+  undo: string;
+  clean_runs: number;
+  allowed_by: string;
+  allowed_by_name?: string;
+  allowed_at: string;
+}
+
+/** Whether an approval step may run without asking, and why not (reason codes). */
+export interface ApprovalSkipCheck {
+  task_id: string;
+  gated_task_id?: string;
+  answer?: string;
+  clean_runs: number;
+  required_runs: number;
+  eligible: boolean;
+  reasons: string[];
+  skip: ApprovalSkip | null;
+  /** What the gated step changes; set when the definition passes the rule. */
+  change?: ApprovalSkipChange | null;
+}
+
+/** The one change a marked approval step lets through: a horizontal rightsize held by a limit. */
+export interface ApprovalSkipChange {
+  step_id: string;
+  kind: string;
+  namespace: string;
+  name: string;
+  direction: 'up' | 'down';
+  /** Exactly one of change_by and change_to is set, in replicas. */
+  change_by?: number | null;
+  change_to?: number | null;
+  /** The max when scaling up, the min when scaling down. */
+  limit: number;
+  /** The step opens a GitOps pull request instead of changing the cluster. */
+  pull_request: boolean;
+}

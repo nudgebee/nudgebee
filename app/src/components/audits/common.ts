@@ -25,6 +25,8 @@ export const EventListing: string[] = [
   'AUTOMATION_VERSION_UPDATE',
   'AUTOMATION_VERSION_STATUS_UPDATE',
   'AUTOMATION_VERSION_DELETE',
+  // An approval step that answered from an account admin's mark instead of asking (#44556).
+  'AUTOMATION_APPROVAL_SKIPPED',
   'AUTORUNBOOK_CREATE',
   'AUTORUNBOOK_UPDATE',
   'AUTORUNBOOK_DELETE',
