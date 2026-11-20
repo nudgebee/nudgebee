@@ -6,6 +6,14 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// workspaceSQLCommand is what the workspace shim sends for each tool: the
+// client name first. A bare statement is accepted only for psql, which wraps it.
+var workspaceSQLCommand = map[string]string{
+	"psql":       "SELECT 1",
+	"mysql":      "mysql -e 'SELECT 1'",
+	"clickhouse": "clickhouse client --query 'SELECT 1'",
+}
+
 func TestBuildWorkspaceAction_DbNameSanitization(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -22,7 +30,7 @@ func TestBuildWorkspaceAction_DbNameSanitization(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]any{"database": tc.dbName}
-			_, params, err := buildWorkspaceAction(tc.tool, "SELECT 1", nil, args, "shell:latest")
+			_, params, err := buildWorkspaceAction(tc.tool, workspaceSQLCommand[tc.tool], nil, args, "shell:latest")
 			assert.NoError(t, err)
 			cmd, _ := params["command"].(string)
 			assert.NotContains(t, cmd, tc.notInCmd,
@@ -42,7 +50,7 @@ func TestBuildWorkspaceAction_DbNameAllUnsafe(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]any{"database": ";!@#"}
-			_, params, err := buildWorkspaceAction(tc.tool, "SELECT 1", nil, args, "shell:latest")
+			_, params, err := buildWorkspaceAction(tc.tool, workspaceSQLCommand[tc.tool], nil, args, "shell:latest")
 			assert.NoError(t, err)
 			cmd, _ := params["command"].(string)
 			assert.NotContains(t, cmd, "--dbname ", "empty sanitized name must not produce a dangling --dbname flag")

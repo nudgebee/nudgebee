@@ -782,16 +782,23 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			}
 		}
 
+		query = strings.TrimSpace(query)
 		if !strings.HasPrefix(query, "psql") {
+			if err := checkEmbeddedSQL("psql-copy", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			if (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain ")) || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain analyze")) {
-				query = fmt.Sprintf(`psql %s -c "%s"`, pgFlags, query)
+				query = fmt.Sprintf(`psql %s -c %s`, pgFlags, common.ShellEscape(query))
 				explainQuery = true
 			} else {
 				query = strings.TrimSpace(query)
 				query = strings.TrimSuffix(query, ";")
-				query = fmt.Sprintf(`psql %s -c "\copy (%s) TO stdout WITH CSV HEADER"`, pgFlags, query)
+				query = fmt.Sprintf(`psql %s -c %s`, pgFlags, common.ShellEscape(`\copy (`+query+`) TO stdout WITH CSV HEADER`))
 			}
 		} else {
+			if err := checkDatastoreCommand("postgres", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			query = strings.Replace(query, "psql", "psql "+pgFlags, 1)
 		}
 	case RelayJobMysql:
@@ -802,21 +809,31 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			}
 		}
 
+		query = strings.TrimSpace(query)
 		if !raw {
+			if err := checkEmbeddedSQL("mysql", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			if (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain ")) || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain analyze")) {
-				query = fmt.Sprintf(`mariadb %s -e "%s"`, mysqlFlags, query)
+				query = fmt.Sprintf(`mariadb %s -e %s`, mysqlFlags, common.ShellEscape(query))
 				explainQuery = true
 			} else {
 				query = strings.TrimSpace(query)
 				query = strings.TrimSuffix(query, ";")
-				query = fmt.Sprintf(`mariadb %s -e "%s"`, mysqlFlags, query)
+				query = fmt.Sprintf(`mariadb %s -e %s`, mysqlFlags, common.ShellEscape(query))
 			}
 		} else {
-			if strings.Contains(query, "mysql") {
-				query = strings.Replace(query, "mysql", "mysql "+mysqlFlags, 1)
-			} else if strings.Contains(query, "mariadb") {
-				query = strings.Replace(query, "mariadb", "mariadb "+mysqlFlags, 1)
+			// The guard pins the first word to mysql or mariadb, so the
+			// flags go right after it rather than after the first
+			// "mysql" substring anywhere in the command.
+			if err := checkDatastoreCommand("mysql", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
 			}
+			bin, rest := query, ""
+			if i := strings.IndexAny(query, " \t"); i >= 0 {
+				bin, rest = query[:i], query[i:]
+			}
+			query = bin + " " + mysqlFlags + rest
 		}
 
 	case RelayJobMssql:
@@ -827,11 +844,17 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			}
 		}
 
+		query = strings.TrimSpace(query)
 		if !raw {
-			query = strings.TrimSpace(query)
+			if err := checkEmbeddedSQL("sqlcmd", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			query = strings.TrimSuffix(query, ";")
-			query = fmt.Sprintf(`sqlcmd %s -Q "%s" -s "	" -W`, mssqlFlags, query)
+			query = fmt.Sprintf(`sqlcmd %s -Q %s -s "	" -W`, mssqlFlags, common.ShellEscape(query))
 		} else {
+			if err := checkDatastoreCommand("mssql", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			query = strings.Replace(query, "sqlcmd", "sqlcmd "+mssqlFlags, 1)
 		}
 
@@ -856,6 +879,9 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 
 		query = strings.TrimSpace(query)
 		query = strings.TrimSuffix(query, ";")
+		if err := checkEmbeddedSQL("sqlplus", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
 
 		// Prevent heredoc breakout: remove any line that is exactly "EOF"
 		lines := strings.Split(query, "\n")
@@ -867,8 +893,9 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		}
 		query = strings.Join(safeLines, "\n")
 
+		// -R 3: restricted mode, so the SQL cannot run HOST, EDIT, @ or SPOOL.
 		query = fmt.Sprintf(
-			`sqlplus -S $ORACLE_USER/$ORACLE_PASSWORD@//$ORACLE_HOST:${ORACLE_PORT:-1521}/%s <<'EOF'`+"\n"+
+			`sqlplus -S -R 3 $ORACLE_USER/$ORACLE_PASSWORD@//$ORACLE_HOST:${ORACLE_PORT:-1521}/%s <<'EOF'`+"\n"+
 				`SET MARKUP CSV ON`+"\n"+
 				`SET FEEDBACK OFF`+"\n"+
 				`SET HEADING ON`+"\n"+
@@ -938,17 +965,26 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		chFlags := fmt.Sprintf(`--host %s --port %s --user $%s --password $%s --database %s %s`,
 			hostExpr, chPort, chUserKeyInSecret, chPasswordKeyInSecret, chDatabase, secureFlag)
 
+		query = strings.TrimSpace(query)
 		if !raw {
-			query = strings.TrimSpace(query)
+			if err := checkEmbeddedSQL("clickhouse", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			query = strings.TrimSuffix(query, ";")
-			query = fmt.Sprintf(`clickhouse client %s --query "%s" --format CSVWithNames --send_logs_level=none --progress=0`,
-				chFlags, query)
+			query = fmt.Sprintf(`clickhouse client %s --query %s --format CSVWithNames --send_logs_level=none --progress=0`,
+				chFlags, common.ShellEscape(query))
 		} else {
-			// For raw mode, inject flags and normalise the binary name. The relay
-			// image ships the `clickhouse` multi-call binary, not its legacy symlink.
-			if strings.Contains(query, "clickhouse client") {
+			if err := checkDatastoreCommand("clickhouse", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
+			// For raw mode, inject flags and normalise the binary name.
+			// The relay shell image ships only the `clickhouse` multi-call binary
+			// (no `clickhouse-client` symlink), so rewrite the hyphenated form to
+			// the `clickhouse client` subcommand — matching buildWorkspaceAction
+			// in the relay-server.
+			if strings.HasPrefix(query, "clickhouse client") {
 				query = strings.Replace(query, "clickhouse client", "clickhouse client "+chFlags, 1)
-			} else if strings.Contains(query, "clickhouse-client") {
+			} else if strings.HasPrefix(query, "clickhouse-client") {
 				query = strings.Replace(query, "clickhouse-client", "clickhouse client "+chFlags, 1)
 			}
 		}
@@ -961,16 +997,24 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		// below would double-add -u and mangle the command. Kept in sync with
 		// collector-server/.../workspace.go's rabbitmq case; the two rewrites
 		// must accept the same inputs and produce equivalent curl strings.
+		// checkDatastoreCommand pins the first word to rabbitmqadmin,
+		// rabbitmq-api or curl, refuses options that pick another host or
+		// credentials, and allows curl only against the broker's
+		// management URL.
+		query = strings.TrimSpace(query)
+		if err := checkDatastoreCommand("rabbitmq", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
 		switch {
-		case strings.HasPrefix(strings.TrimSpace(query), "rabbitmq-api"):
+		case strings.HasPrefix(query, "rabbitmq-api"):
 			rewritten, err := rewriteRabbitmqAPICommand(query)
 			if err != nil {
 				return nil, err
 			}
 			query = rewritten
-		case strings.Contains(query, "rabbitmqadmin"):
+		case strings.HasPrefix(query, "rabbitmqadmin"):
 			query = strings.Replace(query, "rabbitmqadmin", "rabbitmqadmin --host $RABBITMQ_HOST --port $RABBITMQ_PORT --username $RABBITMQ_USER --password $RABBITMQ_PASSWORD ", 1)
-		case strings.Contains(query, "curl"):
+		case strings.HasPrefix(query, "curl"):
 			// Inject basic-auth credentials for RabbitMQ HTTP Management API calls.
 			// The URL targets $RABBITMQ_HOST:$RABBITMQ_PORT — the same host/port the
 			// working rabbitmqadmin path uses. Do NOT rewrite the port: the mgmt API
@@ -987,17 +1031,23 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			`${KAFKA_SASL_MECHANISM:+ -X sasl.mechanism="$KAFKA_SASL_MECHANISM"}` +
 			`${KAFKA_SASL_USERNAME:+ -X sasl.username="$KAFKA_SASL_USERNAME"}` +
 			`${KAFKA_SASL_PASSWORD:+ -X sasl.password="$KAFKA_SASL_PASSWORD"}`
-		if strings.Contains(query, "kcat") {
-			query = strings.Replace(query, "kcat", "kcat "+kafkaFlags, 1)
-		} else {
-			query = "kcat " + kafkaFlags + " " + query
+		query = strings.TrimSpace(query)
+		if !strings.HasPrefix(query, "kcat") {
+			query = "kcat " + query
 		}
+		if err := checkDatastoreCommand("kafka", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
+		query = strings.Replace(query, "kcat", "kcat "+kafkaFlags, 1)
 	case RelayJobRedis:
-		if strings.Contains(query, "redis-cli") {
-			query = strings.Replace(query, "redis-cli", "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning ", 1)
-		} else {
-			query = "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning " + query
+		query = strings.TrimSpace(query)
+		if !strings.HasPrefix(query, "redis-cli") {
+			query = "redis-cli " + query
 		}
+		if err := checkDatastoreCommand("redis", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
+		query = strings.Replace(query, "redis-cli", "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning ", 1)
 	case RelayJobArgoCD:
 		// ArgoCD commands need server URL and authentication
 		if !strings.HasPrefix(query, "argocd") {
@@ -1237,6 +1287,16 @@ type RelayCommandRefusedError struct {
 
 func (e *RelayCommandRefusedError) Error() string {
 	return fmt.Sprintf("cluster agent returned status %d: %s", e.StatusCode, e.Message)
+}
+
+// datastoreRefused logs a datastore command guard refusal and returns it as a
+// blocked command, so the workspace proxy replies with the reason as the
+// command's failure rather than as a server error.
+func datastoreRefused(toolContext core.NbToolContext, module RelayJob, err error) error {
+	if toolContext.Ctx != nil {
+		toolContext.Ctx.GetLogger().Warn("relay: datastore command refused", "module", module, "reason", err.Error())
+	}
+	return &CommandBlockedError{Message: err.Error()}
 }
 
 // CommandBlockedError reports a command llm-server's own policy refused before

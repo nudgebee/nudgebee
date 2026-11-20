@@ -79,6 +79,9 @@ func ExecuteRelayJob(requestContext *security.RequestContext, accountId string, 
 			return nil, err
 		}
 	case RelayJobPostgres:
+		if err := checkEmbeddedSQL("psql-copy", query); err != nil {
+			return nil, datastoreRefused(module, err)
+		}
 		if (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain ")) || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain analyze")) {
 			query = fmt.Sprintf(`psql -c '%s'`, escapeSingleQuotes(query))
 			explainQuery = true
@@ -93,6 +96,9 @@ func ExecuteRelayJob(requestContext *security.RequestContext, accountId string, 
 			}
 		}
 	case RelayJobMysql:
+		if err := checkEmbeddedSQL("mysql", query); err != nil {
+			return nil, datastoreRefused(module, err)
+		}
 		if (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain ")) || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain analyze")) {
 			query = fmt.Sprintf(`mariadb --user $MYSQL_USER --ssl=0 --password=$MYSQL_PASSWD --host $MYSQL_HOST --port $MYSQL_PORT --database $MYSQL_DATABASE -e '%s'`, escapeSingleQuotes(query))
 			explainQuery = true
@@ -117,6 +123,9 @@ func ExecuteRelayJob(requestContext *security.RequestContext, accountId string, 
 		}
 		query = strings.TrimSpace(query)
 		query = strings.TrimSuffix(query, ";")
+		if err := checkEmbeddedSQL("sqlcmd", query); err != nil {
+			return nil, datastoreRefused(module, err)
+		}
 		query = fmt.Sprintf(`sqlcmd %s -Q '%s' -s $'\t' -W`, mssqlFlags, escapeSingleQuotes(query))
 
 	case RelayJobOracle:
@@ -137,7 +146,11 @@ func ExecuteRelayJob(requestContext *security.RequestContext, accountId string, 
 			}
 		}
 		safeQuery := strings.Join(safeLines, "\n")
-		query = fmt.Sprintf(`sqlplus -S $ORACLE_USER/$ORACLE_PASSWORD@//$ORACLE_HOST:${ORACLE_PORT:-1521}/%s <<'EOF'
+		if err := checkEmbeddedSQL("sqlplus", safeQuery); err != nil {
+			return nil, datastoreRefused(module, err)
+		}
+		// -R 3: restricted mode, so the SQL cannot run HOST, EDIT, @ or SPOOL.
+		query = fmt.Sprintf(`sqlplus -S -R 3 $ORACLE_USER/$ORACLE_PASSWORD@//$ORACLE_HOST:${ORACLE_PORT:-1521}/%s <<'EOF'
 SET PAGESIZE 0 FEEDBACK OFF HEADING ON LINESIZE 32767 COLSEP ','
 %s;
 EXIT;
@@ -194,17 +207,29 @@ EOF`, oracleService, safeQuery)
 
 		query = strings.TrimSpace(query)
 		query = strings.TrimSuffix(query, ";")
+		if err := checkEmbeddedSQL("clickhouse", query); err != nil {
+			return nil, datastoreRefused(module, err)
+		}
 		query = fmt.Sprintf(`clickhouse client --host $%s --port %s --user $%s --password $%s --database %s %s --query '%s' --format CSVWithNames --send_logs_level=none --progress=0`,
 			chHost, chPort, chUserKeyInSecret, chPasswordKeyInSecret, chDatabase, secureFlag, escapeSingleQuotes(query))
 
 	case RelayJobRabbitmq:
-		query = strings.Replace(query, "rabbitmqadmin", "rabbitmqadmin --host $RABBITMQ_HOST --port $RABBITMQ_PORT --username $RABBITMQ_USER --password $RABBITMQ_PASSWORD ", 1)
-	case RelayJobRedis:
-		if strings.Contains(query, "redis-cli") {
-			query = strings.Replace(query, "redis-cli", "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning ", 1)
-		} else {
-			query = "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning " + query
+		query = strings.TrimSpace(query)
+		if err := checkDatastoreCommand("rabbitmq", query); err != nil {
+			return nil, datastoreRefused(module, err)
 		}
+		if strings.HasPrefix(query, "rabbitmqadmin") {
+			query = strings.Replace(query, "rabbitmqadmin", "rabbitmqadmin --host $RABBITMQ_HOST --port $RABBITMQ_PORT --username $RABBITMQ_USER --password $RABBITMQ_PASSWORD ", 1)
+		}
+	case RelayJobRedis:
+		query = strings.TrimSpace(query)
+		if !strings.HasPrefix(query, "redis-cli") {
+			query = "redis-cli " + query
+		}
+		if err := checkDatastoreCommand("redis", query); err != nil {
+			return nil, datastoreRefused(module, err)
+		}
+		query = strings.Replace(query, "redis-cli", "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning ", 1)
 	case RelayJobArgoCD:
 		// ArgoCD commands need server URL and authentication
 		if !strings.HasPrefix(query, "argocd") {
@@ -859,6 +884,12 @@ func configValueExists(configs []integrations.IntegrationConfigValue, name strin
 		}
 	}
 	return false
+}
+
+// datastoreRefused logs a datastore command guard refusal and returns it.
+func datastoreRefused(module RelayJob, err error) error {
+	slog.Warn("relay: datastore command refused", "module", module, "reason", err.Error())
+	return err
 }
 
 func escapeSingleQuotes(str string) string {

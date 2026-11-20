@@ -313,10 +313,17 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 				pgFlags = " --dbname " + sanitized
 			}
 		}
+		command = strings.TrimSpace(command)
 		if strings.HasPrefix(command, "psql") {
+			if err := checkDatastoreCommand("postgres", command); err != nil {
+				return "", nil, datastoreRefused(tool, err)
+			}
 			command = strings.Replace(command, "psql", "psql"+pgFlags, 1)
 		} else {
-			command = fmt.Sprintf(`psql%s -c "%s"`, pgFlags, command)
+			if err := checkEmbeddedSQL("psql", command); err != nil {
+				return "", nil, datastoreRefused(tool, err)
+			}
+			command = fmt.Sprintf(`psql%s -c %s`, pgFlags, sshShellQuote(command))
 		}
 		params := map[string]any{
 			"image":    shellImage,
@@ -334,11 +341,17 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 				mysqlFlags += " --database=" + sanitized
 			}
 		}
-		if strings.Contains(command, "mysql") {
-			command = strings.Replace(command, "mysql", "mysql "+mysqlFlags, 1)
-		} else if strings.Contains(command, "mariadb") {
-			command = strings.Replace(command, "mariadb", "mariadb "+mysqlFlags, 1)
+		// The guard pins the first word to mysql or mariadb, so the flags go
+		// right after it rather than after the first "mysql" substring.
+		command = strings.TrimSpace(command)
+		if err := checkDatastoreCommand("mysql", command); err != nil {
+			return "", nil, datastoreRefused(tool, err)
 		}
+		bin, rest := command, ""
+		if i := strings.IndexAny(command, " \t"); i >= 0 {
+			bin, rest = command[:i], command[i:]
+		}
+		command = bin + " " + mysqlFlags + rest
 		params := map[string]any{
 			"image":    shellImage,
 			"command":  command,
@@ -349,11 +362,14 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 
 	// ── redis ─────────────────────────────────────────────────────────────────
 	case "redis", "redis-cli":
-		if strings.Contains(command, "redis-cli") {
-			command = strings.Replace(command, "redis-cli", "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning", 1)
-		} else {
-			command = "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning " + command
+		command = strings.TrimSpace(command)
+		if !strings.HasPrefix(command, "redis-cli") {
+			command = "redis-cli " + command
 		}
+		if err := checkDatastoreCommand("redis", command); err != nil {
+			return "", nil, datastoreRefused(tool, err)
+		}
+		command = strings.Replace(command, "redis-cli", "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning", 1)
 		params := map[string]any{
 			"image":    shellImage,
 			"command":  command,
@@ -407,9 +423,13 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 		}
 		chFlags := fmt.Sprintf(`--host %s --port %s --user $%s --password $%s --database %s %s`,
 			chHost, chPort, chUserKey, chPassKey, chDatabase, secureFlag)
-		if strings.Contains(command, "clickhouse client") {
+		command = strings.TrimSpace(command)
+		if err := checkDatastoreCommand("clickhouse", command); err != nil {
+			return "", nil, datastoreRefused(tool, err)
+		}
+		if strings.HasPrefix(command, "clickhouse client") {
 			command = strings.Replace(command, "clickhouse client", "clickhouse client "+chFlags, 1)
-		} else if strings.Contains(command, "clickhouse-client") {
+		} else if strings.HasPrefix(command, "clickhouse-client") {
 			// The shell image ships only the `clickhouse` multi-call binary
 			// (no `clickhouse-client` symlink), so rewrite the hyphenated form
 			// to the `clickhouse client` subcommand to invoke client mode.
@@ -434,17 +454,24 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 		// the LLM cannot redirect the call to an arbitrary host (not a general curl).
 		// Ordered before the rabbitmqadmin / curl branches so its rewrite is authoritative
 		// — the generated curl string is not double-processed by the branches below.
+		// checkDatastoreCommand pins the first word to rabbitmqadmin,
+		// rabbitmq-api or curl, refuses options that pick another host or
+		// credentials, and allows curl only against the broker's management URL.
+		command = strings.TrimSpace(command)
+		if err := checkDatastoreCommand("rabbitmq", command); err != nil {
+			return "", nil, datastoreRefused(tool, err)
+		}
 		switch {
-		case strings.HasPrefix(strings.TrimSpace(command), "rabbitmq-api"):
+		case strings.HasPrefix(command, "rabbitmq-api"):
 			rewritten, err := rewriteRabbitmqAPICommand(command)
 			if err != nil {
 				return "", nil, err
 			}
 			command = rewritten
-		case strings.Contains(command, "rabbitmqadmin"):
+		case strings.HasPrefix(command, "rabbitmqadmin"):
 			command = strings.Replace(command, "rabbitmqadmin",
 				"rabbitmqadmin --host $RABBITMQ_HOST --port $RABBITMQ_PORT --username $RABBITMQ_USER --password $RABBITMQ_PASSWORD", 1)
-		case strings.Contains(command, "curl") && strings.Contains(command, "/api/"):
+		case strings.HasPrefix(command, "curl") && strings.Contains(command, "/api/"):
 			command = strings.Replace(command, "curl ", "curl -s -u $RABBITMQ_USER:$RABBITMQ_PASSWORD ", 1)
 			command = strings.ReplaceAll(command, "$RABBITMQ_PORT", "${RABBITMQ_MGMT_PORT:-15672}")
 		}
@@ -466,11 +493,14 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 			`${KAFKA_SASL_MECHANISM:+ -X sasl.mechanism="$KAFKA_SASL_MECHANISM"}` +
 			`${KAFKA_SASL_USERNAME:+ -X sasl.username="$KAFKA_SASL_USERNAME"}` +
 			`${KAFKA_SASL_PASSWORD:+ -X sasl.password="$KAFKA_SASL_PASSWORD"}`
-		if strings.Contains(command, "kcat") {
-			command = strings.Replace(command, "kcat", "kcat "+kafkaFlags, 1)
-		} else {
-			command = "kcat " + kafkaFlags + " " + command
+		command = strings.TrimSpace(command)
+		if !strings.HasPrefix(command, "kcat") {
+			command = "kcat " + command
 		}
+		if err := checkDatastoreCommand("kafka", command); err != nil {
+			return "", nil, datastoreRefused(tool, err)
+		}
+		command = strings.Replace(command, "kcat", "kcat "+kafkaFlags, 1)
 		params := map[string]any{
 			"image":    shellImage,
 			"command":  command,
@@ -596,6 +626,9 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 		sql := extractOracleSQL(command)
 		sql = strings.TrimSpace(sql)
 		sql = strings.TrimSuffix(sql, ";")
+		if err := checkEmbeddedSQL("sqlplus", sql); err != nil {
+			return "", nil, datastoreRefused(tool, err)
+		}
 		// Prevent heredoc breakout
 		lines := strings.Split(sql, "\n")
 		var safeLines []string
@@ -605,8 +638,9 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 			}
 		}
 		sql = strings.Join(safeLines, "\n")
+		// -R 3: restricted mode, so the SQL cannot run HOST, EDIT, @ or SPOOL.
 		command = fmt.Sprintf(
-			`sqlplus -S $ORACLE_USER/$ORACLE_PASSWORD@//$ORACLE_HOST:${ORACLE_PORT:-1521}/%s <<'EOF'`+"\n"+
+			`sqlplus -S -R 3 $ORACLE_USER/$ORACLE_PASSWORD@//$ORACLE_HOST:${ORACLE_PORT:-1521}/%s <<'EOF'`+"\n"+
 				`SET MARKUP CSV ON`+"\n"+
 				`SET FEEDBACK OFF`+"\n"+
 				`SET HEADING ON`+"\n"+
@@ -630,10 +664,17 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 			safeDB := sanitizeNameRe.ReplaceAllString(dbName, "")
 			mssqlFlags += ` -d "` + safeDB + `"`
 		}
-		if strings.Contains(command, "sqlcmd") {
+		command = strings.TrimSpace(command)
+		if strings.HasPrefix(command, "sqlcmd") {
+			if err := checkDatastoreCommand("mssql", command); err != nil {
+				return "", nil, datastoreRefused(tool, err)
+			}
 			command = strings.Replace(command, "sqlcmd", "sqlcmd "+mssqlFlags, 1)
 		} else {
-			command = fmt.Sprintf(`sqlcmd %s -Q "%s" -s "	" -W`, mssqlFlags, command)
+			if err := checkEmbeddedSQL("sqlcmd", command); err != nil {
+				return "", nil, datastoreRefused(tool, err)
+			}
+			command = fmt.Sprintf(`sqlcmd %s -Q %s -s "	" -W`, mssqlFlags, sshShellQuote(command))
 		}
 		params := map[string]any{
 			"image":    shellImage,
@@ -659,6 +700,12 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 }
 
 // injectK8sSecret adds namespace and secret to params from the k8s_secret config value.
+// datastoreRefused logs a datastore command guard refusal and returns it.
+func datastoreRefused(tool string, err error) error {
+	slog.Warn("workspace: datastore command refused", "tool", tool, "reason", err.Error())
+	return err
+}
+
 func injectK8sSecret(params map[string]any, configValues []db.WorkspaceConfigValue) {
 	k8sSecret := configVal(configValues, "k8s_secret")
 	if k8sSecret == "" {
