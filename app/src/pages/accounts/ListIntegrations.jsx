@@ -22,7 +22,7 @@ import { Label } from '@ui/Label';
 import { Modal } from '@ui/Modal';
 import { toast as snackbar } from '@ui/Toast';
 import CustomTable from '@shared/tables/CustomTable';
-import { canManageIntegration, hasReadAccess, hasWriteAccess } from '@lib/auth';
+import { canManageIntegration, hasReadAccess, hasWriteAccess, hasAccountsReadGrantOnAccount } from '@lib/auth';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
 import { buildWebhookUrl, getWebhookToken } from '@lib/webhookUrl';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -313,22 +313,36 @@ const ListIntegrations = ({ integrationName }) => {
 
   // Restricted: the caller DOES hold Manage (Write) on this integration —
   // tenant-wide, per-provider, or entry-scoped — but is linked to an account
-  // they have no access to at all (neither read nor write). Account access is
-  // only the reason to show when it's the actual thing standing between the
-  // caller and managing the row; a caller with no Manage grant at all (only
-  // the Read/Execute USE grants, or nothing) was never going to manage this
-  // row regardless of accounts, so for them it's Read Only, not Restricted —
-  // see isReadOnlyIntegration below, which is what actually decides the chip.
-  // Mirrors the k8s dashboards' Restricted chip (DashboardView.tsx/
-  // CustomDashboards.tsx, restricted_accounts), applied here regardless of
-  // integration-level grant shape (including a bare tenant-wide
-  // integrations:Write) — intentionally stricter than canRunIntegrationAction
-  // on the backend, which currently lets integrations:Write skip the account
-  // check entirely. See api-server/services/api/actions_integration_authz.go
+  // they have no access to at all (neither built-in read/write nor a bound
+  // `accounts:Read` custom-role grant — hasAccountsReadGrantOnAccount; a grant
+  // on some other module bound to the account, e.g. events, doesn't count).
+  // Account access is only the reason to show when it's the actual thing
+  // standing between the caller and managing the row; a caller with no
+  // Manage grant at all (only the Read/Execute USE grants, or nothing) was
+  // never going to manage this row regardless of accounts, so for them it's
+  // Read Only, not Restricted — see isReadOnlyIntegration below, which is
+  // what actually decides the chip. Mirrors the k8s dashboards' Restricted
+  // chip (DashboardView.tsx/CustomDashboards.tsx, restricted_accounts),
+  // applied here regardless of integration-level grant shape (including a
+  // bare tenant-wide integrations:Write) — intentionally stricter than
+  // canRunIntegrationAction on the backend, which currently lets
+  // integrations:Write skip the account check entirely. See
+  // api-server/services/api/actions_integration_authz.go
   // canRunIntegrationAction / canManageIntegrationProvider before loosening this.
   const isIntegrationRestricted = (item) =>
     canManageIntegration(integrationName, item?.id) &&
-    linkedAccounts(item).some((a) => a?.cloud_account_id && !hasReadAccess(a.cloud_account_id) && !hasWriteAccess(a.cloud_account_id));
+    linkedAccounts(item).some(
+      (a) =>
+        a?.cloud_account_id &&
+        !hasReadAccess(a.cloud_account_id) &&
+        !hasWriteAccess(a.cloud_account_id) &&
+        !hasAccountsReadGrantOnAccount(a.cloud_account_id)
+    );
+
+  // A holder of ONLY an entry-scoped grant on a row may Edit/Enable/Disable
+  // it but not Delete it. Omitting item.id answers the type/tenant-wide
+  // question alone, same for every row of this integrationName.
+  const canDeleteIntegration = canManageIntegration(integrationName);
 
   const getMenuItems = (item) => {
     // Same gate as the Add-integration button below (canManageIntegration). It
@@ -371,7 +385,7 @@ const ListIntegrations = ({ integrationName }) => {
         items.push({ label: 'Disable', id: 'disable' });
         items.push({ label: 'Edit', id: 'edit' });
       }
-      if (!integrationWebhooks.includes(integrationName)) {
+      if (!integrationWebhooks.includes(integrationName) && canDeleteIntegration) {
         items.push({ label: 'Delete', id: 'delete' });
       }
       if (integrationName === 'vm_agent' && status !== 'disabled') {

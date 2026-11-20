@@ -507,6 +507,14 @@ export function hasGrantOnAccount(module: string, permissionClass: 'Read' | 'Wri
   return holdsGrant(userData?.boundGrants?.[accountId], module, permissionClass);
 }
 
+// Account-read check for a custom-role holder (mirrors hasReadAccess for a
+// built-in one). Not folded into hasGrantOnAccount: `accounts` isn't in
+// ACCOUNT_BOUND_MODULES, so this reads boundGrants directly.
+export function hasAccountsReadGrantOnAccount(accountId?: string): boolean {
+  if (!isCustomRolesEnabled() || !accountId) return false;
+  return holdsGrant(userData?.boundGrants?.[accountId], 'accounts', 'Read');
+}
+
 // Dynamic-RBAC: does the current user hold (module, class) on integrationId —
 // a tenant-wide grant, or one bound to that specific integration entry
 // (session.integrationBoundGrants, from a role assigned scoped to one entry via
