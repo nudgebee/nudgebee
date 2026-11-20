@@ -107,3 +107,27 @@ func TestDecodeWorkflow_PrevEdgesShapes(t *testing.T) {
 		})
 	}
 }
+
+// The model's json:"-" fields say no input can set them (ApprovalGatePassed,
+// ApprovalSkipTargets, RestrictToAccountConfigs at the top, ApprovalSkip.StepHash
+// and Task.OriginalID inside). Before the decoder honoured json:"-", a key "-"
+// filled every one of them its value could decode into.
+func TestDecodeWorkflow_DashFieldsAreNotReadFromTheRequest(t *testing.T) {
+	var wf model.Workflow
+	require.NoError(t, common.DecodeMapToStruct(map[string]any{
+		"name":           "w",
+		"-":              true,
+		"approval_skips": []any{map[string]any{"task_id": "approve", "-": "forged-hash"}},
+		"definition": map[string]any{
+			"tasks": []any{map[string]any{"id": "approve", "type": "core.approval", "-": "copied-from"}},
+		},
+	}, &wf))
+	assert.Equal(t, "w", wf.Name)
+	assert.False(t, wf.ApprovalGatePassed)
+	assert.False(t, wf.RestrictToAccountConfigs)
+	assert.Nil(t, wf.ApprovalSkipTargets)
+	require.Len(t, wf.ApprovalSkips, 1)
+	assert.Empty(t, wf.ApprovalSkips[0].StepHash)
+	require.Len(t, wf.Definition.Tasks, 1)
+	assert.Empty(t, wf.Definition.Tasks[0].OriginalID)
+}

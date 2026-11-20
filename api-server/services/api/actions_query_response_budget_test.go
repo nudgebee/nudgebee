@@ -49,7 +49,7 @@ func TestHandleQueryActionRefusesOversizedResponses(t *testing.T) {
 		mock.ExpectQuery("").WillReturnRows(rows)
 
 		// Every spelling a body could use to name the budget, including "-",
-		// which mapstructure would match against a `json:"-"` field.
+		// which the decoder used to match against a `json:"-"` field.
 		huge := float64(1 << 40)
 		input := map[string]any{
 			"columns":            []any{"account_id"},
