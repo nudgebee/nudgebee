@@ -150,7 +150,7 @@ func (l AgentEvents) GetSystemPrompt(ctx *security.RequestContext, query core.NB
 		},
 		tools.ToolListEvents: {
 			"Use for recent or filtered event lists. Returns the newest occurrence of each recurring alert with its event_count, and compact evidence manifests rather than full evidence.",
-			"Input: optional subject_name, subject_namespace, subject_type, subject_owner, subject_node, cluster, finding_type, aggregation_key, priority, source, status, nb_status, fingerprint, text (searches title and description), time range, and limit.",
+			"Input: optional subject_name, subject_namespace, subject_type, subject_owner, subject_node, cluster, finding_type, aggregation_key, priority, source, status, nb_status, fingerprint, text (searches title, description, aggregation_key and fingerprint), time range, and limit.",
 		},
 		tools.ToolAggregateEvents: {
 			"Use for event counts, top-N and 'when did it start' questions. Each group carries count, first_seen, last_seen and total_event_groups; when total_event_groups exceeds the rows returned, report 'top N of total_event_groups', not the rows as the whole set.",

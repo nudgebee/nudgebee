@@ -660,7 +660,7 @@ func (t ListEventsTool) Description() string {
 	return "List/search events with typed filters: subject_name, subject_namespace, subject_type, subject_owner, " +
 		"subject_node, cluster, finding_type (issue/configuration_change/SLO/Anomaly), aggregation_key, priority, " +
 		"source (alert source, e.g. datadog, pagerduty, prometheus), status (FIRING/RESOLVED/CLOSED), nb_status " +
-		"(OPEN/RESOLVED/SUPPRESSED/DUPLICATE), fingerprint, text (search in title and description), and a time " +
+		"(OPEN/RESOLVED/SUPPRESSED/DUPLICATE), fingerprint, text (search in title, description, aggregation_key and fingerprint), and a time " +
 		"range (start_time/end_time ISO8601, or relative_range like '24h'/'7d'). Returns a compact " +
 		"evidence manifest per event (available evidence types + key insights), not full raw evidence — " +
 		"use get_event_by_id or get_event_evidence to drill into a specific event afterward. Use this for " +
@@ -719,7 +719,7 @@ func eventFilterSchema() map[string]core.ToolSchemaProperty {
 		"fingerprint": {Type: core.ToolSchemaTypeString, Description: "Exact fingerprint: every occurrence of one recurring alert."},
 		"text": {
 			Type:        core.ToolSchemaTypeString,
-			Description: fmt.Sprintf("Case-insensitive substring searched in title and description (max %d chars), e.g. 'timeout'.", maxEventTextFilterChars),
+			Description: fmt.Sprintf("Case-insensitive substring searched in title, description, aggregation_key (the alert name) and fingerprint (max %d chars), e.g. 'timeout' or 'KubePodCrashLooping'.", maxEventTextFilterChars),
 		},
 		"start_time":     {Type: core.ToolSchemaTypeString, Description: "ISO8601. Alternative to relative_range."},
 		"end_time":       {Type: core.ToolSchemaTypeString, Description: "ISO8601. Defaults to now."},
@@ -728,7 +728,7 @@ func eventFilterSchema() map[string]core.ToolSchemaProperty {
 }
 
 // maxEventTextFilterChars bounds the text filter: it is an unindexed ILIKE
-// over title and description, so it stays a short search term.
+// over title, description, aggregation_key and fingerprint, so it stays a short search term.
 const maxEventTextFilterChars = 200
 
 // eventFilterClauses turns the shared filter arguments into WHERE clauses,
@@ -791,7 +791,10 @@ func eventFilterClauses(input core.NBToolCallRequest, now time.Time) ([]string, 
 		if utf8.RuneCountInString(v) > maxEventTextFilterChars {
 			return nil, fmt.Errorf("text must be at most %d characters; search for a shorter phrase", maxEventTextFilterChars)
 		}
-		where = append(where, "("+ilike("title", v)+" OR "+ilike("description", v)+")")
+		// An alert's name (e.g. KubePodCrashLooping) is its aggregation_key and
+		// is often part of its fingerprint; the title is a human summary.
+		where = append(where, "("+ilike("title", v)+" OR "+ilike("description", v)+" OR "+
+			ilike("aggregation_key", v)+" OR "+ilike("fingerprint", v)+")")
 	}
 
 	startTime, endTime, err := resolveTimeRange(input)
@@ -830,6 +833,11 @@ func (t ListEventsTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRequ
 	resp, data, err := sqlToolCall(dataCtx, query, "events", view, limit, nil)
 	if err != nil {
 		return resp, err
+	}
+	// Keep sqlToolCall's "no results, check the name" message; re-marshalling
+	// no rows turns it into a bare [] that reads as "this never happened".
+	if len(data) == 0 {
+		return resp, nil
 	}
 	buildManifestOnlyEvidence(data)
 
