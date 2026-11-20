@@ -66,6 +66,12 @@ var (
 	AgentRepliesTooLarge metric.Int64Counter
 	// RequestsTooLarge counts /request bodies refused for size, by action.
 	RequestsTooLarge metric.Int64Counter
+
+	// ClientRequestsByScope counts client requests by the caller scope they
+	// carry (scope = tenant | platform | missing), route, and for platform
+	// calls the named caller. Missing must reach zero before
+	// RELAY_REQUIRE_CALLER_SCOPE is turned on.
+	ClientRequestsByScope metric.Int64Counter
 )
 
 // requestBuckets are the explicit bucket boundaries for every per-request
@@ -221,6 +227,14 @@ func Init(meter metric.Meter) error {
 	MCPSessionCloseFailures, err = meter.Int64Counter(
 		"nb_relay_mcp_session_close_failures_total",
 		metric.WithDescription("Upstream MCP sessions the relay could not end, by reason"),
+	)
+	if err != nil {
+		return err
+	}
+
+	ClientRequestsByScope, err = meter.Int64Counter(
+		"nb_relay_client_requests_by_scope_total",
+		metric.WithDescription("Client requests by caller scope (tenant, platform, missing), route and platform caller"),
 	)
 	if err != nil {
 		return err

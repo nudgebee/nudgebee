@@ -108,6 +108,10 @@ type Config struct {
 	Security struct {
 		// RELAY_SERVER_SECRET_KEY
 		SecretKey string `mapstructure:"secret_key"`
+		// RequireCallerScope refuses client requests that name neither a
+		// tenant (X-TENANT-ID) nor a platform caller (X-NB-PLATFORM-CALLER).
+		// Off until every caller sends one. Env: RELAY_REQUIRE_CALLER_SCOPE.
+		RequireCallerScope bool `mapstructure:"require_caller_scope"`
 		// NUDGEBEE_ENCRYPTION_KEY
 		EncryptionKey string `mapstructure:"encryption_key"`
 		// NUDGEBEE_ENCRYPTION_KEY_PREVIOUS - optional second key Decrypt tries
@@ -219,6 +223,7 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("security.encryption_key", "NUDGEBEE_ENCRYPTION_KEY")
 	_ = v.BindEnv("security.encryption_key_previous", "NUDGEBEE_ENCRYPTION_KEY_PREVIOUS")
 	_ = v.BindEnv("security.secret_key", "RELAY_SERVER_SECRET_KEY")
+	_ = v.BindEnv("security.require_caller_scope", "RELAY_REQUIRE_CALLER_SCOPE")
 	_ = v.BindEnv("security.workspace_jwt_secret", "RELAY_WORKSPACE_JWT_SECRET")
 	_ = v.BindEnv("security.block_private_proxy_targets", "RELAY_PROXY_BLOCK_PRIVATE_TARGETS")
 	_ = v.BindEnv("workspace.shell_image", "RELAY_WORKSPACE_SHELL_IMAGE")
@@ -267,6 +272,7 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("mcp.session_store", "MCP_SESSION_STORE")
 	// 4) Defaults
 	v.SetDefault("security.secret_key", "")
+	v.SetDefault("security.require_caller_scope", false)
 
 	v.SetDefault("http.port", 8080)
 	// Generous on purpose: well past any transient reconnect, so only a

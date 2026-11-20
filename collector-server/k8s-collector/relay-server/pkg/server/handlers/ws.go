@@ -52,7 +52,7 @@ func WSHandler(
 		// Interactive shell is always k8s agent
 		agentType := "k8s"
 
-		if !requireTenantOwnsAccount(c, store, logger, acct, agentType) {
+		if !requireCallerScope(c, store, logger, cfg, acct, agentType) {
 			return
 		}
 

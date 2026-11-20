@@ -167,6 +167,7 @@ RABBITMQ_MESSAGE_TTL=1m                 # Message TTL in queue
 
 # Security
 RELAY_SERVER_SECRET_KEY=<32-char-string> # Static key for X-SECRET-KEY auth header; unset or "default" = every client request refused
+RELAY_REQUIRE_CALLER_SCOPE=false         # true: refuse client requests with neither X-TENANT-ID nor X-NB-PLATFORM-CALLER
 NUDGEBEE_ENCRYPTION_KEY=<base64>         # AES key for decrypting agent secrets
 RELAY_AGENT_HTTP_FALLBACK=false          # Self-hosted only: reach agents that report agentWSEnabled=false over HTTP at their agentUrl. Never on for SaaS (#43927)
 

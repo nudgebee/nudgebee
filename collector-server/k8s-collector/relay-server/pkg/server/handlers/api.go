@@ -48,6 +48,9 @@ func NewAPIProxyHandler(
 		c.Set("accountID", acct)
 
 		logger, _, _ := utils.BuildContextFromPayload(c, tracer, meter, rootLogger)
+		if !requireCallerScope(c, store, logger, cfg, acct, agentType) {
+			return
+		}
 
 		reqID := c.Request.Header.Get("X-NB-REQUEST-ID")
 		if reqID == "" {

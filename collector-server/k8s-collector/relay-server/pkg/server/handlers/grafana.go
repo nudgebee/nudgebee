@@ -45,6 +45,9 @@ func NewGrafanaHandler(
 		c.Set("accountID", acct)
 
 		logger, _, _ := utils.BuildContextFromPayload(c, tracer, meter, rootLogger)
+		if !requireCallerScope(c, store, logger, cfg, acct, agentType) {
+			return
+		}
 
 		// 2) Serialize the incoming HTTP request
 		httpReq, err := utils.SerializeHTTPRequest(c.Request)

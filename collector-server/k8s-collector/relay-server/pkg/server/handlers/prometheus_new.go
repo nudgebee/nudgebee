@@ -41,6 +41,9 @@ func NewPrometheusHandler(
 		c.Set("accountID", acct)
 
 		logger, _, _ := utils.BuildContextFromPayload(c, tracer, meter, rootLogger)
+		if !requireCallerScope(c, store, logger, cfg, acct, "k8s") {
+			return
+		}
 
 		reqID := c.Request.Header.Get("X-NB-REQUEST-ID")
 		if reqID == "" {

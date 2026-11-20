@@ -77,6 +77,10 @@ func handlePrometheusRequest(c *gin.Context, requestType string, logger *slog.Lo
 	}
 
 	logger = logger.With("account_id", accountID)
+	acct, _ := accountID.(string)
+	if !requireCallerScope(c, store, logger, cfg, acct, "k8s") {
+		return
+	}
 
 	// Combine URL query parameters and form parameters. Form parameters take precedence for duplicate keys.
 	requestParams := c.Request.URL.Query()

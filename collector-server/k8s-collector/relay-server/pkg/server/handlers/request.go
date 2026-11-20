@@ -99,7 +99,7 @@ func NewRequestHandler(
 
 		logger, _, _ := utils.BuildContextFromPayload(c, roottracer, rootmeter, rootLogger)
 
-		if !requireTenantOwnsAccount(c, store, logger, accountID, agentType) {
+		if !requireCallerScope(c, store, logger, cfg, accountID, agentType) {
 			return
 		}
 
