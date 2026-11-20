@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"nudgebee/services/audit"
 	"nudgebee/services/common"
 	"nudgebee/services/internal/database"
@@ -93,6 +94,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		kgService := core.NewService(ctx, ctx.GetLogger(), dbManager)
 
 		var kg core.KnowledgeGraph
+		maxNodes := core.ReadMaxNodes()
 
 		// If NodeIDs are present, get neighbors for those specific nodes only
 		if len(filterRequest.NodeIDs) > 0 {
@@ -129,7 +131,11 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 				nodeTypes[i] = core.NodeType(nt)
 			}
 
-			kg, err = kgService.GetMultipleNodeNeighbors(ctx, filterRequest.NodeIDs, levels, nodeTypes, subgraph)
+			kg, err = kgService.GetMultipleNodeNeighborsCapped(ctx, filterRequest.NodeIDs, levels, nodeTypes, subgraph, maxNodes)
+			if errors.Is(err, core.ErrNodeLimitExceeded) {
+				respondKGNodeLimitExceeded(c, ctx, maxNodes, err)
+				return
+			}
 			if err != nil {
 				common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "get_node_neighbors_error")
 				ctx.GetLogger().Error("failed to get node neighbors from database", "error", err)
@@ -175,7 +181,11 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 			}
 
 			// Retrieve complete graph from database using the core service layer with filters
-			kg, err = kgService.GetCompleteGraphFromDatabaseWithFilters(ctx, tenant_id, filters)
+			kg, err = kgService.GetCompleteGraphFromDatabaseWithFilters(ctx, tenant_id, filters, maxNodes)
+			if errors.Is(err, core.ErrNodeLimitExceeded) {
+				respondKGNodeLimitExceeded(c, ctx, maxNodes, err)
+				return
+			}
 			if err != nil {
 				common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "get_graph_error")
 				ctx.GetLogger().Error("failed to get complete knowledge graph from database", "error", err)
@@ -1038,4 +1048,23 @@ func stringSliceFromPayload(raw any) []string {
 	default:
 		return nil
 	}
+}
+
+// kgNodeLimitExceededCode is the `code` of a kg_get_complete_graph refusal. The app
+// gateway forwards the body as errors[].extensions.upstream.body, and the knowledge
+// graph page matches on this code to show its "too many nodes" state.
+const kgNodeLimitExceededCode = "kg_node_limit_exceeded"
+
+// respondKGNodeLimitExceeded refuses a kg_get_complete_graph answer that would hold
+// more than maxNodes nodes (#44642). 413 rather than 400: the request is well formed,
+// its answer is too large. Never a partial graph: half the selection, drawn or
+// downloaded as if it were all of it, is worse than a refusal that says to narrow it.
+func respondKGNodeLimitExceeded(c *gin.Context, ctx *security.RequestContext, maxNodes int, err error) {
+	common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "node_limit_exceeded")
+	ctx.GetLogger().Info("knowledge graph answer over the node limit", "max_nodes", maxNodes, "detail", err.Error())
+	c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+		"message":   fmt.Sprintf("More than %d nodes match. Narrow the filters to load or download the graph.", maxNodes),
+		"code":      kgNodeLimitExceededCode,
+		"max_nodes": maxNodes,
+	})
 }

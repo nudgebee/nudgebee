@@ -820,19 +820,9 @@ func TestService_GetNodesByTenant_NilDbManager(t *testing.T) {
 	ctx := newTestRequestContext()
 	service := NewService(ctx, nil, nil)
 
-	_, err := service.GetNodesByTenant("tenant-1")
+	_, err := service.GetNodesByTenant("tenant-1", 0)
 	if err == nil {
 		t.Error("GetNodesByTenant() with nil dbManager should return error")
-	}
-}
-
-func TestService_GetEdgesByTenant_NilDbManager(t *testing.T) {
-	ctx := newTestRequestContext()
-	service := NewService(ctx, nil, nil)
-
-	_, err := service.GetEdgesByTenant("tenant-1")
-	if err == nil {
-		t.Error("GetEdgesByTenant() with nil dbManager should return error")
 	}
 }
 

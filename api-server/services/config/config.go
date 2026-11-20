@@ -564,6 +564,10 @@ type appConfig struct {
 	// oversized tenant fails on its own instead of OOMKilling the pod (#40937).
 	KGBuildMaxNodes int `mapstructure:"kg_build_max_nodes"`
 	KGBuildMaxEdges int `mapstructure:"kg_build_max_edges"`
+	// Most nodes one kg_get_complete_graph answer may hold
+	// (knowledge_graph/core/read_size_limit.go). A larger answer is refused
+	// with 413 instead of being built in memory (#44642).
+	KGReadMaxNodes int `mapstructure:"kg_read_max_nodes"`
 
 	// Event post-process queue configuration
 	RabbitMqEventPostProcessExchange    string `mapstructure:"rabbit_mq_event_post_process_exchange"`
@@ -928,6 +932,8 @@ func init() {
 	// Raise either per environment to let a legitimately large tenant through.
 	viper.SetDefault("kg_build_max_nodes", 68000)
 	viper.SetDefault("kg_build_max_edges", 340000)
+	// Keep in step with defaultReadMaxNodes in knowledge_graph/core/read_size_limit.go.
+	viper.SetDefault("kg_read_max_nodes", 10000)
 
 	// Event post-process queue configuration
 	viper.SetDefault("rabbit_mq_event_post_process_exchange", "event_post_process_exchange")
