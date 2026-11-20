@@ -66,7 +66,7 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import { useData } from '@context/DataContext';
 import K8sAccountModal from '@components/integrations/modal/K8sAccountModal';
 import SafeIcon from '@shared/icons/SafeIcon';
-import { getUserSession, getCurrentTenant, hasPermission, hasGrantOnAccount, missingPermissionMessage, isGrantsOnlyUser } from '@lib/auth';
+import { getUserSession, getCurrentTenant, hasPermission, hasGrantOnAccount, missingPermissionMessage, isGrantsOnlyUser, canManage } from '@lib/auth';
 import DSTooltip from '@ui/Tooltip';
 import { FiArrowRight } from 'react-icons/fi';
 import useCurrencySymbol from '@hooks/useCurrencySymbol';
@@ -767,7 +767,7 @@ const renderNoDataState = ({ illustrationKey, alt, heading, body, secondary }) =
   );
 };
 
-const renderContent = (title, accountId, cloudProvider, noData = false) => {
+const renderContent = (title, accountId, cloudProvider, noData = false, noAccountAccess = false) => {
   const isK8s = cloudProvider === 'K8s';
   const detailsBase = isK8s ? '/kubernetes/details' : '/cloud-account/details';
   const getLink = (type) => {
@@ -781,6 +781,17 @@ const renderContent = (title, accountId, cloudProvider, noData = false) => {
       return `/kubernetes/details/${accountId}#security/cluster-upgrade`;
     }
   };
+
+  // A custom-role user with no built-in role on any account has nothing to
+  // select here — this empty data means they lack account access, not that
+  // the account is freshly connected and still collecting.
+  if (noAccountAccess) {
+    return (
+      <Typography sx={{ px: 'var(--ds-space-3)', py: 'var(--ds-space-2)', fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-500)' }}>
+        You have no account access yet. Ask your admin for account access to see this here.
+      </Typography>
+    );
+  }
 
   // Account connected long ago with still no data — surface a "couldn't find
   // anything" state with a support escape hatch instead of the optimistic
@@ -1035,6 +1046,7 @@ const CardsBlock = ({
   summary = null,
   footer = null,
   extra = null,
+  noAccountAccess = false,
 }) => {
   // Defer the connection-age check to the client. isConnectionStale() reads Date.now(),
   // which differs between the SSR render and client hydration; evaluating it during render
@@ -1090,7 +1102,7 @@ const CardsBlock = ({
           </Typography>
         );
       }
-      return renderContent(title, accountId, cloudProvider, isStale);
+      return renderContent(title, accountId, cloudProvider, isStale, noAccountAccess);
     }
     return generateRows(items);
   };
@@ -1131,6 +1143,7 @@ CardsBlock.propTypes = {
   summary: PropTypes.node,
   footer: PropTypes.node,
   extra: PropTypes.node,
+  noAccountAccess: PropTypes.bool,
 };
 
 const buildUrl = (selectedCluster, id, fragment, navigate, additionalQuery = {}) => {
@@ -1996,6 +2009,19 @@ const Home = () => {
     return parts.length ? parts.join(' · ') : 'Vulnerabilities, certificates, image scans';
   }, [imageScanData?.totalCritical, certificateData?.expiringSoon, certificateData?.expired, opsItems.length]);
 
+  // A custom-role user with no built-in role on any account sees the same
+  // empty insight lists as a freshly-connected account — tell them to ask for
+  // account access instead of the "still collecting" copy. Gated on
+  // `!selectedCluster?.value`, not the bare object (DataContext defaults it
+  // to `{}`, which is always truthy): a populated selectedCluster means the
+  // user does have access to this account by some path isGrantsOnlyUser
+  // can't see (e.g. an account-scoped custom role), so a genuinely empty
+  // insight list there is "nothing yet", not "no access". Also not when they
+  // can add the first account themselves (accounts:Write, tenant-wide —
+  // mirrors AccountOverview.jsx's identical canCreateAccount carve-out):
+  // they're in the same boat as any other admin who hasn't connected one yet.
+  const noAccountAccess = !selectedCluster?.value && isGrantsOnlyUser(selectedCluster?.value) && !canManage('accounts', 'Write');
+
   return (
     <>
       <SetupProgressBanner />
@@ -2017,6 +2043,7 @@ const Home = () => {
                 connectedAt={selectedCluster?.created_at || ''}
                 currencySymbol={currencySymbol || '$'}
                 cloudProvider={selectedCluster?.cloud_provider || ''}
+                noAccountAccess={noAccountAccess}
                 footer={
                   <Button
                     tone='ghost'
@@ -2050,6 +2077,7 @@ const Home = () => {
                 connectedAt={selectedCluster?.created_at || ''}
                 currencySymbol={currencySymbol || '$'}
                 cloudProvider={selectedCluster?.cloud_provider || ''}
+                noAccountAccess={noAccountAccess}
                 footer={
                   <Button
                     tone='ghost'
@@ -2084,6 +2112,7 @@ const Home = () => {
                 connectedAt={selectedCluster?.created_at || ''}
                 currencySymbol={currencySymbol || '$'}
                 hasExternalData={securityHasExternal}
+                noAccountAccess={noAccountAccess}
                 footer={
                   <Button
                     tone='ghost'
