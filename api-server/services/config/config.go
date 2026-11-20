@@ -187,6 +187,10 @@ type appConfig struct {
 
 	RelayServerEndpoint  string `mapstructure:"relay_server_endpoint"`
 	RelayServerSecretKey string `mapstructure:"relay_server_secret_key"`
+	// RelayProxyAllowlistEnforced makes the user-facing cluster proxy
+	// (/v1/relay/request) forward only the action_names the UI sends (#43748).
+	// Off = refusals are logged but forwarded; a kill-switch, not a mode.
+	RelayProxyAllowlistEnforced bool `mapstructure:"relay_proxy_allowlist_enforced"`
 	// ForagerSealCredentials seals a forager-auth integration's credentials to
 	// the account's forager key at save (#44486). Off (v1): they are stored
 	// encrypted at rest like any secret and pushed over TLS, as Prometheus is.
@@ -699,6 +703,7 @@ func init() {
 	// rabbitmq_channel_messages_unroutable_dropped_total alert. Flip to true
 	// once a consumer exists.
 	viper.SetDefault("audit_publish_enabled", false)
+	viper.SetDefault("relay_proxy_allowlist_enforced", true)
 
 	viper.SetDefault("ml_service_url", "http://localhost:9000")
 
