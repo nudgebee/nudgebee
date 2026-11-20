@@ -306,9 +306,7 @@ func accountColumn(table string) (string, error) {
 timeRangeClause expresses the dashboard's window as the engine's `_between`.
 
 `_between` takes a MAP of bound operators — `{"_gte": from, "_lte": to}` — not a
-[from, to] pair. Passing a list panics the SQL generator on an unchecked type
-assertion (query/sql.go, `value.(map[string]any)`), which surfaces as a 500 with
-an empty body rather than an error message.
+[from, to] pair; the SQL generator refuses a list.
 
 Returns false when the panel opted out of the time range, or when the caller
 sent no window at all.

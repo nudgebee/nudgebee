@@ -219,17 +219,20 @@ const FailedRequestStatusRe = `5..|failed|grpc:[^O].*|grpc:O[^K].*`
 // request into good and bad, so good+bad is the true total and the SLI works
 // out to 1 - failed/total.
 //
+// Namespace and workload come from the SLO config, so they are written with %q:
+// a Go-quoted string is a valid PromQL string literal with \ and " escaped.
+//
 // The previous pair matched `status=~"2.."` and `status=~"5.."`, which made the
 // SLI 2xx/(2xx+5xx): 3xx and 4xx were counted in neither the numerator nor the
 // denominator and vanished from the measurement entirely, and gRPC errors and
 // the "failed" status were never counted as bad at all.
 func AvailabilityGoodQuery(namespace, workload string) string {
-	return fmt.Sprintf(`container_http_requests_total{destination_workload_namespace="%s", destination_workload_name="%s", status!~"%s"}`,
+	return fmt.Sprintf(`container_http_requests_total{destination_workload_namespace=%q, destination_workload_name=%q, status!~"%s"}`,
 		namespace, workload, FailedRequestStatusRe)
 }
 
 func AvailabilityBadQuery(namespace, workload string) string {
-	return fmt.Sprintf(`container_http_requests_total{destination_workload_namespace="%s", destination_workload_name="%s", status=~"%s"}`,
+	return fmt.Sprintf(`container_http_requests_total{destination_workload_namespace=%q, destination_workload_name=%q, status=~"%s"}`,
 		namespace, workload, FailedRequestStatusRe)
 }
 
@@ -238,7 +241,7 @@ func AvailabilityBadQuery(namespace, workload string) string {
 // namespace on the preceding matcher — and which made the latency and
 // availability SLIs look like they measured different request populations.
 func LatencyHistogramQuery(namespace, workload string) string {
-	return fmt.Sprintf(`container_http_requests_duration_seconds_total_bucket{destination_workload_namespace="%s", destination_workload_name="%s"}`,
+	return fmt.Sprintf(`container_http_requests_duration_seconds_total_bucket{destination_workload_namespace=%q, destination_workload_name=%q}`,
 		namespace, workload)
 }
 

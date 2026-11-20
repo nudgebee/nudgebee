@@ -450,8 +450,11 @@ func injectAzureKqlAfterTable(query, clause string) string {
 }
 
 // escapeKqlValue makes a value safe inside a single-quoted KQL string literal.
+// A backslash is KQL's escape character, so it is escaped first; otherwise a
+// trailing \ would escape the closing quote.
 func escapeKqlValue(s string) string {
-	s = strings.ReplaceAll(s, "'", "''")
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "'", `\'`)
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
 	return s

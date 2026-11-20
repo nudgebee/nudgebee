@@ -213,6 +213,27 @@ func generateSelectColumnsClause(request QueryRequest, tableDef TableDefinition,
 	return selectBuilder.String(), nil
 }
 
+// columnOperand resolves the right-hand column of a *F operator (EqF, LtF, …).
+// The operand comes from request JSON, so a non-string value is a bad request,
+// not a panic.
+func columnOperand(binaryType BinaryWhereClauseType, value any, tableDef TableDefinition) (string, error) {
+	column, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("binary clause type %s needs a column name, got %T", binaryType, value)
+	}
+	return generateWhereClauseColumn(column, tableDef)
+}
+
+// isBetweenBound reports whether k is one of the bound keys the Between
+// operator accepts.
+func isBetweenBound(k string) bool {
+	switch k {
+	case "_lt", "_lte", "_gt", "_gte":
+		return true
+	}
+	return false
+}
+
 // generateWhereClauseColumn resolves a column reference for the WHERE/HAVING
 // clause. The `column` arg must already be a key of tableDef.Columns —
 // callers (generateWhereClause and the *F binary operators) validate this
@@ -436,7 +457,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case ILikeF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" ILIKE ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -452,7 +473,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case LikeF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" LIKE ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -525,7 +546,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case EqF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" = ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -546,7 +567,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case NqF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" != ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -569,7 +590,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case LtF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" < ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -592,7 +613,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case GtF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" > ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -615,7 +636,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case LteF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" <= ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -638,7 +659,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case GteF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" >= ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -798,7 +819,10 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 							return "", fmt.Errorf("binary clause type %s not supported for float type", binaryType)
 						}
 					} else {
-						valueSlice := value.([]any)
+						valueSlice, ok := value.([]any)
+						if !ok {
+							return "", fmt.Errorf("binary clause type %s needs a list value, got %T", binaryType, value)
+						}
 						if len(valueSlice) == 0 {
 							binaryCondition.WriteString("true")
 							break
@@ -818,7 +842,13 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 					}
 				case Between:
 					betweenParts := make([]string, 0)
-					betweenMap := value.(map[string]any)
+					betweenMap, ok := value.(map[string]any)
+					if !ok || len(betweenMap) == 0 {
+						return "", fmt.Errorf("binary clause type %s needs an object of _lt/_lte/_gt/_gte bounds, got %T", binaryType, value)
+					}
+					if columnDef.Type != "datetime" && columnDef.Type != "float" && columnDef.Type != "integer" {
+						return "", fmt.Errorf("binary clause type %s not supported for %s type", binaryType, columnDef.Type)
+					}
 					// Sort bound keys for deterministic output (Go map order is randomized).
 					betweenKeys := make([]string, 0, len(betweenMap))
 					for k := range betweenMap {
@@ -827,10 +857,11 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 					slices.Sort(betweenKeys)
 					for _, k := range betweenKeys {
 						v := betweenMap[k]
+						if !isBetweenBound(k) {
+							return "", fmt.Errorf("binary clause type %s: unknown bound %q", binaryType, k)
+						}
 						var betweenPart strings.Builder
 						switch columnDef.Type {
-						case "string":
-							return "", fmt.Errorf("binary clause type %s not supported for string type", binaryType)
 						case "datetime":
 							betweenPart.WriteString(resolveColumnReference(column, columnDef, true))
 							switch k {
@@ -997,6 +1028,13 @@ func generateOrderByClause(request QueryRequest, tableDef TableDefinition) (stri
 	if len(request.OrderBy) > 0 {
 		for i, sortBy := range request.OrderBy {
 			if colDef, ok := tableDef.Columns[sortBy.Column]; ok {
+				// The column name is written bare. Static columns never contain
+				// "--" or "//", but a dynamic one (a trace attribute key) can,
+				// and either would start a comment that drops the rest of the
+				// query.
+				if strings.Contains(sortBy.Column, "--") || strings.Contains(sortBy.Column, "//") {
+					return "", fmt.Errorf("column %s cannot be used in order by", sortBy.Column)
+				}
 				// When GROUP BY is present, wrap non-grouped columns in MAX() to produce valid SQL.
 				// Aggregated columns (e.g. event_count = count(*)) are already aggregate expressions
 				// and appear as aliases in SELECT, so they must be referenced directly in ORDER BY.
