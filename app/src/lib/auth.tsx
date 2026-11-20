@@ -1,6 +1,7 @@
 import { AI_TOOLS_MODULES } from '@components/llm/admin/aiToolsModules';
-import { useSession } from 'next-auth/react';
-import { useCallback, useEffect, useRef } from 'react';
+import type { Session } from 'next-auth';
+import { SessionContext, useSession } from 'next-auth/react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { queryGraphQL } from '@lib/HttpService';
 import { getTabTenantId, pinTabTenant, reportSessionTenant, type TenantRef } from '@lib/tabTenant';
 import Loader from '@shared/Loader';
@@ -21,8 +22,8 @@ import { providerGrantModule } from '@lib/integrationProviderGrants';
 // (`hasReadAccess`, `hasWriteAccess`, `isTenantAdmin`, `hasFeatureAccess`).
 let userData: any = {};
 
-// Set for the lifetime of the tab once we've already spent our one in-place
-// recovery reload. If we land back on the unauthenticated branch with this set,
+// Set once we've spent our one in-place recovery, cleared when a session is
+// back on screen. If we land back on the unauthenticated branch with this set,
 // the session really is gone and we sign the user out for real.
 const SESSION_RECOVERY_FLAG = 'nb.session-recovery';
 
@@ -34,6 +35,10 @@ const SESSION_READ_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
 // Caps a single read, so a request stranded on the old network can't hold the
 // user on <Loader /> indefinitely.
 const SESSION_READ_TIMEOUT_MS = 10_000;
+
+// How long an in-place refresh (reviveSession) gets to bring the session back
+// before we fall back to reloading the page.
+const SESSION_REVIVE_TIMEOUT_MS = 10_000;
 
 type SessionRead = 'present' | 'absent' | 'unreachable';
 
@@ -104,19 +109,20 @@ async function readSessionWithRetry(): Promise<SessionRead> {
 // (Chrome's ERR_NETWORK_CHANGED) or waking a laptop offline signed users out.
 //
 // Re-read the session before giving up. If it's really gone the server says so
-// and we sign out exactly as before; if it was a blip we reload in place so the
-// user keeps the page they were on. A read that can't reach the server proves
-// nothing, so it is retried (see readSessionWithRetry) and we only sign out
-// once every retry has failed. One recovery reload per tab, so a genuinely dead
-// session can't loop.
+// and we sign out exactly as before; if it was a blip we recover in place (see
+// withAuth) so the user keeps the page they were on and anything unsaved on it.
+// A read that can't reach the server proves nothing, so it is retried (see
+// readSessionWithRetry) and we only sign out once every retry has failed. One
+// recovery until a session is back on screen, so a genuinely dead session
+// can't loop.
 //
 // Never rejects. The caller has no catch, so an unhandled rejection would
 // strand the user on <Loader /> forever — worse than the sign-out this is
 // trying to avoid. `window.sessionStorage` itself throws a SecurityError where
 // the browser blocks site data, and that case must fall through to 'signin'
-// specifically: with no storage we can't record that the recovery reload was
-// spent, so returning 'reload' would loop.
-export async function resolveUnauthenticatedSession(): Promise<'reload' | 'signin'> {
+// specifically: with no storage we can't record that the recovery was spent,
+// so returning 'recover' would loop through its fallback reload.
+export async function resolveUnauthenticatedSession(): Promise<'recover' | 'signin'> {
   try {
     if (window.sessionStorage.getItem(SESSION_RECOVERY_FLAG)) {
       return 'signin';
@@ -125,10 +131,28 @@ export async function resolveUnauthenticatedSession(): Promise<'reload' | 'signi
       return 'signin';
     }
     window.sessionStorage.setItem(SESSION_RECOVERY_FLAG, '1');
-    return 'reload';
+    return 'recover';
   } catch {
     return 'signin';
   }
+}
+
+// Asks <SessionProvider> to read the session again without reloading the page.
+// Once a poll has nulled the session, its timer and focus handler stay silent
+// (see above). The one path still listening is next-auth's cross-tab sync: a
+// tab that signs in writes `nextauth.message` to localStorage, and every other
+// tab refetches. A storage event never fires in the tab that wrote it, so we
+// dispatch that message here ourselves. This leans on next-auth v4's message
+// shape; if an upgrade changes it nothing refetches, and withAuth falls back to
+// a reload after SESSION_REVIVE_TIMEOUT_MS. withAuthRecovery.test.tsx runs it
+// against the real SessionProvider, so such an upgrade fails there first.
+function reviveSession() {
+  window.dispatchEvent(
+    new StorageEvent('storage', {
+      key: 'nextauth.message',
+      newValue: JSON.stringify({ event: 'session', data: { trigger: 'getSession' } }),
+    })
+  );
 }
 
 function signInRedirect() {
@@ -141,31 +165,73 @@ function signInRedirect() {
 export function withAuth(Component: React.ComponentType<any | string>) {
   const WithAuthComponent = (props: any) => {
     const handlingRef = useRef(false);
+    // The last session this page rendered with. While a lost session is being
+    // re-checked, the page stays on screen with it instead of giving way to
+    // <Loader />: swapping the page out unmounts it and throws away everything
+    // unsaved on it, a dashboard draft included (#41918).
+    const lastSessionRef = useRef<Session | null>(null);
+    const fallbackReloadRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const mountedRef = useRef(false);
 
     const onUnauthenticated = useCallback(() => {
       if (handlingRef.current) return;
       handlingRef.current = true;
 
       resolveUnauthenticatedSession().then((action) => {
-        if (action === 'reload') {
-          window.location.reload();
-        } else {
+        // Unmounted during the re-check: nothing here could cancel the
+        // fallback reload any more. Whatever is on screen now handles it.
+        if (!mountedRef.current) return;
+        if (action === 'signin') {
           signInRedirect();
+          return;
         }
+        reviveSession();
+        fallbackReloadRef.current = setTimeout(() => window.location.reload(), SESSION_REVIVE_TIMEOUT_MS);
       });
     }, []);
 
-    const { data, status } = useSession({ required: true, onUnauthenticated });
+    const session = useSession({ required: true, onUnauthenticated });
+
+    // Under `required`, next-auth reports a lost session as `loading` with no
+    // data. A first load has no last session to keep, and update() keeps its
+    // data while it loads, so both still show <Loader /> as before.
+    const keptSession = session.status === 'loading' && !session.data ? lastSessionRef.current : null;
+    const data = keptSession ?? session.data;
+    const status = keptSession ? 'authenticated' : session.status;
+    // Handed to everything below in place of the lost session, so a nested
+    // useSession({ required: true }) — Header1 has one — doesn't bounce the
+    // user to sign-in while the re-check runs.
+    const keptValue = useMemo(
+      () => (keptSession ? { data: keptSession, status: 'authenticated' as const, update: session.update } : null),
+      [keptSession, session.update]
+    );
 
     useEffect(() => {
-      if (status !== 'authenticated') return;
+      if (session.status === 'authenticated') lastSessionRef.current = session.data;
+    }, [session.status, session.data]);
+
+    useEffect(() => {
+      if (session.status !== 'authenticated') return;
+      // Recovered in place: this mount must be able to handle the next blip.
+      handlingRef.current = false;
+      clearTimeout(fallbackReloadRef.current);
       try {
         window.sessionStorage.removeItem(SESSION_RECOVERY_FLAG);
       } catch {
         // Site data blocked — nothing was ever written, so nothing to clear.
         // Throwing here would take down the whole page on commit.
       }
-    }, [status]);
+    }, [session.status]);
+
+    // Set in the effect, not the ref's initial value, so StrictMode's dev-only
+    // unmount and remount leaves it true.
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        clearTimeout(fallbackReloadRef.current);
+      };
+    }, []);
 
     // The session refetches on focus and every 5 minutes; a tenant that moved
     // since this tab loaded means another tab switched it (see @lib/tabTenant).
@@ -192,7 +258,13 @@ export function withAuth(Component: React.ComponentType<any | string>) {
     // ours, and their first requests must already carry the pin. Set-once.
     pinTabTenant(sessionTenantId);
 
-    return <Component {...props} />;
+    // Always wrapped, so the page keeps its place in the tree, and its state,
+    // when the kept session takes over and when the live one comes back.
+    return (
+      <SessionContext.Provider value={keptValue ?? session}>
+        <Component {...props} />
+      </SessionContext.Provider>
+    );
   };
   return WithAuthComponent;
 }

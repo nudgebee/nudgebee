@@ -10,6 +10,7 @@ jest.mock('@shared/Loader', () => () => null);
 
 let mockSession: { data: any; status: string } = { data: {}, status: 'authenticated' };
 jest.mock('next-auth/react', () => ({
+  SessionContext: jest.requireActual('react').createContext(undefined),
   useSession: () => mockSession,
   // withAuth's unauthenticated-recovery path calls this; never reached here
   // because every case below renders with an authenticated session.
