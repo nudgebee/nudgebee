@@ -15,6 +15,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/event"
 	"nudgebee/services/internal/database"
+	"nudgebee/services/query"
 	"nudgebee/services/security"
 	"nudgebee/services/triage"
 
@@ -289,30 +290,19 @@ func handleEventGetTriage(h *ActionRequest, c *gin.Context, ctx *security.Reques
 	// number being past the first — not the chain's length, and not the chain's
 	// highest occurrence, which belongs to the newest sibling rather than to the
 	// event being explained.
-	duplicates, err := triage.GetDuplicateChain(ctx.GetContext(), dbms.Db, eventID, tenantID)
+	//
+	// The chain holds only its newest entries, so the event's own occurrence comes from
+	// its own event_duplicates row rather than from a search of the chain.
+	chain, err := triage.GetDuplicateChain(ctx.GetContext(), dbms.Db, eventID, tenantID)
 	if err != nil {
 		ctx.GetLogger().Error("Failed to get duplicate chain", "error", err, "event_id", eventID)
-	} else if len(duplicates) > 0 {
-		occurrence := duplicates[len(duplicates)-1].OccurrenceNumber
-		found := false
-		for _, d := range duplicates {
-			if d.EventID == eventID {
-				occurrence, found = d.OccurrenceNumber, true
-				break
-			}
-		}
-		if !found {
-			// The chain is selected by this event's own first_event_id, so it
-			// always contains this event. Fall back to the previous behaviour
-			// rather than report 0 if that invariant ever breaks.
-			ctx.GetLogger().Warn("event missing from its own duplicate chain", "event_id", eventID)
-		}
-		response.IsDuplicate = occurrence > 1
+	} else if len(chain.Entries) > 0 {
+		response.IsDuplicate = chain.OwnOccurrence > 1
 		response.DuplicateInfo = &DuplicateInfo{
-			FirstEventID:     duplicates[0].FirstEventID,
-			OccurrenceNumber: occurrence,
-			DuplicateChain:   duplicates,
-			TotalOccurrences: len(duplicates),
+			FirstEventID:     chain.FirstEventID,
+			OccurrenceNumber: chain.OwnOccurrence,
+			DuplicateChain:   chain.Entries,
+			TotalOccurrences: chain.Total,
 		}
 	}
 
@@ -355,23 +345,25 @@ func handleEventGetDuplicates(h *ActionRequest, c *gin.Context, ctx *security.Re
 	// Get tenant ID for tenant isolation
 	tenantID := ctx.GetSecurityContext().GetTenantId()
 
-	duplicates, err := triage.GetDuplicateChain(ctx.GetContext(), dbms.Db, eventID, tenantID)
+	chain, err := triage.GetDuplicateChain(ctx.GetContext(), dbms.Db, eventID, tenantID)
 	if err != nil {
 		ctx.GetLogger().Error("Failed to get duplicate chain", "error", err, "event_id", eventID)
 		c.JSON(500, common.ErrorActionInternal("failed to retrieve duplicates"))
 		return
 	}
 
+	// duplicate_chain holds the chain's newest entries only; total_occurrences is the
+	// whole chain.
 	response := gin.H{
 		"event_id":          eventID,
-		"is_duplicate":      len(duplicates) > 0,
-		"duplicate_chain":   duplicates,
-		"total_occurrences": len(duplicates),
+		"is_duplicate":      len(chain.Entries) > 0,
+		"duplicate_chain":   chain.Entries,
+		"total_occurrences": chain.Total,
 	}
 
-	if len(duplicates) > 0 {
-		response["first_event_id"] = duplicates[0].FirstEventID
-		response["occurrence_number"] = duplicates[len(duplicates)-1].OccurrenceNumber
+	if len(chain.Entries) > 0 {
+		response["first_event_id"] = chain.FirstEventID
+		response["occurrence_number"] = chain.Entries[len(chain.Entries)-1].OccurrenceNumber
 	}
 
 	c.JSON(http.StatusOK, response)
@@ -2015,15 +2007,7 @@ func handleEventGetTriageRuleEvents(h *ActionRequest, c *gin.Context, ctx *secur
 		accountID = &v
 	}
 
-	// Optional pagination
-	limit := 20
-	offset := 0
-	if v, ok := h.Input["limit"].(float64); ok {
-		limit = int(v)
-	}
-	if v, ok := h.Input["offset"].(float64); ok {
-		offset = int(v)
-	}
+	limit, offset := triageRuleEventsPage(h.Input)
 
 	// Optional time range
 	var startDate, endDate *time.Time
@@ -2072,6 +2056,26 @@ func handleEventGetTriageRuleEvents(h *ActionRequest, c *gin.Context, ctx *secur
 		"limit":  limit,
 		"offset": offset,
 	})
+}
+
+const (
+	defaultTriageRuleEventsLimit = 20
+	maxTriageRuleEventsLimit     = 100
+)
+
+// triageRuleEventsPage reads the optional limit and offset of event_get_triage_rule_events
+// and clamps them: the caller's limit used to reach the query as given (#44642). The
+// response echoes the clamped values next to the total, so a caller asking for more
+// than a page can tell it got one.
+func triageRuleEventsPage(input map[string]any) (limit, offset int) {
+	limit = defaultTriageRuleEventsLimit
+	if v, ok := input["limit"].(float64); ok && v >= 1 {
+		limit = int(min(v, maxTriageRuleEventsLimit))
+	}
+	if v, ok := input["offset"].(float64); ok && v > 0 {
+		offset = int(min(v, query.MaxRequestOffset))
+	}
+	return limit, offset
 }
 
 // handleEventGetRecurrenceInfo returns recurrence info for an event from event_duplicates

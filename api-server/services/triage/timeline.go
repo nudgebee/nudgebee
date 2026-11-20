@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -495,6 +496,21 @@ func isCloseStatusValue(status string) bool {
 	return strings.EqualFold(status, "CLOSED") || strings.EqualFold(status, "RESOLVED")
 }
 
+// maxHistoryEntries is how many event_history rows the timeline lists, the newest ones.
+// After the noise filters in getEventHistoryEntries this is a backstop, not a page size.
+const maxHistoryEntries = 500
+
+// hiddenHistoryEntry stands in for the history rows older than the maxHistoryEntries
+// listed, just before the oldest one listed.
+func hiddenHistoryEntry(at time.Time) TimelineEntry {
+	return TimelineEntry{
+		Timestamp: at,
+		RefType:   "event_history",
+		Action:    "history_hidden",
+		Summary:   "Earlier changes not shown",
+	}
+}
+
 // getEventHistoryEntries returns entries from event_history table with tenant isolation,
 // and the times of the visible rows that moved the event's status to CLOSED or RESOLVED.
 func getEventHistoryEntries(ctx context.Context, db *sqlx.DB, event *models.Event, tenantID string) ([]TimelineEntry, []time.Time) {
@@ -508,6 +524,13 @@ func getEventHistoryEntries(ctx context.Context, db *sqlx.DB, event *models.Even
 	//   - automatic status flips (resource_inactive / alert_firing / alert_resolved): the alert
 	//     auto-resolving and re-firing, redundant with the main fired/resolved entries. A real
 	//     human status change keeps its own change_reason (the user's note, or 'manual_status_update').
+	//   - change_type='ends_at': fn_event_history_trigger writes one on every move of ends_at, and
+	//     an alert source re-sending a still-firing alert moves it each time, so these rows grow for
+	//     as long as the alert fires (#44642). The close itself is shown from event.ends_at
+	//     (resolvedEntry), not from these rows.
+	//
+	// What is left is lifecycle and human changes. maxHistoryEntries still bounds it, newest kept:
+	// one row more is read so a cut can be told apart from a history that fits.
 	query := `
 		SELECT
 			changed_at,
@@ -518,10 +541,11 @@ func getEventHistoryEntries(ctx context.Context, db *sqlx.DB, event *models.Even
 			COALESCE(metadata, 'null'::jsonb)  AS metadata
 		FROM event_history
 		WHERE event_id = $1 AND tenant_id = $2
-		  AND change_type <> 'labels'
+		  AND change_type NOT IN ('labels', 'ends_at')
 		  AND NOT (change_type = 'status'
 		           AND COALESCE(change_reason, '') IN ('resource_inactive', 'alert_firing', 'alert_resolved'))
-		ORDER BY changed_at ASC
+		ORDER BY changed_at DESC
+		LIMIT $3
 	`
 
 	var historyEntries []struct {
@@ -533,14 +557,22 @@ func getEventHistoryEntries(ctx context.Context, db *sqlx.DB, event *models.Even
 		Metadata     json.RawMessage `db:"metadata"`
 	}
 
-	err := db.SelectContext(ctx, &historyEntries, query, event.Id, tenantID)
+	err := db.SelectContext(ctx, &historyEntries, query, event.Id, tenantID, maxHistoryEntries+1)
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to get event history", "error", err, "event_id", event.Id)
 		return nil, nil
 	}
+	cut := len(historyEntries) > maxHistoryEntries
+	if cut {
+		historyEntries = historyEntries[:maxHistoryEntries]
+	}
+	slices.Reverse(historyEntries) // read newest first, listed oldest first
 
 	var entries []TimelineEntry
 	var closesRecordedAt []time.Time
+	if cut {
+		entries = append(entries, hiddenHistoryEntry(historyEntries[0].ChangedAt.Add(-time.Millisecond)))
+	}
 	for _, entry := range historyEntries {
 		summary := formatHistoryEntrySummary(entry.ChangeType, entry.ChangeReason, entry.OldValue, entry.NewValue, entry.Metadata)
 		action := formatHistoryAction(entry.ChangeType)

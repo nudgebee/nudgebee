@@ -129,4 +129,32 @@ describe('DevOpsTimelineMUI', () => {
     expect(open).toHaveBeenCalledWith('/investigate?id=evt-2', '_blank');
     open.mockRestore();
   });
+
+  test('labels the hidden-history marker and shows no time for it', () => {
+    const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+    const prefetched = {
+      event_id: 'event-123',
+      timeline: [
+        { timestamp: '2026-11-17T14:40:52Z', ref_type: 'event', ref_id: 'event-123', action: 'fired', summary: 'Disk full' },
+        { timestamp: '2026-11-17T14:59:59Z', ref_type: 'event_history', ref_id: '', action: 'history_hidden', summary: 'Earlier changes not shown' },
+        {
+          timestamp: '2026-11-17T15:00:00Z',
+          ref_type: 'event_history',
+          ref_id: 'event-123',
+          action: 'priority_changed',
+          summary: 'Priority: P3 → P2',
+        },
+      ],
+    };
+    render(<DevOpsTimelineMUI eventId='event-123' prefetched={prefetched} />);
+
+    expect(screen.getByText('Earlier Changes')).toBeInTheDocument();
+    expect(screen.getByText('Status Change')).toBeInTheDocument();
+    // Two rows carry a time; the marker does not.
+    expect(screen.getAllByText(/17 Nov/)).toHaveLength(2);
+
+    screen.getByText('Earlier changes not shown').click();
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
 });

@@ -67,9 +67,9 @@ func TestProcessEventTriage(t *testing.T) {
 	tenantID := ctx.GetSecurityContext().GetTenantId()
 
 	// Verify results
-	duplicates, err := triage.GetDuplicateChain(context.Background(), dbms.Db, eventId, tenantID)
+	chain, err := triage.GetDuplicateChain(context.Background(), dbms.Db, eventId, tenantID)
 	assert.Nil(t, err)
-	t.Logf("Event triage completed - Duplicate chain length: %d", len(duplicates))
+	t.Logf("Event triage completed - Duplicate chain length: %d", chain.Total)
 }
 
 func TestBackfillTriage(t *testing.T) {
@@ -139,27 +139,26 @@ func TestBackfillTriage(t *testing.T) {
 	assert.Nil(t, err)
 
 	// Get duplicate chain for the first event
-	duplicates, err := triage.GetDuplicateChain(ctx, dbms.Db, eventID, tenantID)
+	chain, err := triage.GetDuplicateChain(ctx, dbms.Db, eventID, tenantID)
 	assert.Nil(t, err)
-	t.Logf("Duplicate chain for first event (%s): %d occurrences", eventID, len(duplicates))
+	t.Logf("Duplicate chain for first event (%s): %d occurrences", eventID, chain.Total)
 
 	// Verify we have a complete chain
-	assert.Greater(t, len(duplicates), 1, "Should have multiple duplicates in chain")
+	assert.Greater(t, chain.Total, 1, "Should have multiple duplicates in chain")
 
-	// Verify occurrence numbers are sequential
-	for i, dup := range duplicates {
-		expectedOccurrence := i + 1
+	// Verify occurrence numbers are sequential. Only the newest entries are returned, so
+	// the first one returned is not occurrence 1 once the chain is longer than that.
+	skipped := chain.Total - len(chain.Entries)
+	for i, dup := range chain.Entries {
+		expectedOccurrence := skipped + i + 1
 		assert.Equal(t, expectedOccurrence, dup.OccurrenceNumber,
 			"Occurrence %d should be numbered correctly", i)
 	}
 
 	// Verify all duplicates have the same first_event_id
-	if len(duplicates) > 0 {
-		firstEventID := duplicates[0].FirstEventID
-		for _, dup := range duplicates {
-			assert.Equal(t, firstEventID, dup.FirstEventID,
-				"All duplicates should point to same first event")
-		}
+	for _, dup := range chain.Entries {
+		assert.Equal(t, chain.FirstEventID, dup.FirstEventID,
+			"All duplicates should point to same first event")
 	}
 
 	// Get historical stats to verify analytics work after backfill

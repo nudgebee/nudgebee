@@ -60,7 +60,9 @@ const getEventProps = (item: TimelineItem) => {
     return { icon: <ErrorOutline sx={{ fontSize: 16 }} />, color: 'error', label: 'Correlated Alert' };
   }
   if (ref_type === 'event_history') {
-    return { icon: <InfoOutlined sx={{ fontSize: 16, color: ds.blue[500] }} />, color: 'grey', label: 'Status Change' };
+    // history_hidden stands in for the history rows older than the ones listed.
+    const label = action === 'history_hidden' ? 'Earlier Changes' : 'Status Change';
+    return { icon: <InfoOutlined sx={{ fontSize: 16, color: ds.blue[500] }} />, color: 'grey', label };
   }
   if (ref_type === 'config_change') {
     return { icon: <Commit sx={{ fontSize: 16 }} />, color: 'info', label: 'Config Change' };
@@ -223,8 +225,8 @@ const DevOpsTimelineMUI = ({ eventId, prefetched }: { eventId: string; prefetche
                 pt={ds.space[1]}
               >
                 <Typography variant='caption' sx={{ fontFamily: ds.font.mono, fontSize: 'var(--ds-text-small)' }}>
-                  {/* A gap row only marks where left-out firings sit; its time is not when anything happened. */}
-                  {item.action === 'occurrences_hidden' ? '' : formatDate(item.timestamp)}
+                  {/* A gap row only marks where left-out firings or changes sit; its time is not when anything happened. */}
+                  {item.action === 'occurrences_hidden' || item.action === 'history_hidden' ? '' : formatDate(item.timestamp)}
                 </Typography>
               </Box>
 
