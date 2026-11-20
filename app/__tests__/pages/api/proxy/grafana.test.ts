@@ -10,6 +10,7 @@ jest.mock('@lib/sessionCookie', () => ({
 jest.mock('@lib/accountAccess', () => ({ hasAccountAccess: jest.fn().mockResolvedValue(true) }));
 
 import handler from '@pages/api/proxy/grafana/[...grafana]';
+import { hasAccountAccess } from '@lib/accountAccess';
 import type { NextApiRequest, NextApiResponse } from 'next';
 
 const RELAY = 'http://relay.test:52832';
@@ -34,11 +35,13 @@ function mockRes() {
 }
 
 // segments are what Next.js hands the route: already decoded once.
-async function call(segments: string[], method = 'GET') {
+async function call(segments: string[], method = 'GET', headers: Record<string, string> = {}) {
   const res = mockRes();
-  await handler({ method, query: { grafana: segments }, headers: {}, body: { account_id: 'victim' } } as unknown as NextApiRequest, res);
+  await handler({ method, query: { grafana: segments }, headers, body: { account_id: 'victim' } } as unknown as NextApiRequest, res);
   return res;
 }
+
+const accessMock = hasAccountAccess as jest.Mock;
 
 describe('/api/proxy/grafana path handling', () => {
   const fetchMock = jest.fn();
@@ -48,6 +51,8 @@ describe('/api/proxy/grafana path handling', () => {
     process.env.RELAY_SERVER_ENDPOINT = RELAY;
     process.env.RELAY_SERVER_SECRET_KEY = 'relay-secret';
     fetchMock.mockReset();
+    accessMock.mockReset();
+    accessMock.mockResolvedValue(true);
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
@@ -76,10 +81,92 @@ describe('/api/proxy/grafana path handling', () => {
     ['a single dot segment', ['gr-acct1', '.', 'api']],
     ['a backslash', ['gr-acct1', '..\\..\\debug']],
     ['a slash in the account segment', ['gr-acct1/../..', 'proxy', 'resync-inventory']],
+    ['a decoded question mark', ['gr-acct1', 'api', 'datasources', 'uid', 'prom?', 'resources', 'api', 'v1', 'series']],
+    ['a decoded hash', ['gr-acct1', 'api', 'datasources', 'uid', 'prom#', 'resources', 'api', 'v1', 'series']],
   ])('refuses %s without calling the relay', async (_name, segments) => {
     const res = await call(segments, 'POST');
     expect(res.statusCode).toBe(400);
     expect(res.body.error).toBe('invalid_path');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('/api/proxy/grafana client headers', () => {
+  const fetchMock = jest.fn();
+
+  beforeEach(() => {
+    process.env.RELAY_SERVER_ENDPOINT = RELAY;
+    process.env.RELAY_SERVER_SECRET_KEY = 'relay-secret';
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ ok: true }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+    accessMock.mockReset();
+    accessMock.mockResolvedValue(true);
+  });
+
+  it('forwards Grafana request headers and drops ones the relay acts on', async () => {
+    await call(['gr-acct1', 'api', 'dashboards', 'uid', 'abc'], 'GET', {
+      'x-grafana-org-id': '1',
+      'x-dashboard-uid': 'abc',
+      'x-nb-agent-type': 'proxy',
+      'x-nb-datasource-id': 'ds-other',
+      'x-nb-account-id': 'acct-other',
+      'x-tenant-id': 't-other',
+      'x-user-id': 'u-other',
+      'x-secret-key': 'guess',
+      'x-forwarded-for': '10.0.0.1',
+    });
+    const sent = new Headers(fetchMock.mock.calls[0][1].headers);
+    expect(sent.get('x-grafana-org-id')).toBe('1');
+    expect(sent.get('x-dashboard-uid')).toBe('abc');
+    expect(sent.get('x-nb-agent-type')).toBeNull();
+    expect(sent.get('x-nb-datasource-id')).toBeNull();
+    expect(sent.get('x-forwarded-for')).toBeNull();
+    expect(sent.get('x-nb-account-id')).toBe('acct1');
+    expect(sent.get('x-tenant-id')).toBe('t1');
+    expect(sent.get('x-user-id')).toBe('u1');
+    expect(sent.get('x-secret-key')).toBe('relay-secret');
+  });
+});
+
+describe('/api/proxy/grafana access level', () => {
+  beforeEach(() => {
+    process.env.RELAY_SERVER_ENDPOINT = RELAY;
+    process.env.RELAY_SERVER_SECRET_KEY = 'relay-secret';
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ ok: true }),
+    }) as unknown as typeof fetch;
+    accessMock.mockReset();
+  });
+
+  it.each([
+    ['GET', ['gr-acct1', 'api', 'datasources'], 'read'],
+    ['POST', ['gr-acct1', 'api', 'ds', 'query'], 'read'],
+    ['POST', ['gr-acct1', 'api', 'datasources', 'uid', 'prom', 'resources', 'api', 'v1', 'series'], 'read'],
+    ['POST', ['gr-acct1', 'api', 'datasources', 'uid', 'loki', 'resources', 'loki', 'api', 'v1', 'label', 'app', 'values'], 'read'],
+    ['POST', ['gr-acct1', 'api', 'datasources', 'uid', 'am', 'resources', 'api', 'v2', 'silences'], 'update'],
+    ['POST', ['gr-acct1', 'api', 'dashboards', 'db'], 'update'],
+    ['PUT', ['gr-acct1', 'api', 'datasources', 'uid', 'prom'], 'update'],
+    ['DELETE', ['gr-acct1', 'api', 'datasources', 'uid', 'prom'], 'update'],
+    ['POST', ['gr-acct1', 'api', 'datasources', 'proxy', 'uid', 'prom', 'api', 'v1', 'admin', 'tsdb', 'delete_series'], 'update'],
+  ])('%s %j asks for %s access', async (method, segments, permission) => {
+    accessMock.mockResolvedValue(true);
+    await call(segments as string[], method as string);
+    expect(accessMock).toHaveBeenCalledWith('u1', 't1', 'acct1', expect.any(String), permission);
+  });
+
+  it('refuses a write from a user without write access, without calling the relay', async () => {
+    accessMock.mockImplementation(async (_u, _t, _a, _tp, permission) => permission === 'read');
+    const res = await call(['gr-acct1', 'api', 'datasources', 'uid', 'prom'], 'PUT');
+    expect(res.statusCode).toBe(403);
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });
