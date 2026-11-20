@@ -36,7 +36,7 @@ import DashboardVariablesModal from './DashboardVariablesModal';
 import { isNudgebeeVariable, sameVariables, useDashboardVariables, variableReach } from './dashboardVariables';
 import Datetime from '@shared/format/Datetime';
 import SafeIcon from '@shared/icons/SafeIcon';
-import { downloadIcon, RefreshIcon, writeIconLight } from '@assets';
+import { downloadIcon, writeIconLight } from '@assets';
 import { ds } from '@utils/colors';
 import { getUpstreamStatus } from '@lib/errorMessages';
 import apiDashboards, { EMPTY_DEFINITION, type AccountOption, type Dashboard, type DashboardDefinition, type Panel } from '@api1/dashboards';
@@ -51,6 +51,9 @@ import { blankPanel, panelSpan } from './panelDefaults';
 import { resolvePanelAccounts } from './panelAccounts';
 import { PANEL_PARAM, withPanelParam } from './panelLink';
 import { refreshedRange, savedRangeMs, type DashboardRange } from './dashboardRange';
+import { autoRefreshMs, formatRefreshMs, fromRefreshValue, parseRefreshMs, REFRESH_AUTO, refreshOptions, toRefreshValue } from './dashboardRefresh';
+import RefreshIntervalButton from './RefreshIntervalButton';
+import useAutoRefresh from '@hooks/useAutoRefresh';
 import type { VariableValues } from './templating';
 
 interface Props {
@@ -187,6 +190,74 @@ const DashboardView: React.FC<Props> = ({ dashboard, accounts, context, onBack, 
 
   const editing = draftPanels !== null;
   const panels = draftPanels ?? savedPanels;
+
+  /*
+   * The refresh interval, as the picker shows it. Seeded from the saved
+   * definition — which until now nothing read — and it follows that value
+   * whenever it changes under this screen: the JSON editor applying one, a
+   * conflict reloading a newer copy, the host handing over a different
+   * dashboard. A viewer's own pick is session-only; making it the dashboard's
+   * default is an edit, and goes through `draftSettings` below.
+   */
+  const definitionRefresh = toRefreshValue(draftSettings ? draftSettings.refresh : dashboard.definition?.refresh);
+  const [refreshValue, setRefreshValue] = useState(definitionRefresh);
+  useEffect(() => {
+    setRefreshValue(definitionRefresh);
+  }, [definitionRefresh]);
+
+  /** Outside edit mode, picking an interval starts the timer. Inside it, the timer is held and the pick is what Save stores. */
+  const pickRefresh = (next: string) => {
+    setRefreshValue(next);
+    if (!editing) return;
+    // The other two settings are carried through untouched: this writes the
+    // whole settings draft, and dropping them would save them away.
+    setDraftSettings((prev) => ({
+      variables: prev ? prev.variables : dashboard.definition?.variables,
+      time_from: prev ? prev.time_from : dashboard.definition?.time_from,
+      refresh: fromRefreshValue(next),
+    }));
+  };
+
+  /*
+   * The grid's drawn width, in 100px steps, which is what Auto divides the time
+   * range by. Stepped because a drag-resize would otherwise re-arm the timer on
+   * every frame it reports. 0 until the grid has measured, and `autoRefreshMs`
+   * reads that as "no width yet" and returns the floor.
+   */
+  const [gridWidth, setGridWidth] = useState(0);
+  useEffect(() => {
+    const node = gridRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(([entry]) => setGridWidth(Math.round(entry.contentRect.width / 100) * 100));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // Worked out whether or not Auto is the current pick, because the picker names it either way: choosing
+  // Auto should say what you are about to get rather than leave you watching the network tab.
+  const autoMs = autoRefreshMs(range.endDate - range.startDate, gridWidth);
+  const refreshMs = refreshValue === REFRESH_AUTO ? autoMs : parseRefreshMs(refreshValue);
+
+  /*
+   * The control shows an interval and nothing else, so the tooltip is where the
+   * state is spelled out — including that the timer is held while editing,
+   * which would otherwise look like a picker that quietly does nothing.
+   */
+  const refreshTooltip = !refreshMs
+    ? 'Auto refresh is off'
+    : editing
+    ? `Saved as this dashboard's default: every ${formatRefreshMs(refreshMs)}. The timer runs outside edit mode.`
+    : refreshValue === REFRESH_AUTO
+    ? `Refreshing every ${formatRefreshMs(refreshMs)}, worked out from the time range`
+    : `Refreshing every ${formatRefreshMs(refreshMs)}`;
+
+  /*
+   * Held while authoring — a tick under the panel editor would move the data
+   * the author is working against — and while capturing, because the PNG export
+   * lifts every panel's scroll gate and a refetch mid-rasterise lands in the
+   * file as blank panels.
+   */
+  useAutoRefresh(refreshMs, refreshAll, { enabled: !editing && !capturing });
 
   /*
    * The dropdowns follow the draft, so an author sees a variable work before
@@ -851,6 +922,23 @@ const DashboardView: React.FC<Props> = ({ dashboard, accounts, context, onBack, 
   );
 
   /*
+   * Refresh and its interval, as one control. It appears in edit mode too: the
+   * interval is a saved property of the dashboard, so an author sets it where
+   * they set everything else, and the value on screen is the one Save writes.
+   */
+  const refreshPicker = (
+    <RefreshIntervalButton
+      value={refreshValue}
+      options={refreshOptions(draftSettings ? draftSettings.refresh : dashboard.definition?.refresh)}
+      onChange={pickRefresh}
+      onRefreshNow={refreshAll}
+      // Only Auto has a number the chosen value does not already state.
+      resolved={refreshValue === REFRESH_AUTO && refreshMs ? formatRefreshMs(refreshMs) : undefined}
+      intervalTooltip={refreshTooltip}
+    />
+  );
+
+  /*
    * Accounts, then time range, then the actions: the two that change what you are looking at come first,
    * and what adds to the page goes last. None of the reading controls appear in edit mode.
    */
@@ -906,17 +994,7 @@ const DashboardView: React.FC<Props> = ({ dashboard, accounts, context, onBack, 
             }
             passedSelectedDateTime={{ startTime: range.startDate, endTime: range.endDate, shortcutClickTime: range.shortcutClickTime }}
           />
-          <Tooltip title='Refresh all panels'>
-            <Button
-              tone='secondary'
-              composition='icon-only'
-              aria-label='Refresh dashboard'
-              icon={<SafeIcon src={RefreshIcon} alt='refresh' width={16} height={16} />}
-              onClick={refreshAll}
-              id='dashboard-refresh-btn'
-              data-testid='dashboard-refresh-btn'
-            />
-          </Tooltip>
+          {refreshPicker}
           {/* Loads every panel first, including the ones below the fold, so the
               image is the whole dashboard rather than the part scrolled past. */}
           <Tooltip title='Export the whole dashboard as a PNG' placement='left' disableFlip>
@@ -948,6 +1026,7 @@ const DashboardView: React.FC<Props> = ({ dashboard, accounts, context, onBack, 
       )}
       {canEdit && editing && (
         <>
+          {refreshPicker}
           {panels.length > 0 && addPanelMenu({ align: 'end', tone: 'secondary', size: 'md' })}
           <Button
             tone='secondary'
