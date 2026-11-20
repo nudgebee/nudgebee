@@ -169,11 +169,11 @@ func buildEntitySearchQuery(domain, entityType, filters string) string {
 	queryParts := []string{}
 
 	if domain != "" {
-		queryParts = append(queryParts, fmt.Sprintf("domain='%s'", domain))
+		queryParts = append(queryParts, fmt.Sprintf("domain='%s'", escapeGraphQLString(domain)))
 	}
 
 	if entityType != "" {
-		queryParts = append(queryParts, fmt.Sprintf("type='%s'", entityType))
+		queryParts = append(queryParts, fmt.Sprintf("type='%s'", escapeGraphQLString(entityType)))
 	}
 
 	// Parse simple filter format: "name:value" or "tags.key:value"
