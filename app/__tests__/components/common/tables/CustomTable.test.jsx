@@ -667,6 +667,13 @@ describe('CustomTable', () => {
       expect(sx['tbody tr:has(.MuiModal-root:not(.MuiModal-hidden)) td:first-of-type']).toBeUndefined();
     });
 
+    it('pins nothing on the right when stickyLastColumn is off', () => {
+      const sx = buildResizeTableSx({ totalTableWidth: 0, isResizing: false, stickyFirstColumn: false, stickyLastColumn: false });
+      expect(sx['thead tr th:last-of-type']).toBeUndefined();
+      expect(sx['tbody tr td:last-of-type']).toBeUndefined();
+      expect(sx['tbody tr:has(.MuiModal-root:not(.MuiModal-hidden)) td:last-of-type']).toBeUndefined();
+    });
+
     it('escalates the first-of-type sticky cell too when stickyFirstColumn is on', () => {
       const sx = buildResizeTableSx({ totalTableWidth: 0, isResizing: false, stickyFirstColumn: true });
       expect(sx['tbody tr td:first-of-type']).toMatchObject({ position: 'sticky', zIndex: 1 });

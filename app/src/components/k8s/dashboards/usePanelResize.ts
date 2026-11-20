@@ -1,4 +1,5 @@
 import React from 'react';
+import { swallowClickAfterDrag } from '@utils/swallowClickAfterDrag';
 import { snapPanelWidth } from './panelDefaults';
 
 interface Options {
@@ -8,22 +9,6 @@ interface Options {
   gap: number;
   /** Called once per width CHANGE, not once per mouse move. */
   onResize: (panelId: number, width: number) => void;
-}
-
-/**
- * Drops the click the browser makes out of the mouseup that ends a drag.
- *
- * That click goes to whatever the press and the release have in common. The press is on the handle;
- * the release is wherever the pointer ended up — on the panel body once the panel has snapped wider
- * under it — so the click lands on the panel, which in edit mode opens the editor. It is the tail of
- * the resize, not a request. Capture on the document runs before React's own listener sees it.
- */
-function swallowClickAfterDrag() {
-  const swallow = (e: MouseEvent) => e.stopPropagation();
-  document.addEventListener('click', swallow, { capture: true, once: true });
-  // The click, when there is one, is dispatched with the mouseup. A release that makes none (outside
-  // the window) must not leave this waiting for the next real click.
-  setTimeout(() => document.removeEventListener('click', swallow, { capture: true }), 0);
 }
 
 /** Drag-to-resize for dashboard panels, snapping to the legal 12ths. */

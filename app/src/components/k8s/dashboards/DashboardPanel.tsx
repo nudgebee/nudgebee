@@ -654,7 +654,13 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
         // Spend is billed per account, so its currency is the row's, read even when the column is hidden.
         const currencyIndex = names.indexOf('currency_type');
         const added = addedColumns(panelColumns);
-        const headers = [...shown.map((c) => ({ name: c.column?.title || c.label })), ...added.map((c) => ({ name: c.title || '' }))];
+        // Equal shares to start from, so the table opens fitting the panel; the viewer
+        // drags a column edge to give a long one more room (#36170).
+        const columnWidth = `${100 / (shown.length + added.length)}%`;
+        const headers = [
+          ...shown.map((c) => ({ name: c.column?.title || c.label, width: columnWidth })),
+          ...added.map((c) => ({ name: c.title || '', width: columnWidth })),
+        ];
         // Timestamps go through the same Datetime component the traces and events listings use — relative text
         // with the absolute time on hover — rather than showing the store's raw value.
         const rows = data.table.rows.map((row) => [
@@ -698,7 +704,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
         ]);
         return (
           <Box>
-            <CustomTable headers={headers} tableData={rows} />
+            <CustomTable headers={headers} tableData={rows} resizableColumns stickyLastColumn={false} />
             {data.table.truncated && (
               <Typography variant='caption' sx={{ color: ds.gray[500] }}>
                 Showing the first {data.table.rows.length} rows.
@@ -837,7 +843,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
               { text: latest, value: latest },
             ];
           });
-          return <CustomTable headers={headers} tableData={rows} />;
+          return <CustomTable headers={headers} tableData={rows} resizableColumns stickyLastColumn={false} />;
         }
         case 'pie': {
           // One slice per series — its latest value, labelled as the table case does.
