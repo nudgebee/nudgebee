@@ -15,7 +15,10 @@ Every decrypt tries `NUDGEBEE_ENCRYPTION_KEY` (KEY) first, then `NUDGEBEE_ENCRYP
    - Default chart install: `nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY` and `nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY_PREVIOUS` in your values. Quote them, or pass them with `--set-string`: a key made only of digits otherwise reads as a number.
    - `global.existingEncryptionSecretName` or `global.existingNudgebeeSecretName`: edit `NUDGEBEE_ENCRYPTION_KEY` and `NUDGEBEE_ENCRYPTION_KEY_PREVIOUS` in that Secret. Setting PREVIOUS in values fails the render.
    - SaaS: the environment's encryption Secret in the infra repo.
-4. **Take a database snapshot**, and check that migration V1138 is applied: `SELECT version FROM nudgebee.atlas_schema_revisions WHERE version = '1794892581892'` returns a row. Without it the re-encrypt run clears integration health.
+4. **Take a database snapshot**, and check that migration V1138 is applied. Without it the re-encrypt run clears integration health. This query needs no extra grants and returns `true` when the live trigger has the re-encrypt check:
+   ```sql
+   SELECT COALESCE(position('nudgebee.reencrypt' in pg_get_functiondef(to_regprocedure('fn_integration_config_values_reset_health()'))) > 0, false);
+   ```
 5. **For workflow-server's decode counter**, metrics export must be on (`otel_metrics_exporter`).
 6. **List the deployments that hold the key**: services-server (and its worker, if enabled), llm-server, workflow-server, ticket-server, cloud-collector-server, relay-server, notifications, rag-server, llm-gateway, app. `kubectl get deploy -n <namespace>` gives their exact names. Below, "restart all" means `kubectl rollout restart` each one, then `kubectl rollout status` until it completes.
 
@@ -39,6 +42,8 @@ kubectl exec deploy/<app> -n <namespace> -- node -e "const c=require('crypto');f
 
 Set `KEY=old`, `PREVIOUS=new`. Restart all. Every pod must show KEY = old fingerprint and PREVIOUS = new fingerprint. Nothing is written with the new key yet.
 
+You can skip this phase and go straight to Phase B, restarting all deployments at once. During that restart, pods that haven't restarted yet can't read what restarted ones write. On dev this failed two workflow-server activities in about a minute. Skip it only where that's acceptable.
+
 ### Phase B: write with the new key
 
 Set `KEY=new`, `PREVIOUS=old`. Restart all, and confirm every pod shows KEY = new and PREVIOUS = old. Note the time the last rollout completed: **T_B**. From here on, a pod in either phase reads what the other writes.
@@ -50,6 +55,13 @@ The job runs inside the HTTP request, so call it from inside the cluster, not th
 ```bash
 kubectl port-forward deploy/<services-server> 8000:8000 -n <namespace>
 TOKEN=$(kubectl get secret nudgebee -n <namespace> -o jsonpath='{.data.ACTION_API_SERVER_TOKEN}' | base64 -d)
+```
+
+Or run each call inside the services-server pod, so the token never leaves the cluster. The pod already has it in `$ACTION_API_SERVER_TOKEN`:
+
+```bash
+kubectl exec deploy/<services-server> -n <namespace> -c services-server -- sh -c \
+  'curl -sS -X POST localhost:8000/v1/integration/encryption/reencrypt -H "X-ACTION-TOKEN: $ACTION_API_SERVER_TOKEN" -H "Content-Type: application/json" -d "{\"census_only\": true}"'
 ```
 
 1. **Census, which writes nothing.** Save the output: its `neither_ciphertext_shaped` counts are your baseline.
@@ -78,6 +90,13 @@ kubectl port-forward deploy/<workflow-server> 8001:8000 -n <namespace>
 WF_TOKEN=$(kubectl get secret nudgebee -n <namespace> -o jsonpath='{.data.WORKFLOW_SERVER_TOKEN}' | base64 -d)
 curl -sS -X POST localhost:8001/internal/schedules/reseal \
   -H "X-ACTION-TOKEN: $WF_TOKEN" -H 'Content-Type: application/json' -d '{"expect_key_fp": "<new fingerprint>"}'
+```
+
+The workflow-server image has no `curl`, so for the in-cluster form send it from the services-server pod. That pod also holds `$WORKFLOW_SERVER_TOKEN` and `$WORKFLOW_SERVER_URL`:
+
+```bash
+kubectl exec deploy/<services-server> -n <namespace> -c services-server -- sh -c \
+  'curl -sS -X POST "$WORKFLOW_SERVER_URL/internal/schedules/reseal" -H "X-ACTION-TOKEN: $WORKFLOW_SERVER_TOKEN" -H "Content-Type: application/json" -d "{\"expect_key_fp\": \"<new fingerprint>\"}"'
 ```
 
 It uses workflow-server's own token, not api-server's. The counts are under `result`. Repeat until `result.resealed` and `result.failed` are both 0, and note that time: **T_R**. Run it when nobody is editing workflows or Auto Optimize settings, and don't restart workflow-server meanwhile: a schedule changed in the same instant, by a user or by a pod's boot-time sync, can be overwritten with its previous version.
