@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Typography } from '@mui/material';
 import CustomTable from '@shared/tables/CustomTable';
 import ListingLayout from '@ui/ListingLayout';
+import SearchInput from '@ui/SearchInput';
 import FilterDropdown from '@ui/FilterDropdown';
 import SeverityIcon from '@ui/SeverityIcon';
 import ThreeDotsMenu from '@ui/ThreeDotsMenu';
@@ -166,6 +167,11 @@ interface VmVulnerabilitiesProps {
   cloudResourceId?: string;
   /** Scope to a single CVE. Set by the Vulnerability grouping's expanded row. */
   vulnId?: string;
+  /**
+   * The top-level search text, passed to a grouped row's drill-down. Without
+   * it, a VM row counted for one CVE would expand to every finding on that VM.
+   */
+  vulnSearch?: string;
   /** Scope to a single package. Set by the Package grouping's expanded row. */
   packageName?: string;
   /** Embedded in an expandable row: drops the card chrome, tabs, and VM subtext. */
@@ -211,6 +217,7 @@ const VmVulnerabilities = ({
   accountId,
   cloudResourceId,
   vulnId,
+  vulnSearch,
   packageName,
   embedded = false,
   initialSeverity,
@@ -238,6 +245,10 @@ const VmVulnerabilities = ({
   const [packageFilter, setPackageFilter] = useState<string | null>(packageName || null);
   const [vmOptions, setVmOptions] = useState<Array<{ label: string; value: string }>>([]);
   const [packageOptions, setPackageOptions] = useState<Array<{ label: string; value: string }>>([]);
+  // What is typed vs what the table is filtered by: the search runs on Enter,
+  // as on the Packages and Virtual Machines tabs.
+  const [searchInput, setSearchInput] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const { page, rowsPerPage, changePage, setPage } = usePagination(embedded ? 5 : 10);
   const beginRequest = useLatestRequest();
   const { assistantName } = useTenantBranding();
@@ -258,6 +269,7 @@ const VmVulnerabilities = ({
   // everywhere else the dropdowns own it.
   const vmScope = (embedded ? cloudResourceId : vmFilter) || undefined;
   const packageScope = (embedded ? packageName : packageFilter) || undefined;
+  const searchScope = (embedded ? vulnSearch : appliedSearch) || undefined;
   // One table id per scope: the id is what DownloadButton exports and what the
   // DOM node is keyed by, and several of these render at once (one per expanded
   // group row).
@@ -278,6 +290,7 @@ const VmVulnerabilities = ({
     const filters = {
       cloudResourceId: vmScope,
       vulnId,
+      vulnSearch: searchScope,
       packageName: packageScope,
       severity: severity || undefined,
       status: statusFilter === 'Dismissed' ? ['Dismissed'] : undefined,
@@ -307,7 +320,7 @@ const VmVulnerabilities = ({
       .finally(() => {
         if (isLatest()) setLoading(false);
       });
-  }, [accountId, vmScope, vulnId, packageScope, severity, statusFilter, grouping, page, rowsPerPage, beginRequest]);
+  }, [accountId, vmScope, vulnId, searchScope, packageScope, severity, statusFilter, grouping, page, rowsPerPage, beginRequest]);
 
   useEffect(() => {
     fetchRows();
@@ -502,11 +515,11 @@ const VmVulnerabilities = ({
   // CustomTable's showUpdatedEmptyData path can't tell apart on its own. An
   // embedded table has no toolbar: its scope is the row it opened from, and an
   // empty VM row means that VM has no findings yet — not a filter to clear.
-  const isFiltered = !embedded && Boolean(severity || vmFilter || packageFilter || scopeLabel || statusFilter === 'Dismissed');
+  const isFiltered = !embedded && Boolean(severity || vmFilter || packageFilter || appliedSearch || scopeLabel || statusFilter === 'Dismissed');
   // Narrowed to a package (and maybe a VM) with nothing else that could hide its
   // findings, an empty list answers "is this package vulnerable?" — the question
   // a Packages row link asks — so it says so in those words.
-  const answersPackage = !embedded && Boolean(packageFilter) && !severity && !vulnId && statusFilter !== 'Dismissed';
+  const answersPackage = !embedded && Boolean(packageFilter) && !severity && !vulnId && !appliedSearch && statusFilter !== 'Dismissed';
   const vmLabel = vmFilter ? vmOptions.find((option) => option.value === vmFilter)?.label || 'this VM' : undefined;
   const emptyHeading = answersPackage
     ? `No open vulnerabilities in ${packageFilter}${vmLabel ? ` on ${vmLabel}` : ''}`
@@ -516,7 +529,7 @@ const VmVulnerabilities = ({
   const emptySubHeading = answersPackage
     ? 'No open CVE finding is recorded for this package. Clear the Package filter to see the other findings.'
     : isFiltered
-    ? 'Try adjusting or clearing the Severity, Status, VM, or Package filters.'
+    ? 'Try adjusting or clearing the search, or the Severity, Status, VM, or Package filters.'
     : 'Findings appear here after a VM package scan matches installed packages against the CVE database.';
 
   const groupData = groups.map((group) => {
@@ -555,7 +568,13 @@ const VmVulnerabilities = ({
                   value: 0,
                   key: `vm-vulnerability-group-${grouping}`,
                   componentFn: (_option: any, group: VmVulnerabilityGroup) => (
-                    <VmVulnerabilities accountId={accountId} accountsById={accountsById} embedded {...groupScope(group)} />
+                    <VmVulnerabilities
+                      accountId={accountId}
+                      accountsById={accountsById}
+                      embedded
+                      vulnSearch={appliedSearch || undefined}
+                      {...groupScope(group)}
+                    />
                   ),
                 },
               ],
@@ -658,6 +677,30 @@ const VmVulnerabilities = ({
           }
         >
           {leadingFilters}
+          <SearchInput
+            id='vm-vulnerability-search'
+            label='Search By Vulnerability ID'
+            value={searchInput}
+            onChange={(next: string) => {
+              // Emptying the box by hand drops an applied search, as the clear
+              // button does. Text that was never applied leaves the page alone.
+              if (appliedSearch !== '' && next === '') {
+                setAppliedSearch('');
+                setPage(0);
+              }
+              setSearchInput(next);
+            }}
+            onEnterPress={() => {
+              // A pasted id often carries a stray space, which would match nothing.
+              setAppliedSearch(searchInput.trim());
+              setPage(0);
+            }}
+            onClear={() => {
+              setSearchInput('');
+              setAppliedSearch('');
+              setPage(0);
+            }}
+          />
           <FilterDropdown
             id='vm-vulnerability-severity'
             label='Severity'

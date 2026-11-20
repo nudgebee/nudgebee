@@ -456,6 +456,36 @@ const vmVulnerabilityWhere = (accountId: string | string[], extra: Record<string
   ...extra,
 });
 
+/** The narrowing filters both finding queries take (the flat list and the groups). */
+interface VmVulnerabilityScope {
+  cloudResourceId?: string;
+  vulnId?: string;
+  /**
+   * Typed text from the toolbar search: finds ids that contain it, ignoring
+   * case. Unlike vulnId, it is a partial match.
+   */
+  vulnSearch?: string;
+  packageName?: string;
+  severity?: string;
+}
+
+const vmVulnerabilityScopeFilters = ({ cloudResourceId, vulnId, vulnSearch, packageName, severity }: VmVulnerabilityScope) => {
+  const extra: Record<string, any> = {};
+  if (cloudResourceId) extra.resource_id = { _eq: cloudResourceId };
+  // A search can be typed while a link's exact vulnId scope is still on. Both
+  // go on vuln_id, and the query engine ANDs two operators on one column. A
+  // typed % or _ is matched literally, as in the VM and package searches (#41436).
+  if (vulnId || vulnSearch) {
+    extra.vuln_id = {
+      ...(vulnId ? { _eq: vulnId } : {}),
+      ...(vulnSearch ? { _ilike: `%${escapeLikePattern(vulnSearch)}%` } : {}),
+    };
+  }
+  if (packageName) extra.package_name = { _eq: packageName };
+  if (severity) extra.severity = { _eq: severity };
+  return extra;
+};
+
 /**
  * The page unmounts a tab's component on every switch, so without this each
  * Summary → Vulnerabilities → Instances hop re-ran the same 7s aggregate queries
@@ -773,30 +803,18 @@ const apiVm = {
 
   async listVulnerabilities({
     accountId,
-    cloudResourceId,
-    vulnId,
-    packageName,
-    severity,
     status,
     limit = 10,
     offset = 0,
-  }: {
+    ...scope
+  }: VmVulnerabilityScope & {
     accountId: string | string[];
-    cloudResourceId?: string;
-    vulnId?: string;
-    packageName?: string;
-    severity?: string;
     /** Row statuses to list; defaults to the open ones. */
     status?: string[];
     limit?: number;
     offset?: number;
   }) {
-    const extra: Record<string, any> = {};
-    if (cloudResourceId) extra.resource_id = { _eq: cloudResourceId };
-    if (vulnId) extra.vuln_id = { _eq: vulnId };
-    if (packageName) extra.package_name = { _eq: packageName };
-    if (severity) extra.severity = { _eq: severity };
-    const where = vmVulnerabilityWhere(accountId, extra, status);
+    const where = vmVulnerabilityWhere(accountId, vmVulnerabilityScopeFilters(scope), status);
     const response = await queryGraphQLCached(LIST_VM_VULNERABILITIES.replaceAll('__WHERE__', gqlStringify(where)), 'ListVmVulnerabilities', {
       limit,
       offset,
@@ -830,23 +848,16 @@ const apiVm = {
   async listVulnerabilityGroups({
     accountId,
     grouping,
-    cloudResourceId,
-    vulnId,
-    packageName,
-    severity,
     status,
     limit = 10,
     offset = 0,
     includeTotal = true,
     includeVms = false,
     orderBy = 'severity',
-  }: {
+    ...scope
+  }: VmVulnerabilityScope & {
     accountId: string | string[];
     grouping: VmVulnerabilityGrouping;
-    cloudResourceId?: string;
-    vulnId?: string;
-    packageName?: string;
-    severity?: string;
     /** Row statuses to group; defaults to the open ones. */
     status?: string[];
     limit?: number;
@@ -864,12 +875,7 @@ const apiVm = {
     const dimension = GROUPING_DIMENSIONS[grouping];
     // Same scope filters the flat list takes, so a grouping stays correct when
     // the view is already narrowed to one VM / package / CVE.
-    const extra: Record<string, any> = {};
-    if (cloudResourceId) extra.resource_id = { _eq: cloudResourceId };
-    if (vulnId) extra.vuln_id = { _eq: vulnId };
-    if (packageName) extra.package_name = { _eq: packageName };
-    if (severity) extra.severity = { _eq: severity };
-    const where = vmVulnerabilityWhere(accountId, extra, status);
+    const where = vmVulnerabilityWhere(accountId, vmVulnerabilityScopeFilters(scope), status);
     const listVms = includeVms && dimension.canListVms;
     const groupColumns = [...dimension.groupBy, 'count', 'max_severity_weight', ...(listVms ? ['resource_names'] : [])];
     const query = VULNERABILITY_GROUPS.replaceAll('__TOTAL__', includeTotal ? VULNERABILITY_GROUPS_TOTAL : '')
