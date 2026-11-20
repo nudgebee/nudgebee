@@ -10,6 +10,8 @@ import Tooltip from '@ui/Tooltip';
 import Text from '@shared/format/Text';
 import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
+import RefreshButton from '@shared/buttons/RefreshButton';
+import useRefresh from '@hooks/useRefresh';
 import CustomTable from '@shared/tables/CustomTable';
 import { toast as snackbar } from '@ui/Toast';
 import apiIntegrations from '@api1/integrations';
@@ -48,6 +50,7 @@ const writeByDefault = (item) => configValue(item, 'write_by_default').toLowerCa
 const MCPConfigList = ({ stickyTable = false }) => {
   const [integrations, setIntegrations] = useState([]);
   const [loading, setLoading] = useState(false);
+  const { beginRequest } = useRefresh();
 
   const [nameInput, setNameInput] = useState('');
   const [selectedNameFilter, setSelectedNameFilter] = useState('');
@@ -101,6 +104,9 @@ const MCPConfigList = ({ stickyTable = false }) => {
   const unmarkedRunning = (approvalTools || []).filter((tool) => !tool.readOnlyHint && !listed.includes(tool.name)).length;
 
   const fetchIntegrations = useCallback(async () => {
+    // Paging and both filters are user-driven, so a slow response must not
+    // land on top of a newer one.
+    const req = beginRequest('mcp-integrations');
     setLoading(true);
     try {
       const response = await apiIntegrations.listIntegrations({
@@ -111,6 +117,7 @@ const MCPConfigList = ({ stickyTable = false }) => {
         status: selectedStatusFilter || undefined,
         withHealth: true,
       });
+      if (req.superseded) return;
       // Fail-closed on GraphQL errors — same rationale as LLMConfigList.
       const gqlErrors = response?.data?.errors;
       if (Array.isArray(gqlErrors) && gqlErrors.length > 0) {
@@ -122,13 +129,15 @@ const MCPConfigList = ({ stickyTable = false }) => {
       setIntegrations(rawRows.map(parseIntegrationItem));
       setTotalCount(response?.data?.data?.integrations_aggregate?.rows?.[0]?.count || 0);
     } catch (err) {
+      if (req.superseded) return;
       // eslint-disable-next-line no-console
       console.error('MCPConfigList: fetch threw', err);
       snackbar.error('Failed to load MCP servers');
     } finally {
-      setLoading(false);
+      // Superseded: the newer request owns the flag and will clear it.
+      if (!req.superseded) setLoading(false);
     }
-  }, [currentPage, recordsPerPage, selectedNameFilter, selectedStatusFilter]);
+  }, [currentPage, recordsPerPage, selectedNameFilter, selectedStatusFilter, beginRequest]);
 
   useEffect(() => {
     fetchIntegrations();
@@ -263,7 +272,7 @@ const MCPConfigList = ({ stickyTable = false }) => {
   return (
     <>
       <ListingLayout id='mcp-config-list'>
-        <ListingLayout.Toolbar>
+        <ListingLayout.Toolbar actions={<RefreshButton id='mcp-config-refresh' onRefresh={fetchIntegrations} loading={loading} />}>
           <Stack direction='row' alignItems='center' spacing={1}>
             <FilterDropdown
               id='mcp-config-status-filter'

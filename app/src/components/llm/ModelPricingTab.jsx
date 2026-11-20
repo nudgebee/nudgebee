@@ -11,6 +11,7 @@ import { Select } from '@ui/Select';
 import FilterDropdown from '@ui/FilterDropdown';
 import Tooltip from '@ui/Tooltip';
 import SearchInput from '@ui/SearchInput';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import CustomTable from '@shared/tables/CustomTable';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
@@ -456,7 +457,7 @@ const ModelPricingTab = ({ stickyTable = false }) => {
           to the right edge. Composing this by hand is what left the button
           misaligned against the filters. */}
       <ListingLayout id='model-pricing-list'>
-        <ListingLayout.Toolbar>
+        <ListingLayout.Toolbar actions={<RefreshButton id='model-pricing-refresh' onRefresh={load} loading={loading} />}>
           <SearchInput id='pricing-model-search' value={search} onChange={setSearch} label='Filter models…' onClear={() => setSearch('')} />
           <FilterDropdown
             id='pricing-provider-filter'
