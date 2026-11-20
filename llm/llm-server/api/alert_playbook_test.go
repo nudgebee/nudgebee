@@ -447,7 +447,7 @@ func TestWriterInputAndBatchSizing(t *testing.T) {
 	var items []foldItem
 	for i := 0; i < 5; i++ {
 		it := testItem(i, "ns/a", playbookArmInject, events.FoldSourceRun, fmt.Sprintf("ev%d", i), nil, nil)
-		it.Text = strings.Repeat("x", 20000)
+		it.Text = strings.Repeat("x", playbookWriterInputBudget/3)
 		items = append(items, it)
 	}
 	batch, overflow := sizePlaybookBatch(doc, items)

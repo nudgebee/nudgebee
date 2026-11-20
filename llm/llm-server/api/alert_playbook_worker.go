@@ -561,9 +561,13 @@ func loadFoldItem(ctx *security.RequestContext, db *sqlx.DB, f events.PlaybookFo
 		if playbookNonDataTools[c.Tool] && !isCited {
 			continue
 		}
+		responseChars := playbookCallResponseChars
+		if isCited {
+			responseChars = playbookCitedCallResponseChars
+		}
 		fc := foldCall{Id: c.Id, Tool: c.Tool, Status: c.Status, Cited: isCited,
 			Params:   truncateRunesTo(redactCallText(c.Params), playbookCallParamChars),
-			Response: truncateRunesTo(redactCallText(c.Response), playbookCallResponseChars)}
+			Response: truncateRunesTo(redactCallText(c.Response), responseChars)}
 		// Live evidence is a call that read the environment: not the alert's own payload, not a file in the workspace.
 		live := isCited && c.Status == "success" && !playbookNonDataTools[c.Tool] && !workspaceFileRead(c.Params)
 		picked = append(picked, ranked{i, fc, live})

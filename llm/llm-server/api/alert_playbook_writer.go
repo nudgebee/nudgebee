@@ -20,7 +20,7 @@ import (
 
 const (
 	playbookWriterAgent        = "alert_playbook_writer"
-	playbookWriterInputBudget  = 60000
+	playbookWriterInputBudget  = 100000
 	playbookReportChars        = 6000
 	playbookChatMessageChars   = 2000
 	playbookChatAnswerChars    = 4000
@@ -33,6 +33,11 @@ const (
 	// still tell when one cause holds for the alert whichever workload fires it.
 	playbookWriterOtherCauses = 15
 )
+
+// playbookCitedCallResponseChars is how much of a call's response the writer sees when the run's report cites the
+// call: the writer checks a finding's cause and chain against those calls, and the line that shows a value is usually
+// past the first few hundred characters.
+const playbookCitedCallResponseChars = 2000
 
 var errPlaybookWriterOutput = errors.New("alert playbook writer: reply is not the expected JSON")
 
