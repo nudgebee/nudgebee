@@ -76,25 +76,28 @@ type alertPlaybookItemView struct {
 }
 
 type alertPlaybookFindingView struct {
-	Id               string          `json:"id"`
-	Scope            string          `json:"scope"`
-	Workload         string          `json:"workload"`
-	Kind             string          `json:"kind"`
-	Cause            string          `json:"cause"`
-	Verify           string          `json:"verify,omitempty"`
-	Chain            []string        `json:"chain,omitempty"`
-	ConfirmedInject  int             `json:"confirmed_inject"`
-	ConfirmedControl int             `json:"confirmed_control"`
-	ConfirmedChat    int             `json:"confirmed_chat"`
-	Reconfirmed      int             `json:"reconfirmed"`
-	Contradicted     int             `json:"contradicted"`
-	FirstSeenAt      time.Time       `json:"first_seen_at"`
-	LastSeenAt       time.Time       `json:"last_seen_at"`
-	LastConfirmedAt  *time.Time      `json:"last_confirmed_at,omitempty"`
-	ChatStance       string          `json:"chat_stance,omitempty"`
-	ChatQuote        string          `json:"chat_quote,omitempty"`
-	Person           *playbookPerson `json:"person,omitempty"`
-	CanUndo          bool            `json:"can_undo"`
+	Id               string     `json:"id"`
+	Scope            string     `json:"scope"`
+	Workload         string     `json:"workload"`
+	Kind             string     `json:"kind"`
+	Cause            string     `json:"cause"`
+	Verify           string     `json:"verify,omitempty"`
+	Chain            []string   `json:"chain,omitempty"`
+	ConfirmedInject  int        `json:"confirmed_inject"`
+	ConfirmedControl int        `json:"confirmed_control"`
+	ConfirmedChat    int        `json:"confirmed_chat"`
+	Reconfirmed      int        `json:"reconfirmed"`
+	Contradicted     int        `json:"contradicted"`
+	FirstSeenAt      time.Time  `json:"first_seen_at"`
+	LastSeenAt       time.Time  `json:"last_seen_at"`
+	LastConfirmedAt  *time.Time `json:"last_confirmed_at,omitempty"`
+	ChatStance       string     `json:"chat_stance,omitempty"`
+	ChatQuote        string     `json:"chat_quote,omitempty"`
+	// ChatSource is "vote" when the stance came from feedback on an investigation; ChatAt is when it was given.
+	ChatSource string          `json:"chat_source,omitempty"`
+	ChatAt     *time.Time      `json:"chat_at,omitempty"`
+	Person     *playbookPerson `json:"person,omitempty"`
+	CanUndo    bool            `json:"can_undo"`
 }
 
 type alertPlaybookEventChange struct {
@@ -379,7 +382,7 @@ func readAlertPlaybookView(ctx context.Context, db *sqlx.DB, accountId, eventId,
 			Cause: f.Cause, Verify: f.Verify, Chain: chainTextOnly(f.Chain), ConfirmedInject: f.ConfirmedInject,
 			ConfirmedControl: f.ConfirmedControl, ConfirmedChat: f.ConfirmedChat, Reconfirmed: f.Reconfirmed,
 			Contradicted: f.Contradicted, FirstSeenAt: f.FirstSeenAt, LastSeenAt: f.LastSeenAt, LastConfirmedAt: f.LastConfirmedAt,
-			ChatStance: f.User, ChatQuote: f.UserQuote, Person: f.Person, CanUndo: len(f.PersonHistory) > 0})
+			ChatStance: f.User, ChatQuote: f.UserQuote, ChatSource: f.UserSource, ChatAt: f.UserAt, Person: f.Person, CanUndo: len(f.PersonHistory) > 0})
 	}
 	if view.Firings30d, err = alertFirings30d(ctx, db, accountId, eventId, key); err != nil {
 		return view, err

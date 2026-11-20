@@ -114,6 +114,7 @@ func runPlaybookFolds() error {
 	} else if n > 0 {
 		slog.Info("alert playbook: dropped stale folds", "count", n)
 	}
+	queueVoteFolds(ctx, dbManager.Db)
 	keys, err := events.DuePlaybookKeys(ctx, dbManager.Db, playbookKeysPerTick)
 	if err != nil {
 		return fmt.Errorf("alert_playbook_folds: %w", err)
@@ -501,6 +502,9 @@ func loadFoldItem(ctx *security.RequestContext, db *sqlx.DB, f events.PlaybookFo
 	rctx, cancel := context.WithTimeout(ctx.GetContext(), playbookDBTimeout)
 	defer cancel()
 	it := foldItem{Fold: f, EventId: f.EventId, Workload: normalizePlaybookWorkload(f.Workload), Arm: f.Arm, Source: f.Source, OwnCalls: map[string]bool{}, AllCalls: map[string]bool{}}
+	if f.Source == events.FoldSourceVote {
+		return loadVoteFoldItem(rctx, db, it)
+	}
 	var msg struct {
 		Message  string `db:"message"`
 		Response string `db:"response"`

@@ -10,6 +10,7 @@ import (
 
 	"github.com/tmc/langchaingo/llms"
 
+	"nudgebee/llm/events"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
@@ -86,6 +87,7 @@ type writerInputRun struct {
 	Calls         []foldCall     `json:"calls"`
 	Report        string         `json:"report,omitempty"`
 	PersonMessage string         `json:"person_message,omitempty"`
+	PersonReasons string         `json:"person_ticked,omitempty"`
 	Answer        string         `json:"answer,omitempty"`
 }
 
@@ -140,10 +142,14 @@ func writerRun(idx int, it foldItem) writerInputRun {
 	if !it.FiredAt.IsZero() {
 		r.Fired = it.FiredAt.UTC().Format("2006-01-02 15:04 UTC")
 	}
-	if it.Source == "chat" {
+	switch it.Source {
+	case events.FoldSourceChat:
 		r.Source = playbookFoldSourceChatLabel
 		r.PersonMessage, r.Answer = it.UserMessage, it.Text
-	} else {
+	case events.FoldSourceVote:
+		r.Source = playbookFoldSourceVoteLabel
+		r.PersonMessage, r.PersonReasons, r.Report = it.UserMessage, it.PersonReasons, it.Text
+	default:
 		r.Source = playbookFoldSourceRunLabel
 		r.Report = it.Text
 	}

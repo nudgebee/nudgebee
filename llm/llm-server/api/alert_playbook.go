@@ -65,6 +65,7 @@ const (
 	playbookCountedContradict   = "contradict"
 	playbookFoldSourceRunLabel  = "investigation"
 	playbookFoldSourceChatLabel = "chat follow-up"
+	playbookFoldSourceVoteLabel = "feedback on an investigation"
 )
 
 // playbookDoc is the stored playbook (the row's JSON). Its version is what a writer must still hold for its change
@@ -127,6 +128,9 @@ type playbookFinding struct {
 	UserAt       *time.Time `json:"user_at,omitempty"`
 	// UserEvent is the event whose chat the stance came from.
 	UserEvent string `json:"user_event,omitempty"`
+	// UserSource is where the stance came from: "chat" (also when empty: stored before votes) or "vote". A vote's
+	// stance does not protect the finding from eviction.
+	UserSource string `json:"user_source,omitempty"`
 	// UserOverruled counts the events since the person's stance whose investigation found the opposite with its
 	// own evidence; at playbookUserOverruledAfter the stance is dropped, so one wrong claim does not stay forever.
 	UserOverruled      int        `json:"user_overruled,omitempty"`
@@ -334,8 +338,10 @@ type foldItem struct {
 	FiredAt     time.Time
 	Labels      map[string]any
 	Text        string // the investigation's report, or the follow-up's answer
-	UserMessage string // the person's message (chat only), as the writer was given it
-	Calls       []foldCall
+	UserMessage string // the person's message (chat and vote only), as the writer was given it
+	// PersonReasons are the reasons a person ticked under "What went wrong?" (vote only).
+	PersonReasons string
+	Calls         []foldCall
 	// OwnCalls are the successful calls this item's own message made and its text cites: the only calls that can
 	// confirm or contradict a finding.
 	OwnCalls map[string]bool
@@ -564,6 +570,11 @@ func applyItemOps(part, prefix string, items []playbookItem, ops []writerOp, bat
 			continue
 		}
 		item := batch[op.Run]
+		if item.Source == events.FoldSourceVote {
+			change.Result = "refused: a vote does not change notes or checks"
+			res.Changes = append(res.Changes, change)
+			continue
+		}
 		text := truncateRunesTo(playbookText(op.Text), playbookMaxItemChars)
 		switch op.Op {
 		case "add", "edit":
@@ -654,8 +665,8 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 		switch {
 		case out.DefinitionRun < 0 || out.DefinitionRun >= len(batch):
 			change.Result = "refused: unknown run"
-		case batch[out.DefinitionRun].Source == events.FoldSourceChat:
-			change.Result = "refused: a chat follow-up does not change the definition"
+		case batch[out.DefinitionRun].Source != events.FoldSourceRun:
+			change.Result = "refused: only an investigation changes the definition"
 		case !batch[out.DefinitionRun].OwnCalls[callKey(out.DefinitionSourceCall)]:
 			change.Result = "refused: source call is not one of the run's own cited calls"
 		default:
@@ -754,6 +765,26 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			idx = -1 // another workload's finding: this run may not touch it
 			change.Op = strings.TrimSpace(change.Op + " guarded")
 		}
+		if item.Source == events.FoldSourceVote {
+			// A vote is not evidence: it only records a person's stance on a finding the playbook already has.
+			switch {
+			case idx < 0:
+				change.Result = "refused: a vote does not add a finding"
+			case wf.UserStance != playbookUserConfirmed && wf.UserStance != playbookUserRejected:
+				change.Result = "refused: no stance"
+			case doc.Findings[idx].User != "" && doc.Findings[idx].UserSource != events.FoldSourceVote:
+				change.Result = "refused: a person's chat stance is kept"
+			default:
+				note := setUserStance(&doc.Findings[idx], wf, item, now)
+				change.Op = strings.TrimSpace(change.Op + " " + note)
+				change.Result = "applied"
+				if note == playbookQuoteRefused {
+					change.Result = "refused: the quote is not the person's own words"
+				}
+			}
+			res.Changes = append(res.Changes, change)
+			continue
+		}
 		cause := truncateRunesTo(playbookText(wf.Cause), playbookMaxCauseChars)
 		if idx < 0 {
 			if cause == "" {
@@ -839,15 +870,7 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			}
 		}
 		if item.Source == events.FoldSourceChat && (wf.UserStance == playbookUserConfirmed || wf.UserStance == playbookUserRejected) {
-			quote := strings.TrimSpace(wf.UserQuote)
-			if utf8.RuneCountInString(quote) >= playbookMinUserQuoteChars && strings.Contains(strings.ToLower(item.UserMessage), strings.ToLower(quote)) &&
-				!quoteInQuestion(item.UserMessage, quote) {
-				at := now
-				f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled = wf.UserStance, truncateRunesTo(playbookText(quote), playbookMaxUserQuoteChars), &at, item.EventId, 0
-				change.Op += " user:" + wf.UserStance
-			} else {
-				change.Op += " user-quote-refused"
-			}
+			change.Op += " " + setUserStance(f, wf, item, now)
 		}
 		change.Result = "applied"
 		res.Changes = append(res.Changes, change)
@@ -856,13 +879,29 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 	return res
 }
 
+const playbookQuoteRefused = "user-quote-refused"
+
+// setUserStance records a person's stance on f when the writer's quote is the person's own words and not part of a
+// question. It returns the note for the applied change.
+func setUserStance(f *playbookFinding, wf writerFinding, item foldItem, now time.Time) string {
+	quote := strings.TrimSpace(wf.UserQuote)
+	if utf8.RuneCountInString(quote) < playbookMinUserQuoteChars || !strings.Contains(strings.ToLower(item.UserMessage), strings.ToLower(quote)) ||
+		quoteInQuestion(item.UserMessage, quote) {
+		return playbookQuoteRefused
+	}
+	at := now
+	f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled = wf.UserStance, truncateRunesTo(playbookText(quote), playbookMaxUserQuoteChars), &at, item.EventId, 0
+	f.UserSource = item.Source
+	return "user:" + wf.UserStance
+}
+
 // weighUserStance compares what an investigation found about f (playbookUserConfirmed when it confirmed the cause,
 // playbookUserRejected when it contradicted it) with a person's stance on f. Only an investigation of another event
 // that fired after the stance counts. Agreement clears earlier disagreement; disagreement from
 // playbookUserOverruledAfter such events drops the stance, and with it the finding's protection from eviction. It
 // returns the note for the applied change.
 func weighUserStance(f *playbookFinding, item foldItem, runFound string) string {
-	if f.User == "" || item.Source == events.FoldSourceChat || item.EventId == f.UserEvent {
+	if f.User == "" || item.Source != events.FoldSourceRun || item.EventId == f.UserEvent {
 		return ""
 	}
 	if f.UserAt != nil && !item.FiredAt.IsZero() && item.FiredAt.Before(*f.UserAt) {
@@ -881,7 +920,7 @@ func weighUserStance(f *playbookFinding, item foldItem, runFound string) string 
 }
 
 func clearUserStance(f *playbookFinding) {
-	f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled = "", "", nil, "", 0
+	f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled, f.UserSource = "", "", nil, "", 0, ""
 }
 
 // evictFindings keeps at most playbookMaxPerWorkload findings per workload and playbookMaxFindings in all, dropping
@@ -910,7 +949,8 @@ func evictFindings(doc *playbookDoc) []string {
 	byWorkload := map[string][]int{}
 	unprotected := 0
 	for i, f := range doc.Findings {
-		if f.User == "" && f.Person == nil {
+		// A vote's stance was never checked against evidence: it does not keep the finding.
+		if (f.User == "" || f.UserSource == events.FoldSourceVote) && f.Person == nil {
 			byWorkload[f.Workload] = append(byWorkload[f.Workload], i)
 			unprotected++
 		}
@@ -1070,7 +1110,11 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 			line := fmt.Sprintf("- %s · %s: %s Confirmed %d times (last %s), contradicted %d times.", where, f.Kind, playbookLine(f.Cause),
 				f.confirmed(), playbookDay(f.LastConfirmedAt), f.Contradicted)
 			if f.User != "" {
-				line += fmt.Sprintf(" A person %s this (%s): %q.", f.User, playbookDay(f.UserAt), playbookLine(f.UserQuote))
+				where := ""
+				if f.UserSource == events.FoldSourceVote {
+					where = " in feedback on an investigation" // not checked against evidence
+				}
+				line += fmt.Sprintf(" A person %s this%s (%s): %q.", f.User, where, playbookDay(f.UserAt), playbookLine(f.UserQuote))
 				if f.UserOverruled > 0 {
 					line += fmt.Sprintf(" A later investigation found the opposite with its own evidence (%d).", f.UserOverruled)
 				}

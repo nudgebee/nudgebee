@@ -81,6 +81,11 @@ export const summarizeEventChanges = (changes, playbook) => {
       const what = op.part === 'findings' ? 'finding' : op.part === 'checks' ? 'check' : 'note';
       if (/\badd\b/.test(op.op || '')) lines.push(`Added ${what}: ${label(op.part, op.id)}`);
       else if (op.op === 'edit') lines.push(`Updated ${what}: ${label(op.part, op.id)}`);
+      const stance = /\buser:(confirmed|rejected)\b/.exec(op.op || '');
+      if (stance) {
+        const who = ch.source === 'vote' ? 'Feedback' : 'A person in chat';
+        lines.push(`${who} ${stance[1]}: ${label('findings', op.id)}`);
+      }
     });
     (ch.counted || []).forEach((c) => {
       const [id, how] = String(c).split(':');
@@ -244,7 +249,9 @@ const FindingCard = ({ finding, canEdit, busy, onSave, onMarkWrong, onUndo, isTh
       <PersonLine person={finding.person} />
       {finding.chat_stance && !finding.person && (
         <Typography sx={{ ...mutedSx, mt: ds.space[1] }}>
-          A person {finding.chat_stance} this in chat: “{finding.chat_quote}”
+          {finding.chat_source === 'vote'
+            ? `From feedback on ${shortDate(finding.chat_at)}: a person ${finding.chat_stance} this — “${finding.chat_quote}”`
+            : `A person ${finding.chat_stance} this in chat: “${finding.chat_quote}”`}
         </Typography>
       )}
 
