@@ -152,6 +152,7 @@ func recordApprovalAnswer(ctx *security.RequestContext, request ConversationApiR
 	}
 	if isDenial(request.Query) && strings.HasPrefix(approval.ConfirmationKey, runStepKeyPrefix) {
 		recheckAfterDenial(ctx, request.AccountId, approval.SessionId)
+		recordFixDenialInPlaybook(request.AccountId, approval.SessionId, approval.ConfirmationKey, approval.FollowupMessageId, answer.Note, personName(ctx))
 	}
 	return 0, ""
 }
@@ -208,6 +209,7 @@ func recordKeyedApprovalAnswer(ctx *security.RequestContext, request Conversatio
 	}
 	if isDenial(request.Query) && strings.HasPrefix(approval.ConfirmationKey, runStepKeyPrefix) {
 		recheckAfterDenial(ctx, request.AccountId, approval.SessionId)
+		recordFixDenialInPlaybook(request.AccountId, approval.SessionId, approval.ConfirmationKey, approval.FollowupMessageId, answer.Note, personName(ctx))
 	}
 	return 0, ""
 }

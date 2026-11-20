@@ -30,6 +30,8 @@ func TestAddFixLineCaps(t *testing.T) {
 	}
 	require.Len(t, doc.Fixes, playbookMaxFixesPerScope)
 	assert.Equal(t, "a0", doc.Fixes[0].Text, "the reviewed line stays")
+	addFixLine(doc, playbookItem{Text: doc.Fixes[1].Text, Workload: "ns/a"})
+	assert.Len(t, doc.Fixes, playbookMaxFixesPerScope, "the same line twice is kept once")
 	assert.Equal(t, "a3", doc.Fixes[1].Text, "the oldest unreviewed lines went")
 	for i := 0; i < playbookMaxFixes; i++ {
 		addFixLine(doc, playbookItem{Text: fmt.Sprintf("w%d", i), Workload: fmt.Sprintf("ns/w%d", i)})
@@ -99,4 +101,34 @@ func TestWriteFixLine(t *testing.T) {
 	none, err := eventPlaybookRef(ctx, w.db, w.account, "00000000-0000-0000-0000-000000000000")
 	require.NoError(t, err)
 	assert.Empty(t, none.Key)
+}
+
+// A denial is put on the alert of its session and the command its approval asked about.
+func TestDenialTarget(t *testing.T) {
+	w := newPlaybookWorld(t)
+	eventID, _ := w.run("a run")
+	_, err := w.db.Exec(`ALTER TABLE llm_conversation_messages ADD COLUMN message_config text`)
+	require.NoError(t, err)
+	msgID := "3f1c2a7e-0000-4000-8000-000000000001"
+	_, err = w.db.Exec(`INSERT INTO llm_conversation_messages (id, account_id, message_config) VALUES ($1, $2, $3)`, msgID, w.account,
+		`{"followupType":"tool_confirmation","confirmationKey":"run_step:v3:1:apply","question":"Approve this change? Command - kubectl set resources deployment cart -n shop --limits=memory=512Mi"}`)
+	require.NoError(t, err)
+	gotEvent, command, err := denialTarget(w.db, w.account, "event-fp", msgID)
+	require.NoError(t, err)
+	assert.Equal(t, eventID, gotEvent)
+	assert.Equal(t, "kubectl set resources deployment cart -n shop --limits=memory=512Mi", command)
+	assert.True(t, isApplyStepKey("run_step:5771edabad14033db22ea449eb8f30a2ced99fcee42cb1d7c40161a781d6316f:1:apply#0364d9552e33"), "the key a dev card carries")
+	assert.True(t, isApplyStepKey("run_step:v3:1:apply"))
+	assert.False(t, isApplyStepKey("run_step:v3:1:rollback#ab12"))
+	assert.False(t, isApplyStepKey("chat_write:x"))
+
+	// An approval with no command (a record-only action) names nothing.
+	msg2 := "3f1c2a7e-0000-4000-8000-000000000002"
+	_, err = w.db.Exec(`INSERT INTO llm_conversation_messages (id, account_id, message_config) VALUES ($1, $2, $3)`, msg2, w.account,
+		`{"question":"Approve? Command - {\"plan_version\":\"v3\",\"step\":1,\"action\":\"done\",\"command\":\"\"}"}`)
+	require.NoError(t, err)
+	_, command, err = denialTarget(w.db, w.account, "event-fp", msg2)
+	require.NoError(t, err)
+	assert.Empty(t, command)
+	assert.Equal(t, `Denied `+"`ls`"+` — Asha, `+t0.UTC().Format("2 Jan")+`: "not now"`, fixFeedbackLine("Denied", "ls", "Asha", "not now", t0))
 }

@@ -214,11 +214,7 @@ func recordDecline(ctx *security.RequestContext, request RemediationExecuteReque
 		if step == "" {
 			step = strings.TrimSpace(request.Action)
 		}
-		by := "a person"
-		if sc := ctx.GetSecurityContext(); sc != nil && sc.GetDisplayName() != "" {
-			by = sc.GetDisplayName()
-		}
-		recordFixDeclineInPlaybook(request.AccountId, request.EventId, step, reason, by)
+		recordFixDeclineInPlaybook(request.AccountId, request.EventId, step, reason, personName(ctx))
 	}
 	return answer
 }
