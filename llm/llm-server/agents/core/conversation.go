@@ -20,6 +20,7 @@ import (
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
 	"nudgebee/llm/security/egressfilter"
+	"nudgebee/llm/workspace"
 
 	toolcore "nudgebee/llm/tools/core"
 
@@ -1779,6 +1780,15 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 		}
 
 	}
+	// An alert's conversation is reused for every firing, and the workspace
+	// belongs to the conversation, so each run used to land its files where the
+	// next run would list them. Give a run with no person in it its own
+	// directory; a person's chat keeps the conversation-wide one, where a later
+	// turn is meant to see what an earlier turn saved.
+	if isOwnRunWorkspaceSource(request.ConversationSource) {
+		ctx.SetContext(workspace.WithRunScope(ctx.GetContext(), request.MessageId))
+	}
+
 	request.QueryConfig.SelectedAccounts = conversationAccounts(ctx, request.ConversationSource, conversation.ID.String())
 
 	// Single-shot internal classifiers (e.g. webhook_subject_name_extractor) get a

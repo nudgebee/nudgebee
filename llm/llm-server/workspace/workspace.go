@@ -1198,6 +1198,8 @@ func (w *workspaceManager) ExecuteCommand(ctx *security.RequestContext, accountI
 	}
 	logger.Info("workspace: executing command", "command_preview", cmdLog, "account_id", accountId, "conversation_id", conversationId)
 
+	command = scopedCommand(ctx.GetContext(), command)
+
 	reportNbctl := config.Config.LlmServerWorkspaceNbctlEnabled && env[ENV_NB_NBCTL_REPORT] != ""
 	env, err = w.commandEnv(ctx, accountId, conversationId, env)
 	if err != nil {
@@ -1886,6 +1888,7 @@ func (w *workspaceManager) ListFiles(ctx *security.RequestContext, accountId str
 }
 
 func (w *workspaceManager) ReadFile(ctx *security.RequestContext, accountId string, conversationId string, path string) ([]byte, error) {
+	path = scopedPath(ctx.GetContext(), path)
 	ctx.GetLogger().Info("workspace: reading file", "path", path, "account_id", accountId, "conversation_id", conversationId)
 	queryParams := map[string]string{
 		"path": path,
@@ -1898,6 +1901,7 @@ func (w *workspaceManager) ReadFile(ctx *security.RequestContext, accountId stri
 }
 
 func (w *workspaceManager) ReadFileStream(ctx *security.RequestContext, accountId string, conversationId string, path string) (io.ReadCloser, error) {
+	path = scopedPath(ctx.GetContext(), path)
 	ctx.GetLogger().Info("workspace: reading file stream", "path", path, "account_id", accountId, "conversation_id", conversationId)
 	queryParams := map[string]string{
 		"path": path,
@@ -1910,6 +1914,11 @@ func (w *workspaceManager) ReadFileStream(ctx *security.RequestContext, accountI
 }
 
 func (w *workspaceManager) BatchReadFile(ctx *security.RequestContext, accountId string, conversationId string, paths []string) (any, error) {
+	scoped := make([]string, 0, len(paths))
+	for _, p := range paths {
+		scoped = append(scoped, scopedPath(ctx.GetContext(), p))
+	}
+	paths = scoped
 	ctx.GetLogger().Info("workspace: batch reading files", "paths", paths, "account_id", accountId, "conversation_id", conversationId)
 	body := map[string]any{
 		"paths": paths,
@@ -1931,6 +1940,7 @@ func (w *workspaceManager) BatchReadFile(ctx *security.RequestContext, accountId
 }
 
 func (w *workspaceManager) SaveFile(ctx *security.RequestContext, accountId string, conversationId string, path string, content string) error {
+	path = scopedPath(ctx.GetContext(), path)
 	ctx.GetLogger().Info("workspace: saving file", "path", path, "account_id", accountId, "conversation_id", conversationId, "size", len(content))
 	body := map[string]string{
 		"path":    path,

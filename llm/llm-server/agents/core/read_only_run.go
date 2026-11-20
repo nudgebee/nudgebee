@@ -407,3 +407,17 @@ func messageRanReadOnly(message ConversationMessage) bool {
 	}
 	return cfg.ReadOnlyRun
 }
+
+// isOwnRunWorkspaceSource reports whether a turn from this source gets its own
+// workspace directory. These are the sources whose conversation is reused for
+// every firing or run of the same thing, so one run's saved files would
+// otherwise be in the directory the next run lists (#43290). A person's chat is
+// not here on purpose: a later turn there should still find what an earlier turn
+// saved.
+func isOwnRunWorkspaceSource(source ConversationSource) bool {
+	switch source {
+	case ConversationSourceInvestigation, ConversationSourceAutomation, ConversationSourceInstantNotification:
+		return true
+	}
+	return false
+}
