@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	"nudgebee/services/relay"
 	"nudgebee/services/security"
 
 	"github.com/stretchr/testify/assert"
@@ -137,12 +138,24 @@ func TestCheckReplicaWriteOnAnAgentThatCannotAnswer(t *testing.T) {
 		"no rbac":   `horizontalpodautoscalers.autoscaling is forbidden: User "x" cannot list resource`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			// The relay client returns the agent's envelope together with its error.
 			stubFetch(t, func() (map[string]any, error) {
-				return map[string]any{"status_code": float64(500), "data": map[string]any{"error": message}}, nil
+				return map[string]any{"status_code": float64(500), "data": map[string]any{"error": message}},
+					&relay.AgentError{StatusCode: 500, Message: message}
 			})
 			assert.NoError(t, CheckReplicaWrite(context.Background(), slog.Default(), "acc", target, 5))
 		})
 	}
+}
+
+func TestCheckReplicaWriteWhenTheAgentFailsThisTime(t *testing.T) {
+	target := Target{Namespace: "shop", Kind: "Deployment", Name: "api"}
+	stubFetch(t, func() (map[string]any, error) {
+		return map[string]any{"status_code": float64(504), "data": map[string]any{"error": "task timeout"}},
+			&relay.AgentError{StatusCode: 504, Message: "task timeout"}
+	})
+
+	assert.EqualError(t, CheckReplicaWrite(context.Background(), slog.Default(), "acc", target, 5), lookupFailedMessage)
 }
 
 func TestOneRequestAsksTheClusterOnce(t *testing.T) {

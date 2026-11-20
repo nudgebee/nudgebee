@@ -114,9 +114,12 @@ func listNamespaceHPAs(ctx context.Context, accountId, namespace string) ([]agen
 	}
 	var result namespaceHPAs
 	response, err := fetchNamespaceHPAs(ctx, accountId, namespace)
-	if err != nil {
+	var agentErr *relay.AgentError
+	if err != nil && !errors.As(err, &agentErr) {
 		result.err = err
 	} else {
+		// An agent failure comes with its envelope; parsing it tells an agent that
+		// will never answer (too old, no RBAC) from one that failed this time.
 		result.hpas, result.err = parseResponse(response)
 	}
 	if memo != nil {

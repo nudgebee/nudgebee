@@ -2,6 +2,7 @@ package alertrule
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -103,6 +104,14 @@ func (s *LokiAlertRuleSource) DeleteAlertRule(ctx *security.RequestContext, acco
 		Body:    lokiRequest,
 	})
 	if err != nil {
+		// A failure the agent reported (often: the rule is already gone) never failed
+		// the delete; keep it that way so turning an event rule off is not blocked.
+		var agentErr *relay.AgentError
+		if errors.As(err, &agentErr) {
+			ctx.GetLogger().Warn("Loki alert rule delete: agent reported a failure, continuing",
+				"account_id", accountId, "rule_name", externalRuleId, "error", agentErr.Message)
+			return nil
+		}
 		return fmt.Errorf("failed to delete Loki alert rule via relay: %w", err)
 	}
 

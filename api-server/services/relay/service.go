@@ -31,6 +31,72 @@ const errMsgAgentNotConnected = "agent not connected"
 // config.RelayMaxResponseBytes. Callers get it instead of the data; it is not retried.
 var ErrResponseTooLarge = errors.New("relay: response too large")
 
+// AgentError is a failure the agent reported in a reply the relay delivered with
+// HTTP 200. The relay passes the agent's envelope through unchanged, so the agent's
+// own status sits in the body: 500 for a handler error, 504 for a task timeout,
+// 413 when the reply was too large to deliver. Execute returns it together with the
+// body, so a caller that reads the agent's failure envelope still can.
+type AgentError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *AgentError) Error() string {
+	return fmt.Sprintf("agent answered %d: %s", e.StatusCode, e.Message)
+}
+
+// TooLarge reports whether the agent's reply was too large to deliver; the caller
+// has to ask for less data.
+func (e *AgentError) TooLarge() bool {
+	return e.StatusCode == http.StatusRequestEntityTooLarge
+}
+
+// agentReplyError returns the agent's failure carried in a 200 reply, or nil. The
+// Go agent puts the message in data.error, the relay's own "too large" reply puts
+// it in data as a string.
+func agentReplyError(reply map[string]any) *AgentError {
+	status, ok := reply["status_code"].(float64)
+	if !ok || status < 400 {
+		return nil
+	}
+	message := agentErrorMessage(reply["data"])
+	// A failure's data can be a whole payload rather than a message; keep logs and
+	// error text readable.
+	if len(message) > maxAgentErrorMessage {
+		message = message[:maxAgentErrorMessage] + "…"
+	}
+	if message == "" {
+		message = "no message"
+	}
+	return &AgentError{StatusCode: int(status), Message: message}
+}
+
+const maxAgentErrorMessage = 1024
+
+// agentErrorMessage finds the message in a failure's data: a plain string (the
+// relay's "too large" reply), a JSON-encoded {"error": ...} string (the proxy
+// agent), or a map with error / msg, possibly one data level down.
+func agentErrorMessage(data any) string {
+	switch d := data.(type) {
+	case string:
+		var decoded map[string]any
+		if json.Unmarshal([]byte(d), &decoded) == nil {
+			if message := agentErrorMessage(decoded); message != "" {
+				return message
+			}
+		}
+		return d
+	case map[string]any:
+		for _, key := range []string{"error", "msg"} {
+			if message, _ := d[key].(string); message != "" {
+				return message
+			}
+		}
+		return agentErrorMessage(d["data"])
+	}
+	return ""
+}
+
 // readRelayBody reads a relay response body up to the configured cap. The body is
 // decoded into generic maps, which costs several times its size in memory: an
 // uncapped 147 MB metrics response OOM-killed the API pod, taking every user's
@@ -625,6 +691,12 @@ func ExecuteContext(ctx context.Context, relayRequest RelayExecuteRequest) (map[
 				return data, errors.New("relay: failed to parse response")
 			}
 
+			if agentErr := agentReplyError(responseData); agentErr != nil {
+				slog.Warn("relay: agent answered with an error", "account_id", accountID,
+					"action", relayRequest.Body.ActionName, "agent_status", agentErr.StatusCode, "error", agentErr.Message)
+				return responseData, agentErr
+			}
+
 			if responseDataMap, ok := responseData["data"].(map[string]interface{}); ok {
 				if errorMsg, ok := responseDataMap["error_msg"].(string); ok {
 					slog.Warn("relay: Received error message from relay", "account_id", accountID, "error_msg", errorMsg)
@@ -1188,6 +1260,11 @@ func executeProxy(ctx context.Context, accountID string, action string, datasour
 
 	response, err := ExecuteContext(ctx, relayRequest)
 	if err != nil {
+		// The proxy agent answered and the action failed on its side.
+		var agentErr *AgentError
+		if errors.As(err, &agentErr) {
+			return nil, fmt.Errorf("%w: %s", ErrProxyAgent, agentErr.Message)
+		}
 		return nil, err
 	}
 

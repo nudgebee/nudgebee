@@ -470,6 +470,13 @@ class VolumeRightsizingService:
 
             data = response.json()
 
+            # The relay answers 200 even when the agent failed; the agent's own status is in
+            # the body (500 handler error, 504 timeout, 413 reply too large). Without this the
+            # body has no findings and the scan reports "no claims" instead of a failed listing.
+            agent_status = data.get("status_code") or 200
+            if agent_status >= 400:
+                raise ValueError(f"agent answered {agent_status}: {data.get('data')}")
+
             # Parse relay server response to extract PVC data
             pvc_data = []
             if "data" in data:
