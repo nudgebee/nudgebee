@@ -7,6 +7,7 @@ import { ds } from '@utils/colors';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
 import deliveriesApi, { Delivery } from '@api1/notification/deliveries';
 import { messageLink, platformName, reasonWords, statusLine } from './deliveryText';
+import { parseDateValue } from '@shared/format/Datetime';
 
 // The expanded row of Delivery history. The table hands over the row's cells; the delivery itself rides
 // on the last one (_delivery), with the account's name (_accountName).
@@ -32,7 +33,10 @@ const DeliveryDetail = ({ row, isExpanded }: { row: any[]; isExpanded?: boolean 
   const words = reasonWords(delivery, brand);
   const link = messageLink(delivery);
   const facts = [
-    { label: delivery.status === 'sent' ? 'Sent' : 'Tried', value: dayjs(delivery.created_at).format('DD MMM YYYY, HH:mm:ss') },
+    {
+      label: delivery.status === 'sent' ? 'Sent' : 'Tried',
+      value: delivery.created_at ? dayjs(parseDateValue(delivery.created_at)).format('DD MMM YYYY, HH:mm:ss') : '—',
+    },
     delivery.destination && { label: delivery.platform === 'email' ? 'Address' : 'Destination ID', value: delivery.destination, mono: true },
     delivery.error_code && { label: `${platformName(delivery.platform) || 'Platform'} code`, value: delivery.error_code, mono: true },
     { label: 'Attempts', value: retried ? `${delivery.attempt} attempts` : 'Sent on the first attempt' },
@@ -76,7 +80,9 @@ const DeliveryDetail = ({ row, isExpanded }: { row: any[]; isExpanded?: boolean 
                   {status.label}
                 </Label>
                 <Typography sx={{ fontSize: ds.text.small }}>{`Attempt ${attempt.attempt}`}</Typography>
-                <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600] }}>{dayjs(attempt.created_at).format('HH:mm:ss')}</Typography>
+                <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600] }}>
+                  {attempt.created_at ? dayjs(parseDateValue(attempt.created_at)).format('HH:mm:ss') : '—'}
+                </Typography>
                 {status.detail && <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600] }}>{status.detail}</Typography>}
               </Box>
             );

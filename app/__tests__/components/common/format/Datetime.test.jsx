@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import Datetime, { formatClock, formatClockCompact, formatTooltip } from '@shared/format/Datetime';
+import Datetime, { formatClock, formatClockCompact, formatTooltip, parseDateValue } from '@shared/format/Datetime';
 
 jest.mock('@ui/Tooltip', () => ({
   __esModule: true,
@@ -254,6 +254,65 @@ describe('formatClock', () => {
     expect(formatClock('garbage-not-a-date')).toBe('');
     expect(formatClock(undefined)).toBe('');
     expect(formatClock(null, '-')).toBe('-');
+  });
+});
+
+describe('parseDateValue', () => {
+  it('reads a space-separated zone-less time as UTC, in a shape every browser parses', () => {
+    expect(parseDateValue('2026-11-18 06:00:00').toISOString()).toBe('2026-11-18T06:00:00.000Z');
+    expect(parseDateValue('2026-11-18 06:00:00+05:30').toISOString()).toBe('2026-11-18T00:30:00.000Z');
+  });
+
+  it('reads a date alone as UTC midnight instead of an invalid date', () => {
+    expect(parseDateValue('2026-11-18').toISOString()).toBe('2026-11-18T00:00:00.000Z');
+  });
+
+  it('keeps nanosecond store timestamps valid and leaves every zone-naming shape to the native parser', () => {
+    expect(parseDateValue('2026-08-05 14:00:11.999703144').toISOString()).toBe('2026-08-05T14:00:11.999Z');
+    const sixAmUtc = '2026-11-18T06:00:00.000Z';
+    ['2026-11-18 06:00:00+00', '2026-11-18 06:00:00 UTC', 'Wed, 18 Nov 2026 06:00:00 GMT', '2026-11-18T06:00:00.000+0000'].forEach((v) =>
+      expect(parseDateValue(v).toISOString()).toBe(sixAmUtc)
+    );
+    expect(parseDateValue('2026-11-18 06:00:00 +0530').toISOString()).toBe('2026-11-18T00:30:00.000Z');
+  });
+
+  it('hands Date only the ISO form the spec guarantees for server date-times, zoned or not', () => {
+    // Chrome parses the looser shapes too, so the parsed instant can't show this; Safari rejects them.
+    const RealDate = global.Date;
+    const seen = [];
+    global.Date = class extends RealDate {
+      constructor(...args) {
+        if (typeof args[0] === 'string') seen.push(args[0]);
+        super(...args);
+      }
+    };
+    try {
+      expect(parseDateValue('2026-11-18 06:00:00+00').toISOString()).toBe('2026-11-18T06:00:00.000Z');
+      expect(parseDateValue('2026-11-18 06:00:00 +0530').toISOString()).toBe('2026-11-18T00:30:00.000Z');
+      expect(parseDateValue('2026-08-05 14:00:11.999703144+00').toISOString()).toBe('2026-08-05T14:00:11.999Z');
+      expect(parseDateValue('2026-11-18 06:00:00 UTC').toISOString()).toBe('2026-11-18T06:00:00.000Z');
+      expect(parseDateValue('2026-11-18T06:00').toISOString()).toBe('2026-11-18T06:00:00.000Z');
+    } finally {
+      global.Date = RealDate;
+    }
+    expect(seen).toEqual([
+      '2026-11-18T06:00:00+00:00',
+      '2026-11-18T06:00:00+05:30',
+      '2026-08-05T14:00:11.999+00:00',
+      '2026-11-18T06:00:00Z',
+      '2026-11-18T06:00Z',
+    ]);
+  });
+
+  it('does not read the year that ends a dashed date as a zone offset', () => {
+    // Read as a −20:26 offset, "18-Nov-2026" went to the native parser and came back as the reader's local midnight.
+    const zone = process.env.TZ;
+    process.env.TZ = 'Asia/Kolkata';
+    try {
+      expect(parseDateValue('18-Nov-2026').toISOString()).toBe('2026-11-18T00:00:00.000Z');
+    } finally {
+      process.env.TZ = zone;
+    }
   });
 });
 

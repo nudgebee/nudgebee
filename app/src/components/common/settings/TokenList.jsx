@@ -10,8 +10,10 @@ import { ds } from 'src/utils/colors';
 import { carriesGatewayTraffic, KIND_LABELS } from './keyKinds';
 import { describeGatewayPolicy } from './GatewayRestrictions';
 import { GATEWAY_METRIC_UNIT } from '@api1/gateway-config';
+import { parseDateValue } from '@shared/format/Datetime';
 
-export const formatDate = (date) => dayjs(date).format('MMM DD, YYYY HH:mm');
+// A server time with no zone is UTC (parseDateValue); shown in the reader's zone.
+export const formatDate = (date) => dayjs(date ? parseDateValue(date) : null).format('MMM DD, YYYY HH:mm');
 
 // 'all' takes the warm hue: it is the one kind that opens both the app API and the gateway.
 export const KIND_HUES = { platform: 'blue', gateway: 'violet', all: 'amber' };

@@ -7,7 +7,7 @@ import apiCloudAccount from '@api1/cloud-account';
 import CloudAccountTable from '@components/cloudaccount/CloudAccountTable';
 import { Label } from '@ui/Label';
 import { OptimizeSummary } from './Summary';
-import Datetime from '@shared/format/Datetime';
+import Datetime, { parseDateValue } from '@shared/format/Datetime';
 import CloudAccountEvents from '@components/cloudaccount/CloudAccountEvents';
 import { MENU_ITEMS, DataBlock, CustomText } from '@components/cloudaccount/common';
 import { usePagination } from '@hooks/usePagination';
@@ -302,8 +302,10 @@ const CFAppDetails = ({ drilldownQuery }: { drilldownQuery: any }) => {
         {meta.memory_in_mb !== null && meta.memory_in_mb !== undefined && <DataBlock title='Memory Quota' data={`${meta.memory_in_mb} MB`} />}
         {meta.disk_in_mb !== null && meta.disk_in_mb !== undefined && <DataBlock title='Disk Quota' data={`${meta.disk_in_mb} MB`} />}
         {meta.state && <DataBlock title='App State' data={meta.state} />}
-        {drilldownQuery.resourse_created_on && <DataBlock title='Created' data={new Date(drilldownQuery.resourse_created_on).toLocaleString()} />}
-        {meta.updated_at && <DataBlock title='Modified' data={new Date(meta.updated_at).toLocaleString()} />}
+        {drilldownQuery.resourse_created_on && (
+          <DataBlock title='Created' data={parseDateValue(drilldownQuery.resourse_created_on).toLocaleString()} />
+        )}
+        {meta.updated_at && <DataBlock title='Modified' data={parseDateValue(meta.updated_at).toLocaleString()} />}
         {meta.instances !== null && meta.instances !== undefined && <DataBlock title='Allocated Instances' data={String(meta.instances)} />}
       </Box>
 

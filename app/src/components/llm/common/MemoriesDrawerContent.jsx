@@ -4,9 +4,10 @@ import dayjs from 'dayjs';
 import PropTypes from 'prop-types';
 import { ds } from '@utils/colors';
 import { Chip } from '@ui/Chip';
+import { parseDateValue } from '@shared/format/Datetime';
 
 const formatTimestamp = (iso) => {
-  const d = dayjs(iso);
+  const d = dayjs(iso ? parseDateValue(iso) : null);
   if (!d.isValid()) {
     return '';
   }

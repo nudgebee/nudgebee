@@ -4,6 +4,7 @@ import PropTypes from 'prop-types';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import TagIcon from '@mui/icons-material/Tag';
 import { ds } from '@utils/colors';
+import { parseDateValue } from '@shared/format/Datetime';
 
 const formatTimestamp = (iso) => {
   // dayjs(undefined) is "now", not invalid — a missing timestamp must render
@@ -11,7 +12,7 @@ const formatTimestamp = (iso) => {
   if (!iso) {
     return '';
   }
-  const d = dayjs(iso);
+  const d = dayjs(parseDateValue(iso));
   return d.isValid() ? d.format('DD-MMM HH:mm') : '';
 };
 
@@ -20,7 +21,7 @@ const spanLabel = (messages) => {
   const times = messages
     .map((m) => m?.posted_at)
     .filter(Boolean)
-    .map((t) => dayjs(t))
+    .map((t) => dayjs(parseDateValue(t)))
     .filter((d) => d.isValid());
   if (times.length === 0) {
     return '';

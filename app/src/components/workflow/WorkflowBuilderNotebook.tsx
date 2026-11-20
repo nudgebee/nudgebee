@@ -125,6 +125,7 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import { hasPermission, hasWriteAccess } from '@lib/auth';
 import { Modal } from '@ui/Modal';
 import Text from '@shared/format/Text';
+import { parseDateValue } from '@shared/format/Datetime';
 
 // Lazy-loaded heavy components — only loaded when actually needed
 const ExecutionsView = lazy(() => import('./ExecutionsView'));
@@ -4987,7 +4988,7 @@ const WorkflowBuilderNoteBook: React.FC<WorkflowBuilderNotebookProps> = ({ mode 
                   <Box>
                     {versions.map((v, idx) => {
                       const author = v.created_by_user?.display_name || v.created_by || 'unknown';
-                      const when = v.created_at ? new Date(v.created_at).toLocaleString() : '';
+                      const when = v.created_at ? parseDateValue(v.created_at).toLocaleString() : '';
                       const sourceLabel = v.source === 'restore' && v.restored_from_version ? `restored from v${v.restored_from_version}` : v.source;
                       // All row mutations reload workflow data or the live pointer,
                       // so any one in flight cross-disables the whole row's actions

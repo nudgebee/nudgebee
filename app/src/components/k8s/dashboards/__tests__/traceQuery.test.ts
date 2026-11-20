@@ -1,4 +1,4 @@
-import { normaliseTraceTimestamp, runTracePanel, toTraceWhere } from '../traceQuery';
+import { normaliseTraceTimestamp, parseTraceTimestamp, runTracePanel, toTraceWhere } from '../traceQuery';
 import { defaultDraft, filterableColumns, findTable } from '../entityQuery';
 
 jest.mock('@api1/kubernetes/trace', () => ({
@@ -176,5 +176,13 @@ describe('normaliseTraceTimestamp', () => {
     expect(normaliseTraceTimestamp('not a date')).toBe('not a date');
     expect(normaliseTraceTimestamp(null)).toBe('');
     expect(normaliseTraceTimestamp('')).toBe('');
+  });
+});
+
+describe('parseTraceTimestamp', () => {
+  it('reads the store’s zone-less timestamp as UTC, not as the viewer’s time', () => {
+    expect(parseTraceTimestamp('2026-08-05 14:00:11.999703144').toISOString()).toBe('2026-08-05T14:00:11.999Z');
+    expect(parseTraceTimestamp('2026-08-05T14:00:11+05:30').toISOString()).toBe('2026-08-05T08:30:11.000Z');
+    expect(parseTraceTimestamp(1785919468796).getTime()).toBe(1785919468796);
   });
 });

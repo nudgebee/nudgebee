@@ -18,6 +18,7 @@ import {
   snakeToTitleCase,
 } from 'src/utils/common';
 import DateTime from '@shared/format/Datetime';
+import { parseTraceTimestamp } from '@components/k8s/dashboards/traceQuery';
 import { Box, Typography } from '@mui/material';
 import apiTrace, { toFilterList } from '@api1/kubernetes/trace';
 import observability from '@api1/observability';
@@ -1041,7 +1042,8 @@ const KubernetesTracesListing: React.FC<KubernetesTracesListingProps> = ({
               );
             }
             const query = `{"namespaceName":"${drilldownQuery.workload_namespace}","workloadName":"${drilldownQuery.workload_name}", "traceId": "${drilldownQuery.trace_id}"}`;
-            const plusMinus5Minutes = formatDateForPlusMinusDuration(new Date(drilldownQuery?.timestamp).getTime(), 5);
+            // The trace's own zone-less UTC time: read as local, the window missed the trace by the viewer's offset.
+            const plusMinus5Minutes = formatDateForPlusMinusDuration(parseTraceTimestamp(drilldownQuery?.timestamp).getTime(), 5);
             return (
               <KubernetesLogs
                 accountId={selectedK8sAccount}
@@ -1086,7 +1088,7 @@ const KubernetesTracesListing: React.FC<KubernetesTracesListingProps> = ({
                 internalIp: extractIp(drilldownQuery.destination_workload_name),
               };
             }
-            const plusMinus10Minutes = formatDateForPlusMinusDuration(new Date(drilldownQuery?.timestamp).getTime(), 10);
+            const plusMinus10Minutes = formatDateForPlusMinusDuration(parseTraceTimestamp(drilldownQuery?.timestamp).getTime(), 10);
             return (
               <Card sx={detailCardSx}>
                 <Typography sx={{ fontWeight: 'bold', mb: 'var(--ds-space-2)' }}>
