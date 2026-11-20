@@ -381,12 +381,12 @@ func Load() (*Config, error) {
 		}
 	}
 
-	// Insecure-default surfacing. Empty SecretKey makes sha256("") == sha256("")
-	// and any request without an X-SECRET-KEY header authenticates. The Helm chart
-	// auto-generates a secret; Docker Compose / bare deploys do not. Warn loudly
-	// so operators see it in logs, but don't refuse to boot.
-	if cfg.Security.SecretKey == "" {
-		slog.Warn("config: SECURITY — security.secret_key is empty; ClientAuthMiddleware authenticates ANY request without an X-SECRET-KEY header. Set RELAY_SERVER_SECRET_KEY to a strong random value before exposing this service.")
+	// An unset or public secret key would let any request through
+	// ClientAuthMiddleware, so the middleware refuses every client request
+	// instead. Say so at startup: agents stay connected but nothing can call
+	// them through the relay until the key is set.
+	if InsecureSecretKey(cfg.Security.SecretKey) {
+		slog.Error("config: SECURITY — RELAY_SERVER_SECRET_KEY is unset or the public default; every client request (/request, /ws, /grafana, /prometheus-v2, /api/proxy, /proxy/*) is refused until it is set to a strong random value (openssl rand -hex 32).")
 	}
 
 	if err := checkEncryptionKeys(cfg.Security.EncryptionKey, cfg.Security.EncryptionKeyPrevious); err != nil {
@@ -394,6 +394,13 @@ func Load() (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// InsecureSecretKey reports whether a relay secret key is one anyone can know:
+// unset, or the "default" that llm-server and runbook-server fall back to.
+func InsecureSecretKey(secretKey string) bool {
+	k := strings.TrimSpace(secretKey)
+	return k == "" || strings.EqualFold(k, "default")
 }
 
 // checkEncryptionKeys fails when NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is set but is

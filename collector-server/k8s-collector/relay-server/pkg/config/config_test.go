@@ -30,8 +30,8 @@ func TestLoadWarnsOnEmptySecretKey(t *testing.T) {
 		}
 	})
 
-	if !strings.Contains(out, "security.secret_key is empty") {
-		t.Errorf("expected warning about empty security.secret_key, got logs: %s", out)
+	if !strings.Contains(out, "RELAY_SERVER_SECRET_KEY is unset or the public default") {
+		t.Errorf("expected error about empty RELAY_SERVER_SECRET_KEY, got logs: %s", out)
 	}
 }
 
@@ -48,7 +48,7 @@ func TestLoadNoWarningWhenSecretKeySet(t *testing.T) {
 		}
 	})
 
-	if strings.Contains(out, "security.secret_key is empty") {
+	if strings.Contains(out, "RELAY_SERVER_SECRET_KEY is unset") {
 		t.Errorf("did not expect warning when secret key is set, got logs: %s", out)
 	}
 }
