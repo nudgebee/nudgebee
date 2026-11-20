@@ -1,6 +1,10 @@
 package query
 
-import "fmt"
+import (
+	"fmt"
+
+	"nudgebee/services/config"
+)
 
 // Page bounds for table queries that arrive over RPC (#43351). The engine
 // itself caps neither LIMIT nor OFFSET, and internal Go callers rely on that,
@@ -31,6 +35,35 @@ func ValidatePageBounds(request QueryRequest) error {
 		return fmt.Errorf("offset %d is above the maximum of %d; narrow the filter instead of paging further", request.Offset, MaxRequestOffset)
 	}
 	return nil
+}
+
+// DefaultMaxResponseBytes is the response byte budget for a table query that
+// arrives over RPC, used when query_max_response_bytes is unset or not positive.
+//
+// Rows are capped, but one row can be large: event_incoming_webhooks_v2.raw holds
+// webhook bodies of up to 5 MiB, and events_v2.evidences grows with the alert.
+// So a page within MaxRequestLimit can still be hundreds of MB, all of it held by
+// api-server before a byte is sent (#44642). The app gateway already refuses
+// upstream bodies over 50 MiB (#44530), so an answer this large never reaches a
+// page anyway; this stops api-server from building it, and also covers callers
+// that skip the gateway (llm-server, runbook-server). The budget counts raw cell
+// bytes, not serialised JSON, so it is about the gateway's cap, not identical.
+const DefaultMaxResponseBytes = 50 * 1024 * 1024
+
+// MaxResponseBytes returns the response byte budget for table-query RPCs. Like
+// ValidatePageBounds it applies at the RPC entries only, which pass it to
+// ExecuteQueryWithBudget; internal Go callers use ExecuteQuery, which has none.
+func MaxResponseBytes() int {
+	if v := config.Config.QueryMaxResponseBytes; v > 0 {
+		return v
+	}
+	return DefaultMaxResponseBytes
+}
+
+// ResponseTooLargeMessage is what a caller is told when its query read more than
+// budget bytes.
+func ResponseTooLargeMessage(budget int) string {
+	return fmt.Sprintf("Query result is larger than about %d MiB. Request fewer rows or columns.", max(1, budget/(1024*1024)))
 }
 
 // initialRowCapacity is how many rows executeSqlQuery reserves up front. The

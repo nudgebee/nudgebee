@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/internal/database"
@@ -16,7 +17,17 @@ import (
 	"github.com/samber/lo"
 )
 
+// ExecuteQuery runs a table query with no response byte budget. Internal Go
+// callers use it; the RPC entries use ExecuteQueryWithBudget.
 func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryResponse, error) {
+	return ExecuteQueryWithBudget(context, query, 0)
+}
+
+// ExecuteQueryWithBudget runs a table query and refuses it with
+// ErrResponseTooLarge once its rows come to more than maxResponseBytes (0 means
+// no budget; see MaxResponseBytes). The budget is an argument rather than a
+// QueryRequest field so that decoding a request body can never set it.
+func ExecuteQueryWithBudget(context *security.RequestContext, query QueryRequest, maxResponseBytes int) (QueryResponse, error) {
 	startTime := time.Now()
 	var sourceType database.DatabaseManagerType
 	var tableDef TableDefinition
@@ -300,8 +311,20 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 
 	context.GetLogger().Info(fmt.Sprintf("Query To Execute %s", queryText))
 
-	rowsMap, err := executeSqlQuery(context.GetContext(), sourceType, queryText, queryArgs, overfetchQuery.Limit)
+	rowsMap, err := executeSqlQueryWithBudget(context.GetContext(), sourceType, queryText, queryArgs, overfetchQuery.Limit, maxResponseBytes)
 	if err != nil {
+		if errors.Is(err, ErrResponseTooLarge) {
+			// The request is too broad, not broken: a client error that says how
+			// to narrow it, logged at Warn so oversized callers can be found.
+			context.GetLogger().Warn("query refused: response byte budget exceeded",
+				"table", query.Table, "limit", effectiveLimit, "budget_bytes", maxResponseBytes, "detail", err.Error())
+			return QueryResponse{
+				Errors: []common.Error{
+					{Code: http.StatusRequestEntityTooLarge, Message: ResponseTooLargeMessage(maxResponseBytes)},
+				},
+				ExecutionTimeMs: time.Since(startTime).Milliseconds(),
+			}, ErrResponseTooLarge
+		}
 		if errors.Is(err, ErrQueryCancelled) {
 			// The caller left before the answer was ready. Reported as its own
 			// outcome, at Info, so an abandoned page does not read as a failed query.

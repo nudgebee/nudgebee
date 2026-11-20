@@ -3,11 +3,13 @@ package api
 import (
 	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"nudgebee/services/audit"
 	"nudgebee/services/common"
 	"nudgebee/services/dashboard"
+	"nudgebee/services/query"
 	"nudgebee/services/security"
 
 	"github.com/gin-gonic/gin"
@@ -89,6 +91,8 @@ func dashboardError(c *gin.Context, err error) {
 		c.JSON(403, common.ErrorActionForbidden(err.Error()))
 	case errors.Is(err, dashboard.ErrConflict):
 		c.JSON(409, common.ErrorActionBadRequest(err.Error()))
+	case errors.Is(err, query.ErrResponseTooLarge):
+		c.JSON(http.StatusRequestEntityTooLarge, common.ErrorActionBadRequest(query.ResponseTooLargeMessage(query.MaxResponseBytes())))
 	case respondIfInternal(c, err, "dashboard request failed"):
 	default:
 		RespondError(c, err)

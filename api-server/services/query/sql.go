@@ -1416,6 +1416,12 @@ func canProjectLate(request QueryRequest, tableDef TableDefinition, accountId st
 // is not an error worth alarming on; callers can tell the two apart with errors.Is.
 var ErrQueryCancelled = errors.New("query cancelled by caller")
 
+// ErrResponseTooLarge marks a table query that was stopped because its rows came
+// to more than its response byte budget (see MaxResponseBytes). It is the
+// caller's request that is too broad, so the RPC answers it with a 413 that says
+// how to narrow it.
+var ErrResponseTooLarge = errors.New("query result exceeds the response byte budget")
+
 // sqlQueryParent picks the context a table query runs under.
 //
 // With app_database_query_cancel_on_disconnect on, it is the caller's own context:
@@ -1475,6 +1481,34 @@ func cancelledOr(parent context.Context, err error) error {
 }
 
 func executeSqlQuery(caller context.Context, source database.DatabaseManagerType, query string, args []any, limit int) ([]QueryRow, error) {
+	return executeSqlQueryWithBudget(caller, source, query, args, limit, 0)
+}
+
+// rowBytes is the size of one scanned row's cells: the length of text and binary
+// values, 8 for anything else. It is a measure of what the row costs to hold and
+// send, not an exact count of either.
+func rowBytes(row map[string]any) int {
+	n := 0
+	for _, v := range row {
+		switch c := v.(type) {
+		case nil:
+		case []byte:
+			n += len(c)
+		case string:
+			n += len(c)
+		default:
+			n += 8
+		}
+	}
+	return n
+}
+
+// executeSqlQueryWithBudget runs query and returns its rows, refusing with
+// ErrResponseTooLarge once the rows read come to more than maxBytes (0 means no
+// budget). The budget stops the read as well as the answer: the statement is
+// cancelled before the rows are closed, because closing them would otherwise
+// read every remaining row off the connection first.
+func executeSqlQueryWithBudget(caller context.Context, source database.DatabaseManagerType, query string, args []any, limit int, maxBytes int) ([]QueryRow, error) {
 
 	if source == "" {
 		return nil, fmt.Errorf("source not found")
@@ -1499,9 +1533,12 @@ func executeSqlQuery(caller context.Context, source database.DatabaseManagerType
 	if err != nil {
 		return nil, cancelledOr(parent, err)
 	}
+	overBudget := false
 	defer func() {
 		err := rows.Close()
-		if err != nil {
+		// A statement cancelled for going over budget closes with the driver's
+		// cancellation error; that is the expected outcome, not a failure.
+		if err != nil && !overBudget {
 			slog.Error("sql: unable to close rows", "error", err)
 		}
 	}()
@@ -1513,11 +1550,20 @@ func executeSqlQuery(caller context.Context, source database.DatabaseManagerType
 		return nil, cancelledOr(parent, err)
 	}
 	colsLen := len(columns)
+	bytesRead := 0
 	for rows.Next() {
 		var row = make(map[string]any, colsLen)
 		err = rows.MapScan(row)
 		if err != nil {
 			return nil, cancelledOr(parent, err)
+		}
+		if maxBytes > 0 {
+			bytesRead += rowBytes(row)
+			if bytesRead > maxBytes {
+				overBudget = true
+				cancel()
+				return nil, fmt.Errorf("%w: read %d bytes in %d rows, budget %d", ErrResponseTooLarge, bytesRead, len(rowsMap)+1, maxBytes)
+			}
 		}
 		rowsMap = append(rowsMap, row)
 	}

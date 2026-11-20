@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"nudgebee/services/common"
 	"nudgebee/services/query"
 	"reflect"
@@ -233,6 +234,9 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
 		return
 	}
+	// The byte budget is an argument, not part of the decoded request, so nothing
+	// in the request body can choose its own.
+	maxResponseBytes := query.MaxResponseBytes()
 
 	queryRequest.Table = actionPayload.Action.Name
 	q, _ := common.MarshalJson(queryRequest)
@@ -247,7 +251,7 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	}
 	parseTime := time.Since(t0)
 	tExec := time.Now()
-	resp, err := query.ExecuteQuery(ctx, queryRequest)
+	resp, err := query.ExecuteQueryWithBudget(ctx, queryRequest, maxResponseBytes)
 	execTime := time.Since(tExec)
 	totalTime := time.Since(t0)
 
@@ -267,6 +271,11 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 		// The caller is gone, so nobody reads this. The status is for our own
 		// logs and dashboards: an abandoned request must not count as a bad one.
 		c.JSON(StatusClientClosedRequest, common.ErrorActionBadRequest("client closed the request"))
+		return
+	}
+
+	if errors.Is(err, query.ErrResponseTooLarge) {
+		c.JSON(http.StatusRequestEntityTooLarge, common.ErrorActionBadRequest(query.ResponseTooLargeMessage(maxResponseBytes)))
 		return
 	}
 

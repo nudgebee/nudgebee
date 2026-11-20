@@ -243,7 +243,9 @@ func ExecuteEntityQuery(ctx *security.RequestContext, req EntityQueryRequest) (*
 		q.Where.And = append(q.Where.And, clause)
 	}
 
-	resp, err := query.ExecuteQuery(ctx, q)
+	// The panel's columns are the caller's choice, so its rows can be as wide as a
+	// table query's: the same RPC byte budget applies (#44642).
+	resp, err := query.ExecuteQueryWithBudget(ctx, q, query.MaxResponseBytes())
 	if err != nil {
 		return nil, err
 	}

@@ -80,6 +80,10 @@ type appConfig struct {
 	ServiceDBQueryCancelOnDisconnect bool   `mapstructure:"app_database_query_cancel_on_disconnect"`
 	ServiceEndpoint                  string `mapstructure:"service_api_server_url"`
 
+	// QueryMaxResponseBytes caps the raw cell bytes one table-query RPC may read
+	// before it is refused (#44642); see MaxResponseBytes in query/page_bounds.go.
+	QueryMaxResponseBytes int `mapstructure:"query_max_response_bytes"`
+
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
 	// NudgebeeEncryptionKeyPrevious is an optional second key, 64 hex chars, used
 	// only to decrypt. It lets a key rotation run without downtime: values written
@@ -715,6 +719,8 @@ func init() {
 	viper.SetDefault("app_database_conn_max_lifetime_minutes", "15")
 	viper.SetDefault("app_database_query_timeout_seconds", "120")
 	viper.SetDefault("app_database_query_cancel_on_disconnect", "false")
+	// Keep in step with DefaultMaxResponseBytes in query/page_bounds.go.
+	viper.SetDefault("query_max_response_bytes", 50*1024*1024)
 	viper.SetDefault("nudgebee_encryption_key", "")
 	viper.SetDefault("nudgebee_encryption_key_previous", "")
 
