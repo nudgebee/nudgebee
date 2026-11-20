@@ -115,6 +115,8 @@ func TestCanRunIntegrationAction(t *testing.T) {
 		// Provider/entry grant plus real access to authzAcctA, for the account_ids checks below.
 		datadogOnlyPlusAcctA     = `"CustomPermissions":{"integrations:Read":true,"integrations.datadog:Write":true},"Roles":["account_admin"],"ScopedEntityIds":{"account_admin":["` + authzAcctA + `"]}`
 		datadogOnEntryXPlusAcctA = `"ScopedIntegrationPermissions":{"entry-x":{"integrations.datadog:Write":true}},"Roles":["account_admin"],"ScopedEntityIds":{"account_admin":["` + authzAcctA + `"]}`
+		// Entry grant plus an accounts:Read (not Write) scoped grant on authzAcctA.
+		datadogOnEntryXPlusAcctARead = `"ScopedIntegrationPermissions":{"entry-x":{"integrations.datadog:Write":true}},"ScopedCustomPermissions":{"` + authzAcctA + `":{"accounts:Read":true}}`
 	)
 	provider := func(name, id string) integrationActionTarget {
 		return integrationActionTarget{IntegrationName: name, IntegrationConfigName: "cfg", IntegrationId: id}
@@ -230,6 +232,7 @@ func TestCanRunIntegrationAction(t *testing.T) {
 		{"provider grant cannot link one accessible and one inaccessible account", datadogOnlyPlusAcctA, "integrations_create_config", providerWithAccounts("datadog", "", authzAcctA, authzAcctB), false},
 		{"integration-scoped grant cannot link an account it has no access to", datadogOnEntryX, "integrations_create_config", providerWithAccounts("datadog", "entry-x", authzAcctA), false},
 		{"integration-scoped grant links an account it has access to", datadogOnEntryXPlusAcctA, "integrations_create_config", providerWithAccounts("datadog", "entry-x", authzAcctA), true},
+		{"integration-scoped grant links an account via accounts:Read only", datadogOnEntryXPlusAcctARead, "integrations_create_config", providerWithAccounts("datadog", "entry-x", authzAcctA), true},
 
 		// create_config fully replaces an entry's cloud-account links, so an
 		// edit must be judged by what it actually adds or removes, not by the

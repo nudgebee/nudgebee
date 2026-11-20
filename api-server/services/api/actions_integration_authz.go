@@ -365,7 +365,13 @@ func canManageIntegrationProvider(ctx *security.RequestContext, actionName strin
 		accountIds = append(accountIds, changing...)
 	}
 	for _, accountId := range accountIds {
-		if !sc.HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) && !sc.HasScopedPermission(accountId, "integrations", "Write") {
+		// CanReadAccountData(accountId, "accounts"): a provider/entry grant may
+		// still link an account the holder can merely see (built-in read access,
+		// or a scoped accounts:Read grant) — matches the Restricted-chip rule in
+		// app/src/lib/auth.tsx (hasAccountsReadGrantOnAccount).
+		if !sc.HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) &&
+			!sc.HasScopedPermission(accountId, "integrations", "Write") &&
+			!sc.CanReadAccountData(accountId, "accounts") {
 			return false
 		}
 	}
