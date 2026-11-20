@@ -164,7 +164,10 @@ func (m EventsExecuteTool) GetType() core.NBToolType {
 }
 
 func (m EventsExecuteTool) Description() string {
-	return "Run a read-only SQL SELECT against the `events` table (columns: id, title, priority, computed_priority, urgency, subject_name/type/namespace, status, starts_at, evidences, …). Only a single SELECT on events (no joins, subqueries or CTEs); results limited to the last 30 days unless filtering by id."
+	return "Run a read-only SQL SELECT against the `events` table. Columns (no others exist): id, event_id, created_at, updated_at, finding_id, title, description, source, aggregation_key, failure, finding_type, category, priority, subject_type, subject_name, subject_namespace, subject_node, subject_owner, subject_owner_kind, ends_at, starts_at, fingerprint, evidences, cloud_account_id, status, labels, nb_status, urgency, computed_priority, computed_score, score_factors, score_confidence, cluster, service_key, snoozed_until, event_count. " +
+		"To read an event's evidence, select it by id: SELECT evidences FROM events WHERE id = '<event id>' returns it formatted (logs, metrics, tables). Always filter by id when reading evidences; it is too large to scan across many events. " +
+		"To pick out fields instead: evidences is a JSON array stored as text with items of type, title, data, e.g. jsonb_array_elements(evidences::jsonb)->>'type' in the SELECT list (an event with no evidence then returns no row). labels and score_factors are JSON objects stored as text, e.g. labels::jsonb->>'alertname'. " +
+		"Only a single SELECT on events (no joins, subqueries or CTEs; FROM must be only events); results limited to the last 30 days unless filtering by id."
 }
 
 func (m EventsExecuteTool) InputSchema() core.ToolSchema {

@@ -1,6 +1,10 @@
 package tools
 
-import "testing"
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
 
 func TestCastIsoTimestampLiterals(t *testing.T) {
 	cases := []struct {
@@ -114,5 +118,79 @@ func TestInjectIdPredicate(t *testing.T) {
 				t.Errorf("injectIdPredicate()\n  command: %s\n  got:     %s\n  want:    %s", tc.command, got, tc.want)
 			}
 		})
+	}
+}
+
+// viewColumnListRe captures the column list of the first select that is not
+// "select *", case-insensitively, up to its from.
+var viewColumnListRe = regexp.MustCompile(`(?is)\bselect\s+([^*\s].*?)\s+from\b`)
+
+// viewColumnAliasRe takes the alias from a "<expr> as <alias>" column line.
+var viewColumnAliasRe = regexp.MustCompile(`(?i)\s+as\s+(\w+)$`)
+
+// The description is the only schema agents other than "events" see, so its
+// column list must match what both views return, and the queries it suggests
+// must pass the validator.
+func TestEventsExecuteDescriptionMatchesView(t *testing.T) {
+	desc := EventsExecuteTool{}.Description()
+	const marker = "Columns (no others exist): "
+	i := strings.Index(desc, marker)
+	if i == -1 {
+		t.Fatalf("description has no %q list", marker)
+	}
+	list, _, ok := strings.Cut(desc[i+len(marker):], ".")
+	if !ok {
+		t.Fatalf("description column list has no terminating period")
+	}
+	listed := map[string]bool{}
+	for _, c := range strings.Split(list, ",") {
+		listed[strings.TrimSpace(c)] = true
+	}
+
+	for name, view := range map[string]string{"eventsViewWithRanking": eventsViewWithRanking, "eventsViewWithId": eventsViewWithId} {
+		m := viewColumnListRe.FindStringSubmatch(view)
+		if m == nil {
+			t.Fatalf("%s: no column list (a select that is not select *)", name)
+		}
+		body := m[1]
+		cols := map[string]bool{}
+		for _, line := range strings.Split(body, "\n") {
+			line, _, _ = strings.Cut(line, "--")
+			col := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(line), ","))
+			if col == "" {
+				continue
+			}
+			if a := viewColumnAliasRe.FindStringSubmatch(col); a != nil {
+				col = a[1]
+			}
+			col, _, _ = strings.Cut(col, "::")
+			if j := strings.LastIndex(col, "."); j != -1 {
+				col = col[j+1:]
+			}
+			cols[col] = true
+		}
+		for c := range cols {
+			if !listed[c] {
+				t.Errorf("%s returns %q but the description does not list it", name, c)
+			}
+		}
+		for c := range listed {
+			if !cols[c] {
+				t.Errorf("description lists %q but %s does not return it", c, name)
+			}
+		}
+	}
+
+	for _, q := range []string{
+		"SELECT evidences FROM events WHERE id = '8ff003dd-7d9c-4ec6-bee6-cacd13dc7956'",
+		"SELECT jsonb_array_elements(evidences::jsonb)->>'type' FROM events WHERE id = '8ff003dd-7d9c-4ec6-bee6-cacd13dc7956'",
+		"SELECT labels::jsonb->>'alertname' FROM events WHERE id = '8ff003dd-7d9c-4ec6-bee6-cacd13dc7956'",
+	} {
+		if err := sqlCheckSingleTable(q, "events"); err != nil {
+			t.Errorf("suggested query %q is rejected: %v", q, err)
+		}
+		if !idLookupPredicateRe.MatchString(q) {
+			t.Errorf("suggested query %q does not take the id-lookup path", q)
+		}
 	}
 }
