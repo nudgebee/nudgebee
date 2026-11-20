@@ -134,13 +134,14 @@ func TestWorkspaceActionWithServiceTokenUsesCallerIdentity(t *testing.T) {
 	})
 }
 
-func TestWorkspaceServiceTokenWithoutActionRunsAsServer(t *testing.T) {
+// The service token alone used to run a tool as the server, with no tenant for
+// the relay to check. Nothing called it; it is refused.
+func TestWorkspaceServiceTokenWithoutActionIsRefused(t *testing.T) {
 	withServiceToken(t, testServiceToken)
 	c := workspaceRequest(t, map[string]any{"account_id": "acc", "tool": "kubectl"}, map[string]string{"X-ACTION-TOKEN": testServiceToken})
-	_, ctx, action, err := extractWorkspacePayloadAndContext(c, nil, nil)
-	require.NoError(t, err)
-	assert.Empty(t, action)
-	assert.True(t, ctx.GetSecurityContext().IsSuperAdmin())
+	_, ctx, _, err := extractWorkspacePayloadAndContext(c, nil, nil)
+	require.ErrorContains(t, err, "must name an action")
+	assert.Nil(t, ctx)
 }
 
 // The shim's call: no service token, an execution JWT for the user.

@@ -154,7 +154,9 @@ func ServiceTokenMatches(presented string) bool {
 //     the service token; its identity then comes from the gateway's headers
 //     and session_variables. Those are caller-supplied, so they are trusted
 //     only after the token check.
-//   - Any other request with the service token runs as the server.
+//   - The service token without an action is refused: it used to run as the
+//     server with no tenant, so the relay could not check which tenant the
+//     tool acted for, and nothing calls it.
 //   - Everything else must carry a workspace execution JWT.
 func extractWorkspacePayloadAndContext(c *gin.Context, tracer trace.Tracer, meter metric.Meter) (map[string]any, *security.RequestContext, string, error) {
 	presented, valid := workspaceServiceToken(c)
@@ -192,7 +194,8 @@ func extractWorkspacePayloadAndContext(c *gin.Context, tracer trace.Tracer, mete
 			}
 		}
 	case valid:
-		ctx = security.NewRequestContext(c.Request.Context(), security.NewSecurityContextForSuperAdmin(), slog.Default(), tracer, meter)
+		slog.Warn("workspace: refused a service-token request without an action", "route", c.FullPath())
+		return nil, nil, "", errors.New("a service-token request must name an action")
 	default:
 		accountId, _ := requestMap["account_id"].(string)
 		ctx, err = authorizeWorkspaceRequest(c, accountId, tracer, meter)
