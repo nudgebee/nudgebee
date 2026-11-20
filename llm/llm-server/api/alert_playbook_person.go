@@ -197,6 +197,8 @@ func applyPlaybookReview(doc *playbookDoc, part, id string, e playbookFindingEdi
 		return applyItemReview(doc.DataGuide, id, e, by, now)
 	case playbookPartChecks:
 		return applyItemReview(doc.Checks, id, e, by, now)
+	case playbookPartFixes:
+		return applyItemReview(doc.Fixes, id, e, by, now)
 	}
 	return errPlaybookUnknownPart
 }

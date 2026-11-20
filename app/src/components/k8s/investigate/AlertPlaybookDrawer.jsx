@@ -65,7 +65,7 @@ export const eventChangeIds = (changes) => {
 export const summarizeEventChanges = (changes, playbook) => {
   if (!changes?.length) return [];
   const label = (part, id) => {
-    const list = part === 'findings' ? playbook?.findings : part === 'checks' ? playbook?.checks : playbook?.data_guide;
+    const list = { findings: playbook?.findings, checks: playbook?.checks, fixes: playbook?.fixes, data_guide: playbook?.data_guide }[part];
     const entry = (list || []).find((x) => x.id === id);
     return clip(entry?.cause || entry?.text || id);
   };
@@ -341,7 +341,7 @@ const ItemRow = ({ part, item, index, canEdit, busy, changedHere, onSave, onMark
 };
 
 ItemRow.propTypes = {
-  part: PropTypes.oneOf(['data_guide', 'checks']).isRequired,
+  part: PropTypes.oneOf(['data_guide', 'checks', 'fixes']).isRequired,
   item: PropTypes.object.isRequired,
   index: PropTypes.number,
   canEdit: PropTypes.bool,
@@ -527,6 +527,7 @@ export const AlertPlaybookPanel = ({ active = true, accountId, eventId, playbook
             {[
               ['checks', 'What to check', playbook.checks],
               ['data_guide', 'Data guide (this environment)', playbook.data_guide],
+              ['fixes', 'Fixes tried (from your feedback)', playbook.fixes],
             ].map(
               ([part, title, items]) =>
                 items?.length > 0 && (

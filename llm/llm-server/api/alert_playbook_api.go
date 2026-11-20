@@ -34,7 +34,7 @@ type AlertPlaybookRequest struct {
 }
 
 // AlertPlaybookItemRequest is a person's change to one entry: edit, mark_wrong or undo. Part is findings (default),
-// data_guide or checks. Version is the playbook version the person read; a change against an older one is refused so
+// data_guide, checks or fixes. Version is the playbook version the person read; a change against an older one is refused so
 // it cannot overwrite what they did not see.
 type AlertPlaybookItemRequest struct {
 	AccountId string `json:"account_id"`
@@ -61,6 +61,7 @@ type alertPlaybookView struct {
 	Definition string                     `json:"definition,omitempty"`
 	DataGuide  []alertPlaybookItemView    `json:"data_guide"`
 	Checks     []alertPlaybookItemView    `json:"checks"`
+	Fixes      []alertPlaybookItemView    `json:"fixes"`
 	Findings   []alertPlaybookFindingView `json:"findings"`
 	// EventChanges is what the event's run and chat follow-ups did to the playbook, oldest first (empty when read by
 	// key).
@@ -355,7 +356,7 @@ func itemViews(items []playbookItem) []alertPlaybookItemView {
 }
 
 func readAlertPlaybookView(ctx context.Context, db *sqlx.DB, accountId, eventId, key string) (alertPlaybookView, error) {
-	view := alertPlaybookView{DataGuide: []alertPlaybookItemView{}, Checks: []alertPlaybookItemView{}, Findings: []alertPlaybookFindingView{}, EventChanges: []alertPlaybookEventChange{}}
+	view := alertPlaybookView{DataGuide: []alertPlaybookItemView{}, Checks: []alertPlaybookItemView{}, Fixes: []alertPlaybookItemView{}, Findings: []alertPlaybookFindingView{}, EventChanges: []alertPlaybookEventChange{}}
 	key, err := playbookKeyFor(ctx, db, accountId, eventId, key)
 	if errors.Is(err, errPlaybookEventNotFound) {
 		return view, nil
@@ -376,7 +377,7 @@ func readAlertPlaybookView(ctx context.Context, db *sqlx.DB, accountId, eventId,
 		at := doc.UpdatedAt
 		view.UpdatedAt = &at
 	}
-	view.DataGuide, view.Checks = itemViews(doc.DataGuide), itemViews(doc.Checks)
+	view.DataGuide, view.Checks, view.Fixes = itemViews(doc.DataGuide), itemViews(doc.Checks), itemViews(doc.Fixes)
 	for _, f := range doc.Findings {
 		view.Findings = append(view.Findings, alertPlaybookFindingView{Id: f.Id, Scope: f.Scope, Workload: f.Workload, Kind: f.Kind,
 			Cause: f.Cause, Verify: f.Verify, Chain: chainTextOnly(f.Chain), ConfirmedInject: f.ConfirmedInject,

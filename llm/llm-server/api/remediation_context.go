@@ -87,6 +87,7 @@ func buildRemediationFacts(ctx *security.RequestContext, accountId, eventId stri
 		ownership,
 		config,
 		attemptsSection(ctx, dbms, accountId, eventId, ev.SubjectNS, now),
+		playbookFixesSection(ctx, dbms, accountId, eventId),
 	}
 	return withinBudget(nonEmpty(sections)), ev
 }

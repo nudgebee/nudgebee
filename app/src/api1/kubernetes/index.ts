@@ -3715,7 +3715,7 @@ query event_label_values($limit:Int){
     const response = await queryGraphQL(AI_GET_ALERT_PLAYBOOK, 'AiGetAlertPlaybook', { accountId, eventId: ref.eventId, key: ref.key });
     return unwrapGraphQL(response, 'Could not read the playbook.')?.ai_get_alert_playbook?.data;
   },
-  // part: 'findings' | 'data_guide' | 'checks'; op: 'edit' (text, and verify for a finding), 'mark_wrong' (reason) or
+  // part: 'findings' | 'data_guide' | 'checks' | 'fixes'; op: 'edit' (text, and verify for a finding), 'mark_wrong' (reason) or
   // 'undo'. version is the playbook version the person read; the server refuses a change against a newer one.
   async updateAlertPlaybookItem({
     accountId,

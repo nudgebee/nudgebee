@@ -77,7 +77,9 @@ type playbookDoc struct {
 	DataGuide  []playbookItem    `json:"data_guide"`
 	Checks     []playbookItem    `json:"checks"`
 	Findings   []playbookFinding `json:"findings"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	// Fixes are fix-plan steps a person declined, with their reason (written by code, never by the writer).
+	Fixes     []playbookItem `json:"fixes,omitempty"`
+	UpdatedAt time.Time      `json:"updated_at"`
 	// LastFindingSeq is the highest finding number ever given, so an evicted finding's id is never reused (its
 	// once-per-event counts would otherwise block the new finding's).
 	LastFindingSeq int `json:"last_finding_seq,omitempty"`
@@ -93,6 +95,9 @@ type playbookItem struct {
 	// Person is a person's review of the note or check; the fold never edits, removes or evicts a reviewed one.
 	Person        *playbookPerson    `json:"person,omitempty"`
 	PersonHistory []playbookItemStep `json:"person_history,omitempty"`
+	// Workload and Fingerprint say which workload and alert a fix line came from (fixes only).
+	Workload    string `json:"workload,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // playbookFinding is a cause earlier runs found. Every counter and date is set by code: the writer only proposes
