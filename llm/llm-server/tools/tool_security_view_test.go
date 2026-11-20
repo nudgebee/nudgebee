@@ -36,20 +36,21 @@ var (
 )
 
 // TestSecurityViewContractShape runs without a database, so CI catches a
-// renamed column or key in the view's text.
+// renamed column or key in the view's text. security_view's columns are the
+// ones securityViewProjection lists.
 func TestSecurityViewContractShape(t *testing.T) {
-	// The view's output list: from the outer select to its FROM.
-	outer := regexp.MustCompile(`(?is)\)\s*select\b(.*?)\bfrom\s+pod_container\b`).FindStringSubmatch(SecurityView)
-	require.Len(t, outer, 2, "security_view's outer select not found")
-	selectList := outer[1]
 	for _, col := range securityViewContractColumns {
-		// Either aliased ("... as image,") or a bare column ("r.status,").
-		assert.Regexp(t, regexp.MustCompile(`(?i)(\bas\s+|\b\w+\.)"?`+col+`"?\s*(,|\n)`), selectList, "security_view must still return column %q", col)
+		// Either a bare column ("image,") or aliased ("... as recommendation,").
+		assert.Regexp(t, regexp.MustCompile(`(?i)(^|[\s,])"?`+col+`"?\s*(,|$)`), securityViewProjection, "security_view must still return column %q", col)
 	}
 	for _, key := range securityViewContractRebuiltKeys {
-		assert.Contains(t, SecurityView, "'"+key+"',", "security_view must still rebuild recommendation key %q", key)
+		assert.Contains(t, securityViewProjection, "'"+key+"',", "security_view must still rebuild recommendation key %q", key)
 	}
-	assert.Contains(t, SecurityView, "r.recommendation || jsonb_build_object(", "the rebuilt keys must merge onto the finding's own body, which holds FixedVersion and InstalledVersion")
+	assert.Contains(t, securityViewProjection, "raw_finding || jsonb_build_object(", "the rebuilt keys must merge onto the finding's own body, which holds FixedVersion and InstalledVersion")
+	// Every helper column the projection reads is one the view returns.
+	for _, col := range regexp.MustCompile(`\braw_\w+`).FindAllString(securityViewProjection, -1) {
+		assert.Regexp(t, regexp.MustCompile(`(?i)\bas\s+`+col+`\b`), SecurityView, "securityViewProjection reads %s, which SecurityView does not return", col)
+	}
 }
 
 // setupSecurityViewDB points the metastore at a fresh schema holding the
@@ -175,4 +176,24 @@ func TestSecurityViewContractQueries(t *testing.T) {
 	assert.Equal(t, "3.0.11-1~deb12u2", rows[0]["installed"])
 	assert.Equal(t, "3.0.13-1~deb12u1", rows[0]["fixed"])
 	assert.Equal(t, "CVE-2026-0101", rows[0]["ids"])
+}
+
+// TestQueryOpenImageFindingsReadsRebuiltFields: the image-scan tool's report
+// selects from SecurityView through securityViewProjection, so the package
+// fields rebuilt from the vulnerabilities row still come back.
+func TestQueryOpenImageFindingsReadsRebuiltFields(t *testing.T) {
+	db := setupSecurityViewDB(t)
+	var vulnID string
+	require.NoError(t, db.Get(&vulnID, `INSERT INTO vulnerabilities (vuln_id, package_name, severity, details)
+		VALUES ('CVE-2026-0201', 'zlib', 'High', '{"title": "zlib overflow"}') RETURNING id`))
+	insertSecurityViewFinding(t, db, "Open", "image_scan", "High", securityViewTestImage+"-zlib-CVE-2026-0201",
+		`{"FixedVersion": "1.3.1", "InstalledVersion": "1.2.13"}`, &vulnID)
+
+	rows, err := queryOpenImageFindings(securityViewTestAccount, "web", "default")
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "%v", rows)
+	assert.Equal(t, "CVE-2026-0201", rows[0]["vulnerability_id"])
+	assert.Equal(t, "zlib", rows[0]["package_name"])
+	assert.Equal(t, "1.3.1", rows[0]["fixed_version"])
+	assert.Equal(t, "zlib overflow", rows[0]["title"])
 }

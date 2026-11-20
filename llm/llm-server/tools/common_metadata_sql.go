@@ -47,6 +47,12 @@ func keepColumnText(row map[string]any, textCols []string) {
 }
 
 func sqlToolCall(nbRequestContext core.NbToolContext, query string, tableName string, eventsView string, limit int, processRow func(r map[string]any, i int, c int) map[string]any) (core.NBToolResponse, []map[string]any, error) {
+	return sqlToolCallProjected(nbRequestContext, query, tableName, eventsView, "", limit, processRow)
+}
+
+// sqlToolCallProjected is sqlToolCall for a view whose output columns are
+// computed by projection, a select list over the view's rows (see sqlBindTable).
+func sqlToolCallProjected(nbRequestContext core.NbToolContext, query string, tableName string, eventsView string, projection string, limit int, processRow func(r map[string]any, i int, c int) map[string]any) (core.NBToolResponse, []map[string]any, error) {
 	if query == "" {
 		return core.NBToolResponse{}, nil, errors.New("query is empty")
 	}
@@ -54,7 +60,7 @@ func sqlToolCall(nbRequestContext core.NbToolContext, query string, tableName st
 	query = strings.TrimSpace(query)
 	query = strings.TrimSuffix(query, ";")
 
-	data, rowCap, err := sqlExecuteQuery(nbRequestContext.Ctx, query, nbRequestContext.AccountId, tableName, eventsView, limit)
+	data, rowCap, err := sqlExecuteQuery(nbRequestContext.Ctx, query, nbRequestContext.AccountId, tableName, eventsView, projection, limit)
 	if err != nil {
 		nbRequestContext.Ctx.GetLogger().Error("eventssql: unable to execute query", "error", err, "query", query)
 		return core.NBToolResponse{}, nil, err
@@ -256,13 +262,13 @@ func sqlValidateReadOnly(finalQuery string, allowedTable string) error {
 
 // sqlExecuteQuery runs the tool query. The int is the number of rows returned
 // when the row cap or the size budget cut the result, else 0.
-func sqlExecuteQuery(ctx *security.RequestContext, query string, accountId string, tableName string, tableView string, limit int) ([]map[string]any, int, error) {
+func sqlExecuteQuery(ctx *security.RequestContext, query string, accountId string, tableName string, tableView string, projection string, limit int) ([]map[string]any, int, error) {
 	finalQuery := sqlCleanUpQuery(query)
 	err := sqlValidateReadOnly(finalQuery, tableName)
 	if err != nil {
 		return nil, 0, err
 	}
-	finalQuery, tableSource, err := sqlBindTable(finalQuery, accountId, tableName, tableView)
+	finalQuery, tableSource, err := sqlBindTable(finalQuery, accountId, tableName, tableView, projection)
 	if err != nil {
 		return nil, 0, fmt.Errorf("sqlExecuteQuery: %w", err)
 	}
@@ -521,7 +527,11 @@ var (
 // to contain the table name are left alone. The source keeps the table's name
 // as its alias, so events.id and row_to_json(events) still resolve; a user
 // alias (FROM events e) is kept instead.
-func sqlBindTable(query, accountId, tableName, tableView string) (string, string, error) {
+//
+// projection, when set, is a select list over the view's rows that gives the
+// caller's columns. It goes above the OFFSET 0, so a costly column is computed
+// only for the rows the caller's WHERE keeps, not for every row of the account.
+func sqlBindTable(query, accountId, tableName, tableView, projection string) (string, string, error) {
 	// Belt-and-suspenders: the account id goes into SQL below.
 	if _, err := uuid.Parse(accountId); err != nil {
 		return "", "", fmt.Errorf("sql: invalid account_id format %q: %w", accountId, err)
@@ -560,6 +570,9 @@ func sqlBindTable(query, accountId, tableName, tableView string) (string, string
 		// OFFSET 0 stops Postgres pushing the model's WHERE below the views'
 		// account filter, where a failing cast could print another account's row.
 		source = "(select * from " + source + " as tool_view offset 0)"
+	}
+	if projection != "" {
+		source = "(select " + projection + " from " + source + " as tool_row)"
 	}
 	if !hasAlias {
 		source += " as " + tableName
