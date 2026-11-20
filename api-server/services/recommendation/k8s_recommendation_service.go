@@ -160,6 +160,92 @@ func archiveOpenRecommendationsOnDisabledAccounts(ctx context.Context, db *sqlx.
 	return archived, errors.Join(errs...)
 }
 
+// deadAgentAccountDays is how long a Kubernetes account's agent must have been
+// gone before its recommendations are retired. Long enough that an agent upgrade,
+// a cluster maintenance window or a holiday shutdown never trips it.
+const deadAgentAccountDays = 30
+
+// deadAgentArchiveRunLimit caps rows archived per sweep. The first run on a large
+// estate has millions of rows to retire; the retention job deletes Archive rows
+// 30 days after their last update at 100k per run, so a larger pass would hand it
+// a backlog it cannot clear for weeks. Matching its rate keeps it level.
+const deadAgentArchiveRunLimit = 100000
+
+// deadAgentArchiveBatch bounds one UPDATE's row locks and WAL.
+const deadAgentArchiveBatch = 20000
+
+// archiveRecommendationsForDeadAgentAccounts retires Open recommendations on
+// Kubernetes accounts that are still enabled but whose agent has not been alive
+// for deadAgentAccountDays. Producers only run for accounts with a live agent, so
+// such an account's last batch would otherwise stay Open forever; the account is
+// enabled, so archiveRecommendationsForDisabledAccounts skips it, and its frozen
+// inventory stays active, so archiveRecommendationsForInactiveResources does too.
+//
+// A dead agent means the cluster is unobserved, not that its problems are fixed.
+// Archive is still the right state: nothing we can show for it is current, and if
+// the agent comes back the producers' upsert re-opens whatever is still true.
+func archiveRecommendationsForDeadAgentAccounts(ctx *security.RequestContext, dbms *database.DatabaseManager) error {
+	archived, exhausted, err := archiveOpenRecommendationsOnDeadAgentAccounts(ctx.GetContext(), dbms.Db,
+		"recommendation", "cloud_accounts", "agent", deadAgentAccountDays, deadAgentArchiveRunLimit, deadAgentArchiveBatch)
+	if archived > 0 || exhausted {
+		ctx.GetLogger().Info("archived recommendations for accounts with a dead agent",
+			"count", archived, "run_limit_reached", exhausted)
+	}
+	return err
+}
+
+// archiveOpenRecommendationsOnDeadAgentAccounts archives Open rows of dead-agent
+// accounts, one account and one batch at a time, until runLimit rows are archived.
+// It reports whether the limit stopped it, in which case the next run continues:
+// archived rows leave the Open set, so each run starts on what is left.
+//
+// An account with no agent row at all counts once it is older than the window,
+// which also keeps a newly added account safe while its agent is being installed.
+func archiveOpenRecommendationsOnDeadAgentAccounts(ctx context.Context, db *sqlx.DB, recommendationTable, accountTable, agentTable string, days, runLimit, batch int) (int64, bool, error) {
+	var accountIds []string
+	err := db.SelectContext(ctx, &accountIds, fmt.Sprintf(`select ca.id::text
+		from %[2]s ca
+		where ca.status = 'active'
+		  and ca.account_type = 'kubernetes'
+		  and ca.created_at < now() - make_interval(days => $1)
+		  and not exists (select 1 from %[3]s a
+			where a.cloud_account_id = ca.id and %[4]s > now() - make_interval(days => $1))
+		  and exists (select 1 from %[1]s r where r.cloud_account_id = ca.id and r.status = $2)`,
+		recommendationTable, accountTable, agentTable, database.AgentLastAlive), days, models.RecommendationStatusOpen)
+	if err != nil {
+		return 0, false, fmt.Errorf("list dead-agent accounts with open recommendations: %w", err)
+	}
+
+	update := fmt.Sprintf(`update %[1]s set status = $1
+		where id in (select id from %[1]s where cloud_account_id = $2 and status = $3 limit $4)
+		  and status = $3`, recommendationTable)
+	var archived int64
+	var errs []error
+	for _, accountId := range accountIds {
+		for {
+			if archived >= int64(runLimit) {
+				return archived, true, errors.Join(errs...)
+			}
+			res, err := db.ExecContext(ctx, update, models.RecommendationStatusArchive, accountId,
+				models.RecommendationStatusOpen, min(int64(batch), int64(runLimit)-archived))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("archive recommendations for dead-agent account %s: %w", accountId, err))
+				break
+			}
+			count, err := res.RowsAffected()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("archive recommendations for dead-agent account %s: %w", accountId, err))
+				break
+			}
+			archived += count
+			if count < int64(batch) {
+				break
+			}
+		}
+	}
+	return archived, archived >= int64(runLimit), errors.Join(errs...)
+}
+
 // upsertRecommendationData UPSERTs a producer's rows. The status column is
 // guarded by a CASE: a re-scan may move a row between the scanner-owned
 // Open/Archive states, but never out of a user-owned one (Dismissed/snoozed,
@@ -1095,6 +1181,9 @@ func GenerateRecommendation(ctx *security.RequestContext, request GenerateRecomm
 		}
 		if err := archiveRecommendationsForDisabledAccounts(ctx, dbms); err != nil {
 			ctx.GetLogger().Error("error archiving recommendations for disabled accounts", "error", err)
+		}
+		if err := archiveRecommendationsForDeadAgentAccounts(ctx, dbms); err != nil {
+			ctx.GetLogger().Error("error archiving recommendations for accounts with a dead agent", "error", err)
 		}
 		if err := archiveImageScanFindingsForDepartedImages(ctx, dbms); err != nil {
 			ctx.GetLogger().Error("error archiving image scan findings for departed images", "error", err)
