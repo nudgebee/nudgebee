@@ -1,6 +1,7 @@
 import { queryGraphQL, gqlStringify, unwrapGraphQL } from '@lib/HttpService';
 import { isAccessDenied } from '@lib/accessDenied';
 import { eventLabelsClause, eventSearchClause } from '@lib/eventSearch';
+import { activeInRangeClause } from '@lib/eventRange';
 
 import { getStartOfDay, getEndOfDay, getStartOfMonth, getEndOfMonth, getYesterday, formatDateTime } from '@lib/datetime';
 import { getBudgetExpectedMonthlyExpense } from '@lib/budget';
@@ -994,8 +995,13 @@ function buildEventFilterParams(query: any) {
   const endDate = query.end_date || query.endDate || getEndOfMonth(new Date());
   const startDate = query.start_date || query.startDate || getStartOfMonth(new Date());
 
-  and.push({ created_at: { _gte: startDate.toISOString() } });
-  and.push({ created_at: { _lte: endDate.toISOString() } });
+  if (query.active_in_range) {
+    // Also alerts that started before the range and are still firing (activeInRangeClause).
+    and.push(activeInRangeClause(startDate, endDate));
+  } else {
+    and.push({ created_at: { _gte: startDate.toISOString() } });
+    and.push({ created_at: { _lte: endDate.toISOString() } });
+  }
   filterParams['_and'] = and;
   if (query.timeFilter === false) {
     delete filterParams['_and'];
@@ -2007,6 +2013,9 @@ query list_k8_issues_count {
       status?: string;
       start_date?: Date;
       end_date?: Date;
+      // Also keep alerts that started before the range and are still firing (activeInRangeClause).
+      // For lists of what was going on and their counts; never for firings per period.
+      active_in_range?: boolean;
       resource_ids?: string[];
       onlyGroupingCount?: boolean;
       fingerprint?: string;
@@ -2197,15 +2206,18 @@ query list_k8_issues_count {
       if (query.is_new_issue !== undefined) {
         filterParams['is_new_issue'] = { _eq: query.is_new_issue };
       }
-      const clauses = [eventSearchClause(query.search), eventLabelsClause(query.labelFilter)].filter(Boolean);
+      const endDate = query.end_date;
+      const startDate = query.start_date;
+      const clauses = [
+        eventSearchClause(query.search),
+        eventLabelsClause(query.labelFilter),
+        startDate && endDate && query.active_in_range ? activeInRangeClause(startDate, endDate) : null,
+      ].filter(Boolean);
       if (clauses.length) {
         filterParams['_and'] = clauses;
       }
 
-      const endDate = query.end_date;
-      const startDate = query.start_date;
-
-      if (startDate && endDate) {
+      if (startDate && endDate && !query.active_in_range) {
         filterParams['created_at'] = {
           _between: {
             _gte: startDate.toISOString(),

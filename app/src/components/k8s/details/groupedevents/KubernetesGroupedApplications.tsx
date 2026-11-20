@@ -193,6 +193,8 @@ const KubernetesGroupedApplications: React.FC<KubernetesGroupedApplicationsProps
       account_id: accountId,
       start_date: new Date(selectedDateRange.startDate),
       end_date: new Date(selectedDateRange.endDate),
+      // An alert firing since before the range is part of it (#44760).
+      active_in_range: true,
       subject_name: selectedWorkload,
       subject_namespace: selectedNamespace,
       aggregation_key: selectedAggregationKey?.map((e) => e.value),

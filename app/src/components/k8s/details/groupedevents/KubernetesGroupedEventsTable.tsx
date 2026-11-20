@@ -1054,6 +1054,8 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
       resource_ids: cloudResourceId ? [cloudResourceId] : undefined,
       start_date: new Date(selectedDateRange.startDate),
       end_date: new Date(selectedDateRange.endDate),
+      // An alert firing since before the range is part of it (#44760).
+      active_in_range: true,
       aggregation_key: selectedAggregationKey?.map((e: any) => e.value) || [],
       // Dashboard-only: hide low-signal config-change records from every grouped list.
       aggregation_key_nin: isTroubleshootPage ? EXCLUDED_TRIAGE_AGGREGATION_KEYS : undefined,

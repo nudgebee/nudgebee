@@ -179,6 +179,7 @@ const KubernetesClusterSummaryUtilization = ({ accountId }) => {
                   account_id: accountId,
                   start_date: dateRange.startDate,
                   end_date: dateRange.endDate,
+                  active_in_range: true,
                 },
                 ['tenant_id', 'account_id'],
                 [
@@ -204,6 +205,7 @@ const KubernetesClusterSummaryUtilization = ({ accountId }) => {
                   account_id: accountId,
                   start_date: dateRange.startDate,
                   end_date: dateRange.endDate,
+                  active_in_range: true,
                   priority: 'HIGH',
                 },
                 ['tenant_id', 'account_id', 'aggregation_key'],
@@ -221,6 +223,7 @@ const KubernetesClusterSummaryUtilization = ({ accountId }) => {
                   account_id: accountId,
                   start_date: dateRange.startDate,
                   end_date: dateRange.endDate,
+                  active_in_range: true,
                   aggregation_key: ['HighErrorCriticalLogs', 'ApplicationAPIFailures'],
                   priority: 'HIGH',
                 },

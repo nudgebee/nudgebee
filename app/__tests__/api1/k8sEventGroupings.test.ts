@@ -173,3 +173,82 @@ describe('apiKubernetes.getK8sEventGroupings incident fold params', () => {
     expect(fullQuery()).not.toContain('incident_id');
   });
 });
+
+// #44760: an alert keeps one row per firing with created_at = its start, so a list
+// filtered on created_at alone dropped an alert that started before the range and is
+// still firing. Lists that show what was going on in the range ask for active_in_range;
+// charts and counts of firings per period keep the created_at range.
+describe('apiKubernetes.getK8sEventGroupings active_in_range', () => {
+  const start = new Date('2026-11-18T00:00:00.000Z');
+  const end = new Date('2026-11-19T00:00:00.000Z');
+  const ACTIVE =
+    '{_or:[{_and:[{created_at:{_gte:"2026-11-18T00:00:00.000Z"}},{created_at:{_lte:"2026-11-19T00:00:00.000Z"}}]},' +
+    '{status:{_eq:"FIRING"},created_at:{_lt:"2026-11-18T00:00:00.000Z"},last_seen_at:{_gte:"2026-11-18T00:00:00.000Z"}}]}';
+
+  beforeEach(() => {
+    mockQuery.mockReset();
+    mockQuery.mockResolvedValue({ data: { data: { event_groupings: { rows: [] }, event_groupings_aggregate: { rows: [] } } } });
+  });
+
+  const fullQuery = (): string => mockQuery.mock.calls[0][0];
+  const listCall = () => fullQuery().slice(fullQuery().indexOf('event_groupings: '), fullQuery().indexOf('event_groupings_aggregate:'));
+  const countCall = () => fullQuery().slice(fullQuery().indexOf('event_groupings_aggregate:'));
+
+  it('keeps an alert still firing from before the range, in the list and the count', async () => {
+    await apiKubernetes.getK8sEventGroupings(
+      20,
+      0,
+      { account_id: 'acc-1', start_date: start, end_date: end, active_in_range: true },
+      ['fingerprint'],
+      ['fingerprint']
+    );
+
+    expect(listCall()).toContain(`_and:[${ACTIVE}]`);
+    expect(countCall()).toContain(`_and:[${ACTIVE}]`);
+    expect(fullQuery()).not.toContain('_between');
+  });
+
+  it('composes with the search box', async () => {
+    await apiKubernetes.getK8sEventGroupings(
+      20,
+      0,
+      { account_id: 'acc-1', start_date: start, end_date: end, active_in_range: true, search: 'disk' },
+      ['fingerprint'],
+      ['fingerprint']
+    );
+
+    expect(listCall()).toContain(`{aggregation_key:{_ilike:"%disk%"}}]},${ACTIVE}]`);
+  });
+
+  it('keeps the created_at range for callers that count firings', async () => {
+    await apiKubernetes.getK8sEventGroupings(20, 0, { account_id: 'acc-1', start_date: start, end_date: end }, ['created_at'], ['created_at']);
+
+    expect(listCall()).toContain('created_at:{_between:{_gte:"2026-11-18T00:00:00.000Z",_lte:"2026-11-19T00:00:00.000Z"}}');
+    expect(fullQuery()).not.toContain('last_seen_at');
+  });
+});
+
+describe('apiKubernetes.getK8sEventsCount active_in_range', () => {
+  const query = { account_id: 'acc-1', startDate: new Date('2026-11-18T00:00:00.000Z'), endDate: new Date('2026-11-19T00:00:00.000Z') };
+
+  beforeEach(() => {
+    mockQuery.mockReset();
+    mockQuery.mockResolvedValue({ data: { data: { events_aggregate: { rows: [{ count: 1 }] } } } });
+  });
+
+  it('counts an alert still firing from before the range when the list asks for it', async () => {
+    await apiKubernetes.getK8sEventsCount({ ...query, active_in_range: true });
+
+    const sent: string = mockQuery.mock.calls[0][0];
+    expect(sent).toContain('last_seen_at:{_gte:"2026-11-18T00:00:00.000Z"}');
+    expect(sent).toContain('{_or:[{_and:[{created_at:{_gte:"2026-11-18T00:00:00.000Z"}}');
+  });
+
+  it('keeps the created_at range otherwise', async () => {
+    await apiKubernetes.getK8sEventsCount(query);
+
+    const sent: string = mockQuery.mock.calls[0][0];
+    expect(sent).toContain('_and:[{created_at:{_gte:"2026-11-18T00:00:00.000Z"}},{created_at:{_lte:"2026-11-19T00:00:00.000Z"}}]');
+    expect(sent).not.toContain('last_seen_at');
+  });
+});

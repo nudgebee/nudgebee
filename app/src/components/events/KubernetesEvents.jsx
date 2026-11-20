@@ -1174,6 +1174,9 @@ const KubernetesEventsTable = ({
     } else if (effectiveRange.endDate) {
       query.endDate = new Date(effectiveRange.endDate);
     }
+    // The list shows what was going on in the range, so an alert firing since
+    // before it is listed too (#44760). Its count and the unique view follow.
+    query.active_in_range = true;
     if (resource_ids.length) {
       query.resource_ids = resource_ids;
     }
@@ -1544,6 +1547,7 @@ const KubernetesEventsTable = ({
         account_id: query.account_id,
         start_date: query.startDate,
         end_date: query.endDate,
+        active_in_range: query.active_in_range,
         aggregation_key: query.aggregation_key,
         aggregation_key_nin: query.aggregation_key_nin,
         subject_namespace: query.subject_namespace,

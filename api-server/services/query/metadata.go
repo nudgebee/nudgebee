@@ -1994,6 +1994,12 @@ var table_metadata = map[string]TableDefinition{
 			"ends_at": {
 				Type: ColumnDefinitionTypeDatetime,
 			},
+			// When the source last delivered the alert (#44760). NULL on rows not
+			// delivered since the column was added.
+			"last_seen_at": {
+				Type: ColumnDefinitionTypeDatetime,
+				Def:  "events.last_seen_at",
+			},
 			"principal": {
 				Type: ColumnDefinitionTypeString,
 			},
@@ -2510,6 +2516,11 @@ var table_metadata = map[string]TableDefinition{
 				Type: ColumnDefinitionTypeDatetime,
 			},
 			"updated_at": {
+				Type: ColumnDefinitionTypeDatetime,
+			},
+			// When the source last delivered the alert (#44760). NULL on rows not
+			// delivered since the column was added.
+			"last_seen_at": {
 				Type: ColumnDefinitionTypeDatetime,
 			},
 			"finding_id": {
