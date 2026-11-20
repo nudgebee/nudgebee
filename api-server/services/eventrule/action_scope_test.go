@@ -47,6 +47,12 @@ func fakeLookups(t *testing.T) {
 		in, found := integrations[i]
 		return in[0], in[1], found, nil
 	}
+	origInTenant := accountInTenant
+	t.Cleanup(func() { accountInTenant = origInTenant })
+	accountInTenant = func(tenant, account string) (bool, error) {
+		te, ok := accountTenant[account]
+		return ok && te == tenant, nil
+	}
 }
 
 func TestCheckActionScope(t *testing.T) {
@@ -79,7 +85,7 @@ func TestCheckActionScope(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkActionScope(acctA1, tc.params)
+			err := checkActionScope(acctA1, tc.params, tc.params) // params given as written in the rule
 			if tc.allowed {
 				assert.NoError(t, err)
 			} else {
@@ -92,7 +98,8 @@ func TestCheckActionScope(t *testing.T) {
 func TestCheckActionScope_LookupErrorFailsClosed(t *testing.T) {
 	fakeLookups(t)
 	accountsShareTenant = func(string, string) (bool, error) { return false, errors.New("db down") }
-	assert.Error(t, checkActionScope(acctA1, map[string]any{"account_id": acctA2}))
+	p := map[string]any{"account_id": acctA2}
+	assert.ErrorIs(t, checkActionScope(acctA1, p, p), ErrActionScopeUnverified)
 }
 
 // fakeUser can use the accounts it lists, in one tenant.

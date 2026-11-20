@@ -22,10 +22,17 @@ const (
 	actionParamDatasourceID = "datasource_id"
 )
 
-var errActionOutsideTenant = errors.New("the action names an account or integration outside this organisation")
+var (
+	errActionOutsideTenant  = errors.New("the action names an account or integration outside this organisation")
+	errActionOutsideAccount = errors.New("the action names an account or integration other than the alert's that the rule does not give as a fixed value")
+	// ErrActionScopeUnverified wraps a failed lookup: the action is refused,
+	// but the cause is ours, not the caller's.
+	ErrActionScopeUnverified = errors.New("unable to verify the action's account")
+)
 
 // cloud_accounts carries its tenant in the column "tenant"; integrations in "tenant_id".
 const (
+	accountInTenantSQL     = `SELECT EXISTS (SELECT 1 FROM cloud_accounts WHERE id = $1 AND tenant = $2)`
 	accountsShareTenantSQL = `SELECT EXISTS (
 		SELECT 1 FROM cloud_accounts e JOIN cloud_accounts o ON o.tenant = e.tenant
 		WHERE e.id = $1 AND o.id = $2)`
@@ -47,6 +54,17 @@ var accountsShareTenant = func(eventAccountID, otherAccountID string) (bool, err
 	}
 	var ok bool
 	err = dbms.Db.Get(&ok, accountsShareTenantSQL, eventAccountID, otherAccountID)
+	return ok, err
+}
+
+// accountInTenant reports whether accountID belongs to tenantID.
+var accountInTenant = func(tenantID, accountID string) (bool, error) {
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return false, err
+	}
+	var ok bool
+	err = dbms.Db.Get(&ok, accountInTenantSQL, accountID, tenantID)
 	return ok, err
 }
 
@@ -106,10 +124,19 @@ func paramValues(params map[string]any, key string) ([]string, error) {
 }
 
 // checkActionScope runs just before an action executes, on its rendered
-// parameters. Whatever account or integration they name must belong to the
-// tenant of the event's account: the relay calls that follow carry no tenant,
-// so nothing downstream would stop a rule from reaching another organisation.
-func checkActionScope(eventAccountID string, params map[string]any) error {
+// parameters. stored is the same step's params as saved in the rule, before
+// rendering.
+//
+// The action may name another account, or a UUID integration linked to another
+// account, only if the rule names that value as written under the same key: the
+// save-time check (checkActionParamAccess) has then verified the author's access
+// to it, and rules saved before that check can only reach what their params
+// spell out. A value produced by a template — from alert labels, annotations or
+// earlier outputs — must be the event's own account. Whatever is named must
+// also belong to the tenant of the event's account: the relay calls that
+// follow carry no tenant, so nothing downstream would stop a rule from
+// reaching another organisation.
+func checkActionScope(eventAccountID string, stored, params map[string]any) error {
 	accounts, err := paramValues(params, actionParamAccountID)
 	if err != nil {
 		return err
@@ -121,9 +148,12 @@ func checkActionScope(eventAccountID string, params map[string]any) error {
 		if _, perr := uuid.Parse(account); perr != nil {
 			return errActionOutsideTenant
 		}
+		if !namedInStoredParams(stored, actionParamAccountID, account) {
+			return errActionOutsideAccount
+		}
 		ok, err := accountsShareTenant(eventAccountID, account)
 		if err != nil {
-			return fmt.Errorf("checking the action's account: %w", err)
+			return fmt.Errorf("%w: checking the action's account: %w", ErrActionScopeUnverified, err)
 		}
 		if !ok {
 			return errActionOutsideTenant
@@ -142,13 +172,72 @@ func checkActionScope(eventAccountID string, params map[string]any) error {
 		}
 		ok, err := integrationInAccountTenant(eventAccountID, datasource)
 		if err != nil {
-			return fmt.Errorf("checking the action's integration: %w", err)
+			return fmt.Errorf("%w: checking the action's integration: %w", ErrActionScopeUnverified, err)
 		}
 		if !ok {
 			return errActionOutsideTenant
 		}
+		if namedInStoredParams(stored, actionParamDatasourceID, datasource) {
+			continue
+		}
+		// The proxy actions run an integration on its linked account when no
+		// account_id is given (resolveAccountIDForIntegration).
+		_, linked, found, err := integrationTenantAndAccount(datasource)
+		if err != nil {
+			return fmt.Errorf("%w: checking the action's integration: %w", ErrActionScopeUnverified, err)
+		}
+		if !found {
+			return errActionOutsideTenant
+		}
+		if linked != "" && !strings.EqualFold(linked, eventAccountID) {
+			return errActionOutsideAccount
+		}
 	}
 	return nil
+}
+
+// namedInStoredParams reports whether the rule's stored params give value, as
+// written, under key. A value with template markup never counts: what it
+// renders to is not what the rule's author was checked against.
+func namedInStoredParams(stored map[string]any, key, value string) bool {
+	values, err := paramValues(stored, key)
+	if err != nil {
+		return false
+	}
+	for _, v := range values {
+		if hasTemplateMarkup(v) {
+			continue
+		}
+		if strings.EqualFold(v, value) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTemplateMarkup(s string) bool {
+	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
+}
+
+// CheckManualActionScope is checkActionScope for an action run on its own
+// (POST /v1/eventrule/execute_action): there is no rule, so the args may name
+// no account or linked integration but accountID, and accountID must belong to
+// tenantID — the action runs with both.
+func CheckManualActionScope(tenantID, accountID string, args map[string]any) error {
+	if _, err := uuid.Parse(accountID); err != nil {
+		return errActionOutsideTenant
+	}
+	if _, err := uuid.Parse(tenantID); err != nil {
+		return errActionOutsideTenant
+	}
+	ok, err := accountInTenant(tenantID, accountID)
+	if err != nil {
+		return fmt.Errorf("%w: checking the account: %w", ErrActionScopeUnverified, err)
+	}
+	if !ok {
+		return errActionOutsideTenant
+	}
+	return checkActionScope(accountID, nil, args)
 }
 
 // accountAccess is the part of *security.SecurityContext the save-time check uses.
