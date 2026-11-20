@@ -25,8 +25,10 @@ func TestGetBillingConfigFromAccount(t *testing.T) {
 	tests := []struct {
 		name        string
 		accountData *string
-		expected    models.BillingConfig
-		expectError bool
+		// accountNumber defaults to "test-account".
+		accountNumber string
+		expected      models.BillingConfig
+		expectError   bool
 	}{
 		{
 			name: "valid billing config",
@@ -99,12 +101,71 @@ func TestGetBillingConfigFromAccount(t *testing.T) {
 			expected:    models.BillingConfig{},
 			expectError: true,
 		},
+		{
+			name: "table name with a backtick",
+			accountData: stringPtr(`{
+				"billing_data": {
+					"billing_project_id": "test-project",
+					"dataset_name": "billing_dataset",
+					"table_name": "t` + "`" + ` WHERE 1=1 --"
+				}
+			}`),
+			expectError: true,
+		},
+		{
+			name: "whitespace-only table name",
+			accountData: stringPtr(`{
+				"billing_data": {
+					"billing_project_id": "test-project",
+					"dataset_name": "billing_dataset",
+					"table_name": "   "
+				}
+			}`),
+			expectError: true,
+		},
+		{
+			name: "dataset name with a space",
+			accountData: stringPtr(`{
+				"billing_data": {
+					"billing_project_id": "test-project",
+					"dataset_name": "billing dataset",
+					"table_name": "gcp_billing_export_v1_1234567890"
+				}
+			}`),
+			expectError: true,
+		},
+		{
+			name: "project id with a backtick",
+			accountData: stringPtr(`{
+				"billing_data": {
+					"billing_project_id": "p` + "`" + `.x",
+					"dataset_name": "billing_dataset",
+					"table_name": "gcp_billing_export_v1_1234567890"
+				}
+			}`),
+			expectError: true,
+		},
+		{
+			name: "account number fallback is validated too",
+			accountData: stringPtr(`{
+				"billing_data": {
+					"dataset_name": "billing_dataset",
+					"table_name": "gcp_billing_export_v1_1234567890"
+				}
+			}`),
+			accountNumber: "bad`account",
+			expectError:   true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			accountNumber := tt.accountNumber
+			if accountNumber == "" {
+				accountNumber = "test-account"
+			}
 			account := providers.Account{
-				AccountNumber: "test-account",
+				AccountNumber: accountNumber,
 				AccountName:   "Test Account",
 				Data:          tt.accountData,
 			}

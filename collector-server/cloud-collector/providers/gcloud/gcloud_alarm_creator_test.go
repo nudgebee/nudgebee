@@ -2,6 +2,7 @@ package gcloud
 
 import (
 	"nudgebee/collector/cloud/providers"
+	"strings"
 	"testing"
 
 	"cloud.google.com/go/monitoring/apiv3/v2/monitoringpb"
@@ -316,6 +317,51 @@ func TestBuildSimpleCondition(t *testing.T) {
 
 	if threshold.ThresholdValue != config.Threshold {
 		t.Errorf("ThresholdValue = %v, want %v", threshold.ThresholdValue, config.Threshold)
+	}
+}
+
+// Dimension values are escaped into the filter's quoted strings, and a
+// dimension name, which is written bare, must be a plain label key.
+func TestBuildSimpleCondition_EscapesDimensions(t *testing.T) {
+	base := providers.AlarmCreationConfig{
+		AlarmName:         "test-alarm",
+		MetricName:        "compute.googleapis.com/instance/cpu/utilization",
+		Period:            60,
+		EvaluationPeriods: 5,
+		Threshold:         80,
+		Statistic:         "Average",
+	}
+	tests := []struct {
+		name       string
+		dim        providers.AlarmDimension
+		wantFilter string // suffix of the filter
+		wantErr    bool
+	}{
+		{"plain", providers.AlarmDimension{Name: "instance_id", Value: "i-1"}, ` AND resource.labels.instance_id="i-1"`, false},
+		{"quote", providers.AlarmDimension{Name: "instance_id", Value: `i" OR metric.type="x`}, ` AND resource.labels.instance_id="i\" OR metric.type=\"x"`, false},
+		{"backslash", providers.AlarmDimension{Name: "instance_id", Value: `i\`}, ` AND resource.labels.instance_id="i\\"`, false},
+		{"name with a quote", providers.AlarmDimension{Name: `instance_id="x" OR a`, Value: "i"}, "", true},
+		{"name with a dot", providers.AlarmDimension{Name: "a.b", Value: "i"}, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := base
+			config.Dimensions = []providers.AlarmDimension{tt.dim}
+			condition, err := buildSimpleCondition(config)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected an error for dimension %+v", tt.dim)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("buildSimpleCondition() unexpected error = %v", err)
+			}
+			filter := condition.GetConditionThreshold().GetFilter()
+			if !strings.HasSuffix(filter, tt.wantFilter) {
+				t.Errorf("filter = %s, want suffix %s", filter, tt.wantFilter)
+			}
+		})
 	}
 }
 

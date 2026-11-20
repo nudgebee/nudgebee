@@ -26,9 +26,9 @@ func TestValidateBigQueryIdentifier(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateBigQueryIdentifier(tt.value, "test field")
+			err := ValidateBigQueryIdentifier(tt.value, "test field")
 			if (err != nil) != tt.wantErr {
-				t.Errorf("validateBigQueryIdentifier(%q) error = %v, wantErr %v", tt.value, err, tt.wantErr)
+				t.Errorf("ValidateBigQueryIdentifier(%q) error = %v, wantErr %v", tt.value, err, tt.wantErr)
 			}
 		})
 	}

@@ -469,7 +469,7 @@ func queryMetric(ctx providers.CloudProviderContext, client *monitoring.MetricCl
 	var metricItems []providers.MetricItem
 
 	// Build the filter string
-	filterStr := fmt.Sprintf("metric.type = \"%s\"", metricType)
+	filterStr := fmt.Sprintf("metric.type = \"%s\"", escapeLogFilterValue(metricType))
 
 	// Get resource label key
 	resourceLabelKey := getResourceLabelKey(filter.ServiceName, filter.ResourceType)
@@ -488,10 +488,10 @@ func queryMetric(ctx providers.CloudProviderContext, client *monitoring.MetricCl
 		serviceName := normalizeServiceName(filter.ServiceName)
 		if serviceName == "compute engine" && locationLabelKey == "zone" {
 			// GCP Monitoring filter syntax: resource.labels.zone = starts_with("us-central1")
-			filterStr += fmt.Sprintf(" AND resource.labels.%s = starts_with(\"%s\")", locationLabelKey, filter.Region)
+			filterStr += fmt.Sprintf(" AND resource.labels.%s = starts_with(\"%s\")", locationLabelKey, escapeLogFilterValue(filter.Region))
 		} else {
 			// Use exact match for other services (GCP MQL syntax)
-			filterStr += fmt.Sprintf(" AND resource.labels.%s = \"%s\"", locationLabelKey, filter.Region)
+			filterStr += fmt.Sprintf(" AND resource.labels.%s = \"%s\"", locationLabelKey, escapeLogFilterValue(filter.Region))
 		}
 	}
 
@@ -503,7 +503,7 @@ func queryMetric(ctx providers.CloudProviderContext, client *monitoring.MetricCl
 		// This is the proper GCP syntax that avoids AND/OR mixing
 		resourceIdList := make([]string, len(filter.ResourceIds))
 		for i, id := range filter.ResourceIds {
-			resourceIdList[i] = fmt.Sprintf("\"%s\"", strings.ReplaceAll(id, "\"", "\\\""))
+			resourceIdList[i] = fmt.Sprintf("\"%s\"", escapeLogFilterValue(id))
 		}
 		filterStr += fmt.Sprintf(" AND resource.labels.%s = one_of(%s)", resourceLabelKey, strings.Join(resourceIdList, ", "))
 	}

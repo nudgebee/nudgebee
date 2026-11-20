@@ -82,6 +82,17 @@ func getBillingConfigFromAccount(account providers.Account) (models.BillingConfi
 		return config, fmt.Errorf("billing_data must include 'dataset_name', 'table_name', and 'billing_project_id' (or account number must be set)")
 	}
 
+	// The three parts are written into a backtick-quoted table reference.
+	for _, part := range []struct{ val, name string }{
+		{config.ProjectID, "project ID"},
+		{config.DatasetID, "dataset ID"},
+		{config.TableID, "table ID"},
+	} {
+		if err := common.ValidateBigQueryIdentifier(part.val, part.name); err != nil {
+			return config, err
+		}
+	}
+
 	return config, nil
 }
 
