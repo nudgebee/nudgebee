@@ -52,9 +52,8 @@ func (a *jobPodAction) Execute(ctx PlaybookActionContext, rawParams map[string]a
 	if err != nil {
 		return nil, fmt.Errorf("job_pod_enricher: list pods: %w", err)
 	}
-	// The agent honours neither `namespace` nor `label_selector` — it answers with
-	// the cluster's pods and leaves the filtering to us, the same way the events
-	// fallback below has to filter on involvedObject. Handing that list straight to
+	// Agents older than 0.1.26 honour neither `namespace` nor `label_selector` —
+	// they answer with the cluster's pods and leave the filtering to us. Handing that list straight to
 	// pickFailedPodName made it pick the first failing pod *anywhere*: measured on
 	// 2026-09-23, 287 of 292 job_failure findings on dev and 2959 of 2972 on prod
 	// carried another workload's logs (a Job in `nudgebee` captioned with a
@@ -107,17 +106,10 @@ func (a *jobPodAction) Execute(ctx PlaybookActionContext, rawParams map[string]a
 		}
 	}
 
-	// Fallback — return the failed pod's events as a table. The agent ignores
-	// field_selector so we fetch the namespace's events and filter
-	// client-side on involvedObject (same pattern as resource_events).
-	eventsData, _, err := getResourceViaRelay(ctx, map[string]any{
-		"resource_type":  "events",
-		"group":          "",
-		"version":        "v1",
-		"namespace":      []string{namespace},
-		"all_namespaces": false,
-		"name":           []string{},
-	})
+	// Fallback — return the failed pod's events as a table. The API server
+	// selects them by name; the filter below covers agents older than 0.1.26,
+	// which ignore field_selector.
+	eventsData, _, err := getResourceViaRelay(ctx, objectEventsParams(podName, namespace))
 	if err != nil {
 		ctx.GetLogger().Warn("job_pod_enricher: events fallback failed", "error", err)
 		return nil, fmt.Errorf("job_pod_enricher: %w", err)
