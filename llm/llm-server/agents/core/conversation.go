@@ -2317,6 +2317,14 @@ var saveSkillCommandReferencesFn = func(accountId, conversationId, messageId, ag
 	return GetConversationDao().SaveAgentReferences(accountId, conversationId, messageId, agentId, refs)
 }
 
+// unresumableMessageNote is what a message says when the agent that was answering
+// it can't be found to resume it. Dead-worker recovery lands here for every agent
+// built per request instead of kept in the catalogue — the dashboard builder,
+// metrics_query — since a restart mid-answer leaves nothing to rebuild it from.
+// Worded to hold on the other path here too, a client-tool resume whose agent was
+// disabled meanwhile. The user reads it in the chat or the Generate dashboard dialog (#41917).
+const unresumableMessageNote = "This answer stopped before it finished and can't be picked up again. Please try again."
+
 func HandleConversationMessageRequest(ctx *security.RequestContext, accountId, conversationId, messageId string, resumeAgentId ...string) (NBAgentResponse, error) {
 	history := GetConversationDao()
 	conversationMessage, err := history.GetConversationMessage(messageId, accountId, conversationId)
@@ -2410,7 +2418,7 @@ func HandleConversationMessageRequest(ctx *security.RequestContext, accountId, c
 	agent, ok := GetNBAgent(ctx, agentName, conversation.AccountID.String(), AgentStatusEnabled)
 	if !ok {
 		slog.Error("conversation: unable to get agent, marking conversation as killed", "conversation_id", conversationId, "message", conversationMessage.ID.String(), "agentName", agentName)
-		err = history.UpdateConversationMessage(conversationMessage.ID.String(), "error: unable to identify agent", ConversationStatusFailed)
+		err = history.UpdateConversationMessage(conversationMessage.ID.String(), unresumableMessageNote, ConversationStatusFailed)
 		if err != nil {
 			slog.Error("conversation: unable to update message status", "error", err, "message", conversationMessage.ID.String())
 		}

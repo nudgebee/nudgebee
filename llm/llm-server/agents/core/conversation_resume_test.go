@@ -70,6 +70,8 @@ type recordingDao struct {
 	msg                      ConversationMessage
 	statusUpdates            []ConversationStatus
 	messageUpdateStatusCalls []ConversationStatus
+	messageResponses         []string
+	agents                   []ConversationAgent
 }
 
 func (r *recordingDao) GetConversationMessage(id, accountId, conversationId string) (ConversationMessage, error) {
@@ -92,11 +94,12 @@ func (r *recordingDao) UpdateConversationMessage(id, response string, status Con
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.messageUpdateStatusCalls = append(r.messageUpdateStatusCalls, status)
+	r.messageResponses = append(r.messageResponses, response)
 	return nil
 }
 
 func (r *recordingDao) ListConversationAgents(messageId, agentId string) ([]ConversationAgent, error) {
-	return nil, nil
+	return r.agents, nil
 }
 
 // Stubs hit only by edge paths the test cases below don't reach; left as
@@ -216,4 +219,47 @@ func TestHandleConversationMessageRequest_TerminalConversationReturnsEarly(t *te
 	// status (one UpdateConversationMessage call expected, with status=Completed).
 	require.Len(t, dao.messageUpdateStatusCalls, 1, "expected one message-status sync to terminal conversation status")
 	assert.Equal(t, ConversationStatusCompleted, dao.messageUpdateStatusCalls[0])
+}
+
+// TestHandleConversationMessageRequest_AgentBuiltPerRequestFailsWithReadableNote covers #41917:
+// a worker restart mid-generation sends a Generate-dashboard turn through recovery, which
+// looks dashboard_builder up in the agent catalogue. It was never registered there (the
+// endpoint builds it per request), so the turn can't be resumed — and the dialog showed
+// the stored text verbatim: "error: unable to identify agent".
+func TestHandleConversationMessageRequest_AgentBuiltPerRequestFailsWithReadableNote(t *testing.T) {
+	original := GetConversationDao()
+	defer SetConversationDao(original)
+
+	convID := uuid.New()
+	msgID := uuid.New()
+	accountID := uuid.New()
+	source := ConversationSourceDashboardBuilder
+
+	dao := &recordingDao{
+		conv: Conversation{
+			ID:        convID,
+			Status:    ConversationStatusInProgress,
+			TenantID:  uuid.New(),
+			AccountID: accountID,
+			UserID:    uuid.New(),
+			Source:    &source,
+		},
+		msg: ConversationMessage{
+			ID:             msgID,
+			ConversationID: convID,
+			AccountID:      accountID,
+			Status:         ConversationStatusInProgress,
+			MessageType:    string(MessageTypeGeneration),
+		},
+		agents: []ConversationAgent{{MessageID: msgID, AgentName: "dashboard_builder"}},
+	}
+	SetConversationDao(dao)
+
+	resp, err := HandleConversationMessageRequest(security.NewRequestContextForSuperAdmin(), accountID.String(), convID.String(), msgID.String())
+	require.NoError(t, err)
+
+	assert.Equal(t, ConversationStatusFailed, resp.Status)
+	require.Equal(t, []string{unresumableMessageNote}, dao.messageResponses,
+		"the failed turn must tell the user it stopped and to try again, not name an internal lookup")
+	assert.Equal(t, []ConversationStatus{ConversationStatusFailed}, dao.statusUpdates)
 }
