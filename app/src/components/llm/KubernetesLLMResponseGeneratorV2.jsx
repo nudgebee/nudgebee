@@ -23,7 +23,7 @@ import { useConversationSuggestions } from '@hooks/useConversationSuggestions';
 import { useLLMInvestigationControl } from '@hooks/useLLMInvestigationControl';
 import { useTokenUsage } from '@hooks/useTokenUsage';
 import { useFollowLatest } from '@hooks/useFollowLatest';
-import { getUserSession, hasReadAccess, hasPermission, hasFeatureAccess } from '@lib/auth';
+import { getUserSession, hasReadAccess, hasPermission, hasGrantOnAccount, canRunAI, hasFeatureAccess } from '@lib/auth';
 import { applyFiltersOnRouter } from '@lib/router';
 import { Avatar, Box, CircularProgress, Typography } from '@mui/material';
 import { Divider } from '@ui/Divider';
@@ -613,8 +613,11 @@ const KubernetesLLMResponseGenerator = ({
         return false;
       }
 
-      // Verify user has access to the account before starting investigation
-      if (accountId && !hasReadAccess(accountId)) {
+      // Verify user has access to the account before starting investigation.
+      // canRunAI also accepts an ai_misc:Execute custom grant (bare or bound to
+      // this account) — hasReadAccess alone only sees built-in roles, which
+      // left every pure custom-role holder unable to send a single message.
+      if (accountId && !canRunAI(accountId)) {
         snackbar.error('You do not have permission to perform this action');
         return false;
       }
@@ -864,7 +867,7 @@ const KubernetesLLMResponseGenerator = ({
       // outstanding. Keep the submitted draft in the pending list, not the composer.
       // A new conversation still needs its server identity before it can queue.
       if (canQueueMessages) {
-        if (accountId && !hasReadAccess(accountId)) {
+        if (accountId && !canRunAI(accountId)) {
           snackbar.error('You do not have permission to perform this action');
           return false;
         }
@@ -933,10 +936,17 @@ const KubernetesLLMResponseGenerator = ({
         if (!currentlyProcessingQuestion) {
           // Verify user has access to the account before loading conversation.
           // Mirror the backend gate for ai_get_conversation_v3 (CanReadAccountData
-          // → HasAccountAccess OR an ai_conversations Read/Write custom grant):
-          // hasReadAccess only sees built-in-role account lists, so without this a
-          // pure custom-role holder is falsely blocked here before the fetch runs.
-          if (accountId && !hasReadAccess(accountId) && !hasPermission('ai_conversations', 'Read') && !hasPermission('ai_conversations', 'Write')) {
+          // → HasAccountAccess OR an ai_conversations Read/Write custom grant, bare
+          // or bound to this account): hasReadAccess only sees built-in-role
+          // account lists, so without this a pure custom-role holder is falsely
+          // blocked here before the fetch runs.
+          if (
+            accountId &&
+            !hasReadAccess(accountId) &&
+            !hasPermission('ai_conversations', 'Read') &&
+            !hasPermission('ai_conversations', 'Write') &&
+            !hasGrantOnAccount('ai_conversations', 'Read', accountId)
+          ) {
             snackbar.error('You do not have permission to access this conversation');
             uiDispatch({ type: 'CLEAR_CONVERSATION' });
             if (!popup) {

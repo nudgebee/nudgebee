@@ -32,7 +32,15 @@ import IncidentsTab from '@components/troubleshoot/IncidentsTab';
 import { useRouter } from 'next/router';
 import { clearPersistedFilters } from '@hooks/usePersistedFilters';
 import { getLast24Hrs } from '@lib/datetime';
-import { isGrantsOnlyUser, hasPermission, hasFeatureAccess, missingPermissionMessage, getCurrentTenant } from '@lib/auth';
+import {
+  isGrantsOnlyUser,
+  hasPermission,
+  hasGrantOnAccount,
+  hasAnyAccountScopedGrant,
+  hasFeatureAccess,
+  missingPermissionMessage,
+  getCurrentTenant,
+} from '@lib/auth';
 
 // Knowledge Graph pulls in reactflow and only renders under the third tab, so a
 // static import shipped the graph bundle in this page's chunk for every visitor
@@ -158,7 +166,21 @@ const TroubleshootPage = () => {
   // hidden) with a request-access tooltip.
   const grantsOnlyUser = isGrantsOnlyUser();
   const canAccessEvents = !grantsOnlyUser || hasPermission('events', 'Read');
-  const canAccessInvestigations = !grantsOnlyUser || hasPermission('ai_conversations', 'Read');
+  // Also accepts a grant bound to one of the page's scoped accounts — the
+  // sidebar's own gate on this row (layout/index.jsx) already does, via
+  // hasGrantOnAccount; this tab's check had drifted to the bare grant alone.
+  // The page can land with no accountIds at all (an all-accounts view, whose
+  // query itself narrows to the accessible accounts) — there having a grant on
+  // ANY account is the right question, not a specific one.
+  const scopedAccountIds = String(router.query.accountIds ?? '')
+    .split(',')
+    .filter(Boolean);
+  const canAccessInvestigations =
+    !grantsOnlyUser ||
+    hasPermission('ai_conversations', 'Read') ||
+    (scopedAccountIds.length > 0
+      ? scopedAccountIds.some((accountId) => hasGrantOnAccount('ai_conversations', 'Read', accountId))
+      : hasAnyAccountScopedGrant('ai_conversations', 'Read'));
   const canAccessKg = !grantsOnlyUser || hasPermission('kg', 'Read');
 
   // The Incidents tab follows the tenant's INCIDENT_RECORD flag.

@@ -579,6 +579,17 @@ export function hasGrantOnAccount(module: string, permissionClass: 'Read' | 'Wri
   return holdsGrant(userData?.boundGrants?.[accountId], module, permissionClass);
 }
 
+// Does the holder have (module, class) bound to AT LEAST ONE account (any
+// one)? For a cross-account surface deciding whether to show at all before it
+// knows which accounts apply (its own query then narrows to the accessible
+// ones server-side) — hasGrantOnAccount answers the single-account question,
+// this answers "is there any account this could possibly show".
+export function hasAnyAccountScopedGrant(module: string, permissionClass: 'Read' | 'Write' | 'Execute'): boolean {
+  if (!isCustomRolesEnabled() || !ACCOUNT_BOUND_MODULES.has(module)) return false;
+  const boundGrants: Record<string, string[]> = userData?.boundGrants ?? {};
+  return Object.values(boundGrants).some((grants) => holdsGrant(grants, module, permissionClass));
+}
+
 // Account-read check for a custom-role holder (mirrors hasReadAccess for a
 // built-in one). Not folded into hasGrantOnAccount: `accounts` isn't in
 // ACCOUNT_BOUND_MODULES, so this reads boundGrants directly.
@@ -612,6 +623,13 @@ export function hasIntegrationScopedPermission(module: string, permissionClass: 
 export function canOnAccount(module: string, permissionClass: 'Read' | 'Write', accountId?: string, namespace?: string): boolean {
   const builtIn = permissionClass === 'Read' ? hasReadAccess(accountId, namespace) : hasWriteAccess(accountId, namespace);
   return builtIn || hasGrantOnAccount(module, permissionClass, accountId);
+}
+
+// May the current user run an AI chat/investigation against accountId? Mirrors
+// backend CanRunAI (security_context.go): built-in read access, or an
+// ai_misc:Execute custom grant (bare tenant-wide or bound to the account).
+export function canRunAI(accountId?: string): boolean {
+  return hasReadAccess(accountId) || hasPermission('ai_misc', 'Execute') || hasGrantOnAccount('ai_misc', 'Execute', accountId);
 }
 
 // Backend `tickets_create` (app/src/lib/actions.yaml) authorizes every *_readonly
