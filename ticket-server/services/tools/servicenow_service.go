@@ -1270,7 +1270,7 @@ func AddServiceNowIncidentComment(ctx *gin.Context, configuration models.TicketC
 		commentText = fmt.Sprintf(
 			"Found *%s* again at *%s*\n\n*Description:*\n%s",
 			ticket.Title,
-			time.Now().Format("02 Jan 2006 15:04:05"),
+			foundAgainAt(time.Now()),
 			ticket.Description,
 		)
 	}
