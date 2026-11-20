@@ -26,7 +26,7 @@ import (
 func RunUnusedPVCScan(ctx *security.RequestContext, account ScanAccount) error {
 	logger := ctx.GetLogger().With("scanner", "unused_pvc", "account_id", account.AccountID, "tenant_id", account.TenantID)
 
-	pods, err := fetchK8sList(account.AccountID, "pods", "", "v1", true)
+	pods, err := fetchK8sList(account.AccountID, "pods", "", "v1", true, unusedPVCPodFields...)
 	if err != nil {
 		return withReason(reasonResourcesNotRead, fmt.Errorf("unused_pvc: list pods: %w", err))
 	}
@@ -70,18 +70,27 @@ func RunUnusedPVCScan(ctx *security.RequestContext, account ScanAccount) error {
 // `allNamespaces=true` for namespaced kinds (pods, pvcs);
 // `allNamespaces=false` for cluster-scoped (persistentvolumes) — the agent
 // rejects all_namespaces=true on cluster-scoped resources.
-func fetchK8sList(accountID, resourceType, group, version string, allNamespaces bool) ([]map[string]any, error) {
+//
+// fields, when given, asks the agent for only those dotted camelCase paths of
+// each object (plus its identity); a cluster's whole pod list otherwise outgrows
+// what the relay can carry. Older agents ignore it and send whole objects,
+// which parse the same.
+func fetchK8sList(accountID, resourceType, group, version string, allNamespaces bool, fields ...string) ([]map[string]any, error) {
+	params := map[string]any{
+		"group":          group,
+		"version":        version,
+		"resource_type":  resourceType,
+		"all_namespaces": allNamespaces,
+	}
+	if len(fields) > 0 {
+		params["fields"] = fields
+	}
 	resp, err := relay.Execute(relay.RelayExecuteRequest{
 		Body: relay.ActionExecuteBody{
-			AccountID:  accountID,
-			ActionName: "get_resource",
-			ActionParams: map[string]any{
-				"group":          group,
-				"version":        version,
-				"resource_type":  resourceType,
-				"all_namespaces": allNamespaces,
-			},
-			Origin: "scan_orchestrator",
+			AccountID:    accountID,
+			ActionName:   "get_resource",
+			ActionParams: params,
+			Origin:       "scan_orchestrator",
 		},
 		NoSinks:        true,
 		Cache:          false,

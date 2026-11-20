@@ -30,7 +30,7 @@ import (
 func RunSecretEnvExposureScan(ctx *security.RequestContext, account ScanAccount) error {
 	logger := ctx.GetLogger().With("scanner", "secret_env_exposure", "account_id", account.AccountID, "tenant_id", account.TenantID)
 
-	pods, err := fetchK8sList(account.AccountID, "pods", "", "v1", true)
+	pods, err := fetchK8sList(account.AccountID, "pods", "", "v1", true, secretEnvPodFields...)
 	if err != nil {
 		return withReason(reasonResourcesNotRead, fmt.Errorf("secret_env_exposure: list pods: %w", err))
 	}
@@ -38,7 +38,7 @@ func RunSecretEnvExposureScan(ctx *security.RequestContext, account ScanAccount)
 	// ReplicaSets are the pod → Deployment hop. A cluster where this fetch
 	// fails (RBAC gap, agent hiccup) still gets findings — they just anchor on
 	// the ReplicaSet instead of the Deployment — so degrade rather than abort.
-	replicaSets, err := fetchK8sList(account.AccountID, "replicasets", "apps", "v1", true)
+	replicaSets, err := fetchK8sList(account.AccountID, "replicasets", "apps", "v1", true, secretEnvReplicaSetFields...)
 	if err != nil {
 		logger.Warn("secret_env_exposure: list replicasets failed, findings will anchor on ReplicaSets", "error", err)
 		replicaSets = nil

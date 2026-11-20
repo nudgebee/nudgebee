@@ -64,6 +64,9 @@ func (s *K8sSource) fetchWorkloadConfigSecretRefs(ctx context.Context, req *core
 	}
 
 	for _, f := range fetches {
+		// Only the fields read below; a whole cluster's pod and ReplicaSet specs
+		// otherwise outgrow what the relay can carry. Older agents ignore
+		// `fields` and send whole objects, which parse the same.
 		relayRequest := relay.RelayExecuteRequest{
 			NoSinks: false,
 			Cache:   false,
@@ -75,6 +78,7 @@ func (s *K8sSource) fetchWorkloadConfigSecretRefs(ctx context.Context, req *core
 					"version":        "v1",
 					"resource_type":  f.Resource,
 					"all_namespaces": true,
+					"fields":         workloadRefFields(f.Kind),
 				},
 			},
 		}
@@ -157,6 +161,40 @@ func hasOwnerReferences(md map[string]interface{}) bool {
 		}
 	}
 	return false
+}
+
+// workloadRefFields is what fetchWorkloadConfigSecretRefs reads from an object
+// of kind: the pod spec's refs at the path extractPodTemplateSpec walks, plus a
+// Pod's owners. Keep it in step with refsFromPodSpec — a field read there but not
+// asked for here is silently missing on agents that honour `fields`
+// (TestWorkloadRefFieldsCoverWhatIsRead fails when they drift).
+func workloadRefFields(kind string) []string {
+	specPath := "spec.template.spec"
+	switch kind {
+	case "Pod":
+		specPath = "spec"
+	case "CronJob":
+		specPath = "spec.jobTemplate.spec.template.spec"
+	}
+	fields := podSpecRefFields(specPath)
+	if kind == "Pod" {
+		fields = append(fields, "metadata.ownerReferences")
+	}
+	return fields
+}
+
+// podSpecRefFields lists the parts of the pod spec at specPath that
+// refsFromPodSpec reads.
+func podSpecRefFields(specPath string) []string {
+	return []string{
+		specPath + ".volumes.configMap",
+		specPath + ".volumes.secret",
+		specPath + ".volumes.projected",
+		specPath + ".containers.env",
+		specPath + ".containers.envFrom",
+		specPath + ".initContainers.env",
+		specPath + ".initContainers.envFrom",
+	}
 }
 
 // extractPodTemplateSpec navigates the workload object to the pod spec.
