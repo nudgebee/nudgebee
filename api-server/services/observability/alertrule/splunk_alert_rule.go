@@ -65,18 +65,21 @@ func (s *SplunkAlertRuleSource) UpdateAlertRule(ctx *security.RequestContext, ex
 	url := fmt.Sprintf("https://api.%s.signalfx.com/v2/detector/%s", splunkCfg.Realm, externalRuleId)
 	headers := splunkHeaders(splunkCfg.AccessToken)
 
-	// The PUT replaces the detector's rules, notifications included. A failed
-	// lookup must not drop a webhook that works, so the detector keeps the
-	// notifications it has; if those cannot be read either, the update fails
-	// rather than silently cutting the detector off from Nudgebee.
-	notifications, err := splunkWebhookNotifications(ctx, splunkCfg, config.AccountId)
+	// The PUT replaces the detector's rules, notifications included, so it is
+	// sent with the notifications the detector has now: email, Slack or other
+	// recipients a customer added in Splunk survive an edit in Nudgebee. If those
+	// cannot be read, the update fails rather than deleting them. This account's
+	// webhook is added when the detector lacks it; a failed webhook lookup keeps
+	// the detector's notifications as they are.
+	current, err := getSplunkDetectorNotifications(url, headers)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the Splunk detector's notifications: %w", err)
+	}
+	ours, err := splunkWebhookNotifications(ctx, splunkCfg, config.AccountId)
 	if err != nil {
 		ctx.GetLogger().Warn("splunk detector: cannot look up the Nudgebee webhook; keeping the detector's notifications", "error", err, "account_id", config.AccountId)
-		if notifications, err = getSplunkDetectorNotifications(url, headers); err != nil {
-			return nil, fmt.Errorf("failed to read the Splunk detector's notifications: %w", err)
-		}
 	}
-	detector := buildSplunkDetector(config, notifications)
+	detector := buildSplunkDetector(config, mergeSplunkNotifications(current, ours))
 
 	resp, err := common.HttpPut(url, common.HttpWithHeaders(headers), common.HttpWithJsonBody(detector))
 	if err != nil {
@@ -247,6 +250,28 @@ func getSplunkDetectorNotifications(detectorURL string, headers map[string]strin
 		return nil, fmt.Errorf("splunk API error (status %d): %s", resp.StatusCode, string(body))
 	}
 	return parseSplunkDetectorNotifications(body)
+}
+
+// mergeSplunkNotifications returns ours (this account's webhook notifications)
+// followed by every notification in current that is not one of them, in
+// current's order. A notification is ours when it is a Webhook with one of ours'
+// credentialIds; anything else, including a webhook the customer added, is kept.
+func mergeSplunkNotifications(current, ours []map[string]any) []map[string]any {
+	merged := make([]map[string]any, 0, len(ours)+len(current))
+	merged = append(merged, ours...)
+	mine := map[string]bool{}
+	for _, n := range ours {
+		if id, ok := n["credentialId"].(string); ok {
+			mine[id] = true
+		}
+	}
+	for _, n := range current {
+		if id, ok := n["credentialId"].(string); ok && n["type"] == "Webhook" && mine[id] {
+			continue
+		}
+		merged = append(merged, n)
+	}
+	return merged
 }
 
 // parseSplunkDetectorNotifications returns the notifications of a detector's

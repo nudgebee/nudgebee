@@ -51,6 +51,42 @@ func TestParseSplunkDetectorNotifications_KeepsTheRulesNotifications(t *testing.
 	}, got)
 }
 
+// Editing a rule in Nudgebee replaces the detector's rules, notifications included.
+// Recipients a customer added in Splunk must survive it; only this account's
+// webhook is Nudgebee's to set, and it is listed once.
+func TestMergeSplunkNotifications_KeepsTheCustomersRecipients(t *testing.T) {
+	current := []map[string]any{
+		{"type": "Email", "email": "oncall@example.com"},
+		{"type": "Webhook", "credentialId": "cred-mine"},
+		{"type": "Slack", "credentialId": "slack-1", "channel": "#alerts"},
+		{"type": "Webhook", "credentialId": "cred-customer"},
+	}
+	ours := []map[string]any{{"type": "Webhook", "credentialId": "cred-mine"}}
+
+	assert.Equal(t, []map[string]any{
+		{"type": "Webhook", "credentialId": "cred-mine"},
+		{"type": "Email", "email": "oncall@example.com"},
+		{"type": "Slack", "credentialId": "slack-1", "channel": "#alerts"},
+		{"type": "Webhook", "credentialId": "cred-customer"},
+	}, mergeSplunkNotifications(current, ours))
+}
+
+func TestMergeSplunkNotifications_AddsTheWebhookTheDetectorLacks(t *testing.T) {
+	current := []map[string]any{{"type": "Email", "email": "oncall@example.com"}}
+	ours := []map[string]any{{"type": "Webhook", "credentialId": "cred-mine"}}
+	assert.Equal(t, []map[string]any{
+		{"type": "Webhook", "credentialId": "cred-mine"},
+		{"type": "Email", "email": "oncall@example.com"},
+	}, mergeSplunkNotifications(current, ours))
+
+	// No webhook found for the account: the detector keeps what it has.
+	assert.Equal(t, current, mergeSplunkNotifications(current, []map[string]any{}))
+
+	got := mergeSplunkNotifications([]map[string]any{}, []map[string]any{})
+	assert.NotNil(t, got, "an empty list serialises as [], not null")
+	assert.Empty(t, got)
+}
+
 func TestParseSplunkDetectorNotifications_NoRulesIsEmptyNotNull(t *testing.T) {
 	got, err := parseSplunkDetectorNotifications([]byte(`{"id": "DET-1"}`))
 	require.NoError(t, err)
