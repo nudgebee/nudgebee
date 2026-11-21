@@ -10,7 +10,8 @@ import useAdminAction from './useAdminAction';
 import { listCustomRoles, getPermissionCatalog } from '@api1/roles';
 import Tooltip from '@ui/Tooltip';
 import Chip from '@ui/Chip';
-import EffectivePermissionsList, { groupEffectivePermissions } from './EffectivePermissionsList';
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
+import EffectivePermissionsModal, { createRoleGrantTracker } from './EffectivePermissionsModal';
 import RoleChip from './RoleChip';
 import UserGroupUsers from './UserGroupUsers';
 import Datetime from '@shared/format/Datetime';
@@ -21,12 +22,54 @@ import { Button as DsButton } from '@ui/Button';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { safeJSONParse, snakeToTitleCase } from 'src/utils/common';
 import { builtInRoleLabel } from '@lib/systemRoleGrants';
+import { PROVIDER_GRANT_MODULE_PREFIX } from '@lib/integrationProviderGrants';
 import PropTypes from 'prop-types';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from 'src/utils/colors';
-import { formatModuleName } from '@shared/settings/PermissionMatrix';
 
 const MAX_VISIBLE_CUSTOM_ROLES = 2;
+
+// The Permissions cell: a "Permissions · N" chip that opens
+// EffectivePermissionsModal over every grant the group holds, role-tabbed and
+// scope-tabbed. Same idiom as AllUsers.jsx's Permissions cell.
+function GroupPermissionsCell({ groupId, groupName, roleEntries, unionSize, catalog, systemRoles }) {
+  const [open, setOpen] = useState(false);
+  if (unionSize === 0) {
+    return <Text value='-' />;
+  }
+  return (
+    <>
+      <Chip
+        variant='action'
+        size='xs'
+        tone='agent'
+        icon={<VisibilityOutlinedIcon style={{ fontSize: '16px' }} />}
+        onClick={() => setOpen(true)}
+        data-testid={`group-permissions-${groupId}`}
+      >
+        Permissions · {unionSize}
+      </Chip>
+      {open && (
+        <EffectivePermissionsModal
+          onClose={() => setOpen(false)}
+          title={`${groupName} — effective permissions`}
+          roleEntries={roleEntries}
+          catalog={catalog}
+          systemRoles={systemRoles}
+        />
+      )}
+    </>
+  );
+}
+
+GroupPermissionsCell.propTypes = {
+  groupId: PropTypes.string.isRequired,
+  groupName: PropTypes.string,
+  roleEntries: PropTypes.array.isRequired,
+  unionSize: PropTypes.number.isRequired,
+  catalog: PropTypes.array.isRequired,
+  systemRoles: PropTypes.array.isRequired,
+};
 
 function UserGroup({ groupNames = [], onUserUpdate }) {
   const [groupModalVisible, setGroupModalVisible] = React.useState(false);
@@ -40,15 +83,22 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
   const [perPage, setPerPage] = useState(apiUserManagement.getUserPreferencesTablePageSize());
   const [accounts, setAccounts] = useState({});
   const [integrationLabels, setIntegrationLabels] = useState({});
+  // entity_id -> lowercased integration type ("datadog", "postgresql", ...),
+  // so an integration-scoped custom-role binding's grants can be filtered to
+  // just that entry's own type — see permissionsRoleEntries below.
+  const [integrationTypes, setIntegrationTypes] = useState({});
   const [groupFdqn, setGroupFdqn] = useState([]);
   // Dynamic-RBAC custom roles held by each group. These live in
   // custom_role_assignments, NOT in the group_roles blob usergroups_list
   // returns — so a group whose only role is a custom one rendered an empty
   // Roles cell until this was joined in client-side.
   const [customRoles, setCustomRoles] = useState([]);
-  // Built-in roles' derived grant sets, for the Roles cell's consolidated
-  // effective-permissions tooltip (same idea as AllUsers.jsx's Role cell).
+  // Built-in roles' derived grant sets, for the Permissions cell's consolidated
+  // effective-permissions modal (same idea as AllUsers.jsx's Permissions cell).
   const [systemRoles, setSystemRoles] = useState([]);
+  // Module → {scope, actions} catalog, for the Permissions modal's scope tabs
+  // and its ✓ action-list hover. Same source as systemRoles.
+  const [catalog, setCatalog] = useState([]);
 
   const handleEditGroupModal = (event, groupData) => {
     event.stopPropagation();
@@ -110,6 +160,12 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
           return acc;
         }, {})
       );
+      setIntegrationTypes(
+        rows.reduce((acc, i) => {
+          acc[i.id] = (i.type ?? '').toLowerCase();
+          return acc;
+        }, {})
+      );
     });
   }, []);
 
@@ -130,7 +186,10 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
         console.error('Failed to load custom roles for the groups list:', err);
       });
     getPermissionCatalog()
-      .then((res) => setSystemRoles(res?.systemRoles ?? []))
+      .then((res) => {
+        setSystemRoles(res?.systemRoles ?? []);
+        setCatalog(res?.catalog ?? []);
+      })
       .catch((err) => {
         console.error('Failed to load the permission catalog for the groups list:', err);
       });
@@ -199,6 +258,9 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
                 <Text value={item.group_roles.map((r) => r.role).join(', ')} sx={{ maxWidth: ds.space.mul(0, 100), overflowWrap: 'normal' }} />
               ),
             },
+            // Permissions placeholder — filled in by the enrichment effect below
+            // (ug[5]) once systemRolePermsByKey/customRolesByGroup resolve.
+            { component: <Text value='-' /> },
             { component: <Datetime value={item?.created_at} baseDate={new Date()} /> },
             {
               component: (
@@ -330,71 +392,66 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
       const visibleCustomRoleEntries = customRoleEntries.slice(0, MAX_VISIBLE_CUSTOM_ROLES);
       const hiddenCustomRoleEntries = customRoleEntries.slice(MAX_VISIBLE_CUSTOM_ROLES);
       const hasAnyRole = !!builtinTenantRole || builtinAccountRoles.length > 0 || builtinNamespaceRoles.length > 0 || customRoleEntries.length > 0;
-      // Union of every grant the group holds — built-in roles (namespace,
-      // account, tenant) plus every bound custom role's grants — as
-      // "<module>:<class>" keys. Shown on hover so an admin can read the
-      // group's effective access without reconstructing it from the role list
-      // by hand (same idea as AllUsers.jsx's Role cell). An integration-scoped
-      // binding (entry.integrationId) only counts its integrations.<type>
-      // grants: that is the only module shape anything (canManageIntegrationProvider,
-      // MayUseIntegration, the Integrations list's row filter) ever checks
-      // against an integration id — a grant on any other module (accounts,
-      // events, security, ...) does nothing once bound to one entry, so
-      // counting it here would show capability the binding doesn't actually
-      // confer. Tenant-wide and account-scoped bindings still count every
-      // grant the role carries.
-      const effectivePermissions = (() => {
-        const grants = new Set();
-        for (const p of [...namespacePermission, ...accountPermission, ...tenantPermission]) {
-          for (const g of systemRolePermsByKey.get(p.role) ?? []) grants.add(g);
+      // Every grant the group holds, bucketed by which role granted it —
+      // built-in roles keyed by role type, custom roles merged into one
+      // "Custom Roles" bucket. An integration-scoped binding only counts its
+      // integrations.<type> grants (canManageIntegrationProvider only honors
+      // those tenant-wide or integration-scoped) — any other module does
+      // nothing once bound to one entry.
+      const { roleEntries: permissionsRoleEntries, unionSize: permissionsUnionSize } = (() => {
+        const tracker = createRoleGrantTracker();
+        for (const p of tenantPermission) {
+          const roleLabel = builtInRoleLabel(p.role, snakeToTitleCase(p.role));
+          for (const key of systemRolePermsByKey.get(p.role) ?? []) {
+            const [module, cls] = key.split(':');
+            tracker.addBuiltInGrant(p.role, roleLabel, module, cls, 'tenant');
+          }
+        }
+        for (const p of accountPermission) {
+          const scope = { id: p.entity_id, label: accounts[p.entity_id] || p.entity_id };
+          const roleLabel = builtInRoleLabel(p.role, snakeToTitleCase(p.role));
+          for (const key of systemRolePermsByKey.get(p.role) ?? []) {
+            const [module, cls] = key.split(':');
+            tracker.addBuiltInGrant(p.role, roleLabel, module, cls, scope);
+          }
+        }
+        for (const p of namespaceAccountMap) {
+          const scope = { id: p.entity_id, label: `${p.entity_name} / ${p.entity_namespace}` };
+          const roleLabel = builtInRoleLabel(p.role, snakeToTitleCase(p.role));
+          for (const key of systemRolePermsByKey.get(p.role) ?? []) {
+            const [module, cls] = key.split(':');
+            tracker.addBuiltInGrant(p.role, roleLabel, module, cls, scope);
+          }
         }
         for (const entry of customRolesByGroup.get(groupId) ?? []) {
           const role = customRoles.find((r) => r.id === entry.roleId);
+          const scope = entry.integrationId
+            ? { id: entry.integrationId, label: integrationLabels[entry.integrationId] || entry.integrationId }
+            : entry.accountId
+            ? { id: entry.accountId, label: accounts[entry.accountId] || entry.accountId }
+            : 'tenant';
+          // An integration-scoped binding ties the role to one entry of one
+          // TYPE — the role's grants for a DIFFERENT integration type (e.g.
+          // PostgreSQL, from the same role that also grants Datadog) don't
+          // apply to this entry, so they're excluded too, not just non-
+          // integration modules.
+          const entryModule = entry.integrationId ? `${PROVIDER_GRANT_MODULE_PREFIX}${integrationTypes[entry.integrationId] ?? ''}` : null;
           for (const p of role?.permissions ?? []) {
-            if (entry.integrationId && !p.module.startsWith('integrations.')) continue;
-            grants.add(`${p.module}:${p.class}`);
+            if (entry.integrationId && p.module !== entryModule) continue;
+            // An account-bound assignment can't confer an integrations.<type> grant either.
+            if (entry.accountId && p.module.startsWith('integrations.')) continue;
+            tracker.addCustomGrant(p.module, p.class, scope);
           }
         }
-        return groupEffectivePermissions(grants);
+        return { roleEntries: tracker.getRoleEntries(), unionSize: tracker.getUnionSize() };
       })();
-      const totalGrants = effectivePermissions.reduce((sum, p) => sum + p.classes.length, 0);
-      const permissionsSummary = effectivePermissions.length > 0 && (
-        <Tooltip
-          variant='explainer'
-          title={`Effective permissions — ${totalGrants} ${totalGrants === 1 ? 'grant' : 'grants'}`}
-          // The list's module names + up to 3 chips + a copy icon need more room
-          // than the default auto-width, which can't measure text inside Text/Chip
-          // (it only walks JSX children, not the `value` prop) and falls back to
-          // 300px. minWidth keeps a short grant list from rendering narrower than
-          // the chip row needs; maxWidth caps a long module name.
-          tooltipStyle={{ minWidth: '380px', maxWidth: '440px' }}
-          desc={
-            // stopPropagation: MUI portals the tooltip content to document.body,
-            // but React still bubbles the click through the component tree
-            // rather than the DOM tree — without this, clicking inside the
-            // list (or typing in its search box) also toggled the table row's
-            // expand/collapse underneath it. Scrolling is
-            // EffectivePermissionsList's own concern.
-            <Box onClick={(e) => e.stopPropagation()}>
-              <EffectivePermissionsList permissions={effectivePermissions} formatLabel={formatModuleName} />
-            </Box>
-          }
-        >
-          {/* Anchor on a span: Tooltip clones its child with a ref, which Chip doesn't forward. */}
-          <Box component='span' sx={{ display: 'inline-flex' }} data-testid={`group-permissions-${groupId}`}>
-            <Chip variant='tag' size='xs' tone='agent'>
-              Permissions · {totalGrants}
-            </Chip>
-          </Box>
-        </Tooltip>
-      );
       ug[4] = {
         component: (
           // Every role gets its own line — a shared row read the built-in
           // and custom roles as one mixed list rather than separate grants.
-          // Same layout as AllUsers.jsx's Role cell.
+          // Same layout as AllUsers.jsx's Role cell. Effective permissions are
+          // a separate column (ug[5], below) rather than nested here.
           <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[1] }}>
-            {permissionsSummary}
             {builtinTenantRole && <RoleChip label={builtinTenantRole} tone='info' testId={`group-builtin-role-${groupId}`} />}
             {builtinAccountRoles.map((r, index) => (
               <RoleChip
@@ -447,18 +504,35 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
           </Box>
         ),
       };
+      ug[5] = {
+        component: (
+          <GroupPermissionsCell
+            groupId={groupId}
+            groupName={ug[0]?.drilldownQuery?.group_name}
+            roleEntries={permissionsRoleEntries}
+            unionSize={permissionsUnionSize}
+            catalog={catalog}
+            systemRoles={systemRoles}
+          />
+        ),
+      };
       return ug;
     });
 
     setUserGroupList(updatedUserGroupList);
-  }, [accounts, integrationLabels, groupFdqn, customRolesByGroup, customRoles, systemRolePermsByKey]);
+  }, [accounts, integrationLabels, integrationTypes, groupFdqn, customRolesByGroup, customRoles, systemRolePermsByKey, catalog, systemRoles]);
 
   const userGroupTableHeaders = [
     { name: 'Group Name', width: '15%' },
     { name: 'Total Members', width: '10%' },
     { name: 'Description', width: '15%' },
-    { name: 'Owner', width: '20%' },
-    { name: 'Roles', width: '30%' },
+    { name: 'Owner', width: '15%' },
+    { name: 'Roles', width: '20%' },
+    {
+      name: 'Permissions',
+      width: '15%',
+      info: 'The union of every permission grant the group holds across all of its assigned roles — built-in and custom.',
+    },
     { name: 'Created At', width: '8%' },
     { name: '', width: '2%' },
   ];
@@ -524,7 +598,7 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
             rowsPerPage={perPage}
             totalRows={totalCount}
             onPageChange={onPageChange}
-            stickyColumnIndex='7'
+            stickyColumnIndex='8'
             expandable={{
               tabs: [
                 {

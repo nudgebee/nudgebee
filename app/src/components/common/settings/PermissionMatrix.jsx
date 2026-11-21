@@ -16,6 +16,53 @@ import { integrationGrantLabel } from '@lib/integrationProviderGrants';
 export const CLASSES = ['Read', 'Write', 'Execute'];
 export const permKey = (module, cls) => `${module}:${cls}`;
 
+// The permission matrix is split by module scope so admins see what each grant
+// governs. Scope comes from the catalog (permissionCatalog.ts → moduleScope).
+// The groups render as tabs (`tabLabel`) via ScopeTabs, one matrix/table at a
+// time; `label` is still used where the scope is named in prose. Shared by the
+// custom-role editor/viewer (ee RolePermissions) and the Users/Groups tabs'
+// effective-permissions viewer (user-management/EffectivePermissionsModal).
+export const PERMISSION_GROUPS = [
+  {
+    scope: 'tenant',
+    tabLabel: 'Tenant-level',
+    label: 'Tenant-level permissions',
+    hint: 'Tenant-wide configuration and identity — settings, integrations, notifications, users, roles.',
+  },
+  {
+    scope: 'account',
+    tabLabel: 'Account-level',
+    label: 'Account-level permissions',
+    hint: 'Operations on cloud accounts and clusters. Applies to every account unless the role is bound to specific accounts on a user or group.',
+  },
+  {
+    scope: 'provider',
+    tabLabel: 'Integrations',
+    label: 'Integration permissions',
+    hint: 'What automations may do through each integration. Manage = add, edit or delete it, and doesn’t allow use.',
+    // Use before manage, and named for what each box means on this tab; the
+    // stored classes are Read (read data), Execute (make changes) and Write
+    // (manage). The detail lives in each header's tooltip.
+    columns: [
+      {
+        cls: 'Read',
+        label: 'Read data',
+        tip: 'An automation run as this role may read through integrations of this type — e.g. run a SELECT, fetch logs or metrics, look up a Jira ticket. Checked when the run uses the integration.',
+      },
+      {
+        cls: 'Execute',
+        label: 'Make changes',
+        tip: 'An automation run as this role may change things through integrations of this type — e.g. create a Jira ticket, open a GitHub PR, sync an Argo CD app. Includes Read data.',
+      },
+      {
+        cls: 'Write',
+        label: 'Manage',
+        tip: 'Add, edit, enable/disable and delete integrations of this type. Observability providers only. Ticking it also ticks Integrations: Read on the Tenant-level tab. Does not allow Read data or Make changes.',
+      },
+    ],
+  },
+];
+
 // snake_case action name → Title Case, e.g. `events_list_all` → `Events List All`.
 const toTitleCase = (name) =>
   name
