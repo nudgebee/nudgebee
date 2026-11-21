@@ -17,9 +17,9 @@ RUN apt-get update && \
     git && \
     rm -rf /var/lib/apt/lists/* && \
     if [ "$TARGETARCH" = "arm64" ]; then \
-        curl -fsSL https://github.com/conda-forge/miniforge/releases/download/24.3.0-0/Miniforge3-Linux-aarch64.sh -o miniforge.sh; \
+        curl -fsSL https://github.com/conda-forge/miniforge/releases/download/26.9.4-2/Miniforge3-Linux-aarch64.sh -o miniforge.sh; \
     else \
-        curl -fsSL https://github.com/conda-forge/miniforge/releases/download/24.3.0-0/Miniforge3-Linux-x86_64.sh -o miniforge.sh; \
+        curl -fsSL https://github.com/conda-forge/miniforge/releases/download/26.9.4-2/Miniforge3-Linux-x86_64.sh -o miniforge.sh; \
     fi && \
     bash miniforge.sh -b -p /opt/conda && \
     rm miniforge.sh && \
