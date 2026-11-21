@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -382,13 +385,7 @@ func Load() (*Config, error) {
 	}
 	if cfg.RabbitMQ.URL == "" {
 		if cfg.RabbitMQ.Host != "" && cfg.RabbitMQ.Username != "" {
-			cfg.RabbitMQ.URL = fmt.Sprintf(
-				"amqp://%s:%s@%s:%d/",
-				cfg.RabbitMQ.Username,
-				cfg.RabbitMQ.Password,
-				cfg.RabbitMQ.Host,
-				cfg.RabbitMQ.Port,
-			)
+			cfg.RabbitMQ.URL = amqpURL(cfg.RabbitMQ.Username, cfg.RabbitMQ.Password, cfg.RabbitMQ.Host, cfg.RabbitMQ.Port)
 		} else {
 			// ultimate fallback
 			cfg.RabbitMQ.URL = "amqp://guest:guest@localhost:5672/"
@@ -445,4 +442,17 @@ func keyFingerprint(hexKey string) string {
 	}
 	sum := sha256.Sum256(key)
 	return hex.EncodeToString(sum[:])[:8]
+}
+
+// amqpURL builds the broker URL with user and password escaped, so a password
+// containing '/', '@', ':' or '%' still parses back to the same credentials.
+func amqpURL(username, password, host string, port int) string {
+	u := url.URL{
+		Scheme: "amqp",
+		User:   url.UserPassword(username, password),
+		// Trim brackets so an IPv6 host given as "[::1]" isn't bracketed twice.
+		Host: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)),
+		Path: "/",
+	}
+	return u.String()
 }
