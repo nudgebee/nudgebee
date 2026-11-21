@@ -303,7 +303,7 @@ func TestKBListAndAgentMappings_DB(t *testing.T) {
 		return ids
 	}
 	skills := func(account, agent string) []string {
-		candidates, err := ListActiveAgentSkillCandidates(sc, account, WithKBAgentWildcard([]string{agent}))
+		candidates, err := ListActiveAgentSkillCandidates(sc, account, WithKBAgentWildcard([]string{agent}), "ai_kbs")
 		require.NoError(t, err)
 		var ids []string
 		for _, c := range candidates {

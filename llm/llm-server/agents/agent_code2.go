@@ -453,7 +453,7 @@ func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.
 		if topK <= 0 {
 			topK = defaultForwardedSkillTopK
 		}
-		candidates, cErr := knowledge.ListActiveAgentSkillCandidates(ctx, request.AccountId, skillAgentNames)
+		candidates, cErr := knowledge.ListActiveAgentSkillCandidates(ctx, request.AccountId, skillAgentNames, "ai_kbs")
 		if cErr != nil {
 			logger.Warn("code: skill candidate fetch failed; skipping operator skills", "error", cErr)
 		} else if len(candidates) > 0 {
@@ -461,7 +461,7 @@ func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.
 			// or candidates <= topK, the top-K ids when it can rank, and an empty
 			// (non-nil) slice when nothing matched — in which case we forward nothing.
 			selectedIds := knowledge.SelectRelevantSkills(skillQuery, candidates, topK)
-			block, _, sErr := knowledge.LoadAgentSkillContentsByIDs(ctx, request.AccountId, selectedIds)
+			block, _, sErr := knowledge.LoadAgentSkillContentsByIDs(ctx, request.AccountId, selectedIds, "ai_kbs")
 			if sErr != nil {
 				logger.Warn("code: failed to load selected skill contents", "error", sErr)
 			} else if block != "" {

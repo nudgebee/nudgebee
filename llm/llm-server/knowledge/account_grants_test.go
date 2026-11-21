@@ -236,6 +236,16 @@ func TestAgentKBListGrants(t *testing.T) {
 			_, err := ListKBAgentMappings(sc, b, "ai_kbs")
 			return err
 		}},
+		// Code-analysis forwards skill candidates/contents to the stateless
+		// workspace with the same ai_kbs retrieval-probe check as ListAgentKBs.
+		{"ai_list_active_agent_skill_candidates", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := ListActiveAgentSkillCandidates(sc, b, []string{"agent-1"}, "ai_kbs")
+			return err
+		}},
+		{"ai_load_agent_skill_contents_by_ids", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, _, err := LoadAgentSkillContentsByIDs(sc, b, []string{"kb-1"}, "ai_kbs")
+			return err
+		}},
 	})
 	// The run path (no module) keeps the built-in check only.
 	for _, tc := range accountGrantCases(t, "ai_agents", "Read") {
