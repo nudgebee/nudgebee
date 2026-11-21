@@ -13,7 +13,7 @@ from atlassian import Confluence
 from bs4 import BeautifulSoup, NavigableString
 from filelock import FileLock, Timeout
 from markdownify import MarkdownConverter  # type: ignore[import-untyped]
-from rag.core.documents import page_figures, source_store
+from rag.core.documents import page_figures, page_roles, source_store
 from rag.core.documents.figure_describer import describe_figures
 from rag.core.documents.processing import (
     handle_updated_documents,
@@ -29,6 +29,7 @@ from rag.core.utils.db_query import (
     list_active_tenants,
 )
 
+from rag.qdrant.client import get_qdrant_client
 from utils.config import Config
 from utils.shared import get_collection_name
 
@@ -558,6 +559,10 @@ def _process_integration(
             # Only once the embed is known to have produced documents: source for a load
             # that never happened would show a reader pages that are not in the index.
             source_store.store(collection_name, sources, run_id)
+        # Incident RCA labels (#42424) on the stored chunks, old and new; a failure here never fails the sync.
+        roles = page_roles.sync_page_roles(get_qdrant_client, confluence, config, collection_name, fetch_page)
+        if roles["roots"] or roles["error"]:
+            logger.info(f"Confluence integration {integration_id}: incident RCA labels {roles}")
         # Pages, not `document_ids`: process_documents chunks long documents, so
         # its ids are embedding units. The KB's document_count is the number the
         # list column shows beside a drilldown that lists one row per page.

@@ -75,6 +75,12 @@ func fakeConfluence(t *testing.T, hits *int32) *httptest.Server {
 			_, _ = w.Write([]byte(`{"id":"100","title":"Runbooks","space":{"key":"SRE"}}`))
 		case "/rest/api/content/200":
 			_, _ = w.Write([]byte(`{"id":"200","title":"Other","space":{"key":"OPS"}}`))
+		case "/rest/api/content/300":
+			// An RCA tree beneath Runbooks (100).
+			_, _ = w.Write([]byte(`{"id":"300","title":"Incident RCAs","space":{"key":"SRE"},"ancestors":[{"id":"1"},{"id":"100"}]}`))
+		case "/rest/api/content/400":
+			// A page beside Runbooks, outside it.
+			_, _ = w.Write([]byte(`{"id":"400","title":"Loose notes","space":{"key":"SRE"},"ancestors":[{"id":"1"}]}`))
 		case "/rest/api/content":
 			if r.URL.Query().Get("title") == "Runbooks" {
 				_, _ = w.Write([]byte(`{"results":[{"id":"100","title":"Runbooks","space":{"key":"SRE"}}]}`))
@@ -288,4 +294,104 @@ func TestConfluence_ConfigSchema_PageTreesIsAdvanced(t *testing.T) {
 	// has to travel as a label rather than as a rename.
 	require.Equal(t, "Limit to pages", prop.DisplayName)
 	require.NotEmpty(t, prop.SearchPlaceholder)
+}
+
+func TestConfluence_ResolvePage_ReadsAncestors(t *testing.T) {
+	srv := fakeConfluence(t, nil)
+	defer srv.Close()
+
+	page, err := confluenceResolvePage(srv.URL+"/rest/api", "Bearer x", confluencePageRef{ID: "300", raw: "300"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"1", "100"}, page.Ancestors)
+}
+
+func TestConfluence_NormalizeConfig_RewritesRCATreeURLsToIDs(t *testing.T) {
+	srv := fakeConfluence(t, nil)
+	defer srv.Close()
+
+	values := []core.IntegrationConfigValue{
+		{Name: "auth_type", Value: ConfluenceAuthDataCenterPAT},
+		{Name: "host", Value: srv.URL},
+		{Name: "token", Value: "pat"},
+		{Name: confluencePageTreesField, Value: "100"},
+		{Name: confluenceRCATreesField, Value: srv.URL + "/spaces/SRE/pages/300/Incident+RCAs, 300"},
+	}
+	require.NoError(t, Confluence{}.NormalizeConfig(nil, values))
+	require.Equal(t, "100", values[3].Value)
+	require.Equal(t, "300", values[4].Value)
+}
+
+func TestConfluence_ValidateConfig_ChecksRCATrees(t *testing.T) {
+	srv := fakeConfluence(t, nil)
+	defer srv.Close()
+
+	base := []core.IntegrationConfigValue{
+		{Name: "auth_type", Value: ConfluenceAuthDataCenterPAT},
+		{Name: "host", Value: srv.URL},
+		{Name: "token", Value: "pat"},
+		{Name: "namespace", Value: "SRE"},
+	}
+	with := func(extra ...core.IntegrationConfigValue) []core.IntegrationConfigValue {
+		return append(append([]core.IntegrationConfigValue{}, base...), extra...)
+	}
+
+	// Beneath an indexed page tree, or anywhere in the indexed space when no tree limits it.
+	require.Empty(t, Confluence{}.ValidateConfig(nil, with(
+		core.IntegrationConfigValue{Name: confluencePageTreesField, Value: "100"},
+		core.IntegrationConfigValue{Name: confluenceRCATreesField, Value: "300"}), ""))
+	require.Empty(t, Confluence{}.ValidateConfig(nil, with(core.IntegrationConfigValue{Name: confluenceRCATreesField, Value: "400"}), ""))
+	// The root itself counts as inside its own tree.
+	require.Empty(t, Confluence{}.ValidateConfig(nil, with(
+		core.IntegrationConfigValue{Name: confluencePageTreesField, Value: "100"},
+		core.IntegrationConfigValue{Name: confluenceRCATreesField, Value: "100"}), ""))
+
+	// Outside every indexed tree: never synced, so never labelled.
+	errs := Confluence{}.ValidateConfig(nil, with(
+		core.IntegrationConfigValue{Name: confluencePageTreesField, Value: "100"},
+		core.IntegrationConfigValue{Name: confluenceRCATreesField, Value: "400"}), "")
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], `"Loose notes" (400) is not under any page in "Limit to pages"`)
+
+	// Another space, and an unreadable page.
+	errs = Confluence{}.ValidateConfig(nil, with(core.IntegrationConfigValue{Name: confluenceRCATreesField, Value: "200"}), "")
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], `incident RCA pages: page "Other" (200) is in space "OPS"`)
+	errs = Confluence{}.ValidateConfig(nil, with(core.IntegrationConfigValue{Name: confluenceRCATreesField, Value: "404"}), "")
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], "does not exist or is not accessible")
+}
+
+func TestConfluence_ListRCAPagesAutogen_EchoesItsOwnField(t *testing.T) {
+	srv := fakeConfluence(t, nil)
+	defer srv.Close()
+
+	form := map[string]any{
+		"host":                   srv.URL,
+		"auth_type":              ConfluenceAuthDataCenterPAT,
+		"token":                  "pat",
+		"namespace":              "SRE",
+		confluencePageTreesField: "100",
+		confluenceRCATreesField:  "300",
+	}
+	res, err := listConfluenceRCAPages(nil, form)
+	require.NoError(t, err)
+	// The RCA selection is echoed first, then the space's top-level pages; page_trees' own selection is not echoed.
+	require.Equal(t, []core.AutoGenOption{
+		{Label: "Incident RCAs", Value: "300"},
+		{Label: "Site Reliability", Value: "1"},
+		{Label: "Runbooks", Value: "100"},
+	}, res.Options)
+	require.Contains(t, res.Message, confluenceRCATreesHint)
+}
+
+func TestConfluence_ConfigSchema_RCATreesField(t *testing.T) {
+	prop, ok := Confluence{}.ConfigSchema().Properties[confluenceRCATreesField]
+	require.True(t, ok)
+	require.True(t, prop.Advanced)
+	require.True(t, prop.IsTestable)
+	require.Equal(t, core.ToolSchemaTypeArray, prop.Type)
+	require.Equal(t, confluenceListRCAPagesAutogenFunc, prop.AutoGenerateFunc)
+	require.Contains(t, prop.DependsOn, confluencePageTreesField)
+	require.Contains(t, prop.DependsOn, confluenceRCATreesField)
+	require.Equal(t, "Incident RCA pages", prop.DisplayName)
 }

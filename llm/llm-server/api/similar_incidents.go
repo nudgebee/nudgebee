@@ -73,6 +73,7 @@ const (
 	similarFixNotRecorded       = "not recorded"
 	similarSourceOK             = "ok"
 	similarSourceNotConfigured  = "not_configured"
+	similarSourceFailed         = "failed"
 	similarVerdictMatched       = "matched"
 	similarVerdictNone          = "none"
 )
@@ -155,13 +156,15 @@ type similarCandidate struct {
 	Fix      string    `db:"-"`
 }
 
-// similarJudgeItem is one candidate as the judge sees it. Kind is "event"; PR 2 adds "page" items after the events.
+// similarJudgeItem is one candidate as the judge sees it: an "event", with the cause its investigation wrote, or an
+// RCA "page" after the events, with the page's own text to quote from.
 type similarJudgeItem struct {
 	I     int    `json:"i"`
 	Kind  string `json:"kind"`
-	Date  string `json:"date"`
+	Date  string `json:"date,omitempty"`
 	Title string `json:"title"`
-	Cause string `json:"cause"`
+	Cause string `json:"cause,omitempty"`
+	Text  string `json:"text,omitempty"`
 }
 
 type similarJudgeInput struct {
@@ -762,17 +765,26 @@ func computeSimilarIncidents(ctx *security.RequestContext, db *sqlx.DB, run simi
 		reps = append(reps, representative(cl, fixes))
 	}
 
-	// Confluence RCA pages (section B) arrive in PR 2; no account has a marked tree yet.
 	result := &similarResult{
 		Verdict: similarVerdictNone,
 		Sources: similarSources{Events: similarSourceOK, RCAPages: similarSourceNotConfigured},
 		Matches: []similarMatch{},
 	}
-	if len(reps) == 0 {
+	// Confluence RCA pages (section B), searched only where an integration marks an RCA tree.
+	var pages []similarPage
+	configured, err := similarRCAConfigured(gatherCtx, db, run.TenantID, run.AccountID)
+	if err != nil {
+		ctx.GetLogger().Warn("similar incidents: RCA tree lookup failed", "account_id", run.AccountID, "error", err)
+		result.Sources.RCAPages = similarSourceFailed
+	} else if configured {
+		cause := causeOf(run.Investigation)
+		pages, result.Sources.RCAPages = loadSimilarPages(ctx, run, strings.TrimSpace(run.Event.Title+"\n"+firstNonEmpty(cause, run.Investigation)))
+	}
+	if len(reps) == 0 && len(pages) == 0 {
 		return result, nil
 	}
 
-	input, err := buildSimilarJudgeInput(run.Event.Title, run.Investigation, reps)
+	input, err := buildSimilarJudgeInput(run.Event.Title, run.Investigation, reps, pages...)
 	if err != nil {
 		return nil, err
 	}
@@ -786,24 +798,36 @@ func computeSimilarIncidents(ctx *security.RequestContext, db *sqlx.DB, run simi
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range validateSimilarJudge(out, len(reps)) {
-		c := reps[m.I]
-		result.Matches = append(result.Matches, similarMatch{
-			Kind: "event", Date: c.StartsAt.UTC().Format(time.RFC3339), Title: c.Title, Cause: c.Cause, Fix: c.Fix,
-			URL: incidentPageUrl(c.ID, run.AccountID),
-		})
-	}
+	result.Matches = similarMatches(out, reps, pages, run.AccountID)
 	if len(result.Matches) > 0 {
 		result.Verdict = similarVerdictMatched
 	}
 	return result, nil
 }
 
+// similarMatches turns the judge's reply into rows: an event's fields come from its stored rows, a page's from the
+// judge's quotes, kept only when they are in the page. Event candidates are numbered first, then pages.
+func similarMatches(out similarJudgeOutput, reps []similarCandidate, pages []similarPage, accountID string) []similarMatch {
+	matches := []similarMatch{}
+	for _, m := range validateSimilarJudge(out, len(reps)+len(pages)) {
+		if m.I >= len(reps) {
+			matches = append(matches, pageMatch(pages[m.I-len(reps)], m))
+			continue
+		}
+		c := reps[m.I]
+		matches = append(matches, similarMatch{
+			Kind: "event", Date: c.StartsAt.UTC().Format(time.RFC3339), Title: c.Title, Cause: c.Cause, Fix: c.Fix,
+			URL: incidentPageUrl(c.ID, accountID),
+		})
+	}
+	return matches
+}
+
 // --- C. judge ---------------------------------------------------------------------------------------------------
 
 // buildSimilarJudgeInput is the judge's user message: the current incident's title and cause, and each candidate
 // numbered from 0. Without a Causality Chain section the report's opening stands in for the cause.
-func buildSimilarJudgeInput(title, investigation string, reps []similarCandidate) (string, error) {
+func buildSimilarJudgeInput(title, investigation string, reps []similarCandidate, pages ...similarPage) (string, error) {
 	var in similarJudgeInput
 	in.Current.Title = title
 	cause := causeOf(investigation)
@@ -816,6 +840,9 @@ func buildSimilarJudgeInput(title, investigation string, reps []similarCandidate
 		in.Candidates = append(in.Candidates, similarJudgeItem{
 			I: i, Kind: "event", Date: c.StartsAt.UTC().Format(time.DateOnly), Title: c.Title, Cause: c.Cause,
 		})
+	}
+	for i, p := range pages {
+		in.Candidates = append(in.Candidates, similarJudgeItem{I: len(reps) + i, Kind: "page", Title: p.Title, Text: p.Text})
 	}
 	b, err := json.Marshal(in)
 	if err != nil {

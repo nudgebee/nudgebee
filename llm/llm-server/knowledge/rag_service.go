@@ -288,6 +288,25 @@ func QueryRAGRerankedFilteredContext(ctx context.Context, userId, accountId, que
 	return response
 }
 
+// QueryRAGDocumentsContext searches with a metadata filter and no reranking, and always asks for document handles
+// (knowledge_excerpt_bytes), whatever the knowledge-workspace setting, so each hit can be opened whole with
+// OpenKnowledgeDocument. Unlike QueryRAG it returns the error, so a caller can tell "nothing found" from "search
+// failed". Used by the similar-incidents search over incident RCA pages (#42424).
+func QueryRAGDocumentsContext(ctx context.Context, userId, accountId, query, module string, numberOfResults int, metadataFilter map[string]any) (RAGSearchResults, error) {
+	no := false
+	return executeRAGCall(ctx, ragQueryRequest{
+		KnowledgeExcerptBytes: KnowledgeExcerptBytes,
+		AccountID:             accountId,
+		Query:                 query,
+		Module:                module,
+		NumberOfResults:       numberOfResults,
+		UserID:                userId,
+		TrackTokenUsage:       &no,
+		UseReranking:          &no,
+		MetadataFilter:        metadataFilter,
+	})
+}
+
 // QueryRAGCollectionReranked is QueryRAGReranked narrowed to ONE collection.
 // Used by the knowledge-base retrieval probe when the operator scopes a test to
 // a single KB: same reranking as the account-wide search, so the scores shown

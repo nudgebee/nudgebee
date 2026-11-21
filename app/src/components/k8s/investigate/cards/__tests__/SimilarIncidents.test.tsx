@@ -433,6 +433,9 @@ describe('similar incidents beside the tabs', () => {
     expect(pastFixesOf(viewOf(resp({ ...both }, { stale: true, stale_reason: 'failed', row: done(both, { status: 'failed' }) }) as any))).toEqual([]);
     expect(pastFixesOf(viewOf(resp(none()) as any))).toEqual([]);
     expect(pastFixesOf(viewOf(resp({ ...matched, matches: [match({ fix: '' })] }) as any))).toEqual([]);
+    // An RCA page whose fix could not be quoted from it.
+    expect(pastFixesOf(viewOf(resp({ ...matched, matches: [match({ kind: 'page', fix: 'see page' })] }) as any))).toEqual([]);
+    expect(pastFixesOf(viewOf(resp({ ...matched, matches: [match({ kind: 'page', fix: 'Rolled back to v1.4.2' })] }) as any))).toHaveLength(1);
   });
 
   it('shows past fixes under "Fixed before", and nothing without one', () => {

@@ -20,6 +20,7 @@ import (
 func init() {
 	core.RegisterIntegration(Confluence{})
 	core.RegisterAutoGenHandler(confluenceListPagesAutogenFunc, listConfluencePages)
+	core.RegisterAutoGenHandler(confluenceListRCAPagesAutogenFunc, listConfluenceRCAPages)
 }
 
 const IntegrationConfluence = "confluence"
@@ -173,6 +174,18 @@ func (m Confluence) ConfigSchema() core.IntegrationSchema {
 				Advanced:          true,
 				Priority:          40,
 			},
+			confluenceRCATreesField: {
+				Type:              core.ToolSchemaTypeArray,
+				DisplayName:       "Incident RCA pages",
+				Description:       "Pages holding incident RCAs (root cause and fix of past incidents). Similar past incidents compares new incidents with these pages and everything beneath them. They must lie inside what this integration indexes. A change takes effect at the next sync, or after Re-sync on the knowledge base.",
+				SearchPlaceholder: "Search top-level pages, or paste a page URL…",
+				Default:           "",
+				AutoGenerateFunc:  confluenceListRCAPagesAutogenFunc,
+				DependsOn:         confluenceRCATreesDeps,
+				IsTestable:        true,
+				Advanced:          true,
+				Priority:          39,
+			},
 			"integration_config_name": {
 				Type:             core.ToolSchemaTypeString,
 				Description:      "Name of Confluence Integration",
@@ -230,8 +243,24 @@ func (m Confluence) ValidateConfig(securityContext *security.SecurityContext, in
 
 	// Every page tree must resolve for the same reason: a tree that cannot be
 	// read would otherwise pass the test and produce an empty knowledge base.
+	var treeRoots []string
 	if trees := strings.TrimSpace(configMap[confluencePageTreesField]); trees != "" {
-		if _, err := confluenceResolvePageTrees(apiBase, authHeader, host, namespace, trees); err != nil {
+		pages, err := confluenceResolvePageTrees(apiBase, authHeader, host, namespace, trees)
+		if err != nil {
+			return []error{err}
+		}
+		for _, page := range pages {
+			treeRoots = append(treeRoots, page.ID)
+		}
+	}
+
+	// Incident RCA trees must resolve, and lie inside what is indexed: rag-server only labels pages it synced.
+	if rca := strings.TrimSpace(configMap[confluenceRCATreesField]); rca != "" {
+		pages, err := confluenceResolvePageTrees(apiBase, authHeader, host, namespace, rca)
+		if err != nil {
+			return []error{fmt.Errorf("incident RCA pages: %w", err)}
+		}
+		if err := confluenceRCATreesInScope(pages, treeRoots); err != nil {
 			return []error{err}
 		}
 	}

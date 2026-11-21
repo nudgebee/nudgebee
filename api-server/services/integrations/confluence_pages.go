@@ -21,17 +21,29 @@ import (
 // rag-server and llm-server, which read the row directly, never see a URL.
 const confluencePageTreesField = "page_trees"
 
+// confluenceRCATreesField marks page trees that hold incident RCA pages (cause and fix of past incidents). The pages
+// stay indexed as part of the knowledge base; rag-server labels their chunks so the similar-incidents search can find
+// them (#42424). Stored, like page_trees, as a comma-separated list of page IDs, and every tree must lie inside what
+// the integration indexes.
+const confluenceRCATreesField = "incident_rca_trees"
+
 const confluenceListPagesAutogenFunc = "listConfluencePages"
+const confluenceListRCAPagesAutogenFunc = "listConfluenceRCAPages"
 
 // confluencePageTreesDeps lists the form fields the page picker reads. The
 // field itself is included so already-selected IDs come back with their
 // titles when the form is reopened.
 var confluencePageTreesDeps = []string{"host", "auth_type", "username", "token", "namespace", confluencePageTreesField}
 
+// confluenceRCATreesDeps is the same for the RCA picker, which also reads page_trees to say when a page lies outside it.
+var confluenceRCATreesDeps = []string{"host", "auth_type", "username", "token", "namespace", confluencePageTreesField, confluenceRCATreesField}
+
 type confluencePage struct {
 	ID       string
 	Title    string
 	SpaceKey string
+	// Ancestors are the IDs of the pages above this one, root first. Only a page read by ID or title carries them.
+	Ancestors []string
 }
 
 // confluencePageRef is one user-supplied entry before resolution: a page ID,
@@ -49,6 +61,9 @@ type confluencePageJSON struct {
 	Space struct {
 		Key string `json:"key"`
 	} `json:"space"`
+	Ancestors []struct {
+		ID string `json:"id"`
+	} `json:"ancestors"`
 }
 
 var (
@@ -122,12 +137,12 @@ func confluenceResolvePage(apiBase, authHeader string, ref confluencePageRef) (c
 		err    error
 	)
 	if ref.ID != "" {
-		result, err = confluenceGet(apiBase+"/content/"+ref.ID, authHeader, map[string]string{"expand": "space"})
+		result, err = confluenceGet(apiBase+"/content/"+ref.ID, authHeader, map[string]string{"expand": "space,ancestors"})
 	} else {
 		result, err = confluenceGet(apiBase+"/content", authHeader, map[string]string{
 			"spaceKey": ref.SpaceKey,
 			"title":    ref.Title,
-			"expand":   "space",
+			"expand":   "space,ancestors",
 			"limit":    "1",
 		})
 	}
@@ -164,7 +179,36 @@ func confluenceResolvePage(apiBase, authHeader string, ref confluencePageRef) (c
 	if page.ID == "" {
 		return confluencePage{}, fmt.Errorf("Confluence returned no page ID for %q", ref.raw)
 	}
-	return confluencePage{ID: page.ID, Title: page.Title, SpaceKey: page.Space.Key}, nil
+	out := confluencePage{ID: page.ID, Title: page.Title, SpaceKey: page.Space.Key}
+	for _, a := range page.Ancestors {
+		if a.ID != "" {
+			out.Ancestors = append(out.Ancestors, a.ID)
+		}
+	}
+	return out, nil
+}
+
+// confluenceRCATreesInScope checks that every RCA tree lies inside what the integration indexes: under one of the
+// page_trees roots when any are set (the namespace check is already done by confluenceResolvePageTrees). A tree
+// outside them is never synced, so marking it would silently find nothing.
+func confluenceRCATreesInScope(rcaPages []confluencePage, pageTreeRoots []string) error {
+	if len(pageTreeRoots) == 0 {
+		return nil
+	}
+	roots := map[string]bool{}
+	for _, id := range pageTreeRoots {
+		roots[id] = true
+	}
+	for _, page := range rcaPages {
+		inside := roots[page.ID]
+		for _, a := range page.Ancestors {
+			inside = inside || roots[a]
+		}
+		if !inside {
+			return fmt.Errorf("incident RCA page %q (%s) is not under any page in \"Limit to pages\", so it is never indexed. Add its tree there, or pick a page beneath one of them", page.Title, page.ID)
+		}
+	}
+	return nil
 }
 
 // confluenceResolvePageTrees resolves every entry of a page_trees value,
@@ -201,13 +245,22 @@ func confluenceConfigMap(values []core.IntegrationConfigValue) map[string]string
 	return configMap
 }
 
-// NormalizeConfig rewrites page_trees to bare page IDs. Entries that are
-// already IDs are not re-fetched, so a canonical value passes through with no
-// network calls. Missing credentials are left for ValidateConfig to report.
+// NormalizeConfig rewrites page_trees and incident_rca_trees to bare page IDs. Entries that are already IDs are not
+// re-fetched, so a canonical value passes through with no network calls. Missing credentials are left for
+// ValidateConfig to report.
 func (m Confluence) NormalizeConfig(_ *security.SecurityContext, values []core.IntegrationConfigValue) error {
+	for _, field := range []string{confluencePageTreesField, confluenceRCATreesField} {
+		if err := confluenceNormalizePageField(values, field); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func confluenceNormalizePageField(values []core.IntegrationConfigValue, field string) error {
 	idx := -1
 	for i, v := range values {
-		if v.Name == confluencePageTreesField {
+		if v.Name == field {
 			idx = i
 		}
 	}
@@ -316,10 +369,22 @@ func confluenceListTopLevelPages(apiBase, authHeader, spaceKey string) ([]conflu
 // description is only reachable through a tooltip.
 const confluencePageTreesHint = "Each page you add is indexed along with every page beneath it."
 
+// confluenceRCATreesHint is the same for the RCA picker.
+const confluenceRCATreesHint = "Each page you add marks it and every page beneath it as an incident RCA."
+
 // listConfluencePages is the autogen handler behind the page_trees picker.
 // It always echoes titles for the pages already selected (so a reopened form
 // shows names, not IDs) and adds the configured space's top-level pages.
-func listConfluencePages(_ *security.RequestContext, form map[string]any) (core.AutoGenResult, error) {
+func listConfluencePages(rc *security.RequestContext, form map[string]any) (core.AutoGenResult, error) {
+	return listConfluencePagesFor(rc, form, confluencePageTreesField, confluencePageTreesHint)
+}
+
+// listConfluenceRCAPages is the same picker for incident_rca_trees.
+func listConfluenceRCAPages(rc *security.RequestContext, form map[string]any) (core.AutoGenResult, error) {
+	return listConfluencePagesFor(rc, form, confluenceRCATreesField, confluenceRCATreesHint)
+}
+
+func listConfluencePagesFor(_ *security.RequestContext, form map[string]any, field, hint string) (core.AutoGenResult, error) {
 	host := stringFromForm(form, "host")
 	mode := confluenceAuthType(stringFromForm(form, "auth_type"))
 	username := stringFromForm(form, "username")
@@ -327,15 +392,15 @@ func listConfluencePages(_ *security.RequestContext, form map[string]any) (core.
 	namespace := stringFromForm(form, "namespace")
 
 	if host == "" {
-		return core.AutoGenResult{Message: confluencePageTreesHint + " Enter the Confluence base URL to list pages."}, nil
+		return core.AutoGenResult{Message: hint + " Enter the Confluence base URL to list pages."}, nil
 	}
 	// Edit-existing flow: the token is never echoed back into the form, so
 	// there is nothing to authenticate the listing with.
 	if token == "" {
-		return core.AutoGenResult{Message: confluencePageTreesHint + " Re-enter the token to list pages, or paste a page URL."}, nil
+		return core.AutoGenResult{Message: hint + " Re-enter the token to list pages, or paste a page URL."}, nil
 	}
 	if confluenceNeedsUsername(mode) && username == "" {
-		return core.AutoGenResult{Message: confluencePageTreesHint + " Enter the username to list pages, or paste a page URL."}, nil
+		return core.AutoGenResult{Message: hint + " Enter the username to list pages, or paste a page URL."}, nil
 	}
 	if err := confluenceValidateHost(host, mode); err != nil {
 		return core.AutoGenResult{}, err
@@ -366,7 +431,7 @@ func listConfluencePages(_ *security.RequestContext, form map[string]any) (core.
 	// option keeps the typed value so the chip shows the page title before
 	// NormalizeConfig turns it into an ID at save; a failing entry is left for
 	// ValidateConfig to explain rather than blocking the listing.
-	for _, entry := range confluenceSplitPageTrees(stringFromForm(form, confluencePageTreesField)) {
+	for _, entry := range confluenceSplitPageTrees(stringFromForm(form, field)) {
 		ref, err := confluenceParsePageRef(entry, host)
 		if err != nil {
 			continue
@@ -382,7 +447,7 @@ func listConfluencePages(_ *security.RequestContext, form map[string]any) (core.
 	if namespace == "" {
 		return core.AutoGenResult{
 			Options: opts,
-			Message: confluencePageTreesHint + " Enter a space key above to list top-level pages, or paste a page URL here.",
+			Message: hint + " Enter a space key above to list top-level pages, or paste a page URL here.",
 		}, nil
 	}
 	// A failed listing is reported as a hint, not an error: the endpoint drops
@@ -417,6 +482,6 @@ func listConfluencePages(_ *security.RequestContext, form map[string]any) (core.
 	}
 	return core.AutoGenResult{
 		Options: opts,
-		Message: confluencePageTreesHint + " The list shows top-level pages; paste a URL for anything deeper.",
+		Message: hint + " The list shows top-level pages; paste a URL for anything deeper.",
 	}, nil
 }
