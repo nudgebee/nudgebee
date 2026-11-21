@@ -482,7 +482,7 @@ func checkGCPCloudMonitoringAccess(ctx context.Context, creds GCPCredentials, st
 
 var bigqueryIdentifierRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-:]*$`)
 
-func ValidateBigQueryIdentifier(value, fieldName string) error {
+func validateBigQueryIdentifier(value, fieldName string) error {
 	value = strings.TrimSpace(value)
 	if len(value) == 0 || len(value) > 1024 || !bigqueryIdentifierRe.MatchString(value) {
 		return fmt.Errorf("invalid BigQuery %s: must contain only alphanumeric characters, underscores, hyphens, dots, or colons", fieldName)
@@ -516,7 +516,7 @@ func checkGCPBigQueryBillingAccess(ctx context.Context, creds GCPCredentials, st
 		{creds.BillingDatasetID, "dataset ID"},
 		{creds.BillingTableID, "table ID"},
 	} {
-		if err := ValidateBigQueryIdentifier(check.val, check.name); err != nil {
+		if err := validateBigQueryIdentifier(check.val, check.name); err != nil {
 			status.ErrorDetail = err.Error()
 			return false, true
 		}

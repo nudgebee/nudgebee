@@ -124,15 +124,30 @@ func TestGetBillingConfigFromAccount(t *testing.T) {
 			expectError: true,
 		},
 		{
-			name: "dataset name with a space",
+			name: "table name with a backslash",
 			accountData: stringPtr(`{
 				"billing_data": {
 					"billing_project_id": "test-project",
-					"dataset_name": "billing dataset",
-					"table_name": "gcp_billing_export_v1_1234567890"
+					"dataset_name": "billing_dataset",
+					"table_name": "t\\x"
 				}
 			}`),
 			expectError: true,
+		},
+		{
+			name: "dataset name starting with an underscore is kept",
+			accountData: stringPtr(`{
+				"billing_data": {
+					"billing_project_id": "test-project",
+					"dataset_name": "_billing",
+					"table_name": "gcp_billing_export_v1_1234567890"
+				}
+			}`),
+			expected: models.BillingConfig{
+				ProjectID: "test-project",
+				DatasetID: "_billing",
+				TableID:   "gcp_billing_export_v1_1234567890",
+			},
 		},
 		{
 			name: "project id with a backtick",
