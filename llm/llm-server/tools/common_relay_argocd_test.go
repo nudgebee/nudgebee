@@ -27,3 +27,18 @@ func TestBuildArgoCDFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestArgoCDLoginPasswordAuth(t *testing.T) {
+	values := []core.ToolConfigValue{{Name: "auth_method", Value: "password"}, {Name: "grpc_web", Value: "true"}, {Name: "server_key_in_secret", Value: "ARGO_URL"}}
+	assert.Equal(t, "--insecure --grpc-web", buildArgoCDFlags(values))
+	login, err := argoCDLogin(values)
+	assert.NoError(t, err)
+	assert.Equal(t, `argocd login "$ARGO_URL" --username "$ARGOCD_USERNAME" --password "$ARGOCD_PASSWORD" --insecure --grpc-web > /dev/null && `, login)
+
+	login, err = argoCDLogin(nil)
+	assert.NoError(t, err)
+	assert.Empty(t, login, "token auth needs no login")
+
+	_, err = argoCDLogin([]core.ToolConfigValue{{Name: "auth_method", Value: "password"}, {Name: "username_key_in_secret", Value: "U\"; id; \""}})
+	assert.Error(t, err, "a key name must not reach the shell unless it is a plain variable name")
+}

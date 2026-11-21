@@ -511,37 +511,30 @@ func buildWorkspaceAction(tool, command string, configValues []db.WorkspaceConfi
 
 	// ── argocd ────────────────────────────────────────────────────────────────
 	case "argocd":
+		command = strings.TrimSpace(command)
 		if !strings.HasPrefix(command, "argocd") {
 			command = "argocd " + command
+		}
+		if err := checkDatastoreCommand("argocd", command); err != nil {
+			return "", nil, datastoreRefused(tool, err)
 		}
 		argoCDFlags := buildArgoCDFlagsFromConfig(configValues)
 		if strings.Contains(command, "argocd app") || strings.Contains(command, "argocd proj") ||
 			strings.Contains(command, "argocd cluster") || strings.Contains(command, "argocd repo") {
 			command = strings.Replace(command, "argocd ", "argocd "+argoCDFlags+" ", 1)
 		}
-		authMethod := configVal(configValues, "auth_method")
-		serverKey := "ARGOCD_SERVER"
-		if v := configVal(configValues, "server_key_in_secret"); v != "" {
-			serverKey = v
+		login, err := argoCDLogin(configValues)
+		if err != nil {
+			return "", nil, err
 		}
-		envFromSecret := map[string]string{serverKey: serverKey}
-		if authMethod == "password" {
-			usernameKey := "ARGOCD_USERNAME"
-			if v := configVal(configValues, "username_key_in_secret"); v != "" {
-				usernameKey = v
-			}
-			passwordKey := "ARGOCD_PASSWORD"
-			if v := configVal(configValues, "password_key_in_secret"); v != "" {
-				passwordKey = v
-			}
-			envFromSecret[usernameKey] = usernameKey
-			envFromSecret[passwordKey] = passwordKey
+		command = login + command
+		keys := argoCDKeys(configValues)
+		envFromSecret := map[string]string{keys.server: keys.server}
+		if keys.passwordAuth {
+			envFromSecret[keys.username] = keys.username
+			envFromSecret[keys.password] = keys.password
 		} else {
-			authTokenKey := "ARGOCD_AUTH_TOKEN"
-			if v := configVal(configValues, "auth_token_key_in_secret"); v != "" {
-				authTokenKey = v
-			}
-			envFromSecret[authTokenKey] = authTokenKey
+			envFromSecret[keys.authToken] = keys.authToken
 		}
 		params := map[string]any{
 			"image":                shellImage,
@@ -723,7 +716,11 @@ func injectK8sSecret(params map[string]any, configValues []db.WorkspaceConfigVal
 // buildArgoCDFlagsFromConfig builds the ArgoCD CLI flags from integration config values.
 func buildArgoCDFlagsFromConfig(configValues []db.WorkspaceConfigValue) string {
 	var flags []string
-	flags = append(flags, "--server $ARGOCD_SERVER", "--auth-token $ARGOCD_AUTH_TOKEN")
+	// Password auth logs in first (argoCDLogin); the session it saves names
+	// the server and holds the token.
+	if !argoCDKeys(configValues).passwordAuth {
+		flags = append(flags, "--server $ARGOCD_SERVER", "--auth-token $ARGOCD_AUTH_TOKEN")
+	}
 
 	insecure := true
 	if v := configVal(configValues, "insecure"); v != "" {
@@ -739,6 +736,49 @@ func buildArgoCDFlagsFromConfig(configValues []db.WorkspaceConfigValue) string {
 		flags = append(flags, "--config", cfgPath)
 	}
 	return strings.Join(flags, " ")
+}
+
+// argoCDSecretKeys names the secret keys holding the ArgoCD server and
+// credentials, and says which credentials the integration uses.
+type argoCDSecretKeys struct {
+	server, authToken, username, password string
+	passwordAuth                          bool
+}
+
+func argoCDKeys(configValues []db.WorkspaceConfigValue) argoCDSecretKeys {
+	keys := argoCDSecretKeys{server: "ARGOCD_SERVER", authToken: "ARGOCD_AUTH_TOKEN", username: "ARGOCD_USERNAME", password: "ARGOCD_PASSWORD"}
+	if v := configVal(configValues, "server_key_in_secret"); v != "" {
+		keys.server = v
+	}
+	if v := configVal(configValues, "auth_token_key_in_secret"); v != "" {
+		keys.authToken = v
+	}
+	if v := configVal(configValues, "username_key_in_secret"); v != "" {
+		keys.username = v
+	}
+	if v := configVal(configValues, "password_key_in_secret"); v != "" {
+		keys.password = v
+	}
+	keys.passwordAuth = configVal(configValues, "auth_method") == "password"
+	return keys
+}
+
+var argoCDEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// argoCDLogin returns the `argocd login ... &&` a password-auth integration's
+// command runs first, against the configured server; "" for token auth.
+func argoCDLogin(configValues []db.WorkspaceConfigValue) (string, error) {
+	keys := argoCDKeys(configValues)
+	if !keys.passwordAuth {
+		return "", nil
+	}
+	for _, k := range []string{keys.server, keys.username, keys.password} {
+		if !argoCDEnvName.MatchString(k) {
+			return "", fmt.Errorf("workspace: argocd secret key %q is not a valid environment variable name", k)
+		}
+	}
+	return fmt.Sprintf(`argocd login "$%s" --username "$%s" --password "$%s" %s > /dev/null && `,
+		keys.server, keys.username, keys.password, buildArgoCDFlagsFromConfig(configValues)), nil
 }
 
 var (

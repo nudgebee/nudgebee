@@ -3,8 +3,8 @@ package tools
 // Datastore command guard.
 //
 // The relay runs a datastore command (redis-cli, rabbitmqadmin, kcat, mysql,
-// psql, sqlcmd, clickhouse client, or curl against the RabbitMQ management
-// API) through a POSIX shell, in a pod whose environment holds the
+// psql, sqlcmd, clickhouse client, curl against the RabbitMQ management
+// API, or the argocd CLI) through a POSIX shell, in a pod whose environment holds the
 // integration's stored credentials. We add the host and the credentials as
 // options at the front of the command. The rest of the command is written by
 // the AI or by a runbook author, and text in an alert, log or ticket can steer
@@ -24,7 +24,8 @@ package tools
 // evaluating anything, and checked against a per-CLI table of the options
 // that change where the client connects. Long options are matched by prefix
 // as well, because mysql, psql, rabbitmqadmin and clickhouse accept any
-// unambiguous abbreviation (`--hos=x` means `--host=x`).
+// unambiguous abbreviation (`--hos=x` means `--host=x`); argocd does not, so
+// its long options are matched exactly.
 //
 // This file is kept byte-identical (apart from the package line) in:
 //
@@ -347,6 +348,7 @@ type dsCLISpec struct {
 	valueShort string   // short options known to take a value (the rest of the word, or the next word)
 	valueLong  []string // long options known to take a value
 	stripLoose bool     // mysql/mariadb: `--loose-host` means `--host`
+	exactLong  bool     // long options are not abbreviated (pflag: argocd)
 	// checkValue vets the value of a value-taking option; name is "-c" or "--command".
 	checkValue func(name, value string) error
 	// checkPositional vets a word that is not an option or an option's value.
@@ -533,7 +535,25 @@ var dsCLISpecs = map[string]dsCLISpec{
 			return nil
 		},
 	},
+	"argocd": {
+		// Global options that pick the server, the token, a config file or
+		// context holding other servers and tokens, a path or headers on the
+		// requests, plain-text transport, client certificates, or a direct
+		// Kubernetes / port-forward connection instead of the server.
+		denyLong: []string{"server", "auth-token", "config", "argocd-context", "grpc-web-root-path", "header",
+			"plaintext", "client-crt", "client-crt-key", "server-crt", "core", "kube-context",
+			"port-forward", "port-forward-namespace", "server-name"},
+		denyShort: "H",
+		exactLong: true,
+	},
 }
+
+// dsArgoCDSubcommands are the argocd subcommands a command may start with.
+// Left out: login (names the server as an argument), admin (talks to
+// Kubernetes directly, like --core), context, relogin, logout, configure and
+// completion (local config), and any other word, which argocd would run as an
+// `argocd-<word>` plugin from PATH.
+var dsArgoCDSubcommands = []string{"account", "app", "appset", "cert", "cluster", "gpg", "help", "proj", "project", "repo", "repocreds", "version"}
 
 // dsBinaries maps a relay module to the clients its commands may start
 // with. The value is the spec key in dsCLISpecs ("" = curl / shim).
@@ -545,11 +565,12 @@ var dsBinaries = map[string]map[string]string{
 	"postgres":   {"psql": "psql"},
 	"mssql":      {"sqlcmd": "sqlcmd"},
 	"clickhouse": {"clickhouse-client": "clickhouse", "clickhouse": "clickhouse"},
+	"argocd":     {"argocd": "argocd"},
 }
 
 // checkDatastoreCommand vets a full datastore command (before our connection
 // options are added) for the given module: rabbitmq, redis, kafka, mysql,
-// postgres, mssql or clickhouse. The command must start with one of the
+// postgres, mssql, clickhouse or argocd. The command must start with one of the
 // module's clients, may be piped only into read-only filters, and may not
 // carry connection options, environment variables or shell operators.
 func checkDatastoreCommand(module, cmd string) error {
@@ -593,6 +614,16 @@ func checkDatastoreCommand(module, cmd string) error {
 		}
 		args = args[1:]
 		lead = "clickhouse client"
+	}
+	if bin == "argocd" && len(args) > 0 {
+		// cobra may read a word after an option as that option's value, so
+		// the subcommand is known only when it comes first.
+		if strings.HasPrefix(args[0].value, "-") {
+			return dsRefuse("put the argocd subcommand first, e.g. `argocd app list --grpc-web`")
+		}
+		if !slices.Contains(dsArgoCDSubcommands, args[0].value) {
+			return dsRefuse("argocd %s is not allowed (allowed: %s)", args[0].value, strings.Join(dsArgoCDSubcommands, ", "))
+		}
 	}
 	if raw := strings.TrimSpace(cmd); raw != lead && !strings.HasPrefix(raw, lead+" ") {
 		return dsRefuse("start the command with `%s` followed by a single space", lead)
@@ -649,7 +680,7 @@ func (s dsCLISpec) check(bin string, args []dsWord) error {
 				continue
 			}
 			for _, denied := range s.denyLong {
-				if strings.HasPrefix(denied, name) {
+				if denied == name || (!s.exactLong && strings.HasPrefix(denied, name)) {
 					return dsRefuse("%s option --%s is not allowed", bin, name)
 				}
 			}
