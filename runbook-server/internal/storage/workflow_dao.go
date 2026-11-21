@@ -1210,14 +1210,25 @@ func BuildOptimizationFilter(paramsJSON string) string {
 		if val, ok := params[field.paramKey]; ok {
 			if arr, arrOk := val.([]any); arrOk && len(arr) > 0 {
 				var items []string
+				hasString := false
 				for _, item := range arr {
 					if s, sOk := item.(string); sOk {
+						hasString = true
+						// gonja's lexer has no reliable backslash escape: it ends
+						// a string at any quote not preceded by a backslash and
+						// unescapes \" and \' before anything else. A value with
+						// a backslash cannot be written as a literal, so leave it
+						// out. It matches nothing, and the list is kept (even
+						// empty) so the filter never widens.
+						if strings.Contains(s, `\`) {
+							continue
+						}
 						// Escape single quotes to prevent Jinja injection
-						escaped := strings.ReplaceAll(s, "'", "\\'")
+						escaped := strings.ReplaceAll(s, "'", `\'`)
 						items = append(items, fmt.Sprintf("'%s'", escaped))
 					}
 				}
-				if len(items) > 0 {
+				if hasString {
 					conditions = append(conditions, fmt.Sprintf("event.%s in [%s]", field.eventKey, strings.Join(items, ", ")))
 				}
 			}
