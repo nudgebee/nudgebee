@@ -220,7 +220,7 @@ func runGrantCases(t *testing.T, table []grantCase) {
 
 // ticketAgnosticCases are the account_agnostic ticket actions: they return the
 // tenant's tracker integration metadata (names, projects, create-form fields,
-// field values; no secrets) and check no account.
+// transition statuses, field values; no secrets) and check no account.
 var ticketAgnosticCases = []struct {
 	action  string
 	handler gin.HandlerFunc
@@ -228,6 +228,10 @@ var ticketAgnosticCases = []struct {
 	header  map[string]string
 }{
 	{"tickets_get_create_meta", GetIssueCreationTemplate, map[string]any{
+		"input":             map[string]any{"integration_id": "integration-1", "project_key": "OPS"},
+		"session_variables": map[string]any{"user_id": userID, "tenant_id": tenantID},
+	}, nil},
+	{"tickets_get_transition_meta", GetTransitionMetadata, map[string]any{
 		"input":             map[string]any{"integration_id": "integration-1", "project_key": "OPS"},
 		"session_variables": map[string]any{"user_id": userID, "tenant_id": tenantID},
 	}, nil},
