@@ -1,14 +1,21 @@
 package data
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"nudgebee/runbook/internal/tasks/types"
+	"time"
 
 	"github.com/dop251/goja" // Added Goja import
 	jsonata "github.com/xiatechs/jsonata-go"
 	"gopkg.in/yaml.v3"
 )
+
+// defaultJavaScriptTimeout bounds a javascript transform whose context has no
+// deadline. Inside a Temporal activity the activity timeout applies instead.
+// A var so tests can shorten it.
+var defaultJavaScriptTimeout = 30 * time.Second
 
 // TransformTask implements the Task interface for data transformation using JSONata or JavaScript.
 type TransformTask struct{}
@@ -103,6 +110,20 @@ func (t *TransformTask) Execute(taskCtx types.TaskContext, params map[string]any
 		if err != nil {
 			return nil, fmt.Errorf("failed to set input data in JavaScript VM: %w", err)
 		}
+
+		// Stop the script when the step's context ends (activity timeout or
+		// cancellation); goja otherwise runs an endless loop forever.
+		ctx := taskCtx.GetContext()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, defaultJavaScriptTimeout)
+			defer cancel()
+		}
+		stopInterrupt := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
+		defer stopInterrupt()
 
 		// Execute the JavaScript code
 		jsResult, jsErr := vm.RunString(expression)
