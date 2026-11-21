@@ -1,5 +1,5 @@
 // #44642: kg_get_complete_graph refuses a selection over its server-side node
-// limit with a 413 (code kg_node_limit_exceeded). The page shows its "too large"
+// limit with a 400 (code kg_node_limit_exceeded). The page shows its "too large"
 // state with that limit — not the load error with Retry, which would fail again,
 // and not "No nodes match your filters".
 
@@ -34,7 +34,7 @@ jest.mock('@components/k8s/common/LogQueryBuilderAutocomplete', () => {
 });
 
 const EMPTY_GRAPH = { data: { data: { kg_get_complete_graph: { data: { nodes: [], edges: [] } } } } };
-// What queryGraphQL resolves with when api-server answers 413: the gateway turns
+// What queryGraphQL resolves with when api-server answers 400: the gateway turns
 // it into an errors entry carrying the upstream status and body.
 const NODE_LIMIT_REFUSAL = {
   status: 200,
@@ -46,7 +46,7 @@ const NODE_LIMIT_REFUSAL = {
         path: ['kg_get_complete_graph'],
         extensions: {
           upstream: {
-            status: 413,
+            status: 400,
             body: {
               message: 'More than 10000 nodes match. Narrow the filters to load or download the graph.',
               code: 'kg_node_limit_exceeded',
@@ -111,7 +111,7 @@ describe('graphNodeLimitRefusal', () => {
     expect(graphNodeLimitRefusal(GATEWAY_502)).toBe(0);
     expect(graphNodeLimitRefusal(EMPTY_GRAPH)).toBe(0);
     expect(graphNodeLimitRefusal(undefined)).toBe(0);
-    // A 413 from anything else is still a failure.
-    expect(graphNodeLimitRefusal({ data: { errors: [{ message: 'x', extensions: { upstream: { status: 413, body: {} } } }] } })).toBe(0);
+    // A 400 without the code is still a failure: the code is what marks a refusal.
+    expect(graphNodeLimitRefusal({ data: { errors: [{ message: 'x', extensions: { upstream: { status: 400, body: {} } } }] } })).toBe(0);
   });
 });

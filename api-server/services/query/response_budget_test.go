@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -19,16 +20,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRowBytes(t *testing.T) {
-	row := map[string]any{
-		"raw":     []byte(strings.Repeat("x", 100)),
-		"title":   "hello",
-		"count":   int64(7),
-		"ok":      true,
-		"started": time.Now(),
-		"missing": nil,
+// The budget counts a row as the JSON the RPC sends, so it and the app gateway's
+// 50 MiB upstream cap measure the same bytes (#44785 review).
+func TestRowJSONBytes(t *testing.T) {
+	exact := map[string]map[string]any{
+		"plain text":       {"id": "abc", "title": "hello world"},
+		"quotes and slash": {"raw": `{"a":"b\\c","d":["e"]}`},
+		"html-escaped":     {"url": "http://p/graph?g0.expr=up%3E1&g0.tab=1 <b>x</b>"},
+		"control chars":    {"log": "line1\nline2\r\tend\x00\x1f\b\f"},
+		"unicode":          {"msg": "café — 日本 \u2028 \u2029 😀"},
+		"invalid utf-8":    {"bad": "a\xffb\xc3"},
+		"null and bool":    {"missing": nil, "ok": true},
+		"bytes as base64":  {"blob": []byte(strings.Repeat("x", 100))},
+		"empty row":        {},
 	}
-	assert.Equal(t, 100+5+8+8+8, rowBytes(row))
+	for name, row := range exact {
+		t.Run(name, func(t *testing.T) {
+			want, err := json.Marshal(row)
+			require.NoError(t, err)
+			assert.Equal(t, len(want), rowJSONBytes(row), "%s", want)
+		})
+	}
+
+	t.Run("numbers and times are never under-counted", func(t *testing.T) {
+		row := map[string]any{"count": int64(-9223372036854775808), "ratio": 1.0 / 3, "started": time.Now()}
+		want, err := json.Marshal(row)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, rowJSONBytes(row), len(want))
+	})
 }
 
 func TestMaxResponseBytes(t *testing.T) {
@@ -47,10 +66,12 @@ func TestMaxResponseBytes(t *testing.T) {
 }
 
 // wideRows returns n rows of one text column, each `size` bytes.
+// wideRows returns n rows of one text cell of size bytes: as JSON, {"raw":"x…"} is
+// size+10 bytes. The engine casts columns to text, so cells arrive as strings.
 func wideRows(n, size int) *sqlmock.Rows {
 	rows := sqlmock.NewRows([]string{"raw"})
 	for i := 0; i < n; i++ {
-		rows.AddRow([]byte(strings.Repeat("x", size)))
+		rows.AddRow(strings.Repeat("x", size))
 	}
 	return rows
 }
@@ -81,7 +102,7 @@ func TestExecuteSqlQueryResponseBudget(t *testing.T) {
 		mock := newMock(t)
 		mock.ExpectQuery("select raw").WillReturnRows(wideRows(10, 1000))
 
-		rows, err := executeSqlQueryWithBudget(context.Background(), database.Metastore, "select raw", nil, 10, 10_000)
+		rows, err := executeSqlQueryWithBudget(context.Background(), database.Metastore, "select raw", nil, 10, 10*1010)
 
 		require.NoError(t, err)
 		assert.Len(t, rows, 10)
@@ -99,7 +120,7 @@ func TestExecuteSqlQueryResponseBudget(t *testing.T) {
 }
 
 // ExecuteQuery hands the refusal to its caller as ErrResponseTooLarge, with a
-// response error that is a client error (413), never the generic 5xx that
+// response error that is a client error (400), never the generic 5xx that
 // queryErrorsMessage would mask as "Unable to execute query".
 func TestExecuteQueryReturnsResponseTooLarge(t *testing.T) {
 	run := func(t *testing.T, budget int) (QueryResponse, error) {
@@ -130,7 +151,7 @@ func TestExecuteQueryReturnsResponseTooLarge(t *testing.T) {
 		resp, err := run(t, 2500)
 		require.ErrorIs(t, err, ErrResponseTooLarge)
 		require.Len(t, resp.Errors, 1)
-		assert.Equal(t, http.StatusRequestEntityTooLarge, resp.Errors[0].Code)
+		assert.Equal(t, http.StatusBadRequest, resp.Errors[0].Code)
 		assert.Less(t, resp.Errors[0].Code, 500)
 		assert.Contains(t, resp.Errors[0].Message, "Request fewer rows or columns")
 		assert.Empty(t, resp.Rows)

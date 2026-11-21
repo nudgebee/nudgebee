@@ -570,7 +570,7 @@ type appConfig struct {
 	KGBuildMaxEdges int `mapstructure:"kg_build_max_edges"`
 	// Most nodes one kg_get_complete_graph answer may hold
 	// (knowledge_graph/core/read_size_limit.go). A larger answer is refused
-	// with 413 instead of being built in memory (#44642).
+	// with 400 (code kg_node_limit_exceeded) instead of being built in memory (#44642).
 	KGReadMaxNodes int `mapstructure:"kg_read_max_nodes"`
 
 	// Event post-process queue configuration

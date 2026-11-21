@@ -46,8 +46,9 @@ func ValidatePageBounds(request QueryRequest) error {
 // api-server before a byte is sent (#44642). The app gateway already refuses
 // upstream bodies over 50 MiB (#44530), so an answer this large never reaches a
 // page anyway; this stops api-server from building it, and also covers callers
-// that skip the gateway (llm-server, runbook-server). The budget counts raw cell
-// bytes, not serialised JSON, so it is about the gateway's cap, not identical.
+// that skip the gateway (llm-server, runbook-server). The budget counts each row
+// as the JSON api-server sends (rowJSONBytes), so it measures the same bytes as the
+// gateway's cap; only the response envelope around the rows is left out.
 const DefaultMaxResponseBytes = 50 * 1024 * 1024
 
 // MaxResponseBytes returns the response byte budget for table-query RPCs. Like

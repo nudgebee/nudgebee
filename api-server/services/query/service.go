@@ -320,7 +320,7 @@ func ExecuteQueryWithBudget(context *security.RequestContext, query QueryRequest
 				"table", query.Table, "limit", effectiveLimit, "budget_bytes", maxResponseBytes, "detail", err.Error())
 			return QueryResponse{
 				Errors: []common.Error{
-					{Code: http.StatusRequestEntityTooLarge, Message: ResponseTooLargeMessage(maxResponseBytes)},
+					{Code: http.StatusBadRequest, Message: ResponseTooLargeMessage(maxResponseBytes)},
 				},
 				ExecutionTimeMs: time.Since(startTime).Milliseconds(),
 			}, ErrResponseTooLarge

@@ -16,10 +16,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// A kg_get_complete_graph answer over the node limit is refused with 413 and a body
+// A kg_get_complete_graph answer over the node limit is refused with 400 and a body
 // the knowledge graph page recognises by its code (#44642). The app gateway forwards
 // this body as errors[].extensions.upstream.body.
-func TestKGNodeLimitRefusalIsA413WithACode(t *testing.T) {
+func TestKGNodeLimitRefusalIsA400WithACode(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -29,8 +29,8 @@ func TestKGNodeLimitRefusalIsA413WithACode(t *testing.T) {
 
 	respondKGNodeLimitExceeded(c, ctx, 10000, fmt.Errorf("tenant has more than 10000 nodes: %w", core.ErrNodeLimitExceeded))
 
-	if w.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want 413", w.Code)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
 	}
 	var body struct {
 		Message  string `json:"message"`

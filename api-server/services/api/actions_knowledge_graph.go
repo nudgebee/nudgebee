@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"nudgebee/services/audit"
 	"nudgebee/services/common"
 	"nudgebee/services/internal/database"
@@ -1050,21 +1049,13 @@ func stringSliceFromPayload(raw any) []string {
 	}
 }
 
-// kgNodeLimitExceededCode is the `code` of a kg_get_complete_graph refusal. The app
-// gateway forwards the body as errors[].extensions.upstream.body, and the knowledge
-// graph page matches on this code to show its "too many nodes" state.
-const kgNodeLimitExceededCode = "kg_node_limit_exceeded"
-
 // respondKGNodeLimitExceeded refuses a kg_get_complete_graph answer that would hold
-// more than maxNodes nodes (#44642). 413 rather than 400: the request is well formed,
-// its answer is too large. Never a partial graph: half the selection, drawn or
-// downloaded as if it were all of it, is worse than a refusal that says to narrow it.
+// more than maxNodes nodes (#44642). The knowledge graph page matches on the code to
+// show its "too many nodes" state, with max_nodes as the limit.
 func respondKGNodeLimitExceeded(c *gin.Context, ctx *security.RequestContext, maxNodes int, err error) {
 	common.MetricsApiRequestsFailedTotal(c.Request.Context(), "knowledge_graph", "node_limit_exceeded")
 	ctx.GetLogger().Info("knowledge graph answer over the node limit", "max_nodes", maxNodes, "detail", err.Error())
-	c.JSON(http.StatusRequestEntityTooLarge, gin.H{
-		"message":   fmt.Sprintf("More than %d nodes match. Narrow the filters to load or download the graph.", maxNodes),
-		"code":      kgNodeLimitExceededCode,
-		"max_nodes": maxNodes,
-	})
+	respondRefusedTooBroad(c, refusalKGNodeLimitExceeded,
+		fmt.Sprintf("More than %d nodes match. Narrow the filters to load or download the graph.", maxNodes),
+		gin.H{"max_nodes": maxNodes})
 }

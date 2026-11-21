@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"nudgebee/services/common"
 	"nudgebee/services/query"
 	"reflect"
@@ -275,7 +274,7 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	}
 
 	if errors.Is(err, query.ErrResponseTooLarge) {
-		c.JSON(http.StatusRequestEntityTooLarge, common.ErrorActionBadRequest(query.ResponseTooLargeMessage(maxResponseBytes)))
+		respondRefusedTooBroad(c, refusalQueryResponseTooLarge, query.ResponseTooLargeMessage(maxResponseBytes), nil)
 		return
 	}
 

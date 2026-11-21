@@ -73,7 +73,7 @@ import PropTypes from 'prop-types';
 
 const MAX_NODE_LIMIT = 1500;
 
-// kg_get_complete_graph refuses an answer over its server-side node limit with a 413
+// kg_get_complete_graph refuses an answer over its server-side node limit with a 400
 // whose body carries code kg_node_limit_exceeded and max_nodes (#44642). The gateway
 // forwards that body as errors[].extensions.upstream.body. Returns the limit, or 0
 // when the response is anything else.

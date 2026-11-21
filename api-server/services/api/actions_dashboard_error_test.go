@@ -29,8 +29,8 @@ func TestDashboardErrorStatus(t *testing.T) {
 		"anything else":    {errors.New("panel 0: title is required"), 400},
 		"database failure": {fmt.Errorf("list dashboards: %w", &pq.Error{Code: "08006"}), 500},
 		// An entity-query panel whose rows are over the response byte budget (#44642).
-		"response too large": {query.ErrResponseTooLarge, 413},
-		"wrapped too large":  {fmt.Errorf("panel: %w", query.ErrResponseTooLarge), 413},
+		"response too large": {query.ErrResponseTooLarge, 400},
+		"wrapped too large":  {fmt.Errorf("panel: %w", query.ErrResponseTooLarge), 400},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
