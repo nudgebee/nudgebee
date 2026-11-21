@@ -189,11 +189,19 @@ const ERROR_TONE: Record<PanelErrorKind, PanelStateTone> = {
   failed: 'error',
 };
 
-/** Formats a scalar for the stat panel without lying about precision. */
-function formatValue(value: number | null | undefined, unit?: string): string {
+/** Formats a scalar for the stat panel without lying about precision. A whole number (a
+ * count) shows no decimals: 30, not 30.00. */
+export function formatValue(value: number | null | undefined, unit?: string): string {
   if (value === null || value === undefined || Number.isNaN(value)) return '—';
   const abs = Math.abs(value);
-  const rounded = abs >= 100 ? value.toFixed(0) : abs >= 1 ? value.toFixed(2) : value.toPrecision(3);
+  let rounded: string;
+  if (Number.isInteger(value) || abs >= 100) {
+    rounded = value.toFixed(0);
+  } else if (abs >= 1) {
+    rounded = value.toFixed(2);
+  } else {
+    rounded = value.toPrecision(3);
+  }
   return unit ? `${rounded} ${unit}` : rounded;
 }
 
