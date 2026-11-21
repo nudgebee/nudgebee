@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/Cyprinus12138/otelgin"
 	"github.com/gin-contrib/cors"
@@ -16,10 +17,12 @@ import (
 	"nudgebee/relay-server/pkg/config"
 	"nudgebee/relay-server/pkg/db"
 	"nudgebee/relay-server/pkg/mq"
+	"nudgebee/relay-server/pkg/safehttp"
 	"nudgebee/relay-server/pkg/server/handlers"
 	"nudgebee/relay-server/pkg/server/health"
 	"nudgebee/relay-server/pkg/server/middleware"
 	"nudgebee/relay-server/pkg/signing"
+	"nudgebee/relay-server/pkg/utils"
 
 	sloggin "github.com/samber/slog-gin"
 	"go.opentelemetry.io/otel/trace"
@@ -82,6 +85,12 @@ func SetupRouter(cfg *config.Config, tracer *trace.Tracer, meter *metric.Meter, 
 		return nil, fmt.Errorf("db init: %w", err)
 	}
 	handlers.InitMCPSessions(cfg, store, logger)
+
+	fallbackAllowed, err := safehttp.ParseCIDRs(strings.Split(cfg.Agent.HTTPFallbackAllowedCIDRs, ","))
+	if err != nil {
+		return nil, fmt.Errorf("RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS: %w", err)
+	}
+	utils.ConfigureFallbackClient(fallbackAllowed)
 
 	connMgr, err := mq.NewConnectionManager(cfg.RabbitMQ.URL)
 	if err != nil {

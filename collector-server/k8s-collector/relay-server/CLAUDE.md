@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Observability**: OpenTelemetry instrumentation for tracing and metrics
 - **Resilience**: Auto-reconnect to RabbitMQ with exponential backoff, fallback HTTP routing for disabled agents
 
-**Environment**: Kubernetes (deployed across main/test/prod via Helm), communicates with K8s agents via RabbitMQ. The direct HTTP fallback is off unless `RELAY_AGENT_HTTP_FALLBACK=true`: its URL (`agentUrl`) and switch (`agentWSEnabled`) come from the agent's own telemetry and the relay calls that URL with no address checks, so it is only for self-hosted installs that need it, never SaaS (#43927).
+**Environment**: Kubernetes (deployed across main/test/prod via Helm), communicates with K8s agents via RabbitMQ. The direct HTTP fallback is off unless `RELAY_AGENT_HTTP_FALLBACK=true`: its URL (`agentUrl`) and switch (`agentWSEnabled`) come from the agent's own telemetry, so the fallback client refuses private, loopback, link-local (cloud metadata), CGNAT and other internal addresses at dial time, uses no proxy and follows no redirects; a self-hosted install whose agent is on a private network lists that network in `RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS`. Only for self-hosted installs that need it, never SaaS (#43927).
 
 ## Build and Development Commands
 
@@ -170,6 +170,7 @@ RELAY_SERVER_SECRET_KEY=<32-char-string> # Static key for X-SECRET-KEY auth head
 RELAY_REQUIRE_CALLER_SCOPE=false         # true: refuse client requests with neither X-TENANT-ID nor X-NB-PLATFORM-CALLER
 NUDGEBEE_ENCRYPTION_KEY=<base64>         # AES key for decrypting agent secrets
 RELAY_AGENT_HTTP_FALLBACK=false          # Self-hosted only: reach agents that report agentWSEnabled=false over HTTP at their agentUrl. Never on for SaaS (#43927)
+RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS= # Comma-separated internal networks (CIDRs or single IPs) the fallback may call (e.g. the agent's pod network); all other internal addresses are refused
 
 # Direct-mode MCP sessions (docs/mcp-sessions.md)
 MCP_SESSION_STORE=redis|memory           # default redis (shared across relay pods; uses REDIS_SERVER_*); memory only without Redis, single pod

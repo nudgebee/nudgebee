@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"nudgebee/relay-server/pkg/models"
+	"nudgebee/relay-server/pkg/safehttp"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -23,8 +25,28 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// fallbackClient is a shared HTTP client with a timeout for all fallback requests.
-var fallbackClient = &http.Client{Timeout: 30 * time.Second}
+// fallbackClient is the HTTP client for the agent HTTP fallback. Its URL comes
+// from the agent's own telemetry, so the client refuses to dial private,
+// loopback, link-local (cloud metadata) and other internal addresses, does not
+// use a proxy, and does not follow redirects (#43927).
+// ConfigureFallbackClient lets an operator allow the agent's network.
+var fallbackClient = newFallbackClient(nil)
+
+func newFallbackClient(allowed []*net.IPNet) *http.Client {
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: safehttp.NewDirectSafeTransport(10*time.Second, allowed),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// ConfigureFallbackClient lets the agent HTTP fallback dial addresses inside
+// allowed even when they are internal. Call once at startup, before serving.
+func ConfigureFallbackClient(allowed []*net.IPNet) {
+	fallbackClient = newFallbackClient(allowed)
+}
 
 func headersForAgent(headers http.Header) http.Header {
 	forwarded := headers.Clone()

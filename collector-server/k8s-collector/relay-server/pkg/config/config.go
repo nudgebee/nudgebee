@@ -130,10 +130,17 @@ type Config struct {
 		// HTTPFallback lets an agent that reports agentWSEnabled=false be reached
 		// over plain HTTP at the agentUrl it reports, instead of over RabbitMQ.
 		// Both values come from the agent's own telemetry and the relay calls that
-		// URL with no address checks, so this is for self-hosted installs where the
-		// relay and the agent share a network whose websockets are blocked. Off by
-		// default and never on for SaaS (#43927). Env: RELAY_AGENT_HTTP_FALLBACK.
+		// URL, so this is for self-hosted installs where the relay and the agent share
+		// a network whose websockets are blocked. Internal addresses are refused
+		// unless listed in HTTPFallbackAllowedCIDRs. Off by default and never on
+		// for SaaS (#43927). Env: RELAY_AGENT_HTTP_FALLBACK.
 		HTTPFallback bool `mapstructure:"http_fallback"`
+		// HTTPFallbackAllowedCIDRs is a comma-separated list of networks the
+		// fallback may call even though they are private, e.g. the agent's pod
+		// or node network on a self-hosted install. Every other private,
+		// loopback, link-local or in-cluster address is refused.
+		// Env: RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS.
+		HTTPFallbackAllowedCIDRs string `mapstructure:"http_fallback_allowed_cidrs"`
 	} `mapstructure:"agent"`
 
 	Signing struct {
@@ -259,6 +266,7 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("health.session_probe_interval", "RELAY_SESSION_PROBE_INTERVAL")
 
 	_ = v.BindEnv("agent.http_fallback", "RELAY_AGENT_HTTP_FALLBACK")
+	_ = v.BindEnv("agent.http_fallback_allowed_cidrs", "RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS")
 	_ = v.BindEnv("signing.private_key", "SIGNING_PRIVATE_KEY")
 	_ = v.BindEnv("signing.key_id", "SIGNING_KEY_ID")
 	_ = v.BindEnv("signing.sign_k8s_enabled", "SIGNING_SIGN_K8S_ENABLED")

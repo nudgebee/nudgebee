@@ -743,8 +743,10 @@ relay-server:
     RELAY_WORKSPACE_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     # Set to 'true' only if this cluster's network blocks the agent's websocket.
     # The relay then calls the agent over HTTP at the address the agent reports,
-    # with no address checks, so leave it off otherwise.
+    # so leave it off otherwise. Internal addresses are refused unless their
+    # network is listed in RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS.
     # RELAY_AGENT_HTTP_FALLBACK: 'false'
+    # RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS: ''
 app:
   fullnameOverride: app
   replicaCount: 1
