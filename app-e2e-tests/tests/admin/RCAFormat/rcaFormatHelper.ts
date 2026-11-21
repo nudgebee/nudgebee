@@ -1,19 +1,14 @@
-
 import { Page, expect } from "@playwright/test";
 import { RCAFormatLocators } from "./rcaFormatLocators";
+import { NAMED_TEMPLATES } from "./rcaFormatConstants";
 
-// Lands on Admin -> AI & Tools -> RCA Format with no account picked, which is
-// the sub-tab's own initial state.
 export async function openRCAFormat(page: Page): Promise<RCAFormatLocators> {
   const locators = new RCAFormatLocators(page);
   await locators.open();
   return locators;
 }
 
-// Reloads the page and waits for the tab shell to come back. This is what
-// separates a persisted template from one still held in React state: the reload
-// remounts RCAFormatTab, which refetches getRcaFormat, and the hash survives it
-// so the sub-tab resolves again.
+// The reload remounts RCAFormatTab, which refetches the stored template.
 export async function reloadRCAFormat(page: Page): Promise<RCAFormatLocators> {
   await page.reload({ waitUntil: "domcontentloaded" });
   const locators = new RCAFormatLocators(page);
@@ -21,19 +16,12 @@ export async function reloadRCAFormat(page: Page): Promise<RCAFormatLocators> {
   return locators;
 }
 
-// A marker line unique to one test run, so two runs against the same shared dev
-// account can never read each other's writes. Deliberately limited to uppercase
-// letters, digits and hyphens: CodeMirror's basicSetup enables closeBrackets, so
-// a marker containing a quote or an opening bracket would gain a second
-// character the moment it was typed and no longer match what was asserted.
+// Letters, digits and hyphens only: CodeMirror auto-closes quotes and brackets as they are typed.
 export function uniqueMarker(): string {
   return `E2E-RCA-MARKER-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
 }
 
-// Writes the marker as the document's FIRST line. Position matters: CodeMirror
-// only renders the lines currently in the viewport, so a marker appended to the
-// end of a long template would be absent from the DOM — and therefore from any
-// assertion — until the editor was scrolled. Line 1 is always painted.
+// Line 1 on purpose: CodeMirror only renders lines inside its viewport.
 export async function insertMarkerLine(locators: RCAFormatLocators, marker: string): Promise<void> {
   await locators.editor.click();
   await locators.editor.press("ControlOrMeta+Home");
@@ -42,10 +30,7 @@ export async function insertMarkerLine(locators: RCAFormatLocators, marker: stri
   await expect(locators.editor).toContainText(marker, { timeout: 30000 });
 }
 
-// Removes the first line, including its newline. Used to undo insertMarkerLine
-// without ever rewriting the rest of the template: the account's real content
-// may be longer than the viewport, so selecting all and retyping it would
-// silently truncate whatever CodeMirror had not rendered.
+// Deletes only line 1; retyping the whole template would truncate lines CodeMirror has not rendered.
 export async function deleteFirstLine(locators: RCAFormatLocators): Promise<void> {
   await locators.editor.click();
   await locators.editor.press("ControlOrMeta+Home");
@@ -53,10 +38,7 @@ export async function deleteFirstLine(locators: RCAFormatLocators): Promise<void
   await locators.editor.press("Delete");
 }
 
-// Saves and waits for the write to be acknowledged. The button going back to
-// disabled is the second half of the signal: handleSave re-baselines savedFormat
-// only after updateRcaFormat resolved with data, so a disabled button means the
-// mutation succeeded rather than merely that a toast was painted.
+// Save re-disables only after the mutation returned data, so the disabled button proves the write, not just the toast.
 export async function saveTemplate(locators: RCAFormatLocators, toastText: string): Promise<void> {
   await expect(locators.saveChangesBtn).toBeEnabled({ timeout: 30000 });
   await locators.saveChangesBtn.click();
@@ -64,9 +46,7 @@ export async function saveTemplate(locators: RCAFormatLocators, toastText: strin
   await expect(locators.saveChangesBtn).toBeDisabled({ timeout: 60000 });
 }
 
-// Best-effort teardown for the one case that writes. Re-picks the account, drops
-// the marker line if it is still there, and saves — so a run that failed midway
-// cannot leave the shared dev account carrying this suite's marker.
+// Best-effort teardown so a run that failed midway cannot leave the marker on the shared account.
 export async function restoreTemplateIfMarked(
   page: Page,
   accountLabel: string,
@@ -76,11 +56,7 @@ export async function restoreTemplateIfMarked(
   try {
     const locators = await reloadRCAFormat(page);
     await locators.chooseAccount(accountLabel);
-    // chooseAccount already awaited waitForEditorBody, so the template on screen
-    // is final and a direct read answers this — waiting on the marker instead
-    // would burn its whole timeout in the finally of every run that failed
-    // before the save, which is the common case. Safe against CodeMirror's
-    // viewport rendering because insertMarkerLine puts the marker on line 1.
+    // A direct read, not a wait: the marker is usually absent here and waiting would burn the whole timeout.
     const content = (await locators.editor.textContent()) ?? "";
     if (!content.includes(marker)) return;
     await deleteFirstLine(locators);
@@ -89,4 +65,32 @@ export async function restoreTemplateIfMarked(
   } catch (error) {
     console.warn(`[cleanup] the RCA Format marker line could not be removed: ${error}`);
   }
+}
+
+// Fails one GraphQL operation and lets every other request through, so nothing is written.
+export async function failOperation(page: Page, operationName: string): Promise<void> {
+  await page.route("**/api/graphql", async (route) => {
+    const body = route.request().postData() ?? "";
+    if (body.includes(operationName)) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ errors: [{ message: "Simulated backend failure" }] }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+}
+
+export async function typeAtStart(locators: RCAFormatLocators, text: string): Promise<void> {
+  await locators.editor.click();
+  await locators.editor.press("ControlOrMeta+Home");
+  await locators.editor.pressSequentially(text, { delay: 10 });
+  await expect(locators.saveChangesBtn).toBeEnabled({ timeout: 30000 });
+}
+
+// Picks a template whose first line differs from the editor's, so loading it is always a visible change.
+export function templateDifferentFrom(firstLine: string): (typeof NAMED_TEMPLATES)[number] {
+  return NAMED_TEMPLATES.find((template) => template.firstLine !== firstLine.trim()) ?? NAMED_TEMPLATES[0];
 }
