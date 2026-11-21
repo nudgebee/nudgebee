@@ -218,3 +218,6 @@ jobs:
           # tenant: who a group-membership change may add or remove is decided by
           # a join on tenant_users / usergroup_users (#43747); sqlmock cannot evaluate it.
           go test ./tenant/ -run '_DB$' -v
+          # integrationhealth: the order a refresh locks integrations rows in, which is
+          # what keeps two accounts sharing an integration from deadlocking (#44880).
+          go test ./integrationhealth/ -run '_DB$' -v
