@@ -622,7 +622,7 @@ func DescribeTarget(w Watch) string {
 	if w.SourceKind == SourceKindTimer {
 		var cfg timerSourceConfig
 		_ = json.Unmarshal([]byte(w.SourceConfig), &cfg)
-		target := "waiting until " + w.ExpiresAt.UTC().Format("15:04") + " UTC"
+		target := "waiting until " + common.PresentationTime(w.ExpiresAt)
 		if r := strings.TrimSpace(cfg.Reason); r != "" {
 			target += ": " + r
 		}

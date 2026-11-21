@@ -200,7 +200,7 @@ func TestAttach_IssuesSubjectPreheader(t *testing.T) {
 	assert.False(t, dc.Issues[0].IsNew)
 	assert.Equal(t, "14 Nov", dc.Issues[0].Since)
 	assert.True(t, dc.Issues[1].IsNew)
-	assert.Equal(t, "01:00 UTC", dc.Issues[0].LastSeen)
+	assert.Equal(t, "Nov 16, 2026 01:00:00 UTC", dc.Issues[0].LastSeen)
 	assert.Equal(t, attnBase+"/investigate?id=e1&utm=email", dc.Issues[0].Link)
 	assert.False(t, p.Groups[1].Accounts[0].ShowDetail, "issues are only attached to the chosen accounts")
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"nudgebee/services/common"
 	"nudgebee/services/internal/database"
 	"strings"
 	"time"
@@ -657,7 +658,7 @@ func generateDeploymentInsights(deployments []deploymentEventSummary, eventStart
 	for _, dep := range deployments {
 		switch dep.RolloutStatus {
 		case "aborted":
-			msg := fmt.Sprintf("Rollout was aborted at %s", dep.Timestamp.Format("2006-01-02 15:04:05"))
+			msg := fmt.Sprintf("Rollout was aborted at %s", common.PresentationTime(dep.Timestamp))
 			if dep.TimeBeforeEvent != "" {
 				msg += fmt.Sprintf(" (%s before event)", dep.TimeBeforeEvent)
 			}
@@ -666,7 +667,7 @@ func generateDeploymentInsights(deployments []deploymentEventSummary, eventStart
 				Severity: "error",
 			})
 		case "degraded":
-			msg := fmt.Sprintf("Rollout degraded at %s", dep.Timestamp.Format("2006-01-02 15:04:05"))
+			msg := fmt.Sprintf("Rollout degraded at %s", common.PresentationTime(dep.Timestamp))
 			if dep.TimeBeforeEvent != "" {
 				msg += fmt.Sprintf(" (%s before event)", dep.TimeBeforeEvent)
 			}
@@ -675,7 +676,7 @@ func generateDeploymentInsights(deployments []deploymentEventSummary, eventStart
 				Severity: "error",
 			})
 		case "paused":
-			msg := fmt.Sprintf("Rollout paused at %s", dep.Timestamp.Format("2006-01-02 15:04:05"))
+			msg := fmt.Sprintf("Rollout paused at %s", common.PresentationTime(dep.Timestamp))
 			if dep.TimeBeforeEvent != "" {
 				msg += fmt.Sprintf(" (%s before event)", dep.TimeBeforeEvent)
 			}
@@ -692,9 +693,8 @@ func generateDeploymentInsights(deployments []deploymentEventSummary, eventStart
 			break // Only show first 3
 		}
 		if dep.Description != "" {
-			timeStr := dep.Timestamp.Format("2006-01-02 15:04:05")
 			insights = append(insights, PlaybookActionResponseInsight{
-				Message:  fmt.Sprintf("Deployment at %s: %s", timeStr, dep.Description),
+				Message:  fmt.Sprintf("Deployment at %s: %s", common.PresentationTime(dep.Timestamp), dep.Description),
 				Severity: "info",
 			})
 		}

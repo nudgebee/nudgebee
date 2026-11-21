@@ -103,8 +103,8 @@ func handlePrometheusRequest(c *gin.Context, requestType string, logger *slog.Lo
 		endTime = tm
 	}
 
-	formattedStartTime := startTime.Format(backendFormat)
-	formattedEndTime := endTime.Format(backendFormat)
+	formattedStartTime := startTime.Format(backendFormat) // nosemgrep: nb-time-utc-layout -- the backend parses it (api-server relay/service.go layout)
+	formattedEndTime := endTime.Format(backendFormat)     // nosemgrep: nb-time-utc-layout -- the backend parses it (api-server relay/service.go layout)
 
 	actionName := ""
 	var actionParams map[string]any

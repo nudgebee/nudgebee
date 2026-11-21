@@ -69,7 +69,7 @@ func TestPickRefusal(t *testing.T) {
 		{"a command is not a PR", remediationPickRequest{PlanVersion: "v-hash", Option: 1, Kind: pickKindPR}, "", nil, http.StatusConflict, "no pull request"},
 		{"a manual change is not a PR", remediationPickRequest{PlanVersion: "v-hash", Option: 3, Kind: pickKindPR}, "", nil, http.StatusConflict, "no pull request"},
 		{"unknown kind", remediationPickRequest{PlanVersion: "v-hash", Option: 1, Kind: "manual"}, "", nil, http.StatusBadRequest, "run or pr"},
-		{"an approval waits", ok, "", func(f *pickFacts) { f.WaitingSince = &waiting }, http.StatusConflict, "already waiting for approval (asked at 14:02 UTC)"},
+		{"an approval waits", ok, "", func(f *pickFacts) { f.WaitingSince = &waiting }, http.StatusConflict, "already waiting for approval (asked at Oct 24, 2026 14:02:00 UTC). Answer it first."},
 		{"a step runs or is checked", ok, "", func(f *pickFacts) { f.RunInFlight = true }, http.StatusConflict, "running or its check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

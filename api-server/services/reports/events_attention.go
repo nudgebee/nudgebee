@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"nudgebee/services/common"
 )
 
 // Limits on what one email lists. The rest is behind a link.
@@ -344,7 +346,7 @@ func (plan *attentionPlan) attach(issues []attentionIssueRow, brand, tenantName 
 			Priority:   r.Rank,
 			Title:      strings.TrimSpace(r.Title.String),
 			EventCount: r.Events,
-			LastSeen:   r.LastSeen.UTC().Format("15:04") + " UTC",
+			LastSeen:   common.PresentationTime(r.LastSeen),
 			Link:       plan.window.baseURL + "/investigate?" + url.Values{"id": {r.EventID}, "utm": {"email"}}.Encode(),
 		}
 		if r.FirstSeen.Valid {

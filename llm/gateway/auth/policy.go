@@ -3,6 +3,8 @@ package auth
 import (
 	"strings"
 	"time"
+
+	"nudgebee/llm-gateway/common"
 )
 
 // Endpoint families a key policy can allow. The api-server validates against the same
@@ -63,7 +65,7 @@ func (a UserAccess) Denial(now time.Time) string {
 	case a.Suspended:
 		return "Your AI Gateway access is suspended. Ask a tenant admin to restore it."
 	case a.ValidUntil != nil && !now.Before(*a.ValidUntil):
-		return "Your AI Gateway access ended on " + a.ValidUntil.UTC().Format(time.RFC3339) + ". Ask a tenant admin to extend it."
+		return "Your AI Gateway access ended on " + common.PresentationTime(*a.ValidUntil) + ". Ask a tenant admin to extend it."
 	}
 	return ""
 }

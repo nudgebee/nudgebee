@@ -375,7 +375,18 @@ func TestMarkClosedOnItsOwn(t *testing.T) {
 	closed := at("2026-10-22 09:15")
 	markClosedOnItsOwn(&plan, closed)
 	markClosedOnItsOwn(&plan, closed)
-	assert.Equal(t, "Closed on its own at 2026-10-22 09:15 UTC. Add a readiness probe.", plan.Summary)
+	assert.Equal(t, "Closed on its own at Oct 22, 2026 09:15:00 UTC. Add a readiness probe.", plan.Summary)
+
+	// A summary carried over from a plan stored before #44561 has the prefix in the old shape: it gets the prefix once.
+	stored := RemediationPlan{Summary: "Closed on its own at 2026-10-22 09:15 UTC. Add a readiness probe."}
+	markClosedOnItsOwn(&stored, closed)
+	assert.Equal(t, "Closed on its own at Oct 22, 2026 09:15:00 UTC. Add a readiness probe.", stored.Summary)
+	markClosedOnItsOwn(&stored, closed)
+	assert.Equal(t, "Closed on its own at Oct 22, 2026 09:15:00 UTC. Add a readiness probe.", stored.Summary)
+
+	bare := RemediationPlan{Summary: "Closed on its own at 2026-10-22 09:15 UTC."}
+	markClosedOnItsOwn(&bare, closed)
+	assert.Equal(t, "Closed on its own at Oct 22, 2026 09:15:00 UTC.", bare.Summary, "a summary that was only the prefix")
 }
 
 func TestPlanningRequestText(t *testing.T) {

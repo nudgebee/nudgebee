@@ -515,7 +515,7 @@ func phaseOver(phase string) bool {
 }
 
 // clock is a time as the thread says it.
-func clock(t time.Time) string { return t.UTC().Format("15:04") + " UTC" }
+func clock(t time.Time) string { return common.PresentationTime(t) }
 
 func clockOf(value string) string {
 	if t, err := time.Parse(time.RFC3339Nano, value); err == nil {

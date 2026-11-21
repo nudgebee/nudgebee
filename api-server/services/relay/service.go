@@ -417,8 +417,8 @@ func prometheusActionParams(startTime, endTime time.Time, queriesMap map[string]
 	}
 	params := map[string]any{
 		"duration": map[string]any{
-			"ends_at":   endTime.UTC().Format("2006-01-02 15:04:05 UTC"),
-			"starts_at": startTime.UTC().Format("2006-01-02 15:04:05 UTC"),
+			"ends_at":   endTime.UTC().Format("2006-01-02 15:04:05 UTC"),   // nosemgrep: nb-time-utc-layout -- relay-server parses it (pkg/utils/prometheus_step.go parseTimestamp backendFormat)
+			"starts_at": startTime.UTC().Format("2006-01-02 15:04:05 UTC"), // nosemgrep: nb-time-utc-layout -- relay-server parses it (pkg/utils/prometheus_step.go parseTimestamp backendFormat)
 		},
 		"promql_query":   "",
 		"promql_queries": promsqlQueries,

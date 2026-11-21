@@ -421,6 +421,7 @@ func TestOrionLogsAlertHoldsOffAServerThatRefusesEveryLookup(t *testing.T) {
 	assert.Equal(t, hits, f.hits.Load(), "held off: another host asks nothing")
 	notice, _ := orionLogsLimits.held("account-1", time.Now())
 	assert.Contains(t, notice, "refused the lookup")
+	assert.Regexp(t, `refused the lookup at `+presentationTimeRE+` \(.*\); it is asked again after `+presentationTimeRE+`$`, notice)
 }
 
 // Running out of the alert's own budget says nothing about the server.

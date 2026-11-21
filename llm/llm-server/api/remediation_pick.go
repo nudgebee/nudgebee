@@ -135,8 +135,8 @@ func pickRefusal(pick remediationPickRequest, sessionId string, facts pickFacts)
 		return http.StatusBadRequest, "remediation: a pick is run or pr"
 	}
 	if facts.WaitingSince != nil {
-		return http.StatusConflict, fmt.Sprintf("remediation: a fix of this alert is already waiting for approval (asked at %s UTC). Answer it first.",
-			facts.WaitingSince.UTC().Format("15:04"))
+		return http.StatusConflict, fmt.Sprintf("remediation: a fix of this alert is already waiting for approval (asked at %s). Answer it first.",
+			common.PresentationTime(*facts.WaitingSince))
 	}
 	if facts.RunInFlight {
 		return http.StatusConflict, "remediation: a step of this alert is running or its check has not finished. Pick again when it reports."

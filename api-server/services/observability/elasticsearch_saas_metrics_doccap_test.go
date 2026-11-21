@@ -56,7 +56,7 @@ func TestESDocCapNote(t *testing.T) {
 	note := esDocCapNote(esParseStats{DocsMatched: 10000, HitsReturned: 10000, TotalIsLowerBound: true, FirstTs: first, LastTs: last},
 		sorted, start.UnixMilli(), end.UnixMilli())
 	assert.Contains(t, note, "matched more than 10000 documents but only the newest 10000 were read")
-	assert.Contains(t, note, "cover only 2026-10-12 14:31 UTC to 2026-10-12 15:00 UTC of the requested 2026-10-12 09:00 UTC to 2026-10-12 15:00 UTC")
+	assert.Contains(t, note, "cover only Oct 12, 2026 14:31:00 UTC to Oct 12, 2026 15:00:00 UTC of the requested Oct 12, 2026 09:00:00 UTC to Oct 12, 2026 15:00:00 UTC")
 
 	// A deliberate small size is not a gap.
 	assert.Empty(t, esDocCapNote(esParseStats{DocsMatched: 500, HitsReturned: 1}, sorted, 0, 0))
@@ -178,6 +178,6 @@ func TestESRejectedDefaultSort_RememberedPerIndex(t *testing.T) {
 // slice: the note must not claim it is the newest.
 func TestESDocCapNote_Unsorted(t *testing.T) {
 	note := esDocCapNote(esParseStats{DocsMatched: 10000, HitsReturned: 10000, TotalIsLowerBound: true, FirstTs: 1, LastTs: 2}, map[string]any{}, 0, 0)
-	assert.Contains(t, note, "only an arbitrary set of 10000 were read, spread unevenly between 1970-01-01 00:00 UTC and 1970-01-01 00:00 UTC")
+	assert.Contains(t, note, "only an arbitrary set of 10000 were read, spread unevenly between Jan 01, 1970 00:00:01 UTC and Jan 01, 1970 00:00:02 UTC")
 	assert.NotContains(t, note, "newest")
 }

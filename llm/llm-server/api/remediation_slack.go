@@ -487,7 +487,7 @@ func followupPostText(run followupRun, end map[string]any, recheckAt string) str
 		body = "**Status:** the check finished without a report."
 	}
 	if at, err := time.Parse(time.RFC3339Nano, recheckAt); err == nil {
-		body += fmt.Sprintf("\n**Re-check:** NudgeBee looks again at %s UTC.", at.UTC().Format("15:04"))
+		body += fmt.Sprintf("\n**Re-check:** NudgeBee looks again at %s.", common.PresentationTime(at))
 	}
 	var data struct {
 		Step string `json:"step"`
@@ -501,7 +501,7 @@ func followupPostText(run followupRun, end map[string]any, recheckAt string) str
 			after = fmt.Sprintf("after undoing step %d", index+1)
 		}
 	}
-	return "### Follow-up check, " + after + " · " + followupNow().UTC().Format("15:04") + " UTC\n" + body
+	return "### Follow-up check, " + after + " · " + common.PresentationTime(followupNow()) + "\n" + body
 }
 
 // followupNow is when a check's report is written; a var so tests can fix it.

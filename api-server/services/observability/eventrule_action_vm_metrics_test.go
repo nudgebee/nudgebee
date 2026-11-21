@@ -123,8 +123,8 @@ func TestVMMetricsCard_PercentOfCapacity(t *testing.T) {
 			memory = in.Message
 		}
 	}
-	if !strings.Contains(memory, "13.4%") || !strings.Contains(memory, "peak 55.3%") {
-		t.Errorf("memory insight = %q, want the start and the peak", memory)
+	if want := "Memory used: 13.4% at Nov 12, 2026 14:33:20 UTC, peak 55.3% at Nov 12, 2026 14:43:20 UTC"; memory != want {
+		t.Errorf("memory insight = %q, want %q (the start and the peak)", memory, want)
 	}
 }
 

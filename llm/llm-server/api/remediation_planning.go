@@ -1069,15 +1069,19 @@ var proposePlanningPlan = func(ctx *security.RequestContext, row events.Planning
 	})
 }
 
-// markClosedOnItsOwn starts the summary of a plan written after the alert closed with when it closed.
+// markClosedOnItsOwn starts the summary of a plan written after the alert closed with when it closed. A summary that
+// already starts with it, as written before #44561 ("... at 2026-10-22 19:20 UTC.") or now, gets it once.
 func markClosedOnItsOwn(plan *RemediationPlan, closedAt *time.Time) {
 	if closedAt == nil {
 		return
 	}
-	prefix := fmt.Sprintf("Closed on its own at %s UTC.", closedAt.UTC().Format("2006-01-02 15:04"))
-	if !strings.HasPrefix(plan.Summary, prefix) {
-		plan.Summary = strings.TrimSpace(prefix + " " + plan.Summary)
+	prefix := "Closed on its own at " + common.PresentationTime(*closedAt) + "."
+	stored := "Closed on its own at " + closedAt.UTC().Format("2006-01-02 15:04") + " UTC." // nosemgrep: nb-time-utc-suffix -- matches a summary stored before #44561; never written
+	summary := strings.TrimSpace(strings.TrimPrefix(plan.Summary, stored))
+	if !strings.HasPrefix(summary, prefix) {
+		summary = strings.TrimSpace(prefix + " " + summary)
 	}
+	plan.Summary = summary
 }
 
 // PlanRevision is which version of the event's plan a plan is, and what changed from the one before (#40734).

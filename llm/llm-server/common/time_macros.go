@@ -64,20 +64,3 @@ func SubstituteDateMacros(input string) string {
 func SubstituteSqlMacros(input string) string {
 	return sqlPlaceholderRegex.ReplaceAllString(input, "'example_value'")
 }
-
-// PresentationTimeLayout is the user-facing timestamp layout used in
-// analysis, summaries, and any text rendered to end users.
-// Example: "Mar 09, 2026 09:56:14 UTC".
-const PresentationTimeLayout = "Jan 02, 2006 15:04:05 UTC"
-
-// FormatPresentationTime renders a *time.Time in a clean, user-facing form
-// suitable for investigation analysis output. Passes the value through .UTC()
-// so the output is always in UTC regardless of the source location.
-// Returns "unknown" for a nil pointer — callers that need "" should check
-// themselves.
-func FormatPresentationTime(t *time.Time) string {
-	if t == nil {
-		return "unknown"
-	}
-	return t.UTC().Format(PresentationTimeLayout)
-}

@@ -1073,6 +1073,6 @@ func TestCreate_TimerWatchTicksOnceAtItsDeadline(t *testing.T) {
 	assert.Equal(t, 7200, w.PollIntervalSec)
 	assert.Equal(t, frozen.Add(2*time.Hour), w.NextPollAt)
 	assert.Equal(t, w.ExpiresAt, w.NextPollAt)
-	assert.Equal(t, "waiting until 14:00 UTC: confirm the fix held", DescribeTarget(*w))
+	assert.Equal(t, "waiting until May 08, 2026 14:00:00 UTC: confirm the fix held", DescribeTarget(*w))
 	require.NoError(t, mock.ExpectationsWereMet())
 }

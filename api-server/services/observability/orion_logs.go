@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/integrations"
 	"nudgebee/services/integrations/core"
@@ -922,7 +923,7 @@ func lookupOrionAlertNode(ctx playbooks.PlaybookActionContext, id orionLogsIdent
 			what = "refused the lookup"
 		}
 		orionLogsLimits.trip(accountID, failedAt, fmt.Sprintf("the SolarWinds Platform server %s at %s (%s); it is asked again after %s",
-			what, vmSnapshotClock(failedAt), orionLogsErrorDetail(err), vmSnapshotClock(failedAt.Add(orionLogsBreaker))))
+			what, common.PresentationTime(failedAt), orionLogsErrorDetail(err), common.PresentationTime(failedAt.Add(orionLogsBreaker))))
 	}
 
 	var (

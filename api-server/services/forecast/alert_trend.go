@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/event"
 	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/security"
@@ -315,11 +316,11 @@ func dayLabel(date string, start, end time.Time) string {
 	case day.Before(start.UTC().Truncate(24 * time.Hour)):
 		return date
 	case fromPartial && toPartial:
-		return fmt.Sprintf("%s (partial, %s to %s UTC)", date, start.UTC().Format("15:04"), end.UTC().Format("15:04"))
+		return fmt.Sprintf("%s (partial, %s)", date, common.PresentationRange(start, end))
 	case fromPartial:
-		return fmt.Sprintf("%s (partial, from %s UTC)", date, start.UTC().Format("15:04"))
+		return fmt.Sprintf("%s (partial, from %s)", date, common.PresentationTime(start))
 	case toPartial:
-		return fmt.Sprintf("%s (partial, to %s UTC)", date, end.UTC().Format("15:04"))
+		return fmt.Sprintf("%s (partial, to %s)", date, common.PresentationTime(end))
 	}
 	return date
 }

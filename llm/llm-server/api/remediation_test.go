@@ -2684,14 +2684,17 @@ func TestFollowupRecheckUntilCondition(t *testing.T) {
 // The turn is told until when a cleared alert must hold only when this look saw it clear (#42461): a hold from an
 // earlier clear, after the alert fired again, is not repeated to it.
 func TestFollowupQueryHoldNote(t *testing.T) {
-	run := followupRun{EventId: "ev", Command: "kubectl rollout restart deploy/api -n shop", Status: "Success", CreatedAt: time.Now()}
+	ran := time.Date(2026, 10, 22, 11, 0, 0, 0, time.UTC)
+	run := followupRun{EventId: "ev", Command: "kubectl rollout restart deploy/api -n shop", Status: "Success", CreatedAt: ran}
 	for _, tc := range []struct {
 		holdNow bool
 		want    bool
 	}{{true, true}, {false, false}} {
 		run.Data = []byte(fmt.Sprintf(`{"followup":{"hold_from":"2026-10-22T11:06:00Z","hold_until":"2026-10-22T11:21:00Z","hold_now":%v}}`, tc.holdNow))
 		q := followupQuery(run)
-		assert.Equal(t, tc.want, strings.Contains(q, "counts as fixed if it is still clear at 11:21 UTC"), "hold_now=%v: %s", tc.holdNow, q)
+		// The query is the model's: its own line keeps the layout it had; the hold note comes from the thread's clock.
+		assert.Contains(t, q, "NudgeBee ran, at 2026-10-22 11:00 UTC: kubectl rollout restart deploy/api -n shop\n")
+		assert.Equal(t, tc.want, strings.Contains(q, "The alert was clear at Oct 22, 2026 11:06:00 UTC. It counts as fixed if it is still clear at Oct 22, 2026 11:21:00 UTC"), "hold_now=%v: %s", tc.holdNow, q)
 	}
 }
 
@@ -2910,9 +2913,9 @@ func TestFollowupPostText(t *testing.T) {
 	swap(t, &followupNow, func() time.Time { return time.Date(2026, 10, 25, 16, 4, 0, 0, time.UTC) })
 	run := followupRun{Data: []byte(`{"step":"1:apply"}`)}
 	report := "**Status:** fixed.\n**Next:** nothing to run."
-	assert.Equal(t, "### Follow-up check, after step 2 · 16:04 UTC\n"+report, followupPostText(run, map[string]any{"outcome": followupReported, "summary": report}, ""))
+	assert.Equal(t, "### Follow-up check, after step 2 · Oct 25, 2026 16:04:00 UTC\n"+report, followupPostText(run, map[string]any{"outcome": followupReported, "summary": report}, ""))
 	assert.Contains(t, followupPostText(run, map[string]any{"outcome": followupReported, "summary": report}, "2026-10-21T10:16:22.5+00:00"),
-		"**Re-check:** NudgeBee looks again at 10:16 UTC.")
+		"**Re-check:** NudgeBee looks again at Oct 21, 2026 10:16:22 UTC.")
 	assert.Contains(t, followupPostText(followupRun{Data: []byte(`{"step":"0:rollback"}`)}, map[string]any{"outcome": followupReported, "summary": report}, ""),
 		"after undoing step 1")
 	capped := followupPostText(run, map[string]any{"outcome": followupNeedsHuman, "reason": "attempt_limit"}, "")

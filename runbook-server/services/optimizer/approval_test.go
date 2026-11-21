@@ -563,3 +563,12 @@ func TestApprovalButtonParams(t *testing.T) {
 	// Google Chat has no handler for approval buttons.
 	assert.Nil(t, approvalButtonParams(ao, a, "google_chat"))
 }
+
+// The deadline is a presentation time (#44561), which Slack and Teams show in each reader's own zone.
+func TestBuildApprovalRequest_DeadlineIsAPresentationTime(t *testing.T) {
+	ist := time.FixedZone("IST", 5*3600+1800)
+	a := model.AutoOptimizeApproval{ID: uuid.New(),
+		Attributes: model.AutoOptimizeApprovalAttributes{ExpiresAt: time.Date(2026, 10, 15, 14, 30, 0, 0, ist)}}
+	msg := buildApprovalRequest(gatedAutoOptimize(), a, nil, "slack")
+	assert.Contains(t, msg, "\nApprove or reject by Oct 15, 2026 09:00:00 UTC.\n")
+}

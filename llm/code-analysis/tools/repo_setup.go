@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"nudgebee/code-analysis-agent/common"
 	"nudgebee/code-analysis-agent/internal/git"
 )
 
@@ -129,7 +130,7 @@ func (r *RepoSetupResult) Note() string {
 	}
 	note := fmt.Sprintf("%s failed (exit code %d), so the tools it installs are not available.", subject, r.ExitCode)
 	if !r.RetryAt.IsZero() {
-		note += fmt.Sprintf(" It will be run again after %s.", r.RetryAt.UTC().Format("15:04 UTC"))
+		note += fmt.Sprintf(" It will be run again after %s.", common.PresentationTime(r.RetryAt))
 	}
 	if last := lastNonEmptyLine(r.Output); last != "" {
 		note += " Last output: " + last

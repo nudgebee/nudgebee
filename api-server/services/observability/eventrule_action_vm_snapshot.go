@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/relay"
@@ -276,7 +277,7 @@ func (a *vmHostSnapshotAction) Execute(ctx playbooks.PlaybookActionContext, rawP
 			// The agent answered and this VM failed (off, refusing, bad key):
 			// hold off this VM only, not its healthy neighbours.
 			notice := vmSnapshotNotice(fmt.Sprintf("SSH to **%s** (%s) failed at %s: %s. This VM is not tried again until %s.",
-				target.Name, ip, vmSnapshotClock(failedAt), detail, vmSnapshotClock(failedAt.Add(vmSnapshotLimits.breaker))))
+				target.Name, ip, common.PresentationTime(failedAt), detail, common.PresentationTime(failedAt.Add(vmSnapshotLimits.breaker))))
 			vmSnapshotLimits.holdVM(ev.CloudResourceId, failedAt, notice)
 			return newVMSnapshotCard(notice), nil
 		case budgetBound && callCtx.Err() != nil:
@@ -285,7 +286,7 @@ func (a *vmHostSnapshotAction) Execute(ctx playbooks.PlaybookActionContext, rawP
 		default:
 			// No answer from the relay or the agent: hold off the account.
 			notice := vmSnapshotNotice(fmt.Sprintf("the VM agent for this account did not answer at %s (%s). Snapshots for this account's VMs resume at %s.",
-				vmSnapshotClock(failedAt), detail, vmSnapshotClock(failedAt.Add(vmSnapshotLimits.breaker))))
+				common.PresentationTime(failedAt), detail, common.PresentationTime(failedAt.Add(vmSnapshotLimits.breaker))))
 			vmSnapshotLimits.trip(accountID, failedAt, notice)
 			return newVMSnapshotCard(notice), nil
 		}
@@ -325,10 +326,6 @@ func vmSnapshotErrorDetail(err error) string {
 		msg = "no detail"
 	}
 	return redactVMSnapshotLine(msg)
-}
-
-func vmSnapshotClock(t time.Time) string {
-	return t.UTC().Format("15:04:05 UTC")
 }
 
 // vmSnapshotAudit records every snapshot run: an SSH login on a customer VM
@@ -1083,7 +1080,7 @@ var vmSnapshotLoad = regexp.MustCompile(`load averages?:\s*([0-9.]+)`)
 
 func renderVMSnapshot(s vmSnapshot, vmName, host string, captured time.Time, alert vmSnapshotAlert) string {
 	var b strings.Builder
-	when := captured.UTC().Format("2006-01-02 15:04:05 UTC")
+	when := common.PresentationTime(captured)
 	if alert.start != nil && !alert.start.IsZero() {
 		fmt.Fprintf(&b, "Captured **%s**, %s, on **%s** (%s).\n\n", when, vmSnapshotRelative(captured.Sub(*alert.start)), vmName, host)
 	} else {
@@ -1092,7 +1089,7 @@ func renderVMSnapshot(s vmSnapshot, vmName, host string, captured time.Time, ale
 	if alert.ended {
 		ended := "The alert had already ended"
 		if alert.endedAt != nil && !alert.endedAt.IsZero() && !alert.endedAt.After(captured) {
-			ended += " (at " + vmSnapshotClock(*alert.endedAt) + ")"
+			ended += " (at " + common.PresentationTime(*alert.endedAt) + ")"
 		}
 		b.WriteString(ended + " when this was captured, so the readings below are from after it recovered. " +
 			"The errors, out-of-memory kills and processes started cover the time of the alert.\n\n")

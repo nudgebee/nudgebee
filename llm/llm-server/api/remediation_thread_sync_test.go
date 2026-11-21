@@ -161,10 +161,10 @@ func TestThreadOptionsFooterPerState(t *testing.T) {
 	}{
 		{"waiting in Slack", func(v *alertThreadView) {
 			v.Loop.PendingApprovals = []pendingApproval{{Origin: ApprovalOriginSlack, CreatedAt: asked, ThreadUrl: "https://x.slack.com/archives/C1/p1"}}
-		}, []string{"**Waiting for approval in Slack**, asked at 13:02 UTC", "<https://x.slack.com/archives/C1/p1|open>"}, []string{}},
+		}, []string{"**Waiting for approval in Slack**, asked at Oct 24, 2026 13:02:00 UTC", "<https://x.slack.com/archives/C1/p1|open>"}, []string{}},
 		{"waiting in Microsoft Teams", func(v *alertThreadView) {
 			v.Loop.PendingApprovals = []pendingApproval{{Origin: ApprovalOriginTeams, CreatedAt: asked}}
-		}, []string{"**Waiting for approval in Microsoft Teams**, asked at 13:02 UTC."}, []string{}},
+		}, []string{"**Waiting for approval in Microsoft Teams**, asked at Oct 24, 2026 13:02:00 UTC."}, []string{}},
 		{"waiting on the tab", func(v *alertThreadView) {
 			v.Loop.PendingApprovals = []pendingApproval{{Origin: ApprovalOriginWeb, CreatedAt: asked}}
 		}, []string{"**Waiting for approval on the Remediation tab**", "<https://app.example.com/investigate?id=e|open>", "It is answered there."}, []string{}},
@@ -175,13 +175,13 @@ func TestThreadOptionsFooterPerState(t *testing.T) {
 		{"conversation busy (a pick just sent)", func(v *alertThreadView) { v.Loop.ConversationBusy = true }, []string{"Nubi is working"}, []string{}},
 		{"approved in Slack, running", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "InProgress", threadAt, `{"option":1,"plan_version":"pv-2","approved_by":"u-1","approved_from":"slack","approval_note":"after the freeze"}`)}
-		}, []string{"**Option 1 · Roll back the image:** approved by Asha in Slack at 14:02 UTC: “after the freeze” · running"}, []string{}},
+		}, []string{"**Option 1 · Roll back the image:** approved by Asha in Slack at Oct 24, 2026 14:02:00 UTC: “after the freeze” · running"}, []string{}},
 		{"approved in Microsoft Teams, running", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "InProgress", threadAt, `{"option":1,"plan_version":"pv-2","approved_by":"u-1","approved_from":"ms_teams"}`)}
-		}, []string{"**Option 1 · Roll back the image:** approved by Asha in Microsoft Teams at 14:02 UTC · running"}, []string{}},
+		}, []string{"**Option 1 · Roll back the image:** approved by Asha in Microsoft Teams at Oct 24, 2026 14:02:00 UTC · running"}, []string{}},
 		{"approved on the tab, verifying", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "Success", threadAt, `{"option":1,"plan_version":"pv-2","approved_by":"u-2","approved_from":"web","followup":{"hold_until":"2026-10-24T14:40:00Z"}}`)}
-		}, []string{"approved by Ravi on the tab at 14:02 UTC · verifying until 14:40 UTC"}, []string{}},
+		}, []string{"approved by Ravi on the tab at Oct 24, 2026 14:02:00 UTC · verifying until Oct 24, 2026 14:40:00 UTC"}, []string{}},
 		{"likely fixed", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "Success", threadAt, `{"option":1,"plan_version":"pv-2","approved_by":"u-1","followup":{"verdict":"fixed","verdict_reason":"cleared_after_change_and_held","done_at":"x"}}`)}
 		}, []string{"likely fixed: the alert cleared after the change"}, []string{}},
@@ -191,15 +191,15 @@ func TestThreadOptionsFooterPerState(t *testing.T) {
 		{"came back", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "Success", threadAt, `{"option":1,"plan_version":"pv-2","followup":{"verdict":"fixed","done_at":"x"}}`)}
 			v.Loop.RefireAfterRun = &refireAfterRun{RunId: "r1", FiredAt: threadAt.Add(30 * time.Minute), MinutesAfter: 30}
-		}, []string{"**The alert came back** at 14:32 UTC, 30 min after the fix."}, []string{}},
+		}, []string{"**The alert came back** at Oct 24, 2026 14:32:00 UTC, 30 min after the fix."}, []string{}},
 		{"resolved", func(v *alertThreadView) {
 			v.NbStatus, v.ResolvedAt = "RESOLVED", &threadAt
 			v.ResolvedBy = alertResolvedBy{RunId: "r1", ConfirmedByName: "Asha"}
-		}, []string{"**Resolved** by Asha at 14:02 UTC."}, []string{}},
+		}, []string{"**Resolved** by Asha at Oct 24, 2026 14:02:00 UTC."}, []string{}},
 		// e2e of PR 2: "I made this change" records its step, not its option.
 		{"made by a person (a manual record names its step)", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r1", "Success", threadAt, `{"step":"2:apply","slot":"manual","manual":true,"source":"slack","plan_version":"pv-2","approved_by":"u-1"}`)}
-		}, []string{"**Option 3 · Raise the quota:** made by Asha at 14:02 UTC · checking whether it worked"}, []string{}},
+		}, []string{"**Option 3 · Raise the quota:** made by Asha at Oct 24, 2026 14:02:00 UTC · checking whether it worked"}, []string{}},
 		{"a run on an older plan does not count", func(v *alertThreadView) {
 			v.Runs = []alertThreadRun{threadRun("r0", "Success", threadAt, `{"option":1,"plan_version":"pv-1"}`)}
 		}, []string{"Pick a fix"}, []string{"pick", "pr", "manual", "other"}},
@@ -246,7 +246,7 @@ func TestThreadVerdictMessage(t *testing.T) {
 	resolved.NbStatus, resolved.ResolvedAt, resolved.ResolvedBy = "RESOLVED", &threadAt, alertResolvedBy{RunId: "r1", ConfirmedByName: "Asha"}
 	v = verdictOf(resolved)
 	assert.Empty(t, v.Buttons)
-	assert.Equal(t, "**Resolved** by Asha at 14:02 UTC.", v.Status, "resolved on the tab shows here too")
+	assert.Equal(t, "**Resolved** by Asha at Oct 24, 2026 14:02:00 UTC.", v.Status, "resolved on the tab shows here too")
 
 	back := view
 	back.Loop = &remediationLoopState{RefireAfterRun: &refireAfterRun{RunId: "r1", FiredAt: threadAt.Add(time.Hour)}}
