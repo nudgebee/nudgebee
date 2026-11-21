@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	jsonata "github.com/xiatechs/jsonata-go"
 	"go.temporal.io/api/enums/v1"
 	failurepb "go.temporal.io/api/failure/v1"
 	"go.temporal.io/api/serviceerror"
@@ -44,6 +43,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	jsonata "nudgebee/runbook/internal/jsonata"
 )
 
 type WorkflowService interface {

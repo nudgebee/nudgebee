@@ -7,6 +7,7 @@ import (
 
 	"nudgebee/runbook/internal/tasks/testutils"
 
+	"github.com/dop251/goja"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,12 +54,43 @@ func TestTransformTask_JavaScriptStopsOnCancel(t *testing.T) {
 }
 
 func TestTransformTask_JavaScriptStopsAfterDefaultCap(t *testing.T) {
-	orig := defaultJavaScriptTimeout
-	defaultJavaScriptTimeout = 100 * time.Millisecond
-	defer func() { defaultJavaScriptTimeout = orig }()
+	orig := inlineScriptTimeout
+	inlineScriptTimeout = 100 * time.Millisecond
+	defer func() { inlineScriptTimeout = orig }()
 
 	err := runEndlessScript(t, context.Background())
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), context.DeadlineExceeded.Error())
+}
+
+// The cap applies even when the step's own timeout is longer.
+func TestTransformTask_JavaScriptCapAppliesUnderLongerStepTimeout(t *testing.T) {
+	orig := inlineScriptTimeout
+	inlineScriptTimeout = 100 * time.Millisecond
+	defer func() { inlineScriptTimeout = orig }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	err := runEndlessScript(t, ctx)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.DeadlineExceeded.Error())
+}
+
+// Endless recursion ends in a stack-overflow error instead of growing the
+// heap until the timeout.
+func TestTransformTask_JavaScriptRecursionIsBounded(t *testing.T) {
+	start := time.Now()
+	_, err := (&TransformTask{}).Execute(GetTestTaskContext(), map[string]any{
+		"scriptType": "javascript",
+		"expression": "function f(x) { return f(x) + 1 } f(1)",
+		"input":      "{}",
+	})
+
+	var overflow *goja.StackOverflowError
+	require.ErrorAs(t, err, &overflow)
+	assert.Contains(t, err.Error(), "nested deeper than")
+	assert.Less(t, time.Since(start), 5*time.Second)
 }
