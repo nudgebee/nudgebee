@@ -60,7 +60,7 @@ func (s *DynatraceTraceSource) TraceRegexOperators() []query.BinaryWhereClauseTy
 // QueryTraces fetches spans from Dynatrace Grail. If a trace_id filter is present in the
 // where clause, fetches all spans for that specific trace; otherwise searches across spans.
 func (s *DynatraceTraceSource) QueryTraces(ctx *security.RequestContext, req TracesV3Request) ([]common.OpenTelemetryTrace, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceTraceSource.QueryTraces: failed to get configs", "error", err)
 		return nil, fmt.Errorf(dtConfigsErrFormat, err)
@@ -73,7 +73,7 @@ func (s *DynatraceTraceSource) QueryTraces(ctx *security.RequestContext, req Tra
 	}
 	ctx.GetLogger().Info("DynatraceTraceSource.QueryTraces", "dql", dql)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(dtCfg, dql)
 	if err != nil {
 		return nil, fmt.Errorf("dynatrace traces query failed: %w", err)
 	}
@@ -130,7 +130,7 @@ func (s *DynatraceTraceSource) CountTraces(ctx *security.RequestContext, req Tra
 
 // GetLabelValues samples recent spans and returns distinct values for the given label.
 func (s *DynatraceTraceSource) GetLabelValues(ctx *security.RequestContext, req TracesV3LabelValuesRequest) (common.OpenTelemetryTraceLabelValues, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf(dtConfigsErrFormat, err)
 	}
@@ -144,7 +144,7 @@ func (s *DynatraceTraceSource) GetLabelValues(ctx *security.RequestContext, req 
 	to := time.Now().UTC().Format(time.RFC3339)
 	dql := fmt.Sprintf(`fetch spans, from: "%s", to: "%s" | sort start_time desc | limit 500`, from, to)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(dtCfg, dql)
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("dynatrace traces label values query failed: %w", err)
 	}
@@ -160,7 +160,7 @@ func (s *DynatraceTraceSource) GetLabelValues(ctx *security.RequestContext, req 
 // Uses a DQL server-side summarize query for accurate percentile calculation, avoiding the 100-span
 // fetch limit of the previous client-side approach.
 func (s *DynatraceTraceSource) QueryGroupedTraces(ctx *security.RequestContext, req TracesV3Request) ([]TraceGroupingValues, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceTraceSource.QueryGroupedTraces: failed to get configs", "error", err)
 		return nil, fmt.Errorf(dtConfigsErrFormat, err)
@@ -173,7 +173,7 @@ func (s *DynatraceTraceSource) QueryGroupedTraces(ctx *security.RequestContext, 
 	}
 	ctx.GetLogger().Info("DynatraceTraceSource.QueryGroupedTraces", "dql", dql)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(dtCfg, dql)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceTraceSource.QueryGroupedTraces: DQL query failed", "error", err)
 		if errors.Is(err, integrations.ErrDQLQueryTimeout) {
@@ -193,7 +193,7 @@ func (s *DynatraceTraceSource) QueryGroupedTraces(ctx *security.RequestContext, 
 // This avoids the group limit applied by QueryGroupedTraces and matches the pattern used by
 // New Relic's uniqueCount(concat(...)) approach.
 func (s *DynatraceTraceSource) QueryGroupedTracesCount(ctx *security.RequestContext, req TracesV3Request) (common.OpenTelemetryTraceGroupCount, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceTraceSource.QueryGroupedTracesCount: failed to get configs", "error", err)
 		return common.OpenTelemetryTraceGroupCount{}, fmt.Errorf(dtConfigsErrFormat, err)
@@ -206,7 +206,7 @@ func (s *DynatraceTraceSource) QueryGroupedTracesCount(ctx *security.RequestCont
 	}
 	ctx.GetLogger().Info("DynatraceTraceSource.QueryGroupedTracesCount", "dql", dql)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(dtCfg, dql)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceTraceSource.QueryGroupedTracesCount: DQL query failed", "error", err)
 		if errors.Is(err, integrations.ErrDQLQueryTimeout) {
@@ -227,7 +227,7 @@ func (s *DynatraceTraceSource) QueryGroupedTracesCount(ctx *security.RequestCont
 
 // QueryTracesHeatmap returns per-span data for heatmap visualization of a specific trace.
 func (s *DynatraceTraceSource) QueryTracesHeatmap(ctx *security.RequestContext, req TracesHeatMapRequest) ([]common.OpenTelemetryTraceHeatMap, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		return nil, fmt.Errorf(dtConfigsErrFormat, err)
 	}
@@ -237,7 +237,7 @@ func (s *DynatraceTraceSource) QueryTracesHeatmap(ctx *security.RequestContext, 
 	dql := fmt.Sprintf(`fetch spans | filter trace.id == touid(%s) | sort start_time asc`, strconv.Quote(req.TraceId))
 	ctx.GetLogger().Info("DynatraceTraceSource.QueryTracesHeatmap", "dql", dql)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(dtCfg, dql)
 	if err != nil {
 		return nil, fmt.Errorf("dynatrace heatmap query failed: %w", err)
 	}

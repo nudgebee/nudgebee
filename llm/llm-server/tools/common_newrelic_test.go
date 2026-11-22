@@ -4,7 +4,26 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"nudgebee/llm/tools/core"
 )
+
+// A proxy-agent integration is refused before any NerdGraph request is built:
+// the tools have no route to the agent, and dialling directly would bypass it.
+func TestGetNewRelicConfigs_RefusesProxyAgent(t *testing.T) {
+	ctx := core.NbToolContext{ToolConfig: core.ToolConfig{Values: []core.ToolConfigValue{
+		{Name: "api_key", Value: "k"}, {Name: "nr_account_id", Value: "1"},
+		{Name: "connection_mode", Value: "vm_agent"},
+	}}}
+	_, _, _, err := getNewRelicConfigs(ctx)
+	require.ErrorIs(t, err, errNewRelicViaProxyAgent)
+
+	ctx.ToolConfig.Values[2].Value = "direct"
+	apiKey, accountID, region, err := getNewRelicConfigs(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"k", "1", "us"}, []string{apiKey, accountID, region})
+}
 
 func TestGetNewRelicGraphQLEndpoint(t *testing.T) {
 	tests := []struct {

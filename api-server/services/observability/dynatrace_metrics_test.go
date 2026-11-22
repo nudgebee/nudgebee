@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"nudgebee/services/integrations"
 	"testing"
 	"time"
 
@@ -411,7 +412,7 @@ func TestFetchDTMetricDimensionsViaAutocomplete_Success(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	output, err := fetchDTMetricDimensionsViaAutocomplete(srv.URL, "test-token", "dt.kubernetes.node.cpu_allocatable")
+	output, err := fetchDTMetricDimensionsViaAutocomplete(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "dt.kubernetes.node.cpu_allocatable")
 	require.NoError(t, err)
 	require.Len(t, output, 2, "metric.key, dt.system.bucket, and syntactic tokens should be filtered")
 	assert.Equal(t, "dt.entity.kubernetes_node", output[0].Label)
@@ -425,7 +426,7 @@ func TestFetchDTMetricDimensionsViaAutocomplete_Empty(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	output, err := fetchDTMetricDimensionsViaAutocomplete(srv.URL, "tok", "some:metric")
+	output, err := fetchDTMetricDimensionsViaAutocomplete(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "tok"}, "some:metric")
 	require.NoError(t, err)
 	assert.Empty(t, output)
 }
@@ -437,7 +438,7 @@ func TestFetchDTMetricDimensionsViaAutocomplete_ServerError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := fetchDTMetricDimensionsViaAutocomplete(srv.URL, "tok", "some:metric")
+	_, err := fetchDTMetricDimensionsViaAutocomplete(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "tok"}, "some:metric")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
 }
@@ -455,7 +456,7 @@ func TestFetchDTMetricLabelValues_DistinctValues(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	output, err := fetchDTMetricLabelValues(srv.URL, "tok", "builtin:host.cpu.usage",
+	output, err := fetchDTMetricLabelValues(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "tok"}, "builtin:host.cpu.usage",
 		"k8s.namespace", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
 	require.NoError(t, err)
 	require.Len(t, output, 2, "should deduplicate 'prod'")
@@ -472,7 +473,7 @@ func TestFetchDTMetricLabelValues_LabelNotInRecords(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	output, err := fetchDTMetricLabelValues(srv.URL, "tok", "builtin:host.cpu.usage",
+	output, err := fetchDTMetricLabelValues(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "tok"}, "builtin:host.cpu.usage",
 		"nonexistent.key", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
 	require.NoError(t, err)
 	assert.Empty(t, output)
@@ -485,7 +486,7 @@ func TestFetchDTMetricLabelValues_EmptyRecords(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	output, err := fetchDTMetricLabelValues(srv.URL, "tok", "builtin:host.cpu.usage",
+	output, err := fetchDTMetricLabelValues(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "tok"}, "builtin:host.cpu.usage",
 		"k8s.namespace", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
 	require.NoError(t, err)
 	assert.Empty(t, output)
@@ -500,7 +501,7 @@ func TestFetchDTMetricLabelValues_SystemFieldSkipped(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	output, err := fetchDTMetricLabelValues(srv.URL, "tok", "builtin:host.cpu.usage",
+	output, err := fetchDTMetricLabelValues(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "tok"}, "builtin:host.cpu.usage",
 		"val", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
 	require.NoError(t, err)
 	assert.Empty(t, output, "system field 'val' should yield no label values")
@@ -513,7 +514,7 @@ func TestFetchDTMetricLabelValues_DQLFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := fetchDTMetricLabelValues(srv.URL, "tok", "builtin:host.cpu.usage",
+	_, err := fetchDTMetricLabelValues(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "tok"}, "builtin:host.cpu.usage",
 		"k8s.namespace", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "query failed")
@@ -528,7 +529,7 @@ func TestFetchDTMetricLabelValues_FilteredSelectorStripped(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, _ = fetchDTMetricLabelValues(srv.URL, "tok",
+	_, _ = fetchDTMetricLabelValues(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "tok"},
 		`builtin:host.cpu.usage:filter(in("dt.entity.host",entitySelector("type(HOST)")))`,
 		"k8s.namespace", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
 
@@ -546,8 +547,8 @@ func TestFetchMetricList_Platform403_ReturnsEmpty(t *testing.T) {
 	defer srv.Close()
 
 	s := &DynatraceMetricSource{
-		getAllConfigs: func(_ *security.RequestContext, _ string) (string, string, error) {
-			return "platform-tok", srv.URL, nil
+		getAllConfigs: func(_ *security.RequestContext, _ string) (integrations.DynatraceConfig, error) {
+			return integrations.DynatraceConfig{APIToken: "platform-tok", BaseURL: srv.URL}, nil
 		},
 	}
 
@@ -565,8 +566,8 @@ func TestFetchMetricsLabels_Platform403_ReturnsEmpty(t *testing.T) {
 	defer srv.Close()
 
 	s := &DynatraceMetricSource{
-		getAllConfigs: func(_ *security.RequestContext, _ string) (string, string, error) {
-			return "platform-tok", srv.URL, nil
+		getAllConfigs: func(_ *security.RequestContext, _ string) (integrations.DynatraceConfig, error) {
+			return integrations.DynatraceConfig{APIToken: "platform-tok", BaseURL: srv.URL}, nil
 		},
 	}
 

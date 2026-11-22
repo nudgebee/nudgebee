@@ -54,6 +54,10 @@ var dualModeProxyMapping = map[string]struct {
 	"loggly":            {ProxyType: "http-proxy", DbType: ""},
 	"solarwinds":        {ProxyType: "http-proxy", DbType: ""},
 	"datadog":           {ProxyType: "http-proxy", DbType: ""},
+	"newrelic":          {ProxyType: "http-proxy", DbType: ""},
+	"dynatrace":         {ProxyType: "http-proxy", DbType: ""},
+	// Splunk Observability Cloud: the api.<realm> host only.
+	"splunk_observability_platform": {ProxyType: "http-proxy", DbType: ""},
 }
 
 // singleInstanceDualModeTypes are dual-mode types that keep the one-per-account
@@ -63,20 +67,23 @@ var dualModeProxyMapping = map[string]struct {
 // per-row target, and two of them would make the user-row pick ambiguous. Only
 // vm_agent rows (IsProxyIntegration) are proxy integrations.
 var singleInstanceDualModeTypes = map[string]bool{
-	"prometheus":        true,
-	"loki":              true,
-	"signoz":            true,
-	"grafana_tempo":     true,
-	"jaeger":            true,
-	"es":                true,
-	"splunk_enterprise": true,
-	"openobserve":       true,
-	"pinot":             true,
-	"cubeapm":           true,
-	"chronosphere":      true,
-	"loggly":            true,
-	"solarwinds":        true,
-	"datadog":           true,
+	"prometheus":                    true,
+	"loki":                          true,
+	"signoz":                        true,
+	"grafana_tempo":                 true,
+	"jaeger":                        true,
+	"es":                            true,
+	"splunk_enterprise":             true,
+	"openobserve":                   true,
+	"pinot":                         true,
+	"cubeapm":                       true,
+	"chronosphere":                  true,
+	"loggly":                        true,
+	"solarwinds":                    true,
+	"datadog":                       true,
+	"newrelic":                      true,
+	"dynatrace":                     true,
+	"splunk_observability_platform": true,
 }
 
 // prometheusProxyAuthTypes maps the integration's auth_type values to the

@@ -39,7 +39,7 @@ func (s *DynatraceLogSource) GetIgnoredQueryRequestKeys() []string {
 // QueryLogs fetches logs from Dynatrace Grail using DQL.
 // Handles time-range scoping and optional user-supplied filter expressions.
 func (s *DynatraceLogSource) QueryLogs(ctx *security.RequestContext, req FetchLogRequest) ([]OutputLog, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceLogSource.QueryLogs: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get Dynatrace configs: %w", err)
@@ -57,7 +57,7 @@ func (s *DynatraceLogSource) QueryLogs(ctx *security.RequestContext, req FetchLo
 	}
 	ctx.GetLogger().Info("DynatraceLogSource.QueryLogs", "dql", dql)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(dtCfg, dql)
 	if err != nil {
 		return nil, fmt.Errorf("dynatrace logs query failed: %w", err)
 	}
@@ -318,20 +318,11 @@ var dynatraceLogLabelsFallback = []OutputLogLabel{
 // fetchDynatraceLogLabelsViaAutocomplete returns available Dynatrace log field names
 // by querying the DQL autocomplete endpoint with "fetch logs | filter ".
 // Only suggestions whose parts are all of type SIMPLE_IDENTIFIER are log field names.
-func fetchDynatraceLogLabelsViaAutocomplete(baseURL, apiToken string) ([]OutputLogLabel, error) {
-	autocompleteURL := strings.TrimRight(baseURL, "/") + "/platform/storage/query/v1/query:autocomplete"
-	headers := map[string]string{
-		"Authorization": "Bearer " + apiToken,
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-	}
+func fetchDynatraceLogLabelsViaAutocomplete(cfg integrations.DynatraceConfig) ([]OutputLogLabel, error) {
 	queryStr := "fetch logs | filter "
 	body := dtAutocompleteRequest{Query: queryStr, Position: len(queryStr)}
 
-	res, err := common.HttpPost(autocompleteURL,
-		common.HttpWithHeaders(headers),
-		common.HttpWithJsonBody(body),
-	)
+	res, err := dtAutocompletePost(cfg, body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Dynatrace autocomplete endpoint: %w", err)
 	}
@@ -372,9 +363,9 @@ func fetchDynatraceLogLabelsViaAutocomplete(baseURL, apiToken string) ([]OutputL
 }
 
 func (s *DynatraceLogSource) QueryLabels(ctx *security.RequestContext, req FetchLogLabelRequest) ([]OutputLogLabel, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err == nil {
-		labels, autoErr := fetchDynatraceLogLabelsViaAutocomplete(baseURL, apiToken)
+		labels, autoErr := fetchDynatraceLogLabelsViaAutocomplete(dtCfg)
 		if autoErr == nil {
 			return labels, nil
 		}
@@ -387,7 +378,7 @@ func (s *DynatraceLogSource) QueryLabels(ctx *security.RequestContext, req Fetch
 
 // QueryLabelValues samples recent logs and returns distinct values for the given field.
 func (s *DynatraceLogSource) QueryLabelValues(ctx *security.RequestContext, req FetchLogLabelValuesRequest) ([]OutputLogLabelValue, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Dynatrace configs: %w", err)
 	}
@@ -400,7 +391,7 @@ func (s *DynatraceLogSource) QueryLabelValues(ctx *security.RequestContext, req 
 	from, to := s.getTimeRange(req.StartTime, req.EndTime)
 	dql := fmt.Sprintf(`fetch logs, from: "%s", to: "%s" | sort timestamp desc | limit 500`, from, to)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(dtCfg, dql)
 	if err != nil {
 		return nil, fmt.Errorf("dynatrace logs label values query failed: %w", err)
 	}
@@ -513,7 +504,7 @@ type DynatraceLogGroupSource struct{}
 
 // QueryLogGroup fetches log group aggregations from Dynatrace Grail using DQL summarize.
 func (s *DynatraceLogGroupSource) QueryLogGroup(ctx *security.RequestContext, req FetchLogGroupRequest) (LogGroupOutput, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceLogGroupSource.QueryLogGroup: failed to get configs", "error", err)
 		return LogGroupOutput{}, fmt.Errorf("failed to get Dynatrace configs: %w", err)
@@ -523,7 +514,7 @@ func (s *DynatraceLogGroupSource) QueryLogGroup(ctx *security.RequestContext, re
 	dql := s.buildLogGroupDQL(req, from, to)
 	ctx.GetLogger().Info("DynatraceLogGroupSource.QueryLogGroup", "dql", dql)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(dtCfg, dql)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceLogGroupSource.QueryLogGroup: DQL query failed", "error", err)
 		if errors.Is(err, integrations.ErrDQLQueryTimeout) {

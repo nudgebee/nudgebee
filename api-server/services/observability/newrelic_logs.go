@@ -55,7 +55,7 @@ var newRelicLogLabelMapping = map[string]string{
 // QueryLogs fetches logs from New Relic using NRQL
 func (s *NewRelicLogSource) QueryLogs(ctx *security.RequestContext, req FetchLogRequest) ([]OutputLog, error) {
 	// Get New Relic configs
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicLogSource.QueryLogs: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -70,7 +70,7 @@ func (s *NewRelicLogSource) QueryLogs(ctx *security.RequestContext, req FetchLog
 	ctx.GetLogger().Info("NewRelic Log Query", "query", nrqlQuery)
 
 	// Execute NRQL query
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicLogSource.QueryLogs: NRQL query failed", "query", nrqlQuery, "error", err)
 		return nil, fmt.Errorf("failed to execute NRQL log query: %w", err)
@@ -82,7 +82,7 @@ func (s *NewRelicLogSource) QueryLogs(ctx *security.RequestContext, req FetchLog
 
 // QueryLabels returns available log labels from New Relic
 func (s *NewRelicLogSource) QueryLabels(ctx *security.RequestContext, req FetchLogLabelRequest) ([]OutputLogLabel, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicLogSource.QueryLabels: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -91,7 +91,7 @@ func (s *NewRelicLogSource) QueryLabels(ctx *security.RequestContext, req FetchL
 	// Use keyset() to get available attributes
 	nrqlQuery := "SELECT keyset() FROM Log SINCE 1 day ago LIMIT 1"
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch log labels: %w", err)
 	}
@@ -111,7 +111,7 @@ func (s *NewRelicLogSource) QueryLabels(ctx *security.RequestContext, req FetchL
 
 // QueryLabelValues returns values for a specific label
 func (s *NewRelicLogSource) QueryLabelValues(ctx *security.RequestContext, req FetchLogLabelValuesRequest) ([]OutputLogLabelValue, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicLogSource.QueryLabelValues: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -133,7 +133,7 @@ func (s *NewRelicLogSource) QueryLabelValues(ctx *security.RequestContext, req F
 	nrqlQuery := fmt.Sprintf("SELECT uniques(%s, %d) FROM Log SINCE %d UNTIL %d",
 		escapeNRQLField(labelName), labelValuesPageSize, startTime, endTime)
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch label values: %w", err)
 	}
@@ -683,7 +683,7 @@ func inferSeverityFromMessage(message string) string {
 // so log grouping is routed through the log provider directly.
 func (s *NewRelicLogSource) QueryLogGroup(ctx *security.RequestContext, req FetchLogGroupRequest) (LogGroupOutput, error) {
 	// Get New Relic configs
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicLogGroupSource.QueryLogGroup: failed to get configs", "error", err)
 		return LogGroupOutput{}, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -729,7 +729,7 @@ func (s *NewRelicLogSource) QueryLogGroup(ctx *security.RequestContext, req Fetc
 	ctx.GetLogger().Info("NewRelic Log Group Query", "query", nrqlQuery)
 
 	// Execute NRQL query
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicLogGroupSource.QueryLogGroup: NRQL query failed", "query", nrqlQuery, "error", err)
 		if strings.Contains(strings.ToLower(err.Error()), "timeout") {

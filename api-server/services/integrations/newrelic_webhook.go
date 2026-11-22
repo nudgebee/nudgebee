@@ -379,13 +379,11 @@ func (m NewRelicWebhook) ProcessEventWebook(sc *security.RequestContext, setting
 	// webhook-only data instead of dropping the event. A nil request context
 	// (no security/DB available) is treated the same as missing config.
 	var (
-		apiKey      string
-		nrAccountId string
-		region      = NewRelicRegionUS
-		configErr   error
+		nrCfg     = NewRelicConfig{Region: NewRelicRegionUS}
+		configErr error
 	)
 	if sc != nil {
-		apiKey, nrAccountId, region, configErr = GetNewRelicConfigs(sc, accountId)
+		nrCfg, configErr = GetNewRelicConfigs(sc, accountId)
 	} else {
 		configErr = fmt.Errorf("newrelic_webhook: no request context available")
 	}
@@ -405,7 +403,7 @@ func (m NewRelicWebhook) ProcessEventWebook(sc *security.RequestContext, setting
 			sc.GetLogger().Warn("newrelic_webhook: NewRelic API integration not configured, using webhook payload only", "error", configErr, "account_id", accountId)
 		}
 	} else {
-		fetched, err := getNewRelicIssueDetails(apiKey, nrAccountId, region, issueId, issueCreatedAt)
+		fetched, err := getNewRelicIssueDetails(nrCfg, issueId, issueCreatedAt)
 		if err != nil {
 			sc.GetLogger().Warn("newrelic_webhook: NerdGraph issue fetch failed, falling back to webhook payload", "error", err, "issue_id", issueId)
 		} else {
@@ -581,7 +579,7 @@ func (m NewRelicWebhook) ProcessEventWebook(sc *security.RequestContext, setting
 	// post-restart logs (services that were down may only produce logs after recovery).
 	fromTs := createdAt.Add(-2 * time.Hour).UnixMilli()
 	toTs := createdAt.Add(6 * time.Hour).UnixMilli()
-	evidences = append(evidences, fetchNewRelicObservabilityEvidences(sc, apiKey, nrAccountId, region, entityNames, entityGuids, fromTs, toTs)...)
+	evidences = append(evidences, fetchNewRelicObservabilityEvidences(sc, nrCfg, entityNames, entityGuids, fromTs, toTs)...)
 
 	// Step 10: Determine subject information from entity data
 	subjectName := ""
@@ -643,7 +641,7 @@ func (m NewRelicWebhook) ProcessEventWebook(sc *security.RequestContext, setting
 	// correct region/account and uses the canonical NewRelic redirector.
 	// Fall back to constructing one when only the region is known.
 	uiRegionPrefix := ""
-	if region == "eu" {
+	if nrCfg.Region == "eu" {
 		uiRegionPrefix = "eu."
 	}
 	sourceUrl := payload.IssuePageUrl
@@ -690,12 +688,12 @@ func (m NewRelicWebhook) ProcessEventWebook(sc *security.RequestContext, setting
 // fetchNewRelicObservabilityEvidences fetches logs, traces, metrics, and entity details
 // for the given entity names/GUIDs within the specified time window.
 // Errors are logged as warnings and do not stop processing.
-func fetchNewRelicObservabilityEvidences(sc *security.RequestContext, apiKey, nrAccountId, region string, entityNames, entityGuids []string, fromTs, toTs int64) []event.EventEvidence {
+func fetchNewRelicObservabilityEvidences(sc *security.RequestContext, cfg NewRelicConfig, entityNames, entityGuids []string, fromTs, toTs int64) []event.EventEvidence {
 	var evidences []event.EventEvidence
 
 	// Without an API key (or request context) we cannot query NerdGraph for
 	// observability evidence — skip rather than issue doomed/unsafe calls.
-	if apiKey == "" || sc == nil {
+	if cfg.APIKey == "" || sc == nil {
 		return evidences
 	}
 
@@ -714,7 +712,7 @@ func fetchNewRelicObservabilityEvidences(sc *security.RequestContext, apiKey, nr
 			sanitizedEntityName, sanitizedEntityName,
 			sanitizedEntityName, sanitizedEntityName,
 		)
-		_, logEvidence, err := getNewRelicLogs(sc, apiKey, nrAccountId, region, logQuery, fromTs, toTs)
+		_, logEvidence, err := getNewRelicLogs(sc, cfg, logQuery, fromTs, toTs)
 		if err != nil {
 			sc.GetLogger().Warn("newrelic_webhook: failed to fetch logs", "error", err)
 		} else if logEvidence.Type != "" {
@@ -722,14 +720,14 @@ func fetchNewRelicObservabilityEvidences(sc *security.RequestContext, apiKey, nr
 		}
 
 		traceQuery := fmt.Sprintf("service.name = '%s' OR entity.name = '%s'", sanitizedEntityName, sanitizedEntityName)
-		_, traceEvidence, err := getNewRelicTraces(sc, apiKey, nrAccountId, region, traceQuery, fromTs, toTs)
+		_, traceEvidence, err := getNewRelicTraces(sc, cfg, traceQuery, fromTs, toTs)
 		if err != nil {
 			sc.GetLogger().Warn("newrelic_webhook: failed to fetch traces", "error", err)
 		} else if traceEvidence.Type != "" {
 			evidences = append(evidences, traceEvidence)
 		}
 
-		_, metricEvidence, err := getNewRelicMetrics(sc, apiKey, nrAccountId, region, entityNames[0], fromTs, toTs)
+		_, metricEvidence, err := getNewRelicMetrics(sc, cfg, entityNames[0], fromTs, toTs)
 		if err != nil {
 			sc.GetLogger().Warn("newrelic_webhook: failed to fetch metrics", "error", err)
 		} else if metricEvidence.Type != "" {
@@ -743,7 +741,7 @@ func fetchNewRelicObservabilityEvidences(sc *security.RequestContext, apiKey, nr
 		guidFilter := strings.Join(guidList, ", ")
 
 		logQuery := fmt.Sprintf("nr.entity.guids IN (%s)", guidFilter)
-		_, logEvidence, err := getNewRelicLogs(sc, apiKey, nrAccountId, region, logQuery, fromTs, toTs)
+		_, logEvidence, err := getNewRelicLogs(sc, cfg, logQuery, fromTs, toTs)
 		if err != nil {
 			sc.GetLogger().Warn("newrelic_webhook: failed to fetch logs by entity guid", "error", err)
 		} else if logEvidence.Type != "" {
@@ -751,7 +749,7 @@ func fetchNewRelicObservabilityEvidences(sc *security.RequestContext, apiKey, nr
 		}
 
 		traceQuery := fmt.Sprintf("nr.entity.guids IN (%s)", guidFilter)
-		_, traceEvidence, err := getNewRelicTraces(sc, apiKey, nrAccountId, region, traceQuery, fromTs, toTs)
+		_, traceEvidence, err := getNewRelicTraces(sc, cfg, traceQuery, fromTs, toTs)
 		if err != nil {
 			sc.GetLogger().Warn("newrelic_webhook: failed to fetch traces by entity guid", "error", err)
 		} else if traceEvidence.Type != "" {
@@ -760,7 +758,7 @@ func fetchNewRelicObservabilityEvidences(sc *security.RequestContext, apiKey, nr
 	}
 
 	for i, entityGuid := range entityGuids {
-		entityDetails, err := getNewRelicEntityDetails(apiKey, nrAccountId, region, entityGuid)
+		entityDetails, err := getNewRelicEntityDetails(cfg, entityGuid)
 		if err != nil || entityDetails == nil {
 			continue
 		}
@@ -1078,10 +1076,10 @@ func (m NewRelicWebhook) processLegacyIncident(sc *security.RequestContext, acco
 
 	// Optional enrichment via the NewRelic API integration on the same account.
 	// Errors degrade silently — the event is still emitted from the webhook.
-	if apiKey, nrAccountId, region, configErr := GetNewRelicConfigs(sc, accountId); configErr == nil && len(entityNames) > 0 {
+	if nrCfg, configErr := GetNewRelicConfigs(sc, accountId); configErr == nil && len(entityNames) > 0 {
 		fromTs := createdAt.Add(-2 * time.Hour).UnixMilli()
 		toTs := createdAt.Add(6 * time.Hour).UnixMilli()
-		evidences = append(evidences, fetchNewRelicObservabilityEvidences(sc, apiKey, nrAccountId, region, entityNames, nil, fromTs, toTs)...)
+		evidences = append(evidences, fetchNewRelicObservabilityEvidences(sc, nrCfg, entityNames, nil, fromTs, toTs)...)
 	}
 
 	sourceUrl := p.IncidentUrl

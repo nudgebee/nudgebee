@@ -12,9 +12,20 @@ import (
 	"time"
 )
 
+// errNewRelicViaProxyAgent refuses a New Relic tool call for an integration
+// reached through the customer's proxy agent (connection_mode=vm_agent):
+// this service has no route to the agent, and dialling NerdGraph directly
+// would bypass it.
+var errNewRelicViaProxyAgent = errors.New("newrelic: this integration is reached through the proxy agent, which these New Relic tools cannot use yet")
+
 // getNewRelicConfigs retrieves New Relic configuration from tool context
-// Returns apiKey, accountId, region, and error
+// Returns apiKey, accountId, region, and error. Every caller of
+// doNewRelicGraphQLRequest reads its config here first, so a proxy-agent
+// integration is refused before any request is built.
 func getNewRelicConfigs(ctx core.NbToolContext) (string, string, string, error) {
+	if isVMAgentMode(ctx.ToolConfig.Values) {
+		return "", "", "", errNewRelicViaProxyAgent
+	}
 	var err error
 	apiKey := ""
 	accountId := ""

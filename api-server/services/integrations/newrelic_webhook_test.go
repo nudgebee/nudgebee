@@ -104,7 +104,7 @@ func TestNewRelicAPI_FetchIssueDetails(t *testing.T) {
 	issueId := "98441886-dfc8-4090-afc2-bfd7a1ac8e59"
 	createdAt := int64(1772444887531)
 
-	issue, err := getNewRelicIssueDetails(apiKey, accountId, region, issueId, &createdAt)
+	issue, err := getNewRelicIssueDetails(NewRelicConfig{APIKey: apiKey, AccountID: accountId, Region: region}, issueId, &createdAt)
 
 	if err != nil {
 		t.Logf("Issue may not exist or API error: %v", err)

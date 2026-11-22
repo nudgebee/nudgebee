@@ -248,7 +248,8 @@ func argoCDLogin(configValues []core.ToolConfigValue) (string, error) {
 // isVMAgentMode checks if the integration config has connection_mode=vm_agent
 func isVMAgentMode(values []core.ToolConfigValue) bool {
 	for _, v := range values {
-		if v.Name == "connection_mode" && v.Value == "vm_agent" {
+		// Trimmed as api-server reads it, so both agree on the mode.
+		if v.Name == "connection_mode" && strings.TrimSpace(v.Value) == "vm_agent" {
 			return true
 		}
 	}

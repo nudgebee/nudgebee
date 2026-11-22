@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
@@ -18,6 +19,67 @@ const (
 
 func init() {
 	core.RegisterIntegration(Dynatrace{})
+	// Through the proxy agent every request goes to the Grail platform host
+	// (a classic .live. URL is rewritten to .apps., as the DQL calls already
+	// do). No probe: the Grail query API the token is scoped for is POST-only
+	// (query:execute, query:verify, query:autocomplete), query:poll needs a
+	// request token from an execute, and the GET APIs need scopes this
+	// integration does not ask for, so the agent's generic check is used.
+	core.RegisterForagerAuthType(IntegrationDynatrace, core.ForagerAuthEntry{
+		BaseURL: func(values map[string]string) (string, error) {
+			return dynatraceForagerBaseURL(values[DynatraceConfigBaseUrl]), nil
+		},
+		BaseURLKeys: []string{DynatraceConfigBaseUrl},
+		AuthTypes:   map[string]core.ForagerAuth{"": {Type: "bearer", TokenKey: DynatraceConfigApiToken}},
+	})
+}
+
+// dynatraceForagerBaseURL is the one host the proxy agent reaches: the Grail
+// platform URL of the configured environment.
+func dynatraceForagerBaseURL(baseURL string) string {
+	return strings.TrimRight(grailBaseURL(baseURL), "/")
+}
+
+// DynatraceConfig is an account's Dynatrace connection.
+type DynatraceConfig struct {
+	APIToken string
+	// BaseURL is the environment URL as configured (UI links use it).
+	BaseURL string
+
+	// ViaForager records connection_mode=vm_agent: Dynatrace is reached
+	// through the account's proxy agent, which applies the token, and only at
+	// the Grail platform host. Transport is that path; without one the config
+	// refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// HTTPOptions are the client options every Dynatrace request uses.
+func (c DynatraceConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, false)
+}
+
+// Headers are headers plus the bearer token. Through the proxy agent no token
+// is added: the agent applies its own.
+func (c DynatraceConfig) Headers(headers map[string]string) map[string]string {
+	h := make(map[string]string, len(headers)+1)
+	for k, v := range headers {
+		h[k] = v
+	}
+	if !c.ViaForager {
+		h["Authorization"] = "Bearer " + c.APIToken
+	}
+	return h
+}
+
+// PlatformBaseURL is the base of the platform API calls that do not rewrite
+// the host themselves (autocomplete, problems): the configured URL directly,
+// the proxy agent's one host through it.
+func (c DynatraceConfig) PlatformBaseURL() string {
+	if c.ViaForager {
+		return dynatraceForagerBaseURL(c.BaseURL)
+	}
+	return strings.TrimRight(c.BaseURL, "/")
 }
 
 const IntegrationDynatrace = "dynatrace"
@@ -51,6 +113,7 @@ func (m Dynatrace) ConfigSchema() core.IntegrationSchema {
 				IsTestable:  true,
 				Priority:    80,
 			},
+			ConnectionModeKey: connectionModeProperty("Dynatrace"),
 			core.AccountId: {
 				Type:             core.ToolSchemaTypeArray,
 				Description:      "Select Accounts",
@@ -157,41 +220,62 @@ func (m Dynatrace) ValidateConfig(securityContext *security.SecurityContext, int
 		}
 	}
 
+	if IsViaForager(integrationConfig) {
+		// Through the proxy agent the save path's agent-side test checks
+		// Dynatrace; this process must not dial it. Shape checks only.
+		if apiToken == "" {
+			return []error{errors.New("dynatrace config validation failed: api_token must not be empty")}
+		}
+		if u, err := url.Parse(dynatraceForagerBaseURL(baseURL)); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return []error{errors.New("dynatrace config validation failed: base_url must be an http(s) URL with a host")}
+		}
+		return nil
+	}
+
 	if err := m.ValidateDynatraceConfig(apiToken, baseURL); err != nil {
 		return []error{fmt.Errorf("dynatrace config validation failed: %w", err)}
 	}
 	return nil
 }
 
-// GetDynatraceConfigs retrieves and decrypts the stored Dynatrace credentials for an account.
-func GetDynatraceConfigs(sc *security.RequestContext, accountId string) (string, string, error) {
-	apiToken := ""
-	baseURL := ""
-
+// GetDynatraceConfigs retrieves and decrypts the stored Dynatrace credentials
+// for an account. Through the proxy agent the config carries its transport.
+func GetDynatraceConfigs(sc *security.RequestContext, accountId string) (DynatraceConfig, error) {
 	dynatraceIntegrations, err := core.ListIntegrationConfigs(sc, accountId, IntegrationDynatrace)
 	if err != nil {
-		return apiToken, baseURL, fmt.Errorf("failed to list dynatrace integration configs: %w", err)
+		return DynatraceConfig{}, fmt.Errorf("failed to list dynatrace integration configs: %w", err)
 	}
 	if len(dynatraceIntegrations) == 0 {
-		return apiToken, baseURL, fmt.Errorf("dynatrace integration not found for account: %s", accountId)
+		return DynatraceConfig{}, fmt.Errorf("dynatrace integration not found for account: %s", accountId)
 	}
 
 	dynatraceIntegration := dynatraceIntegrations[0]
-	for _, config := range dynatraceIntegration.Configs {
+	cfg, err := dynatraceConfigFromValues(dynatraceIntegration.Configs)
+	if err != nil || !cfg.ViaForager {
+		return cfg, err
+	}
+	if cfg.Transport, err = ForagerTransportFor("dynatrace", dynatraceIntegration.Id, dynatraceIntegration.Configs, accountId, dynatraceForagerBaseURL(cfg.BaseURL)); err != nil {
+		return DynatraceConfig{}, err
+	}
+	return cfg, nil
+}
+
+func dynatraceConfigFromValues(values []core.IntegrationConfigValue) (DynatraceConfig, error) {
+	cfg := DynatraceConfig{ViaForager: IsViaForager(values)}
+	for _, config := range values {
 		switch config.Name {
 		case DynatraceConfigApiToken:
-			apiToken = config.Value
+			cfg.APIToken = config.Value
 			if config.IsEncrypted {
 				var decErr error
-				apiToken, decErr = common.Decrypt(config.Value)
+				cfg.APIToken, decErr = common.Decrypt(config.Value)
 				if decErr != nil {
-					return apiToken, baseURL, fmt.Errorf("failed to decrypt dynatrace api token: %w", decErr)
+					return DynatraceConfig{}, fmt.Errorf("failed to decrypt dynatrace api token: %w", decErr)
 				}
 			}
 		case DynatraceConfigBaseUrl:
-			baseURL = config.Value
+			cfg.BaseURL = config.Value
 		}
 	}
-
-	return apiToken, baseURL, nil
+	return cfg, nil
 }

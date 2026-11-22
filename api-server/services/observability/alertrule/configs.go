@@ -178,6 +178,7 @@ func getNewRelicConfigs(sc *security.RequestContext, accountId string) (string, 
 	}
 
 	var apiKey, nrAccountId, region string
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -190,7 +191,13 @@ func getNewRelicConfigs(sc *security.RequestContext, accountId string) (string, 
 			nrAccountId = value
 		case "region":
 			region = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Alert-policy calls would dial NerdGraph from this process.
+		return "", "", "", fmt.Errorf("new relic alert rules are not available through the proxy agent yet")
 	}
 
 	return apiKey, nrAccountId, region, nil
@@ -212,6 +219,7 @@ func getDynatraceConfigs(sc *security.RequestContext, accountId string) (string,
 	}
 
 	var apiToken, baseURL string
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -222,7 +230,13 @@ func getDynatraceConfigs(sc *security.RequestContext, accountId string) (string,
 			apiToken = value
 		case "base_url":
 			baseURL = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Settings API calls would dial Dynatrace from this process.
+		return "", "", fmt.Errorf("dynatrace alert rules are not available through the proxy agent yet")
 	}
 
 	return apiToken, baseURL, nil
@@ -242,6 +256,7 @@ func getSplunkO11yConfigs(sc *security.RequestContext, accountId string) (splunk
 	}
 
 	var realm, accessToken string
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -252,7 +267,13 @@ func getSplunkO11yConfigs(sc *security.RequestContext, accountId string) (splunk
 			realm = value
 		case "access_token":
 			accessToken = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Detector API calls would dial Splunk Observability Cloud from this process.
+		return splunkO11yConfig{}, fmt.Errorf("splunk observability cloud alert rules are not available through the proxy agent yet")
 	}
 
 	return splunkO11yConfig{Realm: realm, AccessToken: accessToken}, nil
