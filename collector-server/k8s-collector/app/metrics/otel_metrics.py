@@ -447,9 +447,15 @@ def record_dead_letter_record_failure(queue_name: str):
     rabbitmq_dead_letter_record_failures_total.add(1, {"queue_name": queue_name})
 
 
-def record_message_dropped_disabled(queue_name: str, account_id: str):
-    """Record a message dropped because its cloud account is disabled"""
-    rabbitmq_messages_dropped_disabled_total.add(1, {"queue_name": queue_name, "account_id": account_id})
+def record_message_dropped_disabled(queue_name: str, account_id: str, stage: str = "consumer"):
+    """Record a message dropped because its cloud account is disabled.
+
+    stage is "intake" (dropped on the HTTP request, never published) or
+    "consumer" (dropped after it was queued).
+    """
+    rabbitmq_messages_dropped_disabled_total.add(
+        1, {"queue_name": queue_name, "account_id": account_id, "stage": stage}
+    )
     logger.debug(f"Metrics: Message dropped from {queue_name}, account {account_id} is disabled")
 
 

@@ -17,18 +17,31 @@ tenant.
 Statuses are cached per account for CACHE_TTL_SECONDS. Re-enabling an account
 therefore takes up to that long to take effect, and agent messages published in
 that window are dropped -- acceptable for a manual, rare operation.
+
+The gate runs twice: at HTTP intake (the discovery and events APIs), so a
+disabled account's upload is never parsed or published, and again in the queue
+consumer, for messages already queued or published by a pod without the intake
+check. Intake answers 200, not 4xx: the Python agent retries any non-200 three
+times per batch, so a rejection would triple the uploads it is meant to stop.
 """
 
 import logging
 import threading
 import time
+from typing import Any, Optional
 
+from config import Configs
 from db import database
+from metrics import otel_metrics
 
 logger = logging.getLogger(__name__)
 
 DISABLED_STATUS = "disabled"
 CACHE_TTL_SECONDS = 60
+# A failed lookup is cached as "not disabled" for this long, so a database
+# outage costs one failing query per account per window rather than one per
+# HTTP request on the intake path.
+ERROR_CACHE_TTL_SECONDS = 10
 
 # cloud_account_id -> (expires_at_monotonic, is_disabled)
 _cache: dict[str, tuple[float, bool]] = {}
@@ -62,11 +75,35 @@ def is_account_disabled(cloud_account_id: str) -> bool:
             "Could not read cloud_accounts.status for %s; ingesting the message",
             cloud_account_id,
         )
+        with _cache_lock:
+            _cache[cloud_account_id] = (now + ERROR_CACHE_TTL_SECONDS, False)
         return False
 
     with _cache_lock:
         _cache[cloud_account_id] = (now + CACHE_TTL_SECONDS, disabled)
     return disabled
+
+
+def drop_if_disabled(queue_name: str, cloud_account_id: Optional[str], tenant: Any, stage: str) -> bool:
+    """True when traffic for queue_name from this account should be discarded.
+
+    Logs and counts the drop. stage says where it happened: "intake" (HTTP
+    request, never published) or "consumer" (already queued). Honours the
+    DROP_DISABLED_ACCOUNT_MESSAGES kill switch.
+    """
+    if not Configs.DROP_DISABLED_ACCOUNT_MESSAGES:
+        return False
+    if not cloud_account_id or not is_account_disabled(cloud_account_id):
+        return False
+
+    logger.info(
+        "Dropping message from %s: cloud account %s (tenant %s) is disabled",
+        queue_name,
+        cloud_account_id,
+        tenant,
+    )
+    otel_metrics.record_message_dropped_disabled(queue_name, cloud_account_id, stage)
+    return True
 
 
 def reset_cache() -> None:
