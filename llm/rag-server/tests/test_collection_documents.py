@@ -220,3 +220,69 @@ def test_lookup_reads_every_page_and_says_when_it_stopped_short(monkeypatch):
     monkeypatch.setattr(collection, "_DOCUMENT_LOOKUP_LIMIT", 4)
     data = http.post("/collections/documents/lookup", json=body).json()["data"]
     assert data["complete"] is False, "a lookup cut short must not let an unread page read as absent"
+
+
+def _memory_http():
+    app = FastAPI()
+    app.include_router(collection_controller.router)
+    return TestClient(app)
+
+
+def test_memory_ids_lists_every_point_with_its_row_id(monkeypatch):
+    points = [
+        SimpleNamespace(id="r1", payload={"metadata": {"_id": "r1"}}),
+        SimpleNamespace(id="x9", payload={"metadata": {"_id": "r1"}}),  # extra point of row r1
+        SimpleNamespace(id="r2", payload={"metadata": {}}),
+        SimpleNamespace(id=5, payload={"metadata": {"_id": 5}}),
+    ]
+    seen = {}
+
+    def scroll(**kwargs):
+        seen.update(kwargs)
+        return points, "r3"
+
+    monkeypatch.setattr(collection, "get_qdrant_client", lambda: SimpleNamespace(scroll=scroll))
+    response = _memory_http().get("/memory/t1/memory_collective/ids", params={"limit": 3})
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "items": [
+            {"point_id": "r1", "id": "r1"},
+            {"point_id": "x9", "id": "r1"},
+            {"point_id": "r2", "id": None},
+            {"point_id": "5", "id": "5"},
+        ],
+        "next_offset": "r3",
+    }
+    assert seen["collection_name"] == "t1_memory_collective"
+    assert seen["with_vectors"] is False
+
+
+def test_memory_ids_missing_collection_is_empty(monkeypatch):
+    def scroll(**kwargs):
+        raise Exception("Not found: Collection `t1_memory_patterns` doesn't exist!")
+
+    monkeypatch.setattr(collection, "get_qdrant_client", lambda: SimpleNamespace(scroll=scroll))
+    monkeypatch.setattr(collection, "is_not_found_error", lambda e: True)
+    response = _memory_http().get("/memory/t1/memory_patterns/ids")
+    assert response.status_code == 200
+    assert response.json()["data"] == {"items": [], "next_offset": None}
+
+
+def test_memory_ids_refuses_non_memory_modules():
+    response = _memory_http().get("/memory/t1/knowledge_base/ids")
+    assert response.status_code == 400
+
+
+def test_memory_ids_refuses_a_crafted_account_id():
+    response = _memory_http().get("/memory/x_memory_patterns_y/memory_patterns/ids")
+    assert response.status_code == 400
+
+
+def test_memory_ids_refuses_odd_module_names():
+    response = _memory_http().get("/memory/t1/memory_x.y/ids")
+    assert response.status_code == 400
+
+
+def test_memory_ids_refuses_a_malformed_offset():
+    response = _memory_http().get("/memory/t1/memory_patterns/ids", params={"offset": "not-a-point"})
+    assert response.status_code == 400

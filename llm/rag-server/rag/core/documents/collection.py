@@ -12,6 +12,7 @@ from rag.qdrant.client import get_qdrant_client
 from rag.qdrant.client import list_collections_optimized
 from rag.core import replica_broadcast
 from rag.core.documents import source_store
+from rag.exceptions import is_not_found_error
 from rag.core.log_fields import describe_query
 
 logger = logging.getLogger(__name__)
@@ -628,6 +629,34 @@ def list_collection_documents(collection_name: str, limit: int = 50, offset: str
         if not points or scanned >= _DOCUMENT_SCAN_LIMIT:
             break
     return {"items": items, "next_offset": str(cursor) if cursor is not None else None}
+
+
+def list_memory_row_ids(collection_name: str, limit: int = 500, offset: str | None = None) -> dict:
+    """
+    One page of a memory collection's points as point id and memory row id.
+
+    llm-server compares the row ids with Postgres and deletes the points of rows that
+    are gone. A row can have more than one point, so each point is listed. A collection
+    that does not exist holds nothing.
+    """
+    client = get_qdrant_client()
+    try:
+        points, next_page = client.scroll(
+            collection_name=collection_name,
+            limit=limit,
+            offset=_parse_point_id(offset) if offset else None,
+            with_payload=models.PayloadSelectorInclude(include=["metadata._id"]),
+            with_vectors=False,
+        )
+    except Exception as e:
+        if is_not_found_error(e):
+            return {"items": [], "next_offset": None}
+        raise
+    items = []
+    for point in points:
+        row_id = _point_metadata(point.payload or {}).get("_id")
+        items.append({"point_id": str(point.id), "id": str(row_id) if row_id is not None else None})
+    return {"items": items, "next_offset": str(next_page) if next_page is not None else None}
 
 
 # The metadata key each scrape stamps its document id on. Source storage keys every
