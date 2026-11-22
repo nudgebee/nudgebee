@@ -9,11 +9,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"go.opentelemetry.io/otel/attribute"
@@ -136,7 +136,7 @@ func NewRequestHandler(
 		// Add timestamp and request_id if missing (modify raw JSON in-place as []byte)
 		modifiedBody := rawBody
 		if requestID == "" {
-			requestID = strconv.FormatInt(time.Now().UnixNano(), 10)
+			requestID = uuid.NewString()
 			modifiedBody, _ = sjson.SetBytes(modifiedBody, "request_id", requestID)
 		}
 
@@ -226,6 +226,9 @@ func NewRequestHandler(
 		logger.Info("publishing RPC", "corr", requestID, "rk", rk)
 		resp, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, rk, payload, requestID)
 		if err != nil {
+			if refuseDuplicateRequestID(c, logger, err, requestID) {
+				return
+			}
 			if errors.Is(err, mq.ErrUnroutable) {
 				logger.Info("agent not connected", "account", accountID, "corr", requestID, "err", err)
 				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))

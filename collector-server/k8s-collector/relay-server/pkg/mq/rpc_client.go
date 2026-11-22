@@ -95,6 +95,12 @@ const replyPrefetchCount = 4
 // ErrUnroutable indicates an AMQP message was returned because no queue was bound to the routing key.
 var ErrUnroutable = errors.New("message unroutable")
 
+// ErrDuplicateCorrID indicates a call was refused because another call from
+// this process is still waiting on the same correlation ID. Replies are matched
+// by that ID alone, so letting both wait would hand one caller the other's
+// answer and leave the other waiting until its deadline.
+var ErrDuplicateCorrID = errors.New("a request with this id is already in flight")
+
 // alreadyAbandoned is the channel AbandonCh hands back for a correlation ID it
 // no longer holds. It is closed once at init and shared: every such caller is
 // abandoned by definition, so they can all read the same closed channel.
@@ -464,7 +470,9 @@ func (c *ClientImpl) call(
 	call.resp = make(chan []byte, 1)
 	call.abandon = make(chan struct{})
 	call.err = make(chan error, 1)
-	c.pending.Store(corrID, call)
+	if _, taken := c.pending.LoadOrStore(corrID, call); taken {
+		return nil, fmt.Errorf("%w: %s", ErrDuplicateCorrID, corrID)
+	}
 
 	// Inject the active W3C trace context into the AMQP headers so the
 	// in-cluster agent consuming this message can continue the same trace.
@@ -496,7 +504,7 @@ func (c *ClientImpl) call(
 		},
 	)
 	if err != nil {
-		c.pending.Delete(corrID)
+		c.pending.CompareAndDelete(corrID, call)
 		return nil, fmt.Errorf("publish rpc request: %w", err)
 	}
 
@@ -507,10 +515,12 @@ func (c *ClientImpl) call(
 	case err := <-call.err:
 		return nil, err
 	case <-ctx.Done():
-		// LoadAndDelete so this races cleanly with a reply arriving at the
+		// CompareAndDelete so this races cleanly with a reply arriving at the
 		// same instant: whichever path retires the entry wins, and abandon is
-		// only closed when we are the one who retired it.
-		if _, ours := c.pending.LoadAndDelete(corrID); ours {
+		// only closed when we are the one who retired it. Comparing against our
+		// own call also keeps us from removing a later call that reused the ID
+		// after a reply retired ours.
+		if c.pending.CompareAndDelete(corrID, call) {
 			close(call.abandon)
 		}
 		return nil, ctx.Err()

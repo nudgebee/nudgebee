@@ -218,8 +218,8 @@ const relaySessionHeartbeatInterval = 10 * time.Minute
 // request was raised by this process at all. Those differ when the local caller
 // has already timed out, and the distinction matters: the reply is then owed to
 // nobody, because the request named us as its publisher and correlation IDs are
-// unique per publisher, not globally — NewRequestHandler mints them from
-// time.Now().UnixNano() when the caller supplies none. Republishing such a reply
+// unique per publisher, not globally — a caller may supply its own request_id,
+// and the RPC client refuses only a duplicate within this process. Republishing such a reply
 // would send it to our own reply queue for our own consumer to discard.
 //
 // That per-publisher scoping is also why the handover is only attempted when

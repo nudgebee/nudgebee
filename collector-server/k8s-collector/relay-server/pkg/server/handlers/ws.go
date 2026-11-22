@@ -97,6 +97,9 @@ func WSHandler(
 		defer cancel()
 		respBytes, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if refuseDuplicateRequestID(c, logger, err, reqID) {
+				return
+			}
 			if errors.Is(err, rabbitmq.ErrUnroutable) {
 				logger.Info("agent not connected", "account", acct, "request_id", reqID, "err", err)
 				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
