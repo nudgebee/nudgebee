@@ -502,7 +502,7 @@ func executeViaProxyAgent(toolContext core.NbToolContext, module RelayJob, query
 		Timeout:      time.Second * time.Duration(config.Config.LlmServerRelayPodExecutionTimeoutSeconds),
 	}
 
-	response, err := relay.Execute(toolContext.GoContext(), actionParam)
+	response, err := relay.Execute(toolContext.GoContext(), relay.FromRequestContext(toolContext.Ctx), actionParam)
 	if err != nil {
 		return nil, fmt.Errorf("proxy agent db_query failed: %w", err)
 	}
@@ -641,7 +641,7 @@ func executeSSHViaProxyAgent(toolContext core.NbToolContext, command string, acc
 		Timeout:      time.Second * time.Duration(config.Config.LlmServerRelayPodExecutionTimeoutSeconds),
 	}
 
-	response, err := relay.Execute(toolContext.GoContext(), actionParam)
+	response, err := relay.Execute(toolContext.GoContext(), relay.FromRequestContext(toolContext.Ctx), actionParam)
 	if err != nil {
 		return nil, fmt.Errorf("proxy agent ssh_command failed: %w", err)
 	}
@@ -1217,7 +1217,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		}
 	}
 	actionParam.Timeout = time.Second * time.Duration(config.Config.LlmServerRelayPodExecutionTimeoutSeconds)
-	response, err := relay.Execute(toolContext.GoContext(), actionParam)
+	response, err := relay.Execute(toolContext.GoContext(), relay.FromRequestContext(toolContext.Ctx), actionParam)
 	limit := config.Config.LlmServerRelayMaxOutputBytes
 	if errors.Is(err, relay.ErrResponseTooLarge) {
 		return nil, &RelayOutputTooLargeError{Limit: limit}

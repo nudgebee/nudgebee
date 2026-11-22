@@ -57,7 +57,7 @@ func (t *ContinuousRightsizeTask) Execute(taskCtx types.TaskContext, params map[
 
 	// Execute Relay
 	// We need to use ExecuteRelay directly because this is a custom agent action, not a standard CLI tool
-	resp, err := relay.ExecuteRelay(body)
+	resp, err := relay.ExecuteRelay(relay.ForTenant(taskCtx.GetTenantID(), taskCtx.GetUserID()), body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute relay action: %w", err)
 	}

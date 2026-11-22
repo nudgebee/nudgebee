@@ -22,7 +22,19 @@ func shouldCheckAgent(body ActionExecuteBody) bool {
 	return body.AgentType == "" || strings.EqualFold(body.AgentType, k8sAgentType)
 }
 
-func ExecuteRelay(body ActionExecuteBody) (map[string]any, error) {
+// ExecuteRelay sends one action to the account's agent through the relay.
+// scope says on whose behalf (see Scope); a zero scope is refused before
+// anything is sent.
+func ExecuteRelay(scope Scope, body ActionExecuteBody) (map[string]any, error) {
+	headers := map[string]string{
+		"Content-Type": "application/json",
+		"Accept":       "application/json",
+		"X-SECRET-KEY": config.Config.RelayServerSecretKey,
+	}
+	if err := scope.apply(headers); err != nil {
+		slog.Error("relay: refusing unscoped request", "account_id", body.AccountID, "action", body.ActionName)
+		return make(map[string]any), err
+	}
 	if shouldCheckAgent(body) {
 		if !AgentConnected(body.AccountID) {
 			slog.Debug("relay: skipping request, k8s agent not connected",
@@ -46,11 +58,6 @@ func ExecuteRelay(body ActionExecuteBody) (map[string]any, error) {
 	}
 	relayRequest.TimeoutSeconds = int(math.Ceil(timeout.Seconds()))
 
-	headers := map[string]string{
-		"Content-Type": "application/json",
-		"Accept":       "application/json",
-		"X-SECRET-KEY": config.Config.RelayServerSecretKey,
-	}
 	if body.AgentType != "" {
 		headers["X-NB-Agent-Type"] = body.AgentType
 	}

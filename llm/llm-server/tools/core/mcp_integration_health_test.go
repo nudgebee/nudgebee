@@ -270,7 +270,7 @@ func TestSanitizeMCPHealthReason(t *testing.T) {
 }
 
 func newTestNbToolContext(t *testing.T, accountId string) NbToolContext {
-	return NbToolContext{AccountId: accountId, Ctx: security.NewRequestContext(t.Context(), nil, nil, nil, nil)}
+	return NbToolContext{AccountId: accountId, Ctx: security.NewRequestContext(t.Context(), security.NewSecurityContextForTenantAccountAdmin("tenant-test", "", []string{accountId}), nil, nil, nil)}
 }
 
 // mcpRelayStub answers tools/list and tools/call per integration through a

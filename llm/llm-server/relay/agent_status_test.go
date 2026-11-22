@@ -157,7 +157,7 @@ func TestExecuteSkipsWhenAgentNotConnected(t *testing.T) {
 
 	// AgentType empty is the k8s default the relay applies to a missing
 	// X-NB-Agent-Type header, and is the path every kubectl/logs tool takes.
-	_, err := Execute(t.Context(), ActionExecuteBody{
+	_, err := Execute(t.Context(), Platform("test"), ActionExecuteBody{
 		AccountID:  accountID,
 		ActionName: "kubectl_command_executor",
 	})
@@ -193,7 +193,7 @@ func TestExecuteSkipIsCaseInsensitiveOnAgentType(t *testing.T) {
 
 	for _, agentType := range []string{"K8S", "K8s", "k8s"} {
 		t.Run(agentType, func(t *testing.T) {
-			_, err := Execute(t.Context(), ActionExecuteBody{
+			_, err := Execute(t.Context(), Platform("test"), ActionExecuteBody{
 				AccountID:  accountID,
 				ActionName: "kubectl_command_executor",
 				AgentType:  agentType,
@@ -225,7 +225,7 @@ func TestExecuteSkipGatesOnlyK8sAgent(t *testing.T) {
 		agentStatusCache.Unlock()
 	})
 
-	_, err := Execute(t.Context(), ActionExecuteBody{
+	_, err := Execute(t.Context(), Platform("test"), ActionExecuteBody{
 		AccountID:  accountID,
 		ActionName: "db_query",
 		AgentType:  "proxy",
@@ -256,7 +256,7 @@ func TestExecuteNoAgentSkipsGate(t *testing.T) {
 		agentStatusCache.Unlock()
 	})
 
-	_, err := Execute(t.Context(), ActionExecuteBody{
+	_, err := Execute(t.Context(), Platform("test"), ActionExecuteBody{
 		AccountID:  accountID,
 		ActionName: "mcp_request",
 		NoAgent:    true,

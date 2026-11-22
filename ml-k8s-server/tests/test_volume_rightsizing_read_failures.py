@@ -146,3 +146,28 @@ def test_a_successful_listing_still_returns_its_claims():
 
     assert listing_error is None
     assert list(claims) == ["data-0_db"]
+
+
+def test_the_claim_listing_names_the_scan_tenant_to_the_relay():
+    # The relay refuses a tenant that does not own the account, so the listing must say
+    # which tenant the scan runs for.
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"status_code": 200, "data": {"findings": []}}
+    session = MagicMock()
+    session.request.return_value = response
+    with patch("server.recommendation.volume_rightsizing.DatabaseEngine.get_engine", return_value=MagicMock()):
+        svc = VolumeRightsizingService(account_id="acct", tenant_id="tenant")
+    try:
+        with patch("server.utils.utils.get_http_session_with_retry", return_value=session):
+            asyncio.run(svc._get_pvc_metadata())
+    finally:
+        svc.close()
+
+    assert session.request.call_args.kwargs["headers"]["X-TENANT-ID"] == "tenant"
+
+
+def test_relay_headers_refuse_an_empty_tenant():
+    from server.utils.utils import relay_request_headers
+
+    with pytest.raises(ValueError, match="missing caller scope"):
+        relay_request_headers("  ")

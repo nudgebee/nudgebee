@@ -851,7 +851,7 @@ func (t *MCPTask) executeViaIntegration(taskCtx types.TaskContext, integrationID
 		Timeout:      relayTimeout,
 	}
 
-	response, err := relay.ExecuteRelay(body)
+	response, err := relay.ExecuteRelay(relay.ForTenant(taskCtx.GetTenantID(), taskCtx.GetUserID()), body)
 	if err != nil {
 		return nil, fmt.Errorf("MCP relay request failed: %w", err)
 	}

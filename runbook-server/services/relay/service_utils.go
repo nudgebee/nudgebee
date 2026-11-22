@@ -38,6 +38,7 @@ const (
 )
 
 func ExecuteRelayJob(requestContext *security.RequestContext, accountId string, module RelayJob, integrationId string, query string, configs map[string]any) (any, error) {
+	scope := FromRequestContext(requestContext)
 
 	if !slices.Contains([]RelayJob{RelayJobShell, RelayJobPostgres, RelayJobMysql, RelayJobMssql, RelayJobOracle, RelayJobClickhouse, RelayJobKubectl, RelayJobRabbitmq, RelayJobRedis, RelayJobHelm, RelayJobArgoCD, RelayJobSSH}, module) {
 		return nil, errors.New("module not supported")
@@ -62,12 +63,12 @@ func ExecuteRelayJob(requestContext *security.RequestContext, accountId string, 
 
 	// Route DB queries to proxy agent for vm_agent integrations
 	if isDBProxyModule(module) && isVMAgentModeIntegration(integrationConfigs) {
-		return executeViaProxyAgentRunbook(integrationConfig, module, query, accountId, configs)
+		return executeViaProxyAgentRunbook(scope, integrationConfig, module, query, accountId, configs)
 	}
 
 	// Route SSH commands to proxy agent for vm_agent integrations
 	if module == RelayJobSSH && isVMAgentModeIntegration(integrationConfigs) {
-		return executeSSHViaProxyAgentRunbook(integrationConfig, query, accountId, configs)
+		return executeSSHViaProxyAgentRunbook(scope, integrationConfig, query, accountId, configs)
 	}
 
 	explainQuery := false
@@ -354,7 +355,7 @@ EOF`, oracleService, safeQuery)
 		}
 	}
 	actionParam.Timeout = time.Duration(timeoutMs) * time.Millisecond
-	response, err := ExecuteRelay(actionParam)
+	response, err := ExecuteRelay(scope, actionParam)
 	if err != nil {
 		return nil, err
 	}
@@ -785,7 +786,7 @@ func getIntegrationConfigValue(values []integrations.IntegrationConfigValue, nam
 }
 
 // executeViaProxyAgentRunbook sends a db_query request to the agent via the relay
-func executeViaProxyAgentRunbook(integration integrations.IntegrationConfig, module RelayJob, query string, accountId string, configs map[string]any) (any, error) {
+func executeViaProxyAgentRunbook(scope Scope, integration integrations.IntegrationConfig, module RelayJob, query string, accountId string, configs map[string]any) (any, error) {
 	// datasource_key is the agent-side datasource identifier — defaults to integration ID
 	datasourceKey := getIntegrationConfigValue(integration.Values, "datasource_key")
 	if datasourceKey == "" {
@@ -827,7 +828,7 @@ func executeViaProxyAgentRunbook(integration integrations.IntegrationConfig, mod
 		Timeout:      time.Second * time.Duration(config.Config.RunbookServerRelayPodExecutionTimeoutSeconds),
 	}
 
-	response, err := ExecuteRelay(actionParam)
+	response, err := ExecuteRelay(scope, actionParam)
 	if err != nil {
 		return nil, fmt.Errorf("proxy agent db_query failed: %w", err)
 	}
@@ -1106,13 +1107,13 @@ func buildProxySSHActionBody(integration integrations.IntegrationConfig, command
 }
 
 // executeSSHViaProxyAgentRunbook sends an ssh_command request to the forager agent via the relay.
-func executeSSHViaProxyAgentRunbook(integration integrations.IntegrationConfig, command string, accountId string, configs map[string]any) (any, error) {
+func executeSSHViaProxyAgentRunbook(scope Scope, integration integrations.IntegrationConfig, command string, accountId string, configs map[string]any) (any, error) {
 	actionParam, err := buildProxySSHActionBody(integration, command, accountId, configs)
 	if err != nil {
 		return nil, err
 	}
 
-	response, err := executeRelayFn(actionParam)
+	response, err := executeRelayFn(scope, actionParam)
 	if err != nil {
 		return nil, fmt.Errorf("proxy agent ssh_command failed: %w", err)
 	}

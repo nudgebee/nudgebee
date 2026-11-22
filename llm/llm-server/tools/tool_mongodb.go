@@ -180,7 +180,7 @@ func executeMongoViaProxyAgent(toolContext core.NbToolContext, action string, ac
 		Timeout:      time.Second * time.Duration(timeoutSeconds),
 	}
 
-	response, err := mongoRelayExecute(toolContext.GoContext(), actionParam)
+	response, err := mongoRelayExecute(toolContext.GoContext(), relay.FromRequestContext(toolContext.Ctx), actionParam)
 	if err != nil {
 		return "", fmt.Errorf("proxy agent %s failed: %w", action, err)
 	}

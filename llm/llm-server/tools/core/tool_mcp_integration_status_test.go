@@ -67,7 +67,7 @@ func TestMCPIntegrationToolCall_Status(t *testing.T) {
 				toolName:    "pprof_debug_pprof_top",
 				mcpToolName: "debug_pprof_top",
 			}
-			ctx := NbToolContext{AccountId: "acct-1", Ctx: security.NewRequestContext(t.Context(), nil, nil, nil, nil)}
+			ctx := NbToolContext{AccountId: "acct-1", Ctx: security.NewRequestContext(t.Context(), security.NewSecurityContextForTenantAccountAdmin("tenant-test", "", []string{"acct-1"}), nil, nil, nil)}
 
 			resp, err := tool.Call(ctx, NBToolCallRequest{Arguments: map[string]any{}})
 			require.NoError(t, err)

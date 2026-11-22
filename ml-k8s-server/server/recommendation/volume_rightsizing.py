@@ -414,11 +414,11 @@ class VolumeRightsizingService:
     async def _get_pvc_metadata(self, namespace_filter: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
         """Get PVC metadata from Kubernetes API via relay server."""
         try:
-            from server.utils.utils import get_http_session_with_retry
+            from server.utils.utils import get_http_session_with_retry, relay_request_headers
             from opentelemetry import context
             from opentelemetry.propagate import inject
 
-            headers = {"Content-Type": "application/json", "X-SECRET-KEY": MetricsServerConfigs.secret}
+            headers = relay_request_headers(self.tenant_id)
             headers_with_context = headers.copy()
             current_context = context.get_current()
             if current_context:
@@ -614,9 +614,9 @@ class VolumeRightsizingService:
         defaults, so this swallows errors and returns {}.
         """
         try:
-            from server.utils.utils import get_http_session_with_retry
+            from server.utils.utils import get_http_session_with_retry, relay_request_headers
 
-            headers = {"Content-Type": "application/json", "X-SECRET-KEY": MetricsServerConfigs.secret}
+            headers = relay_request_headers(self.tenant_id)
             payload = json.dumps(
                 {
                     "no_sinks": True,
